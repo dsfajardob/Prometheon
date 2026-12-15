@@ -751,47 +751,54 @@ fn agent_main_prompt(profile: &AgentProfile) -> Option<&str> {
     }
 }
 
+fn spawn_isolated_defs_child(exact_test: &str) -> TestResult<bool> {
+    if std::env::var_os("PROMETHEON_FND93_CHILD").is_some() {
+        return Ok(false);
+    }
+    let child_tmp = TempDir::new()?;
+    let (defs_dir, fake_bin) = (child_tmp.path().join("defs"), child_tmp.path().join("bin"));
+    let src_defs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../definitions");
+    for sub in ["agents", "flows", "harnesses", "sessions"] {
+        std::fs::create_dir_all(defs_dir.join(sub))?;
+        for entry in std::fs::read_dir(src_defs.join(sub))? {
+            let entry = entry?;
+            if entry.path().is_file() {
+                std::fs::copy(entry.path(), defs_dir.join(sub).join(entry.file_name()))?;
+            }
+        }
+    }
+    std::fs::create_dir_all(&fake_bin)?;
+    for name in ["git", "claude", "codex", "agy", "pi", "hermes", "opencode"] {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let p = fake_bin.join(name);
+            std::fs::write(&p, format!("#!/bin/sh\necho '{name} 1.0.0-fake'\n"))?;
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755))?;
+        }
+        #[cfg(windows)]
+        std::fs::write(fake_bin.join(format!("{name}.cmd")), format!("@echo {name} 1.0.0-fake\r\n"))?;
+    }
+    let new_path = std::env::join_paths(
+        std::iter::once(fake_bin)
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())),
+    )?;
+    let out = std::process::Command::new(std::env::current_exe()?)
+        .args(["--exact", exact_test, "--nocapture"])
+        .env("PATH", new_path)
+        .env("FLOW_DEFINITIONS_DIR", &defs_dir)
+        .env("PROMETHEON_FND93_CHILD", "1")
+        .output()?;
+    if !out.status.success() {
+        return Err(format!("child failed:\n{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)).into());
+    }
+    Ok(true)
+}
+
 #[tokio::test]
 async fn definition_files_are_truth_across_restarts_edits_deletes_shipped_updates_and_invalid_edits()
 -> TestResult {
-    if std::env::var_os("PROMETHEON_FND93_CHILD").is_none() {
-        let child_tmp = TempDir::new()?;
-        let (defs_dir, fake_bin) = (child_tmp.path().join("defs"), child_tmp.path().join("bin"));
-        let src_defs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../definitions");
-        for sub in ["agents", "flows", "harnesses", "sessions"] {
-            std::fs::create_dir_all(defs_dir.join(sub))?;
-            for entry in std::fs::read_dir(src_defs.join(sub))? {
-                let entry = entry?;
-                if entry.path().is_file() {
-                    std::fs::copy(entry.path(), defs_dir.join(sub).join(entry.file_name()))?;
-                }
-            }
-        }
-        std::fs::create_dir_all(&fake_bin)?;
-        for name in ["git", "claude", "codex", "agy", "pi", "hermes", "opencode"] {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let p = fake_bin.join(name);
-                std::fs::write(&p, format!("#!/bin/sh\necho '{name} 1.0.0-fake'\n"))?;
-                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755))?;
-            }
-            #[cfg(windows)]
-            std::fs::write(fake_bin.join(format!("{name}.cmd")), format!("@echo {name} 1.0.0-fake\r\n"))?;
-        }
-        let new_path = std::env::join_paths(
-            std::iter::once(fake_bin)
-                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())),
-        )?;
-        let out = std::process::Command::new(std::env::current_exe()?)
-            .args(["--exact", "definition_files_are_truth_across_restarts_edits_deletes_shipped_updates_and_invalid_edits", "--nocapture"])
-            .env("PATH", new_path)
-            .env("FLOW_DEFINITIONS_DIR", &defs_dir)
-            .env("PROMETHEON_FND93_CHILD", "1")
-            .output()?;
-        if !out.status.success() {
-            return Err(format!("child failed:\n{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)).into());
-        }
+    if spawn_isolated_defs_child("definition_files_are_truth_across_restarts_edits_deletes_shipped_updates_and_invalid_edits")? {
         return Ok(());
     }
 
@@ -910,7 +917,165 @@ async fn definition_files_are_truth_across_restarts_edits_deletes_shipped_update
 }
 
 #[tokio::test]
-async fn file_first_write_failure_preserves_db_and_legacy_db_gains_content_hash() -> TestResult {
+async fn legacy_null_hash_upgrade_exports_rows_cleans_untouched_presets_and_preserves_app_state()
+-> TestResult {
+    use flow_contracts::{AgentId, FlowId, PlanQuotaWindow};
+    use flow_daemon::{
+        DaemonDb,
+        agent_configs::{export_agent_config_file, preconfigured_agent_profiles},
+        definitions::build_harness_registry,
+        flow_configs::flow_config_path,
+    };
+
+    if spawn_isolated_defs_child("legacy_null_hash_upgrade_exports_rows_cleans_untouched_presets_and_preserves_app_state")? {
+        return Ok(());
+    }
+
+    let defs_dir = PathBuf::from(std::env::var_os("FLOW_DEFINITIONS_DIR").ok_or("no defs dir")?);
+    let data_tmp = TempDir::new()?;
+    let data_dir = data_tmp.path().to_path_buf();
+    std::fs::create_dir_all(data_dir.join("agents"))?;
+
+    // Build pre-upgrade SQL state (content_hash IS NULL) before first daemon start.
+    let registry = build_harness_registry(None);
+    let presets = preconfigured_agent_profiles();
+    let untouched_be = presets.iter().find(|p| p.id.as_str() == "agt_starter_backend").ok_or("missing be")?.clone();
+    let mut edited_qa = presets.iter().find(|p| p.id.as_str() == "agt_starter_qa").ok_or("missing qa")?.clone();
+    if let AgentRuntimeConfig::CliHarness { ref mut main_prompt, .. } = edited_qa.runtime {
+        *main_prompt = "USER_PRE_UPGRADE_QA".to_owned();
+    }
+    let mut old_raw = presets.iter().find(|p| p.id.as_str() == "agt_cli_claude").ok_or("missing raw")?.clone();
+    old_raw.id = AgentId::new("agt_old_raw_user");
+    old_raw.name = "Old Raw User".to_owned();
+    if let AgentRuntimeConfig::CliHarness { ref mut main_prompt, .. } = old_raw.runtime {
+        *main_prompt = "OLD_RAW_PROMPT".to_owned();
+    }
+
+    let mut old_flow = flow_daemon::agent_configs::preconfigured_flow_graph_templates()
+        .into_iter()
+        .next()
+        .ok_or("missing template")?;
+    old_flow.id = FlowId::from("flw_old_no_file");
+    old_flow.name = "Old Flow Without File".to_owned();
+    if let Some(ref mut meta) = old_flow.ui_meta {
+        meta.is_template = false;
+    }
+
+    let db = DaemonDb::connect(&data_dir).await?;
+    for (prof, created_ms, updated_ms, write_copy) in [
+        (&old_raw, 1_000_i64, 1_000_i64, false),
+        (&untouched_be, 2_000, 2_000, true),
+        (&edited_qa, 2_000, 3_000, true),
+    ] {
+        sqlx::query(
+            "INSERT INTO agent_profiles (id, project_id, name, role, avatar_cas_hash, runtime_json, output_contract_json, budgets_json, created_at_utc_ms, updated_at_utc_ms, content_hash)
+             VALUES (?1, NULL, ?2, ?3, NULL, ?4, ?5, ?6, ?7, ?8, NULL)",
+        )
+        .bind(prof.id.as_str())
+        .bind(&prof.name)
+        .bind(&prof.role)
+        .bind(serde_json::to_string(&prof.runtime)?)
+        .bind(serde_json::to_string(&prof.output_contract)?)
+        .bind(serde_json::to_string(&prof.budgets)?)
+        .bind(created_ms)
+        .bind(updated_ms)
+        .execute(db.pool())
+        .await?;
+        if let Some(ref meta) = prof.ui_meta {
+            sqlx::query("INSERT INTO agent_ui_metadata (agent_id, ui_meta_json) VALUES (?1, ?2)")
+                .bind(prof.id.as_str())
+                .bind(serde_json::to_string(meta)?)
+                .execute(db.pool())
+                .await?;
+        }
+        if write_copy && let Some(cfg) = export_agent_config_file(prof, registry.as_ref()) {
+            std::fs::write(agent_config_path(&data_dir, &prof.id), format!("{}\n", serde_json::to_string_pretty(&cfg)?))?;
+        }
+    }
+    sqlx::query(
+        "INSERT INTO flows (id, name, description, graph_json, node_count, edge_count, updated_at_ms, content_hash)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 12345, NULL)",
+    )
+    .bind(old_flow.id.as_str())
+    .bind(&old_flow.name)
+    .bind(&old_flow.description)
+    .bind(serde_json::to_string(&old_flow)?)
+    .bind(i64::try_from(old_flow.nodes.len())?)
+    .bind(i64::try_from(old_flow.edges.len())?)
+    .execute(db.pool())
+    .await?;
+    db.pool().close().await;
+
+    // Simulate upgrading to a release where shipped backend & qa presets changed.
+    for (id, prompt) in [("agt_starter_backend", "SHIPPED_UPGRADED_BE_V2"), ("agt_starter_qa", "SHIPPED_QA_IGNORED")] {
+        let p = defs_dir.join("agents").join(format!("{id}.json"));
+        let mut c: AgentConfigFile = serde_json::from_str(&std::fs::read_to_string(&p)?)?;
+        c.main_prompt = prompt.to_owned();
+        std::fs::write(&p, serde_json::to_string_pretty(&c)?)?;
+    }
+
+    let d1 = start_spec004_daemon(&data_dir, None).await?;
+    let (raw_path, flow_path) = (agent_config_path(&data_dir, &old_raw.id), flow_config_path(&data_dir, &old_flow.id));
+    assert!(raw_path.is_file() && flow_path.is_file());
+    assert_eq!(agent_main_prompt(&send_json::<AgentProfile>(&d1, Method::GET, "/api/agents/agt_old_raw_user", None).await?.1), Some("OLD_RAW_PROMPT"));
+    assert_eq!(send_json::<FlowGraph>(&d1, Method::GET, "/api/flows/flw_old_no_file", None).await?.1.name, "Old Flow Without File");
+
+    // (iii) Untouched seeded preset copy is removed and updated shipped definition wins; app-edited preset keeps user file.
+    assert!(!agent_config_path(&data_dir, &untouched_be.id).exists());
+    assert_eq!(agent_main_prompt(&send_json::<AgentProfile>(&d1, Method::GET, "/api/agents/agt_starter_backend", None).await?.1), Some("SHIPPED_UPGRADED_BE_V2"));
+    assert!(agent_config_path(&data_dir, &edited_qa.id).is_file());
+    assert_eq!(agent_main_prompt(&send_json::<AgentProfile>(&d1, Method::GET, "/api/agents/agt_starter_qa", None).await?.1), Some("USER_PRE_UPGRADE_QA"));
+
+    // Snapshot files + raw SQLite rows after first start, and create archived agent with avatar for (ii).
+    let (raw_bytes_1, flow_bytes_1) = (std::fs::read(&raw_path)?, std::fs::read(&flow_path)?);
+    let raw_row_1: (String, i64, Option<String>) = sqlx::query_as("SELECT runtime_json, updated_at_utc_ms, content_hash FROM agent_profiles WHERE id = 'agt_old_raw_user'")
+        .fetch_one(d1.state().db.pool()).await?;
+    let flow_row_1: (String, i64, Option<String>) = sqlx::query_as("SELECT graph_json, updated_at_ms, content_hash FROM flows WHERE id = 'flw_old_no_file'")
+        .fetch_one(d1.state().db.pool()).await?;
+    assert!(raw_row_1.2.is_some() && flow_row_1.2.is_some());
+
+    let quota = vec![PlanQuotaWindow { label: "5h".to_owned(), used_percent: 42, reset_note: "in 2h".to_owned() }];
+    let (_, archived): (_, AgentProfile) = send_json(&d1, Method::POST, "/api/agents", Some(serde_json::to_value(CreateAgentProfileRequest {
+        project_id: None,
+        name: "Archived Avatar Agent".to_owned(),
+        role: "Reviewer".to_owned(),
+        avatar_cas_hash: Some("b3_avatar_cas_01".to_owned()),
+        runtime: old_raw.runtime.clone(),
+        output_contract: OutputContract::Any,
+        budgets: old_raw.budgets.clone(),
+        ui_meta: Some(AgentUiMetadata { archived: true, brain_write: true, quota_windows: quota.clone(), ..AgentUiMetadata::default() }),
+    })?)).await?;
+    let archived_path = agent_config_path(&data_dir, &archived.id);
+    d1.shutdown().await;
+
+    // Edit archived agent's file between starts without touching old_raw or old_flow.
+    let mut arch_cfg: AgentConfigFile = serde_json::from_str(&std::fs::read_to_string(&archived_path)?)?;
+    arch_cfg.main_prompt = "ARCHIVED_EDITED_V2".to_owned();
+    std::fs::write(&archived_path, serde_json::to_string_pretty(&arch_cfg)?)?;
+
+    let d2 = start_spec004_daemon(&data_dir, None).await?;
+    assert_eq!(std::fs::read(&raw_path)?, raw_bytes_1);
+    assert_eq!(std::fs::read(&flow_path)?, flow_bytes_1);
+    let raw_row_2: (String, i64, Option<String>) = sqlx::query_as("SELECT runtime_json, updated_at_utc_ms, content_hash FROM agent_profiles WHERE id = 'agt_old_raw_user'")
+        .fetch_one(d2.state().db.pool()).await?;
+    let flow_row_2: (String, i64, Option<String>) = sqlx::query_as("SELECT graph_json, updated_at_ms, content_hash FROM flows WHERE id = 'flw_old_no_file'")
+        .fetch_one(d2.state().db.pool()).await?;
+    assert_eq!(raw_row_2, raw_row_1);
+    assert_eq!(flow_row_2, flow_row_1);
+
+    let (_, got_arch): (_, AgentProfile) = send_json(&d2, Method::GET, &format!("/api/agents/{}", archived.id), None).await?;
+    assert_eq!(agent_main_prompt(&got_arch), Some("ARCHIVED_EDITED_V2"));
+    assert_eq!(got_arch.avatar_cas_hash.as_deref(), Some("b3_avatar_cas_01"));
+    let got_meta = got_arch.ui_meta.ok_or("missing ui_meta")?;
+    assert!(got_meta.archived && got_meta.brain_write);
+    assert_eq!(got_meta.quota_windows, quota);
+
+    d2.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn file_first_write_failure_unreadable_dir_and_custom_program_preserve_state() -> TestResult {
     use sqlx::{SqlitePool, sqlite::SqliteConnectOptions};
 
     let tmp = TempDir::new()?;
@@ -929,40 +1094,90 @@ async fn file_first_write_failure_preserves_db_and_legacy_db_gains_content_hash(
          created_at_utc_ms INTEGER NOT NULL, updated_at_utc_ms INTEGER NOT NULL); \
          INSERT INTO agent_profiles (id, project_id, name, role, runtime_json, output_contract_json, budgets_json, created_at_utc_ms, updated_at_utc_ms) \
          VALUES ('agt_legacy_row', NULL, 'Legacy Row', 'Dev', \
-         '{\"runtime_kind\":\"cli_harness\",\"provider\":\"ClaudeCode\",\"model\":\"claude-sonnet-4-6\",\"effort\":null,\"system_prompt\":\"\",\"main_prompt\":\"STALE_DB_PROMPT\",\"tools\":{\"read\":true,\"edit\":false,\"shell\":false,\"web\":false,\"library_item_ids\":[]}}', \
+         '{\"runtime_kind\":\"cli_harness\",\"provider\":\"ClaudeCode\",\"model\":\"claude-sonnet-4-6\",\"effort\":null,\"system_prompt\":\"\",\"main_prompt\":\"ROW_WINS_ONCE_PROMPT\",\"tools\":{\"read\":true,\"edit\":false,\"shell\":false,\"web\":false,\"library_item_ids\":[]}}', \
          '{\"kind\":\"any\"}', '{\"timeout_secs\":60}', 1000, 1000);",
     ).execute(&legacy_pool).await?;
     legacy_pool.close().await;
 
-    let file_truth = serde_json::json!({
+    let stale_file = serde_json::json!({
         "schema_version": 1, "agent_id": "agt_legacy_row", "name": "Legacy Row", "role": "Dev",
         "category": "Dev", "backing_kind": "ConfigFile", "harness_class": "ClaudeCodeHarness",
         "provider": "ClaudeCode", "model": "claude-sonnet-4-6", "effort": null,
-        "system_prompt": "", "main_prompt": "FILE_TRUTH_PROMPT", "output_contract": { "kind": "any" },
+        "system_prompt": "", "main_prompt": "STALE_DISK_PROMPT", "output_contract": { "kind": "any" },
         "tools": { "read": true, "edit": false, "shell": false, "web": false, "library_item_ids": [] },
         "fallback_models": [], "fallback_when_judging": false, "capabilities": [], "budgets": { "timeout_secs": 60 }
     });
-    tokio::fs::write(agent_config_path(&data_dir, &flow_contracts::AgentId::new("agt_legacy_row")), serde_json::to_string_pretty(&file_truth)?).await?;
+    tokio::fs::write(agent_config_path(&data_dir, &flow_contracts::AgentId::new("agt_legacy_row")), serde_json::to_string_pretty(&stale_file)?).await?;
 
     let daemon = start_spec004_daemon(&data_dir, None).await?;
     let (_, upgraded): (_, AgentProfile) = send_json(&daemon, Method::GET, "/api/agents/agt_legacy_row", None).await?;
-    assert_eq!(agent_main_prompt(&upgraded), Some("FILE_TRUTH_PROMPT"));
+    assert_eq!(agent_main_prompt(&upgraded), Some("ROW_WINS_ONCE_PROMPT"));
 
-    tokio::fs::write(data_dir.join("flows"), "not-a-dir").await?;
+    // (vi) Creating or updating a global CustomProgram agent answers 422.
+    let custom_prog_rt = AgentRuntimeConfig::CustomProgram {
+        source_path: PathBuf::from("worker.py"),
+        approved_hash: None,
+        recognized_framework: None,
+        enabled: true,
+    };
+    let (cp_st, cp_err): (_, ApiErrorEnvelope) = send_json(&daemon, Method::POST, "/api/agents", Some(serde_json::to_value(CreateAgentProfileRequest {
+        project_id: None, name: "Custom Prog".to_owned(), role: "Dev".to_owned(), avatar_cas_hash: None,
+        runtime: custom_prog_rt.clone(), output_contract: OutputContract::Any, budgets: upgraded.budgets.clone(), ui_meta: None,
+    })?)).await?;
+    assert_eq!(cp_st, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(cp_err.fields.iter().any(|f| f.field == "runtime.runtime_kind"));
+    let mut direct_cp = upgraded.clone();
+    direct_cp.id = flow_contracts::AgentId::new("agt_direct_cp");
+    direct_cp.runtime = custom_prog_rt;
+    let direct_err = flow_daemon::agent_configs::persist_global_agent_profile_file_first(
+        &daemon.state().db, &data_dir, &direct_cp, daemon.state().harness_registry.as_ref(), false,
+    ).await.err().ok_or("expected 422")?;
+    assert!(format!("{direct_err:?}").contains("unsupported_agent_kind"));
+
+    // Seed one valid flow, then block `flows` and `agents` folders so create & update (iv) fail without mutating DB.
     let (_, templates): (_, Vec<FlowGraph>) = send_json(&daemon, Method::GET, "/api/flow-graph-templates", None).await?;
-    let mut blocked_flow = templates.first().ok_or("missing template")?.clone();
+    let mut existing_flow = templates.first().ok_or("missing template")?.clone();
+    existing_flow.id = flow_contracts::FlowId::from("flw_saved");
+    existing_flow.name = "Original Saved Flow".to_owned();
+    if let Some(ref mut meta) = existing_flow.ui_meta { meta.is_template = false; }
+    assert_eq!(send_raw(&daemon, Method::PUT, "/api/flows/flw_saved", Some(serde_json::to_value(&existing_flow)?)).await?.0, StatusCode::OK);
+
+    tokio::fs::remove_dir_all(data_dir.join("flows")).await?;
+    tokio::fs::write(data_dir.join("flows"), "not-a-dir").await?;
+    let mut blocked_flow = existing_flow.clone();
     blocked_flow.id = flow_contracts::FlowId::from("flw_blocked");
     assert_eq!(send_raw(&daemon, Method::PUT, "/api/flows/flw_blocked", Some(serde_json::to_value(&blocked_flow)?)).await?.0, StatusCode::INTERNAL_SERVER_ERROR);
     assert!(daemon.state().db.get_flow(&blocked_flow.id).await?.is_none());
+    let mut updated_flow = existing_flow;
+    updated_flow.name = "Mutated Flow Name".to_owned();
+    assert_eq!(send_raw(&daemon, Method::PUT, "/api/flows/flw_saved", Some(serde_json::to_value(&updated_flow)?)).await?.0, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(daemon.state().db.get_flow(&updated_flow.id).await?.map(|g| g.name), Some("Original Saved Flow".to_owned()));
 
+    let before_agents = daemon.state().db.list_agents().await?;
     tokio::fs::remove_dir_all(data_dir.join("agents")).await?;
     tokio::fs::write(data_dir.join("agents"), "not-a-dir").await?;
     assert_eq!(send_raw(&daemon, Method::POST, "/api/agents", Some(serde_json::to_value(CreateAgentProfileRequest {
         project_id: None, name: "Blocked Agent".to_owned(), role: "Dev".to_owned(), avatar_cas_hash: None,
-        runtime: upgraded.runtime, output_contract: OutputContract::Any, budgets: upgraded.budgets, ui_meta: None,
+        runtime: upgraded.runtime.clone(), output_contract: OutputContract::Any, budgets: upgraded.budgets.clone(), ui_meta: None,
     })?)).await?.0, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(daemon.state().db.list_agents().await?.len(), 1);
-
+    let mut failed_upd_rt = upgraded.runtime.clone();
+    if let AgentRuntimeConfig::CliHarness { ref mut main_prompt, .. } = failed_upd_rt {
+        *main_prompt = "SHOULD_NOT_PERSIST".to_owned();
+    }
+    assert_eq!(send_raw(&daemon, Method::PUT, "/api/agents/agt_legacy_row", Some(serde_json::to_value(UpdateAgentProfileRequest {
+        name: upgraded.name.clone(), role: upgraded.role.clone(), avatar_cas_hash: None,
+        runtime: failed_upd_rt, output_contract: upgraded.output_contract.clone(), budgets: upgraded.budgets.clone(), ui_meta: upgraded.ui_meta.clone(),
+    })?)).await?.0, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(agent_main_prompt(&send_json::<AgentProfile>(&daemon, Method::GET, "/api/agents/agt_legacy_row", None).await?.1), Some("ROW_WINS_ONCE_PROMPT"));
+    assert_eq!(daemon.state().db.list_agents().await?.len(), before_agents.len());
     daemon.shutdown().await;
+
+    // (v) Restarting with an unreadable `agents` folder (and `flows` folder) prunes nothing.
+    let restarted = start_spec004_daemon(&data_dir, None).await?;
+    assert_eq!(restarted.state().db.list_agents().await?.len(), before_agents.len());
+    assert_eq!(agent_main_prompt(&send_json::<AgentProfile>(&restarted, Method::GET, "/api/agents/agt_legacy_row", None).await?.1), Some("ROW_WINS_ONCE_PROMPT"));
+    assert_eq!(send_json::<FlowGraph>(&restarted, Method::GET, "/api/flows/flw_saved", None).await?.1.name, "Original Saved Flow");
+    restarted.shutdown().await;
+
     Ok(())
 }

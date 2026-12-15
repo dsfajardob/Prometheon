@@ -337,63 +337,52 @@ async fn sync_agent_ui_meta_tx(
 async fn insert_agent_in_pool(
     pool: &SqlitePool,
     profile: &AgentProfile,
-    ignore_conflicts: bool,
-    global_content_hash: Option<Option<&str>>,
-) -> Result<bool, ProjectsDbError> {
+    global_content_hash: Option<&str>,
+) -> Result<(), ProjectsDbError> {
     let runtime_json = serde_json::to_string(&profile.runtime)?;
     let output_contract_json = serde_json::to_string(&profile.output_contract)?;
     let budgets_json = serde_json::to_string(&profile.budgets)?;
 
     let mut tx = pool.begin().await?;
-    let sql = if ignore_conflicts {
-        "INSERT OR IGNORE INTO agent_profiles (
-            id, name, role, avatar_cas_hash,
-            runtime_json, output_contract_json, budgets_json,
-            created_at_utc_ms, updated_at_utc_ms
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"
-    } else {
+    sqlx::query(
         "INSERT INTO agent_profiles (
             id, name, role, avatar_cas_hash,
             runtime_json, output_contract_json, budgets_json,
             created_at_utc_ms, updated_at_utc_ms
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"
-    };
-    let result = sqlx::query(sql)
-        .bind(profile.id.as_str())
-        .bind(&profile.name)
-        .bind(&profile.role)
-        .bind(profile.avatar_cas_hash.as_deref())
-        .bind(&runtime_json)
-        .bind(&output_contract_json)
-        .bind(&budgets_json)
-        .bind(profile.created_at_utc_ms)
-        .bind(profile.updated_at_utc_ms)
-        .execute(&mut *tx)
-        .await
-        .map_err(map_agent_write_error)?;
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+    )
+    .bind(profile.id.as_str())
+    .bind(&profile.name)
+    .bind(&profile.role)
+    .bind(profile.avatar_cas_hash.as_deref())
+    .bind(&runtime_json)
+    .bind(&output_contract_json)
+    .bind(&budgets_json)
+    .bind(profile.created_at_utc_ms)
+    .bind(profile.updated_at_utc_ms)
+    .execute(&mut *tx)
+    .await
+    .map_err(map_agent_write_error)?;
 
-    let inserted = result.rows_affected() > 0;
-    if inserted {
-        if let Some(Some(hash)) = global_content_hash {
-            sqlx::query("UPDATE agent_profiles SET content_hash = ?1 WHERE id = ?2")
-                .bind(hash)
-                .bind(profile.id.as_str())
-                .execute(&mut *tx)
-                .await?;
-        }
-        if profile.ui_meta.is_some() {
-            sync_agent_ui_meta_tx(&mut tx, profile.id.as_str(), profile.ui_meta.as_ref()).await?;
-        }
+    if let Some(hash) = global_content_hash {
+        sqlx::query("UPDATE agent_profiles SET content_hash = ?1 WHERE id = ?2")
+            .bind(hash)
+            .bind(profile.id.as_str())
+            .execute(&mut *tx)
+            .await?;
+    }
+    if profile.ui_meta.is_some() {
+        sync_agent_ui_meta_tx(&mut tx, profile.id.as_str(), profile.ui_meta.as_ref()).await?;
     }
 
     tx.commit().await?;
-    Ok(inserted)
+    Ok(())
 }
 
 async fn update_agent_in_pool(
     pool: &SqlitePool,
     profile: &AgentProfile,
-    global_content_hash: Option<Option<&str>>,
+    global_content_hash: Option<&str>,
 ) -> Result<Option<AgentProfile>, ProjectsDbError> {
     let runtime_json = serde_json::to_string(&profile.runtime)?;
     let output_contract_json = serde_json::to_string(&profile.output_contract)?;
@@ -634,42 +623,35 @@ impl DaemonDb {
         get_agent_in_pool(self.pool(), id, None, true).await
     }
 
-    pub async fn create_agent(
-        &self,
-        profile: &AgentProfile,
-    ) -> Result<AgentProfile, ProjectsDbError> {
-        self.create_agent_with_hash(profile, None).await
-    }
-
     pub async fn create_agent_with_hash(
         &self,
         profile: &AgentProfile,
-        content_hash: Option<&str>,
+        content_hash: &str,
     ) -> Result<AgentProfile, ProjectsDbError> {
-        let _ = insert_agent_in_pool(self.pool(), profile, false, Some(content_hash)).await?;
+        insert_agent_in_pool(self.pool(), profile, Some(content_hash)).await?;
         Ok(profile.clone())
-    }
-
-    pub async fn insert_seeded_agent(
-        &self,
-        profile: &AgentProfile,
-    ) -> Result<bool, ProjectsDbError> {
-        insert_agent_in_pool(self.pool(), profile, true, Some(None)).await
-    }
-
-    pub async fn update_agent(
-        &self,
-        profile: &AgentProfile,
-    ) -> Result<Option<AgentProfile>, ProjectsDbError> {
-        self.update_agent_with_hash(profile, None).await
     }
 
     pub async fn update_agent_with_hash(
         &self,
         profile: &AgentProfile,
-        content_hash: Option<&str>,
+        content_hash: &str,
     ) -> Result<Option<AgentProfile>, ProjectsDbError> {
         update_agent_in_pool(self.pool(), profile, Some(content_hash)).await
+    }
+
+    /// Stamps `content_hash` on an existing global agent row without rebuilding the row.
+    pub async fn set_agent_content_hash(
+        &self,
+        id: &AgentId,
+        content_hash: &str,
+    ) -> Result<(), ProjectsDbError> {
+        sqlx::query("UPDATE agent_profiles SET content_hash = ?1 WHERE id = ?2 AND project_id IS NULL")
+            .bind(content_hash)
+            .bind(id.as_str())
+            .execute(self.pool())
+            .await?;
+        Ok(())
     }
 
     /// Upserts a global agent row built from a validated definition file with `content_hash`.
@@ -1137,7 +1119,7 @@ impl WorkspaceDb {
         &self,
         profile: &AgentProfile,
     ) -> Result<AgentProfile, ProjectsDbError> {
-        let _ = insert_agent_in_pool(self.pool(), profile, false, None).await?;
+        insert_agent_in_pool(self.pool(), profile, None).await?;
         Ok(profile.clone())
     }
 
@@ -1325,9 +1307,9 @@ mod tests {
         );
 
         let global_dev = sample_agent("Backend Dev", None, 2_000)?;
-        db.create_agent(&global_dev).await?;
+        db.create_agent_with_hash(&global_dev, "hash_1").await?;
         assert!(matches!(
-            db.create_agent(&sample_agent("backend dev", None, 2_100)?)
+            db.create_agent_with_hash(&sample_agent("backend dev", None, 2_100)?, "hash_2")
                 .await,
             Err(ProjectsDbError::DuplicateAgentName)
         ));

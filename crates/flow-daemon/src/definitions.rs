@@ -204,7 +204,7 @@ pub fn content_hash(raw: &str) -> String {
     blake3::hash(raw.as_bytes()).to_hex().to_string()
 }
 
-fn json_stem(file_name: &str) -> Option<&str> {
+pub(crate) fn json_stem(file_name: &str) -> Option<&str> {
     if file_name.starts_with('.') {
         return None;
     }
@@ -216,45 +216,55 @@ fn json_stem(file_name: &str) -> Option<&str> {
 }
 
 /// Collects candidate `(label, raw_json)` definition sources keyed by `.json` filename stem,
-/// overlaying user files in `user_dir` over `shipped` entries so user files win by `id`.
-/// An unreadable user file logs one warning and inserts `None` so callers keep any prior row.
+/// overlaying user files in `user_dir` over `shipped` entries so user files win by `id`, alongside
+/// `can_prune` (`false` when enumerating `user_dir` fails with anything other than `NotFound`).
 #[must_use]
 pub fn collect_definition_sources(
     shipped: Vec<(String, String)>,
     user_dir: Option<&Path>,
-) -> BTreeMap<String, Option<(String, String)>> {
-    let mut by_stem: BTreeMap<String, Option<(String, String)>> = BTreeMap::new();
-    for (file_name, raw_json) in shipped {
-        if let Some(stem) = json_stem(&file_name) {
-            by_stem.insert(stem.to_owned(), Some((file_name, raw_json)));
+) -> (BTreeMap<String, Option<(String, String)>>, bool) {
+    let mut entries: BTreeMap<String, Option<(String, String)>> = BTreeMap::new();
+    for (name, raw) in shipped {
+        if let Some(stem) = json_stem(&name).map(str::to_owned) {
+            entries.insert(stem, Some((name, raw)));
         }
     }
-    if let Some(dir) = user_dir
-        && let Ok(entries) = std::fs::read_dir(dir)
-    {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let name = entry.file_name();
-            let name_str = name.to_string_lossy();
-            let Some(stem) = json_stem(&name_str) else {
-                continue;
-            };
-            if !path.is_file() {
-                continue;
+    let mut can_prune = true;
+    if let Some(dir) = user_dir {
+        match std::fs::read_dir(dir) {
+            Ok(read_dir) => {
+                for entry_res in read_dir {
+                    let Ok(entry) = entry_res else {
+                        if can_prune {
+                            tracing::warn!(dir = %dir.display(), "failed to read user definition entry; skipping prune");
+                            can_prune = false;
+                        }
+                        continue;
+                    };
+                    let path = entry.path();
+                    let name = entry.file_name();
+                    let name_str = name.to_string_lossy();
+                    let Some(stem) = json_stem(&name_str).filter(|_| path.is_file()) else {
+                        continue;
+                    };
+                    let val = match std::fs::read_to_string(&path) {
+                        Ok(contents) => Some((path.display().to_string(), contents)),
+                        Err(err) => {
+                            tracing::warn!(path = %path.display(), error = %err, "failed to read definition json file");
+                            None
+                        }
+                    };
+                    entries.insert(stem.to_owned(), val);
+                }
             }
-            let stem_owned = stem.to_owned();
-            match std::fs::read_to_string(&path) {
-                Ok(contents) => {
-                    by_stem.insert(stem_owned, Some((path.display().to_string(), contents)));
-                }
-                Err(err) => {
-                    tracing::warn!(path = %path.display(), error = %err, "failed to read definition json file");
-                    by_stem.insert(stem_owned, None);
-                }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                tracing::warn!(dir = %dir.display(), error = %err, "failed to read user definition directory; skipping prune");
+                can_prune = false;
             }
         }
     }
-    by_stem
+    (entries, can_prune)
 }
 
 fn validate_json_def_entry<T: DeserializeOwned, U>(

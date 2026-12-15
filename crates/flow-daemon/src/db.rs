@@ -237,16 +237,11 @@ impl DaemonDb {
         Ok(out)
     }
 
-    /// Inserts or updates a validated [`FlowGraph`] and returns its updated [`FlowSummary`].
-    pub async fn upsert_flow(&self, graph: &FlowGraph) -> Result<FlowSummary, DaemonError> {
-        self.upsert_flow_with_hash(graph, None).await
-    }
-
     /// Inserts or updates a validated [`FlowGraph`] alongside its source file `content_hash`.
     pub async fn upsert_flow_with_hash(
         &self,
         graph: &FlowGraph,
-        content_hash: Option<&str>,
+        content_hash: &str,
     ) -> Result<FlowSummary, DaemonError> {
         let graph_json = serde_json::to_string(graph)?;
         let node_count = usize_to_u32(graph.nodes.len());
@@ -285,6 +280,20 @@ impl DaemonDb {
             edge_count,
             updated_at_ms,
         })
+    }
+
+    /// Stamps `content_hash` on an existing flow row without altering `graph_json` or timestamps.
+    pub async fn set_flow_content_hash(
+        &self,
+        flow_id: &FlowId,
+        content_hash: &str,
+    ) -> Result<(), DaemonError> {
+        sqlx::query("UPDATE flows SET content_hash = ?1 WHERE id = ?2")
+            .bind(content_hash)
+            .bind(flow_id.as_str())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     /// Deletes a persisted flow by [`FlowId`], returning `true` if a row was removed.
@@ -1092,7 +1101,7 @@ mod tests {
             ui_meta: None,
         };
 
-        let summary = db.upsert_flow(&graph).await?;
+        let summary = db.upsert_flow_with_hash(&graph, "hash_v1").await?;
         assert_eq!(summary.node_count, 1);
         assert_eq!(db.list_flows().await?.len(), 1);
         assert_eq!(db.get_flow(&graph.id).await?, Some(graph.clone()));

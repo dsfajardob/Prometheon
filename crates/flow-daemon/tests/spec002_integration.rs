@@ -1248,7 +1248,7 @@ async fn ac4_agent_validation_uninstalled_cli_uniqueness_effort_and_path_travers
         "expected invalid_relative_path, got {trav_err:?}"
     );
 
-    // 5. Case-insensitive name uniqueness ("Architect" vs "architect") -> 409 on name
+    // 5. Case-insensitive name uniqueness ("System Architect" vs "system architect") -> 409 on name
     let (arch_status, architect): (StatusCode, AgentProfile) = send_json(
         &daemon,
         Method::POST,
@@ -1256,7 +1256,7 @@ async fn ac4_agent_validation_uninstalled_cli_uniqueness_effort_and_path_travers
         Some(serde_json::to_value(
             AgentDraft {
                 project_id: None,
-                name: " Architect ",
+                name: " System Architect ",
                 role: " Principal Architect ",
                 provider: "ClaudeCode",
                 model: "claude-opus-4-6",
@@ -1272,7 +1272,7 @@ async fn ac4_agent_validation_uninstalled_cli_uniqueness_effort_and_path_travers
     )
     .await?;
     assert_eq!(arch_status, StatusCode::CREATED);
-    assert_eq!(architect.name, "Architect");
+    assert_eq!(architect.name, "System Architect");
     assert_eq!(architect.role, "Principal Architect");
 
     let (dup_status, dup_err): (StatusCode, ApiErrorEnvelope) = send_json(
@@ -1282,7 +1282,7 @@ async fn ac4_agent_validation_uninstalled_cli_uniqueness_effort_and_path_travers
         Some(serde_json::to_value(
             AgentDraft {
                 project_id: None,
-                name: "architect",
+                name: "system architect",
                 role: "Duplicate Role",
                 provider: "ClaudeCode",
                 model: "claude-opus-4-6",
@@ -1307,13 +1307,13 @@ async fn ac4_agent_validation_uninstalled_cli_uniqueness_effort_and_path_travers
         "expected duplicate_name on name, got {dup_err:?}"
     );
 
-    // PUT renaming custom_agent to collide with "Architect" returns 409 on name
+    // PUT renaming custom_agent to collide with "System Architect" returns 409 on name
     let (upd_dup_status, upd_dup_err): (StatusCode, ApiErrorEnvelope) = send_json(
         &daemon,
         Method::PUT,
         &format!("/api/agents/{}", custom_agent.id),
         Some(serde_json::to_value(UpdateAgentProfileRequest {
-            name: "ARCHITECT".to_owned(),
+            name: "SYSTEM ARCHITECT".to_owned(),
             role: "Researcher".to_owned(),
             avatar_cas_hash: None,
             runtime: custom_agent.runtime.clone(),
@@ -1369,7 +1369,8 @@ async fn ac4_agent_validation_uninstalled_cli_uniqueness_effort_and_path_travers
 
     let (_, globals_only): (StatusCode, Vec<AgentProfile>) =
         send_json(&daemon, Method::GET, "/api/agents", None).await?;
-    assert_eq!(globals_only.len(), 2);
+    assert!(globals_only.iter().any(|a| a.id == custom_agent.id));
+    assert!(globals_only.iter().any(|a| a.id == architect.id));
     assert!(!globals_only.iter().any(|a| a.id == proj_agent.id));
 
     let (_, with_project): (StatusCode, Vec<AgentProfile>) = send_json(
@@ -1379,7 +1380,7 @@ async fn ac4_agent_validation_uninstalled_cli_uniqueness_effort_and_path_travers
         None,
     )
     .await?;
-    assert_eq!(with_project.len(), 3);
+    assert_eq!(with_project.len(), globals_only.len() + 1);
     assert!(with_project.iter().any(|a| a.id == proj_agent.id));
 
     daemon.shutdown().await;
@@ -2169,7 +2170,7 @@ async fn project_run_of_tpl_code_qa_loop_delivers_brief_to_qa_step_without_unren
         Some(serde_json::to_value(
             AgentDraft {
                 project_id: None,
-                name: "Architect",
+                name: "Loop Architect",
                 role: "Architect",
                 provider: "ClaudeCode",
                 model: "claude-sonnet-4-6",
@@ -2191,7 +2192,7 @@ async fn project_run_of_tpl_code_qa_loop_delivers_brief_to_qa_step_without_unren
         Some(serde_json::to_value(
             AgentDraft {
                 project_id: None,
-                name: "Backend Dev",
+                name: "Loop Backend Dev",
                 role: "Backend Engineer",
                 provider: "ClaudeCode",
                 model: "claude-sonnet-4-6",
@@ -2213,7 +2214,7 @@ async fn project_run_of_tpl_code_qa_loop_delivers_brief_to_qa_step_without_unren
         Some(serde_json::to_value(
             AgentDraft {
                 project_id: None,
-                name: "QA",
+                name: "Loop QA",
                 role: "Quality Assurance",
                 provider: "Codex",
                 model: "gpt-5.4",

@@ -1343,7 +1343,7 @@ async fn update_agent(
         budgets: req.budgets,
         ui_meta: req.ui_meta.or(existing.ui_meta),
         created_at_utc_ms: existing.created_at_utc_ms,
-        updated_at_utc_ms: now_utc_ms(),
+        updated_at_utc_ms: now_utc_ms().max(existing.created_at_utc_ms.saturating_add(1)),
     };
 
     let saved = match store_opt {

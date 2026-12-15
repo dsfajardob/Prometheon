@@ -212,11 +212,23 @@ async fn start_test_daemon_with_origins(
         detector,
     )
     .await?;
-    daemon
+    if daemon
         .state()
         .db
-        .insert_seeded_agent(&fake_agent_profile())
-        .await?;
+        .get_agent(&AgentId::new(FAKE_AGENT_ID))
+        .await?
+        .is_none()
+    {
+        let _ = flow_daemon::agent_configs::persist_global_agent_profile_file_first(
+            &daemon.state().db,
+            data_dir,
+            &fake_agent_profile(),
+            daemon.state().harness_registry.as_ref(),
+            false,
+        )
+        .await
+        .map_err(|err| format!("failed to seed fake hermes agent: {err:?}"))?;
+    }
     Ok(daemon)
 }
 
@@ -4375,9 +4387,12 @@ async fn orphaned_run_marked_failed_with_terminal_event_on_first_write_open() ->
 async fn secrets_and_unsafe_cli_ids_refused_at_every_write_and_load_point() -> TestResult {
     use flow_contracts::{ApiErrorEnvelope, CreateProjectRequest, EffortId, Project};
     use flow_daemon::{
-        agent_configs::{agent_config_path, agent_profile_from_config_file, sync_agent_config_file_on_disk, sync_disk_agents_into_db},
+        agent_configs::{
+            agent_config_path, agent_profile_from_config_file,
+            persist_global_agent_profile_file_first, seed_preconfigured_agents,
+        },
         definitions::load_harness_definitions,
-        flow_configs::{flow_config_path, sync_flow_config_file_on_disk},
+        flow_configs::{flow_config_path, persist_flow_file_first},
     };
     use serde_json::json;
 
@@ -4483,11 +4498,11 @@ async fn secrets_and_unsafe_cli_ids_refused_at_every_write_and_load_point() -> T
     if let AgentRuntimeConfig::CliHarness { ref mut main_prompt, .. } = bad_prof.runtime {
         *main_prompt = format!("direct {secret}");
     }
-    assert!(sync_agent_config_file_on_disk(&data_dir, &bad_prof, daemon.state().harness_registry.as_ref()).await.is_err());
+    assert!(persist_global_agent_profile_file_first(&daemon.state().db, &data_dir, &bad_prof, daemon.state().harness_registry.as_ref(), false).await.is_err());
     assert!(!agent_config_path(&data_dir, &bad_prof.id).exists());
     let mut bad_flow = flow_with_override("flw_direct_sec", AgentOverride::default());
     bad_flow.description = format!("desc {secret}");
-    assert!(sync_flow_config_file_on_disk(&data_dir, &bad_flow).await.is_err());
+    assert!(persist_flow_file_first(&daemon.state().db, &data_dir, &bad_flow).await.is_err());
     assert!(!flow_config_path(&data_dir, &bad_flow.id).exists());
 
     // 5. Disk agent & harness definition files with unsafe model/effort IDs are skipped on load.
@@ -4504,7 +4519,7 @@ async fn secrets_and_unsafe_cli_ids_refused_at_every_write_and_load_point() -> T
     assert!(cfg_err.contains("model"), "{cfg_err}");
     tokio::fs::create_dir_all(data_dir.join("agents")).await?;
     tokio::fs::write(data_dir.join("agents/agt_bad_flag_file.json"), serde_json::to_string(&bad_agent_json)?).await?;
-    sync_disk_agents_into_db(&daemon.state().db, &data_dir, daemon.state().harness_registry.as_ref()).await?;
+    seed_preconfigured_agents(&daemon.state().db, &data_dir, daemon.state().harness_registry.as_ref()).await?;
     assert!(daemon.state().db.get_agent(&AgentId::new("agt_bad_flag_file")).await?.is_none());
 
     tokio::fs::create_dir_all(data_dir.join("harnesses")).await?;

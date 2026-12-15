@@ -123,6 +123,8 @@ pub(crate) async fn write_flow_config_file(
     graph: &FlowGraph,
 ) -> Result<String, DaemonError> {
     let _ = validate_safe_flow_id(&graph.id).map_err(map_safe_id_err)?;
+    ensure_no_secret(graph)?;
+    ensure_flow_graph_cli_ids(graph)?;
     let config = TurnRoundFlowEngine.extract_config_file(graph, false)?;
     let body = format!("{}\n", serde_json::to_string_pretty(&config)?);
     let hash = content_hash(&body);
@@ -132,7 +134,7 @@ pub(crate) async fn write_flow_config_file(
 
 /// Writes `{data_dir}/flows/{flow_id}.json` first and then upserts the SQLite index row,
 /// rolling back the file if the database write fails.
-pub(crate) async fn persist_flow_file_first(
+pub async fn persist_flow_file_first(
     db: &DaemonDb,
     data_dir: &Path,
     graph: &FlowGraph,
@@ -140,19 +142,10 @@ pub(crate) async fn persist_flow_file_first(
     let path = flow_config_path(data_dir, &graph.id);
     let previous = tokio::fs::read_to_string(&path).await.ok();
     let hash = write_flow_config_file(data_dir, graph).await?;
-    if let Err(err) = db.upsert_flow_with_hash(graph, Some(&hash)).await {
+    if let Err(err) = db.upsert_flow_with_hash(graph, &hash).await {
         rollback_file(&path, previous.as_deref()).await;
         return Err(err);
     }
-    Ok(())
-}
-
-/// Extracts a declarative [`FlowConfigFile`] using [`TurnRoundFlowEngine`] and writes
-/// `{data_dir}/flows/{flow_id}.json` atomically.
-pub async fn sync_flow_config_file_on_disk(data_dir: &Path, graph: &FlowGraph) -> Result<(), DaemonError> {
-    ensure_no_secret(graph)?;
-    ensure_flow_graph_cli_ids(graph)?;
-    let _ = write_flow_config_file(data_dir, graph).await?;
     Ok(())
 }
 
@@ -244,6 +237,12 @@ fn format_seeded_marker(seeded: &HashMap<String, Option<String>>) -> String {
 /// definitions root / build-time embedded fallback). Records `(flow_id, seeded_hash)` in `.seeded`
 /// so user-deleted or user-edited templates win, while updated or newly added shipped templates in
 /// `definitions/flows/` take effect automatically at the next start.
+///
+/// Known limit of installs from before `seeded-v3` (where `.seeded` entries had no hash): an older
+/// seeded copy on disk that differs from the current shipped version cannot be distinguished from a
+/// user edit once `.layout-v5` is present, so that copy is kept. Deleting only the `.json` copy
+/// keeps it deleted (because its id remains in `.seeded`); removing both the `.json` copy and its
+/// entry in `.seeded` (or `.seeded` itself) restores the shipped template at the next start.
 pub async fn ensure_flow_templates_seeded_from(
     data_dir: &Path,
     custom_definitions_root: Option<&Path>,
@@ -614,21 +613,49 @@ fn json_flow_id(val: &serde_json::Value) -> &str {
 
 /// Rebuilds the SQLite `flows` index from `{data_dir}/flows/*.json` on startup: upserts rows whose
 /// file content hash changed, skips invalid files with one warning (keeping any previous row), and
-/// deletes rows whose file was removed.
+/// deletes rows whose `content_hash` is non-null when their file was removed (skipping prune when
+/// `{data_dir}/flows` cannot be read).
+///
+/// Pre-upgrade rows (`content_hash IS NULL`) follow D-060 ("the row wins once"): never pruned and
+/// never rebuilt from disk, exported once to `{data_dir}/flows/{id}.json` and hash-stamped.
+///
+/// Known limit when a flow row is rebuilt from an edited file: because [`FlowConfigFile`] does not
+/// hold custom node port specs or the active round yet, custom port specs reset to their defaults
+/// and `active_round_id` is set to the last round.
 pub async fn sync_disk_flows_into_db(db: &DaemonDb, data_dir: &Path) -> Result<(), DaemonError> {
-    let sources = collect_definition_sources(Vec::new(), Some(&data_dir.join(FLOWS_SUBDIR)));
     let existing = db.list_flow_hashes().await?;
+    let (sources, can_prune) = collect_definition_sources(Vec::new(), Some(&data_dir.join(FLOWS_SUBDIR)));
 
-    for id in existing.keys() {
-        if !sources.contains_key(id) {
-            let _ = db.delete_flow(&FlowId::new(id.clone())).await?;
+    if can_prune {
+        for (id, hash_opt) in &existing {
+            if hash_opt.is_some() && !sources.contains_key(id) {
+                let _ = db.delete_flow(&FlowId::new(id.clone())).await?;
+            }
+        }
+    }
+
+    let mut skip_rebuild: HashSet<String> = HashSet::new();
+    for (id, hash_opt) in &existing {
+        if hash_opt.is_none() {
+            skip_rebuild.insert(id.clone());
+            if !can_prune {
+                continue;
+            }
+            let flow_id = FlowId::new(id.clone());
+            if let Some(graph) = db.get_flow(&flow_id).await? {
+                match write_flow_config_file(data_dir, &graph).await {
+                    Ok(hash) => db.set_flow_content_hash(&flow_id, &hash).await?,
+                    Err(err) => tracing::warn!(flow_id = %flow_id, error = %err, "leaving legacy flow row unexported"),
+                }
+            }
         }
     }
 
     for (stem, source_opt) in sources {
-        let Some((label, raw_json)) = source_opt else {
+        if skip_rebuild.contains(&stem) {
             continue;
-        };
+        }
+        let Some((label, raw_json)) = source_opt else { continue };
         let hash = content_hash(&raw_json);
         if existing.get(&stem).and_then(Option::as_deref) == Some(hash.as_str()) {
             continue;
@@ -638,11 +665,9 @@ pub async fn sync_disk_flows_into_db(db: &DaemonDb, data_dir: &Path) -> Result<(
             &label,
             &raw_json,
             json_flow_id,
-            |raw_val: serde_json::Value| {
-                parse_valid_flow_config_value(raw_val, Some(false)).map(|(_, graph)| graph)
-            },
+            |raw_val: serde_json::Value| parse_valid_flow_config_value(raw_val, Some(false)).map(|(_, g)| g),
         ) {
-            let _ = db.upsert_flow_with_hash(&graph, Some(&hash)).await?;
+            let _ = db.upsert_flow_with_hash(&graph, &hash).await?;
         }
     }
 

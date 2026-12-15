@@ -417,8 +417,11 @@ async fn agent_ui_metadata_round_trips_through_create_list_get_and_update() -> T
     let (list_status, listed): (_, Vec<AgentProfile>) =
         send_json(&daemon, Method::GET, "/api/agents", None).await?;
     assert_eq!(list_status, StatusCode::OK);
-    assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0].ui_meta, Some(initial_meta.clone()));
+    let found_in_list = listed
+        .iter()
+        .find(|a| a.id == created.id)
+        .ok_or("created agent missing from list")?;
+    assert_eq!(found_in_list.ui_meta, Some(initial_meta.clone()));
 
     let updated_meta = AgentUiMetadata {
         category: AgentCategory::Qa,
@@ -472,7 +475,7 @@ async fn agent_ui_metadata_round_trips_through_create_list_get_and_update() -> T
     let db_updated = daemon
         .state()
         .db
-        .update_agent(&cleared)
+        .update_agent_with_hash(&cleared, "hash_cleared")
         .await?
         .ok_or("agent should exist")?;
     assert_eq!(db_updated.ui_meta, None);
