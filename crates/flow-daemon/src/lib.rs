@@ -20,6 +20,7 @@ pub mod projects_db;
 pub mod projects_routes;
 pub mod routes;
 pub mod run_manager;
+pub mod secret_scan;
 pub mod sessions_db;
 pub mod sessions_routes;
 pub mod workspace_stores;

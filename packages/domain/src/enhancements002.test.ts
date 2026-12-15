@@ -230,12 +230,12 @@ describe('A. Declarative file-based definition loaders, validation & import/expo
         ...JSON.parse(customAgentJson),
         schema_version: 2,
         harness_class: 'ClaudeCodeHarness',
-        system_prompt: 'Use sk-ant-secret123',
+        system_prompt: 'Use sk-ant-a1a1a1a1a1a1a1a1a1a1',
       }),
     );
     expect(badAgent.ok).toBe(false);
     if (!badAgent.ok) {
-      expect(badAgent.errors[0]).toContain('sk-ant-');
+      expect(badAgent.errors[0]).toContain('sk-*');
     }
 
     const mismatchHarness = parseAndValidateAgentConfigJson(
@@ -376,7 +376,7 @@ describe('A. Declarative file-based definition loaders, validation & import/expo
     }
 
     const sessionWithSecret = parseAndValidateSessionTemplateJson(
-      customSessionJson.replace('Brief', 'OPENAI_API_KEY=123'),
+      customSessionJson.replace('Brief', 'OPENAI_API_KEY=a1a1a1a1a1a1a1a1'),
     );
     expect(sessionWithSecret.ok).toBe(false);
   });
@@ -412,7 +412,7 @@ describe('A. Declarative file-based definition loaders, validation & import/expo
     const genericSkAgent = parseAndValidateAgentConfigJson(
       JSON.stringify({
         ...validAgentTemplate,
-        system_prompt: 'Embedded key sk-live-abcdefgh1234 should be rejected',
+        system_prompt: 'Embedded key sk-live-a1a1a1a1a1a1a1a1a1a1 should be rejected',
       }),
     );
     expect(genericSkAgent.ok).toBe(false);
@@ -427,10 +427,10 @@ describe('A. Declarative file-based definition loaders, validation & import/expo
       ['OPENAI_API_KEY=', false],
       ['{"OPENAI_API_KEY":""}', false],
       ['{"prompt":"OPENAI_API_KEY=","name":"ok"}', false],
-      ['OPENAI_API_KEY=sk-12345678', true],
-      ['ANTHROPIC_API_KEY: secret-value', true],
-      ['{"GEMINI_API_KEY":"secret-value"}', true],
-      ['sk-abcdefgh1234', true],
+      ['OPENAI_API_KEY=a1a1a1a1a1a1a1a1', true],
+      ['ANTHROPIC_API_KEY: a1a1a1a1a1a1a1a1', true],
+      ['{"GEMINI_API_KEY":"a1a1a1a1a1a1a1a1"}', true],
+      ['sk-a1a1a1a1a1a1a1a1a1a1', true],
     ];
     for (const [sample, refused] of secretCases) {
       expect(findSecretPatternMatches(sample).length > 0, sample).toBe(refused);
@@ -543,7 +543,7 @@ describe('A. Declarative file-based definition loaders, validation & import/expo
     const secretFlow = parseAndValidateFlowConfigJson(
       JSON.stringify({
         ...baseFlowConfig,
-        description: 'Contains sk-live-abcdefgh1234',
+        description: 'Contains sk-live-a1a1a1a1a1a1a1a1a1a1',
       }),
     );
     expect(secretFlow.ok).toBe(false);

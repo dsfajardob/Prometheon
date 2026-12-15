@@ -452,7 +452,7 @@ describe('AgentsTab Declarative Agent JSON Import & Export', () => {
     expect(secretBanner.textContent).toContain(
       'must not contain credentials or API key patterns',
     );
-    expect(secretBanner.textContent).toContain('sk-ant-');
+    expect(secretBanner.textContent).toContain('sk-*');
 
     // 4. Unsafe agent_id
     const badId = makeSprintPlannerConfig({
