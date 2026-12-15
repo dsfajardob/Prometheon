@@ -17,7 +17,9 @@ use crate::{
 
 /// Where a setting can be changed, from the least to the most specific. A more specific layer
 /// wins.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum OverrideLayer {
     Agent,
@@ -36,7 +38,9 @@ pub enum ContextMode {
 }
 
 /// The settings of an agent that a layer may change.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentSetting {
     Model,
@@ -123,9 +127,9 @@ pub struct DisabledNodeRef {
     pub node_id: NodeId,
 }
 
-/// `{FLOW_DATA_DIR}/projects/<project_id>/settings.json`: what a project changes about the
-/// agents and flows it uses, and its own defaults. Every field is optional; a missing file
-/// means no changes.
+/// `<workspace>/.prometheon/settings.json` (`WorkspacePaths::settings_file`): what a project
+/// changes about the agents and flows it uses, and its own defaults. Every field is optional;
+/// a missing file means no changes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct ProjectSettingsFile {
     pub schema_version: u32,

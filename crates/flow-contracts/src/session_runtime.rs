@@ -13,9 +13,10 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::{
-    AgentId, AssetHandle, AttentionKind, BoardColumn, CardId, FlowId, FlowValue, HarnessId,
-    NodeId, OutputContract, OutputKind, QuotaStatus, RunEvent, RunId, RunStatus, SessionId,
-    SessionStatus, StructuredCardDraft, TokenUsage, TurnId, TurnStatus,
+    AgentId, AssetHandle, AttentionKind, Blake3Hash, BoardColumn, CardId, FlowId, FlowSettings,
+    FlowValue, HarnessId, MergeOutcome, NodeId, OutputContract, OutputKind, ProjectId, QuotaStatus,
+    RunEvent, RunId, RunStatus, SessionId, SessionStatus, StructuredCardDraft, TokenUsage, TurnId,
+    TurnStatus,
 };
 
 macro_rules! impl_runtime_id {
@@ -222,10 +223,20 @@ pub struct OutputCheckContext {
     pub evidence: OutputEvidence,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+/// What a check found. The output passes when no finding is an error.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct OutputCheckResult {
-    pub passed: bool,
     pub findings: Vec<OutputFinding>,
+}
+
+impl OutputCheckResult {
+    #[must_use]
+    pub fn passed(&self) -> bool {
+        !self
+            .findings
+            .iter()
+            .any(|finding| finding.severity == FindingSeverity::Error)
+    }
 }
 
 /// How a delivery into the user's branch ended.
@@ -248,11 +259,30 @@ pub enum DeliveryOutcome {
 
 /// Something that happened in a session. Past tense, never a request. The session it belongs
 /// to and its sequence number are on the [`StoredEvent`] that carries it.
+///
+/// The log alone must be enough to rebuild a session, so an event carries the facts it
+/// establishes and never points at something that can change later. Rounds count from 1.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SessionEvent {
     SessionStarted {
         flow_id: FlowId,
+        /// The flow definition as it was when the session started, kept among the
+        /// workspace's assets. The session runs this copy, so editing the flow later does not
+        /// change it.
+        flow_hash: Blake3Hash,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project_id: Option<ProjectId>,
+        /// The settings in force: the flow's, with the project's and the session's changes.
+        /// Every field is filled in, so a replay never depends on a default that code may
+        /// change later.
+        settings: FlowSettings,
+    },
+    /// The user changed how the session runs (for example which gates resolve by themselves).
+    /// `settings` replaces the earlier ones in full and has every field filled in.
+    SettingsChanged {
+        settings: FlowSettings,
+        by: Actor,
     },
     SessionPaused {
         reason: PauseReason,
@@ -321,7 +351,9 @@ pub enum SessionEvent {
     CardCreated {
         card_id: CardId,
         turn_id: TurnId,
+        /// The code the card was given (`C-7`).
         code: String,
+        draft: StructuredCardDraft,
     },
     CardMoved {
         card_id: CardId,
@@ -339,6 +371,11 @@ pub enum SessionEvent {
         run_id: RunId,
         status: RunStatus,
     },
+    /// A card's work was merged into the session branch, or could not be.
+    CardMerged {
+        card_id: CardId,
+        outcome: MergeOutcome,
+    },
     QuestionAsked {
         question_id: QuestionId,
         from: Actor,
@@ -348,6 +385,12 @@ pub enum SessionEvent {
         choices: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         turn_id: Option<TurnId>,
+    },
+    /// The question was handed to someone other than whom it was asked of (the flow lets an
+    /// agent answer for the user).
+    QuestionRouted {
+        question_id: QuestionId,
+        to: QuestionTarget,
     },
     QuestionAnswered {
         question_id: QuestionId,
@@ -373,7 +416,8 @@ pub enum SessionEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         turn_id: Option<TurnId>,
     },
-    /// Tokens one agent invocation spent, as its harness reported them.
+    /// Tokens one agent invocation spent in total, recorded once when it ends. This is the
+    /// figure usage views add up; `RunEvent::NodeTelemetry` is live progress and is not added.
     UsageRecorded {
         run_id: RunId,
         node_id: NodeId,
@@ -388,11 +432,16 @@ pub enum SessionEvent {
 
 /// What the session engine wants done next. The engine only decides; the driver
 /// ([`crate::SessionCommandRunner`]) does it, and what it did comes back as events.
+///
+/// A command that creates something carries its id. The engine derives that id from what it
+/// already knows (step, round, kind), so deciding twice names the same thing and the driver
+/// can tell a repeat from a new request.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SessionCommand {
     /// Open the turn of this step and run the step's part of the flow graph.
     StartStepRun {
+        turn_id: TurnId,
         step_id: StepId,
         round: u32,
     },
@@ -406,6 +455,7 @@ pub enum SessionCommand {
         node_id: NodeId,
     },
     OpenGate {
+        gate_id: GateId,
         kind: GateKind,
         prompt: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -432,6 +482,7 @@ pub enum SessionCommand {
     },
     /// Put the session branch's work into the user's branch of this linked folder.
     Deliver {
+        delivery_id: DeliveryId,
         folder_id: String,
     },
     /// Hand a question to whoever must answer it.
@@ -464,18 +515,62 @@ pub enum EventPayload {
     Session(SessionEvent),
 }
 
-/// An event about to be stored. The store gives it its sequence number and time.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+/// An event about to be stored. The store gives it its sequence number and time. Built only
+/// through [`NewEvent::session`] and [`NewEvent::run`], so a session event always names its
+/// session.
+#[derive(Clone, Debug, PartialEq)]
 pub struct NewEvent {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_id: Option<SessionId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub run_id: Option<RunId>,
-    pub payload: EventPayload,
+    session_id: Option<SessionId>,
+    run_id: Option<RunId>,
+    payload: EventPayload,
 }
 
-/// An event as stored and as sent to clients. `seq` grows by one per data directory, so a
-/// client that remembers the last `seq` it saw can ask for exactly what it missed.
+impl NewEvent {
+    /// `run_id` is the run the event is about, when it is about one.
+    #[must_use]
+    pub fn session(session_id: SessionId, run_id: Option<RunId>, event: SessionEvent) -> Self {
+        Self {
+            session_id: Some(session_id),
+            run_id,
+            payload: EventPayload::Session(event),
+        }
+    }
+
+    /// `session_id` is the session the run belongs to, when it belongs to one.
+    #[must_use]
+    pub fn run(run_id: RunId, session_id: Option<SessionId>, event: RunEvent) -> Self {
+        Self {
+            session_id,
+            run_id: Some(run_id),
+            payload: EventPayload::Run(event),
+        }
+    }
+
+    #[must_use]
+    pub fn session_id(&self) -> Option<&SessionId> {
+        self.session_id.as_ref()
+    }
+
+    #[must_use]
+    pub fn run_id(&self) -> Option<&RunId> {
+        self.run_id.as_ref()
+    }
+
+    #[must_use]
+    pub fn payload(&self) -> &EventPayload {
+        &self.payload
+    }
+
+    #[must_use]
+    pub fn into_payload(self) -> EventPayload {
+        self.payload
+    }
+}
+
+/// An event as stored and as sent to clients. `seq` grows by one per workspace store, so a
+/// client that remembers the last `seq` it saw there can ask for exactly what it missed.
+/// `session_id` and `run_id` are what the log is filtered by; a run event repeats its run id
+/// inside the payload.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 pub struct StoredEvent {
     #[specta(type = specta_typescript::Number)]

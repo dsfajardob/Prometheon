@@ -35,6 +35,17 @@ export type AgentConfigFile = {
 	budgets: InvocationBudgets,
 	icon_glyph?: string | null,
 	icon_color?: string | null,
+	/**  Whether the agent picks up its earlier conversation or starts clean. Fresh when missing. */
+	context_mode?: ContextMode | null,
+	/**
+	 *  Names of environment variables the agent's process may see. Names only: the values
+	 *  come from the user's own environment when the run starts and are never stored.
+	 */
+	env_names?: string[] | null,
+	/**  Extra arguments for the agent's CLI, appended as they are. */
+	extra_args?: string[] | null,
+	/**  Position in lists. Files without it follow, ordered by id. */
+	sort_index?: number | null,
 };
 
 export type AgentConfigFileDocument = {
@@ -65,12 +76,32 @@ export type AgentInvocation = {
 	/**  Other folders the agent may read or change, for projects with several linked folders. */
 	extra_dirs: string[],
 	/**
-	 *  Per-run MCP config written by the agent tool transport. Only set for harnesses whose
-	 *  capabilities say `mcp`.
+	 *  MCP servers to give the CLI for this run. Empty unless the harness's capabilities say
+	 *  `mcp`. The harness class turns them into its CLI's own flags or config file.
 	 */
-	mcp_config_path?: string | null,
+	mcp_servers: McpServerSpec[],
+	/**  A folder that exists only for this run. Files the command line needs go here. */
+	scratch_dir: string,
 	/**  Extra CLI arguments from the agent definition, appended as they are. */
 	extra_args: string[],
+};
+
+/**  One layer's changes to an agent. A field left out is inherited from the layer below. */
+export type AgentOverride = {
+	model?: string | null,
+	effort?: EffortLevel | null,
+	system_prompt?: string | null,
+	main_prompt?: string | null,
+	tools?: ToolPermissions | null,
+	budgets?: InvocationBudgets | null,
+	fallback_models?: string[] | null,
+	context_mode?: ContextMode | null,
+	/**
+	 *  Names of environment variables the agent's process may see. Names only: the values
+	 *  come from the user's own environment when the run starts and are never stored.
+	 */
+	env_names?: string[] | null,
+	extra_args?: string[] | null,
 };
 
 export type AgentProfile = {
@@ -91,6 +122,9 @@ export type AgentRuntimeConfig = { runtime_kind: "cli_harness"; provider: CliPro
 /**  Reserved for SPEC-003+ (`uv run` Python custom agents; hidden in SPEC-002 form) */
 { runtime_kind: "custom_program"; source_path: string; approved_hash?: string | null; recognized_framework?: string | null; enabled: boolean };
 
+/**  The settings of an agent that a layer may change. */
+export type AgentSetting = "model" | "effort" | "system_prompt" | "main_prompt" | "tools" | "budgets" | "fallback_models" | "context_mode" | "env_names" | "extra_args";
+
 /**  One call an agent makes. */
 export type AgentToolCall = 
 /**  Consult another agent of the flow and wait for its answer. */
@@ -104,7 +138,12 @@ export type AgentToolCall =
 /**  Read a value the flow keeps between rounds. */
 { tool: "state_get"; key: string } | { tool: "state_set"; key: string; value: Value } | 
 /**  Read a context file pinned to the flow or project. */
-{ tool: "open_context"; name: string };
+{ tool: "open_context"; name: string } | 
+/**
+ *  Ask again for the answer to a question that was still pending. Allowed whenever
+ *  `AskUser` or `AskAgent` is, and only for a question the same run asked.
+ */
+{ tool: "get_answer"; question_id: QuestionId };
 
 /**
  *  The tools the app offers to agents. Which of them a step's agents get is declared in the
@@ -116,7 +155,12 @@ export type AgentToolName = "ask_agent" | "ask_user" | "submit_output" | "save_a
  *  The answer to one tool call. `Refused` is an answer too: the agent reads the reason and
  *  can act on it.
  */
-export type AgentToolResult = { result: "answer"; text: string } | { result: "accepted" } | { result: "artifact_saved"; hash: Blake3Hash } | { result: "artifact"; name: string; mime: string; text: string } | { result: "state"; 
+export type AgentToolResult = { result: "answer"; text: string } | 
+/**
+ *  The question is waiting for its answer, which can take longer than a tool call may.
+ *  The agent asks again with `AgentToolCall::GetAnswer`.
+ */
+{ result: "pending"; question_id: QuestionId } | { result: "accepted" } | { result: "artifact_saved"; hash: Blake3Hash } | { result: "artifact"; name: string; mime: string; text: string } | { result: "state"; 
 /**  `None` when the key was never set. */
 value?: Value | null } | { result: "context"; name: string; text: string } | { result: "refused"; reason: string };
 
@@ -248,6 +292,9 @@ export type ComposedSystemPrompt = {
 	rendered: string,
 };
 
+/**  Whether an agent picks up its earlier conversation or starts clean each time it runs. */
+export type ContextMode = "resume" | "fresh";
+
 /**  How an invocation relates to earlier conversations of the same harness. */
 export type ConversationMode = 
 /**  A new conversation with no memory of earlier ones. */
@@ -348,11 +395,22 @@ export type DataPredicate = ({ Equals: {
 	min: number,
 } }) & { Equals?: never; JsonPointerTruthy?: never };
 
+/**
+ *  A delivery puts the session branch's work into the user's branch. It goes through the
+ *  checkout that has the target branch open, so the user's files follow the branch, and it is
+ *  refused when that checkout has uncommitted changes.
+ */
 export type DeliverRequest = {
 	delivery_id: DeliveryId,
 	repo: string,
 	session_branch: string,
 	target_branch: string,
+	/**
+	 *  Message of the merge commit, used when the target branch has moved on since the session
+	 *  started and a plain fast-forward is not possible.
+	 */
+	message: string,
+	author_mode: CommitAuthorMode,
 };
 
 export type DeliveryId = string;
@@ -400,6 +458,12 @@ export type DiffSummary = {
 	files: DiffFileStat[],
 	insertions: number,
 	deletions: number,
+};
+
+/**  A flow node a project has switched off. */
+export type DisabledNodeRef = {
+	flow_id: FlowId,
+	node_id: NodeId,
 };
 
 export type EdgeInteraction = "OutputHandoff" | "Conversation" | "NextRound";
@@ -483,6 +547,10 @@ export type FlowAgentBindingDef = {
 	consult_agent_names?: string[] | null,
 	output_globs?: string[] | null,
 	position: NodePosition,
+	/**  What this node asks of its agent in this step, replacing the agent's own task prompt. */
+	task?: string | null,
+	/**  This node's changes to its agent (the flow-node layer of the scoped overrides). */
+	overrides?: AgentOverride | null,
 };
 
 export type FlowConfigFile = {
@@ -501,6 +569,9 @@ export type FlowConfigFile = {
 	agents: FlowAgentBindingDef[],
 	loops: FlowLoopBindingDef[],
 	connections: FlowConnectionDef[],
+	settings?: FlowSettings | null,
+	/**  Position in lists. Files without it follow, ordered by id. */
+	sort_index?: number | null,
 };
 
 export type FlowConfigFileDocument = {
@@ -623,6 +694,21 @@ export type FlowRoundDef = {
 	auto_advance: boolean,
 };
 
+/**
+ *  How a flow runs as a session. Every field is optional; a session may change them for
+ *  itself without touching the flow.
+ */
+export type FlowSettings = {
+	/**  Gates that resolve as approved without the user. */
+	auto_resolve_gates?: GateKind[] | null,
+	/**  Let an agent of the flow answer questions meant for the user. */
+	auto_answer_questions?: boolean | null,
+	/**  How many rounds the session may run before it stops and asks. */
+	max_rounds?: number | null,
+	delivery_policy?: DeliveryPolicy | null,
+	commit_author_mode?: CommitAuthorMode | null,
+};
+
 export type FlowSummary = {
 	id: FlowId,
 	name: string,
@@ -651,6 +737,12 @@ export type FlowTurnDef = {
 	output_name?: string | null,
 	output_kind?: OutputKind | null,
 	conversation_turns?: number | null,
+	/**  The decision this step waits for once its output is in. `None` means it goes on. */
+	gate?: StepGateDef | null,
+	/**  Steps whose outputs must exist before this one starts, beyond what the graph implies. */
+	requires?: StepId[] | null,
+	/**  The app tools this step's agents may call. `None` means the engine's default set. */
+	tools?: AgentToolName[] | null,
 };
 
 export type FlowValue = ({ Text: string }) & { Asset?: never; Json?: never; Workspace?: never } | ({ Json: Value }) & { Asset?: never; Text?: never; Workspace?: never } | ({ Asset: AssetHandle }) & { Json?: never; Text?: never; Workspace?: never } | ({ Workspace: GitSnapshot }) & { Asset?: never; Json?: never; Text?: never } | "Skip";
@@ -758,6 +850,8 @@ export type HarnessCommandLine = {
 	program: string,
 	args: string[],
 	env: EnvChanges,
+	/**  Files to write under the run's scratch folder before the process starts. */
+	scratch_files: ScratchFile[],
 	/**  Text piped to standard input, for CLIs that read the prompt there. `None` closes stdin. */
 	stdin?: string | null,
 };
@@ -811,6 +905,29 @@ export type HarnessCommandSpec = {
 	output_parser?: string | null,
 };
 
+/**  `definitions/harnesses/<harness_id>.json`. */
+export type HarnessDefinitionFile = {
+	schema_version: number,
+	harness_id: HarnessId,
+	/**
+	 *  The harness class that implements this CLI. The loader rejects a file that names a
+	 *  class the registry does not have.
+	 */
+	harness_class: string,
+	display_name: string,
+	binary_name: string,
+	/**  One line telling the user how to install the CLI. */
+	install_hint?: string | null,
+	/**  CLI version range the harness class was checked with, as free text (`>=2.1 <3`). */
+	checked_versions?: string | null,
+	/**  The CLI's personalized commands (`/usage`, `/status`, ...). */
+	commands: HarnessCommandSpec[],
+	models: HarnessModelDef[],
+	default_model?: string | null,
+	/**  Position in lists. Files without it follow, ordered by id. */
+	sort_index?: number | null,
+};
+
 /**
  *  One harness as the rest of the system sees it: the class's identity and capabilities merged
  *  with the data of its definition file. Built by the `HarnessRegistry`.
@@ -822,7 +939,7 @@ export type HarnessDescriptor = {
 	binary_name: string,
 	capabilities: HarnessCapabilities,
 	commands: HarnessCommandSpec[],
-	models: CatalogModel[],
+	models: HarnessModelDef[],
 	default_model?: string | null,
 	/**  One line telling the user how to install the CLI. */
 	install_hint?: string | null,
@@ -838,6 +955,17 @@ export type HarnessDescriptor = {
  *  (`ClaudeCode`, `Codex`, `Antigravity`, `Pi`, `Hermes`, `OpenCode`).
  */
 export type HarnessId = string;
+
+/**  One model a harness offers. */
+export type HarnessModelDef = {
+	/**  The id the CLI accepts. */
+	id: string,
+	label: string,
+	/**  Effort levels this model accepts. Empty means the model has no effort setting. */
+	efforts: EffortLevel[],
+	default_effort?: EffortLevel | null,
+	price_per_mtok?: ModelPrice | null,
+};
 
 /**
  *  A block of a command report. Harness classes parse their CLI's output into these; harness
@@ -921,6 +1049,18 @@ export type LoopPolicy = {
 	until_data: DataPredicate[],
 };
 
+/**
+ *  An MCP server described without any CLI's config format. The server process inherits the
+ *  run's environment only for the names listed, which is how it receives the run's ticket.
+ */
+export type McpServerSpec = {
+	name: string,
+	command: string,
+	args: string[],
+	/**  Names of environment variables the CLI must pass on to the server. Names only. */
+	env_names: string[],
+};
+
 export type MergeCardRequest = {
 	repo: string,
 	session_branch: string,
@@ -935,11 +1075,15 @@ export type MergeOutcome = { outcome: "merged"; commit: string } |
 /**  Nothing was merged; the session branch is unchanged. */
 { outcome: "conflict"; files: string[] } | { outcome: "nothing_to_merge" };
 
-/**  An event about to be stored. The store gives it its sequence number and time. */
-export type NewEvent = {
-	session_id?: SessionId | null,
-	run_id?: RunId | null,
-	payload: EventPayload,
+/**
+ *  What a model costs, in US dollars per million tokens. Used for estimates only: the app
+ *  never bills and never talks to a model provider itself.
+ */
+export type ModelPrice = {
+	input: number | null,
+	output: number | null,
+	/**  Price of input tokens served from the provider's cache, when it differs. */
+	cached_input?: number | null,
 };
 
 export type NodeExecutionSnapshot = {
@@ -981,8 +1125,8 @@ export type OutputCheckContext = {
 	evidence: OutputEvidence,
 };
 
+/**  What a check found. The output passes when no finding is an error. */
 export type OutputCheckResult = {
-	passed: boolean,
 	findings: OutputFinding[],
 };
 
@@ -1008,6 +1152,12 @@ export type OutputFinding = {
 };
 
 export type OutputKind = "Any" | "Text" | "Code" | "Data" | "Verdict" | "Asset" | "Cards";
+
+/**
+ *  Where a setting can be changed, from the least to the most specific. A more specific layer
+ *  wins.
+ */
+export type OverrideLayer = "agent" | "flow_node" | "project" | "session";
 
 /**  Why a session is not advancing. */
 export type PauseReason = { reason: "user" } | 
@@ -1046,6 +1196,12 @@ export type Project = {
 	updated_at_utc_ms: number,
 };
 
+/**  A project's change to one agent. */
+export type ProjectAgentOverride = {
+	agent_id: AgentId,
+	changes: AgentOverride,
+};
+
 export type ProjectFlowBinding = {
 	project_id: ProjectId,
 	flow_template_id: FlowTemplateId,
@@ -1061,6 +1217,29 @@ export type ProjectFlowView = {
 };
 
 export type ProjectId = string;
+
+/**
+ *  `<workspace>/.prometheon/settings.json` (`WorkspacePaths::settings_file`): what a project
+ *  changes about the agents and flows it uses, and its own defaults. Every field is optional;
+ *  a missing file means no changes.
+ */
+export type ProjectSettingsFile = {
+	schema_version: number,
+	project_id: ProjectId,
+	agent_overrides?: ProjectAgentOverride[] | null,
+	disabled_nodes?: DisabledNodeRef[] | null,
+	delivery_policy?: DeliveryPolicy | null,
+	commit_author_mode?: CommitAuthorMode | null,
+	/**
+	 *  Keep the session's documents of record (spec, plan, summaries) in the repository.
+	 *  Off when missing, so a session leaves nothing in the repository but the work itself.
+	 */
+	documents_of_record?: boolean | null,
+	/**  Folder inside the repository for those documents, when they are kept. */
+	documents_folder?: string | null,
+	/**  Names of environment variables every agent of this project may see. Names only. */
+	env_pass_through?: string[] | null,
+};
 
 export type ProjectSpecDetail = {
 	spec: ProjectSpecSummary,
@@ -1122,6 +1301,27 @@ export type ReportMeter = {
 
 /**  How a fact or meter should read at a glance. Maps to the `--status-*` tokens in the UI. */
 export type ReportTone = "neutral" | "good" | "warning" | "critical";
+
+/**  An agent with every layer applied: what actually runs. */
+export type ResolvedAgent = {
+	agent_id: AgentId,
+	harness_id: HarnessId,
+	name: string,
+	/**  `None` means the CLI's own default model. */
+	model?: string | null,
+	effort?: EffortLevel | null,
+	system_prompt: string,
+	main_prompt: string,
+	output_contract: OutputContract,
+	tools: ToolPermissions,
+	budgets: InvocationBudgets,
+	fallback_models: string[],
+	context_mode: ContextMode,
+	env_names: string[],
+	extra_args: string[],
+	/**  One entry per setting, in the order of `AgentSetting`. */
+	origins: SettingOrigin[],
+};
 
 export type RunDetailsResponse = {
 	summary: RunSummary,
@@ -1186,6 +1386,16 @@ export type RunSummary = {
 	started_at_ms: number,
 	finished_at_ms?: number | null,
 	total_tokens: TokenUsage,
+};
+
+/**
+ *  A file the adapter writes before it starts the process. It lets a pure command-line
+ *  builder ask for a config file without doing I/O itself.
+ */
+export type ScratchFile = {
+	/**  Path relative to the run's scratch folder. */
+	relative_path: string,
+	contents: string,
 };
 
 export type Session = {
@@ -1260,18 +1470,22 @@ export type SessionCard = {
 /**
  *  What the session engine wants done next. The engine only decides; the driver
  *  ([`crate::SessionCommandRunner`]) does it, and what it did comes back as events.
+ * 
+ *  A command that creates something carries its id. The engine derives that id from what it
+ *  already knows (step, round, kind), so deciding twice names the same thing and the driver
+ *  can tell a repeat from a new request.
  */
 export type SessionCommand = 
 /**  Open the turn of this step and run the step's part of the flow graph. */
-{ type: "start_step_run"; step_id: StepId; round: number } | { type: "cut_run"; run_id: RunId; reason: CutRunReason } | 
+{ type: "start_step_run"; turn_id: TurnId; step_id: StepId; round: number } | { type: "cut_run"; run_id: RunId; reason: CutRunReason } | 
 /**  Gather the evidence for a submitted output and check it against its contract. */
-{ type: "check_output"; turn_id: TurnId; node_id: NodeId } | { type: "open_gate"; kind: GateKind; prompt: string; turn_id?: TurnId | null; card_id?: CardId | null } | 
+{ type: "check_output"; turn_id: TurnId; node_id: NodeId } | { type: "open_gate"; gate_id: GateId; kind: GateKind; prompt: string; turn_id?: TurnId | null; card_id?: CardId | null } | 
 /**  Resolve a gate without the user, because the flow's settings allow it. */
 { type: "resolve_gate"; gate_id: GateId; decision: GateDecision } | { type: "dispatch_card"; card_id: CardId; agent_id: AgentId } | { type: "move_card"; card_id: CardId; to: BoardColumn } | 
 /**  Merge a finished card's work into the session branch. */
 { type: "merge_card"; card_id: CardId } | 
 /**  Put the session branch's work into the user's branch of this linked folder. */
-{ type: "deliver"; folder_id: string } | 
+{ type: "deliver"; delivery_id: DeliveryId; folder_id: string } | 
 /**  Hand a question to whoever must answer it. */
 { type: "route_question"; question_id: QuestionId; to: QuestionTarget } | 
 /**  Tell the user that something needs them. */
@@ -1282,17 +1496,49 @@ export type SessionCommand =
 /**
  *  Something that happened in a session. Past tense, never a request. The session it belongs
  *  to and its sequence number are on the [`StoredEvent`] that carries it.
+ * 
+ *  The log alone must be enough to rebuild a session, so an event carries the facts it
+ *  establishes and never points at something that can change later. Rounds count from 1.
  */
-export type SessionEvent = { type: "session_started"; flow_id: FlowId } | { type: "session_paused"; reason: PauseReason } | { type: "session_resumed"; by: Actor } | { type: "session_finished"; status: SessionStatus } | { type: "round_started"; round: number } | { type: "turn_started"; turn_id: TurnId; step_id: StepId; round: number } | { type: "turn_finished"; turn_id: TurnId; status: TurnStatus } | 
+export type SessionEvent = { type: "session_started"; flow_id: FlowId; 
+/**
+ *  The flow definition as it was when the session started, kept among the
+ *  workspace's assets. The session runs this copy, so editing the flow later does not
+ *  change it.
+ */
+flow_hash: Blake3Hash; project_id?: ProjectId | null; 
+/**
+ *  The settings in force: the flow's, with the project's and the session's changes.
+ *  Every field is filled in, so a replay never depends on a default that code may
+ *  change later.
+ */
+settings: FlowSettings } | 
+/**
+ *  The user changed how the session runs (for example which gates resolve by themselves).
+ *  `settings` replaces the earlier ones in full and has every field filled in.
+ */
+{ type: "settings_changed"; settings: FlowSettings; by: Actor } | { type: "session_paused"; reason: PauseReason } | { type: "session_resumed"; by: Actor } | { type: "session_finished"; status: SessionStatus } | { type: "round_started"; round: number } | { type: "turn_started"; turn_id: TurnId; step_id: StepId; round: number } | { type: "turn_finished"; turn_id: TurnId; status: TurnStatus } | 
 /**  A turn started running its step's part of the flow graph. */
 { type: "step_run_started"; turn_id: TurnId; run_id: RunId } | { type: "step_run_finished"; turn_id: TurnId; run_id: RunId; status: RunStatus } | { type: "run_cut"; run_id: RunId; node_id?: NodeId | null; reason: CutRunReason } | { type: "output_submitted"; turn_id: TurnId; node_id: NodeId; output_name: string; kind: OutputKind; value: FlowValue } | { type: "output_checked"; turn_id: TurnId; node_id: NodeId; result: OutputCheckResult } | { type: "gate_opened"; gate_id: GateId; kind: GateKind; turn_id?: TurnId | null; card_id?: CardId | null; 
 /**  What the user is asked to decide, in one sentence. */
-prompt: string } | { type: "gate_resolved"; gate_id: GateId; decision: GateDecision; by: Actor } | { type: "card_created"; card_id: CardId; turn_id: TurnId; code: string } | { type: "card_moved"; card_id: CardId; from: BoardColumn; to: BoardColumn; by: Actor } | { type: "card_run_started"; card_id: CardId; run_id: RunId; agent_id: AgentId } | { type: "card_run_finished"; card_id: CardId; run_id: RunId; status: RunStatus } | { type: "question_asked"; question_id: QuestionId; from: Actor; to: QuestionTarget; text: string; 
+prompt: string } | { type: "gate_resolved"; gate_id: GateId; decision: GateDecision; by: Actor } | { type: "card_created"; card_id: CardId; turn_id: TurnId; 
+/**  The code the card was given (`C-7`). */
+code: string; draft: StructuredCardDraft } | { type: "card_moved"; card_id: CardId; from: BoardColumn; to: BoardColumn; by: Actor } | { type: "card_run_started"; card_id: CardId; run_id: RunId; agent_id: AgentId } | { type: "card_run_finished"; card_id: CardId; run_id: RunId; status: RunStatus } | 
+/**  A card's work was merged into the session branch, or could not be. */
+{ type: "card_merged"; card_id: CardId; outcome: MergeOutcome } | { type: "question_asked"; question_id: QuestionId; from: Actor; to: QuestionTarget; text: string; 
 /**  Answers offered to pick from. Empty for a free answer. */
-choices: string[]; turn_id?: TurnId | null } | { type: "question_answered"; question_id: QuestionId; by: Actor; text: string } | { type: "delivery_started"; delivery_id: DeliveryId; 
+choices: string[]; turn_id?: TurnId | null } | 
+/**
+ *  The question was handed to someone other than whom it was asked of (the flow lets an
+ *  agent answer for the user).
+ */
+{ type: "question_routed"; question_id: QuestionId; to: QuestionTarget } | { type: "question_answered"; question_id: QuestionId; by: Actor; text: string } | { type: "delivery_started"; delivery_id: DeliveryId; 
 /**  The linked folder being delivered to (`LinkedFolder::id`). */
 folder_id: string; target_branch: string } | { type: "delivery_finished"; delivery_id: DeliveryId; outcome: DeliveryOutcome } | { type: "delivery_taken_back"; delivery_id: DeliveryId } | { type: "limit_reached"; kind: LimitKind; detail: string; turn_id?: TurnId | null } | 
-/**  Tokens one agent invocation spent, as its harness reported them. */
+/**
+ *  Tokens one agent invocation spent in total, recorded once when it ends. This is the
+ *  figure usage views add up; `RunEvent::NodeTelemetry` is live progress and is not added.
+ */
 { type: "usage_recorded"; run_id: RunId; node_id: NodeId; harness_id: HarnessId; usage: TokenUsage; agent_id?: AgentId | null; model?: string | null };
 
 export type SessionId = string;
@@ -1309,6 +1555,8 @@ export type SessionTemplateConfigFile = {
 	commit_author_mode: CommitAuthorMode,
 	yolo_default: boolean,
 	turns: SessionTemplateTurnDef[],
+	/**  Position in lists. Files without it follow, ordered by id. */
+	sort_index?: number | null,
 };
 
 export type SessionTemplateDocument = {
@@ -1363,6 +1611,12 @@ export type SessionTurn = {
 	activity: TurnActivityItem[],
 };
 
+/**  Which layer one setting of a resolved agent came from. */
+export type SettingOrigin = {
+	setting: AgentSetting,
+	layer: OverrideLayer,
+};
+
 export type SlotReadiness = {
 	slot_key: string,
 	agent_id?: AgentId | null,
@@ -1378,12 +1632,21 @@ export type StartRunResponse = {
 	status: RunStatus,
 };
 
+/**  The decision a step waits for once its output is in. */
+export type StepGateDef = {
+	kind: GateKind,
+	/**  What the user is asked, in one sentence. A default wording is used when missing. */
+	prompt?: string | null,
+};
+
 /**  A step of a flow, as named in the flow definition (`FlowTurnDef::id`). */
 export type StepId = string;
 
 /**
- *  An event as stored and as sent to clients. `seq` grows by one per data directory, so a
- *  client that remembers the last `seq` it saw can ask for exactly what it missed.
+ *  An event as stored and as sent to clients. `seq` grows by one per workspace store, so a
+ *  client that remembers the last `seq` it saw there can ask for exactly what it missed.
+ *  `session_id` and `run_id` are what the log is filtered by; a run event repeats its run id
+ *  inside the payload.
  */
 export type StoredEvent = {
 	seq: number,
@@ -1415,6 +1678,13 @@ export type SyncTurnCardsRequest = {
 	author_name: string,
 	cards: StructuredCardDraft[],
 };
+
+/**  How taking a delivery back ended. */
+export type TakeBackOutcome = { outcome: "taken_back" } | 
+/**  The target branch has new commits since the delivery; nothing was changed. */
+{ outcome: "moved"; current_head: string } | 
+/**  Nothing was changed, for the stated reason (uncommitted work in the target). */
+{ outcome: "refused"; reason: string };
 
 export type TimelineSpanKind = "Work" | "QuestionAnswer" | "Retry" | "FallbackModel" | "Stuck" | "CodeNode" | "GateWait";
 
@@ -1602,3 +1872,23 @@ export type ValidationError = ({ DuplicateNodeId: {
 } }) & { DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; MissingNode?: never; MissingPort?: never };
 
 export type Value = null | boolean | number | string | Value[] | { [key in string]: Value };
+
+/**  Every place Prometheon writes inside one workspace. */
+export type WorkspacePaths = {
+	/**  The project folder itself: the user's files. */
+	workspace_root: string,
+	/**  `<workspace>/.prometheon` */
+	root: string,
+	/**  The workspace's SQLite store: sessions, turns, cards, runs and the event log. */
+	store_db: string,
+	/**  Project settings (`ProjectSettingsFile`). */
+	settings_file: string,
+	/**  Git worktrees agents work in. */
+	worktrees: string,
+	/**  One folder per run, holding its scratch folders and logs. */
+	runs: string,
+	/**  Content-addressed blobs: logs, pictures, artifacts, flow snapshots. */
+	assets: string,
+	/**  Specs and project instructions. */
+	documents: string,
+};

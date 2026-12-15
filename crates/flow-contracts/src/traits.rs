@@ -6,7 +6,7 @@ use std::{
 
 use async_trait::async_trait;
 use thiserror::Error;
-use tokio::sync::mpsc;
+use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -19,7 +19,7 @@ use crate::{
     HarnessStreamEvent, LoginState, MergeCardRequest, MergeOutcome, NewEvent, NodeId, NodeKind,
     OutputCheckContext, OutputCheckResult, OutputKind, PortId, QuotaStatus, RawLogChunk, RunEvent,
     RunId, RunTicket, SessionBranch, SessionCommand, SessionId, StoredEvent, StreamSource,
-    TokenUsage, ToolCaller, ToolEndpoint, ToolWiring,
+    TakeBackOutcome, TokenUsage, ToolCaller, ToolEndpoint, ToolWiring,
 };
 
 #[derive(Debug, Error)]
@@ -170,11 +170,19 @@ pub trait RunEventSink: Send + Sync {
     async fn emit(&self, event: RunEvent);
 }
 
-/// The durable event log. An event is stored, and so has its `seq`, before any subscriber sees
-/// it; a client that reconnects replays from the last `seq` it saw.
+/// The durable event log of one workspace, kept in that workspace's store. An event is
+/// stored, and so has its `seq`, before any subscriber sees it; a client that reconnects
+/// replays from the last `seq` it saw.
+///
+/// There is one writer, so subscribers receive events in `seq` order. To miss nothing, a
+/// client subscribes first, then replays from the last `seq` it saw, then ignores any live
+/// event whose `seq` it already has.
 #[async_trait]
 pub trait EventStore: Send + Sync {
     async fn append(&self, event: NewEvent) -> ContractResult<StoredEvent>;
+
+    /// Live events, each sent after it was stored.
+    fn subscribe(&self) -> broadcast::Receiver<StoredEvent>;
 
     /// Events with `seq` greater than `since_seq` that match the filter, oldest first, at most
     /// `limit` of them.
@@ -191,6 +199,10 @@ pub trait EventStore: Send + Sync {
 
 /// Carries out what the session engine decided. This is the imperative shell of a session:
 /// each command it runs shows up in the log as the events of what happened.
+///
+/// A command that cannot be carried out (Git refused, a process would not start) is recorded
+/// as an event too, so the session shows why it stopped. `Err` is only for the case where the
+/// log itself could not be written.
 #[async_trait]
 pub trait SessionCommandRunner: Send + Sync {
     async fn run(&self, session_id: &SessionId, command: SessionCommand) -> ContractResult<()>;
@@ -211,13 +223,21 @@ pub trait DeliveryDriver: Send + Sync {
         base_branch: &str,
     ) -> ContractResult<SessionBranch>;
 
-    /// The isolated checkout for one card, branched from the session branch.
+    /// The isolated checkout for one card, branched from the session branch. Returns the
+    /// existing one when the card already has it.
     async fn card_worktree(
         &self,
         repo: &Path,
         session_branch: &SessionBranch,
         card_id: &CardId,
     ) -> ContractResult<CardWorktree>;
+
+    /// Removes a card's checkout once its work is merged or abandoned. Its branch stays.
+    async fn remove_card_worktree(
+        &self,
+        repo: &Path,
+        worktree: &CardWorktree,
+    ) -> ContractResult<()>;
 
     async fn diff(&self, repo: &Path, base: &str, head: &str) -> ContractResult<DiffSummary>;
 
@@ -226,9 +246,9 @@ pub trait DeliveryDriver: Send + Sync {
     /// Never leaves the target branch half changed: a conflict or a refusal changes nothing.
     async fn deliver(&self, req: &DeliverRequest) -> ContractResult<DeliveryOutcome>;
 
-    /// Puts the target branch back where it was before this delivery. Fails without changing
-    /// anything when the branch has moved since.
-    async fn take_back(&self, record: &DeliveryRecord) -> ContractResult<()>;
+    /// Puts the target branch back where it was before this delivery, unless the branch has
+    /// moved since or its checkout has uncommitted changes.
+    async fn take_back(&self, record: &DeliveryRecord) -> ContractResult<TakeBackOutcome>;
 }
 
 /// Answers the tool calls agents make while they run.
@@ -241,8 +261,13 @@ pub trait AgentToolService: Send + Sync {
     fn revoke_ticket(&self, ticket: &RunTicket);
 
     /// A call the caller is not allowed, or with an unknown ticket, is answered with
-    /// `AgentToolResult::Refused`. `Err` is for failures of the service itself.
-    async fn call(&self, ticket: &RunTicket, call: AgentToolCall) -> ContractResult<AgentToolResult>;
+    /// `AgentToolResult::Refused`. A question whose answer is not there yet is answered with
+    /// `AgentToolResult::Pending`. `Err` is for failures of the service itself.
+    async fn call(
+        &self,
+        ticket: &RunTicket,
+        call: AgentToolCall,
+    ) -> ContractResult<AgentToolResult>;
 }
 
 /// One way for a running CLI to reach the tool service (an MCP helper, a helper on `PATH`).
@@ -252,21 +277,30 @@ pub trait AgentToolTransport: Send + Sync {
     /// Whether a harness with these capabilities can use this transport.
     fn supports(&self, capabilities: &HarnessCapabilities) -> bool;
 
-    /// Prepares one run. It may write helper config under `scratch_dir`; the ticket goes into
-    /// the returned environment and nowhere else.
-    fn prepare(
-        &self,
-        ticket: &RunTicket,
-        endpoint: &ToolEndpoint,
-        tools: &[AgentToolName],
-        scratch_dir: &Path,
-    ) -> ContractResult<ToolWiring>;
+    /// Pure. How a run reaches the tool service through this transport. It never sees the
+    /// ticket: it names the variable, and the adapter sets the value on the process it spawns.
+    fn wiring(&self, endpoint: &ToolEndpoint, tools: &[AgentToolName]) -> ToolWiring;
+}
+
+/// Keeps the computer awake for as long as it lives. The computer may sleep again when every
+/// guard has been dropped.
+pub trait KeepAwakeGuard: Send + Sync {}
+
+/// A started process together with everything it started.
+pub trait ProcessTree: Send + Sync {
+    /// Ends all of it.
+    fn kill(&self) -> ContractResult<()>;
 }
 
 /// What the app asks of the operating system. One implementation per OS.
 pub trait PlatformServices: Send + Sync {
-    /// Ends a process and everything it started.
-    fn kill_process_tree(&self, root_pid: u32) -> ContractResult<()>;
+    /// Prepares a command so that everything it starts can be ended together (its own process
+    /// group on Unix). Called before the command is spawned.
+    fn isolate(&self, command: &mut std::process::Command);
+
+    /// Takes hold of a process right after it was spawned from an isolated command (on
+    /// Windows this is where it joins a job object). The handle ends the whole tree.
+    fn adopt(&self, child_pid: u32) -> ContractResult<Box<dyn ProcessTree>>;
 
     fn notify(&self, title: &str, body: &str) -> ContractResult<()>;
 
@@ -276,8 +310,8 @@ pub trait PlatformServices: Send + Sync {
     /// Opens an address in the user's browser.
     fn open_url(&self, url: &str) -> ContractResult<()>;
 
-    /// Keeps the computer from sleeping while work runs, or lets it sleep again.
-    fn set_keep_awake(&self, on: bool) -> ContractResult<()>;
+    /// Keeps the computer from sleeping while the returned guard lives.
+    fn keep_awake(&self) -> ContractResult<Box<dyn KeepAwakeGuard>>;
 }
 
 #[async_trait]

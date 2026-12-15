@@ -77,18 +77,44 @@ pub struct MergeCardRequest {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum MergeOutcome {
-    Merged { commit: String },
+    Merged {
+        commit: String,
+    },
     /// Nothing was merged; the session branch is unchanged.
-    Conflict { files: Vec<String> },
+    Conflict {
+        files: Vec<String>,
+    },
     NothingToMerge,
 }
 
+/// A delivery puts the session branch's work into the user's branch. It goes through the
+/// checkout that has the target branch open, so the user's files follow the branch, and it is
+/// refused when that checkout has uncommitted changes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct DeliverRequest {
     pub delivery_id: DeliveryId,
     pub repo: PathBuf,
     pub session_branch: String,
     pub target_branch: String,
+    /// Message of the merge commit, used when the target branch has moved on since the session
+    /// started and a plain fast-forward is not possible.
+    pub message: String,
+    pub author_mode: CommitAuthorMode,
+}
+
+/// How taking a delivery back ended.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum TakeBackOutcome {
+    TakenBack,
+    /// The target branch has new commits since the delivery; nothing was changed.
+    Moved {
+        current_head: String,
+    },
+    /// Nothing was changed, for the stated reason (uncommitted work in the target).
+    Refused {
+        reason: String,
+    },
 }
 
 /// A delivery that reached the user's branch, with what is needed to take it back.
