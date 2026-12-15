@@ -1007,7 +1007,7 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
     render(<FlowWorkbench apiBaseUrl="http://127.0.0.1:4310" apiClient={mockApi.client} spec003Client={spec003Client} />);
     fireEvent.click(screen.getByTestId('nav-item-flows'));
     fireEvent.click(screen.getByTestId('flows-open-active-graph'));
-    expect(screen.queryByRole('button', { name: 'Change run folder' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Change run folder/ })).toBeNull();
 
     fireEvent.click(screen.getByTestId('toolbar-run'));
     const picker = await screen.findByTestId('folder-picker-modal');
@@ -1026,9 +1026,10 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
     expect(screen.queryByTestId('folder-picker-modal')).toBeNull();
     expect(getRememberedFlowWorkspace('flow-no-ws-ui')).toBe('/Users/dev/picked-repo');
 
-    const changeFolderBtn = screen.getByRole('button', { name: 'Change run folder' });
+    const changeFolderBtn = screen.getByRole('button', { name: 'Change run folder: picked-repo' });
     expect(changeFolderBtn.textContent).toBe('picked-repo');
     expect(changeFolderBtn.getAttribute('title')).toBe('/Users/dev/picked-repo');
+    expect(changeFolderBtn.querySelector('span')?.className).toContain('min-w-0');
 
     act(() => {
       useRunTelemetryStore.getState().applyRunEvent({
@@ -1054,7 +1055,7 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
     });
     expect(mockApi.startRunMock).toHaveBeenCalledTimes(1);
     expect(getRememberedFlowWorkspace('flow-no-ws-ui')).toBe('/Users/dev/other-repo');
-    expect(screen.getByRole('button', { name: 'Change run folder' }).textContent).toBe('other-repo');
+    expect(screen.getByRole('button', { name: 'Change run folder: other-repo' }).textContent).toBe('other-repo');
 
     fireEvent.click(screen.getByTestId('toolbar-run'));
     await waitFor(() => {
@@ -1062,5 +1063,19 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
       expect(mockApi.startRunMock).toHaveBeenLastCalledWith('flow-no-ws-ui', { workspace_root: '/Users/dev/other-repo' });
     });
     expect(screen.queryByTestId('folder-picker-modal')).toBeNull();
+
+    act(() => {
+      useRunTelemetryStore.getState().applyRunEvent({
+        RunStateChanged: { run_id: 'run-test-001', status: 'Succeeded', timestamp_unix_ms: Date.now(), error: null },
+      });
+    });
+    mockApi.startRunMock.mockRejectedValueOnce(
+      new FlowApiError(422, 'unprocessable', 'workspace missing', []),
+    );
+    fireEvent.click(screen.getByTestId('toolbar-run'));
+    await waitFor(() => {
+      expect(getRememberedFlowWorkspace('flow-no-ws-ui')).toBeNull();
+      expect(screen.queryByRole('button', { name: /^Change run folder/ })).toBeNull();
+    });
   });
 });
