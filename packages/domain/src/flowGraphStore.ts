@@ -223,6 +223,12 @@ function isValidationErrorForStep(
   if ('AgentNotRunnable' in error) {
     return error.AgentNotRunnable.node_id === nodeId;
   }
+  if ('RawCommandNode' in error) {
+    return error.RawCommandNode.node_id === nodeId;
+  }
+  if ('InvalidOutputGlob' in error) {
+    return error.InvalidOutputGlob.node_id === nodeId;
+  }
   return error satisfies never;
 }
 
@@ -401,7 +407,9 @@ function isErrorInvolvingEdge(
   if (
     'AgentNotChosen' in error ||
     'UnknownAgent' in error ||
-    'AgentNotRunnable' in error
+    'AgentNotRunnable' in error ||
+    'RawCommandNode' in error ||
+    'InvalidOutputGlob' in error
   ) {
     return false;
   }

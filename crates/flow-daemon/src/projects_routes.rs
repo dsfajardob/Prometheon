@@ -23,7 +23,7 @@ use flow_contracts::{
     DEFAULT_CORE_INSTRUCTION, DetectedProvider, FieldValidationError, FlowConfigFile, FlowId,
     FlowTemplate, FlowTemplateId, FolderAccessMode, LinkedFolder, NodeKind, OutputKind, Project,
     ProjectFlowBinding, ProjectFlowView, ProjectId, ProjectSpecDetail, ProjectSpecStatus,
-    ProjectSpecSummary, ProjectSpecVersion, RunSingleAgentFlowRequest, SpecId, StartRunResponse,
+    ProjectSpecSummary, ProjectSpecVersion, RunProjectFlowRequest, SpecId, StartRunResponse,
     UpdateAgentProfileRequest, UpdateFlowBindingRequest, UpdateProjectRequest,
     UpdateProjectSpecRequest, generate_linked_folder_id, generate_spec_version_id, now_utc_ms,
 };
@@ -37,7 +37,7 @@ use crate::{
     agent_configs::{delete_agent_config_file_on_disk, sync_agent_config_file_on_disk},
     definitions::harness_model_to_catalog_model,
     error::{DaemonError, Spec002ApiError},
-    flow_configs::{ensure_flow_templates_seeded, list_valid_flow_configs},
+    flow_configs::list_valid_flow_configs,
     folder_probe::{
         atomic_write_spec_to_project, inspect_folder, inspect_folder_for_field,
         inspect_folder_readonly_for_field, probe_existing_folder_status,
@@ -252,7 +252,7 @@ pub(crate) async fn list_agents_for_scope(
     state: &AppState,
     project_id: Option<&ProjectId>,
 ) -> Result<Vec<AgentProfile>, Spec002ApiError> {
-    let mut agents = state.db.list_agents(None).await?;
+    let mut agents = state.db.list_agents().await?;
     if let Some(pid) = project_id
         && let Some(entry) = state.db.get_workspace(pid).await?
         && let WorkspaceLookup::Open(store) = state.workspaces.lookup(&entry.root_path).await?
@@ -976,11 +976,6 @@ async fn update_project_flow_binding(
         )));
     };
 
-    ensure_flow_templates_seeded(&state.data_dir)
-        .await
-        .map_err(|err| {
-            Spec002ApiError::internal(format!("Failed to seed flow templates: {err}"))
-        })?;
     let Some(config) = load_flow_definition_configs(&state)
         .await?
         .into_iter()
@@ -1039,7 +1034,7 @@ async fn update_project_flow_binding(
 async fn run_project_flow(
     State(state): State<AppState>,
     AxumPath((id, flow_id)): AxumPath<(String, String)>,
-    Json(req): Json<RunSingleAgentFlowRequest>,
+    Json(req): Json<RunProjectFlowRequest>,
 ) -> Result<(StatusCode, Json<StartRunResponse>), Spec002ApiError> {
     let project_id = ProjectId::new(id);
     let Some(entry) = state.db.get_workspace(&project_id).await? else {
@@ -1048,11 +1043,6 @@ async fn run_project_flow(
         )));
     };
 
-    ensure_flow_templates_seeded(&state.data_dir)
-        .await
-        .map_err(|err| {
-            Spec002ApiError::internal(format!("Failed to seed flow templates: {err}"))
-        })?;
     let Some(config) = load_flow_definition_configs(&state)
         .await?
         .into_iter()
@@ -1210,7 +1200,7 @@ async fn run_project_flow(
 async fn resolve_effective_brief(
     state: &AppState,
     project_id: &ProjectId,
-    req: &RunSingleAgentFlowRequest,
+    req: &RunProjectFlowRequest,
 ) -> Result<String, Spec002ApiError> {
     let trimmed_brief = req.brief.trim();
 

@@ -1056,6 +1056,35 @@ function parseValidationError(value: unknown, field: string): ValidationError {
       },
     };
   }
+  if (Object.hasOwn(rec, 'RawCommandNode')) {
+    const payload = expectRecord(rec.RawCommandNode, `${field}.RawCommandNode`);
+    return {
+      RawCommandNode: {
+        node_id: expectString(
+          payload.node_id,
+          `${field}.RawCommandNode.node_id`,
+        ),
+      },
+    };
+  }
+  if (Object.hasOwn(rec, 'InvalidOutputGlob')) {
+    const payload = expectRecord(
+      rec.InvalidOutputGlob,
+      `${field}.InvalidOutputGlob`,
+    );
+    return {
+      InvalidOutputGlob: {
+        node_id: expectString(
+          payload.node_id,
+          `${field}.InvalidOutputGlob.node_id`,
+        ),
+        pattern: expectString(
+          payload.pattern,
+          `${field}.InvalidOutputGlob.pattern`,
+        ),
+      },
+    };
+  }
   throw new Error(`Invalid ValidationError for ${field}`);
 }
 

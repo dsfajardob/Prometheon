@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use flow_contracts::{
     EdgeKind, FlowGraph, FlowNode, NodeId, NodeKind, PortDirection, ValidationError,
+    is_safe_relative_path,
 };
 use petgraph::{
     algo::tarjan_scc,
@@ -178,6 +179,45 @@ pub fn validate_flow(graph: &FlowGraph) -> Result<(), Vec<ValidationError>> {
     }
 }
 
+/// Validates an authored [`FlowGraph`]: enforces all structural rules of [`validate_flow`],
+/// rejects any [`NodeKind::Harness`] raw command node with [`ValidationError::RawCommandNode`],
+/// and rejects any agent `output_globs` entry outside the workspace with
+/// [`ValidationError::InvalidOutputGlob`].
+pub fn validate_authored_flow(graph: &FlowGraph) -> Result<(), Vec<ValidationError>> {
+    let mut errors = Vec::new();
+    for node in &graph.nodes {
+        match &node.kind {
+            NodeKind::Harness { .. } => errors.push(ValidationError::RawCommandNode {
+                node_id: node.id.clone(),
+            }),
+            NodeKind::Agent { output_globs, .. } => {
+                for pattern in output_globs {
+                    if !is_safe_relative_path(pattern) {
+                        errors.push(ValidationError::InvalidOutputGlob {
+                            node_id: node.id.clone(),
+                            pattern: pattern.clone(),
+                        });
+                    }
+                }
+            }
+            NodeKind::Start {}
+            | NodeKind::End {}
+            | NodeKind::Input { .. }
+            | NodeKind::LoopController { .. } => {}
+        }
+    }
+
+    if let Err(structural) = validate_flow(graph) {
+        errors.extend(structural);
+    }
+
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::{num::NonZeroU32, path::PathBuf};
@@ -214,6 +254,7 @@ mod tests {
                 env: None,
                 scratch_files: None,
                 stdin: None,
+                static_vars: None,
             },
         )
     }
@@ -677,6 +718,17 @@ mod tests {
                 edge_id: "e_from_end".to_owned(),
                 node_id: NodeId::from("node_end"),
             }]
+        );
+    }
+
+    #[test]
+    fn validate_authored_flow_rejects_raw_command_node_naming_node_id() {
+        let graph = make_graph(vec![make_harness_node("raw_worker")], Vec::new());
+        assert_eq!(
+            validate_authored_flow(&graph),
+            Err(vec![ValidationError::RawCommandNode {
+                node_id: NodeId::from("raw_worker"),
+            }])
         );
     }
 }

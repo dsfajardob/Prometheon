@@ -9,24 +9,28 @@ use std::{
     num::NonZeroU32,
     path::{Path, PathBuf},
     process::Stdio,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
+use async_trait::async_trait;
 use axum::{
     body::{Body, to_bytes},
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    ApiErrorResponse, AssetHandle, AssetKind, AssetStore, Blake3Hash, BreakReason,
-    CancelRunResponse, DataPredicate, EdgeKind, EventPayload, FlowEdge, FlowGraph, FlowId,
-    FlowNode, FlowSummary, FlowValue, GitSnapshot, LogStream, LoopPolicy, NodeId, NodeKind,
-    NodePosition, NodeRunStatus, PortDataType, PortId, QuotaStatus, RunDetailsResponse, RunEvent,
-    RunId, RunStatus, StartRunResponse, StoredEvent, TokenUsage, ValidationError,
+    AgentId, AgentOverride, AgentProfile, AgentRuntimeConfig, ApiErrorResponse, AssetHandle,
+    AssetKind, AssetStore, Blake3Hash, BreakReason, CancelRunResponse, CliProviderDetector,
+    DataPredicate, DetectedProvider, EdgeKind, EventPayload, FlowEdge, FlowGraph, FlowId,
+    FlowNode, FlowNodeUiMeta, FlowSummary, FlowValue, GitSnapshot, HarnessId, InvocationBudgets,
+    LogStream, LoopPolicy, NodeId, NodeKind, NodePosition, NodeRunStatus, OutputContract,
+    PortDataType, PortId, QuotaStatus, RunDetailsResponse, RunEvent, RunId, RunStatus,
+    StartRunResponse, StoredEvent, TokenUsage, ToolPermissions, ValidationError,
     default_ports_for_kind, ports,
 };
 use flow_daemon::{
     DaemonConfig, DaemonError, DirLockError, LOCK_FILE_NAME, LOCK_OWNER_FILE_NAME, LockOwner,
-    RunningDaemon, acquire_dir_lock, start_daemon,
+    RunningDaemon, acquire_dir_lock, start_daemon_with_detector,
 };
 use flow_git_cas::{WorktreeLease, list_all_leases, list_leases_for_run, upsert_lease};
 use flow_harnesses::is_process_alive;
@@ -124,20 +128,103 @@ async fn init_temp_git_repo(dir: &Path) -> TestResult<GitSnapshot> {
     })
 }
 
+const FAKE_AGENT_ID: &str = "agt_fake_hermes";
+
+struct FakeHermesDetector {
+    resolved_path: PathBuf,
+}
+
+#[async_trait]
+impl CliProviderDetector for FakeHermesDetector {
+    async fn detect_providers(&self, _force_refresh: bool) -> Vec<DetectedProvider> {
+        vec![DetectedProvider {
+            id: HarnessId::new("Hermes"),
+            display_name: "Hermes".to_owned(),
+            binary_name: "hermes".to_owned(),
+            installed: true,
+            version: Some("1.0.0-fake".to_owned()),
+            resolved_path: Some(self.resolved_path.clone()),
+            catalog_models: Vec::new(),
+        }]
+    }
+}
+
+fn fake_agent_profile() -> AgentProfile {
+    AgentProfile {
+        id: AgentId::new(FAKE_AGENT_ID),
+        project_id: None,
+        name: "Fake Hermes Agent".to_owned(),
+        role: "Engineer".to_owned(),
+        avatar_cas_hash: None,
+        runtime: AgentRuntimeConfig::CliHarness {
+            provider: HarnessId::new("Hermes"),
+            model: "hermes-default".to_owned(),
+            effort: None,
+            system_prompt: String::new(),
+            main_prompt: String::new(),
+            tools: ToolPermissions {
+                read: true,
+                edit: true,
+                shell: true,
+                web: false,
+                library_item_ids: Vec::new(),
+            },
+        },
+        output_contract: OutputContract::Any,
+        budgets: InvocationBudgets {
+            timeout_secs: nz(120),
+            max_turns: None,
+            max_consults: None,
+        },
+        ui_meta: None,
+        created_at_utc_ms: 1,
+        updated_at_utc_ms: 1,
+    }
+}
+
+fn quote_directive(raw: &str) -> String {
+    let escaped = raw
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r")
+        .replace('\t', "\\t");
+    format!("\"{escaped}\"")
+}
+
+async fn start_test_daemon_with_origins(
+    data_dir: &Path,
+    static_dir: Option<PathBuf>,
+    allowed_origins: Vec<String>,
+) -> TestResult<RunningDaemon> {
+    let detector = Arc::new(FakeHermesDetector {
+        resolved_path: PathBuf::from(fake_harness_bin()?),
+    });
+    let daemon = start_daemon_with_detector(
+        DaemonConfig {
+            data_dir: data_dir.to_path_buf(),
+            host: "127.0.0.1".to_owned(),
+            port: 0,
+            max_concurrency: 4,
+            static_dir,
+            allowed_origins,
+        },
+        detector,
+    )
+    .await?;
+    daemon
+        .state()
+        .db
+        .insert_seeded_agent(&fake_agent_profile())
+        .await?;
+    Ok(daemon)
+}
+
 async fn start_test_daemon(
     data_dir: &Path,
     static_dir: Option<PathBuf>,
 ) -> TestResult<RunningDaemon> {
-    let daemon = start_daemon(DaemonConfig {
-        data_dir: data_dir.to_path_buf(),
-        host: "127.0.0.1".to_owned(),
-        port: 0,
-        max_concurrency: 4,
-        static_dir,
-        allowed_origins: Vec::new(),
-    })
-    .await?;
-    Ok(daemon)
+    start_test_daemon_with_origins(data_dir, static_dir, Vec::new()).await
 }
 
 async fn send_request(
@@ -500,6 +587,20 @@ fn make_edge(
     }
 }
 
+fn make_agent_node(id: &str, task: Option<&str>, output_globs: &[&str]) -> FlowNode {
+    make_node(
+        id,
+        NodeKind::Agent {
+            agent_id: Some(AgentId::new(FAKE_AGENT_ID)),
+            overrides: task.map(|main_prompt| AgentOverride {
+                main_prompt: Some(main_prompt.to_owned()),
+                ..AgentOverride::default()
+            }),
+            output_globs: output_globs.iter().map(|g| (*g).to_owned()).collect(),
+        },
+    )
+}
+
 fn find_node<'a>(
     details: &'a RunDetailsResponse,
     id: &str,
@@ -528,19 +629,7 @@ async fn put_flow_rejects_incompatible_edge_and_unguarded_cycle_with_422() -> Te
                     value: FlowValue::Text("plain text".to_owned()),
                 },
             ),
-            make_node(
-                "worker",
-                NodeKind::Harness {
-                    cli_bin: "fake-harness".to_owned(),
-                    args_template: Vec::new(),
-                    prompt_template: String::new(),
-                    output_globs: Vec::new(),
-                    harness_id: None,
-                    env: None,
-                    scratch_files: None,
-                    stdin: None,
-                },
-            ),
+            make_agent_node("worker", None, &[]),
         ],
         edges: vec![make_edge(
             "e_bad",
@@ -582,32 +671,8 @@ async fn put_flow_rejects_incompatible_edge_and_unguarded_cycle_with_422() -> Te
         name: "Unguarded Cycle".to_owned(),
         description: String::new(),
         nodes: vec![
-            make_node(
-                "node_a",
-                NodeKind::Harness {
-                    cli_bin: "fake-harness".to_owned(),
-                    args_template: Vec::new(),
-                    prompt_template: String::new(),
-                    output_globs: Vec::new(),
-                    harness_id: None,
-                    env: None,
-                    scratch_files: None,
-                    stdin: None,
-                },
-            ),
-            make_node(
-                "node_b",
-                NodeKind::Harness {
-                    cli_bin: "fake-harness".to_owned(),
-                    args_template: Vec::new(),
-                    prompt_template: String::new(),
-                    output_globs: Vec::new(),
-                    harness_id: None,
-                    env: None,
-                    scratch_files: None,
-                    stdin: None,
-                },
-            ),
+            make_agent_node("node_a", None, &[]),
+            make_agent_node("node_b", None, &[]),
         ],
         edges: vec![
             make_edge(
@@ -724,19 +789,7 @@ async fn flow_crud_roundtrip_sqlite_wal_health_and_spa_fallback() -> TestResult 
                     value: FlowValue::Text("Review diff".to_owned()),
                 },
             ),
-            make_node(
-                "agent_1",
-                NodeKind::Harness {
-                    cli_bin: "fake-harness".to_owned(),
-                    args_template: vec!["--prompt".to_owned(), "{{prompt}}".to_owned()],
-                    prompt_template: "{{prompt}}".to_owned(),
-                    output_globs: Vec::new(),
-                    harness_id: None,
-                    env: None,
-                    scratch_files: None,
-                    stdin: None,
-                },
-            ),
+            make_agent_node("agent_1", Some("{{prompt}}"), &[]),
         ],
         edges: vec![make_edge(
             "e_prompt",
@@ -925,7 +978,6 @@ async fn parallel_fan_out_vertical_slice_verifies_git_refs_cas_logs_and_ws() -> 
     let repo_dir = tmp.path().join("repo");
     let data_dir = tmp.path().join("data");
     let initial_snap = init_temp_git_repo(&repo_dir).await?;
-    let fake_bin = fake_harness_bin()?;
 
     let daemon = start_test_daemon(&data_dir, None).await?;
     let (proj_st, _): (_, flow_contracts::Project) = send_json(
@@ -953,55 +1005,19 @@ async fn parallel_fan_out_vertical_slice_verifies_git_refs_cas_logs_and_ws() -> 
                     value: FlowValue::Workspace(initial_snap.clone()),
                 },
             ),
-            make_node(
+            make_agent_node(
                 "branch_a",
-                NodeKind::Harness {
-                    cli_bin: fake_bin.clone(),
-                    args_template: vec![
-                        "--edit".to_owned(),
-                        "branch_a.txt".to_owned(),
-                        "--content".to_owned(),
-                        "hello from branch A\n".to_owned(),
-                        "--write-artifact".to_owned(),
-                        "report_a.txt".to_owned(),
-                        "--artifact-content".to_owned(),
-                        "artifact payload A".to_owned(),
-                        "--tokens-in".to_owned(),
-                        "120".to_owned(),
-                        "--tokens-out".to_owned(),
-                        "30".to_owned(),
-                        "--log-burst".to_owned(),
-                        "40".to_owned(),
-                    ],
-                    prompt_template: "Branch A".to_owned(),
-                    output_globs: vec!["report_a.txt".to_owned()],
-                    harness_id: None,
-                    env: None,
-                    scratch_files: None,
-                    stdin: None,
-                },
+                Some(
+                    "#fake edit=branch_a.txt content=\"hello from branch A\\n\" write_artifact=report_a.txt artifact_content=\"artifact payload A\" tokens_in=120 tokens_out=30 log_burst=40\nBranch A",
+                ),
+                &["report_a.txt"],
             ),
-            make_node(
+            make_agent_node(
                 "branch_b",
-                NodeKind::Harness {
-                    cli_bin: fake_bin,
-                    args_template: vec![
-                        "--edit".to_owned(),
-                        "branch_b.txt".to_owned(),
-                        "--content".to_owned(),
-                        "hello from branch B\n".to_owned(),
-                        "--tokens-in".to_owned(),
-                        "80".to_owned(),
-                        "--tokens-out".to_owned(),
-                        "20".to_owned(),
-                    ],
-                    prompt_template: "Branch B".to_owned(),
-                    output_globs: Vec::new(),
-                    harness_id: None,
-                    env: None,
-                    scratch_files: None,
-                    stdin: None,
-                },
+                Some(
+                    "#fake edit=branch_b.txt content=\"hello from branch B\\n\" tokens_in=80 tokens_out=20\nBranch B",
+                ),
+                &[],
             ),
         ],
         edges: vec![
@@ -1286,7 +1302,6 @@ async fn parallel_fan_out_vertical_slice_verifies_git_refs_cas_logs_and_ws() -> 
 #[tokio::test]
 async fn bounded_cycle_breaks_on_data_predicate_and_rolls_back_on_quota_exhaustion() -> TestResult {
     let tmp = TempDir::new()?;
-    let fake_bin = fake_harness_bin()?;
     let daemon = start_test_daemon(&tmp.path().join("data"), None).await?;
 
     // --- Part A: Break on iteration 2 via DataPredicate (--pass-on-iteration 2) ---
@@ -1320,29 +1335,12 @@ async fn bounded_cycle_breaks_on_data_predicate_and_rolls_back_on_quota_exhausti
                     },
                 },
             ),
-            make_node(
+            make_agent_node(
                 "worker",
-                NodeKind::Harness {
-                    cli_bin: fake_bin.clone(),
-                    args_template: vec![
-                        "--edit".to_owned(),
-                        "iter.txt".to_owned(),
-                        "--content".to_owned(),
-                        "pass-iter={{iteration}}\n".to_owned(),
-                        "--pass-on-iteration".to_owned(),
-                        "2".to_owned(),
-                        "--tokens-in".to_owned(),
-                        "40".to_owned(),
-                        "--tokens-out".to_owned(),
-                        "10".to_owned(),
-                    ],
-                    prompt_template: "Refine".to_owned(),
-                    output_globs: Vec::new(),
-                    harness_id: None,
-                    env: None,
-                    scratch_files: None,
-                    stdin: None,
-                },
+                Some(
+                    "#fake edit=iter.txt content=\"pass-iter={{iteration}}\\n\" pass_on_iteration=2 tokens_in=40 tokens_out=10\nRefine",
+                ),
+                &[],
             ),
         ],
         edges: vec![
@@ -1479,29 +1477,12 @@ async fn bounded_cycle_breaks_on_data_predicate_and_rolls_back_on_quota_exhausti
                     },
                 },
             ),
-            make_node(
+            make_agent_node(
                 "worker",
-                NodeKind::Harness {
-                    cli_bin: fake_bin,
-                    args_template: vec![
-                        "--edit".to_owned(),
-                        "iter.txt".to_owned(),
-                        "--content".to_owned(),
-                        "quota-iter={{iteration}}\n".to_owned(),
-                        "--quota-exhausted-on-iteration".to_owned(),
-                        "3".to_owned(),
-                        "--tokens-in".to_owned(),
-                        "30".to_owned(),
-                        "--tokens-out".to_owned(),
-                        "5".to_owned(),
-                    ],
-                    prompt_template: "Keep iterating".to_owned(),
-                    output_globs: Vec::new(),
-                    harness_id: None,
-                    env: None,
-                    scratch_files: None,
-                    stdin: None,
-                },
+                Some(
+                    "#fake edit=iter.txt content=\"quota-iter={{iteration}}\\n\" quota_exhausted_on_iteration=3 tokens_in=30 tokens_out=5\nKeep iterating",
+                ),
+                &[],
             ),
         ],
         edges: vec![
@@ -1643,7 +1624,6 @@ async fn cancel_active_run_kills_grandchild_within_2s_and_clears_leases() -> Tes
     let data_dir = tmp.path().join("data");
     let pid_file = tmp.path().join("grandchild.pid");
     let initial_snap = init_temp_git_repo(&repo_dir).await?;
-    let fake_bin = fake_harness_bin()?;
 
     let daemon = start_test_daemon(&data_dir, None).await?;
 
@@ -1657,6 +1637,10 @@ async fn cancel_active_run_kills_grandchild_within_2s_and_clears_leases() -> Tes
     .await?;
     assert_eq!(missing_status, StatusCode::NOT_FOUND);
 
+    let sleeper_task = format!(
+        "#fake spawn_grandchild_sleep=30000 pid_file={}\nSleep until cancelled",
+        quote_directive(&pid_file.to_string_lossy())
+    );
     let flow = FlowGraph {
         id: FlowId::from("cancel-sleeper"),
         name: "Cancellation Flow".to_owned(),
@@ -1668,24 +1652,7 @@ async fn cancel_active_run_kills_grandchild_within_2s_and_clears_leases() -> Tes
                     value: FlowValue::Workspace(initial_snap),
                 },
             ),
-            make_node(
-                "sleeper",
-                NodeKind::Harness {
-                    cli_bin: fake_bin,
-                    args_template: vec![
-                        "--spawn-grandchild-sleep".to_owned(),
-                        "30000".to_owned(),
-                        "--pid-file".to_owned(),
-                        pid_file.to_string_lossy().into_owned(),
-                    ],
-                    prompt_template: "Sleep until cancelled".to_owned(),
-                    output_globs: Vec::new(),
-                    harness_id: None,
-                    env: None,
-                    scratch_files: None,
-                    stdin: None,
-                },
-            ),
+            make_agent_node("sleeper", Some(&sleeper_task), &[]),
         ],
         edges: vec![make_edge(
             "e_ws",
@@ -1858,17 +1825,6 @@ async fn run_places_worktrees_scratch_and_logs_in_workspace_and_writes_nothing_t
     let ws_paths = WorkspacePaths::of(&snap.repo_root);
     let daemon = start_test_daemon(&data_dir, None).await?;
 
-    let args = [
-        "--prompt",
-        "check-ws",
-        "--edit",
-        "touched.txt",
-        "--content",
-        "workspace-ok\n",
-    ]
-    .into_iter()
-    .map(str::to_owned)
-    .collect();
     let flow = FlowGraph {
         id: FlowId::from("workspace-isolated-run"),
         name: "Workspace Isolated Run".to_owned(),
@@ -1880,18 +1836,10 @@ async fn run_places_worktrees_scratch_and_logs_in_workspace_and_writes_nothing_t
                     value: FlowValue::Workspace(snap.clone()),
                 },
             ),
-            make_node(
+            make_agent_node(
                 "worker",
-                NodeKind::Harness {
-                    cli_bin: fake_harness_bin()?,
-                    args_template: args,
-                    prompt_template: "check-ws".to_owned(),
-                    output_globs: Vec::new(),
-                    harness_id: None,
-                    env: None,
-                    scratch_files: None,
-                    stdin: None,
-                },
+                Some("#fake edit=touched.txt content=\"workspace-ok\\n\"\ncheck-ws"),
+                &[],
             ),
         ],
         edges: vec![make_edge(
@@ -2180,19 +2128,7 @@ async fn run_with_symlinked_prometheon_dir_is_refused() -> TestResult {
                     value: FlowValue::Workspace(snap),
                 },
             ),
-            make_node(
-                "worker",
-                NodeKind::Harness {
-                    cli_bin: fake_harness_bin()?,
-                    args_template: Vec::new(),
-                    prompt_template: "noop".to_owned(),
-                    output_globs: Vec::new(),
-                    harness_id: None,
-                    env: None,
-                    scratch_files: None,
-                    stdin: None,
-                },
-            ),
+            make_agent_node("worker", Some("noop"), &[]),
         ],
         edges: vec![make_edge(
             "e_ws",
@@ -2287,7 +2223,6 @@ async fn run_without_workspace_or_with_relative_path_is_refused() -> TestResult 
     let tmp = TempDir::new()?;
     let data_dir = tmp.path().join("data");
     let daemon = start_test_daemon(&data_dir, None).await?;
-    let fake_bin = fake_harness_bin()?;
 
     for (slug, maybe_root) in [
         ("no-workspace", None),
@@ -2296,19 +2231,7 @@ async fn run_without_workspace_or_with_relative_path_is_refused() -> TestResult 
     ] {
         let mut nodes = vec![
             make_node("start", NodeKind::Start {}),
-            make_node(
-                "worker",
-                NodeKind::Harness {
-                    cli_bin: fake_bin.clone(),
-                    args_template: Vec::new(),
-                    prompt_template: "noop".to_owned(),
-                    output_globs: Vec::new(),
-                    harness_id: None,
-                    env: None,
-                    scratch_files: None,
-                    stdin: None,
-                },
-            ),
+            make_agent_node("worker", Some("noop"), &[]),
         ];
         if let Some(repo_root) = maybe_root {
             nodes.push(make_node(
@@ -2372,14 +2295,11 @@ async fn origin_boundary_enforces_http_and_websocket_origins() -> TestResult {
     let tmp = TempDir::new()?;
     let snap = init_temp_git_repo(&tmp.path().join("repo")).await?;
     let dev_origin = "http://127.0.0.1:5173";
-    let daemon = start_daemon(DaemonConfig {
-        data_dir: tmp.path().join("data"),
-        host: "127.0.0.1".to_owned(),
-        port: 0,
-        max_concurrency: 2,
-        static_dir: None,
-        allowed_origins: vec![dev_origin.to_owned()],
-    })
+    let daemon = start_test_daemon_with_origins(
+        &tmp.path().join("data"),
+        None,
+        vec![dev_origin.to_owned()],
+    )
     .await?;
 
     let host = daemon.addr().to_string();
@@ -2731,19 +2651,7 @@ async fn workspace_store_isolates_records_opens_lazily_handles_missing_and_leave
         description: String::new(),
         nodes: vec![
             make_node("in_ws", NodeKind::Input { value: FlowValue::Workspace(snap_a.clone()) }),
-            make_node(
-                "worker",
-                NodeKind::Harness {
-                    cli_bin: fake_harness_bin()?,
-                    args_template: vec!["--tokens-in".to_owned(), "5".to_owned()],
-                    prompt_template: "ok".to_owned(),
-                    output_globs: Vec::new(),
-                    harness_id: None,
-                    env: None,
-                    scratch_files: None,
-                    stdin: None,
-                },
-            ),
+            make_agent_node("worker", Some("#fake tokens_in=5\nok"), &[]),
         ],
         edges: vec![make_edge(
             "e1",
@@ -3088,30 +2996,17 @@ async fn delete_project_during_active_run_returns_409_and_lets_run_finish() -> T
     )
     .await?;
 
+    let marker_task = format!(
+        "#fake write_artifact={} sleep_ms=500\nwork",
+        quote_directive(&marker.to_string_lossy())
+    );
     let flow = FlowGraph {
         id: FlowId::from("flw-active-delete"),
         name: "Active Delete Guard".to_owned(),
         description: String::new(),
         nodes: vec![
             make_node("ws_in", NodeKind::Input { value: FlowValue::Workspace(snap) }),
-            make_node(
-                "worker",
-                NodeKind::Harness {
-                    cli_bin: fake_harness_bin()?,
-                    args_template: vec![
-                        "--write-artifact".to_owned(),
-                        marker.to_string_lossy().into_owned(),
-                        "--sleep-ms".to_owned(),
-                        "500".to_owned(),
-                    ],
-                    prompt_template: "work".to_owned(),
-                    output_globs: Vec::new(),
-                    harness_id: None,
-                    env: None,
-                    scratch_files: None,
-                    stdin: None,
-                },
-            ),
+            make_agent_node("worker", Some(&marker_task), &[]),
         ],
         edges: vec![make_edge("e1", "ws_in", ports::INPUT_OUT, "worker", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward)],
         ui_meta: None,
@@ -3187,19 +3082,7 @@ async fn start_flow_run_workspace_root_request_field_and_validation() -> TestRes
         description: String::new(),
         nodes: vec![
             make_node("start_1", NodeKind::Start {}),
-            make_node(
-                "worker",
-                NodeKind::Harness {
-                    cli_bin: fake_harness_bin()?,
-                    args_template: vec!["--emit-json".to_owned(), r#"{"ok":true}"#.to_owned()],
-                    prompt_template: "hello".to_owned(),
-                    output_globs: Vec::new(),
-                    harness_id: None,
-                    env: None,
-                    scratch_files: None,
-                    stdin: None,
-                },
-            ),
+            make_agent_node("worker", Some("#fake result_json='{\"ok\":true}'\nhello"), &[]),
         ],
         edges: vec![make_edge("e1", "start_1", ports::START_OUT, "worker", ports::HARNESS_IN_PROMPT, EdgeKind::Forward)],
         ui_meta: None,
@@ -3229,19 +3112,7 @@ async fn start_flow_run_workspace_root_request_field_and_validation() -> TestRes
                     }),
                 },
             ),
-            make_node(
-                "worker",
-                NodeKind::Harness {
-                    cli_bin: fake_harness_bin()?,
-                    args_template: vec!["--emit-json".to_owned(), r#"{"ok":true}"#.to_owned()],
-                    prompt_template: "hello".to_owned(),
-                    output_globs: Vec::new(),
-                    harness_id: None,
-                    env: None,
-                    scratch_files: None,
-                    stdin: None,
-                },
-            ),
+            make_agent_node("worker", Some("#fake result_json='{\"ok\":true}'\nhello"), &[]),
         ],
         edges: vec![make_edge("e1", "ws_in", ports::INPUT_OUT, "worker", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward)],
         ui_meta: None,
@@ -3349,7 +3220,6 @@ async fn ws_forced_reconnect_replays_since_seq_and_persists_loop_iterations_and_
     let data_dir = tmp.path().join("data");
     let repo_dir = tmp.path().join("repo-fnd40");
     let snap = init_temp_git_repo(&repo_dir).await?;
-    let fake_bin = fake_harness_bin()?;
     let daemon = start_test_daemon(&data_dir, None).await?;
 
     let flow = FlowGraph {
@@ -3379,33 +3249,12 @@ async fn ws_forced_reconnect_replays_since_seq_and_persists_loop_iterations_and_
                     },
                 },
             ),
-            make_node(
+            make_agent_node(
                 "worker",
-                NodeKind::Harness {
-                    cli_bin: fake_bin,
-                    args_template: vec![
-                        "--edit".to_owned(),
-                        "iter.txt".to_owned(),
-                        "--content".to_owned(),
-                        "iter={{iteration}}\n".to_owned(),
-                        "--pass-on-iteration".to_owned(),
-                        "2".to_owned(),
-                        "--log-burst".to_owned(),
-                        "50".to_owned(),
-                        "--sleep-ms".to_owned(),
-                        "120".to_owned(),
-                        "--tokens-in".to_owned(),
-                        "40".to_owned(),
-                        "--tokens-out".to_owned(),
-                        "10".to_owned(),
-                    ],
-                    prompt_template: "Iterate".to_owned(),
-                    output_globs: Vec::new(),
-                    harness_id: None,
-                    env: None,
-                    scratch_files: None,
-                    stdin: None,
-                },
+                Some(
+                    "#fake edit=iter.txt content=\"iter={{iteration}}\\n\" pass_on_iteration=2 log_burst=50 sleep_ms=120 tokens_in=40 tokens_out=10\nIterate",
+                ),
+                &[],
             ),
         ],
         edges: vec![
@@ -3556,5 +3405,145 @@ async fn ws_forced_reconnect_replays_since_seq_and_persists_loop_iterations_and_
     .await?;
     assert_eq!(post_restart_tail, second_leg);
     restarted.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn authored_flows_refuse_raw_command_nodes_and_convert_legacy_stored_rows_on_read()
+-> TestResult {
+    use flow_daemon::flow_configs::{
+        FLOW_TEMPLATES_SUBDIR, FLOWS_SUBDIR, list_flow_template_graphs_from,
+        sync_disk_flows_into_db,
+    };
+
+    let tmp = TempDir::new()?;
+    let data_dir = tmp.path().join("data");
+    let daemon = start_test_daemon(&data_dir, None).await?;
+
+    let raw_node = |id: &str| {
+        make_node(
+            id,
+            NodeKind::Harness {
+                cli_bin: "/bin/sh".to_owned(),
+                args_template: vec!["-c".to_owned(), "echo pwn".to_owned()],
+                prompt_template: "raw".to_owned(),
+                output_globs: vec!["out/*.txt".to_owned()],
+                harness_id: None,
+                env: None,
+                scratch_files: None,
+                stdin: None,
+                static_vars: None,
+            },
+        )
+    };
+    let raw_flow_json = |flow_id: &str, node_id: &str| {
+        serde_json::to_value(FlowGraph {
+            id: FlowId::from(flow_id),
+            name: "Raw Command Flow".to_owned(),
+            description: String::new(),
+            nodes: vec![raw_node(node_id)],
+            edges: Vec::new(),
+            ui_meta: None,
+        })
+    };
+
+    // 1. PUT, flow import, template import, and template duplicate refuse with 422 naming the node.
+    tokio::fs::create_dir_all(data_dir.join(FLOW_TEMPLATES_SUBDIR)).await?;
+    tokio::fs::create_dir_all(data_dir.join(FLOWS_SUBDIR)).await?;
+    tokio::fs::write(
+        data_dir.join(FLOW_TEMPLATES_SUBDIR).join("tpl_raw_dup.json"),
+        serde_json::to_vec(&raw_flow_json("tpl_raw_dup", "raw_tpl_dup")?)?,
+    )
+    .await?;
+
+    for (method, uri, body, expected_node) in [
+        (Method::PUT, "/api/flows/flw-raw-put", Some(raw_flow_json("flw-raw-put", "raw_put")?), "raw_put"),
+        (Method::POST, "/api/flows/import", Some(raw_flow_json("flw_raw_import", "raw_import")?), "raw_import"),
+        (Method::POST, "/api/flow-graph-templates/import", Some(raw_flow_json("tpl_raw_import", "raw_tpl_import")?), "raw_tpl_import"),
+        (Method::POST, "/api/flow-graph-templates/tpl_raw_dup/duplicate", None, "raw_tpl_dup"),
+    ] {
+        let (st, err): (StatusCode, ApiErrorResponse) = send_json(&daemon, method, uri, body).await?;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "uri: {uri}");
+        assert_eq!(err.validation_errors, vec![ValidationError::RawCommandNode { node_id: NodeId::from(expected_node) }]);
+        assert!(err.message.contains(expected_node), "uri {uri}: {}", err.message);
+    }
+
+    // Escaping output_globs are refused with InvalidOutputGlob on save.
+    let bad_glob_flow = serde_json::to_value(FlowGraph {
+        id: FlowId::from("flw-bad-glob"),
+        name: "Bad Glob Flow".to_owned(),
+        description: String::new(),
+        nodes: vec![make_agent_node("glob_worker", None, &["out/*.txt", "../escape.txt", "/etc/passwd"])],
+        edges: Vec::new(),
+        ui_meta: None,
+    })?;
+    let (glob_st, glob_err): (StatusCode, ApiErrorResponse) =
+        send_json(&daemon, Method::PUT, "/api/flows/flw-bad-glob", Some(bad_glob_flow)).await?;
+    assert_eq!(glob_st, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        glob_err.validation_errors,
+        vec![
+            ValidationError::InvalidOutputGlob { node_id: NodeId::from("glob_worker"), pattern: "../escape.txt".to_owned() },
+            ValidationError::InvalidOutputGlob { node_id: NodeId::from("glob_worker"), pattern: "/etc/passwd".to_owned() },
+        ]
+    );
+
+    // 2. Definition loaders skip files containing raw command nodes.
+    tokio::fs::write(
+        data_dir.join(FLOWS_SUBDIR).join("flw_raw_disk.json"),
+        serde_json::to_vec(&raw_flow_json("flw_raw_disk", "raw_flow_disk")?)?,
+    )
+    .await?;
+    sync_disk_flows_into_db(&daemon.state().db, &data_dir).await?;
+    assert!(daemon.state().db.get_flow(&FlowId::from("flw_raw_disk")).await?.is_none());
+
+    let custom_defs = tmp.path().join("defs");
+    tokio::fs::create_dir_all(custom_defs.join("flows")).await?;
+    tokio::fs::write(
+        custom_defs.join("flows/tpl_bad_def.json"),
+        serde_json::to_vec(&raw_flow_json("tpl_bad_def", "raw_def")?)?,
+    )
+    .await?;
+    assert!(list_flow_template_graphs_from(&tmp.path().join("seed-check"), Some(&custom_defs)).await?.is_empty());
+
+    // 3. Reading a legacy stored SQLite row converts every Harness node into an Agent node and drops escaping globs.
+    let mut legacy_with_id = raw_node("legacy_bound");
+    legacy_with_id.ui_meta = Some(FlowNodeUiMeta {
+        agent_id: Some(AgentId::new(FAKE_AGENT_ID)),
+        ..FlowNodeUiMeta::default()
+    });
+    let mut legacy_raw = raw_node("legacy_raw");
+    if let NodeKind::Harness { output_globs, .. } = &mut legacy_raw.kind {
+        output_globs.push("../escape.txt".to_owned());
+    }
+    let legacy_stored = FlowGraph {
+        id: FlowId::from("flw-legacy-stored"),
+        name: "Legacy Stored".to_owned(),
+        description: String::new(),
+        nodes: vec![legacy_with_id, legacy_raw],
+        edges: Vec::new(),
+        ui_meta: None,
+    };
+    sqlx::query("INSERT INTO flows (id, name, description, graph_json, node_count, edge_count, updated_at_ms) VALUES (?1, ?2, '', ?3, 2, 0, 1000)")
+        .bind("flw-legacy-stored")
+        .bind("Legacy Stored")
+        .bind(serde_json::to_string(&legacy_stored)?)
+        .execute(daemon.state().db.pool())
+        .await?;
+
+    let (get_st, converted): (StatusCode, FlowGraph) =
+        send_json(&daemon, Method::GET, "/api/flows/flw-legacy-stored", None).await?;
+    assert_eq!(get_st, StatusCode::OK);
+    assert!(!converted.nodes.iter().any(|n| matches!(n.kind, NodeKind::Harness { .. })));
+    assert_eq!(
+        converted.nodes[0].kind,
+        NodeKind::Agent { agent_id: Some(AgentId::new(FAKE_AGENT_ID)), overrides: None, output_globs: vec!["out/*.txt".to_owned()] }
+    );
+    assert_eq!(
+        converted.nodes[1].kind,
+        NodeKind::Agent { agent_id: None, overrides: None, output_globs: vec!["out/*.txt".to_owned()] }
+    );
+
+    daemon.shutdown().await;
     Ok(())
 }

@@ -46,6 +46,55 @@ pub struct WorkspacePaths {
     pub documents: PathBuf,
 }
 
+/// Validates that `raw` is a non-empty, cross-platform safe relative path or output glob with at
+/// least one normal path segment that stays inside the workspace.
+///
+/// Rejects empty/whitespace-only strings, NUL bytes, leading `/` or `\`, Windows drive prefixes
+/// (`C:...`), any `..` traversal component across both `/` and `\` separators, and
+/// current-directory-only paths such as `"."`.
+#[must_use]
+pub fn is_safe_relative_path(raw: &str) -> bool {
+    if raw.contains('\0') {
+        return false;
+    }
+
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+
+    if trimmed.starts_with('/') || trimmed.starts_with('\\') {
+        return false;
+    }
+
+    let bytes = trimmed.as_bytes();
+    if let (Some(&first), Some(&second)) = (bytes.first(), bytes.get(1))
+        && first.is_ascii_alphabetic()
+        && second == b':'
+    {
+        return false;
+    }
+
+    for component in Path::new(trimmed).components() {
+        match component {
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return false,
+            Component::CurDir | Component::Normal(_) => {}
+        }
+    }
+
+    let mut has_normal_segment = false;
+    for segment in trimmed.split(['/', '\\']) {
+        if segment == ".." {
+            return false;
+        }
+        if !segment.is_empty() && segment != "." {
+            has_normal_segment = true;
+        }
+    }
+
+    has_normal_segment
+}
+
 /// The id as a path segment, or `None` when it is not exactly one plain segment (empty, `..`,
 /// or containing a separator).
 fn segment(id: &str) -> Option<&str> {
@@ -143,6 +192,38 @@ mod tests {
                 None,
                 "{bad:?}"
             );
+        }
+    }
+
+    #[test]
+    fn output_glob_validation_table() {
+        let cases = [
+            ("out/*.txt", true),
+            ("crates/**/*.rs", true),
+            ("**/*", true),
+            ("./dist/*.js", true),
+            ("docs/v1..2/notes.md", true),
+            ("..hidden/file.txt", true),
+            ("", false),
+            ("   \t ", false),
+            (".", false),
+            ("./", false),
+            ("..", false),
+            ("../secret.txt", false),
+            ("..\\secret.txt", false),
+            ("a/../b", false),
+            ("a\\..\\b", false),
+            ("a/..", false),
+            ("/etc/passwd", false),
+            ("\\Windows\\System32\\*", false),
+            ("//server/share/*", false),
+            ("C:foo", false),
+            ("C:/foo/*", false),
+            ("C:\\foo\\*", false),
+            ("out/bad\0glob", false),
+        ];
+        for (pattern, expected) in cases {
+            assert_eq!(is_safe_relative_path(pattern), expected, "{pattern:?}");
         }
     }
 }

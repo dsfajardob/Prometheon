@@ -458,8 +458,8 @@ mod tests {
         AgentId, AgentOverride, AssetHandle, AssetKind, AssetStore, Blake3Hash, EdgeInteraction,
         EdgeKind, FlowEdge, FlowGateRole, FlowId, FlowRoundDef, FlowTurnDef, GitSnapshot,
         HarnessAdapter, HarnessOutcome, HarnessRequest, LoopPolicy, NodeRunStatus, PortId,
-        QuotaStatus, RawLogChunk, RunId, RunStatus, TokenUsage, WorkspacePaths, WorktreeDriver,
-        ports,
+        QuotaStatus, RawLogChunk, RunId, RunStatus, StepId, TokenUsage, WorkspacePaths,
+        WorktreeDriver, ports,
     };
     use tempfile::TempDir;
     use tokio::sync::mpsc;
@@ -688,7 +688,7 @@ mod tests {
                     inputs: i_in,
                     outputs: i_out,
                     ui_meta: Some(FlowNodeUiMeta {
-                        turn_id: Some("turn_1".to_owned()),
+                        turn_id: Some(StepId::from("turn_1")),
                         input_media_kind: Some(FlowInputMediaKind::Text),
                         ..Default::default()
                     }),
@@ -701,7 +701,7 @@ mod tests {
                     inputs: l_in,
                     outputs: l_out,
                     ui_meta: Some(FlowNodeUiMeta {
-                        turn_id: Some("turn_1".to_owned()),
+                        turn_id: Some(StepId::from("turn_1")),
                         round_id: Some("round_1".to_owned()),
                         loop_member_ids: Some(vec![NodeId::from("node_dev")]),
                         ..Default::default()
@@ -715,7 +715,7 @@ mod tests {
                     inputs: a_in,
                     outputs: a_out,
                     ui_meta: Some(FlowNodeUiMeta {
-                        turn_id: Some("turn_1".to_owned()),
+                        turn_id: Some(StepId::from("turn_1")),
                         round_id: Some("round_1".to_owned()),
                         parent_loop_id: Some(NodeId::from("node_loop")),
                         gate_role: Some(FlowGateRole::AutoDecision),
@@ -777,7 +777,7 @@ mod tests {
             ],
             ui_meta: Some(FlowGraphUiMeta {
                 turns: vec![FlowTurnDef {
-                    id: "turn_1".to_owned(),
+                    id: StepId::from("turn_1"),
                     order_index: 0,
                     title: "Turn 1".to_owned(),
                     description: "Build".to_owned(),
@@ -793,7 +793,7 @@ mod tests {
                     order_index: 0,
                     short_label: "R1".to_owned(),
                     title: "Round 1".to_owned(),
-                    turn_ids: vec!["turn_1".to_owned()],
+                    turn_ids: vec![StepId::from("turn_1")],
                     auto_advance: false,
                 }]),
                 active_round_id: Some("round_1".to_owned()),
@@ -833,6 +833,7 @@ mod tests {
             env: None,
             scratch_files: None,
             stdin: None,
+            static_vars: None,
         };
         let raw_err = engine.extract_config_file(&raw_harness_graph, false);
         assert!(matches!(
@@ -904,11 +905,11 @@ mod tests {
                 order_index: 0,
                 short_label: "R1".to_owned(),
                 title: "Direct".to_owned(),
-                turn_ids: vec!["turn_1".to_owned()],
+                turn_ids: vec![StepId::from("turn_1")],
                 auto_advance: false,
             }],
             turns: vec![FlowTurnDef {
-                id: "turn_1".to_owned(),
+                id: StepId::from("turn_1"),
                 order_index: 0,
                 title: "Execute".to_owned(),
                 description: "Run agent".to_owned(),
@@ -925,7 +926,7 @@ mod tests {
                 agent_name: "Worker".to_owned(),
                 agent_role: "Worker".to_owned(),
                 output_kind: OutputKind::Text,
-                turn_id: Some("turn_1".to_owned()),
+                turn_id: Some(StepId::from("turn_1")),
                 round_id: Some("round_1".to_owned()),
                 parent_loop_id: None,
                 gate_role: None,
@@ -957,6 +958,7 @@ mod tests {
             env: None,
             scratch_files: None,
             stdin: None,
+            static_vars: None,
         };
 
         let coordinator = FlowCoordinator::new(

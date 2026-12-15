@@ -2215,6 +2215,7 @@ mod tests {
                 env: None,
                 scratch_files: None,
                 stdin: None,
+                static_vars: None,
             },
         )
     }

@@ -41,7 +41,7 @@ use crate::{
     ProjectSettingsFile, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary,
     ProjectSpecVersion, PromptPartOrigin, QuestionId, QuestionTarget, QuotaStatus, ReportFact,
     ReportMeter, ReportTone, ResolvedAgent, RunDetailsResponse, RunEvent,
-    RunHarnessCommandRequest, RunId, RunSingleAgentFlowRequest, RunStatus, RunSummary, ScratchFile,
+    RunHarnessCommandRequest, RunId, RunProjectFlowRequest, RunStatus, RunSummary, ScratchFile,
     Session, SessionAssetRecord,
     SessionBranch, SessionCard, SessionCommand, SessionEvent, SessionId, SessionStatus,
     SessionTemplateConfigFile, SessionTemplateDocument, SessionTemplateTurnDef,
@@ -134,7 +134,7 @@ pub fn collect_types() -> Types {
         .register::<SlotReadiness>()
         .register::<ProjectFlowView>()
         .register::<UpdateFlowBindingRequest>()
-        .register::<RunSingleAgentFlowRequest>()
+        .register::<RunProjectFlowRequest>()
         .register::<CreateAgentProfileRequest>()
         .register::<UpdateAgentProfileRequest>()
         .register::<PromptPartOrigin>()

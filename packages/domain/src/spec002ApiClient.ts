@@ -32,7 +32,7 @@ import type {
   ProjectSpecStatus,
   ProjectSpecSummary,
   ProjectSpecVersion,
-  RunSingleAgentFlowRequest,
+  RunProjectFlowRequest,
   RunStatus,
   SlotReadiness,
   SpecId,
@@ -97,7 +97,7 @@ export interface Spec002ApiClient {
   ): Promise<ProjectFlowView>;
   runSingleAgentFlow(
     projectId: ProjectId,
-    req: RunSingleAgentFlowRequest,
+    req: RunProjectFlowRequest,
     flowId: FlowTemplateId,
   ): Promise<StartRunResponse>;
   listAgents(projectId?: ProjectId): Promise<AgentProfile[]>;
@@ -947,7 +947,7 @@ export function createSpec002ApiClient(baseUrl: string): Spec002ApiClient {
 
     runSingleAgentFlow(
       projectId: ProjectId,
-      req: RunSingleAgentFlowRequest,
+      req: RunProjectFlowRequest,
       flowId: FlowTemplateId,
     ): Promise<StartRunResponse> {
       return fetchJson(

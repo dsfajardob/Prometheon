@@ -267,7 +267,9 @@ function isErrorForProposedEdge(
   if (
     'AgentNotChosen' in error ||
     'UnknownAgent' in error ||
-    'AgentNotRunnable' in error
+    'AgentNotRunnable' in error ||
+    'RawCommandNode' in error ||
+    'InvalidOutputGlob' in error
   ) {
     return false;
   }
@@ -341,6 +343,18 @@ export function formatValidationError(
       return `${agentLabel} cannot run: unknown CLI harness ${reason.UnknownHarness.harness_id}`;
     }
     return reason satisfies never;
+  }
+  if ('RawCommandNode' in error) {
+    const nodeId = error.RawCommandNode.node_id;
+    const matched = graph?.nodes.find((n) => n.id === nodeId);
+    const label = matched?.label.trim() || nodeId;
+    return `${label} runs a raw command; choose an agent for it`;
+  }
+  if ('InvalidOutputGlob' in error) {
+    const { node_id: nodeId, pattern } = error.InvalidOutputGlob;
+    const matched = graph?.nodes.find((n) => n.id === nodeId);
+    const label = matched?.label.trim() || nodeId;
+    return `${label}: output pattern ${pattern} must stay inside the workspace`;
   }
   return error satisfies never;
 }
