@@ -10,12 +10,16 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    AgentId, AgentInvocation, AssetHandle, AssetKind, Blake3Hash, CliProviderId,
-    DetectedProvider, EffortLevel, EnvChanges, ExecuteHarnessCommandResponse, FlowConfigFile,
-    FlowGraph, FlowNode, FlowValue, GitSnapshot, HarnessCapabilities, HarnessClassDescriptor,
-    HarnessCommandLine, HarnessCommandOutput, HarnessCommandSpec, HarnessDescriptor, HarnessId,
-    HarnessReportSection, HarnessStreamEvent, LoginState, NodeId, PortId, QuotaStatus,
-    RawLogChunk, RunEvent, RunId, StreamSource, TokenUsage,
+    AgentId, AgentInvocation, AgentToolCall, AgentToolName, AgentToolResult, AssetHandle,
+    AssetKind, Blake3Hash, CardId, CardWorktree, CliProviderId, DeliverRequest, DeliveryOutcome,
+    DeliveryRecord, DetectedProvider, DiffSummary, EffortLevel, EnvChanges, EventFilter,
+    ExecuteHarnessCommandResponse, FlowConfigFile, FlowGraph, FlowNode, FlowValue, GitIdentity,
+    GitSnapshot, HarnessCapabilities, HarnessClassDescriptor, HarnessCommandLine,
+    HarnessCommandOutput, HarnessCommandSpec, HarnessDescriptor, HarnessId, HarnessReportSection,
+    HarnessStreamEvent, LoginState, MergeCardRequest, MergeOutcome, NewEvent, NodeId, NodeKind,
+    OutputCheckContext, OutputCheckResult, OutputKind, PortId, QuotaStatus, RawLogChunk, RunEvent,
+    RunId, RunTicket, SessionBranch, SessionCommand, SessionId, StoredEvent, StreamSource,
+    TokenUsage, ToolCaller, ToolEndpoint, ToolWiring,
 };
 
 #[derive(Debug, Error)]
@@ -145,9 +149,135 @@ pub trait NodeExecutor: Send + Sync {
     async fn execute(&self, req: NodeExecutionRequest) -> ContractResult<NodeExecutionResult>;
 }
 
+/// Finds the executor of a node. The coordinator runs every node through this lookup, so a new
+/// node kind is a new executor, not a new branch in the scheduler.
+pub trait NodeExecutorRegistry: Send + Sync {
+    /// `None` means no executor is registered for this kind; the graph must fail validation
+    /// before it runs.
+    fn executor_for(&self, kind: &NodeKind) -> Option<Arc<dyn NodeExecutor>>;
+}
+
+/// Judges a submitted output against its contract. Pure: everything that needs I/O arrives
+/// in the context as evidence. One implementation per `OutputKind`.
+pub trait OutputCheck: Send + Sync {
+    fn kind(&self) -> OutputKind;
+
+    fn check(&self, ctx: &OutputCheckContext) -> OutputCheckResult;
+}
+
 #[async_trait]
 pub trait RunEventSink: Send + Sync {
     async fn emit(&self, event: RunEvent);
+}
+
+/// The durable event log. An event is stored, and so has its `seq`, before any subscriber sees
+/// it; a client that reconnects replays from the last `seq` it saw.
+#[async_trait]
+pub trait EventStore: Send + Sync {
+    async fn append(&self, event: NewEvent) -> ContractResult<StoredEvent>;
+
+    /// Events with `seq` greater than `since_seq` that match the filter, oldest first, at most
+    /// `limit` of them.
+    async fn replay(
+        &self,
+        filter: &EventFilter,
+        since_seq: u64,
+        limit: u32,
+    ) -> ContractResult<Vec<StoredEvent>>;
+
+    /// The `seq` of the newest stored event, or 0 when the log is empty.
+    async fn last_seq(&self) -> ContractResult<u64>;
+}
+
+/// Carries out what the session engine decided. This is the imperative shell of a session:
+/// each command it runs shows up in the log as the events of what happened.
+#[async_trait]
+pub trait SessionCommandRunner: Send + Sync {
+    async fn run(&self, session_id: &SessionId, command: SessionCommand) -> ContractResult<()>;
+}
+
+/// Local Git delivery: session branches, card worktrees, merging a card and putting the
+/// session's work into the user's branch. No remotes and no hosting services.
+#[async_trait]
+pub trait DeliveryDriver: Send + Sync {
+    /// The identity Git commits with in this repository, or `None` when none is configured.
+    async fn identity(&self, repo: &Path) -> ContractResult<Option<GitIdentity>>;
+
+    /// Creates the session's branch from `base_branch`, or returns it when it exists.
+    async fn ensure_session_branch(
+        &self,
+        repo: &Path,
+        session_id: &SessionId,
+        base_branch: &str,
+    ) -> ContractResult<SessionBranch>;
+
+    /// The isolated checkout for one card, branched from the session branch.
+    async fn card_worktree(
+        &self,
+        repo: &Path,
+        session_branch: &SessionBranch,
+        card_id: &CardId,
+    ) -> ContractResult<CardWorktree>;
+
+    async fn diff(&self, repo: &Path, base: &str, head: &str) -> ContractResult<DiffSummary>;
+
+    async fn merge_card(&self, req: &MergeCardRequest) -> ContractResult<MergeOutcome>;
+
+    /// Never leaves the target branch half changed: a conflict or a refusal changes nothing.
+    async fn deliver(&self, req: &DeliverRequest) -> ContractResult<DeliveryOutcome>;
+
+    /// Puts the target branch back where it was before this delivery. Fails without changing
+    /// anything when the branch has moved since.
+    async fn take_back(&self, record: &DeliveryRecord) -> ContractResult<()>;
+}
+
+/// Answers the tool calls agents make while they run.
+#[async_trait]
+pub trait AgentToolService: Send + Sync {
+    /// A ticket for one run. Kept in memory only and never written to disk.
+    fn issue_ticket(&self, caller: ToolCaller) -> RunTicket;
+
+    /// Ends a ticket. Called when its run ends, however it ends.
+    fn revoke_ticket(&self, ticket: &RunTicket);
+
+    /// A call the caller is not allowed, or with an unknown ticket, is answered with
+    /// `AgentToolResult::Refused`. `Err` is for failures of the service itself.
+    async fn call(&self, ticket: &RunTicket, call: AgentToolCall) -> ContractResult<AgentToolResult>;
+}
+
+/// One way for a running CLI to reach the tool service (an MCP helper, a helper on `PATH`).
+pub trait AgentToolTransport: Send + Sync {
+    fn name(&self) -> &'static str;
+
+    /// Whether a harness with these capabilities can use this transport.
+    fn supports(&self, capabilities: &HarnessCapabilities) -> bool;
+
+    /// Prepares one run. It may write helper config under `scratch_dir`; the ticket goes into
+    /// the returned environment and nowhere else.
+    fn prepare(
+        &self,
+        ticket: &RunTicket,
+        endpoint: &ToolEndpoint,
+        tools: &[AgentToolName],
+        scratch_dir: &Path,
+    ) -> ContractResult<ToolWiring>;
+}
+
+/// What the app asks of the operating system. One implementation per OS.
+pub trait PlatformServices: Send + Sync {
+    /// Ends a process and everything it started.
+    fn kill_process_tree(&self, root_pid: u32) -> ContractResult<()>;
+
+    fn notify(&self, title: &str, body: &str) -> ContractResult<()>;
+
+    /// Opens a file or folder with the user's default app.
+    fn open_path(&self, path: &Path) -> ContractResult<()>;
+
+    /// Opens an address in the user's browser.
+    fn open_url(&self, url: &str) -> ContractResult<()>;
+
+    /// Keeps the computer from sleeping while work runs, or lets it sleep again.
+    fn set_keep_awake(&self, on: bool) -> ContractResult<()>;
 }
 
 #[async_trait]

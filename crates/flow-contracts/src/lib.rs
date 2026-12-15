@@ -5,10 +5,13 @@
     clippy::wildcard_enum_match_arm
 )]
 
+pub mod delivery;
 pub mod export;
 pub mod harness;
 pub mod projects_agents;
+pub mod session_runtime;
 pub mod sessions_turns;
+pub mod tools;
 pub mod traits;
 
 use serde::{Deserialize, Serialize};
@@ -20,6 +23,10 @@ use std::{
     path::PathBuf,
 };
 
+pub use delivery::{
+    CardWorktree, DeliverRequest, DeliveryRecord, DiffFileStat, DiffFileStatus, DiffSummary,
+    GitIdentity, MergeCardRequest, MergeOutcome, SessionBranch,
+};
 pub use harness::{
     AgentInvocation, ConversationMode, EnvChanges, HarnessCapabilities, HarnessCommandLine,
     HarnessCommandOutput, HarnessCommandReport, HarnessDescriptor, HarnessId,
@@ -43,6 +50,12 @@ pub use projects_agents::{
     UpdateProjectSpecRequest, generate_linked_folder_id, generate_prefixed_ulid,
     generate_spec_version_id, now_utc_ms, seeded_flow_templates, static_catalog_models,
 };
+pub use session_runtime::{
+    Actor, CheckCommandEvidence, CutRunReason, DeliveryId, DeliveryOutcome, EventFilter,
+    EventPayload, FindingSeverity, GateDecision, GateId, GateKind, LimitKind, NewEvent,
+    OutputCheckContext, OutputCheckResult, OutputEvidence, OutputFinding, PauseReason,
+    QuestionId, QuestionTarget, SessionCommand, SessionEvent, StepId, StoredEvent,
+};
 pub use sessions_turns::{
     AttentionItem, AttentionKind, BoardColumn, BrowseDirectoryResponse, CardId, CardSize,
     CommitAuthorMode, CreateDirectoryRequest, CreateSessionCardRequest, CreateSessionRequest,
@@ -54,10 +67,15 @@ pub use sessions_turns::{
     TurnOutputSpec, TurnStatus, UpdateSessionCardRequest, UpdateSessionRequest,
     UpdateSessionTurnRequest,
 };
+pub use tools::{
+    AgentToolCall, AgentToolName, AgentToolResult, RunTicket, ToolCaller, ToolEndpoint,
+    ToolWiring,
+};
 pub use traits::{
     AssetStore, CliHarnessBackend, CliProviderDetector, ContractError, ContractResult,
-    FlowEngineBackend, HarnessAdapter, HarnessOutcome, HarnessRegistry, HarnessRequest,
-    NodeExecutionRequest,
+    AgentToolService, AgentToolTransport, DeliveryDriver, EventStore, FlowEngineBackend,
+    HarnessAdapter, HarnessOutcome, HarnessRegistry, HarnessRequest, NodeExecutionRequest,
+    NodeExecutorRegistry, OutputCheck, PlatformServices, SessionCommandRunner,
     NodeExecutionResult, NodeExecutor, RunEventSink, WorktreeDriver,
 };
 
