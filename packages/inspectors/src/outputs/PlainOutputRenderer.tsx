@@ -1,0 +1,43 @@
+import type { ReactElement } from 'react';
+import type { FlowValue, OutputRendererProps } from '@prometheon/contracts';
+import { buildAssetUrl, formatBytes } from '../AssetAndDiffPanel';
+import { JsonBlock, OutputFrame, ProseBlock } from './OutputFrame';
+
+function renderPlainValue(value: Exclude<FlowValue, 'Skip'>, apiBaseUrl: string): ReactElement {
+  if ('Text' in value) return <ProseBlock text={value.Text} />;
+  if ('Json' in value) return <JsonBlock value={value.Json} />;
+  if ('Asset' in value) {
+    return (
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <span className="truncate font-mono text-foreground">{value.Asset.filename}</span>
+        <span className="tabular-nums text-muted-foreground">{formatBytes(value.Asset.size_bytes)}</span>
+        <a
+          href={buildAssetUrl(apiBaseUrl, value.Asset.hash)}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="font-medium text-primary underline-offset-4 hover:underline"
+        >
+          Open
+        </a>
+      </div>
+    );
+  }
+  if ('Workspace' in value) {
+    return (
+      <p className="truncate font-mono text-xs text-foreground">
+        {value.Workspace.repo_root} · {value.Workspace.commit_sha.slice(0, 12)}
+      </p>
+    );
+  }
+  return value satisfies never;
+}
+
+export function PlainOutputRenderer({ value, check, apiBaseUrl }: OutputRendererProps): ReactElement {
+  return (
+    <OutputFrame value={value} check={check} testId="output-renderer-plain">
+      {value !== null && value !== 'Skip' ? renderPlainValue(value, apiBaseUrl) : null}
+    </OutputFrame>
+  );
+}
+
+export default PlainOutputRenderer;
