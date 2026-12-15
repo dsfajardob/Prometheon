@@ -85,7 +85,7 @@ Cross-platform desktop and web orchestrator for CLI-based LLM harnesses (`agy`, 
 │   ├── flow-engine/          # Pure functional graph typechecker, SCC loop & DAG scheduler
 │   ├── flow-harnesses/       # Concrete CLI harness classes, adapters + token/quota parsers
 │   ├── flow-git-cas/         # Git worktree driver (iter_N refs) + BLAKE3/reflink CAS
-│   ├── flow-daemon/          # Axum HTTP/WS server, definitions/FLOW_DATA_DIR JSON store & per-workspace SQLite stores
+│   ├── flow-daemon/          # Axum HTTP/WS server, definitions/FLOW_DATA_DIR JSON store & SQLite (moving to per-workspace stores)
 │   └── flow-tauri/           # Thin Tauri v2 desktop wrapper booting flow-daemon
 ├── packages/
 │   ├── contracts/            # specta-generated TS types + UI plugin interfaces
@@ -143,6 +143,10 @@ All frontend work across `packages/{ui,nodes,inspectors,canvas}` MUST follow **[
 3. `feature/<EPIC>-<feature>` — One per feature, from its epic branch.
 4. `task/<task id>` — One per task, from its feature branch, in the worktree `.worktrees/<task id>`.
 
+### Rules Inside a Task Worktree (for whoever implements the task)
+- Modify **only** the files the task names so sibling worktrees merge conflict-free.
+- **Offline Worktree Verification:** Inside `.worktrees/*`, do **not** run `pnpm` (which triggers store/tarball network checks in sandboxed environments) or symlink root `node_modules`. `wt-new.sh` has already linked per-package `packages/<pkg>/node_modules` to the root workspace; invoke the root's `node_modules/.bin/tsc`, `oxlint`, `vitest` and `~/.cargo/bin/cargo` directly.
+
 ### Task Protocol
 Steps marked *(orchestrator)* are never done by an implementation sub-agent.
 1. **Contracts First:** Shared Rust traits, wire types and the regenerated `specta` bindings (`packages/contracts/src/bindings.ts`) are merged before the tasks that implement them start.
@@ -151,8 +155,6 @@ Steps marked *(orchestrator)* are never done by an implementation sub-agent.
    scripts/orchestration/wt-new.sh <task id> task/<task id> feature/<EPIC>-<feature>
    scripts/orchestration/dispatch.sh <task id>      # the same, plus the brief and the sub-agent run
    ```
-   - Modify **only** the files the task names so sibling worktrees merge conflict-free.
-   - **Offline Worktree Verification:** Inside `.worktrees/*`, do **not** run `pnpm` (which triggers store/tarball network checks in sandboxed environments) or symlink root `node_modules`. `wt-new.sh` links per-package `packages/<pkg>/node_modules` to the root workspace; invoke the root's `node_modules/.bin/tsc`, `oxlint`, `vitest` and `~/.cargo/bin/cargo` directly.
 3. **Gate** *(implementer, then orchestrator again)*: `scripts/orchestration/gate.sh <worktree> [--rust]` must exit 0 (TypeScript build, type-aware lint, UI tests, `DESIGN.md` token check and, with `--rust`, the Specta sync check, `cargo clippy -D warnings` and `cargo test`). Add `--rust` whenever the diff touches `crates/` or `packages/contracts/src/bindings.ts`. Act on its exit status, never on filtered output. The implementer then commits on `task/<task id>` and stops.
 4. **Review, Then Merge** *(orchestrator)*: After the review passes, merge `--no-ff` into the feature branch and remove the worktree, the task branch and `target/wt-<task id>` immediately. A finished feature passes the gate and a review as a whole and is then merged `--no-ff` into its epic branch.
 5. **Record It** *(orchestrator)*: After every merged task, update the tracker and the resume notes in `IMPLEMENTATION_PLAN.md` and commit.
