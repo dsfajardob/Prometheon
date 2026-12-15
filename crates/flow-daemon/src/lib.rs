@@ -25,7 +25,9 @@ pub mod sessions_routes;
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
 use axum::Router;
-use flow_contracts::{AssetStore, CliProviderDetector, HarnessAdapter, WorktreeDriver};
+use flow_contracts::{
+    AssetStore, CliProviderDetector, HarnessAdapter, HarnessRegistry, WorktreeDriver,
+};
 use flow_git_cas::GitWorktreeDriver;
 use flow_harnesses::{HeadlessHarnessAdapter, HostCliProviderDetector};
 use tokio::{net::TcpListener, task::JoinHandle};
@@ -131,7 +133,11 @@ impl RunningDaemon {
 /// `127.0.0.1:0`), warms the CLI provider cache in the background, and spawns the Axum HTTP/WS
 /// server using the default host-native [`HostCliProviderDetector`].
 pub async fn start_daemon(config: DaemonConfig) -> Result<RunningDaemon, DaemonError> {
-    start_daemon_inner(config, Arc::new(HostCliProviderDetector::new()), true).await
+    let harness_registry = definitions::build_harness_registry(Some(&config.data_dir));
+    let detector = Arc::new(HostCliProviderDetector::from_registry(Arc::clone(
+        &harness_registry,
+    )));
+    start_daemon_inner(config, harness_registry, detector, true).await
 }
 
 /// Same as [`start_daemon`], accepting a custom [`CliProviderDetector`] implementation (e.g.,
@@ -141,11 +147,13 @@ pub async fn start_daemon_with_detector(
     config: DaemonConfig,
     provider_detector: Arc<dyn CliProviderDetector>,
 ) -> Result<RunningDaemon, DaemonError> {
-    start_daemon_inner(config, provider_detector, false).await
+    let harness_registry = definitions::build_harness_registry(Some(&config.data_dir));
+    start_daemon_inner(config, harness_registry, provider_detector, false).await
 }
 
 async fn start_daemon_inner(
     config: DaemonConfig,
+    harness_registry: Arc<dyn HarnessRegistry>,
     provider_detector: Arc<dyn CliProviderDetector>,
     seed_default_agents: bool,
 ) -> Result<RunningDaemon, DaemonError> {
@@ -168,14 +176,17 @@ async fn start_daemon_inner(
 
     worktree_driver.prune_expired_leases().await?;
 
-    agent_configs::sync_disk_agents_into_db(&db, &config.data_dir).await?;
+    agent_configs::sync_disk_agents_into_db(&db, &config.data_dir, harness_registry.as_ref()).await?;
     if seed_default_agents {
-        agent_configs::seed_preconfigured_agents(&db, &config.data_dir).await?;
+        agent_configs::seed_preconfigured_agents(&db, &config.data_dir, harness_registry.as_ref())
+            .await?;
     }
     flow_configs::ensure_flow_templates_seeded(&config.data_dir).await?;
     flow_configs::sync_disk_flows_into_db(&db, &config.data_dir).await?;
 
-    let harness_adapter: Arc<dyn HarnessAdapter> = Arc::new(HeadlessHarnessAdapter::default());
+    let harness_adapter: Arc<dyn HarnessAdapter> = Arc::new(HeadlessHarnessAdapter::with_registry(
+        Arc::clone(&harness_registry),
+    ));
 
     let run_manager = Arc::new(RunManager::new(
         config.max_concurrency,
@@ -205,6 +216,7 @@ async fn start_daemon_inner(
         dir_lock,
         asset_store,
         run_manager,
+        harness_registry,
         provider_detector,
         provider_cache,
     };

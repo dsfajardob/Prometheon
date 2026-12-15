@@ -1,14 +1,13 @@
 use std::{
     path::{Path, PathBuf},
     process::Stdio,
-    sync::Arc,
     time::Duration,
 };
 
 use flow_contracts::{
-    AgentId, AgentInvocation, CliHarnessBackend, CliProviderId, ContractError, ContractResult,
-    ConversationMode, EffortLevel, ExecuteHarnessCommandResponse, HarnessClassDescriptor,
-    HarnessCommandSpec, HarnessStreamEvent, StreamSource, ToolPermissions, now_utc_ms,
+    AgentId, AgentInvocation, CliHarnessBackend, ContractError, ContractResult, ConversationMode,
+    EffortId, ExecuteHarnessCommandResponse, HarnessCommandSpec, HarnessStreamEvent, StreamSource,
+    ToolPermissions, now_utc_ms,
 };
 use serde_json::{Map, Value};
 use tokio::{io::AsyncReadExt, process::Command};
@@ -37,15 +36,6 @@ const COMMAND_PROBE_TIMEOUT: Duration = Duration::from_millis(1_500);
 const MAX_PROBE_OUTPUT_BYTES: usize = 8 * 1024;
 const POST_KILL_REAP_TIMEOUT: Duration = Duration::from_millis(100);
 
-pub(crate) const fn effort_cli_value(effort: EffortLevel) -> &'static str {
-    match effort {
-        EffortLevel::Low => "low",
-        EffortLevel::Medium => "medium",
-        EffortLevel::High => "high",
-        EffortLevel::Max => "max",
-    }
-}
-
 pub(crate) fn trimmed_model(invocation: &AgentInvocation) -> Option<&str> {
     invocation
         .model
@@ -64,9 +54,12 @@ pub(crate) fn push_optional_flags(
         args.push("--model".to_owned());
         args.push(model.to_owned());
     }
-    if let Some(level) = invocation.effort {
-        args.push(effort_flag.to_owned());
-        args.push(effort_cli_value(level).to_owned());
+    if let Some(ref level) = invocation.effort {
+        let trimmed = level.as_str().trim();
+        if !trimmed.is_empty() {
+            args.push(effort_flag.to_owned());
+            args.push(trimmed.to_owned());
+        }
     }
     if !invocation.system_prompt.trim().is_empty() {
         args.push(system_prompt_flag.to_owned());
@@ -87,7 +80,7 @@ macro_rules! impl_cli_harness_backend {
             fn build_agent_invocation_args(
                 &self,
                 model: &str,
-                effort: Option<flow_contracts::EffortLevel>,
+                effort: Option<flow_contracts::EffortId>,
                 system_prompt: &str,
                 rendered_main_prompt: &str,
                 _capabilities: &[String],
@@ -125,7 +118,7 @@ pub(crate) use impl_cli_harness_backend;
 
 pub(crate) fn legacy_invocation(
     model: &str,
-    effort: Option<EffortLevel>,
+    effort: Option<EffortId>,
     system_prompt: &str,
     rendered_main_prompt: &str,
 ) -> AgentInvocation {
@@ -146,7 +139,6 @@ pub(crate) fn legacy_invocation(
         extra_dirs: Vec::new(),
         mcp_servers: Vec::new(),
         scratch_dir: PathBuf::new(),
-        extra_args: Vec::new(),
     }
 }
 
@@ -368,7 +360,7 @@ pub async fn execute_harness_command(
 
     Ok(ExecuteHarnessCommandResponse {
         agent_id: agent_id.clone(),
-        provider: backend.provider_id(),
+        provider: backend.harness_id(),
         harness_class: backend.class_name().to_owned(),
         command: spec.command.clone(),
         invoked_cli,
@@ -386,103 +378,56 @@ pub(crate) async fn execute_backend_command(
     extra_args: Option<&str>,
     resolved_binary: Option<&Path>,
 ) -> ContractResult<ExecuteHarnessCommandResponse> {
-    let commands = backend.supported_commands();
-    execute_harness_command(
-        backend,
-        &commands,
-        agent_id,
-        command,
-        extra_args,
-        resolved_binary,
-    )
-    .await
-}
-
-/// Returns the concrete [`CliHarnessBackend`] implementation for `provider`.
-#[must_use]
-pub fn harness_backend_for(provider: CliProviderId) -> Arc<dyn CliHarnessBackend> {
-    match provider {
-        CliProviderId::Antigravity => Arc::new(AntigravityHarness),
-        CliProviderId::ClaudeCode => Arc::new(ClaudeCodeHarness),
-        CliProviderId::Codex => Arc::new(CodexHarness),
-        CliProviderId::Pi => Arc::new(PiHarness),
-        CliProviderId::OpenCode => Arc::new(OpenCodeHarness),
-        CliProviderId::Hermes => Arc::new(HermesHarness),
-    }
-}
-
-/// Returns all 6 concrete [`CliHarnessBackend`] implementations.
-#[must_use]
-pub fn all_harness_backends() -> Vec<Arc<dyn CliHarnessBackend>> {
-    vec![
-        Arc::new(AntigravityHarness),
-        Arc::new(ClaudeCodeHarness),
-        Arc::new(CodexHarness),
-        Arc::new(PiHarness),
-        Arc::new(OpenCodeHarness),
-        Arc::new(HermesHarness),
-    ]
-}
-
-/// Resolves the concrete [`CliHarnessBackend`] whose binary name matches `cli_bin`
-/// (accepting bare binary names, full paths, and Windows `.exe`/`.cmd`/`.bat` shims).
-#[must_use]
-pub fn harness_backend_for_binary(cli_bin: &str) -> Option<Arc<dyn CliHarnessBackend>> {
-    let trimmed = cli_bin.trim();
-    let filename = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed);
-    let lower = filename.to_ascii_lowercase();
-    let stem = lower
-        .strip_suffix(".exe")
-        .or_else(|| lower.strip_suffix(".cmd"))
-        .or_else(|| lower.strip_suffix(".bat"))
-        .unwrap_or(&lower);
-    if stem.is_empty() {
-        return None;
-    }
-    all_harness_backends()
-        .into_iter()
-        .find(|backend| backend.binary_name().eq_ignore_ascii_case(stem))
-}
-
-/// Returns [`HarnessClassDescriptor`] entries for all 6 concrete CLI harness classes.
-#[must_use]
-pub fn all_harness_descriptors() -> Vec<HarnessClassDescriptor> {
-    all_harness_backends()
-        .into_iter()
-        .map(|backend| backend.descriptor())
-        .collect()
+    execute_harness_command(backend, &[], agent_id, command, extra_args, resolved_binary).await
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use flow_contracts::{
-        ALL_CLI_PROVIDERS, EnvChanges, HarnessCommandLine, QuotaStatus, TokenUsage,
+        EnvChanges, HarnessCommandLine, HarnessId, HarnessRegistry, QuotaStatus, TokenUsage,
     };
 
     use super::*;
-    use crate::runner::StreamSummary;
+    use crate::{registry::DefaultHarnessRegistry, runner::StreamSummary};
 
     #[test]
-    fn registry_covers_all_providers_with_matching_class_names() {
-        let descriptors = all_harness_descriptors();
-        assert_eq!(descriptors.len(), ALL_CLI_PROVIDERS.len());
+    fn registry_covers_all_providers_with_matching_class_names()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let registry = DefaultHarnessRegistry::default();
+        let expected = [
+            ("ClaudeCode", "ClaudeCodeHarness", "claude", "Claude Code"),
+            ("Codex", "CodexHarness", "codex", "Codex"),
+            ("Antigravity", "AntigravityHarness", "agy", "Antigravity"),
+            ("Pi", "PiHarness", "pi", "Pi"),
+            ("Hermes", "HermesHarness", "hermes", "Hermes"),
+            ("OpenCode", "OpenCodeHarness", "opencode", "OpenCode"),
+        ];
+        assert_eq!(registry.descriptors().len(), expected.len());
 
-        for provider in ALL_CLI_PROVIDERS {
-            let backend = harness_backend_for(provider);
-            assert_eq!(backend.provider_id(), provider);
-            assert_eq!(backend.class_name(), provider.harness_class_name());
-            assert_eq!(backend.binary_name(), provider.binary_name());
-            assert_eq!(backend.display_name(), provider.display_name());
-            assert!(backend.supported_commands().is_empty());
+        for (id_str, class_name, binary_name, display_name) in expected {
+            let id = HarnessId::new(id_str);
+            let backend = registry.get(&id).ok_or("missing backend")?;
+            let desc = registry.descriptor(&id).ok_or("missing descriptor")?;
+            assert_eq!(backend.harness_id(), id);
+            assert_eq!(backend.class_name(), class_name);
+            assert_eq!(backend.binary_name(), binary_name);
+            assert_eq!(backend.display_name(), display_name);
+            assert_eq!(desc.harness_class, class_name);
+            assert_eq!(desc.binary_name, binary_name);
+            assert_eq!(desc.display_name, display_name);
         }
+        Ok(())
     }
 
     #[test]
     fn all_harness_classes_build_credential_free_invocations_and_match_legacy_wrapper() {
-        for backend in all_harness_backends() {
+        let registry = DefaultHarnessRegistry::default();
+        for backend in registry.all() {
             let invocation = legacy_invocation(
                 "custom-model-1",
-                Some(EffortLevel::High),
+                Some(EffortId::new("High")),
                 "Follow strict typing.",
                 "Implement feature X.",
             );
@@ -528,7 +473,7 @@ mod tests {
 
             let legacy_args = backend.build_agent_invocation_args(
                 "custom-model-1",
-                Some(EffortLevel::High),
+                Some(EffortId::new("high")),
                 "Follow strict typing.",
                 "Implement feature X.",
                 &[],
@@ -543,7 +488,7 @@ mod tests {
             backend: Arc<dyn CliHarnessBackend>,
             expected_program: &'static str,
             model: &'static str,
-            effort: EffortLevel,
+            effort: &'static str,
             system_prompt: &'static str,
             blank_model: &'static str,
             blank_system_prompt: &'static str,
@@ -557,7 +502,7 @@ mod tests {
                 backend: Arc::new(AntigravityHarness),
                 expected_program: "agy",
                 model: " model-a ",
-                effort: EffortLevel::Max,
+                effort: "max",
                 system_prompt: "Follow DESIGN.md.\n",
                 blank_model: "  ",
                 blank_system_prompt: " \n\t ",
@@ -585,7 +530,7 @@ mod tests {
                 backend: Arc::new(ClaudeCodeHarness),
                 expected_program: "claude",
                 model: " model-b ",
-                effort: EffortLevel::High,
+                effort: "high",
                 system_prompt: "You are a disciplined Rust engineer.\n",
                 blank_model: "   ",
                 blank_system_prompt: "  \n ",
@@ -613,7 +558,7 @@ mod tests {
                 backend: Arc::new(CodexHarness),
                 expected_program: "codex",
                 model: " model-c ",
-                effort: EffortLevel::Medium,
+                effort: "xhigh",
                 system_prompt: "Keep functions pure.",
                 blank_model: "",
                 blank_system_prompt: "  ",
@@ -624,7 +569,7 @@ mod tests {
                     "--model",
                     "model-c",
                     "-c",
-                    "model_reasoning_effort=\"medium\"",
+                    "model_reasoning_effort=\"xhigh\"",
                     "Keep functions pure.\n\nRefactor scheduler.",
                 ],
                 expected_minimal_args: &["exec", "--json", "Refactor scheduler."],
@@ -633,7 +578,7 @@ mod tests {
                 backend: Arc::new(PiHarness),
                 expected_program: "pi",
                 model: " model-d ",
-                effort: EffortLevel::Low,
+                effort: "low",
                 system_prompt: "Be concise.",
                 blank_model: " ",
                 blank_system_prompt: "",
@@ -654,7 +599,7 @@ mod tests {
                 backend: Arc::new(OpenCodeHarness),
                 expected_program: "opencode",
                 model: " model-e ",
-                effort: EffortLevel::High,
+                effort: "high",
                 system_prompt: "Prefer small functions.",
                 blank_model: "",
                 blank_system_prompt: "  ",
@@ -677,7 +622,7 @@ mod tests {
                 backend: Arc::new(HermesHarness),
                 expected_program: "hermes",
                 model: " model-f ",
-                effort: EffortLevel::High,
+                effort: "high",
                 system_prompt: "Stay deterministic.",
                 blank_model: "  ",
                 blank_system_prompt: "\t",
@@ -697,12 +642,12 @@ mod tests {
             },
         ];
 
-        assert_eq!(cases.len(), ALL_CLI_PROVIDERS.len());
+        assert_eq!(cases.len(), DefaultHarnessRegistry::default().all().len());
 
         for case in cases {
             let full_cmd = case.backend.build_invocation(&legacy_invocation(
                 case.model,
-                Some(case.effort),
+                Some(EffortId::new(case.effort)),
                 case.system_prompt,
                 case.prompt,
             ));
@@ -753,7 +698,10 @@ mod tests {
     #[tokio::test]
     async fn antigravity_executes_nano_banana_offline_and_rejects_unknown_command()
     -> Result<(), Box<dyn std::error::Error>> {
-        let backend = harness_backend_for(CliProviderId::Antigravity);
+        let registry = DefaultHarnessRegistry::default();
+        let backend = registry
+            .get(&HarnessId::new("Antigravity"))
+            .ok_or("Antigravity missing")?;
         let agent_id = AgentId::new("agt_cli_antigravity");
         let commands = vec![command_spec(
             "/nano-banana",
@@ -805,7 +753,10 @@ mod tests {
         std::fs::write(&bin_path, "#!/bin/sh\necho 'agy 2.4.0-test'\n")?;
         std::fs::set_permissions(&bin_path, std::fs::Permissions::from_mode(0o755))?;
 
-        let backend = harness_backend_for(CliProviderId::Antigravity);
+        let registry = DefaultHarnessRegistry::default();
+        let backend = registry
+            .get(&HarnessId::new("Antigravity"))
+            .ok_or("Antigravity missing")?;
         let commands = vec![command_spec(
             "/status",
             "Session & Quota Status",
@@ -897,7 +848,7 @@ mod tests {
                 None,
             ),
         ];
-        assert_eq!(cases.len(), ALL_CLI_PROVIDERS.len());
+        assert_eq!(cases.len(), DefaultHarnessRegistry::default().all().len());
         let fixtures_dir =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/streams");
 

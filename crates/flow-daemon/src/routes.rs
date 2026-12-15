@@ -22,8 +22,8 @@ use axum::{
 };
 use flow_contracts::{
     ApiErrorResponse, AssetStore, Blake3Hash, CancelRunResponse, CliProviderDetector,
-    DetectedProvider, FlowGraph, FlowId, FlowSummary, RunDetailsResponse, RunEvent, RunId,
-    StartRunResponse,
+    DetectedProvider, FlowGraph, FlowId, FlowSummary, HarnessRegistry, RunDetailsResponse,
+    RunEvent, RunId, StartRunResponse,
 };
 use flow_engine::validate_flow;
 use flow_git_cas::validate_blake3_hash;
@@ -498,6 +498,7 @@ pub struct AppState {
     pub dir_lock: Arc<DirectoryLock>,
     pub asset_store: Arc<PersistingAssetStore>,
     pub run_manager: Arc<RunManager>,
+    pub harness_registry: Arc<dyn HarnessRegistry>,
     pub provider_detector: Arc<dyn CliProviderDetector>,
     pub provider_cache: ProviderCache,
 }

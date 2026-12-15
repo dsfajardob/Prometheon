@@ -17,16 +17,17 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    ALL_CLI_PROVIDERS, AgentBackingKind, AgentCategory, AgentConfigFileDocument, AgentProfile,
-    AgentRuntimeConfig, AgentUiMetadata, ApiErrorEnvelope, CliProviderDetector, CliProviderId,
-    CreateAgentProfileRequest, DetectedProvider, EffortLevel, ExecuteHarnessCommandRequest,
-    ExecuteHarnessCommandResponse, FlowGraph, HarnessClassDescriptor, InvocationBudgets,
+    AgentBackingKind, AgentCategory, AgentConfigFileDocument, AgentProfile, AgentRuntimeConfig,
+    AgentUiMetadata, ApiErrorEnvelope, CliProviderDetector, CreateAgentProfileRequest,
+    DetectedProvider, EffortId, ExecuteHarnessCommandRequest, ExecuteHarnessCommandResponse,
+    FlowGraph, HarnessClassDescriptor, HarnessId, HarnessRegistry, InvocationBudgets,
     OutputContract, OutputKind, ToolPermissions, UpdateAgentProfileRequest,
 };
 use flow_daemon::{
     DaemonConfig, RunningDaemon, agent_configs::agent_config_path, start_daemon,
     start_daemon_with_detector,
 };
+use flow_harnesses::DefaultHarnessRegistry;
 use serde::de::DeserializeOwned;
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -42,27 +43,21 @@ struct ConfigurableProviderDetector {
 #[async_trait]
 impl CliProviderDetector for ConfigurableProviderDetector {
     async fn detect_providers(&self, _force_refresh: bool) -> Vec<DetectedProvider> {
-        ALL_CLI_PROVIDERS
-            .iter()
-            .copied()
-            .map(|provider| {
-                let resolved_path = if provider == CliProviderId::Antigravity {
+        DefaultHarnessRegistry::default()
+            .descriptors()
+            .into_iter()
+            .map(|desc| {
+                let resolved_path = if desc.harness_id.as_str() == "Antigravity" {
                     self.agy_path.clone().or_else(|| {
-                        Some(PathBuf::from(format!(
-                            "/usr/local/bin/{}",
-                            provider.binary_name()
-                        )))
+                        Some(PathBuf::from(format!("/usr/local/bin/{}", desc.binary_name)))
                     })
                 } else {
-                    Some(PathBuf::from(format!(
-                        "/usr/local/bin/{}",
-                        provider.binary_name()
-                    )))
+                    Some(PathBuf::from(format!("/usr/local/bin/{}", desc.binary_name)))
                 };
                 DetectedProvider {
-                    id: provider,
-                    display_name: provider.display_name().to_owned(),
-                    binary_name: provider.binary_name().to_owned(),
+                    id: desc.harness_id,
+                    display_name: desc.display_name,
+                    binary_name: desc.binary_name,
                     installed: true,
                     version: Some("1.0.0-stub".to_owned()),
                     resolved_path,
@@ -150,7 +145,7 @@ async fn get_harnesses_lists_all_six_concrete_classes_and_personalized_commands(
         .iter()
         .find(|h| h.class_name == "AntigravityHarness")
         .ok_or("AntigravityHarness missing")?;
-    assert_eq!(agy.provider, CliProviderId::Antigravity);
+    assert_eq!(agy.provider, HarnessId::new("Antigravity"));
     assert_eq!(agy.binary_name, "agy");
     assert!(agy.capabilities.iter().any(|c| c == "nano-banana"));
     assert!(agy.commands.iter().any(|c| c.command == "/status"));
@@ -251,11 +246,8 @@ async fn seed_defaults_creates_14_agents_is_idempotent_and_writes_config_files_o
         .ok_or("Nano Banana Artist missing")?;
     assert_eq!(artist.output_contract.kind(), OutputKind::Asset);
     assert!(matches!(
-        artist.runtime,
-        AgentRuntimeConfig::CliHarness {
-            provider: CliProviderId::Antigravity,
-            ..
-        }
+        &artist.runtime,
+        AgentRuntimeConfig::CliHarness { provider, .. } if provider.as_str() == "Antigravity"
     ));
 
     let pm = config_agents
@@ -343,9 +335,9 @@ async fn user_created_agent_writes_and_updates_and_deletes_config_file_without_m
         role: "Backend Specialist".to_owned(),
         avatar_cas_hash: None,
         runtime: AgentRuntimeConfig::CliHarness {
-            provider: CliProviderId::ClaudeCode,
+            provider: HarnessId::new("ClaudeCode"),
             model: "claude-sonnet-4-6".to_owned(),
-            effort: Some(EffortLevel::High),
+            effort: Some(EffortId::new("high")),
             system_prompt: "Write clean Rust.".to_owned(),
             main_prompt: "Implement {{brief}}".to_owned(),
             tools: ToolPermissions {
@@ -401,9 +393,9 @@ async fn user_created_agent_writes_and_updates_and_deletes_config_file_without_m
         role: "Updated Specialist".to_owned(),
         avatar_cas_hash: None,
         runtime: AgentRuntimeConfig::CliHarness {
-            provider: CliProviderId::Codex,
+            provider: HarnessId::new("Codex"),
             model: "gpt-5.4".to_owned(),
-            effort: Some(EffortLevel::High),
+            effort: Some(EffortId::new("high")),
             system_prompt: "Updated prompt.".to_owned(),
             main_prompt: "Run {{brief}}".to_owned(),
             tools: ToolPermissions {

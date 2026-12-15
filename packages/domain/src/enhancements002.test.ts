@@ -203,6 +203,18 @@ describe('A. Declarative file-based definition loaders, validation & import/expo
       expect(validAgent.profile.id).toBe('agt_custom_reviewer');
       expect(validAgent.profile.created_at_utc_ms).toBe(12345);
       expect(validAgent.profile.output_contract.kind).toBe('verdict');
+      expect(validAgent.config.effort).toBe('high');
+    }
+
+    const unknownHarness = parseAndValidateAgentConfigJson(
+      JSON.stringify({
+        ...JSON.parse(customAgentJson),
+        provider: 'MysteryCli',
+      }),
+    );
+    expect(unknownHarness.ok).toBe(false);
+    if (!unknownHarness.ok) {
+      expect(unknownHarness.errors.some((e) => e.includes('MysteryCli') && e.includes('Codex'))).toBe(true);
     }
 
     const badAgent = parseAndValidateAgentConfigJson(

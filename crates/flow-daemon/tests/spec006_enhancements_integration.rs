@@ -19,19 +19,19 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    ALL_CLI_PROVIDERS, AgentCategory, AgentConfigFile, AgentProfile, ApiErrorEnvelope,
-    ApiErrorResponse, BoardColumn, CardSize, CliProviderDetector, CliProviderId,
-    CommitAuthorMode, CreateSessionRequest, CreateSessionTurnInput, DeliveryPolicy,
-    DetectedProvider, EffortLevel, FlowConfigFile, FlowGraph, FlowId, FlowSummary,
-    InvocationBudgets, NodeRunStatus, OutputContract, OutputKind, RunDetailsResponse, RunStatus,
-    Session, SessionTemplateConfigFile, SessionTemplateDocument, SessionTemplateTurnDef,
-    StartRunResponse, StructuredCardDraft, SyncTurnCardsRequest, ToolPermissions,
-    TurnOutputRequirement, TurnOutputSpec, UpdateSessionCardRequest,
+    AgentCategory, AgentConfigFile, AgentProfile, ApiErrorEnvelope, ApiErrorResponse, BoardColumn,
+    CardSize, CliProviderDetector, CommitAuthorMode, CreateSessionRequest, CreateSessionTurnInput,
+    DeliveryPolicy, DetectedProvider, EffortId, FlowConfigFile, FlowGraph, FlowId, FlowSummary,
+    HarnessId, HarnessRegistry, InvocationBudgets, NodeRunStatus, OutputContract, OutputKind,
+    RunDetailsResponse, RunStatus, Session, SessionTemplateConfigFile, SessionTemplateDocument,
+    SessionTemplateTurnDef, StartRunResponse, StructuredCardDraft, SyncTurnCardsRequest,
+    ToolPermissions, TurnOutputRequirement, TurnOutputSpec, UpdateSessionCardRequest,
 };
 use flow_daemon::{
     DaemonConfig, RunningDaemon, agent_configs::agent_config_path, flow_configs::flow_config_path,
     start_daemon, start_daemon_with_detector,
 };
+use flow_harnesses::DefaultHarnessRegistry;
 use serde::de::DeserializeOwned;
 use tempfile::TempDir;
 use tokio::process::Command;
@@ -54,19 +54,16 @@ struct StubDetector;
 #[async_trait]
 impl CliProviderDetector for StubDetector {
     async fn detect_providers(&self, _force_refresh: bool) -> Vec<DetectedProvider> {
-        ALL_CLI_PROVIDERS
-            .iter()
-            .copied()
-            .map(|provider| DetectedProvider {
-                id: provider,
-                display_name: provider.display_name().to_owned(),
-                binary_name: provider.binary_name().to_owned(),
+        DefaultHarnessRegistry::default()
+            .descriptors()
+            .into_iter()
+            .map(|desc| DetectedProvider {
+                id: desc.harness_id,
+                display_name: desc.display_name,
+                binary_name: desc.binary_name.clone(),
                 installed: true,
                 version: Some("1.0.0-fake".to_owned()),
-                resolved_path: Some(PathBuf::from(format!(
-                    "/usr/local/bin/{}",
-                    provider.binary_name()
-                ))),
+                resolved_path: Some(PathBuf::from(format!("/usr/local/bin/{}", desc.binary_name))),
                 catalog_models: Vec::new(),
             })
             .collect()
@@ -337,9 +334,9 @@ fn make_custom_agent_config(agent_id: &str, name: &str) -> AgentConfigFile {
         category: AgentCategory::Product,
         backing_kind: Some(flow_contracts::AgentBackingKind::ConfigFile),
         harness_class: "ClaudeCodeHarness".to_owned(),
-        provider: CliProviderId::ClaudeCode,
+        provider: HarnessId::new("ClaudeCode"),
         model: "claude-sonnet-4-6".to_owned(),
-        effort: Some(EffortLevel::High),
+        effort: Some(EffortId::new("high")),
         system_prompt: "Decompose briefs into dependency-ordered Kanban cards.".to_owned(),
         main_prompt: "Plan {{brief}}".to_owned(),
         output_contract: OutputContract::Cards {

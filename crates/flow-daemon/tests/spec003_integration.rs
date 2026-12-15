@@ -18,17 +18,18 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    ALL_CLI_PROVIDERS, AgentCategory, AgentProfile, AgentRuntimeConfig, AgentUiMetadata,
-    ApiErrorEnvelope, AttentionItem, AttentionKind, BoardColumn, BrowseDirectoryResponse, CardSize,
-    CheckDirectoryRequest, CheckDirectoryResponse, CliProviderDetector, CliProviderId,
-    CreateAgentProfileRequest, CreateDirectoryRequest,
-    CreateProjectRequest, CreateSessionCardRequest, CreateSessionRequest, CreateSessionTurnInput,
-    DetectedProvider, EffortLevel, InvocationBudgets, OutputContract, OutputKind, PlanQuotaWindow,
-    Project, Session, SessionStatus, ToolPermissions, TurnConversationItem,
-    TurnOutputRecord, TurnOutputRequirement, TurnOutputSpec, TurnStatus, UpdateAgentProfileRequest,
-    UpdateSessionCardRequest, UpdateSessionRequest, UpdateSessionTurnRequest,
+    AgentCategory, AgentProfile, AgentRuntimeConfig, AgentUiMetadata, ApiErrorEnvelope,
+    AttentionItem, AttentionKind, BoardColumn, BrowseDirectoryResponse, CardSize,
+    CheckDirectoryRequest, CheckDirectoryResponse, CliProviderDetector, CreateAgentProfileRequest,
+    CreateDirectoryRequest, CreateProjectRequest, CreateSessionCardRequest, CreateSessionRequest,
+    CreateSessionTurnInput, DetectedProvider, EffortId, HarnessId, HarnessRegistry,
+    InvocationBudgets, OutputContract, OutputKind, PlanQuotaWindow, Project, Session,
+    SessionStatus, ToolPermissions, TurnConversationItem, TurnOutputRecord, TurnOutputRequirement,
+    TurnOutputSpec, TurnStatus, UpdateAgentProfileRequest, UpdateSessionCardRequest,
+    UpdateSessionRequest, UpdateSessionTurnRequest,
 };
 use flow_daemon::{DaemonConfig, RunningDaemon, start_daemon_with_detector};
+use flow_harnesses::DefaultHarnessRegistry;
 use serde::de::DeserializeOwned;
 use tempfile::TempDir;
 use tokio::process::Command;
@@ -51,19 +52,16 @@ struct StubCliProviderDetector;
 #[async_trait]
 impl CliProviderDetector for StubCliProviderDetector {
     async fn detect_providers(&self, _force_refresh: bool) -> Vec<DetectedProvider> {
-        ALL_CLI_PROVIDERS
-            .iter()
-            .copied()
-            .map(|provider| DetectedProvider {
-                id: provider,
-                display_name: provider.display_name().to_owned(),
-                binary_name: provider.binary_name().to_owned(),
+        DefaultHarnessRegistry::default()
+            .descriptors()
+            .into_iter()
+            .map(|desc| DetectedProvider {
+                id: desc.harness_id,
+                display_name: desc.display_name,
+                binary_name: desc.binary_name.clone(),
                 installed: true,
                 version: Some("1.0.0-stub".to_owned()),
-                resolved_path: Some(PathBuf::from(format!(
-                    "/usr/local/bin/{}",
-                    provider.binary_name()
-                ))),
+                resolved_path: Some(PathBuf::from(format!("/usr/local/bin/{}", desc.binary_name))),
                 catalog_models: Vec::new(),
             })
             .collect()
@@ -377,9 +375,9 @@ async fn agent_ui_metadata_round_trips_through_create_list_get_and_update() -> T
         role: "Rust Implementer".to_owned(),
         avatar_cas_hash: None,
         runtime: AgentRuntimeConfig::CliHarness {
-            provider: CliProviderId::ClaudeCode,
+            provider: HarnessId::new("ClaudeCode"),
             model: "claude-sonnet-4-6".to_owned(),
-            effort: Some(EffortLevel::High),
+            effort: Some(EffortId::new("high")),
             system_prompt: "Write clean Rust.".to_owned(),
             main_prompt: "Implement {{brief}}".to_owned(),
             tools: ToolPermissions {

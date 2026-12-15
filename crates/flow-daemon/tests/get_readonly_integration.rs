@@ -21,10 +21,11 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    AgentProfile, AssetKind, AssetStore, CheckDirectoryRequest, CheckDirectoryResponse,
-    CliProviderDetector, DetectedProvider, FlowGraph, FlowId, FlowNode, FlowValue, GitSnapshot,
-    NodeId, NodeKind, NodePosition, Project, ProjectSpecDetail, RunDetailsResponse, RunStatus,
-    Session, StartRunResponse, default_ports_for_kind,
+    AgentProfile, AssetKind, AssetStore, CatalogModel, CheckDirectoryRequest,
+    CheckDirectoryResponse, CliProviderDetector, DetectedProvider, FlowGraph, FlowId, FlowNode,
+    FlowValue, GitSnapshot, HarnessDefinitionFile, NodeId, NodeKind, NodePosition, Project,
+    ProjectSpecDetail, RunDetailsResponse, RunStatus, Session, StartRunResponse,
+    default_ports_for_kind,
 };
 use flow_daemon::{
     DaemonConfig, RunningDaemon, agent_configs::agent_config_path, flow_configs::flow_config_path,
@@ -514,6 +515,30 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         assert_eq!(status, *expected, "GET {pattern} ({uri})");
     }
 
+    let claude_def: HarnessDefinitionFile = serde_json::from_str(&std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../definitions/harnesses/ClaudeCode.json"),
+    )?)?;
+    let expected_claude_catalog: Vec<CatalogModel> = claude_def
+        .models
+        .iter()
+        .map(|m| CatalogModel {
+            id: m.id.clone(),
+            label: m.label.clone(),
+            supported_efforts: m.efforts.clone(),
+        })
+        .collect();
+    assert!(!expected_claude_catalog.is_empty());
+
+    let (get_prov_st, get_providers): (_, Vec<DetectedProvider>) =
+        send_json(&daemon, Method::GET, "/api/providers", None).await?;
+    assert_eq!(get_prov_st, StatusCode::OK);
+    let claude_on_get = get_providers
+        .iter()
+        .find(|p| p.id.as_str() == "ClaudeCode")
+        .ok_or("missing ClaudeCode on GET /api/providers")?;
+    assert!(claude_on_get.installed);
+    assert_eq!(claude_on_get.catalog_models, expected_claude_catalog);
+
     assert_eq!(
         snapshot_tree(&browse_dir)?,
         before_browse,
@@ -560,6 +585,12 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         (st, refreshed.len(), detect_calls.load(Ordering::SeqCst)),
         (StatusCode::OK, 6, 1)
     );
+    let claude_on_refresh = refreshed
+        .iter()
+        .find(|p| p.id.as_str() == "ClaudeCode")
+        .ok_or("missing ClaudeCode on POST /api/providers/refresh")?;
+    assert!(claude_on_refresh.installed);
+    assert_eq!(claude_on_refresh.catalog_models, expected_claude_catalog);
     let (st, cached): (_, Vec<DetectedProvider>) =
         send_json(&daemon, Method::GET, "/api/providers", None).await?;
     assert_eq!(

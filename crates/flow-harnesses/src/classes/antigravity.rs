@@ -1,6 +1,6 @@
 use flow_contracts::{
-    AgentInvocation, CliHarnessBackend, CliProviderId, HarnessCommandLine, HarnessCommandSpec,
-    HarnessStreamEvent, StreamSource, UsageScope,
+    AgentInvocation, CliHarnessBackend, HarnessCommandLine, HarnessId, HarnessStreamEvent,
+    StreamSource, UsageScope,
 };
 use serde_json::{Map, Value};
 
@@ -17,8 +17,8 @@ pub struct AntigravityHarness;
 
 impl_cli_harness_backend! {
     impl CliHarnessBackend for AntigravityHarness {
-        fn provider_id(&self) -> CliProviderId {
-            CliProviderId::Antigravity
+        fn harness_id(&self) -> HarnessId {
+            HarnessId::new("Antigravity")
         }
 
         fn class_name(&self) -> &'static str {
@@ -41,10 +41,6 @@ impl_cli_harness_backend! {
                 "worktree-aware".to_owned(),
                 "subagents".to_owned(),
             ]
-        }
-
-        fn supported_commands(&self) -> Vec<HarnessCommandSpec> {
-            Vec::new()
         }
 
         fn build_invocation(&self, invocation: &AgentInvocation) -> HarnessCommandLine {

@@ -28,7 +28,7 @@ import {
   BUNDLED_SESSION_DEFINITION_FILES,
 } from './generatedDefinitions';
 import { parseAgentConfigFile, parseFlowConfigFile } from './harnessApiClient';
-import { getHarnessClass } from './harnessClasses';
+import { getHarnessClass, listCliHarnessClasses } from './harnessClasses';
 import { isFlowCardProducing } from './kanbanRules';
 import { formatValidationError, validateFlowGraph } from './validation';
 import {
@@ -313,11 +313,32 @@ export function parseAndValidateAgentConfigJson(
     errors.push('Agent model must not be empty.');
   }
 
-  const expectedHarnessClass = getHarnessClass(config.provider).className;
-  if (config.harness_class !== expectedHarnessClass) {
+  const harnessDef = defaultDefinitionRegistry.getHarness(config.provider);
+  if (harnessDef === undefined) {
+    const known = listCliHarnessClasses()
+      .map((item) => item.provider)
+      .join(', ');
     errors.push(
-      `harness_class "${config.harness_class}" does not match provider "${config.provider}" (expected "${expectedHarnessClass}").`,
+      `Unknown harness "${config.provider}" (known harnesses: ${known}).`,
     );
+  } else if (config.harness_class !== harnessDef.harness_class) {
+    errors.push(
+      `harness_class "${config.harness_class}" does not match provider "${config.provider}" (expected "${harnessDef.harness_class}").`,
+    );
+  } else if (config.effort !== undefined && config.effort !== null) {
+    const trimmedModel = config.model.trim();
+    const modelDef = harnessDef.models.find((m) => m.id === trimmedModel);
+    if (modelDef !== undefined) {
+      if (modelDef.efforts.length === 0) {
+        errors.push(
+          `Model "${modelDef.id}" does not accept an effort setting.`,
+        );
+      } else if (!modelDef.efforts.includes(config.effort)) {
+        errors.push(
+          `Effort "${config.effort}" is not accepted by model "${modelDef.id}" (accepted efforts: ${modelDef.efforts.join(', ')}).`,
+        );
+      }
+    }
   }
 
   if (config.budgets.timeout_secs <= 0) {

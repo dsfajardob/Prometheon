@@ -4,25 +4,25 @@ import type {
   AgentConfigFileDocument,
   AgentId,
   AgentProfile,
-  CliProviderId,
-  EffortLevel,
+  EffortId,
   ExecuteHarnessCommandRequest,
   ExecuteHarnessCommandResponse,
   HarnessClassDescriptor,
   HarnessCommandSpec,
+  HarnessId,
 } from '@prometheon/contracts';
 import { defaultDefinitionRegistry } from './definitionRegistry';
 
 export interface CliHarnessInvocationOptions {
   readonly model: string;
-  readonly effort: EffortLevel | null;
+  readonly effort: EffortId | null;
   readonly systemPrompt: string;
   readonly mainPrompt: string;
   readonly capabilities?: readonly string[] | undefined;
 }
 
 export interface CliHarnessBackendInterface {
-  readonly provider: CliProviderId;
+  readonly provider: HarnessId;
   readonly className: string;
   readonly displayName: string;
   readonly binaryName: string;
@@ -37,28 +37,16 @@ export interface CliHarnessBackendInterface {
   ): ExecuteHarnessCommandResponse;
 }
 
-function formatEffortFlag(effort: EffortLevel | null): string | null {
+function formatEffortFlag(effort: EffortId | null): string | null {
   if (effort === null) {
     return null;
   }
-  switch (effort) {
-    case 'Low':
-      return 'low';
-    case 'Medium':
-      return 'medium';
-    case 'High':
-      return 'high';
-    case 'Max':
-      return 'max';
-    default: {
-      const unreachable: never = effort;
-      return unreachable;
-    }
-  }
+  const trimmed = effort.trim().toLowerCase();
+  return trimmed.length > 0 ? trimmed : null;
 }
 
 export abstract class BaseCliHarness implements CliHarnessBackendInterface {
-  abstract readonly provider: CliProviderId;
+  abstract readonly provider: HarnessId;
   abstract readonly className: string;
   abstract readonly displayName: string;
   abstract readonly binaryName: string;
@@ -142,7 +130,7 @@ export abstract class BaseCliHarness implements CliHarnessBackendInterface {
 }
 
 export class AntigravityHarnessClass extends BaseCliHarness {
-  readonly provider: CliProviderId = 'Antigravity';
+  readonly provider: HarnessId = 'Antigravity';
   readonly className: string = 'AntigravityHarness';
   readonly displayName: string = 'Antigravity';
   readonly binaryName: string = 'agy';
@@ -176,7 +164,7 @@ export class AntigravityHarnessClass extends BaseCliHarness {
 }
 
 export class ClaudeCodeHarnessClass extends BaseCliHarness {
-  readonly provider: CliProviderId = 'ClaudeCode';
+  readonly provider: HarnessId = 'ClaudeCode';
   readonly className: string = 'ClaudeCodeHarness';
   readonly displayName: string = 'Claude Code';
   readonly binaryName: string = 'claude';
@@ -206,7 +194,7 @@ export class ClaudeCodeHarnessClass extends BaseCliHarness {
 }
 
 export class CodexHarnessClass extends BaseCliHarness {
-  readonly provider: CliProviderId = 'Codex';
+  readonly provider: HarnessId = 'Codex';
   readonly className: string = 'CodexHarness';
   readonly displayName: string = 'Codex';
   readonly binaryName: string = 'codex';
@@ -239,7 +227,7 @@ export class CodexHarnessClass extends BaseCliHarness {
 }
 
 export class PiHarnessClass extends BaseCliHarness {
-  readonly provider: CliProviderId = 'Pi';
+  readonly provider: HarnessId = 'Pi';
   readonly className: string = 'PiHarness';
   readonly displayName: string = 'Pi';
   readonly binaryName: string = 'pi';
@@ -264,7 +252,7 @@ export class PiHarnessClass extends BaseCliHarness {
 }
 
 export class OpenCodeHarnessClass extends BaseCliHarness {
-  readonly provider: CliProviderId = 'OpenCode';
+  readonly provider: HarnessId = 'OpenCode';
   readonly className: string = 'OpenCodeHarness';
   readonly displayName: string = 'OpenCode';
   readonly binaryName: string = 'opencode';
@@ -290,7 +278,7 @@ export class OpenCodeHarnessClass extends BaseCliHarness {
 }
 
 export class HermesHarnessClass extends BaseCliHarness {
-  readonly provider: CliProviderId = 'Hermes';
+  readonly provider: HarnessId = 'Hermes';
   readonly className: string = 'HermesHarness';
   readonly displayName: string = 'Hermes';
   readonly binaryName: string = 'hermes';
@@ -326,27 +314,47 @@ const ALL_CLI_HARNESS_CLASSES: readonly CliHarnessBackendInterface[] = [
   hermesHarness,
 ];
 
-export function getHarnessClass(
-  provider: CliProviderId,
-): CliHarnessBackendInterface {
-  switch (provider) {
-    case 'Antigravity':
-      return antigravityHarness;
-    case 'ClaudeCode':
-      return claudeCodeHarness;
-    case 'Codex':
-      return codexHarness;
-    case 'Pi':
-      return piHarness;
-    case 'OpenCode':
-      return openCodeHarness;
-    case 'Hermes':
-      return hermesHarness;
-    default: {
-      const unreachable: never = provider;
-      throw new Error(`Unsupported CLI provider: ${String(unreachable)}`);
-    }
+class GenericCliHarness extends BaseCliHarness {
+  readonly provider: HarnessId;
+  readonly className: string;
+  readonly displayName: string;
+  readonly binaryName: string;
+  readonly capabilities: readonly string[] = [];
+
+  constructor(provider: HarnessId) {
+    super();
+    const def = defaultDefinitionRegistry.getHarness(provider);
+    this.provider = provider;
+    this.className = def?.harness_class ?? provider;
+    this.displayName = def?.display_name ?? provider;
+    this.binaryName = def?.binary_name ?? provider;
   }
+
+  buildInvocationArgs(options: CliHarnessInvocationOptions): string[] {
+    const model =
+      options.model.trim().length > 0 ? options.model.trim() : this.defaultModel;
+    const args: string[] = [];
+    if (model.length > 0) {
+      args.push('--model', model);
+    }
+    const effort = formatEffortFlag(options.effort);
+    if (effort !== null) {
+      args.push('--effort', effort);
+    }
+    if (options.mainPrompt.trim().length > 0) {
+      args.push(options.mainPrompt);
+    }
+    return args;
+  }
+}
+
+export function getHarnessClass(
+  provider: HarnessId,
+): CliHarnessBackendInterface {
+  const matched = ALL_CLI_HARNESS_CLASSES.find(
+    (harness) => harness.provider === provider,
+  );
+  return matched ?? new GenericCliHarness(provider);
 }
 
 export function listCliHarnessClasses(): readonly CliHarnessBackendInterface[] {

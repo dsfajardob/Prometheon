@@ -8,11 +8,11 @@
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
-use flow_contracts::{
-    CatalogModel, EffortLevel, HarnessCommandSpec, HarnessDefinitionFile, HarnessModelDef,
-};
+use flow_contracts::{CatalogModel, HarnessDefinitionFile, HarnessModelDef, HarnessRegistry};
+use flow_harnesses::DefaultHarnessRegistry;
 use serde::de::DeserializeOwned;
 
 mod embedded_fallback {
@@ -440,41 +440,23 @@ pub fn load_harness_definitions(data_dir: Option<&Path>) -> Vec<LoadedHarnessDef
     load_harness_definitions_from(None, data_dir)
 }
 
+/// Builds the [`HarnessRegistry`] from the six concrete harness classes and the merged harness
+/// definition files loaded from `definitions/harnesses/*.json` + `{data_dir}/harnesses/*.json`.
+#[must_use]
+pub fn build_harness_registry(data_dir: Option<&Path>) -> Arc<dyn HarnessRegistry> {
+    let definitions = load_harness_definitions(data_dir)
+        .into_iter()
+        .map(|entry| entry.definition)
+        .collect();
+    Arc::new(DefaultHarnessRegistry::new(definitions))
+}
+
 pub(crate) fn harness_model_to_catalog_model(model: &HarnessModelDef) -> CatalogModel {
     CatalogModel {
         id: model.id.clone(),
         label: model.label.clone(),
-        supported_efforts: model
-            .efforts
-            .iter()
-            .filter_map(|e| match e.as_str().trim().to_ascii_lowercase().as_str() {
-                "low" => Some(EffortLevel::Low),
-                "medium" => Some(EffortLevel::Medium),
-                "high" => Some(EffortLevel::High),
-                "max" => Some(EffortLevel::Max),
-                _ => None,
-            })
-            .collect(),
+        supported_efforts: model.efforts.clone(),
     }
-}
-
-pub(crate) fn harness_commands_to_specs(def: &HarnessDefinitionFile) -> Vec<HarnessCommandSpec> {
-    def.commands
-        .iter()
-        .map(|cmd| HarnessCommandSpec {
-            command: cmd.command.clone(),
-            label: cmd.label.clone(),
-            description: cmd.description.clone(),
-            cli_args_preview: match cmd.args.as_deref() {
-                Some([]) => def.binary_name.clone(),
-                Some(args) => format!("{} {}", def.binary_name, args.join(" ")),
-                None => cmd.command.clone(),
-            },
-            supports_inline_run: cmd.args.is_some(),
-            args: cmd.args.clone(),
-            output_parser: cmd.output_parser.clone(),
-        })
-        .collect()
 }
 
 /// Detects embedded API keys / credential patterns disallowed by the zero-credential policy.

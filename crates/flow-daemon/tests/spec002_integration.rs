@@ -19,10 +19,10 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    AgentProfile, AgentRuntimeConfig, ApiErrorEnvelope, CliProviderId, CopySpecToProjectRequest,
+    AgentProfile, AgentRuntimeConfig, ApiErrorEnvelope, CopySpecToProjectRequest,
     CopySpecToProjectResponse, CreateAgentProfileRequest, CreateProjectRequest,
-    CreateProjectSpecRequest, DEFAULT_CORE_INSTRUCTION, DetectedProvider, EffortLevel,
-    FlowTemplate, FolderAccessMode, InvocationBudgets, LinkedFolderInput, NodeRunStatus,
+    CreateProjectSpecRequest, DEFAULT_CORE_INSTRUCTION, DetectedProvider, EffortId, FlowTemplate,
+    FolderAccessMode, HarnessId, InvocationBudgets, LinkedFolderInput, NodeRunStatus,
     OutputContract, Project, ProjectFlowView, ProjectId, ProjectSpecDetail, ProjectSpecStatus,
     ProjectSpecSummary, RunDetailsResponse, RunSingleAgentFlowRequest, RunStatus, StartRunResponse,
     ToolPermissions, UpdateAgentProfileRequest, UpdateFlowBindingRequest, UpdateProjectRequest,
@@ -238,9 +238,9 @@ struct AgentDraft<'a> {
     project_id: Option<ProjectId>,
     name: &'a str,
     role: &'a str,
-    provider: CliProviderId,
+    provider: &'a str,
     model: &'a str,
-    effort: Option<EffortLevel>,
+    effort: Option<&'a str>,
     system_prompt: &'a str,
     main_prompt: &'a str,
     output_contract: OutputContract,
@@ -254,9 +254,9 @@ impl AgentDraft<'_> {
             role: self.role.to_owned(),
             avatar_cas_hash: None,
             runtime: AgentRuntimeConfig::CliHarness {
-                provider: self.provider,
+                provider: HarnessId::new(self.provider),
                 model: self.model.to_owned(),
-                effort: self.effort,
+                effort: self.effort.map(EffortId::new),
                 system_prompt: self.system_prompt.to_owned(),
                 main_prompt: self.main_prompt.to_owned(),
                 tools: default_tools(),
@@ -821,7 +821,7 @@ async fn ac3_single_agent_flow_prompt_composition_and_root_path_execution() -> T
     assert_eq!(providers.len(), 6);
     let claude_prov = providers
         .iter()
-        .find(|p| p.id == CliProviderId::ClaudeCode)
+        .find(|p| p.id.as_str() == "ClaudeCode")
         .ok_or("missing ClaudeCode provider")?;
     assert!(claude_prov.installed);
     assert_eq!(claude_prov.version.as_deref(), Some("claude 2.1.0-fake"));
@@ -866,9 +866,9 @@ async fn ac3_single_agent_flow_prompt_composition_and_root_path_execution() -> T
                 project_id: None,
                 name: "Code Builder",
                 role: "Senior Engineer",
-                provider: CliProviderId::ClaudeCode,
+                provider: "ClaudeCode",
                 model: "claude-sonnet-4-6",
-                effort: Some(EffortLevel::High),
+                effort: Some("high"),
                 system_prompt: "You are a disciplined Rust engineer.",
                 main_prompt: "Workspace {{project.name}} task: {{brief}}",
                 output_contract: OutputContract::Code {
@@ -1000,7 +1000,7 @@ async fn ac3_single_agent_flow_prompt_composition_and_root_path_execution() -> T
                 project_id: None,
                 name: "Asset Maker",
                 role: "3D Artist",
-                provider: CliProviderId::ClaudeCode,
+                provider: "ClaudeCode",
                 model: "claude-sonnet-4-6",
                 effort: None,
                 system_prompt: "Produce clean standalone assets.",
@@ -1068,7 +1068,7 @@ async fn ac3_single_agent_flow_prompt_composition_and_root_path_execution() -> T
         send_json(&daemon, Method::GET, "/api/providers?refresh=true", None).await?;
     let codex_cached = still_cached
         .iter()
-        .find(|p| p.id == CliProviderId::Codex)
+        .find(|p| p.id.as_str() == "Codex")
         .ok_or("missing Codex provider in cache")?;
     assert!(!codex_cached.installed);
 
@@ -1076,7 +1076,7 @@ async fn ac3_single_agent_flow_prompt_composition_and_root_path_execution() -> T
         send_json(&daemon, Method::POST, "/api/providers/refresh", None).await?;
     let codex = refreshed
         .iter()
-        .find(|p| p.id == CliProviderId::Codex)
+        .find(|p| p.id.as_str() == "Codex")
         .ok_or("missing Codex provider")?;
     assert!(codex.installed);
     assert_eq!(codex.version.as_deref(), Some("codex 0.114.0-fake"));
@@ -1108,9 +1108,9 @@ async fn ac4_agent_validation_uninstalled_cli_uniqueness_effort_and_path_travers
                 project_id: None,
                 name: "Codex Worker",
                 role: "Engineer",
-                provider: CliProviderId::Codex,
+                provider: "Codex",
                 model: "gpt-5.4",
-                effort: Some(EffortLevel::High),
+                effort: Some("high"),
                 system_prompt: "System",
                 main_prompt: "{{brief}}",
                 output_contract: OutputContract::Code {
@@ -1140,9 +1140,9 @@ async fn ac4_agent_validation_uninstalled_cli_uniqueness_effort_and_path_travers
                 project_id: None,
                 name: "Overpowered Sonnet",
                 role: "Engineer",
-                provider: CliProviderId::ClaudeCode,
+                provider: "ClaudeCode",
                 model: "claude-sonnet-4-6",
-                effort: Some(EffortLevel::Max),
+                effort: Some("max"),
                 system_prompt: "System",
                 main_prompt: "{{brief}}",
                 output_contract: OutputContract::Code {
@@ -1172,9 +1172,9 @@ async fn ac4_agent_validation_uninstalled_cli_uniqueness_effort_and_path_travers
                 project_id: None,
                 name: "Custom Model Agent",
                 role: "Researcher",
-                provider: CliProviderId::ClaudeCode,
+                provider: "ClaudeCode",
                 model: "claude-experimental-preview-2026",
-                effort: Some(EffortLevel::Max),
+                effort: Some("max"),
                 system_prompt: "System",
                 main_prompt: "{{brief}}",
                 output_contract: OutputContract::Text {
@@ -1198,9 +1198,9 @@ async fn ac4_agent_validation_uninstalled_cli_uniqueness_effort_and_path_travers
                 project_id: None,
                 name: "Unsafe Writer",
                 role: "Writer",
-                provider: CliProviderId::ClaudeCode,
+                provider: "ClaudeCode",
                 model: "claude-sonnet-4-6",
-                effort: Some(EffortLevel::Medium),
+                effort: Some("medium"),
                 system_prompt: "System",
                 main_prompt: "{{brief}}",
                 output_contract: OutputContract::Text {
@@ -1231,9 +1231,9 @@ async fn ac4_agent_validation_uninstalled_cli_uniqueness_effort_and_path_travers
                 project_id: None,
                 name: " Architect ",
                 role: " Principal Architect ",
-                provider: CliProviderId::ClaudeCode,
+                provider: "ClaudeCode",
                 model: "claude-opus-4-6",
-                effort: Some(EffortLevel::Max),
+                effort: Some("max"),
                 system_prompt: "Design cleanly.",
                 main_prompt: "{{brief}}",
                 output_contract: OutputContract::Text {
@@ -1257,9 +1257,9 @@ async fn ac4_agent_validation_uninstalled_cli_uniqueness_effort_and_path_travers
                 project_id: None,
                 name: "architect",
                 role: "Duplicate Role",
-                provider: CliProviderId::ClaudeCode,
+                provider: "ClaudeCode",
                 model: "claude-opus-4-6",
-                effort: Some(EffortLevel::High),
+                effort: Some("high"),
                 system_prompt: "Design cleanly.",
                 main_prompt: "{{brief}}",
                 output_contract: OutputContract::Text {
@@ -1327,9 +1327,9 @@ async fn ac4_agent_validation_uninstalled_cli_uniqueness_effort_and_path_travers
                 project_id: Some(project.id.clone()),
                 name: "Local Helper",
                 role: "Helper",
-                provider: CliProviderId::ClaudeCode,
+                provider: "ClaudeCode",
                 model: "claude-sonnet-4-6",
-                effort: Some(EffortLevel::Low),
+                effort: Some("low"),
                 system_prompt: "Help",
                 main_prompt: "{{brief}}",
                 output_contract: OutputContract::Data { json_schema: None },
@@ -1423,9 +1423,9 @@ async fn ac5_base_flows_output_contract_compatibility_and_delete_protection() ->
                 project_id: None,
                 name: "Spec Author",
                 role: "Technical Writer",
-                provider: CliProviderId::ClaudeCode,
+                provider: "ClaudeCode",
                 model: "claude-sonnet-4-6",
-                effort: Some(EffortLevel::Medium),
+                effort: Some("medium"),
                 system_prompt: "Write specs.",
                 main_prompt: "{{brief}}",
                 output_contract: OutputContract::Text {
@@ -1446,9 +1446,9 @@ async fn ac5_base_flows_output_contract_compatibility_and_delete_protection() ->
                 project_id: None,
                 name: "Rust Developer",
                 role: "Systems Engineer",
-                provider: CliProviderId::ClaudeCode,
+                provider: "ClaudeCode",
                 model: "claude-opus-4-6",
-                effort: Some(EffortLevel::High),
+                effort: Some("high"),
                 system_prompt: "Write Rust.",
                 main_prompt: "{{brief}}",
                 output_contract: OutputContract::Code {
@@ -1825,9 +1825,9 @@ async fn run_project_flow_executes_arbitrary_disk_flow_definition() -> TestResul
                 project_id: None,
                 name: "Step Writer",
                 role: "Author",
-                provider: CliProviderId::ClaudeCode,
+                provider: "ClaudeCode",
                 model: "claude-sonnet-4-6",
-                effort: Some(EffortLevel::Low),
+                effort: Some("low"),
                 system_prompt: "Write concise steps.",
                 main_prompt: "{{brief}}",
                 output_contract: OutputContract::Text {
@@ -1922,7 +1922,7 @@ async fn setup_binding_fixture_daemon(
                 project_id: None,
                 name: agent_name,
                 role: "Engineer",
-                provider: CliProviderId::ClaudeCode,
+                provider: "ClaudeCode",
                 model: "claude-sonnet-4-6",
                 effort: None,
                 system_prompt: "Work.",

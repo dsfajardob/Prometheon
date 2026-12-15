@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fmt,
     path::{Path, PathBuf},
     process::Stdio,
     sync::Arc,
@@ -9,8 +10,8 @@ use std::{
 use async_trait::async_trait;
 use flow_contracts::{
     CliHarnessBackend, ContractError, ContractResult, FlowValue, HarnessAdapter, HarnessOutcome,
-    HarnessRequest, HarnessStreamEvent, LogStream, NodeId, QuotaStatus, RawLogChunk, StreamSource,
-    TokenUsage, UsageScope,
+    HarnessRegistry, HarnessRequest, HarnessStreamEvent, LogStream, NodeId, QuotaStatus,
+    RawLogChunk, StreamSource, TokenUsage, UsageScope,
 };
 use serde_json::Value;
 use thiserror::Error;
@@ -23,9 +24,9 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    classes::harness_backend_for_binary,
     parser::{merge_quota_status, parse_generic_stream_line, render_template},
     platform::{ProcessTreeGuard, configure_process_group, terminate_process_tree},
+    registry::{DefaultHarnessRegistry, find_harness_by_binary},
 };
 
 /// Default SIGTERM-to-SIGKILL grace period in milliseconds during cancellation cleanup.
@@ -68,23 +69,41 @@ impl From<HarnessError> for ContractError {
 /// Executes CLI tools directly under the local OS user environment (zero credential vaults,
 /// zero Docker) with isolated temp directories, process-tree cleanup, streaming telemetry
 /// parsing, persistent log capture, and globbed artifact collection.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct HeadlessHarnessAdapter {
     grace_period_ms: u64,
+    registry: Arc<dyn HarnessRegistry>,
+}
+
+impl fmt::Debug for HeadlessHarnessAdapter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HeadlessHarnessAdapter")
+            .field("grace_period_ms", &self.grace_period_ms)
+            .finish()
+    }
 }
 
 impl Default for HeadlessHarnessAdapter {
     fn default() -> Self {
-        Self {
-            grace_period_ms: DEFAULT_GRACE_PERIOD_MS,
-        }
+        Self::new(DEFAULT_GRACE_PERIOD_MS)
     }
 }
 
 impl HeadlessHarnessAdapter {
     #[must_use]
-    pub const fn new(grace_period_ms: u64) -> Self {
-        Self { grace_period_ms }
+    pub fn new(grace_period_ms: u64) -> Self {
+        Self {
+            grace_period_ms,
+            registry: Arc::new(DefaultHarnessRegistry::default()),
+        }
+    }
+
+    #[must_use]
+    pub fn with_registry(registry: Arc<dyn HarnessRegistry>) -> Self {
+        Self {
+            grace_period_ms: DEFAULT_GRACE_PERIOD_MS,
+            registry,
+        }
     }
 
     #[must_use]
@@ -425,7 +444,7 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
         })?;
         let mut guard = ProcessTreeGuard::attach(&child).map_err(HarnessError::ProcessGuard)?;
 
-        let harness = harness_backend_for_binary(&req.cli_bin);
+        let harness = find_harness_by_binary(self.registry.as_ref(), &req.cli_bin);
 
         let stdout_task = child.stdout.take().map(|stdout| {
             tokio::spawn(drain_stream(

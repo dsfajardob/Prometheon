@@ -1,13 +1,10 @@
 import type { ChangeEvent, ReactElement } from 'react';
-import {
-  ALL_EFFORT_LEVELS,
-  getOutputContractKind,
-} from '@prometheon/contracts';
+import { getOutputContractKind } from '@prometheon/contracts';
 import type {
   AgentProfile,
   AgentRuntimeConfig,
   DetectedProvider,
-  EffortLevel,
+  EffortId,
   PlanQuotaWindow,
 } from '@prometheon/contracts';
 import {
@@ -22,10 +19,12 @@ import { Copy, Pencil, Terminal, Trash2, TriangleAlert } from 'lucide-react';
 import {
   getAgentCategoryMeta,
   getAgentIconColorMeta,
+  getAvailableEffortsForProvider,
   getCatalogModelsForProvider,
   getOutputKindBadgeStyle,
   getSupportedEffortsForModel,
   isAgentCliMissing,
+  matchSupportedEffort,
   parseEffortLevel,
   resolveProviderDisplayName,
 } from './agentHelpers';
@@ -50,7 +49,7 @@ export interface AgentCardProps {
     | ((
         agent: AgentProfile,
         nextModel: string,
-        nextEffort: EffortLevel | null,
+        nextEffort: EffortId | null,
       ) => void)
     | undefined;
   readonly className?: string | undefined;
@@ -230,8 +229,20 @@ export function AgentCard(props: AgentCardProps): ReactElement {
       : null;
   const effortDisabled =
     supportedEfforts !== null && supportedEfforts.length === 0;
-  const availableEfforts: readonly EffortLevel[] =
-    supportedEfforts !== null ? supportedEfforts : ALL_EFFORT_LEVELS;
+  const availableEfforts: readonly EffortId[] =
+    supportedEfforts !== null
+      ? supportedEfforts
+      : cliRuntime !== null
+        ? getAvailableEffortsForProvider(
+            providers,
+            cliRuntime.provider,
+            cliRuntime.effort,
+          )
+        : [];
+  const selectedEffortValue: EffortId | null =
+    cliRuntime !== null && !effortDisabled
+      ? matchSupportedEffort(availableEfforts, cliRuntime.effort)
+      : null;
 
   // The model & effort selects already show model and effort, so the meta line
   // only names the harness when they are visible.
@@ -252,13 +263,12 @@ export function AgentCard(props: AgentCardProps): ReactElement {
       cliRuntime.provider,
       nextModel,
     );
-    let nextEffort: EffortLevel | null = cliRuntime.effort ?? null;
-    if (
-      nextSupported !== null &&
-      (nextSupported.length === 0 ||
-        (nextEffort !== null && !nextSupported.includes(nextEffort)))
-    ) {
-      nextEffort = null;
+    let nextEffort: EffortId | null = cliRuntime.effort ?? null;
+    if (nextSupported !== null) {
+      nextEffort =
+        nextSupported.length === 0
+          ? null
+          : matchSupportedEffort(nextSupported, nextEffort);
     }
     onQuickModelChange(agent, nextModel, nextEffort);
   }
@@ -464,7 +474,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
         <select
           data-testid={`agent-card-effort-select-${agent.id}`}
           aria-label={`Effort for ${agent.name}`}
-          value={cliRuntime.effort ?? ''}
+          value={selectedEffortValue ?? ''}
           disabled={onQuickModelChange === undefined || effortDisabled}
           onChange={handleQuickEffortSelect}
           className={joinClassNames(QUIET_SELECT_CLASS, 'w-24 shrink-0')}

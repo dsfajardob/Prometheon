@@ -6,20 +6,20 @@ import type {
   AgentRuntimeConfig,
   AgentUiMetadata,
   CatalogModel,
-  CliProviderId,
   CopySpecToProjectRequest,
   CopySpecToProjectResponse,
   CreateAgentProfileRequest,
   CreateProjectRequest,
   CreateProjectSpecRequest,
   DetectedProvider,
-  EffortLevel,
+  EffortId,
   FlowRoleSlot,
   FlowSlotEdge,
   FlowSlotLoopBack,
   FlowTemplate,
   FlowTemplateId,
   FolderAccessMode,
+  HarnessId,
   InvocationBudgets,
   LinkedFolder,
   OutputContract,
@@ -141,40 +141,28 @@ function parseJsonValue(value: unknown, field: string): Value {
   throw new Error(`Expected JSON value for ${field}`);
 }
 
-export function parseCliProviderId(value: unknown, field: string): CliProviderId {
-  switch (value) {
-    case 'ClaudeCode':
-    case 'Codex':
-    case 'Antigravity':
-    case 'Pi':
-    case 'Hermes':
-    case 'OpenCode':
-      return value;
-    default:
-      throw new Error(`Invalid CliProviderId for ${field}`);
+export function parseHarnessId(value: unknown, field: string): HarnessId {
+  if (typeof value === 'string' && value.trim().length > 0) {
+    return value.trim();
   }
+  throw new Error(`Invalid HarnessId for ${field}`);
 }
 
-function parseEffortLevel(value: unknown, field: string): EffortLevel {
-  switch (value) {
-    case 'Low':
-    case 'Medium':
-    case 'High':
-    case 'Max':
-      return value;
-    default:
-      throw new Error(`Invalid EffortLevel for ${field}`);
+export function parseEffortId(value: unknown, field: string): EffortId {
+  if (typeof value === 'string' && value.trim().length > 0) {
+    return value.trim().toLowerCase();
   }
+  throw new Error(`Invalid EffortId for ${field}`);
 }
 
-export function parseNullableEffortLevel(
+export function parseNullableEffortId(
   value: unknown,
   field: string,
-): EffortLevel | null {
+): EffortId | null {
   if (value === undefined || value === null) {
     return null;
   }
-  return parseEffortLevel(value, field);
+  return parseEffortId(value, field);
 }
 
 function parseFolderAccessMode(
@@ -227,7 +215,7 @@ function parseCatalogModel(value: unknown, field: string): CatalogModel {
       rec['supported_efforts'],
       `${field}.supported_efforts`,
     ).map((item, idx) =>
-      parseEffortLevel(item, `${field}.supported_efforts[${String(idx)}]`),
+      parseEffortId(item, `${field}.supported_efforts[${String(idx)}]`),
     ),
   };
 }
@@ -235,7 +223,7 @@ function parseCatalogModel(value: unknown, field: string): CatalogModel {
 function parseDetectedProvider(value: unknown, field: string): DetectedProvider {
   const rec = expectRecord(value, field);
   return {
-    id: parseCliProviderId(rec['id'], `${field}.id`),
+    id: parseHarnessId(rec['id'], `${field}.id`),
     display_name: expectString(rec['display_name'], `${field}.display_name`),
     binary_name: expectString(rec['binary_name'], `${field}.binary_name`),
     installed: expectBoolean(rec['installed'], `${field}.installed`),
@@ -542,9 +530,9 @@ function parseAgentRuntimeConfig(
     case 'cli_harness':
       return {
         runtime_kind: 'cli_harness',
-        provider: parseCliProviderId(rec['provider'], `${field}.provider`),
+        provider: parseHarnessId(rec['provider'], `${field}.provider`),
         model: expectString(rec['model'], `${field}.model`),
-        effort: parseNullableEffortLevel(rec['effort'], `${field}.effort`),
+        effort: parseNullableEffortId(rec['effort'], `${field}.effort`),
         system_prompt: expectString(
           rec['system_prompt'],
           `${field}.system_prompt`,
