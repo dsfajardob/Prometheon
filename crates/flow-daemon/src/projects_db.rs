@@ -12,10 +12,9 @@ use std::{
 
 use flow_contracts::{
     AgentId, AgentProfile, AgentRuntimeConfig, AgentUiMetadata, AgentUsageReference,
-    FLOW_TEMPLATE_SINGLE_AGENT, FLOW_TEMPLATE_SOFTWARE_TEAM, FlowTemplateId, FolderAccessMode,
-    InvocationBudgets, LinkedFolder, OutputContract, Project, ProjectFlowBinding, ProjectId,
-    ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion, SpecId,
-    generate_spec_version_id,
+    FlowTemplateId, FolderAccessMode, InvocationBudgets, LinkedFolder, OutputContract, Project,
+    ProjectFlowBinding, ProjectId, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary,
+    ProjectSpecVersion, SpecId, generate_spec_version_id,
 };
 use sqlx::{Row, sqlite::SqliteRow};
 use thiserror::Error;
@@ -367,8 +366,7 @@ impl DaemonDb {
         Ok(Some(row_to_project(&project_row, linked_folders)?))
     }
 
-    /// Creates a new project, its linked folders, and seeds empty bindings for both built-in
-    /// Base Flows (`flw_single_agent` and `flw_software_team`) in a single SQLite transaction.
+    /// Creates a new project and its linked folders in a single SQLite transaction.
     pub async fn create_project(&self, project: &Project) -> Result<Project, ProjectsDbError> {
         let root_path = project.root_path.to_string_lossy().into_owned();
         let mut tx = self.pool().begin().await?;
@@ -392,20 +390,6 @@ impl DaemonDb {
         .map_err(map_project_write_error)?;
 
         insert_linked_folders_tx(&mut tx, &project.id, &project.linked_folders).await?;
-
-        for flow_template_id in [FLOW_TEMPLATE_SINGLE_AGENT, FLOW_TEMPLATE_SOFTWARE_TEAM] {
-            sqlx::query(
-                "INSERT INTO project_flow_bindings (
-                    project_id, flow_template_id, slot_assignments_json, updated_at_utc_ms
-                 ) VALUES (?1, ?2, ?3, ?4)",
-            )
-            .bind(project.id.as_str())
-            .bind(flow_template_id)
-            .bind("{}")
-            .bind(project.updated_at_utc_ms)
-            .execute(&mut *tx)
-            .await?;
-        }
 
         tx.commit().await?;
         Ok(project.clone())
@@ -1155,19 +1139,9 @@ mod tests {
         assert!(listed[1].linked_folders[0].is_writable_on_disk);
         assert!(!listed[1].linked_folders[1].is_writable_on_disk);
 
-        // Auto-seeded 2 base flow bindings with empty slot assignments.
+        // New projects start with zero pre-saved flow bindings until slots are bound.
         let bindings = db.get_project_flow_bindings(&p1.id).await?;
-        assert_eq!(bindings.len(), 2);
-        assert_eq!(
-            bindings[0].flow_template_id.as_str(),
-            FLOW_TEMPLATE_SINGLE_AGENT
-        );
-        assert!(bindings[0].slot_assignments.is_empty());
-        assert_eq!(
-            bindings[1].flow_template_id.as_str(),
-            FLOW_TEMPLATE_SOFTWARE_TEAM
-        );
-        assert!(bindings[1].slot_assignments.is_empty());
+        assert!(bindings.is_empty());
 
         // Duplicate root_path rejected with DuplicateProjectRootPath (both create and update).
         let dup_root = sample_project("Alpha Clone", "/tmp/prometheon-alpha", 3_000);
@@ -1458,22 +1432,22 @@ mod tests {
         // Initially unbound.
         assert!(db.find_agent_flow_usages(&worker.id).await?.is_empty());
 
-        // Bind worker across both projects & both base flows.
+        // Bind worker across both projects & two flow definitions.
         let mut single_slots = HashMap::new();
         single_slots.insert("worker".to_owned(), worker.id.clone());
         db.upsert_project_flow_binding(&ProjectFlowBinding {
             project_id: project_a.id.clone(),
-            flow_template_id: FlowTemplateId::new(FLOW_TEMPLATE_SINGLE_AGENT),
+            flow_template_id: FlowTemplateId::new("flw_single_agent"),
             slot_assignments: single_slots.clone(),
             updated_at_utc_ms: 2_000,
         })
         .await?;
 
         let mut team_slots = HashMap::new();
-        team_slots.insert("developer".to_owned(), worker.id.clone());
+        team_slots.insert("agent-backend-dev".to_owned(), worker.id.clone());
         db.upsert_project_flow_binding(&ProjectFlowBinding {
             project_id: project_a.id.clone(),
-            flow_template_id: FlowTemplateId::new(FLOW_TEMPLATE_SOFTWARE_TEAM),
+            flow_template_id: FlowTemplateId::new("tpl_software_factory"),
             slot_assignments: team_slots,
             updated_at_utc_ms: 2_100,
         })
@@ -1481,7 +1455,7 @@ mod tests {
 
         db.upsert_project_flow_binding(&ProjectFlowBinding {
             project_id: project_b.id.clone(),
-            flow_template_id: FlowTemplateId::new(FLOW_TEMPLATE_SINGLE_AGENT),
+            flow_template_id: FlowTemplateId::new("flw_single_agent"),
             slot_assignments: single_slots,
             updated_at_utc_ms: 2_200,
         })
@@ -1494,19 +1468,19 @@ mod tests {
                 AgentUsageReference {
                     project_id: project_a.id.clone(),
                     project_name: "Core Platform".to_owned(),
-                    flow_template_id: FlowTemplateId::new(FLOW_TEMPLATE_SINGLE_AGENT),
+                    flow_template_id: FlowTemplateId::new("flw_single_agent"),
                     slot_key: "worker".to_owned(),
                 },
                 AgentUsageReference {
                     project_id: project_a.id.clone(),
                     project_name: "Core Platform".to_owned(),
-                    flow_template_id: FlowTemplateId::new(FLOW_TEMPLATE_SOFTWARE_TEAM),
-                    slot_key: "developer".to_owned(),
+                    flow_template_id: FlowTemplateId::new("tpl_software_factory"),
+                    slot_key: "agent-backend-dev".to_owned(),
                 },
                 AgentUsageReference {
                     project_id: project_b.id.clone(),
                     project_name: "Design Studio".to_owned(),
-                    flow_template_id: FlowTemplateId::new(FLOW_TEMPLATE_SINGLE_AGENT),
+                    flow_template_id: FlowTemplateId::new("flw_single_agent"),
                     slot_key: "worker".to_owned(),
                 },
             ]
@@ -1514,9 +1488,9 @@ mod tests {
 
         // Unbind all slots -> usages becomes empty.
         for (pid, template_id) in [
-            (&project_a.id, FLOW_TEMPLATE_SINGLE_AGENT),
-            (&project_a.id, FLOW_TEMPLATE_SOFTWARE_TEAM),
-            (&project_b.id, FLOW_TEMPLATE_SINGLE_AGENT),
+            (&project_a.id, "flw_single_agent"),
+            (&project_a.id, "tpl_software_factory"),
+            (&project_b.id, "flw_single_agent"),
         ] {
             db.upsert_project_flow_binding(&ProjectFlowBinding {
                 project_id: pid.clone(),

@@ -8,7 +8,7 @@ use crate::{
     Actor, AgentBackingKind, AgentCategory, AgentConfigFile, AgentConfigFileDocument, AgentId,
     AgentInvocation, AgentOverride, AgentProfile, AgentRuntimeConfig, AgentToolCall, AgentToolName,
     AgentToolResult, AgentUiMetadata, AgentUsageReference, ApiErrorEnvelope, ApiErrorResponse,
-    AssetHandle, AssetKind, AttentionItem, AttentionKind, BaseFlowKind, Blake3Hash, BoardColumn,
+    AssetHandle, AssetKind, AttentionItem, AttentionKind, Blake3Hash, BoardColumn,
     BreakReason, BrowseDirectoryResponse, CancelRunResponse, CardId, CardSize, CardWorktree,
     CatalogModel, CheckCommandEvidence, CheckDirectoryRequest, CheckDirectoryResponse,
     CliProviderId, CommitAuthorMode, ComposedPromptPart,
@@ -23,7 +23,9 @@ use crate::{
     FlowAgentBindingDef, FlowConfigFile, FlowConfigFileDocument, FlowConnectionDef, FlowEdge,
     FlowEndpointNodeDef, FlowGateRole, FlowGraph, FlowGraphUiMeta, FlowId, FlowInputBindingDef,
     FlowInputMediaKind, FlowLoopBindingDef, FlowNode, FlowNodeUiMeta, FlowRoleSlot, FlowRoundDef,
-    FlowSettings, FlowSummary, FlowTemplate, FlowTemplateId, FlowTurnDef, FlowValue,
+    FlowSettings, FlowSlotEdge, FlowSlotLoopBack, FlowSummary, FlowTemplate, FlowTemplateId,
+    FlowTurnDef,
+    FlowValue,
     FolderAccessMode, FsDirectoryEntry, FsShortcut, GateDecision, GateId, GateKind, GitIdentity,
     GitSnapshot, HarnessCapabilities, HarnessClassDescriptor, HarnessCommandDef,
     HarnessCommandLine, HarnessCommandOutput, HarnessCommandReport, HarnessCommandSpec,
@@ -100,8 +102,9 @@ pub fn collect_types() -> Types {
         .register::<ProjectSpecStatus>()
         .register::<ProjectSpecSummary>()
         .register::<ProjectSpecVersion>()
-        .register::<BaseFlowKind>()
         .register::<FlowRoleSlot>()
+        .register::<FlowSlotEdge>()
+        .register::<FlowSlotLoopBack>()
         .register::<FlowTemplate>()
         .register::<ProjectFlowBinding>()
         .register::<CliProviderId>()

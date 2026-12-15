@@ -27,7 +27,7 @@ function makeWorkspaceValue(repoPath: string): FlowValue {
   };
 }
 
-function findBuiltInFlowConfigOrThrow(
+export function findBuiltInFlowConfigDefinition(
   flowId: string,
   repoPath?: string,
 ): FlowConfigFile {
@@ -40,59 +40,12 @@ function findBuiltInFlowConfigOrThrow(
   return found;
 }
 
-export function createSoftwareFactoryConfigDefinition(
-  repoPath?: string,
-): FlowConfigFile {
-  return findBuiltInFlowConfigOrThrow('tpl_software_factory', repoPath);
-}
-
-export function createNanoBananaStudioConfigDefinition(
-  repoPath?: string,
-): FlowConfigFile {
-  return findBuiltInFlowConfigOrThrow('tpl_nano_banana_studio', repoPath);
-}
-
-export function createCodeVerificationLoopConfigDefinition(
-  repoPath?: string,
-): FlowConfigFile {
-  return findBuiltInFlowConfigOrThrow('tpl_code_qa_loop', repoPath);
-}
-
-export function createDirectCliHarnessConfigDefinition(
-  repoPath?: string,
-): FlowConfigFile {
-  return findBuiltInFlowConfigOrThrow('tpl_direct_cli_harness', repoPath);
-}
-
-export function createSoftwareFactoryTemplateFlow(
+export function findBuiltInFlowGraphTemplate(
+  flowId: string,
   repoPath?: string,
 ): FlowGraph {
   return turnRoundFlowEngine.compileConfigToGraph(
-    createSoftwareFactoryConfigDefinition(repoPath),
-  );
-}
-
-export function createNanoBananaStudioTemplateFlow(
-  repoPath?: string,
-): FlowGraph {
-  return turnRoundFlowEngine.compileConfigToGraph(
-    createNanoBananaStudioConfigDefinition(repoPath),
-  );
-}
-
-export function createCodeVerificationLoopTemplateFlow(
-  repoPath?: string,
-): FlowGraph {
-  return turnRoundFlowEngine.compileConfigToGraph(
-    createCodeVerificationLoopConfigDefinition(repoPath),
-  );
-}
-
-export function createDirectCliHarnessTemplateFlow(
-  repoPath?: string,
-): FlowGraph {
-  return turnRoundFlowEngine.compileConfigToGraph(
-    createDirectCliHarnessConfigDefinition(repoPath),
+    findBuiltInFlowConfigDefinition(flowId, repoPath),
   );
 }
 
@@ -136,9 +89,13 @@ export function instantiateFlowFromTemplate(
   };
 }
 
-export function createBlankTurnAwareFlow(name?: string): FlowGraph {
+export function createBlankTurnAwareFlow(
+  name?: string,
+  repoPath?: string,
+): FlowGraph {
   const trimmedName = name?.trim() ?? '';
   const resolvedName = trimmedName.length > 0 ? trimmedName : 'Untitled Flow';
+  const resolvedRepo = repoPath ?? '.';
   const flowId = `flow-${nextUniqueSuffix()}`;
 
   const config: FlowConfigFile = {
@@ -176,7 +133,7 @@ export function createBlankTurnAwareFlow(name?: string): FlowGraph {
         node_id: 'input-workspace',
         label: 'Workspace',
         media_kind: 'Workspace',
-        value: makeWorkspaceValue('.'),
+        value: makeWorkspaceValue(resolvedRepo),
         turn_id: null,
         position: { x: 164, y: 96 },
       },

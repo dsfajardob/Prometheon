@@ -5,7 +5,10 @@
     clippy::wildcard_enum_match_arm
 )]
 
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+};
 
 use axum::{
     Json, Router,
@@ -14,21 +17,19 @@ use axum::{
     routing::{get, post, put},
 };
 use flow_contracts::{
-    AgentId, AgentInvocation, AgentProfile, AgentRuntimeConfig, ConversationMode,
-    CopySpecToProjectRequest, CopySpecToProjectResponse, CreateAgentProfileRequest,
-    CreateProjectRequest, CreateProjectSpecRequest, DEFAULT_CORE_INSTRUCTION, DetectedProvider,
-    FLOW_TEMPLATE_SINGLE_AGENT, FLOW_TEMPLATE_SOFTWARE_TEAM, FieldValidationError, FlowTemplate,
-    FlowTemplateId, FolderAccessMode, HarnessId, LinkedFolder, OutputKind, Project,
-    ProjectFlowBinding,
-    ProjectFlowView, ProjectId, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary,
-    ProjectSpecVersion, RunSingleAgentFlowRequest, SpecId, StartRunResponse,
-    UpdateAgentProfileRequest, UpdateFlowBindingRequest, UpdateProjectRequest,
-    UpdateProjectSpecRequest, generate_linked_folder_id, generate_spec_version_id, now_utc_ms,
-    seeded_flow_templates,
+    AgentId, AgentProfile, AgentRuntimeConfig, CopySpecToProjectRequest, CopySpecToProjectResponse,
+    CreateAgentProfileRequest, CreateProjectRequest, CreateProjectSpecRequest,
+    DEFAULT_CORE_INSTRUCTION, DetectedProvider, FieldValidationError, FlowConfigFile,
+    FlowEngineBackend, FlowId, FlowTemplate, FlowTemplateId, FolderAccessMode, HarnessId,
+    LinkedFolder, OutputKind, Project, ProjectFlowBinding, ProjectFlowView, ProjectId,
+    ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion,
+    RunSingleAgentFlowRequest, SpecId, StartRunResponse, UpdateAgentProfileRequest,
+    UpdateFlowBindingRequest, UpdateProjectRequest, UpdateProjectSpecRequest,
+    generate_linked_folder_id, generate_spec_version_id, now_utc_ms,
 };
 use flow_engine::{
-    build_single_agent_flow_graph, compose_system_prompt, evaluate_flow_binding,
-    render_agent_main_prompt, validate_agent_profile_fields, validate_asset_output_subdir,
+    TurnRoundFlowEngine, bind_flow_config, evaluate_flow_binding, flow_template_from_config,
+    validate_agent_profile_fields, validate_asset_output_subdir,
 };
 use flow_harnesses::harness_backend_for;
 use serde::Deserialize;
@@ -37,6 +38,7 @@ use crate::{
     agent_configs::{delete_agent_config_file_on_disk, sync_agent_config_file_on_disk},
     definitions::{harness_model_to_catalog_model, load_harness_definitions},
     error::Spec002ApiError,
+    flow_configs::{ensure_flow_templates_seeded, list_valid_flow_configs},
     folder_probe::{
         atomic_write_spec_to_project, inspect_folder, inspect_folder_for_field,
         inspect_folder_readonly_for_field, probe_existing_folder_status,
@@ -646,10 +648,25 @@ async fn copy_spec_to_project(
     }))
 }
 
-// ─── BASE FLOWS & SINGLE AGENT EXECUTION ────────────────────────────────────
+// ─── FLOW DEFINITIONS & PROJECT FLOW EXECUTION ──────────────────────────────
 
-async fn list_flow_templates() -> Json<Vec<FlowTemplate>> {
-    Json(seeded_flow_templates())
+async fn load_flow_definition_configs(
+    state: &AppState,
+) -> Result<Vec<FlowConfigFile>, Spec002ApiError> {
+    list_valid_flow_configs(&state.db, &state.data_dir)
+        .await
+        .map_err(|err| Spec002ApiError::internal(format!("Failed to load flow definitions: {err}")))
+}
+
+async fn list_flow_templates(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<FlowTemplate>>, Spec002ApiError> {
+    let templates = load_flow_definition_configs(&state)
+        .await?
+        .iter()
+        .map(flow_template_from_config)
+        .collect();
+    Ok(Json(templates))
 }
 
 async fn list_project_flows(
@@ -663,7 +680,11 @@ async fn list_project_flows(
         )));
     };
 
-    let templates = seeded_flow_templates();
+    let templates: Vec<FlowTemplate> = load_flow_definition_configs(&state)
+        .await?
+        .iter()
+        .map(flow_template_from_config)
+        .collect();
     let bindings = state.db.get_project_flow_bindings(&project_id).await?;
     let mut bindings_by_id: HashMap<FlowTemplateId, ProjectFlowBinding> = bindings
         .into_iter()
@@ -722,14 +743,19 @@ async fn update_project_flow_binding(
         )));
     }
 
-    let Some(template) = seeded_flow_templates()
+    ensure_flow_templates_seeded(&state.data_dir)
+        .await
+        .map_err(|err| Spec002ApiError::internal(format!("Failed to seed flow templates: {err}")))?;
+    let Some(config) = load_flow_definition_configs(&state)
+        .await?
         .into_iter()
-        .find(|candidate| candidate.id.as_str() == flow_id)
+        .find(|candidate| candidate.flow_id.as_str() == flow_id)
     else {
         return Err(Spec002ApiError::not_found(format!(
             "Flow template '{flow_id}' not found"
         )));
     };
+    let template = flow_template_from_config(&config);
 
     let agents_map: HashMap<AgentId, AgentProfile> = state
         .db
@@ -779,51 +805,39 @@ async fn run_project_flow(
     AxumPath((id, flow_id)): AxumPath<(String, String)>,
     Json(req): Json<RunSingleAgentFlowRequest>,
 ) -> Result<(StatusCode, Json<StartRunResponse>), Spec002ApiError> {
-    if flow_id == FLOW_TEMPLATE_SOFTWARE_TEAM {
-        return Err(Spec002ApiError::unprocessable(
-            "Multi-turn Software Team Flow execution arrives in SPEC-003",
-            vec![FieldValidationError {
-                field: "flow_id".to_owned(),
-                code: "flow_not_runnable".to_owned(),
-                message: "Multi-turn Software Team Flow execution arrives in SPEC-003".to_owned(),
-            }],
-        ));
-    }
-
-    if flow_id != FLOW_TEMPLATE_SINGLE_AGENT {
-        return Err(Spec002ApiError::not_found(format!(
-            "Flow template '{flow_id}' not found"
-        )));
-    }
-
     let project_id = ProjectId::new(id);
     let Some(mut project) = state.db.get_project(&project_id).await? else {
         return Err(Spec002ApiError::not_found(format!(
             "Project '{project_id}' not found"
         )));
     };
-    refresh_project_folders_live(&mut project).await;
 
-    let effective_brief = resolve_effective_brief(&state, &project_id, &req).await?;
-
-    let Some(template) = seeded_flow_templates()
+    ensure_flow_templates_seeded(&state.data_dir)
+        .await
+        .map_err(|err| Spec002ApiError::internal(format!("Failed to seed flow templates: {err}")))?;
+    let Some(config) = load_flow_definition_configs(&state)
+        .await?
         .into_iter()
-        .find(|candidate| candidate.id.as_str() == FLOW_TEMPLATE_SINGLE_AGENT)
+        .find(|candidate| candidate.flow_id.as_str() == flow_id)
     else {
-        return Err(Spec002ApiError::internal(
-            "Seeded Single Agent Flow template is missing",
-        ));
+        return Err(Spec002ApiError::not_found(format!(
+            "Flow template '{flow_id}' not found"
+        )));
     };
+
+    refresh_project_folders_live(&mut project).await;
+    let effective_brief = resolve_effective_brief(&state, &project_id, &req).await?;
+    let template_id = FlowTemplateId::new(config.flow_id.as_str());
 
     let binding = state
         .db
         .get_project_flow_bindings(&project_id)
         .await?
         .into_iter()
-        .find(|b| b.flow_template_id.as_str() == FLOW_TEMPLATE_SINGLE_AGENT)
+        .find(|b| b.flow_template_id == template_id)
         .unwrap_or_else(|| ProjectFlowBinding {
             project_id: project_id.clone(),
-            flow_template_id: template.id.clone(),
+            flow_template_id: template_id,
             slot_assignments: HashMap::new(),
             updated_at_utc_ms: project.updated_at_utc_ms,
         });
@@ -838,146 +852,34 @@ async fn run_project_flow(
 
     let detected_providers =
         apply_harness_catalog(&state, resolve_providers_for_mutation(&state).await);
-    let evaluation = evaluate_flow_binding(
-        &template,
-        &binding.slot_assignments,
+    let bound_config = bind_flow_config(
+        &config,
+        &binding,
         &agents_map,
         &detected_providers,
-        true,
-    );
-
-    if !evaluation.ready_to_run {
-        let mut fields = evaluation.validation_errors;
-        for slot in evaluation.slot_readiness {
-            for issue in slot.issues {
-                if !fields.contains(&issue) {
-                    fields.push(issue);
-                }
-            }
-        }
-        return Err(Spec002ApiError::unprocessable(
-            "Single Agent Flow is not ready to run",
-            fields,
-        ));
-    }
-
-    let Some(worker_id) = binding.slot_assignments.get("worker") else {
-        return Err(Spec002ApiError::unprocessable(
-            "Single Agent Flow is missing its assigned worker agent",
-            vec![FieldValidationError {
-                field: "slot_assignments.worker".to_owned(),
-                code: "unassigned_slot".to_owned(),
-                message: "Required role slot 'Worker Agent' has no assigned agent".to_owned(),
-            }],
-        ));
-    };
-
-    let Some(worker_agent) = agents_map.get(worker_id) else {
-        return Err(Spec002ApiError::unprocessable(
-            "Assigned worker agent does not exist",
-            vec![FieldValidationError {
-                field: "slot_assignments.worker".to_owned(),
-                code: "agent_not_found".to_owned(),
-                message: format!("Assigned agent '{worker_id}' does not exist"),
-            }],
-        ));
-    };
-
-    let (provider, model, effort, system_prompt, main_prompt, tools) = match &worker_agent.runtime {
-        AgentRuntimeConfig::CliHarness {
-            provider,
-            model,
-            effort,
-            system_prompt,
-            main_prompt,
-            tools,
-        } => (
-            *provider,
-            model.as_str(),
-            *effort,
-            system_prompt.as_str(),
-            main_prompt.as_str(),
-            tools,
-        ),
-        AgentRuntimeConfig::CustomProgram { .. } => {
-            return Err(Spec002ApiError::unprocessable(
-                "CustomProgram execution arrives in SPEC-003",
-                vec![FieldValidationError {
-                    field: "slot_assignments.worker".to_owned(),
-                    code: "unsupported_runtime_kind".to_owned(),
-                    message: "CustomProgram execution arrives in SPEC-003".to_owned(),
-                }],
-            ));
-        }
-    };
-
-    let harness = harness_backend_for(provider);
-    let Some(resolved_cli_path) = detected_providers
-        .iter()
-        .find(|p| p.id == provider && p.installed)
-        .and_then(|p| p.resolved_path.as_ref())
-    else {
-        return Err(Spec002ApiError::unprocessable(
-            "Assigned worker CLI provider is not installed",
-            vec![FieldValidationError {
-                field: "slot_assignments.worker".to_owned(),
-                code: "provider_not_installed".to_owned(),
-                message: format!(
-                    "Agent '{}' requires CLI provider '{}' ({}) which is not installed",
-                    worker_agent.name,
-                    harness.display_name(),
-                    harness.binary_name()
-                ),
-            }],
-        ));
-    };
-
-    let resolved_cli_bin = resolved_cli_path.to_string_lossy().into_owned();
-    let composed_system = compose_system_prompt(system_prompt, &project);
-
-    let mut prompt_vars: HashMap<&str, String> = HashMap::with_capacity(6);
-    prompt_vars.insert("brief", effective_brief.clone());
-    prompt_vars.insert("requirement", effective_brief.clone());
-    prompt_vars.insert("project.name", project.name.clone());
-    prompt_vars.insert(
-        "project.root_path",
-        project.root_path.to_string_lossy().into_owned(),
-    );
-    prompt_vars.insert("iteration", "1".to_owned());
-    prompt_vars.insert("max_iterations", "1".to_owned());
-
-    let rendered_main = render_agent_main_prompt(main_prompt, &prompt_vars);
-    let task_prompt = if !rendered_main.trim().is_empty() {
-        rendered_main.trim()
-    } else {
-        effective_brief.trim()
-    };
-
-    let invocation = AgentInvocation {
-        model: (!model.is_empty()).then(|| model.to_owned()),
-        effort,
-        system_prompt: composed_system.rendered,
-        prompt: task_prompt.to_owned(),
-        conversation: ConversationMode::Fresh,
-        // Only `args` is used today; FND-16 wires `permissions`, `working_dir` and
-        // `scratch_dir` into the run.
-        permissions: tools.clone(),
-        working_dir: project.root_path.clone(),
-        extra_dirs: Vec::new(),
-        mcp_servers: Vec::new(),
-        scratch_dir: PathBuf::new(),
-        extra_args: Vec::new(),
-    };
-    let command_line = harness.build_invocation(&invocation);
-
-    let flow_graph = build_single_agent_flow_graph(
         &project,
-        worker_agent,
         &effective_brief,
-        &resolved_cli_bin,
-        command_line.args,
-    );
+        |provider, invocation| harness_backend_for(provider).build_invocation(invocation),
+    )
+    .map_err(|fields| {
+        Spec002ApiError::unprocessable(format!("Flow '{}' is not ready to run", config.name), fields)
+    })?;
 
+    let mut flow_graph = TurnRoundFlowEngine
+        .compile_config_to_graph(&bound_config)
+        .map_err(|err| Spec002ApiError::internal(format!("Failed to compile bound flow: {err}")))?;
+    flow_graph.id = FlowId::from(format!("{}_{}", bound_config.flow_id, project.id));
+
+    let effective_output_kind = if !bound_config.agents.is_empty()
+        && bound_config
+            .agents
+            .iter()
+            .all(|agent| agent.output_kind == OutputKind::Asset)
+    {
+        OutputKind::Asset
+    } else {
+        OutputKind::Any
+    };
     if project.root_path.as_os_str().is_empty() || !project.root_path.is_absolute() {
         return Err(Spec002ApiError::unprocessable(
             "Project workspace folder must be an explicit absolute path",
@@ -1008,7 +910,7 @@ async fn run_project_flow(
         ));
     }
 
-    let target_workdir = resolve_target_workdir(&project, worker_agent.output_contract.kind()).await?;
+    let target_workdir = resolve_target_workdir(&project, effective_output_kind).await?;
     let inspected_workdir = if target_workdir == project.root_path {
         inspected_root.clone()
     } else {
@@ -1323,7 +1225,18 @@ async fn delete_agent(
         )));
     };
 
-    let usages = state.db.find_agent_flow_usages(&agent_id).await?;
+    let loaded_flow_ids: HashSet<String> = load_flow_definition_configs(&state)
+        .await?
+        .into_iter()
+        .map(|cfg| cfg.flow_id.0)
+        .collect();
+    let usages: Vec<_> = state
+        .db
+        .find_agent_flow_usages(&agent_id)
+        .await?
+        .into_iter()
+        .filter(|usage| loaded_flow_ids.contains(usage.flow_template_id.as_str()))
+        .collect();
     if !usages.is_empty() {
         let usage_summary = usages
             .iter()

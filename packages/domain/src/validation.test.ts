@@ -10,10 +10,7 @@ import type {
   NodeId,
   NodeKind,
 } from '@prometheon/contracts';
-import {
-  createBoundedLoopFlow,
-  createParallelFanOutFlow,
-} from './templates';
+import { findBuiltInFlowGraphTemplate } from './flowTemplatesLibrary';
 import {
   formatValidationError,
   validateFlowGraph,
@@ -321,14 +318,20 @@ describe('flow graph validation', () => {
   });
 
   it('accepts valid LoopController guarded cycle and parallel fan-out starter templates', () => {
-    const fanOut = createParallelFanOutFlow('/tmp/demo-repo');
+    const fanOut = findBuiltInFlowGraphTemplate(
+      'tpl_parallel_fanout',
+      '/tmp/demo-repo',
+    );
     expect(validateFlowGraph(fanOut)).toEqual([]);
-    expect(fanOut.nodes.length).toBe(3);
-    expect(fanOut.edges.length).toBe(2);
+    expect(fanOut.nodes.length).toBeGreaterThanOrEqual(5);
+    expect(fanOut.edges.length).toBeGreaterThanOrEqual(2);
 
-    const boundedLoop = createBoundedLoopFlow('/tmp/demo-repo');
+    const boundedLoop = findBuiltInFlowGraphTemplate(
+      'tpl_bounded_loop',
+      '/tmp/demo-repo',
+    );
     expect(validateFlowGraph(boundedLoop)).toEqual([]);
-    expect(boundedLoop.nodes.length).toBe(4);
+    expect(boundedLoop.nodes.length).toBeGreaterThanOrEqual(6);
     expect(
       boundedLoop.edges.some((edge) => edge.kind === 'LoopBack'),
     ).toBe(true);

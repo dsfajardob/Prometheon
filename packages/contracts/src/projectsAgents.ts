@@ -3,14 +3,10 @@ import type {
   BoardColumn,
   CliProviderId,
   EffortLevel,
-  FlowTemplateId,
   OutputContract,
   OutputKind,
   TurnOutputRequirement,
 } from './bindings';
-
-export const FLOW_TEMPLATE_SINGLE_AGENT: FlowTemplateId = 'flw_single_agent';
-export const FLOW_TEMPLATE_SOFTWARE_TEAM: FlowTemplateId = 'flw_software_team';
 
 export const DEFAULT_CORE_INSTRUCTION: string =
   '## Global rules\n\n## Architecture guidelines\n\n## Working with the folders\n';

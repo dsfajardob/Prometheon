@@ -50,11 +50,6 @@ interface CreatedFlowCardItem {
   readonly graph: FlowGraph | null;
 }
 
-const LEGACY_INITIAL_FIXTURE_IDS: ReadonlySet<string> = new Set([
-  'flow-parallel-fanout',
-  'flow-bounded-loop',
-]);
-
 function extractTemplateOutputKinds(
   template: FlowGraph,
 ): readonly OutputKind[] {
@@ -147,11 +142,7 @@ export function FlowsDirectoryShelf(
       });
     }
 
-    if (
-      !byId.has(activeFlowId) &&
-      !activeFlowIsTemplate &&
-      !LEGACY_INITIAL_FIXTURE_IDS.has(activeFlowId)
-    ) {
+    if (!byId.has(activeFlowId) && !activeFlowIsTemplate) {
       byId.set(activeFlowId, {
         id: activeFlowId,
         name: activeFlowName,

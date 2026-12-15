@@ -22,7 +22,7 @@ import {
   selectNodeRuntime,
   useRunTelemetryStore,
 } from './runTelemetryStore';
-import { createBoundedLoopFlow } from './templates';
+import { findBuiltInFlowGraphTemplate } from './flowTemplatesLibrary';
 
 function makeNode(id: NodeId, label: string, kind: NodeKind): FlowNode {
   const ports = createDefaultPortsForKind(kind);
@@ -38,7 +38,7 @@ function makeNode(id: NodeId, label: string, kind: NodeKind): FlowNode {
 
 describe('useFlowGraphStore', () => {
   beforeEach(() => {
-    useFlowGraphStore.getState().loadFlow(createBoundedLoopFlow('/tmp/repo'));
+    useFlowGraphStore.getState().loadFlow(findBuiltInFlowGraphTemplate('tpl_bounded_loop', '/tmp/repo'));
   });
 
   it('rejects invalid Text -> Workspace edge and populates lastConnectionError', () => {
@@ -142,7 +142,7 @@ describe('useFlowGraphStore', () => {
 describe('useRunTelemetryStore', () => {
   beforeEach(() => {
     useRunTelemetryStore.getState().reset();
-    useFlowGraphStore.getState().loadFlow(createBoundedLoopFlow('/tmp/repo'));
+    useFlowGraphStore.getState().loadFlow(findBuiltInFlowGraphTemplate('tpl_bounded_loop', '/tmp/repo'));
   });
 
   it('processes all 7 RunEvent variants without touching useFlowGraphStore', () => {
@@ -397,7 +397,7 @@ describe('FlowApiClient', () => {
 
     let caught: unknown = null;
     try {
-      await client.saveFlow(createBoundedLoopFlow('/tmp/repo'));
+      await client.saveFlow(findBuiltInFlowGraphTemplate('tpl_bounded_loop', '/tmp/repo'));
     } catch (err: unknown) {
       caught = err;
     }

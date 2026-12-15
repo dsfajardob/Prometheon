@@ -22,11 +22,10 @@ use flow_contracts::{
     AgentProfile, AgentRuntimeConfig, ApiErrorEnvelope, CliProviderId, CopySpecToProjectRequest,
     CopySpecToProjectResponse, CreateAgentProfileRequest, CreateProjectRequest,
     CreateProjectSpecRequest, DEFAULT_CORE_INSTRUCTION, DetectedProvider, EffortLevel,
-    FLOW_TEMPLATE_SINGLE_AGENT, FLOW_TEMPLATE_SOFTWARE_TEAM, FlowTemplate, FolderAccessMode,
-    InvocationBudgets, LinkedFolderInput, OutputContract, Project, ProjectFlowView, ProjectId,
-    ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary, RunDetailsResponse,
-    RunSingleAgentFlowRequest, RunStatus, StartRunResponse, ToolPermissions,
-    UpdateAgentProfileRequest, UpdateFlowBindingRequest, UpdateProjectRequest,
+    FlowTemplate, FolderAccessMode, InvocationBudgets, LinkedFolderInput, NodeRunStatus,
+    OutputContract, Project, ProjectFlowView, ProjectId, ProjectSpecDetail, ProjectSpecStatus,
+    ProjectSpecSummary, RunDetailsResponse, RunSingleAgentFlowRequest, RunStatus, StartRunResponse,
+    ToolPermissions, UpdateAgentProfileRequest, UpdateFlowBindingRequest, UpdateProjectRequest,
     UpdateProjectSpecRequest,
 };
 use flow_daemon::{DaemonConfig, RunningDaemon, start_daemon_with_detector};
@@ -346,7 +345,7 @@ async fn ac1_folder_backed_project_git_non_git_readonly_guard_and_clean_delete()
     // Clean Repo Guarantee: zero orchestrator files inside git_dir
     assert_eq!(dir_entry_names(&git_dir)?, vec![".git", "README.md"]);
 
-    // Seeded 2 Base Flow bindings appear for the project
+    // Flow definitions appear for the project in sort_index order
     let (flows_status, flows): (StatusCode, Vec<ProjectFlowView>) = send_json(
         &daemon,
         Method::GET,
@@ -355,9 +354,13 @@ async fn ac1_folder_backed_project_git_non_git_readonly_guard_and_clean_delete()
     )
     .await?;
     assert_eq!(flows_status, StatusCode::OK);
-    assert_eq!(flows.len(), 2);
-    assert_eq!(flows[0].template.id.as_str(), FLOW_TEMPLATE_SINGLE_AGENT);
-    assert_eq!(flows[1].template.id.as_str(), FLOW_TEMPLATE_SOFTWARE_TEAM);
+    assert_eq!(flows.len(), 7);
+    assert_eq!(flows[0].template.id.as_str(), "tpl_software_factory");
+    assert!(
+        flows
+            .iter()
+            .any(|f| f.template.id.as_str() == "flw_single_agent")
+    );
 
     // Duplicate root_path -> 409 Conflict on root_path
     let (dup_status, dup_err): (StatusCode, ApiErrorEnvelope) = send_json(
@@ -878,16 +881,13 @@ async fn ac3_single_agent_flow_prompt_composition_and_root_path_execution() -> T
     .await?;
     assert_eq!(agent_status, StatusCode::CREATED);
 
-    // Bind worker to Single Agent Flow
+    // Bind worker to Single Agent Flow definition
     let mut slots = HashMap::new();
     slots.insert("worker".to_owned(), worker.id.clone());
     let (bind_status, bound_view): (StatusCode, ProjectFlowView) = send_json(
         &daemon,
         Method::PUT,
-        &format!(
-            "/api/projects/{}/flows/{FLOW_TEMPLATE_SINGLE_AGENT}",
-            project.id
-        ),
+        &format!("/api/projects/{}/flows/flw_single_agent", project.id),
         Some(serde_json::to_value(UpdateFlowBindingRequest {
             slot_assignments: slots,
         })?),
@@ -900,10 +900,7 @@ async fn ac3_single_agent_flow_prompt_composition_and_root_path_execution() -> T
     let (run_status, started): (StatusCode, StartRunResponse) = send_json(
         &daemon,
         Method::POST,
-        &format!(
-            "/api/projects/{}/flows/{FLOW_TEMPLATE_SINGLE_AGENT}/runs",
-            project.id
-        ),
+        &format!("/api/projects/{}/flows/flw_single_agent/runs", project.id),
         Some(serde_json::to_value(RunSingleAgentFlowRequest {
             brief: "Implement folder inspector".to_owned(),
             spec_id: None,
@@ -964,10 +961,7 @@ async fn ac3_single_agent_flow_prompt_composition_and_root_path_execution() -> T
     let (spec_run_status, spec_started): (StatusCode, StartRunResponse) = send_json(
         &daemon,
         Method::POST,
-        &format!(
-            "/api/projects/{}/flows/{FLOW_TEMPLATE_SINGLE_AGENT}/runs",
-            project.id
-        ),
+        &format!("/api/projects/{}/flows/flw_single_agent/runs", project.id),
         Some(serde_json::to_value(RunSingleAgentFlowRequest {
             brief: "Execute spec".to_owned(),
             spec_id: Some(active_spec.spec.id),
@@ -1025,10 +1019,7 @@ async fn ac3_single_agent_flow_prompt_composition_and_root_path_execution() -> T
     let (asset_bind_status, _): (StatusCode, ProjectFlowView) = send_json(
         &daemon,
         Method::PUT,
-        &format!(
-            "/api/projects/{}/flows/{FLOW_TEMPLATE_SINGLE_AGENT}",
-            asset_project.id
-        ),
+        &format!("/api/projects/{}/flows/flw_single_agent", asset_project.id),
         Some(serde_json::to_value(UpdateFlowBindingRequest {
             slot_assignments: asset_slots,
         })?),
@@ -1040,7 +1031,7 @@ async fn ac3_single_agent_flow_prompt_composition_and_root_path_execution() -> T
         &daemon,
         Method::POST,
         &format!(
-            "/api/projects/{}/flows/{FLOW_TEMPLATE_SINGLE_AGENT}/runs",
+            "/api/projects/{}/flows/flw_single_agent/runs",
             asset_project.id
         ),
         Some(serde_json::to_value(RunSingleAgentFlowRequest {
@@ -1380,17 +1371,25 @@ async fn ac5_base_flows_output_contract_compatibility_and_delete_protection() ->
     install_fake_cli_shim(&bin_dir, "claude", &[])?;
     let daemon = start_spec002_daemon(&data_dir, &bin_dir).await?;
 
-    // 1. Seeded flow templates catalog returns both Base Flows
+    // 1. Flow templates catalog returns all 7 JSON flow definitions in sort_index order
     let (tpl_status, templates): (StatusCode, Vec<FlowTemplate>) =
         send_json(&daemon, Method::GET, "/api/flow-templates", None).await?;
     assert_eq!(tpl_status, StatusCode::OK);
-    assert_eq!(templates.len(), 2);
-    assert_eq!(templates[0].id.as_str(), FLOW_TEMPLATE_SINGLE_AGENT);
-    assert!(templates[0].runnable_in_current_tier);
-    assert_eq!(templates[1].id.as_str(), FLOW_TEMPLATE_SOFTWARE_TEAM);
-    assert!(!templates[1].runnable_in_current_tier);
+    let template_ids: Vec<&str> = templates.iter().map(|t| t.id.as_str()).collect();
+    assert_eq!(
+        template_ids,
+        vec![
+            "tpl_software_factory",
+            "tpl_nano_banana_studio",
+            "tpl_code_qa_loop",
+            "tpl_direct_cli_harness",
+            "flw_single_agent",
+            "tpl_parallel_fanout",
+            "tpl_bounded_loop",
+        ]
+    );
 
-    // 2. Create project and verify both Base Flows appear
+    // 2. Create project and verify all 7 flow definitions appear
     let (_, project): (StatusCode, Project) = send_json(
         &daemon,
         Method::POST,
@@ -1411,9 +1410,8 @@ async fn ac5_base_flows_output_contract_compatibility_and_delete_protection() ->
         None,
     )
     .await?;
-    assert_eq!(initial_flows.len(), 2);
-    assert!(!initial_flows[0].ready_to_run);
-    assert!(!initial_flows[1].ready_to_run);
+    assert_eq!(initial_flows.len(), 7);
+    assert!(initial_flows.iter().all(|f| !f.ready_to_run));
 
     // Create a Text agent and a Code agent
     let (_, text_agent): (StatusCode, AgentProfile) = send_json(
@@ -1462,14 +1460,14 @@ async fn ac5_base_flows_output_contract_compatibility_and_delete_protection() ->
     )
     .await?;
 
-    // 3. Assigning Text agent to Software Team Flow's `developer` slot (requires Code) fails with 422
+    // 3. Assigning Text agent to Software Factory's `agent-backend-dev` slot (requires Code) fails with 422
     let mut invalid_slots = HashMap::new();
-    invalid_slots.insert("developer".to_owned(), text_agent.id.clone());
+    invalid_slots.insert("agent-backend-dev".to_owned(), text_agent.id.clone());
     let (bad_bind_status, bad_bind_err): (StatusCode, ApiErrorEnvelope) = send_json(
         &daemon,
         Method::PUT,
         &format!(
-            "/api/projects/{}/flows/{FLOW_TEMPLATE_SOFTWARE_TEAM}",
+            "/api/projects/{}/flows/tpl_software_factory",
             project.id
         ),
         Some(serde_json::to_value(UpdateFlowBindingRequest {
@@ -1480,19 +1478,20 @@ async fn ac5_base_flows_output_contract_compatibility_and_delete_protection() ->
     assert_eq!(bad_bind_status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(
         bad_bind_err.fields.iter().any(|f| {
-            f.field == "slot_assignments.developer" && f.code == "incompatible_output_contract"
+            f.field == "slot_assignments.agent-backend-dev"
+                && f.code == "incompatible_output_contract"
         }),
-        "expected incompatible_output_contract on developer slot, got {bad_bind_err:?}"
+        "expected incompatible_output_contract on agent-backend-dev slot, got {bad_bind_err:?}"
     );
 
-    // 4. Assigning valid Code agent to `developer` slot succeeds
+    // 4. Assigning valid Code agent to `agent-backend-dev` slot succeeds; partial binding blocks run on unassigned_slot
     let mut valid_slots = HashMap::new();
-    valid_slots.insert("developer".to_owned(), code_agent.id.clone());
+    valid_slots.insert("agent-backend-dev".to_owned(), code_agent.id.clone());
     let (ok_bind_status, updated_view): (StatusCode, ProjectFlowView) = send_json(
         &daemon,
         Method::PUT,
         &format!(
-            "/api/projects/{}/flows/{FLOW_TEMPLATE_SOFTWARE_TEAM}",
+            "/api/projects/{}/flows/tpl_software_factory",
             project.id
         ),
         Some(serde_json::to_value(UpdateFlowBindingRequest {
@@ -1502,35 +1501,98 @@ async fn ac5_base_flows_output_contract_compatibility_and_delete_protection() ->
     .await?;
     assert_eq!(ok_bind_status, StatusCode::OK);
     assert_eq!(
-        updated_view.binding.slot_assignments.get("developer"),
+        updated_view
+            .binding
+            .slot_assignments
+            .get("agent-backend-dev"),
         Some(&code_agent.id)
     );
-    assert!(
-        !updated_view.ready_to_run,
-        "Software Team Flow must remain non-runnable in SPEC-002"
-    );
+    assert!(!updated_view.ready_to_run);
 
-    // Software Team Flow run attempt is rejected with 422 flow_not_runnable
-    let (team_run_status, team_run_err): (StatusCode, ApiErrorEnvelope) = send_json(
+    let (partial_run_status, partial_run_err): (StatusCode, ApiErrorEnvelope) = send_json(
         &daemon,
         Method::POST,
         &format!(
-            "/api/projects/{}/flows/{FLOW_TEMPLATE_SOFTWARE_TEAM}/runs",
+            "/api/projects/{}/flows/tpl_software_factory/runs",
             project.id
         ),
         Some(serde_json::to_value(RunSingleAgentFlowRequest {
-            brief: "Run software team".to_owned(),
+            brief: "Run software factory with missing slots".to_owned(),
             spec_id: None,
         })?),
     )
     .await?;
-    assert_eq!(team_run_status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(partial_run_status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(
-        team_run_err
+        partial_run_err
             .fields
             .iter()
-            .any(|f| f.field == "flow_id" && f.code == "flow_not_runnable")
+            .any(|f| f.code == "unassigned_slot"),
+        "expected unassigned_slot rather than hardcoded flow_not_runnable: {partial_run_err:?}"
     );
+
+    // 4b. Bind and run a multi-slot flow definition (`tpl_parallel_fanout`) end-to-end via run_project_flow
+    let mut fanout_slots = HashMap::new();
+    fanout_slots.insert("harness-branch-a".to_owned(), code_agent.id.clone());
+    fanout_slots.insert("harness-branch-b".to_owned(), code_agent.id.clone());
+    let (fanout_bind_status, fanout_view): (StatusCode, ProjectFlowView) = send_json(
+        &daemon,
+        Method::PUT,
+        &format!(
+            "/api/projects/{}/flows/tpl_parallel_fanout",
+            project.id
+        ),
+        Some(serde_json::to_value(UpdateFlowBindingRequest {
+            slot_assignments: fanout_slots,
+        })?),
+    )
+    .await?;
+    assert_eq!(fanout_bind_status, StatusCode::OK);
+    assert!(fanout_view.ready_to_run);
+
+    let (fanout_run_status, fanout_started): (StatusCode, StartRunResponse) = send_json(
+        &daemon,
+        Method::POST,
+        &format!(
+            "/api/projects/{}/flows/tpl_parallel_fanout/runs",
+            project.id
+        ),
+        Some(serde_json::to_value(RunSingleAgentFlowRequest {
+            brief: "Execute parallel definition branches".to_owned(),
+            spec_id: None,
+        })?),
+    )
+    .await?;
+    assert_eq!(fanout_run_status, StatusCode::ACCEPTED);
+    let fanout_details = poll_run_until_terminal(
+        &daemon,
+        fanout_started.run_id.as_str(),
+        Duration::from_secs(15),
+    )
+    .await?;
+    assert_eq!(fanout_details.summary.status, RunStatus::Succeeded);
+    for expected_branch in ["harness-branch-a", "harness-branch-b"] {
+        let snap = fanout_details
+            .nodes
+            .iter()
+            .find(|n| n.node_id.as_str() == expected_branch)
+            .ok_or_else(|| format!("missing branch snapshot '{expected_branch}'"))?;
+        assert_eq!(snap.status, NodeRunStatus::Succeeded);
+    }
+
+    let (unbind_fanout_status, _): (StatusCode, ProjectFlowView) = send_json(
+        &daemon,
+        Method::PUT,
+        &format!(
+            "/api/projects/{}/flows/tpl_parallel_fanout",
+            project.id
+        ),
+        Some(serde_json::to_value(UpdateFlowBindingRequest {
+            slot_assignments: HashMap::new(),
+        })?),
+    )
+    .await?;
+    assert_eq!(unbind_fanout_status, StatusCode::OK);
 
     // 5. Deleting assigned agent fails with 409 (agent_in_use) naming project, flow template & slot
     let (del_blocked_status, del_blocked_err): (StatusCode, ApiErrorEnvelope) = send_json(
@@ -1553,12 +1615,12 @@ async fn ac5_base_flows_output_contract_compatibility_and_delete_protection() ->
         usage_field.message
     );
     assert!(
-        usage_field.message.contains(FLOW_TEMPLATE_SOFTWARE_TEAM),
+        usage_field.message.contains("tpl_software_factory"),
         "error message must name affected flow template: {}",
         usage_field.message
     );
     assert!(
-        usage_field.message.contains("developer"),
+        usage_field.message.contains("agent-backend-dev"),
         "error message must name affected slot: {}",
         usage_field.message
     );
@@ -1568,7 +1630,7 @@ async fn ac5_base_flows_output_contract_compatibility_and_delete_protection() ->
         &daemon,
         Method::PUT,
         &format!(
-            "/api/projects/{}/flows/{FLOW_TEMPLATE_SOFTWARE_TEAM}",
+            "/api/projects/{}/flows/tpl_software_factory",
             project.id
         ),
         Some(serde_json::to_value(UpdateFlowBindingRequest {
@@ -1603,10 +1665,7 @@ async fn ac5_base_flows_output_contract_compatibility_and_delete_protection() ->
     let (bind_single_status, bound_single): (StatusCode, ProjectFlowView) = send_json(
         &daemon,
         Method::PUT,
-        &format!(
-            "/api/projects/{}/flows/{FLOW_TEMPLATE_SINGLE_AGENT}",
-            project.id
-        ),
+        &format!("/api/projects/{}/flows/flw_single_agent", project.id),
         Some(serde_json::to_value(UpdateFlowBindingRequest {
             slot_assignments: single_slots,
         })?),
@@ -1640,7 +1699,7 @@ async fn ac5_base_flows_output_contract_compatibility_and_delete_protection() ->
     assert_eq!(flows_after_status, StatusCode::OK);
     let single_after = flows_after
         .iter()
-        .find(|f| f.template.id.as_str() == FLOW_TEMPLATE_SINGLE_AGENT)
+        .find(|f| f.template.id.as_str() == "flw_single_agent")
         .ok_or("missing Single Agent Flow view")?;
     assert!(!single_after.ready_to_run);
     assert!(
@@ -1656,10 +1715,7 @@ async fn ac5_base_flows_output_contract_compatibility_and_delete_protection() ->
     let (blocked_run_status, blocked_run_err): (StatusCode, ApiErrorEnvelope) = send_json(
         &daemon,
         Method::POST,
-        &format!(
-            "/api/projects/{}/flows/{FLOW_TEMPLATE_SINGLE_AGENT}/runs",
-            project.id
-        ),
+        &format!("/api/projects/{}/flows/flw_single_agent/runs", project.id),
         Some(serde_json::to_value(RunSingleAgentFlowRequest {
             brief: "Should be blocked because CLI is missing".to_owned(),
             spec_id: None,
@@ -1675,6 +1731,267 @@ async fn ac5_base_flows_output_contract_compatibility_and_delete_protection() ->
         "expected provider_not_installed blocking run launch: {blocked_run_err:?}"
     );
 
+    daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn run_project_flow_executes_arbitrary_disk_flow_definition() -> TestResult {
+    let tmp = TempDir::new()?;
+    let data_dir = tmp.path().join("flow-data");
+    let bin_dir = tmp.path().join("fake-bin");
+    let project_dir = tmp.path().join("custom-flow-project");
+    tokio::fs::create_dir_all(data_dir.join("flows")).await?;
+    tokio::fs::create_dir_all(&bin_dir).await?;
+    tokio::fs::create_dir_all(&project_dir).await?;
+
+    install_fake_cli_shim(&bin_dir, "claude", &["--tokens-in", "40", "--tokens-out", "20"])?;
+    let custom_def = serde_json::json!({
+        "schema_version": 1,
+        "flow_id": "flw_custom_two_step",
+        "sort_index": 80,
+        "name": "Custom Two-Step Definition",
+        "description": "Arbitrary disk definition with custom slot names.",
+        "is_template": false,
+        "engine_class": "TurnRoundFlowEngine",
+        "start_node": { "node_id": "node-start", "label": "Start", "position": { "x": 20, "y": 160 } },
+        "end_node": { "node_id": "node-end", "label": "End", "position": { "x": 860, "y": 160 } },
+        "rounds": [],
+        "turns": [
+            { "id": "turn_draft", "order_index": 1, "title": "1 Draft", "description": "Draft", "output_name": "draft", "output_kind": "Text" },
+            { "id": "turn_publish", "order_index": 2, "title": "2 Publish", "description": "Publish", "output_name": "published", "output_kind": "Text" }
+        ],
+        "inputs": [
+            { "node_id": "input-brief", "label": "Brief", "media_kind": "Text", "value": { "Text": "Initial" }, "position": { "x": 160, "y": 160 } }
+        ],
+        "agents": [
+            {
+                "node_id": "draft_slot",
+                "label": "Drafter",
+                "agent_name": "Drafter",
+                "agent_role": "Writer",
+                "cli_bin": "claude",
+                "args_template": ["--prompt", "{{prompt}}"],
+                "prompt_template": "Draft output.",
+                "output_kind": "Text",
+                "turn_id": "turn_draft",
+                "position": { "x": 380, "y": 160 }
+            },
+            {
+                "node_id": "publish_slot",
+                "label": "Publisher",
+                "agent_name": "Publisher",
+                "agent_role": "Editor",
+                "cli_bin": "claude",
+                "args_template": ["--prompt", "{{prompt}}"],
+                "prompt_template": "Publish output.",
+                "output_kind": "Text",
+                "turn_id": "turn_publish",
+                "position": { "x": 620, "y": 160 }
+            }
+        ],
+        "loops": [],
+        "connections": [
+            { "id": "e1", "from_node": "node-start", "from_port": "out", "to_node": "draft_slot", "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff" },
+            { "id": "e2", "from_node": "input-brief", "from_port": "out", "to_node": "draft_slot", "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff" },
+            { "id": "e3", "from_node": "draft_slot", "from_port": "text", "to_node": "publish_slot", "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff" }
+        ]
+    });
+    tokio::fs::write(
+        data_dir.join("flows/flw_custom_two_step.json"),
+        serde_json::to_vec_pretty(&custom_def)?,
+    )
+    .await?;
+
+    let daemon = start_spec002_daemon(&data_dir, &bin_dir).await?;
+    let (_, project): (StatusCode, Project) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/projects",
+        Some(serde_json::to_value(CreateProjectRequest {
+            name: "Custom Flow Proj".to_owned(),
+            description: String::new(),
+            root_path: project_dir,
+            asset_output_subdir: None,
+        })?),
+    )
+    .await?;
+    let (_, writer): (StatusCode, AgentProfile) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/agents",
+        Some(serde_json::to_value(
+            AgentDraft {
+                project_id: None,
+                name: "Step Writer",
+                role: "Author",
+                provider: CliProviderId::ClaudeCode,
+                model: "claude-sonnet-4-6",
+                effort: Some(EffortLevel::Low),
+                system_prompt: "Write concise steps.",
+                main_prompt: "{{brief}}",
+                output_contract: OutputContract::Text {
+                    expected_files: Vec::new(),
+                },
+            }
+            .into_request(),
+        )?),
+    )
+    .await?;
+
+    let (_, listed): (StatusCode, Vec<ProjectFlowView>) = send_json(
+        &daemon,
+        Method::GET,
+        &format!("/api/projects/{}/flows", project.id),
+        None,
+    )
+    .await?;
+    assert!(listed.iter().any(|f| f.template.id.as_str() == "flw_custom_two_step"));
+
+    let mut slots = HashMap::new();
+    slots.insert("draft_slot".to_owned(), writer.id.clone());
+    slots.insert("publish_slot".to_owned(), writer.id.clone());
+    let (bind_status, view): (StatusCode, ProjectFlowView) = send_json(
+        &daemon,
+        Method::PUT,
+        &format!("/api/projects/{}/flows/flw_custom_two_step", project.id),
+        Some(serde_json::to_value(UpdateFlowBindingRequest {
+            slot_assignments: slots,
+        })?),
+    )
+    .await?;
+    assert_eq!(bind_status, StatusCode::OK);
+    assert!(view.ready_to_run);
+
+    let (run_status, started): (StatusCode, StartRunResponse) = send_json(
+        &daemon,
+        Method::POST,
+        &format!("/api/projects/{}/flows/flw_custom_two_step/runs", project.id),
+        Some(serde_json::to_value(RunSingleAgentFlowRequest {
+            brief: "Run custom definition".to_owned(),
+            spec_id: None,
+        })?),
+    )
+    .await?;
+    assert_eq!(run_status, StatusCode::ACCEPTED);
+    let details =
+        poll_run_until_terminal(&daemon, started.run_id.as_str(), Duration::from_secs(15)).await?;
+    assert_eq!(details.summary.status, RunStatus::Succeeded);
+    for slot in ["draft_slot", "publish_slot"] {
+        let snap = details
+            .nodes
+            .iter()
+            .find(|n| n.node_id.as_str() == slot)
+            .ok_or_else(|| format!("missing snapshot '{slot}'"))?;
+        assert_eq!(snap.status, NodeRunStatus::Succeeded);
+    }
+
+    daemon.shutdown().await;
+    Ok(())
+}
+
+async fn setup_binding_fixture_daemon(
+    tmp: &TempDir,
+    agent_name: &'static str,
+) -> TestResult<(RunningDaemon, Project, AgentProfile)> {
+    let data_dir = tmp.path().join("flow-data");
+    let bin_dir = tmp.path().join("fake-bin");
+    let project_dir = tmp.path().join("proj");
+    tokio::fs::create_dir_all(&bin_dir).await?;
+    tokio::fs::create_dir_all(&project_dir).await?;
+    install_fake_cli_shim(&bin_dir, "claude", &[])?;
+    let daemon = start_spec002_daemon(&data_dir, &bin_dir).await?;
+    let (_, project): (StatusCode, Project) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/projects",
+        Some(serde_json::to_value(CreateProjectRequest {
+            name: "Binding Fixture".to_owned(),
+            description: String::new(),
+            root_path: project_dir,
+            asset_output_subdir: None,
+        })?),
+    )
+    .await?;
+    let (_, agent): (StatusCode, AgentProfile) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/agents",
+        Some(serde_json::to_value(
+            AgentDraft {
+                project_id: None,
+                name: agent_name,
+                role: "Engineer",
+                provider: CliProviderId::ClaudeCode,
+                model: "claude-sonnet-4-6",
+                effort: None,
+                system_prompt: "Work.",
+                main_prompt: "{{brief}}",
+                output_contract: OutputContract::Any,
+            }
+            .into_request(),
+        )?),
+    )
+    .await?;
+    Ok((daemon, project, agent))
+}
+
+#[tokio::test]
+async fn single_agent_definition_preserves_existing_flw_single_agent_bindings() -> TestResult {
+    let tmp = TempDir::new()?;
+    let (daemon, project, agent) = setup_binding_fixture_daemon(&tmp, "Saved Worker").await?;
+    daemon
+        .state()
+        .db
+        .upsert_project_flow_binding(&flow_contracts::ProjectFlowBinding {
+            project_id: project.id.clone(),
+            flow_template_id: flow_contracts::FlowTemplateId::new("flw_single_agent"),
+            slot_assignments: HashMap::from([("worker".to_owned(), agent.id.clone())]),
+            updated_at_utc_ms: 1_700_000_000_000,
+        })
+        .await?;
+
+    let (status, views): (StatusCode, Vec<ProjectFlowView>) = send_json(
+        &daemon,
+        Method::GET,
+        &format!("/api/projects/{}/flows", project.id),
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    let single = views
+        .iter()
+        .find(|v| v.template.id.as_str() == "flw_single_agent")
+        .ok_or("missing flw_single_agent view")?;
+    assert!(single.ready_to_run);
+    assert_eq!(single.binding.slot_assignments.get("worker"), Some(&agent.id));
+    daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn delete_agent_ignores_bindings_for_unloaded_flow_definitions() -> TestResult {
+    let tmp = TempDir::new()?;
+    let (daemon, project, agent) = setup_binding_fixture_daemon(&tmp, "Orphaned Agent").await?;
+    daemon
+        .state()
+        .db
+        .upsert_project_flow_binding(&flow_contracts::ProjectFlowBinding {
+            project_id: project.id.clone(),
+            flow_template_id: flow_contracts::FlowTemplateId::new("flw_removed_definition"),
+            slot_assignments: HashMap::from([("legacy_slot".to_owned(), agent.id.clone())]),
+            updated_at_utc_ms: 1_700_000_000_000,
+        })
+        .await?;
+
+    let (del_status, _) = send_raw(
+        &daemon,
+        Method::DELETE,
+        &format!("/api/agents/{}", agent.id),
+        None,
+    )
+    .await?;
+    assert_eq!(del_status, StatusCode::NO_CONTENT);
     daemon.shutdown().await;
     Ok(())
 }

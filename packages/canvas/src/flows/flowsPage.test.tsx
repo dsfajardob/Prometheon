@@ -27,11 +27,11 @@ import type {
 import {
   Spec002ApiError,
   buildAgentConfigFileDocument,
-  createParallelFanOutFlow,
   createStarterAgents,
   defaultDefinitionRegistry,
   deriveEndTerminationTurnId,
   detectLoopExecutionGroups,
+  findBuiltInFlowGraphTemplate,
   getHarnessClass,
   getLoopParentMap,
   listBuiltInFlowGraphTemplates,
@@ -57,6 +57,19 @@ import {
   toReactFlowEdge,
 } from '../FlowCanvas';
 
+function makeCreatedParallelFlow(): FlowGraph {
+  const tpl = findBuiltInFlowGraphTemplate('tpl_parallel_fanout');
+  return {
+    ...tpl,
+    id: 'flow-parallel-fanout',
+    ui_meta: {
+      turns: tpl.ui_meta?.turns ?? [],
+      is_template: false,
+      template_badge: null,
+    },
+  };
+}
+
 function createMockFlowClient(
   initialFlows: readonly FlowSummary[] = [],
 ): FlowApiClient {
@@ -66,7 +79,7 @@ function createMockFlowClient(
       .mockResolvedValue([...initialFlows]),
     getFlow: vi
       .fn<(id: string) => Promise<FlowGraph>>()
-      .mockImplementation(() => Promise.resolve(createParallelFanOutFlow())),
+      .mockImplementation(() => Promise.resolve(makeCreatedParallelFlow())),
     saveFlow: vi
       .fn<(graph: FlowGraph) => Promise<FlowGraph>>()
       .mockImplementation((graph) => Promise.resolve(graph)),
@@ -281,7 +294,7 @@ function createMockDataTransfer(): MockDataTransfer {
 beforeEach(() => {
   defaultDefinitionRegistry.reset();
   useNavigationStore.getState().resetNavigation();
-  useFlowGraphStore.getState().loadFlow(createParallelFanOutFlow());
+  useFlowGraphStore.getState().loadFlow(makeCreatedParallelFlow());
   useRunTelemetryStore.getState().reset();
   useSessionStore.getState().reset();
   useAgentRosterStore.getState().reset();
@@ -367,7 +380,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     expect(dupTplModal.textContent).toContain('Duplicate template?');
     fireEvent.click(screen.getByTestId('flow-confirm-cancel'));
     expect(screen.queryByTestId('flow-confirm-modal')).toBeNull();
-    expect(screen.getByTestId('flows-templates-count').textContent).toBe('4');
+    expect(screen.getByTestId('flows-templates-count').textContent).toBe('7');
 
     fireEvent.click(screen.getByTestId('flow-template-menu-tpl_software_factory'));
     fireEvent.click(
@@ -376,7 +389,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     fireEvent.click(screen.getByTestId('flow-confirm-accept'));
     await waitFor(() => {
       expect(screen.queryByTestId('flow-confirm-modal')).toBeNull();
-      expect(screen.getByTestId('flows-templates-count').textContent).toBe('5');
+      expect(screen.getByTestId('flows-templates-count').textContent).toBe('8');
     });
 
     // Confirmation Pop-up: Delete Template (Cancel aborts, Confirm deletes)
@@ -388,7 +401,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
       'Delete template?',
     );
     fireEvent.click(screen.getByTestId('flow-confirm-cancel'));
-    expect(screen.getByTestId('flows-templates-count').textContent).toBe('5');
+    expect(screen.getByTestId('flows-templates-count').textContent).toBe('8');
 
     fireEvent.click(screen.getByTestId('flow-template-menu-tpl_direct_cli_harness'));
     fireEvent.click(
@@ -400,7 +413,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
       expect(
         screen.queryByTestId('flow-template-card-tpl_direct_cli_harness'),
       ).toBeNull();
-      expect(screen.getByTestId('flows-templates-count').textContent).toBe('4');
+      expect(screen.getByTestId('flows-templates-count').textContent).toBe('7');
     });
 
     // Confirmation Pop-up: Duplicate & Delete Created Flow

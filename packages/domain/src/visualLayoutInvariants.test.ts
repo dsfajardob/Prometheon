@@ -26,7 +26,7 @@ import {
 import type { TurnContainerLayout } from './flowEngineClass';
 import {
   createBlankTurnAwareFlow,
-  createSoftwareFactoryTemplateFlow,
+  findBuiltInFlowGraphTemplate,
   listBuiltInFlowGraphTemplates,
 } from './flowTemplatesLibrary';
 import {
@@ -551,9 +551,9 @@ function assertGraphVisualInvariants(label: string, graph: FlowGraph): void {
 describe('Visual layout invariants & multi-resolution anti-clipping guarantees', () => {
   it('enforces turn container, card gap, loop router-lane, and consult-footer invariants across all built-in templates, blank flow, and autoLayoutFlowGraph', () => {
     const templates = listBuiltInFlowGraphTemplates('/tmp/repo');
-    expect(templates).toHaveLength(4);
+    expect(templates).toHaveLength(7);
 
-    const sf = createSoftwareFactoryTemplateFlow('/tmp/repo');
+    const sf = findBuiltInFlowGraphTemplate('tpl_software_factory', '/tmp/repo');
     const scrambledSoftwareFactory: FlowGraph = {
       ...sf,
       nodes: sf.nodes.map((node) => ({
@@ -597,7 +597,10 @@ describe('Visual layout invariants & multi-resolution anti-clipping guarantees',
   });
 
   it('collects cross-turn Conversation edge partner names into consultAgentNames without overlap', () => {
-    const baseSf = createSoftwareFactoryTemplateFlow('/tmp/repo');
+    const baseSf = findBuiltInFlowGraphTemplate(
+      'tpl_software_factory',
+      '/tmp/repo',
+    );
     const crossTurnEdge: FlowEdge = {
       id: 'edge-cross-turn-talk',
       source_node: 'agent-architect',

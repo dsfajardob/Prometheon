@@ -23,7 +23,7 @@ import {
 import type { TurnContainerLayout } from './flowEngineClass';
 import {
   createBlankTurnAwareFlow,
-  createSoftwareFactoryTemplateFlow,
+  findBuiltInFlowGraphTemplate,
   instantiateFlowFromTemplate,
   listBuiltInFlowConfigDefinitions,
   listBuiltInFlowGraphTemplates,
@@ -35,7 +35,6 @@ import {
 } from './harnessApiClient';
 import { detectLoopExecutionGroups } from './loopGroups';
 import { createStarterAgents } from './sessionRules';
-import { createParallelFanOutFlow } from './templates';
 import { validateFlowGraph } from './validation';
 
 function rectsOverlap(a: TurnContainerLayout, b: TurnContainerLayout): boolean {
@@ -62,7 +61,17 @@ describe('TurnRoundFlowEngineClass & declarative FlowConfigFile architecture', (
   });
 
   it('ensureStartAndEndNodes adds Start left of leftmost node and End right of rightmost node while preserving edges', () => {
-    const parallel = createParallelFanOutFlow('/tmp/repo');
+    const baseParallel = findBuiltInFlowGraphTemplate(
+      'tpl_parallel_fanout',
+      '/tmp/repo',
+    );
+    const parallel: FlowGraph = {
+      ...baseParallel,
+      nodes: baseParallel.nodes.filter(
+        (n) => !('Start' in n.kind) && !('End' in n.kind),
+      ),
+      edges: baseParallel.edges.filter((e) => e.source_node !== 'node-start'),
+    };
     const originalEdges = parallel.edges;
 
     const ensured = turnRoundFlowEngine.ensureStartAndEndNodes(parallel);
@@ -88,7 +97,10 @@ describe('TurnRoundFlowEngineClass & declarative FlowConfigFile architecture', (
   });
 
   it('extractConfigFile, buildConfigFileDocument, compileConfigToGraph, and validateConfigFile round-trip cleanly', () => {
-    const sf = createSoftwareFactoryTemplateFlow('/tmp/prometheon-repo');
+    const sf = findBuiltInFlowGraphTemplate(
+      'tpl_software_factory',
+      '/tmp/prometheon-repo',
+    );
     const config = turnRoundFlowEngine.extractConfigFile(sf);
 
     expect(config.schema_version).toBe(1);
@@ -128,7 +140,10 @@ describe('TurnRoundFlowEngineClass & declarative FlowConfigFile architecture', (
   });
 
   it('computes non-overlapping TurnContainerLayouts with consult footers on Software Factory', () => {
-    const sf = createSoftwareFactoryTemplateFlow('/tmp/prometheon-repo');
+    const sf = findBuiltInFlowGraphTemplate(
+      'tpl_software_factory',
+      '/tmp/prometheon-repo',
+    );
     const containers = turnRoundFlowEngine.computeTurnGroupContainers(sf);
 
     expect(containers).toHaveLength(5);
@@ -179,7 +194,7 @@ describe('TurnRoundFlowEngineClass & declarative FlowConfigFile architecture', (
 
   it('verifies getNodeCardDimensions, zero overlap across all 4 built-in templates + blank flow, and autoLayoutFlowGraph from (0, 0)', () => {
     const templates = listBuiltInFlowGraphTemplates('/tmp/prometheon-repo');
-    expect(templates).toHaveLength(4);
+    expect(templates).toHaveLength(7);
 
     for (const tpl of [...templates, createBlankTurnAwareFlow('Blank Check')]) {
       expect(hasNodeCardOverlap(tpl)).toBe(false);
@@ -200,7 +215,10 @@ describe('TurnRoundFlowEngineClass & declarative FlowConfigFile architecture', (
       }
     }
 
-    const sf = createSoftwareFactoryTemplateFlow('/tmp/prometheon-repo');
+    const sf = findBuiltInFlowGraphTemplate(
+      'tpl_software_factory',
+      '/tmp/prometheon-repo',
+    );
     const startNode = sf.nodes.find((n) => 'Start' in n.kind)!;
     const inputNode = sf.nodes.find((n) => 'Input' in n.kind)!;
     const loopNode = sf.nodes.find((n) => 'LoopController' in n.kind)!;
@@ -268,7 +286,10 @@ describe('TurnRoundFlowEngineClass & declarative FlowConfigFile architecture', (
   });
 
   it('duplicateFlowGraph clones with fresh ID, Copy name, and target template flag', () => {
-    const sf = createSoftwareFactoryTemplateFlow('/tmp/prometheon-repo');
+    const sf = findBuiltInFlowGraphTemplate(
+      'tpl_software_factory',
+      '/tmp/prometheon-repo',
+    );
     const copy = turnRoundFlowEngine.duplicateFlowGraph(sf);
 
     expect(copy.id).not.toBe(sf.id);
@@ -295,8 +316,8 @@ describe('Declarative built-in FlowConfigFile templates and blank flows', () => 
   it('defines 4 valid FlowConfigFile templates with Start, End, Rounds, and Turns', () => {
     const defs = listBuiltInFlowConfigDefinitions('/tmp/repo');
     const graphs = listBuiltInFlowGraphTemplates('/tmp/repo');
-    expect(defs).toHaveLength(4);
-    expect(graphs).toHaveLength(4);
+    expect(defs).toHaveLength(7);
+    expect(graphs).toHaveLength(7);
 
     for (const def of defs) {
       expect(def.schema_version).toBe(1);
@@ -350,7 +371,7 @@ describe('Declarative built-in FlowConfigFile templates and blank flows', () => 
     expect(validateFlowGraph(blank)).toEqual([]);
 
     const instantiated = instantiateFlowFromTemplate(
-      createParallelFanOutFlow('/tmp/repo'),
+      findBuiltInFlowGraphTemplate('tpl_parallel_fanout', '/tmp/repo'),
       'Instantiated Parallel',
     );
     expect(instantiated.nodes.some((n) => 'Start' in n.kind)).toBe(true);
@@ -448,7 +469,17 @@ describe('useFlowGraphStore rounds, Start/End, and drag-drop agent actions', () 
     expect(useFlowGraphStore.getState().flowUiMeta?.rounds).toHaveLength(1);
 
     // Load a graph without Start/End and call ensureStartAndEndNodes
-    useFlowGraphStore.getState().loadFlow(createParallelFanOutFlow('/tmp/repo'));
+    const baseParallel = findBuiltInFlowGraphTemplate(
+      'tpl_parallel_fanout',
+      '/tmp/repo',
+    );
+    useFlowGraphStore.getState().loadFlow({
+      ...baseParallel,
+      nodes: baseParallel.nodes.filter(
+        (n) => !('Start' in n.kind) && !('End' in n.kind),
+      ),
+      edges: baseParallel.edges.filter((e) => e.source_node !== 'node-start'),
+    });
     expect(
       useFlowGraphStore.getState().nodes.some((n) => 'Start' in n.kind),
     ).toBe(false);
@@ -511,7 +542,7 @@ describe('useFlowGraphStore rounds, Start/End, and drag-drop agent actions', () 
   });
 
   it('supports autoLayoutGraph, moveTurnNodes (with loop members), renameFlowTurn, updateEdgeModeAndInteraction, and quickConnectNewAgent', () => {
-    const sf = createSoftwareFactoryTemplateFlow('/tmp/repo');
+    const sf = findBuiltInFlowGraphTemplate('tpl_software_factory', '/tmp/repo');
     useFlowGraphStore.getState().loadFlow(sf);
 
     // 1. renameFlowTurn (ignores whitespace-only titles)
@@ -700,7 +731,7 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
   });
 
   it('parses FlowConfigFile & FlowConfigFileDocument and calls flow/template config, duplicate, and delete endpoints', async () => {
-    const sf = createSoftwareFactoryTemplateFlow('/tmp/repo');
+    const sf = findBuiltInFlowGraphTemplate('tpl_software_factory', '/tmp/repo');
     const doc = turnRoundFlowEngine.buildConfigFileDocument(sf);
     const parsedConfig = parseFlowConfigFile(
       JSON.parse(JSON.stringify(doc.config)) as unknown,

@@ -37,7 +37,10 @@ import {
   LOOP_PACKAGE_ROUTER_LANE_WIDTH,
 } from './loopGroups';
 import { evaluateNodeReplacements } from './nodeReplacement';
-import { createParallelFanOutFlow } from './templates';
+import {
+  createBlankTurnAwareFlow,
+  listBuiltInFlowGraphTemplates,
+} from './flowTemplatesLibrary';
 import {
   formatValidationError,
   validateFlowGraph,
@@ -501,7 +504,8 @@ function generateEdgeId(
   return `${base}#${String(suffix)}`;
 }
 
-const initialFlow: FlowGraph = createParallelFanOutFlow();
+const initialFlow: FlowGraph =
+  listBuiltInFlowGraphTemplates()[0] ?? createBlankTurnAwareFlow();
 
 export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
   create<FlowGraphStoreState>((set, get) => ({
