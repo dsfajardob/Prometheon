@@ -107,7 +107,10 @@ export type AgentToolCall =
 { tool: "state_get"; key: string } | { tool: "state_set"; key: string; value: Value } | 
 /**  Read a context file pinned to the flow or project. */
 { tool: "open_context"; name: string } | 
-/**  Ask again for the answer to a question that was still pending. */
+/**
+ *  Ask again for the answer to a question that was still pending. Allowed whenever
+ *  `AskUser` or `AskAgent` is, and only for a question the same run asked.
+ */
 { tool: "get_answer"; question_id: QuestionId };
 
 /**

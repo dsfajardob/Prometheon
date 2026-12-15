@@ -74,7 +74,8 @@ pub enum AgentToolCall {
     OpenContext {
         name: String,
     },
-    /// Ask again for the answer to a question that was still pending.
+    /// Ask again for the answer to a question that was still pending. Allowed whenever
+    /// `AskUser` or `AskAgent` is, and only for a question the same run asked.
     GetAnswer {
         question_id: QuestionId,
     },
@@ -165,7 +166,8 @@ pub struct ToolEndpoint {
 /// never the ticket itself, so it is safe to log and to show.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ToolWiring {
-    /// Name of the environment variable in which the adapter hands the run its ticket.
+    /// Name of the environment variable in which the adapter hands the run its ticket. The
+    /// adapter refuses an empty name.
     pub ticket_var: String,
     /// Other environment changes for the run's process (the service address, for example).
     pub env: EnvChanges,

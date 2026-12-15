@@ -285,14 +285,21 @@ pub trait AgentToolTransport: Send + Sync {
 /// guard has been dropped.
 pub trait KeepAwakeGuard: Send + Sync {}
 
+/// A started process together with everything it started.
+pub trait ProcessTree: Send + Sync {
+    /// Ends all of it.
+    fn kill(&self) -> ContractResult<()>;
+}
+
 /// What the app asks of the operating system. One implementation per OS.
 pub trait PlatformServices: Send + Sync {
     /// Prepares a command so that everything it starts can be ended together (its own process
-    /// group on Unix, a job object on Windows). Called before the command is spawned.
+    /// group on Unix). Called before the command is spawned.
     fn isolate(&self, command: &mut std::process::Command);
 
-    /// Ends a process started from an isolated command, and everything it started.
-    fn kill_process_tree(&self, root_pid: u32) -> ContractResult<()>;
+    /// Takes hold of a process right after it was spawned from an isolated command (on
+    /// Windows this is where it joins a job object). The handle ends the whole tree.
+    fn adopt(&self, child_pid: u32) -> ContractResult<Box<dyn ProcessTree>>;
 
     fn notify(&self, title: &str, body: &str) -> ContractResult<()>;
 
