@@ -32,6 +32,7 @@ interface SessionStoreData {
   readonly sessions: readonly Session[];
   readonly loading: boolean;
   readonly errorMessage: string | null;
+  readonly client: Spec003ApiClient | null;
 }
 
 export type AttentionResolutionDecision =
@@ -41,6 +42,7 @@ export type AttentionResolutionDecision =
   | 'unblock';
 
 export interface SessionStoreState extends SessionStoreData {
+  readonly setClient: (client: Spec003ApiClient | null) => void;
   readonly loadSessions: (
     client?: Spec003ApiClient,
     projectId?: ProjectId,
@@ -134,6 +136,7 @@ function createInitialData(): SessionStoreData {
     sessions: [],
     loading: false,
     errorMessage: null,
+    client: null,
   };
 }
 
@@ -317,17 +320,22 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
   create<SessionStoreState>((set, get) => ({
     ...createInitialData(),
 
+    setClient(client: Spec003ApiClient | null): void {
+      set({ client });
+    },
+
     async loadSessions(
       client?: Spec003ApiClient,
       projectId?: ProjectId,
     ): Promise<readonly Session[]> {
-      if (client === undefined) {
+      const activeClient = client ?? get().client ?? undefined;
+      if (activeClient === undefined) {
         return get().sessions;
       }
 
       set({ loading: true, errorMessage: null });
       try {
-        const fetched = await client.listSessions(projectId);
+        const fetched = await activeClient.listSessions(projectId);
         set({
           sessions: fetched,
           loading: false,
@@ -352,9 +360,10 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       client?: Spec003ApiClient,
     ): Promise<Session> {
       set({ errorMessage: null });
-      if (client !== undefined) {
+      const activeClient = client ?? get().client ?? undefined;
+      if (activeClient !== undefined) {
         try {
-          const created = await client.createSession(req);
+          const created = await activeClient.createSession(req);
           set((state) => ({
             sessions: upsertSessionInList(state.sessions, created),
           }));
@@ -416,9 +425,10 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       client?: Spec003ApiClient,
     ): Promise<Session | null> {
       set({ errorMessage: null });
-      if (client !== undefined) {
+      const activeClient = client ?? get().client ?? undefined;
+      if (activeClient !== undefined) {
         try {
-          const updated = await client.updateSession(sessionId, req);
+          const updated = await activeClient.updateSession(sessionId, req);
           set((state) => ({
             sessions: upsertSessionInList(state.sessions, updated),
           }));
@@ -464,9 +474,10 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       client?: Spec003ApiClient,
     ): Promise<boolean> {
       set({ errorMessage: null });
-      if (client !== undefined) {
+      const activeClient = client ?? get().client ?? undefined;
+      if (activeClient !== undefined) {
         try {
-          await client.deleteSession(sessionId);
+          await activeClient.deleteSession(sessionId);
           set((state) => ({
             sessions: state.sessions.filter((s) => s.id !== sessionId),
           }));
@@ -495,9 +506,10 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       client?: Spec003ApiClient,
     ): Promise<Session | null> {
       set({ errorMessage: null });
-      if (client !== undefined) {
+      const activeClient = client ?? get().client ?? undefined;
+      if (activeClient !== undefined) {
         try {
-          const updated = await client.addSessionTurn(sessionId, input);
+          const updated = await activeClient.addSessionTurn(sessionId, input);
           set((state) => ({
             sessions: upsertSessionInList(state.sessions, updated),
           }));
@@ -537,9 +549,10 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       client?: Spec003ApiClient,
     ): Promise<Session | null> {
       set({ errorMessage: null });
-      if (client !== undefined) {
+      const activeClient = client ?? get().client ?? undefined;
+      if (activeClient !== undefined) {
         try {
-          const updated = await client.updateSessionTurn(
+          const updated = await activeClient.updateSessionTurn(
             sessionId,
             turnId,
             req,
@@ -576,9 +589,10 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       client?: Spec003ApiClient,
     ): Promise<Session | null> {
       set({ errorMessage: null });
-      if (client !== undefined) {
+      const activeClient = client ?? get().client ?? undefined;
+      if (activeClient !== undefined) {
         try {
-          const updated = await client.deleteSessionTurn(sessionId, turnId);
+          const updated = await activeClient.deleteSessionTurn(sessionId, turnId);
           set((state) => ({
             sessions: upsertSessionInList(state.sessions, updated),
           }));
@@ -691,9 +705,10 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       client?: Spec003ApiClient,
     ): Promise<Session | null> {
       set({ errorMessage: null });
-      if (client !== undefined) {
+      const activeClient = client ?? get().client ?? undefined;
+      if (activeClient !== undefined) {
         try {
-          const updated = await client.createSessionCard(sessionId, req);
+          const updated = await activeClient.createSessionCard(sessionId, req);
           set((state) => ({
             sessions: upsertSessionInList(state.sessions, updated),
           }));
@@ -784,9 +799,10 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
         }
       }
 
-      if (client !== undefined) {
+      const activeClient = client ?? get().client ?? undefined;
+      if (activeClient !== undefined) {
         try {
-          const updated = await client.updateSessionCard(
+          const updated = await activeClient.updateSessionCard(
             sessionId,
             cardId,
             req,
@@ -871,9 +887,10 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       client?: Spec003ApiClient,
     ): Promise<Session | null> {
       set({ errorMessage: null });
-      if (client !== undefined) {
+      const activeClient = client ?? get().client ?? undefined;
+      if (activeClient !== undefined) {
         try {
-          const updated = await client.deleteSessionCard(sessionId, cardId);
+          const updated = await activeClient.deleteSessionCard(sessionId, cardId);
           set((state) => ({
             sessions: upsertSessionInList(state.sessions, updated),
           }));
@@ -910,9 +927,10 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       client?: Spec003ApiClient,
     ): Promise<Session | null> {
       set({ errorMessage: null });
-      if (client !== undefined) {
+      const activeClient = client ?? get().client ?? undefined;
+      if (activeClient !== undefined) {
         try {
-          const updated = await client.syncTurnCards(sessionId, turnId, req);
+          const updated = await activeClient.syncTurnCards(sessionId, turnId, req);
           set((state) => ({
             sessions: upsertSessionInList(state.sessions, updated),
           }));

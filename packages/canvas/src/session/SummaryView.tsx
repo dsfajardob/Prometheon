@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { ReactElement } from 'react';
-import type { CardId, Session } from '@prometheon/contracts';
+import type { SessionViewProps } from '@prometheon/contracts';
+import { useSessionStore } from '@prometheon/domain';
 import { Copy, Download, FileText, Share2 } from 'lucide-react';
 import {
   ActionMenu,
@@ -14,13 +15,8 @@ import {
   formatDateTimeStamp,
 } from './sessionFormatters';
 
-export interface SummaryViewProps {
-  readonly session: Session;
-  readonly onRemoveCard: (cardId: CardId) => Promise<void> | void;
-}
-
-export function SummaryView(props: SummaryViewProps): ReactElement {
-  const { session, onRemoveCard } = props;
+export function SummaryView(props: SessionViewProps): ReactElement {
+  const { session } = props;
   const [feedback, setFeedback] = useState<string | null>(null);
   const [keptCardIds, setKeptCardIds] = useState<ReadonlySet<string>>(
     () => new Set<string>(),
@@ -225,7 +221,9 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
                       destructive
                       testId={`summary-delete-card-${card.code}`}
                       onSelect={() => {
-                        void onRemoveCard(card.id);
+                        void useSessionStore
+                          .getState()
+                          .removeCard(session.id, card.id);
                       }}
                     >
                       Delete
@@ -286,3 +284,5 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
     </div>
   );
 }
+
+export default SummaryView;

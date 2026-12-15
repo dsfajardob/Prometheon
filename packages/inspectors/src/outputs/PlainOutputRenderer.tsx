@@ -1,6 +1,6 @@
-import type { ReactElement } from 'react';
+import type { ComponentType, ReactElement } from 'react';
 import type { FlowValue, OutputRendererProps } from '@prometheon/contracts';
-import { buildAssetUrl, formatBytes } from '../AssetAndDiffPanel';
+import { buildAssetUrl, formatBytes, formatShortHash } from '../AssetAndDiffPanel';
 import { JsonBlock, OutputFrame, ProseBlock } from './OutputFrame';
 
 function renderPlainValue(value: Exclude<FlowValue, 'Skip'>, apiBaseUrl: string): ReactElement {
@@ -25,19 +25,26 @@ function renderPlainValue(value: Exclude<FlowValue, 'Skip'>, apiBaseUrl: string)
   if ('Workspace' in value) {
     return (
       <p className="truncate font-mono text-xs text-foreground">
-        {value.Workspace.repo_root} · {value.Workspace.commit_sha.slice(0, 12)}
+        {value.Workspace.repo_root} · {formatShortHash(value.Workspace.commit_sha)}
       </p>
     );
   }
   return value satisfies never;
 }
 
-export function PlainOutputRenderer({ value, check, apiBaseUrl }: OutputRendererProps): ReactElement {
-  return (
-    <OutputFrame value={value} check={check} testId="output-renderer-plain">
-      {value !== null && value !== 'Skip' ? renderPlainValue(value, apiBaseUrl) : null}
-    </OutputFrame>
-  );
+export function makePlainRenderer(testId: string): ComponentType<OutputRendererProps> {
+  return function PlainRenderer({ value, check, apiBaseUrl }: OutputRendererProps): ReactElement {
+    return (
+      <OutputFrame value={value} check={check} testId={testId}>
+        {value !== null && value !== 'Skip' ? renderPlainValue(value, apiBaseUrl) : null}
+      </OutputFrame>
+    );
+  };
 }
+
+export const TextOutputRenderer: ComponentType<OutputRendererProps> = makePlainRenderer('output-renderer-text');
+export const DataOutputRenderer: ComponentType<OutputRendererProps> = makePlainRenderer('output-renderer-data');
+export const VerdictOutputRenderer: ComponentType<OutputRendererProps> = makePlainRenderer('output-renderer-verdict');
+export const PlainOutputRenderer: ComponentType<OutputRendererProps> = makePlainRenderer('output-renderer-plain');
 
 export default PlainOutputRenderer;

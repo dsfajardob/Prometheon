@@ -6,7 +6,7 @@ import type {
   OutputKind,
   Session,
   SessionTurn,
-  SyncTurnCardsRequest,
+  SessionViewProps,
   TurnId,
   TurnOutputRecord,
   UpdateSessionTurnRequest,
@@ -25,6 +25,7 @@ import {
   Send,
 } from 'lucide-react';
 import { Button, FIELD_CLASS, SectionHeading } from '@prometheon/ui';
+import { PersonalizedTurnDialog } from './PersonalizedTurnDialog';
 import {
   formatDateTimeStamp,
   formatDurationCompact,
@@ -33,29 +34,6 @@ import {
   formatTurnOutputExpectation,
   formatTurnStatusLabel,
 } from './sessionFormatters';
-
-export interface TurnViewProps {
-  readonly session: Session;
-  readonly turn: SessionTurn | null;
-  readonly agents?: readonly AgentProfile[] | undefined;
-  readonly kanbanAvailable?: boolean | undefined;
-  readonly onOpenBoard?: (() => void) | undefined;
-  readonly onSyncTurnCards?:
-    | ((
-        turnId: TurnId,
-        req: SyncTurnCardsRequest,
-      ) => Promise<Session | null> | void)
-    | undefined;
-  readonly onEditTurn: (turn: SessionTurn) => void;
-  readonly onUpdateTurn: (
-    turnId: TurnId,
-    req: UpdateSessionTurnRequest,
-  ) => Promise<void> | void;
-  readonly onCompleteTurn: (
-    turnId: TurnId,
-    optionalOutput?: TurnOutputRecord | null,
-  ) => Promise<void> | void;
-}
 
 function getTurnBadgeText(turn: SessionTurn): string {
   const roundMatch = /^(R\d+)\b/i.exec(turn.title.trim());
@@ -183,23 +161,13 @@ interface TurnViewBodyProps {
   readonly session: Session;
   readonly turn: SessionTurn;
   readonly agents: readonly AgentProfile[];
-  readonly kanbanAvailable: boolean;
-  readonly onOpenBoard?: (() => void) | undefined;
-  readonly onSyncTurnCards?:
-    | ((
-        turnId: TurnId,
-        req: SyncTurnCardsRequest,
-      ) => Promise<Session | null> | void)
-    | undefined;
+  readonly boardVisible: boolean;
+  readonly onOpenBoard: () => void;
   readonly onEditTurn: (turn: SessionTurn) => void;
   readonly onUpdateTurn: (
     turnId: TurnId,
     req: UpdateSessionTurnRequest,
-  ) => Promise<void> | void;
-  readonly onCompleteTurn: (
-    turnId: TurnId,
-    optionalOutput?: TurnOutputRecord | null,
-  ) => Promise<void> | void;
+  ) => Promise<void>;
 }
 
 function TurnViewBody(props: TurnViewBodyProps): ReactElement {
@@ -207,12 +175,10 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
     session,
     turn,
     agents,
-    kanbanAvailable,
+    boardVisible,
     onOpenBoard,
-    onSyncTurnCards,
     onEditTurn,
     onUpdateTurn,
-    onCompleteTurn,
   } = props;
   const [outputLabel, setOutputLabel] = useState<string>('');
   const [outputSummary, setOutputSummary] = useState<string>('');
@@ -238,8 +204,17 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
   const canCompleteWithOutput =
     !isTerminal && turn.output_spec.requirement !== 'None';
 
+  const handleCompleteTurn = (
+    turnId: TurnId,
+    optionalOutput?: TurnOutputRecord | null,
+  ): void => {
+    void useSessionStore
+      .getState()
+      .executeOrAdvanceTurn(session.id, turnId, optionalOutput);
+  };
+
   const handleSyncCards = async (): Promise<void> => {
-    if (onSyncTurnCards === undefined || syncingCards) {
+    if (syncingCards) {
       return;
     }
     const parsed = parseStructuredCardsPayload(cardsJsonDraft);
@@ -252,10 +227,12 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
     setCardsSyncSuccess(null);
     setSyncingCards(true);
     try {
-      const result = await onSyncTurnCards(turn.id, {
-        cards: [...parsed.cards],
-        author_name: resolvedCardProducerName,
-      });
+      const result = await useSessionStore
+        .getState()
+        .syncTurnCards(session.id, turn.id, {
+          cards: [...parsed.cards],
+          author_name: resolvedCardProducerName,
+        });
       if (result === null) {
         const storeError = useSessionStore.getState().errorMessage;
         setCardsSyncError(
@@ -301,7 +278,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
     };
     setOutputLabel('');
     setOutputSummary('');
-    void onCompleteTurn(turn.id, record);
+    handleCompleteTurn(turn.id, record);
   };
 
   const handleSendMessage = (event: FormEvent<HTMLFormElement>): void => {
@@ -368,7 +345,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                 variant="secondary"
                 testId="turn-complete-no-output"
                 onClick={() => {
-                  void onCompleteTurn(turn.id, null);
+                  handleCompleteTurn(turn.id, null);
                 }}
               >
                 <Check />
@@ -395,7 +372,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
               <Button
                 variant="primary"
                 onClick={() => {
-                  void onCompleteTurn(turn.id, null);
+                  handleCompleteTurn(turn.id, null);
                 }}
               >
                 <Check />
@@ -526,7 +503,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
       ) : null}
 
       {/* Structured cards (when turn supports Cards) */}
-      {turnSupportsCards && onSyncTurnCards !== undefined ? (
+      {turnSupportsCards ? (
         <section data-testid="turn-structured-cards-panel" className="space-y-2">
           <SectionHeading
             title="Structured cards"
@@ -631,9 +608,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                   </div>
                 </div>
                 <div className="flex shrink-0 items-center gap-3">
-                  {output.kind === 'Cards' &&
-                  kanbanAvailable &&
-                  onOpenBoard !== undefined ? (
+                  {output.kind === 'Cards' && boardVisible ? (
                     <Button
                       variant="ghost"
                       size="sm"
@@ -795,18 +770,17 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
   );
 }
 
-export function TurnView(props: TurnViewProps): ReactElement {
-  const {
-    session,
-    turn,
-    agents = [],
-    kanbanAvailable = false,
-    onOpenBoard,
-    onSyncTurnCards,
-    onEditTurn,
-    onUpdateTurn,
-    onCompleteTurn,
-  } = props;
+export function TurnView(props: SessionViewProps): ReactElement {
+  const { session, agents, selectedTurnId, onOpenView, visibleViewIds } = props;
+  const [editingTurn, setEditingTurn] = useState<SessionTurn | null>(null);
+  const turn = session.turns.find((t) => t.id === selectedTurnId) ?? null;
+
+  const handleUpdateTurn = async (
+    turnId: TurnId,
+    req: UpdateSessionTurnRequest,
+  ): Promise<void> => {
+    await useSessionStore.getState().updateTurn(session.id, turnId, req);
+  };
 
   if (turn === null) {
     return (
@@ -820,17 +794,33 @@ export function TurnView(props: TurnViewProps): ReactElement {
   }
 
   return (
-    <TurnViewBody
-      key={`${session.id}:${turn.id}`}
-      session={session}
-      turn={turn}
-      agents={agents}
-      kanbanAvailable={kanbanAvailable}
-      onOpenBoard={onOpenBoard}
-      onSyncTurnCards={onSyncTurnCards}
-      onEditTurn={onEditTurn}
-      onUpdateTurn={onUpdateTurn}
-      onCompleteTurn={onCompleteTurn}
-    />
+    <>
+      <TurnViewBody
+        key={`${session.id}:${turn.id}`}
+        session={session}
+        turn={turn}
+        agents={agents}
+        boardVisible={visibleViewIds.includes('board')}
+        onOpenBoard={() => {
+          onOpenView('board');
+        }}
+        onEditTurn={setEditingTurn}
+        onUpdateTurn={handleUpdateTurn}
+      />
+      <PersonalizedTurnDialog
+        isOpen={editingTurn !== null}
+        mode="edit"
+        initialTurn={editingTurn}
+        defaultRound={Math.max(1, session.current_round)}
+        agents={agents}
+        onClose={() => {
+          setEditingTurn(null);
+        }}
+        onCreateTurn={() => {}}
+        onUpdateTurn={handleUpdateTurn}
+      />
+    </>
   );
 }
+
+export default TurnView;

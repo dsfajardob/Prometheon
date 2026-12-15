@@ -635,6 +635,37 @@ describe('useSessionStore personalized turns, cards, and attention resolution', 
     );
     expect(updated?.status).toBe('Running');
   });
+
+  it('uses the stored client fallback when addCard is called without a client argument', async () => {
+    const base = makeSampleSessionFixture(1_700_000_500_000);
+    const serverCard = makeCard({
+      id: 'crd_remote_99',
+      session_id: base.id,
+      code: 'C-99',
+      title: 'Server persisted card',
+    });
+    const serverSession: Session = { ...base, cards: [...base.cards, serverCard] };
+    const createSessionCard = vi.fn(() => Promise.resolve(serverSession));
+    const fakeClient = {
+      ...createSpec003ApiClient('http://127.0.0.1:4321'),
+      createSessionCard,
+    };
+
+    useSessionStore.getState().setSessions([base]);
+    useSessionStore.getState().setClient(fakeClient);
+    const req = {
+      title: 'Server persisted card',
+      brief: 'Persist through stored client',
+      column: 'Backlog' as const,
+      tags: [],
+      depends_on_codes: [],
+    };
+
+    const result = await useSessionStore.getState().addCard(base.id, req);
+    expect(createSessionCard).toHaveBeenCalledTimes(1);
+    expect(createSessionCard).toHaveBeenCalledWith(base.id, req);
+    expect(result?.cards.some((c) => c.id === 'crd_remote_99')).toBe(true);
+  });
 });
 
 describe('Spec003ApiClient & Spec002ApiClient ui_meta wire parsing', () => {
