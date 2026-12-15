@@ -978,6 +978,7 @@ export function buildSessionGraphTopology(params: {
   readonly heatMode: HeatMode;
   readonly showTalkLines: boolean;
   readonly agents?: readonly AgentProfile[] | undefined;
+  readonly hasDaemonClient?: boolean | undefined;
   readonly onInspect: (turnId: TurnId) => void;
   readonly onInspectAgent: (turnId: TurnId, agentKey: string) => void;
   readonly onJumpToConsultTarget?:
@@ -992,12 +993,14 @@ export function buildSessionGraphTopology(params: {
     heatMode,
     showTalkLines,
     agents,
+    hasDaemonClient: hasDaemonClientParam,
     onInspect,
     onInspectAgent,
     onJumpToConsultTarget,
   } = params;
 
-  const hasDaemonClient = useSessionStore.getState().client !== null;
+  const hasDaemonClient =
+    hasDaemonClientParam ?? useSessionStore.getState().client !== null;
   const agentProfileIndex = buildAgentProfileIndex(
     agents ?? useAgentRosterStore.getState().agents,
     getOfflineBundledAgents(hasDaemonClient),
@@ -1783,6 +1786,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
         heatMode,
         showTalkLines,
         agents: rosterAgents,
+        hasDaemonClient,
         onInspect: handleInspectTurn,
         onInspectAgent: handleInspectAgent,
         onJumpToConsultTarget: handleJumpToConsultTarget,
