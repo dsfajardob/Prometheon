@@ -368,4 +368,116 @@ describe('FolderPickerModal (1440x900 desktop baseline)', () => {
       expect(onSelect).toHaveBeenCalledWith('/Users/dev/Beta', 'Beta');
     });
   });
+
+  it('resets checking state and drops stale check when creating a folder during an in-flight check', async () => {
+    const alphaEntry = {
+      name: 'Alpha',
+      path: '/Users/dev/Alpha',
+      is_writable_on_disk: true,
+      git_branch: null,
+      is_hidden: false,
+    };
+    const onBrowse = vi.fn<
+      (
+        path?: string,
+        includeHidden?: boolean,
+      ) => Promise<BrowseDirectoryResponse>
+    >(async () => ({
+      current_path: '/Users/dev',
+      parent_path: '/Users',
+      is_writable_on_disk: true,
+      git_branch: null,
+      shortcuts: [{ label: 'Home', path: '/Users/dev' }],
+      entries: [alphaEntry],
+    }));
+
+    let resolveAlpha: ((result: CheckDirectoryResponse) => void) | undefined;
+    const onCheckFolder = vi.fn<(path: string) => Promise<CheckDirectoryResponse>>(
+      (path) => {
+        if (path === '/Users/dev/Alpha') {
+          return new Promise<CheckDirectoryResponse>((resolve) => {
+            resolveAlpha = resolve;
+          });
+        }
+        return Promise.resolve({
+          canonical_path: path,
+          is_writable_on_disk: true,
+          git_branch: null,
+        });
+      },
+    );
+    const onCreateFolder = vi.fn<
+      (parentPath: string, name: string) => Promise<BrowseDirectoryResponse>
+    >(async (parentPath, name) => ({
+      current_path: parentPath,
+      parent_path: '/Users',
+      is_writable_on_disk: true,
+      git_branch: null,
+      shortcuts: [{ label: 'Home', path: '/Users/dev' }],
+      entries: [
+        alphaEntry,
+        {
+          name,
+          path: `${parentPath}/${name}`,
+          is_writable_on_disk: true,
+          git_branch: null,
+          is_hidden: false,
+        },
+      ],
+    }));
+    const onSelect = vi.fn<(selectedPath: string, suggestedName: string) => void>();
+
+    render(
+      <FolderPickerModal
+        isOpen
+        initialPath="/Users/dev"
+        requireWritable
+        onBrowse={onBrowse}
+        onCheckFolder={onCheckFolder}
+        onCreateFolder={onCreateFolder}
+        onSelect={onSelect}
+        onClose={vi.fn<() => void>()}
+      />,
+    );
+
+    await screen.findByTestId('folder-picker-enter-Alpha');
+
+    fireEvent.click(screen.getByText('Alpha'));
+    fireEvent.click(screen.getByTestId('folder-picker-confirm'));
+    expect(screen.getByTestId('folder-picker-confirm').textContent).toBe(
+      'Checking...',
+    );
+
+    // Create a new folder while Alpha's POST writability check is still in flight.
+    fireEvent.click(screen.getByTestId('folder-picker-new-folder-toggle'));
+    fireEvent.change(screen.getByTestId('folder-picker-new-folder-input'), {
+      target: { value: 'Fresh' },
+    });
+    fireEvent.click(screen.getByTestId('folder-picker-create-folder'));
+    await screen.findByTestId('folder-picker-enter-Fresh');
+
+    const confirmBtn = screen.getByTestId('folder-picker-confirm');
+    expect(confirmBtn.textContent).toBe('Select Folder');
+    expect(confirmBtn instanceof HTMLButtonElement && !confirmBtn.disabled).toBe(
+      true,
+    );
+
+    // Resolving Alpha's stale check must not select Alpha or lock the button.
+    resolveAlpha?.({
+      canonical_path: '/Users/dev/Alpha',
+      is_writable_on_disk: true,
+      git_branch: null,
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('folder-picker-confirm').textContent).toBe(
+        'Select Folder',
+      );
+    });
+    expect(onSelect).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('folder-picker-confirm'));
+    await waitFor(() => {
+      expect(onSelect).toHaveBeenCalledWith('/Users/dev/Fresh', 'Fresh');
+    });
+  });
 });

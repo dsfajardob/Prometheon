@@ -301,7 +301,14 @@ function FolderPickerDialogContent(
       const createdEntry = nextResponse.entries.find(
         (entry) => entry.name === trimmedName,
       );
-      setSelectedEntry(createdEntry ?? null);
+      if (createdEntry !== undefined) {
+        handleSelectEntry(createdEntry);
+      } else {
+        targetPathRef.current = nextResponse.current_path;
+        checkSeqRef.current += 1;
+        setSelectedEntry(null);
+        setIsChecking(false);
+      }
       setIsNewFolderOpen(false);
       setNewFolderName('');
     } catch (err: unknown) {
@@ -365,7 +372,11 @@ function FolderPickerDialogContent(
         }
         setErrorMessage(formatErrorMessage(err));
       } finally {
-        if (isCurrent()) {
+        if (
+          mountedRef.current &&
+          browseSeqRef.current === requestId &&
+          checkSeqRef.current === checkId
+        ) {
           setIsChecking(false);
         }
       }
