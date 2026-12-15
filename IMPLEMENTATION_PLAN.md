@@ -2576,7 +2576,8 @@ Planner questions (answered in §5 where they needed a decision): Should agent-b
   - FND-20 is **merged** (feature branch and epic, tip `d9c769c`; reviewed, Ship): definitions load by directory scan, order is `sort_index` then id, user files are named by their id, one generic `scan_json_defs` runs the credential check before parsing. Known limit: a data folder created before this change keeps its seeded template copies without `sort_index` (start from a fresh data folder).
   - FND-12 (`task/FND-12`, feature `feature/E00-FND-HARNESS`, which now contains the epic) and FND-22 (`task/FND-22`, feature `feature/E00-FND-DEFINITIONS`): dispatched. FND-12 and FND-11 both edit `crates/flow-harnesses/src/classes/*.rs` (different functions): expect a small merge.
   - FND-51 is **merged** into `feature/E00-FND-BOUNDARY` (tip `678e9ca`; reviewed, Ship; gate exit 0): `crates/flow-daemon/src/lock.rs` `acquire_dir_lock(&Path)` is an OS file lock reusable over any folder (FND-82 takes it on each workspace store); the guard lives in `AppState`.
-  - FND-65 (`task/FND-65`, feature `feature/E00-FND-SCREENS`): fix round 1 done and re-reviewed (no view lost behavior, assertions intact). Two things left, in fix round 2 (`briefs/FND-65.fix2.txt`): delete the `manualChunks` rule in `packages/canvas/vite.config.ts` that pulled every session file into the entry chunk, and replace the private `SessionWorkspaceContext` by two new props the orchestrator added to `SessionViewProps` (`visibleViewIds`, `onAddTurn`, commit `bf8e55b` on the task branch; the build is red until the views adopt them). When it reports: gate, read the diff yourself, merge.
+  - FND-65 is **merged** (feature and epic, tip `a605f71`; three review passes, Ship; TypeScript gate on the epic exit 0, 236 tests): the nine session views are plugins loaded on demand (`packages/canvas/src/session/sessionViews.ts`, 39 lines), `SessionWorkspace.tsx` names no view, `SessionViewProps` also carries `visibleViewIds` and `onAddTurn`, the session API client is set once in `FlowWorkbench`. The harness screens (FND-60 to FND-64) wait for FND-14 and FND-15.
+  - FND-12 (`task/FND-12`, feature `feature/E00-FND-HARNESS`): implemented (`0245587`, +1,634 / -1,121 in 37 files), gate exit 0, **in Opus review**. To settle in its fix round: remove prices that have no source and date (the pricing feature adds them), and check that no command carries invented `args`. Its `supported_commands()` stubs on the trait are removed by FND-13.
 - **Tooling:** `scripts/orchestration/dispatch.sh <task id> [--note "..."]` creates the feature branch if needed, the task worktree, the brief (`brief.py` reads the task's row in §6) and runs the sub-agent. Run one call per task in the background. `gate.sh <worktree> --rust` builds into `target/wt-<worktree name>` (8 GB each): delete that folder when the worktree is removed.
 - **Gate rule:** act on the exit status of `gate.sh`, never on filtered output: `gate.sh … > log 2>&1 && git commit …`. (FND-03 was merged once with a red Rust test line because the gate was piped through `grep`; the rerun was green, exit 0, so nothing had to be reverted.)
 - **Exact next step:**
@@ -2618,13 +2619,13 @@ Legend: `[ ]` not started · `[~]` in progress (branch exists) · `[r]` in revie
 
 **E00**
 - FND-CONTRACTS: [x]FND-01 [x]FND-02 [x]FND-03 [x]FND-04 — feature merged into the epic
-- FND-HARNESS: [x]FND-10 [r]FND-11 [~]FND-12 [ ]FND-13 [ ]FND-14 [ ]FND-15 [ ]FND-16
+- FND-HARNESS: [x]FND-10 [r]FND-11 [r]FND-12 [ ]FND-13 [ ]FND-14 [ ]FND-15 [ ]FND-16
 - FND-DEFINITIONS: [x]FND-20 [ ]FND-21 [~]FND-22 [x]FND-23 [ ]FND-24 (FND-23 is on the epic)
 - FND-WORKSPACE: [~]FND-80 [ ]FND-81 [ ]FND-82 [ ]FND-83
 - FND-EXECUTORS: [x]FND-30 — feature merged into the epic
 - FND-EVENTS: [ ]FND-40
 - FND-BOUNDARY: [x]FND-50 [x]FND-51 [r]FND-52 [ ]FND-53
-- FND-SCREENS: [ ]FND-60 [ ]FND-61 [ ]FND-62 [ ]FND-63 [ ]FND-64 [r]FND-65 [x]FND-66
+- FND-SCREENS: [ ]FND-60 [ ]FND-61 [ ]FND-62 [ ]FND-63 [ ]FND-64 [x]FND-65 [x]FND-66 (both on the epic)
 - FND-DOCS: [x]FND-70 — feature merged into the epic
 
 **EPC-001**
