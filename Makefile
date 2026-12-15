@@ -4,6 +4,7 @@ export PATH := $(HOME)/.cargo/bin:$(PATH)
 HOST ?= 127.0.0.1
 PORT ?= 3000
 VITE_PORT ?= 5173
+DEV_ORIGINS = http://127.0.0.1:$(VITE_PORT),http://localhost:$(VITE_PORT)
 DATA_DIR ?= /tmp/prometheon-data
 MAX_CONCURRENCY ?= 4
 
@@ -30,7 +31,8 @@ dev: ## Run flow-daemon and Vite 7 dev server concurrently
 		--data-dir "$(DATA_DIR)" \
 		--host "$(HOST)" \
 		--port "$(PORT)" \
-		--max-concurrency "$(MAX_CONCURRENCY)" & \
+		--max-concurrency "$(MAX_CONCURRENCY)" \
+		--allowed-origin "$(DEV_ORIGINS)" & \
 	DAEMON_PID=$$!; \
 	cleanup() { kill $$DAEMON_PID 2>/dev/null || true; wait $$DAEMON_PID 2>/dev/null || true; }; \
 	trap cleanup INT TERM EXIT; \
@@ -55,7 +57,7 @@ dev-desktop: ## Run Tauri v2 desktop shell against Vite dev server
 	VITE_PID=$$!; \
 	cleanup() { kill $$VITE_PID 2>/dev/null || true; wait $$VITE_PID 2>/dev/null || true; }; \
 	trap cleanup INT TERM EXIT; \
-	FLOW_DATA_DIR="$(DATA_DIR)" cargo run -p flow-tauri
+	FLOW_DATA_DIR="$(DATA_DIR)" FLOW_ALLOWED_ORIGINS="$(DEV_ORIGINS)" cargo run -p flow-tauri
 
 prod-desktop: ## Build production frontend and run release Tauri v2 desktop app
 	pnpm run build

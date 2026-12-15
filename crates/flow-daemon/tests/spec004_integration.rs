@@ -88,6 +88,7 @@ async fn start_spec004_daemon(
             port: 0,
             max_concurrency: 4,
             static_dir: None,
+            allowed_origins: Vec::new(),
         },
         Arc::new(ConfigurableProviderDetector { agy_path }),
     )
@@ -101,7 +102,11 @@ async fn send_raw(
     uri: &str,
     body: Option<serde_json::Value>,
 ) -> TestResult<(StatusCode, Vec<u8>)> {
-    let mut builder = Request::builder().method(method).uri(uri);
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::HOST, daemon.addr().to_string())
+        .header(header::ORIGIN, daemon.origin());
     let request = match body {
         Some(payload) => {
             builder = builder.header(header::CONTENT_TYPE, "application/json");
@@ -297,6 +302,7 @@ async fn start_daemon_seeds_all_14_agents_automatically() -> TestResult {
         port: 0,
         max_concurrency: 2,
         static_dir: None,
+        allowed_origins: Vec::new(),
     })
     .await?;
 
