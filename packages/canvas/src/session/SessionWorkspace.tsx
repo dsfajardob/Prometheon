@@ -193,13 +193,13 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     ],
   );
 
-  const hasDaemonClient = useSessionStore((state) => state.client !== null);
+  const sessionClient = useSessionStore((state) => state.client);
   const resolvedFlows = useMemo<readonly FlowGraph[]>(() => {
     if (flows !== undefined) {
       return flows;
     }
-    return [activeStoreFlow, ...getOfflineBundledFlows(hasDaemonClient)];
-  }, [flows, activeStoreFlow, hasDaemonClient]);
+    return [activeStoreFlow, ...getOfflineBundledFlows(sessionClient)];
+  }, [flows, activeStoreFlow, sessionClient]);
 
   const viewContext = useMemo<SessionViewContext>(
     () => ({ session, agents, flows: resolvedFlows }),

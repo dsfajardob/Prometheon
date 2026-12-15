@@ -5,8 +5,8 @@
   ],
   "nodes": [
     {
-      "id": "node-start",
-      "kind": "Start",
+      "id": "input-brief",
+      "kind": "Input",
       "agent_id": null,
       "required_output": null,
       "step_id": null,
@@ -23,8 +23,17 @@
       "loop_member_ids": []
     },
     {
-      "id": "input-brief",
-      "kind": "Input",
+      "id": "node-end",
+      "kind": "End",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": null,
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "node-start",
+      "kind": "Start",
       "agent_id": null,
       "required_output": null,
       "step_id": null,
@@ -39,21 +48,11 @@
       "step_id": "turn_1_work",
       "parent_loop_id": null,
       "loop_member_ids": []
-    },
-    {
-      "id": "node-end",
-      "kind": "End",
-      "agent_id": null,
-      "required_output": null,
-      "step_id": null,
-      "parent_loop_id": null,
-      "loop_member_ids": []
     }
   ],
   "edges": [
     {
-      "id": "edge-sa-start-worker",
-      "source_node": "node-start",
+      "source_node": "input-brief",
       "source_port": "out",
       "target_node": "worker",
       "target_port": "prompt",
@@ -61,7 +60,6 @@
       "interaction": "OutputHandoff"
     },
     {
-      "id": "edge-sa-ws-worker",
       "source_node": "input-workspace",
       "source_port": "out",
       "target_node": "worker",
@@ -70,8 +68,7 @@
       "interaction": "OutputHandoff"
     },
     {
-      "id": "edge-sa-brief-worker",
-      "source_node": "input-brief",
+      "source_node": "node-start",
       "source_port": "out",
       "target_node": "worker",
       "target_port": "prompt",

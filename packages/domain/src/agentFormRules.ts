@@ -1,6 +1,5 @@
 import {
   buildAgentOutputContract,
-  isSafeRelativePath,
   validateAgentFields,
 } from '@prometheon/contracts';
 import type {
@@ -19,8 +18,6 @@ import type {
   UpdateAgentProfileRequest,
   Value,
 } from '@prometheon/contracts';
-
-export { isSafeRelativePath };
 
 export const PROMPT_TEMPLATE_VARIABLES: readonly string[] = [
   '{{brief}}',
@@ -308,6 +305,7 @@ export function validateAgentDraft(
     draft.provider !== ''
       ? providers.find((item) => item.id === draft.provider)
       : undefined;
+  const trimmedModel = draft.model.trim();
   return validateAgentFields({
     projectId: draft.projectId,
     name: draft.name,
@@ -315,11 +313,11 @@ export function validateAgentDraft(
     agentKind: 'cli_harness',
     provider: draft.provider,
     providerInstalled: detected !== undefined && detected.installed,
-    model: draft.model,
+    model: trimmedModel,
     effort: draft.effort,
     supportedEfforts:
-      draft.provider !== ''
-        ? getSupportedEfforts(providers, draft.provider, draft.model)
+      draft.provider !== '' && trimmedModel.length > 0
+        ? getSupportedEfforts(providers, draft.provider, trimmedModel)
         : null,
     outputKind: draft.outputKind,
     expectedFilesText: draft.expectedFilesText,

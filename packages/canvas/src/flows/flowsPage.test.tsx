@@ -29,7 +29,6 @@ import type {
 import {
   FlowApiError,
   Spec002ApiError,
-  createSpec002ApiClient,
   createStarterAgents,
   defaultDefinitionRegistry,
   deriveEndTerminationTurnId,
@@ -2197,35 +2196,13 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     expect(screen.queryByTestId('step-output-popover-turn_1_spec')).toBeNull();
   });
 
-  it('11) opens StepInspectorDrawer on clicking a Step, edits step output & conversation turns, transitions between Step and Agent/Loop side panels, and upgrades stale daemon templates', async () => {
+  it('11) opens StepInspectorDrawer on clicking a Step, edits step output & conversation turns, and transitions between Step and Agent/Loop side panels', async () => {
     const starterAgents = createStarterAgents(1_765_000_000_000);
     const mockFlow = createMockFlowClient();
     const freshTemplates = listBuiltInFlowGraphTemplates('/tmp/prometheon-repo');
-    const staleSoftwareFactory: FlowGraph = {
-      ...freshTemplates[0]!,
-      ui_meta: {
-        ...freshTemplates[0]!.ui_meta!,
-        rounds: [
-          {
-            id: 'legacy_r1',
-            order_index: 1,
-            short_label: 'R1',
-            title: 'Legacy Round',
-            turn_ids: ['turn_1_spec'],
-            auto_advance: true,
-          },
-        ],
-        turns: freshTemplates[0]!.ui_meta!.turns.map((t) => ({
-          id: t.id,
-          order_index: t.order_index,
-          title: t.title,
-          description: t.description,
-        })),
-      },
-    };
     const listTemplatesMock = vi
       .fn<() => Promise<FlowGraph[]>>()
-      .mockResolvedValue([staleSoftwareFactory, ...freshTemplates.slice(1)]);
+      .mockResolvedValue([...freshTemplates]);
     const mockHarness = createMockHarnessClient(starterAgents);
     const customHarnessClient: HarnessConfigApiClient = {
       ...mockHarness.client,
@@ -2250,7 +2227,6 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     );
     expect(screen.getByTestId('dedicated-flow-graph-view')).toBeTruthy();
 
-    // Stale pre-Step-DAG daemon response was normalized to fresh Step-DAG (0 legacy rounds, explicit output_name)
     expect(useFlowGraphStore.getState().flowUiMeta?.rounds ?? []).toHaveLength(0);
     expect(
       useFlowGraphStore.getState().flowUiMeta?.turns[0]?.output_name,
@@ -2613,53 +2589,92 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     expect(startRunMock).toHaveBeenCalledTimes(1);
   });
 
-  it('shows daemon-served flow templates and agents rather than the bundle, and calls seedDefaultAgents on Load starter agents', async () => {
+  it('reads flow templates and agents from the daemon on the production path without falling back to the bundle on errors', async () => {
     const roleStarter = createStarterAgents(1_765_000_000_000).find(
       (agent) => agent.ui_meta?.category !== 'Cli',
     )!;
     const customSeeded = [roleStarter];
+    const baseTemplate = listBuiltInFlowGraphTemplates()[0]!;
+    // Keep same id as a bundled template with no step output_name to prove daemon data is never swapped for the bundle.
     const daemonTemplate: FlowGraph = {
-      ...listBuiltInFlowGraphTemplates()[0]!,
-      id: 'tpl_daemon_exclusive',
-      name: 'Daemon Exclusive Flow',
+      ...baseTemplate,
+      name: 'Daemon Custom Software Factory',
+      ui_meta: {
+        ...baseTemplate.ui_meta!,
+        turns: baseTemplate.ui_meta!.turns.map((turn) => ({
+          id: turn.id,
+          order_index: turn.order_index,
+          title: turn.title,
+          description: turn.description,
+        })),
+      },
     };
-    const mockFlow = createMockFlowClient();
-    const mockHarness = createMockHarnessClient(customSeeded);
-    const harnessClient: HarnessConfigApiClient = {
-      ...mockHarness.client,
-      listFlowGraphTemplates: vi.fn<() => Promise<FlowGraph[]>>().mockResolvedValue([daemonTemplate]),
-    };
-    const spec002Client = {
-      ...createSpec002ApiClient('http://127.0.0.1:4310'),
-      getProviders: vi.fn().mockResolvedValue([]),
-      listProjects: vi.fn().mockResolvedValue([]),
-      listAgents: vi.fn().mockResolvedValue([]),
-    };
+    let seedCalls = 0;
+    let failTemplates = true;
+    let failSeed = true;
 
-    render(
-      <FlowWorkbench
-        apiBaseUrl="http://127.0.0.1:4310"
-        apiClient={mockFlow}
-        spec002Client={spec002Client}
-        harnessClient={harnessClient}
-      />,
-    );
+    const jsonResponse = (body: unknown): Response =>
+      new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
 
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.endsWith('/api/flow-graph-templates') && method === 'GET') {
+        if (failTemplates) {
+          throw new TypeError('templates daemon unreachable');
+        }
+        return jsonResponse([daemonTemplate]);
+      }
+      if (url.endsWith('/api/agents/seed-defaults') && method === 'POST') {
+        seedCalls += 1;
+        if (failSeed) {
+          throw new TypeError('seed daemon unreachable');
+        }
+        return jsonResponse(customSeeded);
+      }
+      if (url.endsWith('/api/harnesses') && method === 'GET') {
+        return jsonResponse(makeHarnessOverviewsFromDefinitions());
+      }
+      if (
+        url.endsWith('/api/flows') ||
+        url.endsWith('/api/projects') ||
+        url.endsWith('/api/providers') ||
+        url.endsWith('/api/agents') ||
+        url.endsWith('/api/sessions') ||
+        url.endsWith('/api/attention')
+      ) {
+        return jsonResponse([]);
+      }
+      return jsonResponse([]);
+    });
+
+    // 1. Failed template & seed requests keep lists empty and show errors (no bundle fallback).
+    const firstMount = render(<FlowWorkbench apiBaseUrl="http://127.0.0.1:4310" />);
     fireEvent.click(screen.getByTestId('nav-item-flows'));
     await waitFor(() => {
-      expect(screen.getByTestId('flows-templates-count').textContent).toBe('1');
+      expect(screen.getByTestId('flows-overview-error-banner').textContent).toContain(
+        'templates daemon unreachable',
+      );
     });
-    expect(screen.getByTestId('flow-template-card-tpl_daemon_exclusive').textContent).toContain(
-      'Daemon Exclusive Flow',
-    );
+    expect(screen.getByTestId('flows-templates-count').textContent).toBe('0');
     expect(screen.queryByTestId('flow-template-card-tpl_software_factory')).toBeNull();
 
     fireEvent.click(screen.getByTestId('nav-item-agents'));
+    await waitFor(() => {
+      expect(seedCalls).toBe(1);
+      expect(useAgentRosterStore.getState().errorMessage).toContain('seed daemon unreachable');
+    });
+    expect(useAgentRosterStore.getState().agents).toHaveLength(0);
+
+    // 2. Clicking "Load starter agents" calls POST /api/agents/seed-defaults and loads only daemon data.
+    failSeed = false;
     const loadBtn = await screen.findByTestId('load-starter-agents-button');
     fireEvent.click(loadBtn);
-
     await waitFor(() => {
-      expect(mockHarness.seedDefaultAgentsMock).toHaveBeenCalledTimes(1);
+      expect(seedCalls).toBe(2);
       expect(useAgentRosterStore.getState().agents).toHaveLength(1);
     });
     expect(screen.getByTestId('agents-count-badge').textContent).toBe('1 agent');
@@ -2670,5 +2685,19 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     expect(screen.getByTestId('library-pack-starter-agents').textContent).toContain(
       '0 CLI harness and 1 role agent definitions',
     );
+    firstMount.unmount();
+
+    // 3. Successful daemon template fetch renders the daemon's copy verbatim without swapping for the bundle.
+    failTemplates = false;
+    useNavigationStore.getState().resetNavigation();
+    render(<FlowWorkbench apiBaseUrl="http://127.0.0.1:4310" />);
+    fireEvent.click(screen.getByTestId('nav-item-flows'));
+    await waitFor(() => {
+      expect(screen.getByTestId('flows-templates-count').textContent).toBe('1');
+    });
+    expect(screen.getByTestId('flow-template-card-tpl_software_factory').textContent).toContain(
+      'Daemon Custom Software Factory',
+    );
+    expect(screen.queryByTestId('flow-template-card-tpl_code_qa_loop')).toBeNull();
   });
 });

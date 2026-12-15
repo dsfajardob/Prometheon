@@ -5,33 +5,6 @@
   ],
   "nodes": [
     {
-      "id": "node-start",
-      "kind": "Start",
-      "agent_id": null,
-      "required_output": null,
-      "step_id": null,
-      "parent_loop_id": null,
-      "loop_member_ids": []
-    },
-    {
-      "id": "input-workspace",
-      "kind": "Input",
-      "agent_id": null,
-      "required_output": null,
-      "step_id": null,
-      "parent_loop_id": null,
-      "loop_member_ids": []
-    },
-    {
-      "id": "input-prompt",
-      "kind": "Input",
-      "agent_id": null,
-      "required_output": null,
-      "step_id": null,
-      "parent_loop_id": null,
-      "loop_member_ids": []
-    },
-    {
       "id": "harness-branch-a",
       "kind": "Agent",
       "agent_id": "agt_starter_backend",
@@ -50,8 +23,35 @@
       "loop_member_ids": []
     },
     {
+      "id": "input-prompt",
+      "kind": "Input",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": null,
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "input-workspace",
+      "kind": "Input",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": null,
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
       "id": "node-end",
       "kind": "End",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": null,
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "node-start",
+      "kind": "Start",
       "agent_id": null,
       "required_output": null,
       "step_id": null,
@@ -61,43 +61,6 @@
   ],
   "edges": [
     {
-      "id": "edge-fanout-start-a",
-      "source_node": "node-start",
-      "source_port": "out",
-      "target_node": "harness-branch-a",
-      "target_port": "prompt",
-      "kind": "Forward",
-      "interaction": "OutputHandoff"
-    },
-    {
-      "id": "edge-fanout-start-b",
-      "source_node": "node-start",
-      "source_port": "out",
-      "target_node": "harness-branch-b",
-      "target_port": "prompt",
-      "kind": "Forward",
-      "interaction": "OutputHandoff"
-    },
-    {
-      "id": "edge-fanout-a",
-      "source_node": "input-workspace",
-      "source_port": "out",
-      "target_node": "harness-branch-a",
-      "target_port": "workspace",
-      "kind": "Forward",
-      "interaction": "OutputHandoff"
-    },
-    {
-      "id": "edge-fanout-b",
-      "source_node": "input-workspace",
-      "source_port": "out",
-      "target_node": "harness-branch-b",
-      "target_port": "workspace",
-      "kind": "Forward",
-      "interaction": "OutputHandoff"
-    },
-    {
-      "id": "edge-fanout-prompt-a",
       "source_node": "input-prompt",
       "source_port": "out",
       "target_node": "harness-branch-a",
@@ -106,8 +69,39 @@
       "interaction": "OutputHandoff"
     },
     {
-      "id": "edge-fanout-prompt-b",
       "source_node": "input-prompt",
+      "source_port": "out",
+      "target_node": "harness-branch-b",
+      "target_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "input-workspace",
+      "source_port": "out",
+      "target_node": "harness-branch-a",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "input-workspace",
+      "source_port": "out",
+      "target_node": "harness-branch-b",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "node-start",
+      "source_port": "out",
+      "target_node": "harness-branch-a",
+      "target_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "node-start",
       "source_port": "out",
       "target_node": "harness-branch-b",
       "target_port": "prompt",

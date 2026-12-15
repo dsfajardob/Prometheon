@@ -1017,5 +1017,34 @@ describe('Conditional Kanban Board, Structured Card Sync & Declarative Session T
       expect(importSpy).toHaveBeenCalledWith(importedConfig);
       expect(select.textContent).toContain('Live Imported Template');
     });
+
+    cleanup();
+
+    // When the daemon fails to load session templates, show the error and do not fall back to the bundle.
+    const failingClient: Spec003ApiClient = {
+      ...createSpec003ApiClient('http://127.0.0.1:4310'),
+      listSessionTemplates: vi
+        .fn<() => Promise<SessionTemplateDocument[]>>()
+        .mockRejectedValue(new TypeError('session templates offline')),
+    };
+    render(
+      <NewSessionModal
+        isOpen
+        projects={[project]}
+        defaultProjectId={project.id}
+        agents={[]}
+        spec003Client={failingClient}
+        onClose={vi.fn()}
+        onCreated={vi.fn()}
+      />,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('new-session-templates-error').textContent).toContain(
+        'session templates offline',
+      );
+    });
+    expect(
+      screen.getByTestId('new-session-template-select').textContent,
+    ).not.toContain('Software Factory Session');
   });
 });

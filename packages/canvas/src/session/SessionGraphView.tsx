@@ -446,14 +446,12 @@ interface AgentProfileIndex {
 }
 
 function buildAgentProfileIndex(
-  rosterAgents: readonly AgentProfile[],
-  registryAgents: readonly AgentProfile[],
+  agents: readonly AgentProfile[],
 ): AgentProfileIndex {
   const byId = new Map<string, AgentProfile>();
   const byNameLower = new Map<string, AgentProfile>();
 
-  // Roster entries take precedence over built-in registry defaults when customized at runtime.
-  for (const profile of [...rosterAgents, ...registryAgents]) {
+  for (const profile of agents) {
     if (!byId.has(profile.id)) {
       byId.set(profile.id, profile);
     }
@@ -491,24 +489,14 @@ function partitionLoopStageAgents(
   readonly workers: readonly TurnAgentExecution[];
   readonly verifiers: readonly TurnAgentExecution[];
 } {
-  if (agents.length < 2) {
+  if (
+    agents.length < 2 ||
+    verdictAgentKeys === undefined ||
+    verdictAgentKeys.length === 0
+  ) {
     return { workers: agents, verifiers: [] };
   }
-  let verifierKeySet: ReadonlySet<string>;
-  if (verdictAgentKeys !== undefined) {
-    verifierKeySet = new Set(verdictAgentKeys);
-  } else {
-    const hasDaemonClient = useSessionStore.getState().client !== null;
-    const index = buildAgentProfileIndex(
-      useAgentRosterStore.getState().agents,
-      getOfflineBundledAgents(hasDaemonClient),
-    );
-    verifierKeySet = new Set(
-      agents
-        .filter((exec) => isVerifierAgent(exec, index))
-        .map((exec) => resolveTurnAgentKey(exec)),
-    );
-  }
+  const verifierKeySet = new Set(verdictAgentKeys);
   const verifiers = agents.filter((exec) =>
     verifierKeySet.has(resolveTurnAgentKey(exec)),
   );
@@ -978,7 +966,6 @@ export function buildSessionGraphTopology(params: {
   readonly heatMode: HeatMode;
   readonly showTalkLines: boolean;
   readonly agents?: readonly AgentProfile[] | undefined;
-  readonly hasDaemonClient?: boolean | undefined;
   readonly onInspect: (turnId: TurnId) => void;
   readonly onInspectAgent: (turnId: TurnId, agentKey: string) => void;
   readonly onJumpToConsultTarget?:
@@ -993,18 +980,12 @@ export function buildSessionGraphTopology(params: {
     heatMode,
     showTalkLines,
     agents,
-    hasDaemonClient: hasDaemonClientParam,
     onInspect,
     onInspectAgent,
     onJumpToConsultTarget,
   } = params;
 
-  const hasDaemonClient =
-    hasDaemonClientParam ?? useSessionStore.getState().client !== null;
-  const agentProfileIndex = buildAgentProfileIndex(
-    agents ?? useAgentRosterStore.getState().agents,
-    getOfflineBundledAgents(hasDaemonClient),
-  );
+  const agentProfileIndex = buildAgentProfileIndex(agents ?? []);
 
   const fallbackJumpToConsultTarget = (
     fromTurnId: TurnId,
@@ -1773,8 +1754,16 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
   }, [agentParticipation, resolvedSelectedAgent]);
 
   const storeAgents = useAgentRosterStore((state) => state.agents);
-  const hasDaemonClient = useSessionStore((state) => state.client !== null);
-  const rosterAgents = agentsProp ?? storeAgents;
+  const sessionClient = useSessionStore((state) => state.client);
+  const resolvedAgents = useMemo<readonly AgentProfile[]>(() => {
+    const primary = agentsProp ?? storeAgents;
+    const offline = getOfflineBundledAgents(sessionClient);
+    if (offline.length === 0) {
+      return primary;
+    }
+    const seenIds = new Set<string>(primary.map((agent) => agent.id));
+    return [...primary, ...offline.filter((agent) => !seenIds.has(agent.id))];
+  }, [agentsProp, storeAgents, sessionClient]);
 
   const topology = useMemo(
     () =>
@@ -1785,8 +1774,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
         selectedAgentKey: effectiveSelectedAgentKey,
         heatMode,
         showTalkLines,
-        agents: rosterAgents,
-        hasDaemonClient,
+        agents: resolvedAgents,
         onInspect: handleInspectTurn,
         onInspectAgent: handleInspectAgent,
         onJumpToConsultTarget: handleJumpToConsultTarget,
@@ -1798,8 +1786,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
       effectiveSelectedAgentKey,
       heatMode,
       showTalkLines,
-      rosterAgents,
-      hasDaemonClient,
+      resolvedAgents,
       handleInspectTurn,
       handleInspectAgent,
       handleJumpToConsultTarget,

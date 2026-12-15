@@ -19,7 +19,6 @@ import type {
   RunEvent,
   RunProjectFlowRequest,
   Session,
-  SessionTemplateDocument,
   StartRunResponse,
 } from '@prometheon/contracts';
 import {
@@ -51,10 +50,6 @@ import type {
 } from '@prometheon/domain';
 import { ThemeProvider, Toaster, TooltipProvider } from '@prometheon/ui';
 import { AppSidebar } from './AppSidebar';
-import {
-  getOfflineBundledAgents,
-  getOfflineBundledFlowTemplates,
-} from './offlineDefinitions';
 import { DedicatedFlowGraphView, FlowsOverviewPage } from './flows';
 import { resolveApiBaseUrl } from './origin';
 import { WorkspacePages } from './pages/WorkspacePages';
@@ -111,31 +106,6 @@ function normalizeLoadedFlowLayout(graph: FlowGraph): FlowGraph {
     return turnRoundFlowEngine.autoLayoutFlowGraph(withAnchors);
   }
   return withAnchors;
-}
-
-function normalizeLoadedTemplates(
-  remoteTemplates: readonly FlowGraph[],
-): readonly FlowGraph[] {
-  const builtInsById = new Map<string, FlowGraph>(
-    getOfflineBundledFlowTemplates(false).map((tpl) => [tpl.id, tpl]),
-  );
-  return remoteTemplates.map((remote) => {
-    const builtIn = builtInsById.get(remote.id);
-    if (builtIn !== undefined) {
-      const hasLegacyRounds = (remote.ui_meta?.rounds?.length ?? 0) > 0;
-      const hasStepOutputs =
-        remote.ui_meta?.turns.some(
-          (turn) =>
-            turn.output_name !== undefined &&
-            turn.output_name !== null &&
-            turn.output_name.trim().length > 0,
-        ) ?? false;
-      if (hasLegacyRounds || !hasStepOutputs) {
-        return builtIn;
-      }
-    }
-    return normalizeLoadedFlowLayout(remote);
-  });
 }
 
 export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
@@ -226,12 +196,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   const [deletedFlowIds, setDeletedFlowIds] = useState<ReadonlySet<FlowId>>(
     () => new Set<FlowId>(),
   );
-  const [flowTemplates, setFlowTemplates] = useState<readonly FlowGraph[]>(() =>
-    getOfflineBundledFlowTemplates(harnessClient !== undefined),
-  );
-  const [sessionTemplates, setSessionTemplates] = useState<
-    readonly SessionTemplateDocument[]
-  >([]);
+  const [flowTemplates, setFlowTemplates] = useState<readonly FlowGraph[]>([]);
   const [savedFlows, setSavedFlows] = useState<readonly FlowSummary[]>([]);
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [isStartingRun, setIsStartingRun] = useState<boolean>(false);
@@ -319,11 +284,16 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
       .listFlowGraphTemplates()
       .then((templates) => {
         if (!cancelled) {
-          setFlowTemplates(normalizeLoadedTemplates(templates));
+          setFlowTemplates(templates.map(normalizeLoadedFlowLayout));
         }
       })
-      .catch((): void => {
-        // Keep built-in fallback templates when daemon is offline.
+      .catch((err: unknown): void => {
+        if (!cancelled) {
+          setFlowTemplates([]);
+          setApiErrors(
+            formatApiErrorMessages(err, 'Failed to load flow templates.'),
+          );
+        }
       });
     return (): void => {
       cancelled = true;
@@ -331,7 +301,6 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   }, [resolvedHarnessClient]);
 
   useEffect(() => {
-    let cancelled = false;
     useSessionStore.getState().setClient(resolvedSpec003Client);
     void useSessionStore
       .getState()
@@ -339,20 +308,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
       .catch((): void => {
         // loadSessions records errorMessage and leaves sessions empty when the daemon is unreachable.
       });
-    if (typeof resolvedSpec003Client.listSessionTemplates === 'function') {
-      void resolvedSpec003Client
-        .listSessionTemplates()
-        .then((templates) => {
-          if (!cancelled && Array.isArray(templates)) {
-            setSessionTemplates(templates);
-          }
-        })
-        .catch((): void => {
-          // Silent on boot when daemon is unavailable.
-        });
-    }
     return (): void => {
-      cancelled = true;
       if (useSessionStore.getState().client === resolvedSpec003Client) {
         useSessionStore.getState().setClient(null);
       }
@@ -446,24 +402,21 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
               fieldErrors: {},
             });
           } catch (err: unknown) {
-            if (
-              harnessClient === undefined &&
-              !(err instanceof Spec002ApiError) &&
-              useAgentRosterStore.getState().agents.length === 0
-            ) {
-              useAgentRosterStore.setState({
-                agents: [...getOfflineBundledAgents(false)],
-                errorMessage: null,
-                fieldErrors: {},
-              });
-            }
+            const message =
+              err instanceof Error && err.message.trim().length > 0
+                ? err.message
+                : 'Failed to load starter agents.';
+            useAgentRosterStore.setState({
+              errorMessage: message,
+              fieldErrors: {},
+            });
           }
         }
       })
       .catch((): void => {
         // Silent on initial boot if daemon is offline.
       });
-  }, [harnessClient, resolvedSpec002Client, resolvedHarnessClient, spec002Client]);
+  }, [resolvedSpec002Client, resolvedHarnessClient, spec002Client]);
 
   useEffect(() => {
     if (activeBackendProjectId === null) {
@@ -1136,6 +1089,8 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
                   onDuplicateTemplate={handleDuplicateTemplate}
                   onDeleteTemplate={handleDeleteTemplate}
                   onImportFlow={handleImportFlow}
+                  errorMessages={apiErrors}
+                  onDismissErrors={handleDismissBanner}
                 />
               ) : (
                 <DedicatedFlowGraphView
@@ -1204,14 +1159,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
             defaultProjectId={activeBackendProjectId}
             agents={rosterAgents}
             flows={knownFlows}
-            preloadedTemplates={sessionTemplates}
             spec003Client={resolvedSpec003Client}
-            onTemplateImported={(imported): void => {
-              setSessionTemplates((prev) => [
-                ...prev.filter((item) => item.template_id !== imported.template_id),
-                imported,
-              ]);
-            }}
             onClose={(): void => {
               setIsNewSessionModalOpen(false);
             }}

@@ -559,20 +559,20 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     return [...byId.values()];
   }, [agents, sessionImportedAgents]);
 
-  const hasDaemonClient = harnessClient !== undefined;
   const templateAgents = useMemo<readonly AgentProfile[]>(() => {
-    if (hasDaemonClient) {
+    const offlineAgents = getOfflineBundledAgents(harnessClient);
+    if (offlineAgents.length === 0) {
       return effectiveAgents;
     }
     const byId = new Map<AgentId, AgentProfile>();
-    for (const def of getOfflineBundledAgents(false)) {
+    for (const def of offlineAgents) {
       byId.set(def.id, def);
     }
     for (const agent of effectiveAgents) {
       byId.set(agent.id, agent);
     }
     return [...byId.values()];
-  }, [effectiveAgents, hasDaemonClient]);
+  }, [effectiveAgents, harnessClient]);
 
   const chatTemplateSuggestions = useMemo<readonly AgentProfile[]>(
     () =>

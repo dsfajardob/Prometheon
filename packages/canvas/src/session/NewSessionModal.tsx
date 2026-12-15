@@ -45,11 +45,7 @@ export interface NewSessionModalProps {
   readonly defaultProjectId?: ProjectId | null | undefined;
   readonly agents: readonly AgentProfile[];
   readonly flows?: readonly FlowGraph[] | undefined;
-  readonly preloadedTemplates?: readonly SessionTemplateDocument[] | undefined;
   readonly spec003Client?: Spec003ApiClient | undefined;
-  readonly onTemplateImported?:
-    | ((doc: SessionTemplateDocument) => void)
-    | undefined;
   readonly onClose: () => void;
   readonly onCreated: (session: Session) => void;
 }
@@ -102,10 +98,10 @@ function enrichTemplateDocument(
 function mapTemplateConfigToTurnDrafts(
   config: SessionTemplateConfigFile,
   agents: readonly AgentProfile[],
-  hasDaemonClient: boolean,
+  spec003Client: Spec003ApiClient | undefined,
 ): readonly EditableTurnDraft[] {
   const agentById = new Map<string, AgentProfile>();
-  for (const agent of getOfflineBundledAgents(hasDaemonClient)) {
+  for (const agent of getOfflineBundledAgents(spec003Client)) {
     agentById.set(agent.id, agent);
   }
   for (const agent of agents) {
@@ -148,25 +144,21 @@ function NewSessionModalBody(
     defaultProjectId,
     agents,
     flows,
-    preloadedTemplates,
     spec003Client,
-    onTemplateImported,
     onClose,
     onCreated,
   } = props;
 
-  const hasDaemonClient = spec003Client !== undefined;
   const resolvedFlows = useMemo<readonly FlowGraph[]>(
-    () => flows ?? getOfflineBundledFlows(hasDaemonClient),
-    [flows, hasDaemonClient],
+    () => flows ?? getOfflineBundledFlows(spec003Client),
+    [flows, spec003Client],
   );
 
   const [rawTemplates, setRawTemplates] = useState<
     readonly SessionTemplateDocument[]
-  >(() =>
-    preloadedTemplates !== undefined
-      ? preloadedTemplates
-      : getOfflineBundledSessionTemplates(hasDaemonClient),
+  >(() => getOfflineBundledSessionTemplates(spec003Client));
+  const [templatesLoadError, setTemplatesLoadError] = useState<string | null>(
+    null,
   );
   const templates = useMemo<readonly SessionTemplateDocument[]>(
     () =>
@@ -209,7 +201,7 @@ function NewSessionModalBody(
       ? mapTemplateConfigToTurnDrafts(
           firstTemplate.config,
           agents,
-          hasDaemonClient,
+          spec003Client,
         )
       : [buildCustomBlankTurnDraft()],
   );
@@ -248,6 +240,7 @@ function NewSessionModalBody(
         if (cancelled || !Array.isArray(fetched)) {
           return;
         }
+        setTemplatesLoadError(null);
         setRawTemplates(fetched);
         if (!userPickedTemplateRef.current) {
           const first = fetched[0];
@@ -259,7 +252,7 @@ function NewSessionModalBody(
               mapTemplateConfigToTurnDrafts(
                 first.config,
                 agentsRef.current,
-                true,
+                spec003Client,
               ),
             );
           } else {
@@ -270,8 +263,14 @@ function NewSessionModalBody(
           }
         }
       })
-      .catch(() => {
-        // Keep current templates list if daemon request fails.
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setTemplatesLoadError(
+            err instanceof Error && err.message.trim().length > 0
+              ? err.message
+              : 'Failed to load session templates.',
+          );
+        }
       });
     return () => {
       cancelled = true;
@@ -283,7 +282,7 @@ function NewSessionModalBody(
     setSelectedTemplateId(doc.template_id);
     setSelectedFlowId(doc.config.flow_id ?? null);
     setYoloEnabled(doc.config.yolo_default);
-    setTurns(mapTemplateConfigToTurnDrafts(doc.config, agents, hasDaemonClient));
+    setTurns(mapTemplateConfigToTurnDrafts(doc.config, agents, spec003Client));
   };
 
   const handleSelectCustom = (): void => {
@@ -333,7 +332,6 @@ function NewSessionModalBody(
       ...prev.filter((item) => item.template_id !== importedDoc.template_id),
       importedDoc,
     ]);
-    onTemplateImported?.(importedDoc);
     handleSelectTemplate(enriched);
     setImportTemplateJson('');
     setShowImportTemplate(false);
@@ -608,6 +606,16 @@ function NewSessionModalBody(
                   </span>
                 ) : null}
               </div>
+
+              {templatesLoadError !== null ? (
+                <div
+                  data-testid="new-session-templates-error"
+                  className="flex items-center gap-1.5 text-[11px] text-status-error"
+                >
+                  <AlertTriangle className="size-3.5 shrink-0" />
+                  <span>{templatesLoadError}</span>
+                </div>
+              ) : null}
 
               {showImportTemplate ? (
                 <div className="space-y-2 pt-1">

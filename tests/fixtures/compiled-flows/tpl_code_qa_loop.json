@@ -7,45 +7,6 @@
   ],
   "nodes": [
     {
-      "id": "node-start",
-      "kind": "Start",
-      "agent_id": null,
-      "required_output": null,
-      "step_id": null,
-      "parent_loop_id": null,
-      "loop_member_ids": []
-    },
-    {
-      "id": "input-workspace",
-      "kind": "Input",
-      "agent_id": null,
-      "required_output": null,
-      "step_id": null,
-      "parent_loop_id": null,
-      "loop_member_ids": []
-    },
-    {
-      "id": "input-code-snippet",
-      "kind": "Input",
-      "agent_id": null,
-      "required_output": null,
-      "step_id": null,
-      "parent_loop_id": null,
-      "loop_member_ids": []
-    },
-    {
-      "id": "verify-loop",
-      "kind": "LoopController",
-      "agent_id": null,
-      "required_output": null,
-      "step_id": "turn_2_verify",
-      "parent_loop_id": null,
-      "loop_member_ids": [
-        "agent-backend-dev",
-        "agent-qa"
-      ]
-    },
-    {
       "id": "agent-architect",
       "kind": "Agent",
       "agent_id": "agt_starter_architect",
@@ -82,6 +43,24 @@
       "loop_member_ids": []
     },
     {
+      "id": "input-code-snippet",
+      "kind": "Input",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": null,
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "input-workspace",
+      "kind": "Input",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": null,
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
       "id": "node-end",
       "kind": "End",
       "agent_id": null,
@@ -89,38 +68,31 @@
       "step_id": null,
       "parent_loop_id": null,
       "loop_member_ids": []
+    },
+    {
+      "id": "node-start",
+      "kind": "Start",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": null,
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "verify-loop",
+      "kind": "LoopController",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": "turn_2_verify",
+      "parent_loop_id": null,
+      "loop_member_ids": [
+        "agent-backend-dev",
+        "agent-qa"
+      ]
     }
   ],
   "edges": [
     {
-      "id": "edge-cql-start-arch",
-      "source_node": "node-start",
-      "source_port": "out",
-      "target_node": "agent-architect",
-      "target_port": "prompt",
-      "kind": "Forward",
-      "interaction": "OutputHandoff"
-    },
-    {
-      "id": "edge-cql-ws-arch",
-      "source_node": "input-workspace",
-      "source_port": "out",
-      "target_node": "agent-architect",
-      "target_port": "workspace",
-      "kind": "Forward",
-      "interaction": "OutputHandoff"
-    },
-    {
-      "id": "edge-cql-code-arch",
-      "source_node": "input-code-snippet",
-      "source_port": "out",
-      "target_node": "agent-architect",
-      "target_port": "prompt",
-      "kind": "Forward",
-      "interaction": "OutputHandoff"
-    },
-    {
-      "id": "edge-cql-arch-loop",
       "source_node": "agent-architect",
       "source_port": "text",
       "target_node": "verify-loop",
@@ -129,7 +101,6 @@
       "interaction": "OutputHandoff"
     },
     {
-      "id": "edge-cql-ws-backend",
       "source_node": "agent-architect",
       "source_port": "workspace",
       "target_node": "agent-backend-dev",
@@ -138,16 +109,6 @@
       "interaction": "OutputHandoff"
     },
     {
-      "id": "edge-cql-loop-backend",
-      "source_node": "verify-loop",
-      "source_port": "continue",
-      "target_node": "agent-backend-dev",
-      "target_port": "feedback",
-      "kind": "Forward",
-      "interaction": "OutputHandoff"
-    },
-    {
-      "id": "edge-cql-backend-qa",
       "source_node": "agent-backend-dev",
       "source_port": "workspace",
       "target_node": "agent-qa",
@@ -156,7 +117,6 @@
       "interaction": "OutputHandoff"
     },
     {
-      "id": "edge-cql-qa-loopback",
       "source_node": "agent-qa",
       "source_port": "result",
       "target_node": "verify-loop",
@@ -165,20 +125,50 @@
       "interaction": "OutputHandoff"
     },
     {
-      "id": "edge-cql-loop-writer",
-      "source_node": "verify-loop",
-      "source_port": "exit",
+      "source_node": "agent-qa",
+      "source_port": "workspace",
       "target_node": "agent-writer",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "input-code-snippet",
+      "source_port": "out",
+      "target_node": "agent-architect",
+      "target_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "input-workspace",
+      "source_port": "out",
+      "target_node": "agent-architect",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "node-start",
+      "source_port": "out",
+      "target_node": "agent-architect",
+      "target_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "verify-loop",
+      "source_port": "continue",
+      "target_node": "agent-backend-dev",
       "target_port": "feedback",
       "kind": "Forward",
       "interaction": "OutputHandoff"
     },
     {
-      "id": "edge-cql-ws-qa-writer",
-      "source_node": "agent-qa",
-      "source_port": "workspace",
+      "source_node": "verify-loop",
+      "source_port": "exit",
       "target_node": "agent-writer",
-      "target_port": "workspace",
+      "target_port": "feedback",
       "kind": "Forward",
       "interaction": "OutputHandoff"
     }

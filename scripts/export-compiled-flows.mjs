@@ -7,8 +7,12 @@
  *
  * These golden fixture files are the shared contract between the TypeScript
  * compiler (`TurnRoundFlowEngineClass.compileConfigToGraph`) and the Rust
- * compiler (`TurnRoundFlowEngine::compile_config_to_graph`): both test suites
- * compare against the same checked-in files to guarantee parity.
+ * compiler (`TurnRoundFlowEngine::compile_config_to_graph`): the Rust
+ * comparison test will compare against these same checked-in files to guarantee
+ * parity.
+ *
+ * Requires Node >= 22.18 (uses `node:module` `registerHooks` and native
+ * unflagged TypeScript type stripping).
  */
 import {
   existsSync,
@@ -67,9 +71,14 @@ const { parseFlowConfigFile } = await import(
     join(root, 'packages', 'domain', 'src', 'harnessApiClient.ts'),
   ).href
 );
-const { reduceCompiledFlowSnapshot, turnRoundFlowEngine } = await import(
+const { turnRoundFlowEngine } = await import(
   pathToFileURL(
     join(root, 'packages', 'domain', 'src', 'flowEngineClass.ts'),
+  ).href
+);
+const { reduceCompiledFlowSnapshot } = await import(
+  pathToFileURL(
+    join(root, 'packages', 'domain', 'src', 'testing', 'compiledFlowGolden.ts'),
   ).href
 );
 

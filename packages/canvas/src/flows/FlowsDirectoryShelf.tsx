@@ -106,12 +106,12 @@ export function FlowsDirectoryShelf(
   } = props;
 
   const storeAgents = useAgentRosterStore((state) => state.agents);
-  const hasDaemonClient = useSessionStore((state) => state.client !== null);
+  const sessionClient = useSessionStore((state) => state.client);
   const rosterAgents = rosterAgentsProp ?? storeAgents;
 
   const resolvedTemplates = useMemo<readonly FlowGraph[]>(
-    () => templates ?? getOfflineBundledFlowTemplates(hasDaemonClient),
-    [hasDaemonClient, templates],
+    () => templates ?? getOfflineBundledFlowTemplates(sessionClient),
+    [sessionClient, templates],
   );
 
   const createdItems = useMemo<readonly CreatedFlowCardItem[]>(() => {

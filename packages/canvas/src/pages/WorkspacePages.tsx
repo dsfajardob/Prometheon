@@ -913,7 +913,7 @@ function AgentsPage(props: {
       return;
     }
 
-    const starterList = getOfflineBundledAgents(false);
+    const starterList = getOfflineBundledAgents(harnessClient);
     useAgentRosterStore.setState({
       agents: [...starterList],
       errorMessage: null,
@@ -996,14 +996,15 @@ const LIBRARY_PACK_CARD =
   'flex flex-col gap-3 rounded-lg border border-border bg-card p-4 shadow-card';
 
 function LibraryPage(props: {
-  readonly hasDaemonClient: boolean;
+  readonly harnessClient: HarnessConfigApiClient | undefined;
   readonly onOpenFlows: () => void;
   readonly onOpenNewSession?: (() => void) | undefined;
 }): ReactElement {
   const rosterAgents = useAgentRosterStore((state) => state.agents);
-  const agentDefinitions = props.hasDaemonClient
-    ? rosterAgents
-    : getOfflineBundledAgents(false);
+  const agentDefinitions =
+    props.harnessClient !== undefined
+      ? rosterAgents
+      : getOfflineBundledAgents(props.harnessClient);
   const cliDefinitionCount = agentDefinitions.filter(
     (agent) => agent.ui_meta?.category === 'Cli',
   ).length;
@@ -1220,7 +1221,7 @@ export function WorkspacePages(props: WorkspacePagesProps): ReactElement {
     case 'library':
       return (
         <LibraryPage
-          hasDaemonClient={harnessClient !== undefined}
+          harnessClient={harnessClient}
           onOpenFlows={onOpenFlows}
           onOpenNewSession={onOpenNewSessionModal}
         />

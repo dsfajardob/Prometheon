@@ -807,9 +807,10 @@ describe('A. Declarative file-based definition loaders, validation & import/expo
     expect(exportedAgent.agent_id).toBe('agt_starter_pm');
 
     const spec003Client = createSpec003ApiClient('http://127.0.0.1:4321');
-    // Offline fallback returns built-in session templates on network failure
-    const offlineTemplates = await spec003Client.listSessionTemplates();
-    expect(offlineTemplates).toHaveLength(3);
+    // Network failures propagate so callers surface the error rather than silently falling back to the bundle
+    await expect(spec003Client.listSessionTemplates()).rejects.toThrow(
+      'daemon offline',
+    );
     const importedTpl = await spec003Client.importSessionTemplate(sessionTemplate.config);
     expect(importedTpl.template_id).toBe(sessionTemplate.template_id);
     expect(calls.length).toBe(6);

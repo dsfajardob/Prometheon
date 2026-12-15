@@ -1,5 +1,5 @@
 /// <reference types="node" />
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -21,7 +21,6 @@ import {
   hasNodeCardOverlap,
   INTER_BLOCK_GAP_X,
   INTER_ROW_CORRIDOR_Y,
-  reduceCompiledFlowSnapshot,
   resolveFlowStepOutputSpec,
   TURN_GROUP_CONSULT_FOOTER_HEIGHT,
   TURN_GROUP_MIN_HEIGHT,
@@ -32,6 +31,7 @@ import {
   TurnRoundFlowEngineClass,
 } from './flowEngineClass';
 import type { TurnContainerLayout } from './flowEngineClass';
+import { reduceCompiledFlowSnapshot } from './testing';
 import {
   createBlankTurnAwareFlow,
   findBuiltInFlowGraphTemplate,
@@ -1006,9 +1006,11 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
   });
 
   it('compiled flow golden fixtures in tests/fixtures/compiled-flows/ match compileConfigToGraph for every shipped flow', () => {
+    const STALE_MESSAGE = 'stale: run node scripts/export-compiled-flows.mjs';
     const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
     const flowsDir = join(repoRoot, 'definitions', 'flows');
     const fixturesDir = join(repoRoot, 'tests', 'fixtures', 'compiled-flows');
+    expect(existsSync(fixturesDir), STALE_MESSAGE).toBe(true);
     const flowFiles = readdirSync(flowsDir).filter((name: string) => name.endsWith('.json')).sort();
     const fixtureFiles = readdirSync(fixturesDir).filter((name: string) => name.endsWith('.json')).sort();
     expect(flowFiles.length).toBeGreaterThan(0);
@@ -1024,11 +1026,11 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
       );
       const fixtureName = `${actual.flow_id}.json`;
       expectedFixtureNames.push(fixtureName);
-      const expected: unknown = JSON.parse(
-        readFileSync(join(fixturesDir, fixtureName), 'utf8'),
-      );
-      expect(actual).toEqual(expected);
+      const fixturePath = join(fixturesDir, fixtureName);
+      expect(existsSync(fixturePath), `${fixtureName}: ${STALE_MESSAGE}`).toBe(true);
+      const expected: unknown = JSON.parse(readFileSync(fixturePath, 'utf8'));
+      expect(actual, `${fixtureName}: ${STALE_MESSAGE}`).toEqual(expected);
     }
-    expect(fixtureFiles).toEqual([...expectedFixtureNames].sort());
+    expect(fixtureFiles, STALE_MESSAGE).toEqual([...expectedFixtureNames].sort());
   });
 });

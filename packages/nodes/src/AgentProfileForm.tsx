@@ -566,7 +566,7 @@ function validateFormValues(
     values.provider !== ''
       ? findHarnessOverview(harnesses, values.provider)
       : undefined;
-  const effectiveModel = getEffectiveModel(values);
+  const trimmedModel = getEffectiveModel(values).trim();
   return validateAgentFields({
     projectId: effectiveProjectId,
     name: values.name,
@@ -574,11 +574,11 @@ function validateFormValues(
     agentKind: values.agentKind,
     provider: values.provider,
     providerInstalled: detected !== undefined && detected.detection.installed,
-    model: effectiveModel,
+    model: trimmedModel,
     effort: values.effort,
     supportedEfforts:
-      values.provider !== ''
-        ? getSupportedEffortsForModel(harnesses, values.provider, effectiveModel)
+      values.provider !== '' && trimmedModel.length > 0
+        ? getSupportedEffortsForModel(harnesses, values.provider, trimmedModel)
         : null,
     customSourcePath: values.customSourcePath,
     outputKind: values.outputKind,

@@ -2,14 +2,11 @@ import {
   createDefaultPortsForKind,
   describeNodeAgent,
   getFlowNodeAgentId,
-  getNodeKindTag,
 } from '@prometheon/contracts';
 import type {
-  AgentId,
   AgentOverride,
   AgentProfile,
   EdgeInteraction,
-  EdgeKind,
   FlowAgentBindingDef,
   FlowConfigFile,
   FlowConfigFileDocument,
@@ -18,7 +15,6 @@ import type {
   FlowEndpointNodeDef,
   FlowGraph,
   FlowGraphUiMeta,
-  FlowId,
   FlowInputBindingDef,
   FlowInputMediaKind,
   FlowLoopBindingDef,
@@ -30,9 +26,7 @@ import type {
   LoopPolicy,
   NodeId,
   NodeKind,
-  NodeKindTag,
   OutputKind,
-  PortId,
   ValidationError,
   Value,
 } from '@prometheon/contracts';
@@ -2216,70 +2210,6 @@ export class TurnRoundFlowEngineClass implements FlowEngineBackendInterface {
 
 export const turnRoundFlowEngine: FlowEngineBackendInterface =
   new TurnRoundFlowEngineClass();
-
-export interface CompiledFlowGoldenNode {
-  readonly id: NodeId;
-  readonly kind: NodeKindTag;
-  readonly agent_id: AgentId | null;
-  readonly required_output: OutputKind | null;
-  readonly step_id: string | null;
-  readonly parent_loop_id: NodeId | null;
-  readonly loop_member_ids: readonly NodeId[];
-}
-
-export interface CompiledFlowGoldenEdge {
-  readonly id: string;
-  readonly source_node: NodeId;
-  readonly source_port: PortId;
-  readonly target_node: NodeId;
-  readonly target_port: PortId;
-  readonly kind: EdgeKind;
-  readonly interaction: EdgeInteraction;
-}
-
-export interface CompiledFlowGoldenSnapshot {
-  readonly flow_id: FlowId;
-  readonly step_ids: readonly string[];
-  readonly nodes: readonly CompiledFlowGoldenNode[];
-  readonly edges: readonly CompiledFlowGoldenEdge[];
-}
-
-/**
- * Reduces a compiled FlowGraph to the structural contract that both the
- * TypeScript (`compileConfigToGraph`) and Rust (`compile_config_to_graph`)
- * flow compilers must match.
- */
-export function reduceCompiledFlowSnapshot(
-  graph: FlowGraph,
-): CompiledFlowGoldenSnapshot {
-  return {
-    flow_id: graph.id,
-    step_ids: (graph.ui_meta?.turns ?? []).map((turn) => turn.id),
-    nodes: graph.nodes.map((node) => ({
-      id: node.id,
-      kind: getNodeKindTag(node.kind),
-      agent_id: getFlowNodeAgentId(node),
-      required_output:
-        'Agent' in node.kind ? (node.kind.Agent.required_output ?? null) : null,
-      step_id: node.ui_meta?.turn_id ?? null,
-      parent_loop_id: node.ui_meta?.parent_loop_id ?? null,
-      loop_member_ids:
-        node.ui_meta?.loop_member_ids !== undefined &&
-        node.ui_meta.loop_member_ids !== null
-          ? [...node.ui_meta.loop_member_ids]
-          : [],
-    })),
-    edges: graph.edges.map((edge) => ({
-      id: edge.id,
-      source_node: edge.source_node,
-      source_port: edge.source_port,
-      target_node: edge.target_node,
-      target_port: edge.target_port,
-      kind: edge.kind,
-      interaction: edge.interaction ?? 'OutputHandoff',
-    })),
-  };
-}
 
 export function getFlowEngineClass(
   className?: string,

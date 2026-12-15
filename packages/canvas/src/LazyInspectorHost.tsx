@@ -148,10 +148,10 @@ export function LazyInspectorHost(
     [flowId, flowName, flowDescription, storeNodes, storeEdges, flowUiMeta],
   );
 
-  const hasDaemonClient = useSessionStore((state) => state.client !== null);
+  const sessionClient = useSessionStore((state) => state.client);
   const fallbackRosterAgents = useMemo<readonly AgentProfile[]>(
-    () => getOfflineBundledAgents(hasDaemonClient),
-    [hasDaemonClient],
+    () => getOfflineBundledAgents(sessionClient),
+    [sessionClient],
   );
 
   const resolvedGraph = graph ?? currentStoreGraph;

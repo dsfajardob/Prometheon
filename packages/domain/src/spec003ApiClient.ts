@@ -40,10 +40,7 @@ import type {
   UpdateSessionRequest,
   UpdateSessionTurnRequest,
 } from '@prometheon/contracts';
-import {
-  listBuiltInSessionTemplates,
-  parseSessionTemplateDocument,
-} from './definitionRegistry';
+import { parseSessionTemplateDocument } from './definitionRegistry';
 import {
   expectArray,
   expectBoolean,
@@ -58,7 +55,6 @@ import {
   normalizeBaseUrl,
   parseNullableOutputKind,
   parseOutputKind,
-  Spec002ApiError,
 } from './wireHelpers';
 
 export interface Spec003ApiClient {
@@ -855,25 +851,18 @@ export function createSpec003ApiClient(baseUrl: string): Spec003ApiClient {
       );
     },
 
-    async listSessionTemplates(): Promise<SessionTemplateDocument[]> {
-      try {
-        return await fetchJson(
-          `${normalizedBase}/api/session-templates`,
-          { method: 'GET' },
-          (raw) =>
-            expectArray(raw, 'SessionTemplateDocument[]').map((item, idx) =>
-              parseSessionTemplateDocument(
-                item,
-                `SessionTemplateDocument[${String(idx)}]`,
-              ),
+    listSessionTemplates(): Promise<SessionTemplateDocument[]> {
+      return fetchJson(
+        `${normalizedBase}/api/session-templates`,
+        { method: 'GET' },
+        (raw) =>
+          expectArray(raw, 'SessionTemplateDocument[]').map((item, idx) =>
+            parseSessionTemplateDocument(
+              item,
+              `SessionTemplateDocument[${String(idx)}]`,
             ),
-        );
-      } catch (err: unknown) {
-        if (err instanceof Spec002ApiError) {
-          throw err;
-        }
-        return [...listBuiltInSessionTemplates()];
-      }
+          ),
+      );
     },
 
     importSessionTemplate(

@@ -1398,7 +1398,9 @@ describe('Full-Workbench E2E Multi-Feature Journey (1440x900 desktop baseline)',
     const templateSelectA = within(modalA).getByTestId(
       'new-session-template-select',
     );
-    expect(templateSelectA.textContent).toContain('Software Factory Session');
+    await waitFor(() => {
+      expect(templateSelectA.textContent).toContain('Software Factory Session');
+    });
     expect(
       within(modalA).getByTestId(
         'new-session-template-kanban-tpl_session_software_factory',
