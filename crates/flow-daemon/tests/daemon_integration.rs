@@ -1819,26 +1819,24 @@ async fn data_dir_lock_rejects_second_daemon_and_names_holder() -> TestResult {
         Err(err) => err,
     };
     let message = err.to_string();
-    assert!(
-        message.contains(&expected_process) && message.contains(&expected_pid.to_string()),
-        "lock refusal must name holding process and pid; got: {message}"
-    );
-    let Some(DaemonError::Io(io_err)) = err.downcast_ref::<DaemonError>() else {
-        daemon.shutdown().await;
-        return Err(format!("expected DaemonError::Io wrapping DirLockError, got: {err}").into());
-    };
-    let Some(DirLockError::AlreadyLocked {
+    let Some(DaemonError::Locked(DirLockError::AlreadyLocked {
         holder: Some(holder),
         ..
-    }) = io_err
-        .get_ref()
-        .and_then(|inner| inner.downcast_ref::<DirLockError>())
+    })) = err.downcast_ref::<DaemonError>()
     else {
         daemon.shutdown().await;
-        return Err(format!("expected DirLockError::AlreadyLocked, got: {io_err}").into());
+        return Err(format!("expected DaemonError::Locked(AlreadyLocked), got: {err}").into());
     };
     assert_eq!(holder.pid, expected_pid);
     assert_eq!(holder.process, expected_process);
+    assert!(holder.since_unix_secs > 0);
+    assert!(
+        message.contains(&expected_process)
+            && message.contains(&expected_pid.to_string())
+            && message.contains(&holder.since_unix_secs.to_string())
+            && message.ends_with("stop that process or start with a different --data-dir"),
+        "lock refusal must name holder, timestamp, and recovery hint; got: {message}"
+    );
 
     // Direct acquire_dir_lock works on any folder and stops a daemon before it creates state.db.
     let other_dir = tmp.path().join("workspace-meta");
@@ -1861,29 +1859,11 @@ async fn data_dir_lock_takes_over_stale_lock_from_dead_process() -> TestResult {
     let data_dir = tmp.path().join("data");
     std::fs::create_dir_all(&data_dir)?;
 
-    let mut cmd = if cfg!(windows) {
-        let mut c = std::process::Command::new("cmd");
-        c.args(["/C", "exit", "0"]);
-        c
-    } else {
-        std::process::Command::new("true")
-    };
-    let mut child = cmd
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
-    let dead_pid = child.id();
-    let _ = child.wait()?;
-    assert!(
-        !is_process_alive(dead_pid),
-        "reaped child pid {dead_pid} must no longer be alive"
-    );
-
     std::fs::write(data_dir.join(LOCK_FILE_NAME), b"")?;
     let stale_owner = LockOwner {
-        pid: dead_pid,
+        pid: 999_999,
         process: "crashed-daemon".to_owned(),
+        since_unix_secs: 1,
     };
     std::fs::write(
         data_dir.join(LOCK_OWNER_FILE_NAME),
@@ -1895,6 +1875,7 @@ async fn data_dir_lock_takes_over_stale_lock_from_dead_process() -> TestResult {
         serde_json::from_str(&std::fs::read_to_string(data_dir.join(LOCK_OWNER_FILE_NAME))?)?;
     assert_eq!(current_owner.pid, std::process::id());
     assert_ne!(current_owner.process, "crashed-daemon");
+    assert!(current_owner.since_unix_secs > stale_owner.since_unix_secs);
 
     daemon.shutdown().await;
     Ok(())

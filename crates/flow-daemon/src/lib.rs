@@ -79,7 +79,6 @@ pub struct RunningDaemon {
     router: Router,
     shutdown_token: CancellationToken,
     server_handle: JoinHandle<Result<(), std::io::Error>>,
-    _dir_lock: DirectoryLock,
 }
 
 impl RunningDaemon {
@@ -109,18 +108,10 @@ impl RunningDaemon {
     /// Gracefully cancels active runs, stops the HTTP/WS listener, awaits server task exit,
     /// closes the SQLite connection pool, and releases the data-directory lock.
     pub async fn shutdown(self) {
-        let Self {
-            state,
-            shutdown_token,
-            server_handle,
-            _dir_lock,
-            ..
-        } = self;
+        self.state.run_manager.cancel_all_active().await;
+        self.shutdown_token.cancel();
 
-        state.run_manager.cancel_all_active().await;
-        shutdown_token.cancel();
-
-        match server_handle.await {
+        match self.server_handle.await {
             Ok(Ok(())) => {}
             Ok(Err(err)) => {
                 tracing::warn!(error = %err, "axum server exited with I/O error during shutdown");
@@ -130,8 +121,7 @@ impl RunningDaemon {
             }
         }
 
-        state.db.pool().close().await;
-        drop(_dir_lock);
+        self.state.db.pool().close().await;
     }
 }
 
@@ -161,9 +151,11 @@ pub async fn start_daemon_with_detector(
     provider_detector: Arc<dyn CliProviderDetector>,
 ) -> Result<RunningDaemon, DaemonError> {
     let lock_dir = config.data_dir.clone();
-    let dir_lock = tokio::task::spawn_blocking(move || lock::acquire_dir_lock(&lock_dir))
-        .await
-        .map_err(|err| DaemonError::Internal(format!("directory lock task failed: {err}")))??;
+    let dir_lock = Arc::new(
+        tokio::task::spawn_blocking(move || lock::acquire_dir_lock(&lock_dir))
+            .await
+            .map_err(|err| DaemonError::Internal(format!("directory lock task failed: {err}")))??,
+    );
 
     let db = DaemonDb::connect(&config.data_dir).await?;
     let asset_store = Arc::new(PersistingAssetStore::new(&config.data_dir, db.clone()));
@@ -193,6 +185,7 @@ pub async fn start_daemon_with_detector(
     let state = AppState {
         data_dir: config.data_dir.clone(),
         db,
+        dir_lock,
         asset_store,
         run_manager,
         provider_detector,
@@ -234,6 +227,5 @@ pub async fn start_daemon_with_detector(
         router,
         shutdown_token,
         server_handle,
-        _dir_lock: dir_lock,
     })
 }
