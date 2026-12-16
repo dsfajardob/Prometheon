@@ -650,6 +650,9 @@ export type CreateSessionRequest = {
 	brief: string,
 	yolo_enabled: boolean,
 	turns: CreateSessionTurnInput[],
+	delivery_policy?: DeliveryPolicy | null,
+	commit_author_mode?: CommitAuthorMode | null,
+	disabled_node_ids?: NodeId[] | null,
 };
 
 export type CreateSessionTurnInput = {
@@ -1911,6 +1914,7 @@ export type Project = {
 	created_at_utc_ms: number,
 	updated_at_utc_ms: number,
 	available?: boolean | null,
+	settings?: ProjectSettings | null,
 };
 
 /**  A project's change to one agent. */
@@ -1958,6 +1962,22 @@ export type ProjectFlowView = {
 };
 
 export type ProjectId = string;
+
+export type ProjectSettings = {
+	rag_strategy?: string | null,
+	git_name?: string | null,
+	git_email?: string | null,
+	yolo_defaults?: boolean | null,
+	delivery_policy?: DeliveryPolicy | null,
+	commit_author_mode?: CommitAuthorMode | null,
+	card_commits?: boolean | null,
+	tidy_up?: boolean | null,
+	clean_code_patterns?: string[] | null,
+	note_limit?: number | null,
+	documents_folder?: string | null,
+	env_names?: string[] | null,
+	disabled_node_ids?: NodeId[] | null,
+};
 
 /**
  *  `<workspace>/.prometheon/settings.json` (`WorkspacePaths::settings_file`): what a project
@@ -2043,6 +2063,14 @@ export type QuotaStatus = "Healthy" | ({ Warning: {
 	provider: string,
 	reset_unix_ms?: number | null,
 } }) & { Warning?: never };
+
+export type RagStrategyInfo = {
+	id: string,
+	label: string,
+	description: string,
+	available: boolean,
+	unavailable_reason?: string | null,
+};
 
 /**  A definition that was deleted and can still be put back. */
 export type RecentlyDeletedItem = {
@@ -2693,6 +2721,7 @@ export type UpdateProjectRequest = {
 	asset_output_subdir?: string | null,
 	core_instruction?: string | null,
 	linked_folders?: LinkedFolderInput[] | null,
+	settings?: ProjectSettings | null,
 };
 
 export type UpdateProjectSpecRequest = {

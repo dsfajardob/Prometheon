@@ -150,6 +150,7 @@ pub(crate) fn build_project_from_parts(
         created_at_utc_ms: entry.created_at_utc_ms,
         updated_at_utc_ms: entry.updated_at_utc_ms.max(record.updated_at_utc_ms),
         available: Some(available),
+        settings: None,
     }
 }
 

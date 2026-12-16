@@ -508,6 +508,7 @@ async fn ac1_folder_backed_project_git_non_git_readonly_guard_and_clean_delete()
                         description: "Design assets".to_owned(),
                     },
                 ]),
+                settings: None,
             })?),
         )
         .await;
@@ -539,6 +540,7 @@ async fn ac1_folder_backed_project_git_non_git_readonly_guard_and_clean_delete()
                         description: String::new(),
                     },
                 ]),
+                settings: None,
             })?),
         )
         .await;
@@ -875,6 +877,7 @@ async fn ac3_single_agent_flow_prompt_composition_and_root_path_execution() -> T
                 "## Global rules\nAlways keep types strictly verified.\n".to_owned(),
             ),
             linked_folders: None,
+            settings: None,
         })?),
     )
     .await?;
@@ -2498,6 +2501,7 @@ async fn direct_run_in_project_workspace_applies_project_agent_slots_and_project
             asset_output_subdir: None,
             core_instruction: Some("## Global rules\nDIRECT_RUN_PROJECT_RULE\n".to_owned()),
             linked_folders: None,
+            settings: None,
         })?),
     )
     .await?;

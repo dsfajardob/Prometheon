@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::{
-    AgentId, AssetKind, Blake3Hash, FlowId, OutputKind, ProjectId, RunId, TokenUsage,
+    AgentId, AssetKind, Blake3Hash, FlowId, NodeId, OutputKind, ProjectId, RunId, TokenUsage,
     generate_prefixed_ulid,
 };
 
@@ -410,6 +410,12 @@ pub struct CreateSessionRequest {
     pub brief: String,
     pub yolo_enabled: bool,
     pub turns: Vec<CreateSessionTurnInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_policy: Option<DeliveryPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_author_mode: Option<CommitAuthorMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disabled_node_ids: Option<Vec<NodeId>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -538,4 +544,38 @@ pub struct StructuredCardDraft {
 pub struct SyncTurnCardsRequest {
     pub author_name: String,
     pub cards: Vec<StructuredCardDraft>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn create_session_request_preserves_legacy_json_and_roundtrips_new_fields()
+    -> Result<(), serde_json::Error> {
+        let legacy: CreateSessionRequest = serde_json::from_str(
+            r#"{
+                "project_id": null,
+                "project_name": "Alpha",
+                "title": "Legacy Session",
+                "brief": "Run without new fields",
+                "yolo_enabled": false,
+                "turns": []
+            }"#,
+        )?;
+        assert_eq!(legacy.delivery_policy, None);
+        assert_eq!(legacy.commit_author_mode, None);
+        assert_eq!(legacy.disabled_node_ids, None);
+
+        let full = CreateSessionRequest {
+            delivery_policy: Some(DeliveryPolicy::Manual),
+            commit_author_mode: Some(CommitAuthorMode::UseGitConfig),
+            disabled_node_ids: Some(vec![NodeId::from("node_skip")]),
+            ..legacy
+        };
+        let json = serde_json::to_string(&full)?;
+        let decoded: CreateSessionRequest = serde_json::from_str(&json)?;
+        assert_eq!(decoded, full);
+        Ok(())
+    }
 }

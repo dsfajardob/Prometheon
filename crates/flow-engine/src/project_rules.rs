@@ -1083,6 +1083,7 @@ mod tests {
             created_at_utc_ms: 1_700_000_000_000,
             updated_at_utc_ms: 1_700_000_000_000,
             available: None,
+            settings: None,
         }
     }
 

@@ -45,9 +45,9 @@ use crate::{
     OutputEvidence, OutputFinding, OutputKind, OverrideLayer, PauseReason, PlanQuotaWindow,
     PortDataType, PortDirection, PortId, PortSpec, PredictDisabledEffectsRequest, Project,
     ProjectAgentOverride, ProjectAgentOverrideRow, ProjectAgentOverrideUpdate,
-    ProjectAgentOverridesResponse, ProjectFlowBinding, ProjectFlowView, ProjectId,
+    ProjectAgentOverridesResponse, ProjectFlowBinding, ProjectFlowView, ProjectId, ProjectSettings,
     ProjectSettingsFile, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary,
-    ProjectSpecVersion, PromptPartOrigin, QuestionId, QuestionTarget, QuotaStatus,
+    ProjectSpecVersion, PromptPartOrigin, QuestionId, QuestionTarget, QuotaStatus, RagStrategyInfo,
     RecentlyDeletedItem, ReportFact, ReportMeter, ReportTone, ResolvedAgent, ResolvedAgentSettings,
     RouterBranchRule, RunDetailsResponse, RunEvent, RunHarnessCommandRequest, RunId,
     RunProjectFlowRequest, RunResultBranch, RunStatus, RunSummary, SampledMetric, ScratchFile,
@@ -125,6 +125,8 @@ pub fn collect_types() -> Types {
         .register::<FolderAccessMode>()
         .register::<LinkedFolder>()
         .register::<Project>()
+        .register::<ProjectSettings>()
+        .register::<RagStrategyInfo>()
         .register::<ProjectSpecStatus>()
         .register::<ProjectSpecSummary>()
         .register::<ProjectSpecVersion>()
