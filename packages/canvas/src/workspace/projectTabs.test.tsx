@@ -16,6 +16,7 @@ import type {
   CreateProjectRequest,
   CreateProjectSpecRequest,
   FolderPreflightReport,
+  ImportProjectSpecRequest,
   LinkedFolder,
   Project,
   ProjectId,
@@ -25,6 +26,8 @@ import type {
   SessionId,
   SessionViewTab,
   SpecId,
+  SpecProgressReport,
+  SpecVersionDiff,
   UpdateProjectRequest,
   UpdateProjectSpecRequest,
 } from '@prometheon/contracts';
@@ -527,6 +530,365 @@ describe('SpecsTab', () => {
         'Archived specs cannot be launched in a Flow run',
       );
     });
+  });
+
+  it('supports multi-doc tabs, clickable heading outline, .md/.txt import, Archived session-start disable, SpecDiffPanel, and SpecProgressPanel at 1440x900', async () => {
+    vi.stubGlobal('innerWidth', 1440);
+    vi.stubGlobal('innerHeight', 900);
+    useProjectStore.getState().reset();
+
+    const readOnlyFolder: LinkedFolder = {
+      id: 'fld_ro',
+      path: '/Users/dev/my-app/vendor',
+      label: 'Vendor Docs (RO)',
+      is_primary_output: false,
+      access: 'ReadOnly',
+      is_writable_on_disk: false,
+      git_branch: 'main',
+      description: 'Read-only reference',
+    };
+    const secondaryRwFolder: LinkedFolder = {
+      id: 'fld_rw_docs',
+      path: '/Users/dev/my-app/specs-out',
+      label: 'Specs Output (RW)',
+      is_primary_output: false,
+      access: 'ReadWrite',
+      is_writable_on_disk: true,
+      git_branch: 'main',
+      description: 'Secondary writable folder',
+    };
+    const project = makeProject({
+      root_path: '/Users/dev/my-app',
+      linked_folders: [
+        ...makeProject({ root_path: '/Users/dev/my-app' }).linked_folders,
+        readOnlyFolder,
+        secondaryRwFolder,
+      ],
+    });
+
+    const multiDocDetail: ProjectSpecDetail = {
+      spec: {
+        id: 'spc_multi',
+        project_id: project.id,
+        title: 'Multi-Doc Architecture Spec',
+        status: 'InProgress',
+        current_version: 2,
+        updated_at_utc_ms: 1_760_000_200_000,
+      },
+      versions: [
+        {
+          id: 'spv_m1',
+          spec_id: 'spc_multi',
+          version: 1,
+          markdown_body: '# Overview\nInitial v1',
+          author_label: 'user',
+          created_at_utc_ms: 1_760_000_100_000,
+        },
+        {
+          id: 'spv_m2',
+          spec_id: 'spc_multi',
+          version: 2,
+          markdown_body: '# Overview\nIntro\n## Goals\nGoal A\n### Details\nDetail 1',
+          author_label: 'user',
+          created_at_utc_ms: 1_760_000_200_000,
+          documents: [
+            { path: 'product-spec.md', content: '# Overview\nIntro\n## Goals\nGoal A\n### Details\nDetail 1' },
+            { path: 'api.md', content: '# Endpoints\nGET /health' },
+          ],
+        },
+      ],
+    };
+    const archivedDetail: ProjectSpecDetail = {
+      spec: {
+        id: 'spc_arch',
+        project_id: project.id,
+        title: 'Retired Spec',
+        status: 'Archived',
+        current_version: 1,
+        updated_at_utc_ms: 1_760_000_050_000,
+      },
+      versions: [
+        {
+          id: 'spv_a1',
+          spec_id: 'spc_arch',
+          version: 1,
+          markdown_body: '# Legacy\nOld content',
+          author_label: 'user',
+          created_at_utc_ms: 1_760_000_050_000,
+        },
+      ],
+    };
+
+    const diffPayload: SpecVersionDiff = {
+      from_version: 1,
+      to_version: 2,
+      total_added_lines: 2,
+      total_removed_lines: 1,
+      documents: [
+        {
+          path: 'product-spec.md',
+          status: 'modified',
+          added_lines: 2,
+          removed_lines: 1,
+          lines: [
+            { kind: 'context', text: '# Overview', old_line: 1, new_line: 1 },
+            { kind: 'removed', text: 'Initial v1', old_line: 2, new_line: null },
+            { kind: 'added', text: 'Intro', old_line: null, new_line: 2 },
+            { kind: 'added', text: '## Goals', old_line: null, new_line: 3 },
+          ],
+        },
+      ],
+    };
+    const progressPayload: SpecProgressReport = {
+      spec_id: 'spc_multi',
+      current_version: 2,
+      linked_sessions: [
+        {
+          session_id: 'ses_linked_01',
+          title: 'Build Multi-Doc UI',
+          status: 'Completed',
+          spec_version: 2,
+          card_counts: { backlog: 0, in_progress: 0, to_test: 0, human_review: 0, done: 3, blocked: 0 },
+          total_cards: 3,
+          done_cards: 3,
+          non_done_cards: 0,
+          updated_at_utc_ms: 1_760_000_300_000,
+        },
+      ],
+      card_counts: { backlog: 0, in_progress: 0, to_test: 0, human_review: 0, done: 3, blocked: 0 },
+      total_cards: 3,
+      done_cards: 3,
+      non_done_cards: 0,
+      all_sessions_completed: true,
+      suggest_done: true,
+    };
+
+    const fetchCalls: { readonly url: string; readonly method: string; readonly body?: string }[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        const method = init?.method ?? 'GET';
+        const body = typeof init?.body === 'string' ? init.body : undefined;
+        fetchCalls.push({ url, method, ...(body !== undefined ? { body } : {}) });
+
+        if (url.endsWith(`/api/projects/${project.id}/specs/import`) && method === 'POST') {
+          const parsed = parseMockBodyRecord(body);
+          const importedDetail: ProjectSpecDetail = {
+            spec: {
+              id: 'spc_imported',
+              project_id: project.id,
+              title: typeof parsed['title'] === 'string' ? parsed['title'] : 'Imported',
+              status: 'Draft',
+              current_version: 1,
+              updated_at_utc_ms: 1_760_000_400_000,
+            },
+            versions: [
+              {
+                id: 'spv_imp_1',
+                spec_id: 'spc_imported',
+                version: 1,
+                markdown_body: typeof parsed['markdown_body'] === 'string' ? parsed['markdown_body'] : '',
+                author_label: 'user',
+                created_at_utc_ms: 1_760_000_400_000,
+                documents: Array.isArray(parsed['documents'])
+                  ? parsed['documents'].filter((d): d is { path: string; content: string } =>
+                      typeof d === 'object' && d !== null && 'path' in d && 'content' in d)
+                  : null,
+              },
+            ],
+          };
+          return new Response(JSON.stringify(importedDetail), { status: 200 });
+        }
+        if (url.includes('/versions/') && url.includes('/diff/')) {
+          return new Response(JSON.stringify(diffPayload), { status: 200 });
+        }
+        if (url.endsWith('/progress')) {
+          return new Response(JSON.stringify(progressPayload), { status: 200 });
+        }
+        if (url.endsWith('/copy-to-project') && method === 'POST') {
+          return new Response(
+            JSON.stringify({
+              written_path: `${secondaryRwFolder.path}/docs/product-spec.md`,
+              version: 2,
+              bytes_written: 256,
+            } satisfies CopySpecToProjectResponse),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ detail: 'Not found' }), { status: 404 });
+      }),
+    );
+
+    const apiClient = createSpec002ApiClient('http://127.0.0.1:4310');
+    const startSessionSpy = vi.fn<(spec: ProjectSpecSummary, version: number) => void>();
+    const openSessionSpy = vi.fn<(sessionId: SessionId, tab?: SessionViewTab) => void>();
+
+    function FullSpecHarness(): ReactElement {
+      const [specs, setSpecs] = useState<readonly ProjectSpecSummary[]>([
+        multiDocDetail.spec,
+        archivedDetail.spec,
+      ]);
+      const [detailsById, setDetailsById] = useState<Record<string, ProjectSpecDetail>>({
+        [multiDocDetail.spec.id]: multiDocDetail,
+        [archivedDetail.spec.id]: archivedDetail,
+      });
+      const [activeId, setActiveId] = useState<SpecId>(multiDocDetail.spec.id);
+      const [includeArchived, setIncludeArchived] = useState<boolean>(true);
+      const activeDetail = detailsById[activeId] ?? null;
+
+      return (
+        <SpecsTab
+          project={project}
+          specs={specs}
+          activeSpecDetail={activeDetail}
+          includeArchived={includeArchived}
+          apiClient={apiClient}
+          onToggleIncludeArchived={setIncludeArchived}
+          onSelectSpec={(id): void => { setActiveId(id); }}
+          onCreateSpec={async (req: CreateProjectSpecRequest): Promise<ProjectSpecDetail | null> => {
+            const detail: ProjectSpecDetail = {
+              spec: { id: 'spc_new', project_id: project.id, title: req.title, status: 'Draft', current_version: 1, updated_at_utc_ms: 1_760_000_500_000 },
+              versions: [{ id: 'spv_new', spec_id: 'spc_new', version: 1, markdown_body: req.markdown_body, author_label: 'user', created_at_utc_ms: 1_760_000_500_000 }],
+            };
+            setSpecs((p) => [detail.spec, ...p]);
+            setDetailsById((p) => ({ ...p, [detail.spec.id]: detail }));
+            setActiveId(detail.spec.id);
+            return detail;
+          }}
+          onImportSpec={async (req: ImportProjectSpecRequest): Promise<ProjectSpecDetail | null> => {
+            const imported = await useProjectStore.getState().importSpec(apiClient, project.id, req);
+            if (imported !== null) {
+              setSpecs((p) => [imported.spec, ...p]);
+              setDetailsById((p) => ({ ...p, [imported.spec.id]: imported }));
+              setActiveId(imported.spec.id);
+            }
+            return imported;
+          }}
+          onUpdateSpec={async (specId: SpecId, req: UpdateProjectSpecRequest): Promise<ProjectSpecDetail | null> => {
+            const existing = detailsById[specId];
+            if (existing === undefined) return null;
+            const nextSummary: ProjectSpecSummary = {
+              ...existing.spec,
+              title: req.title ?? existing.spec.title,
+              status: req.status ?? existing.spec.status,
+              updated_at_utc_ms: 1_760_000_600_000,
+            };
+            const nextDetail: ProjectSpecDetail = { ...existing, spec: nextSummary };
+            setSpecs((p) => p.map((s) => (s.id === specId ? nextSummary : s)));
+            setDetailsById((p) => ({ ...p, [specId]: nextDetail }));
+            return nextDetail;
+          }}
+          onCopyToProject={(specId, version, folderId) =>
+            useProjectStore.getState().copySpecToProject(apiClient, specId, version, folderId)
+          }
+          onStartSessionFromSpec={startSessionSpy}
+          onOpenSession={openSessionSpy}
+        />
+      );
+    }
+
+    render(<FullSpecHarness />);
+
+    // 1. Status badge, tabular-nums version, linked session & card counts, primary Start session action
+    expect(screen.getByTestId('spec-detail-status-badge').textContent).toBe('InProgress');
+    expect(screen.getByTestId('spec-detail-version-badge').textContent).toBe('v2');
+    expect(screen.getByTestId('spec-detail-version-badge').className).toContain('tabular-nums');
+    await waitFor(() => {
+      expect(screen.getByTestId('spec-detail-sessions-count').textContent).toBe('1 sessions');
+      expect(screen.getByTestId('spec-detail-cards-count').textContent).toBe('3/3 cards');
+    });
+    expect(screen.getByTestId('spec-detail-sessions-count').className).toContain('tabular-nums');
+    expect(screen.getByTestId('spec-detail-cards-count').className).toContain('tabular-nums');
+
+    const startBtn = screen.getByTestId('spec-start-session-button');
+    expect(startBtn.hasAttribute('disabled')).toBe(false);
+    fireEvent.click(startBtn);
+    expect(startSessionSpy).toHaveBeenCalledWith(multiDocDetail.spec, 2);
+
+    // 2. Multi-doc tabs & clickable heading outline
+    expect(screen.getByTestId('spec-doc-tab-product-spec.md')).toBeTruthy();
+    expect(screen.getByTestId('spec-doc-tab-api.md')).toBeTruthy();
+    expect(screen.getByTestId('spec-outline-item-0').textContent).toBe('Overview');
+    expect(screen.getByTestId('spec-outline-item-1').textContent).toBe('Goals');
+    expect(screen.getByTestId('spec-outline-item-2').textContent).toBe('Details');
+
+    fireEvent.click(screen.getByTestId('spec-outline-item-1'));
+    expect(screen.getByTestId('spec-outline-item-1').getAttribute('aria-current')).toBe('location');
+    const editorEl = screen.getByTestId('spec-editor-body');
+    expect(editorEl instanceof HTMLTextAreaElement ? editorEl.selectionStart : -1).toBe(
+      '# Overview\nIntro\n'.length,
+    );
+
+    fireEvent.click(screen.getByTestId('spec-doc-tab-api.md'));
+    expect(editorEl instanceof HTMLTextAreaElement ? editorEl.value : '').toBe('# Endpoints\nGET /health');
+    expect(screen.getByTestId('spec-outline-item-0').textContent).toBe('Endpoints');
+
+    // Legacy single-doc fallback when inspecting v1 without documents array
+    fireEvent.change(screen.getByTestId('spec-version-select'), { target: { value: '1' } });
+    expect(screen.getByTestId('spec-doc-tab-product-spec.md')).toBeTruthy();
+    expect(editorEl instanceof HTMLTextAreaElement ? editorEl.value : '').toBe('# Overview\nInitial v1');
+
+    // 3. SpecDiffPanel version diff display
+    fireEvent.click(screen.getByTestId('spec-view-tab-diff'));
+    await waitFor(() => {
+      expect(screen.getByTestId('spec-diff-doc-product-spec.md')).toBeTruthy();
+    });
+    expect(screen.getByTestId('spec-diff-result').textContent).toContain('+2');
+    expect(screen.getByTestId('spec-diff-result').textContent).toContain('-1');
+    expect(screen.getByTestId('spec-diff-doc-product-spec.md').textContent).toContain('## Goals');
+
+    // 4. SpecProgressPanel: column counts, linked session click-to-open, suggest_done + Mark as Done, targeted ReadWrite folder copy
+    fireEvent.click(screen.getByTestId('spec-view-tab-progress'));
+    await waitFor(() => {
+      expect(screen.getByTestId('spec-suggest-done-banner')).toBeTruthy();
+    });
+    expect(screen.getByTestId('spec-suggest-done-banner').textContent).toContain('All linked sessions and cards are done');
+    expect(screen.getByTestId('spec-progress-col-done').textContent).toContain('3');
+    expect(screen.getByTestId('spec-progress-col-done').innerHTML).toContain('tabular-nums');
+
+    fireEvent.click(screen.getByTestId('spec-linked-session-open-ses_linked_01'));
+    expect(openSessionSpy).toHaveBeenCalledWith('ses_linked_01', 'graph');
+
+    const folderSelect = screen.getByTestId('spec-copy-folder-select');
+    expect(folderSelect.textContent).toContain('Specs Output (RW)');
+    expect(folderSelect.textContent).not.toContain('Vendor Docs (RO)');
+    fireEvent.change(folderSelect, { target: { value: secondaryRwFolder.id } });
+    fireEvent.click(screen.getByTestId('spec-progress-copy-button'));
+    await waitFor(() => {
+      expect(screen.getByTestId('spec-copy-confirmation').textContent).toContain(
+        `${secondaryRwFolder.path}/docs/product-spec.md`,
+      );
+    });
+    const copyCall = fetchCalls.find((c) => c.url.endsWith('/copy-to-project'));
+    expect(copyCall?.body).toBe(JSON.stringify({ version: 1, folder_id: secondaryRwFolder.id }));
+
+    fireEvent.click(screen.getByTestId('spec-mark-done-button'));
+    await waitFor(() => {
+      expect(screen.getByTestId('spec-detail-status-badge').textContent).toBe('Done');
+    });
+
+    // 5. Archived spec disables "Start session from this spec"
+    fireEvent.click(screen.getByTestId('spec-list-item-spc_arch'));
+    expect(screen.getByTestId('spec-start-session-button').hasAttribute('disabled')).toBe(true);
+
+    // 6. Multi-file .md / .txt import
+    const importInput = screen.getByTestId('spec-import-input');
+    const mdFile = new File(['# Architecture\nLayer 1'], 'arch.md', { type: 'text/markdown' });
+    const txtFile = new File(['Notes body'], 'notes.txt', { type: 'text/plain' });
+    fireEvent.change(importInput, { target: { files: [mdFile, txtFile] } });
+    await waitFor(() => {
+      expect(screen.getByTestId('spec-doc-tab-arch.md')).toBeTruthy();
+      expect(screen.getByTestId('spec-doc-tab-notes.txt')).toBeTruthy();
+    });
+    const importCall = fetchCalls.find((c) => c.url.endsWith(`/api/projects/${project.id}/specs/import`));
+    expect(importCall).toBeTruthy();
+    const importReq = parseMockBodyRecord(importCall?.body);
+    expect(importReq['title']).toBe('arch');
+    const importDocs = importReq['documents'];
+    expect(Array.isArray(importDocs) ? importDocs.length : -1).toBe(2);
+
+    vi.unstubAllGlobals();
   });
 });
 

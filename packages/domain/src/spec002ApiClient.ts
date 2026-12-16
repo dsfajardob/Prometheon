@@ -15,6 +15,7 @@ import type {
   DataFieldDef,
   DataFieldType,
   DeliveryPolicy,
+  DiffFileStatus,
   EffortId,
   FlowRoleSlot,
   FlowSlotEdge,
@@ -29,6 +30,7 @@ import type {
   FolderPreflightStatus,
   GitInitPreview,
   HarnessId,
+  ImportProjectSpecRequest,
   InvocationBudgets,
   LinkedFolder,
   LinkedFolderInput,
@@ -46,8 +48,18 @@ import type {
   RagStrategyInfo,
   RunProjectFlowRequest,
   RunStatus,
+  SessionId,
+  SessionStatus,
   SlotReadiness,
+  SpecCardColumnCounts,
+  SpecDiffLine,
+  SpecDiffLineKind,
+  SpecDocument,
+  SpecDocumentDiff,
   SpecId,
+  SpecLinkedSessionSummary,
+  SpecProgressReport,
+  SpecVersionDiff,
   StartRunResponse,
   ToolPermissions,
   UpdateAgentProfileRequest,
@@ -115,6 +127,9 @@ export interface Spec002ApiClient {
     specId: SpecId,
     req?: CopySpecToProjectRequest,
   ): Promise<CopySpecToProjectResponse>;
+  importProjectSpec?: ((projectId: ProjectId, req: ImportProjectSpecRequest) => Promise<ProjectSpecDetail>) | undefined;
+  diffSpecVersions?: ((specId: SpecId, verA: number, verB: number) => Promise<SpecVersionDiff>) | undefined;
+  getSpecProgress?: ((specId: SpecId) => Promise<SpecProgressReport>) | undefined;
   listFlowTemplates(): Promise<FlowTemplate[]>;
   listProjectFlows(projectId: ProjectId): Promise<ProjectFlowView[]>;
   updateProjectFlowBinding(
@@ -447,10 +462,12 @@ function parseProjectSpecSummary(
   };
 }
 
-function parseProjectSpecVersion(
-  value: unknown,
-  field: string,
-): ProjectSpecVersion {
+function parseSpecDoc(v: unknown, f: string): SpecDocument {
+  const r = expectRecord(v, f);
+  return { path: expectString(r['path'], `${f}.path`), content: expectString(r['content'], `${f}.content`) };
+}
+
+function parseProjectSpecVersion(value: unknown, field: string): ProjectSpecVersion {
   const rec = expectRecord(value, field);
   return {
     id: expectString(rec['id'], `${field}.id`),
@@ -458,11 +475,53 @@ function parseProjectSpecVersion(
     version: expectNumber(rec['version'], `${field}.version`),
     markdown_body: expectString(rec['markdown_body'], `${field}.markdown_body`),
     author_label: expectString(rec['author_label'], `${field}.author_label`),
-    created_at_utc_ms: expectNumber(
-      rec['created_at_utc_ms'],
-      `${field}.created_at_utc_ms`,
-    ),
+    created_at_utc_ms: expectNumber(rec['created_at_utc_ms'], `${field}.created_at_utc_ms`),
+    ...(rec['documents'] !== undefined ? { documents: parseOpt(rec['documents'], (d) => expectArray(d, `${field}.documents`).map((x, i) => parseSpecDoc(x, `${field}.documents[${String(i)}]`))) } : {}),
   };
+}
+
+const parseDiffStatus = (v: unknown, f: string): DiffFileStatus => { if (v === 'added' || v === 'modified' || v === 'deleted' || v === 'renamed') return v; throw new Error(`Invalid DiffFileStatus for ${f}`); };
+const parseDiffKind = (v: unknown, f: string): SpecDiffLineKind => { if (v === 'context' || v === 'added' || v === 'removed') return v; throw new Error(`Invalid SpecDiffLineKind for ${f}`); };
+const parseSessStatus = (v: unknown, f: string): SessionStatus => { if (v === 'Running' || v === 'NeedsYou' || v === 'Paused' || v === 'Completed' || v === 'Failed') return v; throw new Error(`Invalid SessionStatus for ${f}`); };
+const parseCardCounts = (v: unknown, f: string): SpecCardColumnCounts => {
+  const r = expectRecord(v, f);
+  return { backlog: expectNumber(r['backlog'], `${f}.backlog`), in_progress: expectNumber(r['in_progress'], `${f}.in_progress`), to_test: expectNumber(r['to_test'], `${f}.to_test`), human_review: expectNumber(r['human_review'], `${f}.human_review`), done: expectNumber(r['done'], `${f}.done`), blocked: expectNumber(r['blocked'], `${f}.blocked`) };
+};
+function parseSpecVersionDiff(v: unknown, f: string): SpecVersionDiff {
+  const r = expectRecord(v, f);
+  return {
+    from_version: expectNumber(r['from_version'], `${f}.from_version`), to_version: expectNumber(r['to_version'], `${f}.to_version`),
+    total_added_lines: expectNumber(r['total_added_lines'], `${f}.total_added_lines`), total_removed_lines: expectNumber(r['total_removed_lines'], `${f}.total_removed_lines`),
+    documents: expectArray(r['documents'], `${f}.documents`).map((d, i): SpecDocumentDiff => {
+      const dr = expectRecord(d, `${f}.d[${String(i)}]`);
+      return {
+        path: expectString(dr['path'], `${f}.path`), status: parseDiffStatus(dr['status'], `${f}.status`),
+        added_lines: expectNumber(dr['added_lines'], `${f}.added`), removed_lines: expectNumber(dr['removed_lines'], `${f}.removed`),
+        lines: expectArray(dr['lines'], `${f}.lines`).map((l): SpecDiffLine => {
+          const lr = expectRecord(l, `${f}.line`);
+          return { kind: parseDiffKind(lr['kind'], `${f}.kind`), text: expectString(lr['text'], `${f}.text`), ...(lr['old_line'] !== undefined ? { old_line: expectNullableNumber(lr['old_line'], `${f}.old_line`) } : {}), ...(lr['new_line'] !== undefined ? { new_line: expectNullableNumber(lr['new_line'], `${f}.new_line`) } : {}) };
+        }),
+      };
+    }),
+  };
+}
+function parseSpecProgressReport(v: unknown, f: string): SpecProgressReport {
+  const r = expectRecord(v, f);
+  return {
+    spec_id: expectString(r['spec_id'], `${f}.spec_id`), current_version: expectNumber(r['current_version'], `${f}.current_version`),
+    card_counts: parseCardCounts(r['card_counts'], `${f}.card_counts`), total_cards: expectNumber(r['total_cards'], `${f}.total_cards`),
+    done_cards: expectNumber(r['done_cards'], `${f}.done_cards`), non_done_cards: expectNumber(r['non_done_cards'], `${f}.non_done_cards`),
+    all_sessions_completed: expectBoolean(r['all_sessions_completed'], `${f}.all_sessions_completed`), suggest_done: expectBoolean(r['suggest_done'], `${f}.suggest_done`),
+    linked_sessions: expectArray(r['linked_sessions'], `${f}.linked_sessions`).map((s, i): SpecLinkedSessionSummary => {
+      const sr = expectRecord(s, `${f}.s[${String(i)}]`);
+      const sid: SessionId = expectString(sr['session_id'], `${f}.session_id`);
+      return { session_id: sid, title: expectString(sr['title'], `${f}.title`), status: parseSessStatus(sr['status'], `${f}.status`), ...(sr['spec_version'] !== undefined ? { spec_version: expectNullableNumber(sr['spec_version'], `${f}.spec_version`) } : {}), card_counts: parseCardCounts(sr['card_counts'], `${f}.card_counts`), total_cards: expectNumber(sr['total_cards'], `${f}.total_cards`), done_cards: expectNumber(sr['done_cards'], `${f}.done_cards`), non_done_cards: expectNumber(sr['non_done_cards'], `${f}.non_done_cards`), updated_at_utc_ms: expectNumber(sr['updated_at_utc_ms'], `${f}.updated_at_utc_ms`) };
+    }),
+  };
+}
+function serializeSpecBody(req: CreateProjectSpecRequest | UpdateProjectSpecRequest | ImportProjectSpecRequest): string {
+  const docs = req.documents;
+  return JSON.stringify(docs === undefined ? req : { ...req, documents: docs === null ? null : docs.map((d) => ({ path: d.path, content: d.content })) });
 }
 
 function parseProjectSpecDetail(
@@ -1020,58 +1079,26 @@ export function createSpec002ApiClient(baseUrl: string): Spec002ApiClient {
       );
     },
 
-    createProjectSpec(
-      projectId: ProjectId,
-      req: CreateProjectSpecRequest,
-    ): Promise<ProjectSpecDetail> {
-      return fetchJson(
-        `${normalizedBase}/api/projects/${encodeURIComponent(projectId)}/specs`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(req),
-        },
-        (raw) => parseProjectSpecDetail(raw, 'ProjectSpecDetail'),
-      );
+    createProjectSpec(projectId, req) {
+      return fetchJson(`${normalizedBase}/api/projects/${encodeURIComponent(projectId)}/specs`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: serializeSpecBody(req) }, (raw) => parseProjectSpecDetail(raw, 'ProjectSpecDetail'));
     },
-
-    getSpec(specId: SpecId): Promise<ProjectSpecDetail> {
-      return fetchJson(
-        `${normalizedBase}/api/specs/${encodeURIComponent(specId)}`,
-        { method: 'GET' },
-        (raw) => parseProjectSpecDetail(raw, 'ProjectSpecDetail'),
-      );
+    getSpec(specId) {
+      return fetchJson(`${normalizedBase}/api/specs/${encodeURIComponent(specId)}`, { method: 'GET' }, (raw) => parseProjectSpecDetail(raw, 'ProjectSpecDetail'));
     },
-
-    updateSpec(
-      specId: SpecId,
-      req: UpdateProjectSpecRequest,
-    ): Promise<ProjectSpecDetail> {
-      return fetchJson(
-        `${normalizedBase}/api/specs/${encodeURIComponent(specId)}`,
-        {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(req),
-        },
-        (raw) => parseProjectSpecDetail(raw, 'ProjectSpecDetail'),
-      );
+    updateSpec(specId, req) {
+      return fetchJson(`${normalizedBase}/api/specs/${encodeURIComponent(specId)}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: serializeSpecBody(req) }, (raw) => parseProjectSpecDetail(raw, 'ProjectSpecDetail'));
     },
-
-    copySpecToProject(
-      specId: SpecId,
-      req?: CopySpecToProjectRequest,
-    ): Promise<CopySpecToProjectResponse> {
-      return fetchJson(
-        `${normalizedBase}/api/specs/${encodeURIComponent(specId)}/copy-to-project`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(req ?? {}),
-        },
-        (raw) =>
-          parseCopySpecToProjectResponse(raw, 'CopySpecToProjectResponse'),
-      );
+    copySpecToProject(specId, req) {
+      return fetchJson(`${normalizedBase}/api/specs/${encodeURIComponent(specId)}/copy-to-project`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(req ?? {}) }, (raw) => parseCopySpecToProjectResponse(raw, 'CopySpecToProjectResponse'));
+    },
+    importProjectSpec(projectId, req) {
+      return fetchJson(`${normalizedBase}/api/projects/${encodeURIComponent(projectId)}/specs/import`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: serializeSpecBody(req) }, (raw) => parseProjectSpecDetail(raw, 'ProjectSpecDetail'));
+    },
+    diffSpecVersions(specId, verA, verB) {
+      return fetchJson(`${normalizedBase}/api/specs/${encodeURIComponent(specId)}/versions/${encodeURIComponent(String(verA))}/diff/${encodeURIComponent(String(verB))}`, { method: 'GET' }, (raw) => parseSpecVersionDiff(raw, 'SpecVersionDiff'));
+    },
+    getSpecProgress(specId) {
+      return fetchJson(`${normalizedBase}/api/specs/${encodeURIComponent(specId)}/progress`, { method: 'GET' }, (raw) => parseSpecProgressReport(raw, 'SpecProgressReport'));
     },
 
     listFlowTemplates(): Promise<FlowTemplate[]> {

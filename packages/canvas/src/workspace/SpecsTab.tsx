@@ -1,36 +1,19 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent, FormEvent, ReactElement } from 'react';
 import type {
-  CopySpecToProjectResponse,
-  CreateProjectSpecRequest,
-  Project,
-  ProjectSpecDetail,
-  ProjectSpecStatus,
-  ProjectSpecSummary,
-  ProjectSpecVersion,
-  SpecId,
-  UpdateProjectSpecRequest,
+  CopySpecToProjectResponse, CreateProjectSpecRequest, ImportProjectSpecRequest, Project, ProjectSpecDetail,
+  ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion, SessionId, SessionViewTab, SpecDocument,
+  SpecId, SpecProgressReport, SpecVersionDiff, UpdateProjectSpecRequest,
 } from '@prometheon/contracts';
+import { useNavigationStore, useProjectStore, useSessionStore } from '@prometheon/domain';
+import type { Spec002ApiClient } from '@prometheon/domain';
 import {
-  Badge,
-  Button,
-  ErrorBanner,
-  FieldErrorText,
-  NativeSelect,
-  PageContainer,
-  Panel,
-  PromptTextarea,
-  SectionHeading,
+  Badge, Button, ErrorBanner, FieldErrorText, NativeSelect, PageContainer, Panel, PromptTextarea, SectionHeading, Tabs, TabsList, TabsTrigger,
 } from '@prometheon/ui';
 import type { NativeSelectOption } from '@prometheon/ui';
-import {
-  AlertTriangle,
-  CheckCircle2,
-  Copy,
-  History,
-  Save,
-  X,
-} from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Copy, FileText, History, Play, Save, Upload, X } from 'lucide-react';
+import { SpecDiffPanel } from './SpecDiffPanel';
+import { SpecProgressPanel } from './SpecProgressPanel';
 import {
   buildInputClassName,
   extractSubmissionError,
@@ -59,11 +42,42 @@ export interface SpecsTabProps {
     specId: SpecId,
     req: UpdateProjectSpecRequest,
   ) => Promise<ProjectSpecDetail | null | void>;
-  readonly onCopyToProject: (
-    specId: SpecId,
-    version?: number,
-  ) => Promise<CopySpecToProjectResponse | null>;
+  readonly onCopyToProject: (specId: SpecId, version?: number, folderId?: string) => Promise<CopySpecToProjectResponse | null>;
+  readonly onImportSpec?: ((req: ImportProjectSpecRequest) => Promise<ProjectSpecDetail | null | void>) | undefined;
+  readonly onLoadSpecDiff?: ((specId: SpecId, verA: number, verB: number) => Promise<SpecVersionDiff | null>) | undefined;
+  readonly onLoadSpecProgress?: ((specId: SpecId) => Promise<SpecProgressReport | null>) | undefined;
+  readonly specProgressById?: Readonly<Record<string, SpecProgressReport>> | undefined;
+  readonly specDiff?: SpecVersionDiff | null | undefined;
+  readonly onStartSessionFromSpec?: ((spec: ProjectSpecSummary, version: number) => void | Promise<void>) | undefined;
+  readonly onOpenSession?: ((sessionId: SessionId, tab?: SessionViewTab) => void) | undefined;
+  readonly apiClient?: Spec002ApiClient | undefined;
   readonly onClearErrors?: (() => void) | undefined;
+}
+
+interface HeadingItem { readonly level: 1 | 2 | 3; readonly text: string; readonly offset: number }
+const IMPORT_EXT_RE = /\.(md|markdown|txt)$/i;
+const resolveVersionDocs = (ver: ProjectSpecVersion | undefined): readonly SpecDocument[] =>
+  ver === undefined ? [{ path: 'product-spec.md', content: '' }] : ver.documents != null && ver.documents.length > 0 ? ver.documents : [{ path: 'product-spec.md', content: ver.markdown_body }];
+
+function extractHeadings(md: string): readonly HeadingItem[] {
+  const out: HeadingItem[] = [];
+  let offset = 0;
+  for (const line of md.split('\n')) {
+    const m = /^(#{1,3})\s+(.+?)\s*#*$/.exec(line);
+    const lvl = m?.[1]?.length;
+    if (m?.[2] !== undefined && (lvl === 1 || lvl === 2 || lvl === 3)) out.push({ level: lvl, text: m[2], offset });
+    offset += line.length + 1;
+  }
+  return out;
+}
+async function readBrowserFileText(file: File): Promise<string> {
+  if (typeof file.text === 'function') return await file.text();
+  return await new Promise<string>((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = (): void => { resolve(typeof r.result === 'string' ? r.result : ''); };
+    r.onerror = (): void => { reject(new Error(`Failed to read ${file.name}`)); };
+    r.readAsText(file);
+  });
 }
 
 const SPEC_STATUS_OPTIONS: readonly NativeSelectOption[] = [
@@ -72,18 +86,6 @@ const SPEC_STATUS_OPTIONS: readonly NativeSelectOption[] = [
   { value: 'Done', label: 'Done' },
   { value: 'Archived', label: 'Archived' },
 ];
-
-function findVersionBody(
-  versions: readonly ProjectSpecVersion[],
-  versionNumber: number,
-): string {
-  const match = versions.find((item) => item.version === versionNumber);
-  if (match !== undefined) {
-    return match.markdown_body;
-  }
-  const latest = versions[versions.length - 1];
-  return latest !== undefined ? latest.markdown_body : '';
-}
 
 function getDefaultSelectedVersion(detail: ProjectSpecDetail | null): number {
   if (detail === null) {
@@ -109,7 +111,8 @@ interface SpecEditorOverride {
   readonly selectedVersion: number;
   readonly title: string;
   readonly status: ProjectSpecStatus;
-  readonly body: string;
+  readonly documents: readonly SpecDocument[];
+  readonly activeDocPath: string;
 }
 
 interface CopyResultBannerState {
@@ -130,13 +133,23 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
     onSelectSpec,
     onCreateSpec,
     onUpdateSpec,
-    onCopyToProject,
-    onClearErrors,
+    onCopyToProject, onImportSpec, onLoadSpecDiff, onLoadSpecProgress, specProgressById: propProgressById, specDiff: propDiff, onStartSessionFromSpec, onOpenSession, apiClient, onClearErrors,
   } = props;
+  const storeProgressById = useProjectStore((s) => s.specProgressById);
+  const storeLoadingProgressId = useProjectStore((s) => s.loadingSpecProgressId);
+  const storeDiff = useProjectStore((s) => s.specDiff);
+  const storeLoadingDiff = useProjectStore((s) => s.loadingSpecDiff);
 
   const [isCreatingNew, setIsCreatingNew] = useState<boolean>(false);
   const [newTitle, setNewTitle] = useState<string>('');
   const [newBody, setNewBody] = useState<string>('');
+  const [detailTab, setDetailTab] = useState<'editor' | 'diff' | 'progress'>('editor');
+  const [activeHeadingOffset, setActiveHeadingOffset] = useState<number | null>(null);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
+  const [localDiff, setLocalDiff] = useState<SpecVersionDiff | null>(null);
+  const [loadingDiff, setLoadingDiff] = useState<boolean>(false);
+  const [loadingProgress, setLoadingProgress] = useState<boolean>(false);
+  const [startingSession, setStartingSession] = useState<boolean>(false);
 
   const [editorOverride, setEditorOverride] =
     useState<SpecEditorOverride | null>(null);
@@ -162,10 +175,8 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
   const defaultTitle = activeSpecDetail?.spec.title ?? '';
   const defaultStatus: ProjectSpecStatus =
     activeSpecDetail?.spec.status ?? 'Draft';
-  const defaultBody =
-    activeSpecDetail !== null
-      ? findVersionBody(activeSpecDetail.versions, defaultSelectedVersion)
-      : '';
+  const defaultVersionRec = activeSpecDetail?.versions.find((v) => v.version === defaultSelectedVersion) ?? activeSpecDetail?.versions[activeSpecDetail.versions.length - 1];
+  const defaultDocs = resolveVersionDocs(defaultVersionRec);
 
   const activeOverride =
     snapshotKey !== null &&
@@ -182,7 +193,14 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
     activeOverride !== null ? activeOverride.title : defaultTitle;
   const draftStatus: ProjectSpecStatus =
     activeOverride !== null ? activeOverride.status : defaultStatus;
-  const draftBody = activeOverride !== null ? activeOverride.body : defaultBody;
+  const draftDocs = activeOverride !== null ? activeOverride.documents : defaultDocs;
+  const activeDoc = draftDocs.find((d) => d.path === activeOverride?.activeDocPath) ?? draftDocs[0] ?? { path: 'product-spec.md', content: '' };
+  const draftBody = activeDoc.content;
+  const headings = useMemo(() => extractHeadings(draftBody), [draftBody]);
+
+  const progressById = propProgressById ?? storeProgressById;
+  const activeProgress = activeSpecDetail !== null ? (progressById[activeSpecDetail.spec.id] ?? null) : null;
+  const activeDiff = propDiff !== undefined ? propDiff : (localDiff ?? storeDiff);
 
   const copyResult =
     copyBanner !== null &&
@@ -202,9 +220,17 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
       selectedVersion: patch.selectedVersion ?? selectedVersion,
       title: patch.title ?? draftTitle,
       status: patch.status ?? draftStatus,
-      body: patch.body ?? draftBody,
+      documents: patch.documents ?? draftDocs,
+      activeDocPath: patch.activeDocPath ?? activeDoc.path,
     });
   }
+
+  const activeSpecId = activeSpecDetail?.spec.id ?? null;
+  useEffect(() => {
+    if (activeSpecId === null) return;
+    if (onLoadSpecProgress !== undefined) { void onLoadSpecProgress(activeSpecId); return; }
+    if (apiClient?.getSpecProgress !== undefined) { void useProjectStore.getState().loadSpecProgress(apiClient, activeSpecId); }
+  }, [activeSpecId, onLoadSpecProgress, apiClient]);
 
   const visibleSpecs = useMemo<readonly ProjectSpecSummary[]>(() => {
     if (includeArchived) {
@@ -349,9 +375,11 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
     if (target === undefined) {
       return;
     }
+    const nextDocs = resolveVersionDocs(target);
     patchEditorOverride({
       selectedVersion: target.version,
-      body: target.markdown_body,
+      documents: nextDocs,
+      activeDocPath: nextDocs[0]?.path ?? 'product-spec.md',
     });
   }
 
@@ -381,7 +409,8 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
     const request: UpdateProjectSpecRequest = {
       title: trimmedTitle,
       status: draftStatus,
-      markdown_body: draftBody,
+      markdown_body: draftDocs[0]?.content ?? draftBody,
+      documents: [...draftDocs],
       author_label: 'user',
     };
 
@@ -401,17 +430,16 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
     void submitUpdateSpec();
   }
 
-  async function runCopyToProject(): Promise<void> {
+  async function runCopyToProject(folderId?: string): Promise<void> {
     if (activeSpecDetail === null) {
       return;
     }
     setLocalErrorMessage(null);
     setCopying(true);
     try {
-      const result = await onCopyToProject(
-        activeSpecDetail.spec.id,
-        selectedVersion,
-      );
+      const result = folderId !== undefined
+        ? await onCopyToProject(activeSpecDetail.spec.id, selectedVersion, folderId)
+        : await onCopyToProject(activeSpecDetail.spec.id, selectedVersion);
       if (result !== null) {
         setCopyBanner({
           specId: activeSpecDetail.spec.id,
@@ -424,6 +452,83 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
     } finally {
       setCopying(false);
     }
+  }
+
+  async function handleImportFiles(event: ChangeEvent<HTMLInputElement>): Promise<void> {
+    const files = Array.from(event.currentTarget.files ?? []);
+    event.currentTarget.value = '';
+    if (files.length === 0) return;
+    const bad = files.find((f) => !IMPORT_EXT_RE.test(f.name));
+    if (bad !== undefined) { setLocalErrorMessage(`Unsupported file "${bad.name}". Only .md, .markdown, and .txt files can be imported.`); return; }
+    setLocalErrorMessage(null);
+    try {
+      const documents: SpecDocument[] = await Promise.all(files.map(async (f) => ({ path: f.name, content: await readBrowserFileText(f) })));
+      const title = (files[0]?.name ?? 'Imported Spec').replace(IMPORT_EXT_RE, '').trim() || 'Imported Spec';
+      const req: ImportProjectSpecRequest = { title, status: 'Draft', markdown_body: documents[0]?.content ?? '', documents, author_label: 'user' };
+      if (onImportSpec !== undefined) await onImportSpec(req);
+      else if (apiClient?.importProjectSpec !== undefined) await useProjectStore.getState().importSpec(apiClient, project.id, req);
+      else await onCreateSpec({ title, markdown_body: req.markdown_body ?? '', author_label: 'user', documents });
+      setIsCreatingNew(false);
+      setDetailTab('editor');
+    } catch (err: unknown) { setLocalErrorMessage(extractSubmissionError(err).errorMessage); }
+  }
+
+  async function handleLoadDiff(specId: SpecId, verA: number, verB: number): Promise<SpecVersionDiff | null> {
+    setLoadingDiff(true);
+    try {
+      if (onLoadSpecDiff !== undefined) { const res = await onLoadSpecDiff(specId, verA, verB); setLocalDiff(res); return res; }
+      if (apiClient?.diffSpecVersions !== undefined) return await useProjectStore.getState().loadSpecDiff(apiClient, specId, verA, verB);
+      return null;
+    } catch (err: unknown) { setLocalErrorMessage(extractSubmissionError(err).errorMessage); return null; }
+    finally { setLoadingDiff(false); }
+  }
+
+  async function handleRefreshProgress(): Promise<void> {
+    if (activeSpecDetail === null) return;
+    setLoadingProgress(true);
+    try {
+      if (onLoadSpecProgress !== undefined) await onLoadSpecProgress(activeSpecDetail.spec.id);
+      else if (apiClient?.getSpecProgress !== undefined) await useProjectStore.getState().loadSpecProgress(apiClient, activeSpecDetail.spec.id);
+    } catch (err: unknown) { setLocalErrorMessage(extractSubmissionError(err).errorMessage); }
+    finally { setLoadingProgress(false); }
+  }
+
+  function handleOpenLinkedSession(sessionId: SessionId): void {
+    if (onOpenSession !== undefined) { onOpenSession(sessionId, 'graph'); return; }
+    useNavigationStore.getState().openSession(sessionId, 'graph');
+  }
+
+  async function handleStartSessionFromSpec(): Promise<void> {
+    if (activeSpecDetail === null || activeSpecDetail.spec.status === 'Archived') return;
+    setStartingSession(true);
+    setLocalErrorMessage(null);
+    try {
+      if (onStartSessionFromSpec !== undefined) { await onStartSessionFromSpec(activeSpecDetail.spec, selectedVersion); return; }
+      const created = await useSessionStore.getState().createSession({
+        project_id: project.id, project_name: project.name, title: activeSpecDetail.spec.title,
+        brief: draftBody.slice(0, 500) || activeSpecDetail.spec.title, yolo_enabled: project.settings?.yolo_defaults ?? false,
+        turns: [{ title: 'Implement spec', round: 1, requires: 'Workspace ready', output_spec: { requirement: 'Optional', expected_kind: 'Code', description: 'Spec output' }, human_gate: false, loop_label: null, agent_names: [] }],
+        spec_id: activeSpecDetail.spec.id, spec_version: selectedVersion,
+        ...(project.settings?.delivery_policy != null ? { delivery_policy: project.settings.delivery_policy } : {}),
+        ...(project.settings?.commit_author_mode != null ? { commit_author_mode: project.settings.commit_author_mode } : {}),
+      });
+      handleOpenLinkedSession(created.id);
+    } catch (err: unknown) { setLocalErrorMessage(extractSubmissionError(err).errorMessage); }
+    finally { setStartingSession(false); }
+  }
+
+  async function handleMarkDone(): Promise<void> {
+    if (activeSpecDetail === null) return;
+    setSubmittingUpdate(true);
+    try { await onUpdateSpec(activeSpecDetail.spec.id, { status: 'Done', author_label: 'user' }); await handleRefreshProgress(); }
+    catch (err: unknown) { setLocalErrorMessage(extractSubmissionError(err).errorMessage); }
+    finally { setSubmittingUpdate(false); }
+  }
+
+  function handleJumpToHeading(offset: number): void {
+    setActiveHeadingOffset(offset);
+    const el = document.getElementById('spec-editor-body');
+    if (el instanceof HTMLTextAreaElement) { el.focus(); el.setSelectionRange(offset, offset); }
   }
 
   const isViewingHistoricalVersion =
@@ -454,18 +559,15 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
             title="Specs"
             count={visibleSpecs.length}
             actions={
-              <Button
-                variant={
-                  isCreatingNew || activeSpecDetail !== null
-                    ? 'secondary'
-                    : 'primary'
-                }
-                size="sm"
-                onClick={handleOpenNewSpecForm}
-                testId="new-spec-button"
-              >
-                <span>+ New spec</span>
-              </Button>
+              <div className="flex items-center gap-2">
+                <input ref={importInputRef} type="file" accept=".md,.markdown,.txt" multiple className="hidden" data-testid="spec-import-input" onChange={(e): void => { void handleImportFiles(e); }} />
+                <Button variant="secondary" size="sm" onClick={(): void => { importInputRef.current?.click(); }} testId="spec-import-button">
+                  <Upload className="h-3.5 w-3.5" aria-hidden="true" /><span>Import</span>
+                </Button>
+                <Button variant={isCreatingNew || activeSpecDetail !== null ? 'secondary' : 'primary'} size="sm" onClick={handleOpenNewSpecForm} testId="new-spec-button">
+                  <span>+ New spec</span>
+                </Button>
+              </div>
             }
           />
           <p className="truncate text-xs text-muted-foreground">
@@ -566,9 +668,16 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                               >
                                 {statusMeta.label}
                               </Badge>
-                              <span className="text-[11px] tabular-nums text-muted-foreground">
-                                {formatUtcTimestamp(item.updated_at_utc_ms)}
-                              </span>
+                              <div className="flex items-center gap-2 text-[11px] tabular-nums text-muted-foreground">
+                                {progressById[item.id] !== undefined ? (
+                                  <span data-testid={`spec-list-progress-${item.id}`}>
+                                    {`${String(progressById[item.id]?.linked_sessions.length ?? 0)} ses · ${String(progressById[item.id]?.done_cards ?? 0)}/${String(progressById[item.id]?.total_cards ?? 0)}`}
+                                  </span>
+                                ) : null}
+                                <span>
+                                  {formatUtcTimestamp(item.updated_at_utc_ms)}
+                                </span>
+                              </div>
                             </div>
                           </button>
                         </li>
@@ -672,6 +781,34 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                 testId="spec-editor-panel"
               >
                 <div className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
+                    <div className="flex flex-wrap items-center gap-2" data-testid="spec-detail-metrics">
+                      <Badge tone={getSpecStatusMeta(activeSpecDetail.spec.status).tone} testId="spec-detail-status-badge">{getSpecStatusMeta(activeSpecDetail.spec.status).label}</Badge>
+                      <span data-testid="spec-detail-version-badge" className="text-xs font-medium tabular-nums text-foreground">{`v${String(activeSpecDetail.spec.current_version)}`}</span>
+                      <span className="text-muted-foreground" aria-hidden="true">·</span>
+                      <span data-testid="spec-detail-sessions-count" className="text-xs tabular-nums text-muted-foreground">{`${String(activeProgress?.linked_sessions.length ?? 0)} sessions`}</span>
+                      <span className="text-muted-foreground" aria-hidden="true">·</span>
+                      <span data-testid="spec-detail-cards-count" className="text-xs tabular-nums text-muted-foreground">{`${String(activeProgress?.done_cards ?? 0)}/${String(activeProgress?.total_cards ?? 0)} cards`}</span>
+                    </div>
+                    <Button type="button" variant="primary" size="sm" disabled={isArchivedSpec || startingSession} onClick={(): void => { void handleStartSessionFromSpec(); }} testId="spec-start-session-button">
+                      <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{startingSession ? 'Starting...' : 'Start session from this spec'}</span>
+                    </Button>
+                  </div>
+
+                  <Tabs value={detailTab} onValueChange={(next): void => {
+                    if (next === 'editor' || next === 'diff' || next === 'progress') {
+                      setDetailTab(next);
+                      if (next === 'progress') void handleRefreshProgress();
+                    }
+                  }}>
+                    <TabsList>
+                      <TabsTrigger value="editor" testId="spec-view-tab-editor">Documents</TabsTrigger>
+                      <TabsTrigger value="diff" testId="spec-view-tab-diff">Diff</TabsTrigger>
+                      <TabsTrigger value="progress" testId="spec-view-tab-progress">Progress</TabsTrigger>
+                    </TabsList>
+                  </Tabs>
+
                   {isArchivedSpec ? (
                     <div
                       role="status"
@@ -723,12 +860,12 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                     </div>
                   ) : null}
 
-                  <form
-                    onSubmit={handleUpdateSubmit}
-                    noValidate
-                    className="space-y-4"
-                    data-testid="spec-editor-form"
-                  >
+                    {detailTab === 'diff' ? (
+                      <SpecDiffPanel specId={activeSpecDetail.spec.id} versions={activeSpecDetail.versions} currentVersion={activeSpecDetail.spec.current_version} diff={activeDiff} loading={loadingDiff || storeLoadingDiff} onLoadDiff={handleLoadDiff} />
+                    ) : detailTab === 'progress' ? (
+                      <SpecProgressPanel spec={activeSpecDetail.spec} report={activeProgress} linkedFolders={project.linked_folders} selectedVersion={selectedVersion} loading={loadingProgress || storeLoadingProgressId === activeSpecDetail.spec.id} copying={copying} markingDone={submittingUpdate} copyResult={copyResult} onRefresh={(): void => { void handleRefreshProgress(); }} onOpenSession={handleOpenLinkedSession} onMarkDone={(): void => { void handleMarkDone(); }} onCopyToProject={(folderId): void => { void runCopyToProject(folderId); }} />
+                    ) : (
+                    <form onSubmit={handleUpdateSubmit} noValidate className="space-y-4" data-testid="spec-editor-form">
                     <div className="grid grid-cols-1 gap-4 md:grid-cols-12">
                       <div className="flex flex-col gap-1 md:col-span-6">
                         <label
@@ -826,20 +963,27 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                       </div>
                     ) : null}
 
-                    <PromptTextarea
-                      id="spec-editor-body"
-                      label="Markdown body"
-                      value={draftBody}
-                      onChange={(nextValue: string): void => {
-                        patchEditorOverride({ body: nextValue });
-                      }}
-                      rows={14}
-                      disabled={submittingUpdate}
-                      showMetrics
-                      error={bodyError}
-                      hint={`Saving appends v${String(activeSpecDetail.spec.current_version + 1)} without overwriting prior versions.`}
-                      testId="spec-editor-body"
-                    />
+                    <Tabs value={activeDoc.path} onValueChange={(nextPath): void => { setActiveHeadingOffset(null); patchEditorOverride({ activeDocPath: nextPath }); }}>
+                      <TabsList data-testid="spec-doc-tabs" className="flex-wrap">
+                        {draftDocs.map((doc) => (<TabsTrigger key={doc.path} value={doc.path} testId={`spec-doc-tab-${doc.path}`}><FileText className="mr-1 inline h-3 w-3" aria-hidden="true" /><span className="font-mono text-[11px]">{doc.path}</span></TabsTrigger>))}
+                      </TabsList>
+                    </Tabs>
+
+                    <div className="grid grid-cols-1 gap-4 md:grid-cols-12">
+                      <div className="md:col-span-9">
+                        <PromptTextarea id="spec-editor-body" label={`Markdown (${activeDoc.path})`} value={draftBody} onChange={(nextValue: string): void => { patchEditorOverride({ documents: draftDocs.map((d) => d.path === activeDoc.path ? { ...d, content: nextValue } : d) }); }} rows={14} disabled={submittingUpdate} showMetrics error={bodyError} hint={`Saving appends v${String(activeSpecDetail.spec.current_version + 1)} without overwriting prior versions.`} testId="spec-editor-body" />
+                      </div>
+                      <aside data-testid="spec-heading-outline" className="rounded-md border border-border bg-muted/30 p-2.5 md:col-span-3">
+                        <div className="mb-2 text-[11px] font-semibold text-muted-foreground">Outline</div>
+                        {headings.length === 0 ? <p className="text-[11px] text-muted-foreground">No headings (# / ## / ###)</p> : (
+                          <ul className="space-y-1">
+                            {headings.map((h, idx) => (
+                              <li key={`${String(h.offset)}-${h.text}`}><button type="button" data-testid={`spec-outline-item-${String(idx)}`} aria-current={activeHeadingOffset === h.offset ? 'location' : undefined} onClick={(): void => { handleJumpToHeading(h.offset); }} className={`w-full cursor-pointer truncate rounded px-1.5 py-1 text-left text-[11px] transition-colors hover:bg-accent ${h.level === 2 ? 'pl-3' : h.level === 3 ? 'pl-5' : 'font-medium'} ${activeHeadingOffset === h.offset ? 'bg-primary/14 text-primary' : 'text-foreground'}`}>{h.text}</button></li>
+                            ))}
+                          </ul>
+                        )}
+                      </aside>
+                    </div>
 
                     <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                       <Button
@@ -864,7 +1008,7 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                         </span>
                         <Button
                           type="submit"
-                          variant="primary"
+                          variant="secondary"
                           size="sm"
                           disabled={submittingUpdate}
                           testId="spec-save-version-button"
@@ -879,6 +1023,7 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                       </div>
                     </div>
                   </form>
+                    )}
                 </div>
               </Panel>
             ) : (
