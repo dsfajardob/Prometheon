@@ -11,12 +11,14 @@
 pub mod agent_binding;
 pub mod agent_profile_rules;
 pub mod coordinator;
+pub mod disabled_effects;
 pub mod executors;
 pub mod flow_engine_class;
 pub mod library_inject;
 pub mod library_scan;
 pub mod loop_eval;
 pub mod output_checks;
+pub mod overrides;
 pub mod project_rules;
 pub mod trial_flow;
 pub mod validator;
@@ -29,6 +31,7 @@ pub use coordinator::{
     CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, NoopEventSink,
     RunExecutionReport, compute_result_branches,
 };
+pub use disabled_effects::predict_disabled_node_effects;
 pub use executors::{
     AgentExecutor, DefaultNodeExecutorRegistry, InputExecutor, LeaseTrackingWorktreeDriver,
     LoopControllerExecutor, NodeKindKey, StartExecutor, UnregisteredNodeKindError,
@@ -44,6 +47,7 @@ pub use output_checks::{
     AnyOutputCheck, AssetOutputCheck, CardsOutputCheck, CodeOutputCheck, DataOutputCheck,
     TextOutputCheck, VerdictOutputCheck, contract_met, output_check_for,
 };
+pub use overrides::resolve_agent_settings;
 pub use project_rules::{
     CORE_INSTRUCTION_WARN_CHARS, DEFAULT_INSTRUCTION_HEADINGS, FlowBindingEvaluation,
     SUPPORTED_PROMPT_VARIABLES, bind_flow_config, bind_flow_graph, compose_system_prompt,

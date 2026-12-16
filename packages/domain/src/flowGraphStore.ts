@@ -121,6 +121,7 @@ export interface FlowGraphStoreState {
   ) => FlowNode | null;
   readonly addNode: (node: FlowNode) => void;
   readonly updateNode: (updated: FlowNode) => void;
+  readonly setNodeEnabled: (nodeId: NodeId, enabled: boolean) => void;
   readonly updateNodePosition: (nodeId: NodeId, position: NodePosition) => void;
   readonly updateNodePositions: (
     updates: readonly NodePositionUpdate[],
@@ -342,6 +343,26 @@ function buildDefaultQuickConnectAgentNode(
       loop_member_ids: null,
     },
   };
+}
+
+/**
+ * Returns `true` when a non-terminal flow node is disabled via `ui_meta.enabled`,
+ * `ui_meta.override_patch.enabled`, or `Agent.overrides.enabled`.
+ */
+export function isFlowNodeDisabled(node: FlowNode): boolean {
+  if ('Start' in node.kind || 'End' in node.kind) {
+    return false;
+  }
+  if (node.ui_meta?.enabled === false) {
+    return true;
+  }
+  if (node.ui_meta?.override_patch?.enabled === false) {
+    return true;
+  }
+  if ('Agent' in node.kind && node.kind.Agent.overrides?.enabled === false) {
+    return true;
+  }
+  return false;
 }
 
 function isErrorInvolvingEdge(
@@ -1257,6 +1278,83 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
       });
     },
 
+    setNodeEnabled(nodeId: NodeId, enabled: boolean): void {
+      set((state) => {
+        const target = state.nodes.find((node) => node.id === nodeId);
+        if (
+          target === undefined ||
+          'Start' in target.kind ||
+          'End' in target.kind
+        ) {
+          return state;
+        }
+        const alreadySame =
+          target.ui_meta?.enabled === enabled &&
+          (target.ui_meta?.override_patch?.enabled === undefined ||
+            target.ui_meta?.override_patch?.enabled === null ||
+            target.ui_meta.override_patch.enabled === enabled) &&
+          (!('Agent' in target.kind) ||
+            target.kind.Agent.overrides?.enabled === undefined ||
+            target.kind.Agent.overrides?.enabled === null ||
+            target.kind.Agent.overrides.enabled === enabled);
+        if (alreadySame) {
+          return state;
+        }
+        const snapshot = buildFlowGraph(state);
+        const nextNodes = state.nodes.map((node) => {
+          if (node.id !== nodeId) {
+            return node;
+          }
+          const nextOverridePatch =
+            node.ui_meta?.override_patch !== undefined &&
+            node.ui_meta.override_patch !== null &&
+            node.ui_meta.override_patch.enabled !== undefined &&
+            node.ui_meta.override_patch.enabled !== null
+              ? { ...node.ui_meta.override_patch, enabled }
+              : node.ui_meta?.override_patch;
+          const nextUiMeta = {
+            ...(node.ui_meta ?? {}),
+            enabled,
+            ...(nextOverridePatch !== undefined
+              ? { override_patch: nextOverridePatch }
+              : {}),
+          };
+          const nextKind =
+            'Agent' in node.kind &&
+            node.kind.Agent.overrides !== undefined &&
+            node.kind.Agent.overrides !== null &&
+            node.kind.Agent.overrides.enabled !== undefined &&
+            node.kind.Agent.overrides.enabled !== null
+              ? {
+                  Agent: {
+                    ...node.kind.Agent,
+                    overrides: { ...node.kind.Agent.overrides, enabled },
+                  },
+                }
+              : node.kind;
+          return {
+            ...node,
+            kind: nextKind,
+            ui_meta: nextUiMeta,
+          };
+        });
+        const nextGraph = buildFlowGraph({
+          flowId: state.flowId,
+          name: state.name,
+          description: state.description,
+          flowUiMeta: state.flowUiMeta,
+          nodes: nextNodes,
+          edges: state.edges,
+        });
+        return {
+          nodes: nextNodes,
+          validationErrors: validateFlowGraph(nextGraph),
+          isDirty: true,
+          undoStack: [...state.undoStack.slice(-14), snapshot],
+        };
+      });
+    },
+
     updateNodePosition(nodeId: NodeId, position: NodePosition): void {
       set((state) => {
         const target = state.nodes.find((node) => node.id === nodeId);
@@ -1595,6 +1693,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
             ? {
                 ...node,
                 ui_meta: {
+                  ...(node.ui_meta ?? {}),
                   turn_id: node.ui_meta?.turn_id ?? null,
                   round_id: node.ui_meta?.round_id ?? null,
                   parent_loop_id: node.ui_meta?.parent_loop_id ?? null,
@@ -1603,6 +1702,8 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
                     nextConsultNames.length > 0 ? nextConsultNames : null,
                   input_media_kind: node.ui_meta?.input_media_kind ?? null,
                   loop_member_ids: node.ui_meta?.loop_member_ids ?? null,
+                  override_patch: node.ui_meta?.override_patch ?? null,
+                  enabled: node.ui_meta?.enabled ?? null,
                 },
               }
             : node,
@@ -1659,6 +1760,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
             ? {
                 ...node,
                 ui_meta: {
+                  ...(node.ui_meta ?? {}),
                   turn_id: node.ui_meta?.turn_id ?? null,
                   round_id: node.ui_meta?.round_id ?? null,
                   parent_loop_id: node.ui_meta?.parent_loop_id ?? null,
@@ -1666,6 +1768,8 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
                   consult_agent_names: null,
                   input_media_kind: node.ui_meta?.input_media_kind ?? null,
                   loop_member_ids: node.ui_meta?.loop_member_ids ?? null,
+                  override_patch: node.ui_meta?.override_patch ?? null,
+                  enabled: node.ui_meta?.enabled ?? null,
                 },
               }
             : node,

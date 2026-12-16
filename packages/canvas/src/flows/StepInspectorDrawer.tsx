@@ -1,8 +1,9 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import { describeNodeAgent } from '@prometheon/contracts';
 import type {
   AgentProfile,
+  DisabledNodeEffect,
   FlowEdge,
   FlowNode,
   FlowTurnDef,
@@ -10,11 +11,14 @@ import type {
   OutputKind,
 } from '@prometheon/contracts';
 import {
+  createOverridesApiClient,
   formatFlowStepOutputBadge,
+  isFlowNodeDisabled,
   resolveFlowStepOutputSpec,
   useFlowGraphStore,
 } from '@prometheon/domain';
-import { Button, DrawerShell, cn } from '@prometheon/ui';
+import type { OverridesApiClient } from '@prometheon/domain';
+import { Badge, Button, DrawerShell, cn } from '@prometheon/ui';
 import {
   ArrowDownRight,
   ArrowRight,
@@ -22,9 +26,11 @@ import {
   FileInput,
   MessageCircle,
   Plus,
+  Power,
   Repeat,
   Trash2,
 } from 'lucide-react';
+import { DisableImpactConfirmModal } from './DisableImpactConfirmModal';
 
 const STEP_OUTPUT_KIND_OPTIONS: readonly OutputKind[] = [
   'Text',
@@ -47,6 +53,7 @@ export interface StepInspectorDrawerProps {
   readonly onSelectNode: (nodeId: NodeId) => void;
   readonly onAddAgentToStep: (stepId: string, agent?: AgentProfile) => void;
   readonly onDeleteStep: (stepId: string) => void;
+  readonly overridesClient?: OverridesApiClient | undefined;
 }
 
 interface UpstreamDataSourceRow {
@@ -114,6 +121,28 @@ export function StepInspectorDrawer(
   const [outputNameDraft, setOutputNameDraft] = useState<string>(
     resolvedOutput.name,
   );
+  const [pendingDisableNodeId, setPendingDisableNodeId] =
+    useState<NodeId | null>(null);
+  const [disableConfirmState, setDisableConfirmState] = useState<{
+    readonly nodeId: NodeId;
+    readonly nodeLabel: string;
+    readonly effects: readonly DisabledNodeEffect[];
+  } | null>(null);
+  const mountedRef = useRef<boolean>(true);
+  const requestSeqRef = useRef<number>(0);
+
+  const flowId = useFlowGraphStore((state) => state.flowId);
+  const overridesClient = useMemo<OverridesApiClient>(
+    () => props.overridesClient ?? createOverridesApiClient(''),
+    [props.overridesClient],
+  );
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return (): void => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   if (trackedStepId !== step.id) {
     setTrackedStepId(step.id);
@@ -254,7 +283,88 @@ export function StepInspectorDrawer(
     });
   }
 
+  async function handleToggleNodeEnabled(
+    node: FlowNode,
+    label: string,
+  ): Promise<void> {
+    if (isFlowNodeDisabled(node)) {
+      useFlowGraphStore.getState().setNodeEnabled(node.id, true);
+      return;
+    }
+
+    const requestSeq = requestSeqRef.current + 1;
+    requestSeqRef.current = requestSeq;
+    setPendingDisableNodeId(node.id);
+
+    const disabledIds = new Set<NodeId>(
+      nodes.filter((candidate) => isFlowNodeDisabled(candidate)).map((n) => n.id),
+    );
+    disabledIds.add(node.id);
+
+    let effects: readonly DisabledNodeEffect[];
+    try {
+      effects = await overridesClient.predictDisabledEffects(flowId, {
+        disabled_node_ids: [...disabledIds],
+      });
+    } catch {
+      effects = [
+        {
+          node_id: node.id,
+          severity: 'changes_flow',
+          summary: `Disabling "${label}" skips this node when running the flow.`,
+          affected_downstream: [],
+          validation_errors: [],
+        },
+      ];
+    }
+
+    if (!mountedRef.current || requestSeqRef.current !== requestSeq) {
+      return;
+    }
+    setPendingDisableNodeId(null);
+    setDisableConfirmState({
+      nodeId: node.id,
+      nodeLabel: label,
+      effects,
+    });
+  }
+
+  function renderNodeEnableControls(node: FlowNode, label: string): ReactElement {
+    const isDisabled = isFlowNodeDisabled(node);
+    const isEnabled = !isDisabled;
+    const isChecking = pendingDisableNodeId === node.id;
+
+    return (
+      <div className="flex shrink-0 items-center gap-1">
+        {isDisabled ? (
+          <Badge
+            tone="neutral"
+            testId={`step-node-disabled-badge-${node.id}`}
+          >
+            Disabled
+          </Badge>
+        ) : null}
+        <Button
+          variant={isEnabled ? 'ghost' : 'outline'}
+          size="xs"
+          testId={`step-node-toggle-enabled-${node.id}`}
+          ariaPressed={isEnabled}
+          ariaLabel={isEnabled ? `Disable ${label}` : `Enable ${label}`}
+          title={isEnabled ? `Disable ${label}` : `Enable ${label}`}
+          disabled={isChecking}
+          onClick={(): void => {
+            void handleToggleNodeEnabled(node, label);
+          }}
+        >
+          <Power className="h-3 w-3" aria-hidden="true" />
+          <span>{isChecking ? '...' : isEnabled ? 'Disable' : 'Enable'}</span>
+        </Button>
+      </div>
+    );
+  }
+
   return (
+    <>
     <DrawerShell
       title={step.title}
       subtitle={`Step ${String(stepIndex)} of ${String(orderedSteps.length)} · out ${outputSummary}`}
@@ -492,35 +602,44 @@ export function StepInspectorDrawer(
                   'LoopController' in loopNode.kind
                     ? loopNode.kind.LoopController.policy.max_iterations
                     : 1;
+                const loopDisabled = isFlowNodeDisabled(loopNode);
                 return (
-                  <button
+                  <div
                     key={loopNode.id}
-                    type="button"
-                    data-testid={`step-inspector-select-loop-${loopNode.id}`}
-                    onClick={(): void => {
-                      onSelectNode(loopNode.id);
-                    }}
-                    className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-sm px-2 py-1.5 text-left transition-colors hover:bg-accent"
+                    className="flex items-center gap-1 rounded-sm pr-1 transition-colors hover:bg-accent"
                   >
-                    <span className="flex min-w-0 items-center gap-2">
-                      <Repeat
-                        className="h-3.5 w-3.5 shrink-0 text-status-warning"
-                        aria-hidden="true"
-                      />
-                      <span className="min-w-0">
-                        <span className="block truncate font-medium text-foreground">
-                          {loopNode.label}
-                        </span>
-                        <span className="block text-[11px] tabular-nums text-muted-foreground">
-                          {`Loop · up to ${String(maxRounds)} ${maxRounds === 1 ? 'round' : 'rounds'}`}
+                    <button
+                      type="button"
+                      data-testid={`step-inspector-select-loop-${loopNode.id}`}
+                      onClick={(): void => {
+                        onSelectNode(loopNode.id);
+                      }}
+                      className={cn(
+                        'flex min-w-0 flex-1 cursor-pointer items-center justify-between gap-2 rounded-sm px-2 py-1.5 text-left',
+                        loopDisabled ? 'opacity-60' : '',
+                      )}
+                    >
+                      <span className="flex min-w-0 items-center gap-2">
+                        <Repeat
+                          className="h-3.5 w-3.5 shrink-0 text-status-warning"
+                          aria-hidden="true"
+                        />
+                        <span className="min-w-0">
+                          <span className="block truncate font-medium text-foreground">
+                            {loopNode.label}
+                          </span>
+                          <span className="block text-[11px] tabular-nums text-muted-foreground">
+                            {`Loop · up to ${String(maxRounds)} ${maxRounds === 1 ? 'round' : 'rounds'}`}
+                          </span>
                         </span>
                       </span>
-                    </span>
-                    <ArrowRight
-                      className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
-                      aria-hidden="true"
-                    />
-                  </button>
+                      <ArrowRight
+                        className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
+                        aria-hidden="true"
+                      />
+                    </button>
+                    {renderNodeEnableControls(loopNode, loopNode.label)}
+                  </div>
                 );
               })}
             </div>
@@ -637,35 +756,46 @@ export function StepInspectorDrawer(
                   ? 'Input'
                   : (agentInfo?.subtitle ?? 'No agent chosen');
                 const outKind: OutputKind = agentInfo?.outputKind ?? 'Any';
+                const memberDisabled = isFlowNodeDisabled(member);
                 return (
-                  <button
+                  <div
                     key={member.id}
-                    type="button"
-                    data-testid={`step-inspector-member-${member.id}`}
-                    onClick={(): void => {
-                      onSelectNode(member.id);
-                    }}
-                    className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-sm px-2 py-1.5 text-left transition-colors hover:bg-accent"
+                    className="flex items-center gap-1 rounded-sm pr-1 transition-colors hover:bg-accent"
                   >
-                    <span className="flex min-w-0 items-center gap-2">
-                      <Bot
-                        className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
-                        aria-hidden="true"
-                      />
-                      <span className="min-w-0">
-                        <span className="block truncate font-medium text-foreground">
-                          {memberTitle}
-                        </span>
-                        <span className="block truncate text-[10.5px] text-muted-foreground">
-                          {subtitleText}
+                    <button
+                      type="button"
+                      data-testid={`step-inspector-member-${member.id}`}
+                      onClick={(): void => {
+                        onSelectNode(member.id);
+                      }}
+                      className={cn(
+                        'flex min-w-0 flex-1 cursor-pointer items-center justify-between gap-2 rounded-sm px-2 py-1.5 text-left',
+                        memberDisabled ? 'opacity-60' : '',
+                      )}
+                    >
+                      <span className="flex min-w-0 items-center gap-2">
+                        <Bot
+                          className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
+                          aria-hidden="true"
+                        />
+                        <span className="min-w-0">
+                          <span className="block truncate font-medium text-foreground">
+                            {memberTitle}
+                          </span>
+                          <span className="block truncate text-[10.5px] text-muted-foreground">
+                            {subtitleText}
+                          </span>
                         </span>
                       </span>
-                    </span>
-                    <span className="flex shrink-0 items-center gap-1.5 font-mono text-[10px] text-muted-foreground">
-                      <span>{`→ ${outKind}`}</span>
-                      <ArrowRight className="h-3 w-3" aria-hidden="true" />
-                    </span>
-                  </button>
+                      <span className="flex shrink-0 items-center gap-1.5 font-mono text-[10px] text-muted-foreground">
+                        <span>{`→ ${outKind}`}</span>
+                        <ArrowRight className="h-3 w-3" aria-hidden="true" />
+                      </span>
+                    </button>
+                    {!isInputMember
+                      ? renderNodeEnableControls(member, memberTitle)
+                      : null}
+                  </div>
                 );
               })}
             </div>
@@ -673,5 +803,23 @@ export function StepInspectorDrawer(
         </section>
       </div>
     </DrawerShell>
+    <DisableImpactConfirmModal
+      open={disableConfirmState !== null}
+      mode="disable_node"
+      targetLabel={disableConfirmState?.nodeLabel}
+      effects={disableConfirmState?.effects ?? []}
+      onConfirm={(): void => {
+        if (disableConfirmState !== null) {
+          useFlowGraphStore
+            .getState()
+            .setNodeEnabled(disableConfirmState.nodeId, false);
+        }
+        setDisableConfirmState(null);
+      }}
+      onCancel={(): void => {
+        setDisableConfirmState(null);
+      }}
+    />
+    </>
   );
 }

@@ -12,6 +12,7 @@ import { PROJECT_WORKSPACE_TABS } from '@prometheon/domain';
 import type {
   HarnessConfigApiClient,
   LibraryApiClient,
+  OverridesApiClient,
   ProjectWorkspaceTab,
 } from '@prometheon/domain';
 import { Button } from '@prometheon/ui';
@@ -35,6 +36,7 @@ import { FoldersTab } from './FoldersTab';
 import type { FoldersTabProps } from './FoldersTab';
 import { InstructionTab } from './InstructionTab';
 import type { InstructionTabProps } from './InstructionTab';
+import { ProjectAgentsOverridesView } from './ProjectAgentsOverridesView';
 import { SpecsTab } from './SpecsTab';
 import type { SpecsTabProps } from './SpecsTab';
 import { getPrimaryFolder } from './shared';
@@ -82,6 +84,7 @@ export interface ProjectWorkspaceViewProps {
   readonly apiClient?: FlowsTabProps['apiClient'];
   readonly harnessClient?: HarnessConfigApiClient | undefined;
   readonly libraryClient?: LibraryApiClient | undefined;
+  readonly overridesClient?: OverridesApiClient | undefined;
 }
 
 interface WorkspaceTabMeta {
@@ -169,6 +172,7 @@ export function ProjectWorkspaceView(
     apiClient,
     harnessClient,
     libraryClient,
+    overridesClient,
   } = props;
 
   const [uncontrolledTab, setUncontrolledTab] =
@@ -209,31 +213,47 @@ export function ProjectWorkspaceView(
         );
       case 'agents':
         return (
-          <AgentsTab
-            projectId={project.id}
-            projectName={project.name}
-            agents={agents}
-            harnesses={
-              harnesses.length > 0 ||
-              loadingHarnesses === true ||
-              harnessClient === undefined
-                ? harnesses
-                : undefined
-            }
-            loadingHarnesses={loadingHarnesses}
-            loadingAgents={loadingAgents}
-            errorMessage={agentErrorMessage}
-            fieldErrors={agentFieldErrors}
-            onRefreshHarnesses={onRefreshHarnesses}
-            onCreateAgent={onCreateAgent}
-            onUpdateAgent={onUpdateAgent}
-            onDuplicateAgent={onDuplicateAgent}
-            onDeleteAgent={onDeleteAgent}
-            onClearErrors={onClearAgentErrors}
-            onOpenLibrary={onOpenLibrary}
-            harnessClient={harnessClient}
-            libraryClient={libraryClient}
-          />
+          <div className="prometheon-sidebar-scroll flex min-h-0 flex-1 flex-col overflow-y-auto">
+            <ProjectAgentsOverridesView
+              projectId={project.id}
+              projectName={project.name}
+              agents={agents}
+              harnesses={harnesses}
+              projectFlows={projectFlows}
+              overridesClient={overridesClient}
+              libraryClient={libraryClient}
+              onOpenLibrary={onOpenLibrary}
+              className="shrink-0"
+            />
+            <div className="border-t border-border">
+              <AgentsTab
+                projectId={project.id}
+                projectName={project.name}
+                agents={agents}
+                harnesses={
+                  harnesses.length > 0 ||
+                  loadingHarnesses === true ||
+                  harnessClient === undefined
+                    ? harnesses
+                    : undefined
+                }
+                loadingHarnesses={loadingHarnesses}
+                loadingAgents={loadingAgents}
+                errorMessage={agentErrorMessage}
+                fieldErrors={agentFieldErrors}
+                onRefreshHarnesses={onRefreshHarnesses}
+                onCreateAgent={onCreateAgent}
+                onUpdateAgent={onUpdateAgent}
+                onDuplicateAgent={onDuplicateAgent}
+                onDeleteAgent={onDeleteAgent}
+                onClearErrors={onClearAgentErrors}
+                onOpenLibrary={onOpenLibrary}
+                harnessClient={harnessClient}
+                libraryClient={libraryClient}
+                hideLibraryPanel={true}
+              />
+            </div>
+          </div>
         );
       case 'specs':
         return (
