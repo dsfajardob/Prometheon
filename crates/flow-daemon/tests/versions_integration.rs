@@ -81,7 +81,10 @@ async fn send(
     if let Some(etag) = if_match {
         builder = builder.header(header::IF_MATCH, etag);
     }
-    let resp = daemon.router().oneshot(builder.body(Body::from(body))?).await?;
+    let resp = daemon
+        .router()
+        .oneshot(builder.body(Body::from(body))?)
+        .await?;
     let status = resp.status();
     let headers = resp.headers().clone();
     let bytes = to_bytes(resp.into_body(), 2 * 1024 * 1024).await?.to_vec();
@@ -292,14 +295,19 @@ async fn agent_and_flow_edit_twice_then_restore_v1_as_v4() -> TestResult {
         Method::POST,
         "/api/agents",
         None,
-        Some(serde_json::to_value(agent_create_req("Versioned Worker", "v1 prompt", "claude-sonnet-4-6"))?),
+        Some(serde_json::to_value(agent_create_req(
+            "Versioned Worker",
+            "v1 prompt",
+            "claude-sonnet-4-6",
+        ))?),
     )
     .await?;
     assert_eq!(st, StatusCode::CREATED);
     assert_eq!(etag_str(&hdrs), Some("\"1\""));
     let agent_url = format!("/api/agents/{}", created.id);
 
-    let (st, hdrs, _): (_, _, AgentProfile) = send_json(&daemon, Method::GET, &agent_url, None, None).await?;
+    let (st, hdrs, _): (_, _, AgentProfile) =
+        send_json(&daemon, Method::GET, &agent_url, None, None).await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(etag_str(&hdrs), Some("\"1\""));
 
@@ -308,7 +316,11 @@ async fn agent_and_flow_edit_twice_then_restore_v1_as_v4() -> TestResult {
         Method::PUT,
         &agent_url,
         Some("\"1\""),
-        Some(serde_json::to_value(agent_update_req("Versioned Worker", "v2 prompt", "claude-sonnet-4-6"))?),
+        Some(serde_json::to_value(agent_update_req(
+            "Versioned Worker",
+            "v2 prompt",
+            "claude-sonnet-4-6",
+        ))?),
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
@@ -319,26 +331,57 @@ async fn agent_and_flow_edit_twice_then_restore_v1_as_v4() -> TestResult {
         Method::PUT,
         &agent_url,
         Some("\"2\""),
-        Some(serde_json::to_value(agent_update_req("Versioned Worker", "v2 prompt", "claude-opus-4-6"))?),
+        Some(serde_json::to_value(agent_update_req(
+            "Versioned Worker",
+            "v2 prompt",
+            "claude-opus-4-6",
+        ))?),
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(etag_str(&hdrs), Some("\"3\""));
 
     // Corrupt file in .history is skipped with warning, does not break reads.
-    let hist_dir = data_dir.path().join("agents").join(".history").join(created.id.as_str());
+    let hist_dir = data_dir
+        .path()
+        .join("agents")
+        .join(".history")
+        .join(created.id.as_str());
     std::fs::write(hist_dir.join("99.json"), "{not-valid-json")?;
 
-    let (st, _, versions): (_, _, Vec<EntityVersionSummary>) =
-        send_json(&daemon, Method::GET, &format!("{agent_url}/versions"), None, None).await?;
+    let (st, _, versions): (_, _, Vec<EntityVersionSummary>) = send_json(
+        &daemon,
+        Method::GET,
+        &format!("{agent_url}/versions"),
+        None,
+        None,
+    )
+    .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(versions.iter().map(|v| v.revision).collect::<Vec<_>>(), vec![3, 2, 1]);
+    assert_eq!(
+        versions.iter().map(|v| v.revision).collect::<Vec<_>>(),
+        vec![3, 2, 1]
+    );
     assert_eq!(versions[2].summary, "First kept version.");
-    assert!(versions[1].summary.contains("system prompt"), "{}", versions[1].summary);
-    assert!(versions[0].summary.contains("model"), "{}", versions[0].summary);
+    assert!(
+        versions[1].summary.contains("system prompt"),
+        "{}",
+        versions[1].summary
+    );
+    assert!(
+        versions[0].summary.contains("model"),
+        "{}",
+        versions[0].summary
+    );
 
-    let (st, _, detail_v1): (_, _, EntityVersionDetail) =
-        send_json(&daemon, Method::GET, &format!("{agent_url}/versions/1"), None, None).await?;
+    let (st, _, detail_v1): (_, _, EntityVersionDetail) = send_json(
+        &daemon,
+        Method::GET,
+        &format!("{agent_url}/versions/1"),
+        None,
+        None,
+    )
+    .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(detail_v1.version.revision, 1);
     assert_eq!(detail_v1.definition["system_prompt"], "v1 prompt");
@@ -375,59 +418,128 @@ async fn agent_and_flow_edit_twice_then_restore_v1_as_v4() -> TestResult {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(etag_str(&hdrs), Some("\"4\""));
     match current_agent.runtime {
-        AgentRuntimeConfig::CliHarness { system_prompt, model, .. } => {
+        AgentRuntimeConfig::CliHarness {
+            system_prompt,
+            model,
+            ..
+        } => {
             assert_eq!(system_prompt, "v1 prompt");
             assert_eq!(model, "claude-sonnet-4-6");
         }
         AgentRuntimeConfig::CustomProgram { .. } => return Err("unexpected runtime".into()),
     }
 
-    let (_, _, after_restore): (_, _, Vec<EntityVersionSummary>) =
-        send_json(&daemon, Method::GET, &format!("{agent_url}/versions"), None, None).await?;
-    assert_eq!(after_restore.iter().map(|v| v.revision).collect::<Vec<_>>(), vec![4, 3, 2, 1]);
+    let (_, _, after_restore): (_, _, Vec<EntityVersionSummary>) = send_json(
+        &daemon,
+        Method::GET,
+        &format!("{agent_url}/versions"),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(
+        after_restore.iter().map(|v| v.revision).collect::<Vec<_>>(),
+        vec![4, 3, 2, 1]
+    );
     assert_eq!(after_restore[0].restored_from, Some(1));
 
     // Unknown agent or revision -> 404
-    let (st, _, _) = send(&daemon, Method::GET, "/api/agents/agt_missing/versions", None, None).await?;
+    let (st, _, _) = send(
+        &daemon,
+        Method::GET,
+        "/api/agents/agt_missing/versions",
+        None,
+        None,
+    )
+    .await?;
     assert_eq!(st, StatusCode::NOT_FOUND);
-    let (st, _, _) = send(&daemon, Method::GET, &format!("{agent_url}/versions/77"), None, None).await?;
+    let (st, _, _) = send(
+        &daemon,
+        Method::GET,
+        &format!("{agent_url}/versions/77"),
+        None,
+        None,
+    )
+    .await?;
     assert_eq!(st, StatusCode::NOT_FOUND);
 
     // --- Flow: save v1, edit twice (v2, v3), restore v1 -> v4 ---
     let flow_url = "/api/flows/flw_ver_demo";
     let (st, hdrs, _): (_, _, FlowGraph) = send_json(
-        &daemon, Method::PUT, flow_url, None, Some(serde_json::to_value(sample_flow("flw_ver_demo", "Flow V1", "Plan"))?),
-    ).await?;
+        &daemon,
+        Method::PUT,
+        flow_url,
+        None,
+        Some(serde_json::to_value(sample_flow(
+            "flw_ver_demo",
+            "Flow V1",
+            "Plan",
+        ))?),
+    )
+    .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(etag_str(&hdrs), Some("\"1\""));
 
     let (st, hdrs, _): (_, _, FlowGraph) = send_json(
-        &daemon, Method::PUT, flow_url, Some("\"1\""), Some(serde_json::to_value(sample_flow("flw_ver_demo", "Flow V1", "Design"))?),
-    ).await?;
+        &daemon,
+        Method::PUT,
+        flow_url,
+        Some("\"1\""),
+        Some(serde_json::to_value(sample_flow(
+            "flw_ver_demo",
+            "Flow V1",
+            "Design",
+        ))?),
+    )
+    .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(etag_str(&hdrs), Some("\"2\""));
 
     let (st, hdrs, _): (_, _, FlowGraph) = send_json(
-        &daemon, Method::PUT, flow_url, Some("\"2\""), Some(serde_json::to_value(sample_flow("flw_ver_demo", "Flow V3", "Build"))?),
-    ).await?;
+        &daemon,
+        Method::PUT,
+        flow_url,
+        Some("\"2\""),
+        Some(serde_json::to_value(sample_flow(
+            "flw_ver_demo",
+            "Flow V3",
+            "Build",
+        ))?),
+    )
+    .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(etag_str(&hdrs), Some("\"3\""));
 
     let (st, hdrs, restored_flow): (_, _, EntityVersionDetail) = send_json(
-        &daemon, Method::POST, &format!("{flow_url}/versions/1/restore"), None, None,
-    ).await?;
+        &daemon,
+        Method::POST,
+        &format!("{flow_url}/versions/1/restore"),
+        None,
+        None,
+    )
+    .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(etag_str(&hdrs), Some("\"4\""));
     assert_eq!(restored_flow.version.revision, 4);
     assert_eq!(restored_flow.version.restored_from, Some(1));
 
-    let (_, hdrs, fetched_flow): (_, _, FlowGraph) = send_json(&daemon, Method::GET, flow_url, None, None).await?;
+    let (_, hdrs, fetched_flow): (_, _, FlowGraph) =
+        send_json(&daemon, Method::GET, flow_url, None, None).await?;
     assert_eq!(etag_str(&hdrs), Some("\"4\""));
     assert_eq!(fetched_flow.name, "Flow V1");
 
-    let (_, _, flow_versions): (_, _, Vec<EntityVersionSummary>) =
-        send_json(&daemon, Method::GET, &format!("{flow_url}/versions"), None, None).await?;
-    assert_eq!(flow_versions.iter().map(|v| v.revision).collect::<Vec<_>>(), vec![4, 3, 2, 1]);
+    let (_, _, flow_versions): (_, _, Vec<EntityVersionSummary>) = send_json(
+        &daemon,
+        Method::GET,
+        &format!("{flow_url}/versions"),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(
+        flow_versions.iter().map(|v| v.revision).collect::<Vec<_>>(),
+        vec![4, 3, 2, 1]
+    );
     assert_eq!(flow_versions[3].summary, "First kept version.");
     assert_eq!(flow_versions[0].restored_from, Some(1));
 
@@ -442,69 +554,145 @@ async fn two_writers_if_match_conflict_and_unconditional_put() -> TestResult {
 
     // Agent two-writer conflict
     let (_, _, created): (_, _, AgentProfile) = send_json(
-        &daemon, Method::POST, "/api/agents", None,
-        Some(serde_json::to_value(agent_create_req("Shared Worker", "initial prompt", "claude-sonnet-4-6"))?),
-    ).await?;
+        &daemon,
+        Method::POST,
+        "/api/agents",
+        None,
+        Some(serde_json::to_value(agent_create_req(
+            "Shared Worker",
+            "initial prompt",
+            "claude-sonnet-4-6",
+        ))?),
+    )
+    .await?;
     let agent_url = format!("/api/agents/{}", created.id);
 
     // Writer A saves with If-Match: "1"
     let (st, hdrs, _): (_, _, AgentProfile) = send_json(
-        &daemon, Method::PUT, &agent_url, Some("\"1\""),
-        Some(serde_json::to_value(agent_update_req("Shared Worker", "writer A prompt", "claude-sonnet-4-6"))?),
-    ).await?;
+        &daemon,
+        Method::PUT,
+        &agent_url,
+        Some("\"1\""),
+        Some(serde_json::to_value(agent_update_req(
+            "Shared Worker",
+            "writer A prompt",
+            "claude-sonnet-4-6",
+        ))?),
+    )
+    .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(etag_str(&hdrs), Some("\"2\""));
 
     // Writer B saves with stale If-Match: "1" -> 409 ConcurrencyConflictPayload, nothing written
     let (st, _, conflict): (_, _, ConcurrencyConflictPayload) = send_json(
-        &daemon, Method::PUT, &agent_url, Some("\"1\""),
-        Some(serde_json::to_value(agent_update_req("Shared Worker", "writer B prompt", "claude-sonnet-4-6"))?),
-    ).await?;
+        &daemon,
+        Method::PUT,
+        &agent_url,
+        Some("\"1\""),
+        Some(serde_json::to_value(agent_update_req(
+            "Shared Worker",
+            "writer B prompt",
+            "claude-sonnet-4-6",
+        ))?),
+    )
+    .await?;
     assert_eq!(st, StatusCode::CONFLICT);
     assert_eq!(conflict.current_revision, 2);
-    assert!(conflict.summary.contains("system prompt"), "{}", conflict.summary);
+    assert!(
+        conflict.summary.contains("system prompt"),
+        "{}",
+        conflict.summary
+    );
     assert!(conflict.changes.iter().any(|c| c.field == "system_prompt"));
 
-    let (_, hdrs, still_a): (_, _, AgentProfile) = send_json(&daemon, Method::GET, &agent_url, None, None).await?;
+    let (_, hdrs, still_a): (_, _, AgentProfile) =
+        send_json(&daemon, Method::GET, &agent_url, None, None).await?;
     assert_eq!(etag_str(&hdrs), Some("\"2\""));
     match still_a.runtime {
-        AgentRuntimeConfig::CliHarness { system_prompt, .. } => assert_eq!(system_prompt, "writer A prompt"),
+        AgentRuntimeConfig::CliHarness { system_prompt, .. } => {
+            assert_eq!(system_prompt, "writer A prompt")
+        }
         AgentRuntimeConfig::CustomProgram { .. } => return Err("unexpected runtime".into()),
     }
 
     // PUT without If-Match succeeds
     let (st, hdrs, _): (_, _, AgentProfile) = send_json(
-        &daemon, Method::PUT, &agent_url, None,
-        Some(serde_json::to_value(agent_update_req("Shared Worker", "unconditional prompt", "claude-sonnet-4-6"))?),
-    ).await?;
+        &daemon,
+        Method::PUT,
+        &agent_url,
+        None,
+        Some(serde_json::to_value(agent_update_req(
+            "Shared Worker",
+            "unconditional prompt",
+            "claude-sonnet-4-6",
+        ))?),
+    )
+    .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(etag_str(&hdrs), Some("\"3\""));
 
     // Flow two-writer conflict
     let flow_url = "/api/flows/flw_conflict";
     let (_, _, _): (_, _, FlowGraph) = send_json(
-        &daemon, Method::PUT, flow_url, None,
-        Some(serde_json::to_value(sample_flow("flw_conflict", "Shared Flow", "Draft"))?),
-    ).await?;
+        &daemon,
+        Method::PUT,
+        flow_url,
+        None,
+        Some(serde_json::to_value(sample_flow(
+            "flw_conflict",
+            "Shared Flow",
+            "Draft",
+        ))?),
+    )
+    .await?;
     let (st, hdrs, _): (_, _, FlowGraph) = send_json(
-        &daemon, Method::PUT, flow_url, Some("\"1\""),
-        Some(serde_json::to_value(sample_flow("flw_conflict", "Shared Flow", "Review"))?),
-    ).await?;
+        &daemon,
+        Method::PUT,
+        flow_url,
+        Some("\"1\""),
+        Some(serde_json::to_value(sample_flow(
+            "flw_conflict",
+            "Shared Flow",
+            "Review",
+        ))?),
+    )
+    .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(etag_str(&hdrs), Some("\"2\""));
 
     let (st, _, flow_conflict): (_, _, ConcurrencyConflictPayload) = send_json(
-        &daemon, Method::PUT, flow_url, Some("\"1\""),
-        Some(serde_json::to_value(sample_flow("flw_conflict", "Shared Flow", "Stale"))?),
-    ).await?;
+        &daemon,
+        Method::PUT,
+        flow_url,
+        Some("\"1\""),
+        Some(serde_json::to_value(sample_flow(
+            "flw_conflict",
+            "Shared Flow",
+            "Stale",
+        ))?),
+    )
+    .await?;
     assert_eq!(st, StatusCode::CONFLICT);
     assert_eq!(flow_conflict.current_revision, 2);
-    assert!(flow_conflict.changes.iter().any(|c| c.field == "turns[step_1].title"));
+    assert!(
+        flow_conflict
+            .changes
+            .iter()
+            .any(|c| c.field == "turns[step_1].title")
+    );
 
     let (st, hdrs, _): (_, _, FlowGraph) = send_json(
-        &daemon, Method::PUT, flow_url, None,
-        Some(serde_json::to_value(sample_flow("flw_conflict", "Shared Flow", "Forced"))?),
-    ).await?;
+        &daemon,
+        Method::PUT,
+        flow_url,
+        None,
+        Some(serde_json::to_value(sample_flow(
+            "flw_conflict",
+            "Shared Flow",
+            "Forced",
+        ))?),
+    )
+    .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(etag_str(&hdrs), Some("\"3\""));
 
@@ -513,7 +701,8 @@ async fn two_writers_if_match_conflict_and_unconditional_put() -> TestResult {
 }
 
 #[tokio::test]
-async fn history_caps_at_20_project_agent_uses_workspace_and_no_db_tables_or_scan_leak() -> TestResult {
+async fn history_caps_at_20_project_agent_uses_workspace_and_no_db_tables_or_scan_leak()
+-> TestResult {
     let data_dir = TempDir::new()?;
     let daemon = boot_daemon(data_dir.path()).await?;
 
@@ -521,19 +710,39 @@ async fn history_caps_at_20_project_agent_uses_workspace_and_no_db_tables_or_sca
 
     // 1. Cap at MAX_KEPT_VERSIONS (20) across 25 saves
     let (_, _, created): (_, _, AgentProfile) = send_json(
-        &daemon, Method::POST, "/api/agents", None,
-        Some(serde_json::to_value(agent_create_req("Capped Worker", "prompt 1", "claude-sonnet-4-6"))?),
-    ).await?;
+        &daemon,
+        Method::POST,
+        "/api/agents",
+        None,
+        Some(serde_json::to_value(agent_create_req(
+            "Capped Worker",
+            "prompt 1",
+            "claude-sonnet-4-6",
+        ))?),
+    )
+    .await?;
     let agent_url = format!("/api/agents/{}", created.id);
     for rev in 2..=25u32 {
         let (st, hdrs, _): (_, _, AgentProfile) = send_json(
-            &daemon, Method::PUT, &agent_url, None,
-            Some(serde_json::to_value(agent_update_req("Capped Worker", &format!("prompt {rev}"), "claude-sonnet-4-6"))?),
-        ).await?;
+            &daemon,
+            Method::PUT,
+            &agent_url,
+            None,
+            Some(serde_json::to_value(agent_update_req(
+                "Capped Worker",
+                &format!("prompt {rev}"),
+                "claude-sonnet-4-6",
+            ))?),
+        )
+        .await?;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(etag_str(&hdrs), Some(format!("\"{rev}\"").as_str()));
     }
-    let hist_dir = data_dir.path().join("agents").join(".history").join(created.id.as_str());
+    let hist_dir = data_dir
+        .path()
+        .join("agents")
+        .join(".history")
+        .join(created.id.as_str());
     let disk_files: Vec<String> = std::fs::read_dir(&hist_dir)?
         .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
         .collect();
@@ -542,8 +751,14 @@ async fn history_caps_at_20_project_agent_uses_workspace_and_no_db_tables_or_sca
     assert!(hist_dir.join("6.json").exists());
     assert!(hist_dir.join("25.json").exists());
 
-    let (_, _, versions): (_, _, Vec<EntityVersionSummary>) =
-        send_json(&daemon, Method::GET, &format!("{agent_url}/versions"), None, None).await?;
+    let (_, _, versions): (_, _, Vec<EntityVersionSummary>) = send_json(
+        &daemon,
+        Method::GET,
+        &format!("{agent_url}/versions"),
+        None,
+        None,
+    )
+    .await?;
     assert_eq!(versions.len(), MAX_KEPT_VERSIONS as usize);
     assert_eq!(versions[0].revision, 25);
     assert_eq!(versions[19].revision, 6);
@@ -551,9 +766,17 @@ async fn history_caps_at_20_project_agent_uses_workspace_and_no_db_tables_or_sca
 
     // Pruned client revision falls back to oldest kept (rev 6) for conflict diff
     let (st, _, conflict): (_, _, ConcurrencyConflictPayload) = send_json(
-        &daemon, Method::PUT, &agent_url, Some("\"1\""),
-        Some(serde_json::to_value(agent_update_req("Capped Worker", "stale", "claude-sonnet-4-6"))?),
-    ).await?;
+        &daemon,
+        Method::PUT,
+        &agent_url,
+        Some("\"1\""),
+        Some(serde_json::to_value(agent_update_req(
+            "Capped Worker",
+            "stale",
+            "claude-sonnet-4-6",
+        ))?),
+    )
+    .await?;
     assert_eq!(st, StatusCode::CONFLICT);
     assert_eq!(conflict.current_revision, 25);
     assert!(conflict.changes.iter().any(|c| c.field == "system_prompt"));
@@ -561,29 +784,46 @@ async fn history_caps_at_20_project_agent_uses_workspace_and_no_db_tables_or_sca
     // 2. Project agent history lands in workspace (.prometheon/agents/.history/<id>/), never data_dir
     let ws_dir = TempDir::new()?;
     let (st, _, project): (_, _, Project) = send_json(
-        &daemon, Method::POST, "/api/projects", None,
+        &daemon,
+        Method::POST,
+        "/api/projects",
+        None,
         Some(serde_json::to_value(CreateProjectRequest {
             name: "Ver Project".to_owned(),
             root_path: ws_dir.path().to_path_buf(),
             description: String::new(),
             asset_output_subdir: None,
         })?),
-    ).await?;
+    )
+    .await?;
     assert_eq!(st, StatusCode::CREATED);
 
     let mut proj_req = agent_create_req("Project Worker", "proj v1", "claude-sonnet-4-6");
     proj_req.project_id = Some(project.id.clone());
     let (st, hdrs, proj_agent): (_, _, AgentProfile) = send_json(
-        &daemon, Method::POST, "/api/agents", None, Some(serde_json::to_value(proj_req)?),
-    ).await?;
+        &daemon,
+        Method::POST,
+        "/api/agents",
+        None,
+        Some(serde_json::to_value(proj_req)?),
+    )
+    .await?;
     assert_eq!(st, StatusCode::CREATED);
     assert_eq!(etag_str(&hdrs), Some("\"1\""));
 
     let proj_url = format!("/api/agents/{}", proj_agent.id);
     let (st, hdrs, _): (_, _, AgentProfile) = send_json(
-        &daemon, Method::PUT, &proj_url, Some("\"1\""),
-        Some(serde_json::to_value(agent_update_req("Project Worker", "proj v2", "claude-sonnet-4-6"))?),
-    ).await?;
+        &daemon,
+        Method::PUT,
+        &proj_url,
+        Some("\"1\""),
+        Some(serde_json::to_value(agent_update_req(
+            "Project Worker",
+            "proj v2",
+            "claude-sonnet-4-6",
+        ))?),
+    )
+    .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(etag_str(&hdrs), Some("\"2\""));
 
@@ -592,24 +832,53 @@ async fn history_caps_at_20_project_agent_uses_workspace_and_no_db_tables_or_sca
         .ok_or("missing agent_history_dir")?;
     assert!(ws_hist.join("1.json").exists());
     assert!(ws_hist.join("2.json").exists());
-    assert!(!data_dir.path().join("agents").join(".history").join(proj_agent.id.as_str()).exists());
+    assert!(
+        !data_dir
+            .path()
+            .join("agents")
+            .join(".history")
+            .join(proj_agent.id.as_str())
+            .exists()
+    );
 
     let (st, hdrs, proj_restored): (_, _, EntityVersionDetail) = send_json(
-        &daemon, Method::POST, &format!("{proj_url}/versions/1/restore"), None, None,
-    ).await?;
+        &daemon,
+        Method::POST,
+        &format!("{proj_url}/versions/1/restore"),
+        None,
+        None,
+    )
+    .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(etag_str(&hdrs), Some("\"3\""));
     assert_eq!(proj_restored.version.restored_from, Some(1));
     assert!(ws_hist.join("3.json").exists());
 
     // 3. GET changes no state on an untouched shipped agent
-    let shipped_hist = data_dir.path().join("agents").join(".history").join("agt_cli_claude");
+    let shipped_hist = data_dir
+        .path()
+        .join("agents")
+        .join(".history")
+        .join("agt_cli_claude");
     assert!(!shipped_hist.exists());
-    let (st, hdrs, _): (_, _, AgentProfile) = send_json(&daemon, Method::GET, "/api/agents/agt_cli_claude", None, None).await?;
+    let (st, hdrs, _): (_, _, AgentProfile) = send_json(
+        &daemon,
+        Method::GET,
+        "/api/agents/agt_cli_claude",
+        None,
+        None,
+    )
+    .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(etag_str(&hdrs), Some("\"0\""));
-    let (st, _, empty_vers): (_, _, Vec<EntityVersionSummary>) =
-        send_json(&daemon, Method::GET, "/api/agents/agt_cli_claude/versions", None, None).await?;
+    let (st, _, empty_vers): (_, _, Vec<EntityVersionSummary>) = send_json(
+        &daemon,
+        Method::GET,
+        "/api/agents/agt_cli_claude/versions",
+        None,
+        None,
+    )
+    .await?;
     assert_eq!(st, StatusCode::OK);
     assert!(empty_vers.is_empty());
     assert!(!shipped_hist.exists());
@@ -620,21 +889,40 @@ async fn history_caps_at_20_project_agent_uses_workspace_and_no_db_tables_or_sca
 
     // 5. Definition scans ignore .history (on live list AND across restart reconcile)
     let (_, _, flow_saved): (_, _, FlowGraph) = send_json(
-        &daemon, Method::PUT, "/api/flows/flw_scan_check", None,
-        Some(serde_json::to_value(sample_flow("flw_scan_check", "Scan Flow", "Step"))?),
-    ).await?;
+        &daemon,
+        Method::PUT,
+        "/api/flows/flw_scan_check",
+        None,
+        Some(serde_json::to_value(sample_flow(
+            "flw_scan_check",
+            "Scan Flow",
+            "Step",
+        ))?),
+    )
+    .await?;
     assert_eq!(flow_saved.id, FlowId::new("flw_scan_check"));
-    let (_, _, agents_before): (_, _, Vec<AgentProfile>) = send_json(&daemon, Method::GET, "/api/agents", None, None).await?;
-    let (_, _, flows_before): (_, _, Vec<Value>) = send_json(&daemon, Method::GET, "/api/flows", None, None).await?;
+    let (_, _, agents_before): (_, _, Vec<AgentProfile>) =
+        send_json(&daemon, Method::GET, "/api/agents", None, None).await?;
+    let (_, _, flows_before): (_, _, Vec<Value>) =
+        send_json(&daemon, Method::GET, "/api/flows", None, None).await?;
     daemon.shutdown().await;
 
     let daemon2 = boot_daemon(data_dir.path()).await?;
-    let (_, _, agents_after): (_, _, Vec<AgentProfile>) = send_json(&daemon2, Method::GET, "/api/agents", None, None).await?;
-    let (_, _, flows_after): (_, _, Vec<Value>) = send_json(&daemon2, Method::GET, "/api/flows", None, None).await?;
+    let (_, _, agents_after): (_, _, Vec<AgentProfile>) =
+        send_json(&daemon2, Method::GET, "/api/agents", None, None).await?;
+    let (_, _, flows_after): (_, _, Vec<Value>) =
+        send_json(&daemon2, Method::GET, "/api/flows", None, None).await?;
     assert_eq!(agents_before.len(), agents_after.len());
     assert_eq!(flows_before.len(), flows_after.len());
     // Restart reconcile must not record extra versions
-    let (_, hdrs, _): (_, _, FlowGraph) = send_json(&daemon2, Method::GET, "/api/flows/flw_scan_check", None, None).await?;
+    let (_, hdrs, _): (_, _, FlowGraph) = send_json(
+        &daemon2,
+        Method::GET,
+        "/api/flows/flw_scan_check",
+        None,
+        None,
+    )
+    .await?;
     assert_eq!(etag_str(&hdrs), Some("\"1\""));
     daemon2.shutdown().await;
     Ok(())

@@ -151,8 +151,8 @@ pub(crate) async fn persist_flow_file_first_with_history(
     let history_dir = crate::definition_history::flow_history_dir(data_dir, &graph.id)
         .map_err(map_safe_id_err)?;
     let def_val = serde_json::to_value(&config)?;
-    let stored = crate::definition_history::record_version(&history_dir, def_val, restored_from)
-        .await?;
+    let stored =
+        crate::definition_history::record_version(&history_dir, def_val, restored_from).await?;
     Ok(stored.revision)
 }
 

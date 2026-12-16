@@ -1385,7 +1385,9 @@ async fn update_agent(
                 .db()
                 .update_agent(&updated_profile)
                 .await?
-                .ok_or_else(|| Spec002ApiError::not_found(format!("Agent '{agent_id}' not found")))?;
+                .ok_or_else(|| {
+                    Spec002ApiError::not_found(format!("Agent '{agent_id}' not found"))
+                })?;
             let rev = record_project_agent_version(
                 &root_path,
                 &saved,

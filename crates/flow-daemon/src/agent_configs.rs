@@ -346,12 +346,17 @@ pub(crate) async fn persist_global_agent_config_file_first_with_history(
         }
     };
     let history_dir = crate::definition_history::global_agent_history_dir(data_dir, &saved.id)
-        .map_err(|err| Spec002ApiError::internal(format!("Failed to resolve agent history path: {err}")))?;
-    let def_val = serde_json::to_value(config)
-        .map_err(|err| Spec002ApiError::internal(format!("Failed to encode agent version: {err}")))?;
+        .map_err(|err| {
+            Spec002ApiError::internal(format!("Failed to resolve agent history path: {err}"))
+        })?;
+    let def_val = serde_json::to_value(config).map_err(|err| {
+        Spec002ApiError::internal(format!("Failed to encode agent version: {err}"))
+    })?;
     let stored = crate::definition_history::record_version(&history_dir, def_val, restored_from)
         .await
-        .map_err(|err| Spec002ApiError::internal(format!("Failed to record agent version: {err}")))?;
+        .map_err(|err| {
+            Spec002ApiError::internal(format!("Failed to record agent version: {err}"))
+        })?;
     Ok((saved, stored.revision))
 }
 
@@ -364,9 +369,11 @@ pub(crate) async fn persist_global_agent_config_file_first(
     config: &AgentConfigFile,
     is_update: bool,
 ) -> Result<AgentProfile, Spec002ApiError> {
-    persist_global_agent_config_file_first_with_history(db, data_dir, profile, config, is_update, None)
-        .await
-        .map(|(saved, _)| saved)
+    persist_global_agent_config_file_first_with_history(
+        db, data_dir, profile, config, is_update, None,
+    )
+    .await
+    .map(|(saved, _)| saved)
 }
 
 pub(crate) async fn persist_global_agent_profile_with_history(

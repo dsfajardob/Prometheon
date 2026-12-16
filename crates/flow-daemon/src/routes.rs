@@ -38,9 +38,7 @@ use crate::{
     agent_configs::harness_templates_router,
     avatar::avatar_router,
     db::DaemonDb,
-    definition_history::{
-        check_flow_if_match, etag_header, flow_current_revision, history_router,
-    },
+    definition_history::{check_flow_if_match, etag_header, flow_current_revision, history_router},
     error::DaemonError,
     event_store::{WorkspaceEventStore, event_matches_filter},
     flow_configs::{
@@ -645,7 +643,8 @@ async fn put_flow(
     validate_flow_for_write(&graph)?;
     graph = flow_engine::authored_graph(graph);
 
-    let rev = persist_flow_file_first_with_history(&state.db, &state.data_dir, &graph, None).await?;
+    let rev =
+        persist_flow_file_first_with_history(&state.db, &state.data_dir, &graph, None).await?;
     Ok((etag_header(rev), Json(graph)).into_response())
 }
 

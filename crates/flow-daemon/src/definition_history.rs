@@ -81,8 +81,14 @@ pub(crate) fn etag_header(revision: u32) -> HeaderMap {
 
 fn parse_if_match(raw: &str) -> Option<u32> {
     let s = raw.trim();
-    let s = s.strip_prefix("W/").or_else(|| s.strip_prefix("w/")).unwrap_or(s);
-    let s = s.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(s);
+    let s = s
+        .strip_prefix("W/")
+        .or_else(|| s.strip_prefix("w/"))
+        .unwrap_or(s);
+    let s = s
+        .strip_prefix('"')
+        .and_then(|v| v.strip_suffix('"'))
+        .unwrap_or(s);
     s.parse::<u32>().ok()
 }
 
@@ -93,12 +99,19 @@ fn summarize_diff(kind: VersionedEntityKind, entries: &[VersionDiffEntry]) -> St
     }
 }
 
-fn summary_at(kind: VersionedEntityKind, asc: &[StoredVersionFile], idx: usize) -> EntityVersionSummary {
+fn summary_at(
+    kind: VersionedEntityKind,
+    asc: &[StoredVersionFile],
+    idx: usize,
+) -> EntityVersionSummary {
     let item = &asc[idx];
     let summary = if idx == 0 {
         FIRST_KEPT_SUMMARY.to_owned()
     } else {
-        summarize_diff(kind, &diff_definitions(&asc[idx - 1].definition, &item.definition))
+        summarize_diff(
+            kind,
+            &diff_definitions(&asc[idx - 1].definition, &item.definition),
+        )
     };
     EntityVersionSummary {
         revision: item.revision,
@@ -108,9 +121,17 @@ fn summary_at(kind: VersionedEntityKind, asc: &[StoredVersionFile], idx: usize) 
     }
 }
 
-fn build_conflict(kind: VersionedEntityKind, client_rev: Option<u32>, asc: &[StoredVersionFile]) -> ConcurrencyConflictPayload {
+fn build_conflict(
+    kind: VersionedEntityKind,
+    client_rev: Option<u32>,
+    asc: &[StoredVersionFile],
+) -> ConcurrencyConflictPayload {
     let Some(current) = asc.last() else {
-        return ConcurrencyConflictPayload { current_revision: 0, summary: "No changes.".to_owned(), changes: Vec::new() };
+        return ConcurrencyConflictPayload {
+            current_revision: 0,
+            summary: "No changes.".to_owned(),
+            changes: Vec::new(),
+        };
     };
     let base = client_rev
         .and_then(|rev| asc.iter().find(|v| v.revision == rev))
@@ -126,15 +147,29 @@ fn build_conflict(kind: VersionedEntityKind, client_rev: Option<u32>, asc: &[Sto
 
 // ─── PATHS & FILE STORE ─────────────────────────────────────────────────────
 
-pub(crate) fn global_agent_history_dir(data_dir: &Path, agent_id: &AgentId) -> std::io::Result<PathBuf> {
-    Ok(data_dir.join("agents").join(HISTORY_DIR).join(validate_safe_agent_id(agent_id)?))
+pub(crate) fn global_agent_history_dir(
+    data_dir: &Path,
+    agent_id: &AgentId,
+) -> std::io::Result<PathBuf> {
+    Ok(data_dir
+        .join("agents")
+        .join(HISTORY_DIR)
+        .join(validate_safe_agent_id(agent_id)?))
 }
 
-pub(crate) fn project_agent_history_dir(workspace_root: &Path, agent_id: &AgentId) -> std::io::Result<PathBuf> {
+pub(crate) fn project_agent_history_dir(
+    workspace_root: &Path,
+    agent_id: &AgentId,
+) -> std::io::Result<PathBuf> {
     let _ = validate_safe_agent_id(agent_id)?;
-    WorkspacePaths::of(workspace_root).agent_history_dir(agent_id).ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("Invalid agent id '{agent_id}' for history path"))
-    })
+    WorkspacePaths::of(workspace_root)
+        .agent_history_dir(agent_id)
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("Invalid agent id '{agent_id}' for history path"),
+            )
+        })
 }
 
 pub(crate) fn agent_history_dir_for(
@@ -149,7 +184,10 @@ pub(crate) fn agent_history_dir_for(
 }
 
 pub(crate) fn flow_history_dir(data_dir: &Path, flow_id: &FlowId) -> std::io::Result<PathBuf> {
-    Ok(data_dir.join("flows").join(HISTORY_DIR).join(validate_safe_flow_id(flow_id)?))
+    Ok(data_dir
+        .join("flows")
+        .join(HISTORY_DIR)
+        .join(validate_safe_flow_id(flow_id)?))
 }
 
 pub(crate) fn read_versions_ascending(dir: &Path) -> Vec<StoredVersionFile> {
@@ -176,7 +214,9 @@ pub(crate) fn read_versions_ascending(dir: &Path) -> Vec<StoredVersionFile> {
             .filter(|v| v.revision == file_rev)
         {
             Some(ver) => versions.push(ver),
-            None => tracing::warn!(path = %path.display(), "skipping unreadable version history file"),
+            None => {
+                tracing::warn!(path = %path.display(), "skipping unreadable version history file")
+            }
         }
     }
     versions.sort_by_key(|v| v.revision);
@@ -185,12 +225,16 @@ pub(crate) fn read_versions_ascending(dir: &Path) -> Vec<StoredVersionFile> {
 
 #[must_use]
 pub(crate) fn current_revision(dir: &Path) -> u32 {
-    read_versions_ascending(dir).last().map_or(0, |v| v.revision)
+    read_versions_ascending(dir)
+        .last()
+        .map_or(0, |v| v.revision)
 }
 
 #[must_use]
 pub(crate) fn flow_current_revision(data_dir: &Path, flow_id: &FlowId) -> u32 {
-    flow_history_dir(data_dir, flow_id).map(|dir| current_revision(&dir)).unwrap_or(0)
+    flow_history_dir(data_dir, flow_id)
+        .map(|dir| current_revision(&dir))
+        .unwrap_or(0)
 }
 
 pub(crate) async fn record_version(
@@ -200,10 +244,19 @@ pub(crate) async fn record_version(
 ) -> std::io::Result<StoredVersionFile> {
     let existing = read_versions_ascending(dir);
     let next_rev = existing.last().map_or(0, |v| v.revision).saturating_add(1);
-    let stored = StoredVersionFile { revision: next_rev, saved_at_utc_ms: now_utc_ms(), restored_from, definition };
+    let stored = StoredVersionFile {
+        revision: next_rev,
+        saved_at_utc_ms: now_utc_ms(),
+        restored_from,
+        definition,
+    };
     let pretty = serde_json::to_string_pretty(&stored)
         .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
-    atomic_write_file(&dir.join(format!("{next_rev}.json")), &format!("{pretty}\n")).await?;
+    atomic_write_file(
+        &dir.join(format!("{next_rev}.json")),
+        &format!("{pretty}\n"),
+    )
+    .await?;
 
     let excess = (existing.len() + 1).saturating_sub(MAX_KEPT_VERSIONS as usize);
     for old in existing.iter().take(excess) {
@@ -224,16 +277,33 @@ pub(crate) fn check_if_match_response(
     dir: &Path,
     kind: VersionedEntityKind,
 ) -> Option<Response> {
-    let client_rev = headers.get(header::IF_MATCH)?.to_str().ok().and_then(parse_if_match);
+    let client_rev = headers
+        .get(header::IF_MATCH)?
+        .to_str()
+        .ok()
+        .and_then(parse_if_match);
     let asc = read_versions_ascending(dir);
     let current_rev = asc.last().map_or(0, |v| v.revision);
-    (client_rev != Some(current_rev))
-        .then(|| (StatusCode::CONFLICT, Json(build_conflict(kind, client_rev, &asc))).into_response())
+    (client_rev != Some(current_rev)).then(|| {
+        (
+            StatusCode::CONFLICT,
+            Json(build_conflict(kind, client_rev, &asc)),
+        )
+            .into_response()
+    })
 }
 
-pub(crate) fn check_flow_if_match(headers: &HeaderMap, data_dir: &Path, flow_id: &FlowId) -> Result<Option<Response>, DaemonError> {
+pub(crate) fn check_flow_if_match(
+    headers: &HeaderMap,
+    data_dir: &Path,
+    flow_id: &FlowId,
+) -> Result<Option<Response>, DaemonError> {
     let dir = flow_history_dir(data_dir, flow_id).map_err(map_path_err)?;
-    Ok(check_if_match_response(headers, &dir, VersionedEntityKind::Flow))
+    Ok(check_if_match_response(
+        headers,
+        &dir,
+        VersionedEntityKind::Flow,
+    ))
 }
 
 pub(crate) async fn record_project_agent_version(
@@ -242,7 +312,8 @@ pub(crate) async fn record_project_agent_version(
     registry: &dyn HarnessRegistry,
     restored_from: Option<u32>,
 ) -> Result<u32, Spec002ApiError> {
-    let dir = project_agent_history_dir(workspace_root, &profile.id).map_err(|e| Spec002ApiError::internal(e.to_string()))?;
+    let dir = project_agent_history_dir(workspace_root, &profile.id)
+        .map_err(|e| Spec002ApiError::internal(e.to_string()))?;
     let def_val = match export_agent_config_file(profile, registry) {
         Some(cfg) => serde_json::to_value(&cfg),
         None => serde_json::to_value(profile),
@@ -259,30 +330,95 @@ pub(crate) async fn record_project_agent_version(
 /// The sub-router of the history and recovery routes (nested under `/api`).
 pub fn history_router() -> Router<AppState> {
     Router::new()
-        .route("/agents/{id}/versions", get(|State(s): State<AppState>, AxumPath(id): AxumPath<String>| async move { list_versions_for(&s, VersionedEntityKind::Agent, id).await }))
-        .route("/agents/{id}/versions/diff", get(|State(s): State<AppState>, AxumPath(id): AxumPath<String>, Query(q): Query<VersionDiffQuery>| async move { diff_versions_for(&s, VersionedEntityKind::Agent, id, q).await }))
-        .route("/agents/{id}/versions/{revision}", get(|State(s): State<AppState>, AxumPath((id, r)): AxumPath<(String, u32)>| async move { get_version_for(&s, VersionedEntityKind::Agent, id, r).await }))
-        .route("/agents/{id}/versions/{revision}/restore", post(restore_agent_version))
-        .route("/flows/{id}/versions", get(|State(s): State<AppState>, AxumPath(id): AxumPath<String>| async move { list_versions_for(&s, VersionedEntityKind::Flow, id).await }))
-        .route("/flows/{id}/versions/diff", get(|State(s): State<AppState>, AxumPath(id): AxumPath<String>, Query(q): Query<VersionDiffQuery>| async move { diff_versions_for(&s, VersionedEntityKind::Flow, id, q).await }))
-        .route("/flows/{id}/versions/{revision}", get(|State(s): State<AppState>, AxumPath((id, r)): AxumPath<(String, u32)>| async move { get_version_for(&s, VersionedEntityKind::Flow, id, r).await }))
-        .route("/flows/{id}/versions/{revision}/restore", post(restore_flow_version))
+        .route(
+            "/agents/{id}/versions",
+            get(
+                |State(s): State<AppState>, AxumPath(id): AxumPath<String>| async move {
+                    list_versions_for(&s, VersionedEntityKind::Agent, id).await
+                },
+            ),
+        )
+        .route(
+            "/agents/{id}/versions/diff",
+            get(
+                |State(s): State<AppState>,
+                 AxumPath(id): AxumPath<String>,
+                 Query(q): Query<VersionDiffQuery>| async move {
+                    diff_versions_for(&s, VersionedEntityKind::Agent, id, q).await
+                },
+            ),
+        )
+        .route(
+            "/agents/{id}/versions/{revision}",
+            get(
+                |State(s): State<AppState>, AxumPath((id, r)): AxumPath<(String, u32)>| async move {
+                    get_version_for(&s, VersionedEntityKind::Agent, id, r).await
+                },
+            ),
+        )
+        .route(
+            "/agents/{id}/versions/{revision}/restore",
+            post(restore_agent_version),
+        )
+        .route(
+            "/flows/{id}/versions",
+            get(
+                |State(s): State<AppState>, AxumPath(id): AxumPath<String>| async move {
+                    list_versions_for(&s, VersionedEntityKind::Flow, id).await
+                },
+            ),
+        )
+        .route(
+            "/flows/{id}/versions/diff",
+            get(
+                |State(s): State<AppState>,
+                 AxumPath(id): AxumPath<String>,
+                 Query(q): Query<VersionDiffQuery>| async move {
+                    diff_versions_for(&s, VersionedEntityKind::Flow, id, q).await
+                },
+            ),
+        )
+        .route(
+            "/flows/{id}/versions/{revision}",
+            get(
+                |State(s): State<AppState>, AxumPath((id, r)): AxumPath<(String, u32)>| async move {
+                    get_version_for(&s, VersionedEntityKind::Flow, id, r).await
+                },
+            ),
+        )
+        .route(
+            "/flows/{id}/versions/{revision}/restore",
+            post(restore_flow_version),
+        )
 }
 
 fn map_path_err(err: std::io::Error) -> DaemonError {
-    if err.kind() == std::io::ErrorKind::InvalidInput { DaemonError::BadRequest(err.to_string()) } else { DaemonError::Io(err) }
+    if err.kind() == std::io::ErrorKind::InvalidInput {
+        DaemonError::BadRequest(err.to_string())
+    } else {
+        DaemonError::Io(err)
+    }
 }
 
-async fn resolve_history_readonly(state: &AppState, kind: VersionedEntityKind, id: String) -> Result<PathBuf, DaemonError> {
+async fn resolve_history_readonly(
+    state: &AppState,
+    kind: VersionedEntityKind,
+    id: String,
+) -> Result<PathBuf, DaemonError> {
     match kind {
         VersionedEntityKind::Agent => {
             let agent_id = AgentId::new(id);
             let _ = validate_safe_agent_id(&agent_id).map_err(map_path_err)?;
-            let found = find_agent_location(state, &agent_id, false).await.map_err(|e| DaemonError::Internal(e.0.detail))?;
+            let found = find_agent_location(state, &agent_id, false)
+                .await
+                .map_err(|e| DaemonError::Internal(e.0.detail))?;
             let WorkspaceSearch::Found((entry_opt, _)) = found else {
-                return Err(DaemonError::NotFound(format!("Agent '{agent_id}' not found")));
+                return Err(DaemonError::NotFound(format!(
+                    "Agent '{agent_id}' not found"
+                )));
             };
-            agent_history_dir_for(&state.data_dir, entry_opt.as_ref(), &agent_id).map_err(map_path_err)
+            agent_history_dir_for(&state.data_dir, entry_opt.as_ref(), &agent_id)
+                .map_err(map_path_err)
         }
         VersionedEntityKind::Flow => {
             let flow_id = FlowId::new(id);
@@ -295,29 +431,67 @@ async fn resolve_history_readonly(state: &AppState, kind: VersionedEntityKind, i
     }
 }
 
-fn get_version_detail(kind: VersionedEntityKind, dir: &Path, revision: u32) -> Option<EntityVersionDetail> {
+fn get_version_detail(
+    kind: VersionedEntityKind,
+    dir: &Path,
+    revision: u32,
+) -> Option<EntityVersionDetail> {
     let asc = read_versions_ascending(dir);
     let idx = asc.iter().position(|v| v.revision == revision)?;
-    Some(EntityVersionDetail { version: summary_at(kind, &asc, idx), definition: asc[idx].definition.clone() })
+    Some(EntityVersionDetail {
+        version: summary_at(kind, &asc, idx),
+        definition: asc[idx].definition.clone(),
+    })
 }
 
-async fn list_versions_for(state: &AppState, kind: VersionedEntityKind, id: String) -> Result<Json<Vec<EntityVersionSummary>>, DaemonError> {
+async fn list_versions_for(
+    state: &AppState,
+    kind: VersionedEntityKind,
+    id: String,
+) -> Result<Json<Vec<EntityVersionSummary>>, DaemonError> {
     let dir = resolve_history_readonly(state, kind, id).await?;
     let asc = read_versions_ascending(&dir);
-    Ok(Json((0..asc.len()).rev().map(|i| summary_at(kind, &asc, i)).collect()))
+    Ok(Json(
+        (0..asc.len())
+            .rev()
+            .map(|i| summary_at(kind, &asc, i))
+            .collect(),
+    ))
 }
 
-async fn get_version_for(state: &AppState, kind: VersionedEntityKind, id: String, rev: u32) -> Result<Json<EntityVersionDetail>, DaemonError> {
+async fn get_version_for(
+    state: &AppState,
+    kind: VersionedEntityKind,
+    id: String,
+    rev: u32,
+) -> Result<Json<EntityVersionDetail>, DaemonError> {
     let dir = resolve_history_readonly(state, kind, id).await?;
-    get_version_detail(kind, &dir, rev).map(Json).ok_or_else(|| DaemonError::NotFound(format!("version {rev} not found")))
+    get_version_detail(kind, &dir, rev)
+        .map(Json)
+        .ok_or_else(|| DaemonError::NotFound(format!("version {rev} not found")))
 }
 
-async fn diff_versions_for(state: &AppState, kind: VersionedEntityKind, id: String, q: VersionDiffQuery) -> Result<Json<VersionDiffResponse>, DaemonError> {
+async fn diff_versions_for(
+    state: &AppState,
+    kind: VersionedEntityKind,
+    id: String,
+    q: VersionDiffQuery,
+) -> Result<Json<VersionDiffResponse>, DaemonError> {
     let dir = resolve_history_readonly(state, kind, id).await?;
     let asc = read_versions_ascending(&dir);
-    let from_v = asc.iter().find(|v| v.revision == q.from).ok_or_else(|| DaemonError::NotFound(format!("version {} not found", q.from)))?;
-    let to_v = asc.iter().find(|v| v.revision == q.to).ok_or_else(|| DaemonError::NotFound(format!("version {} not found", q.to)))?;
-    Ok(Json(VersionDiffResponse { from: q.from, to: q.to, entries: diff_definitions(&from_v.definition, &to_v.definition) }))
+    let from_v = asc
+        .iter()
+        .find(|v| v.revision == q.from)
+        .ok_or_else(|| DaemonError::NotFound(format!("version {} not found", q.from)))?;
+    let to_v = asc
+        .iter()
+        .find(|v| v.revision == q.to)
+        .ok_or_else(|| DaemonError::NotFound(format!("version {} not found", q.to)))?;
+    Ok(Json(VersionDiffResponse {
+        from: q.from,
+        to: q.to,
+        entries: diff_definitions(&from_v.definition, &to_v.definition),
+    }))
 }
 
 async fn restore_agent_version(
@@ -325,25 +499,34 @@ async fn restore_agent_version(
     AxumPath((id, revision)): AxumPath<(String, u32)>,
 ) -> Result<(HeaderMap, Json<EntityVersionDetail>), Spec002ApiError> {
     let agent_id = AgentId::new(id);
-    let _ = validate_safe_agent_id(&agent_id).map_err(|e| Spec002ApiError::bad_request(e.to_string()))?;
+    let _ = validate_safe_agent_id(&agent_id)
+        .map_err(|e| Spec002ApiError::bad_request(e.to_string()))?;
     let (entry_opt, existing) = find_agent_location(&state, &agent_id, true)
         .await?
         .into_write_result(format!("Agent '{agent_id}' not found"))?;
     let dir = agent_history_dir_for(&state.data_dir, entry_opt.as_ref(), &existing.id)
         .map_err(|e| Spec002ApiError::internal(e.to_string()))?;
     let asc = read_versions_ascending(&dir);
-    let target = asc.iter().find(|v| v.revision == revision).ok_or_else(|| Spec002ApiError::not_found(format!("Version {revision} not found")))?;
+    let target = asc
+        .iter()
+        .find(|v| v.revision == revision)
+        .ok_or_else(|| Spec002ApiError::not_found(format!("Version {revision} not found")))?;
     ensure_no_secret(&target.definition)?;
 
     let now = now_utc_ms().max(existing.created_at_utc_ms.saturating_add(1));
-    let mut restored = if let Ok(mut cfg) = serde_json::from_value::<AgentConfigFile>(target.definition.clone()) {
-        cfg.agent_id = existing.id.clone();
-        agent_profile_from_config_file(&cfg, state.harness_registry.as_ref(), now)
-            .map_err(|msg| Spec002ApiError::unprocessable(msg, Vec::new()))?
-    } else {
-        serde_json::from_value::<AgentProfile>(target.definition.clone())
-            .map_err(|err| Spec002ApiError::unprocessable(format!("Invalid stored agent definition: {err}"), Vec::new()))?
-    };
+    let mut restored =
+        if let Ok(mut cfg) = serde_json::from_value::<AgentConfigFile>(target.definition.clone()) {
+            cfg.agent_id = existing.id.clone();
+            agent_profile_from_config_file(&cfg, state.harness_registry.as_ref(), now)
+                .map_err(|msg| Spec002ApiError::unprocessable(msg, Vec::new()))?
+        } else {
+            serde_json::from_value::<AgentProfile>(target.definition.clone()).map_err(|err| {
+                Spec002ApiError::unprocessable(
+                    format!("Invalid stored agent definition: {err}"),
+                    Vec::new(),
+                )
+            })?
+        };
     restored.id = existing.id.clone();
     restored.project_id = existing.project_id.clone();
     restored.avatar_cas_hash = existing.avatar_cas_hash.clone();
@@ -355,9 +538,23 @@ async fn restore_agent_version(
         next.quota_windows = prev.quota_windows.clone();
     }
 
-    let harnesses = build_harness_overviews(state.harness_registry.descriptors(), state.detection_cache.get().await);
-    let mut errors = validate_agent_profile_fields(&restored.name, &restored.role, &restored.runtime, &restored.output_contract, &harnesses);
-    append_agent_security_errors(&restored, &restored.runtime, restored.ui_meta.as_ref(), &mut errors);
+    let harnesses = build_harness_overviews(
+        state.harness_registry.descriptors(),
+        state.detection_cache.get().await,
+    );
+    let mut errors = validate_agent_profile_fields(
+        &restored.name,
+        &restored.role,
+        &restored.runtime,
+        &restored.output_contract,
+        &harnesses,
+    );
+    append_agent_security_errors(
+        &restored,
+        &restored.runtime,
+        restored.ui_meta.as_ref(),
+        &mut errors,
+    );
     if !errors.is_empty() {
         return Err(agent_validation_error(errors));
     }
@@ -366,10 +563,29 @@ async fn restore_agent_version(
     let new_rev = match entry_opt {
         Some(entry) => {
             let store = open_project_store_for_write(&state, &entry.root_path).await?;
-            let saved = store.db().update_agent(&restored).await?.ok_or_else(|| Spec002ApiError::not_found(format!("Agent '{agent_id}' not found")))?;
-            record_project_agent_version(&entry.root_path, &saved, state.harness_registry.as_ref(), Some(revision)).await?
+            let saved = store.db().update_agent(&restored).await?.ok_or_else(|| {
+                Spec002ApiError::not_found(format!("Agent '{agent_id}' not found"))
+            })?;
+            record_project_agent_version(
+                &entry.root_path,
+                &saved,
+                state.harness_registry.as_ref(),
+                Some(revision),
+            )
+            .await?
         }
-        None => persist_global_agent_profile_with_history(&state.db, &state.data_dir, &restored, state.harness_registry.as_ref(), true, Some(revision)).await?.1,
+        None => {
+            persist_global_agent_profile_with_history(
+                &state.db,
+                &state.data_dir,
+                &restored,
+                state.harness_registry.as_ref(),
+                true,
+                Some(revision),
+            )
+            .await?
+            .1
+        }
     };
     let detail = get_version_detail(VersionedEntityKind::Agent, &dir, new_rev)
         .ok_or_else(|| Spec002ApiError::internal("Restored version missing after write"))?;
@@ -386,9 +602,14 @@ async fn restore_flow_version(
         return Err(DaemonError::NotFound(format!("flow '{flow_id}' not found")));
     }
     let asc = read_versions_ascending(&dir);
-    let target = asc.iter().find(|v| v.revision == revision).ok_or_else(|| DaemonError::NotFound(format!("version {revision} not found")))?;
+    let target = asc
+        .iter()
+        .find(|v| v.revision == revision)
+        .ok_or_else(|| DaemonError::NotFound(format!("version {revision} not found")))?;
     let graph = compile_restored_flow_config(&flow_id, target.definition.clone())?;
-    let new_rev = persist_flow_file_first_with_history(&state.db, &state.data_dir, &graph, Some(revision)).await?;
+    let new_rev =
+        persist_flow_file_first_with_history(&state.db, &state.data_dir, &graph, Some(revision))
+            .await?;
     let detail = get_version_detail(VersionedEntityKind::Flow, &dir, new_rev)
         .ok_or_else(|| DaemonError::Internal("Restored version missing after write".to_owned()))?;
     Ok((etag_header(new_rev), Json(detail)))
