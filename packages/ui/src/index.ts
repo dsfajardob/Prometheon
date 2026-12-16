@@ -1,3 +1,6 @@
+export { AgentFigureArt, serializeAgentFigureSvg } from './AgentFigureArt';
+export type { AgentFigureArtProps } from './AgentFigureArt';
+
 export { Badge } from './Badge';
 export type { BadgeProps, BadgeTone, BadgeVariant } from './Badge';
 
