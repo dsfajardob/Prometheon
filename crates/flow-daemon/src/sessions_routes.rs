@@ -6,7 +6,7 @@
 )]
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -18,13 +18,14 @@ use axum::{
     routing::{get, patch, post},
 };
 use flow_contracts::{
-    AgentProfile, AttentionItem, BoardColumn, CardId, CommitAuthorMode, CreateSessionCardRequest,
-    CreateSessionRequest, CreateSessionTurnInput, DeliveryPolicy, FieldValidationError, FlowGraph,
-    FlowId, NodeKind, OutputContract, OutputKind, ProjectId, Session, SessionCard, SessionId,
-    SessionTemplateConfigFile, SessionTemplateDocument, SyncTurnCardsRequest, TurnId,
-    TurnOutputRecord, TurnStatus, UpdateSessionCardRequest, UpdateSessionRequest,
-    UpdateSessionTurnRequest, generate_prefixed_ulid, now_utc_ms,
+    AgentId, AgentProfile, AttentionItem, BoardColumn, CardId, CommitAuthorMode,
+    CreateSessionCardRequest, CreateSessionRequest, CreateSessionTurnInput, DeliveryPolicy,
+    FieldValidationError, FlowGraph, FlowId, NodeId, NodeKind, OutputContract, OutputKind,
+    ProjectId, Session, SessionCard, SessionId, SessionTemplateConfigFile, SessionTemplateDocument,
+    SyncTurnCardsRequest, TurnId, TurnOutputRecord, TurnStatus, UpdateSessionCardRequest,
+    UpdateSessionRequest, UpdateSessionTurnRequest, generate_prefixed_ulid, now_utc_ms,
 };
+use flow_engine::{flow_outputs_code, validate_folderless_session};
 use serde::Deserialize;
 use tokio::io::AsyncWriteExt;
 
@@ -35,7 +36,7 @@ use crate::{
         scan_json_defs,
     },
     error::Spec002ApiError,
-    flow_configs::list_flow_template_graphs,
+    flow_configs::{list_flow_template_graphs, read_disabled_nodes_for_flow},
     projects_db::WorkspaceListEntry,
     projects_routes::{list_agents_for_scope, open_project_store_for_write},
     routes::AppState,
@@ -243,6 +244,46 @@ async fn create_session(
     };
     let store = open_project_store_for_write(&state, &entry.root_path).await?;
     let project_name = entry.name;
+
+    let workspace_record = store.db().get_workspace_project().await?;
+    let has_scoped_folders = workspace_record
+        .as_ref()
+        .is_none_or(|record| !record.linked_folders.is_empty());
+
+    if let Some(ref flow_id) = req.flow_id
+        && let Some(flow_graph) = resolve_flow_graph_for_lookup(&state, flow_id).await
+    {
+        let mut agents_by_id: BTreeMap<AgentId, AgentProfile> = preconfigured_agent_profiles()
+            .into_iter()
+            .map(|agent| (agent.id.clone(), agent))
+            .collect();
+        for agent in list_agents_for_scope(&state, Some(&project_id)).await? {
+            agents_by_id.insert(agent.id.clone(), agent);
+        }
+        let mut disabled_nodes: BTreeSet<NodeId> =
+            req.disabled_node_ids.iter().flatten().cloned().collect();
+        if let Some(project_disabled) = workspace_record
+            .as_ref()
+            .and_then(|record| record.settings.as_ref())
+            .and_then(|settings| settings.disabled_node_ids.as_ref())
+        {
+            disabled_nodes.extend(project_disabled.iter().cloned());
+        }
+        disabled_nodes
+            .extend(read_disabled_nodes_for_flow(&store.paths().settings_file, flow_id).await);
+
+        let flow_returns_code = flow_outputs_code(&flow_graph, &agents_by_id, &disabled_nodes);
+        if let Err(message) = validate_folderless_session(has_scoped_folders, flow_returns_code) {
+            return Err(Spec002ApiError::unprocessable(
+                message.clone(),
+                vec![FieldValidationError {
+                    field: "flow_id".to_owned(),
+                    code: "folder_required_for_code_flow".to_owned(),
+                    message,
+                }],
+            ));
+        }
+    }
 
     let agents_map = load_agents_by_name_lower(&state, Some(&project_id)).await?;
     let session_id = SessionId::generate();

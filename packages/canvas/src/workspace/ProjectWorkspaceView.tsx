@@ -2,11 +2,16 @@ import { useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
   AgentProfile,
+  FlowGraph,
   HarnessOverview,
   Project,
   ProjectFlowView,
   ProjectSpecDetail,
   ProjectSpecSummary,
+  Session,
+  SessionId,
+  SessionViewTab,
+  UpdateProjectRequest,
 } from '@prometheon/contracts';
 import { PROJECT_WORKSPACE_TABS } from '@prometheon/domain';
 import type {
@@ -14,6 +19,7 @@ import type {
   LibraryApiClient,
   OverridesApiClient,
   ProjectWorkspaceTab,
+  Spec003ApiClient,
 } from '@prometheon/domain';
 import { Button } from '@prometheon/ui';
 import {
@@ -24,6 +30,8 @@ import {
   FolderGit2,
   GitBranch,
   HardDrive,
+  MessageSquare,
+  Settings,
   Sparkles,
   Workflow,
 } from 'lucide-react';
@@ -37,6 +45,8 @@ import type { FoldersTabProps } from './FoldersTab';
 import { InstructionTab } from './InstructionTab';
 import type { InstructionTabProps } from './InstructionTab';
 import { ProjectAgentsOverridesView } from './ProjectAgentsOverridesView';
+import { ProjectSessionsTab } from './ProjectSessionsTab';
+import { ProjectSettingsTab } from './ProjectSettingsTab';
 import { SpecsTab } from './SpecsTab';
 import type { SpecsTabProps } from './SpecsTab';
 import { getPrimaryFolder } from './shared';
@@ -77,11 +87,21 @@ export interface ProjectWorkspaceViewProps {
   readonly onCopySpecToProject: SpecsTabProps['onCopyToProject'];
   readonly onSaveInstruction: InstructionTabProps['onSaveInstruction'];
   readonly onUpdateFolders: FoldersTabProps['onUpdateFolders'];
+  readonly onUpdateProject?:
+    | ((req: UpdateProjectRequest) => Promise<Project | null | void>)
+    | undefined;
+  readonly sessions?: readonly Session[] | undefined;
+  readonly flows?: readonly FlowGraph[] | undefined;
+  readonly onOpenSession?:
+    | ((sessionId: SessionId, tab?: SessionViewTab) => void)
+    | undefined;
+  readonly onOpenNewSessionModal?: (() => void) | undefined;
   readonly onBrowseDirectory?: FoldersTabProps['onBrowseDirectory'];
   readonly onCheckDirectory?: FoldersTabProps['onCheckDirectory'];
   readonly onCreateDirectory?: FoldersTabProps['onCreateDirectory'];
   readonly onOpenLibrary?: (() => void) | undefined;
   readonly apiClient?: FlowsTabProps['apiClient'];
+  readonly spec003Client?: Spec003ApiClient | undefined;
   readonly harnessClient?: HarnessConfigApiClient | undefined;
   readonly libraryClient?: LibraryApiClient | undefined;
   readonly overridesClient?: OverridesApiClient | undefined;
@@ -94,6 +114,13 @@ interface WorkspaceTabMeta {
 
 function getWorkspaceTabMeta(tab: ProjectWorkspaceTab): WorkspaceTabMeta {
   switch (tab) {
+    case 'sessions':
+      return {
+        label: 'Sessions',
+        icon: (
+          <MessageSquare className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        ),
+      };
     case 'flows':
       return {
         label: 'Flows',
@@ -120,6 +147,11 @@ function getWorkspaceTabMeta(tab: ProjectWorkspaceTab): WorkspaceTabMeta {
         icon: (
           <FolderGit2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
         ),
+      };
+    case 'settings':
+      return {
+        label: 'Settings',
+        icon: <Settings className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
       };
     default:
       return tab satisfies never;
@@ -165,11 +197,17 @@ export function ProjectWorkspaceView(
     onCopySpecToProject,
     onSaveInstruction,
     onUpdateFolders,
+    onUpdateProject,
+    sessions,
+    flows,
+    onOpenSession,
+    onOpenNewSessionModal,
     onBrowseDirectory,
     onCheckDirectory,
     onCreateDirectory,
     onOpenLibrary,
     apiClient,
+    spec003Client,
     harnessClient,
     libraryClient,
     overridesClient,
@@ -193,6 +231,18 @@ export function ProjectWorkspaceView(
 
   function renderActiveTabContent(tab: ProjectWorkspaceTab): ReactElement {
     switch (tab) {
+      case 'sessions':
+        return (
+          <ProjectSessionsTab
+            project={project}
+            sessions={sessions ?? []}
+            agents={agents}
+            flows={flows}
+            spec003Client={spec003Client}
+            onOpenSession={onOpenSession}
+            onStartSession={onOpenNewSessionModal}
+          />
+        );
       case 'flows':
         return (
           <FlowsTab
@@ -298,6 +348,17 @@ export function ProjectWorkspaceView(
             onCreateDirectory={onCreateDirectory}
           />
         );
+      case 'settings':
+        return (
+          <ProjectSettingsTab
+            project={project}
+            saving={savingProject}
+            errorMessage={projectErrorMessage}
+            fieldErrors={projectFieldErrors}
+            onUpdateProject={onUpdateProject ?? onUpdateFolders}
+            onClearErrors={onClearProjectErrors}
+          />
+        );
       default:
         return tab satisfies never;
     }
@@ -366,7 +427,7 @@ export function ProjectWorkspaceView(
             </span>
           </div>
 
-          {/* 5 Focused Workspace Tabs */}
+          {/* 7 Focused Workspace Tabs */}
           <nav
             role="tablist"
             aria-label="Project workspace sections"

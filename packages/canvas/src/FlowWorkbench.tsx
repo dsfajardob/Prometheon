@@ -34,7 +34,7 @@ import {
   extractConcurrencyConflict,
   formatValidationError,
   instantiateFlowFromTemplate,
-  selectActiveProject,
+  selectActiveProjectRecord,
   turnRoundFlowEngine,
   useAgentRosterStore,
   useFlowGraphStore,
@@ -46,7 +46,6 @@ import {
 import type {
   FlowApiClient,
   HarnessConfigApiClient,
-  ProjectEntry,
   Spec002ApiClient,
   Spec003ApiClient,
   VersionsApiClient,
@@ -166,7 +165,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   const activeSessionTab = useNavigationStore(
     (state) => state.activeSessionTab,
   );
-  const activeProject = useNavigationStore(selectActiveProject);
+  const activeProject = useProjectStore(selectActiveProjectRecord);
   const setActivePage = useNavigationStore((state) => state.setActivePage);
   const setActiveSessionTab = useNavigationStore(
     (state) => state.setActiveSessionTab,
@@ -744,8 +743,8 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   );
 
   const handleApplyProjectRepo = useCallback(
-    (project: ProjectEntry): void => {
-      useFlowGraphStore.getState().applyProjectRepoPath(project.repoPath);
+    (project: Project): void => {
+      useFlowGraphStore.getState().applyProjectRepoPath(project.root_path);
       setFlowsSubView('graph');
       setActivePage('flows');
     },
@@ -753,11 +752,11 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   );
 
   const handleCreateNewFlowForProject = useCallback(
-    (project: ProjectEntry): void => {
+    (project: Project): void => {
       disconnectRunStream();
       useRunTelemetryStore.getState().reset();
       setApiErrors([]);
-      loadFlow(createBlankTurnAwareFlow(undefined, project.repoPath));
+      loadFlow(createBlankTurnAwareFlow(undefined, project.root_path));
       setFlowsSubView('graph');
       setActivePage('flows');
     },
@@ -1114,6 +1113,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
             onApplyProjectRepo={handleApplyProjectRepo}
             onSelectWorkspaceProject={handleSelectWorkspaceProject}
             onOpenAgentLibrary={handleOpenAgentLibrary}
+            spec002Client={resolvedSpec002Client}
             onBrowseDirectory={handleBrowseDirectory}
             onCreateDirectory={handleCreateDirectory}
           />

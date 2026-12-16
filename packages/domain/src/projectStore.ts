@@ -7,32 +7,44 @@ import type {
   CreateProjectRequest,
   CreateProjectSpecRequest,
   FlowTemplateId,
+  FolderPreflightReport,
+  LinkedFolder,
+  LinkedFolderInput,
   Project,
   ProjectFlowView,
   ProjectId,
   ProjectSpecDetail,
   ProjectSpecSummary,
+  RagStrategyInfo,
   SpecId,
   UpdateProjectRequest,
   UpdateProjectSpecRequest,
 } from '@prometheon/contracts';
 import { mapApiErrorsToFields } from './agentFormRules';
-import { Spec002ApiError } from './spec002ApiClient';
-import type { Spec002ApiClient } from './spec002ApiClient';
+import { DEFAULT_RAG_STRATEGIES, Spec002ApiError } from './spec002ApiClient';
+import type {
+  CreateFolderResponse,
+  CreateLinkedFolderRequest,
+  Spec002ApiClient,
+} from './spec002ApiClient';
 
 export type ProjectWorkspaceTab =
+  | 'sessions'
   | 'flows'
   | 'agents'
   | 'specs'
   | 'instruction'
-  | 'folders';
+  | 'folders'
+  | 'settings';
 
 export const PROJECT_WORKSPACE_TABS: readonly ProjectWorkspaceTab[] = [
+  'sessions',
   'flows',
   'agents',
   'specs',
   'instruction',
   'folders',
+  'settings',
 ];
 
 interface ProjectStoreData {
@@ -43,8 +55,13 @@ interface ProjectStoreData {
   readonly includeArchivedSpecs: boolean;
   readonly activeSpecDetail: ProjectSpecDetail | null;
   readonly projectFlows: readonly ProjectFlowView[];
+  readonly ragStrategies: readonly RagStrategyInfo[];
   readonly loadingProjects: boolean;
   readonly loadingWorkspace: boolean;
+  readonly loadingRagStrategies: boolean;
+  readonly folderBranchesById: Readonly<Record<string, readonly string[]>>;
+  readonly folderPreflightById: Readonly<Record<string, FolderPreflightReport>>;
+  readonly loadingFolderPreflightId: string | null;
   readonly errorMessage: string | null;
   readonly fieldErrors: Record<string, string>;
 }
@@ -79,6 +96,10 @@ export interface ProjectStoreState extends ProjectStoreData {
     client: Spec002ApiClient,
     projectId: ProjectId,
   ) => Promise<void>;
+  readonly listProjectRagStrategies: (
+    client: Spec002ApiClient,
+    projectId: ProjectId,
+  ) => Promise<readonly RagStrategyInfo[]>;
   readonly createSpec: (
     client: Spec002ApiClient,
     projectId: ProjectId,
@@ -98,12 +119,13 @@ export interface ProjectStoreState extends ProjectStoreData {
     specId: SpecId,
     version?: number,
   ) => Promise<CopySpecToProjectResponse | null>;
-  readonly updateFlowBinding: (
-    client: Spec002ApiClient,
-    projectId: ProjectId,
-    flowId: FlowTemplateId,
-    slotAssignments: Record<string, AgentId>,
-  ) => Promise<ProjectFlowView | null>;
+  readonly updateFlowBinding: (client: Spec002ApiClient, projectId: ProjectId, flowId: FlowTemplateId, slotAssignments: Record<string, AgentId>) => Promise<ProjectFlowView | null>;
+  readonly loadProjectFolders: (client: Spec002ApiClient, projectId: ProjectId) => Promise<readonly LinkedFolder[]>;
+  readonly createProjectFolder: (client: Spec002ApiClient, projectId: ProjectId, req: CreateLinkedFolderRequest) => Promise<CreateFolderResponse | null>;
+  readonly updateLinkedFolder: (client: Spec002ApiClient, projectId: ProjectId, folderId: string, req: LinkedFolderInput) => Promise<LinkedFolder | null>;
+  readonly deleteLinkedFolder: (client: Spec002ApiClient, projectId: ProjectId, folderId: string) => Promise<boolean>;
+  readonly loadFolderBranches: (client: Spec002ApiClient, folderId: string) => Promise<readonly string[]>;
+  readonly loadFolderPreflight: (client: Spec002ApiClient, folderId: string) => Promise<FolderPreflightReport | null>;
   readonly clearErrors: () => void;
   readonly reset: () => void;
 }
@@ -141,11 +163,26 @@ function createInitialData(): ProjectStoreData {
     includeArchivedSpecs: false,
     activeSpecDetail: null,
     projectFlows: [],
+    ragStrategies: [],
     loadingProjects: false,
     loadingWorkspace: false,
+    loadingRagStrategies: false,
+    folderBranchesById: {},
+    folderPreflightById: {},
+    loadingFolderPreflightId: null,
     errorMessage: null,
     fieldErrors: {},
   };
+}
+
+function updateProjectLinkedFolders(
+  projects: readonly Project[],
+  projectId: ProjectId,
+  updater: (folders: readonly LinkedFolder[]) => LinkedFolder[],
+): readonly Project[] {
+  return projects.map((item) =>
+    item.id === projectId ? { ...item, linked_folders: updater(item.linked_folders) } : item,
+  );
 }
 
 function upsertProject(
@@ -172,6 +209,7 @@ function upsertSpecSummary(
 }
 
 let workspaceRequestSeq = 0;
+let ragStrategiesRequestSeq = 0;
 
 export const useProjectStore: UseBoundStore<StoreApi<ProjectStoreState>> =
   create<ProjectStoreState>((set, get) => ({
@@ -196,6 +234,7 @@ export const useProjectStore: UseBoundStore<StoreApi<ProjectStoreState>> =
               specs: [],
               activeSpecDetail: null,
               projectFlows: [],
+              ragStrategies: [],
               loadingProjects: false,
             };
           }
@@ -220,12 +259,18 @@ export const useProjectStore: UseBoundStore<StoreApi<ProjectStoreState>> =
     ): Promise<void> {
       if (projectId === null) {
         workspaceRequestSeq += 1;
+        ragStrategiesRequestSeq += 1;
         set({
           activeProjectId: null,
           specs: [],
           activeSpecDetail: null,
           projectFlows: [],
+          ragStrategies: [],
           loadingWorkspace: false,
+          loadingRagStrategies: false,
+          folderBranchesById: {},
+          folderPreflightById: {},
+          loadingFolderPreflightId: null,
           errorMessage: null,
           fieldErrors: {},
         });
@@ -238,6 +283,7 @@ export const useProjectStore: UseBoundStore<StoreApi<ProjectStoreState>> =
           specs: [],
           activeSpecDetail: null,
           projectFlows: [],
+          ragStrategies: [],
         });
       }
       await get().loadProjectWorkspace(client, projectId);
@@ -296,6 +342,7 @@ export const useProjectStore: UseBoundStore<StoreApi<ProjectStoreState>> =
           specs: [],
           activeSpecDetail: null,
           projectFlows: [],
+          ragStrategies: [],
         }));
         return created;
       } catch (err: unknown) {
@@ -339,13 +386,19 @@ export const useProjectStore: UseBoundStore<StoreApi<ProjectStoreState>> =
           const nextProjects = state.projects.filter((item) => item.id !== id);
           if (state.activeProjectId === id) {
             workspaceRequestSeq += 1;
+            ragStrategiesRequestSeq += 1;
             return {
               projects: nextProjects,
               activeProjectId: null,
               specs: [],
               activeSpecDetail: null,
               projectFlows: [],
+              ragStrategies: [],
               loadingWorkspace: false,
+              loadingRagStrategies: false,
+              folderBranchesById: {},
+              folderPreflightById: {},
+              loadingFolderPreflightId: null,
             };
           }
           return {
@@ -403,6 +456,56 @@ export const useProjectStore: UseBoundStore<StoreApi<ProjectStoreState>> =
           loadingWorkspace: false,
           ...extractError(err),
         });
+      }
+    },
+
+    async listProjectRagStrategies(
+      client: Spec002ApiClient,
+      projectId: ProjectId,
+    ): Promise<readonly RagStrategyInfo[]> {
+      ragStrategiesRequestSeq += 1;
+      const reqSeq = ragStrategiesRequestSeq;
+      set({
+        loadingRagStrategies: true,
+        errorMessage: null,
+        fieldErrors: {},
+      });
+      try {
+        const strategies = await client.listProjectRagStrategies(projectId);
+        if (reqSeq !== ragStrategiesRequestSeq) {
+          return get().ragStrategies;
+        }
+        const activeId = get().activeProjectId;
+        if (activeId !== null && activeId !== projectId) {
+          set({ loadingRagStrategies: false });
+          return get().ragStrategies;
+        }
+        set({
+          ragStrategies: strategies,
+          loadingRagStrategies: false,
+        });
+        return strategies;
+      } catch (err: unknown) {
+        if (reqSeq !== ragStrategiesRequestSeq) {
+          return get().ragStrategies;
+        }
+        const isNotFoundOrOffline =
+          err instanceof Spec002ApiError
+            ? err.status === 404
+            : err instanceof Error;
+        if (isNotFoundOrOffline) {
+          const fallback = DEFAULT_RAG_STRATEGIES.map((item) => ({ ...item }));
+          set({
+            ragStrategies: fallback,
+            loadingRagStrategies: false,
+          });
+          return fallback;
+        }
+        set({
+          loadingRagStrategies: false,
+          ...extractError(err),
+        });
+        return get().ragStrategies;
       }
     },
 
@@ -542,6 +645,44 @@ export const useProjectStore: UseBoundStore<StoreApi<ProjectStoreState>> =
       }
     },
 
+    async loadProjectFolders(client, projectId) {
+      if (!client.listProjectFolders) return [];
+      try { const fs = await client.listProjectFolders(projectId); set((s) => ({ projects: updateProjectLinkedFolders(s.projects, projectId, () => fs) })); return fs; }
+      catch (err: unknown) { set(extractError(err)); return []; }
+    },
+    async createProjectFolder(client, projectId, req) {
+      set({ errorMessage: null, fieldErrors: {} });
+      if (!client.createProjectFolder) return null;
+      try {
+        const res = await client.createProjectFolder(projectId, req);
+        if (res.kind === 'linked') set((s) => ({ projects: updateProjectLinkedFolders(s.projects, projectId, (fs) => fs.some((f) => f.id === res.folder.id) ? fs.map((f) => (f.id === res.folder.id ? res.folder : f)) : [...fs, res.folder]) }));
+        return res;
+      } catch (err: unknown) { set(extractError(err)); return null; }
+    },
+    async updateLinkedFolder(client, projectId, folderId, req) {
+      set({ errorMessage: null, fieldErrors: {} });
+      if (!client.updateFolder) return null;
+      try { const u = await client.updateFolder(folderId, req); set((s) => ({ projects: updateProjectLinkedFolders(s.projects, projectId, (fs) => fs.map((f) => (f.id === folderId ? u : f))) })); return u; }
+      catch (err: unknown) { set(extractError(err)); return null; }
+    },
+    async deleteLinkedFolder(client, projectId, folderId) {
+      set({ errorMessage: null, fieldErrors: {} });
+      if (!client.deleteFolder) return false;
+      try { await client.deleteFolder(folderId); set((s) => ({ projects: updateProjectLinkedFolders(s.projects, projectId, (fs) => fs.filter((f) => f.id !== folderId)) })); return true; }
+      catch (err: unknown) { set(extractError(err)); return false; }
+    },
+    async loadFolderBranches(client, folderId) {
+      if (!client.listFolderBranches) return [];
+      try { const b = await client.listFolderBranches(folderId); set((s) => ({ folderBranchesById: { ...s.folderBranchesById, [folderId]: b } })); return b; }
+      catch { return get().folderBranchesById[folderId] ?? []; }
+    },
+    async loadFolderPreflight(client, folderId) {
+      if (!client.getFolderPreflight) return null;
+      set({ loadingFolderPreflightId: folderId });
+      try { const r = await client.getFolderPreflight(folderId); set((s) => ({ folderPreflightById: { ...s.folderPreflightById, [folderId]: r }, loadingFolderPreflightId: s.loadingFolderPreflightId === folderId ? null : s.loadingFolderPreflightId })); return r; }
+      catch (err: unknown) { set((s) => ({ loadingFolderPreflightId: s.loadingFolderPreflightId === folderId ? null : s.loadingFolderPreflightId, ...extractError(err) })); return null; }
+    },
+
     clearErrors(): void {
       set({
         errorMessage: null,
@@ -551,6 +692,7 @@ export const useProjectStore: UseBoundStore<StoreApi<ProjectStoreState>> =
 
     reset(): void {
       workspaceRequestSeq += 1;
+      ragStrategiesRequestSeq += 1;
       set(createInitialData());
     },
   }));

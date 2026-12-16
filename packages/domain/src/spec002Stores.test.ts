@@ -11,8 +11,10 @@ import type {
   HarnessOverview,
   Project,
   ProjectFlowView,
+  ProjectSettings,
   ProjectSpecDetail,
   ProjectSpecSummary,
+  RagStrategyInfo,
   UpdateAgentProfileRequest,
 } from '@prometheon/contracts';
 
@@ -28,7 +30,11 @@ import {
 import { createHarnessConfigApiClient } from './harnessApiClient';
 import type { HarnessConfigApiClient } from './harnessApiClient';
 import { selectActiveProjectRecord, useProjectStore } from './projectStore';
-import { createSpec002ApiClient, Spec002ApiError } from './spec002ApiClient';
+import {
+  createSpec002ApiClient,
+  DEFAULT_RAG_STRATEGIES,
+  Spec002ApiError,
+} from './spec002ApiClient';
 import type { Spec002ApiClient } from './spec002ApiClient';
 
 function makeProject(overrides: Partial<Project> = {}): Project {
@@ -238,6 +244,8 @@ function createMockClient(
     getProject: () => Promise.resolve(unimplemented('getProject')),
     updateProject: () => Promise.resolve(unimplemented('updateProject')),
     deleteProject: () => Promise.resolve(unimplemented('deleteProject')),
+    listProjectRagStrategies: () =>
+      Promise.resolve(DEFAULT_RAG_STRATEGIES.map((item) => ({ ...item }))),
     listProjectSpecs: () => Promise.resolve(unimplemented('listProjectSpecs')),
     createProjectSpec: () =>
       Promise.resolve(unimplemented('createProjectSpec')),
@@ -619,6 +627,117 @@ describe('Spec002ApiClient', () => {
     ).toBe('agt_data');
     await client.deleteProject(project.id);
   });
+
+  it('parses and serializes ProjectSettings on Project and UpdateProjectRequest and handles listProjectRagStrategies with 404/offline fallback', async () => {
+    const fullSettings: ProjectSettings = {
+      rag_strategy: 'bm25',
+      git_name: 'Prometheon Bot',
+      git_email: 'bot@example.com',
+      yolo_defaults: false,
+      delivery_policy: 'AfterFinalTurn',
+      commit_author_mode: 'UseGitConfig',
+      card_commits: true,
+      tidy_up: true,
+      clean_code_patterns: ['*.tmp', 'dist/'],
+      note_limit: 50,
+      documents_folder: 'docs',
+      env_names: ['CARGO_HOME'],
+      disabled_node_ids: ['node_1'],
+    };
+    const projectWithSettings = makeProject({ settings: fullSettings });
+    let capturedPatchBody: unknown = null;
+    const customStrategies: RagStrategyInfo[] = [
+      {
+        id: 'bm25',
+        label: 'BM25',
+        description: 'Custom BM25 index',
+        available: true,
+        unavailable_reason: null,
+      },
+    ];
+
+    let ragMode: 'ok' | '404' | 'offline' | '500' = 'ok';
+
+    vi.stubGlobal(
+      'fetch',
+      (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+        const url =
+          typeof input === 'string'
+            ? input
+            : input instanceof URL
+              ? input.href
+              : input.url;
+        const method = init?.method ?? 'GET';
+
+        if (url.endsWith(`/api/projects/${projectWithSettings.id}`) && method === 'GET') {
+          return Promise.resolve(
+            new Response(JSON.stringify(projectWithSettings), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            }),
+          );
+        }
+        if (url.endsWith(`/api/projects/${projectWithSettings.id}`) && method === 'PATCH') {
+          capturedPatchBody = JSON.parse(
+            typeof init?.body === 'string' ? init.body : '{}',
+          );
+          return Promise.resolve(
+            new Response(JSON.stringify(projectWithSettings), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            }),
+          );
+        }
+        if (url.endsWith(`/api/projects/${projectWithSettings.id}/rag-strategies`) && method === 'GET') {
+          if (ragMode === 'offline') {
+            return Promise.reject(new TypeError('Failed to fetch'));
+          }
+          if (ragMode === '404') {
+            return Promise.resolve(new Response('Not Found', { status: 404 }));
+          }
+          if (ragMode === '500') {
+            return Promise.resolve(new Response('Server Error', { status: 500 }));
+          }
+          return Promise.resolve(
+            new Response(JSON.stringify(customStrategies), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            }),
+          );
+        }
+        return Promise.resolve(new Response('Unexpected', { status: 404 }));
+      },
+    );
+
+    const client = createSpec002ApiClient('http://127.0.0.1:4321');
+    const fetched = await client.getProject(projectWithSettings.id);
+    expect(fetched.settings).toEqual(fullSettings);
+
+    const updated = await client.updateProject(projectWithSettings.id, {
+      settings: fullSettings,
+    });
+    expect(updated.settings).toEqual(fullSettings);
+    expect(capturedPatchBody).toEqual({ settings: fullSettings });
+
+    expect(await client.listProjectRagStrategies(projectWithSettings.id)).toEqual(
+      customStrategies,
+    );
+
+    ragMode = '404';
+    expect(await client.listProjectRagStrategies(projectWithSettings.id)).toEqual(
+      DEFAULT_RAG_STRATEGIES,
+    );
+
+    ragMode = 'offline';
+    expect(await client.listProjectRagStrategies(projectWithSettings.id)).toEqual(
+      DEFAULT_RAG_STRATEGIES,
+    );
+
+    ragMode = '500';
+    await expect(
+      client.listProjectRagStrategies(projectWithSettings.id),
+    ).rejects.toBeInstanceOf(Spec002ApiError);
+  });
 });
 
 describe('useProjectStore', () => {
@@ -786,6 +905,72 @@ describe('useProjectStore', () => {
     useProjectStore.getState().clearErrors();
     expect(useProjectStore.getState().errorMessage).toBeNull();
     expect(useProjectStore.getState().fieldErrors).toEqual({});
+  });
+
+  it('loads project RAG strategies with 404/offline fallback and updates ProjectSettings cleanly', async () => {
+    const project = makeProject({
+      settings: { rag_strategy: 'none', tidy_up: false },
+    });
+    const serverStrategies: RagStrategyInfo[] = [
+      {
+        id: 'bm25',
+        label: 'BM25 Keyword',
+        description: 'Local lexical index',
+        available: true,
+        unavailable_reason: null,
+      },
+    ];
+
+    const listProjectRagStrategiesMock = vi
+      .fn<(projectId: string) => Promise<RagStrategyInfo[]>>()
+      .mockResolvedValueOnce(serverStrategies)
+      .mockRejectedValueOnce(new Spec002ApiError(404, 'Not Found'))
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'));
+
+    const client = createMockClient({
+      listProjects: vi.fn(() => Promise.resolve([project])),
+      getProject: vi.fn(() => Promise.resolve(project)),
+      listProjectSpecs: vi.fn(() => Promise.resolve([])),
+      listProjectFlows: vi.fn(() => Promise.resolve([])),
+      listProjectRagStrategies: listProjectRagStrategiesMock,
+      updateProject: vi.fn((_id, req) =>
+        Promise.resolve({
+          ...project,
+          settings: req.settings ?? project.settings ?? null,
+        }),
+      ),
+    });
+
+    await useProjectStore.getState().selectProject(client, project.id);
+
+    const loaded = await useProjectStore
+      .getState()
+      .listProjectRagStrategies(client, project.id);
+    expect(loaded).toEqual(serverStrategies);
+    expect(useProjectStore.getState().ragStrategies).toEqual(serverStrategies);
+
+    const fallbackOn404 = await useProjectStore
+      .getState()
+      .listProjectRagStrategies(client, project.id);
+    expect(fallbackOn404).toEqual(DEFAULT_RAG_STRATEGIES);
+    expect(useProjectStore.getState().ragStrategies).toEqual(
+      DEFAULT_RAG_STRATEGIES,
+    );
+
+    const fallbackOnOffline = await useProjectStore
+      .getState()
+      .listProjectRagStrategies(client, project.id);
+    expect(fallbackOnOffline).toEqual(DEFAULT_RAG_STRATEGIES);
+
+    const updated = await useProjectStore
+      .getState()
+      .updateProject(client, project.id, {
+        settings: { rag_strategy: 'bm25', tidy_up: true },
+      });
+    expect(updated?.settings).toEqual({ rag_strategy: 'bm25', tidy_up: true });
+
+    await useProjectStore.getState().selectProject(client, null);
+    expect(useProjectStore.getState().ragStrategies).toEqual([]);
   });
 });
 

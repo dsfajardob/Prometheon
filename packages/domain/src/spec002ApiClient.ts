@@ -5,6 +5,7 @@ import type {
   AgentProfile,
   AgentRuntimeConfig,
   AgentUiMetadata,
+  CommitAuthorMode,
   ContextMode,
   CopySpecToProjectRequest,
   CopySpecToProjectResponse,
@@ -13,6 +14,7 @@ import type {
   CreateProjectSpecRequest,
   DataFieldDef,
   DataFieldType,
+  DeliveryPolicy,
   EffortId,
   FlowRoleSlot,
   FlowSlotEdge,
@@ -20,19 +22,28 @@ import type {
   FlowTemplate,
   FlowTemplateId,
   FolderAccessMode,
+  FolderLinkStatus,
+  FolderPreflightCategory,
+  FolderPreflightCheck,
+  FolderPreflightReport,
+  FolderPreflightStatus,
+  GitInitPreview,
   HarnessId,
   InvocationBudgets,
   LinkedFolder,
+  LinkedFolderInput,
   OutputContract,
   PlanQuotaWindow,
   Project,
   ProjectFlowBinding,
   ProjectFlowView,
   ProjectId,
+  ProjectSettings,
   ProjectSpecDetail,
   ProjectSpecStatus,
   ProjectSpecSummary,
   ProjectSpecVersion,
+  RagStrategyInfo,
   RunProjectFlowRequest,
   RunStatus,
   SlotReadiness,
@@ -72,12 +83,21 @@ export interface UpdateAgentRequestOptions {
   readonly ifMatchRevision?: number | undefined;
 }
 
+export type CreateLinkedFolderRequest = LinkedFolderInput & {
+  readonly init_git?: boolean | undefined;
+};
+
+export type CreateFolderResponse =
+  | { readonly kind: 'linked'; readonly folder: LinkedFolder }
+  | { readonly kind: 'git_init_preview'; readonly preview: GitInitPreview };
+
 export interface Spec002ApiClient {
   listProjects(): Promise<Project[]>;
   createProject(req: CreateProjectRequest): Promise<Project>;
   getProject(id: ProjectId): Promise<Project>;
   updateProject(id: ProjectId, req: UpdateProjectRequest): Promise<Project>;
   deleteProject(id: ProjectId): Promise<void>;
+  listProjectRagStrategies(projectId: ProjectId): Promise<RagStrategyInfo[]>;
   listProjectSpecs(
     projectId: ProjectId,
     includeArchived?: boolean,
@@ -117,6 +137,12 @@ export interface Spec002ApiClient {
   ): Promise<AgentProfile>;
   deleteAgent(id: AgentId): Promise<void>;
   getAgentRevision?: ((id: AgentId) => number | null) | undefined;
+  listProjectFolders?: ((projectId: ProjectId) => Promise<LinkedFolder[]>) | undefined;
+  createProjectFolder?: ((projectId: ProjectId, req: CreateLinkedFolderRequest) => Promise<CreateFolderResponse>) | undefined;
+  updateFolder?: ((folderId: string, req: LinkedFolderInput) => Promise<LinkedFolder>) | undefined;
+  deleteFolder?: ((folderId: string) => Promise<void>) | undefined;
+  listFolderBranches?: ((folderId: string) => Promise<string[]>) | undefined;
+  getFolderPreflight?: ((folderId: string) => Promise<FolderPreflightReport>) | undefined;
 }
 
 function parseJsonValue(value: unknown, field: string): Value {
@@ -215,24 +241,141 @@ function parseRunStatus(value: unknown, field: string): RunStatus {
   }
 }
 
+function parseFolderLinkStatus(v: unknown, f: string): FolderLinkStatus {
+  if (v === 'Ready' || v === 'NotFound' || v === 'NotWritable' || v === 'NonGit') return v;
+  throw new Error(`Invalid FolderLinkStatus for ${f}`);
+}
+function parseGitInitPreview(v: unknown, f: string): GitInitPreview {
+  const r = expectRecord(v, f);
+  return { path: expectString(r['path'], `${f}.path`), file_count: expectNumber(r['file_count'], `${f}.file_count`), sample_files: expectStringArray(r['sample_files'], `${f}.sample_files`), ignored_count: expectNumber(r['ignored_count'], `${f}.ignored_count`), proposed_branch: expectString(r['proposed_branch'], `${f}.proposed_branch`) };
+}
+function tryParsePreviewRecord(r: Record<string, unknown>): GitInitPreview | null {
+  if (r['git_init_preview'] != null) return parseGitInitPreview(r['git_init_preview'], 'git_init_preview');
+  if (r['preview'] != null) return parseGitInitPreview(r['preview'], 'preview');
+  if (typeof r['path'] === 'string' && typeof r['file_count'] === 'number' && typeof r['proposed_branch'] === 'string') return parseGitInitPreview(r, 'GitInitPreview');
+  return null;
+}
+function parsePreflightCat(v: unknown, f: string): FolderPreflightCategory {
+  if (v === 'Layout' || v === 'State' || v === 'Rules' || v === 'Names' || v === 'Place') return v;
+  throw new Error(`Invalid FolderPreflightCategory for ${f}`);
+}
+function parsePreflightStatus(v: unknown, f: string): FolderPreflightStatus {
+  if (v === 'Pass' || v === 'Warn' || v === 'Fail') return v;
+  throw new Error(`Invalid FolderPreflightStatus for ${f}`);
+}
+function parseFolderPreflightReport(v: unknown, f: string): FolderPreflightReport {
+  const r = expectRecord(v, f);
+  const checks = expectArray(r['checks'], `${f}.checks`).map((item, i): FolderPreflightCheck => {
+    const c = expectRecord(item, `${f}.checks[${String(i)}]`);
+    return {
+      id: expectString(c['id'], `${f}.checks[${String(i)}].id`), category: parsePreflightCat(c['category'], `${f}.checks[${String(i)}].category`),
+      status: parsePreflightStatus(c['status'], `${f}.checks[${String(i)}].status`), summary: expectString(c['summary'], `${f}.checks[${String(i)}].summary`),
+      ...(c['remediation'] !== undefined ? { remediation: expectNullableString(c['remediation'], `${f}.checks[${String(i)}].remediation`) } : {}),
+    };
+  });
+  return { ...(r['folder_id'] !== undefined ? { folder_id: expectNullableString(r['folder_id'], `${f}.folder_id`) } : {}), path: expectString(r['path'], `${f}.path`), is_git_repo: expectBoolean(r['is_git_repo'], `${f}.is_git_repo`), overall_status: parsePreflightStatus(r['overall_status'], `${f}.overall_status`), checks };
+}
 function parseLinkedFolder(value: unknown, field: string): LinkedFolder {
   const rec = expectRecord(value, field);
   return {
-    id: expectString(rec['id'], `${field}.id`),
-    path: expectString(rec['path'], `${field}.path`),
-    label: expectString(rec['label'], `${field}.label`),
-    is_primary_output: expectBoolean(
-      rec['is_primary_output'],
-      `${field}.is_primary_output`,
-    ),
-    access: parseFolderAccessMode(rec['access'], `${field}.access`),
-    is_writable_on_disk: expectBoolean(
-      rec['is_writable_on_disk'],
-      `${field}.is_writable_on_disk`,
-    ),
-    git_branch: expectNullableString(rec['git_branch'], `${field}.git_branch`),
+    id: expectString(rec['id'], `${field}.id`), path: expectString(rec['path'], `${field}.path`), label: expectString(rec['label'], `${field}.label`),
+    is_primary_output: expectBoolean(rec['is_primary_output'], `${field}.is_primary_output`), access: parseFolderAccessMode(rec['access'], `${field}.access`),
+    is_writable_on_disk: expectBoolean(rec['is_writable_on_disk'], `${field}.is_writable_on_disk`), git_branch: expectNullableString(rec['git_branch'], `${field}.git_branch`),
     description: expectString(rec['description'], `${field}.description`),
+    ...(rec['default_target_branch'] !== undefined ? { default_target_branch: expectNullableString(rec['default_target_branch'], `${field}.default_target_branch`) } : {}),
+    ...(rec['check_command'] !== undefined ? { check_command: expectNullableString(rec['check_command'], `${field}.check_command`) } : {}),
+    ...(rec['hooks_enabled'] !== undefined ? { hooks_enabled: parseOpt(rec['hooks_enabled'], (v) => expectBoolean(v, `${field}.hooks_enabled`)) } : {}),
+    ...(rec['allow_submodule_commits'] !== undefined ? { allow_submodule_commits: parseOpt(rec['allow_submodule_commits'], (v) => expectBoolean(v, `${field}.allow_submodule_commits`)) } : {}),
+    ...(rec['ignored_files_to_copy'] !== undefined ? { ignored_files_to_copy: parseOpt(rec['ignored_files_to_copy'], (v) => expectStringArray(v, `${field}.ignored_files_to_copy`)) } : {}),
+    ...(rec['is_git_repo'] !== undefined ? { is_git_repo: parseOpt(rec['is_git_repo'], (v) => expectBoolean(v, `${field}.is_git_repo`)) } : {}),
+    ...(rec['link_status'] !== undefined ? { link_status: parseOpt(rec['link_status'], (v) => parseFolderLinkStatus(v, `${field}.link_status`)) } : {}),
   };
+}
+
+export const DEFAULT_RAG_STRATEGIES: readonly RagStrategyInfo[] = [
+  { id: 'none', label: 'None', description: 'Explicit files and project instructions without retrieval indexing.', available: true, unavailable_reason: null },
+  { id: 'bm25', label: 'BM25 Keyword', description: 'Fast local lexical search across indexed workspace files.', available: true, unavailable_reason: null },
+  { id: 'semantic', label: 'Semantic Embeddings', description: 'Vector similarity retrieval over workspace chunks.', available: false, unavailable_reason: 'Local embedding index not configured.' },
+  { id: 'hybrid', label: 'Hybrid (BM25 + Semantic)', description: 'Combines lexical BM25 scoring with vector similarity.', available: false, unavailable_reason: 'Requires an available semantic embedding index.' },
+];
+
+function parseOpt<T>(value: unknown, parser: (v: unknown) => T): T | null {
+  return value === undefined || value === null ? null : parser(value);
+}
+
+function parseDeliveryPolicyField(value: unknown, field: string): DeliveryPolicy {
+  if (value === 'AfterEachRoundIntegration' || value === 'AfterFinalTurn' || value === 'Manual') return value;
+  throw new Error(`Invalid DeliveryPolicy for ${field}`);
+}
+
+function parseCommitAuthorModeField(value: unknown, field: string): CommitAuthorMode {
+  if (value === 'KeepAgentName' || value === 'UseGitConfig') return value;
+  throw new Error(`Invalid CommitAuthorMode for ${field}`);
+}
+
+export function parseProjectSettings(value: unknown, field: string): ProjectSettings {
+  const rec = expectRecord(value, field);
+  const out: ProjectSettings = {};
+  if (rec['rag_strategy'] !== undefined) out.rag_strategy = expectNullableString(rec['rag_strategy'], `${field}.rag_strategy`);
+  if (rec['git_name'] !== undefined) out.git_name = expectNullableString(rec['git_name'], `${field}.git_name`);
+  if (rec['git_email'] !== undefined) out.git_email = expectNullableString(rec['git_email'], `${field}.git_email`);
+  if (rec['yolo_defaults'] !== undefined) out.yolo_defaults = parseOpt(rec['yolo_defaults'], (v) => expectBoolean(v, `${field}.yolo_defaults`));
+  if (rec['delivery_policy'] !== undefined) out.delivery_policy = parseOpt(rec['delivery_policy'], (v) => parseDeliveryPolicyField(v, `${field}.delivery_policy`));
+  if (rec['commit_author_mode'] !== undefined) out.commit_author_mode = parseOpt(rec['commit_author_mode'], (v) => parseCommitAuthorModeField(v, `${field}.commit_author_mode`));
+  if (rec['card_commits'] !== undefined) out.card_commits = parseOpt(rec['card_commits'], (v) => expectBoolean(v, `${field}.card_commits`));
+  if (rec['tidy_up'] !== undefined) out.tidy_up = parseOpt(rec['tidy_up'], (v) => expectBoolean(v, `${field}.tidy_up`));
+  if (rec['clean_code_patterns'] !== undefined) out.clean_code_patterns = parseOpt(rec['clean_code_patterns'], (v) => expectStringArray(v, `${field}.clean_code_patterns`));
+  if (rec['note_limit'] !== undefined) out.note_limit = expectNullableNumber(rec['note_limit'], `${field}.note_limit`);
+  if (rec['documents_folder'] !== undefined) out.documents_folder = expectNullableString(rec['documents_folder'], `${field}.documents_folder`);
+  if (rec['env_names'] !== undefined) out.env_names = parseOpt(rec['env_names'], (v) => expectStringArray(v, `${field}.env_names`));
+  if (rec['disabled_node_ids'] !== undefined) out.disabled_node_ids = parseOpt(rec['disabled_node_ids'], (v) => expectStringArray(v, `${field}.disabled_node_ids`));
+  return out;
+}
+
+export function serializeProjectSettings(settings: ProjectSettings): ProjectSettings {
+  const out: ProjectSettings = {};
+  if (settings.rag_strategy !== undefined) out.rag_strategy = settings.rag_strategy;
+  if (settings.git_name !== undefined) out.git_name = settings.git_name;
+  if (settings.git_email !== undefined) out.git_email = settings.git_email;
+  if (settings.yolo_defaults !== undefined) out.yolo_defaults = settings.yolo_defaults;
+  if (settings.delivery_policy !== undefined) out.delivery_policy = settings.delivery_policy;
+  if (settings.commit_author_mode !== undefined) out.commit_author_mode = settings.commit_author_mode;
+  if (settings.card_commits !== undefined) out.card_commits = settings.card_commits;
+  if (settings.tidy_up !== undefined) out.tidy_up = settings.tidy_up;
+  if (settings.clean_code_patterns !== undefined) out.clean_code_patterns = settings.clean_code_patterns === null ? null : [...settings.clean_code_patterns];
+  if (settings.note_limit !== undefined) out.note_limit = settings.note_limit;
+  if (settings.documents_folder !== undefined) out.documents_folder = settings.documents_folder;
+  if (settings.env_names !== undefined) out.env_names = settings.env_names === null ? null : [...settings.env_names];
+  if (settings.disabled_node_ids !== undefined) out.disabled_node_ids = settings.disabled_node_ids === null ? null : [...settings.disabled_node_ids];
+  return out;
+}
+
+export function serializeUpdateProjectRequest(req: UpdateProjectRequest): UpdateProjectRequest {
+  const out: UpdateProjectRequest = {};
+  if (req.name !== undefined) out.name = req.name;
+  if (req.description !== undefined) out.description = req.description;
+  if (req.asset_output_subdir !== undefined) out.asset_output_subdir = req.asset_output_subdir;
+  if (req.core_instruction !== undefined) out.core_instruction = req.core_instruction;
+  if (req.linked_folders !== undefined) out.linked_folders = req.linked_folders;
+  if (req.settings !== undefined) out.settings = req.settings === null ? null : serializeProjectSettings(req.settings);
+  return out;
+}
+
+export function parseRagStrategyInfo(value: unknown, field: string): RagStrategyInfo {
+  const rec = expectRecord(value, field);
+  return {
+    id: expectString(rec['id'], `${field}.id`),
+    label: expectString(rec['label'], `${field}.label`),
+    description: expectString(rec['description'], `${field}.description`),
+    available: expectBoolean(rec['available'], `${field}.available`),
+    ...(rec['unavailable_reason'] !== undefined
+      ? { unavailable_reason: expectNullableString(rec['unavailable_reason'], `${field}.unavailable_reason`) }
+      : {}),
+  };
+}
+
+function isRagFallbackError(err: unknown): boolean {
+  return err instanceof Spec002ApiError ? err.status === 404 : err instanceof Error;
 }
 
 function parseProject(value: unknown, field: string): Project {
@@ -270,6 +413,14 @@ function parseProject(value: unknown, field: string): Project {
             rec['available'] === null
               ? null
               : expectBoolean(rec['available'], `${field}.available`),
+        }
+      : {}),
+    ...(rec['settings'] !== undefined
+      ? {
+          settings:
+            rec['settings'] === null
+              ? null
+              : parseProjectSettings(rec['settings'], `${field}.settings`),
         }
       : {}),
   };
@@ -821,7 +972,7 @@ export function createSpec002ApiClient(baseUrl: string): Spec002ApiClient {
         {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(req),
+          body: JSON.stringify(serializeUpdateProjectRequest(req)),
         },
         (raw) => parseProject(raw, 'Project'),
       );
@@ -832,6 +983,26 @@ export function createSpec002ApiClient(baseUrl: string): Spec002ApiClient {
         `${normalizedBase}/api/projects/${encodeURIComponent(id)}`,
         { method: 'DELETE' },
       );
+    },
+
+    async listProjectRagStrategies(
+      projectId: ProjectId,
+    ): Promise<RagStrategyInfo[]> {
+      try {
+        return await fetchJson(
+          `${normalizedBase}/api/projects/${encodeURIComponent(projectId)}/rag-strategies`,
+          { method: 'GET' },
+          (raw) =>
+            expectArray(raw, 'RagStrategyInfo[]').map((item, idx) =>
+              parseRagStrategyInfo(item, `RagStrategyInfo[${String(idx)}]`),
+            ),
+        );
+      } catch (err: unknown) {
+        if (isRagFallbackError(err)) {
+          return DEFAULT_RAG_STRATEGIES.map((strategy) => ({ ...strategy }));
+        }
+        throw err;
+      }
     },
 
     listProjectSpecs(
@@ -994,5 +1165,48 @@ export function createSpec002ApiClient(baseUrl: string): Spec002ApiClient {
       agentRevisions.delete(id);
     },
     getAgentRevision(id: AgentId): number | null { return agentRevisions.get(id) ?? null; },
+
+    listProjectFolders(projectId) {
+      return fetchJson(`${normalizedBase}/api/projects/${encodeURIComponent(projectId)}/folders`, { method: 'GET' }, (raw) =>
+        expectArray(raw, 'LinkedFolder[]').map((item, i) => parseLinkedFolder(item, `LinkedFolder[${String(i)}]`)),
+      );
+    },
+    async createProjectFolder(projectId, req) {
+      const res = await fetch(`${normalizedBase}/api/projects/${encodeURIComponent(projectId)}/folders`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(req),
+      });
+      const rawText = await res.text();
+      if (rawText.trim().length === 0) throw new Spec002ApiError(res.status, res.statusText || `HTTP ${String(res.status)}`, []);
+      let parsed: unknown;
+      try { parsed = JSON.parse(rawText); } catch (err: unknown) {
+        throw new Spec002ApiError(res.status, !res.ok ? rawText : err instanceof Error ? err.message : 'Invalid JSON', []);
+      }
+      if ((res.ok || res.status === 409) && isRecord(parsed)) {
+        const preview = tryParsePreviewRecord(parsed);
+        if (preview !== null) return { kind: 'git_init_preview', preview };
+      }
+      if (res.ok) return { kind: 'linked', folder: parseLinkedFolder(parsed, 'LinkedFolder') };
+      const detail = isRecord(parsed) && typeof parsed['detail'] === 'string' ? parsed['detail'] : isRecord(parsed) && typeof parsed['message'] === 'string' ? parsed['message'] : rawText;
+      const fields = isRecord(parsed) && Array.isArray(parsed['fields']) ? parsed['fields'].map((x, i) => parseFieldValidationError(x, `fields[${String(i)}]`)) : [];
+      throw new Spec002ApiError(res.status, detail, fields);
+    },
+    updateFolder(folderId, req) {
+      return fetchJson(`${normalizedBase}/api/folders/${encodeURIComponent(folderId)}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(req) }, (raw) =>
+        parseLinkedFolder(raw, 'LinkedFolder'),
+      );
+    },
+    deleteFolder(folderId) {
+      return fetchVoid(`${normalizedBase}/api/folders/${encodeURIComponent(folderId)}`, { method: 'DELETE' });
+    },
+    listFolderBranches(folderId) {
+      return fetchJson(`${normalizedBase}/api/folders/${encodeURIComponent(folderId)}/branches`, { method: 'GET' }, (raw) =>
+        Array.isArray(raw) ? expectStringArray(raw, 'branches') : expectStringArray(expectRecord(raw, 'branches')['branches'], 'branches'),
+      );
+    },
+    getFolderPreflight(folderId) {
+      return fetchJson(`${normalizedBase}/api/folders/${encodeURIComponent(folderId)}/preflight`, { method: 'GET' }, (raw) =>
+        parseFolderPreflightReport(raw, 'FolderPreflightReport'),
+      );
+    },
   };
 }
