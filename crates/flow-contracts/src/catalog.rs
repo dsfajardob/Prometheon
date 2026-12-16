@@ -140,3 +140,22 @@ pub struct HarnessDefinitionFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sort_index: Option<u32>,
 }
+
+/// What the user's own OpenAI-compatible local model server answered when asked for its models
+/// (`GET <url>/models`). An unreachable server is its own outcome, never a quota: nothing was
+/// used up, the user only has to start the server or fix its address.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum LocalServerProbe {
+    /// No local model server address in the app settings.
+    NotConfigured,
+    /// The server listed its models, split by what they are for.
+    Reachable {
+        chat_models: Vec<String>,
+        embedding_models: Vec<String>,
+    },
+    /// Nothing answered at the address (refused, timed out, name not found).
+    Unreachable { message: String },
+    /// Something answered, but not with an OpenAI-compatible model list.
+    InvalidResponse { message: String },
+}

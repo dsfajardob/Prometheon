@@ -29,4 +29,8 @@ pub struct AppSettings {
     /// The check command for code outputs kept from older settings files. Empty by default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub legacy_code_check_command: Option<String>,
+    /// The address of a model server the user runs on their own (an OpenAI-compatible
+    /// `http(s)://host:port/v1`). An address only: no key is stored for it, ever.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_model_server_url: Option<String>,
 }
