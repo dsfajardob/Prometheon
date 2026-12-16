@@ -25,11 +25,13 @@ import type {
   InvocationPreview,
   InvocationPreviewRequest,
   LoginState,
+  NodeId,
   ReportFact,
   ReportMeter,
   ReportTone,
   RunHarnessCommandRequest,
 } from '@prometheon/contracts';
+import { findSecretPatternMatches } from './secretScan';
 import {
   parseAgentOverride,
   parseEdgeInteraction,
@@ -69,6 +71,7 @@ import {
   expectStringArray,
   fetchJson,
   fetchVoid,
+  isRecord,
   normalizeBaseUrl,
   parseHarnessModelDef,
   parseNullableOutputKind,
@@ -76,6 +79,28 @@ import {
 } from './wireHelpers';
 
 export type { InstantiateTemplateResponse } from '@prometheon/contracts';
+
+export interface ExportSecretWarning {
+  readonly location: string;
+  readonly pattern_id: string;
+  readonly message: string;
+}
+
+export interface ImportQuarantineReport {
+  readonly unreviewed_code_node_ids: readonly NodeId[];
+  readonly requested_brain_write_node_ids: readonly NodeId[];
+  readonly required_env_names: readonly string[];
+  readonly unresolved_agent_names?: readonly string[] | undefined;
+}
+
+export interface ImportFlowResult {
+  readonly flow: FlowGraph;
+  readonly quarantine?: ImportQuarantineReport | undefined;
+}
+
+export type FlowConfigFileDocumentWithWarnings = FlowConfigFileDocument & {
+  readonly secret_warnings?: readonly ExportSecretWarning[] | undefined;
+};
 
 export interface HarnessConfigApiClient {
   listHarnesses(): Promise<HarnessOverview[]>;
@@ -93,12 +118,12 @@ export interface HarnessConfigApiClient {
   listFlowGraphTemplates(): Promise<FlowGraph[]>;
   readonly getFlowConfigFile?: (
     flowId: FlowId,
-  ) => Promise<FlowConfigFileDocument>;
+  ) => Promise<FlowConfigFileDocumentWithWarnings>;
   readonly deleteFlow?: (flowId: FlowId) => Promise<void>;
   readonly duplicateFlow?: (flowId: FlowId) => Promise<FlowGraph>;
   readonly getFlowTemplateConfigFile?: (
     templateId: FlowId,
-  ) => Promise<FlowConfigFileDocument>;
+  ) => Promise<FlowConfigFileDocumentWithWarnings>;
   readonly duplicateFlowTemplate?: (templateId: FlowId) => Promise<FlowGraph>;
   readonly deleteFlowTemplate?: (templateId: FlowId) => Promise<void>;
   readonly instantiateFlowTemplate?: (
@@ -109,6 +134,10 @@ export interface HarnessConfigApiClient {
     config: FlowConfigFile,
     asTemplate?: boolean,
   ) => Promise<FlowGraph>;
+  readonly importFlowConfigWithReport?: (
+    config: FlowConfigFile,
+    asTemplate?: boolean,
+  ) => Promise<ImportFlowResult>;
   readonly exportFlowConfig?: (
     flowId: FlowId,
     isTemplate?: boolean,
@@ -122,12 +151,12 @@ export interface FullHarnessConfigApiClient extends HarnessConfigApiClient {
     harnessId: HarnessId,
     req: InvocationPreviewRequest,
   ): Promise<InvocationPreview>;
-  getFlowConfigFile(flowId: FlowId): Promise<FlowConfigFileDocument>;
+  getFlowConfigFile(flowId: FlowId): Promise<FlowConfigFileDocumentWithWarnings>;
   deleteFlow(flowId: FlowId): Promise<void>;
   duplicateFlow(flowId: FlowId): Promise<FlowGraph>;
   getFlowTemplateConfigFile(
     templateId: FlowId,
-  ): Promise<FlowConfigFileDocument>;
+  ): Promise<FlowConfigFileDocumentWithWarnings>;
   duplicateFlowTemplate(templateId: FlowId): Promise<FlowGraph>;
   deleteFlowTemplate(templateId: FlowId): Promise<void>;
   instantiateFlowTemplate(
@@ -138,6 +167,10 @@ export interface FullHarnessConfigApiClient extends HarnessConfigApiClient {
     config: FlowConfigFile,
     asTemplate?: boolean,
   ): Promise<FlowGraph>;
+  importFlowConfigWithReport(
+    config: FlowConfigFile,
+    asTemplate?: boolean,
+  ): Promise<ImportFlowResult>;
   exportFlowConfig(
     flowId: FlowId,
     isTemplate?: boolean,
@@ -722,11 +755,156 @@ export function parseFlowConfigFile(
   };
 }
 
+const BEARER_TOKEN_REGEX = /\bBearer\s+[A-Za-z0-9._~+/-]{12,}/;
+
+function collectSecretWarningsForText(
+  location: string,
+  text: string | null | undefined,
+  out: ExportSecretWarning[],
+): void {
+  if (text === undefined || text === null || text.length === 0) return;
+  const patterns = [...findSecretPatternMatches(text)];
+  if (BEARER_TOKEN_REGEX.test(text) && !patterns.includes('bearer-token')) {
+    patterns.push('bearer-token');
+  }
+  for (const patternId of patterns) {
+    out.push({
+      location,
+      pattern_id: patternId,
+      message: `Possible credential pattern (${patternId}) detected in ${location}.`,
+    });
+  }
+}
+
+export function scanFlowConfigExportWarnings(
+  config: FlowConfigFile,
+): readonly ExportSecretWarning[] {
+  const warnings: ExportSecretWarning[] = [];
+  collectSecretWarningsForText('description', config.description, warnings);
+  for (const turn of config.turns) {
+    collectSecretWarningsForText(`turns.${turn.id}.description`, turn.description, warnings);
+  }
+  for (const input of config.inputs) {
+    if (typeof input.value === 'object' && input.value !== null) {
+      if ('Text' in input.value && input.value.Text !== undefined) {
+        collectSecretWarningsForText(`inputs.${input.node_id}.value.Text`, input.value.Text, warnings);
+      } else if ('Json' in input.value && input.value.Json !== undefined) {
+        collectSecretWarningsForText(`inputs.${input.node_id}.value.Json`, JSON.stringify(input.value.Json), warnings);
+      }
+    }
+  }
+  for (const agent of config.agents) {
+    for (const [layer, ov] of [
+      ['overrides', agent.overrides],
+      ['override_patch', agent.override_patch],
+    ] as const) {
+      if (ov === undefined || ov === null) continue;
+      collectSecretWarningsForText(`agents.${agent.node_id}.${layer}.system_prompt`, ov.system_prompt, warnings);
+      collectSecretWarningsForText(`agents.${agent.node_id}.${layer}.main_prompt`, ov.main_prompt, warnings);
+      if (ov.env_names !== undefined && ov.env_names !== null && ov.env_names.length > 0) {
+        collectSecretWarningsForText(`agents.${agent.node_id}.${layer}.env_names`, ov.env_names.join('\n'), warnings);
+      }
+    }
+    for (const task of agent.turn_tasks ?? []) {
+      collectSecretWarningsForText(`agents.${agent.node_id}.turn_tasks.${task.turn_id}.task_prompt`, task.task_prompt, warnings);
+    }
+  }
+  for (const conn of config.connections) {
+    collectSecretWarningsForText(`connections.${conn.id}.when`, conn.when, warnings);
+  }
+  return warnings;
+}
+
+export function deriveQuarantineReportFromFlowConfig(
+  config: FlowConfigFile,
+  flow?: FlowGraph,
+  knownAgents?: readonly AgentProfile[],
+): ImportQuarantineReport {
+  const unreviewedCodeNodeIds: NodeId[] = [];
+  const requestedBrainWriteNodeIds: NodeId[] = [];
+  const requiredEnvNames: string[] = [];
+  const seenEnv = new Set<string>();
+  const agentById = new Map<AgentId, AgentProfile>((knownAgents ?? []).map((a) => [a.id, a]));
+  const isUnreviewedCustom = (agentId: AgentId | null | undefined): boolean => {
+    const p = agentId != null ? agentById.get(agentId) : undefined;
+    return p?.runtime.runtime_kind === 'custom_program' && (!p.runtime.enabled || p.runtime.approved_hash == null);
+  };
+  for (const agent of config.agents) {
+    if (isUnreviewedCustom(agent.agent_id)) unreviewedCodeNodeIds.push(agent.node_id);
+    if (agent.overrides?.brain_write === true || agent.override_patch?.brain_write === true) {
+      requestedBrainWriteNodeIds.push(agent.node_id);
+    }
+    for (const rawName of [...(agent.overrides?.env_names ?? []), ...(agent.override_patch?.env_names ?? [])]) {
+      const trimmed = rawName.trim();
+      if (trimmed.length > 0 && !trimmed.includes('=') && !seenEnv.has(trimmed)) {
+        seenEnv.add(trimmed);
+        requiredEnvNames.push(trimmed);
+      }
+    }
+  }
+  for (const node of flow?.nodes ?? []) {
+    if ('Agent' in node.kind && node.ui_meta?.enabled === false && !unreviewedCodeNodeIds.includes(node.id) && isUnreviewedCustom(node.kind.Agent.agent_id)) {
+      unreviewedCodeNodeIds.push(node.id);
+    }
+  }
+  return {
+    unreviewed_code_node_ids: unreviewedCodeNodeIds,
+    requested_brain_write_node_ids: requestedBrainWriteNodeIds,
+    required_env_names: requiredEnvNames,
+  };
+}
+
+export function hasQuarantineItems(report: ImportQuarantineReport | undefined): boolean {
+  if (report === undefined) return false;
+  return (
+    report.unreviewed_code_node_ids.length > 0 ||
+    report.requested_brain_write_node_ids.length > 0 ||
+    report.required_env_names.length > 0 ||
+    (report.unresolved_agent_names?.length ?? 0) > 0
+  );
+}
+
+function parseExportSecretWarning(value: unknown, field: string): ExportSecretWarning {
+  const rec = expectRecord(value, field);
+  return {
+    location: expectString(rec['location'], `${field}.location`),
+    pattern_id: expectString(rec['pattern_id'], `${field}.pattern_id`),
+    message: expectString(rec['message'], `${field}.message`),
+  };
+}
+
+function parseImportQuarantineReport(value: unknown, field: string): ImportQuarantineReport {
+  const rec = expectRecord(value, field);
+  const rawUnresolved = rec['unresolved_agent_names'];
+  return {
+    unreviewed_code_node_ids: expectStringArray(rec['unreviewed_code_node_ids'], `${field}.unreviewed_code_node_ids`),
+    requested_brain_write_node_ids: expectStringArray(rec['requested_brain_write_node_ids'], `${field}.requested_brain_write_node_ids`),
+    required_env_names: expectStringArray(rec['required_env_names'], `${field}.required_env_names`),
+    ...(rawUnresolved !== undefined && rawUnresolved !== null
+      ? { unresolved_agent_names: expectStringArray(rawUnresolved, `${field}.unresolved_agent_names`) }
+      : {}),
+  };
+}
+
+function parseImportFlowResult(value: unknown, config: FlowConfigFile): ImportFlowResult {
+  if (isRecord(value) && value['flow'] !== undefined) {
+    const flow = parseFlowGraph(value['flow'], 'ImportFlowResult.flow');
+    const rawQ = value['quarantine'];
+    const quarantine = rawQ !== undefined && rawQ !== null
+      ? parseImportQuarantineReport(rawQ, 'ImportFlowResult.quarantine')
+      : deriveQuarantineReportFromFlowConfig(config, flow);
+    return { flow, quarantine };
+  }
+  const flow = parseFlowGraph(value, 'FlowGraph');
+  return { flow, quarantine: deriveQuarantineReportFromFlowConfig(config, flow) };
+}
+
 export function parseFlowConfigFileDocument(
   value: unknown,
   field: string = 'FlowConfigFileDocument',
-): FlowConfigFileDocument {
+): FlowConfigFileDocumentWithWarnings {
   const rec = expectRecord(value, field);
+  const rawWarnings = rec['secret_warnings'];
   return {
     flow_id: expectString(rec['flow_id'], `${field}.flow_id`),
     is_template: expectBoolean(rec['is_template'], `${field}.is_template`),
@@ -734,6 +912,9 @@ export function parseFlowConfigFileDocument(
     file_path: expectString(rec['file_path'], `${field}.file_path`),
     config: parseFlowConfigFile(rec['config'], `${field}.config`),
     raw_json: expectString(rec['raw_json'], `${field}.raw_json`),
+    ...(rawWarnings !== undefined && rawWarnings !== null
+      ? { secret_warnings: expectArray(rawWarnings, `${field}.secret_warnings`).map((item, idx) => parseExportSecretWarning(item, `${field}.secret_warnings[${String(idx)}]`)) }
+      : {}),
   };
 }
 
@@ -846,7 +1027,7 @@ export function createHarnessConfigApiClient(
       );
     },
 
-    getFlowConfigFile(flowId: FlowId): Promise<FlowConfigFileDocument> {
+    getFlowConfigFile(flowId: FlowId): Promise<FlowConfigFileDocumentWithWarnings> {
       return fetchJson(
         `${normalizedBase}/api/flows/${encodeURIComponent(flowId)}/config-file`,
         { method: 'GET' },
@@ -871,7 +1052,7 @@ export function createHarnessConfigApiClient(
 
     getFlowTemplateConfigFile(
       templateId: FlowId,
-    ): Promise<FlowConfigFileDocument> {
+    ): Promise<FlowConfigFileDocumentWithWarnings> {
       return fetchJson(
         `${normalizedBase}/api/flow-graph-templates/${encodeURIComponent(templateId)}/config-file`,
         { method: 'GET' },
@@ -915,11 +1096,15 @@ export function createHarnessConfigApiClient(
       );
     },
 
-    importFlowConfig(
+    importFlowConfigWithReport(
       config: FlowConfigFile,
       asTemplate?: boolean,
-    ): Promise<FlowGraph> {
+    ): Promise<ImportFlowResult> {
       const targetIsTemplate = asTemplate ?? config.is_template;
+      const resolvedConfig: FlowConfigFile = {
+        ...config,
+        is_template: targetIsTemplate,
+      };
       const endpoint = targetIsTemplate
         ? `${normalizedBase}/api/flow-graph-templates/import`
         : `${normalizedBase}/api/flows/import`;
@@ -928,9 +1113,18 @@ export function createHarnessConfigApiClient(
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ...config, is_template: targetIsTemplate }),
+          body: JSON.stringify(resolvedConfig),
         },
-        (raw) => parseFlowGraph(raw, 'FlowGraph'),
+        (raw) => parseImportFlowResult(raw, resolvedConfig),
+      );
+    },
+
+    importFlowConfig(
+      config: FlowConfigFile,
+      asTemplate?: boolean,
+    ): Promise<FlowGraph> {
+      return this.importFlowConfigWithReport(config, asTemplate).then(
+        (result) => result.flow,
       );
     },
 

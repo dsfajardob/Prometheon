@@ -10,10 +10,13 @@ import type {
 } from '@prometheon/contracts';
 import {
   createBlankTurnAwareFlow,
+  deriveQuarantineReportFromFlowConfig,
+  hasQuarantineItems,
   turnRoundFlowEngine,
 } from '@prometheon/domain';
 import type {
   HarnessConfigApiClient,
+  ImportFlowResult,
   InstantiateTemplateResponse,
   VersionsApiClient,
 } from '@prometheon/domain';
@@ -565,15 +568,68 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
 
       <FlowImportModal
         isOpen={isImportModalOpen}
+        harnessClient={harnessClient}
         onClose={(): void => {
           setIsImportModalOpen(false);
         }}
-        onImportValidatedFlow={onImportFlow}
+        onImportValidatedFlow={async (
+          config,
+          graph,
+          asTemplate,
+        ): Promise<ImportFlowResult> => {
+          if (harnessClient?.importFlowConfigWithReport !== undefined) {
+            const result = await harnessClient.importFlowConfigWithReport(
+              config,
+              asTemplate,
+            );
+            if (!hasQuarantineItems(result.quarantine)) {
+              await onImportFlow?.(config, result.flow, asTemplate);
+            } else if (onRefreshFlows !== undefined) {
+              await onRefreshFlows();
+            }
+            return result;
+          }
+          if (harnessClient?.importFlowConfig !== undefined) {
+            const importedGraph = await harnessClient.importFlowConfig(
+              config,
+              asTemplate,
+            );
+            const fallback = deriveQuarantineReportFromFlowConfig(
+              config,
+              importedGraph,
+            );
+            if (!hasQuarantineItems(fallback)) {
+              await onImportFlow?.(config, importedGraph, asTemplate);
+            } else if (onRefreshFlows !== undefined) {
+              await onRefreshFlows();
+            }
+            return { flow: importedGraph, quarantine: fallback };
+          }
+          const fallback = deriveQuarantineReportFromFlowConfig(config, graph);
+          if (!hasQuarantineItems(fallback)) {
+            await onImportFlow?.(config, graph, asTemplate);
+          }
+          return { flow: graph, quarantine: fallback };
+        }}
+        onOpenFlowInEditor={(flow, config, asTemplate): void => {
+          setIsImportModalOpen(false);
+          if (
+            harnessClient?.importFlowConfigWithReport === undefined &&
+            harnessClient?.importFlowConfig === undefined &&
+            onImportFlow !== undefined &&
+            config !== undefined
+          ) {
+            void onImportFlow(config, flow, asTemplate ?? false);
+            return;
+          }
+          onOpenCreatedFlow(flow);
+        }}
       />
 
       <FlowConfigModal
         isOpen={exportModalGraph !== null}
         graph={exportModalGraph ?? activeFlowGraph}
+        harnessClient={harnessClient}
         onClose={(): void => {
           setExportModalGraph(null);
         }}
