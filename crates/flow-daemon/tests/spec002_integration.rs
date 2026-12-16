@@ -2664,6 +2664,7 @@ async fn direct_run_in_project_workspace_applies_project_agent_slots_and_project
         "/api/flows/flw_direct_proj/runs",
         Some(serde_json::to_value(StartRunRequest {
             workspace_root: Some(project.root_path.clone()),
+            project_id: None,
         })?),
     )
     .await?;
@@ -3008,6 +3009,7 @@ async fn epc003_project_settings_sync_folderless_sessions_and_clean_delete() -> 
             delivery_policy: None,
             commit_author_mode: None,
             disabled_node_ids: None,
+            folder_bindings: None,
         })?),
     )
     .await?;
@@ -3032,6 +3034,7 @@ async fn epc003_project_settings_sync_folderless_sessions_and_clean_delete() -> 
             delivery_policy: None,
             commit_author_mode: None,
             disabled_node_ids: None,
+            folder_bindings: None,
         })?),
     )
     .await?;
@@ -3133,6 +3136,7 @@ async fn epc003_project_settings_sync_folderless_sessions_and_clean_delete() -> 
             delivery_policy: None,
             commit_author_mode: None,
             disabled_node_ids: Some(vec![NodeId::from("code_1")]),
+            folder_bindings: None,
         })?),
     )
     .await?;

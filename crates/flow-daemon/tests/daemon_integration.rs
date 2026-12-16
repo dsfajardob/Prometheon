@@ -3428,6 +3428,7 @@ async fn start_flow_run_workspace_root_request_field_and_validation() -> TestRes
             url,
             Some(serde_json::to_value(StartRunRequest {
                 workspace_root: Some(bad.clone()),
+                project_id: None,
             })?),
         )
         .await?;
@@ -3458,6 +3459,7 @@ async fn start_flow_run_workspace_root_request_field_and_validation() -> TestRes
         "/api/flows/flw-no-ws-input/runs",
         Some(serde_json::to_value(StartRunRequest {
             workspace_root: Some(valid_ws.clone()),
+            project_id: None,
         })?),
     )
     .await?;

@@ -1095,6 +1095,8 @@ pub struct NodeExecutionSnapshot {
     pub outputs: BTreeMap<PortId, FlowValue>,
     pub log_asset: Option<AssetHandle>,
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub composed_prompt: Option<ComposedSystemPrompt>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1113,6 +1115,8 @@ pub struct RunSummary {
 pub struct StartRunRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_root: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<ProjectId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

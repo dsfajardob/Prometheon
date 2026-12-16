@@ -306,6 +306,7 @@ pub enum TimelineSpanKind {
     Stuck,
     CodeNode,
     GateWait,
+    InstructionUpdated,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

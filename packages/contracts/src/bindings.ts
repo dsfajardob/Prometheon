@@ -560,6 +560,7 @@ export type CommitAuthorMode = "KeepAgentName" | "UseGitConfig";
 
 export type ComposedPromptPart = {
 	origin: PromptPartOrigin,
+	source?: string | null,
 	content: string,
 };
 
@@ -1807,6 +1808,7 @@ export type NodeExecutionSnapshot = {
 	outputs: { [key in PortId]: FlowValue },
 	log_asset?: AssetHandle | null,
 	error?: string | null,
+	composed_prompt?: ComposedSystemPrompt | null,
 };
 
 export type NodeId = string;
@@ -2109,7 +2111,7 @@ export type PrometheonPluginManifest = {
 	inspector_trace?: PluginInspectorTraceDef | null,
 };
 
-export type PromptPartOrigin = "AgentSystem" | "ProjectInstruction" | "ProjectFolders";
+export type PromptPartOrigin = "AgentSystem" | "ProjectInstruction" | "ProjectFolders" | "SkillsAndRules";
 
 export type QuestionId = string;
 
@@ -2577,6 +2579,7 @@ export type SpecId = string;
 
 export type StartRunRequest = {
 	workspace_root?: string | null,
+	project_id?: ProjectId | null,
 };
 
 export type StartRunResponse = {
@@ -2661,7 +2664,7 @@ export type TightestPlanHealth = {
 	resets_at_label?: string | null,
 };
 
-export type TimelineSpanKind = "Work" | "QuestionAnswer" | "Retry" | "FallbackModel" | "Stuck" | "CodeNode" | "GateWait";
+export type TimelineSpanKind = "Work" | "QuestionAnswer" | "Retry" | "FallbackModel" | "Stuck" | "CodeNode" | "GateWait" | "InstructionUpdated";
 
 export type TokenUsage = {
 	input_tokens: number,
