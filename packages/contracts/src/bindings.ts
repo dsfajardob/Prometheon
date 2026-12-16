@@ -1089,6 +1089,12 @@ cost_usd?: number | null } |
 /**  A structured line of a kind this harness class does not map. */
 { type: "unknown"; kind: string };
 
+export type InstallLibrarySourceRequest = {
+	location: string,
+	pinned_commit?: string | null,
+	selected_item_ids: LibraryItemId[],
+};
+
 export type InvocationBudgets = {
 	timeout_secs: number,
 	max_turns?: number | null,
@@ -1108,6 +1114,78 @@ export type InvocationPreviewRequest = {
 	system_prompt: string,
 	prompt: string,
 };
+
+export type LibraryCliSupport = {
+	harness_id: HarnessId,
+	level: LibrarySupportLevel,
+};
+
+export type LibraryItemId = string;
+
+export type LibraryItemKind = "Skill" | "McpServer" | "Plugin" | "Command" | "Rule" | "AgentTemplate" | "CustomAgent";
+
+export type LibraryScanPreview = {
+	source_location: string,
+	kind: LibrarySourceKind,
+	normalized_url?: string | null,
+	git_ref?: string | null,
+	subpath?: string | null,
+	pinned_commit?: string | null,
+	items: LibraryScannedItem[],
+	warnings: LibraryWarningKind[],
+	truncated: boolean,
+};
+
+export type LibraryScannedItem = {
+	id: LibraryItemId,
+	source_id: LibrarySourceId,
+	kind: LibraryItemKind,
+	name: string,
+	description: string,
+	rel_path: string,
+	env_names: string[],
+	warnings: LibraryWarningKind[],
+	enabled: boolean,
+	usage_count: number,
+	cli_support: LibraryCliSupport[],
+	plugin_manifest?: PrometheonPluginManifest | null,
+	content_preview?: string | null,
+};
+
+export type LibrarySourceId = string;
+
+export type LibrarySourceKind = "GitHub" | "LocalFolder" | "LocalMcp" | "BuiltinPlugin";
+
+export type LibrarySourceRecord = {
+	id: LibrarySourceId,
+	kind: LibrarySourceKind,
+	location: string,
+	subpath?: string | null,
+	git_ref?: string | null,
+	pinned_commit?: string | null,
+	enabled_item_ids: LibraryItemId[],
+	added_at_utc_ms: number,
+};
+
+export type LibrarySourcesConfigFile = {
+	schema_version: number,
+	sources: LibrarySourceRecord[],
+	local_mcp_servers: LocalMcpServerConfig[],
+	plugin_settings: { [key in string]: Value },
+};
+
+export type LibrarySupportLevel = "Native" | "PromptFallback" | "None";
+
+export type LibraryUpdateDiff = {
+	source_id: LibrarySourceId,
+	old_commit?: string | null,
+	new_commit?: string | null,
+	added: LibraryScannedItem[],
+	removed_ids: LibraryItemId[],
+	unchanged_count: number,
+};
+
+export type LibraryWarningKind = "RunsLocalProcess" | "ContainsScripts" | "UnsupportedHooks" | "UnsupportedForeignAdapter";
 
 export type LimitKind = "rounds" | "wall_clock" | "token_budget" | "quota";
 
@@ -1129,6 +1207,16 @@ export type LinkedFolderInput = {
 	is_primary_output: boolean,
 	access: FolderAccessMode,
 	description: string,
+};
+
+export type LocalMcpServerConfig = {
+	id: LibraryItemId,
+	name: string,
+	command: string,
+	args: string[],
+	env_names: string[],
+	enabled: boolean,
+	one_at_a_time?: boolean | null,
 };
 
 export type LogStream = "Stdout" | "Stderr" | "System";
@@ -1281,6 +1369,31 @@ export type PlanQuotaWindow = {
 	reset_note: string,
 };
 
+export type PluginCapabilityKind = "mcp_tools" | "skill" | "commands" | "inspector_trace";
+
+export type PluginInspectorTraceDef = {
+	label: string,
+	relative_glob: string,
+};
+
+export type PluginMcpServerDef = {
+	command: string,
+	args: string[],
+	transport: string,
+};
+
+export type PluginSettingField = {
+	key: string,
+	label: string,
+	field_type: PluginSettingFieldType,
+	default_value?: Value | null,
+	min?: number | null,
+	max?: number | null,
+	description?: string | null,
+};
+
+export type PluginSettingFieldType = "string" | "integer" | "boolean";
+
 export type PortDataType = "Text" | "Json" | "Asset" | "Workspace" | "Any";
 
 export type PortDirection = "Input" | "Output";
@@ -1293,6 +1406,10 @@ export type PortSpec = {
 	data_type: PortDataType,
 	required: boolean,
 	is_loop_feedback: boolean,
+};
+
+export type PreviewLibrarySourceRequest = {
+	location: string,
 };
 
 export type Project = {
@@ -1355,6 +1472,8 @@ export type ProjectSettingsFile = {
 	 *  `AgentOverride::env_names`), added to each agent's own list. Names only.
 	 */
 	env_names?: string[] | null,
+	enabled_plugins?: string[],
+	plugin_settings?: { [key in string]: Value },
 };
 
 export type ProjectSpecDetail = {
@@ -1380,6 +1499,23 @@ export type ProjectSpecVersion = {
 	markdown_body: string,
 	author_label: string,
 	created_at_utc_ms: number,
+};
+
+export type PrometheonPluginManifest = {
+	schema_version: number,
+	plugin_id: string,
+	name: string,
+	version: string,
+	description: string,
+	author?: string | null,
+	homepage?: string | null,
+	license?: string | null,
+	capabilities: PluginCapabilityKind[],
+	env_names: string[],
+	settings_schema: PluginSettingField[],
+	mcp_server?: PluginMcpServerDef | null,
+	skill_file?: string | null,
+	inspector_trace?: PluginInspectorTraceDef | null,
 };
 
 export type PromptPartOrigin = "AgentSystem" | "ProjectInstruction" | "ProjectFolders";
@@ -1982,6 +2118,10 @@ export type UpdateAgentProfileRequest = {
 
 export type UpdateFlowBindingRequest = {
 	slot_assignments: { [key in string]: AgentId },
+};
+
+export type UpdateLibrarySourceRequest = {
+	apply: boolean,
 };
 
 export type UpdateProjectRequest = {

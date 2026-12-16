@@ -53,6 +53,7 @@ use crate::{
 };
 
 use crate::AppSettings;
+use crate::library::*;
 use crate::projects_agents::{DataFieldDef, DataFieldType};
 
 #[must_use]
@@ -297,6 +298,29 @@ pub fn collect_types() -> Types {
         .register::<StartTrialRunRequest>()
         .register::<TrialRunSummary>()
         .register::<TrialRunView>()
+        // Library & Open Plugin Architecture
+        .register::<LibrarySourceId>()
+        .register::<LibraryItemId>()
+        .register::<LibrarySourceKind>()
+        .register::<LibraryItemKind>()
+        .register::<LibrarySupportLevel>()
+        .register::<LibraryWarningKind>()
+        .register::<PluginCapabilityKind>()
+        .register::<PluginSettingFieldType>()
+        .register::<PluginSettingField>()
+        .register::<PluginMcpServerDef>()
+        .register::<PluginInspectorTraceDef>()
+        .register::<PrometheonPluginManifest>()
+        .register::<LocalMcpServerConfig>()
+        .register::<LibrarySourceRecord>()
+        .register::<LibrarySourcesConfigFile>()
+        .register::<LibraryCliSupport>()
+        .register::<LibraryScannedItem>()
+        .register::<LibraryScanPreview>()
+        .register::<PreviewLibrarySourceRequest>()
+        .register::<InstallLibrarySourceRequest>()
+        .register::<UpdateLibrarySourceRequest>()
+        .register::<LibraryUpdateDiff>()
 }
 
 /// Renders the TypeScript contract definitions as a deterministic string.
