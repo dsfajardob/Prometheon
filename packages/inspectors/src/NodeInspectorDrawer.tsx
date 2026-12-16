@@ -10,9 +10,11 @@ import type {
   BreakReason,
   DataPredicate,
   FlowNode,
+  FlowNodeTurnTask,
   InspectorPanelProps,
   InvocationRecord,
   NodeKindTag,
+  OutputKind,
   QuotaStatus,
 } from '@prometheon/contracts';
 import {
@@ -20,6 +22,7 @@ import {
   Badge,
   DrawerShell,
   ErrorBanner,
+  FIELD_CLASS,
   NodeStatusBadge,
   Panel,
   PortPill,
@@ -51,6 +54,16 @@ const INSPECTOR_TAB_ORDER: readonly InspectorTab[] = [
   'logs',
   'assets',
   'details',
+];
+
+const TURN_TASK_OUTPUT_KINDS: readonly OutputKind[] = [
+  'Text',
+  'Code',
+  'Asset',
+  'Cards',
+  'Verdict',
+  'Data',
+  'Any',
 ];
 
 interface QuotaPresentation {
@@ -316,6 +329,7 @@ export function NodeInspectorDrawer(
     logs,
     apiBaseUrl,
     onClose,
+    onUpdateNode,
     graph,
     rosterAgents,
     invocation,
@@ -561,6 +575,46 @@ export function NodeInspectorDrawer(
             >
               {renderNodeKindMetadata(node, rosterAgents)}
             </Panel>
+
+            {isAgentNode && onUpdateNode !== undefined && (node.ui_meta?.turn_tasks?.length ?? 0) > 0 ? (
+              <Panel title="Per-Step Tasks & Outputs" testId="inspector-turn-tasks-panel">
+                <div className="space-y-2.5 text-xs">
+                  {(node.ui_meta?.turn_tasks ?? []).map((task) => {
+                    const stepTitle = graph?.ui_meta?.turns.find((t) => t.id === task.turn_id)?.title ?? task.turn_id;
+                    const updateTask = (patch: Partial<FlowNodeTurnTask>): void => {
+                      const nextTasks = (node.ui_meta?.turn_tasks ?? []).map((e) => (e.turn_id === task.turn_id ? { ...e, ...patch } : e));
+                      onUpdateNode({ ...node, ui_meta: { ...(node.ui_meta ?? {}), turn_tasks: nextTasks } });
+                    };
+                    return (
+                      <div key={task.turn_id} data-testid={`inspector-turn-task-row-${task.turn_id}`} className="space-y-1.5 rounded-md border border-border bg-muted/40 p-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-medium text-card-foreground">{stepTitle}</span>
+                          <select
+                            aria-label={`Output type for ${stepTitle}`}
+                            data-testid={`inspector-turn-task-output-${task.turn_id}`}
+                            value={task.output_kind ?? ''}
+                            onChange={(e): void => { updateTask({ output_kind: TURN_TASK_OUTPUT_KINDS.find((k) => k === e.currentTarget.value) ?? null }); }}
+                            className={`${FIELD_CLASS} h-7 w-28 text-[11px]`}
+                          >
+                            <option value="">Default</option>
+                            {TURN_TASK_OUTPUT_KINDS.map((kind) => (<option key={kind} value={kind}>{kind}</option>))}
+                          </select>
+                        </div>
+                        <textarea
+                          rows={2}
+                          aria-label={`Task prompt for ${stepTitle}`}
+                          data-testid={`inspector-turn-task-prompt-${task.turn_id}`}
+                          value={task.task_prompt ?? ''}
+                          placeholder={`Override task for ${stepTitle}...`}
+                          onChange={(e): void => { updateTask({ task_prompt: e.currentTarget.value.length > 0 ? e.currentTarget.value : null }); }}
+                          className={`${FIELD_CLASS} h-auto w-full py-1.5 font-mono text-[11px]`}
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              </Panel>
+            ) : null}
 
             <Panel title="Ports" testId="inspector-ports-panel">
               <div className="space-y-2.5 text-xs">

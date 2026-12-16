@@ -8,7 +8,7 @@ import {
   within,
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { CANONICAL_PORTS } from '@prometheon/contracts';
+import { CANONICAL_PORTS, createDefaultPortsForKind } from '@prometheon/contracts';
 import type {
   BrowseDirectoryResponse,
   CancelRunResponse,
@@ -1092,5 +1092,287 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
       expect(getRememberedFlowWorkspace('flow-no-ws-ui')).toBeNull();
       expect(screen.queryByRole('button', { name: /^Change run folder/ })).toBeNull();
     });
+  });
+
+  it('11) multi-turn shared node renders "also in <Step>" badge across turns, highlights siblings on hover, and edits turn_tasks in inspector (1440x900)', async () => {
+    const mockApi = createMockApiClient();
+    const multiTurnFlow: FlowGraph = {
+      id: 'flow-multi-turn-canvas03',
+      name: 'Multi-Turn Shared Agent',
+      description: 'Tests shared multi-turn instances',
+      nodes: [
+        {
+          id: 'node-start',
+          label: 'Start',
+          position: { x: 40, y: 120 },
+          kind: { Start: {} },
+          ...createDefaultPortsForKind({ Start: {} }),
+        },
+        {
+          id: 'agent-arch',
+          label: 'Architect',
+          position: { x: 240, y: 100 },
+          kind: {
+            Agent: {
+              agent_id: 'agt_arch',
+              overrides: null,
+              output_globs: [],
+              required_output: null,
+            },
+          },
+          ...createDefaultPortsForKind({
+            Agent: { agent_id: 'agt_arch', overrides: null, output_globs: [], required_output: null },
+          }),
+          ui_meta: {
+            turn_id: 'turn_spec',
+            turn_tasks: [
+              { turn_id: 'turn_spec', task_prompt: 'Write architecture spec', output_kind: 'Text' },
+              { turn_id: 'turn_review', task_prompt: 'Audit diff against spec', output_kind: 'Verdict' },
+            ],
+          },
+        },
+        {
+          id: 'agent-builder',
+          label: 'Builder',
+          position: { x: 560, y: 100 },
+          kind: {
+            Agent: {
+              agent_id: 'agt_builder',
+              overrides: null,
+              output_globs: [],
+              required_output: null,
+            },
+          },
+          ...createDefaultPortsForKind({
+            Agent: { agent_id: 'agt_builder', overrides: null, output_globs: [], required_output: null },
+          }),
+          ui_meta: { turn_id: 'turn_build' },
+        },
+        {
+          id: 'node-end',
+          label: 'End',
+          position: { x: 960, y: 120 },
+          kind: { End: {} },
+          inputs: [],
+          outputs: [],
+        },
+      ],
+      edges: [
+        {
+          id: 'e-arch-build',
+          source_node: 'agent-arch',
+          source_port: 'text',
+          target_node: 'agent-builder',
+          target_port: 'prompt',
+          kind: 'Forward',
+          interaction: 'OutputHandoff',
+        },
+      ],
+      ui_meta: {
+        is_template: false,
+        turns: [
+          { id: 'turn_spec', title: '1 Spec', description: 'Spec', order_index: 1 },
+          { id: 'turn_build', title: '2 Build', description: 'Build', order_index: 2 },
+          { id: 'turn_review', title: '3 Review', description: 'Review', order_index: 3 },
+        ],
+      },
+    };
+    useFlowGraphStore.getState().loadFlow(multiTurnFlow);
+
+    render(
+      <FlowWorkbench
+        apiBaseUrl="http://127.0.0.1:4310"
+        apiClient={mockApi.client}
+      />,
+    );
+    fireEvent.click(screen.getByTestId('nav-item-flows'));
+    fireEvent.click(screen.getByTestId('flows-open-active-graph'));
+
+    const primaryAlsoIn = screen.getByTestId('node-also-in-badge-agent-arch');
+    const secondaryAlsoIn = screen.getByTestId('node-also-in-badge-agent-arch::turn::turn_review');
+    expect(primaryAlsoIn.textContent).toContain('also in 3 Review');
+    expect(secondaryAlsoIn.textContent).toContain('also in 1 Spec');
+
+    const canvas = screen.getByTestId('flow-canvas');
+    const secondaryWrapper = canvas.querySelector('[data-instance-id="agent-arch::turn::turn_review"]');
+    const primaryWrapper = canvas.querySelector('[data-instance-id="agent-arch"]');
+    expect(primaryWrapper?.getAttribute('data-same-agent-highlight')).toBe('false');
+    expect(secondaryWrapper?.getAttribute('data-same-agent-highlight')).toBe('false');
+
+    const secondaryRfNode = secondaryWrapper?.closest('.react-flow__node') ?? null;
+    expect(secondaryRfNode).not.toBeNull();
+    if (secondaryRfNode !== null) {
+      fireEvent.mouseEnter(secondaryRfNode);
+      expect(primaryWrapper?.getAttribute('data-same-agent-highlight')).toBe('true');
+      expect(secondaryWrapper?.getAttribute('data-same-agent-highlight')).toBe('true');
+      fireEvent.mouseLeave(secondaryRfNode);
+      expect(primaryWrapper?.getAttribute('data-same-agent-highlight')).toBe('false');
+    }
+
+    // Open inspector -> Details tab -> edit per-turn turn_tasks
+    const archCard = screen.getAllByTestId('node-card-agent-arch')[0];
+    expect(archCard).toBeDefined();
+    if (archCard !== undefined) {
+      fireEvent.click(archCard);
+    }
+    const detailsTab = await screen.findByTestId('inspector-tab-details');
+    fireEvent.click(detailsTab);
+    expect(screen.getByTestId('inspector-turn-tasks-panel')).toBeTruthy();
+
+    const reviewPrompt = screen.getByTestId('inspector-turn-task-prompt-turn_review');
+    const reviewOutput = screen.getByTestId('inspector-turn-task-output-turn_review');
+    fireEvent.change(reviewPrompt, { target: { value: 'Verify security and types' } });
+    fireEvent.change(reviewOutput, { target: { value: 'Code' } });
+
+    const updatedArch = useFlowGraphStore.getState().nodes.find((n) => n.id === 'agent-arch');
+    const updatedReviewTask = updatedArch?.ui_meta?.turn_tasks?.find((t) => t.turn_id === 'turn_review');
+    expect(updatedReviewTask?.task_prompt).toBe('Verify security and types');
+    expect(updatedReviewTask?.output_kind).toBe('Code');
+  });
+
+  it('12) selecting eligible nodes in a turn and clicking Group as loop wraps them in a LoopController (1440x900)', () => {
+    const mockApi = createMockApiClient();
+    const twoAgentStepFlow: FlowGraph = {
+      id: 'flow-group-loop-canvas03',
+      name: 'Group As Loop Flow',
+      description: 'Two agents in one turn',
+      nodes: [
+        {
+          id: 'node-start',
+          label: 'Start',
+          position: { x: 40, y: 120 },
+          kind: { Start: {} },
+          ...createDefaultPortsForKind({ Start: {} }),
+        },
+        {
+          id: 'agent-one',
+          label: 'Coder',
+          position: { x: 240, y: 100 },
+          kind: {
+            Agent: { agent_id: 'agt_coder', overrides: null, output_globs: [], required_output: null },
+          },
+          ...createDefaultPortsForKind({
+            Agent: { agent_id: 'agt_coder', overrides: null, output_globs: [], required_output: null },
+          }),
+          ui_meta: { turn_id: 'turn_1' },
+        },
+        {
+          id: 'agent-two',
+          label: 'Reviewer',
+          position: { x: 500, y: 100 },
+          kind: {
+            Agent: { agent_id: 'agt_reviewer', overrides: null, output_globs: [], required_output: null },
+          },
+          ...createDefaultPortsForKind({
+            Agent: { agent_id: 'agt_reviewer', overrides: null, output_globs: [], required_output: null },
+          }),
+          ui_meta: { turn_id: 'turn_1' },
+        },
+        {
+          id: 'node-end',
+          label: 'End',
+          position: { x: 820, y: 120 },
+          kind: { End: {} },
+          inputs: [],
+          outputs: [],
+        },
+      ],
+      edges: [],
+      ui_meta: {
+        is_template: false,
+        turns: [{ id: 'turn_1', title: '1 Build', description: 'Build', order_index: 1 }],
+      },
+    };
+    useFlowGraphStore.getState().loadFlow(twoAgentStepFlow);
+
+    render(
+      <FlowWorkbench
+        apiBaseUrl="http://127.0.0.1:4310"
+        apiClient={mockApi.client}
+      />,
+    );
+    fireEvent.click(screen.getByTestId('nav-item-flows'));
+    fireEvent.click(screen.getByTestId('flows-open-active-graph'));
+
+    const groupBtn = screen.getByTestId('toolbar-group-as-loop-btn');
+    expect(groupBtn.hasAttribute('disabled')).toBe(true);
+
+    fireEvent.click(screen.getByTestId('node-card-agent-one'));
+    fireEvent.click(screen.getByTestId('node-card-agent-two'), { shiftKey: true });
+    expect(groupBtn.hasAttribute('disabled')).toBe(false);
+
+    fireEvent.click(groupBtn);
+    const loopNode = useFlowGraphStore.getState().nodes.find((n) => 'LoopController' in n.kind);
+    expect(loopNode).toBeDefined();
+    expect(loopNode?.ui_meta?.loop_member_ids).toEqual(['agent-one', 'agent-two']);
+    expect(screen.getByTestId(`loop-package-grid-${loopNode!.id}`)).toBeTruthy();
+  });
+
+  it('13) supports Undo and Redo via toolbar buttons and Ctrl+Shift+Z guarded by isEditableElementFocused, plus last-instance delete confirmation (1440x900)', () => {
+    const mockApi = createMockApiClient();
+    render(
+      <FlowWorkbench
+        apiBaseUrl="http://127.0.0.1:4310"
+        apiClient={mockApi.client}
+      />,
+    );
+    fireEvent.click(screen.getByTestId('nav-item-flows'));
+    fireEvent.click(screen.getByTestId('flows-open-active-graph'));
+
+    const undoBtn = screen.getByTestId('toolbar-undo-btn');
+    const redoBtn = screen.getByTestId('toolbar-redo-btn');
+    const toggleTalkBtn = screen.getByTestId('toolbar-toggle-talk-lines');
+    const canvas = screen.getByTestId('flow-canvas');
+
+    expect(undoBtn.hasAttribute('disabled')).toBe(true);
+    expect(redoBtn.hasAttribute('disabled')).toBe(true);
+    expect(canvas.getAttribute('data-hide-talk-lines')).toBe('false');
+    fireEvent.click(toggleTalkBtn);
+    expect(canvas.getAttribute('data-hide-talk-lines')).toBe('true');
+
+    const initialCount = useFlowGraphStore.getState().nodes.length;
+    const firstAgent = useFlowGraphStore.getState().nodes.find((n) => 'Agent' in n.kind || 'Harness' in n.kind);
+    expect(firstAgent).toBeDefined();
+    let duplicatedId: string | null = null;
+    act(() => {
+      const dup = useFlowGraphStore.getState().duplicateNode(firstAgent!.id);
+      duplicatedId = dup?.id ?? null;
+    });
+    expect(duplicatedId).not.toBeNull();
+    expect(useFlowGraphStore.getState().nodes).toHaveLength(initialCount + 1);
+    expect(undoBtn.hasAttribute('disabled')).toBe(false);
+    expect(redoBtn.hasAttribute('disabled')).toBe(true);
+
+    // Toolbar Undo -> Redo
+    fireEvent.click(undoBtn);
+    expect(useFlowGraphStore.getState().nodes).toHaveLength(initialCount);
+    expect(redoBtn.hasAttribute('disabled')).toBe(false);
+
+    fireEvent.click(redoBtn);
+    expect(useFlowGraphStore.getState().nodes).toHaveLength(initialCount + 1);
+    expect(redoBtn.hasAttribute('disabled')).toBe(true);
+
+    // Undo again, then verify Ctrl+Shift+Z is ignored while an input is focused
+    fireEvent.click(undoBtn);
+    expect(useFlowGraphStore.getState().nodes).toHaveLength(initialCount);
+    const flowNameInput = screen.getByTestId('toolbar-flow-name');
+    flowNameInput.focus();
+    fireEvent.keyDown(flowNameInput, { key: 'Z', ctrlKey: true, shiftKey: true });
+    expect(useFlowGraphStore.getState().nodes).toHaveLength(initialCount);
+    expect(redoBtn.hasAttribute('disabled')).toBe(false);
+
+    // Blur input -> Ctrl+Shift+Z triggers Redo
+    flowNameInput.blur();
+    fireEvent.keyDown(window, { key: 'Z', ctrlKey: true, shiftKey: true });
+    expect(useFlowGraphStore.getState().nodes).toHaveLength(initialCount + 1);
+    expect(redoBtn.hasAttribute('disabled')).toBe(true);
+
+    // Selecting the step agent and pressing Delete prompts last-instance confirmation
+    fireEvent.click(screen.getByTestId(`node-card-${duplicatedId!}`));
+    fireEvent.keyDown(window, { key: 'Delete' });
+    expect(screen.getByTestId('flow-last-instance-delete-confirm')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('flow-last-instance-delete-accept'));
+    expect(screen.queryByTestId('flow-last-instance-delete-confirm')).toBeNull();
+    expect(useFlowGraphStore.getState().nodes).toHaveLength(initialCount);
   });
 });

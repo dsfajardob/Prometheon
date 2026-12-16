@@ -31,6 +31,10 @@ export const ESTIMATED_NODE_CARD_HEIGHT: number = 96;
 
 const LOOP_PACKAGE_HEADER_GAP = 20;
 
+export function isLoopMemberEligible(node: FlowNode): boolean {
+  return 'Agent' in node.kind || 'Harness' in node.kind || 'Router' in node.kind;
+}
+
 function isLoopControllerNode(node: FlowNode): boolean {
   return 'LoopController' in node.kind;
 }
@@ -292,13 +296,24 @@ export function detectLoopExecutionGroups(
       candidateMemberIds = authoringBody;
     }
 
+    const loopTurnId = loopNode.ui_meta?.turn_id ?? null;
+    const declaredMemberIds = new Set<NodeId>(
+      loopNode.ui_meta?.loop_member_ids ?? [],
+    );
+
     const memberNodeIds: NodeId[] = [];
     for (const node of nodes) {
+      const isEdgeMember = candidateMemberIds.has(node.id);
+      const isDeclaredMember =
+        isLoopMemberEligible(node) &&
+        (node.ui_meta?.turn_id ?? null) === loopTurnId &&
+        (declaredMemberIds.has(node.id) ||
+          node.ui_meta?.parent_loop_id === loopNode.id);
       if (
         node.id !== loopNode.id &&
         !isLoopControllerNode(node) &&
         !claimedMemberIds.has(node.id) &&
-        candidateMemberIds.has(node.id)
+        (isEdgeMember || isDeclaredMember)
       ) {
         memberNodeIds.push(node.id);
         claimedMemberIds.add(node.id);

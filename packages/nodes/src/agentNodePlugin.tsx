@@ -28,7 +28,12 @@ import { ArrowLeftRight, Play, Terminal, User } from 'lucide-react';
 import { getOutputKindBadgeStyle } from './agentHelpers';
 import { joinClassNames } from './classNames';
 import { ModelControl } from './ModelControl';
-import { NodeCardShell } from './NodeCardShell';
+import {
+  NodeCardShell,
+  isNodeCardDisabled,
+  useZoomDetailTier,
+} from './NodeCardShell';
+import type { ZoomDetailTier } from './NodeCardShell';
 
 const AGENT_ACCENT_CLASS: string =
   'border-status-running/35 bg-status-running/12 text-status-running';
@@ -133,6 +138,8 @@ interface GateVariantCardProps {
   readonly outputs: readonly PortSchema[];
   readonly described: NodeAgentDescription;
   readonly turnId: string;
+  readonly disabled: boolean;
+  readonly zoomTier: ZoomDetailTier;
 }
 
 function renderGateHandles(
@@ -193,6 +200,8 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
     outputs,
     described,
     turnId,
+    disabled,
+    zoomTier,
   } = props;
   const outputStyle = getOutputKindBadgeStyle(described.outputKind);
   const trimmedAgentId = described.agentId ?? '';
@@ -214,7 +223,8 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
               aria-hidden="true"
               data-selected={selected ? 'true' : 'false'}
               className={joinClassNames(
-                'prometheon-node-card flex h-[34px] w-[34px] rotate-45 items-center justify-center rounded-md border bg-card transition-[border-color,box-shadow,background-color]',
+                'prometheon-node-card flex h-[34px] w-[34px] rotate-45 items-center justify-center rounded-md border transition-[border-color,box-shadow,background-color]',
+                disabled ? 'opacity-60 bg-muted/60 border-dashed' : 'bg-card',
                 selected
                   ? 'border-primary'
                   : runtime?.status === 'Succeeded'
@@ -230,7 +240,7 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
             >
               <span
                 className={joinClassNames(
-                  '-rotate-45 text-[10px] leading-none',
+                  '-rotate-45 text-[11px] leading-none',
                   runtime?.status === 'Succeeded'
                     ? 'text-status-success'
                     : 'text-muted-foreground',
@@ -242,10 +252,19 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
           </div>
           <span
             title={displayLabel}
-            className="max-w-full truncate text-[10px] font-medium leading-tight text-muted-foreground"
+            className="max-w-full truncate text-[11px] font-medium leading-tight text-muted-foreground"
           >
             {displayLabel}
           </span>
+          {disabled ? (
+            <Badge
+              tone="neutral"
+              testId={`node-card-disabled-badge-${node.id}`}
+              className="px-1.5 py-0 text-[11px]"
+            >
+              Disabled
+            </Badge>
+          ) : null}
           <span data-testid="agent-node-gate-badge" className="sr-only">
             ◇ auto
           </span>
@@ -257,27 +276,39 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
       const displayLabel =
         node.label.trim().length > 0 ? node.label : 'Router';
       wrapperClass = joinClassNames(
-        'prometheon-node-card w-[124px] rounded-lg border bg-card px-2.5 py-1.5 text-card-foreground transition-[border-color,box-shadow,background-color]',
+        'prometheon-node-card w-[124px] rounded-lg border px-2.5 py-1.5 text-card-foreground transition-[border-color,box-shadow,background-color]',
+        disabled ? 'opacity-60 bg-muted/60 border-dashed' : 'bg-card',
         selected ? 'border-primary' : 'border-border hover:border-border-strong',
       );
       handleTopClass = 'top-1/2';
       gateContent = (
-        <div className="flex min-w-0 items-center justify-center gap-1.5">
-          <ArrowLeftRight
-            className="h-3 w-3 shrink-0 text-muted-foreground"
-            aria-hidden="true"
-          />
-          <Play
-            className="h-2.5 w-2.5 shrink-0 text-card-foreground"
-            aria-hidden="true"
-          />
-          <span
-            data-testid="agent-node-gate-badge"
-            className="truncate text-[11px] font-semibold leading-4 text-card-foreground"
-          >
-            <span className="sr-only">⇄ ▷ </span>
-            {displayLabel}
-          </span>
+        <div className="flex min-w-0 flex-col items-center gap-1">
+          <div className="flex min-w-0 items-center justify-center gap-1.5">
+            <ArrowLeftRight
+              className="h-3 w-3 shrink-0 text-muted-foreground"
+              aria-hidden="true"
+            />
+            <Play
+              className="h-2.5 w-2.5 shrink-0 text-card-foreground"
+              aria-hidden="true"
+            />
+            <span
+              data-testid="agent-node-gate-badge"
+              className="truncate text-[11px] font-semibold leading-4 text-card-foreground"
+            >
+              <span className="sr-only">⇄ ▷ </span>
+              {displayLabel}
+            </span>
+          </div>
+          {disabled ? (
+            <Badge
+              tone="neutral"
+              testId={`node-card-disabled-badge-${node.id}`}
+              className="px-1.5 py-0 text-[11px]"
+            >
+              Disabled
+            </Badge>
+          ) : null}
         </div>
       );
       break;
@@ -296,7 +327,8 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
               ? 'Human review gate'
               : 'You · auto';
       wrapperClass = joinClassNames(
-        'prometheon-node-card w-[184px] rounded-lg border bg-card px-3 py-2 text-card-foreground transition-[border-color,box-shadow,background-color]',
+        'prometheon-node-card w-[184px] rounded-lg border px-3 py-2 text-card-foreground transition-[border-color,box-shadow,background-color]',
+        disabled ? 'opacity-60 bg-muted/60 border-dashed' : 'bg-card',
         selected
           ? 'border-primary'
           : 'border-status-warning/45 hover:border-status-warning/70',
@@ -322,18 +354,31 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
                 ) : null}
               </span>
             </div>
-            {runtime?.status === 'Succeeded' ? (
-              <span
-                aria-hidden="true"
-                className="shrink-0 text-[11px] font-semibold leading-none text-status-success"
-              >
-                ✓
-              </span>
-            ) : null}
+            <div className="flex shrink-0 items-center gap-1">
+              {disabled ? (
+                <Badge
+                  tone="neutral"
+                  testId={`node-card-disabled-badge-${node.id}`}
+                  className="px-1.5 py-0 text-[11px]"
+                >
+                  Disabled
+                </Badge>
+              ) : null}
+              {runtime?.status === 'Succeeded' ? (
+                <span
+                  aria-hidden="true"
+                  className="shrink-0 text-[11px] font-semibold leading-none text-status-success"
+                >
+                  ✓
+                </span>
+              ) : null}
+            </div>
           </div>
-          <p className="truncate pl-5.5 text-[10px] leading-4 text-muted-foreground">
-            {sublineText}
-          </p>
+          {zoomTier !== 'far' ? (
+            <p className="truncate pl-5.5 text-[11px] leading-4 text-muted-foreground">
+              {sublineText}
+            </p>
+          ) : null}
         </div>
       );
       break;
@@ -346,6 +391,8 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
     <div
       data-node-id={node.id}
       data-selected={selected ? 'true' : 'false'}
+      data-disabled={disabled ? 'true' : 'false'}
+      data-zoom-tier={zoomTier}
       data-gate-role={gateRole}
       data-testid={`node-card-${node.id}`}
       {...(trimmedAgentId.length > 0 ? { 'data-agent-id': trimmedAgentId } : {})}
@@ -378,10 +425,13 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
 function AgentNodeCard(props: NodeCardProps): ReactElement {
   const { node, selected, runtime, footerSlot, rosterAgents } = props;
   const ports = agentNodePlugin.getPorts(node);
+  const zoomTier = useZoomDetailTier();
+  const isDisabled = isNodeCardDisabled(node);
 
   if (!('Agent' in node.kind) && !('Harness' in node.kind)) {
     return (
       <NodeCardShell
+        node={node}
         nodeId={node.id}
         title={node.label}
         kindLabel="Agent"
@@ -390,6 +440,8 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
         icon={<Terminal className="h-3 w-3" aria-hidden="true" />}
         selected={selected}
         runtime={runtime}
+        disabled={isDisabled}
+        zoomTier={zoomTier}
         inputs={ports.inputs}
         outputs={ports.outputs}
         agentId={getFlowNodeAgentId(node)}
@@ -434,12 +486,15 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
         outputs={ports.outputs}
         described={described}
         turnId={turnId}
+        disabled={isDisabled}
+        zoomTier={zoomTier}
       />
     );
   }
 
   return (
     <NodeCardShell
+      node={node}
       nodeId={node.id}
       title={described.title}
       kindLabel="Agent"
@@ -448,6 +503,8 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
       icon={<Terminal className="h-3 w-3" aria-hidden="true" />}
       selected={selected}
       runtime={runtime}
+      disabled={isDisabled}
+      zoomTier={zoomTier}
       inputs={ports.inputs}
       outputs={ports.outputs}
       widthClass="w-[212px]"
@@ -456,15 +513,24 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
       headerRight={
         <span
           title={`Produces ${outputStyle.label}`}
-          className="font-mono text-[10px] font-medium leading-none text-muted-foreground"
+          className="font-mono text-[11px] font-medium leading-none text-muted-foreground"
         >
           {`→ ${outputStyle.label}`}
         </span>
       }
+      middleSlot={
+        <p
+          data-testid={`agent-node-subtitle-${node.id}`}
+          title={described.subtitle}
+          className="truncate text-[11px] leading-4 text-muted-foreground"
+        >
+          {described.subtitle}
+        </p>
+      }
       footerSlot={footerSlot}
     >
       <div className="space-y-0.5">
-        <div className="flex min-w-0 items-center justify-between gap-1.5 text-[10px] leading-3.5 text-muted-foreground">
+        <div className="flex min-w-0 items-center justify-between gap-1.5 text-[11px] leading-4 text-muted-foreground">
           <span
             data-testid={`agent-node-subtitle-${node.id}`}
             title={described.subtitle}
@@ -478,7 +544,7 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
           <p
             data-testid={`harness-prompt-preview-${node.id}`}
             title={promptPreviewText}
-            className="line-clamp-1 text-[10px] leading-3.5 text-card-foreground/75"
+            className="line-clamp-1 text-[11px] leading-4 text-card-foreground/75"
           >
             {truncatePrompt(promptPreviewText, 72)}
           </p>
@@ -490,7 +556,7 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
               tone="accent"
               testId={`agent-node-override-badge-${node.id}`}
               title={`Flow node override: ${modelOverrideSummary}`}
-              className="max-w-full truncate px-1.5 py-0 text-[10px]"
+              className="max-w-full truncate px-1.5 py-0 text-[11px]"
             >
               {`Flow node · ${modelOverrideSummary}`}
             </Badge>

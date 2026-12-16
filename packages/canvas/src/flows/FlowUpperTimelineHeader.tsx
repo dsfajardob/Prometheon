@@ -20,6 +20,7 @@ import type { TurnContainerTone } from '@prometheon/domain';
 import {
   Check,
   ChevronRight,
+  CornerDownLeft,
   HelpCircle,
   MessageSquare,
   Play,
@@ -193,26 +194,42 @@ function describeStepRuns(
   return lines;
 }
 
+function TimelineGateDiamond(props: {
+  readonly turn: FlowTurnDef;
+  readonly className?: string | undefined;
+}): ReactElement | null {
+  const { turn, className = 'mx-1' } = props;
+  if (turn.gate == null) return null;
+  const prompt = turn.gate.prompt?.trim() ?? '';
+  const title = prompt.length > 0 ? `Gate (${turn.gate.kind}): ${prompt}` : `Gate: ${turn.gate.kind}`;
+  return (
+    <span
+      data-testid={`timeline-gate-diamond-${turn.id}`}
+      data-gate-kind={turn.gate.kind}
+      title={title}
+      className={`relative inline-flex size-4 shrink-0 items-center justify-center ${className}`}
+    >
+      <span aria-hidden="true" className="size-2.5 rotate-45 rounded-[2px] border border-status-warning/75 bg-status-warning/18" />
+      <span className="sr-only">{title}</span>
+    </span>
+  );
+}
+
 function StepRail(props: {
   readonly tone?: 'default' | 'done' | undefined;
   readonly withArrow?: boolean | undefined;
+  readonly gateTurn?: FlowTurnDef | undefined;
 }): ReactElement {
-  const { tone = 'default', withArrow = true } = props;
-  const lineClass =
-    tone === 'done' ? 'bg-status-success/70' : 'bg-border-strong';
-  const arrowClass =
-    tone === 'done' ? 'text-status-success' : 'text-muted-foreground/70';
+  const { tone = 'default', withArrow = true, gateTurn } = props;
+  const lineClass = tone === 'done' ? 'bg-status-success/70' : 'bg-border-strong';
+  const arrowClass = tone === 'done' ? 'text-status-success' : 'text-muted-foreground/70';
+  const hasGate = gateTurn?.gate != null;
   return (
-    <span
-      aria-hidden="true"
-      className="flex min-w-6 max-w-24 flex-1 items-center"
-    >
+    <span aria-hidden={hasGate ? undefined : true} className="flex min-w-6 max-w-24 flex-1 items-center">
       <span className={`h-px min-w-0 flex-1 transition-colors ${lineClass}`} />
-      {withArrow ? (
-        <ChevronRight
-          className={`-ml-2 h-3 w-3 shrink-0 transition-colors ${arrowClass}`}
-        />
-      ) : null}
+      {hasGate && gateTurn !== undefined ? <TimelineGateDiamond turn={gateTurn} /> : null}
+      {hasGate ? <span className={`h-px min-w-1 flex-1 transition-colors ${lineClass}`} /> : null}
+      {withArrow ? <ChevronRight className={`-ml-2 h-3 w-3 shrink-0 transition-colors ${arrowClass}`} /> : null}
     </span>
   );
 }
@@ -233,6 +250,7 @@ export function FlowUpperTimelineHeader(
 
   const flowUiMeta = useFlowGraphStore((state) => state.flowUiMeta);
   const nodes = useFlowGraphStore((state) => state.nodes);
+  const edges = useFlowGraphStore((state) => state.edges);
   const storeAgents = useAgentRosterStore((state) => state.agents);
   const effectiveRosterAgents = rosterAgents ?? storeAgents;
 
@@ -353,6 +371,52 @@ export function FlowUpperTimelineHeader(
     );
     return segments;
   }, [sortedRounds, sortedTurns]);
+
+  const nextRoundConnectors = useMemo(() => {
+    const turnById = new Map<string, FlowTurnDef>(sortedTurns.map((t) => [t.id, t]));
+    const nodeTurnById = new Map<string, string>();
+    for (const node of nodes) {
+      const tId = node.ui_meta?.turn_id;
+      if (tId !== undefined && tId !== null && tId.length > 0) nodeTurnById.set(node.id, tId);
+    }
+    const items: { readonly id: string; readonly detail: string; readonly targetTurnId: string | null }[] = [];
+    for (const edge of edges) {
+      if (edge.kind === 'Forward' && edge.interaction === 'NextRound') {
+        const srcTitle = turnById.get(nodeTurnById.get(edge.source_node) ?? '')?.title;
+        const tgtTurnId = nodeTurnById.get(edge.target_node) ?? null;
+        const tgtTitle = tgtTurnId !== null ? turnById.get(tgtTurnId)?.title : undefined;
+        items.push({
+          id: edge.id,
+          detail: srcTitle !== undefined && tgtTitle !== undefined ? `${srcTitle} → ${tgtTitle}` : 'Return for next round',
+          targetTurnId: tgtTurnId,
+        });
+      }
+    }
+    if (items.length === 0) {
+      const loopNode = nodes.find((n) => 'LoopController' in n.kind);
+      if (edges.some((e) => e.kind === 'LoopBack') || loopNode !== undefined || sortedRounds.some((r) => r.turn_ids.length > 0)) {
+        const loopTurnId = loopNode !== undefined ? (nodeTurnById.get(loopNode.id) ?? null) : null;
+        const loopTurnTitle = loopTurnId !== null ? turnById.get(loopTurnId)?.title : undefined;
+        const maxIter = loopNode !== undefined && 'LoopController' in loopNode.kind ? loopNode.kind.LoopController.policy.max_iterations : null;
+        items.push({
+          id: 'active-loop-next-round',
+          detail: loopTurnTitle !== undefined && maxIter !== null ? `${loopTurnTitle} · up to ${String(maxIter)} rounds` : (loopTurnTitle ?? 'Active loop return'),
+          targetTurnId: loopTurnId,
+        });
+      }
+    }
+    return items;
+  }, [edges, nodes, sortedRounds, sortedTurns]);
+
+  const lastSegmentTurn = useMemo<FlowTurnDef | undefined>(() => {
+    for (let idx = timelineSegments.length - 1; idx >= 0; idx -= 1) {
+      const seg = timelineSegments[idx];
+      if (seg?.kind === 'turn') return seg.turn;
+      const lastInner = seg?.turns[seg.turns.length - 1];
+      if (lastInner !== undefined) return lastInner;
+    }
+    return undefined;
+  }, [timelineSegments]);
 
   const syncScrollEdges = useCallback((): void => {
     const scroller = scrollerRef.current;
@@ -647,14 +711,35 @@ export function FlowUpperTimelineHeader(
             </span>
           </button>
 
+          {!isAllStepsSelected ? (
+            <button
+              type="button"
+              data-testid="timeline-focus-all-turns"
+              title="Clear turn focus and restore full canvas opacity"
+              onClick={(): void => {
+                if (onShowAllSteps !== undefined) {
+                  onShowAllSteps();
+                  return;
+                }
+                onSelectTurn(null);
+                onSelectRound?.(null);
+              }}
+              className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-border bg-card px-2 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+            >
+              <X className="h-3 w-3 text-muted-foreground" aria-hidden="true" />
+              <span>All turns</span>
+            </button>
+          ) : null}
+
           {/* The rail: Start cap, one numbered node per step, an add-step node, End cap. */}
           <div
             ref={railRef}
             role="group"
             aria-label="Steps in run order"
             onKeyDown={handleRailKeyDown}
-            className="flex min-w-min flex-1 items-center"
+            className="flex min-w-min flex-1 flex-col gap-1"
           >
+            <div className="flex min-w-min flex-1 items-center">
             <span
               aria-hidden="true"
               title="Start"
@@ -664,14 +749,22 @@ export function FlowUpperTimelineHeader(
             </span>
 
             {timelineSegments.map((segment, segIndex) => {
-              const previousSegment =
-                segIndex > 0 ? timelineSegments[segIndex - 1] : undefined;
-              const previousTurn =
-                previousSegment === undefined
-                  ? undefined
-                  : previousSegment.kind === 'turn'
-                    ? previousSegment.turn
-                    : previousSegment.turns[previousSegment.turns.length - 1];
+              let previousTurn: FlowTurnDef | undefined;
+              for (let back = segIndex - 1; back >= 0; back -= 1) {
+                const candidate = timelineSegments[back];
+                if (candidate === undefined) {
+                  continue;
+                }
+                if (candidate.kind === 'turn') {
+                  previousTurn = candidate.turn;
+                  break;
+                }
+                const lastInRound = candidate.turns[candidate.turns.length - 1];
+                if (lastInRound !== undefined) {
+                  previousTurn = lastInRound;
+                  break;
+                }
+              }
               const isPreviousDone =
                 previousTurn !== undefined &&
                 stepRunStateById.get(previousTurn.id) === 'done';
@@ -685,7 +778,10 @@ export function FlowUpperTimelineHeader(
                   }
                   className="flex max-w-max flex-[1_1_auto] items-center"
                 >
-                  <StepRail tone={isPreviousDone ? 'done' : 'default'} />
+                  <StepRail
+                    tone={isPreviousDone ? 'done' : 'default'}
+                    gateTurn={previousTurn}
+                  />
 
                   {segment.kind === 'round' ? (
                     <div
@@ -737,20 +833,20 @@ export function FlowUpperTimelineHeader(
 
                       {segment.turns.length > 0 ? (
                         <div className="flex items-center">
-                          {segment.turns.map((turn, innerIdx) => (
-                            <div key={turn.id} className="flex items-center">
-                              {innerIdx > 0 ? (
-                                <span
-                                  className="h-px w-4 shrink-0 border-t border-dashed border-border-strong"
-                                  aria-hidden="true"
-                                />
-                              ) : null}
-                              {renderStepNode(
-                                turn,
-                                turnIndexById.get(turn.id) ?? innerIdx,
-                              )}
-                            </div>
-                          ))}
+                          {segment.turns.map((turn, innerIdx) => {
+                            const prevInnerTurn = innerIdx > 0 ? segment.turns[innerIdx - 1] : undefined;
+                            return (
+                              <div key={turn.id} className="flex items-center">
+                                {innerIdx > 0 ? (
+                                  <span className="flex items-center">
+                                    <span className="h-px w-4 shrink-0 border-t border-dashed border-border-strong" aria-hidden="true" />
+                                    {prevInnerTurn !== undefined ? <TimelineGateDiamond turn={prevInnerTurn} className="mx-0.5" /> : null}
+                                  </span>
+                                ) : null}
+                                {renderStepNode(turn, turnIndexById.get(turn.id) ?? innerIdx)}
+                              </div>
+                            );
+                          })}
                         </div>
                       ) : (
                         <button
@@ -775,7 +871,7 @@ export function FlowUpperTimelineHeader(
               );
             })}
 
-            <StepRail withArrow={false} />
+            <StepRail withArrow={false} gateTurn={lastSegmentTurn} />
 
             <button
               type="button"
@@ -820,6 +916,30 @@ export function FlowUpperTimelineHeader(
             >
               <Square className="h-2.5 w-2.5" fill="currentColor" />
             </span>
+            </div>
+
+            {nextRoundConnectors.length > 0 ? (
+              <div className="flex flex-wrap items-center gap-2 px-5">
+                {nextRoundConnectors.map((connector) => (
+                  <button
+                    key={connector.id}
+                    type="button"
+                    data-testid="timeline-next-round-connector"
+                    disabled={connector.targetTurnId === null}
+                    onClick={(): void => {
+                      if (connector.targetTurnId !== null) {
+                        onSelectTurn(connector.targetTurnId);
+                      }
+                    }}
+                    className="inline-flex h-5 cursor-pointer items-center gap-1.5 rounded-full border border-dashed border-status-warning/65 bg-status-warning/8 px-2 text-[10px] font-medium text-status-warning transition-colors hover:bg-status-warning/16 disabled:cursor-default disabled:hover:bg-status-warning/8"
+                  >
+                    <CornerDownLeft className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                    <span>Next round</span>
+                    <span className="text-muted-foreground">{connector.detail}</span>
+                  </button>
+                ))}
+              </div>
+            ) : null}
           </div>
         </div>
 
