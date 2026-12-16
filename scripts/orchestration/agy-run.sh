@@ -15,9 +15,9 @@
 #     --timeout <secs>    Override print timeout in seconds (default: AGY_TIMEOUT_SECS=1500)
 #   env overrides:
 #     AGY_TIMEOUT_SECS=1500             Max seconds per sub-agent turn (was 5000s)
-#     AGY_MIN_5H_PCT=20                 Pause dispatch when 5h window remaining < 20%
-#     AGY_MIN_WEEKLY_PCT=15             Pause dispatch when weekly window remaining < 15%
-#     AGY_MAX_DAILY_WEEKLY_BURN_PCT=14  Pause dispatch when today's weekly burn >= 14%
+#     AGY_MIN_5H_PCT=10                 Pause/wait when 5h window remaining < 10% (90% used)
+#     AGY_MIN_WEEKLY_PCT=5              Pause when weekly window remaining < 5% (95% used; hard stop if dry)
+#     AGY_MAX_DAILY_WEEKLY_BURN_PCT=100 Disabled daily slice throttle per user directive (100%)
 #     AGY_SKIP_QUOTA_CHECK=1            Skip pre-flight `agy usage` check
 #     AGY_FALLBACK_BRIEF=<path>         Full brief to use if --resume-last fails with 0 tokens
 set -u
@@ -114,11 +114,11 @@ if [ "$skip_quota" != "1" ]; then
       AGY_USAGE_RAW="$usage_out" \
       AGY_QUOTA_STATE="$LOGDIR/_quota_state.json" \
       AGY_MODEL_CHECK="$agy_model" \
-      AGY_MIN_5H="${AGY_MIN_5H_PCT:-20}" \
-      AGY_MIN_WEEKLY="${AGY_MIN_WEEKLY_PCT:-15}" \
-      AGY_MAX_DAILY_BURN="${AGY_MAX_DAILY_WEEKLY_BURN_PCT:-14}" \
+      AGY_MIN_5H="${AGY_MIN_5H_PCT:-10}" \
+      AGY_MIN_WEEKLY="${AGY_MIN_WEEKLY_PCT:-5}" \
+      AGY_MAX_DAILY_BURN="${AGY_MAX_DAILY_WEEKLY_BURN_PCT:-100}" \
       python3 - <<'PY'
-import datetime, json, os, sys
+import datetime, json, os, re, sys
 
 raw = os.environ["AGY_USAGE_RAW"]
 state_path = os.environ["AGY_QUOTA_STATE"]
@@ -132,7 +132,8 @@ weekly_rem = None
 five_h_rem = None
 
 for line in raw.splitlines():
-    cols = [c.strip() for c in line.split("\t")]
+    clean = re.sub(r"^.*\r", "", line).strip()
+    cols = [c.strip() for c in re.split(r"\t+|\s{2,}", clean) if c.strip()]
     if len(cols) < 3 or not cols[2].endswith("%"):
         continue
     fam, win, pct_s = cols[0].lower(), cols[1].lower(), cols[2][:-1].strip()

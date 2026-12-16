@@ -202,6 +202,15 @@ pub struct CheckCommandEvidence {
     pub output_tail: String,
 }
 
+/// What Git shows about the folder an agent worked in, after its run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct GitEvidence {
+    /// Commits made after the run started.
+    pub commits_after_start: u32,
+    /// No uncommitted change is left in the folder.
+    pub tree_clean: bool,
+}
+
 /// Facts about a submitted output that only I/O can gather. The daemon collects them; the
 /// pure [`crate::OutputCheck`] judges them.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -212,6 +221,9 @@ pub struct OutputEvidence {
     pub check_command: Option<CheckCommandEvidence>,
     pub assets: Vec<AssetHandle>,
     pub card_drafts: Vec<StructuredCardDraft>,
+    /// Missing when the folder is not a Git repository or nothing was collected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git: Option<GitEvidence>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]

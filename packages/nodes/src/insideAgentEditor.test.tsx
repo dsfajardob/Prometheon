@@ -250,6 +250,7 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
       >();
     const onCancel = vi.fn<() => void>();
     const onDelete = vi.fn<(a: AgentProfile) => void>();
+    const onTestAgent = vi.fn<(a: AgentProfile) => void>();
 
     render(
       <InsideAgentEditor
@@ -258,6 +259,7 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
         existingAgents={[agent]}
         onSubmit={onSubmit}
         onCancel={onCancel}
+        onTestAgent={onTestAgent}
         onDelete={onDelete}
       />,
     );
@@ -311,11 +313,10 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
     fireEvent.click(screen.getByTestId('agent-editor-archive-btn'));
     expect(screen.getByTestId('agent-archived-badge')).toBeDefined();
 
-    // Dry-run Test button
+    // Saved agent Test button triggers onTestAgent without old dry-run banner
     fireEvent.click(screen.getByTestId('agent-editor-test-btn'));
-    expect(screen.getByTestId('agent-editor-test-banner').textContent).toContain(
-      'Ready to run',
-    );
+    expect(onTestAgent).toHaveBeenCalledWith(agent);
+    expect(screen.queryByTestId('agent-editor-test-banner')).toBeNull();
 
     // Delete button callback
     fireEvent.click(screen.getByTestId('agent-editor-more-actions'));

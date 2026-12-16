@@ -42,13 +42,14 @@ use crate::{
     SessionAssetRecord, SessionBranch, SessionCard, SessionCommand, SessionEvent, SessionId,
     SessionStatus, SessionTemplateConfigFile, SessionTemplateDocument, SessionTemplateTurnDef,
     SessionTimelineSpan, SessionTurn, SettingOrigins, SlotReadiness, SpecId, StartRunRequest,
-    StartRunResponse, StepGateDef, StepId, StoredEvent, StreamSource, StructuredCardDraft,
-    SyncTurnCardsRequest, TakeBackOutcome, TimelineSpanKind, TokenUsage, ToolCaller, ToolEndpoint,
-    ToolPermissions, TurnActivityItem, TurnAgentExecution, TurnConversationItem, TurnId,
-    TurnOutputRecord, TurnOutputRequirement, TurnOutputSpec, TurnStatus, UpdateAgentProfileRequest,
-    UpdateFlowBindingRequest, UpdateProjectRequest, UpdateProjectSpecRequest,
-    UpdateSessionCardRequest, UpdateSessionRequest, UpdateSessionTurnRequest, UsageScope,
-    ValidationError, VersionDiffEntry, VersionDiffResponse, VersionedEntityKind, WorkspacePaths,
+    StartRunResponse, StartTrialRunRequest, StepGateDef, StepId, StoredEvent, StreamSource,
+    StructuredCardDraft, SyncTurnCardsRequest, TakeBackOutcome, TimelineSpanKind, TokenUsage,
+    ToolCaller, ToolEndpoint, ToolPermissions, TrialRunSummary, TrialRunView, TurnActivityItem,
+    TurnAgentExecution, TurnConversationItem, TurnId, TurnOutputRecord, TurnOutputRequirement,
+    TurnOutputSpec, TurnStatus, UpdateAgentProfileRequest, UpdateFlowBindingRequest,
+    UpdateProjectRequest, UpdateProjectSpecRequest, UpdateSessionCardRequest, UpdateSessionRequest,
+    UpdateSessionTurnRequest, UsageScope, ValidationError, VersionDiffEntry, VersionDiffResponse,
+    VersionedEntityKind, WorkspacePaths,
 };
 
 use crate::AppSettings;
@@ -292,6 +293,10 @@ pub fn collect_types() -> Types {
         .register::<VersionDiffResponse>()
         .register::<RecentlyDeletedItem>()
         .register::<ConcurrencyConflictPayload>()
+        // FTR-TRIAL: Trial runs
+        .register::<StartTrialRunRequest>()
+        .register::<TrialRunSummary>()
+        .register::<TrialRunView>()
 }
 
 /// Renders the TypeScript contract definitions as a deterministic string.

@@ -400,6 +400,9 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
     )
     .execute(seed_db.pool())
     .await?;
+    seed_db
+        .insert_trial_run(&started.run_id, &agent.id, "Audit trial")
+        .await?;
     seed_db.pool().close().await;
     drop(seed_db);
 
@@ -419,6 +422,7 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
     );
 
     let browse_q = browse_dir.to_string_lossy().replace('/', "%2F");
+    let project_q = project_dir.to_string_lossy().replace('/', "%2F");
     let cases: Vec<(&str, String, StatusCode)> = vec![
         ("/api/health", "/api/health".to_owned(), StatusCode::OK),
         ("/api/flows", "/api/flows".to_owned(), StatusCode::OK),
@@ -552,6 +556,16 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         (
             "/api/agents/{id}/versions/diff",
             format!("/api/agents/{}/versions/diff?from=1&to=1", agent.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/agents/{id}/trials",
+            format!("/api/agents/{}/trials?workspace_root={project_q}", agent.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/trials/{run_id}",
+            format!("/api/trials/{}", started.run_id),
             StatusCode::OK,
         ),
         ("/api/settings", "/api/settings".to_owned(), StatusCode::OK),

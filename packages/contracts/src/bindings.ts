@@ -829,6 +829,14 @@ export type GateKind =
 /**  Decide whether to go on after a limit stopped work. */
 "limit_decision";
 
+/**  What Git shows about the folder an agent worked in, after its run. */
+export type GitEvidence = {
+	/**  Commits made after the run started. */
+	commits_after_start: number,
+	/**  No uncommitted change is left in the folder. */
+	tree_clean: boolean,
+};
+
 /**
  *  The name and address Git is configured to commit with in a repository. Read from the
  *  user's Git config when needed; the app does not keep its own copy.
@@ -1243,6 +1251,8 @@ export type OutputEvidence = {
 	check_command?: CheckCommandEvidence | null,
 	assets: AssetHandle[],
 	card_drafts: StructuredCardDraft[],
+	/**  Missing when the folder is not a Git repository or nothing was collected. */
+	git?: GitEvidence | null,
 };
 
 /**  One thing an output check found. */
@@ -1792,6 +1802,14 @@ export type StartRunResponse = {
 	status: RunStatus,
 };
 
+/**  `POST /api/agents/{id}/test`. Answered with 202 and a `StartRunResponse`. */
+export type StartTrialRunRequest = {
+	/**  The workspace that keeps the trial. Required: there is no default folder. */
+	workspace_root: string,
+	/**  What the agent is asked to do in this trial. */
+	brief: string,
+};
+
 /**  The decision a step waits for once its output is in. */
 export type StepGateDef = {
 	kind: GateKind,
@@ -1874,6 +1892,26 @@ export type ToolPermissions = {
 	shell: boolean,
 	web: boolean,
 	library_item_ids: string[],
+};
+
+/**  One line of an agent's trial history in one workspace. */
+export type TrialRunSummary = {
+	run_id: RunId,
+	agent_id: AgentId,
+	status: RunStatus,
+	started_at_ms: number,
+	finished_at_ms?: number | null,
+	/**  Whether the output met the agent's output contract. `None` until the run has finished. */
+	passed?: boolean | null,
+};
+
+/**  `GET /api/trials/{run_id}`: the run with what makes it a trial. */
+export type TrialRunView = {
+	agent_id: AgentId,
+	brief: string,
+	run: RunDetailsResponse,
+	/**  The findings of the output contract check. `None` until the run has finished. */
+	output_check?: OutputCheckResult | null,
 };
 
 export type TurnActivityItem = {

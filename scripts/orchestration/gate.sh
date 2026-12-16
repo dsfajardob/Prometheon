@@ -16,6 +16,9 @@
 #   GATE_ALLOW_LARGE=1               Bypass the D-040 non-test line cap
 #   GATE_STRICT_SCOPE=1              Fail (instead of warn) when non-test files outside task scope change
 set -u
+[ -d /tmp ] && [ -w /tmp ] && export TMPDIR="/tmp"
+ulimit -n 4096 2>/dev/null || true
+export RUST_TEST_THREADS="${RUST_TEST_THREADS:-2}"
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 case "$ROOT" in */.worktrees/*) ROOT="${ROOT%%/.worktrees/*}" ;; esac
@@ -151,6 +154,31 @@ def in_scope(path):
             return True
     return False
 
+def rust_test_module_additions(path):
+    # Added lines that sit inside the unit-test module at the end of a Rust source file
+    # (from the first line that is exactly the cfg(test) attribute to the end of the file).
+    try:
+        with open(path, encoding="utf-8") as fh:
+            lines = fh.read().split("\n")
+    except OSError:
+        return 0
+    start = next((i + 1 for i, l in enumerate(lines) if l.strip() == "#[cfg(test)]" and not l.startswith(" ")), None)
+    if start is None:
+        return 0
+    try:
+        hunks = subprocess.check_output(["git", "diff", "-U0", base, "--", path], stderr=subprocess.DEVNULL, text=True)
+    except Exception:
+        return 0
+    count = 0
+    for h in hunks.split("\n"):
+        if not h.startswith("@@"):
+            continue
+        plus = h.split("+", 1)[1].split(" ", 1)[0]
+        first, _, length = plus.partition(",")
+        first, length = int(first), int(length) if length else 1
+        count += len([n for n in range(first, first + length) if n >= start])
+    return count
+
 numstat = subprocess.check_output(
     ["git", "diff", "--numstat", base],
     stderr=subprocess.DEVNULL,
@@ -174,7 +202,10 @@ for row in numstat:
         if path not in always_ok and not path.startswith("definitions/"):
             test_added += added
     else:
-        nontest_added += added
+        in_file_tests = rust_test_module_additions(path) if path.endswith(".rs") else 0
+        in_file_tests = min(in_file_tests, added)
+        test_added += in_file_tests
+        nontest_added += added - in_file_tests
     if allowed and not in_scope(path):
         out_of_scope.append(path)
 
@@ -231,7 +262,7 @@ elif [ "$mode" = "fast" ]; then
           run_ts=1
           broad_vitest=1
           ;;
-        packages/*)
+        packages/*|plugins/*|vitest.config.ts)
           run_ts=1
           ;;
         crates/flow-contracts/*)
@@ -267,7 +298,7 @@ fi
 # 2. TypeScript build, type-aware oxlint, and Vitest.
 if [ "$run_ts" -eq 1 ]; then
   "$BIN/tsc" --build --checkers 4 > "$tmp.tsc" 2>&1 && echo "== tsc ok" || { fail=1; echo "== tsc FAILED"; tail -40 "$tmp.tsc"; }
-  "$BIN/oxlint" --type-aware > "$tmp.ox" 2>&1 && { [ -s "$tmp.ox" ] && { echo "== oxlint output (must be empty):"; tail -20 "$tmp.ox"; grep -q "warning\|error" "$tmp.ox" && fail=1; } || echo "== oxlint ok"; } || { fail=1; echo "== oxlint FAILED"; tail -40 "$tmp.ox"; }
+  "$BIN/oxlint" --type-aware > "$tmp.ox" 2>&1 && { grep -qE "Found [1-9][0-9]* (warning|error)" "$tmp.ox" && { fail=1; echo "== oxlint warnings/errors:"; tail -25 "$tmp.ox"; } || echo "== oxlint ok"; } || { fail=1; echo "== oxlint FAILED"; tail -40 "$tmp.ox"; }
   if [ "$mode" = "fast" ] && [ "$broad_vitest" -eq 0 ] && [ -n "$merge_base" ]; then
     "$BIN/vitest" run --changed "$merge_base" --passWithNoTests > "$tmp.vt" 2>&1 \
       && echo "== vitest (--changed) ok: $(grep -E 'Tests |No test files found' "$tmp.vt" | tail -1 | tr -s ' ')" \
@@ -298,6 +329,7 @@ if [ "$mode" = "rust" ]; then
   if command -v sccache >/dev/null 2>&1 && [ -z "${RUSTC_WRAPPER:-}" ]; then
     export RUSTC_WRAPPER="sccache"
   fi
+  cargo fmt --all -- --check > "$tmp.fmt" 2>&1 && echo "== rustfmt ok" || { fail=1; echo "== rustfmt FAILED: run cargo fmt --all and commit (the size budget is measured on formatted code)"; grep -E "^Diff in" "$tmp.fmt" | sed -E "s/ at line [0-9]+:?$//; s/:[0-9]+:?$//" | sort -u | head -12; }
   node scripts/verify-types.mjs > "$tmp.types" 2>&1 && echo "== specta types ok" || { fail=1; echo "== specta types FAILED"; tail -20 "$tmp.types"; }
   cargo clippy --workspace --all-targets -- -D warnings > "$tmp.clippy" 2>&1 && echo "== clippy ok" || { fail=1; echo "== clippy FAILED"; tail -40 "$tmp.clippy"; }
   cargo test --workspace > "$tmp.ct" 2>&1 && echo "== cargo test ok" || { fail=1; echo "== cargo test FAILED"; grep -E "FAILED|failed|panicked|error" "$tmp.ct" | tail -40; }
@@ -307,6 +339,8 @@ elif [ "$mode" = "fast" ] && [ "$run_rust" -eq 1 ]; then
   if command -v sccache >/dev/null 2>&1 && [ -z "${RUSTC_WRAPPER:-}" ]; then
     export RUSTC_WRAPPER="sccache"
   fi
+
+  cargo fmt --all -- --check > "$tmp.fmt" 2>&1 && echo "== rustfmt ok" || { fail=1; echo "== rustfmt FAILED: run cargo fmt --all and commit (the size budget is measured on formatted code)"; grep -E "^Diff in" "$tmp.fmt" | sed -E "s/ at line [0-9]+:?$//; s/:[0-9]+:?$//" | sort -u | head -12; }
 
   if [ "$contracts_touched" -eq 1 ]; then
     node scripts/verify-types.mjs > "$tmp.types" 2>&1 && echo "== specta types ok" || { fail=1; echo "== specta types FAILED"; tail -20 "$tmp.types"; }
