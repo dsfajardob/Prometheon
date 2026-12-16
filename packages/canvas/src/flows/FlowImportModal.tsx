@@ -1,26 +1,159 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { ChangeEvent, ReactElement } from 'react';
-import type { FlowConfigFile, FlowGraph } from '@prometheon/contracts';
+import type { FlowConfigFile, FlowGraph, NodeId } from '@prometheon/contracts';
 import {
   FlowApiError,
   Spec002ApiError,
+  deriveQuarantineReportFromFlowConfig,
   formatValidationError,
+  hasQuarantineItems,
   parseAndValidateFlowConfigJson,
   turnRoundFlowEngine,
 } from '@prometheon/domain';
-import { Button, ErrorBanner } from '@prometheon/ui';
-import { Upload, X } from 'lucide-react';
+import type { HarnessConfigApiClient, ImportFlowResult } from '@prometheon/domain';
+import { Alert, AlertDescription, AlertTitle, Badge, Button, ErrorBanner } from '@prometheon/ui';
+import { ArrowUpRight, ShieldAlert, Upload, X } from 'lucide-react';
 
 export interface FlowImportModalProps {
   readonly isOpen: boolean;
   readonly onClose: () => void;
   readonly onImportValidatedFlow?:
-    | ((
-        config: FlowConfigFile,
-        graph: FlowGraph,
-        asTemplate: boolean,
-      ) => void | Promise<void>)
+    | ((config: FlowConfigFile, graph: FlowGraph, asTemplate: boolean) => void | ImportFlowResult | Promise<void | ImportFlowResult>)
     | undefined;
+  readonly harnessClient?: HarnessConfigApiClient | undefined;
+  readonly onOpenFlowInEditor?: ((flow: FlowGraph, config?: FlowConfigFile, asTemplate?: boolean) => void) | undefined;
+  readonly onGrantBrainWrite?: ((flow: FlowGraph, nodeId: NodeId, granted: boolean) => void | Promise<void>) | undefined;
+}
+
+interface QuarantineReviewState {
+  readonly result: ImportFlowResult;
+  readonly config: FlowConfigFile;
+  readonly asTemplate: boolean;
+  readonly brainWriteGrants: Readonly<Record<string, boolean>>;
+}
+
+function applyBrainWriteGrants(review: QuarantineReviewState): { readonly flow: FlowGraph; readonly config: FlowConfigFile } {
+  const grantIds = new Set(review.result.quarantine?.requested_brain_write_node_ids ?? []);
+  if (grantIds.size === 0) return { flow: review.result.flow, config: review.config };
+  const flow: FlowGraph = {
+    ...review.result.flow,
+    nodes: review.result.flow.nodes.map((node) =>
+      'Agent' in node.kind && grantIds.has(node.id)
+        ? { ...node, kind: { Agent: { ...node.kind.Agent, overrides: { ...(node.kind.Agent.overrides ?? {}), brain_write: review.brainWriteGrants[node.id] === true } } } }
+        : node,
+    ),
+  };
+  const config: FlowConfigFile = {
+    ...review.config,
+    agents: review.config.agents.map((agent) =>
+      grantIds.has(agent.node_id)
+        ? { ...agent, overrides: { ...(agent.overrides ?? {}), brain_write: review.brainWriteGrants[agent.node_id] === true } }
+        : agent,
+    ),
+  };
+  return { flow, config };
+}
+
+function getNodeLabel(flow: FlowGraph, nodeId: NodeId): string {
+  return flow.nodes.find((node) => node.id === nodeId)?.label ?? nodeId;
+}
+
+function QuarantineSection(props: {
+  readonly testId: string;
+  readonly title: string;
+  readonly count: number;
+  readonly tone?: 'warning' | 'neutral';
+  readonly hint?: string;
+  readonly children: ReactElement;
+}): ReactElement {
+  const { testId, title, count, tone = 'warning', hint, children } = props;
+  return (
+    <section data-testid={testId} className="space-y-2 rounded-lg border border-border bg-card p-3.5">
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="text-xs font-semibold text-card-foreground">{title}</h3>
+        <Badge tone={tone} className="tabular-nums">{count}</Badge>
+      </div>
+      {hint !== undefined ? <p className="text-xs text-muted-foreground">{hint}</p> : null}
+      {children}
+    </section>
+  );
+}
+
+function QuarantineChecklistContent(props: {
+  readonly review: QuarantineReviewState;
+  readonly onJumpToEditor: () => void;
+  readonly onToggleBrainWrite: (nodeId: NodeId, granted: boolean) => void;
+}): ReactElement | null {
+  const { review, onJumpToEditor, onToggleBrainWrite } = props;
+  const quarantine = review.result.quarantine;
+  if (quarantine === undefined) return null;
+  const unresolvedAgents = quarantine.unresolved_agent_names ?? [];
+
+  return (
+    <div data-testid="flow-import-quarantine-checklist" className="space-y-4">
+      <Alert variant="warning">
+        <AlertTitle className="flex items-center gap-2">
+          <ShieldAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span>{review.result.flow.name}</span>
+          <Badge tone="warning">Quarantine checklist</Badge>
+        </AlertTitle>
+        <AlertDescription className="text-foreground">Review unreviewed code nodes, optional brain write grants, and required host environment variable names before running this flow.</AlertDescription>
+      </Alert>
+      {quarantine.unreviewed_code_node_ids.length > 0 ? (
+        <QuarantineSection testId="quarantine-unreviewed-code-section" title="Disabled unreviewed code nodes" count={quarantine.unreviewed_code_node_ids.length}>
+          <ul className="space-y-1.5">
+            {quarantine.unreviewed_code_node_ids.map((nodeId) => (
+              <li key={nodeId} data-testid={`quarantine-code-node-${nodeId}`} className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs">
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className="truncate font-medium text-foreground">{getNodeLabel(review.result.flow, nodeId)}</span>
+                  <code className="truncate font-mono text-[11px] text-muted-foreground">{nodeId}</code>
+                  <Badge tone="neutral">Disabled</Badge>
+                </div>
+                <Button variant="secondary" size="xs" onClick={onJumpToEditor} testId={`quarantine-jump-to-editor-${nodeId}`}>
+                  <span>Jump to editor</span><ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </QuarantineSection>
+      ) : null}
+      {quarantine.requested_brain_write_node_ids.length > 0 ? (
+        <QuarantineSection testId="quarantine-brain-write-section" title="Requested brain write grants" count={quarantine.requested_brain_write_node_ids.length} hint="Unticked by default. Enable only for nodes you trust to update project notes.">
+          <ul className="space-y-1.5">
+            {quarantine.requested_brain_write_node_ids.map((nodeId) => {
+              const granted = review.brainWriteGrants[nodeId] === true;
+              return (
+                <li key={nodeId} className="rounded-md border border-border bg-muted/40 px-3 py-2">
+                  <label className="flex cursor-pointer items-center gap-2.5 text-xs text-foreground">
+                    <input type="checkbox" data-testid={`quarantine-brain-write-checkbox-${nodeId}`} checked={granted} onChange={(e): void => { onToggleBrainWrite(nodeId, e.currentTarget.checked); }} className="h-3.5 w-3.5 rounded border-input bg-background accent-primary focus:ring-ring" />
+                    <span className="font-medium">{getNodeLabel(review.result.flow, nodeId)}</span>
+                    <code className="font-mono text-[11px] text-muted-foreground">{nodeId}</code>
+                    <Badge tone={granted ? 'success' : 'neutral'}>{granted ? 'brain_write enabled' : 'brain_write off'}</Badge>
+                  </label>
+                </li>
+              );
+            })}
+          </ul>
+        </QuarantineSection>
+      ) : null}
+      {quarantine.required_env_names.length > 0 ? (
+        <QuarantineSection testId="quarantine-env-names-section" title="Required host environment variables" count={quarantine.required_env_names.length} tone="neutral" hint="Read-only names only. Set these in your host shell before running; Prometheon never stores secret values.">
+          <ul className="flex flex-wrap gap-1.5">
+            {quarantine.required_env_names.map((envName) => (
+              <li key={envName} data-testid={`quarantine-env-name-${envName}`}><Badge variant="outline" className="font-mono">{envName}</Badge></li>
+            ))}
+          </ul>
+        </QuarantineSection>
+      ) : null}
+      {unresolvedAgents.length > 0 ? (
+        <QuarantineSection testId="quarantine-unresolved-agents-section" title="Unresolved agent references" count={unresolvedAgents.length}>
+          <ul className="flex flex-wrap gap-1.5">
+            {unresolvedAgents.map((name) => (<li key={name}><Badge variant="outline" className="font-mono">{name}</Badge></li>))}
+          </ul>
+        </QuarantineSection>
+      ) : null}
+    </div>
+  );
 }
 
 function extractImportErrorMessages(err: unknown): readonly string[] {
@@ -79,24 +212,38 @@ function readUploadedJsonFile(file: File): Promise<string> {
 export function FlowImportModal(
   props: FlowImportModalProps,
 ): ReactElement | null {
-  const { isOpen, onClose, onImportValidatedFlow } = props;
+  const {
+    isOpen,
+    onClose,
+    onImportValidatedFlow,
+    harnessClient,
+    onOpenFlowInEditor,
+    onGrantBrainWrite,
+  } = props;
 
   const [rawJson, setRawJson] = useState<string>('');
   const [selectedFileName, setSelectedFileName] = useState<string | null>(null);
   const [asTemplate, setAsTemplate] = useState<boolean>(false);
   const [errors, setErrors] = useState<readonly string[]>([]);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const [quarantineReview, setQuarantineReview] =
+    useState<QuarantineReviewState | null>(null);
+
+  const resetFormState = useCallback((): void => {
+    setRawJson('');
+    setSelectedFileName(null);
+    setAsTemplate(false);
+    setErrors([]);
+    setQuarantineReview(null);
+  }, []);
 
   const handleClose = useCallback((): void => {
     if (isSubmitting) {
       return;
     }
-    setRawJson('');
-    setSelectedFileName(null);
-    setAsTemplate(false);
-    setErrors([]);
+    resetFormState();
     onClose();
-  }, [isSubmitting, onClose]);
+  }, [isSubmitting, onClose, resetFormState]);
 
   useEffect(() => {
     if (!isOpen) {
@@ -157,17 +304,46 @@ export function FlowImportModal(
     setErrors([]);
     setIsSubmitting(true);
     try {
-      await onImportValidatedFlow?.(resolvedConfig, resolvedGraph, asTemplate);
-      setRawJson('');
-      setSelectedFileName(null);
-      setAsTemplate(false);
-      onClose();
+      let importResult: ImportFlowResult;
+      if (onImportValidatedFlow !== undefined) {
+        const res = await onImportValidatedFlow(resolvedConfig, resolvedGraph, asTemplate);
+        importResult = res ?? { flow: resolvedGraph, quarantine: deriveQuarantineReportFromFlowConfig(resolvedConfig, resolvedGraph) };
+      } else if (harnessClient?.importFlowConfigWithReport !== undefined) {
+        importResult = await harnessClient.importFlowConfigWithReport(resolvedConfig, asTemplate);
+      } else if (harnessClient?.importFlowConfig !== undefined) {
+        const flow = await harnessClient.importFlowConfig(resolvedConfig, asTemplate);
+        importResult = { flow, quarantine: deriveQuarantineReportFromFlowConfig(resolvedConfig, flow) };
+      } else {
+        importResult = { flow: resolvedGraph, quarantine: deriveQuarantineReportFromFlowConfig(resolvedConfig, resolvedGraph) };
+      }
+      if (hasQuarantineItems(importResult.quarantine)) {
+        setQuarantineReview({ result: importResult, config: resolvedConfig, asTemplate, brainWriteGrants: {} });
+      } else {
+        resetFormState();
+        onClose();
+      }
     } catch (err: unknown) {
       setErrors(extractImportErrorMessages(err));
     } finally {
       setIsSubmitting(false);
     }
   };
+
+  const handleJumpToEditor = (): void => {
+    if (quarantineReview === null) {
+      return;
+    }
+    const { flow, config } = applyBrainWriteGrants(quarantineReview);
+    const targetAsTemplate = quarantineReview.asTemplate;
+    resetFormState();
+    if (onOpenFlowInEditor !== undefined) {
+      onOpenFlowInEditor(flow, config, targetAsTemplate);
+    } else {
+      onClose();
+    }
+  };
+
+  const inQuarantineMode = quarantineReview !== null && quarantineReview.result.quarantine !== undefined;
 
   return (
     <div
@@ -184,11 +360,10 @@ export function FlowImportModal(
               id="flow-import-modal-title"
               className="truncate text-sm font-semibold tracking-tight text-popover-foreground"
             >
-              Import flow JSON
+              {inQuarantineMode ? 'Review imported flow permissions' : 'Import flow JSON'}
             </h2>
             <p className="truncate text-xs text-muted-foreground">
-              Upload or paste a flow config file with its steps, agents and
-              connections.
+              {inQuarantineMode ? 'Quarantined items stay disabled or read-only until you confirm.' : 'Upload or paste a flow config file with its steps, agents and connections.'}
             </p>
           </div>
 
@@ -205,6 +380,19 @@ export function FlowImportModal(
         </div>
 
         <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-4">
+          {inQuarantineMode ? (
+            <QuarantineChecklistContent
+              review={quarantineReview}
+              onJumpToEditor={handleJumpToEditor}
+              onToggleBrainWrite={(nodeId, checked): void => {
+                setQuarantineReview((prev) =>
+                  prev === null ? null : { ...prev, brainWriteGrants: { ...prev.brainWriteGrants, [nodeId]: checked } },
+                );
+                void onGrantBrainWrite?.(quarantineReview.result.flow, nodeId, checked);
+              }}
+            />
+          ) : (
+            <>
           {errors.length > 0 ? (
             <ErrorBanner
               title="This flow definition isn’t valid"
@@ -279,9 +467,18 @@ export function FlowImportModal(
             />
             <span>Import as reusable template</span>
           </label>
+            </>
+          )}
         </div>
 
         <div className="flex items-center justify-end gap-2 border-t border-border px-5 py-3">
+          {inQuarantineMode ? (
+            <>
+              <Button variant="secondary" size="md" onClick={handleClose} testId="quarantine-close"><span>Close</span></Button>
+              <Button variant="primary" size="md" onClick={handleJumpToEditor} testId="quarantine-review-in-flow"><span>Review in Flow</span><ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" /></Button>
+            </>
+          ) : (
+            <>
           <Button
             variant="secondary"
             size="md"
@@ -309,6 +506,8 @@ export function FlowImportModal(
                   : 'Import flow'}
             </span>
           </Button>
+            </>
+          )}
         </div>
       </div>
     </div>

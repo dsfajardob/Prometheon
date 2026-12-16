@@ -29,6 +29,7 @@ import type {
 import {
   FlowApiError,
   Spec002ApiError,
+  createHarnessConfigApiClient,
   createStarterAgents,
   defaultDefinitionRegistry,
   deriveEndTerminationTurnId,
@@ -37,6 +38,8 @@ import {
   getLoopParentMap,
   listBuiltInFlowGraphTemplates,
   parseFlowConfigFile,
+  parseFlowConfigFileDocument,
+  scanFlowConfigExportWarnings,
   turnRoundFlowEngine,
   useAgentRosterStore,
   useFlowGraphStore,
@@ -50,11 +53,15 @@ import {
 } from '@prometheon/domain/testing';
 import type {
   FlowApiClient,
+  FlowConfigFileDocumentWithWarnings,
   HarnessConfigApiClient,
+  ImportFlowResult,
   RunEventHandlers,
 } from '@prometheon/domain';
 import { createDefaultPluginRegistry } from '../registry';
 import { FlowWorkbench } from '../FlowWorkbench';
+import { FlowConfigModal } from './FlowConfigModal';
+import { FlowsOverviewPage } from './FlowsOverviewPage';
 import { FlowGraphListView } from './FlowGraphListView';
 import { FlowGraphPaletteSidebar } from './FlowGraphPaletteSidebar';
 import { StepInspectorDrawer } from './StepInspectorDrawer';
@@ -3012,5 +3019,313 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     expect(canvas.getAttribute('data-focused-turn-id')).toBe('turn_1_spec');
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(canvas.getAttribute('data-focused-turn-id')).toBe('');
+  });
+
+  it('15) FlowConfigModal displays pre-export secret warnings with location and gates copy/download until acknowledged (1440x900)', async () => {
+    expect(window.innerWidth).toBe(1440);
+    expect(window.innerHeight).toBe(900);
+
+    const starterAgents = createStarterAgents(1_765_000_000_000);
+    const mockHarness = createMockHarnessClient(starterAgents);
+    const baseGraph = makeCreatedParallelFlow();
+    const firstAgentNode = baseGraph.nodes.find((node) => 'Agent' in node.kind);
+    expect(firstAgentNode).toBeDefined();
+    const leakedNodeId = firstAgentNode?.id ?? 'harness-branch-a';
+    const leakedGraph: FlowGraph = {
+      ...baseGraph,
+      nodes: baseGraph.nodes.map((node) =>
+        'Agent' in node.kind && node.id === leakedNodeId
+          ? {
+              ...node,
+              kind: {
+                Agent: {
+                  ...node.kind.Agent,
+                  overrides: {
+                    ...(node.kind.Agent.overrides ?? {}),
+                    main_prompt: 'Use sk-ant-api03-leak1234567890abcdef to call API.',
+                  },
+                },
+              },
+            }
+          : node,
+      ),
+    };
+    const extractedDoc = turnRoundFlowEngine.buildConfigFileDocument(leakedGraph);
+    const clientWithServerWarnings: HarnessConfigApiClient = {
+      ...mockHarness.client,
+      getFlowConfigFile: vi
+        .fn<(flowId: FlowId) => Promise<FlowConfigFileDocumentWithWarnings>>()
+        .mockResolvedValue({
+          ...extractedDoc,
+          secret_warnings: [
+            {
+              location: 'agents/custom_script.py',
+              pattern_id: 'ghp_*',
+              message: 'Hardcoded GitHub token detected in custom script.',
+            },
+          ],
+        }),
+    };
+
+    const writeTextSpy = vi.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: writeTextSpy },
+    });
+
+    render(
+      <FlowConfigModal
+        isOpen={true}
+        graph={leakedGraph}
+        harnessClient={clientWithServerWarnings}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const warningsBox = await screen.findByTestId('flow-config-secret-warnings');
+    expect(warningsBox.textContent).toContain(`agents.${leakedNodeId}.overrides.main_prompt`);
+    expect(warningsBox.textContent).toContain('sk-*');
+    await waitFor(() => {
+      expect(warningsBox.textContent).toContain('agents/custom_script.py');
+      expect(warningsBox.textContent).toContain('ghp_*');
+    });
+
+    const exportBtn = screen.getByTestId('flow-config-export-json');
+    const copyBtn = screen.getByTestId('flow-config-copy-json');
+    expect(exportBtn instanceof HTMLButtonElement && exportBtn.disabled).toBe(true);
+    expect(copyBtn instanceof HTMLButtonElement && copyBtn.disabled).toBe(true);
+
+    fireEvent.click(exportBtn);
+    fireEvent.click(copyBtn);
+    expect(screen.queryByTestId('flow-config-exported-badge')).toBeNull();
+    expect(writeTextSpy).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('flow-config-acknowledge-secrets'));
+    expect(exportBtn instanceof HTMLButtonElement && exportBtn.disabled).toBe(false);
+    expect(copyBtn instanceof HTMLButtonElement && copyBtn.disabled).toBe(false);
+
+    fireEvent.click(exportBtn);
+    expect(screen.getByTestId('flow-config-exported-badge').textContent).toBe('Exported');
+    fireEvent.click(copyBtn);
+    await waitFor(() => {
+      expect(writeTextSpy).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('16) FlowImportModal renders post-import quarantine checklist (code nodes + jump link, unticked brain_write checkboxes, read-only env_names with zero password inputs) and opens DedicatedFlowGraphView (1440x900)', async () => {
+    expect(window.innerWidth).toBe(1440);
+    expect(window.innerHeight).toBe(900);
+
+    const starterAgents = createStarterAgents(1_765_000_000_000);
+    const mockHarness = createMockHarnessClient(starterAgents);
+    const baseGraph = makeCreatedParallelFlow();
+    const baseConfig = turnRoundFlowEngine.extractConfigFile(baseGraph);
+    const firstAgent = baseConfig.agents[0];
+    const secondAgent = baseConfig.agents[1] ?? baseConfig.agents[0];
+    expect(firstAgent).toBeDefined();
+    expect(secondAgent).toBeDefined();
+    const codeNodeId = firstAgent?.node_id ?? 'agent-1';
+    const brainNodeId = secondAgent?.node_id ?? 'agent-2';
+
+    const quarantineConfig: FlowConfigFile = {
+      ...baseConfig,
+      flow_id: 'flw_quarantined_import',
+      name: 'Quarantined Import Flow',
+      agents: baseConfig.agents.map((agent) =>
+        agent.node_id === brainNodeId
+          ? {
+              ...agent,
+              overrides: {
+                ...(agent.overrides ?? {}),
+                brain_write: true,
+                env_names: ['OPENAI_API_KEY', 'GITHUB_TOKEN'],
+              },
+            }
+          : agent,
+      ),
+    };
+    const compiledQuarantineGraph = turnRoundFlowEngine.compileConfigToGraph(quarantineConfig);
+    const importWithReportSpy = vi
+      .fn<(config: FlowConfigFile, asTemplate?: boolean) => Promise<ImportFlowResult>>()
+      .mockResolvedValue({
+        flow: compiledQuarantineGraph,
+        quarantine: {
+          unreviewed_code_node_ids: [codeNodeId],
+          requested_brain_write_node_ids: [brainNodeId],
+          required_env_names: ['OPENAI_API_KEY', 'GITHUB_TOKEN'],
+          unresolved_agent_names: ['External Helper'],
+        },
+      });
+    const onOpenCreatedFlowSpy = vi.fn<(flow: FlowGraph) => void>();
+
+    const { container } = render(
+      <FlowsOverviewPage
+        savedFlows={[]}
+        createdFlows={[baseGraph]}
+        deletedFlowIds={new Set()}
+        activeFlowGraph={baseGraph}
+        templates={[findBuiltInFlowGraphTemplate('tpl_software_factory')]}
+        harnessClient={{
+          ...mockHarness.client,
+          importFlowConfigWithReport: importWithReportSpy,
+        }}
+        onOpenActiveGraph={vi.fn()}
+        onCreateNewFlow={vi.fn()}
+        onOpenCreatedFlow={onOpenCreatedFlowSpy}
+        onOpenSavedFlow={vi.fn()}
+        onDuplicateFlow={vi.fn()}
+        onDeleteFlow={vi.fn()}
+        onUseTemplate={vi.fn()}
+        onDuplicateTemplate={vi.fn()}
+        onDeleteTemplate={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('flows-import-json-button'));
+    const importModal = screen.getByTestId('flow-import-json-modal');
+    fireEvent.change(within(importModal).getByTestId('flow-import-json-textarea'), {
+      target: { value: JSON.stringify(quarantineConfig, null, 2) },
+    });
+    fireEvent.click(within(importModal).getByTestId('flow-import-submit'));
+
+    const checklist = await screen.findByTestId('flow-import-quarantine-checklist');
+    expect(importWithReportSpy).toHaveBeenCalledTimes(1);
+    expect(within(checklist).getByTestId(`quarantine-code-node-${codeNodeId}`)).toBeTruthy();
+
+    // Brain write checkbox is unticked by default
+    const brainCheckbox = within(checklist).getByTestId(
+      `quarantine-brain-write-checkbox-${brainNodeId}`,
+    );
+    expect(brainCheckbox instanceof HTMLInputElement && brainCheckbox.checked).toBe(false);
+    fireEvent.click(brainCheckbox);
+    expect(brainCheckbox instanceof HTMLInputElement && brainCheckbox.checked).toBe(true);
+
+    // Env names checklist is read-only with zero password or value inputs
+    const envSection = within(checklist).getByTestId('quarantine-env-names-section');
+    expect(within(envSection).getByTestId('quarantine-env-name-OPENAI_API_KEY')).toBeTruthy();
+    expect(within(envSection).getByTestId('quarantine-env-name-GITHUB_TOKEN')).toBeTruthy();
+    expect(envSection.querySelectorAll('input')).toHaveLength(0);
+    expect(container.querySelector('input[type="password"]')).toBeNull();
+
+    // Jump to editor closes modal and passes updated flow with brain_write grant applied
+    fireEvent.click(within(checklist).getByTestId(`quarantine-jump-to-editor-${codeNodeId}`));
+    expect(screen.queryByTestId('flow-import-json-modal')).toBeNull();
+    expect(onOpenCreatedFlowSpy).toHaveBeenCalledTimes(1);
+    const openedFlow = onOpenCreatedFlowSpy.mock.calls[0]?.[0];
+    const openedBrainNode = openedFlow?.nodes.find((n) => n.id === brainNodeId);
+    expect(
+      openedBrainNode !== undefined && 'Agent' in openedBrainNode.kind
+        ? openedBrainNode.kind.Agent.overrides?.brain_write
+        : undefined,
+    ).toBe(true);
+
+    // Also verify FlowWorkbench transition into DedicatedFlowGraphView via "Review in Flow"
+    cleanup();
+    const workbenchMockFlow = createMockFlowClient();
+    const workbenchMockHarness = createMockHarnessClient(starterAgents);
+    const wb = render(
+      <FlowWorkbench
+        apiBaseUrl="http://127.0.0.1:4310"
+        apiClient={workbenchMockFlow}
+        harnessClient={workbenchMockHarness.client}
+      />,
+    );
+    fireEvent.click(screen.getByTestId('nav-item-flows'));
+    await waitFor(() => {
+      expect(useAgentRosterStore.getState().agents).toHaveLength(17);
+    });
+    fireEvent.click(screen.getByTestId('flows-import-json-button'));
+    const wbModal = screen.getByTestId('flow-import-json-modal');
+    fireEvent.change(within(wbModal).getByTestId('flow-import-json-textarea'), {
+      target: { value: JSON.stringify(quarantineConfig, null, 2) },
+    });
+    fireEvent.click(within(wbModal).getByTestId('flow-import-submit'));
+    const wbChecklist = await screen.findByTestId('flow-import-quarantine-checklist');
+    expect(wb.container.querySelector('input[type="password"]')).toBeNull();
+    fireEvent.click(within(wbModal).getByTestId('quarantine-review-in-flow'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('flow-import-json-modal')).toBeNull();
+    });
+    expect(screen.getByTestId('dedicated-flow-graph-view')).toBeTruthy();
+    expect(useFlowGraphStore.getState().flowId).toBe('flw_quarantined_import');
+    expect(wbChecklist).toBeTruthy();
+  });
+
+  it('17) harnessApiClient scans Bearer/sk- warnings, parses document secret_warnings, and supports importFlowConfigWithReport fallback', async () => {
+    const baseGraph = makeCreatedParallelFlow();
+    const baseConfig = turnRoundFlowEngine.extractConfigFile(baseGraph);
+    const firstNode = baseConfig.agents[0];
+    expect(firstNode).toBeDefined();
+    const nodeId = firstNode?.node_id ?? 'agent-1';
+    const flaggedConfig: FlowConfigFile = {
+      ...baseConfig,
+      agents: baseConfig.agents.map((agent) =>
+        agent.node_id === nodeId
+          ? {
+              ...agent,
+              overrides: {
+                system_prompt: 'Authorization: Bearer token_secret_abcdef123456',
+                main_prompt: 'Key sk-live-1234567890abcdef1234',
+                brain_write: true,
+                env_names: ['SERPER_API_KEY'],
+              },
+            }
+          : agent,
+      ),
+    };
+
+    const warnings = scanFlowConfigExportWarnings(flaggedConfig);
+    expect(warnings.some((w) => w.location === `agents.${nodeId}.overrides.system_prompt` && w.pattern_id === 'bearer-token')).toBe(true);
+    expect(warnings.some((w) => w.location === `agents.${nodeId}.overrides.main_prompt` && w.pattern_id === 'sk-*')).toBe(true);
+
+    const parsedDoc = parseFlowConfigFileDocument({
+      flow_id: flaggedConfig.flow_id,
+      is_template: false,
+      engine_class: flaggedConfig.engine_class,
+      file_path: `flows/${flaggedConfig.flow_id}.json`,
+      config: flaggedConfig,
+      raw_json: JSON.stringify(flaggedConfig),
+      secret_warnings: [
+        { location: 'scripts/run.py', pattern_id: 'AKIA*', message: 'AWS key detected' },
+      ],
+    });
+    expect(parsedDoc.secret_warnings).toHaveLength(1);
+    expect(parsedDoc.secret_warnings?.[0]?.location).toBe('scripts/run.py');
+
+    const compiled = turnRoundFlowEngine.compileConfigToGraph(flaggedConfig);
+    const fetchSpy = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            flow: compiled,
+            quarantine: {
+              unreviewed_code_node_ids: ['code-1'],
+              requested_brain_write_node_ids: [nodeId],
+              required_env_names: ['SERPER_API_KEY'],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(compiled), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+    vi.stubGlobal('fetch', fetchSpy);
+    try {
+      const api = createHarnessConfigApiClient('http://127.0.0.1:4310');
+      const serverReport = await api.importFlowConfigWithReport(flaggedConfig, false);
+      expect(serverReport.quarantine?.unreviewed_code_node_ids).toEqual(['code-1']);
+      expect(serverReport.quarantine?.required_env_names).toEqual(['SERPER_API_KEY']);
+
+      const fallbackReport = await api.importFlowConfigWithReport(flaggedConfig, false);
+      expect(fallbackReport.quarantine?.requested_brain_write_node_ids).toEqual([nodeId]);
+      expect(fallbackReport.quarantine?.required_env_names).toEqual(['SERPER_API_KEY']);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
