@@ -1,6 +1,7 @@
 import type { NodePlugin } from '@prometheon/contracts';
 import { endNodePlugin } from './endNodePlugin';
 import { agentNodePlugin } from './agentNodePlugin';
+import { codeNodePlugin } from './codeNodePlugin';
 import { inputNodePlugin } from './inputNodePlugin';
 import { loopControllerNodePlugin } from './loopControllerNodePlugin';
 import { routerNodePlugin } from './routerNodePlugin';
@@ -28,6 +29,7 @@ export { endNodePlugin } from './endNodePlugin';
 export { inputNodePlugin } from './inputNodePlugin';
 export { FlowStepsProvider, agentNodePlugin } from './agentNodePlugin';
 export type { FlowStepsProviderProps } from './agentNodePlugin';
+export { codeNodePlugin } from './codeNodePlugin';
 export { loopControllerNodePlugin } from './loopControllerNodePlugin';
 export { routerNodePlugin } from './routerNodePlugin';
 
@@ -44,6 +46,7 @@ export const STARTER_NODE_PLUGINS: readonly NodePlugin[] = [
   endNodePlugin,
   inputNodePlugin,
   agentNodePlugin,
+  codeNodePlugin,
   loopControllerNodePlugin,
   routerNodePlugin,
 ];

@@ -1,0 +1,289 @@
+import { useMemo, useState } from 'react';
+import type { ReactElement } from 'react';
+import type {
+  CodeLanguage, CodeNodeTestRunRequest, CodeNodeTestRunResponse, FlowGraph,
+  FlowNode, FlowValue, InspectorPanelProps, OutputKind, PortId, Value,
+} from '@prometheon/contracts';
+import { Badge, Button, DrawerShell, ErrorBanner, FIELD_CLASS, Panel, cn } from '@prometheon/ui';
+import { Lock, Play, Plus, ShieldAlert, X } from 'lucide-react';
+import { getHighlightTokenClassName, tokenizeCode } from './codeHighlight';
+
+export interface CodeNodeInspectorProps extends InspectorPanelProps {
+  readonly onTestRunCodeNode?: ((req: CodeNodeTestRunRequest) => Promise<CodeNodeTestRunResponse>) | undefined;
+  readonly onMarkCodeNodeReviewed?: (() => Promise<void> | void) | undefined;
+  readonly workspaceRoot?: string | undefined;
+}
+
+type CodeKindPayload = Extract<FlowNode['kind'], { Code: unknown }>['Code'];
+const CODE_LANGUAGES: readonly CodeLanguage[] = ['Python', 'Shell'];
+const CODE_OUTPUT_KINDS: readonly OutputKind[] = ['Verdict', 'Text', 'Cards', 'Code', 'Data', 'Asset', 'Any'];
+const POSIX_ENV_NAME_RE: RegExp = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const DEFAULT_SAMPLE_STDIN: string = '{\n  "prompt": "sample input"\n}';
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function toJsonValue(raw: unknown): Value {
+  if (raw === null || typeof raw === 'boolean' || typeof raw === 'number' || typeof raw === 'string') return raw;
+  if (Array.isArray(raw)) return raw.map(toJsonValue);
+  if (!isRecord(raw)) return null;
+  const out: Record<string, Value> = {};
+  for (const [k, v] of Object.entries(raw)) { if (v !== undefined) out[k] = toJsonValue(v); }
+  return out;
+}
+
+function toFlowValue(val: Value): FlowValue {
+  if (val === 'Skip') return 'Skip';
+  if (isRecord(val) && 'Text' in val && typeof val.Text === 'string') return { Text: val.Text };
+  if (isRecord(val) && 'Json' in val && val.Json !== undefined) return { Json: val.Json };
+  return { Json: val };
+}
+
+function parseSampleStdin(raw: string):
+  | { readonly ok: true; readonly inputs: Record<PortId, FlowValue>; readonly formatted: string }
+  | { readonly ok: false; readonly error: string } {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return { ok: true, inputs: {}, formatted: '{}' };
+  let parsed: unknown;
+  try { parsed = JSON.parse(trimmed); } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Invalid JSON in sample stdin.' };
+  }
+  const jsonVal = toJsonValue(parsed);
+  if (!isRecord(jsonVal)) return { ok: true, inputs: { prompt: { Json: jsonVal } }, formatted: JSON.stringify(jsonVal, null, 2) };
+  const inputs: Record<PortId, FlowValue> = {};
+  for (const [k, v] of Object.entries(jsonVal)) inputs[k] = toFlowValue(v);
+  return { ok: true, inputs, formatted: JSON.stringify(jsonVal, null, 2) };
+}
+
+function resolveWorkspaceRoot(explicit: string | undefined, graph: FlowGraph | undefined): string {
+  if (explicit !== undefined && explicit.trim().length > 0) return explicit.trim();
+  for (const entry of graph?.nodes ?? []) {
+    if ('Input' in entry.kind && entry.kind.Input.value !== 'Skip' && 'Workspace' in entry.kind.Input.value) {
+      return entry.kind.Input.value.Workspace.repo_root;
+    }
+  }
+  return '.';
+}
+
+function parseApiTestRunResponse(raw: unknown): CodeNodeTestRunResponse {
+  if (!isRecord(raw)) throw new Error('Invalid test-run response payload.');
+  return {
+    ok: raw.ok === true,
+    exit_code: typeof raw.exit_code === 'number' ? raw.exit_code : null,
+    timed_out: raw.timed_out === true,
+    duration_ms: typeof raw.duration_ms === 'number' ? raw.duration_ms : 0,
+    parsed_output: raw.parsed_output !== undefined && raw.parsed_output !== null ? toFlowValue(toJsonValue(raw.parsed_output)) : null,
+    brief: typeof raw.brief === 'string' ? raw.brief : null,
+    stdout: typeof raw.stdout === 'string' ? raw.stdout : '',
+    stderr: typeof raw.stderr === 'string' ? raw.stderr : '',
+    error: typeof raw.error === 'string' ? raw.error : null,
+  };
+}
+
+export function CodeNodeInspector(props: CodeNodeInspectorProps): ReactElement {
+  const { node, apiBaseUrl, onClose, onUpdateNode, graph, onTestRunCodeNode, onMarkCodeNodeReviewed, workspaceRoot } = props;
+  const [envDraft, setEnvDraft] = useState<string>('');
+  const [envError, setEnvError] = useState<string | null>(null);
+  const [stdinDraft, setStdinDraft] = useState<string>(DEFAULT_SAMPLE_STDIN);
+  const [stdinError, setStdinError] = useState<string | null>(null);
+  const [isApproving, setIsApproving] = useState<boolean>(false);
+  const [isRunning, setIsRunning] = useState<boolean>(false);
+  const [runError, setRunError] = useState<string | null>(null);
+  const [lastRun, setLastRun] = useState<{ readonly stdinJson: string; readonly response: CodeNodeTestRunResponse } | null>(null);
+
+  const code: CodeKindPayload | null = 'Code' in node.kind ? node.kind.Code : null;
+  const highlightedLines = useMemo(() => (code !== null ? tokenizeCode(code.script, code.language) : []), [code]);
+
+  if (code === null) {
+    return (
+      <DrawerShell title={node.label || 'Code'} subtitle={node.id} onClose={onClose} testId="code-node-inspector">
+        <p className="text-xs text-status-error">Mismatched node kind for Code node inspector.</p>
+      </DrawerShell>
+    );
+  }
+
+  const isUnreviewed = code.reviewed === false;
+  const envNames = code.env_names ?? [];
+  const timeoutSecs = code.timeout_secs ?? 300;
+  const writesCode = code.writes_code ?? false;
+  const updateCode = (patch: Partial<CodeKindPayload>): void => { onUpdateNode?.({ ...node, kind: { Code: { ...code, ...patch } } }); };
+
+  const handleApproveReview = async (): Promise<void> => {
+    setIsApproving(true);
+    try { await onMarkCodeNodeReviewed?.(); updateCode({ reviewed: true }); } finally { setIsApproving(false); }
+  };
+
+  const handleAddEnvName = (): void => {
+    const trimmed = envDraft.trim();
+    if (trimmed.length === 0) { setEnvError('Enter an environment variable name.'); return; }
+    if (trimmed.includes('=')) { setEnvError("Environment variable names only — do not include '=' or values."); return; }
+    if (!POSIX_ENV_NAME_RE.test(trimmed)) { setEnvError('Use a valid POSIX name (letters, digits, underscores; cannot start with a digit).'); return; }
+    if (envNames.includes(trimmed)) { setEnvError(`"${trimmed}" is already added.`); return; }
+    setEnvError(null); setEnvDraft(''); updateCode({ env_names: [...envNames, trimmed] });
+  };
+
+  const handleTestRun = async (): Promise<void> => {
+    const parsedStdin = parseSampleStdin(stdinDraft);
+    if (!parsedStdin.ok) { setStdinError(parsedStdin.error); return; }
+    setStdinError(null); setRunError(null); setIsRunning(true);
+    try {
+      const req: CodeNodeTestRunRequest = {
+        workspace_root: resolveWorkspaceRoot(workspaceRoot, graph), language: code.language, script: code.script,
+        output_kind: code.output_kind, writes_code: writesCode, timeout_secs: timeoutSecs, env_names: [...envNames], inputs: parsedStdin.inputs,
+      };
+      let response: CodeNodeTestRunResponse;
+      if (onTestRunCodeNode !== undefined) { response = await onTestRunCodeNode(req); } else {
+        const base = apiBaseUrl.replace(/\/+$/, '');
+        if (base.length === 0) throw new Error('No test-run handler or daemon URL configured.');
+        const res = await fetch(`${base}/api/code-nodes/test-run`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(req) });
+        if (!res.ok) throw new Error(`Test run failed (${String(res.status)}).`);
+        response = parseApiTestRunResponse(await res.json());
+      }
+      setLastRun({ stdinJson: parsedStdin.formatted, response });
+    } catch (err) { setRunError(err instanceof Error ? err.message : 'Test run failed.'); } finally { setIsRunning(false); }
+  };
+
+  return (
+    <DrawerShell
+      title={node.label || 'Code'} subtitle={`Code · ${code.language} · ${node.id}`} onClose={onClose} testId="code-node-inspector"
+      headerActions={<Badge tone={isUnreviewed ? 'warning' : 'success'} testId="code-node-review-status-badge">{isUnreviewed ? 'Unreviewed' : 'Reviewed'}</Badge>}
+    >
+      <div className="space-y-4">
+        {isUnreviewed ? (
+          <div role="alert" data-testid="code-node-review-banner" className="space-y-2.5 rounded-lg border border-status-warning/50 bg-status-warning/10 p-3 text-xs">
+            <div className="flex items-start gap-2">
+              <Lock className="mt-0.5 h-4 w-4 shrink-0 text-status-warning" aria-hidden="true" />
+              <div className="space-y-1">
+                <p className="font-semibold text-foreground">Review required before execution</p>
+                <p className="text-muted-foreground">This imported code node is disabled until you inspect the script below and confirm it is safe to run.</p>
+              </div>
+            </div>
+            <Button variant="primary" size="sm" disabled={isApproving} testId="code-node-approve-button" onClick={(): void => { void handleApproveReview(); }}>
+              {isApproving ? 'Enabling…' : 'I have read this code, enable'}
+            </Button>
+          </div>
+        ) : null}
+
+        <div data-testid="code-node-safety-notice" className="flex items-start gap-2 rounded-md border border-border bg-muted/50 px-3 py-2 text-[11px] text-muted-foreground">
+          <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-status-warning" aria-hidden="true" />
+          <span>Scripts run directly as your OS user with access to files and network.</span>
+        </div>
+
+        <Panel title="Configuration" testId="code-node-config-panel">
+          <div className="grid grid-cols-2 gap-3 text-xs">
+            <label className="space-y-1">
+              <span className="block font-medium text-muted-foreground">Language</span>
+              <select aria-label="Language" data-testid="code-node-language-select" value={code.language}
+                onChange={(e): void => { updateCode({ language: e.currentTarget.value === 'Shell' ? 'Shell' : 'Python' }); }} className={cn(FIELD_CLASS, 'w-full')}
+              >{CODE_LANGUAGES.map((lang) => <option key={lang} value={lang}>{lang}</option>)}</select>
+            </label>
+            <label className="space-y-1">
+              <span className="block font-medium text-muted-foreground">Output kind</span>
+              <select aria-label="Output kind" data-testid="code-node-output-kind-select" value={code.output_kind}
+                onChange={(e): void => { const next = CODE_OUTPUT_KINDS.find((k) => k === e.currentTarget.value); if (next !== undefined) updateCode({ output_kind: next }); }}
+                className={cn(FIELD_CLASS, 'w-full')}
+              >{CODE_OUTPUT_KINDS.map((kind) => <option key={kind} value={kind}>{kind}</option>)}</select>
+            </label>
+            <label className="space-y-1">
+              <span className="block font-medium text-muted-foreground">Timeout (secs)</span>
+              <input type="number" min={1} max={86400} aria-label="Timeout seconds" data-testid="code-node-timeout-input" value={timeoutSecs}
+                onChange={(e): void => { const n = Number.parseInt(e.currentTarget.value, 10); if (Number.isFinite(n) && n > 0) updateCode({ timeout_secs: n }); }}
+                className={cn(FIELD_CLASS, 'w-full font-mono tabular-nums')}
+              />
+            </label>
+            <label className="flex cursor-pointer items-center gap-2 self-end pb-2 text-xs text-foreground">
+              <input type="checkbox" data-testid="code-node-writes-code-toggle" checked={writesCode}
+                onChange={(e): void => { updateCode({ writes_code: e.currentTarget.checked }); }} className="h-3.5 w-3.5 accent-primary"
+              /><span>Writes code (worktree)</span>
+            </label>
+          </div>
+        </Panel>
+
+        <Panel title="Environment Variables (Names Only)" testId="code-node-env-panel">
+          <div className="space-y-2 text-xs">
+            <div className="flex items-center gap-1.5">
+              <input type="text" aria-label="Environment variable name" data-testid="code-node-env-name-input" value={envDraft}
+                onChange={(e): void => { setEnvDraft(e.currentTarget.value); if (envError !== null) setEnvError(null); }}
+                onKeyDown={(e): void => { if (e.key === 'Enter') { e.preventDefault(); handleAddEnvName(); } }}
+                placeholder="MY_ENV_VAR (name only)" className={cn(FIELD_CLASS, 'flex-1 font-mono')}
+              />
+              <Button variant="secondary" size="sm" testId="code-node-env-add-button" onClick={handleAddEnvName}><Plus className="h-3 w-3" aria-hidden="true" />Add</Button>
+            </div>
+            {envError !== null ? <p role="alert" data-testid="code-node-env-error" className="text-[11px] text-status-error">{envError}</p> : null}
+            {envNames.length === 0 ? <p className="text-[11px] text-muted-foreground">No host environment variables passed through.</p> : (
+              <div className="flex flex-wrap gap-1.5" data-testid="code-node-env-list">
+                {envNames.map((name) => (
+                  <Badge key={name} tone="neutral" className="gap-1 font-mono" testId={`code-node-env-chip-${name}`}>
+                    <span>{name}</span>
+                    <button type="button" aria-label={`Remove ${name}`} data-testid={`code-node-env-remove-${name}`}
+                      onClick={(): void => { updateCode({ env_names: envNames.filter((item) => item !== name) }); }}
+                      className="inline-flex h-3.5 w-3.5 items-center justify-center rounded hover:text-status-error"
+                    ><X className="h-2.5 w-2.5" aria-hidden="true" /></button>
+                  </Badge>
+                ))}
+              </div>
+            )}
+          </div>
+        </Panel>
+
+        <Panel title="Script" testId="code-node-script-panel">
+          <div className="space-y-2">
+            <textarea rows={6} aria-label="Code script" data-testid="code-node-script-textarea" value={code.script}
+              onChange={(e): void => { updateCode({ script: e.currentTarget.value }); }} className={cn(FIELD_CLASS, 'h-auto w-full py-2 font-mono text-xs leading-5')}
+            />
+            <pre data-testid="code-node-highlighted-preview" aria-label="Syntax-highlighted script preview" className="max-h-48 overflow-auto rounded-md border border-border bg-muted/60 p-2.5 font-mono text-[11px] leading-5">
+              <code>{highlightedLines.map((lineTokens, lineIdx) => (
+                <div key={`line-${String(lineIdx)}`}>{lineTokens.length === 0 ? '\n' : lineTokens.map((tok, tokIdx) => (
+                  <span key={`tok-${String(lineIdx)}-${String(tokIdx)}`} className={getHighlightTokenClassName(tok.kind)}>{tok.text}</span>
+                ))}</div>
+              ))}</code>
+            </pre>
+          </div>
+        </Panel>
+
+        <Panel title="Test Run" testId="code-node-test-run-panel"
+          headerRight={<Button variant="primary" size="sm" disabled={isRunning} testId="code-node-test-run-button" onClick={(): void => { void handleTestRun(); }}><Play className="h-3 w-3" aria-hidden="true" />{isRunning ? 'Running…' : 'Test run'}</Button>}
+        >
+          <div className="space-y-3 text-xs">
+            <label className="block space-y-1">
+              <span className="block font-medium text-muted-foreground">Sample stdin JSON</span>
+              <textarea rows={3} aria-label="Sample stdin JSON" data-testid="code-node-test-stdin-input" value={stdinDraft}
+                onChange={(e): void => { setStdinDraft(e.currentTarget.value); if (stdinError !== null) setStdinError(null); }} className={cn(FIELD_CLASS, 'h-auto w-full py-1.5 font-mono text-[11px]')}
+              />
+            </label>
+            {stdinError !== null ? <p role="alert" data-testid="code-node-stdin-error" className="text-[11px] text-status-error">{stdinError}</p> : null}
+            {runError !== null ? <ErrorBanner title="Test Run Error" messages={[runError]} testId="code-node-test-run-error" /> : null}
+            {lastRun !== null ? (
+              <div className="space-y-2 rounded-md border border-border bg-muted/40 p-2.5" data-testid="code-node-test-results">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge tone={lastRun.response.ok ? 'success' : 'danger'} testId="code-node-test-result-status">{lastRun.response.ok ? 'Passed' : 'Failed'}</Badge>
+                  <span data-testid="code-node-test-result-exit-code" className="font-mono text-[11px] tabular-nums text-foreground">
+                    {`exit ${lastRun.response.exit_code !== null && lastRun.response.exit_code !== undefined ? String(lastRun.response.exit_code) : '—'}`}
+                  </span>
+                  <span data-testid="code-node-test-result-duration" className="font-mono text-[11px] tabular-nums text-muted-foreground">{`${String(lastRun.response.duration_ms)} ms`}</span>
+                </div>
+                <div>
+                  <p className="mb-1 text-[11px] font-medium text-muted-foreground">Sample stdin JSON</p>
+                  <pre data-testid="code-node-test-result-stdin" className="max-h-28 overflow-auto rounded bg-muted p-2 font-mono text-[11px] text-foreground">{lastRun.stdinJson}</pre>
+                </div>
+                <div>
+                  <p className="mb-1 text-[11px] font-medium text-muted-foreground">Parsed stdout JSON</p>
+                  <pre data-testid="code-node-test-result-parsed" className="max-h-36 overflow-auto rounded bg-muted p-2 font-mono text-[11px] text-foreground">
+                    {lastRun.response.parsed_output !== null && lastRun.response.parsed_output !== undefined ? JSON.stringify(lastRun.response.parsed_output, null, 2) : lastRun.response.stdout || '(none)'}
+                  </pre>
+                </div>
+                <div>
+                  <p className="mb-1 text-[11px] font-medium text-muted-foreground">Stderr log</p>
+                  <pre data-testid="code-node-test-result-stderr" className="max-h-28 overflow-auto rounded bg-muted p-2 font-mono text-[11px] text-muted-foreground">{lastRun.response.stderr.length > 0 ? lastRun.response.stderr : '(empty)'}</pre>
+                </div>
+              </div>
+            ) : null}
+          </div>
+        </Panel>
+      </div>
+    </DrawerShell>
+  );
+}
+
+export default CodeNodeInspector;

@@ -4,6 +4,15 @@ import type {
   InspectorPlugin,
 } from '@prometheon/contracts';
 
+export const codeNodeInspectorPlugin: InspectorPlugin = {
+  id: 'prometheon-code-node-inspector',
+  label: 'Code Node Inspector',
+  supports: (node): boolean => 'Code' in node.kind,
+  loadComponent: (): Promise<{
+    readonly default: ComponentType<InspectorPanelProps>;
+  }> => import('./CodeNodeInspector'),
+};
+
 export const nodeInspectorPlugin: InspectorPlugin = {
   id: 'prometheon-node-inspector',
   label: 'Node Inspector',
@@ -14,6 +23,7 @@ export const nodeInspectorPlugin: InspectorPlugin = {
 };
 
 export const STARTER_INSPECTOR_PLUGINS: readonly InspectorPlugin[] = [
+  codeNodeInspectorPlugin,
   nodeInspectorPlugin,
 ];
 
@@ -54,3 +64,9 @@ export type {
 } from './CustomMetricsSection';
 export { TrialRunPanel } from './TrialRunPanel';
 export type { TrialRunPanelProps } from './TrialRunPanel';
+export {
+  getHighlightTokenClassName,
+  tokenizeCode,
+  tokenizeCodeLine,
+} from './codeHighlight';
+export type { HighlightToken, HighlightTokenKind } from './codeHighlight';
