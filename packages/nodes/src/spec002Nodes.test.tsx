@@ -831,7 +831,7 @@ describe('SPEC-002 AgentCard, AgentProfileForm & BaseFlowSlotNode (1440x900 desk
       }
     }
 
-    // Rerender in Edit mode: scope toggle is hidden and Code check_command submits UpdateAgentProfileRequest
+    // Rerender in Edit mode: scope toggle is hidden, Code shows Project Linked Folders pointer (no #agent-check-command input), and preserved check_command round-trips cleanly
     const existingAgent = makeAgentFixture({
       id: 'agt_01JEDIT000000000000000001',
       project_id: 'prj_01JPROJECT00000000000001',
@@ -848,14 +848,13 @@ describe('SPEC-002 AgentCard, AgentProfileForm & BaseFlowSlotNode (1440x900 desk
     );
 
     expect(screen.queryByRole('radiogroup', { name: 'Agent scope' })).toBeNull();
-    const checkCommandInput = container.querySelector('#agent-check-command');
-    expect(checkCommandInput).toBeInstanceOf(HTMLInputElement);
-    if (checkCommandInput instanceof HTMLInputElement) {
-      expect(checkCommandInput.value).toBe('cargo test');
-      fireEvent.change(checkCommandInput, {
-        target: { value: 'cargo test --workspace' },
-      });
-    }
+    expect(container.querySelector('#agent-check-command')).toBeNull();
+    expect(screen.getByTestId('code-check-command-pointer').textContent).toContain(
+      'Project Linked Folders',
+    );
+    expect(screen.getByTestId('code-check-command-legacy-note').textContent).toContain(
+      'cargo test',
+    );
 
     fireEvent.submit(screen.getByTestId('agent-profile-form'));
     expect(onSubmit).toHaveBeenCalledTimes(2);
@@ -865,7 +864,7 @@ describe('SPEC-002 AgentCard, AgentProfileForm & BaseFlowSlotNode (1440x900 desk
       expect('project_id' in updatedPayload).toBe(false);
       expect(updatedPayload.output_contract).toEqual({
         kind: 'code',
-        check_command: 'cargo test --workspace',
+        check_command: 'cargo test',
       });
     }
 
