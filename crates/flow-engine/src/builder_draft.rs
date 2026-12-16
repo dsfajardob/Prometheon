@@ -312,6 +312,8 @@ pub fn validate_builder_draft(
                 resolved_path: None,
                 version: None,
                 login: LoginState::Unknown,
+                checked_versions: None,
+                checked_version_notice: None,
             },
         })
         .collect();

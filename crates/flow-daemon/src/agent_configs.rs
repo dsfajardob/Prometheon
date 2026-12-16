@@ -1021,6 +1021,8 @@ pub(crate) fn build_harness_overviews(
                     version: None,
                     resolved_path: None,
                     login: LoginState::Unknown,
+                    checked_versions: None,
+                    checked_version_notice: None,
                 });
             HarnessOverview {
                 descriptor,

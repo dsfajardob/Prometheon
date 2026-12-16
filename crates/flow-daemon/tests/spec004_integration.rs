@@ -68,6 +68,8 @@ impl CliProviderDetector for ConfigurableProviderDetector {
                     version: installed.then(|| "1.0.0-stub".to_owned()),
                     resolved_path,
                     login: LoginState::Unknown,
+                    checked_versions: None,
+                    checked_version_notice: None,
                 }
             })
             .collect()

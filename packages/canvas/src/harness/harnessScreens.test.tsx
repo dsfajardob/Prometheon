@@ -79,6 +79,9 @@ const BASE_CAPS: HarnessCapabilities = {
   structured_stream: true, system_prompt: true, resume: false, fork: false,
   reasoning_stream: false, mcp: false, sub_agents: false, plan_windows: true,
   list_models: false, asset_generation: false,
+  reasoning: false, session_resume: false, session_fork: false,
+  cost_reporting: false, web_tools: false, permission_rules: false,
+  local_model_server: false,
 };
 
 function makeAntigravityOverview(installed = true): HarnessOverview {
@@ -162,7 +165,7 @@ describe('Harness screens, shell, default display, and Antigravity usage', () =>
     expect(screen.getByTestId('harness-model-gemini-4-carbon').textContent).toContain('high (default)');
 
     const caps = within(screen.getByTestId('harness-section-capabilities')).getAllByTestId(/^harness-capability-/);
-    expect(caps).toHaveLength(10);
+    expect(caps).toHaveLength(17);
     expect(caps.slice(0, 3).map((el) => el.getAttribute('data-testid'))).toEqual([
       'harness-capability-structured_stream',
       'harness-capability-system_prompt',

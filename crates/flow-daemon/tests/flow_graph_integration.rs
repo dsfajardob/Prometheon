@@ -47,6 +47,8 @@ impl CliProviderDetector for NoopDetector {
             version: Some("1.0.0-test".to_owned()),
             resolved_path: Some("/usr/bin/true".into()),
             login: LoginState::SignedIn,
+            checked_versions: None,
+            checked_version_notice: None,
         }]
     }
 }

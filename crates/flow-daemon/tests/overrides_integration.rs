@@ -49,6 +49,8 @@ impl CliProviderDetector for FakeDetector {
             version: Some("1.0.0".to_owned()),
             resolved_path: None,
             login: LoginState::SignedIn,
+            checked_versions: None,
+            checked_version_notice: None,
         }]
     }
 }

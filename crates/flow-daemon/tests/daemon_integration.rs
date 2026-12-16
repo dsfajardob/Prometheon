@@ -143,6 +143,8 @@ impl CliProviderDetector for FakeHermesDetector {
             version: Some("1.0.0-fake".to_owned()),
             resolved_path: Some(self.resolved_path.clone()),
             login: LoginState::Unknown,
+            checked_versions: None,
+            checked_version_notice: None,
         }]
     }
 }

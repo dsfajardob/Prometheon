@@ -152,6 +152,12 @@ async fn fold_line(
                     .await;
                 emit_log(es, rid, LogStream::Stdout, text).await;
             }
+            HarnessStreamEvent::TextDelta { text } => {
+                acc.text.push_str(&text);
+                st.publish(cid, &json!({ "type": "text_delta", "delta": text }))
+                    .await;
+                emit_log(es, rid, LogStream::Stdout, text).await;
+            }
             HarnessStreamEvent::ToolResult {
                 name, ok, summary, ..
             } => {
@@ -192,16 +198,27 @@ async fn fold_line(
             HarnessStreamEvent::Conversation { conversation_id } => {
                 acc.conv = Some(conversation_id)
             }
-            HarnessStreamEvent::Result { text, .. } if acc.res.is_empty() && !text.is_empty() => {
+            HarnessStreamEvent::SessionStarted { session_id, .. } if acc.conv.is_none() => {
+                acc.conv = Some(session_id)
+            }
+            HarnessStreamEvent::Result { text, .. } | HarnessStreamEvent::Final { text, .. }
+                if acc.res.is_empty() && !text.is_empty() =>
+            {
                 acc.res = text
             }
             HarnessStreamEvent::Error { message } => acc.err = Some(message),
             HarnessStreamEvent::Result { .. }
+            | HarnessStreamEvent::Final { .. }
+            | HarnessStreamEvent::SessionStarted { .. }
             | HarnessStreamEvent::Reasoning { .. }
+            | HarnessStreamEvent::ReasoningDelta { .. }
             | HarnessStreamEvent::ToolCall { .. }
+            | HarnessStreamEvent::LogLine { .. }
             | HarnessStreamEvent::Asset { .. }
             | HarnessStreamEvent::Quota { .. }
-            | HarnessStreamEvent::Unknown { .. } => {}
+            | HarnessStreamEvent::LimitHit { .. }
+            | HarnessStreamEvent::Unknown { .. }
+            | HarnessStreamEvent::UnknownEvent { .. } => {}
         }
     }
 }
@@ -343,6 +360,9 @@ pub(crate) async fn run_builder_turn(
         extra_dirs: Vec::new(),
         mcp_servers: vec![mcp],
         scratch_dir: scratch_dir.clone(),
+        resume_session_id: None,
+        fork_session: None,
+        stdin_prompt: None,
     });
     cmd.env
         .set

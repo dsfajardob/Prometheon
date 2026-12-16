@@ -38,6 +38,8 @@ impl CliProviderDetector for FakeInstalledDetector {
             version: Some("2.1.332".to_owned()),
             resolved_path: None,
             login: LoginState::SignedIn,
+            checked_versions: None,
+            checked_version_notice: None,
         }]
     }
 }

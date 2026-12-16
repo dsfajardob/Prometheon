@@ -104,6 +104,9 @@ export type AgentInvocation = {
 	mcp_servers: McpServerSpec[],
 	/**  A folder that exists only for this run. Files the command line needs go here. */
 	scratch_dir: string,
+	resume_session_id?: string | null,
+	fork_session?: boolean | null,
+	stdin_prompt?: string | null,
 };
 
 /**  Level progress and full tier scale for an agent's performance card back. */
@@ -1327,25 +1330,39 @@ export type HandoffMode = "full" | "summary" | "workspace_only" | "data_only";
  */
 export type HarnessCapabilities = {
 	/**  Emits machine-readable stream lines that `parse_stream_line` understands. */
-	structured_stream: boolean,
+	structured_stream?: boolean,
 	/**  Takes a system prompt separately from the task prompt. */
-	system_prompt: boolean,
+	system_prompt?: boolean,
 	/**  Can continue an earlier conversation by id. */
-	resume: boolean,
+	resume?: boolean,
 	/**  Can branch a new conversation off an earlier one. */
-	fork: boolean,
+	fork?: boolean,
 	/**  Streams its reasoning as separate events. */
-	reasoning_stream: boolean,
+	reasoning_stream?: boolean,
 	/**  Accepts per-run MCP servers (the transport for agent tools). */
-	mcp: boolean,
+	mcp?: boolean,
 	/**  Can start its own sub-agents. */
-	sub_agents: boolean,
+	sub_agents?: boolean,
 	/**  Has a command that reports subscription plan windows. */
-	plan_windows: boolean,
+	plan_windows?: boolean,
 	/**  Can list its models at run time. */
-	list_models: boolean,
+	list_models?: boolean,
 	/**  Can produce image assets itself. */
-	asset_generation: boolean,
+	asset_generation?: boolean,
+	/**  Supports reasoning effort or thinking output. */
+	reasoning?: boolean,
+	/**  Can resume an earlier CLI session by session id. */
+	session_resume?: boolean,
+	/**  Can fork an earlier CLI session into a new session. */
+	session_fork?: boolean,
+	/**  Reports invocation cost metrics. */
+	cost_reporting?: boolean,
+	/**  Provides built-in web search or fetch tools. */
+	web_tools?: boolean,
+	/**  Supports declarative permission rules. */
+	permission_rules?: boolean,
+	/**  Supports connecting to or hosting a local model server. */
+	local_model_server?: boolean,
 };
 
 /**
@@ -1490,6 +1507,8 @@ export type HarnessDetection = {
 	version?: string | null,
 	resolved_path?: string | null,
 	login: LoginState,
+	checked_versions?: string[] | null,
+	checked_version_notice?: string | null,
 };
 
 /**
@@ -1530,32 +1549,58 @@ export type HarnessReportSection = { kind: "facts"; title: string; items: Report
  */
 export type HarnessStreamEvent = 
 /**  Text the agent wrote for the reader. */
-{ type: "text"; text: string } | 
+({ type: "text"; text: string }) & { call_id?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never } | 
+/**  Incremental text delta streamed by the agent. */
+({ type: "text_delta"; text: string }) & { call_id?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never } | 
 /**  The agent's reasoning, when the harness streams it. */
-{ type: "reasoning"; text: string } | 
+({ type: "reasoning"; text: string }) & { call_id?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never } | 
+/**  Incremental reasoning delta streamed by the agent. */
+({ type: "reasoning_delta"; text: string }) & { call_id?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never } | 
 /**
  *  The agent started using a tool. `call_id` pairs it with its result when the CLI runs
  *  tools in parallel.
  */
-{ type: "tool_call"; name: string; summary: string; call_id?: string | null } | 
+({ type: "tool_call"; name: string; summary: string; call_id?: string | null }) & { conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; text?: never } | 
 /**  A tool finished. */
-{ type: "tool_result"; name: string; ok: boolean; summary: string; call_id?: string | null } | 
+({ type: "tool_result"; name: string; ok: boolean; summary: string; call_id?: string | null }) & { conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; text?: never } | 
+/**  A diagnostic or progress log line emitted by the harness subprocess. */
+({ type: "log_line"; line: string; source?: StreamSource | null }) & { call_id?: never; conversation_id?: never; json?: never; kind?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; status?: never; summary?: never; text?: never } | 
 /**
  *  Tokens spent. `usage.input_tokens` counts fresh input, including what the provider wrote
  *  to its cache; input served FROM the cache is reported separately in `cached_input_tokens`.
  *  The optional figures are absent when the CLI reported nothing.
  */
-{ type: "usage"; usage: TokenUsage; scope: UsageScope; model?: string | null; cached_input_tokens?: number | null; reasoning_tokens?: number | null; 
-/**  The cost the CLI itself reported, in US dollars. */
-cost_usd?: number | null } | 
+{
+	type: "usage",
+} & {
+	usage: TokenUsage,
+	scope: UsageScope,
+	model?: string | null,
+	cache_write_tokens?: number | null,
+	reasoning_tokens?: number | null,
+	/**  The cost the CLI itself reported, in US dollars. */
+	cost_usd?: number | null,
+} & ({
+	cached_input_tokens?: number | null,
+} & {
+	cache_read_tokens?: number | null,
+}) | 
 /**  The agent produced a file worth keeping (a picture, a document). */
-{ type: "asset"; path: string; kind?: AssetKind | null } | { type: "quota"; status: QuotaStatus } | 
+({ type: "asset"; path: string; kind?: AssetKind | null }) & { call_id?: never; conversation_id?: never; json?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never; text?: never } | ({ type: "quota"; status: QuotaStatus }) & { call_id?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; summary?: never; text?: never } | 
+/**  A rate-limit, quota, or budget limit was reached during the invocation. */
+({ type: "limit_hit"; kind: string; message?: string | null; reset_unix_ms?: number | null }) & { call_id?: never; conversation_id?: never; json?: never; line?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; session_id?: never; source?: never; status?: never; summary?: never; text?: never } | 
 /**  The id to pass back in `ConversationMode::Resume` or `Fork`. */
-{ type: "conversation"; conversation_id: string } | 
+({ type: "conversation"; conversation_id: string }) & { call_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never; text?: never } | 
+/**  A CLI session started and reported its session identifier. */
+({ type: "session_started"; session_id: string; model?: string | null }) & { call_id?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; source?: never; status?: never; summary?: never; text?: never } | 
 /**  The final answer of the invocation. */
-{ type: "result"; text: string; json?: Value | null } | { type: "error"; message: string } | 
+({ type: "result"; text: string; json?: Value | null }) & { call_id?: never; conversation_id?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never } | 
+/**  Explicit final completion event of the stream. */
+({ type: "final"; text: string; json?: Value | null }) & { call_id?: never; conversation_id?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never } | ({ type: "error"; message: string }) & { call_id?: never; conversation_id?: never; json?: never; kind?: never; line?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never; text?: never } | 
 /**  A structured line of a kind this harness class does not map. */
-{ type: "unknown"; kind: string };
+({ type: "unknown"; kind: string }) & { call_id?: never; conversation_id?: never; json?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never; text?: never } | 
+/**  An unrecognized stream event preserved with its optional raw payload. */
+({ type: "unknown_event"; kind: string; raw?: string | null }) & { call_id?: never; conversation_id?: never; json?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never; text?: never };
 
 export type ImportCustomAgentRequest = {
 	source_path: string,

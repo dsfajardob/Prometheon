@@ -2091,6 +2091,9 @@ async fn apply_workspace_library_injection(
             scratch_dir: workspace
                 .run_scratch_dir(run_id, &node.id)
                 .unwrap_or_default(),
+            resume_session_id: None,
+            fork_session: None,
+            stdin_prompt: None,
         });
         *args_template = cmd.args;
         *stdin = cmd.stdin;

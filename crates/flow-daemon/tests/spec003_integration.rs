@@ -69,6 +69,8 @@ impl CliProviderDetector for StubCliProviderDetector {
                     desc.binary_name
                 ))),
                 login: LoginState::Unknown,
+                checked_versions: None,
+                checked_version_notice: None,
             })
             .collect()
     }

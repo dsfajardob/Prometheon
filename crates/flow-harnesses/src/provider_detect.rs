@@ -170,6 +170,8 @@ fn missing_detection(desc: &HarnessDescriptor) -> HarnessDetection {
         version: None,
         resolved_path: None,
         login: LoginState::Unknown,
+        checked_versions: None,
+        checked_version_notice: None,
     }
 }
 
@@ -189,6 +191,8 @@ async fn probe_single_harness(
             version,
             resolved_path: Some(resolved_path),
             login: LoginState::Unknown,
+            checked_versions: None,
+            checked_version_notice: None,
         },
         None => missing_detection(desc),
     }

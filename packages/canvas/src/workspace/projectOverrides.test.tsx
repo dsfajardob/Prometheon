@@ -17,6 +17,9 @@ const EMPTY_CAPS: HarnessOverview['descriptor']['capabilities'] = {
   structured_stream: true, system_prompt: true, resume: true, fork: false,
   reasoning_stream: false, mcp: true, sub_agents: true, plan_windows: false,
   list_models: true, asset_generation: false,
+  reasoning: false, session_resume: false, session_fork: false,
+  cost_reporting: false, web_tools: false, permission_rules: false,
+  local_model_server: false,
 };
 
 function makeHarnesses(): readonly HarnessOverview[] {

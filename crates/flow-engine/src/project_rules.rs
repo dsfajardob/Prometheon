@@ -1419,6 +1419,8 @@ mod tests {
                 resolved_path: installed
                     .then(|| PathBuf::from(format!("/usr/local/bin/{binary_name}"))),
                 login: flow_contracts::LoginState::Unknown,
+                checked_versions: None,
+                checked_version_notice: None,
             },
         }
     }

@@ -121,6 +121,8 @@ impl CliProviderDetector for AllInstalledDetector {
             resolved_path: Some(PathBuf::from(id.to_lowercase())),
             version: Some("1.0.0-fake".to_owned()),
             login: LoginState::Unknown,
+            checked_versions: None,
+            checked_version_notice: None,
         })
         .collect()
     }
