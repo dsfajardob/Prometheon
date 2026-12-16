@@ -522,6 +522,16 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             format!("/api/projects/{}/flows", project.id),
             StatusCode::OK,
         ),
+        (
+            "/api/projects/{id}/agent-overrides",
+            format!("/api/projects/{}/agent-overrides", project.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/projects/{id}/agents/{agent_id}/resolved",
+            format!("/api/projects/{}/agents/{}/resolved", project.id, agent.id),
+            StatusCode::OK,
+        ),
         ("/api/agents", "/api/agents".to_owned(), StatusCode::OK),
         (
             "/api/agents/cards",
@@ -609,6 +619,26 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             "/api/deleted-items",
             "/api/deleted-items".to_owned(),
             StatusCode::OK,
+        ),
+        (
+            "/api/library/sources",
+            "/api/library/sources".to_owned(),
+            StatusCode::OK,
+        ),
+        (
+            "/api/library/local-mcp",
+            "/api/library/local-mcp".to_owned(),
+            StatusCode::OK,
+        ),
+        (
+            "/api/library/items",
+            "/api/library/items".to_owned(),
+            StatusCode::OK,
+        ),
+        (
+            "/api/library/items/{id}",
+            "/api/library/items/nonexistent_item".to_owned(),
+            StatusCode::NOT_FOUND,
         ),
     ];
 

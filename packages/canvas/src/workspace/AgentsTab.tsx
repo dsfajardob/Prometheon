@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent, FormEvent, ReactElement } from 'react';
-import { getOutputContractKind, type EntityVersionDetail, type LogLineEntry, type PluginRegistry, type RecentlyDeletedItem, type RunId, type RunStatus, type StartTrialRunRequest, type TrialRunView } from '@prometheon/contracts';
+import { getOutputContractKind, type EntityVersionDetail, type LibraryItemId, type LibraryScannedItem, type LogLineEntry, type PluginRegistry, type RecentlyDeletedItem, type RunId, type RunStatus, type StartTrialRunRequest, type TrialRunView } from '@prometheon/contracts';
 import type {
   AgentCategory,
   AgentConfigFileDocument,
@@ -19,16 +19,18 @@ import type {
 } from '@prometheon/contracts';
 import {
   Spec002ApiError,
+  createLibraryApiClient,
   createWorkerApiClient,
   exportAgentProfileJson,
   extractConcurrencyConflict,
   mapApiErrorsToFields,
   parseAndValidateAgentConfigJson,
   useAgentRosterStore,
+  useLibraryStore,
   useNavigationStore,
   versionedAgentAvatarUrl,
 } from '@prometheon/domain';
-import { createSpec002ApiClient, createSpec003ApiClient, createTrialsApiClient, createVersionsApiClient, useProjectStore, type Spec002ApiClient, type Spec003ApiClient, type TrialsApiClient, type UpdateAgentRequestOptions, type VersionsApiClient } from '@prometheon/domain';
+import { createSpec002ApiClient, createSpec003ApiClient, createTrialsApiClient, createVersionsApiClient, useProjectStore, type LibraryApiClient, type Spec002ApiClient, type Spec003ApiClient, type TrialsApiClient, type UpdateAgentRequestOptions, type VersionsApiClient } from '@prometheon/domain';
 import type {
   HarnessConfigApiClient,
   WorkerApiClient,
@@ -43,6 +45,7 @@ import {
   createDefaultAgentUiMetadata,
   getAgentCategoryMeta,
 } from '@prometheon/nodes';
+import type { AgentNamedItem } from '@prometheon/nodes';
 import {
   ActionMenu,
   Button,
@@ -67,6 +70,7 @@ import {
   X,
 } from 'lucide-react';
 import { extractSubmissionError } from './shared';
+import { CompactLibraryPanel } from '../library/CompactLibraryPanel';
 import { RecentlyDeletedDrawer } from '../versions/RecentlyDeletedDrawer';
 import { VersionRecoveryOverlay, type ConflictState, type UndoActionState } from '../versions/UndoBanner';
 import { VersionHistoryDrawer } from '../versions/VersionHistoryDrawer';
@@ -110,10 +114,12 @@ export interface AgentsTabProps {
   readonly spec002Client?: Spec002ApiClient | undefined;
   readonly spec003Client?: Spec003ApiClient | undefined;
   readonly versionsClient?: VersionsApiClient | undefined;
+  readonly libraryClient?: LibraryApiClient | undefined;
   readonly onAgentRestored?:
     | ((agentId: AgentId, detail: EntityVersionDetail) => void | Promise<void>)
     | undefined;
   readonly registry?: PluginRegistry | undefined;
+  readonly hideLibraryPanel?: boolean | undefined;
 }
 
 interface ActiveTrialState { readonly runId: RunId; readonly agent: AgentProfile; readonly initialStatus: RunStatus; readonly view: TrialRunView | null; readonly logs: readonly LogLineEntry[]; readonly errorMessage: string | null }
@@ -479,7 +485,8 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     onLoadStarterAgents,
     onOpenHarness,
     harnessClient,
-    workerClient, projectRootPath, trialsClient, spec002Client, spec003Client, versionsClient, onAgentRestored, registry,
+    workerClient, projectRootPath, trialsClient, spec002Client, spec003Client, versionsClient, libraryClient, onAgentRestored, registry,
+    hideLibraryPanel = false,
   } = props;
 
   const apiBaseUrl = resolveApiBaseUrl();
@@ -488,6 +495,11 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
   const resolvedSpec002Client = useMemo<Spec002ApiClient>(() => spec002Client ?? createSpec002ApiClient(apiBaseUrl), [apiBaseUrl, spec002Client]);
   const resolvedSpec003Client = useMemo<Spec003ApiClient>(() => spec003Client ?? createSpec003ApiClient(apiBaseUrl), [apiBaseUrl, spec003Client]);
   const resolvedVersionsClient = useMemo<VersionsApiClient>(() => versionsClient ?? createVersionsApiClient(apiBaseUrl), [apiBaseUrl, versionsClient]);
+  const resolvedLibraryClient = useMemo<LibraryApiClient>(() => libraryClient ?? createLibraryApiClient({ baseUrl: apiBaseUrl }), [apiBaseUrl, libraryClient]);
+  const libraryItems = useLibraryStore((s) => s.items);
+  const pickedLibraryItemId = useLibraryStore((s) => s.pickedItemId);
+  const refreshLibrary = useLibraryStore((s) => s.refreshLibrary);
+  const setPickedLibraryItemId = useLibraryStore((s) => s.setPickedItemId);
   const storeProjects = useProjectStore((s) => s.projects);
   const defaultWorkspaceRoot = projectRootPath ?? (projectId !== null ? storeProjects.find((p) => p.id === projectId)?.root_path : undefined) ?? null;
   const workspaceOptions = useMemo(() => storeProjects.map((p) => ({ path: p.root_path, label: `${p.name} (${p.root_path})` })), [storeProjects]);
@@ -804,6 +816,90 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
   }, [harnessClient]);
 
   const isProjectContext = projectId !== null && projectId.trim().length > 0;
+
+  useEffect(() => {
+    const hasAppClients =
+      spec002Client !== undefined || harnessClient !== undefined;
+    if (
+      libraryClient === undefined &&
+      (!hasAppClients || useLibraryStore.getState().items.length > 0)
+    ) {
+      return undefined;
+    }
+    let cancelled = false;
+    const targetProjectId = isProjectContext ? projectId : undefined;
+    if (libraryClient !== undefined) {
+      void refreshLibrary(resolvedLibraryClient, targetProjectId);
+    } else {
+      void resolvedLibraryClient
+        .listItems(targetProjectId)
+        .then((items) => {
+          if (!cancelled) {
+            useLibraryStore.setState({ items });
+          }
+        })
+        .catch((): void => {
+          // Offline or unmocked fetch environments fail silently without disturbing roster.
+        });
+    }
+    return (): void => {
+      cancelled = true;
+    };
+  }, [
+    harnessClient,
+    isProjectContext,
+    libraryClient,
+    projectId,
+    refreshLibrary,
+    resolvedLibraryClient,
+    spec002Client,
+  ]);
+
+  const enabledLibraryItems = useMemo<readonly LibraryScannedItem[]>(
+    () => libraryItems.filter((item) => item.enabled),
+    [libraryItems],
+  );
+
+  const enabledLibraryItemsById = useMemo<ReadonlyMap<LibraryItemId, LibraryScannedItem>>(
+    () => new Map(enabledLibraryItems.map((item) => [item.id, item])),
+    [enabledLibraryItems],
+  );
+
+  const pickedLibraryItem = useMemo<LibraryScannedItem | null>(
+    () =>
+      pickedLibraryItemId === null
+        ? null
+        : (enabledLibraryItemsById.get(pickedLibraryItemId) ?? null),
+    [enabledLibraryItemsById, pickedLibraryItemId],
+  );
+
+  const librarySkillNamedItems = useMemo<readonly AgentNamedItem[]>(
+    () =>
+      enabledLibraryItems
+        .filter(
+          (item) =>
+            item.kind === 'Skill' ||
+            item.kind === 'Command' ||
+            item.kind === 'Rule' ||
+            (item.kind === 'Plugin' &&
+              (item.plugin_manifest?.capabilities.includes('skill') ?? false)),
+        )
+        .map((item) => ({ id: item.id, name: item.name })),
+    [enabledLibraryItems],
+  );
+
+  const mcpServerNamedItems = useMemo<readonly AgentNamedItem[]>(
+    () =>
+      enabledLibraryItems
+        .filter(
+          (item) =>
+            item.kind === 'McpServer' ||
+            (item.kind === 'Plugin' &&
+              (item.plugin_manifest?.capabilities.includes('mcp_tools') ?? false)),
+        )
+        .map((item) => ({ id: item.id, name: item.name })),
+    [enabledLibraryItems],
+  );
   const effectiveScopeFilter: AgentScopeFilter = isProjectContext
     ? scopeFilter
     : 'global';
@@ -1265,6 +1361,102 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     }
   }
 
+  async function updateAgentLibraryItems(
+    agent: AgentProfile,
+    nextIds: readonly LibraryItemId[],
+  ): Promise<void> {
+    if (agent.runtime.runtime_kind !== 'cli_harness') {
+      return;
+    }
+    setRosterErrors([]);
+    onClearErrors?.();
+    const updatePayload: UpdateAgentProfileRequest = {
+      name: agent.name,
+      role: agent.role,
+      avatar_cas_hash: agent.avatar_cas_hash ?? null,
+      runtime: {
+        ...agent.runtime,
+        tools: {
+          ...agent.runtime.tools,
+          library_item_ids: [...nextIds],
+        },
+      },
+      output_contract: agent.output_contract,
+      budgets: agent.budgets,
+      ui_meta: agent.ui_meta ?? null,
+    };
+    const prevRev = readAgentRevision(agent.id);
+    try {
+      const updated =
+        prevRev !== null
+          ? await onUpdateAgent(agent.id, updatePayload, { ifMatchRevision: prevRev })
+          : await onUpdateAgent(agent.id, updatePayload);
+      if (updated !== undefined && updated !== null) {
+        applySavedAgentUpdate(updated, prevRev, false);
+      }
+    } catch (err: unknown) {
+      const conflict = extractConcurrencyConflict(err);
+      if (conflict !== null) {
+        setPendingConflict({
+          id: agent.id,
+          name: agent.name,
+          payload: { req: updatePayload, closeEditor: false },
+          conflict,
+        });
+        return;
+      }
+      setRosterErrors(collectRosterErrorMessages(err));
+    }
+  }
+
+  function handleAttachLibraryItem(
+    agent: AgentProfile,
+    itemId: LibraryItemId,
+  ): void {
+    if (agent.runtime.runtime_kind !== 'cli_harness') {
+      return;
+    }
+    if (agent.runtime.tools.library_item_ids.includes(itemId)) {
+      return;
+    }
+    void updateAgentLibraryItems(agent, [
+      ...agent.runtime.tools.library_item_ids,
+      itemId,
+    ]);
+  }
+
+  function handleDetachLibraryItem(
+    agent: AgentProfile,
+    itemId: LibraryItemId,
+  ): void {
+    if (agent.runtime.runtime_kind !== 'cli_harness') {
+      return;
+    }
+    const nextIds = agent.runtime.tools.library_item_ids.filter(
+      (id) => id !== itemId,
+    );
+    if (nextIds.length === agent.runtime.tools.library_item_ids.length) {
+      return;
+    }
+    void updateAgentLibraryItems(agent, nextIds);
+  }
+
+  async function handleAttachAllLibraryItem(
+    itemId: LibraryItemId,
+  ): Promise<void> {
+    for (const agent of visibleAgents) {
+      if (
+        agent.runtime.runtime_kind === 'cli_harness' &&
+        !agent.runtime.tools.library_item_ids.includes(itemId)
+      ) {
+        await updateAgentLibraryItems(agent, [
+          ...agent.runtime.tools.library_item_ids,
+          itemId,
+        ]);
+      }
+    }
+  }
+
   async function handleFormSubmit(
     payload: CreateAgentProfileRequest | UpdateAgentProfileRequest,
   ): Promise<void> {
@@ -1519,6 +1711,8 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
             serverErrors={editorServerErrors}
             submitting={submittingForm}
             configDocument={resolvedConfigDocument}
+            librarySkills={librarySkillNamedItems}
+            mcpServers={mcpServerNamedItems}
             resolveAvatarUrl={resolveAvatarUrl}
             onUploadAvatar={(id, file) => useAgentRosterStore.getState().uploadAgentAvatar(resolvedWorkerClient, id, file)}
             onDeleteAvatar={(id) => useAgentRosterStore.getState().deleteAgentAvatar(resolvedWorkerClient, id)}
@@ -1864,8 +2058,15 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
             testId="agents-error-banner"
           />
 
-          <div className="min-w-0">
-            {loadingAgents ? (
+          <div
+            className={
+              enabledLibraryItems.length > 0
+                ? 'grid grid-cols-1 items-start gap-6 xl:grid-cols-[minmax(0,1fr)_19rem]'
+                : ''
+            }
+          >
+            <div className="min-w-0">
+              {loadingAgents ? (
               <p
                 data-testid="agents-loading"
                 className="py-6 text-[13px] text-muted-foreground"
@@ -1936,6 +2137,15 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                           const isProjectScoped =
                             agent.project_id !== undefined &&
                             agent.project_id !== null;
+                          const attachedLibraryItems: readonly LibraryScannedItem[] =
+                            agent.runtime.runtime_kind === 'cli_harness'
+                              ? agent.runtime.tools.library_item_ids
+                                  .map((itemId) => enabledLibraryItemsById.get(itemId))
+                                  .filter(
+                                    (item): item is LibraryScannedItem =>
+                                      item !== undefined,
+                                  )
+                              : [];
                           return (
                             <AgentCard
                               key={agent.id}
@@ -1955,6 +2165,10 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                                     : 'Global'
                                   : undefined
                               }
+                              attachedLibraryItems={attachedLibraryItems}
+                              pickedLibraryItem={pickedLibraryItem}
+                              onAttachLibraryItem={handleAttachLibraryItem}
+                              onDetachLibraryItem={handleDetachLibraryItem}
                               onSelect={handleOpenEditEditor}
                               onEdit={handleOpenEditEditor}
                               onTest={handleOpenTestAgent}
@@ -1984,24 +2198,30 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                 })}
               </div>
             )}
+            </div>
+
+            {!hideLibraryPanel && enabledLibraryItems.length > 0 ? (
+              <CompactLibraryPanel
+                items={enabledLibraryItems}
+                pickedItemId={pickedLibraryItemId}
+                agentCount={visibleAgents.length}
+                onPickItem={setPickedLibraryItemId}
+                onAttachAllAgents={handleAttachAllLibraryItem}
+                onOpenLibrary={handleOpenLibraryClick}
+                className="xl:sticky xl:top-4"
+              />
+            ) : null}
           </div>
 
-          {/* Library: one quiet line instead of an empty side column */}
-          {!isProjectContext ? (
-            <p
-              data-testid="agents-library-callout"
-              className="text-[13px] text-muted-foreground"
-            >
-              Nothing from the Library is installed yet.{' '}
-              <button
-                type="button"
-                data-testid="agents-open-library-link"
-                onClick={handleOpenLibraryClick}
-                className="cursor-pointer text-foreground underline decoration-border-strong underline-offset-4 transition-colors hover:text-primary"
-              >
-                Open the Library
-              </button>
-            </p>
+          {!hideLibraryPanel && enabledLibraryItems.length === 0 ? (
+            <CompactLibraryPanel
+              items={enabledLibraryItems}
+              pickedItemId={pickedLibraryItemId}
+              agentCount={visibleAgents.length}
+              onPickItem={setPickedLibraryItemId}
+              onAttachAllAgents={handleAttachAllLibraryItem}
+              onOpenLibrary={handleOpenLibraryClick}
+            />
           ) : null}
         </PageContainer>
       </div>

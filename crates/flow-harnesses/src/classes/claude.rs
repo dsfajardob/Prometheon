@@ -4,7 +4,10 @@ use flow_contracts::{
 };
 use serde_json::{Map, Value};
 
-use super::{impl_cli_harness_backend, parse_structured_or_text_line, push_optional_flags};
+use super::{
+    build_mcp_json_scratch_file, impl_cli_harness_backend, parse_structured_or_text_line,
+    push_optional_flags,
+};
 use crate::parser::{map_usage_fields, parse_generic_json_events, result_events};
 
 /// Concrete `CliHarnessBackend` implementation for Claude Code (`claude`).
@@ -42,6 +45,7 @@ impl_cli_harness_backend! {
             HarnessCapabilities {
                 structured_stream: true,
                 system_prompt: true,
+                mcp: true,
                 ..HarnessCapabilities::default()
             }
         }
@@ -58,12 +62,43 @@ impl_cli_harness_backend! {
                 Some("--effort"),
                 Some("--append-system-prompt"),
             );
+            let p = &invocation.permissions;
+            if p.read || p.edit || p.shell || p.web {
+                let mut tools = Vec::new();
+                if p.read {
+                    tools.extend(["Read", "Glob", "Grep"]);
+                }
+                if p.edit {
+                    tools.extend(["Edit", "Write"]);
+                }
+                if p.shell {
+                    tools.push("Bash");
+                }
+                if p.web {
+                    tools.extend(["WebFetch", "WebSearch"]);
+                }
+                args.push("--allowedTools".to_owned());
+                args.push(tools.join(","));
+            }
+            let mut scratch_files = Vec::new();
+            if !invocation.mcp_servers.is_empty() {
+                scratch_files.push(build_mcp_json_scratch_file(&invocation.mcp_servers));
+                args.push("--mcp-config".to_owned());
+                args.push(
+                    invocation
+                        .scratch_dir
+                        .join("mcp.json")
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+            }
             args.push("--".to_owned());
             args.push(invocation.prompt.clone());
 
             HarnessCommandLine {
                 program: self.binary_name().to_owned(),
                 args,
+                scratch_files,
                 ..HarnessCommandLine::default()
             }
         }

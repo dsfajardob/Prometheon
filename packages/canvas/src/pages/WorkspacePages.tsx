@@ -49,6 +49,7 @@ import type {
   AttentionResolutionDecision,
   FlowApiClient,
   HarnessConfigApiClient,
+  LibraryApiClient,
   ProjectEntry,
   ProjectWorkspaceTab,
   Spec002ApiClient,
@@ -71,14 +72,10 @@ import type { BadgeTone } from '@prometheon/ui';
 import {
   Activity,
   ArrowRight,
-  Bot,
-  Boxes,
-  Layers,
-  Users,
-  Workflow,
 } from 'lucide-react';
 import { HarnessesPage } from '../harness/HarnessesPage';
 import { HomeOverviewPage } from '../home';
+import { LibraryPage } from '../library/LibraryPage';
 import { SettingsPage } from '../settings/SettingsPage';
 import { AgentsTab, ProjectWorkspaceView } from '../workspace';
 
@@ -91,6 +88,7 @@ export interface WorkspacePagesProps {
   readonly spec003Client?: Spec003ApiClient | undefined;
   readonly harnessClient?: HarnessConfigApiClient | undefined;
   readonly workerClient?: WorkerApiClient | undefined;
+  readonly libraryClient?: LibraryApiClient | undefined;
   readonly registry: PluginRegistry;
   readonly onOpenFlows: () => void;
   readonly onOpenWatch: () => void;
@@ -885,6 +883,7 @@ function AgentsPage(props: {
   readonly spec002Client: Spec002ApiClient;
   readonly harnessClient?: HarnessConfigApiClient | undefined;
   readonly workerClient?: WorkerApiClient | undefined;
+  readonly libraryClient?: LibraryApiClient | undefined;
   readonly registry: PluginRegistry;
 }): ReactElement {
   const { spec002Client, harnessClient, workerClient, registry } = props;
@@ -1005,184 +1004,6 @@ function AgentsPage(props: {
   );
 }
 
-/** Starter-pack card: one outline, icon + title, quiet tag, blurb, one action. */
-const LIBRARY_PACK_CARD =
-  'flex flex-col gap-3 rounded-lg border border-border bg-card p-4 shadow-card';
-
-function LibraryPage(props: {
-  readonly harnessClient: HarnessConfigApiClient | undefined;
-  readonly onOpenFlows: () => void;
-  readonly onOpenNewSession?: (() => void) | undefined;
-}): ReactElement {
-  const rosterAgents = useAgentRosterStore((state) => state.agents);
-  const agentDefinitions =
-    props.harnessClient !== undefined
-      ? rosterAgents
-      : getOfflineBundledAgents(props.harnessClient);
-  const cliDefinitionCount = agentDefinitions.filter(
-    (agent) => agent.ui_meta?.category === 'Cli',
-  ).length;
-  const roleDefinitionCount = agentDefinitions.length - cliDefinitionCount;
-
-  return (
-    <main
-      data-testid="page-library"
-      className="prometheon-sidebar-scroll flex-1 overflow-y-auto text-foreground"
-    >
-      <PageContainer>
-        <PageHeader
-          title="Library"
-          description="Ready-made flows and agents to start from."
-        />
-
-        <section aria-label="Starter packs" className="space-y-2">
-          <SectionHeading title="Starter packs" />
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-            <article
-              data-testid="library-pack-single-agent"
-              className={LIBRARY_PACK_CARD}
-            >
-              <div className="flex items-center gap-2">
-                <Workflow
-                  className="size-4 shrink-0 text-muted-foreground"
-                  aria-hidden="true"
-                />
-                <h3 className="min-w-0 flex-1 truncate text-sm font-semibold text-card-foreground">
-                  Single Agent Flow
-                </h3>
-                <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">
-                  1 role
-                </span>
-              </div>
-              <p className="flex-1 text-xs leading-relaxed text-muted-foreground">
-                Run one CLI or specialist agent against a brief or spec and
-                write the results straight into your project folder.
-              </p>
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={props.onOpenFlows}
-                testId="library-open-flows"
-                className="self-start"
-              >
-                <span>Open in Flows</span>
-                <ArrowRight aria-hidden="true" />
-              </Button>
-            </article>
-
-            <article
-              data-testid="library-pack-software-team"
-              className={LIBRARY_PACK_CARD}
-            >
-              <div className="flex items-center gap-2">
-                <Users
-                  className="size-4 shrink-0 text-muted-foreground"
-                  aria-hidden="true"
-                />
-                <h3 className="min-w-0 flex-1 truncate text-sm font-semibold text-card-foreground">
-                  Turn-based software team
-                </h3>
-                <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">
-                  4 roles
-                </span>
-              </div>
-              <p className="flex-1 text-xs leading-relaxed text-muted-foreground">
-                Spec, plan, implement, review and integrate in turns, backed by
-                a board and human review gates.
-              </p>
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={(): void => {
-                  if (props.onOpenNewSession !== undefined) {
-                    props.onOpenNewSession();
-                  } else {
-                    useNavigationStore.getState().setActivePage('home');
-                  }
-                }}
-                testId="library-start-team-session"
-                className="self-start"
-              >
-                <span>Start a team session</span>
-                <ArrowRight aria-hidden="true" />
-              </Button>
-            </article>
-
-            <article
-              data-testid="library-pack-starter-agents"
-              className={LIBRARY_PACK_CARD}
-            >
-              <div className="flex items-center gap-2">
-                <Bot
-                  className="size-4 shrink-0 text-muted-foreground"
-                  aria-hidden="true"
-                />
-                <h3 className="min-w-0 flex-1 truncate text-sm font-semibold text-card-foreground">
-                  Starter agents
-                </h3>
-                <span className="shrink-0 text-[11px] text-muted-foreground">
-                  No API keys
-                </span>
-              </div>
-              <p className="flex-1 text-xs leading-relaxed text-muted-foreground">
-                {`${String(cliDefinitionCount)} CLI harness and ${String(roleDefinitionCount)} role agent definitions ready to use in your flows.`}
-              </p>
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={(): void => {
-                  useNavigationStore.getState().setActivePage('agents');
-                }}
-                testId="library-browse-agents"
-                className="self-start"
-              >
-                <span>Browse agents</span>
-                <ArrowRight aria-hidden="true" />
-              </Button>
-            </article>
-          </div>
-        </section>
-
-        <section aria-label="Coming soon" className="space-y-2">
-          <SectionHeading title="Coming soon" />
-          <ul className="space-y-3">
-            <li className="flex items-start gap-3">
-              <Layers
-                className="mt-0.5 size-4 shrink-0 text-muted-foreground"
-                aria-hidden="true"
-              />
-              <div className="min-w-0">
-                <p className="text-[13px] font-medium text-foreground">
-                  Reusable subflows
-                </p>
-                <p className="text-xs text-muted-foreground">
-                  Save and share parameterized turn sequences and verification
-                  pipelines across your projects.
-                </p>
-              </div>
-            </li>
-            <li className="flex items-start gap-3">
-              <Boxes
-                className="mt-0.5 size-4 shrink-0 text-muted-foreground"
-                aria-hidden="true"
-              />
-              <div className="min-w-0">
-                <p className="text-[13px] font-medium text-foreground">
-                  Asset catalog
-                </p>
-                <p className="text-xs text-muted-foreground">
-                  Browse the diffs, logs, images and 3D models produced by
-                  earlier sessions and runs.
-                </p>
-              </div>
-            </li>
-          </ul>
-        </section>
-      </PageContainer>
-    </main>
-  );
-}
-
 export function WorkspacePages(props: WorkspacePagesProps): ReactElement {
   const {
     activePage,
@@ -1237,9 +1058,11 @@ export function WorkspacePages(props: WorkspacePagesProps): ReactElement {
     case 'library':
       return (
         <LibraryPage
-          harnessClient={harnessClient}
-          onOpenFlows={onOpenFlows}
-          onOpenNewSession={onOpenNewSessionModal}
+          libraryClient={props.libraryClient}
+          activeProjectId={props.activeProject?.id}
+          onBrowseDirectory={onBrowseDirectory}
+          onCheckDirectory={onCheckDirectory}
+          onCreateDirectory={onCreateDirectory}
         />
       );
     case 'settings':

@@ -19,11 +19,11 @@ use crate::{
     CreateProjectSpecRequest, CreateSessionCardRequest, CreateSessionRequest,
     CreateSessionTurnInput, CutRunReason, DataPredicate, DeliverRequest, DeliveryId,
     DeliveryOutcome, DeliveryPolicy, DeliveryRecord, DiffFileStat, DiffFileStatus, DiffSummary,
-    DisabledNodeRef, EdgeInteraction, EdgeKind, EffortId, EntityVersionDetail,
-    EntityVersionSummary, EnvChanges, EventFilter, EventPayload, ExecutionContext,
-    FieldValidationError, FindingSeverity, FlowAgentBindingDef, FlowConfigFile,
-    FlowConfigFileDocument, FlowConnectionDef, FlowEdge, FlowEndpointNodeDef, FlowGateRole,
-    FlowGraph, FlowGraphUiMeta, FlowId, FlowInputBindingDef, FlowInputMediaKind,
+    DisabledImpactSeverity, DisabledNodeEffect, DisabledNodeRef, EdgeInteraction, EdgeKind,
+    EffortId, EntityVersionDetail, EntityVersionSummary, EnvChanges, EventFilter, EventPayload,
+    ExecutionContext, FieldProvenance, FieldValidationError, FindingSeverity, FlowAgentBindingDef,
+    FlowConfigFile, FlowConfigFileDocument, FlowConnectionDef, FlowEdge, FlowEndpointNodeDef,
+    FlowGateRole, FlowGraph, FlowGraphUiMeta, FlowId, FlowInputBindingDef, FlowInputMediaKind,
     FlowLoopBindingDef, FlowNode, FlowNodeUiMeta, FlowRoleSlot, FlowRoundDef, FlowSettings,
     FlowSlotEdge, FlowSlotLoopBack, FlowSummary, FlowTemplate, FlowTemplateId, FlowTurnDef,
     FlowValue, FolderAccessMode, FsDirectoryEntry, FsShortcut, GateDecision, GateId, GateKind,
@@ -35,24 +35,26 @@ use crate::{
     LoopPolicy, McpServerSpec, MergeCardRequest, MergeOutcome, ModelPrice, NodeExecutionSnapshot,
     NodeId, NodeKind, NodePosition, NodeRunStatus, OutputCheckContext, OutputCheckResult,
     OutputContract, OutputEvidence, OutputFinding, OutputKind, OverrideLayer, PauseReason,
-    PlanQuotaWindow, PortDataType, PortDirection, PortId, PortSpec, Project, ProjectAgentOverride,
-    ProjectFlowBinding, ProjectFlowView, ProjectId, ProjectSettingsFile, ProjectSpecDetail,
-    ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion, PromptPartOrigin, QuestionId,
-    QuestionTarget, QuotaStatus, RecentlyDeletedItem, ReportFact, ReportMeter, ReportTone,
-    ResolvedAgent, RunDetailsResponse, RunEvent, RunHarnessCommandRequest, RunId,
-    RunProjectFlowRequest, RunResultBranch, RunStatus, RunSummary, SampledMetric, ScratchFile,
-    Session, SessionAssetRecord, SessionBranch, SessionCard, SessionCommand, SessionEvent,
-    SessionId, SessionStatus, SessionTemplateConfigFile, SessionTemplateDocument,
-    SessionTemplateTurnDef, SessionTimelineSpan, SessionTurn, SettingOrigins, SlotReadiness,
-    SpecId, StartRunRequest, StartRunResponse, StartTrialRunRequest, StepGateDef, StepId,
-    StoredEvent, StreamSource, StructuredCardDraft, SyncTurnCardsRequest, TakeBackOutcome,
-    TightestPlanHealth, TimelineSpanKind, TokenUsage, ToolCaller, ToolEndpoint, ToolPermissions,
-    TrialRunSummary, TrialRunView, TurnActivityItem, TurnAgentExecution, TurnConversationItem,
-    TurnId, TurnOutputRecord, TurnOutputRequirement, TurnOutputSpec, TurnStatus,
-    UpdateAgentProfileRequest, UpdateFlowBindingRequest, UpdateProjectRequest,
-    UpdateProjectSpecRequest, UpdateSessionCardRequest, UpdateSessionRequest,
-    UpdateSessionTurnRequest, UsageScope, ValidationError, VersionDiffEntry, VersionDiffResponse,
-    VersionedEntityKind, WorkspacePaths,
+    PlanQuotaWindow, PortDataType, PortDirection, PortId, PortSpec, PredictDisabledEffectsRequest,
+    Project, ProjectAgentOverride, ProjectAgentOverrideRow, ProjectAgentOverrideUpdate,
+    ProjectAgentOverridesResponse, ProjectFlowBinding, ProjectFlowView, ProjectId,
+    ProjectSettingsFile, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary,
+    ProjectSpecVersion, PromptPartOrigin, QuestionId, QuestionTarget, QuotaStatus,
+    RecentlyDeletedItem, ReportFact, ReportMeter, ReportTone, ResolvedAgent, ResolvedAgentSettings,
+    RunDetailsResponse, RunEvent, RunHarnessCommandRequest, RunId, RunProjectFlowRequest,
+    RunResultBranch, RunStatus, RunSummary, SampledMetric, ScratchFile, Session,
+    SessionAssetRecord, SessionBranch, SessionCard, SessionCommand, SessionEvent, SessionId,
+    SessionStatus, SessionTemplateConfigFile, SessionTemplateDocument, SessionTemplateTurnDef,
+    SessionTimelineSpan, SessionTurn, SettingOrigins, SlotReadiness, SpecId, StartRunRequest,
+    StartRunResponse, StartTrialRunRequest, StepGateDef, StepId, StoredEvent, StreamSource,
+    StructuredCardDraft, SyncTurnCardsRequest, TakeBackOutcome, TightestPlanHealth,
+    TimelineSpanKind, TokenUsage, ToolCaller, ToolEndpoint, ToolPermissions, TrialRunSummary,
+    TrialRunView, TurnActivityItem, TurnAgentExecution, TurnConversationItem, TurnId,
+    TurnOutputRecord, TurnOutputRequirement, TurnOutputSpec, TurnStatus, UpdateAgentProfileRequest,
+    UpdateFlowBindingRequest, UpdateProjectRequest, UpdateProjectSpecRequest,
+    UpdateSessionCardRequest, UpdateSessionRequest, UpdateSessionTurnRequest,
+    UpsertProjectAgentOverridesRequest, UsageScope, ValidationError, VersionDiffEntry,
+    VersionDiffResponse, VersionedEntityKind, WorkspacePaths,
 };
 
 use crate::AppSettings;
@@ -218,7 +220,16 @@ pub fn collect_types() -> Types {
         .register::<AgentOverride>()
         .register::<SettingOrigins>()
         .register::<ResolvedAgent>()
+        .register::<FieldProvenance>()
+        .register::<ResolvedAgentSettings>()
+        .register::<DisabledImpactSeverity>()
+        .register::<DisabledNodeEffect>()
         .register::<ProjectAgentOverride>()
+        .register::<ProjectAgentOverrideRow>()
+        .register::<ProjectAgentOverrideUpdate>()
+        .register::<UpsertProjectAgentOverridesRequest>()
+        .register::<PredictDisabledEffectsRequest>()
+        .register::<ProjectAgentOverridesResponse>()
         .register::<DisabledNodeRef>()
         .register::<ProjectSettingsFile>()
         .register::<WorkspacePaths>()

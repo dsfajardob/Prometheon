@@ -3,7 +3,7 @@ use flow_contracts::{
     HarnessStreamEvent, StreamSource,
 };
 
-use super::{impl_cli_harness_backend, push_optional_flags};
+use super::{collect_tool_permission_labels, impl_cli_harness_backend, push_optional_flags};
 use crate::parser::parse_generic_stream_line;
 
 /// Concrete `CliHarnessBackend` implementation for Hermes (`hermes`).
@@ -47,6 +47,11 @@ impl_cli_harness_backend! {
                 Some("--effort"),
                 Some("--system-prompt"),
             );
+            let tools = collect_tool_permission_labels(&invocation.permissions, "shell");
+            if !tools.is_empty() {
+                args.push("--tools".to_owned());
+                args.push(tools.join(","));
+            }
             args.push(format!("--query={}", invocation.prompt));
 
             HarnessCommandLine {

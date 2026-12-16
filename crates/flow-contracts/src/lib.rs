@@ -45,8 +45,11 @@ pub use harness::{
 };
 pub use library::*;
 pub use overrides::{
-    AgentOverride, ContextMode, DisabledNodeRef, OverrideLayer, ProjectAgentOverride,
-    ProjectSettingsFile, ResolvedAgent, SettingOrigins,
+    AgentOverride, ContextMode, DisabledImpactSeverity, DisabledNodeEffect, DisabledNodeRef,
+    FieldProvenance, OverrideLayer, PredictDisabledEffectsRequest, ProjectAgentOverride,
+    ProjectAgentOverrideRow, ProjectAgentOverrideUpdate, ProjectAgentOverridesResponse,
+    ProjectSettingsFile, ResolvedAgent, ResolvedAgentSettings, SettingOrigins,
+    UpsertProjectAgentOverridesRequest,
 };
 pub use projects_agents::{
     AgentBackingKind, AgentCategory, AgentConfigFile, AgentConfigFileDocument, AgentId,
@@ -437,7 +440,7 @@ pub enum FlowGateRole {
     HumanReview,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
 pub struct FlowNodeUiMeta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<StepId>,
@@ -453,6 +456,10 @@ pub struct FlowNodeUiMeta {
     pub input_media_kind: Option<FlowInputMediaKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loop_member_ids: Option<Vec<NodeId>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub override_patch: Option<AgentOverride>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -546,6 +553,10 @@ pub struct FlowAgentBindingDef {
     /// This node's changes to its agent (the flow-node layer of the scoped overrides).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overrides: Option<AgentOverride>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub override_patch: Option<AgentOverride>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]

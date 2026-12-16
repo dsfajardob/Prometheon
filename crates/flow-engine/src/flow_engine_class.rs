@@ -193,6 +193,8 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
                         },
                         position: node.position,
                         overrides: overrides.clone(),
+                        override_patch: ui_meta.and_then(|meta| meta.override_patch.clone()),
+                        enabled: ui_meta.and_then(|meta| meta.enabled),
                     });
                 }
                 NodeKind::Harness { .. } => {
@@ -366,6 +368,8 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
                     parent_loop_id: agent.parent_loop_id.clone(),
                     gate_role: agent.gate_role,
                     consult_agent_names: agent.consult_agent_names.clone(),
+                    override_patch: agent.override_patch.clone(),
+                    enabled: agent.enabled,
                     ..Default::default()
                 }),
             });
@@ -935,6 +939,8 @@ mod tests {
                 output_globs: None,
                 position: NodePosition { x: 340.0, y: 200.0 },
                 overrides: None,
+                override_patch: None,
+                enabled: None,
             }],
             loops: Vec::new(),
             connections: vec![FlowConnectionDef {

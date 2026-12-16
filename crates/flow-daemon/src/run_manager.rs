@@ -10,17 +10,20 @@ use std::{
 
 use async_trait::async_trait;
 use flow_contracts::{
-    AgentId, AgentProfile, AssetStore, CancelRunResponse, EventPayload, EventStore,
-    FieldValidationError, FlowConfigFile, FlowGraph, FlowId, FlowTemplateId, FlowValue,
-    HarnessAdapter, HarnessRegistry, LogStream, NewEvent, NodeExecutionSnapshot, NodeId, NodeKind,
-    NodeRunStatus, OutputContract, OutputKind, Project, ProjectFlowBinding, QuotaStatus,
+    AgentId, AgentInvocation, AgentOverride, AgentProfile, AssetStore, CancelRunResponse,
+    ConversationMode, EventPayload, EventStore, FieldValidationError, FlowConfigFile, FlowGraph,
+    FlowId, FlowTemplateId, FlowValue, HarnessAdapter, HarnessRegistry, LibraryItemKind,
+    LibrarySourceKind, LibrarySourceRecord, LogStream, McpServerSpec, NewEvent,
+    NodeExecutionSnapshot, NodeId, NodeKind, NodeRunStatus, OutputContract, OutputKind,
+    OverrideLayer, Project, ProjectFlowBinding, ProjectSettingsFile, QuotaStatus,
     RunDetailsResponse, RunEvent, RunEventSink, RunId, RunStatus, StartRunResponse, StoredEvent,
     TokenUsage, TrialRunView, WorkspacePaths, WorktreeDriver, is_safe_relative_path,
 };
 use flow_engine::{
-    CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, bind_flow_config,
-    bind_flow_graph, executors::is_visual_only_kind, trial_flow, validate_authored_flow,
-    validate_flow,
+    CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, LibraryInjectionItem,
+    assemble_library_injection, bind_flow_config, bind_flow_graph, compose_system_prompt,
+    executors::is_visual_only_kind, library_scan::scan_library_tree, resolve_agent, trial_flow,
+    validate_authored_flow, validate_flow,
 };
 use flow_git_cas::{list_leases_for_run, worktree::probe_git_workspace};
 use flow_harnesses::LOG_COALESCE_INTERVAL_MS;
@@ -36,6 +39,8 @@ use crate::{
     error::{DaemonError, Spec002ApiError},
     event_store::WorkspaceEventStore,
     folder_probe::inspect_folder,
+    library_db::LibraryConfigStore,
+    library_fetch::walk_library_files,
     projects_db::ProjectsDbError,
     projects_routes::{
         build_project_from_parts, default_workspace_record, refresh_project_folders_live,
@@ -988,6 +993,24 @@ impl RunManager {
             .collect();
         let detections = self.detection_cache.get().await;
 
+        let node_overrides: BTreeMap<NodeId, AgentOverride> = match &launch {
+            RunLaunch::Graph { flow, .. } => flow
+                .nodes
+                .iter()
+                .filter_map(|n| {
+                    let NodeKind::Agent {
+                        overrides: Some(ov),
+                        ..
+                    } = &n.kind
+                    else {
+                        return None;
+                    };
+                    Some((n.id.clone(), ov.clone()))
+                })
+                .collect(),
+            RunLaunch::Config { .. } | RunLaunch::Trial { .. } => BTreeMap::new(),
+        };
+
         let mut trial_meta = None;
         let mut flow = match launch {
             RunLaunch::Config {
@@ -1123,6 +1146,19 @@ impl RunManager {
         validate_flow(&flow).map_err(DaemonError::Validation)?;
 
         let run_id = RunId::new(uuid::Uuid::new_v4().to_string());
+        if !is_trial {
+            apply_workspace_library_injection(
+                &mut flow,
+                &workspace,
+                data_dir,
+                &run_id,
+                &agents_btree,
+                &node_overrides,
+                project_ctx.as_ref().map(|(proj, _)| proj),
+                self.harness_registry.as_ref(),
+            )
+            .await;
+        }
         let (store, run_guard) = self
             .workspaces
             .open_for_run(&workspace.workspace_root, run_id.clone())
@@ -1493,6 +1529,295 @@ async fn sweep_leases_for_run(
                 error = %err,
                 "failed to query lingering worktree leases for run"
             );
+        }
+    }
+}
+
+fn extract_mcp_spec(raw: &str, name: &str) -> Option<McpServerSpec> {
+    let root: serde_json::Map<String, serde_json::Value> = serde_json::from_str(raw).ok()?;
+    let srv = root.get("mcpServers").or_else(|| root.get("servers"));
+    let obj = srv
+        .and_then(|s| s.get(name))
+        .and_then(|v| v.as_object())
+        .unwrap_or(&root);
+    let command = obj.get("command")?.as_str()?.trim().to_owned();
+    (!command.is_empty()).then_some(())?;
+    let strs = |k| {
+        obj.get(k)
+            .into_iter()
+            .filter_map(|v| v.as_array())
+            .flatten()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+    };
+    let mut envs: BTreeSet<String> = strs("env_names").collect();
+    if let Some(map) = obj.get("env").and_then(|v| v.as_object()) {
+        envs.extend(map.keys().cloned());
+    }
+    Some(McpServerSpec {
+        name: name.to_owned(),
+        command,
+        args: strs("args").collect(),
+        env_names: envs.into_iter().collect(),
+    })
+}
+
+fn load_source_items(
+    src: &LibrarySourceRecord,
+    dir: &Path,
+    ps: &ProjectSettingsFile,
+    global_settings: &BTreeMap<String, serde_json::Value>,
+) -> Vec<LibraryInjectionItem> {
+    let Ok((files, _)) = walk_library_files(dir, src.subpath.as_deref()) else {
+        return Vec::new();
+    };
+    let fmap: HashMap<&str, &str> = files
+        .iter()
+        .filter_map(|f| Some((f.rel_path.as_str(), f.content.as_deref()?)))
+        .collect();
+    let (items, _, _) = scan_library_tree(&src.id, &files, &[], &BTreeMap::new());
+    let scan_root = src
+        .subpath
+        .as_deref()
+        .filter(|s| is_safe_relative_path(s))
+        .map_or_else(|| dir.to_path_buf(), |s| dir.join(s));
+    items
+        .into_iter()
+        .filter_map(|mut item| {
+            item.enabled = src.enabled_item_ids.contains(&item.id);
+            let parent = item.rel_path.rsplit_once('/').map_or("", |(p, _)| p);
+            let item_dir = if parent.is_empty() {
+                scan_root.clone()
+            } else {
+                scan_root.join(parent)
+            };
+            let (mut content, mut mcp_def, mut settings) = (None, None, None);
+            match item.kind {
+                LibraryItemKind::Plugin => {
+                    if let Some(m) = item.plugin_manifest.as_mut() {
+                        let pid = m.plugin_id.as_str();
+                        if ps
+                            .enabled_plugins
+                            .iter()
+                            .any(|p| p == pid || p == item.id.as_str())
+                        {
+                            item.enabled = true;
+                        }
+                        if let Some(mcp) = m.mcp_server.as_mut() {
+                            for arg in &mut mcp.args {
+                                let rel = arg
+                                    .strip_prefix(&format!("{parent}/"))
+                                    .unwrap_or(arg.as_str());
+                                if !arg.starts_with('-')
+                                    && is_safe_relative_path(rel)
+                                    && item_dir.join(rel).is_file()
+                                {
+                                    *arg = item_dir.join(rel).to_string_lossy().into_owned();
+                                }
+                            }
+                        }
+                        content = m.skill_file.as_deref().and_then(|sf| {
+                            let rel = if parent.is_empty() {
+                                sf.to_owned()
+                            } else {
+                                format!("{parent}/{sf}")
+                            };
+                            fmap.get(rel.as_str()).map(|s| (*s).to_owned())
+                        });
+                        let mut merged = serde_json::Map::new();
+                        for map in [global_settings.get(pid), ps.plugin_settings.get(pid)]
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|v| v.as_object())
+                        {
+                            merged.extend(map.iter().map(|(k, v)| (k.clone(), v.clone())));
+                        }
+                        settings =
+                            (!merged.is_empty()).then_some(serde_json::Value::Object(merged));
+                    }
+                }
+                LibraryItemKind::Skill | LibraryItemKind::Command | LibraryItemKind::Rule => {
+                    content = fmap.get(item.rel_path.as_str()).map(|s| (*s).to_owned());
+                }
+                LibraryItemKind::McpServer => {
+                    mcp_def = fmap
+                        .get(item.rel_path.as_str())
+                        .and_then(|r| extract_mcp_spec(r, &item.name))
+                }
+                LibraryItemKind::AgentTemplate | LibraryItemKind::CustomAgent => return None,
+            }
+            Some(LibraryInjectionItem {
+                item,
+                resolved_content: content,
+                resolved_root_dir: Some(item_dir),
+                mcp_def,
+                plugin_settings: settings,
+            })
+        })
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn apply_workspace_library_injection(
+    flow: &mut FlowGraph,
+    workspace: &WorkspacePaths,
+    data_dir: Option<&Path>,
+    run_id: &RunId,
+    agents: &BTreeMap<AgentId, AgentProfile>,
+    node_overrides: &BTreeMap<NodeId, AgentOverride>,
+    project: Option<&Project>,
+    harness_registry: &dyn HarnessRegistry,
+) {
+    let ps: ProjectSettingsFile = tokio::fs::read_to_string(&workspace.settings_file)
+        .await
+        .ok()
+        .and_then(|r| serde_json::from_str(&r).ok())
+        .unwrap_or_default();
+    let res_agent = |p: &AgentProfile, nid: &NodeId| {
+        resolve_agent(
+            p,
+            &node_overrides
+                .get(nid)
+                .map(|ov| (OverrideLayer::FlowNode, ov))
+                .into_iter()
+                .collect::<Vec<_>>(),
+        )
+    };
+    let has_refs = flow.nodes.iter().any(|n| matches!(&n.kind, NodeKind::Harness { agent_id: Some(aid), .. } if agents.get(aid).is_some_and(|p| !res_agent(p, &n.id).tools.library_item_ids.is_empty())));
+    if !has_refs && ps.enabled_plugins.is_empty() {
+        return;
+    }
+
+    let store = LibraryConfigStore::new(data_dir.unwrap_or_else(|| Path::new("")));
+    let cfg = data_dir
+        .map(|_| store.load().unwrap_or_default())
+        .unwrap_or_default();
+    let mut catalog: Vec<_> = store
+        .discover_builtin_plugin_sources()
+        .into_iter()
+        .flat_map(|(s, d)| load_source_items(&s, &d, &ps, &cfg.plugin_settings))
+        .collect();
+    for src in &cfg.sources {
+        let dir = match src.kind {
+            LibrarySourceKind::LocalFolder | LibrarySourceKind::BuiltinPlugin => {
+                Some(PathBuf::from(&src.location)).filter(|p| p.is_dir())
+            }
+            LibrarySourceKind::GitHub => {
+                workspace.library_source_dir(&src.id).filter(|p| p.is_dir())
+            }
+            LibrarySourceKind::LocalMcp => None,
+        };
+        if let Some(d) = dir {
+            catalog.extend(load_source_items(src, &d, &ps, &cfg.plugin_settings));
+        }
+    }
+    catalog.extend(
+        cfg.local_mcp_servers
+            .iter()
+            .map(LibraryInjectionItem::from_local_mcp),
+    );
+
+    let psys = project.map(|proj| {
+        let mut rp = proj.clone();
+        let ph = PathBuf::from("{{project.root_path}}");
+        rp.linked_folders
+            .iter_mut()
+            .filter(|f| f.path == proj.root_path)
+            .for_each(|f| f.path.clone_from(&ph));
+        rp.root_path = ph;
+        compose_system_prompt("", &rp).rendered
+    });
+    let t_psys = psys.as_deref().map(str::trim).filter(|s| !s.is_empty());
+
+    for node in &mut flow.nodes {
+        let NodeKind::Harness {
+            agent_id: Some(aid),
+            harness_id: Some(hid),
+            args_template,
+            prompt_template,
+            env,
+            scratch_files,
+            stdin,
+            ..
+        } = &mut node.kind
+        else {
+            continue;
+        };
+        let (Some(profile), Some(harness)) = (agents.get(aid), harness_registry.get(hid)) else {
+            continue;
+        };
+        let resolved = res_agent(profile, &node.id);
+        let attached: Vec<_> = catalog
+            .iter()
+            .filter(|e| {
+                resolved
+                    .tools
+                    .library_item_ids
+                    .iter()
+                    .any(|id| id == e.item.id.as_str())
+                    || (e.item.kind == LibraryItemKind::Plugin
+                        && e.item.plugin_manifest.as_ref().is_some_and(|m| {
+                            ps.enabled_plugins
+                                .iter()
+                                .any(|p| p == &m.plugin_id || p == e.item.id.as_str())
+                        }))
+            })
+            .cloned()
+            .collect();
+        if attached.is_empty() {
+            continue;
+        }
+
+        let asm = assemble_library_injection(
+            &resolved.tools,
+            &attached,
+            &harness.harness_capabilities(),
+            workspace,
+            run_id,
+            &node.id,
+            false,
+        );
+        let mut sys = match (resolved.system_prompt.trim(), t_psys) {
+            ("", Some(e)) => e.into(),
+            (s, Some(e)) => format!("{s}\n\n{e}"),
+            ("", None) => String::new(),
+            (_, None) => resolved.system_prompt.clone(),
+        };
+        if !asm.system_prompt_append.is_empty() {
+            if !sys.is_empty() {
+                sys.push_str("\n\n");
+            }
+            sys.push_str(&asm.system_prompt_append);
+        }
+        let cmd = harness.build_invocation(&AgentInvocation {
+            model: resolved.model.clone(),
+            effort: resolved.effort.clone(),
+            system_prompt: sys,
+            prompt: "{{prompt}}".into(),
+            conversation: ConversationMode::Fresh,
+            permissions: asm.permissions,
+            working_dir: PathBuf::new(),
+            extra_dirs: Vec::new(),
+            mcp_servers: asm.mcp_servers,
+            scratch_dir: workspace
+                .run_scratch_dir(run_id, &node.id)
+                .unwrap_or_default(),
+        });
+        *args_template = cmd.args;
+        *stdin = cmd.stdin;
+        let mut menv = env.take().unwrap_or_default();
+        menv.remove
+            .extend(cmd.env.remove.into_iter().chain(asm.env.remove));
+        menv.set.extend(cmd.env.set.into_iter().chain(asm.env.set));
+        *env = (!menv.set.is_empty() || !menv.remove.is_empty()).then_some(menv);
+        let mut msf = scratch_files.take().unwrap_or_default();
+        msf.extend(cmd.scratch_files.into_iter().chain(asm.scratch_files));
+        *scratch_files = (!msf.is_empty()).then_some(msf);
+        if !asm.task_prompt_prepend.is_empty() {
+            *prompt_template = if prompt_template.trim().is_empty() {
+                asm.task_prompt_prepend
+            } else {
+                format!("{}\n\n{prompt_template}", asm.task_prompt_prepend)
+            };
         }
     }
 }

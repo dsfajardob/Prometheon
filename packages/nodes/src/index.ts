@@ -43,6 +43,9 @@ export const STARTER_NODE_PLUGINS: readonly NodePlugin[] = [
 export { AgentCard } from './AgentCard';
 export type { AgentCardProps } from './AgentCard';
 
+export { ModelControl, formatOverrideLayerLabel } from './ModelControl';
+export type { ModelControlChange, ModelControlProps } from './ModelControl';
+
 export { AGENT_PROMPT_VARIABLES, AgentProfileForm } from './AgentProfileForm';
 export type {
   AgentFormValues,
