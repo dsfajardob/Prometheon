@@ -719,12 +719,15 @@ async fn flow_graph_templates_returns_4_templates_that_all_pass_put_flows_valida
     let (status, templates): (_, Vec<FlowGraph>) =
         send_json(&daemon, Method::GET, "/api/flow-graph-templates", None).await?;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(templates.len(), 7);
+    assert_eq!(templates.len(), 10);
 
     for expected_id in [
         "tpl_software_factory",
+        "tpl_small_fix",
         "tpl_nano_banana_studio",
+        "tpl_review_my_code",
         "tpl_code_qa_loop",
+        "tpl_research_report",
         "tpl_direct_cli_harness",
         "flw_single_agent",
         "tpl_parallel_fanout",

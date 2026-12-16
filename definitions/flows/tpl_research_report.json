@@ -1,0 +1,224 @@
+{
+  "schema_version": 1,
+  "flow_id": "tpl_research_report",
+  "sort_index": 35,
+  "name": "Research and Report",
+  "description": "3-step research pipeline: gather evidence with Deep Researcher, verify claims with Code Reviewer, and author the final report.",
+  "is_template": true,
+  "template_badge": "3-Step DAG · Research",
+  "engine_class": "TurnRoundFlowEngine",
+  "prerequisites": [
+    "Workspace folder for saving research notes",
+    "CLI harness with web/read support"
+  ],
+  "start_node": {
+    "node_id": "node-start",
+    "label": "Start",
+    "position": {
+      "x": 20,
+      "y": 210
+    }
+  },
+  "end_node": {
+    "node_id": "node-end",
+    "label": "End",
+    "position": {
+      "x": 1472,
+      "y": 210
+    }
+  },
+  "rounds": [],
+  "turns": [
+    {
+      "id": "turn_1_gather",
+      "order_index": 1,
+      "title": "1 Gather",
+      "description": "Gather verified codebase and domain evidence into research notes",
+      "output_name": "research_notes",
+      "output_kind": "Text",
+      "conversation_turns": null
+    },
+    {
+      "id": "turn_2_verify",
+      "order_index": 2,
+      "title": "2 Verify",
+      "description": "Cross-check research claims, citations, and gaps",
+      "output_name": "verified_findings",
+      "output_kind": "Verdict",
+      "conversation_turns": null
+    },
+    {
+      "id": "turn_3_report",
+      "order_index": 3,
+      "title": "3 Report",
+      "description": "Synthesize a structured final research report",
+      "output_name": "report",
+      "output_kind": "Text",
+      "conversation_turns": null
+    }
+  ],
+  "inputs": [
+    {
+      "node_id": "input-workspace",
+      "label": "Workspace",
+      "media_kind": "Workspace",
+      "value": {
+        "Workspace": {
+          "repo_root": ".",
+          "commit_sha": "HEAD",
+          "hidden_ref": "HEAD",
+          "diff_asset": null
+        }
+      },
+      "turn_id": null,
+      "position": {
+        "x": 164,
+        "y": 124
+      }
+    },
+    {
+      "node_id": "input-brief",
+      "label": "Research Topic",
+      "media_kind": "Text",
+      "value": {
+        "Text": "Research the requested topic across the workspace and references, verify all claims, and produce a clear report."
+      },
+      "turn_id": null,
+      "position": {
+        "x": 164,
+        "y": 248
+      }
+    }
+  ],
+  "agents": [
+    {
+      "node_id": "agent-researcher",
+      "label": "Deep Researcher",
+      "agent_id": "agt_starter_researcher",
+      "output_kind": "Text",
+      "overrides": {
+        "main_prompt": "Gather concrete codebase and reference evidence into docs/research.md without guessing."
+      },
+      "turn_id": "turn_1_gather",
+      "round_id": null,
+      "parent_loop_id": null,
+      "gate_role": null,
+      "consult_agent_names": null,
+      "output_globs": [
+        "docs/research.md"
+      ],
+      "position": {
+        "x": 472,
+        "y": 182
+      }
+    },
+    {
+      "node_id": "agent-reviewer",
+      "label": "Code Reviewer",
+      "agent_id": "agt_starter_reviewer",
+      "output_kind": "Verdict",
+      "overrides": {
+        "main_prompt": "Verify every claim in docs/research.md against the workspace and flag unsupported statements."
+      },
+      "turn_id": "turn_2_verify",
+      "round_id": null,
+      "parent_loop_id": null,
+      "gate_role": null,
+      "consult_agent_names": null,
+      "output_globs": [
+        "verification-verdict.json"
+      ],
+      "position": {
+        "x": 824,
+        "y": 182
+      }
+    },
+    {
+      "node_id": "agent-writer",
+      "label": "Technical Writer",
+      "agent_id": "agt_starter_writer",
+      "output_kind": "Text",
+      "overrides": {
+        "main_prompt": "Author the final verified report in docs/report.md grounded strictly in confirmed findings."
+      },
+      "turn_id": "turn_3_report",
+      "round_id": null,
+      "parent_loop_id": null,
+      "gate_role": null,
+      "consult_agent_names": null,
+      "output_globs": [
+        "docs/report.md"
+      ],
+      "position": {
+        "x": 1176,
+        "y": 182
+      }
+    }
+  ],
+  "loops": [],
+  "connections": [
+    {
+      "id": "edge-rr-start-researcher",
+      "from_node": "node-start",
+      "from_port": "out",
+      "to_node": "agent-researcher",
+      "to_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-rr-ws-researcher",
+      "from_node": "input-workspace",
+      "from_port": "out",
+      "to_node": "agent-researcher",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-rr-brief-researcher",
+      "from_node": "input-brief",
+      "from_port": "out",
+      "to_node": "agent-researcher",
+      "to_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-rr-researcher-reviewer-text",
+      "from_node": "agent-researcher",
+      "from_port": "text",
+      "to_node": "agent-reviewer",
+      "to_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-rr-researcher-reviewer-ws",
+      "from_node": "agent-researcher",
+      "from_port": "workspace",
+      "to_node": "agent-reviewer",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-rr-reviewer-writer-result",
+      "from_node": "agent-reviewer",
+      "from_port": "result",
+      "to_node": "agent-writer",
+      "to_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-rr-reviewer-writer-ws",
+      "from_node": "agent-reviewer",
+      "from_port": "workspace",
+      "to_node": "agent-writer",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    }
+  ]
+}
