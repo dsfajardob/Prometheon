@@ -16,6 +16,7 @@ import type {
   PluginRegistry,
   Project,
   ProjectId,
+  RecentlyDeletedItem,
   RunEvent,
   RunProjectFlowRequest,
   Session,
@@ -29,6 +30,8 @@ import {
   createHarnessConfigApiClient,
   createSpec002ApiClient,
   createSpec003ApiClient,
+  createVersionsApiClient,
+  extractConcurrencyConflict,
   formatValidationError,
   instantiateFlowFromTemplate,
   selectActiveProject,
@@ -46,6 +49,7 @@ import type {
   ProjectEntry,
   Spec002ApiClient,
   Spec003ApiClient,
+  VersionsApiClient,
   WebSocketConnectionState,
 } from '@prometheon/domain';
 import { ThemeProvider, Toaster, TooltipProvider } from '@prometheon/ui';
@@ -55,6 +59,7 @@ import { resolveApiBaseUrl } from './origin';
 import { WorkspacePages } from './pages/WorkspacePages';
 import { createDefaultPluginRegistry } from './registry';
 import { NewSessionModal, SessionWorkspace } from './session';
+import { VersionRecoveryOverlay, type ConflictState, type UndoActionState } from './versions/UndoBanner';
 
 export interface FlowWorkbenchProps {
   readonly apiBaseUrl?: string;
@@ -62,6 +67,7 @@ export interface FlowWorkbenchProps {
   readonly spec002Client?: Spec002ApiClient;
   readonly spec003Client?: Spec003ApiClient | undefined;
   readonly harnessClient?: HarnessConfigApiClient | undefined;
+  readonly versionsClient?: VersionsApiClient | undefined;
   readonly registry?: PluginRegistry;
   readonly renderSessionWorkspace?:
     | ((session: Session) => ReactElement)
@@ -115,6 +121,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     spec002Client,
     spec003Client,
     harnessClient,
+    versionsClient,
     registry,
     renderSessionWorkspace,
     onOpenNewSessionModal,
@@ -143,6 +150,11 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   const resolvedHarnessClient = useMemo<HarnessConfigApiClient>(
     () => harnessClient ?? createHarnessConfigApiClient(resolvedApiBaseUrl),
     [harnessClient, resolvedApiBaseUrl],
+  );
+
+  const resolvedVersionsClient = useMemo<VersionsApiClient>(
+    () => versionsClient ?? createVersionsApiClient(resolvedApiBaseUrl),
+    [versionsClient, resolvedApiBaseUrl],
   );
 
   const resolvedRegistry = useMemo<PluginRegistry>(
@@ -202,6 +214,8 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   const [isStartingRun, setIsStartingRun] = useState<boolean>(false);
   const [isCancellingRun, setIsCancellingRun] = useState<boolean>(false);
   const [apiErrors, setApiErrors] = useState<readonly string[]>([]);
+  const [flowConflict, setFlowConflict] = useState<ConflictState<FlowGraph> | null>(null);
+  const [flowUndo, setFlowUndo] = useState<UndoActionState | null>(null);
   const [isNewSessionModalOpen, setIsNewSessionModalOpen] =
     useState<boolean>(false);
 
@@ -487,7 +501,10 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
           disconnectRunStream();
           useRunTelemetryStore.getState().reset();
           setActiveTurnFilter(null);
-          loadFlow(normalizeLoadedFlowLayout(graph));
+          loadFlow(
+            normalizeLoadedFlowLayout(graph),
+            resolvedApiClient.getFlowRevision?.(graph.id) ?? null,
+          );
         })
         .catch((err: unknown) => {
           setApiErrors(formatApiErrorMessages(err, 'Failed to load flow.'));
@@ -579,6 +596,10 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
 
   const handleDeleteFlow = useCallback(
     async (targetFlowId: FlowId): Promise<void> => {
+      const targetName =
+        createdFlows.find((item) => item.id === targetFlowId)?.name ??
+        savedFlows.find((item) => item.id === targetFlowId)?.name ??
+        targetFlowId;
       if (resolvedHarnessClient.deleteFlow !== undefined) {
         try {
           await resolvedHarnessClient.deleteFlow(targetFlowId);
@@ -593,8 +614,9 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
       });
       setCreatedFlows((prev) => prev.filter((item) => item.id !== targetFlowId));
       setSavedFlows((prev) => prev.filter((item) => item.id !== targetFlowId));
+      setFlowUndo({ kind: 'delete', id: targetFlowId, name: targetName });
     },
-    [resolvedHarnessClient],
+    [createdFlows, resolvedHarnessClient, savedFlows],
   );
 
   const handleUseFlowTemplate = useCallback(
@@ -833,14 +855,15 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     [attachRunStream, resolvedSpec002Client],
   );
 
-  const saveCurrentFlow = useCallback(async (): Promise<FlowGraph | null> => {
+  const saveCurrentFlow = useCallback(async (ifMatchOverride?: number): Promise<FlowGraph | null> => {
     const graph = useFlowGraphStore.getState().toFlowGraph();
     const previouslySelected = useFlowGraphStore.getState().selectedNodeId;
+    const prevRev = ifMatchOverride ?? useFlowGraphStore.getState().revisionsByFlowId[graph.id] ?? resolvedApiClient.getFlowRevision?.(graph.id) ?? null;
     setIsSaving(true);
     setApiErrors([]);
     try {
-      const saved = await resolvedApiClient.saveFlow(graph);
-      loadFlow(saved);
+      const saved = prevRev !== null ? await resolvedApiClient.saveFlow(graph, { ifMatchRevision: prevRev }) : await resolvedApiClient.saveFlow(graph);
+      loadFlow(saved, resolvedApiClient.getFlowRevision?.(saved.id) ?? null);
       setCreatedFlows((prev) =>
         prev.some((item) => item.id === saved.id)
           ? prev.map((item) => (item.id === saved.id ? saved : item))
@@ -852,6 +875,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
       ) {
         selectNode(previouslySelected);
       }
+      if (prevRev !== null && prevRev >= 1) setFlowUndo({ kind: 'save', id: saved.id, name: saved.name, prevRevision: prevRev });
       void resolvedApiClient
         .listFlows()
         .then((flows) => {
@@ -862,12 +886,33 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
         });
       return saved;
     } catch (err: unknown) {
+      const conflict = extractConcurrencyConflict(err);
+      if (conflict !== null) { setFlowConflict({ id: graph.id, name: graph.name, payload: graph, conflict }); return null; }
       setApiErrors(formatApiErrorMessages(err, 'Failed to save flow.', graph));
       return null;
     } finally {
       setIsSaving(false);
     }
   }, [loadFlow, resolvedApiClient, selectNode]);
+
+  const applyRestoredFlowGraph = useCallback((flow: FlowGraph): void => {
+    setDeletedFlowIds((prev) => { const n = new Set(prev); n.delete(flow.id); return n; });
+    setCreatedFlows((prev) => [flow, ...prev.filter((f) => f.id !== flow.id)]);
+    handleRefreshSavedFlows();
+  }, [handleRefreshSavedFlows]);
+
+  const reloadFlowAfterResolve = useCallback(async (targetId: FlowId): Promise<void> => {
+    const normalized = normalizeLoadedFlowLayout(await resolvedApiClient.getFlow(targetId));
+    loadFlow(normalized, resolvedApiClient.getFlowRevision?.(normalized.id) ?? null);
+    setCreatedFlows((prev) => prev.map((item) => (item.id === normalized.id ? normalized : item)));
+  }, [loadFlow, resolvedApiClient]);
+
+  const handleDeletedItemRestored = useCallback((item: RecentlyDeletedItem, restored: AgentProfile | FlowGraph): void => {
+    if (item.kind === 'flow' && 'nodes' in restored) applyRestoredFlowGraph(restored);
+    else if (item.kind === 'agent' && 'runtime' in restored) {
+      useAgentRosterStore.setState((s) => ({ agents: [...s.agents.filter((a) => a.id !== restored.id), restored] }));
+    }
+  }, [applyRestoredFlowGraph]);
 
   const handleSave = useCallback((): void => {
     void saveCurrentFlow();
@@ -1094,11 +1139,16 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
                   onImportFlow={handleImportFlow}
                   errorMessages={apiErrors}
                   onDismissErrors={handleDismissBanner}
+                  apiBaseUrl={resolvedApiBaseUrl}
+                  versionsClient={resolvedVersionsClient}
+                  onDeletedItemRestored={handleDeletedItemRestored}
                 />
               ) : (
                 <DedicatedFlowGraphView
                   registry={resolvedRegistry}
                   apiBaseUrl={resolvedApiBaseUrl}
+                  versionsClient={resolvedVersionsClient}
+                  flowClient={resolvedApiClient}
                   rosterAgents={rosterAgents}
                   savedFlows={savedFlows}
                   edgeMode={edgeMode}
@@ -1170,6 +1220,17 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
               setIsNewSessionModalOpen(false);
               openSession(created.id, 'graph');
             }}
+          />
+          <VersionRecoveryOverlay
+            entityKindLabel="flow" conflictState={flowConflict} onUpdateConflict={setFlowConflict}
+            onKeepMine={async (s): Promise<void> => { if ((await saveCurrentFlow(s.conflict.current_revision)) !== null) setFlowConflict(null); }}
+            onTakeTheirs={async (s): Promise<void> => { await reloadFlowAfterResolve(s.id); setFlowConflict(null); }}
+            undoState={flowUndo} onClearUndo={(): void => { setFlowUndo(null); }}
+            onUndo={async (s): Promise<void> => {
+              if (s.kind === 'save') { await resolvedVersionsClient.restoreVersion('flow', s.id, s.prevRevision); await reloadFlowAfterResolve(s.id); handleRefreshSavedFlows(); }
+              else { const r = await resolvedVersionsClient.restoreDeletedItem('flow', s.id); if ('nodes' in r) applyRestoredFlowGraph(r); }
+            }}
+            onUndoError={(err): void => { setApiErrors(formatApiErrorMessages(err, 'Failed to undo.')); }}
           />
           <Toaster />
         </div>

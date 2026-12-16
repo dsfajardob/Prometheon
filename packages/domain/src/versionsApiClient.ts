@@ -5,7 +5,6 @@ import type {
   FlowGraph,
   RecentlyDeletedItem,
   Value,
-  VersionDiffEntry,
   VersionDiffResponse,
   VersionedEntityKind,
 } from '@prometheon/contracts';
@@ -14,15 +13,24 @@ import { parseAgentProfile } from './spec002ApiClient';
 import {
   expectArray,
   expectNullableNumber,
-  expectNullableString,
   expectNumber,
   expectRecord,
   expectString,
+  extractConcurrencyConflict,
   fetchJson,
   fetchVoid,
   isRecord,
   normalizeBaseUrl,
+  parseConcurrencyConflictPayload,
+  parseVersionDiffEntry,
+  tryParseConcurrencyConflictPayload,
 } from './wireHelpers';
+
+export {
+  extractConcurrencyConflict,
+  parseConcurrencyConflictPayload,
+  tryParseConcurrencyConflictPayload,
+};
 
 export interface VersionsApiClient {
   listVersions(
@@ -134,20 +142,6 @@ export function parseEntityVersionDetail(
   return {
     version: parseEntityVersionSummary(r['version'], `${field}.version`),
     definition: parseJsonValue(r['definition'], `${field}.definition`),
-  };
-}
-
-function parseVersionDiffEntry(
-  value: unknown,
-  field: string,
-): VersionDiffEntry {
-  const r = expectRecord(value, field);
-  const before = expectNullableString(r['before'], `${field}.before`);
-  const after = expectNullableString(r['after'], `${field}.after`);
-  return {
-    field: expectString(r['field'], `${field}.field`),
-    ...(before !== null ? { before } : {}),
-    ...(after !== null ? { after } : {}),
   };
 }
 
