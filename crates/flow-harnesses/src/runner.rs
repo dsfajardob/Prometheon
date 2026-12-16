@@ -474,6 +474,8 @@ fn process_parsed_line(
 struct StreamCaptureState {
     summary: StreamSummary,
     pending_line: Vec<u8>,
+    /// Signalled when this stream reports that an MCP tool server did not attach.
+    tool_failure_tx: Option<mpsc::Sender<()>>,
 }
 
 fn lock_capture_state(
@@ -510,7 +512,6 @@ async fn drain_stream<R>(
     log_tx: mpsc::Sender<RawLogChunk>,
     log_file: Arc<Mutex<File>>,
     capture: Arc<std::sync::Mutex<StreamCaptureState>>,
-    tool_failure_tx: mpsc::Sender<()>,
 ) where
     R: AsyncRead + Unpin,
 {
@@ -533,8 +534,9 @@ async fn drain_stream<R>(
                             state.pending_line.drain(..=newline_pos).collect();
                         let without_nl = line_bytes.strip_suffix(b"\n").unwrap_or(&line_bytes);
                         if process_parsed_line(&mut state.summary, backend_ref, stream, without_nl)
+                            && let Some(tx) = &state.tool_failure_tx
                         {
-                            let _ = tool_failure_tx.try_send(());
+                            let _ = tx.try_send(());
                         }
                     }
                 }
@@ -702,10 +704,15 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
                 })
             });
 
-        let stdout_capture = Arc::new(std::sync::Mutex::new(StreamCaptureState::default()));
-        let stderr_capture = Arc::new(std::sync::Mutex::new(StreamCaptureState::default()));
         // Readers signal here when the CLI reports that an MCP tool server did not attach.
         let (tool_failure_tx, mut tool_failure_rx) = mpsc::channel::<()>(1);
+        let new_capture = || {
+            Arc::new(std::sync::Mutex::new(StreamCaptureState {
+                tool_failure_tx: Some(tool_failure_tx.clone()),
+                ..StreamCaptureState::default()
+            }))
+        };
+        let (stdout_capture, stderr_capture) = (new_capture(), new_capture());
 
         let stdout_task = child.stdout.take().map(|stdout| {
             tokio::spawn(drain_stream(
@@ -716,7 +723,6 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
                 log_tx.clone(),
                 Arc::clone(&shared_log_file),
                 Arc::clone(&stdout_capture),
-                tool_failure_tx.clone(),
             ))
         });
 
@@ -729,7 +735,6 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
                 log_tx.clone(),
                 Arc::clone(&shared_log_file),
                 Arc::clone(&stderr_capture),
-                tool_failure_tx,
             ))
         });
 
@@ -1046,7 +1051,6 @@ mod tests {
             log_tx,
             Arc::new(Mutex::new(log_file)),
             Arc::clone(&capture),
-            mpsc::channel::<()>(1).0,
         ));
 
         writer
