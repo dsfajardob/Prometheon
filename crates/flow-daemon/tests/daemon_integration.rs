@@ -2632,6 +2632,7 @@ async fn workspace_store_isolates_records_opens_lazily_handles_missing_and_leave
             title: "Workspace Spec".to_owned(),
             markdown_body: "# Spec in store.db".to_owned(),
             author_label: None,
+            documents: None,
         })?),
     )
     .await?;
@@ -2663,6 +2664,10 @@ async fn workspace_store_isolates_records_opens_lazily_handles_missing_and_leave
             delivery_policy: None,
             commit_author_mode: None,
             disabled_node_ids: None,
+            spec_id: None,
+            spec_version: None,
+            skip_spec_turn: None,
+            skip_optional_steps: None,
             folder_bindings: None,
         })?),
     )

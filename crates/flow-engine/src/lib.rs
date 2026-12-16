@@ -28,6 +28,7 @@ pub mod loop_eval;
 pub mod output_checks;
 pub mod overrides;
 pub mod project_rules;
+pub mod spec_rules;
 pub mod template_instantiate;
 pub mod trial_flow;
 pub mod validator;
@@ -89,6 +90,11 @@ pub use project_rules::{
     is_safe_relative_path, list_rag_strategies, render_agent_main_prompt,
     validate_agent_profile_fields, validate_asset_output_subdir, validate_folderless_session,
     validate_project_settings,
+};
+pub use spec_rules::{
+    DEFAULT_SPEC_DOC_PATH, SpecRevisionPlan, compute_spec_progress, compute_spec_version_diff,
+    is_manual_card_author, is_replaceable_generated_card, map_spec_documents_for_session,
+    normalize_spec_doc_path, plan_spec_revision, validate_spec_documents,
 };
 pub use template_instantiate::{
     PlannedAgentCreation, PlannedTemplateInstantiation, TemplateInstantiateError,

@@ -224,6 +224,7 @@ fn row_to_spec_version(row: &SqliteRow) -> Result<ProjectSpecVersion, ProjectsDb
         markdown_body,
         author_label,
         created_at_utc_ms,
+        documents: None,
     })
 }
 
@@ -1365,6 +1366,7 @@ mod tests {
             markdown_body: "# Version 1".to_owned(),
             author_label: "user".to_owned(),
             created_at_utc_ms: 1_600,
+            documents: None,
         };
         ws_db.create_project_spec(&summary, &v1).await?;
         let edited = ws_db
