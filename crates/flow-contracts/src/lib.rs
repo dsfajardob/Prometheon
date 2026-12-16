@@ -59,9 +59,9 @@ pub use projects_agents::{
 };
 pub use session_runtime::{
     Actor, CheckCommandEvidence, CutRunReason, DeliveryId, DeliveryOutcome, EventFilter,
-    EventPayload, FindingSeverity, GateDecision, GateId, GateKind, LimitKind, NewEvent,
-    OutputCheckContext, OutputCheckResult, OutputEvidence, OutputFinding, PauseReason, QuestionId,
-    QuestionTarget, SessionCommand, SessionEvent, StepId, StoredEvent,
+    EventPayload, FindingSeverity, GateDecision, GateId, GateKind, GitEvidence, LimitKind,
+    NewEvent, OutputCheckContext, OutputCheckResult, OutputEvidence, OutputFinding, PauseReason,
+    QuestionId, QuestionTarget, SessionCommand, SessionEvent, StepId, StoredEvent,
 };
 pub use sessions_turns::{
     AttentionItem, AttentionKind, BoardColumn, BrowseDirectoryResponse, CardId, CardSize,

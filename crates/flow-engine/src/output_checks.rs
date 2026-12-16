@@ -62,7 +62,10 @@ fn one(msg: impl Into<String>, path: Option<String>) -> OutputCheckResult {
 }
 
 fn mismatch(expected: OutputKind, actual: OutputKind) -> OutputCheckResult {
-    one(format!("Contract mismatch: expected {expected:?}, got {actual:?}."), None)
+    one(
+        format!("Contract mismatch: expected {expected:?}, got {actual:?}."),
+        None,
+    )
 }
 
 fn norm(path: &str) -> &str {
@@ -116,14 +119,20 @@ impl OutputCheck for TextOutputCheck {
         let mut findings = Vec::new();
         for expected in expected_files {
             let target = norm(expected);
-            let mut matching = assets.iter().filter(|a| norm(&a.filename) == target).peekable();
+            let mut matching = assets
+                .iter()
+                .filter(|a| norm(&a.filename) == target)
+                .peekable();
             let path = Some(expected.clone());
             if matching.peek().is_some() {
                 if !matching.any(|a| a.size_bytes > 0) {
                     findings.push(err("Expected text file is empty.", path));
                 }
             } else if ctx.evidence.changed_files.iter().any(|c| norm(c) == target) {
-                findings.push(err("File is listed as changed without size evidence.", path));
+                findings.push(err(
+                    "File is listed as changed without size evidence.",
+                    path,
+                ));
             } else {
                 findings.push(err("Expected text file is missing from evidence.", path));
             }
@@ -141,8 +150,21 @@ impl OutputCheck for CodeOutputCheck {
         let OutputContract::Code { check_command: _ } = &ctx.contract else {
             return mismatch(OutputKind::Code, ctx.contract.kind());
         };
-        // Legacy `check_command` is ignored; context lacks commit-after-start-ref and clean-tree evidence.
-        one("Missing commit history after start ref and clean-tree evidence.", None)
+        // A legacy `check_command` is ignored: the commits and the clean tree are the contract.
+        let Some(git) = &ctx.evidence.git else {
+            return one("No Git evidence was collected for this output.", None);
+        };
+        let mut findings = Vec::new();
+        if git.commits_after_start == 0 {
+            findings.push(err("The agent made no commit.", None));
+        }
+        if !git.tree_clean {
+            findings.push(err(
+                "Uncommitted changes are left in the working folder.",
+                None,
+            ));
+        }
+        OutputCheckResult { findings }
     }
 }
 
@@ -152,7 +174,11 @@ impl OutputCheck for DataOutputCheck {
     }
 
     fn check(&self, ctx: &OutputCheckContext) -> OutputCheckResult {
-        let OutputContract::Data { json_schema: _, fields } = &ctx.contract else {
+        let OutputContract::Data {
+            json_schema: _,
+            fields,
+        } = &ctx.contract
+        else {
             return mismatch(OutputKind::Data, ctx.contract.kind());
         };
         let Some(val) = &ctx.value else {
@@ -166,7 +192,10 @@ impl OutputCheck for DataOutputCheck {
             let path = Some(f.name.clone());
             match map.get(&f.name) {
                 None if f.required => {
-                    findings.push(err(format!("Required field '{}' is missing.", f.name), path));
+                    findings.push(err(
+                        format!("Required field '{}' is missing.", f.name),
+                        path,
+                    ));
                 }
                 None => {}
                 Some(v) => {
@@ -262,7 +291,9 @@ impl OutputCheck for VerdictOutputCheck {
             FlowValue::Json(Value::Object(m)) => {
                 !m.is_empty()
                     && !matches!(m.get("verdict"), Some(Value::Null))
-                    && m.get("verdict").and_then(Value::as_str).is_none_or(|s| !s.trim().is_empty())
+                    && m.get("verdict")
+                        .and_then(Value::as_str)
+                        .is_none_or(|s| !s.trim().is_empty())
             }
             FlowValue::Skip
             | FlowValue::Asset(_)
@@ -296,11 +327,19 @@ impl OutputCheck for AssetOutputCheck {
             return one(msg, None);
         }
         let ok = accepted_mimes.is_empty()
-            || assets.iter().any(|a| accepted_mimes.iter().any(|m| mime_ok(&a.mime, m)));
+            || assets
+                .iter()
+                .any(|a| accepted_mimes.iter().any(|m| mime_ok(&a.mime, m)));
         if ok {
             OutputCheckResult::default()
         } else {
-            one(format!("No asset matches accepted MIME ({}).", accepted_mimes.join(", ")), None)
+            one(
+                format!(
+                    "No asset matches accepted MIME ({}).",
+                    accepted_mimes.join(", ")
+                ),
+                None,
+            )
         }
     }
 }
@@ -315,7 +354,9 @@ fn mime_ok(actual: &str, accepted: &str) -> bool {
         return true;
     }
     if let Some(p) = b.strip_suffix("/*") {
-        return a.strip_prefix(p).is_some_and(|r| r.starts_with('/') && r.len() > 1);
+        return a
+            .strip_prefix(p)
+            .is_some_and(|r| r.starts_with('/') && r.len() > 1);
     }
     a == b
 }
@@ -326,7 +367,10 @@ impl OutputCheck for CardsOutputCheck {
     }
 
     fn check(&self, ctx: &OutputCheckContext) -> OutputCheckResult {
-        let OutputContract::Cards { placeholder_note: _ } = &ctx.contract else {
+        let OutputContract::Cards {
+            placeholder_note: _,
+        } = &ctx.contract
+        else {
             return mismatch(OutputKind::Cards, ctx.contract.kind());
         };
         let cards = &ctx.evidence.card_drafts;
@@ -372,7 +416,10 @@ impl OutputCheck for CardsOutputCheck {
                         adj.push(dst);
                     }
                 } else {
-                    findings.push(err(format!("Unknown card dependency '{code}'."), Some(lbl.clone())));
+                    findings.push(err(
+                        format!("Unknown card dependency '{code}'."),
+                        Some(lbl.clone()),
+                    ));
                 }
             }
         }
@@ -413,7 +460,10 @@ fn dfs_cycle(
                         .collect();
                     if let Some(lbl) = labels.get(v) {
                         chain.push(lbl.as_str());
-                        out.push(err(format!("Card cycle: {}.", chain.join(" -> ")), Some(lbl.clone())));
+                        out.push(err(
+                            format!("Card cycle: {}.", chain.join(" -> ")),
+                            Some(lbl.clone()),
+                        ));
                     }
                 }
                 Some(_) | None => {}
@@ -465,22 +515,47 @@ mod tests {
                 size: CardSize::M,
             })
             .collect();
-        OutputEvidence { card_drafts, ..Default::default() }
+        OutputEvidence {
+            card_drafts,
+            ..Default::default()
+        }
     }
 
     fn run(c: OutputContract, v: Option<FlowValue>, e: OutputEvidence) -> OutputCheckResult {
-        output_check_for(c.kind()).check(&OutputCheckContext { contract: c, value: v, evidence: e })
+        output_check_for(c.kind()).check(&OutputCheckContext {
+            contract: c,
+            value: v,
+            evidence: e,
+        })
     }
 
     #[test]
     fn dispatcher_any_verdict_and_code() {
-        for k in [OutputKind::Any, OutputKind::Text, OutputKind::Code, OutputKind::Data, OutputKind::Verdict, OutputKind::Asset, OutputKind::Cards] {
+        for k in [
+            OutputKind::Any,
+            OutputKind::Text,
+            OutputKind::Code,
+            OutputKind::Data,
+            OutputKind::Verdict,
+            OutputKind::Asset,
+            OutputKind::Cards,
+        ] {
             assert_eq!(output_check_for(k).kind(), k);
         }
         assert!(contract_met(&OutputCheckResult::default()) && !contract_met(&one("e", None)));
-        assert!(contract_met(&run(OutputContract::Any, None, OutputEvidence::default())));
-        let mis = OutputCheckContext { contract: OutputContract::Verdict, value: None, evidence: OutputEvidence::default() };
-        assert!(!contract_met(&output_check_for(OutputKind::Any).check(&mis)));
+        assert!(contract_met(&run(
+            OutputContract::Any,
+            None,
+            OutputEvidence::default()
+        )));
+        let mis = OutputCheckContext {
+            contract: OutputContract::Verdict,
+            value: None,
+            evidence: OutputEvidence::default(),
+        };
+        assert!(!contract_met(
+            &output_check_for(OutputKind::Any).check(&mis)
+        ));
 
         for (v, ok) in [
             (Some(FlowValue::Text("approve".into())), true),
@@ -492,33 +567,96 @@ mod tests {
             (Some(FlowValue::Skip), false),
             (None, false),
         ] {
-            assert_eq!(contract_met(&run(OutputContract::Verdict, v, OutputEvidence::default())), ok);
+            assert_eq!(
+                contract_met(&run(OutputContract::Verdict, v, OutputEvidence::default())),
+                ok
+            );
         }
 
-        let snap = GitSnapshot { repo_root: "/r".into(), commit_sha: "abc".into(), hidden_ref: "refs/x".into(), diff_asset: None };
-        let cmd = CheckCommandEvidence { command: "cargo test".into(), exit_code: Some(1), timed_out: true, output_tail: "e".into() };
-        let ev = OutputEvidence { changed_files: vec!["a.rs".into()], check_command: Some(cmd), ..Default::default() };
+        let snap = GitSnapshot {
+            repo_root: "/r".into(),
+            commit_sha: "abc".into(),
+            hidden_ref: "refs/x".into(),
+            diff_asset: None,
+        };
+        let cmd = CheckCommandEvidence {
+            command: "cargo test".into(),
+            exit_code: Some(1),
+            timed_out: true,
+            output_tail: "e".into(),
+        };
+        let ev = OutputEvidence {
+            changed_files: vec!["a.rs".into()],
+            check_command: Some(cmd),
+            ..Default::default()
+        };
         for res in [
-            run(OutputContract::Code { check_command: None }, None, OutputEvidence::default()),
-            run(OutputContract::Code { check_command: Some("cargo test".into()) }, Some(FlowValue::Workspace(snap)), ev),
+            run(
+                OutputContract::Code {
+                    check_command: None,
+                },
+                None,
+                OutputEvidence::default(),
+            ),
+            run(
+                OutputContract::Code {
+                    check_command: Some("cargo test".into()),
+                },
+                Some(FlowValue::Workspace(snap)),
+                ev,
+            ),
         ] {
-            assert!(!contract_met(&res) && res.findings.len() == 1 && !res.findings[0].message.contains("cargo test"));
+            assert!(
+                !contract_met(&res)
+                    && res.findings.len() == 1
+                    && !res.findings[0].message.contains("cargo test")
+            );
         }
     }
 
     #[test]
     fn text_and_asset_tables() {
-        let tc = OutputContract::Text { expected_files: vec!["docs/spec.md".into()] };
-        let ul = OutputContract::Text { expected_files: Vec::new() };
-        let ea = |a| OutputEvidence { assets: vec![a], ..Default::default() };
-        let ec = |p: &str| OutputEvidence { changed_files: vec![p.into()], ..Default::default() };
+        let tc = OutputContract::Text {
+            expected_files: vec!["docs/spec.md".into()],
+        };
+        let ul = OutputContract::Text {
+            expected_files: Vec::new(),
+        };
+        let ea = |a| OutputEvidence {
+            assets: vec![a],
+            ..Default::default()
+        };
+        let ec = |p: &str| OutputEvidence {
+            changed_files: vec![p.into()],
+            ..Default::default()
+        };
         for (c, v, e, ok) in [
-            (tc.clone(), None, ea(mk_asset("docs/spec.md", "text/markdown", 64)), true),
-            (tc.clone(), None, ea(mk_asset("docs/spec.md", "text/markdown", 0)), false),
+            (
+                tc.clone(),
+                None,
+                ea(mk_asset("docs/spec.md", "text/markdown", 64)),
+                true,
+            ),
+            (
+                tc.clone(),
+                None,
+                ea(mk_asset("docs/spec.md", "text/markdown", 0)),
+                false,
+            ),
             (tc.clone(), None, ec("docs/spec.md"), false),
             (tc, None, OutputEvidence::default(), false),
-            (ul.clone(), Some(FlowValue::Text("ok".into())), OutputEvidence::default(), true),
-            (ul, Some(FlowValue::Text(" ".into())), OutputEvidence::default(), false),
+            (
+                ul.clone(),
+                Some(FlowValue::Text("ok".into())),
+                OutputEvidence::default(),
+                true,
+            ),
+            (
+                ul,
+                Some(FlowValue::Text(" ".into())),
+                OutputEvidence::default(),
+                false,
+            ),
         ] {
             assert_eq!(contract_met(&run(c, v, e)), ok);
         }
@@ -533,28 +671,60 @@ mod tests {
             (vec!["image/png".into()], ec("hero.png"), false),
             (Vec::new(), OutputEvidence::default(), false),
         ] {
-            assert_eq!(contract_met(&run(OutputContract::Asset { accepted_mimes: mimes }, None, e)), ok);
+            assert_eq!(
+                contract_met(&run(
+                    OutputContract::Asset {
+                        accepted_mimes: mimes
+                    },
+                    None,
+                    e
+                )),
+                ok
+            );
         }
     }
 
     #[test]
     fn data_and_cards_tables() {
         let specs = [
-            ("n", DataFieldType::Number, true), ("t", DataFieldType::Text, true),
-            ("b", DataFieldType::YesNo, true), ("l", DataFieldType::List, true),
-            ("o", DataFieldType::Object, true), ("dt", DataFieldType::DateTime, true),
+            ("n", DataFieldType::Number, true),
+            ("t", DataFieldType::Text, true),
+            ("b", DataFieldType::YesNo, true),
+            ("l", DataFieldType::List, true),
+            ("o", DataFieldType::Object, true),
+            ("dt", DataFieldType::DateTime, true),
             ("opt", DataFieldType::Text, false),
         ];
-        let fields: Vec<DataFieldDef> = specs.into_iter().map(|(n, field_type, required)| DataFieldDef {
-            name: n.into(), field_type, required, description: None,
-        }).collect();
-        let dc = OutputContract::Data { json_schema: None, fields: Some(fields) };
+        let fields: Vec<DataFieldDef> = specs
+            .into_iter()
+            .map(|(n, field_type, required)| DataFieldDef {
+                name: n.into(),
+                field_type,
+                required,
+                description: None,
+            })
+            .collect();
+        let dc = OutputContract::Data {
+            json_schema: None,
+            fields: Some(fields),
+        };
         let with = |k: &str, v: Option<Value>| {
             let mut m = Map::from_iter([
-                ("n".into(), json!(1)), ("t".into(), json!("a")), ("b".into(), json!(true)),
-                ("l".into(), json!([1])), ("o".into(), json!({})), ("dt".into(), json!("2026-11-30T12:00:00Z")),
+                ("n".into(), json!(1)),
+                ("t".into(), json!("a")),
+                ("b".into(), json!(true)),
+                ("l".into(), json!([1])),
+                ("o".into(), json!({})),
+                ("dt".into(), json!("2026-11-30T12:00:00Z")),
             ]);
-            match v { Some(x) => { m.insert(k.into(), x); } None => { m.remove(k); } }
+            match v {
+                Some(x) => {
+                    m.insert(k.into(), x);
+                }
+                None => {
+                    m.remove(k);
+                }
+            }
             Some(FlowValue::Json(Value::Object(m)))
         };
         for (v, ok) in [
@@ -570,7 +740,10 @@ mod tests {
             (Some(FlowValue::Json(json!(["x"]))), false),
             (None, false),
         ] {
-            assert_eq!(contract_met(&run(dc.clone(), v, OutputEvidence::default())), ok);
+            assert_eq!(
+                contract_met(&run(dc.clone(), v, OutputEvidence::default())),
+                ok
+            );
         }
 
         let card_cases: &[(&[CardRow<'_>], bool)] = &[
@@ -579,11 +752,20 @@ mod tests {
             (&[("C-1", " ", "B", &[])], false),
             (&[("C-1", "T", "B", &["C-404"])], false),
             (&[("C-1", "A", "B", &[]), ("C-1", "C", "D", &[])], false),
-            (&[("C-1", "A", "B", &["C-2"]), ("C-2", "C", "D", &["C-1"])], false),
+            (
+                &[("C-1", "A", "B", &["C-2"]), ("C-2", "C", "D", &["C-1"])],
+                false,
+            ),
             (&[("C-1", "A", "B", &["C-1"])], false),
         ];
         for &(rows, ok) in card_cases {
-            let res = run(OutputContract::Cards { placeholder_note: None }, None, mk_cards(rows));
+            let res = run(
+                OutputContract::Cards {
+                    placeholder_note: None,
+                },
+                None,
+                mk_cards(rows),
+            );
             assert_eq!(contract_met(&res), ok);
         }
     }

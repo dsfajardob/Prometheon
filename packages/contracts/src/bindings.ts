@@ -805,6 +805,14 @@ export type GateKind =
 /**  Decide whether to go on after a limit stopped work. */
 "limit_decision";
 
+/**  What Git shows about the folder an agent worked in, after its run. */
+export type GitEvidence = {
+	/**  Commits made after the run started. */
+	commits_after_start: number,
+	/**  No uncommitted change is left in the folder. */
+	tree_clean: boolean,
+};
+
 /**
  *  The name and address Git is configured to commit with in a repository. Read from the
  *  user's Git config when needed; the app does not keep its own copy.
@@ -1219,6 +1227,8 @@ export type OutputEvidence = {
 	check_command?: CheckCommandEvidence | null,
 	assets: AssetHandle[],
 	card_drafts: StructuredCardDraft[],
+	/**  Missing when the folder is not a Git repository or nothing was collected. */
+	git?: GitEvidence | null,
 };
 
 /**  One thing an output check found. */
