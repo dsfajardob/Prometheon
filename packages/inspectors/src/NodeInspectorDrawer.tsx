@@ -188,6 +188,12 @@ function getPromptOriginPresentation(origin: PromptPartOrigin): { readonly label
     case 'ProjectInstruction': return { label: 'Project instruction', tone: 'success' };
     case 'ProjectFolders': return { label: 'Project folders', tone: 'neutral' };
     case 'SkillsAndRules': return { label: 'Skills & rules', tone: 'accent' };
+    case 'LibrarySkills': return { label: 'Library skills', tone: 'accent' };
+    case 'PinnedContext': return { label: 'Pinned context', tone: 'neutral' };
+    case 'MainTemplate': return { label: 'Main template', tone: 'info' };
+    case 'HandoffBrief': return { label: 'Handoff brief', tone: 'success' };
+    case 'CardContext': return { label: 'Card context', tone: 'neutral' };
+    case 'RuntimeFooter': return { label: 'Runtime footer', tone: 'neutral' };
     default: return origin satisfies never;
   }
 }
