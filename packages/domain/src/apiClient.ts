@@ -7,6 +7,9 @@ import type {
   Blake3Hash,
   BreakReason,
   CancelRunResponse,
+  CodeLanguage,
+  CodeNodeTestRunRequest,
+  CodeNodeTestRunResponse,
   ConcurrencyConflictPayload,
   ContextMode,
   DataPredicate,
@@ -34,6 +37,7 @@ import type {
   LogStream,
   LoopPolicy,
   NodeExecutionSnapshot,
+  NodeId,
   NodeKind,
   NodePosition,
   NodeRunStatus,
@@ -94,6 +98,16 @@ export interface FlowApiClient {
     | undefined;
   saveFlow(graph: FlowGraph, options?: SaveFlowOptions): Promise<FlowGraph>;
   validateFlowDraft?: ((flowId: FlowId, graph?: FlowGraph) => Promise<ValidateFlowResponse>) | undefined;
+  testRunCodeNode?:
+    | ((
+        flowId: FlowId,
+        nodeId: NodeId,
+        req?: CodeNodeTestRunRequest,
+      ) => Promise<CodeNodeTestRunResponse>)
+    | undefined;
+  markCodeNodeReviewed?:
+    | ((flowId: FlowId, nodeId: NodeId) => Promise<FlowGraph>)
+    | undefined;
   startRun(flowId: FlowId, req?: StartRunRequest): Promise<StartRunResponse>;
   getRun(runId: RunId): Promise<RunDetailsResponse>;
   cancelRun(runId: RunId): Promise<CancelRunResponse>;
@@ -107,6 +121,12 @@ export interface FullFlowApiClient extends FlowApiClient {
   createFlow(input: CreateFlowInput): Promise<FlowGraph>;
   getFlowOverview(flowId: FlowId): Promise<FlowOverviewResponse>;
   validateFlowDraft(flowId: FlowId, graph?: FlowGraph): Promise<ValidateFlowResponse>;
+  testRunCodeNode(
+    flowId: FlowId,
+    nodeId: NodeId,
+    req?: CodeNodeTestRunRequest,
+  ): Promise<CodeNodeTestRunResponse>;
+  markCodeNodeReviewed(flowId: FlowId, nodeId: NodeId): Promise<FlowGraph>;
 }
 
 export class FlowApiError extends Error {
@@ -587,6 +607,46 @@ function parseNodeKind(value: unknown, field: string): NodeKind {
           payload.required_output,
           `${field}.Agent.required_output`,
         ),
+      },
+    };
+  }
+  if (Object.hasOwn(rec, 'Code')) {
+    const payload = expectRecord(rec.Code, `${field}.Code`);
+    const lang = payload.language;
+    if (lang !== 'Python' && lang !== 'Shell') {
+      throw new Error(`Invalid CodeLanguage for ${field}.Code.language`);
+    }
+    const language: CodeLanguage = lang;
+    const outputKind = parseNullableOutputKindForNode(
+      payload.output_kind,
+      `${field}.Code.output_kind`,
+    );
+    if (outputKind === null) {
+      throw new Error(`Expected OutputKind for ${field}.Code.output_kind`);
+    }
+    const writesCode = expectNullableBoolean(
+      payload.writes_code,
+      `${field}.Code.writes_code`,
+    );
+    const timeoutSecs = expectNullableNumber(
+      payload.timeout_secs,
+      `${field}.Code.timeout_secs`,
+    );
+    const reviewed = expectNullableBoolean(
+      payload.reviewed,
+      `${field}.Code.reviewed`,
+    );
+    return {
+      Code: {
+        language,
+        script: expectString(payload.script, `${field}.Code.script`),
+        output_kind: outputKind,
+        ...(writesCode !== null ? { writes_code: writesCode } : {}),
+        ...(timeoutSecs !== null ? { timeout_secs: timeoutSecs } : {}),
+        ...(payload.env_names !== undefined && payload.env_names !== null
+          ? { env_names: expectStringArray(payload.env_names, `${field}.Code.env_names`) }
+          : {}),
+        ...(reviewed !== null ? { reviewed } : {}),
       },
     };
   }
@@ -1684,6 +1744,31 @@ function parseValidateFlowResponse(value: unknown, field: string): ValidateFlowR
   };
 }
 
+function parseCodeNodeTestRunResponse(
+  value: unknown,
+  field: string,
+): CodeNodeTestRunResponse {
+  const rec = expectRecord(value, field);
+  const exitCode = expectNullableNumber(rec['exit_code'], `${field}.exit_code`);
+  const parsedOutput =
+    rec['parsed_output'] === undefined || rec['parsed_output'] === null
+      ? null
+      : parseFlowValue(rec['parsed_output'], `${field}.parsed_output`);
+  const brief = expectNullableString(rec['brief'], `${field}.brief`);
+  const error = expectNullableString(rec['error'], `${field}.error`);
+  return {
+    ok: expectBoolean(rec['ok'], `${field}.ok`),
+    ...(exitCode !== null ? { exit_code: exitCode } : {}),
+    timed_out: expectBoolean(rec['timed_out'], `${field}.timed_out`),
+    duration_ms: expectNumber(rec['duration_ms'], `${field}.duration_ms`),
+    ...(parsedOutput !== null ? { parsed_output: parsedOutput } : {}),
+    ...(brief !== null ? { brief } : {}),
+    stdout: expectString(rec['stdout'], `${field}.stdout`),
+    stderr: expectString(rec['stderr'], `${field}.stderr`),
+    ...(error !== null ? { error } : {}),
+  };
+}
+
 async function fetchJsonWithEtag<T>(url: string, init: RequestInit, parser: (raw: unknown) => T): Promise<{ readonly data: T; readonly revision: number | null }> {
   const response = await fetch(url, init);
   if (!response.ok) return throwForErrorResponse(response);
@@ -1761,6 +1846,36 @@ export function createFlowApiClient(baseUrl: string): FullFlowApiClient {
       return fetchJson(`${normalizedBase}/api/flows/${encodeURIComponent(flowId)}/validate`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
       }, (raw) => parseValidateFlowResponse(raw, 'ValidateFlowResponse'));
+    },
+
+    testRunCodeNode(
+      flowId: FlowId,
+      nodeId: NodeId,
+      req?: CodeNodeTestRunRequest,
+    ): Promise<CodeNodeTestRunResponse> {
+      const init: RequestInit =
+        req !== undefined
+          ? {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(req),
+            }
+          : { method: 'POST' };
+      return fetchJson(
+        `${normalizedBase}/api/flows/${encodeURIComponent(flowId)}/nodes/${encodeURIComponent(nodeId)}/test-run`,
+        init,
+        (raw) => parseCodeNodeTestRunResponse(raw, 'CodeNodeTestRunResponse'),
+      );
+    },
+
+    async markCodeNodeReviewed(flowId: FlowId, nodeId: NodeId): Promise<FlowGraph> {
+      const res = await fetchJsonWithEtag(
+        `${normalizedBase}/api/flows/${encodeURIComponent(flowId)}/nodes/${encodeURIComponent(nodeId)}/review-code`,
+        { method: 'POST' },
+        (raw) => parseFlowGraph(raw, 'FlowGraph'),
+      );
+      recordFlowEtag(res.data.id, res.revision);
+      return res.data;
     },
 
     startRun(

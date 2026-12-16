@@ -11,6 +11,7 @@ pub mod agent_cards_routes;
 pub mod agent_configs;
 pub mod avatar;
 pub mod code_executor;
+pub mod code_routes;
 pub mod custom_agents_routes;
 pub mod db;
 pub mod definition_history;

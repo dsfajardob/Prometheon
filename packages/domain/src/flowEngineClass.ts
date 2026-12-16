@@ -5,6 +5,7 @@ import {
 import type {
   AgentProfile,
   FlowAgentBindingDef,
+  FlowCodeBindingDef,
   FlowConfigFile,
   FlowConfigFileDocument,
   FlowConnectionDef,
@@ -1768,6 +1769,7 @@ export class TurnRoundFlowEngineClass implements FlowEngineBackendInterface {
 
     const inputs: FlowInputBindingDef[] = [];
     const agents: FlowAgentBindingDef[] = [];
+    const codeNodes: FlowCodeBindingDef[] = [];
     const loops: FlowLoopBindingDef[] = [];
     const routers: FlowRouterBindingDef[] = [];
 
@@ -1817,6 +1819,23 @@ export class TurnRoundFlowEngineClass implements FlowEngineBackendInterface {
         continue;
       }
       if ('Code' in node.kind) {
+        const codeKind = node.kind.Code;
+        codeNodes.push({
+          node_id: node.id,
+          label: node.label,
+          language: codeKind.language,
+          script: codeKind.script,
+          output_kind: codeKind.output_kind,
+          writes_code: codeKind.writes_code ?? false,
+          timeout_secs: codeKind.timeout_secs ?? 300,
+          env_names: codeKind.env_names ? [...codeKind.env_names] : [],
+          reviewed: codeKind.reviewed ?? true,
+          turn_id: node.ui_meta?.turn_id ?? null,
+          round_id: node.ui_meta?.round_id ?? null,
+          parent_loop_id: node.ui_meta?.parent_loop_id ?? null,
+          position: { ...node.position },
+          ...(node.ui_meta?.enabled !== undefined ? { enabled: node.ui_meta.enabled } : {}),
+        });
         continue;
       }
       const unreachable: never = node.kind;
@@ -1854,6 +1873,7 @@ export class TurnRoundFlowEngineClass implements FlowEngineBackendInterface {
       agents,
       loops,
       ...(routers.length > 0 ? { routers } : {}),
+      ...(codeNodes.length > 0 ? { code_nodes: codeNodes } : {}),
       connections,
       ...extractGraphMetaExtras(normalized.ui_meta),
     };
@@ -1934,6 +1954,36 @@ export class TurnRoundFlowEngineClass implements FlowEngineBackendInterface {
 
     for (const routerDef of config.routers ?? []) {
       nodes.push(compileRouterBindingToNode(routerDef, makeEmptyNodeUiMeta()));
+    }
+
+    for (const codeDef of config.code_nodes ?? []) {
+      const codeKind: NodeKind = {
+        Code: {
+          language: codeDef.language,
+          script: codeDef.script,
+          output_kind: codeDef.output_kind,
+          writes_code: codeDef.writes_code ?? false,
+          timeout_secs: codeDef.timeout_secs ?? 300,
+          env_names: codeDef.env_names ? [...codeDef.env_names] : [],
+          reviewed: codeDef.reviewed ?? true,
+        },
+      };
+      const codePorts = createDefaultPortsForKind(codeKind);
+      nodes.push({
+        id: codeDef.node_id,
+        label: codeDef.label,
+        position: { ...codeDef.position },
+        kind: codeKind,
+        inputs: codePorts.inputs,
+        outputs: codePorts.outputs,
+        ui_meta: {
+          ...makeEmptyNodeUiMeta(),
+          turn_id: codeDef.turn_id ?? null,
+          round_id: codeDef.round_id ?? null,
+          parent_loop_id: codeDef.parent_loop_id ?? null,
+          ...(codeDef.enabled !== undefined ? { enabled: codeDef.enabled } : {}),
+        },
+      });
     }
 
     nodes.push({

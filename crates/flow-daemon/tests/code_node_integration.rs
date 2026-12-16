@@ -19,11 +19,15 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    AssetKind, AssetStore, Blake3Hash, CliProviderDetector, CodeLanguage, ContractError, EdgeKind,
-    FlowEdge, FlowGraph, FlowId, FlowNode, HarnessAdapter, HarnessDetection, HarnessOutcome,
-    HarnessRequest, NodeExecutionRequest, NodeExecutor, NodeId, NodeKind, NodePosition,
-    NodeRunStatus, OutputKind, PortId, RawLogChunk, RunEvent, RunEventSink, RunId, RunStatus,
-    StartRunResponse, WorkspacePaths, WorktreeDriver, default_ports_for_kind, ports,
+    AssetKind, AssetStore, Blake3Hash, CliProviderDetector, CodeLanguage, CodeNodeTestRunRequest,
+    CodeNodeTestRunResponse, ContractError, EdgeInteraction, EdgeKind, EntityVersionSummary,
+    FlowCodeBindingDef, FlowConfigFile, FlowEdge, FlowEndpointNodeDef, FlowGraph, FlowGraphUiMeta,
+    FlowId, FlowInputBindingDef, FlowInputMediaKind, FlowNode, FlowNodeUiMeta, FlowRoundDef,
+    FlowTurnDef, FlowValue, GitSnapshot, HarnessAdapter, HarnessDetection, HarnessOutcome,
+    HarnessRequest, ImportFlowResponse, NodeExecutionRequest, NodeExecutor, NodeId, NodeKind,
+    NodePosition, NodeRunStatus, OutputKind, PortId, RawLogChunk, RunDetailsResponse, RunEvent,
+    RunEventSink, RunId, RunStatus, StartRunResponse, StepId, WorkspacePaths, WorktreeDriver,
+    default_ports_for_kind, ports,
 };
 use flow_daemon::{CodeExecutor, DaemonConfig, RunningDaemon, start_daemon_with_detector};
 use flow_engine::{
@@ -953,5 +957,554 @@ async fn unreviewed_code_node_is_refused_before_spawning_process() -> TestResult
         "coordinator must never spawn unreviewed code node"
     );
     let _ = NodeRunStatus::Failed;
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_run_endpoint_parses_stdout_captures_stderr_and_enforces_timeout() -> TestResult {
+    if std::env::var_os("PROMETHEON_CODE_TEST_RUN_CHILD").is_none() {
+        let out = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "test_run_endpoint_parses_stdout_captures_stderr_and_enforces_timeout",
+                "--nocapture",
+            ])
+            .env("PROMETHEON_CODE_TEST_RUN_CHILD", "1")
+            .env("CODE_ROUTE_ALLOWED_ENV", "visible-secret-free-token")
+            .env("CODE_ROUTE_BLOCKED_ENV", "must-not-leak")
+            .output()?;
+        if !out.status.success() {
+            return Err(format!(
+                "child failed:\n{}\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            )
+            .into());
+        }
+        return Ok(());
+    }
+
+    let tmp = TempDir::new()?;
+    let data_dir = tmp.path().join("data");
+    let ws_root = tmp.path().join("workspace");
+    tokio::fs::create_dir_all(&ws_root).await?;
+
+    let daemon = start_daemon_with_detector(
+        DaemonConfig {
+            data_dir: data_dir.clone(),
+            port: 0,
+            max_concurrency: 2,
+            ..DaemonConfig::default()
+        },
+        Arc::new(EmptyDetector),
+    )
+    .await?;
+
+    #[cfg(unix)]
+    let stored_script = concat!(
+        "cat >/dev/null\n",
+        "echo 'stderr diagnostic line' >&2\n",
+        "printf '{\"status\":\"ok\",\"brief\":\"shell test passed\"}\\n'\n",
+    );
+    #[cfg(windows)]
+    let stored_script = concat!(
+        "echo stderr diagnostic line 1>&2\r\n",
+        "echo {\"status\":\"ok\",\"brief\":\"shell test passed\"}\r\n",
+    );
+
+    let mut code_node = make_code_node(
+        "code_test_1",
+        "Shell Test Node",
+        CodeLanguage::Shell,
+        stored_script,
+        OutputKind::Data,
+        false,
+        10,
+        vec!["CODE_ROUTE_ALLOWED_ENV"],
+        false,
+    );
+    code_node.ui_meta = Some(FlowNodeUiMeta {
+        turn_id: Some(StepId::from("turn_1")),
+        ..Default::default()
+    });
+    let step_id = StepId::from("turn_1");
+    let graph = FlowGraph {
+        id: FlowId::from("flow-code-test-run"),
+        name: "Code Test Run".to_owned(),
+        description: String::new(),
+        nodes: vec![
+            make_start_node("start"),
+            FlowNode {
+                id: NodeId::from("input_ws"),
+                label: "Workspace".to_owned(),
+                position: NodePosition { x: 100.0, y: 120.0 },
+                kind: NodeKind::Input {
+                    value: FlowValue::Workspace(GitSnapshot {
+                        repo_root: ws_root.clone(),
+                        commit_sha: String::new(),
+                        hidden_ref: String::new(),
+                        diff_asset: None,
+                    }),
+                },
+                inputs: vec![],
+                outputs: default_ports_for_kind(&NodeKind::Input {
+                    value: FlowValue::Workspace(GitSnapshot {
+                        repo_root: ws_root.clone(),
+                        commit_sha: String::new(),
+                        hidden_ref: String::new(),
+                        diff_asset: None,
+                    }),
+                })
+                .1,
+                ui_meta: Some(FlowNodeUiMeta {
+                    turn_id: Some(step_id.clone()),
+                    input_media_kind: Some(FlowInputMediaKind::Workspace),
+                    ..Default::default()
+                }),
+            },
+            code_node,
+        ],
+        edges: vec![make_edge(
+            "e1",
+            "start",
+            ports::START_OUT,
+            "code_test_1",
+            ports::HARNESS_IN_PROMPT,
+        )],
+        ui_meta: Some(FlowGraphUiMeta {
+            turns: vec![FlowTurnDef {
+                id: step_id.clone(),
+                order_index: 1,
+                title: "Step 1".to_owned(),
+                description: String::new(),
+                output_name: None,
+                output_kind: None,
+                conversation_turns: None,
+                gate: None,
+                requires: None,
+                app_tools: None,
+                optional: None,
+                parallel_fan_out: None,
+            }],
+            is_template: false,
+            template_badge: None,
+            rounds: Some(vec![FlowRoundDef {
+                id: "round_1".to_owned(),
+                order_index: 1,
+                short_label: "R1".to_owned(),
+                title: "Round 1".to_owned(),
+                turn_ids: vec![step_id],
+                auto_advance: true,
+            }]),
+            active_round_id: Some("round_1".to_owned()),
+            engine_class: Some("TurnRoundFlowEngine".to_owned()),
+            config_file_path: None,
+            talk_lines: None,
+            prerequisites: None,
+            sort_index: None,
+        }),
+    };
+
+    let (create_status, _created): (StatusCode, FlowGraph) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/flows",
+        Some(serde_json::to_value(&graph)?),
+    )
+    .await?;
+    assert_eq!(create_status, StatusCode::CREATED);
+
+    // 1. Empty-body fallback uses stored node and parses stdout + stderr (even when reviewed = false).
+    let (status_ok, res_ok): (StatusCode, CodeNodeTestRunResponse) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/flows/flow-code-test-run/nodes/code_test_1/test-run",
+        None,
+    )
+    .await?;
+    assert_eq!(status_ok, StatusCode::OK);
+    assert!(res_ok.ok, "unexpected failure: {:?}", res_ok.error);
+    assert_eq!(res_ok.exit_code, Some(0));
+    assert!(!res_ok.timed_out);
+    assert_eq!(res_ok.brief.as_deref(), Some("shell test passed"));
+    assert!(res_ok.stderr.contains("stderr diagnostic line"));
+    assert_eq!(
+        res_ok.parsed_output,
+        Some(FlowValue::Json(
+            json!({"status": "ok", "brief": "shell test passed"})
+        ))
+    );
+
+    // 2. Override payload tests env isolation, stdin inputs, and invalid-stdout error reporting.
+    #[cfg(unix)]
+    let env_and_stdin_script = concat!(
+        "stdin_data=$(cat)\n",
+        "echo 'warn on stderr' >&2\n",
+        "printf '{\"allowed\":\"%s\",\"blocked\":\"%s\",\"has_prompt\":%s}\\n' ",
+        "\"${CODE_ROUTE_ALLOWED_ENV:-}\" \"${CODE_ROUTE_BLOCKED_ENV:-}\" ",
+        "\"$(printf '%s' \"$stdin_data\" | grep -q 'hello sample' && echo true || echo false)\"\n",
+    );
+    #[cfg(windows)]
+    let env_and_stdin_script = concat!(
+        "echo warn on stderr 1>&2\r\n",
+        "echo {\"allowed\":\"%CODE_ROUTE_ALLOWED_ENV%\",\"blocked\":\"%CODE_ROUTE_BLOCKED_ENV%\",\"has_prompt\":true}\r\n",
+    );
+    let override_req = CodeNodeTestRunRequest {
+        workspace_root: ws_root.clone(),
+        language: CodeLanguage::Shell,
+        script: env_and_stdin_script.to_owned(),
+        output_kind: OutputKind::Data,
+        writes_code: false,
+        timeout_secs: 10,
+        env_names: vec!["CODE_ROUTE_ALLOWED_ENV".to_owned()],
+        inputs: BTreeMap::from([(
+            PortId::from(ports::HARNESS_IN_PROMPT),
+            FlowValue::Text("hello sample".to_owned()),
+        )]),
+    };
+    let (status_env, res_env): (StatusCode, CodeNodeTestRunResponse) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/flows/flow-code-test-run/nodes/code_test_1/test-run",
+        Some(serde_json::to_value(&override_req)?),
+    )
+    .await?;
+    assert_eq!(status_env, StatusCode::OK);
+    assert!(res_env.ok, "unexpected failure: {:?}", res_env.error);
+    assert!(res_env.stderr.contains("warn on stderr"));
+    assert_eq!(
+        res_env.parsed_output,
+        Some(FlowValue::Json(json!({
+            "allowed": "visible-secret-free-token",
+            "blocked": "",
+            "has_prompt": true
+        })))
+    );
+
+    // 3. Invalid stdout JSON reports validation/parse error while preserving stdout/stderr.
+    let bad_stdout_req = CodeNodeTestRunRequest {
+        workspace_root: ws_root.clone(),
+        language: CodeLanguage::Shell,
+        script: "echo 'not-json'\necho 'err-detail' >&2\n".to_owned(),
+        output_kind: OutputKind::Data,
+        writes_code: false,
+        timeout_secs: 10,
+        env_names: Vec::new(),
+        inputs: BTreeMap::new(),
+    };
+    let (status_bad, res_bad): (StatusCode, CodeNodeTestRunResponse) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/flows/flow-code-test-run/nodes/code_test_1/test-run",
+        Some(serde_json::to_value(&bad_stdout_req)?),
+    )
+    .await?;
+    assert_eq!(status_bad, StatusCode::OK);
+    assert!(!res_bad.ok);
+    assert_eq!(res_bad.exit_code, Some(0));
+    assert!(res_bad.stderr.contains("err-detail"));
+    assert!(
+        res_bad
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("invalid stdout")
+    );
+
+    // 4. Timeout enforcement kills sleeping child and sets timed_out = true.
+    #[cfg(unix)]
+    let sleep_script = "sleep 5\necho '{\"ok\":true}'\n";
+    #[cfg(windows)]
+    let sleep_script = "ping -n 6 127.0.0.1 >nul\r\necho {\"ok\":true}\r\n";
+    let timeout_req = CodeNodeTestRunRequest {
+        workspace_root: ws_root.clone(),
+        language: CodeLanguage::Shell,
+        script: sleep_script.to_owned(),
+        output_kind: OutputKind::Data,
+        writes_code: false,
+        timeout_secs: 1,
+        env_names: Vec::new(),
+        inputs: BTreeMap::new(),
+    };
+    let (status_to, res_to): (StatusCode, CodeNodeTestRunResponse) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/flows/flow-code-test-run/nodes/code_test_1/test-run",
+        Some(serde_json::to_value(&timeout_req)?),
+    )
+    .await?;
+    assert_eq!(status_to, StatusCode::OK);
+    assert!(!res_to.ok);
+    assert!(res_to.timed_out);
+    assert!(
+        res_to
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("timed out")
+    );
+
+    // HC8: No runtime scratch files leaked into FLOW_DATA_DIR.
+    assert!(!data_dir.join("runs").exists());
+    assert!(!data_dir.join("scratch").exists());
+    assert!(!ws_root.join(".prometheon").exists());
+
+    daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn review_code_endpoint_unquarantines_imported_flow_and_records_history() -> TestResult {
+    let tmp = TempDir::new()?;
+    let data_dir = tmp.path().join("data");
+    let ws_root = tmp.path().join("workspace");
+    tokio::fs::create_dir_all(&ws_root).await?;
+    let marker = tmp.path().join("executed_marker.txt");
+
+    let daemon = start_daemon_with_detector(
+        DaemonConfig {
+            data_dir: data_dir.clone(),
+            port: 0,
+            max_concurrency: 2,
+            ..DaemonConfig::default()
+        },
+        Arc::new(EmptyDetector),
+    )
+    .await?;
+
+    let marker_str = marker.to_string_lossy();
+    #[cfg(unix)]
+    let script = format!("printf 'ran' > '{marker_str}'\nprintf '{{\"reviewed_exec\":true}}\\n'\n");
+    #[cfg(windows)]
+    let script = format!("echo ran>\"{marker_str}\"\r\necho {{\"reviewed_exec\":true}}\r\n");
+
+    let step_id = StepId::from("turn_1");
+    let import_config = FlowConfigFile {
+        schema_version: 1,
+        flow_id: FlowId::from("imported-code-flow"),
+        name: "Imported Code Flow".to_owned(),
+        description: "Quarantines code node until reviewed".to_owned(),
+        is_template: false,
+        template_badge: None,
+        engine_class: "TurnRoundFlowEngine".to_owned(),
+        start_node: FlowEndpointNodeDef {
+            node_id: NodeId::from("start"),
+            label: "Start".to_owned(),
+            position: NodePosition { x: 40.0, y: 120.0 },
+        },
+        end_node: FlowEndpointNodeDef {
+            node_id: NodeId::from("end"),
+            label: "End".to_owned(),
+            position: NodePosition { x: 520.0, y: 120.0 },
+        },
+        rounds: vec![FlowRoundDef {
+            id: "round_1".to_owned(),
+            order_index: 1,
+            short_label: "R1".to_owned(),
+            title: "Round 1".to_owned(),
+            turn_ids: vec![step_id.clone()],
+            auto_advance: true,
+        }],
+        turns: vec![FlowTurnDef {
+            id: step_id.clone(),
+            order_index: 1,
+            title: "Step 1".to_owned(),
+            description: String::new(),
+            output_name: None,
+            output_kind: Some(OutputKind::Data),
+            conversation_turns: None,
+            gate: None,
+            requires: None,
+            app_tools: None,
+            optional: None,
+            parallel_fan_out: None,
+        }],
+        inputs: vec![FlowInputBindingDef {
+            node_id: NodeId::from("input_ws"),
+            label: "Workspace".to_owned(),
+            media_kind: FlowInputMediaKind::Workspace,
+            value: FlowValue::Workspace(GitSnapshot {
+                repo_root: ws_root.clone(),
+                commit_sha: String::new(),
+                hidden_ref: String::new(),
+                diff_asset: None,
+            }),
+            turn_id: Some(step_id.clone()),
+            position: NodePosition { x: 140.0, y: 120.0 },
+        }],
+        agents: Vec::new(),
+        loops: Vec::new(),
+        routers: None,
+        code_nodes: Some(vec![FlowCodeBindingDef {
+            node_id: NodeId::from("code_1"),
+            label: "Imported Script".to_owned(),
+            language: CodeLanguage::Shell,
+            script,
+            output_kind: OutputKind::Data,
+            writes_code: false,
+            timeout_secs: 10,
+            env_names: Vec::new(),
+            reviewed: true,
+            turn_id: Some(step_id),
+            round_id: Some("round_1".to_owned()),
+            parent_loop_id: None,
+            position: NodePosition { x: 280.0, y: 120.0 },
+            enabled: Some(true),
+        }]),
+        connections: vec![flow_contracts::FlowConnectionDef {
+            id: "e1".to_owned(),
+            from_node: NodeId::from("start"),
+            from_port: PortId::from(ports::START_OUT),
+            to_node: NodeId::from("code_1"),
+            to_port: PortId::from(ports::HARNESS_IN_PROMPT),
+            kind: EdgeKind::Forward,
+            interaction: EdgeInteraction::OutputHandoff,
+            when: None,
+            is_default: None,
+            fan_out: None,
+            handoff_mode: None,
+        }],
+        talk_lines: None,
+        prerequisites: None,
+        settings: None,
+        sort_index: None,
+    };
+
+    // 1. Import flow: code_1 must be quarantined to reviewed = false.
+    let (imp_status, imp_res): (StatusCode, ImportFlowResponse) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/flows/import?include_quarantine=true",
+        Some(serde_json::to_value(&import_config)?),
+    )
+    .await?;
+    assert_eq!(imp_status, StatusCode::CREATED);
+    assert_eq!(
+        imp_res.quarantine.unreviewed_code_node_ids,
+        vec![NodeId::from("code_1")]
+    );
+    let imported_node = imp_res
+        .flow
+        .nodes
+        .iter()
+        .find(|n| n.id == NodeId::from("code_1"))
+        .ok_or("missing code_1")?;
+    assert!(matches!(
+        imported_node.kind,
+        NodeKind::Code {
+            reviewed: false,
+            ..
+        }
+    ));
+
+    // 2. Running before review-code must fail without executing the script.
+    let (run1_status, run1_start): (StatusCode, StartRunResponse) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/flows/imported-code-flow/runs",
+        Some(json!({ "workspace_root": ws_root })),
+    )
+    .await?;
+    assert_eq!(run1_status, StatusCode::ACCEPTED);
+    let mut run1_final = None;
+    for _ in 0..80 {
+        let (_, details): (StatusCode, RunDetailsResponse) = send_json(
+            &daemon,
+            Method::GET,
+            &format!("/api/runs/{}", run1_start.run_id),
+            None,
+        )
+        .await?;
+        if matches!(
+            details.summary.status,
+            RunStatus::Failed | RunStatus::Succeeded | RunStatus::Cancelled
+        ) {
+            run1_final = Some(details);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let run1_final = run1_final.ok_or("run1 did not reach terminal state")?;
+    assert_eq!(run1_final.summary.status, RunStatus::Failed);
+    assert!(
+        !marker.exists(),
+        "quarantined code node must not execute before review-code"
+    );
+
+    // 3. Call POST /api/flows/{id}/nodes/{node_id}/review-code.
+    let (rev_status, reviewed_graph): (StatusCode, FlowGraph) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/flows/imported-code-flow/nodes/code_1/review-code",
+        None,
+    )
+    .await?;
+    assert_eq!(rev_status, StatusCode::OK);
+    let reviewed_node = reviewed_graph
+        .nodes
+        .iter()
+        .find(|n| n.id == NodeId::from("code_1"))
+        .ok_or("missing reviewed code_1")?;
+    assert!(matches!(
+        reviewed_node.kind,
+        NodeKind::Code { reviewed: true, .. }
+    ));
+
+    // Verify flow JSON on disk and definition_history revisions updated (rev 1 -> rev 2).
+    let disk_json: FlowConfigFile = serde_json::from_str(
+        &tokio::fs::read_to_string(data_dir.join("flows/imported-code-flow.json")).await?,
+    )?;
+    assert_eq!(
+        disk_json
+            .code_nodes
+            .as_ref()
+            .and_then(|c| c.first())
+            .map(|c| c.reviewed),
+        Some(true)
+    );
+    let (ver_status, versions): (StatusCode, Vec<EntityVersionSummary>) = send_json(
+        &daemon,
+        Method::GET,
+        "/api/flows/imported-code-flow/versions",
+        None,
+    )
+    .await?;
+    assert_eq!(ver_status, StatusCode::OK);
+    assert_eq!(versions.len(), 2);
+    assert_eq!(versions[0].revision, 2);
+    assert_eq!(versions[1].revision, 1);
+
+    // 4. Running after review-code succeeds and executes the script.
+    let (run2_status, run2_start): (StatusCode, StartRunResponse) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/flows/imported-code-flow/runs",
+        Some(json!({ "workspace_root": ws_root })),
+    )
+    .await?;
+    assert_eq!(run2_status, StatusCode::ACCEPTED);
+    let mut run2_final = None;
+    for _ in 0..80 {
+        let (_, details): (StatusCode, RunDetailsResponse) = send_json(
+            &daemon,
+            Method::GET,
+            &format!("/api/runs/{}", run2_start.run_id),
+            None,
+        )
+        .await?;
+        if matches!(
+            details.summary.status,
+            RunStatus::Failed | RunStatus::Succeeded | RunStatus::Cancelled
+        ) {
+            run2_final = Some(details);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let run2_final = run2_final.ok_or("run2 did not reach terminal state")?;
+    assert_eq!(run2_final.summary.status, RunStatus::Succeeded);
+    assert!(marker.exists(), "reviewed code node must execute");
+
+    daemon.shutdown().await;
     Ok(())
 }
