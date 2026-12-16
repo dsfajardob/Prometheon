@@ -38,10 +38,12 @@ const MIGRATION_0009_BUILDER: &str = include_str!("../migrations/0009_builder.sq
 const MIGRATION_EPC003_PROJECT_SETTINGS: &str =
     include_str!("../migrations/epc003_project_settings.sql");
 const MIGRATION_EPC003_FOLDER_LINKS: &str = include_str!("../migrations/epc003_folder_links.sql");
+const MIGRATION_EPC003_SPEC_DOCUMENTS: &str =
+    include_str!("../migrations/epc003_spec_documents.sql");
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 7;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 8;
 
 /// Returns the current wall-clock timestamp in Unix epoch milliseconds.
 #[must_use]
@@ -969,14 +971,9 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
         .await?;
     sqlx::raw_sql(MIGRATION_0009_BUILDER).execute(pool).await?;
 
-    apply_additive_table_migration(pool, "workspace_project", MIGRATION_EPC003_PROJECT_SETTINGS)
-        .await?;
-    apply_additive_table_migration(
-        pool,
-        "project_linked_folders",
-        MIGRATION_EPC003_FOLDER_LINKS,
-    )
-    .await?;
+    apply_additive_migration(pool, MIGRATION_EPC003_PROJECT_SETTINGS).await?;
+    apply_additive_migration(pool, MIGRATION_EPC003_FOLDER_LINKS).await?;
+    apply_additive_migration(pool, MIGRATION_EPC003_SPEC_DOCUMENTS).await?;
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {WORKSPACE_SCHEMA_VERSION}"
@@ -987,29 +984,26 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     Ok(())
 }
 
-async fn apply_additive_table_migration(
+async fn apply_additive_migration(
     pool: &SqlitePool,
-    table: &str,
     migration_sql: &'static str,
 ) -> Result<(), DaemonError> {
-    let cols: HashSet<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT name FROM pragma_table_info('{table}')"
-    )))
-    .fetch_all(pool)
-    .await?
-    .into_iter()
-    .collect();
     for stmt in migration_sql
         .split(';')
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        if let Some(col_name) = stmt
-            .split("ADD COLUMN ")
-            .nth(1)
-            .and_then(|rest| rest.split_whitespace().next())
+        if let Some((before_add, after_add)) = stmt.split_once("ADD COLUMN ")
+            && let Some(table_name) = before_add.split_whitespace().last()
+            && let Some(col_name) = after_add.split_whitespace().next()
         {
-            if !cols.contains(col_name) {
+            let present: Option<i64> =
+                sqlx::query_scalar("SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2")
+                    .bind(table_name)
+                    .bind(col_name)
+                    .fetch_optional(pool)
+                    .await?;
+            if present.is_none() {
                 sqlx::query(stmt).execute(pool).await?;
             }
         } else {
@@ -1652,6 +1646,22 @@ mod tests {
             .fetch_one(ws_db.pool())
             .await?;
         assert_eq!(count, 1);
+
+        let docs_col: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM pragma_table_info('project_spec_versions') WHERE name = 'documents_json'",
+        )
+        .fetch_optional(ws_db.pool())
+        .await?;
+        assert_eq!(docs_col, Some(1));
+
+        for col in ["spec_id", "spec_version"] {
+            let present: Option<i64> =
+                sqlx::query_scalar("SELECT 1 FROM pragma_table_info('sessions') WHERE name = ?1")
+                    .bind(col)
+                    .fetch_optional(ws_db.pool())
+                    .await?;
+            assert_eq!(present, Some(1), "missing sessions.{col}");
+        }
 
         Ok(())
     }
