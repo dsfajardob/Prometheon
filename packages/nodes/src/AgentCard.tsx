@@ -1,11 +1,13 @@
 import { useState } from 'react';
-import type { ChangeEvent, ReactElement } from 'react';
+import type { ReactElement } from 'react';
 import { getOutputContractKind } from '@prometheon/contracts';
 import type {
   AgentProfile,
   AgentRuntimeConfig,
   EffortId,
+  FieldProvenance,
   HarnessOverview,
+  OverrideLayer,
   PlanQuotaWindow,
 } from '@prometheon/contracts';
 import {
@@ -19,19 +21,14 @@ import {
 import { Copy, FlaskConical, Pencil, Terminal, Trash2, TriangleAlert } from 'lucide-react';
 import {
   findHarnessOverview,
-  formatEffortLabel,
   getAgentCategoryMeta,
   getAgentIconColorMeta,
-  getAvailableEffortsForProvider,
-  getCatalogModelsForProvider,
   getOutputKindBadgeStyle,
-  getSupportedEffortsForModel,
   isAgentCliMissing,
-  matchSupportedEffort,
-  parseEffortId,
   resolveProviderDisplayName,
 } from './agentHelpers';
 import { joinClassNames } from './classNames';
+import { ModelControl } from './ModelControl';
 
 export interface AgentCardProps {
   readonly agent: AgentProfile;
@@ -59,11 +56,11 @@ export interface AgentCardProps {
   readonly className?: string | undefined;
   readonly testId?: string | undefined;
   readonly avatarUrl?: string | null | undefined;
+  readonly boundLayer?: OverrideLayer | undefined;
+  readonly modelProvenance?: FieldProvenance | undefined;
+  readonly effortProvenance?: FieldProvenance | undefined;
+  readonly onResetModelOverride?: (() => void) | undefined;
 }
-
-/** Quiet field recipe shared by the inline model & effort selects. */
-const QUIET_SELECT_CLASS =
-  'h-8 min-w-0 rounded-md border border-input bg-field px-2.5 text-xs text-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25 disabled:cursor-default disabled:opacity-70';
 
 /** Borderless pill: the helper styles carry a border color we deliberately drop. */
 const QUIET_PILL_CLASS =
@@ -177,6 +174,10 @@ export function AgentCard(props: AgentCardProps): ReactElement {
     className,
     testId,
     avatarUrl,
+    boundLayer = 'agent',
+    modelProvenance,
+    effortProvenance,
+    onResetModelOverride,
   } = props;
 
   const [failedAvatarSrc, setFailedAvatarSrc] = useState<string | null>(null);
@@ -229,37 +230,6 @@ export function AgentCard(props: AgentCardProps): ReactElement {
     !compact && agent.runtime.runtime_kind === 'cli_harness'
       ? agent.runtime
       : null;
-  const catalogModels =
-    cliRuntime !== null
-      ? getCatalogModelsForProvider(harnesses, cliRuntime.provider)
-      : [];
-  const currentModelInCatalog =
-    cliRuntime !== null &&
-    catalogModels.some((item) => item.id === cliRuntime.model);
-  const supportedEfforts =
-    cliRuntime !== null
-      ? getSupportedEffortsForModel(
-          harnesses,
-          cliRuntime.provider,
-          cliRuntime.model,
-        )
-      : null;
-  const effortDisabled =
-    supportedEfforts !== null && supportedEfforts.length === 0;
-  const availableEfforts: readonly EffortId[] =
-    supportedEfforts !== null
-      ? supportedEfforts
-      : cliRuntime !== null
-        ? getAvailableEffortsForProvider(
-            harnesses,
-            cliRuntime.provider,
-            cliRuntime.effort,
-          )
-        : [];
-  const selectedEffortValue: EffortId | null =
-    cliRuntime !== null && !effortDisabled
-      ? matchSupportedEffort(availableEfforts, cliRuntime.effort)
-      : null;
 
   // The model & effort selects already show model and effort, so the meta line
   // only names the harness when they are visible.
@@ -267,38 +237,6 @@ export function AgentCard(props: AgentCardProps): ReactElement {
     cliRuntime !== null
       ? resolveProviderDisplayName(harnesses, cliRuntime.provider)
       : formatRuntimePill(agent.runtime, harnesses);
-
-  function handleQuickModelSelect(
-    event: ChangeEvent<HTMLSelectElement>,
-  ): void {
-    if (cliRuntime === null || onQuickModelChange === undefined) {
-      return;
-    }
-    const nextModel = event.currentTarget.value;
-    const nextSupported = getSupportedEffortsForModel(
-      harnesses,
-      cliRuntime.provider,
-      nextModel,
-    );
-    let nextEffort: EffortId | null = cliRuntime.effort ?? null;
-    if (nextSupported !== null) {
-      nextEffort =
-        nextSupported.length === 0
-          ? null
-          : matchSupportedEffort(nextSupported, nextEffort);
-    }
-    onQuickModelChange(agent, nextModel, nextEffort);
-  }
-
-  function handleQuickEffortSelect(
-    event: ChangeEvent<HTMLSelectElement>,
-  ): void {
-    if (cliRuntime === null || onQuickModelChange === undefined) {
-      return;
-    }
-    const nextEffort = parseEffortId(event.currentTarget.value);
-    onQuickModelChange(agent, cliRuntime.model, nextEffort);
-  }
 
   const avatarFile = uiMeta?.avatar_file?.trim() ?? '';
   const resolvedAvatarUrl =
@@ -489,46 +427,25 @@ export function AgentCard(props: AgentCardProps): ReactElement {
 
   const selectsElement: ReactElement | null =
     cliRuntime !== null ? (
-      <div
-        className={joinClassNames(
-          'flex items-center gap-2',
-          isListLayout ? 'w-full lg:w-72' : '',
-        )}
-      >
-        <select
-          data-testid={`agent-card-model-select-${agent.id}`}
-          aria-label={`Model for ${agent.name}`}
-          value={cliRuntime.model}
-          disabled={onQuickModelChange === undefined}
-          onChange={handleQuickModelSelect}
-          className={joinClassNames(QUIET_SELECT_CLASS, 'flex-1')}
-        >
-          {catalogModels.map((model) => (
-            <option key={model.id} value={model.id}>
-              {model.label}
-            </option>
-          ))}
-          {!currentModelInCatalog && cliRuntime.model.trim().length > 0 ? (
-            <option value={cliRuntime.model}>{cliRuntime.model}</option>
-          ) : null}
-        </select>
-
-        <select
-          data-testid={`agent-card-effort-select-${agent.id}`}
-          aria-label={`Effort for ${agent.name}`}
-          value={selectedEffortValue ?? ''}
-          disabled={onQuickModelChange === undefined || effortDisabled}
-          onChange={handleQuickEffortSelect}
-          className={joinClassNames(QUIET_SELECT_CLASS, 'w-24 shrink-0')}
-        >
-          <option value="">Default</option>
-          {availableEfforts.map((level) => (
-            <option key={level} value={level}>
-              {formatEffortLabel(level)}
-            </option>
-          ))}
-        </select>
-      </div>
+      <ModelControl
+        boundLayer={boundLayer}
+        provider={cliRuntime.provider}
+        model={cliRuntime.model}
+        effort={cliRuntime.effort ?? null}
+        modelProvenance={modelProvenance}
+        effortProvenance={effortProvenance}
+        harnesses={harnesses}
+        disabled={onQuickModelChange === undefined}
+        agentLabel={agent.name}
+        modelTestId={`agent-card-model-select-${agent.id}`}
+        effortTestId={`agent-card-effort-select-${agent.id}`}
+        resetTestId={`agent-card-model-reset-${agent.id}`}
+        onChange={(next): void => {
+          onQuickModelChange?.(agent, next.model ?? '', next.effort);
+        }}
+        onReset={onResetModelOverride}
+        className={isListLayout ? 'w-full lg:w-72' : undefined}
+      />
     ) : null;
 
   return (

@@ -7,6 +7,7 @@ import {
 } from '@prometheon/contracts';
 import type {
   AgentOverride,
+  FieldProvenance,
   FlowGateRole,
   FlowNode,
   FlowNodeUiMeta,
@@ -21,11 +22,12 @@ import type {
   NodeRuntimeState,
   PortSchema,
 } from '@prometheon/contracts';
-import { FIELD_CLASS, NodeStatusBadge } from '@prometheon/ui';
+import { Badge, FIELD_CLASS, NodeStatusBadge } from '@prometheon/ui';
 import { Handle, Position } from '@xyflow/react';
 import { ArrowLeftRight, Play, Terminal, User } from 'lucide-react';
 import { getOutputKindBadgeStyle } from './agentHelpers';
 import { joinClassNames } from './classNames';
+import { ModelControl } from './ModelControl';
 import { NodeCardShell } from './NodeCardShell';
 
 const AGENT_ACCENT_CLASS: string =
@@ -103,6 +105,23 @@ function applyStepTaskOverride(
     (entry) => entry !== undefined && entry !== null,
   );
   return hasAny ? next : null;
+}
+
+function compactOverridePatch(next: AgentOverride): AgentOverride | null {
+  return Object.values(next).some((entry) => entry !== undefined && entry !== null) ? next : null;
+}
+
+function getFlowNodeModelOverride(node: FlowNode): {
+  readonly model: string | null;
+  readonly effort: string | null;
+  readonly summary: string | null;
+} {
+  const agentOverride = 'Agent' in node.kind ? (node.kind.Agent.overrides ?? null) : null;
+  const uiOverride = node.ui_meta?.override_patch ?? null;
+  const model = agentOverride?.model?.trim() || uiOverride?.model?.trim() || null;
+  const effort = agentOverride?.effort?.trim() || uiOverride?.effort?.trim() || null;
+  const parts = [model, effort].filter((entry): entry is string => entry !== null);
+  return { model, effort, summary: parts.length > 0 ? parts.join(' · ') : null };
 }
 
 interface GateVariantCardProps {
@@ -402,6 +421,7 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
   const turnId = node.ui_meta?.turn_id?.trim() ?? '';
   const outputStyle = getOutputKindBadgeStyle(described.outputKind);
   const gateRole = node.ui_meta?.gate_role ?? null;
+  const modelOverrideSummary = getFlowNodeModelOverride(node).summary;
 
   if (gateRole !== null) {
     return (
@@ -464,6 +484,19 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
           </p>
         ) : null}
 
+        {modelOverrideSummary !== null ? (
+          <div className="pt-0.5">
+            <Badge
+              tone="accent"
+              testId={`agent-node-override-badge-${node.id}`}
+              title={`Flow node override: ${modelOverrideSummary}`}
+              className="max-w-full truncate px-1.5 py-0 text-[10px]"
+            >
+              {`Flow node · ${modelOverrideSummary}`}
+            </Badge>
+          </div>
+        ) : null}
+
         <div className="sr-only">
           <span data-testid="agent-node-output-kind">
             {`Output: ${outputStyle.label}`}
@@ -479,7 +512,7 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
 }
 
 function AgentNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
-  const { node, onChange } = props;
+  const { node, onChange, rosterAgents } = props;
   const flowSteps = useContext(FlowStepsContext);
   const activeOutputGlobs =
     'Agent' in node.kind
@@ -542,6 +575,23 @@ function AgentNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
   }
 
   const agentPayload = node.kind.Agent;
+  const matchedRosterAgent =
+    agentPayload.agent_id != null
+      ? rosterAgents?.find((entry) => entry.id === agentPayload.agent_id)
+      : undefined;
+  const cliBase =
+    matchedRosterAgent?.runtime.runtime_kind === 'cli_harness'
+      ? matchedRosterAgent.runtime
+      : null;
+  const flowModelOverride = getFlowNodeModelOverride(node);
+  const flowModelProvenance: FieldProvenance = {
+    layer: flowModelOverride.model !== null ? 'flow_node' : 'agent',
+    supported: true,
+  };
+  const flowEffortProvenance: FieldProvenance = {
+    layer: flowModelOverride.effort !== null ? 'flow_node' : 'agent',
+    supported: true,
+  };
   const currentTurnId: string = node.ui_meta?.turn_id ?? '';
   const hasCurrentTurnInSteps =
     currentTurnId.length === 0 ||
@@ -716,6 +766,39 @@ function AgentNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
           }
         </p>
       </div>
+
+      {cliBase !== null || flowModelOverride.summary !== null ? (
+        <div className="space-y-1">
+          <p className={EDITOR_LABEL_CLASS}>Model &amp; effort</p>
+          <ModelControl
+            boundLayer="flow_node"
+            provider={agentPayload.overrides?.provider ?? cliBase?.provider ?? 'claude'}
+            model={flowModelOverride.model ?? cliBase?.model ?? null}
+            effort={flowModelOverride.effort ?? cliBase?.effort ?? null}
+            modelProvenance={flowModelProvenance}
+            effortProvenance={flowEffortProvenance}
+            harnesses={[]}
+            agentLabel={node.label}
+            modelTestId={`agent-node-model-select-${node.id}`}
+            effortTestId={`agent-node-effort-select-${node.id}`}
+            resetTestId={`agent-node-model-reset-${node.id}`}
+            onChange={(next): void => {
+              emitAgentUpdate({
+                overrides: compactOverridePatch({ ...(agentPayload.overrides ?? {}), model: next.model, effort: next.effort }),
+              });
+            }}
+            onReset={(): void => {
+              const uiPatch = node.ui_meta?.override_patch ?? null;
+              emitAgentUpdate({
+                overrides: compactOverridePatch({ ...(agentPayload.overrides ?? {}), model: null, effort: null }),
+                ...(node.ui_meta !== undefined && node.ui_meta !== null && uiPatch !== null
+                  ? { ui_meta: { ...node.ui_meta, override_patch: compactOverridePatch({ ...uiPatch, model: null, effort: null }) } }
+                  : {}),
+              });
+            }}
+          />
+        </div>
+      ) : null}
 
       <div className="space-y-1">
         <label htmlFor={`harness-globs-${node.id}`} className={EDITOR_LABEL_CLASS}>
