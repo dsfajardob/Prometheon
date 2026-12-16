@@ -444,6 +444,7 @@ export type BuilderProposedPermission = {
 	target_name: string,
 	permission: BuilderPermissionKind,
 	description: string,
+	approved?: boolean | null,
 };
 
 export type BuilderSaveConflict = {

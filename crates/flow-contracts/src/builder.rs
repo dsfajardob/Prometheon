@@ -191,6 +191,8 @@ pub struct BuilderProposedPermission {
     pub target_name: String,
     pub permission: BuilderPermissionKind,
     pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

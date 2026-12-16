@@ -11,6 +11,7 @@
 pub mod agent_binding;
 pub mod agent_profile_rules;
 pub mod agent_score;
+pub mod builder_draft;
 pub mod coordinator;
 pub mod custom_program;
 pub mod disabled_effects;
@@ -35,6 +36,13 @@ pub use agent_binding::{
 pub use agent_score::{
     AgentRunSample, MIN_RUNS_FOR_STATS, agent_level_scale_tiers, compute_agent_level,
     compute_agent_performance_record, compute_tightest_plan_health,
+};
+pub use builder_draft::{
+    BuilderAtomicSavePlan, BuilderDraftError, BuilderDraftPatch, BuilderPreviewContext,
+    BuilderSavedAgentPayload, BuilderSavedFlowPayload, BuilderValidationContext,
+    ExistingTargetMeta, apply_draft_patches, apply_snapshot_patches, build_atomic_save_plan,
+    compute_draft_preview, draft_agent_to_provisional_profile, revert_before_message,
+    undo_draft_to_step, validate_builder_draft,
 };
 pub use coordinator::{
     CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, NoopEventSink,
