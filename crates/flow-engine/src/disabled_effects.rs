@@ -1,0 +1,441 @@
+//! Pure graph impact predictor for disabled flow nodes (HC7, zero I/O).
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use flow_contracts::{
+    DisabledImpactSeverity as Sev, DisabledNodeEffect, EdgeInteraction, EdgeKind, FlowGraph,
+    FlowNode, FlowTurnDef, NodeId, NodeKind, StepId,
+};
+
+use crate::validator::validate_flow;
+
+fn is_disabled(node: &FlowNode) -> bool {
+    let ui = node.ui_meta.as_ref();
+    ui.and_then(|m| m.enabled) == Some(false)
+        || ui
+            .and_then(|m| m.override_patch.as_ref())
+            .and_then(|o| o.enabled)
+            == Some(false)
+        || match &node.kind {
+            NodeKind::Agent {
+                overrides: Some(ov),
+                ..
+            } => ov.enabled == Some(false),
+            NodeKind::Agent {
+                overrides: None, ..
+            }
+            | NodeKind::Start {}
+            | NodeKind::End {}
+            | NodeKind::Input { .. }
+            | NodeKind::Harness { .. }
+            | NodeKind::LoopController { .. } => false,
+        }
+}
+
+fn turn_id(node: &FlowNode) -> Option<&StepId> {
+    node.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref())
+}
+
+fn agent_count(graph: &FlowGraph) -> usize {
+    graph
+        .nodes
+        .iter()
+        .filter(|n| matches!(n.kind, NodeKind::Agent { .. }))
+        .count()
+}
+
+fn affected_downstream(graph: &FlowGraph, start_id: &NodeId) -> Vec<NodeId> {
+    let ends: BTreeSet<&NodeId> = graph
+        .nodes
+        .iter()
+        .filter(|n| matches!(n.kind, NodeKind::End {}))
+        .map(|n| &n.id)
+        .collect();
+    let (mut visited, mut out, mut q) = (
+        BTreeSet::from([start_id.clone()]),
+        BTreeSet::new(),
+        VecDeque::from([start_id.clone()]),
+    );
+    while let Some(cur) = q.pop_front() {
+        for e in &graph.edges {
+            if e.source_node != cur {
+                continue;
+            }
+            let keep = match e.interaction.unwrap_or_default() {
+                EdgeInteraction::OutputHandoff | EdgeInteraction::Conversation => true,
+                EdgeInteraction::NextRound => false,
+            };
+            if keep && visited.insert(e.target_node.clone()) {
+                if !ends.contains(&e.target_node) {
+                    out.insert(e.target_node.clone());
+                }
+                q.push_back(e.target_node.clone());
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
+fn reduce_graph(graph: &FlowGraph, disabled: &BTreeSet<NodeId>) -> FlowGraph {
+    let mut reduced = graph.clone();
+    reduced.nodes.retain(|n| !disabled.contains(&n.id));
+    for n in &mut reduced.nodes {
+        if matches!(n.kind, NodeKind::LoopController { .. })
+            && let Some(ms) = n.ui_meta.as_mut().and_then(|m| m.loop_member_ids.as_mut())
+        {
+            ms.retain(|id| !disabled.contains(id));
+        }
+    }
+    reduced
+        .edges
+        .retain(|e| !disabled.contains(&e.source_node) && !disabled.contains(&e.target_node));
+    reduced
+}
+
+fn turn_agent_counts(graph: &FlowGraph) -> BTreeMap<&StepId, usize> {
+    let mut counts = BTreeMap::new();
+    for node in &graph.nodes {
+        if matches!(node.kind, NodeKind::Agent { .. })
+            && let Some(tid) = turn_id(node)
+        {
+            *counts.entry(tid).or_insert(0) += 1;
+        }
+    }
+    counts
+}
+
+fn check_ports_and_loops(
+    graph: &FlowGraph,
+    reduced: &FlowGraph,
+    disabled: &BTreeSet<NodeId>,
+    node: &FlowNode,
+    errors: &mut Vec<String>,
+) {
+    let red_nodes: BTreeMap<&NodeId, &FlowNode> =
+        reduced.nodes.iter().map(|n| (&n.id, n)).collect();
+    for e in &graph.edges {
+        if e.source_node == node.id
+            && e.kind == EdgeKind::Forward
+            && e.interaction.unwrap_or_default() == EdgeInteraction::OutputHandoff
+            && !disabled.contains(&e.target_node)
+            && let Some(target) = red_nodes.get(&e.target_node)
+            && target
+                .inputs
+                .iter()
+                .any(|p| p.id == e.target_port && p.required)
+            && !reduced
+                .edges
+                .iter()
+                .any(|re| re.target_node == e.target_node && re.target_port == e.target_port)
+        {
+            errors.push(format!(
+                "Downstream '{}' required port '{}' has no remaining incoming edges",
+                e.target_node, e.target_port
+            ));
+        }
+    }
+
+    let node_parent = node
+        .ui_meta
+        .as_ref()
+        .and_then(|m| m.parent_loop_id.as_ref());
+    for lc in reduced
+        .nodes
+        .iter()
+        .filter(|n| matches!(n.kind, NodeKind::LoopController { .. }))
+    {
+        let rem_explicit = lc
+            .ui_meta
+            .as_ref()
+            .and_then(|m| m.loop_member_ids.as_ref())
+            .map_or(0, Vec::len);
+        let rem_parent = reduced
+            .nodes
+            .iter()
+            .filter(|n| n.ui_meta.as_ref().and_then(|m| m.parent_loop_id.as_ref()) == Some(&lc.id))
+            .count();
+        if rem_explicit > 0 || rem_parent > 0 {
+            continue;
+        }
+        let orig_member = graph
+            .nodes
+            .iter()
+            .find(|n| n.id == lc.id)
+            .and_then(|o| o.ui_meta.as_ref())
+            .and_then(|m| m.loop_member_ids.as_ref())
+            .is_some_and(|ms| ms.contains(&node.id));
+        if orig_member || node_parent == Some(&lc.id) {
+            errors.push(format!("Loop '{}' has no remaining member nodes", lc.id));
+        }
+    }
+}
+
+fn broken(
+    node_id: &NodeId,
+    msg: String,
+    downstream: Vec<NodeId>,
+    errors: Vec<String>,
+) -> DisabledNodeEffect {
+    DisabledNodeEffect {
+        node_id: node_id.clone(),
+        severity: Sev::BreaksFlow,
+        summary: msg,
+        affected_downstream: downstream,
+        validation_errors: errors,
+    }
+}
+
+/// Predicts the structural and downstream impact of disabling each node in `disabled_node_ids`
+/// (in deterministic [`NodeId`] order) combined with any nodes already disabled in `graph`.
+#[must_use]
+pub fn predict_disabled_node_effects(
+    graph: &FlowGraph,
+    disabled_node_ids: &BTreeSet<NodeId>,
+) -> Vec<DisabledNodeEffect> {
+    let mut disabled: BTreeSet<NodeId> = graph
+        .nodes
+        .iter()
+        .filter(|n| is_disabled(n))
+        .map(|n| n.id.clone())
+        .collect();
+    disabled.extend(disabled_node_ids.iter().cloned());
+
+    let reduced = reduce_graph(graph, &disabled);
+    let (orig_agents, rem_agents) = (agent_count(graph), agent_count(&reduced));
+    let (orig_turns, rem_turns) = (turn_agent_counts(graph), turn_agent_counts(&reduced));
+    let turns: &[FlowTurnDef] = graph.ui_meta.as_ref().map_or(&[], |m| m.turns.as_slice());
+
+    let orig_errors = validate_flow(graph).err().unwrap_or_default();
+    let new_errors: Vec<String> = validate_flow(&reduced)
+        .err()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|e| !orig_errors.contains(e))
+        .map(|e| format!("{e:?}"))
+        .collect();
+
+    disabled_node_ids
+        .iter()
+        .map(|node_id| {
+            let Some(node) = graph.nodes.iter().find(|n| n.id == *node_id) else {
+                let msg = format!("Node '{node_id}' does not exist in flow graph");
+                return broken(node_id, msg.clone(), Vec::new(), vec![msg]);
+            };
+            if matches!(node.kind, NodeKind::Start {} | NodeKind::End {}) {
+                let msg = "Start and End anchor nodes cannot be disabled".to_owned();
+                return broken(node_id, msg.clone(), Vec::new(), vec![msg]);
+            }
+
+            let downstream = affected_downstream(graph, node_id);
+            let mut errors = Vec::new();
+            if orig_agents > 0 && rem_agents == 0 && matches!(node.kind, NodeKind::Agent { .. }) {
+                errors.push("Disabling leaves zero executable agent nodes in the flow".to_owned());
+            }
+            if matches!(node.kind, NodeKind::Agent { .. })
+                && let Some(tid) = turn_id(node)
+                && turns.iter().any(|t| {
+                    t.id == *tid
+                        && (t.output_name.is_some() || t.gate.is_some())
+                        && orig_turns.get(&t.id).copied().unwrap_or(0) > 0
+                        && rem_turns.get(&t.id).copied().unwrap_or(0) == 0
+                })
+            {
+                errors.push(format!(
+                    "Step '{tid}' requires an output or gate and has no remaining agents"
+                ));
+            }
+            check_ports_and_loops(graph, &reduced, &disabled, node, &mut errors);
+            errors.extend(new_errors.iter().cloned());
+
+            if !errors.is_empty() {
+                return broken(node_id, errors.join("; "), downstream, errors);
+            }
+
+            let multi_step = turn_id(node).is_some_and(|tid| {
+                graph
+                    .nodes
+                    .iter()
+                    .filter(|n| turn_id(n) == Some(tid))
+                    .count()
+                    > 1
+            });
+            let conv_or_loop = graph.edges.iter().any(|e| {
+                (e.source_node == *node_id || e.target_node == *node_id)
+                    && (e.kind == EdgeKind::LoopBack
+                        || e.interaction == Some(EdgeInteraction::Conversation))
+            });
+            let (severity, summary) = if !downstream.is_empty() || multi_step || conv_or_loop {
+                (
+                    Sev::ChangesFlow,
+                    format!(
+                        "Disabling '{}' changes flow execution ({} downstream)",
+                        node.label,
+                        downstream.len()
+                    ),
+                )
+            } else {
+                (
+                    Sev::NoEffect,
+                    format!("Disabling '{}' has no effect on the flow", node.label),
+                )
+            };
+            DisabledNodeEffect {
+                node_id: node_id.clone(),
+                severity,
+                summary,
+                affected_downstream: downstream,
+                validation_errors: Vec::new(),
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use flow_contracts::{
+        AgentId, DisabledImpactSeverity, FlowEdge, FlowGraphUiMeta, FlowId, FlowNodeUiMeta,
+        NodePosition, OutputKind, PortDataType, PortId, PortSpec, default_ports_for_kind, ports,
+    };
+
+    use super::*;
+
+    fn agent_node(id: &str, turn_id: Option<&str>) -> FlowNode {
+        let kind = NodeKind::Agent {
+            agent_id: Some(AgentId::from(format!("agt_{id}"))),
+            overrides: None,
+            output_globs: Vec::new(),
+            required_output: None,
+        };
+        let (inputs, outputs) = default_ports_for_kind(&kind);
+        FlowNode {
+            id: NodeId::from(id),
+            label: id.to_owned(),
+            position: NodePosition::default(),
+            kind,
+            inputs,
+            outputs,
+            ui_meta: turn_id.map(|tid| FlowNodeUiMeta {
+                turn_id: Some(StepId::from(tid)),
+                ..FlowNodeUiMeta::default()
+            }),
+        }
+    }
+
+    fn turn_def(id: &str, output_name: Option<&str>) -> FlowTurnDef {
+        FlowTurnDef {
+            id: StepId::from(id),
+            order_index: 0,
+            title: id.to_owned(),
+            description: String::new(),
+            output_name: output_name.map(str::to_owned),
+            output_kind: output_name.map(|_| OutputKind::Text),
+            conversation_turns: None,
+            gate: None,
+            requires: None,
+            app_tools: None,
+        }
+    }
+
+    fn forward_edge(id: &str, src: &str, src_port: &str, dst: &str, dst_port: &str) -> FlowEdge {
+        FlowEdge {
+            id: id.to_owned(),
+            source_node: NodeId::from(src),
+            source_port: PortId::from(src_port),
+            target_node: NodeId::from(dst),
+            target_port: PortId::from(dst_port),
+            kind: EdgeKind::Forward,
+            interaction: Some(EdgeInteraction::OutputHandoff),
+        }
+    }
+
+    #[test]
+    fn predicts_no_effect_changes_flow_and_breaks_flow() {
+        let (start_in, start_out) = default_ports_for_kind(&NodeKind::Start {});
+        let start = FlowNode {
+            id: NodeId::from("start"),
+            label: "Start".to_owned(),
+            position: NodePosition::default(),
+            kind: NodeKind::Start {},
+            inputs: start_in,
+            outputs: start_out,
+            ui_meta: None,
+        };
+        let (end_in, end_out) = default_ports_for_kind(&NodeKind::End {});
+        let end = FlowNode {
+            id: NodeId::from("end"),
+            label: "End".to_owned(),
+            position: NodePosition::default(),
+            kind: NodeKind::End {},
+            inputs: end_in,
+            outputs: end_out,
+            ui_meta: None,
+        };
+
+        let rev1 = agent_node("rev1", Some("step_review"));
+        let rev2 = agent_node("rev2", Some("step_review"));
+        let writer = agent_node("writer", Some("step_write"));
+        let mut consumer = agent_node("consumer", Some("step_final"));
+        consumer.inputs.push(PortSpec {
+            id: PortId::from("required_spec"),
+            label: "Required Spec".to_owned(),
+            data_type: PortDataType::Text,
+            required: true,
+            is_loop_feedback: false,
+        });
+        let isolated = agent_node("isolated", None);
+
+        let graph = FlowGraph {
+            id: FlowId::from("flow_1"),
+            name: "Review".to_owned(),
+            description: String::new(),
+            nodes: vec![start, rev1, rev2, writer, consumer, isolated, end],
+            edges: vec![
+                forward_edge(
+                    "e1",
+                    "rev1",
+                    ports::HARNESS_OUT_TEXT,
+                    "consumer",
+                    ports::HARNESS_IN_PROMPT,
+                ),
+                forward_edge(
+                    "e2",
+                    "writer",
+                    ports::HARNESS_OUT_TEXT,
+                    "consumer",
+                    "required_spec",
+                ),
+            ],
+            ui_meta: Some(FlowGraphUiMeta {
+                turns: vec![
+                    turn_def("step_review", Some("review")),
+                    turn_def("step_write", Some("spec")),
+                    turn_def("step_final", None),
+                ],
+                ..FlowGraphUiMeta::default()
+            }),
+        };
+
+        let no_eff =
+            predict_disabled_node_effects(&graph, &BTreeSet::from([NodeId::from("isolated")]));
+        assert_eq!(no_eff.len(), 1);
+        assert_eq!(no_eff[0].severity, DisabledImpactSeverity::NoEffect);
+
+        let chg = predict_disabled_node_effects(&graph, &BTreeSet::from([NodeId::from("rev1")]));
+        assert_eq!(chg.len(), 1);
+        assert_eq!(chg[0].severity, DisabledImpactSeverity::ChangesFlow);
+        assert_eq!(chg[0].affected_downstream, vec![NodeId::from("consumer")]);
+
+        let brk = predict_disabled_node_effects(&graph, &BTreeSet::from([NodeId::from("writer")]));
+        assert_eq!(brk.len(), 1);
+        assert_eq!(brk[0].severity, DisabledImpactSeverity::BreaksFlow);
+        assert!(brk[0].validation_errors.len() >= 2);
+
+        let anchor =
+            predict_disabled_node_effects(&graph, &BTreeSet::from([NodeId::from("start")]));
+        assert_eq!(anchor[0].severity, DisabledImpactSeverity::BreaksFlow);
+        assert_eq!(
+            anchor[0].validation_errors,
+            vec!["Start and End anchor nodes cannot be disabled".to_owned()]
+        );
+    }
+}
