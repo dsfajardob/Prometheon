@@ -16,6 +16,7 @@ pub mod flow_engine_class;
 pub mod loop_eval;
 pub mod project_rules;
 pub mod validator;
+pub mod version_diff;
 
 pub use agent_binding::{
     authored_graph, authored_graph_from_json, bind_agent_nodes, resolve_agent,
