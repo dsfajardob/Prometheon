@@ -10,6 +10,7 @@ import type {
   DataPredicate,
   FlowNode,
   InspectorPanelProps,
+  InvocationRecord,
   NodeKindTag,
   QuotaStatus,
 } from '@prometheon/contracts';
@@ -31,7 +32,14 @@ import {
   extractWorkspaceSnapshots,
 } from './AssetAndDiffPanel';
 import { XtermLogViewer } from './XtermLogViewer';
+import { CustomMetricsSection } from './CustomMetricsSection';
+import type { PluginTraceEntry } from './CustomMetricsSection';
 import { countAgentTurnsInGraph } from './agentTurns';
+
+export interface NodeInspectorDrawerProps extends InspectorPanelProps {
+  readonly invocation?: InvocationRecord | null | undefined;
+  readonly pluginTraceEntries?: readonly PluginTraceEntry[] | undefined;
+}
 
 type InspectorTab = 'logs' | 'assets' | 'details';
 
@@ -277,9 +285,18 @@ function renderNodeKindMetadata(
   return kind satisfies never;
 }
 
-export function NodeInspectorDrawer(props: InspectorPanelProps): ReactElement {
-  const { node, runtime, logs, apiBaseUrl, onClose, graph, rosterAgents } =
-    props;
+export function NodeInspectorDrawer(props: NodeInspectorDrawerProps): ReactElement {
+  const {
+    node,
+    runtime,
+    logs,
+    apiBaseUrl,
+    onClose,
+    graph,
+    rosterAgents,
+    invocation,
+    pluginTraceEntries,
+  } = props;
   const [activeTab, setActiveTab] = useState<InspectorTab>('logs');
   const instanceId = useId();
   const tabRefs = useRef<Record<InspectorTab, HTMLButtonElement | null>>({
@@ -491,6 +508,24 @@ export function NodeInspectorDrawer(props: InspectorPanelProps): ReactElement {
                 </dd>
               </dl>
             </Panel>
+
+            <CustomMetricsSection
+              invocation={invocation}
+              partialTotals={
+                runtime !== undefined &&
+                (runtime.tokenUsage.input_tokens > 0 ||
+                  runtime.tokenUsage.output_tokens > 0)
+                  ? {
+                      inputTokens: runtime.tokenUsage.input_tokens,
+                      outputTokens: runtime.tokenUsage.output_tokens,
+                    }
+                  : undefined
+              }
+              pluginTraceEntries={pluginTraceEntries}
+              onViewStderrLogs={(): void => {
+                setActiveTab('logs');
+              }}
+            />
 
             <Panel
               title={`${nodeKindLabel} Configuration`}

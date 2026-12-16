@@ -2,10 +2,12 @@ import { Suspense, lazy, useEffect, useState } from 'react';
 import type { ComponentType, ReactElement } from 'react';
 import { CANONICAL_PORTS } from '@prometheon/contracts';
 import type {
-  FlowValue, LogLineEntry, NodeExecutionSnapshot, OutputCheckResult, OutputKind,
+  FlowValue, InvocationRecord, LogLineEntry, NodeExecutionSnapshot, OutputCheckResult, OutputKind,
   OutputRendererPlugin, OutputRendererProps, PluginRegistry, RunId, RunStatus, TrialRunView,
 } from '@prometheon/contracts';
 import { DrawerShell, ErrorBanner, RunStatusBadge, Skeleton, Tabs, TabsContent, TabsList, TabsTrigger, TokenChip } from '@prometheon/ui';
+import { CustomMetricsSection } from './CustomMetricsSection';
+import type { PluginTraceEntry } from './CustomMetricsSection';
 import { STARTER_OUTPUT_RENDERER_PLUGINS, defaultOutputRendererPlugin } from './outputs';
 
 const LazyXtermLogViewer = lazy(() => import('./XtermLogViewer').then((m) => ({ default: m.XtermLogViewer })));
@@ -20,6 +22,8 @@ export interface TrialRunPanelProps {
   readonly errorMessage?: string | null | undefined;
   readonly apiBaseUrl: string;
   readonly registry?: PluginRegistry | undefined;
+  readonly invocation?: InvocationRecord | null | undefined;
+  readonly pluginTraceEntries?: readonly PluginTraceEntry[] | undefined;
   readonly onClose: () => void;
 }
 
@@ -63,7 +67,8 @@ function renderContractStatus(check: OutputCheckResult | null, status: RunStatus
 }
 
 export function TrialRunPanel(props: TrialRunPanelProps): ReactElement {
-  const { runId, initialStatus = 'Queued', agentName, outputKind = 'Any', trial, logs, errorMessage, apiBaseUrl, registry, onClose } = props;
+  const { runId, initialStatus = 'Queued', agentName, outputKind = 'Any', trial, logs, errorMessage, apiBaseUrl, registry, invocation, pluginTraceEntries, onClose } = props;
+  const [activeTab, setActiveTab] = useState<'output' | 'logs'>('output');
   const status: RunStatus = trial?.run.summary.status ?? initialStatus;
   const agentNode: NodeExecutionSnapshot | undefined =
     trial?.run.nodes.find((n) => n.node_id === 'trial_agent') ?? trial?.run.nodes.find((n) => n.node_id !== 'start' && n.node_id !== 'end');
@@ -91,7 +96,7 @@ export function TrialRunPanel(props: TrialRunPanelProps): ReactElement {
         </div>
         {renderContractStatus(trial?.output_check ?? null, status)}
         {errors.length > 0 ? <ErrorBanner title="Trial error" messages={errors} testId="trial-error-banner" /> : null}
-        <Tabs defaultValue="output" testId="trial-tabs">
+        <Tabs value={activeTab} onValueChange={(next): void => { setActiveTab(next === 'logs' ? 'logs' : 'output'); }} testId="trial-tabs">
           <TabsList ariaLabel="Trial sections" className="w-full">
             <TabsTrigger value="output" testId="trial-tab-output" className="flex-1">Output</TabsTrigger>
             <TabsTrigger value="logs" testId="trial-tab-logs" className="flex-1">Raw log</TabsTrigger>
@@ -99,6 +104,12 @@ export function TrialRunPanel(props: TrialRunPanelProps): ReactElement {
           <TabsContent value="output" testId="trial-panel-output">
             <div className="flex flex-col gap-3 pt-1">
               {ActiveRenderer !== null ? <ActiveRenderer kind={outputKind} name="output" value={extractTrialOutputValue(outputKind, agentNode?.outputs)} check={null} apiBaseUrl={apiBaseUrl} /> : <Skeleton className="h-16 w-full" />}
+              <CustomMetricsSection
+                invocation={invocation}
+                partialTotals={tokens.input_tokens > 0 || tokens.output_tokens > 0 ? { inputTokens: tokens.input_tokens, outputTokens: tokens.output_tokens } : undefined}
+                pluginTraceEntries={pluginTraceEntries}
+                onViewStderrLogs={(): void => { setActiveTab('logs'); }}
+              />
             </div>
           </TabsContent>
           <TabsContent value="logs" testId="trial-panel-logs">

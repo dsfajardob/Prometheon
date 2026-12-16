@@ -47,5 +47,10 @@ export type {
   ReplacementLostConfigView,
 } from './NodeReplacementPanel';
 export { countAgentTurnsInGraph } from './agentTurns';
+export { CustomMetricsSection } from './CustomMetricsSection';
+export type {
+  CustomMetricsSectionProps,
+  PluginTraceEntry,
+} from './CustomMetricsSection';
 export { TrialRunPanel } from './TrialRunPanel';
 export type { TrialRunPanelProps } from './TrialRunPanel';
