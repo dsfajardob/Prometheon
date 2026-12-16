@@ -19,12 +19,13 @@ use crate::{
     routes::AppState,
 };
 
-const KNOWN_KEYS: [&str; 5] = [
+const KNOWN_KEYS: [&str; 6] = [
     "default_orchestrator_harness",
     "workspace_root",
     "default_max_parallel_cards",
     "skill_library_path",
     "legacy_code_check_command",
+    "local_model_server_url",
 ];
 
 /// Returns `{data_dir}/settings.json`.
@@ -90,6 +91,7 @@ fn parse_settings_object(raw: &Value) -> Result<AppSettings, Spec002ApiError> {
             "legacy_code_check_command",
             &mut errors,
         ),
+        local_model_server_url: parse_opt::<String>(obj, "local_model_server_url", &mut errors),
     };
     if !errors.is_empty() {
         let detail = if errors.len() == 1 {
@@ -177,6 +179,7 @@ mod tests {
             default_max_parallel_cards: Some(NonZeroU32::MIN),
             skill_library_path: Some(PathBuf::from("/tmp/skills")),
             legacy_code_check_command: Some("cargo test".to_owned()),
+            local_model_server_url: Some("http://127.0.0.1:1234/v1".to_owned()),
         };
         let value = serde_json::to_value(&full)?;
         let obj = value

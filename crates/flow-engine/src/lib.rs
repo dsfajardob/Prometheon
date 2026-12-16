@@ -25,6 +25,7 @@ pub mod flow_validation;
 pub mod folder_rules;
 pub mod library_inject;
 pub mod library_scan;
+pub mod local_models;
 pub mod loop_eval;
 pub mod output_checks;
 pub mod overrides;
@@ -82,6 +83,10 @@ pub use library_inject::{
     AssembledLibraryInjection, LibraryInjectionItem, assemble_library_injection,
 };
 pub use library_scan::*;
+pub use local_models::{
+    LOCAL_MODEL_PREFIX, LocalServerUrlError, classify_openai_models_response,
+    find_agents_blocked_by_local_server, validate_local_server_url,
+};
 pub use loop_eval::evaluate_loop_break;
 pub use output_checks::{
     AnyOutputCheck, AssetOutputCheck, CardsOutputCheck, CodeOutputCheck, DataOutputCheck,
