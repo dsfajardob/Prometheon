@@ -919,9 +919,10 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
     }
   });
 
-  it('closes Versions, Builder, Prompt lab, and Choose picture popovers via Escape or Close button with zero placeholder/CustomProgram text', () => {
+  it('invokes onOpenVersions and closes Builder, Prompt lab, and Choose picture popovers via Escape or Close button with zero placeholder/CustomProgram text', () => {
     const harnesses = makeHarnessesFixture();
     const agent = makeRichAgentFixture();
+    const onOpenVersions = vi.fn<(agent: AgentProfile) => void>();
     const { container } = render(
       <InsideAgentEditor
         agent={agent}
@@ -931,6 +932,7 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
           (payload: CreateAgentProfileRequest | UpdateAgentProfileRequest) => void
         >()}
         onCancel={vi.fn<() => void>()}
+        onOpenVersions={onOpenVersions}
       />,
     );
 
@@ -940,9 +942,8 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
 
     fireEvent.click(screen.getByTestId('agent-editor-more-actions'));
     fireEvent.click(screen.getByTestId('agent-editor-versions-btn'));
-    expect(screen.getByTestId('agent-versions-popover')).toBeDefined();
-    fireEvent.keyDown(window, { key: 'Escape' });
-    expect(screen.queryByTestId('agent-versions-popover')).toBeNull();
+    expect(onOpenVersions).toHaveBeenCalledTimes(1);
+    expect(onOpenVersions).toHaveBeenCalledWith(agent);
 
     fireEvent.click(screen.getByTestId('agent-editor-more-actions'));
     fireEvent.click(screen.getByTestId('agent-editor-builder-btn'));

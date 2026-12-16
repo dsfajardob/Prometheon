@@ -39,7 +39,6 @@ import { DrawerFooterActions, ScopeSection } from './agentForm/shared';
 import type {
   AgentFormValues,
   AgentNamedItem,
-  AgentVersionSnapshot,
 } from './agentForm/shared';
 import { PageHeaderSection } from './agentForm/PageHeaderSection';
 import { IdentitySection } from './agentForm/IdentitySection';
@@ -56,7 +55,6 @@ export type {
   AgentFormValues,
   AgentNamedItem,
   AgentScopeChoice,
-  AgentVersionSnapshot,
 } from './agentForm/shared';
 
 export interface AgentProfileFormProps {
@@ -73,6 +71,7 @@ export interface AgentProfileFormProps {
   ) => void | Promise<void>;
   readonly onCancel: () => void;
   readonly onTestAgent?: ((agent: AgentProfile) => void) | undefined;
+  readonly onOpenVersions?: ((agent: AgentProfile) => void) | undefined;
   readonly onDelete?: ((agent: AgentProfile) => void) | undefined;
   readonly resolveAvatarUrl?: ((agentId: AgentId, updatedAtUtcMs: number) => string) | undefined;
   readonly onUploadAvatar?: ((agentId: AgentId, file: File) => Promise<AgentProfile | null>) | undefined;
@@ -93,7 +92,6 @@ export interface AgentProfileFormProps {
   readonly availableFallbackModels?: readonly string[] | undefined;
   readonly librarySkills?: readonly AgentNamedItem[] | undefined;
   readonly mcpServers?: readonly AgentNamedItem[] | undefined;
-  readonly versions?: readonly AgentVersionSnapshot[] | undefined;
   readonly className?: string | undefined;
 }
 
@@ -110,6 +108,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     onSubmit,
     onCancel,
     onTestAgent,
+    onOpenVersions,
     onDelete,
     resolveAvatarUrl,
     onUploadAvatar,
@@ -120,7 +119,6 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     availableFallbackModels,
     librarySkills = [],
     mcpServers = [],
-    versions = [],
     className,
   } = props;
 
@@ -148,7 +146,6 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
   const [customFallbackInput, setCustomFallbackInput] = useState<string>('');
   const [isPromptLabOpen, setIsPromptLabOpen] = useState<boolean>(false);
   const [isBuilderOpen, setIsBuilderOpen] = useState<boolean>(false);
-  const [isVersionsOpen, setIsVersionsOpen] = useState<boolean>(false);
   const [isConfigJsonOpen, setIsConfigJsonOpen] = useState<boolean>(false);
   const [isCommandPreviewOpen, setIsCommandPreviewOpen] =
     useState<boolean>(false);
@@ -165,8 +162,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
 
   const hasOpenPopover =
     isPromptLabOpen ||
-    isBuilderOpen ||
-    isVersionsOpen;
+    isBuilderOpen;
 
   useEffect((): (() => void) | undefined => {
     if (!hasOpenPopover) {
@@ -177,7 +173,6 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
         event.stopPropagation();
         setIsPromptLabOpen(false);
         setIsBuilderOpen(false);
-        setIsVersionsOpen(false);
       }
     }
     window.addEventListener('keydown', handleEscapeKey);
@@ -195,7 +190,6 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     setIsAddingFallback(false);
     setIsPromptLabOpen(false);
     setIsBuilderOpen(false);
-    setIsVersionsOpen(false);
     setIsConfigJsonOpen(false);
     setIsCommandPreviewOpen(false);
     setRunningHarnessCmd(null);
@@ -491,18 +485,16 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
           initialAgent={initialAgent}
           existingAgents={existingAgents}
           templateAgents={templateAgents}
-          versions={versions}
           values={values}
           submitting={submitting}
-          isVersionsOpen={isVersionsOpen}
           isPromptLabOpen={isPromptLabOpen}
           isBuilderOpen={isBuilderOpen}
           setValues={setValues}
-          setIsVersionsOpen={setIsVersionsOpen}
           setIsPromptLabOpen={setIsPromptLabOpen}
           setIsBuilderOpen={setIsBuilderOpen}
           clearLocalErrors={clearLocalErrors}
           onTestAgent={onTestAgent}
+          onOpenVersions={onOpenVersions}
           onCancel={onCancel}
           onDelete={onDelete}
         />
