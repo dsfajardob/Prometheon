@@ -1,12 +1,9 @@
 import {
   createDefaultPortsForKind,
   describeNodeAgent,
-  getFlowNodeAgentId,
 } from '@prometheon/contracts';
 import type {
-  AgentOverride,
   AgentProfile,
-  EdgeInteraction,
   FlowAgentBindingDef,
   FlowConfigFile,
   FlowConfigFileDocument,
@@ -24,13 +21,24 @@ import type {
   FlowRouterBindingDef,
   FlowTurnDef,
   FlowValue,
-  LoopPolicy,
   NodeId,
   NodeKind,
   OutputKind,
   ValidationError,
-  Value,
 } from '@prometheon/contracts';
+import {
+  cloneFlowValue,
+  cloneLoopPolicy,
+  cloneTurnDef,
+  compileAgentBindingToNode,
+  compileConfigMetaExtras,
+  compileConnectionToEdge,
+  compileRouterBindingToNode,
+  extractAgentBindingDef,
+  extractConnectionDef,
+  extractGraphMetaExtras,
+  extractRouterBindingDef,
+} from './flowConfigHelpers';
 import { validateFlowGraph } from './validation';
 import {
   detectLoopExecutionGroups,
@@ -214,101 +222,6 @@ function nextDuplicateFlowId(isTemplate: boolean): string {
   duplicateCounter += 1;
   const prefix = isTemplate ? 'tpl' : 'flow';
   return `${prefix}-${Date.now().toString(36)}-${String(duplicateCounter)}`;
-}
-
-function cloneJsonValue(value: Value): Value {
-  if (
-    value === null ||
-    typeof value === 'boolean' ||
-    typeof value === 'number' ||
-    typeof value === 'string'
-  ) {
-    return value;
-  }
-  if (Array.isArray(value)) {
-    return value.map((item) => cloneJsonValue(item));
-  }
-  const cloned: Record<string, Value> = {};
-  for (const [key, entry] of Object.entries(value)) {
-    if (entry !== undefined) {
-      cloned[key] = cloneJsonValue(entry);
-    }
-  }
-  return cloned;
-}
-
-function cloneFlowValue(value: FlowValue): FlowValue {
-  if (value === 'Skip') {
-    return 'Skip';
-  }
-  if ('Text' in value) {
-    return { Text: value.Text };
-  }
-  if ('Json' in value) {
-    return { Json: cloneJsonValue(value.Json) };
-  }
-  if ('Asset' in value) {
-    return { Asset: { ...value.Asset } };
-  }
-  if ('Workspace' in value) {
-    return {
-      Workspace: {
-        ...value.Workspace,
-        diff_asset:
-          value.Workspace.diff_asset !== undefined &&
-          value.Workspace.diff_asset !== null
-            ? { ...value.Workspace.diff_asset }
-            : null,
-      },
-    };
-  }
-  return value satisfies never;
-}
-
-function cloneLoopPolicy(policy: LoopPolicy): LoopPolicy {
-  return {
-    max_iterations: policy.max_iterations,
-    max_duration_ms: policy.max_duration_ms ?? null,
-    max_loop_tokens: policy.max_loop_tokens ?? null,
-    max_run_tokens: policy.max_run_tokens ?? null,
-    break_on_quota_warning: policy.break_on_quota_warning,
-    until_data: policy.until_data.map((predicate) => {
-      if ('Equals' in predicate) {
-        return {
-          Equals: {
-            port: predicate.Equals.port,
-            expected: cloneJsonValue(predicate.Equals.expected),
-          },
-        };
-      }
-      if ('JsonPointerTruthy' in predicate) {
-        return {
-          JsonPointerTruthy: {
-            port: predicate.JsonPointerTruthy.port,
-            pointer: predicate.JsonPointerTruthy.pointer,
-          },
-        };
-      }
-      if ('NumberAtLeast' in predicate) {
-        return {
-          NumberAtLeast: {
-            port: predicate.NumberAtLeast.port,
-            pointer: predicate.NumberAtLeast.pointer,
-            min: predicate.NumberAtLeast.min,
-          },
-        };
-      }
-      return predicate satisfies never;
-    }),
-  };
-}
-
-function cloneAgentOverride(
-  overrides: AgentOverride | null | undefined,
-): AgentOverride | null {
-  return overrides !== undefined && overrides !== null
-    ? structuredClone(overrides)
-    : null;
 }
 
 function inferInputMediaKind(
@@ -1847,15 +1760,7 @@ export class TurnRoundFlowEngineClass implements FlowEngineBackendInterface {
     );
 
     const turns: FlowTurnDef[] = (normalized.ui_meta?.turns ?? []).map(
-      (turn) => ({
-        id: turn.id,
-        order_index: turn.order_index,
-        title: turn.title,
-        description: turn.description,
-        output_name: turn.output_name ?? null,
-        output_kind: turn.output_kind ?? null,
-        conversation_turns: turn.conversation_turns ?? null,
-      }),
+      (turn) => cloneTurnDef(turn),
     );
 
     const inputs: FlowInputBindingDef[] = [];
@@ -1880,29 +1785,7 @@ export class TurnRoundFlowEngineClass implements FlowEngineBackendInterface {
         continue;
       }
       if ('Agent' in node.kind) {
-        const clonedOverrides = cloneAgentOverride(node.kind.Agent.overrides);
-        const requiredOutput = node.kind.Agent.required_output ?? null;
-        agents.push({
-          node_id: node.id,
-          label: node.label,
-          agent_id: getFlowNodeAgentId(node),
-          ...(requiredOutput !== null ? { output_kind: requiredOutput } : {}),
-          turn_id: node.ui_meta?.turn_id ?? null,
-          round_id: node.ui_meta?.round_id ?? null,
-          parent_loop_id: node.ui_meta?.parent_loop_id ?? null,
-          gate_role: node.ui_meta?.gate_role ?? null,
-          consult_agent_names:
-            node.ui_meta?.consult_agent_names !== undefined &&
-            node.ui_meta.consult_agent_names !== null
-              ? [...node.ui_meta.consult_agent_names]
-              : null,
-          output_globs:
-            node.kind.Agent.output_globs.length > 0
-              ? [...node.kind.Agent.output_globs]
-              : null,
-          ...(clonedOverrides !== null ? { overrides: clonedOverrides } : {}),
-          position: { ...node.position },
-        });
+        agents.push(extractAgentBindingDef(node));
         continue;
       }
       if ('Harness' in node.kind) {
@@ -1927,17 +1810,7 @@ export class TurnRoundFlowEngineClass implements FlowEngineBackendInterface {
         continue;
       }
       if ('Router' in node.kind) {
-        routers.push({
-          node_id: node.id,
-          label: node.label,
-          turn_id: node.ui_meta?.turn_id ?? null,
-          round_id: node.ui_meta?.round_id ?? null,
-          parent_loop_id: node.ui_meta?.parent_loop_id ?? null,
-          route_field: node.kind.Router.route_field ?? null,
-          routes: (node.kind.Router.routes ?? []).map((rule) => ({ ...rule })),
-          position: { ...node.position },
-          enabled: node.ui_meta?.enabled ?? null,
-        });
+        routers.push(extractRouterBindingDef(node));
         continue;
       }
       const unreachable: never = node.kind;
@@ -1954,18 +1827,7 @@ export class TurnRoundFlowEngineClass implements FlowEngineBackendInterface {
         (edge) =>
           !endNodeIds.has(edge.source_node) && !endNodeIds.has(edge.target_node),
       )
-      .map((edge) => {
-        const interaction: EdgeInteraction = edge.interaction ?? 'OutputHandoff';
-        return {
-          id: edge.id,
-          from_node: edge.source_node,
-          from_port: edge.source_port,
-          to_node: edge.target_node,
-          to_port: edge.target_port,
-          kind: edge.kind,
-          interaction,
-        };
-      });
+      .map((edge) => extractConnectionDef(edge));
 
     const isTemplate =
       options?.isTemplate ?? normalized.ui_meta?.is_template ?? false;
@@ -1987,6 +1849,7 @@ export class TurnRoundFlowEngineClass implements FlowEngineBackendInterface {
       loops,
       ...(routers.length > 0 ? { routers } : {}),
       connections,
+      ...extractGraphMetaExtras(normalized.ui_meta),
     };
   }
 
@@ -2060,64 +1923,11 @@ export class TurnRoundFlowEngineClass implements FlowEngineBackendInterface {
     }
 
     for (const agentDef of config.agents) {
-      const kind: NodeKind = {
-        Agent: {
-          agent_id: agentDef.agent_id ?? null,
-          overrides: cloneAgentOverride(agentDef.overrides),
-          output_globs:
-            agentDef.output_globs !== undefined &&
-            agentDef.output_globs !== null
-              ? [...agentDef.output_globs]
-              : [],
-          required_output: agentDef.output_kind ?? null,
-        },
-      };
-      const ports = createDefaultPortsForKind(kind);
-      nodes.push({
-        id: agentDef.node_id,
-        label: agentDef.label,
-        position: { ...agentDef.position },
-        kind,
-        inputs: ports.inputs,
-        outputs: ports.outputs,
-        ui_meta: {
-          ...makeEmptyNodeUiMeta(),
-          turn_id: agentDef.turn_id ?? null,
-          round_id: agentDef.round_id ?? null,
-          parent_loop_id: agentDef.parent_loop_id ?? null,
-          gate_role: agentDef.gate_role ?? null,
-          consult_agent_names:
-            agentDef.consult_agent_names !== undefined &&
-            agentDef.consult_agent_names !== null
-              ? [...agentDef.consult_agent_names]
-              : null,
-        },
-      });
+      nodes.push(compileAgentBindingToNode(agentDef, makeEmptyNodeUiMeta()));
     }
 
     for (const routerDef of config.routers ?? []) {
-      const routerKind: NodeKind = {
-        Router: {
-          route_field: routerDef.route_field ?? null,
-          routes: (routerDef.routes ?? []).map((rule) => ({ ...rule })),
-        },
-      };
-      const routerPorts = createDefaultPortsForKind(routerKind);
-      nodes.push({
-        id: routerDef.node_id,
-        label: routerDef.label,
-        position: { ...routerDef.position },
-        kind: routerKind,
-        inputs: routerPorts.inputs,
-        outputs: routerPorts.outputs,
-        ui_meta: {
-          ...makeEmptyNodeUiMeta(),
-          turn_id: routerDef.turn_id ?? null,
-          round_id: routerDef.round_id ?? null,
-          parent_loop_id: routerDef.parent_loop_id ?? null,
-          enabled: routerDef.enabled ?? null,
-        },
-      });
+      nodes.push(compileRouterBindingToNode(routerDef, makeEmptyNodeUiMeta()));
     }
 
     nodes.push({
@@ -2137,15 +1947,7 @@ export class TurnRoundFlowEngineClass implements FlowEngineBackendInterface {
       .filter(
         (conn) => conn.from_node !== endNodeId && conn.to_node !== endNodeId,
       )
-      .map((conn) => ({
-        id: conn.id,
-        source_node: conn.from_node,
-        source_port: conn.from_port,
-        target_node: conn.to_node,
-        target_port: conn.to_port,
-        kind: conn.kind,
-        interaction: conn.interaction,
-      }));
+      .map((conn) => compileConnectionToEdge(conn));
 
     const rounds: FlowRoundDef[] = (config.rounds ?? []).map((round) => ({
       id: round.id,
@@ -2156,15 +1958,7 @@ export class TurnRoundFlowEngineClass implements FlowEngineBackendInterface {
       auto_advance: round.auto_advance,
     }));
 
-    const turns: FlowTurnDef[] = config.turns.map((turn) => ({
-      id: turn.id,
-      order_index: turn.order_index,
-      title: turn.title,
-      description: turn.description,
-      output_name: turn.output_name ?? null,
-      output_kind: turn.output_kind ?? null,
-      conversation_turns: turn.conversation_turns ?? null,
-    }));
+    const turns: FlowTurnDef[] = config.turns.map((turn) => cloneTurnDef(turn));
 
     const activeRoundId =
       rounds.length > 0 ? (rounds[rounds.length - 1]?.id ?? null) : null;
@@ -2180,6 +1974,7 @@ export class TurnRoundFlowEngineClass implements FlowEngineBackendInterface {
         config.flow_id,
         config.is_template,
       ),
+      ...compileConfigMetaExtras(config),
     };
 
     return {
