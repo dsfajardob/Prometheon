@@ -44,6 +44,8 @@ pub(crate) struct StoredVersionFile {
     pub(crate) saved_at_utc_ms: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) restored_from: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) builder_chat_id: Option<String>,
     pub(crate) definition: Value,
 }
 
@@ -176,6 +178,15 @@ pub(crate) async fn record_version_best_effort(
     definition: Result<Value, serde_json::Error>,
     restored_from: Option<u32>,
 ) -> u32 {
+    record_version_with_provenance(dir, definition, restored_from, None).await
+}
+
+pub(crate) async fn record_version_with_provenance(
+    dir: std::io::Result<PathBuf>,
+    definition: Result<Value, serde_json::Error>,
+    restored_from: Option<u32>,
+    builder_chat_id: Option<&str>,
+) -> u32 {
     let Ok(dir) =
         dir.inspect_err(|err| tracing::warn!(error = %err, "history path error after save"))
     else {
@@ -188,7 +199,10 @@ pub(crate) async fn record_version_best_effort(
     ) else {
         return latest_rev;
     };
-    if restored_from.is_none() && existing.last().is_some_and(|v| v.definition == definition) {
+    if restored_from.is_none()
+        && builder_chat_id.is_none()
+        && existing.last().is_some_and(|v| v.definition == definition)
+    {
         return latest_rev;
     }
     let next_rev = latest_rev.saturating_add(1);
@@ -196,6 +210,7 @@ pub(crate) async fn record_version_best_effort(
         revision: next_rev,
         saved_at_utc_ms: now_utc_ms(),
         restored_from,
+        builder_chat_id: builder_chat_id.map(str::to_owned),
         definition,
     }) else {
         return latest_rev;

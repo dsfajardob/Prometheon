@@ -20,9 +20,9 @@ use axum::{
 };
 use flow_contracts::{
     ApiErrorResponse, Blake3Hash, CancelRunResponse, CliProviderDetector, EventFilter, EventStore,
-    FieldValidationError, FlowGraph, FlowId, FlowOverviewResponse, FlowSummary, HarnessDetection,
-    HarnessRegistry, RunDetailsResponse, RunId, StartRunRequest, StoredEvent, ValidateFlowRequest,
-    ValidateFlowResponse,
+    FieldValidationError, FlowGraph, FlowId, FlowOverviewResponse, FlowSummary, HarnessAdapter,
+    HarnessDetection, HarnessRegistry, RunDetailsResponse, RunId, StartRunRequest, StoredEvent,
+    ValidateFlowRequest, ValidateFlowResponse,
 };
 use flow_git_cas::validate_blake3_hash;
 use futures_util::{SinkExt, StreamExt};
@@ -40,6 +40,8 @@ use crate::{
     agent_configs::harness_templates_router,
     avatar::avatar_router,
     builder_mcp::{BuilderTokenStore, builder_mcp_router},
+    builder_routes::builder_router,
+    builder_runner::BuilderStreamHub,
     custom_agents_routes::custom_agents_router,
     db::DaemonDb,
     definition_history::{
@@ -525,14 +527,17 @@ async fn reject_builder_tokens_outside_mcp(req: Request<Body>, next: Next) -> Re
 #[derive(Clone)]
 pub struct AppState {
     pub data_dir: PathBuf,
+    pub listen_addr: SocketAddr,
     pub db: DaemonDb,
     pub workspaces: Arc<WorkspaceStores>,
     pub dir_lock: Arc<DirectoryLock>,
     pub run_manager: Arc<RunManager>,
+    pub harness_adapter: Arc<dyn HarnessAdapter>,
     pub harness_registry: Arc<dyn HarnessRegistry>,
     pub provider_detector: Arc<dyn CliProviderDetector>,
     pub detection_cache: HarnessDetectionCache,
     pub builder_tokens: BuilderTokenStore,
+    pub builder_streams: BuilderStreamHub,
 }
 
 #[derive(Serialize)]
@@ -576,6 +581,7 @@ pub fn build_router(
         .merge(crate::overrides_routes::overrides_router())
         .merge(crate::library_routes::library_router())
         .merge(builder_mcp_router())
+        .merge(builder_router())
         .fallback(api_not_found)
         .with_state(state);
 

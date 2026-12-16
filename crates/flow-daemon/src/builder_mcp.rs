@@ -51,6 +51,7 @@ pub enum BuilderTicketError {
 #[derive(Clone, Default)]
 pub struct BuilderTokenStore {
     tickets: Arc<RwLock<HashMap<String, BuilderRunTicket>>>,
+    summaries: Arc<RwLock<HashMap<String, Vec<BuilderToolCallSummary>>>>,
 }
 
 impl BuilderTokenStore {
@@ -87,7 +88,23 @@ impl BuilderTokenStore {
     }
 
     pub async fn revoke_ticket(&self, tok: &str) -> bool {
-        self.tickets.write().await.remove(tok).is_some()
+        let rm = self.tickets.write().await.remove(tok).is_some();
+        self.summaries.write().await.remove(tok);
+        rm
+    }
+
+    pub async fn record_tool_summary(&self, tok: &str, sum: BuilderToolCallSummary) {
+        self.summaries
+            .write()
+            .await
+            .entry(tok.to_owned())
+            .or_default()
+            .push(sum);
+    }
+
+    pub async fn revoke_ticket_with_summaries(&self, tok: &str) -> Vec<BuilderToolCallSummary> {
+        let _ = self.tickets.write().await.remove(tok);
+        self.summaries.write().await.remove(tok).unwrap_or_default()
     }
 
     pub async fn authenticate(&self, tok: &str) -> Option<BuilderRunTicket> {
@@ -231,8 +248,44 @@ async fn mcp_post(State(st): State<AppState>, headers: HeaderMap, body: Bytes) -
                 }
             };
             match exec_tool(&st, &ticket, name, args).await {
-                Ok(Some(v)) => rpc_ok(id, tool_reply(v, false)),
-                Err(msg) => rpc_ok(id, tool_reply(json!({ "error": msg }), true)),
+                Ok(Some(v)) => {
+                    let s = v
+                        .get("step")
+                        .and_then(|x| x.get("label"))
+                        .and_then(Value::as_str);
+                    let sum = BuilderToolCallSummary {
+                        tool_name: name.into(),
+                        summary: s.unwrap_or("ok").into(),
+                        succeeded: true,
+                    };
+                    st.builder_tokens
+                        .record_tool_summary(&tok, sum.clone())
+                        .await;
+                    st.builder_streams
+                        .publish(
+                            &ticket.chat_id,
+                            &json!({ "type": "tool_summary", "summary": sum }),
+                        )
+                        .await;
+                    rpc_ok(id, tool_reply(v, false))
+                }
+                Err(msg) => {
+                    let sum = BuilderToolCallSummary {
+                        tool_name: name.into(),
+                        summary: msg.clone(),
+                        succeeded: false,
+                    };
+                    st.builder_tokens
+                        .record_tool_summary(&tok, sum.clone())
+                        .await;
+                    st.builder_streams
+                        .publish(
+                            &ticket.chat_id,
+                            &json!({ "type": "tool_summary", "summary": sum }),
+                        )
+                        .await;
+                    rpc_ok(id, tool_reply(json!({ "error": msg }), true))
+                }
                 Ok(None) => rpc_err(id, -32601, format!("Unknown builder MCP tool '{name}'")),
             }
         }
@@ -590,6 +643,12 @@ async fn draft_patch_tool(
         .save_draft_snapshot(&ticket.draft_id, next.current, label, None)
         .await
         .map_err(|e| e.to_string())?;
+    st.builder_streams
+        .publish(
+            &ticket.chat_id,
+            &json!({ "type": "draft_updated", "draft": saved }),
+        )
+        .await;
     let validation = validate_snap(st, &ticket.workspace_path, &saved.current, &existing).await;
     Ok(json!({ "draft": saved, "step": step, "validation": validation }))
 }

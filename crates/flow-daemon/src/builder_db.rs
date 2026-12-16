@@ -345,6 +345,35 @@ impl WorkspaceDb {
         Ok(updated)
     }
 
+    pub async fn update_chat(
+        &self,
+        chat_id: &BuilderChatId,
+        title: Option<&str>,
+        archived: Option<bool>,
+        orchestrator_agent_id: Option<Option<&AgentId>>,
+    ) -> Result<Option<BuilderChat>, DaemonError> {
+        let now = now_utc_ms();
+        let mut tx = self.pool().begin().await?;
+        let Some(mut chat) = fetch_chat(&mut *tx, chat_id).await? else {
+            return Ok(None);
+        };
+        if let Some(t) = title {
+            chat.title = t.to_owned();
+        }
+        if let Some(a) = archived {
+            chat.archived = a;
+        }
+        if let Some(o) = orchestrator_agent_id {
+            chat.orchestrator_agent_id = o.cloned();
+        }
+        chat.updated_at_utc_ms = now;
+        sqlx::query("UPDATE builder_chats SET title=?1, archived=?2, orchestrator_agent_id=?3, updated_at_utc_ms=?4 WHERE id=?5")
+            .bind(&chat.title).bind(i64::from(chat.archived)).bind(chat.orchestrator_agent_id.as_ref().map(AgentId::as_str)).bind(now).bind(chat_id.as_str())
+            .execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(Some(chat))
+    }
+
     /// Updates `cli_conversation_id` on a [`BuilderChat`], returning the updated record or `None`.
     pub async fn set_chat_conversation_id(
         &self,
@@ -628,6 +657,41 @@ impl WorkspaceDb {
         .await?;
         tx.commit().await?;
         Ok(res.rows_affected() > 0)
+    }
+
+    pub async fn ensure_draft_for_chat(
+        &self,
+        chat_id: &BuilderChatId,
+    ) -> Result<Option<BuilderDraft>, DaemonError> {
+        let now = now_utc_ms();
+        let mut tx = self.pool().begin().await?;
+        let Some(chat) = fetch_chat(&mut *tx, chat_id).await? else {
+            return Ok(None);
+        };
+        if let Some(ref did) = chat.draft_id
+            && let Some(d) = fetch_draft(&mut *tx, did).await?
+        {
+            return Ok(Some(d));
+        }
+        let draft = BuilderDraft {
+            id: BuilderDraftId::generate(),
+            chat_id: chat.id.clone(),
+            current: BuilderDraftSnapshot::default(),
+            steps: Vec::new(),
+            edited_by_hand_pending_note: false,
+            updated_at_utc_ms: now,
+        };
+        sqlx::query("INSERT INTO builder_drafts (id, chat_id, current_json, steps_json, edited_by_hand_pending_note, updated_at_utc_ms) VALUES (?1, ?2, ?3, ?4, 0, ?5)")
+            .bind(draft.id.as_str()).bind(draft.chat_id.as_str()).bind(serde_json::to_string(&draft.current)?).bind(serde_json::to_string(&draft.steps)?).bind(now)
+            .execute(&mut *tx).await?;
+        sqlx::query("UPDATE builder_chats SET draft_id = ?1, updated_at_utc_ms = ?2 WHERE id = ?3")
+            .bind(draft.id.as_str())
+            .bind(now)
+            .bind(chat.id.as_str())
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(Some(draft))
     }
 }
 
