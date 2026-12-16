@@ -13,12 +13,13 @@ use std::{
 
 use flow_contracts::{
     AssetKind, AssetStore, Blake3Hash, ContractError, GitSnapshot, NodeId, RunId, WorkspacePaths,
-    WorktreeDriver,
+    WorktreeDriver, WorktreeOptions,
 };
 use flow_git_cas::{
-    FsAssetStore, GitWorktreeDriver, WorktreeLease, get_lease, init_worktree_leases_schema,
-    list_expired_leases, list_leases_for_run, now_unix_ms, parse_producer_node_from_ref,
-    upsert_lease, validate_blake3_hash, validate_hidden_ref,
+    FsAssetStore, GitWorktreeDriver, WorktreeLease, confirm_git_init, get_lease,
+    init_worktree_leases_schema, inspect_repo_facts, list_branches, list_expired_leases,
+    list_leases_for_run, now_unix_ms, parse_producer_node_from_ref, preview_git_init, upsert_lease,
+    validate_blake3_hash, validate_hidden_ref,
 };
 use sqlx::{
     SqlitePool,
@@ -613,4 +614,413 @@ fn pure_helpers_validate_inputs() {
         parse_producer_node_from_ref("refs/custom/other"),
         NodeId::from("git-checkpoint")
     );
+}
+
+async fn write_executable_hook(hooks_dir: &Path, name: &str, body: &str) -> TestResult {
+    tokio::fs::create_dir_all(hooks_dir).await?;
+    let hook_path = hooks_dir.join(name);
+    tokio::fs::write(&hook_path, body).await?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        tokio::fs::set_permissions(&hook_path, std::fs::Permissions::from_mode(0o755)).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn worktree_hooks_enabled_rejects_failing_hook_and_disabled_succeeds() -> TestResult {
+    let data_dir = TempDir::new()?;
+    let repo_dir = TempDir::new()?;
+    let base = init_temp_git_repo(repo_dir.path()).await?;
+
+    write_executable_hook(
+        &repo_dir.path().join(".git/hooks"),
+        "pre-commit",
+        "#!/bin/sh\necho 'hook check stdout'\necho 'lint failed on pre-commit' >&2\nexit 1\n",
+    )
+    .await?;
+
+    let pool = create_wal_sqlite_pool(&data_dir.path().join("hooks.db")).await?;
+    let ws = WorkspacePaths::of(repo_dir.path());
+    let store: Arc<dyn AssetStore> = Arc::new(FsAssetStore::new(&ws.assets));
+    let driver = GitWorktreeDriver::new(pool, store);
+
+    let run_id = RunId::from("run_hooks");
+    let node_on = NodeId::from("hooks_on");
+    let node_off = NodeId::from("hooks_off");
+
+    let wt_on = driver
+        .acquire_worktree_with_options(
+            &run_id,
+            &node_on,
+            &base,
+            &ws.run_worktree(&run_id, &node_on).ok_or("dest")?,
+            false,
+            &WorktreeOptions {
+                hooks_enabled: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+    tokio::fs::write(wt_on.join("src/lib.rs"), "pub fn value() -> i32 { 7 }\n").await?;
+    let err = driver
+        .checkpoint(&wt_on, "refs/flows/run_hooks/hooks_on/iter_1")
+        .await
+        .err()
+        .ok_or("expected pre-commit hook to reject checkpoint")?;
+    let ContractError::GitHookRejected { hook, output } = err else {
+        return Err(format!("expected GitHookRejected, got {err:?}").into());
+    };
+    assert_eq!(hook, "pre-commit");
+    assert!(output.contains("lint failed on pre-commit"));
+    assert!(output.contains("hook check stdout"));
+
+    let wt_off = driver
+        .acquire_worktree_with_options(
+            &run_id,
+            &node_off,
+            &base,
+            &ws.run_worktree(&run_id, &node_off).ok_or("dest")?,
+            false,
+            &WorktreeOptions {
+                hooks_enabled: false,
+                ..Default::default()
+            },
+        )
+        .await?;
+    tokio::fs::write(wt_off.join("src/lib.rs"), "pub fn value() -> i32 { 8 }\n").await?;
+    let snap = driver
+        .checkpoint(&wt_off, "refs/flows/run_hooks/hooks_off/iter_1")
+        .await?;
+    assert!(!snap.commit_sha.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn worktree_commit_gpgsign_blocked_maps_to_signing_error() -> TestResult {
+    let data_dir = TempDir::new()?;
+    let repo_dir = TempDir::new()?;
+    let base = init_temp_git_repo(repo_dir.path()).await?;
+
+    run_git_test(repo_dir.path(), &["config", "commit.gpgsign", "true"]).await?;
+    run_git_test(
+        repo_dir.path(),
+        &["config", "gpg.program", "/nonexistent-prometheon-gpg"],
+    )
+    .await?;
+
+    let pool = create_wal_sqlite_pool(&data_dir.path().join("sign.db")).await?;
+    let ws = WorkspacePaths::of(repo_dir.path());
+    let store: Arc<dyn AssetStore> = Arc::new(FsAssetStore::new(&ws.assets));
+    let driver = GitWorktreeDriver::new(pool, store);
+
+    let run_id = RunId::from("run_sign");
+    let node_id = NodeId::from("signer");
+    let wt = driver
+        .acquire_worktree_with_options(
+            &run_id,
+            &node_id,
+            &base,
+            &ws.run_worktree(&run_id, &node_id).ok_or("dest")?,
+            false,
+            &WorktreeOptions::default(),
+        )
+        .await?;
+    tokio::fs::write(wt.join("src/lib.rs"), "pub fn signed() -> bool { true }\n").await?;
+    let err = driver
+        .checkpoint(&wt, "refs/flows/run_sign/signer/iter_1")
+        .await
+        .err()
+        .ok_or("expected signing failure")?;
+    assert!(
+        matches!(err, ContractError::GitSigningBlocked { ref reason } if !reason.is_empty()),
+        "expected GitSigningBlocked, got {err:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn worktree_submodules_init_and_dirty_submodule_refusal() -> TestResult {
+    let tmp = TempDir::new()?;
+    let sub_repo = tmp.path().join("sub_origin");
+    let main_repo = tmp.path().join("main_repo");
+    tokio::fs::create_dir_all(&sub_repo).await?;
+    tokio::fs::create_dir_all(&main_repo).await?;
+
+    run_git_test(&sub_repo, &["init", "-b", "main"]).await?;
+    run_git_test(&sub_repo, &["config", "user.name", "Sub"]).await?;
+    run_git_test(&sub_repo, &["config", "user.email", "sub@local"]).await?;
+    run_git_test(&sub_repo, &["config", "commit.gpgsign", "false"]).await?;
+    tokio::fs::write(sub_repo.join("mod.txt"), "v1\n").await?;
+    run_git_test(&sub_repo, &["add", "-A"]).await?;
+    run_git_test(&sub_repo, &["commit", "--no-verify", "-m", "sub init"]).await?;
+
+    let base = init_temp_git_repo(&main_repo).await?;
+    run_git_test(
+        &main_repo,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            &sub_repo.to_string_lossy(),
+            "libs/sub",
+        ],
+    )
+    .await?;
+    run_git_test(&main_repo, &["commit", "--no-verify", "-m", "add sub"]).await?;
+    let head = run_git_test(&main_repo, &["rev-parse", "HEAD"]).await?;
+    let base = GitSnapshot {
+        commit_sha: head,
+        ..base
+    };
+
+    let pool = create_wal_sqlite_pool(&tmp.path().join("sub.db")).await?;
+    let ws = WorkspacePaths::of(&main_repo);
+    let store: Arc<dyn AssetStore> = Arc::new(FsAssetStore::new(&ws.assets));
+    let driver = GitWorktreeDriver::new(pool, store);
+    let run_id = RunId::from("run_sub");
+    let node_disallow = NodeId::from("disallow");
+
+    let wt = driver
+        .acquire_worktree_with_options(
+            &run_id,
+            &node_disallow,
+            &base,
+            &ws.run_worktree(&run_id, &node_disallow).ok_or("dest")?,
+            false,
+            &WorktreeOptions {
+                allow_submodule_commits: false,
+                ..Default::default()
+            },
+        )
+        .await?;
+    assert_eq!(
+        tokio::fs::read_to_string(wt.join("libs/sub/mod.txt")).await?,
+        "v1\n"
+    );
+
+    // Dirtying the submodule must fail checkpoint when allow_submodule_commits is false.
+    tokio::fs::write(wt.join("libs/sub/mod.txt"), "dirty\n").await?;
+    let err = driver
+        .checkpoint(&wt, "refs/flows/run_sub/disallow/iter_1")
+        .await
+        .err()
+        .ok_or("expected dirty submodule refusal")?;
+    assert!(matches!(err, ContractError::Git(msg) if msg.contains("libs/sub")));
+
+    // With allow_submodule_commits: true, a moved submodule commit checkpoints cleanly.
+    let node_allow = NodeId::from("allow");
+    let wt_allow = driver
+        .acquire_worktree_with_options(
+            &run_id,
+            &node_allow,
+            &base,
+            &ws.run_worktree(&run_id, &node_allow).ok_or("dest")?,
+            false,
+            &WorktreeOptions {
+                allow_submodule_commits: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+    tokio::fs::write(wt_allow.join("libs/sub/mod.txt"), "v2\n").await?;
+    run_git_test(&wt_allow.join("libs/sub"), &["add", "-A"]).await?;
+    run_git_test(
+        &wt_allow.join("libs/sub"),
+        &[
+            "-c",
+            "user.name=Sub",
+            "-c",
+            "user.email=sub@local",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--no-verify",
+            "-m",
+            "sub v2",
+        ],
+    )
+    .await?;
+    let snap = driver
+        .checkpoint(&wt_allow, "refs/flows/run_sub/allow/iter_1")
+        .await?;
+    assert!(!snap.commit_sha.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn worktree_copies_only_named_ignored_files_and_never_commits_them() -> TestResult {
+    let data_dir = TempDir::new()?;
+    let repo_dir = TempDir::new()?;
+    let base = init_temp_git_repo(repo_dir.path()).await?;
+
+    tokio::fs::write(repo_dir.path().join(".gitignore"), ".env*\n*.secret\n").await?;
+    run_git_test(repo_dir.path(), &["add", ".gitignore"]).await?;
+    run_git_test(
+        repo_dir.path(),
+        &["commit", "--no-verify", "-m", "add gitignore"],
+    )
+    .await?;
+    let base = GitSnapshot {
+        commit_sha: run_git_test(repo_dir.path(), &["rev-parse", "HEAD"]).await?,
+        ..base
+    };
+
+    tokio::fs::write(repo_dir.path().join(".env.local"), "PORT=9090\n").await?;
+    tokio::fs::write(repo_dir.path().join("other.secret"), "skip-me\n").await?;
+
+    let pool = create_wal_sqlite_pool(&data_dir.path().join("ign.db")).await?;
+    let ws = WorkspacePaths::of(repo_dir.path());
+    let store: Arc<dyn AssetStore> = Arc::new(FsAssetStore::new(&ws.assets));
+    let driver = GitWorktreeDriver::new(pool, store);
+    let run_id = RunId::from("run_ign");
+    let node_id = NodeId::from("ign");
+    let dest = ws.run_worktree(&run_id, &node_id).ok_or("dest")?;
+
+    // Unsafe traversal paths must be rejected.
+    let bad = driver
+        .acquire_worktree_with_options(
+            &run_id,
+            &node_id,
+            &base,
+            &dest,
+            false,
+            &WorktreeOptions {
+                ignored_files_to_copy: vec!["../escape.env".to_owned()],
+                ..Default::default()
+            },
+        )
+        .await;
+    assert!(matches!(bad, Err(ContractError::InvalidInput(_))));
+
+    let wt = driver
+        .acquire_worktree_with_options(
+            &run_id,
+            &node_id,
+            &base,
+            &dest,
+            false,
+            &WorktreeOptions {
+                ignored_files_to_copy: vec![".env.local".to_owned()],
+                ..Default::default()
+            },
+        )
+        .await?;
+    assert_eq!(
+        tokio::fs::read_to_string(wt.join(".env.local")).await?,
+        "PORT=9090\n"
+    );
+    assert!(!tokio::fs::try_exists(wt.join("other.secret")).await?);
+
+    tokio::fs::write(wt.join("src/lib.rs"), "pub fn value() -> i32 { 11 }\n").await?;
+    let snap = driver
+        .checkpoint(&wt, "refs/flows/run_ign/ign/iter_1")
+        .await?;
+    let committed_files =
+        run_git_test(&wt, &["show", "--pretty=", "--name-only", &snap.commit_sha]).await?;
+    assert!(committed_files.contains("src/lib.rs"));
+    assert!(!committed_files.contains(".env.local"));
+    assert_eq!(
+        tokio::fs::read_to_string(wt.join(".env.local")).await?,
+        "PORT=9090\n"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn preview_and_confirm_git_init_and_list_branches() -> TestResult {
+    let dir = TempDir::new()?;
+    tokio::fs::create_dir_all(dir.path().join("src")).await?;
+    tokio::fs::create_dir_all(dir.path().join(".prometheon")).await?;
+    tokio::fs::write(dir.path().join("README.md"), "# Hello\n").await?;
+    tokio::fs::write(dir.path().join("src/main.rs"), "fn main() {}\n").await?;
+    tokio::fs::write(dir.path().join(".gitignore"), "*.log\n").await?;
+    tokio::fs::write(dir.path().join("debug.log"), "noise").await?;
+
+    let preview = preview_git_init(dir.path()).await?;
+    assert!(
+        !dir.path().join(".git").exists(),
+        "preview must be read-only"
+    );
+    assert_eq!(preview.proposed_branch, "main");
+    assert_eq!(preview.file_count, 3);
+    assert_eq!(preview.ignored_count, 2);
+    assert_eq!(
+        preview.sample_files,
+        vec![".gitignore", "README.md", "src/main.rs"]
+    );
+
+    let sha = confirm_git_init(dir.path(), Some("Alice"), Some("alice@local")).await?;
+    assert!(!sha.is_empty());
+    assert!(dir.path().join(".git").is_dir());
+    let exclude = tokio::fs::read_to_string(dir.path().join(".git/info/exclude")).await?;
+    assert!(exclude.contains(".prometheon/"));
+    let gitignore = tokio::fs::read_to_string(dir.path().join(".gitignore")).await?;
+    assert_eq!(gitignore, "*.log\n");
+
+    run_git_test(dir.path(), &["branch", "feature/alpha"]).await?;
+    assert_eq!(
+        list_branches(dir.path()).await?,
+        vec!["feature/alpha".to_owned(), "main".to_owned()]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn inspect_repo_facts_probes_detached_merge_and_hooks() -> TestResult {
+    let missing = TempDir::new()?;
+    let missing_path = missing.path().join("does-not-exist");
+    let missing_facts = inspect_repo_facts(&missing_path).await;
+    assert!(!missing_facts.directory_exists);
+
+    let repo_dir = TempDir::new()?;
+    let base = init_temp_git_repo(repo_dir.path()).await?;
+    run_git_test(repo_dir.path(), &["config", "core.autocrlf", "input"]).await?;
+    write_executable_hook(
+        &repo_dir.path().join(".git/hooks"),
+        "pre-commit",
+        "#!/bin/sh\nexit 0\n",
+    )
+    .await?;
+
+    // Create two conflicting branches to simulate an active merge conflict.
+    run_git_test(repo_dir.path(), &["checkout", "-b", "side"]).await?;
+    tokio::fs::write(
+        repo_dir.path().join("src/lib.rs"),
+        "pub fn v() -> i32 { 2 }\n",
+    )
+    .await?;
+    run_git_test(repo_dir.path(), &["commit", "-am", "side"]).await?;
+    run_git_test(repo_dir.path(), &["checkout", "--detach", &base.commit_sha]).await?;
+    tokio::fs::write(
+        repo_dir.path().join("src/lib.rs"),
+        "pub fn v() -> i32 { 1 }\n",
+    )
+    .await?;
+    run_git_test(repo_dir.path(), &["commit", "-am", "detached"]).await?;
+
+    let merge_out = Command::new("git")
+        .arg("-C")
+        .arg(repo_dir.path())
+        .args(["merge", "side"])
+        .output()
+        .await?;
+    assert!(!merge_out.status.success());
+
+    let facts = inspect_repo_facts(repo_dir.path()).await;
+    assert!(facts.directory_exists);
+    assert!(facts.is_writable);
+    assert!(facts.is_git_repo);
+    assert!(!facts.is_bare_repo);
+    assert!(facts.detached_head);
+    assert!(!facts.unborn_head);
+    assert_eq!(facts.active_git_operation.as_deref(), Some("merge"));
+    assert!(facts.has_active_hooks);
+    assert_eq!(facts.active_hooks, vec!["pre-commit".to_owned()]);
+    assert_eq!(facts.core_autocrlf.as_deref(), Some("input"));
+    assert!(facts.has_mixed_line_endings_config);
+    assert!(facts.object_count.is_some_and(|c| c > 0));
+    Ok(())
 }
