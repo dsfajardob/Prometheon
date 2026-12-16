@@ -1065,6 +1065,15 @@ export function WorkspacePages(props: WorkspacePagesProps): ReactElement {
           onCreateDirectory={onCreateDirectory}
         />
       );
+    case 'builder':
+      return (
+        <main
+          data-testid="page-builder"
+          className="flex h-full min-h-0 flex-1 flex-col items-center justify-center bg-canvas p-6 text-foreground"
+        >
+          <p className="text-sm text-muted-foreground">Builder</p>
+        </main>
+      );
     case 'settings':
       return (
         <SettingsPage
