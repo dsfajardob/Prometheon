@@ -21,6 +21,7 @@ import type {
   HarnessId,
   HarnessOverview,
   HarnessReportSection,
+  InstantiateTemplateResponse,
   InvocationPreview,
   InvocationPreviewRequest,
   LoginState,
@@ -74,11 +75,7 @@ import {
   Spec002ApiError,
 } from './wireHelpers';
 
-export interface InstantiateTemplateResponse {
-  readonly flow: FlowGraph;
-  readonly created_agents: readonly AgentProfile[];
-  readonly reused_agent_ids: readonly AgentId[];
-}
+export type { InstantiateTemplateResponse } from '@prometheon/contracts';
 
 export interface HarnessConfigApiClient {
   listHarnesses(): Promise<HarnessOverview[]>;

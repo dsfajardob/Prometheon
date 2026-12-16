@@ -2717,7 +2717,9 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
 
     fireEvent.click(screen.getByTestId('nav-item-flows'));
     await waitFor(() => {
-      expect(useAgentRosterStore.getState().agents).toHaveLength(15);
+      expect(useAgentRosterStore.getState().agents).toHaveLength(
+        starterAgents.length,
+      );
     });
     fireEvent.click(
       screen.getByTestId('use-flow-template-tpl_software_factory'),
