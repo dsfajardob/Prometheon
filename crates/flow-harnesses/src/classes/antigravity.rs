@@ -6,8 +6,8 @@ use flow_contracts::{
 use serde_json::{Map, Value};
 
 use super::{
-    combine_system_and_task, ev_conversation, impl_cli_harness_backend,
-    parse_structured_or_text_line, push_optional_flags,
+    collect_tool_permission_labels, combine_system_and_task, ev_conversation,
+    impl_cli_harness_backend, parse_structured_or_text_line, push_optional_flags,
 };
 use crate::parser::{
     error_events, first_non_empty_str, map_usage_fields, parse_generic_json_events,
@@ -58,6 +58,11 @@ impl_cli_harness_backend! {
         fn build_invocation(&self, invocation: &AgentInvocation) -> HarnessCommandLine {
             let mut args = vec!["--output-format".to_owned(), "json".to_owned()];
             push_optional_flags(&mut args, invocation, Some("--effort"), None);
+            let tools = collect_tool_permission_labels(&invocation.permissions, "shell");
+            if !tools.is_empty() {
+                args.push("--allowed-tools".to_owned());
+                args.push(tools.join(","));
+            }
             // `agy --help` documents `--prompt` as an alias for `--print`, which takes the prompt
             // string as its flag value; `--flag=value` prevents dash-prefixed prompts from being
             // parsed as options.

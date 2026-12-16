@@ -5,8 +5,8 @@ use flow_contracts::{
 use serde_json::{Map, Value};
 
 use super::{
-    combine_system_and_task, ev_conversation, ev_reasoning, ev_text, impl_cli_harness_backend,
-    parse_structured_or_text_line, trimmed_effort, trimmed_model,
+    build_mcp_json_scratch_file, combine_system_and_task, ev_conversation, ev_reasoning, ev_text,
+    impl_cli_harness_backend, parse_structured_or_text_line, trimmed_effort, trimmed_model,
 };
 use crate::parser::{
     error_events, first_non_empty_str, map_usage_fields, parse_generic_json_events, value_summary,
@@ -49,6 +49,7 @@ impl_cli_harness_backend! {
             HarnessCapabilities {
                 structured_stream: true,
                 reasoning_stream: true,
+                mcp: true,
                 ..HarnessCapabilities::default()
             }
         }
@@ -63,6 +64,24 @@ impl_cli_harness_backend! {
                 args.push("-c".to_owned());
                 args.push(format!("model_reasoning_effort=\"{level}\""));
             }
+            let p = &invocation.permissions;
+            if p.read || p.edit || p.shell || p.web {
+                args.push("--sandbox".to_owned());
+                args.push(if p.edit || p.shell {
+                    "workspace-write".to_owned()
+                } else {
+                    "read-only".to_owned()
+                });
+            }
+            let mut scratch_files = Vec::new();
+            if !invocation.mcp_servers.is_empty() {
+                scratch_files.push(build_mcp_json_scratch_file(&invocation.mcp_servers));
+                let mcp_path = invocation.scratch_dir.join("mcp.json");
+                let escaped = serde_json::to_string(&mcp_path.to_string_lossy().into_owned())
+                    .unwrap_or_else(|_| "\"mcp.json\"".to_owned());
+                args.push("-c".to_owned());
+                args.push(format!("mcp_config={escaped}"));
+            }
             let combined_prompt =
                 combine_system_and_task(&invocation.system_prompt, &invocation.prompt);
             args.push("--".to_owned());
@@ -71,6 +90,7 @@ impl_cli_harness_backend! {
             HarnessCommandLine {
                 program: self.binary_name().to_owned(),
                 args,
+                scratch_files,
                 ..HarnessCommandLine::default()
             }
         }

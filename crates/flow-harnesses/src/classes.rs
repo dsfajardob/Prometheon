@@ -1,7 +1,8 @@
 use std::path::PathBuf;
 
 use flow_contracts::{
-    AgentInvocation, ConversationMode, EffortId, HarnessStreamEvent, StreamSource, ToolPermissions,
+    AgentInvocation, ConversationMode, EffortId, HarnessStreamEvent, McpServerSpec, ScratchFile,
+    StreamSource, ToolPermissions,
 };
 use serde_json::{Map, Value};
 
@@ -71,6 +72,55 @@ pub(crate) fn combine_system_and_task(system_prompt: &str, prompt: &str) -> Stri
         prompt.to_owned()
     } else {
         format!("{system_prompt}\n\n{prompt}")
+    }
+}
+
+pub(crate) fn collect_tool_permission_labels(
+    permissions: &ToolPermissions,
+    shell_label: &'static str,
+) -> Vec<&'static str> {
+    let mut labels = Vec::new();
+    if permissions.read {
+        labels.push("read");
+    }
+    if permissions.edit {
+        labels.push("edit");
+    }
+    if permissions.shell {
+        labels.push(shell_label);
+    }
+    if permissions.web {
+        labels.push("web");
+    }
+    labels
+}
+
+pub(crate) fn build_mcp_json_scratch_file(servers: &[McpServerSpec]) -> ScratchFile {
+    let mut mcp_servers = Map::new();
+    for srv in servers {
+        let mut entry = Map::new();
+        entry.insert("command".to_owned(), Value::String(srv.command.clone()));
+        entry.insert(
+            "args".to_owned(),
+            Value::Array(srv.args.iter().cloned().map(Value::String).collect()),
+        );
+        if !srv.env_names.is_empty() {
+            let env_map: Map<String, Value> = srv
+                .env_names
+                .iter()
+                .map(|name| (name.clone(), Value::String(format!("${{{name}}}"))))
+                .collect();
+            entry.insert("env".to_owned(), Value::Object(env_map));
+        }
+        mcp_servers.insert(srv.name.clone(), Value::Object(entry));
+    }
+    let mut root = Map::new();
+    root.insert("mcpServers".to_owned(), Value::Object(mcp_servers));
+    let contents = serde_json::to_string_pretty(&Value::Object(root))
+        .unwrap_or_else(|_| "{\"mcpServers\":{}}".to_owned());
+    ScratchFile {
+        relative_path: "mcp.json".to_owned(),
+        contents,
     }
 }
 
