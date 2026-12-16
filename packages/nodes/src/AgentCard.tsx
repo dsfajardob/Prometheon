@@ -2,6 +2,8 @@ import { useState } from 'react';
 import type { DragEvent, ReactElement } from 'react';
 import { getOutputContractKind } from '@prometheon/contracts';
 import type {
+  AgentLevelTier,
+  AgentPerformanceCardPayload,
   AgentProfile,
   AgentRuntimeConfig,
   EffortId,
@@ -14,13 +16,15 @@ import type {
 } from '@prometheon/contracts';
 import {
   ActionMenu,
+  AgentFigureArt,
   Badge,
   Button,
   DropdownMenuItem,
   DropdownMenuSeparator,
   IdenticonAvatar,
+  exportAgentPerformanceCardPicture,
 } from '@prometheon/ui';
-import { Copy, FlaskConical, Pencil, Plus, Terminal, Trash2, TriangleAlert, X } from 'lucide-react';
+import { Copy, Download, FlaskConical, Pencil, Plus, RotateCw, Terminal, Trash2, TriangleAlert, X } from 'lucide-react';
 import {
   findHarnessOverview,
   getAgentCategoryMeta,
@@ -58,6 +62,7 @@ export interface AgentCardProps {
   readonly className?: string | undefined;
   readonly testId?: string | undefined;
   readonly avatarUrl?: string | null | undefined;
+  readonly performanceCard?: AgentPerformanceCardPayload | null | undefined;
   readonly boundLayer?: OverrideLayer | undefined;
   readonly modelProvenance?: FieldProvenance | undefined;
   readonly effortProvenance?: FieldProvenance | undefined;
@@ -171,6 +176,51 @@ function MetaSeparator(): ReactElement {
   );
 }
 
+function resolveFigureKind(
+  agent: AgentProfile,
+  card: AgentPerformanceCardPayload,
+): 'cli_harness' | 'custom_program' | 'asset_worker' {
+  if (card.category === 'Artist') {
+    return 'asset_worker';
+  }
+  if (agent.runtime.runtime_kind === 'custom_program') {
+    return 'custom_program';
+  }
+  return 'cli_harness';
+}
+
+function formatCardPlanHealth(card: AgentPerformanceCardPayload): string {
+  if (
+    !card.plan_health.reported ||
+    card.plan_health.remaining_percent === undefined ||
+    card.plan_health.remaining_percent === null
+  ) {
+    return 'Not reported';
+  }
+  const pct = `${String(Math.round(card.plan_health.remaining_percent))}% left`;
+  const win = card.plan_health.window_label?.trim();
+  return win !== undefined && win.length > 0 ? `${win} · ${pct}` : pct;
+}
+
+function formatLevelTierRange(tier: AgentLevelTier): string {
+  if (tier.max_runs !== undefined && tier.max_runs !== null) {
+    return `${String(tier.min_runs)}–${String(tier.max_runs)}`;
+  }
+  return `${String(tier.min_runs)}+`;
+}
+
+function formatToolsSummary(runtime: AgentRuntimeConfig): string {
+  if (runtime.runtime_kind !== 'cli_harness') {
+    return runtime.recognized_framework?.trim() || 'Custom program';
+  }
+  const active: string[] = [];
+  if (runtime.tools.read) active.push('read');
+  if (runtime.tools.edit) active.push('edit');
+  if (runtime.tools.shell) active.push('shell');
+  if (runtime.tools.web) active.push('web');
+  return active.length > 0 ? active.join(', ') : 'none';
+}
+
 export function AgentCard(props: AgentCardProps): ReactElement {
   const {
     agent,
@@ -188,6 +238,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
     className,
     testId,
     avatarUrl,
+    performanceCard = null,
     boundLayer = 'agent',
     modelProvenance,
     effortProvenance,
@@ -202,8 +253,10 @@ export function AgentCard(props: AgentCardProps): ReactElement {
 
   const [failedAvatarSrc, setFailedAvatarSrc] = useState<string | null>(null);
   const [isLibraryDragOver, setIsLibraryDragOver] = useState<boolean>(false);
+  const [isFlipped, setIsFlipped] = useState<boolean>(false);
 
   const isListLayout = !compact && viewMode === 'list';
+  const showPerformanceCard = !compact && viewMode === 'cards' && performanceCard !== null;
   const outputKind = getOutputContractKind(agent.output_contract);
   const outputBadge = getOutputKindBadgeStyle(outputKind);
   const cliMissing = isAgentCliMissing(agent, harnesses);
@@ -330,8 +383,16 @@ export function AgentCard(props: AgentCardProps): ReactElement {
         }}
         className={joinClassNames(
           'shrink-0 rounded-lg object-cover select-none',
-          compact ? 'h-8 w-8' : 'h-10 w-10',
+          compact ? 'h-8 w-8' : showPerformanceCard ? 'h-12 w-12' : 'h-10 w-10',
         )}
+      />
+    ) : showPerformanceCard && performanceCard !== null ? (
+      <AgentFigureArt
+        name={agent.name}
+        runtimeKind={resolveFigureKind(agent, performanceCard)}
+        size={48}
+        testId={`agent-card-figure-${agent.id}`}
+        className="shrink-0"
       />
     ) : iconGlyph.length > 0 ? (
       <div
@@ -440,9 +501,32 @@ export function AgentCard(props: AgentCardProps): ReactElement {
       </h3>
     );
 
-  const actionsElement: ReactElement | null = showActions ? (
-    <div className="flex shrink-0 items-center gap-0.5">
-      {onEdit !== undefined ? (
+  const flipButtonElement: ReactElement | null = showPerformanceCard ? (
+    <Button
+      variant="ghost"
+      size="xs"
+      ariaPressed={isFlipped}
+      ariaLabel={
+        isFlipped
+          ? `Show front of ${agent.name} card`
+          : `Flip ${agent.name} card`
+      }
+      title={isFlipped ? 'Show card front' : 'Flip card'}
+      testId={`agent-card-flip-${agent.id}`}
+      onClick={(): void => {
+        setIsFlipped((prev) => !prev);
+      }}
+    >
+      <RotateCw className="h-3 w-3 shrink-0" aria-hidden="true" />
+      <span>{isFlipped ? 'Front' : 'Flip'}</span>
+    </Button>
+  ) : null;
+
+  const actionsElement: ReactElement | null =
+    showActions || flipButtonElement !== null ? (
+      <div className="flex shrink-0 items-center gap-0.5">
+        {flipButtonElement}
+        {showActions && onEdit !== undefined ? (
         <Button
           variant="ghost"
           size="sm"
@@ -457,7 +541,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
           <span>Edit</span>
         </Button>
       ) : null}
-      {hasMenuActions ? (
+      {hasMenuActions && showActions ? (
         <ActionMenu
           ariaLabel={`More actions for ${agent.name}`}
           testId={`agent-actions-menu-${agent.id}`}
@@ -523,11 +607,21 @@ export function AgentCard(props: AgentCardProps): ReactElement {
       />
     ) : null;
 
+  const systemPromptPreview =
+    agent.runtime.runtime_kind === 'cli_harness'
+      ? agent.runtime.system_prompt.trim()
+      : '';
+  const mainPromptPreview =
+    agent.runtime.runtime_kind === 'cli_harness'
+      ? agent.runtime.main_prompt.trim()
+      : agent.runtime.source_path;
+
   return (
     <article
       data-agent-id={agent.id}
       data-compact={compact ? 'true' : 'false'}
       data-view-mode={viewMode}
+      data-flipped={showPerformanceCard && isFlipped ? 'true' : 'false'}
       data-testid={testId ?? `agent-card-${agent.id}`}
       onDragOver={canDropLibraryItem ? handleLibraryDragOver : undefined}
       onDragLeave={canDropLibraryItem ? handleLibraryDragLeave : undefined}
@@ -617,6 +711,15 @@ export function AgentCard(props: AgentCardProps): ReactElement {
             ) : null}
             <span className="ml-1 inline-flex flex-wrap items-center gap-1">
               {capabilityPills.slice(0, MAX_CAPABILITY_PILLS)}
+              {showPerformanceCard && performanceCard !== null ? (
+                <Badge
+                  tone="accent"
+                  className="tabular-nums"
+                  testId={`agent-card-level-${agent.id}`}
+                >
+                  {`Lv.${String(performanceCard.level_info.level)} · ${performanceCard.level_info.title}`}
+                </Badge>
+              ) : null}
             </span>
           </div>
         </div>
@@ -624,92 +727,306 @@ export function AgentCard(props: AgentCardProps): ReactElement {
         {!isListLayout ? actionsElement : null}
       </div>
 
-      {/* Plan Quota Windows */}
-      {quotaWindows.length > 0 ? (
+      {showPerformanceCard && performanceCard !== null && isFlipped ? (
         <div
-          data-testid={`agent-quota-windows-${agent.id}`}
-          className={joinClassNames(
-            'grid gap-3',
-            isListLayout
-              ? 'w-full grid-cols-2 lg:w-56 lg:shrink-0'
-              : quotaWindows.length > 1
-                ? 'grid-cols-2'
-                : 'grid-cols-1',
-          )}
+          data-testid={`agent-card-back-${agent.id}`}
+          className="space-y-2.5 rounded-md border border-border bg-muted/45 p-2.5 text-xs"
         >
-          {quotaWindows.map((win, idx) => renderQuotaWindow(win, idx))}
-        </div>
-      ) : null}
+          <div className="space-y-1.5">
+            <div>
+              <div className="text-[11px] font-medium text-muted-foreground">
+                System prompt
+              </div>
+              <p
+                data-testid={`agent-card-system-prompt-${agent.id}`}
+                className="mt-0.5 line-clamp-3 rounded-sm bg-card/70 px-2 py-1 font-mono text-[11px] text-card-foreground"
+              >
+                {systemPromptPreview.length > 0 ? systemPromptPreview : 'None'}
+              </p>
+            </div>
+            <div>
+              <div className="text-[11px] font-medium text-muted-foreground">
+                Main prompt
+              </div>
+              <p
+                data-testid={`agent-card-main-prompt-${agent.id}`}
+                className="mt-0.5 line-clamp-3 rounded-sm bg-card/70 px-2 py-1 font-mono text-[11px] text-card-foreground"
+              >
+                {mainPromptPreview.length > 0 ? mainPromptPreview : 'None'}
+              </p>
+            </div>
+          </div>
 
-      {selectsElement}
+          <div
+            data-testid={`agent-card-settings-${agent.id}`}
+            className="space-y-1 border-t border-border/70 pt-2 text-[11px]"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-muted-foreground">Tools</span>
+              <span className="font-mono text-card-foreground">
+                {formatToolsSummary(agent.runtime)}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-muted-foreground">Context</span>
+              <span className="font-mono text-card-foreground">
+                {uiMeta?.context_mode ?? 'fresh'}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-muted-foreground">Fallback models</span>
+              <span className="truncate font-mono text-card-foreground">
+                {performanceCard.fallback_models.length > 0
+                  ? performanceCard.fallback_models.join(', ')
+                  : 'None'}
+              </span>
+            </div>
+          </div>
 
-      {showLibraryRow ? (
-        <div
-          data-testid={`agent-library-items-${agent.id}`}
-          className="flex flex-wrap items-center gap-1.5"
-        >
-          {attachedLibraryItems.map((item) => (
-            <span
-              key={item.id}
-              data-testid={`agent-lib-chip-${agent.id}-${item.id}`}
-              className="inline-flex items-center gap-1 rounded-sm border border-border bg-muted/70 px-1.5 py-0.5 text-[11px] font-medium text-foreground"
+          <div className="space-y-1 border-t border-border/70 pt-2 text-[11px]">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-medium text-card-foreground">
+                Level scale
+              </span>
+              <span className="tabular-nums text-muted-foreground">
+                {`${String(performanceCard.level_info.completed_real_runs)} real runs`}
+              </span>
+            </div>
+            <ul
+              data-testid={`agent-card-scale-tiers-${agent.id}`}
+              className="space-y-0.5"
             >
-              <span className="max-w-36 truncate">{item.name}</span>
-              {onDetachLibraryItem !== undefined ? (
-                <button
-                  type="button"
-                  aria-label={`Detach ${item.name}`}
-                  title={`Detach ${item.name}`}
-                  data-testid={`agent-lib-detach-${agent.id}-${item.id}`}
-                  onClick={(): void => {
-                    onDetachLibraryItem(agent, item.id);
-                  }}
-                  className="inline-flex h-3.5 w-3.5 cursor-pointer items-center justify-center rounded-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                >
-                  <X className="h-2.5 w-2.5" aria-hidden="true" />
-                </button>
-              ) : null}
-            </span>
-          ))}
-          {removedLibraryItems.map((item) => (
-            <span
-              key={`removed-${item.id}`}
-              data-testid={`agent-lib-removed-chip-${agent.id}-${item.id}`}
-              className="inline-flex items-center gap-1 rounded-sm border border-border/70 bg-muted/40 px-1.5 py-0.5 text-[11px] text-muted-foreground line-through opacity-75"
-            >
-              <span className="max-w-36 truncate">{item.name}</span>
-              {onRestoreLibraryItem !== undefined ? (
-                <button
-                  type="button"
-                  aria-label={`Restore ${item.name}`}
-                  data-testid={`agent-lib-restore-${agent.id}-${item.id}`}
-                  onClick={(): void => {
-                    onRestoreLibraryItem(agent, item.id);
-                  }}
-                  className="ml-0.5 inline-block cursor-pointer font-medium text-primary no-underline hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                >
-                  Restore
-                </button>
-              ) : null}
-            </span>
-          ))}
-          {canAttachPicked && pickedLibraryItem !== null && onAttachLibraryItem !== undefined ? (
+              {performanceCard.level_info.scale_tiers.map((tier) => {
+                const isActive = tier.level === performanceCard.level_info.level;
+                return (
+                  <li
+                    key={tier.level}
+                    className={joinClassNames(
+                      'flex items-center justify-between rounded-sm px-1.5 py-0.5 tabular-nums',
+                      isActive
+                        ? 'bg-primary/12 font-medium text-foreground'
+                        : 'text-muted-foreground',
+                    )}
+                  >
+                    <span>{`Lv.${String(tier.level)} ${tier.title}`}</span>
+                    <span className="font-mono">
+                      {formatLevelTierRange(tier)}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+
+          <div className="flex items-center justify-end gap-1.5 border-t border-border/70 pt-2">
             <Button
-              variant="secondary"
-              size="sm"
-              testId={`agent-attach-picked-${agent.id}`}
-              title={`Attach ${pickedLibraryItem.name}`}
+              variant="outline"
+              size="xs"
+              testId={`agent-card-export-picture-${agent.id}`}
               onClick={(): void => {
-                onAttachLibraryItem(agent, pickedLibraryItem.id);
+                void exportAgentPerformanceCardPicture(performanceCard, {
+                  format: 'svg',
+                  systemPromptPreview,
+                  mainPromptPreview,
+                });
               }}
-              className="h-6 px-2 text-[11px]"
             >
-              <Plus className="h-3 w-3 shrink-0" aria-hidden="true" />
-              <span>Attach</span>
+              <Download className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span>Save as picture</span>
             </Button>
-          ) : null}
+            <Button
+              variant="ghost"
+              size="xs"
+              testId={`agent-card-export-png-${agent.id}`}
+              onClick={(): void => {
+                void exportAgentPerformanceCardPicture(performanceCard, {
+                  format: 'png',
+                  systemPromptPreview,
+                  mainPromptPreview,
+                });
+              }}
+            >
+              <span>PNG</span>
+            </Button>
+          </div>
         </div>
-      ) : null}
+      ) : (
+        <>
+          {showPerformanceCard && performanceCard !== null ? (
+            <div
+              data-testid={`agent-card-performance-${agent.id}`}
+              className="space-y-2"
+            >
+              <div className="space-y-1.5 rounded-md border border-border bg-muted/45 px-2.5 py-2 text-[11px]">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-muted-foreground">Plan health</span>
+                  <span
+                    data-testid={`agent-card-plan-health-${agent.id}`}
+                    className="font-medium tabular-nums text-card-foreground"
+                  >
+                    {formatCardPlanHealth(performanceCard)}
+                  </span>
+                </div>
+                <div
+                  data-testid={`agent-card-metrics-${agent.id}`}
+                  className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border/70 pt-1.5"
+                >
+                  {performanceCard.record.threshold_met ? (
+                    <>
+                      {performanceCard.record.success_rate_pct !== undefined &&
+                      performanceCard.record.success_rate_pct !== null ? (
+                        <span className="font-medium tabular-nums text-card-foreground">
+                          {`Success ${String(Math.round(performanceCard.record.success_rate_pct.value))}% (n=${String(performanceCard.record.success_rate_pct.sample_count)})`}
+                        </span>
+                      ) : null}
+                      {performanceCard.record.median_duration_ms !== undefined &&
+                      performanceCard.record.median_duration_ms !== null ? (
+                        <span className="tabular-nums text-muted-foreground">
+                          {`${(performanceCard.record.median_duration_ms.value / 1000).toFixed(1)}s (n=${String(performanceCard.record.median_duration_ms.sample_count)})`}
+                        </span>
+                      ) : null}
+                      {performanceCard.record.median_total_tokens !== undefined &&
+                      performanceCard.record.median_total_tokens !== null ? (
+                        <span className="tabular-nums text-muted-foreground">
+                          {`${Math.round(performanceCard.record.median_total_tokens.value).toLocaleString('en-US')} tok (n=${String(performanceCard.record.median_total_tokens.sample_count)})`}
+                        </span>
+                      ) : null}
+                    </>
+                  ) : (
+                    <span className="tabular-nums text-muted-foreground">
+                      {`${String(performanceCard.record.total_real_runs)}/${String(performanceCard.record.min_runs_threshold)} runs to unlock stats`}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {performanceCard.moves.length > 0 ? (
+                <div
+                  data-testid={`agent-card-moves-${agent.id}`}
+                  className="flex flex-wrap items-center gap-1"
+                >
+                  {performanceCard.moves.slice(0, 5).map((move) => (
+                    <Badge
+                      key={move.id}
+                      variant="outline"
+                      testId={`agent-card-move-${agent.id}-${move.id}`}
+                    >
+                      {move.label}
+                    </Badge>
+                  ))}
+                </div>
+              ) : null}
+
+              {performanceCard.fallback_models.length > 0 ? (
+                <div
+                  data-testid={`agent-card-fallbacks-${agent.id}`}
+                  className="flex flex-wrap items-center gap-1"
+                >
+                  <span className="text-[11px] text-muted-foreground">
+                    Fallbacks
+                  </span>
+                  {performanceCard.fallback_models.map((fallbackModel) => (
+                    <Badge
+                      key={fallbackModel}
+                      tone="neutral"
+                      testId={`agent-card-fallback-${agent.id}-${fallbackModel}`}
+                    >
+                      {fallbackModel}
+                    </Badge>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
+          {/* Plan Quota Windows */}
+          {quotaWindows.length > 0 ? (
+            <div
+              data-testid={`agent-quota-windows-${agent.id}`}
+              className={joinClassNames(
+                'grid gap-3',
+                isListLayout
+                  ? 'w-full grid-cols-2 lg:w-56 lg:shrink-0'
+                  : quotaWindows.length > 1
+                    ? 'grid-cols-2'
+                    : 'grid-cols-1',
+              )}
+            >
+              {quotaWindows.map((win, idx) => renderQuotaWindow(win, idx))}
+            </div>
+          ) : null}
+
+          {selectsElement}
+
+          {showLibraryRow ? (
+            <div
+              data-testid={`agent-library-items-${agent.id}`}
+              className="flex flex-wrap items-center gap-1.5"
+            >
+              {attachedLibraryItems.map((item) => (
+                <span
+                  key={item.id}
+                  data-testid={`agent-lib-chip-${agent.id}-${item.id}`}
+                  className="inline-flex items-center gap-1 rounded-sm border border-border bg-muted/70 px-1.5 py-0.5 text-[11px] font-medium text-foreground"
+                >
+                  <span className="max-w-36 truncate">{item.name}</span>
+                  {onDetachLibraryItem !== undefined ? (
+                    <button
+                      type="button"
+                      aria-label={`Detach ${item.name}`}
+                      title={`Detach ${item.name}`}
+                      data-testid={`agent-lib-detach-${agent.id}-${item.id}`}
+                      onClick={(): void => {
+                        onDetachLibraryItem(agent, item.id);
+                      }}
+                      className="inline-flex h-3.5 w-3.5 cursor-pointer items-center justify-center rounded-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                    >
+                      <X className="h-2.5 w-2.5" aria-hidden="true" />
+                    </button>
+                  ) : null}
+                </span>
+              ))}
+              {removedLibraryItems.map((item) => (
+                <span
+                  key={`removed-${item.id}`}
+                  data-testid={`agent-lib-removed-chip-${agent.id}-${item.id}`}
+                  className="inline-flex items-center gap-1 rounded-sm border border-border/70 bg-muted/40 px-1.5 py-0.5 text-[11px] text-muted-foreground line-through opacity-75"
+                >
+                  <span className="max-w-36 truncate">{item.name}</span>
+                  {onRestoreLibraryItem !== undefined ? (
+                    <button
+                      type="button"
+                      aria-label={`Restore ${item.name}`}
+                      data-testid={`agent-lib-restore-${agent.id}-${item.id}`}
+                      onClick={(): void => {
+                        onRestoreLibraryItem(agent, item.id);
+                      }}
+                      className="ml-0.5 inline-block cursor-pointer font-medium text-primary no-underline hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                    >
+                      Restore
+                    </button>
+                  ) : null}
+                </span>
+              ))}
+              {canAttachPicked && pickedLibraryItem !== null && onAttachLibraryItem !== undefined ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  testId={`agent-attach-picked-${agent.id}`}
+                  title={`Attach ${pickedLibraryItem.name}`}
+                  onClick={(): void => {
+                    onAttachLibraryItem(agent, pickedLibraryItem.id);
+                  }}
+                  className="h-6 px-2 text-[11px]"
+                >
+                  <Plus className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <span>Attach</span>
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
+        </>
+      )}
 
       {isListLayout ? actionsElement : null}
     </article>

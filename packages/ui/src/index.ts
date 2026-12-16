@@ -1,6 +1,17 @@
 export { AgentFigureArt, serializeAgentFigureSvg } from './AgentFigureArt';
 export type { AgentFigureArtProps } from './AgentFigureArt';
 
+export {
+  exportAgentPerformanceCardPicture,
+  sanitizeAgentCardFilename,
+  serializeAgentPerformanceCardSvg,
+  triggerBlobDownload,
+} from './agentCardExport';
+export type {
+  AgentCardExportOptions,
+  AgentCardExportResult,
+} from './agentCardExport';
+
 export { AgentPerformanceCardPreview } from './AgentPerformanceCardPreview';
 export type { AgentPerformanceCardPreviewProps } from './AgentPerformanceCardPreview';
 

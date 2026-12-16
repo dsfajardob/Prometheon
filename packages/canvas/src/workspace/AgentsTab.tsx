@@ -30,7 +30,7 @@ import {
   useNavigationStore,
   versionedAgentAvatarUrl,
 } from '@prometheon/domain';
-import { createSpec002ApiClient, createSpec003ApiClient, createTrialsApiClient, createVersionsApiClient, useProjectStore, type LibraryApiClient, type Spec002ApiClient, type Spec003ApiClient, type TrialsApiClient, type UpdateAgentRequestOptions, type VersionsApiClient } from '@prometheon/domain';
+import { createAgentCardsApiClient, createSpec002ApiClient, createSpec003ApiClient, createTrialsApiClient, createVersionsApiClient, useAgentCardsStore, useProjectStore, type AgentCardsApiClient, type LibraryApiClient, type Spec002ApiClient, type Spec003ApiClient, type TrialsApiClient, type UpdateAgentRequestOptions, type VersionsApiClient } from '@prometheon/domain';
 import type {
   HarnessConfigApiClient,
   WorkerApiClient,
@@ -115,6 +115,7 @@ export interface AgentsTabProps {
   readonly spec003Client?: Spec003ApiClient | undefined;
   readonly versionsClient?: VersionsApiClient | undefined;
   readonly libraryClient?: LibraryApiClient | undefined;
+  readonly agentCardsClient?: AgentCardsApiClient | undefined;
   readonly onAgentRestored?:
     | ((agentId: AgentId, detail: EntityVersionDetail) => void | Promise<void>)
     | undefined;
@@ -485,7 +486,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     onLoadStarterAgents,
     onOpenHarness,
     harnessClient,
-    workerClient, projectRootPath, trialsClient, spec002Client, spec003Client, versionsClient, libraryClient, onAgentRestored, registry,
+    workerClient, projectRootPath, trialsClient, spec002Client, spec003Client, versionsClient, libraryClient, agentCardsClient, onAgentRestored, registry,
     hideLibraryPanel = false,
   } = props;
 
@@ -496,6 +497,9 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
   const resolvedSpec003Client = useMemo<Spec003ApiClient>(() => spec003Client ?? createSpec003ApiClient(apiBaseUrl), [apiBaseUrl, spec003Client]);
   const resolvedVersionsClient = useMemo<VersionsApiClient>(() => versionsClient ?? createVersionsApiClient(apiBaseUrl), [apiBaseUrl, versionsClient]);
   const resolvedLibraryClient = useMemo<LibraryApiClient>(() => libraryClient ?? createLibraryApiClient({ baseUrl: apiBaseUrl }), [apiBaseUrl, libraryClient]);
+  const resolvedAgentCardsClient = useMemo<AgentCardsApiClient>(() => agentCardsClient ?? createAgentCardsApiClient({ baseUrl: apiBaseUrl }), [agentCardsClient, apiBaseUrl]);
+  const cardsByAgentId = useAgentCardsStore((s) => s.cardsByAgentId);
+  const loadAgentCards = useAgentCardsStore((s) => s.loadAgentCards);
   const libraryItems = useLibraryStore((s) => s.items);
   const pickedLibraryItemId = useLibraryStore((s) => s.pickedItemId);
   const refreshLibrary = useLibraryStore((s) => s.refreshLibrary);
@@ -627,6 +631,23 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
       }
     }
   }
+
+  useEffect(() => {
+    const hasAppClients =
+      spec002Client !== undefined || harnessClient !== undefined;
+    if (agentCardsClient === undefined && !hasAppClients) {
+      return undefined;
+    }
+    void loadAgentCards(resolvedAgentCardsClient, projectId ?? undefined);
+    return undefined;
+  }, [
+    agentCardsClient,
+    harnessClient,
+    loadAgentCards,
+    projectId,
+    resolvedAgentCardsClient,
+    spec002Client,
+  ]);
 
   useEffect(() => {
     return (): void => {
@@ -2151,6 +2172,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                               key={agent.id}
                               agent={agent}
                               harnesses={resolvedHarnesses}
+                              performanceCard={cardsByAgentId[agent.id] ?? null}
                               avatarUrl={
                                 agent.ui_meta?.avatar_file
                                   ? resolveAvatarUrl(agent.id, agent.updated_at_utc_ms)
