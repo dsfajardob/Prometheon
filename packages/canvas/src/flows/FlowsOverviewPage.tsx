@@ -5,13 +5,18 @@ import type {
   FlowConfigFile,
   FlowGraph,
   FlowId,
-  FlowRoundDef,
   FlowSummary,
-  FlowTurnDef,
   RecentlyDeletedItem,
 } from '@prometheon/contracts';
-import { turnRoundFlowEngine } from '@prometheon/domain';
-import type { VersionsApiClient } from '@prometheon/domain';
+import {
+  createBlankTurnAwareFlow,
+  turnRoundFlowEngine,
+} from '@prometheon/domain';
+import type {
+  HarnessConfigApiClient,
+  InstantiateTemplateResponse,
+  VersionsApiClient,
+} from '@prometheon/domain';
 import {
   ActionMenu,
   Button,
@@ -32,12 +37,11 @@ import {
 } from 'lucide-react';
 import { FlowConfigModal } from './FlowConfigModal';
 import { FlowConfirmModal } from './FlowConfirmModal';
-import type {
-  FlowConfirmAction,
-  FlowConfirmTargetKind,
-} from './FlowConfirmModal';
+import type { FlowConfirmAction } from './FlowConfirmModal';
 import { FlowImportModal } from './FlowImportModal';
+import { FlowTemplateGallery } from './FlowTemplateGallery';
 import { MiniFlowGraphPreview } from './MiniFlowGraphPreview';
+import { NewFlowModal } from './NewFlowModal';
 import { resolveApiBaseUrl } from '../origin';
 import { RecentlyDeletedDrawer } from '../versions/RecentlyDeletedDrawer';
 
@@ -71,7 +75,12 @@ export interface FlowsOverviewPageProps {
   readonly errorMessages?: readonly string[] | undefined;
   readonly onDismissErrors?: (() => void) | undefined;
   readonly apiBaseUrl?: string | undefined;
+  readonly harnessClient?: HarnessConfigApiClient | undefined;
   readonly versionsClient?: VersionsApiClient | undefined;
+  readonly onRefreshFlows?: (() => void | Promise<void>) | undefined;
+  readonly onTemplateInstantiated?:
+    | ((result: InstantiateTemplateResponse) => void | Promise<void>)
+    | undefined;
   readonly onDeletedItemRestored?:
     | ((item: RecentlyDeletedItem, restored: AgentProfile | FlowGraph) => void | Promise<void>)
     | undefined;
@@ -93,29 +102,8 @@ type PendingConfirmState =
   | {
       readonly open: true;
       readonly action: FlowConfirmAction;
-      readonly targetKind: 'flow';
       readonly item: CreatedFlowCardItem;
-    }
-  | {
-      readonly open: true;
-      readonly action: FlowConfirmAction;
-      readonly targetKind: 'template';
-      readonly template: FlowGraph;
     };
-
-function getOrderedTurns(graph: FlowGraph): readonly FlowTurnDef[] {
-  const turns = graph.ui_meta?.turns ?? [];
-  return [...turns].sort(
-    (left, right) => left.order_index - right.order_index,
-  );
-}
-
-function getOrderedRounds(graph: FlowGraph): readonly FlowRoundDef[] {
-  const rounds = graph.ui_meta?.rounds ?? [];
-  return [...rounds].sort(
-    (left, right) => left.order_index - right.order_index,
-  );
-}
 
 const CARD_CLASS =
   'flex flex-col gap-3 rounded-lg border border-border bg-card p-4 text-card-foreground shadow-card transition-[border-color,box-shadow] hover:border-border-strong hover:shadow-raised';
@@ -160,7 +148,10 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
     errorMessages,
     onDismissErrors,
     apiBaseUrl,
+    harnessClient,
     versionsClient,
+    onRefreshFlows,
+    onTemplateInstantiated,
     onDeletedItemRestored,
   } = props;
 
@@ -169,6 +160,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
   });
   const [isConfirmPending, setIsConfirmPending] = useState<boolean>(false);
   const [isImportModalOpen, setIsImportModalOpen] = useState<boolean>(false);
+  const [isNewFlowModalOpen, setIsNewFlowModalOpen] = useState<boolean>(false);
   const [isRecentlyDeletedOpen, setIsRecentlyDeletedOpen] = useState<boolean>(false);
   const [exportModalGraph, setExportModalGraph] = useState<FlowGraph | null>(
     null,
@@ -261,16 +253,10 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
     }
     setIsConfirmPending(true);
     try {
-      if (confirmState.targetKind === 'flow') {
-        if (confirmState.action === 'duplicate') {
-          await onDuplicateFlow(confirmState.item.graph, confirmState.item.id);
-        } else {
-          await onDeleteFlow(confirmState.item.id);
-        }
-      } else if (confirmState.action === 'duplicate') {
-        await onDuplicateTemplate(confirmState.template);
+      if (confirmState.action === 'duplicate') {
+        await onDuplicateFlow(confirmState.item.graph, confirmState.item.id);
       } else {
-        await onDeleteTemplate(confirmState.template.id);
+        await onDeleteFlow(confirmState.item.id);
       }
       setConfirmState({ open: false });
     } finally {
@@ -281,19 +267,8 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
   const modalAction: FlowConfirmAction = confirmState.open
     ? confirmState.action
     : 'duplicate';
-  const modalTargetKind: FlowConfirmTargetKind = confirmState.open
-    ? confirmState.targetKind
-    : 'flow';
-  const modalTargetName = confirmState.open
-    ? confirmState.targetKind === 'flow'
-      ? confirmState.item.name
-      : confirmState.template.name
-    : '';
-  const modalTargetId = confirmState.open
-    ? confirmState.targetKind === 'flow'
-      ? confirmState.item.id
-      : confirmState.template.id
-    : '';
+  const modalTargetName = confirmState.open ? confirmState.item.name : '';
+  const modalTargetId = confirmState.open ? confirmState.item.id : '';
 
   return (
     <div
@@ -351,10 +326,21 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                 </Button>
 
                 <Button
-                  variant="primary"
+                  variant="ghost"
                   size="md"
                   onClick={onCreateNewFlow}
                   testId="flows-create-new"
+                >
+                  <span>Blank flow</span>
+                </Button>
+
+                <Button
+                  variant="primary"
+                  size="md"
+                  onClick={(): void => {
+                    setIsNewFlowModalOpen(true);
+                  }}
+                  testId="flows-open-new-flow-modal"
                 >
                   <span>+ New flow</span>
                 </Button>
@@ -401,7 +387,6 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                             setConfirmState({
                               open: true,
                               action: 'duplicate',
-                              targetKind: 'flow',
                               item,
                             });
                           }}
@@ -434,7 +419,6 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                             setConfirmState({
                               open: true,
                               action: 'delete',
-                              targetKind: 'flow',
                               item,
                             });
                           }}
@@ -513,118 +497,15 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
             countTestId="flows-templates-count"
           />
 
-          {templates.length === 0 ? (
-            <p className="text-[13px] text-muted-foreground">
-              No templates available.
-            </p>
-          ) : (
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
-              {templates.map((tpl) => {
-                const configPath = `flow-templates/${tpl.id}.json → ${tpl.ui_meta?.engine_class ?? turnRoundFlowEngine.className}`;
-
-                return (
-                  <article
-                    key={tpl.id}
-                    data-testid={`flow-template-card-${tpl.id}`}
-                    className={CARD_CLASS}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0 space-y-0.5">
-                        <h3 className="truncate text-sm font-semibold tracking-tight text-card-foreground">
-                          {tpl.name}
-                        </h3>
-                        <p
-                          title={tpl.description}
-                          className="line-clamp-2 min-h-8 text-xs leading-4 text-muted-foreground"
-                        >
-                          {tpl.description}
-                        </p>
-                      </div>
-                      <ActionMenu
-                        ariaLabel={`More actions for ${tpl.name}`}
-                        testId={`flow-template-menu-${tpl.id}`}
-                      >
-                        <DropdownMenuItem
-                          testId={`duplicate-flow-template-${tpl.id}`}
-                          onSelect={(): void => {
-                            setConfirmState({
-                              open: true,
-                              action: 'duplicate',
-                              targetKind: 'template',
-                              template: tpl,
-                            });
-                          }}
-                        >
-                          <span className="inline-flex items-center gap-2">
-                            <Copy aria-hidden="true" />
-                            <span>Duplicate</span>
-                          </span>
-                        </DropdownMenuItem>
-                        <DropdownMenuItem
-                          testId={`export-flow-template-${tpl.id}`}
-                          onSelect={(): void => {
-                            setExportModalGraph(tpl);
-                          }}
-                        >
-                          <span className="inline-flex items-center gap-2">
-                            <FileCode2 aria-hidden="true" />
-                            <span>Export JSON</span>
-                          </span>
-                        </DropdownMenuItem>
-                        <DropdownMenuSeparator />
-                        <DropdownMenuItem
-                          destructive
-                          testId={`delete-flow-template-${tpl.id}`}
-                          onSelect={(): void => {
-                            setConfirmState({
-                              open: true,
-                              action: 'delete',
-                              targetKind: 'template',
-                              template: tpl,
-                            });
-                          }}
-                        >
-                          <span className="inline-flex items-center gap-2">
-                            <Trash2 aria-hidden="true" />
-                            <span>Delete</span>
-                          </span>
-                        </DropdownMenuItem>
-                      </ActionMenu>
-                    </div>
-
-                    <MiniFlowGraphPreview
-                      flowId={tpl.id}
-                      graph={tpl}
-                      fallbackNodeCount={tpl.nodes.length}
-                    />
-
-                    <div className="flex items-center justify-between gap-2">
-                      <p
-                        title={configPath}
-                        className="min-w-0 truncate text-[11px] tabular-nums text-muted-foreground"
-                      >
-                        {formatFlowMeta(
-                          getOrderedTurns(tpl).length,
-                          getOrderedRounds(tpl).length,
-                          tpl.nodes.length,
-                        )}
-                      </p>
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        onClick={(): void => {
-                          onUseTemplate(tpl);
-                        }}
-                        testId={`use-flow-template-${tpl.id}`}
-                      >
-                        <span>Use template</span>
-                      </Button>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
-          )}
+          <FlowTemplateGallery
+            templates={templates}
+            onUseTemplate={onUseTemplate}
+            onDuplicateTemplate={onDuplicateTemplate}
+            onExportTemplate={(tpl): void => {
+              setExportModalGraph(tpl);
+            }}
+            onDeleteTemplate={onDeleteTemplate}
+          />
         </section>
       </PageContainer>
       </div>
@@ -643,7 +524,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
       <FlowConfirmModal
         isOpen={confirmState.open}
         action={modalAction}
-        targetKind={modalTargetKind}
+        targetKind="flow"
         targetName={modalTargetName}
         targetId={modalTargetId}
         isPending={isConfirmPending}
@@ -654,6 +535,31 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
         }}
         onConfirm={(): void => {
           void handleConfirmAccept();
+        }}
+      />
+
+      <NewFlowModal
+        isOpen={isNewFlowModalOpen}
+        templates={templates}
+        harnessClient={harnessClient}
+        onClose={(): void => {
+          setIsNewFlowModalOpen(false);
+        }}
+        onCreateBlankFlow={(customName): void => {
+          if (customName !== undefined && customName.trim().length > 0) {
+            onOpenCreatedFlow(createBlankTurnAwareFlow(customName));
+          } else {
+            onCreateNewFlow();
+          }
+        }}
+        onTemplateInstantiated={async (result): Promise<void> => {
+          if (onTemplateInstantiated !== undefined) {
+            await onTemplateInstantiated(result);
+          }
+          if (onRefreshFlows !== undefined) {
+            await onRefreshFlows();
+          }
+          onOpenCreatedFlow(result.flow);
         }}
       />
 

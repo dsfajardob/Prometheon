@@ -26,8 +26,11 @@ import type {
   PluginRegistry,
   PortId,
   StepId,
+  ValidateFlowResponse,
+  ValidationDiagnostic,
   ValidationError,
 } from '@prometheon/contracts';
+import type { FlowApiClient } from './apiClient';
 import {
   deriveDefaultStepOutputName,
   turnRoundFlowEngine,
@@ -43,9 +46,11 @@ import { evaluateNodeReplacements } from './nodeReplacement';
 import { createBlankTurnAwareFlow } from './flowTemplatesLibrary';
 import {
   formatValidationError,
+  validateFlowDiagnostics,
   validateFlowGraph,
   validateProposedEdge,
 } from './validation';
+import type { SemanticValidationContext } from './validation';
 
 export interface ConnectEdgeParams {
   readonly sourceNode: NodeId;
@@ -90,6 +95,10 @@ export interface FlowGraphStoreState {
   readonly edges: readonly FlowEdge[];
   readonly selectedNodeId: NodeId | null;
   readonly validationErrors: readonly ValidationError[];
+  readonly validationDiagnostics: readonly ValidationDiagnostic[];
+  readonly validationWarnings: readonly ValidationDiagnostic[];
+  readonly isValidatingDraft: boolean;
+  readonly validationContext: SemanticValidationContext | null;
   readonly lastConnectionError: string | null;
   readonly isDirty: boolean;
   readonly loadedRevision: number | null;
@@ -181,6 +190,9 @@ export interface FlowGraphStoreState {
     registry: PluginRegistry,
   ) => ConnectEdgeResult;
   readonly applyProjectRepoPath: (repoPath: string) => number;
+  readonly setValidationContext: (context: SemanticValidationContext | null) => void;
+  readonly setValidationResponse: (response: ValidateFlowResponse) => void;
+  readonly syncDraftValidation: (client: Pick<FlowApiClient, 'validateFlowDraft'>, flowIdOverride?: FlowId, graphSnapshot?: FlowGraph) => Promise<ValidateFlowResponse | null>;
   readonly selectNode: (nodeId: NodeId | null) => void;
   readonly clearConnectionError: () => void;
   readonly toFlowGraph: () => FlowGraph;
@@ -562,6 +574,7 @@ function stripNodeFromLoopMembers(node: FlowNode, memberId: NodeId): FlowNode {
 }
 
 const initialFlow: FlowGraph = createBlankTurnAwareFlow();
+const initialDiagnostics: ValidateFlowResponse = validateFlowDiagnostics(initialFlow);
 
 function updateFlowRevisionMap(current: Readonly<Record<FlowId, number>>, flowId: FlowId, rev: number | null | undefined): Readonly<Record<FlowId, number>> {
   if (rev === undefined) return current;
@@ -575,7 +588,26 @@ function updateFlowRevisionMap(current: Readonly<Record<FlowId, number>>, flowId
 }
 
 export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
-  create<FlowGraphStoreState>((set, get) => ({
+  create<FlowGraphStoreState>((rawSet, get) => {
+    let draftValidationSeq = 0;
+    const set = (
+      partial: FlowGraphStoreState | Partial<FlowGraphStoreState> | ((state: FlowGraphStoreState) => FlowGraphStoreState | Partial<FlowGraphStoreState>),
+    ): void => {
+      rawSet((state) => {
+        const nextPatch = typeof partial === 'function' ? partial(state) : partial;
+        const touchesGraph = 'nodes' in nextPatch || 'edges' in nextPatch || 'flowUiMeta' in nextPatch || 'flowId' in nextPatch;
+        if (!touchesGraph || 'validationDiagnostics' in nextPatch) return nextPatch;
+        draftValidationSeq += 1;
+        const merged = buildFlowGraph({
+          flowId: nextPatch.flowId ?? state.flowId, name: nextPatch.name ?? state.name, description: nextPatch.description ?? state.description,
+          flowUiMeta: 'flowUiMeta' in nextPatch ? (nextPatch.flowUiMeta ?? null) : state.flowUiMeta,
+          nodes: nextPatch.nodes ?? state.nodes, edges: nextPatch.edges ?? state.edges,
+        });
+        const res = validateFlowDiagnostics(merged, state.validationContext ?? undefined);
+        return { ...nextPatch, validationDiagnostics: [...res.errors, ...res.warnings], validationWarnings: res.warnings };
+      });
+    };
+    return {
     flowId: initialFlow.id,
     name: initialFlow.name,
     description: initialFlow.description,
@@ -584,6 +616,10 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
     edges: [...initialFlow.edges],
     selectedNodeId: null,
     validationErrors: validateFlowGraph(initialFlow),
+    validationDiagnostics: [...initialDiagnostics.errors, ...initialDiagnostics.warnings],
+    validationWarnings: initialDiagnostics.warnings,
+    isValidatingDraft: false,
+    validationContext: null,
     lastConnectionError: null,
     isDirty: false,
     loadedRevision: null,
@@ -2756,6 +2792,33 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
       return updatedCount;
     },
 
+    setValidationContext(context: SemanticValidationContext | null): void {
+      draftValidationSeq += 1;
+      const res = validateFlowDiagnostics(buildFlowGraph(get()), context ?? undefined);
+      rawSet({ validationContext: context, validationDiagnostics: [...res.errors, ...res.warnings], validationWarnings: res.warnings });
+    },
+
+    setValidationResponse(response: ValidateFlowResponse): void {
+      rawSet({ validationDiagnostics: [...response.errors, ...response.warnings], validationWarnings: [...response.warnings], isValidatingDraft: false });
+    },
+
+    async syncDraftValidation(client: Pick<FlowApiClient, 'validateFlowDraft'>, flowIdOverride?: FlowId, graphSnapshot?: FlowGraph): Promise<ValidateFlowResponse | null> {
+      if (client.validateFlowDraft === undefined) return null;
+      const state = get();
+      const targetFlowId = flowIdOverride ?? state.flowId;
+      const requestSeq = draftValidationSeq;
+      rawSet({ isValidatingDraft: true });
+      try {
+        const res = await client.validateFlowDraft(targetFlowId, graphSnapshot ?? buildFlowGraph(state));
+        if (draftValidationSeq !== requestSeq || get().flowId !== targetFlowId) return null;
+        rawSet({ validationDiagnostics: [...res.errors, ...res.warnings], validationWarnings: [...res.warnings], isValidatingDraft: false });
+        return res;
+      } catch {
+        if (draftValidationSeq === requestSeq) rawSet({ isValidatingDraft: false });
+        return null;
+      }
+    },
+
     selectNode(nodeId: NodeId | null): void {
       set({ selectedNodeId: nodeId });
     },
@@ -2767,4 +2830,5 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
     toFlowGraph(): FlowGraph {
       return buildFlowGraph(get());
     },
-  }));
+    };
+  });

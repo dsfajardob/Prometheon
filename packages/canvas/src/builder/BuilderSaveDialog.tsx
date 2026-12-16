@@ -1,0 +1,310 @@
+import { useState } from 'react';
+import type { ReactElement } from 'react';
+import type {
+  AgentProfile,
+  BuilderConflictChoice,
+  BuilderDraft,
+  BuilderSaveConflict,
+  BuilderSavePreview,
+  BuilderSaveRequest,
+  FlowSummary,
+} from '@prometheon/contracts';
+import {
+  Badge,
+  Button,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  ErrorBanner,
+  cn,
+} from '@prometheon/ui';
+import { AlertTriangle, ShieldAlert } from 'lucide-react';
+
+export interface BuilderSaveDialogProps {
+  readonly open: boolean;
+  readonly draft: BuilderDraft | null;
+  readonly savePreview: BuilderSavePreview | null;
+  readonly loadingPreview?: boolean | undefined;
+  readonly saving?: boolean | undefined;
+  readonly error?: string | null | undefined;
+  readonly existingAgents?: readonly AgentProfile[] | undefined;
+  readonly existingFlows?: readonly FlowSummary[] | undefined;
+  readonly onConfirmSave: (request: BuilderSaveRequest) => void | Promise<void>;
+  readonly onClose: () => void;
+}
+
+export interface DraftSaveSummary {
+  readonly creations: readonly string[];
+  readonly edits: readonly string[];
+  readonly collisions: readonly string[];
+}
+
+const CONFLICT_CHOICES: readonly {
+  readonly value: BuilderConflictChoice;
+  readonly label: string;
+}[] = [
+  { value: 'overwrite', label: 'Overwrite' },
+  { value: 'save_as_copy', label: 'Save as copy' },
+  { value: 'skip', label: 'Skip' },
+];
+
+export function getConflictResolutionKey(conflict: BuilderSaveConflict): string {
+  return `${conflict.target_kind}:${conflict.target_id}`;
+}
+
+export function summarizeDraftForSave(
+  draft: BuilderDraft | null,
+  existingAgents: readonly AgentProfile[],
+  existingFlows: readonly FlowSummary[],
+): DraftSaveSummary {
+  if (draft === null) return { creations: [], edits: [], collisions: [] };
+  const creations: string[] = [];
+  const edits: string[] = [];
+  const collisions: string[] = [];
+  for (const agent of draft.current.agents ?? []) {
+    const label = `Agent: ${agent.config.name}`;
+    if (agent.is_new) creations.push(label);
+    else edits.push(label);
+    const norm = agent.config.name.trim().toLowerCase();
+    if (norm.length > 0 && existingAgents.some((a) => a.id !== agent.agent_id && a.name.trim().toLowerCase() === norm)) {
+      collisions.push(`Agent name "${agent.config.name}" already exists`);
+    }
+  }
+  for (const flow of draft.current.flows ?? []) {
+    const label = `Flow: ${flow.config.name}`;
+    if (flow.is_new) creations.push(label);
+    else edits.push(label);
+    const norm = flow.config.name.trim().toLowerCase();
+    if (norm.length > 0 && existingFlows.some((f) => f.id !== flow.flow_id && f.name.trim().toLowerCase() === norm)) {
+      collisions.push(`Flow name "${flow.config.name}" already exists`);
+    }
+  }
+  return { creations, edits, collisions };
+}
+
+export function BuilderSaveDialog(props: BuilderSaveDialogProps): ReactElement | null {
+  const {
+    open,
+    draft,
+    savePreview,
+    loadingPreview = false,
+    saving = false,
+    error = null,
+    existingAgents = [],
+    existingFlows = [],
+    onConfirmSave,
+    onClose,
+  } = props;
+
+  const resetKey = `${open ? '1' : '0'}:${draft?.id ?? ''}:${savePreview?.draft_id ?? ''}`;
+  const [lastResetKey, setLastResetKey] = useState<string>(resetKey);
+  const [approvedIds, setApprovedIds] = useState<readonly string[]>([]);
+  const [conflictChoices, setConflictChoices] = useState<Readonly<Record<string, BuilderConflictChoice>>>({});
+
+  if (lastResetKey !== resetKey) {
+    setLastResetKey(resetKey);
+    setApprovedIds([]);
+    setConflictChoices({});
+  }
+
+  if (!open) return null;
+
+  const summary = summarizeDraftForSave(draft, existingAgents, existingFlows);
+  const validationErrors = savePreview?.errors ?? [];
+  const hasValidationErrors = savePreview === null || !savePreview.valid || validationErrors.length > 0;
+  const conflicts = savePreview?.conflicts ?? [];
+  const permissions = savePreview?.proposed_permissions ?? [];
+  const hasUnresolvedConflicts = conflicts.some((c) => conflictChoices[getConflictResolutionKey(c)] === undefined);
+  const canConfirm = !loadingPreview && !saving && draft !== null && !hasValidationErrors && !hasUnresolvedConflicts;
+
+  const togglePermission = (id: string, checked: boolean): void => {
+    setApprovedIds((prev) => (checked ? (prev.includes(id) ? prev : [...prev, id]) : prev.filter((item) => item !== id)));
+  };
+
+  const handleConfirm = (): void => {
+    if (!canConfirm) return;
+    const conflict_resolutions: Record<string, BuilderConflictChoice> = {};
+    for (const conflict of conflicts) {
+      const key = getConflictResolutionKey(conflict);
+      const choice = conflictChoices[key];
+      if (choice !== undefined) conflict_resolutions[key] = choice;
+    }
+    void onConfirmSave({
+      approved_permission_ids: [...approvedIds],
+      ...(Object.keys(conflict_resolutions).length > 0 ? { conflict_resolutions } : {}),
+    });
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={(next): void => { if (!next && !saving) onClose(); }}>
+      <DialogContent testId="builder-save-dialog" showCloseButton={!saving} className="max-w-2xl">
+        <DialogHeader>
+          <DialogTitle>Review &amp; Save Builder Draft</DialogTitle>
+          <DialogDescription>
+            Confirm creations, edits, concurrent conflicts, and sensitive tool permissions before writing to disk.
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4 text-xs">
+          {error !== null && error.trim().length > 0 ? (
+            <ErrorBanner title="Save failed" messages={[error]} testId="builder-save-error-banner" />
+          ) : null}
+
+          {loadingPreview ? (
+            <p data-testid="builder-save-loading" className="text-muted-foreground">Checking draft changes…</p>
+          ) : null}
+
+          {!loadingPreview && hasValidationErrors ? (
+            <ErrorBanner
+              title="Invalid draft — fix before saving"
+              messages={validationErrors.length > 0 ? validationErrors : ['Draft validation did not pass.']}
+              testId="builder-save-validation-errors"
+            />
+          ) : null}
+
+          {(savePreview?.warnings.length ?? 0) > 0 ? (
+            <div data-testid="builder-save-warnings" className="space-y-1 rounded-lg border border-status-warning/40 bg-status-warning/10 p-3 text-foreground">
+              <div className="flex items-center gap-1.5 font-semibold text-status-warning">
+                <AlertTriangle className="size-3.5" aria-hidden="true" />
+                <span>Warnings</span>
+              </div>
+              {savePreview?.warnings.map((w, idx) => <p key={`${String(idx)}:${w}`}>{w}</p>)}
+            </div>
+          ) : null}
+
+          <section data-testid="builder-save-summary" className="space-y-2 rounded-lg border border-border bg-card p-3 text-card-foreground">
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge tone="info" className="tabular-nums">{`Creations: ${String(summary.creations.length)}`}</Badge>
+              <Badge tone="warning" className="tabular-nums">{`Edits: ${String(summary.edits.length)}`}</Badge>
+              <Badge tone={summary.collisions.length > 0 ? 'danger' : 'neutral'} className="tabular-nums">
+                {`Name collisions: ${String(summary.collisions.length)}`}
+              </Badge>
+            </div>
+            {(savePreview?.human_summary.length ?? 0) > 0 ? (
+              <ul className="space-y-1 text-muted-foreground">
+                {savePreview?.human_summary.map((line, i) => <li key={`${String(i)}:${line}`}>{`• ${line}`}</li>)}
+              </ul>
+            ) : (
+              <ul className="space-y-1 text-muted-foreground">
+                {[...summary.creations, ...summary.edits].map((line, i) => <li key={`${String(i)}:${line}`}>{`• ${line}`}</li>)}
+              </ul>
+            )}
+            {summary.collisions.length > 0 ? (
+              <ul data-testid="builder-save-collisions" className="space-y-1 text-status-warning">
+                {summary.collisions.map((c, i) => <li key={`${String(i)}:${c}`}>{`Collision: ${c}`}</li>)}
+              </ul>
+            ) : null}
+          </section>
+
+          {conflicts.length > 0 ? (
+            <section data-testid="builder-save-conflicts" className="space-y-2">
+              <h3 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                Concurrent-edit conflicts (choice required)
+              </h3>
+              {conflicts.map((conflict) => {
+                const key = getConflictResolutionKey(conflict);
+                const selected = conflictChoices[key];
+                return (
+                  <div key={key} data-testid={`builder-save-conflict-${conflict.target_id}`} className="space-y-2 rounded-lg border border-status-warning/40 bg-card p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <Badge variant="outline">{conflict.target_kind}</Badge>
+                        <span className="font-semibold text-foreground">{conflict.target_name}</span>
+                      </div>
+                      {conflict.expected_revision != null && conflict.current_revision != null ? (
+                        <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                          {`v${String(conflict.expected_revision)} -> v${String(conflict.current_revision)}`}
+                        </span>
+                      ) : null}
+                    </div>
+                    <p className="text-muted-foreground">{conflict.reason}</p>
+                    <div role="radiogroup" aria-label={`Conflict resolution for ${conflict.target_name}`} className="flex flex-wrap gap-1.5">
+                      {CONFLICT_CHOICES.map((opt) => {
+                        const isPicked = selected === opt.value;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            role="radio"
+                            aria-checked={isPicked}
+                            data-testid={`builder-conflict-choice-${conflict.target_id}-${opt.value}`}
+                            onClick={(): void => {
+                              setConflictChoices((prev) => ({ ...prev, [key]: opt.value }));
+                            }}
+                            className={cn(
+                              'cursor-pointer rounded-md border px-2.5 py-1 text-xs font-medium transition-colors',
+                              isPicked ? 'border-primary bg-primary/15 text-foreground' : 'border-border bg-muted/40 text-muted-foreground hover:text-foreground',
+                            )}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+            </section>
+          ) : null}
+
+          {permissions.length > 0 ? (
+            <section data-testid="builder-save-permissions" className="space-y-2">
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                <ShieldAlert className="size-3.5 text-status-warning" aria-hidden="true" />
+                <span>Proposed sensitive permissions (opt-in required)</span>
+              </div>
+              <div className="space-y-1.5">
+                {permissions.map((perm) => {
+                  const checked = approvedIds.includes(perm.id);
+                  return (
+                    <label
+                      key={perm.id}
+                      data-testid={`builder-permission-row-${perm.id}`}
+                      className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-border bg-card p-2.5 text-card-foreground hover:border-border-strong"
+                    >
+                      <input
+                        type="checkbox"
+                        data-testid={`builder-permission-checkbox-${perm.id}`}
+                        checked={checked}
+                        onChange={(e): void => { togglePermission(perm.id, e.currentTarget.checked); }}
+                        className="mt-0.5 h-3.5 w-3.5 rounded border-input accent-primary"
+                      />
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-medium text-foreground">{perm.target_name}</span>
+                          <Badge tone="warning" variant="outline">{perm.permission}</Badge>
+                        </div>
+                        <p className="text-[11px] text-muted-foreground">{perm.description}</p>
+                      </div>
+                    </label>
+                  );
+                })}
+              </div>
+            </section>
+          ) : null}
+
+          {savePreview !== null && savePreview.json_diff.trim().length > 0 ? (
+            <details className="rounded-lg border border-border bg-muted/30 p-2.5">
+              <summary className="cursor-pointer text-[11px] font-medium text-muted-foreground hover:text-foreground">
+                Config diff preview
+              </summary>
+              <pre className="mt-2 max-h-40 overflow-auto font-mono text-[11px] text-foreground">{savePreview.json_diff}</pre>
+            </details>
+          ) : null}
+        </div>
+
+        <DialogFooter>
+          <Button variant="ghost" size="sm" disabled={saving} testId="builder-save-cancel-btn" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button variant="primary" size="sm" disabled={!canConfirm} testId="builder-save-confirm-btn" onClick={handleConfirm}>
+            {saving ? 'Saving…' : 'Confirm Save'}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}

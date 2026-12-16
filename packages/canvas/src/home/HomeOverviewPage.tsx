@@ -7,6 +7,8 @@ import type {
   BrowseDirectoryResponse,
   CheckDirectoryResponse,
   CreateProjectRequest,
+  FlowGraph,
+  FlowId,
   Project,
   ProjectId,
   Session,
@@ -20,10 +22,22 @@ import {
   computeAttentionItems,
   computeContinueSessions,
   computeLast30DaysOverview,
+  createBuilderApiClient,
   describeSessionStand,
+  instantiateTemplateWithFallback,
+  listBuiltInFlowGraphTemplates,
+  sortFlowTemplates,
+  useBuilderStore,
+  useFlowGraphStore,
+  useNavigationStore,
   useSessionStore,
 } from '@prometheon/domain';
-import type { AttentionResolutionDecision } from '@prometheon/domain';
+import type {
+  AttentionResolutionDecision,
+  BuilderApiClient,
+  HarnessConfigApiClient,
+  InstantiateTemplateResponse,
+} from '@prometheon/domain';
 import {
   ActionMenu,
   Button,
@@ -43,7 +57,10 @@ import {
   HardDrive,
   Play,
   Plus,
+  Sparkles,
 } from 'lucide-react';
+import { resolveApiBaseUrl } from '../origin';
+import { FlowTemplateGallery } from '../flows/FlowTemplateGallery';
 import { FolderUnavailableNote } from '../workspace/FolderUnavailableNote';
 import {
   buildInputClassName,
@@ -91,6 +108,16 @@ export interface HomeOverviewPageProps {
     | undefined;
   readonly onCreateDirectory?:
     | ((parentPath: string, name: string) => Promise<BrowseDirectoryResponse>)
+    | undefined;
+  readonly templates?: readonly FlowGraph[] | undefined;
+  readonly harnessClient?: HarnessConfigApiClient | undefined;
+  readonly builderClient?: BuilderApiClient | undefined;
+  readonly onOpenBuilder?: (() => void) | undefined;
+  readonly onUseTemplate?:
+    | ((template: FlowGraph) => void | Promise<void>)
+    | undefined;
+  readonly onTemplateInstantiated?:
+    | ((result: InstantiateTemplateResponse) => void | Promise<void>)
     | undefined;
 }
 
@@ -236,8 +263,17 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
     onBrowseDirectory,
     onCheckDirectory,
     onCreateDirectory,
+    templates,
+    harnessClient,
+    builderClient,
+    onOpenBuilder,
+    onUseTemplate,
+    onTemplateInstantiated,
   } = props;
 
+  const [pendingTemplateId, setPendingTemplateId] = useState<FlowId | null>(null);
+  const [builderPrompt, setBuilderPrompt] = useState<string>('');
+  const [launchingBuilder, setLaunchingBuilder] = useState<boolean>(false);
   const [showNewProjectForm, setShowNewProjectForm] = useState<boolean>(false);
   const [isFolderPickerOpen, setIsFolderPickerOpen] = useState<boolean>(false);
   const [name, setName] = useState<string>('');
@@ -259,6 +295,30 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
   >({});
 
   const sessionErrorMessage = useSessionStore((state) => state.errorMessage);
+
+  const sortedStarterTemplates = useMemo<readonly FlowGraph[]>(
+    () => sortFlowTemplates(templates ?? listBuiltInFlowGraphTemplates()),
+    [templates],
+  );
+
+  const handleUseStarterTemplate = async (template: FlowGraph): Promise<void> => {
+    if (onUseTemplate !== undefined) {
+      await onUseTemplate(template);
+      return;
+    }
+    setPendingTemplateId(template.id);
+    try {
+      const result = await instantiateTemplateWithFallback(template, harnessClient);
+      if (onTemplateInstantiated !== undefined) {
+        await onTemplateInstantiated(result);
+      } else {
+        useFlowGraphStore.getState().loadFlow(result.flow);
+        useNavigationStore.getState().setActivePage('flows');
+      }
+    } finally {
+      setPendingTemplateId(null);
+    }
+  };
 
   const attentionItems = useMemo<readonly AttentionItem[]>(
     () => computeAttentionItems(sessions, agents),
@@ -415,6 +475,35 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
     void submitCreateProject();
   }
 
+  async function handleBuilderStarterSubmit(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault();
+    const trimmed = builderPrompt.trim();
+    if (trimmed.length === 0 || launchingBuilder) return;
+    setLaunchingBuilder(true);
+    try {
+      const client = builderClient ?? createBuilderApiClient(resolveApiBaseUrl());
+      const store = useBuilderStore.getState();
+      const created = await store.startChat(client, {
+        title: trimmed.slice(0, 48),
+        ...(activeProjectId !== null ? { project_id: activeProjectId } : {}),
+        initial_message: trimmed,
+      });
+      if (created !== null) {
+        await store.sendChatMessage(
+          client,
+          created.id,
+          trimmed,
+          activeProjectId !== null ? { projectId: activeProjectId } : undefined,
+        );
+      }
+      setBuilderPrompt('');
+      if (onOpenBuilder !== undefined) onOpenBuilder();
+      else useNavigationStore.getState().setActivePage('builder');
+    } finally {
+      setLaunchingBuilder(false);
+    }
+  }
+
   async function runDeleteProject(projectId: ProjectId): Promise<void> {
     setLocalErrorMessage(null);
     setDeletingProjectId(projectId);
@@ -504,6 +593,35 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
             testId="project-home-error-banner"
           />
         ) : null}
+
+        <section
+          data-testid="home-builder-starter"
+          aria-label="Start with Builder"
+          className="rounded-lg border border-border bg-card p-3.5 shadow-card"
+        >
+          <form onSubmit={(e): void => { void handleBuilderStarterSubmit(e); }} className="flex flex-wrap items-center gap-2">
+            <Sparkles className="size-4 shrink-0 text-primary" aria-hidden="true" />
+            <input
+              type="text"
+              data-testid="home-builder-prompt-input"
+              aria-label="Describe the team you want"
+              value={builderPrompt}
+              disabled={launchingBuilder}
+              onChange={(e): void => { setBuilderPrompt(e.currentTarget.value); }}
+              placeholder="Describe the team you want..."
+              className={buildInputClassName(false, 'min-w-[240px] flex-1')}
+            />
+            <Button
+              type="submit"
+              variant="secondary"
+              size="md"
+              disabled={launchingBuilder || builderPrompt.trim().length === 0}
+              testId="home-builder-prompt-submit"
+            >
+              <span>{launchingBuilder ? 'Opening…' : 'Start in Builder'}</span>
+            </Button>
+          </form>
+        </section>
 
         {isCreateFormVisible ? (
           <section
@@ -1198,6 +1316,24 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
               })}
             </div>
           )}
+        </section>
+
+        <section
+          data-testid="home-section-starter-templates"
+          aria-label="Starter templates"
+          className="space-y-3"
+        >
+          <SectionHeading
+            title="Starter templates"
+            count={sortedStarterTemplates.length}
+            countTestId="home-starter-templates-count"
+          />
+          <FlowTemplateGallery
+            templates={sortedStarterTemplates}
+            compact
+            pendingTemplateId={pendingTemplateId}
+            onUseTemplate={handleUseStarterTemplate}
+          />
         </section>
       </PageContainer>
 

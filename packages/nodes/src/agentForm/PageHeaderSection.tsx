@@ -47,6 +47,7 @@ export interface PageHeaderSectionProps {
   readonly clearLocalErrors: (fields: readonly string[]) => void;
   readonly onTestAgent?: ((agent: AgentProfile) => void) | undefined;
   readonly onOpenVersions?: ((agent: AgentProfile) => void) | undefined;
+  readonly onOpenBuilder?: (() => void) | undefined;
   readonly onCancel: () => void;
   readonly onDelete?: ((agent: AgentProfile) => void) | undefined;
 }
@@ -66,6 +67,7 @@ export function PageHeaderSection(props: PageHeaderSectionProps): ReactElement {
     clearLocalErrors,
     onTestAgent,
     onOpenVersions,
+    onOpenBuilder,
     onCancel,
     onDelete,
   } = props;
@@ -125,6 +127,13 @@ export function PageHeaderSection(props: PageHeaderSectionProps): ReactElement {
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          {onOpenBuilder !== undefined ? (
+            <Button type="button" variant="secondary" size="sm" disabled={submitting} testId="agent-editor-ask-builder-btn" onClick={onOpenBuilder}>
+              <Sparkles className="size-3.5 shrink-0" aria-hidden="true" />
+              <span>Ask Builder</span>
+            </Button>
+          ) : null}
+
           {isEditing && onTestAgent !== undefined ? (
             <Button type="button" variant="secondary" size="sm" disabled={submitting} testId="agent-editor-test-btn" onClick={(): void => { onTestAgent(initialAgent); }}>
               <FlaskConical className="size-3.5 shrink-0" aria-hidden="true" />

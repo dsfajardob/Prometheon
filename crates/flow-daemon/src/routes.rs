@@ -8,7 +8,7 @@ use std::{
 
 use axum::{
     Json, Router,
-    body::Body,
+    body::{Body, Bytes},
     extract::{
         Path as AxumPath, Query, Request, State,
         ws::{CloseFrame, Message, Utf8Bytes, WebSocket, WebSocketUpgrade, close_code},
@@ -21,7 +21,8 @@ use axum::{
 use flow_contracts::{
     ApiErrorResponse, Blake3Hash, CancelRunResponse, CliProviderDetector, EventFilter, EventStore,
     FieldValidationError, FlowGraph, FlowId, FlowOverviewResponse, FlowSummary, HarnessDetection,
-    HarnessRegistry, RunDetailsResponse, RunId, StartRunRequest, StartRunResponse, StoredEvent,
+    HarnessRegistry, RunDetailsResponse, RunId, StartRunRequest, StoredEvent, ValidateFlowRequest,
+    ValidateFlowResponse,
 };
 use flow_git_cas::validate_blake3_hash;
 use futures_util::{SinkExt, StreamExt};
@@ -48,12 +49,14 @@ use crate::{
     event_store::{WorkspaceEventStore, event_matches_filter},
     flow_configs::{
         delete_flow_handler, flow_config_path, flow_configs_router, parse_create_flow_payload,
-        persist_flow_file_first, validate_flow_for_write,
+        persist_flow_file_first, validate_flow_for_write, validate_flow_graph_with_state,
     },
     fs_browse::fs_browse_router,
     lock::DirectoryLock,
     projects_routes::spec002_router,
-    run_manager::{RunLaunch, RunManager, RunSubscription, is_terminal_stored_run_event},
+    run_manager::{
+        RunLaunch, RunManager, RunSubscription, StartRunError, is_terminal_stored_run_event,
+    },
     sessions_routes::sessions_router,
     settings::settings_router,
     trial_runs::trial_router,
@@ -531,6 +534,7 @@ pub fn build_router(
             get(get_flow).put(put_flow).delete(delete_flow_handler),
         )
         .route("/flows/{id}/overview", get(get_flow_overview))
+        .route("/flows/{id}/validate", post(validate_flow_handler))
         .route("/flows/{id}/runs", post(start_flow_run))
         .route("/runs/{id}", get(get_run_details))
         .route("/runs/{id}/cancel", post(cancel_run))
@@ -750,25 +754,82 @@ async fn put_flow(
     Ok((etag_header(rev), Json(graph)).into_response())
 }
 
+async fn validate_flow_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    body: Bytes,
+) -> Result<Json<ValidateFlowResponse>, DaemonError> {
+    if id.trim().is_empty() {
+        return Err(DaemonError::BadRequest(
+            "flow id path parameter must not be empty".to_owned(),
+        ));
+    }
+    let flow_id = FlowId::new(id);
+    let req = if body.iter().all(u8::is_ascii_whitespace) {
+        ValidateFlowRequest::default()
+    } else {
+        serde_json::from_slice::<ValidateFlowRequest>(&body).map_err(|err| {
+            DaemonError::BadRequest(format!("invalid ValidateFlowRequest payload: {err}"))
+        })?
+    };
+
+    let graph = match req.graph {
+        Some(mut draft) => {
+            draft.id = flow_id;
+            draft
+        }
+        None => match state.db.get_flow(&flow_id).await? {
+            Some(stored) => stored,
+            None => return Err(DaemonError::NotFound(format!("flow '{flow_id}' not found"))),
+        },
+    };
+
+    let response = validate_flow_graph_with_state(&state, &graph).await?;
+    Ok(Json(response))
+}
+
 async fn start_flow_run(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
     body: Option<Json<StartRunRequest>>,
-) -> Result<(StatusCode, Json<StartRunResponse>), DaemonError> {
+) -> Result<Response, DaemonError> {
     let flow_id = FlowId::new(id);
     let Some(flow) = state.db.get_flow(&flow_id).await? else {
         return Err(DaemonError::NotFound(format!("flow '{flow_id}' not found")));
     };
 
     let workspace_root = body.and_then(|Json(req)| req.workspace_root);
-    let response = state
+    match state
         .run_manager
         .start_run(RunLaunch::Graph {
             flow,
             workspace_root,
         })
-        .await?;
-    Ok((StatusCode::ACCEPTED, Json(response)))
+        .await
+    {
+        Ok(response) => Ok((StatusCode::ACCEPTED, Json(response)).into_response()),
+        Err(StartRunError::Diagnostics {
+            validation_errors,
+            fields,
+        }) => {
+            let summary = fields
+                .iter()
+                .map(|f| format!("{}: {} ({})", f.field, f.message, f.code))
+                .collect::<Vec<_>>()
+                .join("; ");
+            let body = ApiErrorResponse {
+                code: "VALIDATION_FAILED".to_owned(),
+                message: format!(
+                    "Flow validation failed with {} error(s): {summary}",
+                    fields.len()
+                ),
+                validation_errors,
+                fields: Some(fields),
+            };
+            Ok((StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response())
+        }
+        Err(err) => Err(DaemonError::from(err)),
+    }
 }
 
 async fn get_run_details(

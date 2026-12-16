@@ -7,6 +7,7 @@ import type {
   FlowRoundDef,
   FlowTurnDef,
   NodeRuntimeState,
+  ValidationSeverity,
 } from '@prometheon/contracts';
 import {
   formatFlowStepOutputBadge,
@@ -18,7 +19,10 @@ import {
 } from '@prometheon/domain';
 import type { TurnContainerTone } from '@prometheon/domain';
 import {
+  AlertCircle,
+  AlertTriangle,
   Check,
+  CheckCircle2,
   ChevronRight,
   CornerDownLeft,
   HelpCircle,
@@ -43,6 +47,8 @@ export interface FlowUpperTimelineHeaderProps {
   readonly onShowAllSteps?: (() => void) | undefined;
   /** Called with the id of a step created through "Add step" (e.g. to open it for naming). */
   readonly onStepAdded?: ((stepId: string) => void) | undefined;
+  readonly isValidationPanelOpen?: boolean | undefined;
+  readonly onToggleValidationPanel?: (() => void) | undefined;
 }
 
 type TimelineSegment =
@@ -246,11 +252,15 @@ export function FlowUpperTimelineHeader(
     rosterAgents,
     onShowAllSteps,
     onStepAdded,
+    isValidationPanelOpen = false,
+    onToggleValidationPanel,
   } = props;
 
   const flowUiMeta = useFlowGraphStore((state) => state.flowUiMeta);
   const nodes = useFlowGraphStore((state) => state.nodes);
   const edges = useFlowGraphStore((state) => state.edges);
+  const validationDiagnostics = useFlowGraphStore((state) => state.validationDiagnostics);
+  const isValidatingDraft = useFlowGraphStore((state) => state.isValidatingDraft);
   const storeAgents = useAgentRosterStore((state) => state.agents);
   const effectiveRosterAgents = rosterAgents ?? storeAgents;
 
@@ -304,6 +314,20 @@ export function FlowUpperTimelineHeader(
     });
     return map;
   }, [sortedTurns]);
+
+  const { errorCount, warningCount, validationByTurnId } = useMemo(() => {
+    const nodeTurnById = new Map<string, string>(nodes.flatMap((n) => (n.ui_meta?.turn_id != null ? [[n.id, n.ui_meta.turn_id]] : [])));
+    const byTurn = new Map<string, { severity: ValidationSeverity; count: number }>();
+    let errors = 0; let warnings = 0;
+    for (const d of validationDiagnostics) {
+      if (d.severity === 'error') errors += 1; else warnings += 1;
+      const tid = d.turn_id ?? (d.node_id != null ? nodeTurnById.get(d.node_id) : undefined) ?? (d.loop_id != null ? nodeTurnById.get(d.loop_id) : undefined);
+      if (tid == null) continue;
+      const cur = byTurn.get(tid);
+      byTurn.set(tid, { severity: cur?.severity === 'error' || d.severity === 'error' ? 'error' : 'warning', count: (cur?.count ?? 0) + 1 });
+    }
+    return { errorCount: errors, warningCount: warnings, validationByTurnId: byTurn };
+  }, [nodes, validationDiagnostics]);
 
   // A serialized per-step summary keeps 30 Hz token/log telemetry from re-rendering the rail:
   // the string only changes when a step actually starts, finishes or fails.
@@ -554,6 +578,7 @@ export function FlowUpperTimelineHeader(
     );
     const hasLoop = members.some((member) => 'LoopController' in member.kind);
     const isConversation = (turn.conversation_turns ?? 0) > 0;
+    const turnDiag = validationByTurnId.get(turn.id);
 
     return (
       <button
@@ -563,6 +588,7 @@ export function FlowUpperTimelineHeader(
         data-step-node="true"
         data-step-tone={tone}
         data-step-run-state={runState}
+        data-validation-severity={turnDiag?.severity ?? 'none'}
         aria-pressed={isSelected}
         onClick={(): void => {
           onSelectTurn(
@@ -631,6 +657,16 @@ export function FlowUpperTimelineHeader(
                 className="h-3 w-3 shrink-0 text-status-accent"
                 aria-hidden="true"
               />
+            ) : null}
+            {turnDiag !== undefined ? (
+              <span
+                data-testid={`timeline-turn-validation-${turn.id}`}
+                title={`${String(turnDiag.count)} ${turnDiag.severity}${turnDiag.count === 1 ? '' : 's'}`}
+                className={`inline-flex shrink-0 items-center gap-0.5 rounded px-1 py-px text-[10px] font-semibold tabular-nums ${turnDiag.severity === 'error' ? 'bg-status-error/14 text-status-error' : 'bg-status-warning/14 text-status-warning'}`}
+              >
+                {turnDiag.severity === 'error' ? <AlertCircle className="h-2.5 w-2.5" aria-hidden="true" /> : <AlertTriangle className="h-2.5 w-2.5" aria-hidden="true" />}
+                <span>{String(turnDiag.count)}</span>
+              </span>
             ) : null}
           </span>
           <span
@@ -962,8 +998,29 @@ export function FlowUpperTimelineHeader(
           />
         ) : null}
 
-        {sortedRounds.length > 0 ? (
-          <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1.5">
+          {onToggleValidationPanel !== undefined ? (
+            <button
+              type="button" data-testid="flow-validation-status-pill" aria-expanded={isValidationPanelOpen}
+              onClick={onToggleValidationPanel} title="Toggle validation diagnostics panel"
+              className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border px-2 text-xs font-medium tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 ${
+                errorCount > 0 ? 'border-status-error/45 bg-status-error/12 text-status-error hover:bg-status-error/20'
+                  : warningCount > 0 ? 'border-status-warning/45 bg-status-warning/12 text-status-warning hover:bg-status-warning/20'
+                  : 'border-border bg-card text-foreground hover:bg-accent'
+              }`}
+            >
+              {errorCount > 0 ? <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                : warningCount > 0 ? <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                : <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-status-success" aria-hidden="true" />}
+              <span>
+                {errorCount > 0 ? `${String(errorCount)} ${errorCount === 1 ? 'error' : 'errors'}${warningCount > 0 ? ` · ${String(warningCount)} warn` : ''}`
+                  : warningCount > 0 ? `${String(warningCount)} ${warningCount === 1 ? 'warning' : 'warnings'}`
+                  : isValidatingDraft ? 'Checking…' : 'Valid'}
+              </span>
+            </button>
+          ) : null}
+
+          {sortedRounds.length > 0 ? (
             <button
               type="button"
               data-testid="timeline-define-rounds"
@@ -984,8 +1041,8 @@ export function FlowUpperTimelineHeader(
               />
               <span>Legacy rounds</span>
             </button>
-          </div>
-        ) : null}
+          ) : null}
+        </div>
 
         {previewAnchor !== null && previewTurn !== null ? (
           <div
