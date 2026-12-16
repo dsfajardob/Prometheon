@@ -133,7 +133,7 @@ fn render_flow_config_json(graph: &FlowGraph) -> Result<String, DaemonError> {
 
 /// Writes `{data_dir}/flows/{flow_id}.json` first, upserts the SQLite index row (rolling back on
 /// DB failure), and records an immutable version in `{data_dir}/flows/.history/{flow_id}/`.
-pub(crate) async fn persist_flow_file_first_with_history(
+pub async fn persist_flow_file_first(
     db: &DaemonDb,
     data_dir: &Path,
     graph: &FlowGraph,
@@ -148,24 +148,13 @@ pub(crate) async fn persist_flow_file_first_with_history(
         rollback_file(&path, previous.as_deref()).await;
         return Err(err);
     }
-    let history_dir = crate::definition_history::flow_history_dir(data_dir, &graph.id)
-        .map_err(map_safe_id_err)?;
-    let def_val = serde_json::to_value(&config)?;
-    let stored =
-        crate::definition_history::record_version(&history_dir, def_val, restored_from).await?;
-    Ok(stored.revision)
-}
-
-/// Writes `{data_dir}/flows/{flow_id}.json` first and then upserts the SQLite index row,
-/// rolling back the file if the database write fails.
-pub async fn persist_flow_file_first(
-    db: &DaemonDb,
-    data_dir: &Path,
-    graph: &FlowGraph,
-) -> Result<(), DaemonError> {
-    persist_flow_file_first_with_history(db, data_dir, graph, None)
-        .await
-        .map(|_| ())
+    let rev = crate::definition_history::record_version_best_effort(
+        crate::definition_history::flow_history_dir(data_dir, &graph.id),
+        serde_json::to_value(&config),
+        restored_from,
+    )
+    .await;
+    Ok(rev)
 }
 
 /// Removes `{data_dir}/flows/{flow_id}.json` if present.
@@ -891,30 +880,19 @@ pub fn flow_configs_router() -> Router<AppState> {
 
 pub(crate) fn compile_restored_flow_config(
     flow_id: &FlowId,
-    raw_value: serde_json::Value,
+    mut raw_value: serde_json::Value,
 ) -> Result<FlowGraph, DaemonError> {
-    ensure_no_secret(&raw_value)?;
-    let raw_errors = detect_raw_command_nodes_in_json(&raw_value);
-    if !raw_errors.is_empty() {
-        return Err(DaemonError::Validation(raw_errors));
+    if let Some(obj) = raw_value.as_object_mut() {
+        obj.insert("flow_id".to_owned(), serde_json::json!(flow_id.as_str()));
     }
-    let mut config: FlowConfigFile = serde_json::from_value(raw_value).map_err(|err| {
-        DaemonError::Unprocessable(format!("Invalid stored FlowConfigFile schema: {err}"))
-    })?;
-    config.flow_id = flow_id.clone();
-    config.is_template = false;
-    validate_flow_config_structure(&config, false)?;
-    let mut graph = TurnRoundFlowEngine
-        .compile_config_to_graph(&config)
-        .map_err(|err| DaemonError::Unprocessable(err.to_string()))?;
-    validate_flow_for_write(&graph)?;
-    graph = flow_engine::authored_graph(graph);
-    Ok(graph)
+    let (_, graph) = validate_and_compile_imported_flow(raw_value, false, false)?;
+    Ok(flow_engine::authored_graph(graph))
 }
 
 fn validate_and_compile_imported_flow(
     raw_value: serde_json::Value,
     is_template: bool,
+    require_one_based_order: bool,
 ) -> Result<(FlowConfigFile, FlowGraph), DaemonError> {
     ensure_no_secret(&raw_value)?;
 
@@ -927,7 +905,7 @@ fn validate_and_compile_imported_flow(
         DaemonError::Unprocessable(format!("Invalid FlowConfigFile schema: {err}"))
     })?;
 
-    validate_flow_config_structure(&config, true)?;
+    validate_flow_config_structure(&config, require_one_based_order)?;
 
     config.is_template = is_template;
     let graph = TurnRoundFlowEngine
@@ -945,8 +923,9 @@ async fn import_flow(
     State(state): State<AppState>,
     Json(raw_value): Json<serde_json::Value>,
 ) -> Result<(StatusCode, Json<FlowGraph>), DaemonError> {
-    let (_config, graph) = validate_and_compile_imported_flow(raw_value, false)?;
-    persist_flow_file_first(&state.db, &state.data_dir, &graph).await?;
+    let _write_guard = crate::definition_history::lock_definition_writes().await;
+    let (_config, graph) = validate_and_compile_imported_flow(raw_value, false, true)?;
+    persist_flow_file_first(&state.db, &state.data_dir, &graph, None).await?;
     Ok((StatusCode::CREATED, Json(graph)))
 }
 
@@ -968,7 +947,7 @@ async fn import_flow_template(
     Json(raw_value): Json<serde_json::Value>,
 ) -> Result<(StatusCode, Json<FlowGraph>), DaemonError> {
     ensure_flow_templates_seeded(&state.data_dir).await?;
-    let (config, graph) = validate_and_compile_imported_flow(raw_value, true)?;
+    let (config, graph) = validate_and_compile_imported_flow(raw_value, true, true)?;
     let path = flow_template_config_path(&state.data_dir, &config.flow_id);
     let pretty = serde_json::to_string_pretty(&config)?;
     atomic_write_file(&path, &format!("{pretty}\n")).await?;
@@ -1019,6 +998,7 @@ async fn duplicate_flow(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
 ) -> Result<(StatusCode, Json<FlowGraph>), DaemonError> {
+    let _write_guard = crate::definition_history::lock_definition_writes().await;
     let flow_id = FlowId::new(id);
     let _ = validate_safe_flow_id(&flow_id).map_err(map_safe_id_err)?;
     let Some(mut graph) = state.db.get_flow(&flow_id).await? else {
@@ -1035,7 +1015,7 @@ async fn duplicate_flow(
     }
 
     validate_flow_for_write(&graph)?;
-    persist_flow_file_first(&state.db, &state.data_dir, &graph).await?;
+    persist_flow_file_first(&state.db, &state.data_dir, &graph, None).await?;
 
     Ok((StatusCode::CREATED, Json(graph)))
 }

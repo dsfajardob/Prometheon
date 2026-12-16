@@ -38,12 +38,14 @@ use crate::{
     agent_configs::harness_templates_router,
     avatar::avatar_router,
     db::DaemonDb,
-    definition_history::{check_flow_if_match, etag_header, flow_current_revision, history_router},
+    definition_history::{
+        check_if_match_response, current_revision, etag_header, flow_history_dir, history_router,
+        lock_definition_writes, map_path_err,
+    },
     error::DaemonError,
     event_store::{WorkspaceEventStore, event_matches_filter},
     flow_configs::{
-        delete_flow_handler, flow_configs_router, persist_flow_file_first_with_history,
-        validate_flow_for_write,
+        delete_flow_handler, flow_configs_router, persist_flow_file_first, validate_flow_for_write,
     },
     fs_browse::fs_browse_router,
     lock::DirectoryLock,
@@ -607,7 +609,9 @@ async fn get_flow(
     let flow_id = FlowId::new(id);
     match state.db.get_flow(&flow_id).await? {
         Some(graph) => {
-            let rev = flow_current_revision(&state.data_dir, &flow_id);
+            let rev = flow_history_dir(&state.data_dir, &flow_id)
+                .map(|dir| current_revision(&dir))
+                .unwrap_or(0);
             Ok((etag_header(rev), Json(graph)))
         }
         None => Err(DaemonError::NotFound(format!("flow '{flow_id}' not found"))),
@@ -636,15 +640,20 @@ async fn put_flow(
         graph.id = path_flow_id;
     }
 
-    if let Some(conflict) = check_flow_if_match(&headers, &state.data_dir, &graph.id)? {
-        return Ok(conflict);
+    let _write_guard = lock_definition_writes().await;
+    let history_dir = flow_history_dir(&state.data_dir, &graph.id).map_err(map_path_err)?;
+    if let Some(resp) = check_if_match_response(
+        &headers,
+        &history_dir,
+        flow_contracts::VersionedEntityKind::Flow,
+    ) {
+        return Ok(resp);
     }
 
     validate_flow_for_write(&graph)?;
     graph = flow_engine::authored_graph(graph);
 
-    let rev =
-        persist_flow_file_first_with_history(&state.db, &state.data_dir, &graph, None).await?;
+    let rev = persist_flow_file_first(&state.db, &state.data_dir, &graph, None).await?;
     Ok((etag_header(rev), Json(graph)).into_response())
 }
 

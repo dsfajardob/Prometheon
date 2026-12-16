@@ -13,12 +13,12 @@ use axum::{
     http::{HeaderMap, Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    AgentId, AgentProfile, AgentRuntimeConfig, CliProviderDetector, ConcurrencyConflictPayload,
-    CreateAgentProfileRequest, CreateProjectRequest, EdgeInteraction, EdgeKind,
-    EntityVersionDetail, EntityVersionSummary, FlowEdge, FlowGraph, FlowGraphUiMeta, FlowId,
-    FlowNode, FlowNodeUiMeta, FlowRoundDef, FlowTurnDef, FlowValue, HarnessDetection, HarnessId,
-    InvocationBudgets, LoginState, MAX_KEPT_VERSIONS, NodeId, NodeKind, NodePosition,
-    OutputContract, OutputKind, PortId, Project, StepId, ToolPermissions,
+    AgentCategory, AgentId, AgentProfile, AgentRuntimeConfig, AgentUiMetadata, CliProviderDetector,
+    ConcurrencyConflictPayload, CreateAgentProfileRequest, CreateProjectRequest, EdgeInteraction,
+    EdgeKind, EntityVersionDetail, EntityVersionSummary, FlowEdge, FlowGraph, FlowGraphUiMeta,
+    FlowId, FlowNode, FlowNodeUiMeta, FlowRoundDef, FlowTurnDef, FlowValue, HarnessDetection,
+    HarnessId, InvocationBudgets, LoginState, MAX_KEPT_VERSIONS, NodeId, NodeKind, NodePosition,
+    OutputContract, OutputKind, PlanQuotaWindow, PortId, Project, StepId, ToolPermissions,
     UpdateAgentProfileRequest, VersionDiffResponse, WorkspacePaths, default_ports_for_kind, ports,
 };
 use flow_daemon::{DaemonConfig, RunningDaemon, start_daemon_with_detector};
@@ -399,6 +399,48 @@ async fn agent_and_flow_edit_twice_then_restore_v1_as_v4() -> TestResult {
     let diff_fields: BTreeSet<&str> = diff.entries.iter().map(|e| e.field.as_str()).collect();
     assert!(diff_fields.contains("system_prompt") && diff_fields.contains("model"));
 
+    // Set app-only state (avatar_file, archived, quota_windows) on the current row before restore.
+    let expected_quota = vec![PlanQuotaWindow {
+        label: "5h".to_owned(),
+        used_percent: 42,
+        reset_note: "resets soon".to_owned(),
+    }];
+    let mut row_with_state = daemon
+        .state()
+        .db
+        .get_agent(&created.id)
+        .await?
+        .ok_or("missing agent before restore")?;
+    let meta = row_with_state
+        .ui_meta
+        .get_or_insert_with(|| AgentUiMetadata {
+            category: AgentCategory::Dev,
+            archived: false,
+            icon_glyph: None,
+            icon_color: None,
+            brain_write: false,
+            stop_on_repeat: false,
+            fallback_models: Vec::new(),
+            fallback_when_judging: false,
+            quota_windows: Vec::new(),
+            backing_kind: None,
+            harness_class: None,
+            config_file_path: None,
+            capabilities: None,
+            context_mode: None,
+            env_names: None,
+            sort_index: None,
+            avatar_file: None,
+        });
+    meta.avatar_file = Some("worker.png".to_owned());
+    meta.archived = true;
+    meta.quota_windows.clone_from(&expected_quota);
+    let _ = daemon
+        .state()
+        .db
+        .update_agent_with_hash(&row_with_state, "test-hash")
+        .await?;
+
     // Restore revision 1 -> revision 4 with revisions 2 and 3 intact
     let (st, hdrs, restored): (_, _, EntityVersionDetail) = send_json(
         &daemon,
@@ -417,6 +459,13 @@ async fn agent_and_flow_edit_twice_then_restore_v1_as_v4() -> TestResult {
         send_json(&daemon, Method::GET, &agent_url, None, None).await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(etag_str(&hdrs), Some("\"4\""));
+    let restored_meta = current_agent
+        .ui_meta
+        .as_ref()
+        .ok_or("missing ui_meta after restore")?;
+    assert_eq!(restored_meta.avatar_file.as_deref(), Some("worker.png"));
+    assert!(restored_meta.archived);
+    assert_eq!(restored_meta.quota_windows, expected_quota);
     match current_agent.runtime {
         AgentRuntimeConfig::CliHarness {
             system_prompt,
@@ -696,6 +745,42 @@ async fn two_writers_if_match_conflict_and_unconditional_put() -> TestResult {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(etag_str(&hdrs), Some("\"3\""));
 
+    // If-Match: * counts as a match
+    let (st, hdrs, _): (_, _, FlowGraph) = send_json(
+        &daemon,
+        Method::PUT,
+        flow_url,
+        Some("*"),
+        Some(serde_json::to_value(sample_flow(
+            "flw_conflict",
+            "Shared Flow",
+            "Star Match",
+        ))?),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(etag_str(&hdrs), Some("\"4\""));
+
+    // Malformed If-Match returns 400 Bad Request, not 409 Conflict
+    let (st, _, bad_body) = send(
+        &daemon,
+        Method::PUT,
+        flow_url,
+        Some("\"not-a-rev\""),
+        Some(serde_json::to_value(sample_flow(
+            "flw_conflict",
+            "Shared Flow",
+            "Malformed",
+        ))?),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let bad_text = String::from_utf8_lossy(&bad_body);
+    assert!(
+        bad_text.contains("If-Match"),
+        "expected clear error: {bad_text}"
+    );
+
     daemon.shutdown().await;
     Ok(())
 }
@@ -925,5 +1010,180 @@ async fn history_caps_at_20_project_agent_uses_workspace_and_no_db_tables_or_sca
     .await?;
     assert_eq!(etag_str(&hdrs), Some("\"1\""));
     daemon2.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn concurrent_puts_with_same_if_match_serialize_to_one_ok_and_one_conflict() -> TestResult {
+    let data_dir = TempDir::new()?;
+    let daemon = boot_daemon(data_dir.path()).await?;
+
+    let (st, hdrs, created): (_, _, AgentProfile) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/agents",
+        None,
+        Some(serde_json::to_value(agent_create_req(
+            "Race Agent",
+            "initial prompt",
+            "claude-sonnet-4-6",
+        ))?),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CREATED);
+    assert_eq!(etag_str(&hdrs), Some("\"1\""));
+    let agent_url = format!("/api/agents/{}", created.id);
+
+    let body_a = serde_json::to_value(agent_update_req(
+        "Race Agent",
+        "writer A prompt",
+        "claude-sonnet-4-6",
+    ))?;
+    let body_b = serde_json::to_value(agent_update_req(
+        "Race Agent",
+        "writer B prompt",
+        "claude-opus-4-6",
+    ))?;
+
+    let (res_a, res_b) = tokio::join!(
+        send(
+            &daemon,
+            Method::PUT,
+            &agent_url,
+            Some("\"1\""),
+            Some(body_a)
+        ),
+        send(
+            &daemon,
+            Method::PUT,
+            &agent_url,
+            Some("\"1\""),
+            Some(body_b)
+        ),
+    );
+    let (st_a, _, _) = res_a?;
+    let (st_b, _, _) = res_b?;
+    let mut statuses = vec![st_a, st_b];
+    statuses.sort_by_key(|s| s.as_u16());
+    assert_eq!(statuses, vec![StatusCode::OK, StatusCode::CONFLICT]);
+
+    let (_, _, versions): (_, _, Vec<EntityVersionSummary>) = send_json(
+        &daemon,
+        Method::GET,
+        &format!("{agent_url}/versions"),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(
+        versions.iter().map(|v| v.revision).collect::<Vec<_>>(),
+        vec![2, 1]
+    );
+
+    // Same concurrency check for flows
+    let flow_url = "/api/flows/flw_race";
+    let (st, hdrs, _): (_, _, FlowGraph) = send_json(
+        &daemon,
+        Method::PUT,
+        flow_url,
+        None,
+        Some(serde_json::to_value(sample_flow(
+            "flw_race",
+            "Race Flow",
+            "Initial",
+        ))?),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CREATED.min(StatusCode::OK));
+    assert_eq!(etag_str(&hdrs), Some("\"1\""));
+
+    let flow_a = serde_json::to_value(sample_flow("flw_race", "Race Flow", "Turn A"))?;
+    let flow_b = serde_json::to_value(sample_flow("flw_race", "Race Flow", "Turn B"))?;
+    let (f_a, f_b) = tokio::join!(
+        send(&daemon, Method::PUT, flow_url, Some("\"1\""), Some(flow_a)),
+        send(&daemon, Method::PUT, flow_url, Some("\"1\""), Some(flow_b)),
+    );
+    let (fst_a, _, _) = f_a?;
+    let (fst_b, _, _) = f_b?;
+    let mut flow_statuses = vec![fst_a, fst_b];
+    flow_statuses.sort_by_key(|s| s.as_u16());
+    assert_eq!(flow_statuses, vec![StatusCode::OK, StatusCode::CONFLICT]);
+
+    let (_, _, flow_versions): (_, _, Vec<EntityVersionSummary>) = send_json(
+        &daemon,
+        Method::GET,
+        &format!("{flow_url}/versions"),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(
+        flow_versions.iter().map(|v| v.revision).collect::<Vec<_>>(),
+        vec![2, 1]
+    );
+
+    daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn identical_saves_do_not_create_duplicate_versions_or_evict_history() -> TestResult {
+    let data_dir = TempDir::new()?;
+    let daemon = boot_daemon(data_dir.path()).await?;
+
+    let (_, _, created): (_, _, AgentProfile) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/agents",
+        None,
+        Some(serde_json::to_value(agent_create_req(
+            "Noop Saver",
+            "real v1 prompt",
+            "claude-sonnet-4-6",
+        ))?),
+    )
+    .await?;
+    let agent_url = format!("/api/agents/{}", created.id);
+
+    let unchanged_req = agent_update_req("Noop Saver", "real v2 prompt", "claude-sonnet-4-6");
+    let (st, hdrs, _): (_, _, AgentProfile) = send_json(
+        &daemon,
+        Method::PUT,
+        &agent_url,
+        Some("\"1\""),
+        Some(serde_json::to_value(&unchanged_req)?),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(etag_str(&hdrs), Some("\"2\""));
+
+    // Press Save 25 times without changing anything: revision stays at 2 and v1 is not evicted.
+    for _ in 0..25 {
+        let (st, hdrs, _): (_, _, AgentProfile) = send_json(
+            &daemon,
+            Method::PUT,
+            &agent_url,
+            Some("\"2\""),
+            Some(serde_json::to_value(&unchanged_req)?),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(etag_str(&hdrs), Some("\"2\""));
+    }
+
+    let (_, _, versions): (_, _, Vec<EntityVersionSummary>) = send_json(
+        &daemon,
+        Method::GET,
+        &format!("{agent_url}/versions"),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(
+        versions.iter().map(|v| v.revision).collect::<Vec<_>>(),
+        vec![2, 1]
+    );
+
+    daemon.shutdown().await;
     Ok(())
 }
