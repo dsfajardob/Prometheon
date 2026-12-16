@@ -1,0 +1,1548 @@
+//! Pure semantic flow graph validator (zero I/O, `#![forbid(unsafe_code)]`).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use flow_contracts::{
+    AgentId, AgentOverride, AgentProfile, AgentRuntimeConfig, EdgeInteraction, EdgeKind, FlowEdge,
+    FlowGraph, FlowNode, FlowNodeTurnTask, FlowTurnDef, HarnessDescriptor, HarnessId, NodeId,
+    NodeKind, OutputKind, OverrideLayer, PortDataType, StepId, ValidateFlowResponse,
+    ValidationDiagnostic, ValidationError, ValidationSeverity,
+};
+use petgraph::{algo::tarjan_scc, graph::DiGraph};
+use serde_json::Value;
+
+use crate::{
+    agent_binding::resolve_agent,
+    expr::{BinaryOp, Expr, ExprRoot, parse_expr},
+    validator::validate_flow,
+};
+
+/// Recommended upper bound on `LoopPolicy.max_iterations`; higher values emit a warning.
+pub const MAX_RECOMMENDED_LOOP_ITERATIONS: u32 = 10;
+
+/// External read-only context required by [`validate_flow_diagnostics`].
+#[derive(Clone, Copy, Debug)]
+pub struct ValidationContext<'a> {
+    pub agents: &'a BTreeMap<AgentId, AgentProfile>,
+    pub harnesses: &'a BTreeMap<HarnessId, HarnessDescriptor>,
+    pub installed_harnesses: &'a BTreeSet<HarnessId>,
+    pub disabled_nodes: &'a BTreeSet<NodeId>,
+}
+
+macro_rules! diag {
+    ($v:expr, $sev:expr, $c:expr, $m:expr $(, $f:ident : $val:expr)* $(,)?) => {
+        $v.push($sev, $c, $m.into(), |_d| { $(_d.$f = $val;)* })
+    };
+}
+macro_rules! err {
+    ($v:expr, $c:expr, $m:expr $(, $f:ident : $val:expr)* $(,)?) => {
+        diag!($v, ValidationSeverity::Error, $c, $m $(, $f : $val)*)
+    };
+}
+macro_rules! warn {
+    ($v:expr, $c:expr, $m:expr $(, $f:ident : $val:expr)* $(,)?) => {
+        diag!($v, ValidationSeverity::Warning, $c, $m $(, $f : $val)*)
+    };
+}
+
+/// Pure semantic validation of a [`FlowGraph`] against [`ValidationContext`].
+#[must_use]
+pub fn validate_flow_diagnostics(
+    graph: &FlowGraph,
+    ctx: &ValidationContext<'_>,
+) -> ValidateFlowResponse {
+    let turns = graph.ui_meta.as_ref().map_or(&[][..], |m| &m.turns);
+    let nodes = graph.nodes.iter().map(|n| (&n.id, n)).collect();
+    let mut v = V {
+        graph,
+        ctx,
+        nodes,
+        turns,
+        tmap: BTreeMap::new(),
+        errors: vec![],
+        warnings: vec![],
+    };
+    for (idx, t) in turns.iter().enumerate() {
+        if v.tmap.insert(&t.id, (idx, t)).is_some() {
+            err!(v, "duplicate_turn_id", format!("Duplicate turn '{}'", t.id), turn_id: Some(t.id.clone()));
+        }
+    }
+    v.check_base();
+    v.check_turns();
+    v.check_branches();
+    v.check_loops();
+    v.check_agents();
+    ValidateFlowResponse {
+        valid: v.errors.is_empty(),
+        errors: v.errors,
+        warnings: v.warnings,
+    }
+}
+
+struct V<'a> {
+    graph: &'a FlowGraph,
+    ctx: &'a ValidationContext<'a>,
+    nodes: BTreeMap<&'a NodeId, &'a FlowNode>,
+    turns: &'a [FlowTurnDef],
+    tmap: BTreeMap<&'a StepId, (usize, &'a FlowTurnDef)>,
+    errors: Vec<ValidationDiagnostic>,
+    warnings: Vec<ValidationDiagnostic>,
+}
+
+impl<'a> V<'a> {
+    fn push(
+        &mut self,
+        sev: ValidationSeverity,
+        c: &str,
+        m: String,
+        f: impl FnOnce(&mut ValidationDiagnostic),
+    ) {
+        let mut d = ValidationDiagnostic {
+            severity: sev,
+            code: c.into(),
+            message: m,
+            node_id: None,
+            edge_id: None,
+            turn_id: None,
+            loop_id: None,
+        };
+        f(&mut d);
+        match sev {
+            ValidationSeverity::Error => self.errors.push(d),
+            ValidationSeverity::Warning => self.warnings.push(d),
+        }
+    }
+
+    fn disabled(&self, n: &FlowNode) -> bool {
+        let ui = n.ui_meta.as_ref();
+        let ov_off = matches!(&n.kind, NodeKind::Agent { overrides: Some(ov), .. } if ov.enabled == Some(false));
+        self.ctx.disabled_nodes.contains(&n.id)
+            || ui.is_some_and(|m| {
+                m.enabled == Some(false)
+                    || m.override_patch
+                        .as_ref()
+                        .is_some_and(|o| o.enabled == Some(false))
+            })
+            || ov_off
+    }
+
+    fn is_loop_ctrl(&self, id: &NodeId) -> bool {
+        self.nodes
+            .get(id)
+            .is_some_and(|n| matches!(n.kind, NodeKind::LoopController { .. }))
+    }
+
+    fn check_base(&mut self) {
+        let mut starts = 0usize;
+        for n in &self.graph.nodes {
+            let t = turn_of(n).cloned();
+            match &n.kind {
+                NodeKind::Start {} => {
+                    starts += 1;
+                    if starts > 1 {
+                        err!(self, "multiple_start_nodes", "Multiple Start nodes", node_id: Some(n.id.clone()));
+                    }
+                }
+                NodeKind::Router { routes, .. } => {
+                    for m in routes
+                        .iter()
+                        .filter_map(|r| r.when.as_deref())
+                        .filter_map(expr_err)
+                    {
+                        err!(self, "invalid_expression", m, node_id: Some(n.id.clone()), turn_id: t.clone());
+                    }
+                }
+                NodeKind::LoopController { policy } => {
+                    if let Some(m) = policy.exit_when.as_deref().and_then(expr_err) {
+                        err!(self, "invalid_expression", m, node_id: Some(n.id.clone()), loop_id: Some(n.id.clone()), turn_id: t);
+                    }
+                }
+                NodeKind::Agent { .. }
+                | NodeKind::End {}
+                | NodeKind::Input { .. }
+                | NodeKind::Harness { .. } => {}
+            }
+        }
+        if starts == 0 {
+            err!(self, "missing_start_node", "Missing Start");
+        }
+        if let Err(errs) = validate_flow(self.graph) {
+            for e in errs {
+                self.map_ve(e);
+            }
+        }
+        for e in &self.graph.edges {
+            if self
+                .nodes
+                .get(&e.target_node)
+                .is_some_and(|n| matches!(n.kind, NodeKind::Start {}))
+            {
+                err!(self, "invalid_start_connection", "Targets Start", edge_id: Some(e.id.clone()), node_id: Some(e.target_node.clone()));
+            }
+            if let Some(m) = e.when.as_deref().and_then(expr_err) {
+                let t = self
+                    .nodes
+                    .get(&e.source_node)
+                    .and_then(|n| turn_of(n))
+                    .cloned();
+                err!(self, "invalid_expression", m, edge_id: Some(e.id.clone()), node_id: Some(e.source_node.clone()), turn_id: t);
+            }
+        }
+    }
+
+    fn map_ve(&mut self, err: ValidationError) {
+        use ValidationError::*;
+        let msg = format!("{err:?}");
+        let (code, n, e) = match err {
+            DuplicateNodeId { node_id } => ("duplicate_node_id", Some(node_id), None),
+            DuplicateEdgeId { edge_id } => ("duplicate_edge_id", None, Some(edge_id)),
+            MissingNode { edge_id, node_id } => ("missing_node", Some(node_id), Some(edge_id)),
+            MissingPort {
+                edge_id, node_id, ..
+            } => ("missing_port", Some(node_id), Some(edge_id)),
+            IncompatiblePortTypes { edge_id, .. } => {
+                ("incompatible_port_types", None, Some(edge_id))
+            }
+            InvalidLoopBackTarget {
+                edge_id,
+                target_node,
+                ..
+            } => ("invalid_loop_back_target", Some(target_node), Some(edge_id)),
+            InvalidEndConnection { edge_id, node_id } => {
+                ("invalid_end_connection", Some(node_id), Some(edge_id))
+            }
+            UnguardedCycle { nodes } => ("unguarded_cycle", nodes.into_iter().next(), None),
+            AgentNotChosen { node_id } => ("agent_not_chosen", Some(node_id), None),
+            UnknownAgent { node_id, .. } => ("unknown_agent", Some(node_id), None),
+            AgentNotRunnable { node_id, .. } => ("agent_not_runnable", Some(node_id), None),
+            RawCommandNode { node_id } => ("raw_command_node", Some(node_id), None),
+            InvalidOutputGlob { node_id, .. } => ("invalid_output_glob", Some(node_id), None),
+        };
+        err!(self, code, msg, node_id: n, edge_id: e);
+    }
+
+    fn check_turns(&mut self) {
+        for n in &self.graph.nodes {
+            if !matches!(
+                n.kind,
+                NodeKind::Agent { .. } | NodeKind::Router { .. } | NodeKind::LoopController { .. }
+            ) {
+                continue;
+            }
+            let refs: Vec<_> = turn_of(n)
+                .into_iter()
+                .chain(turn_tasks(n).iter().map(|t| &t.turn_id))
+                .collect();
+            if refs.is_empty() {
+                err!(self, "missing_node_turn", "Needs step", node_id: Some(n.id.clone()));
+            }
+            for tid in refs {
+                if !self.tmap.contains_key(tid) {
+                    err!(self, "unknown_turn", format!("Unknown '{tid}'"), node_id: Some(n.id.clone()), turn_id: Some(tid.clone()));
+                }
+            }
+        }
+        let ui_talks = self
+            .graph
+            .ui_meta
+            .as_ref()
+            .and_then(|m| m.talk_lines.as_deref())
+            .unwrap_or(&[]);
+        for t in ui_talks {
+            if let Some(tid) = &t.turn_id
+                && !self.tmap.contains_key(tid)
+            {
+                err!(self, "unknown_turn", format!("Unknown '{tid}'"), edge_id: Some(t.id.clone()), turn_id: Some(tid.clone()));
+            }
+        }
+        let mut dep = DiGraph::<&StepId, ()>::new();
+        let imap: BTreeMap<_, _> = self
+            .turns
+            .iter()
+            .map(|t| (&t.id, dep.add_node(&t.id)))
+            .collect();
+        for (idx, turn) in self.turns.iter().enumerate() {
+            for req in turn.requires.as_deref().unwrap_or(&[]) {
+                if req == &turn.id {
+                    err!(self, "turn_requires_cycle", "Self req", turn_id: Some(turn.id.clone()));
+                } else if let Some(&(ri, rt)) = self.tmap.get(req) {
+                    if rt.order_index > turn.order_index
+                        || (rt.order_index == turn.order_index && ri >= idx)
+                    {
+                        err!(self, "turn_requires_not_earlier", format!("Later '{req}'"), turn_id: Some(turn.id.clone()));
+                    }
+                    if let (Some(&f), Some(&t)) = (imap.get(&turn.id), imap.get(req)) {
+                        dep.add_edge(f, t, ());
+                    }
+                } else {
+                    err!(self, "unknown_required_turn", format!("Unknown '{req}'"), turn_id: Some(turn.id.clone()));
+                }
+            }
+        }
+        for scc in tarjan_scc(&dep).into_iter().filter(|s| s.len() > 1) {
+            let mut ids: Vec<_> = scc.into_iter().map(|i| dep[i]).collect();
+            ids.sort();
+            for tid in ids {
+                err!(self, "turn_requires_cycle", "Circular req", turn_id: Some(tid.clone()));
+            }
+        }
+        for turn in self.turns {
+            if turn
+                .output_name
+                .as_deref()
+                .is_none_or(|s| s.trim().is_empty())
+                && turn.output_kind.is_none()
+            {
+                continue;
+            }
+            let act: Vec<_> = self
+                .graph
+                .nodes
+                .iter()
+                .filter(|n| in_turn_active(n, &turn.id, self.disabled(n)))
+                .collect();
+            if act.is_empty() {
+                err!(self, "turn_missing_active_node", "No enabled agent", turn_id: Some(turn.id.clone()));
+            } else if let Some(exp) = turn.output_kind
+                && !act
+                    .iter()
+                    .any(|n| matches_kind(exp, self.node_kind(n, &turn.id)))
+            {
+                err!(self, "turn_incompatible_output", format!("Expects {exp:?}"), turn_id: Some(turn.id.clone()));
+            }
+        }
+    }
+
+    fn node_kind(&self, node: &FlowNode, tid: &StepId) -> OutputKind {
+        if let Some(k) = turn_tasks(node)
+            .iter()
+            .find(|t| &t.turn_id == tid)
+            .and_then(|t| t.output_kind)
+        {
+            return k;
+        }
+        let NodeKind::Agent {
+            agent_id,
+            required_output,
+            ..
+        } = &node.kind
+        else {
+            return OutputKind::Any;
+        };
+        let pk = agent_id
+            .as_ref()
+            .and_then(|id| self.ctx.agents.get(id))
+            .map(|p| p.output_contract.kind());
+        required_output
+            .filter(|k| *k != OutputKind::Any)
+            .or(pk)
+            .unwrap_or(OutputKind::Any)
+    }
+
+    fn produces(&self, node: &FlowNode, target: OutputKind, seen: &mut BTreeSet<NodeId>) -> bool {
+        if !seen.insert(node.id.clone()) {
+            return false;
+        }
+        let tk = turn_of(node)
+            .and_then(|id| self.tmap.get(id))
+            .and_then(|(_, t)| t.output_kind);
+        match &node.kind {
+            NodeKind::Agent {
+                agent_id,
+                required_output,
+                ..
+            } => {
+                if *required_output == Some(target)
+                    || turn_tasks(node)
+                        .iter()
+                        .any(|t| t.output_kind == Some(target))
+                {
+                    return true;
+                }
+                if required_output.is_some_and(|k| k != OutputKind::Any) {
+                    return false;
+                }
+                let pk = agent_id
+                    .as_ref()
+                    .and_then(|id| self.ctx.agents.get(id))
+                    .map(|p| p.output_contract.kind());
+                pk == Some(target)
+                    || (pk.is_none_or(|k| k == OutputKind::Any) && tk == Some(target))
+            }
+            NodeKind::LoopController { .. } => {
+                tk == Some(target)
+                    || loop_members(node, self.graph).iter().any(|m| {
+                        self.nodes
+                            .get(m)
+                            .is_some_and(|n| self.produces(n, target, seen))
+                    })
+            }
+            NodeKind::Router { .. } => {
+                tk == Some(target)
+                    || self.graph.edges.iter().any(|e| {
+                        e.target_node == node.id
+                            && is_fwd_edge(e)
+                            && self
+                                .nodes
+                                .get(&e.source_node)
+                                .is_some_and(|s| self.produces(s, target, seen))
+                    })
+            }
+            NodeKind::Harness { .. } => tk == Some(target),
+            NodeKind::Start {} | NodeKind::End {} | NodeKind::Input { .. } => false,
+        }
+    }
+
+    fn check_branches(&mut self) {
+        for e in &self.graph.edges {
+            let src = self.nodes.get(&e.source_node).copied();
+            let dt = src
+                .and_then(|n| n.outputs.iter().find(|p| p.id == e.source_port))
+                .map(|p| p.data_type);
+            let t = src.and_then(turn_of).cloned();
+            let cards_p = dt.is_none_or(|d| matches!(d, PortDataType::Json | PortDataType::Any));
+            if e.fan_out == Some(true)
+                && !(cards_p
+                    && src
+                        .is_some_and(|n| self.produces(n, OutputKind::Cards, &mut BTreeSet::new())))
+            {
+                err!(self, "invalid_fan_out_source", "Needs Cards", edge_id: Some(e.id.clone()), node_id: Some(e.source_node.clone()), turn_id: t.clone());
+            }
+            let verd_p = dt.is_none_or(|d| {
+                matches!(
+                    d,
+                    PortDataType::Json | PortDataType::Text | PortDataType::Any
+                )
+            });
+            if e.when.as_deref().is_some_and(has_verdict_expr)
+                && !(verd_p
+                    && src.is_some_and(|n| {
+                        self.produces(n, OutputKind::Verdict, &mut BTreeSet::new())
+                    }))
+            {
+                err!(self, "invalid_verdict_source", "Needs Verdict", edge_id: Some(e.id.clone()), node_id: Some(e.source_node.clone()), turn_id: t);
+            }
+        }
+        for node in &self.graph.nodes {
+            let t = turn_of(node).cloned();
+            let fwd: Vec<_> = self
+                .graph
+                .edges
+                .iter()
+                .filter(|e| e.source_node == node.id && is_fwd_edge(e))
+                .collect();
+            let conds: Vec<_> = fwd
+                .iter()
+                .filter_map(|e| non_empty_str(e.when.as_deref()))
+                .collect();
+            if !conds.is_empty()
+                && !fwd.iter().any(|e| e.is_default == Some(true))
+                && !is_exhaustive_verdict(&conds)
+            {
+                err!(self, "non_exhaustive_conditional_branches", "Lacks default", node_id: Some(node.id.clone()), turn_id: t.clone());
+            }
+            if let NodeKind::Router { routes, .. } = &node.kind {
+                let whens: Vec<_> = routes
+                    .iter()
+                    .filter_map(|r| non_empty_str(r.when.as_deref()))
+                    .collect();
+                if whens.iter().any(|w| has_verdict_expr(w))
+                    && !self.produces(node, OutputKind::Verdict, &mut BTreeSet::new())
+                {
+                    err!(self, "invalid_verdict_source", "Router needs Verdict", node_id: Some(node.id.clone()), turn_id: t.clone());
+                }
+                if !whens.is_empty()
+                    && !routes.iter().any(|r| r.is_default)
+                    && !is_exhaustive_verdict(&whens)
+                {
+                    err!(self, "non_exhaustive_conditional_branches", "Router lacks default", node_id: Some(node.id.clone()), turn_id: t);
+                }
+            }
+        }
+    }
+
+    fn check_loops(&mut self) {
+        for n in &self.graph.nodes {
+            if let Some(pl) = n.ui_meta.as_ref().and_then(|m| m.parent_loop_id.as_ref())
+                && !self.is_loop_ctrl(pl)
+            {
+                err!(self, "invalid_parent_loop", format!("Bad parent '{pl}'"), loop_id: Some(pl.clone()), node_id: Some(n.id.clone()), turn_id: turn_of(n).cloned());
+            }
+        }
+        let mut declared: BTreeMap<NodeId, BTreeSet<NodeId>> = BTreeMap::new();
+        for node in &self.graph.nodes {
+            let NodeKind::LoopController { policy } = &node.kind else {
+                continue;
+            };
+            let lt = turn_of(node);
+            if policy.max_iterations.get() > MAX_RECOMMENDED_LOOP_ITERATIONS {
+                warn!(self, "loop_max_iterations_high", format!("max_iterations {} > {MAX_RECOMMENDED_LOOP_ITERATIONS}", policy.max_iterations.get()), node_id: Some(node.id.clone()), loop_id: Some(node.id.clone()), turn_id: lt.cloned());
+            }
+            let members = loop_members(node, self.graph);
+            let mut mturns = BTreeSet::new();
+            for mid in &members {
+                let Some(m) = self.nodes.get(mid).copied() else {
+                    err!(self, "missing_node", format!("Unknown '{mid}'"), loop_id: Some(node.id.clone()), node_id: Some(mid.clone()), turn_id: lt.cloned());
+                    continue;
+                };
+                if let Some(mt) = turn_of(m) {
+                    mturns.insert(mt);
+                    if lt.is_some_and(|l| mt != l) {
+                        err!(self, "loop_crosses_turns", format!("Crosses '{mt}'"), loop_id: Some(node.id.clone()), node_id: Some(mid.clone()), turn_id: Some(mt.clone()));
+                    }
+                } else if let Some(l) = lt
+                    && !turn_tasks(m).is_empty()
+                    && !turn_tasks(m).iter().any(|t| &t.turn_id == l)
+                {
+                    err!(self, "loop_crosses_turns", format!("Crosses '{mid}'"), loop_id: Some(node.id.clone()), node_id: Some(mid.clone()));
+                }
+            }
+            if lt.is_none() && mturns.len() > 1 {
+                err!(self, "loop_crosses_turns", "Spans steps", loop_id: Some(node.id.clone()), node_id: Some(node.id.clone()));
+            }
+            declared.insert(node.id.clone(), members);
+        }
+        let mut g = DiGraph::<&NodeId, ()>::new();
+        let imap: BTreeMap<&NodeId, _> =
+            self.nodes.keys().map(|&id| (id, g.add_node(id))).collect();
+        let mut lb_self = BTreeSet::new();
+        for e in &self.graph.edges {
+            if let (Some(&s), Some(&t)) = (imap.get(&e.source_node), imap.get(&e.target_node)) {
+                if e.source_node == e.target_node && e.kind == EdgeKind::LoopBack {
+                    lb_self.insert(&e.source_node);
+                }
+                g.add_edge(s, t, ());
+            }
+        }
+        for scc in tarjan_scc(&g) {
+            if scc.len() <= 1 {
+                if let Some(&o) = scc.first()
+                    && lb_self.contains(g[o])
+                    && !self.is_loop_ctrl(g[o])
+                {
+                    err!(self, "unguarded_cycle", "Self-loop", node_id: Some(g[o].clone()));
+                }
+                continue;
+            }
+            let ids: Vec<_> = scc.into_iter().map(|i| g[i]).collect();
+            let ctrls: Vec<_> = ids
+                .iter()
+                .copied()
+                .filter(|id| self.is_loop_ctrl(id))
+                .collect();
+            if ctrls.is_empty() {
+                let has_lb = self.graph.edges.iter().any(|e| {
+                    e.kind == EdgeKind::LoopBack
+                        && ids.contains(&&e.source_node)
+                        && ids.contains(&&e.target_node)
+                });
+                if has_lb && let Some(&f) = ids.first() {
+                    err!(self, "unguarded_cycle", "Lacks LoopController", node_id: Some(f.clone()));
+                }
+            } else if ctrls
+                .iter()
+                .any(|c| declared.get(*c).is_some_and(|m| !m.is_empty()))
+            {
+                for nid in ids.iter().filter(|n| !ctrls.contains(n)) {
+                    let contained = ctrls
+                        .iter()
+                        .any(|c| declared.get(*c).is_some_and(|m| m.contains(*nid)));
+                    if !contained && let Some(&fc) = ctrls.first() {
+                        let t = self.nodes.get(nid).and_then(|n| turn_of(n)).cloned();
+                        err!(self, "loop_uncontained_member", format!("'{nid}' outside '{fc}'"), loop_id: Some(fc.clone()), node_id: Some((*nid).clone()), turn_id: t);
+                    }
+                }
+            }
+        }
+    }
+
+    fn check_agents(&mut self) {
+        let mut by_name: BTreeMap<String, Vec<(&FlowNode, Option<&AgentId>)>> = BTreeMap::new();
+        let mut enabled = Vec::new();
+        for n in &self.graph.nodes {
+            let NodeKind::Agent {
+                agent_id,
+                overrides,
+                ..
+            } = &n.kind
+            else {
+                continue;
+            };
+            if self.disabled(n) {
+                continue;
+            }
+            enabled.push(n);
+            let chosen = agent_id
+                .as_ref()
+                .filter(|id| !id.as_str().trim().is_empty());
+            let prof_name = chosen
+                .and_then(|id| self.ctx.agents.get(id))
+                .map(|p| p.name.trim())
+                .filter(|s| !s.is_empty());
+            let name = prof_name.unwrap_or_else(|| n.label.trim());
+            if !name.is_empty() {
+                by_name
+                    .entry(name.to_ascii_lowercase())
+                    .or_default()
+                    .push((n, chosen));
+            }
+            self.check_readiness(n, chosen, overrides.as_ref());
+        }
+        for xs in by_name.values().filter(|xs| xs.len() >= 2) {
+            for (i, (n, aid)) in xs.iter().enumerate() {
+                let t = turn_of(n);
+                let dup = xs.iter().enumerate().any(|(j, (o, oa))| {
+                    i != j
+                        && match (aid, oa) {
+                            (Some(a), Some(b)) => a != b || (t.is_some() && t == turn_of(o)),
+                            (None, None) | (Some(_), None) | (None, Some(_)) => true,
+                        }
+                });
+                if dup {
+                    err!(self, "duplicate_agent_name", format!("Dup '{}'", n.label), node_id: Some(n.id.clone()), turn_id: t.cloned());
+                }
+            }
+        }
+        let mut talk_ok = BTreeSet::new();
+        let ui_talks = self
+            .graph
+            .ui_meta
+            .as_ref()
+            .and_then(|m| m.talk_lines.as_deref())
+            .unwrap_or(&[]);
+        let mut talks: Vec<(&str, &NodeId, &NodeId, Option<&StepId>)> = ui_talks
+            .iter()
+            .map(|t| (t.id.as_str(), &t.from_node, &t.to_node, t.turn_id.as_ref()))
+            .collect();
+        for e in self
+            .graph
+            .edges
+            .iter()
+            .filter(|e| e.interaction == Some(EdgeInteraction::Conversation))
+        {
+            talks.push((
+                e.id.as_str(),
+                &e.source_node,
+                &e.target_node,
+                self.nodes.get(&e.source_node).and_then(|n| turn_of(n)),
+            ));
+        }
+        let has_talks = !talks.is_empty();
+        for (id, from, to, turn) in talks {
+            if from == to {
+                err!(self, "self_talk_line", "Targets self", edge_id: Some(id.to_owned()), node_id: Some(from.clone()), turn_id: turn.cloned());
+                continue;
+            }
+            let mut ok = true;
+            for ep in [from, to] {
+                if !self
+                    .nodes
+                    .get(ep)
+                    .is_some_and(|n| matches!(n.kind, NodeKind::Agent { .. }) && !self.disabled(n))
+                {
+                    ok = false;
+                    err!(self, "invalid_talk_line_endpoint", format!("Bad '{ep}'"), edge_id: Some(id.to_owned()), node_id: Some(ep.clone()), turn_id: turn.cloned());
+                }
+            }
+            if ok {
+                talk_ok.insert(from.clone());
+                talk_ok.insert(to.clone());
+            }
+        }
+        let conv_turns = self
+            .turns
+            .iter()
+            .any(|t| t.conversation_turns.is_some_and(|n| n > 0));
+        if enabled.len() >= 2 && (has_talks || conv_turns) {
+            for n in enabled {
+                let consult = n
+                    .ui_meta
+                    .as_ref()
+                    .and_then(|m| m.consult_agent_names.as_deref())
+                    .is_some_and(|xs| xs.iter().any(|s| !s.trim().is_empty()));
+                if !talk_ok.contains(&n.id) && !consult {
+                    warn!(self, "isolated_agent_no_talk_lines", "No talk lines", node_id: Some(n.id.clone()), turn_id: turn_of(n).cloned());
+                }
+            }
+        }
+    }
+
+    fn check_readiness(
+        &mut self,
+        n: &FlowNode,
+        chosen: Option<&AgentId>,
+        ovs: Option<&AgentOverride>,
+    ) {
+        let t = turn_of(n).cloned();
+        let Some(aid) = chosen else {
+            err!(self, "agent_not_chosen", "No agent", node_id: Some(n.id.clone()), turn_id: t);
+            return;
+        };
+        let Some(prof) = self.ctx.agents.get(aid) else {
+            err!(self, "unknown_agent", format!("Unknown '{aid}'"), node_id: Some(n.id.clone()), turn_id: t);
+            return;
+        };
+        let mut layers: Vec<_> = ovs
+            .into_iter()
+            .map(|ov| (OverrideLayer::FlowNode, ov))
+            .collect();
+        if let Some(p) = n.ui_meta.as_ref().and_then(|m| m.override_patch.as_ref()) {
+            layers.push((OverrideLayer::FlowNode, p));
+        }
+        let res = resolve_agent(prof, &layers);
+        let ov_p = layers.iter().rev().find_map(|(_, ov)| ov.provider.as_ref());
+        match &prof.runtime {
+            AgentRuntimeConfig::CliHarness { provider, .. } => {
+                let eff = ov_p.unwrap_or(provider);
+                let Some(desc) = self.ctx.harnesses.get(eff) else {
+                    err!(self, "unknown_harness", format!("Unknown '{eff}'"), node_id: Some(n.id.clone()), turn_id: t);
+                    return;
+                };
+                if !self.ctx.installed_harnesses.contains(eff) {
+                    err!(self, "harness_not_installed", format!("'{}' not installed", desc.display_name), node_id: Some(n.id.clone()), turn_id: t.clone());
+                }
+                let Some(mid) = res.model.as_deref() else {
+                    err!(self, "missing_agent_model", "No model", node_id: Some(n.id.clone()), turn_id: t);
+                    return;
+                };
+                if let Some(cat) = desc.models.iter().find(|m| m.id == mid)
+                    && let Some(ef) = &res.effort
+                    && (cat.efforts.is_empty() || !cat.efforts.contains(ef))
+                {
+                    err!(self, "unsupported_effort", format!("Unsupported '{ef}'"), node_id: Some(n.id.clone()), turn_id: t);
+                }
+            }
+            AgentRuntimeConfig::CustomProgram {
+                enabled,
+                approved_hash,
+                ..
+            } => {
+                if !*enabled || approved_hash.as_deref().is_none_or(|h| h.trim().is_empty()) {
+                    err!(self, "custom_program_not_enabled", "Disabled", node_id: Some(n.id.clone()), turn_id: t);
+                }
+            }
+        }
+    }
+}
+
+fn matches_kind(exp: OutputKind, actual: OutputKind) -> bool {
+    exp == OutputKind::Any || actual == OutputKind::Any || actual == exp
+}
+fn expr_err(raw: &str) -> Option<String> {
+    if raw.trim().is_empty() {
+        Some("Empty".into())
+    } else {
+        parse_expr(raw)
+            .err()
+            .map(|e| format!("Invalid '{raw}': {e}"))
+    }
+}
+fn turn_of(n: &FlowNode) -> Option<&StepId> {
+    n.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref())
+}
+fn turn_tasks(n: &FlowNode) -> &[FlowNodeTurnTask] {
+    n.ui_meta
+        .as_ref()
+        .and_then(|m| m.turn_tasks.as_deref())
+        .unwrap_or(&[])
+}
+fn is_fwd_edge(e: &FlowEdge) -> bool {
+    e.kind == EdgeKind::Forward && e.interaction != Some(EdgeInteraction::Conversation)
+}
+fn non_empty_str(s: Option<&str>) -> Option<&str> {
+    s.filter(|w| !w.trim().is_empty())
+}
+fn has_verdict_expr(raw: &str) -> bool {
+    parse_expr(raw).is_ok_and(|e| expr_uses_verdict(&e))
+}
+fn in_turn_active(n: &FlowNode, tid: &StepId, dis: bool) -> bool {
+    matches!(n.kind, NodeKind::Agent { .. } | NodeKind::Harness { .. })
+        && !dis
+        && (turn_of(n) == Some(tid) || turn_tasks(n).iter().any(|t| &t.turn_id == tid))
+}
+fn loop_members(ln: &FlowNode, g: &FlowGraph) -> BTreeSet<NodeId> {
+    let base = ln
+        .ui_meta
+        .as_ref()
+        .and_then(|x| x.loop_member_ids.as_deref())
+        .unwrap_or(&[]);
+    let mut m: BTreeSet<NodeId> = base.iter().filter(|id| *id != &ln.id).cloned().collect();
+    for n in &g.nodes {
+        if n.id != ln.id
+            && n.ui_meta.as_ref().and_then(|x| x.parent_loop_id.as_ref()) == Some(&ln.id)
+        {
+            m.insert(n.id.clone());
+        }
+    }
+    m
+}
+fn expr_uses_verdict(expr: &Expr) -> bool {
+    match expr {
+        Expr::Path {
+            root: ExprRoot::Verdict,
+            ..
+        } => true,
+        Expr::Path {
+            root: ExprRoot::Output,
+            fields,
+        } => fields.first().map(String::as_str) == Some("verdict"),
+        Expr::Path { .. } | Expr::Literal(_) => false,
+        Expr::List(xs) => xs.iter().any(expr_uses_verdict),
+        Expr::Not(inner) => expr_uses_verdict(inner),
+        Expr::Binary { left, right, .. } => expr_uses_verdict(left) || expr_uses_verdict(right),
+    }
+}
+fn is_exhaustive_verdict(whens: &[&str]) -> bool {
+    let is_v = |e: &Expr| {
+        matches!(e, Expr::Path { root: ExprRoot::Verdict, fields } if fields.is_empty())
+            || matches!(e, Expr::Path { root: ExprRoot::Output, fields } if fields.len() == 1 && fields[0] == "verdict")
+    };
+    let is_eq = |expr: &Expr, exp: &str| matches!(expr, Expr::Binary { op: BinaryOp::Eq, left, right } if (is_v(left) && matches!(&**right, Expr::Literal(Value::String(s)) if s == exp)) || (is_v(right) && matches!(&**left, Expr::Literal(Value::String(s)) if s == exp)));
+    let parsed: Vec<Expr> = whens.iter().filter_map(|w| parse_expr(w).ok()).collect();
+    parsed.iter().any(|e| is_eq(e, "approved")) && parsed.iter().any(|e| is_eq(e, "rejected"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroU32;
+
+    use flow_contracts::{
+        AgentConfigFile, AgentUiMetadata, EffortId, FlowConfigFile, FlowEdge,
+        FlowEngineBackend as _, FlowGraphUiMeta, FlowId, FlowNodeUiMeta, FlowTalkLineDef,
+        HarnessCapabilities, HarnessModelDef, InvocationBudgets, LoopPolicy, NodePosition,
+        OutputContract, PortId, RouterBranchRule, ToolPermissions, default_ports_for_kind, ports,
+    };
+
+    use super::*;
+    use crate::TurnRoundFlowEngine;
+
+    fn mk_node(id: &str, kind: NodeKind, turn: Option<&str>) -> FlowNode {
+        let (inputs, outputs) = default_ports_for_kind(&kind);
+        FlowNode {
+            id: NodeId::from(id),
+            label: id.to_owned(),
+            position: NodePosition::default(),
+            kind,
+            inputs,
+            outputs,
+            ui_meta: turn.map(|t| FlowNodeUiMeta {
+                turn_id: Some(StepId::from(t)),
+                ..Default::default()
+            }),
+        }
+    }
+
+    fn mk_agent_node(
+        id: &str,
+        agent_id: Option<&str>,
+        turn: Option<&str>,
+        out: Option<OutputKind>,
+    ) -> FlowNode {
+        mk_node(
+            id,
+            NodeKind::Agent {
+                agent_id: agent_id.map(AgentId::new),
+                overrides: None,
+                output_globs: Vec::new(),
+                required_output: out,
+            },
+            turn,
+        )
+    }
+
+    fn mk_edge(id: &str, src: &str, sp: &str, dst: &str, dp: &str, kind: EdgeKind) -> FlowEdge {
+        FlowEdge {
+            id: id.to_owned(),
+            source_node: NodeId::from(src),
+            source_port: PortId::from(sp),
+            target_node: NodeId::from(dst),
+            target_port: PortId::from(dp),
+            kind,
+            interaction: None,
+            when: None,
+            is_default: None,
+            fan_out: None,
+            handoff_mode: None,
+        }
+    }
+
+    fn mk_turn(
+        id: &str,
+        order: u32,
+        out_name: Option<&str>,
+        out_kind: Option<OutputKind>,
+    ) -> FlowTurnDef {
+        FlowTurnDef {
+            id: StepId::from(id),
+            order_index: order,
+            title: id.to_owned(),
+            description: String::new(),
+            output_name: out_name.map(str::to_owned),
+            output_kind: out_kind,
+            conversation_turns: None,
+            gate: None,
+            requires: None,
+            app_tools: None,
+            optional: None,
+            parallel_fan_out: None,
+        }
+    }
+
+    fn mk_profile(
+        id: &str,
+        name: &str,
+        harness: &str,
+        model: &str,
+        effort: Option<&str>,
+        contract: OutputContract,
+    ) -> AgentProfile {
+        AgentProfile {
+            id: AgentId::new(id),
+            project_id: None,
+            name: name.to_owned(),
+            role: "worker".to_owned(),
+            avatar_cas_hash: None,
+            runtime: AgentRuntimeConfig::CliHarness {
+                provider: HarnessId::from(harness),
+                model: model.to_owned(),
+                effort: effort.map(EffortId::from),
+                system_prompt: String::new(),
+                main_prompt: "Run".to_owned(),
+                tools: ToolPermissions {
+                    read: true,
+                    edit: true,
+                    shell: false,
+                    web: false,
+                    library_item_ids: Vec::new(),
+                },
+            },
+            output_contract: contract,
+            budgets: InvocationBudgets {
+                timeout_secs: NonZeroU32::MIN.saturating_add(299),
+                max_turns: None,
+                max_consults: None,
+            },
+            ui_meta: Some(AgentUiMetadata::default()),
+            created_at_utc_ms: 0,
+            updated_at_utc_ms: 0,
+        }
+    }
+
+    fn mk_harness(id: &str, model: &str, efforts: &[&str]) -> HarnessDescriptor {
+        HarnessDescriptor {
+            harness_id: HarnessId::from(id),
+            harness_class: format!("{id}Harness"),
+            display_name: id.to_owned(),
+            binary_name: id.to_ascii_lowercase(),
+            capabilities: HarnessCapabilities::default(),
+            commands: Vec::new(),
+            models: vec![HarnessModelDef {
+                id: model.to_owned(),
+                label: model.to_owned(),
+                efforts: efforts.iter().map(|e| EffortId::from(*e)).collect(),
+                default_effort: efforts.first().map(|e| EffortId::from(*e)),
+                price_per_mtok: None,
+            }],
+            default_model: Some(model.to_owned()),
+            install_hint: None,
+            checked_versions: None,
+        }
+    }
+
+    struct TestEnv {
+        agents: BTreeMap<AgentId, AgentProfile>,
+        harnesses: BTreeMap<HarnessId, HarnessDescriptor>,
+        installed: BTreeSet<HarnessId>,
+        disabled: BTreeSet<NodeId>,
+    }
+
+    impl TestEnv {
+        fn new() -> Self {
+            let mut agents = BTreeMap::new();
+            agents.insert(
+                AgentId::new("agt_pm"),
+                mk_profile(
+                    "agt_pm",
+                    "PM",
+                    "ClaudeCode",
+                    "sonnet-4",
+                    Some("high"),
+                    OutputContract::Cards {
+                        placeholder_note: None,
+                    },
+                ),
+            );
+            agents.insert(
+                AgentId::new("agt_dev"),
+                mk_profile(
+                    "agt_dev",
+                    "Dev",
+                    "ClaudeCode",
+                    "sonnet-4",
+                    Some("medium"),
+                    OutputContract::Code {
+                        check_command: None,
+                    },
+                ),
+            );
+            agents.insert(
+                AgentId::new("agt_qa"),
+                mk_profile(
+                    "agt_qa",
+                    "QA",
+                    "Codex",
+                    "gpt-5",
+                    Some("high"),
+                    OutputContract::Verdict,
+                ),
+            );
+            let mut harnesses = BTreeMap::new();
+            harnesses.insert(
+                HarnessId::from("ClaudeCode"),
+                mk_harness("ClaudeCode", "sonnet-4", &["low", "medium", "high"]),
+            );
+            harnesses.insert(
+                HarnessId::from("Codex"),
+                mk_harness("Codex", "gpt-5", &["medium", "high"]),
+            );
+            let mut installed = BTreeSet::new();
+            installed.insert(HarnessId::from("ClaudeCode"));
+            installed.insert(HarnessId::from("Codex"));
+            Self {
+                agents,
+                harnesses,
+                installed,
+                disabled: BTreeSet::new(),
+            }
+        }
+        fn ctx(&self) -> ValidationContext<'_> {
+            ValidationContext {
+                agents: &self.agents,
+                harnesses: &self.harnesses,
+                installed_harnesses: &self.installed,
+                disabled_nodes: &self.disabled,
+            }
+        }
+    }
+
+    fn base_valid_graph() -> FlowGraph {
+        let start = mk_node("start", NodeKind::Start {}, None);
+        let end = mk_node("end", NodeKind::End {}, None);
+        let pm = mk_agent_node("pm", Some("agt_pm"), Some("t1"), Some(OutputKind::Cards));
+        let mut lc = mk_node(
+            "loop1",
+            NodeKind::LoopController {
+                policy: LoopPolicy {
+                    max_iterations: NonZeroU32::new(5).unwrap_or(NonZeroU32::MIN),
+                    max_duration_ms: None,
+                    max_loop_tokens: None,
+                    max_run_tokens: None,
+                    break_on_quota_warning: false,
+                    until_data: Vec::new(),
+                    exit_when: Some("verdict == 'approved'".to_owned()),
+                },
+            },
+            Some("t2"),
+        );
+        if let Some(m) = lc.ui_meta.as_mut() {
+            m.loop_member_ids = Some(vec![NodeId::from("dev"), NodeId::from("qa")]);
+        }
+        let mut dev = mk_agent_node("dev", Some("agt_dev"), Some("t2"), Some(OutputKind::Code));
+        if let Some(m) = dev.ui_meta.as_mut() {
+            m.parent_loop_id = Some(NodeId::from("loop1"));
+        }
+        let mut qa = mk_agent_node("qa", Some("agt_qa"), Some("t2"), Some(OutputKind::Verdict));
+        if let Some(m) = qa.ui_meta.as_mut() {
+            m.parent_loop_id = Some(NodeId::from("loop1"));
+        }
+
+        let mut e_fan = mk_edge(
+            "e_fan",
+            "pm",
+            ports::HARNESS_OUT_RESULT,
+            "loop1",
+            ports::LOOP_IN,
+            EdgeKind::Forward,
+        );
+        e_fan.fan_out = Some(true);
+
+        FlowGraph {
+            id: FlowId::from("flow_valid"),
+            name: "Valid".to_owned(),
+            description: String::new(),
+            nodes: vec![start, pm, lc, dev, qa, end],
+            edges: vec![
+                mk_edge(
+                    "e_start",
+                    "start",
+                    ports::START_OUT,
+                    "pm",
+                    ports::HARNESS_IN_PROMPT,
+                    EdgeKind::Forward,
+                ),
+                e_fan,
+                mk_edge(
+                    "e_cont",
+                    "loop1",
+                    ports::LOOP_CONTINUE,
+                    "dev",
+                    ports::HARNESS_IN_FEEDBACK,
+                    EdgeKind::Forward,
+                ),
+                mk_edge(
+                    "e_dev_qa",
+                    "dev",
+                    ports::HARNESS_OUT_WORKSPACE,
+                    "qa",
+                    ports::HARNESS_IN_WORKSPACE,
+                    EdgeKind::Forward,
+                ),
+                mk_edge(
+                    "e_back",
+                    "qa",
+                    ports::HARNESS_OUT_RESULT,
+                    "loop1",
+                    ports::LOOP_FEEDBACK,
+                    EdgeKind::LoopBack,
+                ),
+            ],
+            ui_meta: Some(FlowGraphUiMeta {
+                turns: vec![
+                    mk_turn("t1", 1, Some("cards"), Some(OutputKind::Cards)),
+                    mk_turn("t2", 2, Some("code"), Some(OutputKind::Code)),
+                ],
+                talk_lines: Some(vec![FlowTalkLineDef {
+                    id: "talk1".to_owned(),
+                    from_node: NodeId::from("dev"),
+                    to_node: NodeId::from("qa"),
+                    direction: None,
+                    turn_id: Some(StepId::from("t2")),
+                }]),
+                ..Default::default()
+            }),
+        }
+    }
+
+    #[test]
+    fn valid_graph_passes_with_zero_errors_and_warnings() {
+        let env = TestEnv::new();
+        let mut g = base_valid_graph();
+        if let Some(m) = g.nodes[1].ui_meta.as_mut() {
+            m.consult_agent_names = Some(vec!["Dev".to_owned()]);
+        }
+        let res = validate_flow_diagnostics(&g, &env.ctx());
+        assert!(
+            res.valid,
+            "errors: {:?}, warnings: {:?}",
+            res.errors, res.warnings
+        );
+        assert!(res.errors.is_empty());
+        assert!(res.warnings.is_empty());
+    }
+
+    #[test]
+    fn loop_max_iterations_above_10_emits_warning_only() {
+        let env = TestEnv::new();
+        let mut g = base_valid_graph();
+        if let NodeKind::LoopController { policy } = &mut g.nodes[2].kind {
+            policy.max_iterations = NonZeroU32::new(12).unwrap_or(NonZeroU32::MIN);
+        }
+        let res = validate_flow_diagnostics(&g, &env.ctx());
+        assert!(res.valid);
+        assert!(res.errors.is_empty());
+        assert!(
+            res.warnings
+                .iter()
+                .any(|w| w.code == "loop_max_iterations_high")
+        );
+    }
+
+    #[test]
+    fn missing_default_branch_errors_and_exhaustive_verdict_passes() {
+        let env = TestEnv::new();
+        let mut g = base_valid_graph();
+        let mut post = mk_agent_node("post", Some("agt_dev"), Some("t3"), Some(OutputKind::Code));
+        if let Some(m) = post.ui_meta.as_mut() {
+            m.consult_agent_names = Some(vec!["QA".to_owned()]);
+        }
+        g.nodes.push(post);
+        if let Some(ui) = g.ui_meta.as_mut() {
+            ui.turns
+                .push(mk_turn("t3", 3, Some("final"), Some(OutputKind::Code)));
+        }
+        let mut cond_edge = mk_edge(
+            "e_cond",
+            "qa",
+            ports::HARNESS_OUT_RESULT,
+            "post",
+            ports::HARNESS_IN_FEEDBACK,
+            EdgeKind::Forward,
+        );
+        cond_edge.when = Some("verdict == 'approved'".to_owned());
+        g.edges.push(cond_edge);
+
+        let res = validate_flow_diagnostics(&g, &env.ctx());
+        assert!(!res.valid);
+        assert!(
+            res.errors
+                .iter()
+                .any(|e| e.code == "non_exhaustive_conditional_branches")
+        );
+
+        let mut rej_edge = mk_edge(
+            "e_rej",
+            "qa",
+            ports::HARNESS_OUT_RESULT,
+            "post",
+            ports::HARNESS_IN_FEEDBACK,
+            EdgeKind::Forward,
+        );
+        rej_edge.when = Some("verdict == \"rejected\"".to_owned());
+        g.edges.push(rej_edge);
+        let res2 = validate_flow_diagnostics(&g, &env.ctx());
+        assert!(
+            !res2
+                .errors
+                .iter()
+                .any(|e| e.code == "non_exhaustive_conditional_branches"),
+            "{:?}",
+            res2.errors
+        );
+    }
+
+    #[test]
+    fn router_without_default_and_invalid_expr_rejected() {
+        let env = TestEnv::new();
+        let mut g = base_valid_graph();
+        let router = mk_node(
+            "r1",
+            NodeKind::Router {
+                route_field: Some("tag".to_owned()),
+                routes: vec![
+                    RouterBranchRule {
+                        id: "fast".to_owned(),
+                        label: None,
+                        when: Some("tag == 'fast'".to_owned()),
+                        is_default: false,
+                        target_port: None,
+                    },
+                    RouterBranchRule {
+                        id: "bad".to_owned(),
+                        label: None,
+                        when: Some("unknown_root == 1".to_owned()),
+                        is_default: false,
+                        target_port: None,
+                    },
+                ],
+            },
+            Some("t2"),
+        );
+        g.nodes.push(router);
+        let res = validate_flow_diagnostics(&g, &env.ctx());
+        assert!(
+            res.errors
+                .iter()
+                .any(|e| e.code == "non_exhaustive_conditional_branches")
+        );
+        assert!(res.errors.iter().any(|e| e.code == "invalid_expression"));
+    }
+
+    #[test]
+    fn fan_out_from_non_cards_emits_error() {
+        let env = TestEnv::new();
+        let mut g = base_valid_graph();
+        g.nodes[1] = mk_agent_node("pm", Some("agt_dev"), Some("t1"), Some(OutputKind::Code));
+        if let Some(ui) = g.ui_meta.as_mut() {
+            ui.turns[0].output_kind = Some(OutputKind::Code);
+        }
+        let res = validate_flow_diagnostics(&g, &env.ctx());
+        assert!(!res.valid);
+        assert!(
+            res.errors
+                .iter()
+                .any(|e| e.code == "invalid_fan_out_source")
+        );
+    }
+
+    #[test]
+    fn verdict_condition_from_non_verdict_source_emits_error() {
+        let env = TestEnv::new();
+        let mut g = base_valid_graph();
+        let mut post = mk_agent_node("post", Some("agt_dev"), Some("t3"), Some(OutputKind::Code));
+        if let Some(m) = post.ui_meta.as_mut() {
+            m.consult_agent_names = Some(vec!["PM".to_owned()]);
+        }
+        g.nodes.push(post);
+        if let Some(ui) = g.ui_meta.as_mut() {
+            ui.turns.push(mk_turn("t3", 3, None, None));
+        }
+        let mut e = mk_edge(
+            "e_bad_v",
+            "dev",
+            ports::HARNESS_OUT_RESULT,
+            "post",
+            ports::HARNESS_IN_FEEDBACK,
+            EdgeKind::Forward,
+        );
+        e.when = Some("verdict == 'approved'".to_owned());
+        e.is_default = Some(true);
+        g.edges.push(e);
+
+        let res = validate_flow_diagnostics(&g, &env.ctx());
+        assert!(
+            res.errors
+                .iter()
+                .any(|e| e.code == "invalid_verdict_source")
+        );
+    }
+
+    #[test]
+    fn cross_turn_loop_and_unguarded_cycle_emit_errors() {
+        let env = TestEnv::new();
+        let mut g = base_valid_graph();
+        if let Some(m) = g.nodes[3].ui_meta.as_mut() {
+            m.turn_id = Some(StepId::from("t1"));
+        }
+        let res = validate_flow_diagnostics(&g, &env.ctx());
+        assert!(res.errors.iter().any(|e| e.code == "loop_crosses_turns"));
+
+        let mut g2 = base_valid_graph();
+        g2.edges.push(mk_edge(
+            "e_cycle",
+            "qa",
+            ports::HARNESS_OUT_TEXT,
+            "dev",
+            ports::HARNESS_IN_PROMPT,
+            EdgeKind::Forward,
+        ));
+        let res2 = validate_flow_diagnostics(&g2, &env.ctx());
+        assert!(res2.errors.iter().any(|e| e.code == "unguarded_cycle"));
+    }
+
+    #[test]
+    fn disabled_agent_with_uninstalled_cli_permitted_while_enabled_errors() {
+        let mut env = TestEnv::new();
+        env.installed.remove(&HarnessId::from("Codex"));
+        let g = base_valid_graph();
+        let res = validate_flow_diagnostics(&g, &env.ctx());
+        assert!(!res.valid);
+        assert!(res.errors.iter().any(|e| e.code == "harness_not_installed" && e.node_id == Some(NodeId::from("qa"))));
+
+        let mut g_ui = base_valid_graph();
+        if let Some(m) = g_ui.nodes[4].ui_meta.as_mut() {
+            m.enabled = Some(false);
+        }
+        let res_ui = validate_flow_diagnostics(&g_ui, &env.ctx());
+        assert!(
+            !res_ui
+                .errors
+                .iter()
+                .any(|e| e.code == "harness_not_installed"),
+            "{:?}",
+            res_ui.errors
+        );
+
+        let mut g_ov = base_valid_graph();
+        if let NodeKind::Agent { overrides, .. } = &mut g_ov.nodes[4].kind {
+            *overrides = Some(flow_contracts::AgentOverride {
+                enabled: Some(false),
+                ..Default::default()
+            });
+        }
+        let res_ov = validate_flow_diagnostics(&g_ov, &env.ctx());
+        assert!(
+            !res_ov
+                .errors
+                .iter()
+                .any(|e| e.code == "harness_not_installed")
+        );
+
+        env.disabled.insert(NodeId::from("qa"));
+        let res_ctx = validate_flow_diagnostics(&g, &env.ctx());
+        assert!(
+            !res_ctx
+                .errors
+                .iter()
+                .any(|e| e.code == "harness_not_installed")
+        );
+    }
+
+    #[test]
+    fn isolated_agent_emits_warning_and_self_talk_line_emits_error() {
+        let env = TestEnv::new();
+        let mut g = base_valid_graph();
+        let res = validate_flow_diagnostics(&g, &env.ctx());
+        assert!(res.valid);
+        assert!(
+            res.warnings
+                .iter()
+                .any(|w| w.code == "isolated_agent_no_talk_lines"
+                    && w.node_id == Some(NodeId::from("pm")))
+        );
+
+        if let Some(ui) = g.ui_meta.as_mut() {
+            ui.talk_lines = Some(vec![
+                FlowTalkLineDef {
+                    id: "t_self".to_owned(),
+                    from_node: NodeId::from("dev"),
+                    to_node: NodeId::from("dev"),
+                    direction: None,
+                    turn_id: Some(StepId::from("t2")),
+                },
+                FlowTalkLineDef {
+                    id: "t_bad".to_owned(),
+                    from_node: NodeId::from("dev"),
+                    to_node: NodeId::from("loop1"),
+                    direction: None,
+                    turn_id: Some(StepId::from("t2")),
+                },
+            ]);
+        }
+        let res2 = validate_flow_diagnostics(&g, &env.ctx());
+        assert!(res2.errors.iter().any(|e| e.code == "self_talk_line"));
+        assert!(
+            res2.errors
+                .iter()
+                .any(|e| e.code == "invalid_talk_line_endpoint")
+        );
+    }
+
+    #[test]
+    fn duplicate_agent_names_effort_and_custom_model_checked() {
+        let mut env = TestEnv::new();
+        env.agents.insert(
+            AgentId::new("agt_dev_2"),
+            mk_profile(
+                "agt_dev_2",
+                "Dev",
+                "ClaudeCode",
+                "custom-local-model",
+                Some("extreme"),
+                OutputContract::Code {
+                    check_command: None,
+                },
+            ),
+        );
+        let mut g = base_valid_graph();
+        g.nodes[3] = mk_agent_node("dev", Some("agt_dev_2"), Some("t2"), Some(OutputKind::Code));
+        let mut extra = mk_agent_node(
+            "dev_dup",
+            Some("agt_dev"),
+            Some("t3"),
+            Some(OutputKind::Code),
+        );
+        extra.label = "Dev".to_owned();
+        g.nodes.push(extra);
+        if let Some(ui) = g.ui_meta.as_mut() {
+            ui.turns
+                .push(mk_turn("t3", 3, Some("c3"), Some(OutputKind::Code)));
+        }
+        let res = validate_flow_diagnostics(&g, &env.ctx());
+        assert!(!res.errors.iter().any(|e| e.code == "unsupported_effort"));
+        assert!(res.errors.iter().any(|e| e.code == "duplicate_agent_name"));
+
+        env.agents.insert(
+            AgentId::new("agt_bad_eff"),
+            mk_profile(
+                "agt_bad_eff",
+                "BadEff",
+                "Codex",
+                "gpt-5",
+                Some("low"),
+                OutputContract::Code {
+                    check_command: None,
+                },
+            ),
+        );
+        let mut g2 = base_valid_graph();
+        g2.nodes[3] = mk_agent_node(
+            "dev",
+            Some("agt_bad_eff"),
+            Some("t2"),
+            Some(OutputKind::Code),
+        );
+        let res2 = validate_flow_diagnostics(&g2, &env.ctx());
+        assert!(res2.errors.iter().any(|e| e.code == "unsupported_effort"));
+    }
+
+    #[test]
+    fn turn_requires_cycles_out_of_order_and_incompatible_output_detected() {
+        let env = TestEnv::new();
+        let mut g = base_valid_graph();
+        if let Some(ui) = g.ui_meta.as_mut() {
+            ui.turns[0].requires = Some(vec![StepId::from("t2")]);
+            ui.turns[1].requires = Some(vec![StepId::from("t1")]);
+            ui.turns[0].output_kind = Some(OutputKind::Asset);
+        }
+        let res = validate_flow_diagnostics(&g, &env.ctx());
+        assert!(
+            res.errors
+                .iter()
+                .any(|e| e.code == "turn_requires_not_earlier")
+        );
+        assert!(res.errors.iter().any(|e| e.code == "turn_requires_cycle"));
+        assert!(
+            res.errors
+                .iter()
+                .any(|e| e.code == "turn_incompatible_output")
+        );
+    }
+
+    #[test]
+    fn end_connections_and_shipped_software_factory_checked()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut env = TestEnv::new();
+        let mut g = base_valid_graph();
+        g.edges.push(mk_edge(
+            "e_end",
+            "qa",
+            ports::HARNESS_OUT_TEXT,
+            "end",
+            ports::END_IN,
+            EdgeKind::Forward,
+        ));
+        let res = validate_flow_diagnostics(&g, &env.ctx());
+        assert!(
+            res.errors
+                .iter()
+                .any(|e| e.code == "invalid_end_connection")
+        );
+
+        let cfg: FlowConfigFile = serde_json::from_str(include_str!(
+            "../../../definitions/flows/tpl_software_factory.json"
+        ))?;
+        let compiled = TurnRoundFlowEngine.compile_config_to_graph(&cfg)?;
+        for raw_agt in [
+            include_str!("../../../definitions/agents/agt_starter_architect.json"),
+            include_str!("../../../definitions/agents/agt_starter_pm.json"),
+            include_str!("../../../definitions/agents/agt_starter_backend.json"),
+            include_str!("../../../definitions/agents/agt_starter_frontend.json"),
+            include_str!("../../../definitions/agents/agt_starter_qa.json"),
+            include_str!("../../../definitions/agents/agt_starter_writer.json"),
+        ] {
+            let acfg: AgentConfigFile = serde_json::from_str(raw_agt)?;
+            env.agents.insert(
+                acfg.agent_id.clone(),
+                mk_profile(
+                    acfg.agent_id.as_str(),
+                    &acfg.name,
+                    acfg.provider.as_str(),
+                    &acfg.model,
+                    acfg.effort.as_ref().map(EffortId::as_str),
+                    acfg.output_contract,
+                ),
+            );
+            env.installed.insert(acfg.provider);
+            env.harnesses
+                .entry(HarnessId::from("Antigravity"))
+                .or_insert_with(|| mk_harness("Antigravity", "gemini-2.5-pro", &[]));
+        }
+        let sf_res = validate_flow_diagnostics(&compiled, &env.ctx());
+        assert!(
+            sf_res.valid,
+            "shipped software_factory errors: {:?}",
+            sf_res.errors
+        );
+        Ok(())
+    }
+}

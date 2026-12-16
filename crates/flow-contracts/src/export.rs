@@ -54,7 +54,8 @@ use crate::{
     TurnConversationItem, TurnId, TurnOutputRecord, TurnOutputRequirement, TurnOutputSpec,
     TurnStatus, UpdateAgentProfileRequest, UpdateFlowBindingRequest, UpdateProjectRequest,
     UpdateProjectSpecRequest, UpdateSessionCardRequest, UpdateSessionRequest,
-    UpdateSessionTurnRequest, UpsertProjectAgentOverridesRequest, UsageScope, ValidationError,
+    UpdateSessionTurnRequest, UpsertProjectAgentOverridesRequest, UsageScope, ValidateFlowRequest,
+    ValidateFlowResponse, ValidationDiagnostic, ValidationError, ValidationSeverity,
     VersionDiffEntry, VersionDiffResponse, VersionedEntityKind, WorkspacePaths,
 };
 
@@ -93,6 +94,10 @@ pub fn collect_types() -> Types {
         .register::<FlowSummary>()
         .register::<AgentNotRunnableReason>()
         .register::<ValidationError>()
+        .register::<ValidationSeverity>()
+        .register::<ValidationDiagnostic>()
+        .register::<ValidateFlowRequest>()
+        .register::<ValidateFlowResponse>()
         .register::<RunStatus>()
         .register::<NodeRunStatus>()
         .register::<LogStream>()
