@@ -8,6 +8,7 @@ import type {
   CreateProjectSpecRequest,
   FlowTemplateId,
   FolderPreflightReport,
+  ImportProjectSpecRequest,
   LinkedFolder,
   LinkedFolderInput,
   Project,
@@ -17,6 +18,8 @@ import type {
   ProjectSpecSummary,
   RagStrategyInfo,
   SpecId,
+  SpecProgressReport,
+  SpecVersionDiff,
   UpdateProjectRequest,
   UpdateProjectSpecRequest,
 } from '@prometheon/contracts';
@@ -62,6 +65,10 @@ interface ProjectStoreData {
   readonly folderBranchesById: Readonly<Record<string, readonly string[]>>;
   readonly folderPreflightById: Readonly<Record<string, FolderPreflightReport>>;
   readonly loadingFolderPreflightId: string | null;
+  readonly specProgressById: Readonly<Record<string, SpecProgressReport>>;
+  readonly loadingSpecProgressId: string | null;
+  readonly specDiff: SpecVersionDiff | null;
+  readonly loadingSpecDiff: boolean;
   readonly errorMessage: string | null;
   readonly fieldErrors: Record<string, string>;
 }
@@ -114,11 +121,10 @@ export interface ProjectStoreState extends ProjectStoreData {
     specId: SpecId,
     req: UpdateProjectSpecRequest,
   ) => Promise<ProjectSpecDetail | null>;
-  readonly copySpecToProject: (
-    client: Spec002ApiClient,
-    specId: SpecId,
-    version?: number,
-  ) => Promise<CopySpecToProjectResponse | null>;
+  readonly copySpecToProject: (client: Spec002ApiClient, specId: SpecId, version?: number, folderId?: string) => Promise<CopySpecToProjectResponse | null>;
+  readonly importSpec: (client: Spec002ApiClient, projectId: ProjectId, req: ImportProjectSpecRequest) => Promise<ProjectSpecDetail | null>;
+  readonly loadSpecProgress: (client: Spec002ApiClient, specId: SpecId) => Promise<SpecProgressReport | null>;
+  readonly loadSpecDiff: (client: Spec002ApiClient, specId: SpecId, verA: number, verB: number) => Promise<SpecVersionDiff | null>;
   readonly updateFlowBinding: (client: Spec002ApiClient, projectId: ProjectId, flowId: FlowTemplateId, slotAssignments: Record<string, AgentId>) => Promise<ProjectFlowView | null>;
   readonly loadProjectFolders: (client: Spec002ApiClient, projectId: ProjectId) => Promise<readonly LinkedFolder[]>;
   readonly createProjectFolder: (client: Spec002ApiClient, projectId: ProjectId, req: CreateLinkedFolderRequest) => Promise<CreateFolderResponse | null>;
@@ -170,6 +176,10 @@ function createInitialData(): ProjectStoreData {
     folderBranchesById: {},
     folderPreflightById: {},
     loadingFolderPreflightId: null,
+    specProgressById: {},
+    loadingSpecProgressId: null,
+    specDiff: null,
+    loadingSpecDiff: false,
     errorMessage: null,
     fieldErrors: {},
   };
@@ -271,6 +281,10 @@ export const useProjectStore: UseBoundStore<StoreApi<ProjectStoreState>> =
           folderBranchesById: {},
           folderPreflightById: {},
           loadingFolderPreflightId: null,
+          specProgressById: {},
+          loadingSpecProgressId: null,
+          specDiff: null,
+          loadingSpecDiff: false,
           errorMessage: null,
           fieldErrors: {},
         });
@@ -399,6 +413,10 @@ export const useProjectStore: UseBoundStore<StoreApi<ProjectStoreState>> =
               folderBranchesById: {},
               folderPreflightById: {},
               loadingFolderPreflightId: null,
+              specProgressById: {},
+              loadingSpecProgressId: null,
+              specDiff: null,
+              loadingSpecDiff: false,
             };
           }
           return {
@@ -590,23 +608,36 @@ export const useProjectStore: UseBoundStore<StoreApi<ProjectStoreState>> =
       }
     },
 
-    async copySpecToProject(
-      client: Spec002ApiClient,
-      specId: SpecId,
-      version?: number,
-    ): Promise<CopySpecToProjectResponse | null> {
-      set({
-        errorMessage: null,
-        fieldErrors: {},
-      });
+    async copySpecToProject(client, specId, version, folderId) {
+      set({ errorMessage: null, fieldErrors: {} });
       try {
-        const req: CopySpecToProjectRequest =
-          version !== undefined ? { version } : {};
+        const req: CopySpecToProjectRequest = { ...(version !== undefined ? { version } : {}), ...(folderId !== undefined ? { folder_id: folderId } : {}) };
         return await client.copySpecToProject(specId, req);
-      } catch (err: unknown) {
-        set(extractError(err));
-        return null;
-      }
+      } catch (err: unknown) { set(extractError(err)); return null; }
+    },
+    async importSpec(client, projectId, req) {
+      set({ errorMessage: null, fieldErrors: {} });
+      if (!client.importProjectSpec) return null;
+      try {
+        const detail = await client.importProjectSpec(projectId, req);
+        set((s) => s.activeProjectId !== null && s.activeProjectId !== projectId ? s : { specs: upsertSpecSummary(s.specs, detail.spec), activeSpecDetail: detail, specDiff: null });
+        return detail;
+      } catch (err: unknown) { set(extractError(err)); return null; }
+    },
+    async loadSpecProgress(client, specId) {
+      if (!client.getSpecProgress) return null;
+      set({ loadingSpecProgressId: specId });
+      try {
+        const r = await client.getSpecProgress(specId);
+        set((s) => ({ specProgressById: { ...s.specProgressById, [specId]: r }, loadingSpecProgressId: s.loadingSpecProgressId === specId ? null : s.loadingSpecProgressId }));
+        return r;
+      } catch (err: unknown) { set((s) => ({ loadingSpecProgressId: s.loadingSpecProgressId === specId ? null : s.loadingSpecProgressId, ...extractError(err) })); return null; }
+    },
+    async loadSpecDiff(client, specId, verA, verB) {
+      if (!client.diffSpecVersions) return null;
+      set({ loadingSpecDiff: true, errorMessage: null });
+      try { const d = await client.diffSpecVersions(specId, verA, verB); set({ specDiff: d, loadingSpecDiff: false }); return d; }
+      catch (err: unknown) { set({ loadingSpecDiff: false, ...extractError(err) }); return null; }
     },
 
     async updateFlowBinding(
