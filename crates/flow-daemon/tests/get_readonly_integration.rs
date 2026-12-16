@@ -524,8 +524,18 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         ),
         ("/api/agents", "/api/agents".to_owned(), StatusCode::OK),
         (
+            "/api/agents/cards",
+            "/api/agents/cards".to_owned(),
+            StatusCode::OK,
+        ),
+        (
             "/api/agents/{id}",
             format!("/api/agents/{}", agent.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/agents/{id}/card",
+            format!("/api/agents/{}/card", agent.id),
             StatusCode::OK,
         ),
         (
