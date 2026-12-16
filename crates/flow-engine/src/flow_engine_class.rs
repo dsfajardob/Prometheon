@@ -327,8 +327,12 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
             )));
         }
 
-        let mut nodes =
-            Vec::with_capacity(2 + config.inputs.len() + config.agents.len() + config.loops.len());
+        let mut nodes = Vec::with_capacity(
+            2 + config.inputs.len()
+                + config.agents.len()
+                + config.loops.len()
+                + config.routers.as_ref().map_or(0, Vec::len),
+        );
 
         nodes.push(build_start_node(
             config.start_node.node_id.clone(),
@@ -1185,6 +1189,212 @@ mod tests {
         let re_extracted = default_flow_engine().extract_config_file(&graph, false)?;
         assert_eq!(re_extracted.agents[0].output_kind, Some(OutputKind::Code));
 
+        Ok(())
+    }
+
+    #[test]
+    fn round_trips_routers_talk_lines_turn_tasks_prerequisites_sort_index_and_exit_when()
+    -> TestResult {
+        use flow_contracts::{
+            FlowConfigFile, FlowNodeTurnTask, FlowRouterBindingDef, FlowTalkLineDef, HandoffMode,
+            RouterBranchRule, TalkDirection,
+        };
+
+        let engine = default_flow_engine();
+        let config = FlowConfigFile {
+            schema_version: 1,
+            flow_id: FlowId::from("flw_v2_roundtrip"),
+            name: "V2 Round Trip".to_owned(),
+            description: "Covers routers, talk_lines, turn_tasks, exit_when".to_owned(),
+            is_template: false,
+            template_badge: None,
+            engine_class: engine.class_name().to_owned(),
+            start_node: FlowEndpointNodeDef {
+                node_id: NodeId::from("node-start"),
+                label: "Start".to_owned(),
+                position: NodePosition { x: 20.0, y: 120.0 },
+            },
+            end_node: FlowEndpointNodeDef {
+                node_id: NodeId::from("node-end"),
+                label: "End".to_owned(),
+                position: NodePosition { x: 960.0, y: 120.0 },
+            },
+            rounds: Vec::new(),
+            turns: vec![
+                FlowTurnDef {
+                    id: StepId::from("turn_1"),
+                    order_index: 1,
+                    title: "Draft".to_owned(),
+                    description: "Draft".to_owned(),
+                    output_name: Some("draft".to_owned()),
+                    output_kind: Some(OutputKind::Cards),
+                    conversation_turns: Some(2),
+                    gate: None,
+                    requires: None,
+                    app_tools: None,
+                    optional: None,
+                    parallel_fan_out: Some(true),
+                },
+                FlowTurnDef {
+                    id: StepId::from("turn_2"),
+                    order_index: 2,
+                    title: "Review".to_owned(),
+                    description: "Review".to_owned(),
+                    output_name: Some("verdict".to_owned()),
+                    output_kind: Some(OutputKind::Verdict),
+                    conversation_turns: None,
+                    gate: None,
+                    requires: Some(vec![StepId::from("turn_1")]),
+                    app_tools: None,
+                    optional: None,
+                    parallel_fan_out: None,
+                },
+            ],
+            inputs: Vec::new(),
+            agents: vec![FlowAgentBindingDef {
+                node_id: NodeId::from("agent-1"),
+                label: "Lead".to_owned(),
+                agent_id: Some(AgentId::new("agt_lead")),
+                output_kind: Some(OutputKind::Verdict),
+                turn_id: Some(StepId::from("turn_1")),
+                round_id: None,
+                parent_loop_id: Some(NodeId::from("loop-1")),
+                gate_role: None,
+                consult_agent_names: None,
+                output_globs: None,
+                position: NodePosition { x: 260.0, y: 120.0 },
+                overrides: None,
+                override_patch: None,
+                enabled: Some(true),
+                turn_tasks: Some(vec![
+                    FlowNodeTurnTask {
+                        turn_id: StepId::from("turn_1"),
+                        task_prompt: Some("Draft plan".to_owned()),
+                        output_kind: Some(OutputKind::Cards),
+                        position: Some(NodePosition { x: 260.0, y: 120.0 }),
+                        parent_loop_id: None,
+                    },
+                    FlowNodeTurnTask {
+                        turn_id: StepId::from("turn_2"),
+                        task_prompt: Some("Approve".to_owned()),
+                        output_kind: Some(OutputKind::Verdict),
+                        position: Some(NodePosition { x: 260.0, y: 260.0 }),
+                        parent_loop_id: Some(NodeId::from("loop-1")),
+                    },
+                ]),
+            }],
+            loops: vec![FlowLoopBindingDef {
+                node_id: NodeId::from("loop-1"),
+                label: "Review Loop".to_owned(),
+                turn_id: Some(StepId::from("turn_2")),
+                round_id: None,
+                member_node_ids: vec![NodeId::from("agent-1")],
+                policy: LoopPolicy {
+                    max_iterations: NonZeroU32::MIN.saturating_add(2),
+                    max_duration_ms: None,
+                    max_loop_tokens: None,
+                    max_run_tokens: None,
+                    break_on_quota_warning: false,
+                    until_data: Vec::new(),
+                    exit_when: Some("verdict == 'approved'".to_owned()),
+                },
+                position: NodePosition { x: 140.0, y: 120.0 },
+            }],
+            routers: Some(vec![FlowRouterBindingDef {
+                node_id: NodeId::from("router-1"),
+                label: "Decision".to_owned(),
+                turn_id: Some(StepId::from("turn_2")),
+                round_id: None,
+                parent_loop_id: Some(NodeId::from("loop-1")),
+                route_field: Some("verdict".to_owned()),
+                routes: vec![
+                    RouterBranchRule {
+                        id: "approved".to_owned(),
+                        label: Some("Approved".to_owned()),
+                        when: Some("verdict == 'approved'".to_owned()),
+                        is_default: false,
+                        target_port: Some(PortId::from("pass")),
+                    },
+                    RouterBranchRule {
+                        id: "fallback".to_owned(),
+                        label: Some("Fallback".to_owned()),
+                        when: None,
+                        is_default: true,
+                        target_port: None,
+                    },
+                ],
+                position: NodePosition { x: 520.0, y: 120.0 },
+                enabled: Some(true),
+            }]),
+            connections: vec![
+                FlowConnectionDef {
+                    id: "c_start".to_owned(),
+                    from_node: NodeId::from("node-start"),
+                    from_port: PortId::from(ports::START_OUT),
+                    to_node: NodeId::from("loop-1"),
+                    to_port: PortId::from(ports::LOOP_IN),
+                    kind: EdgeKind::Forward,
+                    interaction: EdgeInteraction::OutputHandoff,
+                    when: None,
+                    is_default: None,
+                    fan_out: None,
+                    handoff_mode: None,
+                },
+                FlowConnectionDef {
+                    id: "c_loop_agent".to_owned(),
+                    from_node: NodeId::from("loop-1"),
+                    from_port: PortId::from(ports::LOOP_CONTINUE),
+                    to_node: NodeId::from("agent-1"),
+                    to_port: PortId::from(ports::HARNESS_IN_FEEDBACK),
+                    kind: EdgeKind::Forward,
+                    interaction: EdgeInteraction::OutputHandoff,
+                    when: None,
+                    is_default: None,
+                    fan_out: Some(true),
+                    handoff_mode: Some(HandoffMode::Summary),
+                },
+                FlowConnectionDef {
+                    id: "c_agent_router".to_owned(),
+                    from_node: NodeId::from("agent-1"),
+                    from_port: PortId::from(ports::HARNESS_OUT_RESULT),
+                    to_node: NodeId::from("router-1"),
+                    to_port: PortId::from(ports::ROUTER_IN),
+                    kind: EdgeKind::Forward,
+                    interaction: EdgeInteraction::OutputHandoff,
+                    when: Some("output.ready == true".to_owned()),
+                    is_default: Some(false),
+                    fan_out: Some(false),
+                    handoff_mode: Some(HandoffMode::DataOnly),
+                },
+                FlowConnectionDef {
+                    id: "c_router_loop".to_owned(),
+                    from_node: NodeId::from("router-1"),
+                    from_port: PortId::from("pass"),
+                    to_node: NodeId::from("loop-1"),
+                    to_port: PortId::from(ports::LOOP_FEEDBACK),
+                    kind: EdgeKind::LoopBack,
+                    interaction: EdgeInteraction::OutputHandoff,
+                    when: None,
+                    is_default: None,
+                    fan_out: None,
+                    handoff_mode: None,
+                },
+            ],
+            talk_lines: Some(vec![FlowTalkLineDef {
+                id: "talk-1".to_owned(),
+                from_node: NodeId::from("agent-1"),
+                to_node: NodeId::from("router-1"),
+                direction: Some(TalkDirection::TwoWay),
+                turn_id: Some(StepId::from("turn_1")),
+            }]),
+            prerequisites: Some(vec!["git".to_owned()]),
+            settings: None,
+            sort_index: Some(7),
+        };
+
+        let graph = engine.compile_config_to_graph(&config)?;
+        let extracted = engine.extract_config_file(&graph, false)?;
+        assert_eq!(extracted, config);
         Ok(())
     }
 }

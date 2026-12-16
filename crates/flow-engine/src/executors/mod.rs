@@ -1,6 +1,7 @@
 pub mod agent;
 pub mod input;
 pub mod loop_controller;
+pub mod router;
 pub mod start;
 
 use std::{
@@ -21,6 +22,7 @@ use tokio::sync::Mutex;
 pub use agent::AgentExecutor;
 pub use input::InputExecutor;
 pub use loop_controller::LoopControllerExecutor;
+pub use router::RouterExecutor;
 pub use start::StartExecutor;
 
 /// Discriminant key identifying an executable [`NodeKind`] in [`DefaultNodeExecutorRegistry`].
@@ -202,6 +204,7 @@ impl DefaultNodeExecutorRegistry {
             NodeKindKey::LoopController,
             Arc::new(LoopControllerExecutor),
         );
+        registry.register(NodeKindKey::Router, Arc::new(RouterExecutor));
         registry
     }
 
