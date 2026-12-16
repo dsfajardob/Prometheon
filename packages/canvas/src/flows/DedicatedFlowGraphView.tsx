@@ -426,7 +426,9 @@ export function DedicatedFlowGraphView(
           (reloaded.ui_meta?.turns.length ?? 0) > 0
             ? turnRoundFlowEngine.ensureStartAndEndNodes(reloaded)
             : reloaded;
-        useFlowGraphStore.getState().loadFlow(normalized);
+        useFlowGraphStore
+          .getState()
+          .loadFlow(normalized, client.getFlowRevision?.(reloaded.id) ?? null);
       } catch {
         // Best-effort reload when running offline/mocked without a flowClient.
       }

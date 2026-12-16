@@ -53,6 +53,7 @@ import type {
   ProjectWorkspaceTab,
   Spec002ApiClient,
   Spec003ApiClient,
+  UpdateAgentRequestOptions,
   WorkerApiClient,
 } from '@prometheon/domain';
 import {
@@ -244,8 +245,9 @@ function HomePage(props: {
   const handleUpdateAgent = (
     id: AgentId,
     req: UpdateAgentProfileRequest,
+    options?: UpdateAgentRequestOptions,
   ): Promise<AgentProfile | null> =>
-    useAgentRosterStore.getState().updateAgent(spec002Client, id, req);
+    useAgentRosterStore.getState().updateAgent(spec002Client, id, req, options);
 
   const handleDuplicateAgent = (
     agent: AgentProfile,
@@ -975,8 +977,9 @@ function AgentsPage(props: {
         onUpdateAgent={(
           id: AgentId,
           req: UpdateAgentProfileRequest,
+          options?: UpdateAgentRequestOptions,
         ): Promise<AgentProfile | null> =>
-          useAgentRosterStore.getState().updateAgent(spec002Client, id, req)
+          useAgentRosterStore.getState().updateAgent(spec002Client, id, req, options)
         }
         onDuplicateAgent={(
           agent: AgentProfile,
@@ -996,6 +999,7 @@ function AgentsPage(props: {
         }}
         harnessClient={harnessClient}
         workerClient={workerClient}
+        spec002Client={spec002Client}
       />
     </div>
   );

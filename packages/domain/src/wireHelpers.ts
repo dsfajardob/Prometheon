@@ -1,9 +1,11 @@
 import type {
   ApiErrorEnvelope,
+  ConcurrencyConflictPayload,
   FieldValidationError,
   HarnessModelDef,
   ModelPrice,
   OutputKind,
+  VersionDiffEntry,
 } from '@prometheon/contracts';
 
 export class Spec002ApiError extends Error {
@@ -21,6 +23,15 @@ export class Spec002ApiError extends Error {
     this.status = status;
     this.detail = detail;
     this.fields = fields;
+  }
+}
+
+export class Spec002ConcurrencyConflictError extends Spec002ApiError {
+  readonly conflict: ConcurrencyConflictPayload;
+  constructor(conflict: ConcurrencyConflictPayload) {
+    super(409, conflict.summary, []);
+    this.name = 'Spec002ConcurrencyConflictError';
+    this.conflict = conflict;
   }
 }
 
@@ -266,6 +277,35 @@ export function normalizeBaseUrl(baseUrl: string): string {
   return baseUrl.replace(/\/+$/, '');
 }
 
+export function parseEtagRevision(raw: string | null): number | null {
+  if (raw === null) return null;
+  let s = raw.trim().replace(/^[Ww]\//, '').trim();
+  if (s.startsWith('"') && s.endsWith('"') && s.length >= 2) s = s.slice(1, -1);
+  if (!/^\d+$/.test(s)) return null;
+  const n = Number(s);
+  return Number.isSafeInteger(n) && n >= 0 ? n : null;
+}
+export function parseVersionDiffEntry(value: unknown, field: string): VersionDiffEntry {
+  const r = expectRecord(value, field);
+  const before = expectNullableString(r['before'], `${field}.before`), after = expectNullableString(r['after'], `${field}.after`);
+  return { field: expectString(r['field'], `${field}.field`), ...(before !== null ? { before } : {}), ...(after !== null ? { after } : {}) };
+}
+export function parseConcurrencyConflictPayload(value: unknown, field = 'ConcurrencyConflictPayload'): ConcurrencyConflictPayload {
+  const r = expectRecord(value, field);
+  return {
+    current_revision: expectNumber(r['current_revision'], `${field}.current_revision`),
+    summary: expectString(r['summary'], `${field}.summary`),
+    changes: expectArray(r['changes'], `${field}.changes`).map((e, i) => parseVersionDiffEntry(e, `${field}.changes[${String(i)}]`)),
+  };
+}
+export function tryParseConcurrencyConflictPayload(value: unknown): ConcurrencyConflictPayload | null {
+  if (!isRecord(value) || typeof value['current_revision'] !== 'number' || typeof value['summary'] !== 'string' || !Array.isArray(value['changes'])) return null;
+  try { return parseConcurrencyConflictPayload(value); } catch { return null; }
+}
+export function extractConcurrencyConflict(err: unknown): ConcurrencyConflictPayload | null {
+  return isRecord(err) && 'conflict' in err ? tryParseConcurrencyConflictPayload(err['conflict']) : null;
+}
+
 async function throwForErrorResponse(response: Response): Promise<never> {
   const status = response.status;
   const fallbackMessage = response.statusText || `HTTP ${String(status)}`;
@@ -279,6 +319,12 @@ async function throwForErrorResponse(response: Response): Promise<never> {
   if (rawText.trim().length > 0) {
     try {
       const parsedJson: unknown = JSON.parse(rawText);
+      if (status === 409) {
+        const conflict = tryParseConcurrencyConflictPayload(parsedJson);
+        if (conflict !== null) {
+          throw new Spec002ConcurrencyConflictError(conflict);
+        }
+      }
       const envelope = tryParseApiErrorEnvelope(parsedJson, status);
       if (envelope !== null) {
         throw new Spec002ApiError(status, envelope.detail, envelope.fields);
@@ -294,24 +340,18 @@ async function throwForErrorResponse(response: Response): Promise<never> {
   throw new Spec002ApiError(status, fallbackMessage, []);
 }
 
-export async function fetchJson<T>(
-  url: string,
-  init: RequestInit,
-  parser: (raw: unknown) => T,
-): Promise<T> {
-  const response = await fetch(url, init);
-  if (!response.ok) {
-    return throwForErrorResponse(response);
-  }
-  const text = await response.text();
-  try {
-    const parsed: unknown = JSON.parse(text);
-    return parser(parsed);
-  } catch (err: unknown) {
-    const detail =
-      err instanceof Error ? err.message : 'Failed to parse JSON response';
-    throw new Spec002ApiError(response.status, detail, []);
-  }
+export function fetchJsonWithEtag<T>(url: string, init: RequestInit, parser: (raw: unknown) => T): Promise<{ readonly data: T; readonly revision: number | null }> {
+  return fetch(url, init).then(async (response) => {
+    if (!response.ok) return throwForErrorResponse(response);
+    const revision = parseEtagRevision(response.headers?.get?.('etag') ?? null);
+    try { return { data: parser(JSON.parse(await response.text())), revision }; } catch (err: unknown) {
+      throw new Spec002ApiError(response.status, err instanceof Error ? err.message : 'Failed to parse JSON response', []);
+    }
+  });
+}
+
+export async function fetchJson<T>(url: string, init: RequestInit, parser: (raw: unknown) => T): Promise<T> {
+  return (await fetchJsonWithEtag(url, init, parser)).data;
 }
 
 export async function fetchVoid(url: string, init: RequestInit): Promise<void> {

@@ -13,13 +13,18 @@ import type {
 } from '@prometheon/contracts';
 import { mapApiErrorsToFields } from './agentFormRules';
 import type { HarnessConfigApiClient } from './harnessApiClient';
-import { Spec002ApiError } from './spec002ApiClient';
-import type { Spec002ApiClient } from './spec002ApiClient';
+import {
+  Spec002ApiError,
+  type Spec002ApiClient,
+  type UpdateAgentRequestOptions,
+} from './spec002ApiClient';
+import { extractConcurrencyConflict } from './wireHelpers';
 import type { WorkerApiClient } from './workerApiClient';
 
 interface AgentRosterStoreData {
   readonly harnesses: readonly HarnessOverview[];
   readonly agents: readonly AgentProfile[];
+  readonly agentRevisions: Readonly<Record<AgentId, number>>;
   readonly loadingHarnesses: boolean;
   readonly loadingAgents: boolean;
   readonly errorMessage: string | null;
@@ -31,19 +36,9 @@ export interface AgentRosterStoreState extends AgentRosterStoreData {
     client: HarnessConfigApiClient,
     refresh?: boolean,
   ) => Promise<readonly HarnessOverview[]>;
-  readonly loadAgents: (
-    client: Spec002ApiClient,
-    projectId?: ProjectId,
-  ) => Promise<readonly AgentProfile[]>;
-  readonly createAgent: (
-    client: Spec002ApiClient,
-    req: CreateAgentProfileRequest,
-  ) => Promise<AgentProfile | null>;
-  readonly updateAgent: (
-    client: Spec002ApiClient,
-    id: AgentId,
-    req: UpdateAgentProfileRequest,
-  ) => Promise<AgentProfile | null>;
+  readonly loadAgents: (client: Spec002ApiClient, projectId?: ProjectId) => Promise<readonly AgentProfile[]>;
+  readonly createAgent: (client: Spec002ApiClient, req: CreateAgentProfileRequest) => Promise<AgentProfile | null>;
+  readonly updateAgent: (client: Spec002ApiClient, id: AgentId, req: UpdateAgentProfileRequest, options?: UpdateAgentRequestOptions) => Promise<AgentProfile | null>;
   readonly duplicateAgent: (
     client: Spec002ApiClient,
     sourceAgent: AgentProfile,
@@ -53,6 +48,7 @@ export interface AgentRosterStoreState extends AgentRosterStoreData {
     client: Spec002ApiClient,
     id: AgentId,
   ) => Promise<boolean>;
+  readonly setAgentRevision: (id: AgentId, revision: number | null) => void;
   readonly uploadAgentAvatar: (client: WorkerApiClient, id: AgentId, file: Blob) => Promise<AgentProfile | null>;
   readonly deleteAgentAvatar: (client: WorkerApiClient, id: AgentId) => Promise<boolean>;
   readonly clearErrors: () => void;
@@ -87,10 +83,31 @@ function createInitialData(): AgentRosterStoreData {
   return {
     harnesses: [],
     agents: [],
+    agentRevisions: {},
     loadingHarnesses: false,
     loadingAgents: false,
     errorMessage: null,
     fieldErrors: {},
+  };
+}
+
+function updateRevisionRecord(
+  current: Readonly<Record<AgentId, number>>,
+  id: AgentId,
+  revision: number | null | undefined,
+): Readonly<Record<AgentId, number>> {
+  if (revision === undefined) return current;
+    if (revision === null) {
+      if (!Object.hasOwn(current, id)) return current;
+      const next = { ...current }; delete next[id]; return next;
+    }
+    return { ...current, [id]: revision };
+  }
+function upsertAgentState(state: AgentRosterStoreData, agent: AgentProfile, revision: number | undefined): Partial<AgentRosterStoreData> {
+  const exists = state.agents.some((i) => i.id === agent.id);
+  return {
+    agents: exists ? state.agents.map((i) => (i.id === agent.id ? agent : i)) : [...state.agents, agent],
+    agentRevisions: updateRevisionRecord(state.agentRevisions, agent.id, revision),
   };
 }
 
@@ -266,13 +283,7 @@ export const useAgentRosterStore: UseBoundStore<
     });
     try {
       const created = await client.createAgent(req);
-      set((state) => {
-        const exists = state.agents.some((item) => item.id === created.id);
-        const nextAgents = exists
-          ? state.agents.map((item) => (item.id === created.id ? created : item))
-          : [...state.agents, created];
-        return { agents: nextAgents };
-      });
+      set((state) => upsertAgentState(state, created, client.getAgentRevision?.(created.id) ?? undefined));
       return created;
     } catch (err: unknown) {
       set(extractError(err));
@@ -284,22 +295,19 @@ export const useAgentRosterStore: UseBoundStore<
     client: Spec002ApiClient,
     id: AgentId,
     req: UpdateAgentProfileRequest,
+    options?: UpdateAgentRequestOptions,
   ): Promise<AgentProfile | null> {
     set({
       errorMessage: null,
       fieldErrors: {},
     });
     try {
-      const updated = await client.updateAgent(id, req);
-      set((state) => {
-        const exists = state.agents.some((item) => item.id === updated.id);
-        const nextAgents = exists
-          ? state.agents.map((item) => (item.id === updated.id ? updated : item))
-          : [...state.agents, updated];
-        return { agents: nextAgents };
-      });
+      const ifMatchRevision = options?.ifMatchRevision ?? get().agentRevisions[id];
+      const updated = ifMatchRevision !== undefined ? await client.updateAgent(id, req, { ifMatchRevision }) : await client.updateAgent(id, req);
+      set((state) => upsertAgentState(state, updated, client.getAgentRevision?.(updated.id) ?? undefined));
       return updated;
     } catch (err: unknown) {
+      if (extractConcurrencyConflict(err) !== null) throw err;
       set(extractError(err));
       return null;
     }
@@ -334,20 +342,15 @@ export const useAgentRosterStore: UseBoundStore<
   },
 
   async deleteAgent(client: Spec002ApiClient, id: AgentId): Promise<boolean> {
-    set({
-      errorMessage: null,
-      fieldErrors: {},
-    });
+    set({ errorMessage: null, fieldErrors: {} });
     try {
       await client.deleteAgent(id);
-      set((state) => ({
-        agents: state.agents.filter((item) => item.id !== id),
-      }));
+      set((state) => ({ agents: state.agents.filter((item) => item.id !== id), agentRevisions: updateRevisionRecord(state.agentRevisions, id, null) }));
       return true;
-    } catch (err: unknown) {
-      set(extractError(err));
-      return false;
-    }
+    } catch (err: unknown) { set(extractError(err)); return false; }
+  },
+  setAgentRevision(id: AgentId, revision: number | null): void {
+    set((state) => ({ agentRevisions: updateRevisionRecord(state.agentRevisions, id, revision) }));
   },
 
   async uploadAgentAvatar(client: WorkerApiClient, id: AgentId, file: Blob): Promise<AgentProfile | null> {
