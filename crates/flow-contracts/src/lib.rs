@@ -17,6 +17,7 @@ pub mod sessions_turns;
 pub mod settings;
 pub mod tools;
 pub mod traits;
+pub mod trials;
 pub mod workspace;
 
 use serde::{Deserialize, Serialize};
@@ -85,6 +86,7 @@ pub use traits::{
     PlatformServices, ProcessTree, RunEventSink, SessionCommandRunner, WorktreeDriver,
     WorktreeMergeOutcome,
 };
+pub use trials::{StartTrialRunRequest, TrialRunSummary, TrialRunView};
 pub use workspace::{
     WORKSPACE_DIR_NAME, WORKSPACE_GIT_EXCLUDE_LINE, WorkspacePaths, is_safe_relative_path,
 };

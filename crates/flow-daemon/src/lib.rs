@@ -25,6 +25,7 @@ pub mod secret_scan;
 pub mod sessions_db;
 pub mod sessions_routes;
 pub mod settings;
+pub mod trial_runs;
 pub mod workspace_stores;
 
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};

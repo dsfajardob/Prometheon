@@ -135,6 +135,18 @@ impl WorkspacePaths {
         Some(self.runs.join(segment(run_id.as_str())?))
     }
 
+    /// `trials/<run_id>/repo`: the scratch Git repository a trial run works in, instead of the
+    /// user's files. `None` when the id is not a plain path segment.
+    #[must_use]
+    pub fn trial_repo(&self, run_id: &RunId) -> Option<PathBuf> {
+        Some(
+            self.root
+                .join("trials")
+                .join(segment(run_id.as_str())?)
+                .join("repo"),
+        )
+    }
+
     /// `runs/<run_id>/scratch/<node_id>`: the throwaway folder of one node of a run.
     #[must_use]
     pub fn run_scratch_dir(&self, run_id: &RunId, node_id: &NodeId) -> Option<PathBuf> {

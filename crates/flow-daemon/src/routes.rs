@@ -49,6 +49,7 @@ use crate::{
     run_manager::{RunLaunch, RunManager, RunSubscription, is_terminal_stored_run_event},
     sessions_routes::sessions_router,
     settings::settings_router,
+    trial_runs::trial_router,
     workspace_stores::WorkspaceStores,
 };
 
@@ -535,6 +536,7 @@ pub fn build_router(
         .merge(sessions_router())
         .merge(settings_router())
         .merge(avatar_router())
+        .merge(trial_router())
         .fallback(api_not_found)
         .with_state(state);
 
