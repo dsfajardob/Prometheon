@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     path::{Path, PathBuf},
     sync::Arc,
@@ -19,8 +20,8 @@ use axum::{
 };
 use flow_contracts::{
     ApiErrorResponse, Blake3Hash, CancelRunResponse, CliProviderDetector, EventFilter, EventStore,
-    FlowGraph, FlowId, FlowSummary, HarnessDetection, HarnessRegistry, RunDetailsResponse, RunId,
-    StartRunRequest, StartRunResponse, StoredEvent,
+    FieldValidationError, FlowGraph, FlowId, FlowOverviewResponse, FlowSummary, HarnessDetection,
+    HarnessRegistry, RunDetailsResponse, RunId, StartRunRequest, StartRunResponse, StoredEvent,
 };
 use flow_git_cas::validate_blake3_hash;
 use futures_util::{SinkExt, StreamExt};
@@ -43,10 +44,11 @@ use crate::{
         check_if_match_response, current_revision, etag_header, flow_history_dir, history_router,
         lock_definition_writes, map_path_err,
     },
-    error::DaemonError,
+    error::{DaemonError, Spec002ApiError},
     event_store::{WorkspaceEventStore, event_matches_filter},
     flow_configs::{
-        delete_flow_handler, flow_configs_router, persist_flow_file_first, validate_flow_for_write,
+        delete_flow_handler, flow_config_path, flow_configs_router, parse_create_flow_payload,
+        persist_flow_file_first, validate_flow_for_write,
     },
     fs_browse::fs_browse_router,
     lock::DirectoryLock,
@@ -55,7 +57,7 @@ use crate::{
     sessions_routes::sessions_router,
     settings::settings_router,
     trial_runs::trial_router,
-    workspace_stores::WorkspaceStores,
+    workspace_stores::{WorkspaceLookup, WorkspaceStores},
 };
 
 const IMMUTABLE_CACHE_CONTROL: &str = "public, max-age=31536000, immutable";
@@ -523,11 +525,12 @@ pub fn build_router(
 ) -> Router {
     let api_router = Router::new()
         .route("/health", get(health_check))
-        .route("/flows", get(list_flows))
+        .route("/flows", get(list_flows).post(create_flow))
         .route(
             "/flows/{id}",
             get(get_flow).put(put_flow).delete(delete_flow_handler),
         )
+        .route("/flows/{id}/overview", get(get_flow_overview))
         .route("/flows/{id}/runs", post(start_flow_run))
         .route("/runs/{id}", get(get_run_details))
         .route("/runs/{id}/cancel", post(cancel_run))
@@ -603,8 +606,93 @@ async fn health_check() -> Json<HealthResponse> {
 }
 
 async fn list_flows(State(state): State<AppState>) -> Result<Json<Vec<FlowSummary>>, DaemonError> {
-    let summaries = state.db.list_flows().await?;
+    let mut summaries = state.db.list_flows().await?;
+    if summaries.is_empty() {
+        return Ok(Json(summaries));
+    }
+
+    let mut session_counts: BTreeMap<String, u32> = BTreeMap::new();
+    let mut last_runs: BTreeMap<String, u64> = BTreeMap::new();
+    for entry in state
+        .db
+        .list_workspaces()
+        .await
+        .map_err(|err| DaemonError::Database(err.to_string()))?
+    {
+        if let WorkspaceLookup::Open(store) = state.workspaces.lookup(&entry.root_path).await? {
+            let (ws_sessions, ws_runs) = store.db().collect_flow_usage().await?;
+            for (flow_id, count) in ws_sessions {
+                let total = session_counts.entry(flow_id).or_insert(0);
+                *total = total.saturating_add(count);
+            }
+            for (flow_id, ts) in ws_runs {
+                last_runs
+                    .entry(flow_id)
+                    .and_modify(|prev| *prev = (*prev).max(ts))
+                    .or_insert(ts);
+            }
+        }
+    }
+
+    for summary in &mut summaries {
+        let rev = flow_history_dir(&state.data_dir, &summary.id)
+            .ok()
+            .map(|dir| current_revision(&dir))
+            .unwrap_or(0);
+        summary.current_version_id = if rev > 0 {
+            Some(format!("v{rev}"))
+        } else if flow_config_path(&state.data_dir, &summary.id).is_file() {
+            Some("v1".to_owned())
+        } else {
+            None
+        };
+        summary.session_count = Some(
+            session_counts
+                .get(summary.id.as_str())
+                .copied()
+                .unwrap_or(0),
+        );
+        summary.last_run_at_utc_ms = last_runs.get(summary.id.as_str()).copied();
+    }
+
     Ok(Json(summaries))
+}
+
+async fn create_flow(
+    State(state): State<AppState>,
+    Json(raw_value): Json<serde_json::Value>,
+) -> Result<Response, Spec002ApiError> {
+    let mut graph = parse_create_flow_payload(raw_value)?;
+    let _write_guard = lock_definition_writes().await;
+
+    if state.db.get_flow(&graph.id).await?.is_some() {
+        let message = format!("Flow '{}' already exists", graph.id);
+        return Err(Spec002ApiError::conflict(
+            message.clone(),
+            vec![FieldValidationError {
+                field: "id".to_owned(),
+                code: "duplicate_id".to_owned(),
+                message,
+            }],
+        ));
+    }
+
+    validate_flow_for_write(&graph)?;
+    graph = flow_engine::authored_graph(graph);
+
+    let rev = persist_flow_file_first(&state.db, &state.data_dir, &graph, None).await?;
+    Ok((StatusCode::CREATED, etag_header(rev), Json(graph)).into_response())
+}
+
+async fn get_flow_overview(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<FlowOverviewResponse>, DaemonError> {
+    let flow_id = FlowId::new(id);
+    let Some(graph) = state.db.get_flow(&flow_id).await? else {
+        return Err(DaemonError::NotFound(format!("flow '{flow_id}' not found")));
+    };
+    Ok(Json(flow_engine::build_flow_overview(&graph)))
 }
 
 async fn get_flow(
