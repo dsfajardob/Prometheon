@@ -19,7 +19,8 @@ use flow_contracts::{
 };
 use flow_harnesses::{
     AntigravityHarness, ClaudeCodeHarness, DefaultHarnessRegistry, HeadlessHarnessAdapter,
-    HostCliProviderDetector, MAX_COMMAND_STREAM_BYTES, is_process_alive, run_harness_command,
+    HostCliProviderDetector, MAX_COMMAND_STREAM_BYTES, is_process_alive,
+    provider_detect::with_checked_version_notice, run_harness_command,
 };
 use tempfile::TempDir;
 use tokio::sync::mpsc;
@@ -607,5 +608,134 @@ async fn run_harness_command_handles_timeout_large_output_and_background_stdout_
         }
     }
 
+    Ok(())
+}
+
+#[tokio::test]
+async fn runner_pipes_stdin_prompt_and_fast_fails_when_a_tool_server_does_not_attach()
+-> Result<(), Box<dyn std::error::Error>> {
+    // (fake CLI extra args, expected deliverable text or expected error text)
+    let cases: [(&[&str], Result<&str, &str>); 2] = [
+        (&[], Ok("- Prompt: Piped stdin prompt")),
+        (
+            &["--mcp-fail", "prometheon-tools"],
+            Err("tool_server_unreachable: MCP server 'prometheon-tools' failed to attach"),
+        ),
+    ];
+    for (extra_args, expected) in cases {
+        let tmp = TempDir::new()?;
+        let (bin_dir, workdir) = (tmp.path().join("bin"), tmp.path().join("work"));
+        std::fs::create_dir_all(&bin_dir)?;
+        std::fs::create_dir_all(&workdir)?;
+        let claude_bin = install_fake_cli_shim(&bin_dir, "claude", extra_args)?;
+        let invocation = AgentInvocation {
+            model: None,
+            effort: None,
+            system_prompt: String::new(),
+            prompt: "Argument prompt".to_owned(),
+            conversation: ConversationMode::Fresh,
+            permissions: ToolPermissions {
+                read: true,
+                edit: true,
+                shell: false,
+                web: false,
+                library_item_ids: Vec::new(),
+            },
+            working_dir: workdir.clone(),
+            extra_dirs: Vec::new(),
+            mcp_servers: Vec::new(),
+            scratch_dir: tmp.path().join("scratch"),
+            resume_session_id: None,
+            fork_session: None,
+            stdin_prompt: Some("Piped stdin prompt".to_owned()),
+        };
+        let mut command_line = ClaudeCodeHarness.build_invocation(&invocation);
+        command_line.program = claude_bin.to_string_lossy().into_owned();
+        let req = HarnessRequest {
+            run_id: RunId::from("run-provider-03"),
+            node_id: NodeId::from("worker"),
+            iteration: 1,
+            harness_id: Some(HarnessId::new("ClaudeCode")),
+            command_line,
+            output_globs: Vec::new(),
+            workdir: workdir.clone(),
+            scratch_dir: tmp.path().join("scratch"),
+            log_file: tmp.path().join("logs/run.log"),
+            inputs: BTreeMap::new(),
+            tool_access: None,
+        };
+        let (log_tx, _log_rx) = mpsc::channel::<RawLogChunk>(64);
+        let started = Instant::now();
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(10),
+            HeadlessHarnessAdapter::default().execute(req, log_tx, CancellationToken::new()),
+        )
+        .await?;
+        match (outcome, expected) {
+            (Ok(done), Ok(text)) => {
+                assert_eq!(done.exit_code, 0);
+                let deliverable = std::fs::read_to_string(workdir.join("agent-output.md"))?;
+                assert!(deliverable.contains(text), "got {deliverable}");
+            }
+            (Err(err), Err(text)) => {
+                assert!(err.to_string().contains(text), "got {err}");
+                // The fake CLI hangs for 30 s after the report; the runner must not wait.
+                assert!(started.elapsed() < Duration::from_secs(8));
+            }
+            (got, _) => return Err(format!("unexpected outcome: {got:?}").into()),
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn detected_versions_outside_checked_versions_get_non_blocking_notices()
+-> Result<(), Box<dyn std::error::Error>> {
+    let tmp = TempDir::new()?;
+    let bin_dir = tmp.path().join("bin");
+    std::fs::create_dir_all(&bin_dir)?;
+    // (binary, fake version, checked_versions, notice expected)
+    let cases = [
+        (
+            "claude",
+            "claude 2.1.332 (Claude Code)",
+            Some("2.1.332"),
+            false,
+        ),
+        ("codex", "codex-cli 0.200.4", Some(">=0.114 <0.200"), true),
+        ("opencode", "opencode 2.5.9", Some("2.5"), false),
+        ("hermes", "hermes 0.9.0", None, true),
+    ];
+    let registry = DefaultHarnessRegistry::default();
+    for (binary, version, checked, expect_notice) in cases {
+        install_fake_cli_shim(&bin_dir, binary, &["--fake-version", version])?;
+        let detector = HostCliProviderDetector::with_options(
+            Some(vec![bin_dir.clone()]),
+            Duration::from_secs(5),
+        );
+        let mut descriptor = registry
+            .descriptors()
+            .into_iter()
+            .find(|desc| desc.binary_name == binary)
+            .ok_or("missing descriptor")?;
+        descriptor.checked_versions = checked.map(str::to_owned);
+        let detection = detector
+            .detect()
+            .await
+            .into_iter()
+            .find(|item| item.harness_id == descriptor.harness_id)
+            .ok_or("missing detection")?;
+        assert!(detection.installed, "{binary} must stay usable");
+        let checked_detection = with_checked_version_notice(&descriptor, detection);
+        assert_eq!(
+            checked_detection.checked_version_notice.is_some(),
+            expect_notice,
+            "{binary}: {checked_detection:?}"
+        );
+        assert_eq!(
+            checked_detection.checked_versions.is_some(),
+            checked.is_some()
+        );
+    }
     Ok(())
 }

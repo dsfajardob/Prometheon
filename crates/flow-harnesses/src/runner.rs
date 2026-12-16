@@ -26,7 +26,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    parser::{merge_quota_status, parse_generic_stream_line},
+    parser::{detect_tool_server_failure, merge_quota_status, parse_generic_stream_line},
     platform::{ProcessTreeGuard, configure_process_group, terminate_process_tree},
     registry::{DefaultHarnessRegistry, find_harness_by_binary},
 };
@@ -38,6 +38,10 @@ pub const DEFAULT_GRACE_PERIOD_MS: u64 = 1_500;
 pub(crate) const PIPE_DRAIN_TIMEOUT: Duration = Duration::from_millis(250);
 
 const READ_BUFFER_BYTES: usize = 4096;
+
+/// Raw lines kept per invocation as samples of stream events the harness class did not map.
+const UNKNOWN_EVENT_SAMPLE_LIMIT: usize = 3;
+const UNKNOWN_EVENT_SAMPLE_CHARS: usize = 160;
 
 /// Drains a stream reader task for at most [`PIPE_DRAIN_TIMEOUT`], aborting it if the pipe
 /// stays open past the bound. Returns `true` when the drain was cut off.
@@ -99,6 +103,8 @@ pub enum HarnessError {
     InvalidTicketVar,
     #[error("invalid tool_access path_prepend: {0}")]
     InvalidPathPrepend(String),
+    #[error("tool_server_unreachable: {0}")]
+    ToolServerUnreachable(String),
 }
 
 impl From<HarnessError> for ContractError {
@@ -109,9 +115,9 @@ impl From<HarnessError> for ContractError {
             | HarnessError::InvalidEnvVarName { .. }
             | HarnessError::InvalidTicketVar
             | HarnessError::InvalidPathPrepend(_) => Self::InvalidInput(value.to_string()),
-            HarnessError::Spawn { .. } | HarnessError::ProcessGuard(_) => {
-                Self::Harness(value.to_string())
-            }
+            HarnessError::Spawn { .. }
+            | HarnessError::ProcessGuard(_)
+            | HarnessError::ToolServerUnreachable(_) => Self::Harness(value.to_string()),
         }
     }
 }
@@ -173,6 +179,10 @@ pub struct StreamSummary {
     pub text: String,
     pub unknown_event_count: u64,
     pub unknown_event_kinds: BTreeMap<String, u64>,
+    /// The first few raw lines that held unknown events, shortened, for diagnosing new CLI output.
+    pub unknown_event_samples: Vec<String>,
+    /// Why a per-run MCP tool server did not attach, when the CLI reported it.
+    pub tool_server_failure: Option<String>,
     has_text_line: bool,
 }
 
@@ -246,6 +256,11 @@ impl StreamSummary {
             let entry = stdout.unknown_event_kinds.entry(kind).or_insert(0);
             *entry = entry.saturating_add(count);
         }
+        let room = UNKNOWN_EVENT_SAMPLE_LIMIT.saturating_sub(stdout.unknown_event_samples.len());
+        stdout
+            .unknown_event_samples
+            .extend(stderr.unknown_event_samples.into_iter().take(room));
+        stdout.tool_server_failure = stdout.tool_server_failure.or(stderr.tool_server_failure);
         stdout
     }
 
@@ -260,8 +275,13 @@ impl StreamSummary {
             .map(|(kind, count)| format!("{kind}={count}"))
             .collect::<Vec<_>>()
             .join(", ");
+        let samples = if self.unknown_event_samples.is_empty() {
+            String::new()
+        } else {
+            format!("; samples: {}", self.unknown_event_samples.join(" | "))
+        };
         Some(format!(
-            "[harness] {} unknown stream event(s): {breakdown}",
+            "[harness] {} unknown stream event(s): {breakdown}{samples}",
             self.unknown_event_count
         ))
     }
@@ -409,12 +429,14 @@ fn now_unix_ms() -> u64 {
     u64::try_from(millis).unwrap_or(u64::MAX)
 }
 
+/// Parses one line into `acc`. Returns `true` when this line is the first to report that an
+/// MCP tool server did not attach, so the caller can stop the run at once.
 fn process_parsed_line(
     acc: &mut StreamSummary,
     harness: Option<&dyn CliHarnessBackend>,
     stream: LogStream,
     raw_line: &[u8],
-) {
+) -> bool {
     let line_str = String::from_utf8_lossy(raw_line);
     let clean_line = line_str.strip_suffix('\r').unwrap_or(&line_str);
     let source = match stream {
@@ -425,7 +447,27 @@ fn process_parsed_line(
         Some(backend) => backend.parse_stream_line(clean_line, source),
         None => parse_generic_stream_line(clean_line, source),
     };
+    let has_unknown = events.iter().any(|event| {
+        matches!(
+            event,
+            HarnessStreamEvent::Unknown { .. } | HarnessStreamEvent::UnknownEvent { .. }
+        )
+    });
+    if has_unknown && acc.unknown_event_samples.len() < UNKNOWN_EVENT_SAMPLE_LIMIT {
+        acc.unknown_event_samples.push(
+            clean_line
+                .trim()
+                .chars()
+                .take(UNKNOWN_EVENT_SAMPLE_CHARS)
+                .collect(),
+        );
+    }
     acc.fold_events(source, events);
+    if acc.tool_server_failure.is_none() {
+        acc.tool_server_failure = detect_tool_server_failure(clean_line, source);
+        return acc.tool_server_failure.is_some();
+    }
+    false
 }
 
 #[derive(Default)]
@@ -450,7 +492,7 @@ fn finalize_capture_state(
 ) -> StreamSummary {
     let mut captured = std::mem::take(&mut *lock_capture_state(state));
     if !captured.pending_line.is_empty() {
-        process_parsed_line(
+        let _ = process_parsed_line(
             &mut captured.summary,
             harness,
             stream,
@@ -468,6 +510,7 @@ async fn drain_stream<R>(
     log_tx: mpsc::Sender<RawLogChunk>,
     log_file: Arc<Mutex<File>>,
     capture: Arc<std::sync::Mutex<StreamCaptureState>>,
+    tool_failure_tx: mpsc::Sender<()>,
 ) where
     R: AsyncRead + Unpin,
 {
@@ -489,7 +532,10 @@ async fn drain_stream<R>(
                         let line_bytes: Vec<u8> =
                             state.pending_line.drain(..=newline_pos).collect();
                         let without_nl = line_bytes.strip_suffix(b"\n").unwrap_or(&line_bytes);
-                        process_parsed_line(&mut state.summary, backend_ref, stream, without_nl);
+                        if process_parsed_line(&mut state.summary, backend_ref, stream, without_nl)
+                        {
+                            let _ = tool_failure_tx.try_send(());
+                        }
                     }
                 }
 
@@ -527,6 +573,29 @@ async fn drain_stream<R>(
         let mut file = log_file.lock().await;
         let _ = file.flush().await;
     }
+}
+
+/// Appends one runner notice to the invocation log file and the live log channel.
+async fn write_system_line(
+    log_file: &Mutex<File>,
+    log_tx: &mpsc::Sender<RawLogChunk>,
+    node_id: &NodeId,
+    text: &str,
+) {
+    let line = format!("{text}\n");
+    {
+        let mut file = log_file.lock().await;
+        let _ = file.write_all(line.as_bytes()).await;
+        let _ = file.flush().await;
+    }
+    let _ = log_tx
+        .send(RawLogChunk {
+            node_id: node_id.clone(),
+            stream: LogStream::System,
+            bytes: line.into_bytes(),
+            timestamp_unix_ms: now_unix_ms(),
+        })
+        .await;
 }
 
 #[async_trait]
@@ -635,6 +704,8 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
 
         let stdout_capture = Arc::new(std::sync::Mutex::new(StreamCaptureState::default()));
         let stderr_capture = Arc::new(std::sync::Mutex::new(StreamCaptureState::default()));
+        // Readers signal here when the CLI reports that an MCP tool server did not attach.
+        let (tool_failure_tx, mut tool_failure_rx) = mpsc::channel::<()>(1);
 
         let stdout_task = child.stdout.take().map(|stdout| {
             tokio::spawn(drain_stream(
@@ -645,6 +716,7 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
                 log_tx.clone(),
                 Arc::clone(&shared_log_file),
                 Arc::clone(&stdout_capture),
+                tool_failure_tx.clone(),
             ))
         });
 
@@ -657,13 +729,16 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
                 log_tx.clone(),
                 Arc::clone(&shared_log_file),
                 Arc::clone(&stderr_capture),
+                tool_failure_tx,
             ))
         });
 
+        // `None` means the run was stopped early because a tool server did not attach.
         let wait_outcome = tokio::select! {
             biased;
             () = cancel.cancelled() => Err(ContractError::Cancelled),
-            wait_res = child.wait() => wait_res.map_err(ContractError::from),
+            Some(()) = tool_failure_rx.recv() => Ok(None),
+            wait_res = child.wait() => wait_res.map(Some).map_err(ContractError::from),
         };
 
         if let Some(task) = stdin_task {
@@ -730,6 +805,11 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
             finalize_capture_state(&stderr_capture, harness.as_deref(), LogStream::Stderr);
 
         let summary = StreamSummary::merge(stdout_acc, stderr_acc);
+        if let Some(reason) = summary.tool_server_failure {
+            let line = format!("[harness] tool_server_unreachable: {reason}");
+            write_system_line(&shared_log_file, &log_tx, &req.node_id, &line).await;
+            return Err(HarnessError::ToolServerUnreachable(reason).into());
+        }
         if let Some(report) = summary.unknown_events_report() {
             tracing::warn!(
                 run_id = %req.run_id,
@@ -738,24 +818,11 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
                 unknown_event_count = summary.unknown_event_count,
                 "{report}"
             );
-            let report_line = format!("{report}\n");
-            {
-                let mut file = shared_log_file.lock().await;
-                let _ = file.write_all(report_line.as_bytes()).await;
-                let _ = file.flush().await;
-            }
-            let _ = log_tx
-                .send(RawLogChunk {
-                    node_id: req.node_id.clone(),
-                    stream: LogStream::System,
-                    bytes: report_line.into_bytes(),
-                    timestamp_unix_ms: now_unix_ms(),
-                })
-                .await;
+            write_system_line(&shared_log_file, &log_tx, &req.node_id, &report).await;
         }
 
         let captured_files = collect_output_globs(&req.workdir, &req.output_globs)?;
-        let exit_code = exit_status.code().unwrap_or(-1);
+        let exit_code = exit_status.and_then(|status| status.code()).unwrap_or(-1);
 
         Ok(HarnessOutcome {
             exit_code,
@@ -950,6 +1017,11 @@ mod tests {
             "got '{system_reports}'"
         );
         assert!(std::fs::read_to_string(&log_file)?.contains(expected_report));
+        assert!(
+            system_reports.contains(r#"{"type":"telemetry_heartbeat""#)
+                && system_reports.contains(r#"samples: {"type":"trace_alpha""#),
+            "got '{system_reports}'"
+        );
         Ok(())
     }
 
@@ -974,6 +1046,7 @@ mod tests {
             log_tx,
             Arc::new(Mutex::new(log_file)),
             Arc::clone(&capture),
+            mpsc::channel::<()>(1).0,
         ));
 
         writer
