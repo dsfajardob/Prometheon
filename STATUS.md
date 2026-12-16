@@ -1,13 +1,13 @@
 # STATUS
 
-Updated 2026-12-15 21:40. Rules: `docs/plan/RULES.md`. Archive: `IMPLEMENTATION_PLAN.md` (frozen; reach it through `brief.py`, grep or line ranges). Keep this file under 5 KB.
+Updated 2026-12-15 23:00. Rules: `docs/plan/RULES.md`. Archive: `IMPLEMENTATION_PLAN.md` (frozen; reach it through `brief.py`, grep or line ranges). Keep this file under 5 KB.
 
 ## Resume here
-Checkout: `epic/EPC-001-workers`. Two features are open, one run each in flight (dispatched 21:35):
-1. **TRIAL** (`feature/EPC-001-TRIAL`): a trial is a one-agent run through the existing run path, in a scratch Git repository at `WorkspacePaths::trial_repo` inside the chosen workspace; contract in `crates/flow-contracts/src/trials.rs`; empty `trial_router()` wired. **TRIAL-01** (pure output checks) is running. Then TRIAL-02 (Carbon: first Carbon measurement; Opus review: engine and storage), TRIAL-03 (UI).
-2. **VERSIONS** (`feature/EPC-001-VERSIONS`): versions as files beside the definition (20 at most), trash folder, `ETag` / `If-Match`; contract in `crates/flow-contracts/src/versions.rs`; empty `history_router()` wired; rows rewritten to seven (VERSIONS-01 done by me). **VERSIONS-02** (pure diff) is running. Then VERSIONS-03 (history on save, version routes), 06 (trash), 04, 05, 07 (UI).
-3. For each returned task: fast gate, a look at the diff, Opus only for core types, engine or storage, merge into its feature branch (check it out in a worktree: `git worktree add .worktrees/F-<name> feature/EPC-001-<NAME>`), one fresh fix round at most. Both features register types in `export.rs` and regenerate `bindings.ts`: when the second feature merges into the epic, resolve by regenerating.
-4. After these: LIBRARY (rework per §5.1: sources list only, content per workspace), OVERRIDES, PROGRAM, SCORE; then the epic's Opus audit.
+Checkout: `epic/EPC-001-workers`. Two features are open; two runs are in flight.
+1. **TRIAL** (`feature/EPC-001-TRIAL`, tip `f051f45`): TRIAL-01 merged (pure output checks; I added `GitEvidence` to `OutputEvidence`). **TRIAL-02 is running on Carbon** (dispatched 22:20, `--timeout 2400`; notes `briefs/TRIAL-02.notes.txt`): when it returns, fast gate, one Opus pass (engine and storage; ask it to look at TRIAL-01's checks too), one fresh fix round at most, merge, record Carbon's cost here. Then TRIAL-03 (UI: test dialog and result drawer; two screens).
+2. **VERSIONS** (`feature/EPC-001-VERSIONS`): VERSIONS-02 merged. VERSIONS-03 was reviewed by Opus: Ship after must-fixes (no lock across check, write and revision; identical saves added versions; 817 formatted lines against 650). **Its one fresh fix round is running** (`briefs/VERSIONS-03.fix1.txt`): when it returns, fast gate (the size line must be at or under 650, else record why), a look at the lock and the cuts, merge. Then VERSIONS-06 (trash; decide there that a deleted definition's history moves into the trash with it), VERSIONS-04, 05, 07 (UI).
+3. Merging a task: `git -C .worktrees/<task> checkout feature/EPC-001-<NAME> && git -C .worktrees/<task> merge --no-ff task/<task>`, then remove the worktree and the task branch. Both features edit `export.rs` and `bindings.ts`: when the second one merges into the epic, regenerate the bindings.
+4. After these two features: LIBRARY (rework per §5.1: a list of sources only, content per workspace), OVERRIDES, PROGRAM, SCORE; then the epic's Opus audit against `product-decomposition/`.
 
 ## Tracker
 - **E00 foundation: done** (39 tasks; `docs/plan/E00-VERIFICATION.md`). It awaits the user's merge to `main`.
