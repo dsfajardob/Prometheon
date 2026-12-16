@@ -35,7 +35,7 @@ function nodePlugin(kind: NodeKindTag): NodePlugin {
 }
 
 const NODE_PLUGINS = (
-  ['Start', 'End', 'Input', 'Agent', 'LoopController', 'Router'] as const
+  ['Start', 'End', 'Input', 'Agent', 'Code', 'LoopController', 'Router'] as const
 ).map(nodePlugin);
 
 function harnessScreen(harnessClass: string): HarnessScreenPlugin {
@@ -78,6 +78,15 @@ describe('contracts helpers', () => {
     expect(createDefaultPortsForKind(inputKind).outputs[0]?.data_type).toBe(
       'Text',
     );
+    const codeKind = {
+      Code: {
+        language: 'Python' as const,
+        script: 'print("{}")',
+        output_kind: 'Data' as const,
+      },
+    };
+    expect(getNodeKindTag(codeKind)).toBe('Code');
+    expect(createDefaultPortsForKind(codeKind).outputs.length).toBe(4);
   });
 });
 

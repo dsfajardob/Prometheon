@@ -444,6 +444,7 @@ fn parse_flow_snapshot(raw: &str) -> (bool, HashMap<String, AgentId>) {
                 NodeKind::Start {}
                 | NodeKind::End {}
                 | NodeKind::Input { .. }
+                | NodeKind::Code { .. }
                 | NodeKind::Agent { agent_id: None, .. }
                 | NodeKind::Harness { agent_id: None, .. }
                 | NodeKind::LoopController { .. }

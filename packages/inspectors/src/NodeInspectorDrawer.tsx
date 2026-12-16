@@ -81,6 +81,8 @@ function formatNodeKindDisplayLabel(tag: NodeKindTag): string {
       return 'Input';
     case 'Agent':
       return 'Agent';
+    case 'Code':
+      return 'Code';
     case 'LoopController':
       return 'Loop';
     case 'Router':
@@ -313,6 +315,17 @@ function renderNodeKindMetadata(
         <dd className="font-mono tabular-nums text-card-foreground">
           {String(routes.length)}
         </dd>
+      </dl>
+    );
+  }
+
+  if ('Code' in kind) {
+    return (
+      <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-xs">
+        <dt className="text-muted-foreground">Language</dt>
+        <dd className="font-mono text-card-foreground">{kind.Code.language}</dd>
+        <dt className="text-muted-foreground">Output</dt>
+        <dd className="font-mono text-card-foreground">{kind.Code.output_kind}</dd>
       </dl>
     );
   }

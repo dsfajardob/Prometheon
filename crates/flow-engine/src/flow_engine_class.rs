@@ -1,10 +1,11 @@
 use std::collections::HashSet;
 
 use flow_contracts::{
-    AssetKind, ContractError, ContractResult, FlowAgentBindingDef, FlowConfigFile,
-    FlowConnectionDef, FlowEndpointNodeDef, FlowEngineBackend, FlowGraph, FlowGraphUiMeta,
-    FlowInputBindingDef, FlowInputMediaKind, FlowLoopBindingDef, FlowNode, FlowNodeUiMeta,
-    FlowRouterBindingDef, FlowValue, NodeId, NodeKind, NodePosition, default_ports_for_kind,
+    AssetKind, ContractError, ContractResult, FlowAgentBindingDef, FlowCodeBindingDef,
+    FlowConfigFile, FlowConnectionDef, FlowEndpointNodeDef, FlowEngineBackend, FlowGraph,
+    FlowGraphUiMeta, FlowInputBindingDef, FlowInputMediaKind, FlowLoopBindingDef, FlowNode,
+    FlowNodeUiMeta, FlowRouterBindingDef, FlowValue, NodeId, NodeKind, NodePosition,
+    default_ports_for_kind,
 };
 
 const ENGINE_CLASS_NAME: &str = "TurnRoundFlowEngine";
@@ -135,6 +136,7 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
         let mut agents = Vec::new();
         let mut loops = Vec::new();
         let mut routers = Vec::new();
+        let mut code_nodes = Vec::new();
 
         for node in &graph.nodes {
             let ui_meta = node.ui_meta.as_ref();
@@ -199,6 +201,32 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
                         turn_tasks: ui_meta.and_then(|meta| meta.turn_tasks.clone()),
                     });
                 }
+                NodeKind::Code {
+                    language,
+                    script,
+                    output_kind,
+                    writes_code,
+                    timeout_secs,
+                    env_names,
+                    reviewed,
+                } => {
+                    code_nodes.push(FlowCodeBindingDef {
+                        node_id: node.id.clone(),
+                        label: node.label.clone(),
+                        language: *language,
+                        script: script.clone(),
+                        output_kind: *output_kind,
+                        writes_code: *writes_code,
+                        timeout_secs: *timeout_secs,
+                        env_names: env_names.clone(),
+                        reviewed: *reviewed,
+                        turn_id: ui_meta.and_then(|meta| meta.turn_id.clone()),
+                        round_id: ui_meta.and_then(|meta| meta.round_id.clone()),
+                        parent_loop_id: ui_meta.and_then(|meta| meta.parent_loop_id.clone()),
+                        position: node.position,
+                        enabled: ui_meta.and_then(|meta| meta.enabled),
+                    });
+                }
                 NodeKind::Harness { .. } => {
                     return Err(ContractError::InvalidInput(format!(
                         "cannot extract FlowConfigFile: node '{}' ('{}') is a raw Harness node",
@@ -260,6 +288,7 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
                 NodeKind::Start {}
                 | NodeKind::Input { .. }
                 | NodeKind::Agent { .. }
+                | NodeKind::Code { .. }
                 | NodeKind::Harness { .. }
                 | NodeKind::LoopController { .. }
                 | NodeKind::Router { .. } => None,
@@ -311,6 +340,11 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
             } else {
                 Some(routers)
             },
+            code_nodes: if code_nodes.is_empty() {
+                None
+            } else {
+                Some(code_nodes)
+            },
             connections,
             talk_lines: graph_ui.and_then(|meta| meta.talk_lines.clone()),
             prerequisites: graph_ui.and_then(|meta| meta.prerequisites.clone()),
@@ -331,7 +365,8 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
             2 + config.inputs.len()
                 + config.agents.len()
                 + config.loops.len()
-                + config.routers.as_ref().map_or(0, Vec::len),
+                + config.routers.as_ref().map_or(0, Vec::len)
+                + config.code_nodes.as_ref().map_or(0, Vec::len),
         );
 
         nodes.push(build_start_node(
@@ -429,6 +464,36 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
                         round_id: router.round_id.clone(),
                         parent_loop_id: router.parent_loop_id.clone(),
                         enabled: router.enabled,
+                        ..Default::default()
+                    }),
+                });
+            }
+        }
+
+        if let Some(code_nodes) = &config.code_nodes {
+            for code in code_nodes {
+                let kind = NodeKind::Code {
+                    language: code.language,
+                    script: code.script.clone(),
+                    output_kind: code.output_kind,
+                    writes_code: code.writes_code,
+                    timeout_secs: code.timeout_secs,
+                    env_names: code.env_names.clone(),
+                    reviewed: code.reviewed,
+                };
+                let (inputs, outputs) = default_ports_for_kind(&kind);
+                nodes.push(FlowNode {
+                    id: code.node_id.clone(),
+                    label: code.label.clone(),
+                    position: code.position,
+                    kind,
+                    inputs,
+                    outputs,
+                    ui_meta: Some(FlowNodeUiMeta {
+                        turn_id: code.turn_id.clone(),
+                        round_id: code.round_id.clone(),
+                        parent_loop_id: code.parent_loop_id.clone(),
+                        enabled: code.enabled,
                         ..Default::default()
                     }),
                 });
@@ -1044,6 +1109,7 @@ mod tests {
             }],
             loops: Vec::new(),
             routers: None,
+            code_nodes: None,
             connections: vec![FlowConnectionDef {
                 id: "e_start_agent".to_owned(),
                 from_node: NodeId::from("node_start"),
@@ -1390,6 +1456,22 @@ mod tests {
             prerequisites: Some(vec!["git".to_owned()]),
             settings: None,
             sort_index: Some(7),
+            code_nodes: Some(vec![FlowCodeBindingDef {
+                node_id: NodeId::from("code-1"),
+                label: "Lint Check".to_owned(),
+                language: flow_contracts::CodeLanguage::Python,
+                script: "print('{\"verdict\": \"approved\"}')".to_owned(),
+                output_kind: OutputKind::Verdict,
+                writes_code: false,
+                timeout_secs: 120,
+                env_names: vec!["CI".to_owned()],
+                reviewed: true,
+                turn_id: Some(StepId::from("turn_1")),
+                round_id: Some("round_1".to_owned()),
+                parent_loop_id: None,
+                position: NodePosition { x: 480.0, y: 360.0 },
+                enabled: Some(true),
+            }]),
         };
 
         let graph = engine.compile_config_to_graph(&config)?;

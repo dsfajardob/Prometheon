@@ -361,6 +361,7 @@ pub fn bind_agent_nodes(
             NodeKind::Start {}
             | NodeKind::End {}
             | NodeKind::Input { .. }
+            | NodeKind::Code { .. }
             | NodeKind::LoopController { .. }
             | NodeKind::Router { .. } => {
                 bound_nodes.push(node.clone());
@@ -437,6 +438,7 @@ pub fn authored_graph(mut graph: FlowGraph) -> FlowGraph {
             NodeKind::Start {}
             | NodeKind::End {}
             | NodeKind::Input { .. }
+            | NodeKind::Code { .. }
             | NodeKind::LoopController { .. }
             | NodeKind::Router { .. } => {}
         }
@@ -1041,6 +1043,7 @@ mod tests {
             | NodeKind::End {}
             | NodeKind::Input { .. }
             | NodeKind::Agent { .. }
+            | NodeKind::Code { .. }
             | NodeKind::LoopController { .. }
             | NodeKind::Router { .. } => panic!("expected bound Harness kind"),
         }

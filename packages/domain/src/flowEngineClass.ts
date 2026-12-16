@@ -319,6 +319,9 @@ export function getNodeCardDimensions(node: FlowNode): NodeCardDimensions {
   if ('Router' in node.kind) {
     return { width: 180, height: 88 };
   }
+  if ('Code' in node.kind) {
+    return { width: AGENT_CARD_WIDTH, height: AGENT_CARD_HEIGHT };
+  }
   if ('Agent' in node.kind || 'Harness' in node.kind) {
     const gateRole = node.ui_meta?.gate_role ?? null;
     if (gateRole !== null) {
@@ -1811,6 +1814,9 @@ export class TurnRoundFlowEngineClass implements FlowEngineBackendInterface {
       }
       if ('Router' in node.kind) {
         routers.push(extractRouterBindingDef(node));
+        continue;
+      }
+      if ('Code' in node.kind) {
         continue;
       }
       const unreachable: never = node.kind;

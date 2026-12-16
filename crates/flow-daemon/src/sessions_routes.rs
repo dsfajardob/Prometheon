@@ -1051,6 +1051,7 @@ async fn turn_declares_cards_contract(
                 NodeKind::Start {}
                 | NodeKind::End {}
                 | NodeKind::Input { .. }
+                | NodeKind::Code { .. }
                 | NodeKind::LoopController { .. }
                 | NodeKind::Router { .. } => continue,
             };
@@ -1416,6 +1417,7 @@ fn compute_session_template_has_cards_contract(
                 NodeKind::Start {}
                 | NodeKind::End {}
                 | NodeKind::Input { .. }
+                | NodeKind::Code { .. }
                 | NodeKind::LoopController { .. }
                 | NodeKind::Router { .. } => None,
             };
