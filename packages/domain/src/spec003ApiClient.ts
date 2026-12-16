@@ -8,6 +8,8 @@ import type {
   CardSize,
   CheckDirectoryResponse,
   CommitAuthorMode,
+  CopySessionDocsRequest,
+  CopySessionDocsResponse,
   CreateDirectoryRequest,
   CreateSessionCardRequest,
   CreateSessionRequest,
@@ -19,6 +21,7 @@ import type {
   Session,
   SessionAssetRecord,
   SessionCard,
+  SessionFolderBinding,
   SessionId,
   SessionStatus,
   SessionTemplateConfigFile,
@@ -104,6 +107,10 @@ export interface Spec003ApiClient {
     config: SessionTemplateConfigFile,
   ): Promise<SessionTemplateDocument>;
   listAttention(): Promise<AttentionItem[]>;
+  copySessionToProject?: (
+    sessionId: SessionId,
+    req: CopySessionDocsRequest,
+  ) => Promise<CopySessionDocsResponse>;
 }
 
 function parseSessionStatus(value: unknown, field: string): SessionStatus {
@@ -480,6 +487,8 @@ function parseSessionCard(value: unknown, field: string): SessionCard {
     ),
     column: parseBoardColumn(rec['column'], `${field}.column`),
     group_name: expectNullableString(rec['group_name'], `${field}.group_name`),
+    ...(rec['folder_id'] !== undefined ? { folder_id: expectNullableString(rec['folder_id'], `${field}.folder_id`) } : {}),
+    ...(rec['group_id'] !== undefined ? { group_id: expectNullableString(rec['group_id'], `${field}.group_id`) } : {}),
     tags: expectStringArray(rec['tags'], `${field}.tags`),
     depends_on_codes: expectStringArray(
       rec['depends_on_codes'],
@@ -566,6 +575,23 @@ function parseSessionAssetRecord(
   };
 }
 
+function parseSessionFolderBinding(value: unknown, field: string): SessionFolderBinding {
+  const rec = expectRecord(value, field);
+  return {
+    folder_id: expectString(rec['folder_id'], `${field}.folder_id`),
+    ...(rec['target_branch'] !== undefined ? { target_branch: expectNullableString(rec['target_branch'], `${field}.target_branch`) } : {}),
+    ...(rec['session_branch'] !== undefined ? { session_branch: expectNullableString(rec['session_branch'], `${field}.session_branch`) } : {}),
+  };
+}
+
+function parseCopySessionDocsResponse(value: unknown, field: string = 'CopySessionDocsResponse'): CopySessionDocsResponse {
+  const rec = expectRecord(value, field);
+  return {
+    folder_id: expectString(rec['folder_id'], `${field}.folder_id`),
+    written_paths: expectStringArray(rec['written_paths'], `${field}.written_paths`),
+  };
+}
+
 export function parseSession(
   value: unknown,
   field: string = 'Session',
@@ -601,6 +627,13 @@ export function parseSession(
       rec['linked_run_id'],
       `${field}.linked_run_id`,
     ),
+    ...(rec['folder_bindings'] !== undefined
+      ? {
+          folder_bindings: rec['folder_bindings'] === null ? null : expectArray(rec['folder_bindings'], `${field}.folder_bindings`).map((item, idx) =>
+            parseSessionFolderBinding(item, `${field}.folder_bindings[${String(idx)}]`),
+          ),
+        }
+      : {}),
     turns: expectArray(rec['turns'], `${field}.turns`).map((item, idx) =>
       parseSessionTurn(item, `${field}.turns[${String(idx)}]`),
     ),
@@ -889,6 +922,14 @@ export function createSpec003ApiClient(baseUrl: string): Spec003ApiClient {
           expectArray(raw, 'AttentionItem[]').map((item, idx) =>
             parseAttentionItem(item, `AttentionItem[${String(idx)}]`),
           ),
+      );
+    },
+
+    copySessionToProject(sessionId: SessionId, req: CopySessionDocsRequest): Promise<CopySessionDocsResponse> {
+      return fetchJson(
+        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/copy-to-project`,
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(req) },
+        (raw) => parseCopySessionDocsResponse(raw, 'CopySessionDocsResponse'),
       );
     },
   };
