@@ -522,10 +522,30 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             format!("/api/projects/{}/flows", project.id),
             StatusCode::OK,
         ),
+        (
+            "/api/projects/{id}/agent-overrides",
+            format!("/api/projects/{}/agent-overrides", project.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/projects/{id}/agents/{agent_id}/resolved",
+            format!("/api/projects/{}/agents/{}/resolved", project.id, agent.id),
+            StatusCode::OK,
+        ),
         ("/api/agents", "/api/agents".to_owned(), StatusCode::OK),
+        (
+            "/api/agents/cards",
+            "/api/agents/cards".to_owned(),
+            StatusCode::OK,
+        ),
         (
             "/api/agents/{id}",
             format!("/api/agents/{}", agent.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/agents/{id}/card",
+            format!("/api/agents/{}/card", agent.id),
             StatusCode::OK,
         ),
         (

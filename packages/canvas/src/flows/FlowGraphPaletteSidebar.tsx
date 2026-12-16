@@ -1,17 +1,27 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { DragEvent, ReactElement } from 'react';
 import { getFlowNodeAgentId } from '@prometheon/contracts';
 import type {
+  AgentCardMove,
+  AgentLevelTier,
+  AgentPerformanceCardPayload,
   AgentProfile,
   NodeKindTag,
   OutputContract,
   OutputKind,
+  ProjectId,
 } from '@prometheon/contracts';
-import { useFlowGraphStore } from '@prometheon/domain';
+import {
+  createAgentCardsApiClient,
+  useAgentCardsStore,
+  useFlowGraphStore,
+} from '@prometheon/domain';
+import { AgentPerformanceCardPreview } from '@prometheon/ui';
 import {
   Bot,
   Diamond,
   FileInput,
+  Info,
   Plus,
   Repeat,
   Search,
@@ -37,6 +47,93 @@ export interface FlowGraphPaletteSidebarProps {
   readonly onAddNodeKind: (kind: FlowPaletteNodeKind) => void;
   readonly onAddAgent: (agent: AgentProfile) => void;
   readonly usedTurnCountByAgentId?: ReadonlyMap<string, number> | undefined;
+  readonly apiBaseUrl?: string | undefined;
+  readonly projectId?: ProjectId | undefined;
+}
+
+const DEFAULT_SCALE_TIERS: readonly AgentLevelTier[] = [
+  { level: 1, title: 'Rookie', min_runs: 0, max_runs: 4 },
+  { level: 2, title: 'Regular', min_runs: 5, max_runs: 19 },
+  { level: 3, title: 'Seasoned', min_runs: 20, max_runs: 49 },
+  { level: 4, title: 'Veteran', min_runs: 50, max_runs: 99 },
+  { level: 5, title: 'Anchor', min_runs: 100, max_runs: null },
+];
+
+function synthesizeOfflineAgentCard(
+  agent: AgentProfile,
+): AgentPerformanceCardPayload {
+  const moves: AgentCardMove[] = [];
+  let providerLabel = 'Custom Program';
+  let modelLabel: string | null = null;
+  let effortLabel: string | null = null;
+
+  if (agent.runtime.runtime_kind === 'cli_harness') {
+    providerLabel = agent.runtime.provider;
+    modelLabel =
+      agent.runtime.model.trim().length > 0 ? agent.runtime.model.trim() : null;
+    effortLabel =
+      agent.runtime.effort !== undefined &&
+      agent.runtime.effort !== null &&
+      agent.runtime.effort.trim().length > 0
+        ? agent.runtime.effort.trim()
+        : null;
+    const { tools } = agent.runtime;
+    if (tools.read) moves.push({ id: 'read', label: 'Read files', kind: 'tool' });
+    if (tools.edit) moves.push({ id: 'edit', label: 'Edit files', kind: 'tool' });
+    if (tools.shell) moves.push({ id: 'shell', label: 'Run shell', kind: 'tool' });
+    if (tools.web) moves.push({ id: 'web', label: 'Web search', kind: 'tool' });
+    for (const itemId of tools.library_item_ids) {
+      const trimmed = itemId.trim();
+      if (trimmed.length > 0) {
+        moves.push({ id: trimmed, label: trimmed, kind: 'library' });
+      }
+    }
+  } else if (
+    agent.runtime.recognized_framework !== undefined &&
+    agent.runtime.recognized_framework !== null &&
+    agent.runtime.recognized_framework.trim().length > 0
+  ) {
+    providerLabel = agent.runtime.recognized_framework.trim();
+  }
+
+  return {
+    agent_id: agent.id,
+    name: agent.name,
+    role: agent.role,
+    category: agent.ui_meta?.category ?? 'None',
+    provider_label: providerLabel,
+    model_label: modelLabel,
+    effort_label: effortLabel,
+    output_kind: resolveOutputKind(agent.output_contract),
+    icon_glyph: agent.ui_meta?.icon_glyph ?? null,
+    icon_color: agent.ui_meta?.icon_color ?? null,
+    avatar_file: agent.ui_meta?.avatar_file ?? null,
+    level_info: {
+      level: 1,
+      title: 'Rookie',
+      completed_real_runs: 0,
+      next_level_at_runs: 5,
+      scale_tiers: [...DEFAULT_SCALE_TIERS],
+    },
+    record: {
+      total_real_runs: 0,
+      excluded_demo_runs: 0,
+      threshold_met: false,
+      min_runs_threshold: 5,
+      success_rate_pct: null,
+      median_duration_ms: null,
+      median_total_tokens: null,
+      median_cost_usd: null,
+    },
+    plan_health: {
+      reported: false,
+      window_label: null,
+      remaining_percent: null,
+      resets_at_label: null,
+    },
+    moves,
+    fallback_models: [...(agent.ui_meta?.fallback_models ?? [])],
+  };
 }
 
 interface PaletteNodeOption {
@@ -163,10 +260,38 @@ function setPaletteDragPayload(
 export function FlowGraphPaletteSidebar(
   props: FlowGraphPaletteSidebarProps,
 ): ReactElement {
-  const { rosterAgents, onAddNodeKind, onAddAgent, usedTurnCountByAgentId } =
-    props;
+  const {
+    rosterAgents,
+    onAddNodeKind,
+    onAddAgent,
+    usedTurnCountByAgentId,
+    apiBaseUrl,
+    projectId,
+  } = props;
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [expandedCardAgentId, setExpandedCardAgentId] = useState<string | null>(
+    null,
+  );
+  const loadedScopeRef = useRef<string | null>(null);
   const graphNodes = useFlowGraphStore((state) => state.nodes);
+  const cardsByAgentId = useAgentCardsStore((state) => state.cardsByAgentId);
+  const loadAgentCards = useAgentCardsStore((state) => state.loadAgentCards);
+
+  useEffect(() => {
+    const trimmedBase = apiBaseUrl?.trim() ?? '';
+    if (trimmedBase.length === 0) {
+      return;
+    }
+    const scopeKey = `${trimmedBase}|${projectId ?? ''}`;
+    if (loadedScopeRef.current === scopeKey) {
+      return;
+    }
+    loadedScopeRef.current = scopeKey;
+    void loadAgentCards(
+      createAgentCardsApiClient({ baseUrl: trimmedBase }),
+      projectId,
+    );
+  }, [apiBaseUrl, projectId, loadAgentCards]);
 
   const derivedTurnCountByAgentId = useMemo<ReadonlyMap<string, number>>(() => {
     const turnsByAgentId = new Map<string, Set<string>>();
@@ -241,64 +366,104 @@ export function FlowGraphPaletteSidebar(
         ? `${agent.runtime.provider} · ${agent.runtime.model}`
         : agent.runtime.source_path;
 
+    const isCardOpen = expandedCardAgentId === agent.id;
+    const cardPayload =
+      cardsByAgentId[agent.id] ?? synthesizeOfflineAgentCard(agent);
+
     return (
-      <div
-        key={agent.id}
-        data-testid={`palette-drag-agent-${agent.id}`}
-        draggable
-        onDragStart={(event): void => {
-          setPaletteDragPayload(event, { type: 'agent', agentId: agent.id });
-        }}
-        className="group flex cursor-grab items-center justify-between gap-1.5 rounded-md px-2 py-1.5 transition-colors hover:bg-accent active:cursor-grabbing"
-      >
-        <div className="flex min-w-0 flex-1 items-start gap-2">
-          <span
-            aria-hidden="true"
-            style={{ backgroundColor: dotColor }}
-            className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full"
-          />
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center justify-between gap-1.5">
-              <span className="truncate text-xs font-medium text-sidebar-foreground">
-                {agent.name}
-              </span>
-              <span className="shrink-0 font-mono text-[9.5px] text-muted-foreground">
-                {outputKind}
-              </span>
-            </div>
-            <div className="flex items-center justify-between gap-1.5">
-              <p
-                title={runtimeSummary}
-                className="min-w-0 truncate font-mono text-[10px] text-muted-foreground/85"
-              >
-                {runtimeSummary}
-              </p>
-              {usedTurnCount > 0 ? (
-                <span
-                  data-testid={`palette-agent-turns-${agent.id}`}
-                  className="shrink-0 text-[9.5px] tabular-nums text-muted-foreground"
-                >
-                  {usedTurnCount === 1
-                    ? 'In 1 step'
-                    : `In ${String(usedTurnCount)} steps`}
+      <div key={agent.id} className="space-y-1">
+        <div
+          data-testid={`palette-drag-agent-${agent.id}`}
+          draggable
+          onDragStart={(event): void => {
+            setPaletteDragPayload(event, { type: 'agent', agentId: agent.id });
+          }}
+          className="group flex cursor-grab items-center justify-between gap-1.5 rounded-md px-2 py-1.5 transition-colors hover:bg-accent active:cursor-grabbing"
+        >
+          <div className="flex min-w-0 flex-1 items-start gap-2">
+            <span
+              aria-hidden="true"
+              style={{ backgroundColor: dotColor }}
+              className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full"
+            />
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center justify-between gap-1.5">
+                <span className="truncate text-xs font-medium text-sidebar-foreground">
+                  {agent.name}
                 </span>
-              ) : null}
+                <span className="shrink-0 font-mono text-[9.5px] text-muted-foreground">
+                  {outputKind}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-1.5">
+                <p
+                  title={runtimeSummary}
+                  className="min-w-0 truncate font-mono text-[10px] text-muted-foreground/85"
+                >
+                  {runtimeSummary}
+                </p>
+                {usedTurnCount > 0 ? (
+                  <span
+                    data-testid={`palette-agent-turns-${agent.id}`}
+                    className="shrink-0 text-[9.5px] tabular-nums text-muted-foreground"
+                  >
+                    {usedTurnCount === 1
+                      ? 'In 1 step'
+                      : `In ${String(usedTurnCount)} steps`}
+                  </span>
+                ) : null}
+              </div>
             </div>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-0.5">
+            <button
+              type="button"
+              data-testid={`palette-agent-card-toggle-${agent.id}`}
+              aria-label={`Preview ${agent.name} performance card`}
+              aria-expanded={isCardOpen}
+              title={`Preview ${agent.name} card`}
+              onClick={(event): void => {
+                event.stopPropagation();
+                setExpandedCardAgentId((prev) =>
+                  prev === agent.id ? null : agent.id,
+                );
+              }}
+              className={`inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground transition-[opacity,background-color,color] hover:bg-card hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 ${isCardOpen ? 'opacity-100 bg-card text-foreground' : 'opacity-0 group-hover:opacity-100'}`}
+            >
+              <Info className="h-3 w-3" aria-hidden="true" />
+            </button>
+
+            <button
+              type="button"
+              data-testid={`palette-click-agent-${agent.id}`}
+              aria-label={`Add ${agent.name} to graph`}
+              title={`Add ${agent.name} to graph`}
+              onClick={(): void => {
+                onAddAgent(agent);
+              }}
+              className="inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground opacity-0 transition-[opacity,background-color,color] group-hover:opacity-100 hover:bg-card hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+            >
+              <Plus className="h-3 w-3" aria-hidden="true" />
+            </button>
           </div>
         </div>
 
-        <button
-          type="button"
-          data-testid={`palette-click-agent-${agent.id}`}
-          aria-label={`Add ${agent.name} to graph`}
-          title={`Add ${agent.name} to graph`}
-          onClick={(): void => {
-            onAddAgent(agent);
-          }}
-          className="inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground opacity-0 transition-[opacity,background-color,color] group-hover:opacity-100 hover:bg-card hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-        >
-          <Plus className="h-3 w-3" aria-hidden="true" />
-        </button>
+        {isCardOpen ? (
+          <div className="px-1 pb-1">
+            <AgentPerformanceCardPreview
+              card={cardPayload}
+              compact
+              {...(agent.runtime.runtime_kind === 'cli_harness'
+                ? {
+                    systemPromptPreview: agent.runtime.system_prompt,
+                    mainPromptPreview: agent.runtime.main_prompt,
+                  }
+                : {})}
+              testId={`palette-agent-card-${agent.id}`}
+            />
+          </div>
+        ) : null}
       </div>
     );
   };

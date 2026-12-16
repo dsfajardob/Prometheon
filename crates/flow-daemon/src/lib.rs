@@ -7,6 +7,7 @@
 
 //! Axum HTTP/WS orchestration daemon and SQLite WAL persistence (Phase C1).
 
+pub mod agent_cards_routes;
 pub mod agent_configs;
 pub mod avatar;
 pub mod db;
@@ -22,6 +23,8 @@ pub mod library_db;
 pub mod library_fetch;
 pub mod library_routes;
 pub mod lock;
+pub mod overrides_db;
+pub mod overrides_routes;
 pub mod projects_db;
 pub mod projects_routes;
 pub mod routes;

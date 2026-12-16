@@ -10,13 +10,17 @@
 
 pub mod agent_binding;
 pub mod agent_profile_rules;
+pub mod agent_score;
 pub mod coordinator;
 pub mod custom_program;
+pub mod disabled_effects;
 pub mod executors;
 pub mod flow_engine_class;
+pub mod library_inject;
 pub mod library_scan;
 pub mod loop_eval;
 pub mod output_checks;
+pub mod overrides;
 pub mod project_rules;
 pub mod trial_flow;
 pub mod validator;
@@ -24,6 +28,10 @@ pub mod version_diff;
 
 pub use agent_binding::{
     authored_graph, authored_graph_from_json, bind_agent_nodes, resolve_agent,
+};
+pub use agent_score::{
+    AgentRunSample, MIN_RUNS_FOR_STATS, agent_level_scale_tiers, compute_agent_level,
+    compute_agent_performance_record, compute_tightest_plan_health,
 };
 pub use coordinator::{
     CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, NoopEventSink,
@@ -34,18 +42,23 @@ pub use custom_program::{
     RESERVED_PROTOCOL_KEYS, detect_python_framework, has_breaking_contract_diff,
     is_valid_env_var_name, parse_custom_program_stdout, parse_python_agent_declaration,
 };
+pub use disabled_effects::predict_disabled_node_effects;
 pub use executors::{
     AgentExecutor, DefaultNodeExecutorRegistry, InputExecutor, LeaseTrackingWorktreeDriver,
     LoopControllerExecutor, NodeKindKey, StartExecutor, UnregisteredNodeKindError,
     format_unregistered_executor_errors, validate_registered_executors,
 };
 pub use flow_engine_class::{TurnRoundFlowEngine, default_flow_engine};
+pub use library_inject::{
+    AssembledLibraryInjection, LibraryInjectionItem, assemble_library_injection,
+};
 pub use library_scan::*;
 pub use loop_eval::evaluate_loop_break;
 pub use output_checks::{
     AnyOutputCheck, AssetOutputCheck, CardsOutputCheck, CodeOutputCheck, DataOutputCheck,
     TextOutputCheck, VerdictOutputCheck, contract_met, output_check_for,
 };
+pub use overrides::resolve_agent_settings;
 pub use project_rules::{
     CORE_INSTRUCTION_WARN_CHARS, DEFAULT_INSTRUCTION_HEADINGS, FlowBindingEvaluation,
     SUPPORTED_PROMPT_VARIABLES, bind_flow_config, bind_flow_graph, compose_system_prompt,

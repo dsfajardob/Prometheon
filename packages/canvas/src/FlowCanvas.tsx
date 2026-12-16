@@ -35,6 +35,7 @@ import {
   formatFlowStepOutputBadge,
   getLoopParentMap,
   getNodeCardDimensions,
+  isFlowNodeDisabled,
   resolveFlowStepOutputSpec,
   selectNodeRuntime,
   turnRoundFlowEngine,
@@ -57,6 +58,7 @@ import {
   AlertDialogFooter,
   AlertDialogHeader,
   AlertDialogTitle,
+  Badge,
   Button,
   Kbd,
   Popover,
@@ -1205,7 +1207,14 @@ const PrometheonCanvasNode: ComponentType<
   const sameAgentClass = isSameAgentHighlighted
     ? 'rounded-xl ring-1 ring-status-warning/60'
     : '';
-  const wrapperClass = cn('relative', heatRingClass, sameAgentClass);
+  const isDisabled = isFlowNodeDisabled(data.flowNode);
+  const disabledClass = isDisabled ? 'opacity-55 saturate-50' : '';
+  const wrapperClass = cn(
+    'relative',
+    heatRingClass,
+    sameAgentClass,
+    disabledClass,
+  );
 
   const isInputNode = 'Input' in data.flowNode.kind;
   const isWorkingAgentNode =
@@ -1295,8 +1304,20 @@ const PrometheonCanvasNode: ComponentType<
           : undefined
       }
       data-same-agent-highlight={isSameAgentHighlighted ? 'true' : 'false'}
+      data-disabled={isDisabled ? 'true' : undefined}
       className={wrapperClass}
     >
+      {isDisabled ? (
+        <div className="pointer-events-none absolute -top-2 right-2 z-20">
+          <Badge
+            tone="neutral"
+            testId={`canvas-node-disabled-badge-${data.flowNode.id}`}
+            className="border-border bg-muted text-muted-foreground"
+          >
+            Disabled
+          </Badge>
+        </div>
+      ) : null}
       <Handle
         type="target"
         position={Position.Left}

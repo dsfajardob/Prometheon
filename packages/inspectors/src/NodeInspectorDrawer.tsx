@@ -5,6 +5,7 @@ import {
   getNodeKindTag,
 } from '@prometheon/contracts';
 import type {
+  AgentPerformanceCardPayload,
   AgentProfile,
   BreakReason,
   DataPredicate,
@@ -15,6 +16,7 @@ import type {
   QuotaStatus,
 } from '@prometheon/contracts';
 import {
+  AgentPerformanceCardPreview,
   Badge,
   DrawerShell,
   ErrorBanner,
@@ -39,6 +41,8 @@ import { countAgentTurnsInGraph } from './agentTurns';
 export interface NodeInspectorDrawerProps extends InspectorPanelProps {
   readonly invocation?: InvocationRecord | null | undefined;
   readonly pluginTraceEntries?: readonly PluginTraceEntry[] | undefined;
+  readonly agentCard?: AgentPerformanceCardPayload | null | undefined;
+  readonly agentCardPayload?: AgentPerformanceCardPayload | null | undefined;
 }
 
 type InspectorTab = 'logs' | 'assets' | 'details';
@@ -285,7 +289,9 @@ function renderNodeKindMetadata(
   return kind satisfies never;
 }
 
-export function NodeInspectorDrawer(props: NodeInspectorDrawerProps): ReactElement {
+export function NodeInspectorDrawer(
+  props: NodeInspectorDrawerProps,
+): ReactElement {
   const {
     node,
     runtime,
@@ -296,7 +302,11 @@ export function NodeInspectorDrawer(props: NodeInspectorDrawerProps): ReactEleme
     rosterAgents,
     invocation,
     pluginTraceEntries,
+    agentCard,
+    agentCardPayload,
   } = props;
+  const resolvedAgentCard = agentCard ?? agentCardPayload ?? null;
+  const isAgentNode = 'Agent' in node.kind || 'Harness' in node.kind;
   const [activeTab, setActiveTab] = useState<InspectorTab>('logs');
   const instanceId = useId();
   const tabRefs = useRef<Record<InspectorTab, HTMLButtonElement | null>>({
@@ -611,6 +621,13 @@ export function NodeInspectorDrawer(props: NodeInspectorDrawerProps): ReactEleme
       testId="node-inspector-drawer"
     >
       <div className="space-y-4">
+        {isAgentNode && resolvedAgentCard !== null ? (
+          <AgentPerformanceCardPreview
+            card={resolvedAgentCard}
+            compact
+            testId="inspector-agent-card-preview"
+          />
+        ) : null}
         <div
           role="tablist"
           aria-label="Node inspector sections"
