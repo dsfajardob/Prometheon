@@ -7,11 +7,12 @@ use std::{
 
 use async_trait::async_trait;
 use flow_contracts::{
-    AgentId, AssetHandle, AssetKind, AssetStore, Blake3Hash, BreakReason, ContractError,
-    ContractResult, EventStore, FlowGraph, FlowId, FlowSummary, FlowValue, NewEvent,
-    NodeExecutionSnapshot, NodeId, NodeKind, NodeRunStatus, OutputCheckResult, PortId, QuotaStatus,
-    RunDetailsResponse, RunEvent, RunId, RunResultBranch, RunStatus, RunSummary, TokenUsage,
-    TrialRunSummary, TrialRunView,
+    AgentId, AssetHandle, AssetKind, AssetStore, Blake3Hash, BreakReason, CommitAuthorMode,
+    ComposedSystemPrompt, ContractError, ContractResult, DeliveryPolicy, EventStore, FlowGraph,
+    FlowId, FlowSummary, FlowValue, NewEvent, NodeExecutionSnapshot, NodeId, NodeKind,
+    NodeRunStatus, OutputCheckResult, PortId, ProjectId, QuotaStatus, RunDetailsResponse, RunEvent,
+    RunId, RunResultBranch, RunStatus, RunSummary, Session, SessionId, TimelineSpanKind,
+    TokenUsage, TrialRunSummary, TrialRunView, generate_prefixed_ulid,
 };
 use flow_git_cas::{FsAssetStore, init_worktree_leases_schema};
 use sqlx::{
@@ -40,10 +41,12 @@ const MIGRATION_EPC003_PROJECT_SETTINGS: &str =
 const MIGRATION_EPC003_FOLDER_LINKS: &str = include_str!("../migrations/epc003_folder_links.sql");
 const MIGRATION_EPC003_SPEC_DOCUMENTS: &str =
     include_str!("../migrations/epc003_spec_documents.sql");
+const MIGRATION_EPC003_NODE_COMPOSED_PROMPT: &str =
+    include_str!("../migrations/epc003_node_composed_prompt.sql");
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 8;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 9;
 
 /// Returns the current wall-clock timestamp in Unix epoch milliseconds.
 #[must_use]
@@ -498,6 +501,32 @@ impl WorkspaceDb {
         Ok(())
     }
 
+    /// Persists pre-composed per-node system prompts onto initialized `node_runs` rows.
+    pub async fn set_run_composed_prompts(
+        &self,
+        run_id: &RunId,
+        composed_prompts: &BTreeMap<NodeId, ComposedSystemPrompt>,
+    ) -> Result<(), DaemonError> {
+        if composed_prompts.is_empty() {
+            return Ok(());
+        }
+        let mut tx = self.pool.begin().await?;
+        for (node_id, prompt) in composed_prompts {
+            let json = serde_json::to_string(prompt)?;
+            sqlx::query(
+                "UPDATE node_runs SET composed_prompt_json = ?1
+                 WHERE run_id = ?2 AND node_id = ?3 AND iteration = 0",
+            )
+            .bind(&json)
+            .bind(run_id.as_str())
+            .bind(node_id.as_str())
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// Updates a run's non-terminal lifecycle status (e.g., `Queued -> Running`).
     pub async fn update_run_status(
         &self,
@@ -582,12 +611,18 @@ impl WorkspaceDb {
             Some(asset) => Some(serde_json::to_string(asset)?),
             None => None,
         };
+        let composed_prompt_json = snapshot
+            .composed_prompt
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
 
         sqlx::query(
             "INSERT INTO node_runs (
                 run_id, node_id, status, iteration, input_tokens, output_tokens,
-                quota_json, break_reason_json, outputs_json, log_asset_json, error
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                quota_json, break_reason_json, outputs_json, log_asset_json, error,
+                composed_prompt_json
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
              ON CONFLICT(run_id, node_id, iteration) DO UPDATE SET
                 status = excluded.status,
                 input_tokens = excluded.input_tokens,
@@ -596,7 +631,8 @@ impl WorkspaceDb {
                 break_reason_json = excluded.break_reason_json,
                 outputs_json = excluded.outputs_json,
                 log_asset_json = excluded.log_asset_json,
-                error = excluded.error",
+                error = excluded.error,
+                composed_prompt_json = COALESCE(excluded.composed_prompt_json, node_runs.composed_prompt_json)",
         )
         .bind(run_id.as_str())
         .bind(snapshot.node_id.as_str())
@@ -609,6 +645,7 @@ impl WorkspaceDb {
         .bind(&outputs_json)
         .bind(log_asset_json.as_deref())
         .bind(snapshot.error.as_deref())
+        .bind(composed_prompt_json.as_deref())
         .execute(&self.pool)
         .await?;
 
@@ -646,7 +683,8 @@ impl WorkspaceDb {
 
         let node_rows = sqlx::query(
             "SELECT nr.node_id, nr.status, nr.iteration, totals.input_tokens, totals.output_tokens,
-                    nr.quota_json, nr.break_reason_json, nr.outputs_json, nr.log_asset_json, nr.error
+                    nr.quota_json, nr.break_reason_json, nr.outputs_json, nr.log_asset_json,
+                    nr.error, nr.composed_prompt_json
              FROM node_runs nr
              JOIN (
                  SELECT node_id, MAX(iteration) AS max_iter,
@@ -854,6 +892,70 @@ impl WorkspaceDb {
         Ok(())
     }
 
+    /// Records a [`TimelineSpanKind::InstructionUpdated`] row in `session_timeline_spans` for
+    /// every active (`Running`, `NeedsYou`, `Paused`) session of `project_id` in this workspace,
+    /// returning metadata needed to append durable workspace events.
+    pub async fn record_instruction_updated_for_active_sessions(
+        &self,
+        project_id: &ProjectId,
+        ts_utc_ms: i64,
+    ) -> Result<Vec<(SessionId, Option<RunId>, DeliveryPolicy, CommitAuthorMode)>, DaemonError>
+    {
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT id, session_json
+             FROM sessions
+             WHERE status IN ('Running', 'NeedsYou', 'Paused')
+             ORDER BY updated_at_utc_ms DESC, id ASC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut matched = Vec::new();
+        let mut tx = self.pool.begin().await?;
+        for (row_id, raw_json) in rows {
+            let session: Session = serde_json::from_str(&raw_json)?;
+            if session
+                .project_id
+                .as_ref()
+                .is_some_and(|pid| pid != project_id)
+            {
+                continue;
+            }
+            let session_id = if session.id.as_str().is_empty() {
+                SessionId::new(row_id)
+            } else {
+                session.id.clone()
+            };
+            sqlx::query(
+                "INSERT INTO session_timeline_spans (
+                    id, session_id, agent_name, turn_id, card_code, kind, label,
+                    start_utc_ms, end_utc_ms
+                 ) VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, ?7, ?8)",
+            )
+            .bind(generate_prefixed_ulid("spn"))
+            .bind(session_id.as_str())
+            .bind("Project")
+            .bind(session.active_turn_id.as_ref().map(|t| t.as_str()))
+            .bind(timeline_span_kind_to_str(
+                TimelineSpanKind::InstructionUpdated,
+            ))
+            .bind("Project core instruction updated")
+            .bind(ts_utc_ms)
+            .bind(ts_utc_ms)
+            .execute(&mut *tx)
+            .await?;
+
+            matched.push((
+                session_id,
+                session.linked_run_id,
+                session.delivery_policy,
+                session.commit_author_mode,
+            ));
+        }
+        tx.commit().await?;
+        Ok(matched)
+    }
+
     /// Retrieves persisted metadata for a CAS asset hash, if recorded in the `assets` table.
     pub async fn get_asset_metadata(
         &self,
@@ -974,6 +1076,7 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     apply_additive_migration(pool, MIGRATION_EPC003_PROJECT_SETTINGS).await?;
     apply_additive_migration(pool, MIGRATION_EPC003_FOLDER_LINKS).await?;
     apply_additive_migration(pool, MIGRATION_EPC003_SPEC_DOCUMENTS).await?;
+    apply_additive_migration(pool, MIGRATION_EPC003_NODE_COMPOSED_PROMPT).await?;
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {WORKSPACE_SCHEMA_VERSION}"
@@ -1139,6 +1242,19 @@ fn row_to_run_summary(row: &SqliteRow) -> Result<RunSummary, DaemonError> {
     })
 }
 
+fn timeline_span_kind_to_str(kind: TimelineSpanKind) -> &'static str {
+    match kind {
+        TimelineSpanKind::Work => "Work",
+        TimelineSpanKind::QuestionAnswer => "QuestionAnswer",
+        TimelineSpanKind::Retry => "Retry",
+        TimelineSpanKind::FallbackModel => "FallbackModel",
+        TimelineSpanKind::Stuck => "Stuck",
+        TimelineSpanKind::CodeNode => "CodeNode",
+        TimelineSpanKind::GateWait => "GateWait",
+        TimelineSpanKind::InstructionUpdated => "InstructionUpdated",
+    }
+}
+
 fn row_to_node_snapshot(row: &SqliteRow) -> Result<NodeExecutionSnapshot, DaemonError> {
     let node_id: String = row.try_get("node_id")?;
     let status_raw: String = row.try_get("status")?;
@@ -1150,6 +1266,7 @@ fn row_to_node_snapshot(row: &SqliteRow) -> Result<NodeExecutionSnapshot, Daemon
     let outputs_json: String = row.try_get("outputs_json")?;
     let log_asset_json: Option<String> = row.try_get("log_asset_json")?;
     let error: Option<String> = row.try_get("error")?;
+    let composed_prompt_json: Option<String> = row.try_get("composed_prompt_json")?;
 
     let quota_status: QuotaStatus = serde_json::from_str(&quota_json)?;
     let break_reason: Option<BreakReason> = match break_reason_json {
@@ -1158,6 +1275,10 @@ fn row_to_node_snapshot(row: &SqliteRow) -> Result<NodeExecutionSnapshot, Daemon
     };
     let outputs: BTreeMap<PortId, FlowValue> = serde_json::from_str(&outputs_json)?;
     let log_asset: Option<AssetHandle> = match log_asset_json {
+        Some(raw) => Some(serde_json::from_str(&raw)?),
+        None => None,
+    };
+    let composed_prompt: Option<ComposedSystemPrompt> = match composed_prompt_json {
         Some(raw) => Some(serde_json::from_str(&raw)?),
         None => None,
     };
@@ -1175,7 +1296,7 @@ fn row_to_node_snapshot(row: &SqliteRow) -> Result<NodeExecutionSnapshot, Daemon
         outputs,
         log_asset,
         error,
-        composed_prompt: None,
+        composed_prompt,
     })
 }
 

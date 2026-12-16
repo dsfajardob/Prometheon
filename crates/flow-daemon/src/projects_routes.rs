@@ -19,16 +19,16 @@ use axum::{
     routing::{get, post, put},
 };
 use flow_contracts::{
-    AgentId, AgentProfile, AgentRuntimeConfig, AgentUiMetadata, CopySpecToProjectRequest,
+    Actor, AgentId, AgentProfile, AgentRuntimeConfig, AgentUiMetadata, CopySpecToProjectRequest,
     CopySpecToProjectResponse, CreateAgentProfileRequest, CreateProjectRequest,
-    CreateProjectSpecRequest, DEFAULT_CORE_INSTRUCTION, FieldValidationError, FlowConfigFile,
-    FlowTemplate, FlowTemplateId, FolderAccessMode, FolderPreflightReport,
-    ImportProjectSpecRequest, LinkedFolder, LinkedFolderInput, Project, ProjectFlowBinding,
-    ProjectFlowView, ProjectId, ProjectSettings, ProjectSettingsFile, ProjectSpecDetail,
-    ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion, RunProjectFlowRequest, SpecDocument,
-    SpecId, SpecProgressReport, SpecVersionDiff, StartRunResponse, UpdateAgentProfileRequest,
-    UpdateFlowBindingRequest, UpdateProjectRequest, UpdateProjectSpecRequest,
-    generate_linked_folder_id, generate_spec_version_id, now_utc_ms,
+    CreateProjectSpecRequest, DEFAULT_CORE_INSTRUCTION, EventStore, FieldValidationError,
+    FlowConfigFile, FlowSettings, FlowTemplate, FlowTemplateId, FolderAccessMode,
+    FolderPreflightReport, ImportProjectSpecRequest, LinkedFolder, LinkedFolderInput, NewEvent,
+    Project, ProjectFlowBinding, ProjectFlowView, ProjectId, ProjectSettings, ProjectSettingsFile,
+    ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion,
+    RunProjectFlowRequest, SessionEvent, SpecDocument, SpecId, SpecProgressReport, SpecVersionDiff,
+    StartRunResponse, UpdateAgentProfileRequest, UpdateFlowBindingRequest, UpdateProjectRequest,
+    UpdateProjectSpecRequest, generate_linked_folder_id, generate_spec_version_id, now_utc_ms,
 };
 use flow_engine::{
     DEFAULT_SPEC_DOC_PATH, compute_spec_progress, compute_spec_version_diff, evaluate_flow_binding,
@@ -557,6 +557,8 @@ async fn update_project(
         });
 
     let mut project = build_project_from_parts(entry.clone(), existing_record, true);
+    let previous_core_instruction = project.core_instruction.clone();
+    let core_instruction_sent = req.core_instruction.is_some();
     let mut errors = Vec::new();
 
     if let Some(raw_name) = req.name {
@@ -699,6 +701,31 @@ async fn update_project(
     store.db().upsert_workspace_project(&record).await?;
     if settings_updated && let Some(ref settings) = record.settings {
         sync_settings_file_project_settings(&store.paths().settings_file, settings).await?;
+    }
+    if core_instruction_sent && record.core_instruction != previous_core_instruction {
+        let active_sessions = store
+            .db()
+            .record_instruction_updated_for_active_sessions(&updated_entry.id, now)
+            .await?;
+        for (session_id, linked_run_id, delivery_policy, commit_author_mode) in active_sessions {
+            store
+                .db()
+                .event_store()
+                .append(NewEvent::session(
+                    session_id,
+                    linked_run_id,
+                    SessionEvent::SettingsChanged {
+                        settings: FlowSettings {
+                            delivery_policy: Some(delivery_policy),
+                            commit_author_mode: Some(commit_author_mode),
+                            ..FlowSettings::default()
+                        },
+                        by: Actor::User,
+                    },
+                ))
+                .await
+                .map_err(|err| DaemonError::Database(err.to_string()))?;
+        }
     }
 
     Ok(Json(build_project_from_parts(updated_entry, record, true)))
