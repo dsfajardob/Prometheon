@@ -15,22 +15,14 @@ Updated 2026-12-15 22:00 (clock time; two earlier notes of this evening carried 
 - **EPC-001 Workers: in progress**: feature WORKER done (7 tasks: WORKER-01 to 07); 31 rows left in 6 features. Re-checked against its sources (`.worktrees/_orchestration/recheck/EPC-001.md`: 17 source items no row covers, to assign or discard as each feature starts). Rulings in its §5.1 row.
 - Then (plan §7.2): EPC-002 003 005 004 009 007 008 012 011 013 006 018 016 015 010 014 017 019 020 021 022.
 
-## Working rules learned today (also in RULES.md)
-- Contract first, by me: types and module wiring committed on the epic, exact signatures in the brief. New routes go into a new module with `<name>_router()`; new UI into new small files; targeted edits in files over 800 lines only when the brief names the function.
-- UI rows with more than two screens are split into two tasks before dispatch (WORKER-03 came back at 1,120 lines).
-- Fix rounds always `dispatch.sh <task> --fresh --note …`; a must-fix under 25 lines I apply myself.
-- Flash tier = `gemini-4-neon:low` (the installed `agy` has no `gemini-3-flash`).
-- Package graph, exactly: `domain` and `ui` depend only on `contracts`; `nodes` and `inspectors` on `contracts` and `ui`; only `canvas` on all. Shared pure rules live in `packages/contracts/src/`. The brief template said otherwise until `2ea479a`.
-
 ## Quota ledger (Antigravity, Gemini models)
 | When | Weekly / 5 h left | Note |
 |---|---|---|
-| 12-15 15:49 | 24-25% / 73% | Session start; today's cap `AGY_MAX_DAILY_WEEKLY_BURN_PCT=4`; reset 12-20 01:32Z; the 15% floor leaves 9 points. |
 | 12-15 20:05 | 24% / 96% | After 7 `neon:high` tasks (144 k to 434 k tokens, one round each), 3 fix rounds (2 fresh at 108 k and 144 k, 1 resumed at 1.27 M), 8 `neon:low` runs: at most 1 point in all. |
 | 12-15 21:59 | 22% / 89% | Evening session, one hour: 25% at 21:01. Four `neon:high` runs (150 k to 355 k tokens), one fresh fix round (304 k, hit its 900 s limit after committing), and one Carbon run of 37 minutes: 3 points. `QUOTA_PAUSED` on the daily cap of 3. |
 
 - **Measured:** a `neon:high` task costs about 0.1 to 0.3 weekly points (E00 baseline 1.25); a resumed fix round cost 12 times a fresh one; one Carbon run cost about 1.5 to 2 points.
-- **Projection:** 527 tasks plus about 60 splits, cleanups and explorations and about 150 fix rounds, at 0.1 to 0.25 points: 60 to 150 points, one to two weekly windows. The Claude side (orchestration, 70 k to 90 k Opus tokens per review) is the tighter limit. **Decision: scale** in the order of plan §7.2, within the caps.
+- **Projection:** about 520 tasks left. At 0.2 points each plus fix rounds, roughly 150 weekly points if Carbon rows are split into `neon:high` tasks: two weekly windows of 85 usable points. The Claude side (orchestration and one Opus pass per reviewed task) is the other limit.
 
 ## Overrides used
 - `[size-ok]` for WORKER-04: a move-only split of 2,700 lines (written here before the dispatch).
