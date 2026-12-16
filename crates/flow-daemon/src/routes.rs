@@ -38,6 +38,7 @@ use crate::{
     agent_configs::harness_templates_router,
     avatar::avatar_router,
     db::DaemonDb,
+    definition_history::history_router,
     error::DaemonError,
     event_store::{WorkspaceEventStore, event_matches_filter},
     flow_configs::{
@@ -537,6 +538,7 @@ pub fn build_router(
         .merge(settings_router())
         .merge(avatar_router())
         .merge(trial_router())
+        .merge(history_router())
         .fallback(api_not_found)
         .with_state(state);
 

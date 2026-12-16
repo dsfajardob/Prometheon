@@ -18,6 +18,7 @@ pub mod settings;
 pub mod tools;
 pub mod traits;
 pub mod trials;
+pub mod versions;
 pub mod workspace;
 
 use serde::{Deserialize, Serialize};
@@ -87,6 +88,10 @@ pub use traits::{
     WorktreeMergeOutcome,
 };
 pub use trials::{StartTrialRunRequest, TrialRunSummary, TrialRunView};
+pub use versions::{
+    ConcurrencyConflictPayload, EntityVersionDetail, EntityVersionSummary, MAX_KEPT_VERSIONS,
+    RecentlyDeletedItem, VersionDiffEntry, VersionDiffResponse, VersionedEntityKind,
+};
 pub use workspace::{
     WORKSPACE_DIR_NAME, WORKSPACE_GIT_EXCLUDE_LINE, WorkspacePaths, is_safe_relative_path,
 };
