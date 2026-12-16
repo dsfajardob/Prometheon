@@ -2169,6 +2169,8 @@ function getMiniMapNodeColor(node: Node): string {
       return 'var(--edge-internal)';
     case 'LoopController':
       return 'color-mix(in oklab, var(--muted-foreground) 18%, transparent)';
+    case 'Router':
+      return 'var(--status-accent)';
     default:
       return kindTag satisfies never;
   }

@@ -24,37 +24,38 @@ use crate::{
     ExecutionContext, FieldProvenance, FieldValidationError, FindingSeverity, FlowAgentBindingDef,
     FlowConfigFile, FlowConfigFileDocument, FlowConnectionDef, FlowEdge, FlowEndpointNodeDef,
     FlowGateRole, FlowGraph, FlowGraphUiMeta, FlowId, FlowInputBindingDef, FlowInputMediaKind,
-    FlowLoopBindingDef, FlowNode, FlowNodeUiMeta, FlowRoleSlot, FlowRoundDef, FlowSettings,
-    FlowSlotEdge, FlowSlotLoopBack, FlowSummary, FlowTemplate, FlowTemplateId, FlowTurnDef,
-    FlowValue, FolderAccessMode, FsDirectoryEntry, FsShortcut, GateDecision, GateId, GateKind,
-    GitIdentity, GitSnapshot, HarnessCapabilities, HarnessCommandDef, HarnessCommandLine,
-    HarnessCommandOutput, HarnessCommandReport, HarnessCommandSpec, HarnessDefinitionFile,
-    HarnessDescriptor, HarnessDetection, HarnessId, HarnessModelDef, HarnessOverview,
-    HarnessReportSection, HarnessStreamEvent, InvocationBudgets, InvocationPreview,
-    InvocationPreviewRequest, LimitKind, LinkedFolder, LinkedFolderInput, LogStream, LoginState,
-    LoopPolicy, McpServerSpec, MergeCardRequest, MergeOutcome, ModelPrice, NodeExecutionSnapshot,
-    NodeId, NodeKind, NodePosition, NodeRunStatus, OutputCheckContext, OutputCheckResult,
-    OutputContract, OutputEvidence, OutputFinding, OutputKind, OverrideLayer, PauseReason,
-    PlanQuotaWindow, PortDataType, PortDirection, PortId, PortSpec, PredictDisabledEffectsRequest,
-    Project, ProjectAgentOverride, ProjectAgentOverrideRow, ProjectAgentOverrideUpdate,
-    ProjectAgentOverridesResponse, ProjectFlowBinding, ProjectFlowView, ProjectId,
-    ProjectSettingsFile, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary,
+    FlowLoopBindingDef, FlowNode, FlowNodeTurnTask, FlowNodeUiMeta, FlowOverviewResponse,
+    FlowOverviewTurnSummary, FlowRoleSlot, FlowRoundDef, FlowRouterBindingDef, FlowSettings,
+    FlowSlotEdge, FlowSlotLoopBack, FlowSummary, FlowTalkLineDef, FlowTemplate, FlowTemplateId,
+    FlowTurnDef, FlowValue, FolderAccessMode, FsDirectoryEntry, FsShortcut, GateDecision, GateId,
+    GateKind, GitIdentity, GitSnapshot, HandoffMode, HarnessCapabilities, HarnessCommandDef,
+    HarnessCommandLine, HarnessCommandOutput, HarnessCommandReport, HarnessCommandSpec,
+    HarnessDefinitionFile, HarnessDescriptor, HarnessDetection, HarnessId, HarnessModelDef,
+    HarnessOverview, HarnessReportSection, HarnessStreamEvent, InvocationBudgets,
+    InvocationPreview, InvocationPreviewRequest, LimitKind, LinkedFolder, LinkedFolderInput,
+    LogStream, LoginState, LoopPolicy, McpServerSpec, MergeCardRequest, MergeOutcome, ModelPrice,
+    NodeExecutionSnapshot, NodeId, NodeKind, NodePosition, NodeRunStatus, OutputCheckContext,
+    OutputCheckResult, OutputContract, OutputEvidence, OutputFinding, OutputKind, OverrideLayer,
+    PauseReason, PlanQuotaWindow, PortDataType, PortDirection, PortId, PortSpec,
+    PredictDisabledEffectsRequest, Project, ProjectAgentOverride, ProjectAgentOverrideRow,
+    ProjectAgentOverrideUpdate, ProjectAgentOverridesResponse, ProjectFlowBinding, ProjectFlowView,
+    ProjectId, ProjectSettingsFile, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary,
     ProjectSpecVersion, PromptPartOrigin, QuestionId, QuestionTarget, QuotaStatus,
     RecentlyDeletedItem, ReportFact, ReportMeter, ReportTone, ResolvedAgent, ResolvedAgentSettings,
-    RunDetailsResponse, RunEvent, RunHarnessCommandRequest, RunId, RunProjectFlowRequest,
-    RunResultBranch, RunStatus, RunSummary, SampledMetric, ScratchFile, Session,
-    SessionAssetRecord, SessionBranch, SessionCard, SessionCommand, SessionEvent, SessionId,
-    SessionStatus, SessionTemplateConfigFile, SessionTemplateDocument, SessionTemplateTurnDef,
-    SessionTimelineSpan, SessionTurn, SettingOrigins, SlotReadiness, SpecId, StartRunRequest,
-    StartRunResponse, StartTrialRunRequest, StepGateDef, StepId, StoredEvent, StreamSource,
-    StructuredCardDraft, SyncTurnCardsRequest, TakeBackOutcome, TightestPlanHealth,
-    TimelineSpanKind, TokenUsage, ToolCaller, ToolEndpoint, ToolPermissions, TrialRunSummary,
-    TrialRunView, TurnActivityItem, TurnAgentExecution, TurnConversationItem, TurnId,
-    TurnOutputRecord, TurnOutputRequirement, TurnOutputSpec, TurnStatus, UpdateAgentProfileRequest,
-    UpdateFlowBindingRequest, UpdateProjectRequest, UpdateProjectSpecRequest,
-    UpdateSessionCardRequest, UpdateSessionRequest, UpdateSessionTurnRequest,
-    UpsertProjectAgentOverridesRequest, UsageScope, ValidationError, VersionDiffEntry,
-    VersionDiffResponse, VersionedEntityKind, WorkspacePaths,
+    RouterBranchRule, RunDetailsResponse, RunEvent, RunHarnessCommandRequest, RunId,
+    RunProjectFlowRequest, RunResultBranch, RunStatus, RunSummary, SampledMetric, ScratchFile,
+    Session, SessionAssetRecord, SessionBranch, SessionCard, SessionCommand, SessionEvent,
+    SessionId, SessionStatus, SessionTemplateConfigFile, SessionTemplateDocument,
+    SessionTemplateTurnDef, SessionTimelineSpan, SessionTurn, SettingOrigins, SlotReadiness,
+    SpecId, StartRunRequest, StartRunResponse, StartTrialRunRequest, StepGateDef, StepId,
+    StoredEvent, StreamSource, StructuredCardDraft, SyncTurnCardsRequest, TakeBackOutcome,
+    TalkDirection, TightestPlanHealth, TimelineSpanKind, TokenUsage, ToolCaller, ToolEndpoint,
+    ToolPermissions, TrialRunSummary, TrialRunView, TurnActivityItem, TurnAgentExecution,
+    TurnConversationItem, TurnId, TurnOutputRecord, TurnOutputRequirement, TurnOutputSpec,
+    TurnStatus, UpdateAgentProfileRequest, UpdateFlowBindingRequest, UpdateProjectRequest,
+    UpdateProjectSpecRequest, UpdateSessionCardRequest, UpdateSessionRequest,
+    UpdateSessionTurnRequest, UpsertProjectAgentOverridesRequest, UsageScope, ValidationError,
+    VersionDiffEntry, VersionDiffResponse, VersionedEntityKind, WorkspacePaths,
 };
 
 use crate::AppSettings;
@@ -216,6 +217,14 @@ pub fn collect_types() -> Types {
         .register::<HarnessDefinitionFile>()
         .register::<StepGateDef>()
         .register::<FlowSettings>()
+        .register::<HandoffMode>()
+        .register::<TalkDirection>()
+        .register::<RouterBranchRule>()
+        .register::<FlowRouterBindingDef>()
+        .register::<FlowNodeTurnTask>()
+        .register::<FlowTalkLineDef>()
+        .register::<FlowOverviewTurnSummary>()
+        .register::<FlowOverviewResponse>()
         .register::<OverrideLayer>()
         .register::<ContextMode>()
         .register::<AgentOverride>()

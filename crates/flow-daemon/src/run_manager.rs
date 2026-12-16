@@ -643,6 +643,7 @@ impl Drop for DoneGuard {
 
 /// Unified input accepted by [`RunManager::start_run`] across both `POST /api/flows/{id}/runs`
 /// and `POST /api/projects/{id}/flows/{flow}/runs`.
+#[allow(clippy::large_enum_variant)]
 pub enum RunLaunch {
     Graph {
         flow: FlowGraph,

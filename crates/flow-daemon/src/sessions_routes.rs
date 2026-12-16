@@ -1051,7 +1051,8 @@ async fn turn_declares_cards_contract(
                 NodeKind::Start {}
                 | NodeKind::End {}
                 | NodeKind::Input { .. }
-                | NodeKind::LoopController { .. } => continue,
+                | NodeKind::LoopController { .. }
+                | NodeKind::Router { .. } => continue,
             };
             let node_agent = node_agent_id.and_then(|id| agents_by_id.get(id.as_str()).copied());
             let node_has_cards = node_agent
@@ -1415,7 +1416,8 @@ fn compute_session_template_has_cards_contract(
                 NodeKind::Start {}
                 | NodeKind::End {}
                 | NodeKind::Input { .. }
-                | NodeKind::LoopController { .. } => None,
+                | NodeKind::LoopController { .. }
+                | NodeKind::Router { .. } => None,
             };
             node_agent_id
                 .and_then(|id| agents_by_id.get(id.as_str()))

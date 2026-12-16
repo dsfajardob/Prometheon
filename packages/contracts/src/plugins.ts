@@ -34,7 +34,8 @@ export type NodeKindTag =
   | 'End'
   | 'Input'
   | 'Agent'
-  | 'LoopController';
+  | 'LoopController'
+  | 'Router';
 
 export interface PortSchema extends PortSpec {
   readonly description?: string;
@@ -262,6 +263,8 @@ export const CANONICAL_PORTS = {
   LOOP_CONTINUE: 'continue',
   LOOP_EXIT: 'exit',
   LOOP_BREAK_REASON: 'break_reason',
+  ROUTER_IN: 'in',
+  ROUTER_OUT: 'out',
 } as const;
 
 export function getNodeKindTag(kind: NodeKind): NodeKindTag {
@@ -279,6 +282,9 @@ export function getNodeKindTag(kind: NodeKind): NodeKindTag {
   }
   if ('LoopController' in kind) {
     return 'LoopController';
+  }
+  if ('Router' in kind) {
+    return 'Router';
   }
   return kind satisfies never;
 }
@@ -474,6 +480,39 @@ export function createDefaultPortsForKind(kind: NodeKind): {
       ],
     };
   }
+  if ('Router' in kind) {
+    const routes = kind.Router.routes ?? [];
+    const outputs: PortSpec[] =
+      routes.length === 0
+        ? [
+            {
+              id: CANONICAL_PORTS.ROUTER_OUT,
+              label: 'Out',
+              data_type: 'Any',
+              required: false,
+              is_loop_feedback: false,
+            },
+          ]
+        : routes.map((rule) => ({
+            id: rule.target_port ?? rule.id,
+            label: rule.label ?? (rule.is_default ? 'Default' : rule.id),
+            data_type: 'Any',
+            required: false,
+            is_loop_feedback: false,
+          }));
+    return {
+      inputs: [
+        {
+          id: CANONICAL_PORTS.ROUTER_IN,
+          label: 'In',
+          data_type: 'Any',
+          required: true,
+          is_loop_feedback: false,
+        },
+      ],
+      outputs,
+    };
+  }
   return kind satisfies never;
 }
 
@@ -487,6 +526,7 @@ export function createPluginRegistry(
   let inputPlugin: NodePlugin | undefined;
   let agentPlugin: NodePlugin | undefined;
   let loopPlugin: NodePlugin | undefined;
+  let routerPlugin: NodePlugin | undefined;
 
   for (const plugin of nodePlugins) {
     switch (plugin.kind) {
@@ -505,6 +545,9 @@ export function createPluginRegistry(
       case 'LoopController':
         loopPlugin = plugin;
         break;
+      case 'Router':
+        routerPlugin = plugin;
+        break;
       default: {
         const exhaustive: never = plugin.kind;
         throw new Error(`Unknown node plugin kind: ${String(exhaustive)}`);
@@ -512,9 +555,16 @@ export function createPluginRegistry(
     }
   }
 
-  if (!startPlugin || !endPlugin || !inputPlugin || !agentPlugin || !loopPlugin) {
+  if (
+    !startPlugin ||
+    !endPlugin ||
+    !inputPlugin ||
+    !agentPlugin ||
+    !loopPlugin ||
+    !routerPlugin
+  ) {
     throw new Error(
-      'PluginRegistry requires Start, End, Input, Agent, and LoopController plugins.',
+      'PluginRegistry requires Start, End, Input, Agent, LoopController, and Router plugins.',
     );
   }
 
@@ -524,6 +574,7 @@ export function createPluginRegistry(
     Input: inputPlugin,
     Agent: agentPlugin,
     LoopController: loopPlugin,
+    Router: routerPlugin,
   };
 
   const harnessScreens = extensions.harnessScreens ?? [];

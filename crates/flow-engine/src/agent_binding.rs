@@ -361,7 +361,8 @@ pub fn bind_agent_nodes(
             NodeKind::Start {}
             | NodeKind::End {}
             | NodeKind::Input { .. }
-            | NodeKind::LoopController { .. } => {
+            | NodeKind::LoopController { .. }
+            | NodeKind::Router { .. } => {
                 bound_nodes.push(node.clone());
             }
         }
@@ -436,7 +437,8 @@ pub fn authored_graph(mut graph: FlowGraph) -> FlowGraph {
             NodeKind::Start {}
             | NodeKind::End {}
             | NodeKind::Input { .. }
-            | NodeKind::LoopController { .. } => {}
+            | NodeKind::LoopController { .. }
+            | NodeKind::Router { .. } => {}
         }
     }
     graph
@@ -830,6 +832,10 @@ mod tests {
             target_port: PortId::from("prompt"),
             kind: EdgeKind::Forward,
             interaction: None,
+            when: None,
+            is_default: None,
+            fan_out: None,
+            handoff_mode: None,
         };
         let start_edge = mk_edge("e_start_pm", "node-start", ports::START_OUT);
         let input_edge = mk_edge("e_text_pm", "input-text", "out");
@@ -1035,7 +1041,8 @@ mod tests {
             | NodeKind::End {}
             | NodeKind::Input { .. }
             | NodeKind::Agent { .. }
-            | NodeKind::LoopController { .. } => panic!("expected bound Harness kind"),
+            | NodeKind::LoopController { .. }
+            | NodeKind::Router { .. } => panic!("expected bound Harness kind"),
         }
 
         // Passing a raw Harness node into bind_agent_nodes fails with RawCommandNode.
@@ -1108,6 +1115,7 @@ mod tests {
                     max_run_tokens: None,
                     break_on_quota_warning: true,
                     until_data: Vec::new(),
+                    exit_when: None,
                 },
             };
             let (inputs, outputs) = default_ports_for_kind(&kind);
@@ -1176,6 +1184,10 @@ mod tests {
                     target_port: PortId::from("feedback"),
                     kind: EdgeKind::Forward,
                     interaction: None,
+                    when: None,
+                    is_default: None,
+                    fan_out: None,
+                    handoff_mode: None,
                 },
                 FlowEdge {
                     id: "e_after_loop".to_owned(),
@@ -1185,6 +1197,10 @@ mod tests {
                     target_port: PortId::from("feedback"),
                     kind: EdgeKind::Forward,
                     interaction: None,
+                    when: None,
+                    is_default: None,
+                    fan_out: None,
+                    handoff_mode: None,
                 },
             ],
             ui_meta: None,

@@ -134,7 +134,8 @@ pub fn validate_flow(graph: &FlowGraph) -> Result<(), Vec<ValidationError>> {
                         | NodeKind::End {}
                         | NodeKind::Input { .. }
                         | NodeKind::Agent { .. }
-                        | NodeKind::Harness { .. } => false,
+                        | NodeKind::Harness { .. }
+                        | NodeKind::Router { .. } => false,
                     };
                     let invalid_feedback_port =
                         target_port.is_some_and(|port| !port.is_loop_feedback);
@@ -203,7 +204,8 @@ pub fn validate_authored_flow(graph: &FlowGraph) -> Result<(), Vec<ValidationErr
             NodeKind::Start {}
             | NodeKind::End {}
             | NodeKind::Input { .. }
-            | NodeKind::LoopController { .. } => {}
+            | NodeKind::LoopController { .. }
+            | NodeKind::Router { .. } => {}
         }
     }
 
@@ -272,6 +274,7 @@ mod tests {
                     max_run_tokens: None,
                     break_on_quota_warning: false,
                     until_data: Vec::new(),
+                    exit_when: None,
                 },
             },
         )
@@ -304,6 +307,10 @@ mod tests {
             target_port: PortId::from(dst_port),
             kind,
             interaction: None,
+            when: None,
+            is_default: None,
+            fan_out: None,
+            handoff_mode: None,
         }
     }
 

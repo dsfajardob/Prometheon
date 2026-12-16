@@ -9,7 +9,10 @@ use std::num::NonZeroU32;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use crate::{CommitAuthorMode, DeliveryPolicy, GateKind};
+use crate::{
+    CommitAuthorMode, DeliveryPolicy, FlowId, GateKind, NodeId, NodePosition, OutputKind, PortId,
+    StepId,
+};
 
 /// The decision a step waits for once its output is in.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -39,4 +42,114 @@ pub struct FlowSettings {
     pub delivery_policy: Option<DeliveryPolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit_author_mode: Option<CommitAuthorMode>,
+}
+
+/// Alias for `FlowSettings` in flow schema definitions.
+pub type FlowSettingsDef = FlowSettings;
+
+/// How context and workspace state are handed off across an edge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum HandoffMode {
+    Full,
+    Summary,
+    WorkspaceOnly,
+    DataOnly,
+}
+
+/// Whether a talk-line connection between two agents is one-way or two-way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum TalkDirection {
+    OneWay,
+    TwoWay,
+}
+
+/// A single branch rule evaluated by a `Router` node.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct RouterBranchRule {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<String>,
+    pub is_default: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_port: Option<PortId>,
+}
+
+/// Declarative binding for a `Router` node in a `FlowConfigFile`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct FlowRouterBindingDef {
+    pub node_id: NodeId,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<StepId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_loop_id: Option<NodeId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route_field: Option<String>,
+    #[serde(default)]
+    pub routes: Vec<RouterBranchRule>,
+    pub position: NodePosition,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+}
+
+/// Per-turn metadata for a shared node participating in multiple turns.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct FlowNodeTurnTask {
+    pub turn_id: StepId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_kind: Option<OutputKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<NodePosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_loop_id: Option<NodeId>,
+}
+
+/// Declarative talk-line connection between two nodes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct FlowTalkLineDef {
+    pub id: String,
+    pub from_node: NodeId,
+    pub to_node: NodeId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<TalkDirection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<StepId>,
+}
+
+/// Per-turn summary returned inside `FlowOverviewResponse`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct FlowOverviewTurnSummary {
+    pub turn_id: StepId,
+    pub title: String,
+    pub active_node_ids: Vec<NodeId>,
+    pub entry_node_ids: Vec<NodeId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_kind: Option<OutputKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate: Option<StepGateDef>,
+}
+
+/// High-level flow overview response summarizing turns, nodes, and talk lines.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct FlowOverviewResponse {
+    pub flow_id: FlowId,
+    pub name: String,
+    pub description: String,
+    pub turns: Vec<FlowOverviewTurnSummary>,
+    pub active_node_ids: Vec<NodeId>,
+    pub entry_node_ids: Vec<NodeId>,
+    pub input_node_ids: Vec<NodeId>,
+    pub loop_node_ids: Vec<NodeId>,
+    pub router_node_ids: Vec<NodeId>,
+    pub talk_lines: Vec<FlowTalkLineDef>,
 }

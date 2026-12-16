@@ -36,7 +36,11 @@ pub use delivery::{
     CardWorktree, DeliverRequest, DeliveryRecord, DiffFileStat, DiffFileStatus, DiffSummary,
     GitIdentity, MergeCardRequest, MergeOutcome, SessionBranch, TakeBackOutcome,
 };
-pub use flow_schema::{FlowSettings, StepGateDef};
+pub use flow_schema::{
+    FlowNodeTurnTask, FlowOverviewResponse, FlowOverviewTurnSummary, FlowRouterBindingDef,
+    FlowSettings, FlowSettingsDef, FlowTalkLineDef, HandoffMode, RouterBranchRule, StepGateDef,
+    TalkDirection,
+};
 pub use harness::{
     AgentInvocation, ConversationMode, EnvChanges, HarnessCapabilities, HarnessCommandLine,
     HarnessCommandOutput, HarnessCommandReport, HarnessDescriptor, HarnessDetection, HarnessId,
@@ -312,6 +316,8 @@ pub struct LoopPolicy {
     pub max_run_tokens: Option<u64>,
     pub break_on_quota_warning: bool,
     pub until_data: Vec<DataPredicate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_when: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -393,6 +399,12 @@ pub enum NodeKind {
     LoopController {
         policy: LoopPolicy,
     },
+    Router {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        route_field: Option<String>,
+        #[serde(default)]
+        routes: Vec<RouterBranchRule>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -462,6 +474,8 @@ pub struct FlowNodeUiMeta {
     pub override_patch: Option<AgentOverride>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_tasks: Option<Vec<FlowNodeTurnTask>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -485,6 +499,10 @@ pub struct FlowTurnDef {
     /// The app tools this step's agents may call. `None` means the engine's default set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_tools: Option<Vec<AgentToolName>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub optional: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parallel_fan_out: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -511,6 +529,12 @@ pub struct FlowGraphUiMeta {
     pub engine_class: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config_file_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub talk_lines: Option<Vec<FlowTalkLineDef>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prerequisites: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sort_index: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -559,6 +583,8 @@ pub struct FlowAgentBindingDef {
     pub override_patch: Option<AgentOverride>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_tasks: Option<Vec<FlowNodeTurnTask>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -583,6 +609,14 @@ pub struct FlowConnectionDef {
     pub to_port: PortId,
     pub kind: EdgeKind,
     pub interaction: EdgeInteraction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_default: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fan_out: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff_mode: Option<HandoffMode>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -603,7 +637,13 @@ pub struct FlowConfigFile {
     pub inputs: Vec<FlowInputBindingDef>,
     pub agents: Vec<FlowAgentBindingDef>,
     pub loops: Vec<FlowLoopBindingDef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routers: Option<Vec<FlowRouterBindingDef>>,
     pub connections: Vec<FlowConnectionDef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub talk_lines: Option<Vec<FlowTalkLineDef>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prerequisites: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<FlowSettings>,
     /// Position in lists. Files without it follow, ordered by id.
@@ -643,6 +683,14 @@ pub struct FlowEdge {
     pub kind: EdgeKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interaction: Option<EdgeInteraction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_default: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fan_out: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff_mode: Option<HandoffMode>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -665,6 +713,13 @@ pub struct FlowSummary {
     pub edge_count: u32,
     #[specta(type = specta_typescript::Number)]
     pub updated_at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_version_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub last_run_at_utc_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -909,6 +964,9 @@ pub mod ports {
     pub const LOOP_CONTINUE: &str = "continue";
     pub const LOOP_EXIT: &str = "exit";
     pub const LOOP_BREAK_REASON: &str = "break_reason";
+
+    pub const ROUTER_IN: &str = "in";
+    pub const ROUTER_OUT: &str = "out";
 }
 
 /// Constructs canonical default input/output port specifications for a given `NodeKind`.
@@ -1042,6 +1100,51 @@ pub fn default_ports_for_kind(kind: &NodeKind) -> (Vec<PortSpec>, Vec<PortSpec>)
                 },
             ],
         ),
+        NodeKind::Router { routes, .. } => {
+            let outputs = if routes.is_empty() {
+                vec![PortSpec {
+                    id: PortId::from(ports::ROUTER_OUT),
+                    label: "Out".to_owned(),
+                    data_type: PortDataType::Any,
+                    required: false,
+                    is_loop_feedback: false,
+                }]
+            } else {
+                routes
+                    .iter()
+                    .map(|rule| {
+                        let id = rule
+                            .target_port
+                            .clone()
+                            .unwrap_or_else(|| PortId::from(rule.id.as_str()));
+                        let label = rule.label.clone().unwrap_or_else(|| {
+                            if rule.is_default {
+                                "Default".to_owned()
+                            } else {
+                                rule.id.clone()
+                            }
+                        });
+                        PortSpec {
+                            id,
+                            label,
+                            data_type: PortDataType::Any,
+                            required: false,
+                            is_loop_feedback: false,
+                        }
+                    })
+                    .collect()
+            };
+            (
+                vec![PortSpec {
+                    id: PortId::from(ports::ROUTER_IN),
+                    label: "In".to_owned(),
+                    data_type: PortDataType::Any,
+                    required: true,
+                    is_loop_feedback: false,
+                }],
+                outputs,
+            )
+        }
     }
 }
 
@@ -1075,6 +1178,215 @@ mod tests {
             assert!(ts.contains("export type FlowGraph"));
             assert!(ts.contains("export type LoopPolicy"));
             assert!(ts.contains("export type RunEvent"));
+            assert!(ts.contains("export type HandoffMode"));
+            assert!(ts.contains("export type TalkDirection"));
+            assert!(ts.contains("export type RouterBranchRule"));
+            assert!(ts.contains("export type FlowRouterBindingDef"));
+            assert!(ts.contains("export type FlowNodeTurnTask"));
+            assert!(ts.contains("export type FlowTalkLineDef"));
+            assert!(ts.contains("export type FlowOverviewTurnSummary"));
+            assert!(ts.contains("export type FlowOverviewResponse"));
         }
+    }
+
+    #[test]
+    fn router_default_ports_cover_empty_and_rule_branches() {
+        let empty_router = NodeKind::Router {
+            route_field: None,
+            routes: Vec::new(),
+        };
+        let (in_ports, out_ports) = default_ports_for_kind(&empty_router);
+        assert_eq!(in_ports.len(), 1);
+        assert_eq!(in_ports[0].id.as_str(), ports::ROUTER_IN);
+        assert_eq!(in_ports[0].data_type, PortDataType::Any);
+        assert!(in_ports[0].required);
+        assert_eq!(out_ports.len(), 1);
+        assert_eq!(out_ports[0].id.as_str(), ports::ROUTER_OUT);
+        assert_eq!(out_ports[0].data_type, PortDataType::Any);
+
+        let branched_router = NodeKind::Router {
+            route_field: Some("verdict".to_owned()),
+            routes: vec![
+                RouterBranchRule {
+                    id: "approve".to_owned(),
+                    label: Some("Approved".to_owned()),
+                    when: Some("verdict == 'approved'".to_owned()),
+                    is_default: false,
+                    target_port: Some(PortId::from("port_approve")),
+                },
+                RouterBranchRule {
+                    id: "fallback".to_owned(),
+                    label: None,
+                    when: None,
+                    is_default: true,
+                    target_port: None,
+                },
+            ],
+        };
+        let (b_in, b_out) = default_ports_for_kind(&branched_router);
+        assert_eq!(b_in.len(), 1);
+        assert_eq!(b_out.len(), 2);
+        assert_eq!(b_out[0].id.as_str(), "port_approve");
+        assert_eq!(b_out[0].label, "Approved");
+        assert_eq!(b_out[1].id.as_str(), "fallback");
+        assert_eq!(b_out[1].label, "Default");
+    }
+
+    #[test]
+    fn legacy_flow_config_file_round_trips_json() -> Result<(), Box<dyn std::error::Error>> {
+        let raw = include_str!("../../../definitions/flows/tpl_software_factory.json");
+        let parsed: FlowConfigFile = serde_json::from_str(raw)?;
+        assert!(parsed.routers.is_none());
+        assert!(parsed.talk_lines.is_none());
+        assert!(parsed.prerequisites.is_none());
+
+        let serialized = serde_json::to_string(&parsed)?;
+        let reparsed: FlowConfigFile = serde_json::from_str(&serialized)?;
+        assert_eq!(parsed, reparsed);
+        Ok(())
+    }
+
+    #[test]
+    fn multi_turn_flow_config_with_routers_turn_tasks_and_talk_lines_round_trips()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let config = FlowConfigFile {
+            schema_version: 1,
+            flow_id: FlowId::from("flw_multi_turn_router"),
+            name: "Multi-Turn Router Flow".to_owned(),
+            description: "Tests routers, turn_tasks, conditional/fan-out connections, talk_lines"
+                .to_owned(),
+            is_template: false,
+            template_badge: None,
+            engine_class: "TurnRoundFlowEngine".to_owned(),
+            start_node: FlowEndpointNodeDef {
+                node_id: NodeId::from("node-start"),
+                label: "Start".to_owned(),
+                position: NodePosition { x: 20.0, y: 100.0 },
+            },
+            end_node: FlowEndpointNodeDef {
+                node_id: NodeId::from("node-end"),
+                label: "End".to_owned(),
+                position: NodePosition { x: 900.0, y: 100.0 },
+            },
+            rounds: Vec::new(),
+            turns: vec![
+                FlowTurnDef {
+                    id: StepId::from("turn_plan"),
+                    order_index: 1,
+                    title: "Plan".to_owned(),
+                    description: "Create plan".to_owned(),
+                    output_name: Some("plan".to_owned()),
+                    output_kind: Some(OutputKind::Cards),
+                    conversation_turns: Some(2),
+                    gate: None,
+                    requires: None,
+                    app_tools: None,
+                    optional: Some(false),
+                    parallel_fan_out: Some(true),
+                },
+                FlowTurnDef {
+                    id: StepId::from("turn_build"),
+                    order_index: 2,
+                    title: "Build".to_owned(),
+                    description: "Implement plan".to_owned(),
+                    output_name: Some("patch".to_owned()),
+                    output_kind: Some(OutputKind::Code),
+                    conversation_turns: None,
+                    gate: None,
+                    requires: Some(vec![StepId::from("turn_plan")]),
+                    app_tools: None,
+                    optional: Some(true),
+                    parallel_fan_out: None,
+                },
+            ],
+            inputs: Vec::new(),
+            agents: vec![FlowAgentBindingDef {
+                node_id: NodeId::from("agent-lead"),
+                label: "Tech Lead".to_owned(),
+                agent_id: Some(AgentId::new("agt_starter_architect")),
+                output_kind: Some(OutputKind::Verdict),
+                turn_id: Some(StepId::from("turn_plan")),
+                round_id: None,
+                parent_loop_id: None,
+                gate_role: None,
+                consult_agent_names: None,
+                output_globs: None,
+                position: NodePosition { x: 260.0, y: 100.0 },
+                overrides: None,
+                override_patch: None,
+                enabled: Some(true),
+                turn_tasks: Some(vec![
+                    FlowNodeTurnTask {
+                        turn_id: StepId::from("turn_plan"),
+                        task_prompt: Some("Draft architecture".to_owned()),
+                        output_kind: Some(OutputKind::Cards),
+                        position: Some(NodePosition { x: 260.0, y: 100.0 }),
+                        parent_loop_id: None,
+                    },
+                    FlowNodeTurnTask {
+                        turn_id: StepId::from("turn_build"),
+                        task_prompt: Some("Review implementation".to_owned()),
+                        output_kind: Some(OutputKind::Verdict),
+                        position: Some(NodePosition { x: 260.0, y: 260.0 }),
+                        parent_loop_id: None,
+                    },
+                ]),
+            }],
+            loops: Vec::new(),
+            routers: Some(vec![FlowRouterBindingDef {
+                node_id: NodeId::from("router-gate"),
+                label: "Verdict Router".to_owned(),
+                turn_id: Some(StepId::from("turn_plan")),
+                round_id: None,
+                parent_loop_id: None,
+                route_field: Some("verdict".to_owned()),
+                routes: vec![
+                    RouterBranchRule {
+                        id: "approved".to_owned(),
+                        label: Some("Approved".to_owned()),
+                        when: Some("verdict == 'pass'".to_owned()),
+                        is_default: false,
+                        target_port: Some(PortId::from("pass")),
+                    },
+                    RouterBranchRule {
+                        id: "fallback".to_owned(),
+                        label: Some("Fallback".to_owned()),
+                        when: None,
+                        is_default: true,
+                        target_port: None,
+                    },
+                ],
+                position: NodePosition { x: 520.0, y: 100.0 },
+                enabled: Some(true),
+            }]),
+            connections: vec![FlowConnectionDef {
+                id: "conn-1".to_owned(),
+                from_node: NodeId::from("agent-lead"),
+                from_port: PortId::from(ports::HARNESS_OUT_RESULT),
+                to_node: NodeId::from("router-gate"),
+                to_port: PortId::from(ports::ROUTER_IN),
+                kind: EdgeKind::Forward,
+                interaction: EdgeInteraction::OutputHandoff,
+                when: Some("ready == true".to_owned()),
+                is_default: Some(false),
+                fan_out: Some(true),
+                handoff_mode: Some(HandoffMode::Summary),
+            }],
+            talk_lines: Some(vec![FlowTalkLineDef {
+                id: "talk-1".to_owned(),
+                from_node: NodeId::from("agent-lead"),
+                to_node: NodeId::from("agent-peer"),
+                direction: Some(TalkDirection::TwoWay),
+                turn_id: Some(StepId::from("turn_plan")),
+            }]),
+            prerequisites: Some(vec!["git".to_owned()]),
+            settings: None,
+            sort_index: Some(10),
+        };
+
+        let json = serde_json::to_string_pretty(&config)?;
+        let decoded: FlowConfigFile = serde_json::from_str(&json)?;
+        assert_eq!(config, decoded);
+        Ok(())
     }
 }

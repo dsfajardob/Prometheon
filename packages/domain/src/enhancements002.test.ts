@@ -118,6 +118,12 @@ function createTestPluginRegistry(): PluginRegistry {
           },
         },
       })),
+      makeTestNodePlugin('Router', 'Router', () => ({
+        Router: {
+          route_field: null,
+          routes: [],
+        },
+      })),
     ],
     [],
   );

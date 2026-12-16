@@ -282,6 +282,9 @@ impl DaemonDb {
             node_count,
             edge_count,
             updated_at_ms,
+            current_version_id: None,
+            session_count: None,
+            last_run_at_utc_ms: None,
         })
     }
 
@@ -968,6 +971,9 @@ fn row_to_flow_summary(row: &SqliteRow) -> Result<FlowSummary, DaemonError> {
         node_count: i64_to_u32(node_count),
         edge_count: i64_to_u32(edge_count),
         updated_at_ms: i64_to_u64(updated_at_ms),
+        current_version_id: None,
+        session_count: None,
+        last_run_at_utc_ms: None,
     })
 }
 

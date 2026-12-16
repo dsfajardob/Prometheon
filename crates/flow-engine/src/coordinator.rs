@@ -2499,6 +2499,10 @@ mod tests {
             target_port: PortId::from(dst_port),
             kind,
             interaction: None,
+            when: None,
+            is_default: None,
+            fan_out: None,
+            handoff_mode: None,
         }
     }
 
@@ -2756,6 +2760,7 @@ mod tests {
                 port: PortId::from(ports::HARNESS_OUT_RESULT),
                 pointer: "/tests_passed".to_owned(),
             }],
+            exit_when: None,
         };
 
         let graph = FlowGraph {
@@ -2942,6 +2947,7 @@ mod tests {
                 port: PortId::from(ports::HARNESS_OUT_RESULT),
                 pointer: "/tests_passed".to_owned(),
             }],
+            exit_when: None,
         };
 
         let graph = FlowGraph {
@@ -3462,6 +3468,7 @@ mod tests {
                 port: PortId::from(ports::HARNESS_OUT_RESULT),
                 pointer: "/done".to_owned(),
             }],
+            exit_when: None,
         };
 
         let graph = FlowGraph {
@@ -3869,6 +3876,7 @@ mod tests {
                 port: PortId::from(ports::HARNESS_OUT_RESULT),
                 pointer: "/done".to_owned(),
             }],
+            exit_when: None,
         };
 
         let graph = FlowGraph {
@@ -4146,6 +4154,7 @@ mod tests {
             max_run_tokens: None,
             break_on_quota_warning: false,
             until_data: Vec::new(),
+            exit_when: None,
         };
         let graph = FlowGraph {
             id: FlowId::from("ckpt-fail"),
@@ -4287,6 +4296,7 @@ mod tests {
                 port: PortId::from(ports::LOOP_FEEDBACK),
                 pointer: "/done".to_owned(),
             }],
+            exit_when: None,
         };
         let mut loop_node = make_node("loop_ctrl", NodeKind::LoopController { policy });
         loop_node.ui_meta = Some(FlowNodeUiMeta {
@@ -4470,6 +4480,7 @@ mod tests {
             max_run_tokens: None,
             break_on_quota_warning: false,
             until_data: Vec::new(),
+            exit_when: None,
         };
         let graph = FlowGraph {
             id: FlowId::from("base-reuse"),

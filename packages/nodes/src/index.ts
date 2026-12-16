@@ -3,6 +3,7 @@ import { endNodePlugin } from './endNodePlugin';
 import { agentNodePlugin } from './agentNodePlugin';
 import { inputNodePlugin } from './inputNodePlugin';
 import { loopControllerNodePlugin } from './loopControllerNodePlugin';
+import { routerNodePlugin } from './routerNodePlugin';
 import { startNodePlugin } from './startNodePlugin';
 
 export { NodeCardShell } from './NodeCardShell';
@@ -23,6 +24,7 @@ export { inputNodePlugin } from './inputNodePlugin';
 export { FlowStepsProvider, agentNodePlugin } from './agentNodePlugin';
 export type { FlowStepsProviderProps } from './agentNodePlugin';
 export { loopControllerNodePlugin } from './loopControllerNodePlugin';
+export { routerNodePlugin } from './routerNodePlugin';
 
 export {
   extractQuotaUiProps,
@@ -38,6 +40,7 @@ export const STARTER_NODE_PLUGINS: readonly NodePlugin[] = [
   inputNodePlugin,
   agentNodePlugin,
   loopControllerNodePlugin,
+  routerNodePlugin,
 ];
 
 export { AgentCard } from './AgentCard';

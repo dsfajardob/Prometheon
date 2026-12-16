@@ -404,6 +404,10 @@ async fn put_agent_overrides_sparse_merges_syncs_settings_and_resolves_provenanc
             target_port: PortId::from(ports::HARNESS_IN_PROMPT),
             kind: EdgeKind::Forward,
             interaction: Some(EdgeInteraction::OutputHandoff),
+            when: None,
+            is_default: None,
+            fan_out: None,
+            handoff_mode: None,
         }],
         ui_meta: Some(FlowGraphUiMeta {
             turns: vec![FlowTurnDef {
@@ -417,6 +421,8 @@ async fn put_agent_overrides_sparse_merges_syncs_settings_and_resolves_provenanc
                 gate: None,
                 requires: None,
                 app_tools: None,
+                optional: None,
+                parallel_fan_out: None,
             }],
             ..FlowGraphUiMeta::default()
         }),
@@ -643,6 +649,10 @@ async fn post_disabled_effects_and_flow_override_roundtrip() -> TestResult {
                 target_port: PortId::from(ports::HARNESS_IN_PROMPT),
                 kind: EdgeKind::Forward,
                 interaction: Some(EdgeInteraction::OutputHandoff),
+                when: None,
+                is_default: None,
+                fan_out: None,
+                handoff_mode: None,
             },
             FlowEdge {
                 id: "e2".to_owned(),
@@ -652,6 +662,10 @@ async fn post_disabled_effects_and_flow_override_roundtrip() -> TestResult {
                 target_port: PortId::from("required_spec"),
                 kind: EdgeKind::Forward,
                 interaction: Some(EdgeInteraction::OutputHandoff),
+                when: None,
+                is_default: None,
+                fan_out: None,
+                handoff_mode: None,
             },
         ],
         ui_meta: Some(FlowGraphUiMeta {
@@ -667,6 +681,8 @@ async fn post_disabled_effects_and_flow_override_roundtrip() -> TestResult {
                     gate: None,
                     requires: None,
                     app_tools: None,
+                    optional: None,
+                    parallel_fan_out: None,
                 },
                 FlowTurnDef {
                     id: StepId::from("step_write"),
@@ -679,6 +695,8 @@ async fn post_disabled_effects_and_flow_override_roundtrip() -> TestResult {
                     gate: None,
                     requires: None,
                     app_tools: None,
+                    optional: None,
+                    parallel_fan_out: None,
                 },
                 FlowTurnDef {
                     id: StepId::from("step_final"),
@@ -691,6 +709,8 @@ async fn post_disabled_effects_and_flow_override_roundtrip() -> TestResult {
                     gate: None,
                     requires: None,
                     app_tools: None,
+                    optional: None,
+                    parallel_fan_out: None,
                 },
             ],
             ..FlowGraphUiMeta::default()

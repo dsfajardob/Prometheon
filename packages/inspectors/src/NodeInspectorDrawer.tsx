@@ -70,6 +70,8 @@ function formatNodeKindDisplayLabel(tag: NodeKindTag): string {
       return 'Agent';
     case 'LoopController':
       return 'Loop';
+    case 'Router':
+      return 'Router';
     default:
       return tag satisfies never;
   }
@@ -283,6 +285,22 @@ function renderNodeKindMetadata(
           )}
         </div>
       </div>
+    );
+  }
+
+  if ('Router' in kind) {
+    const routes = kind.Router.routes ?? [];
+    return (
+      <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-xs">
+        <dt className="text-muted-foreground">Route Field</dt>
+        <dd className="font-mono text-card-foreground">
+          {kind.Router.route_field ?? 'Auto'}
+        </dd>
+        <dt className="text-muted-foreground">Branches</dt>
+        <dd className="font-mono tabular-nums text-card-foreground">
+          {String(routes.length)}
+        </dd>
+      </dl>
     );
   }
 

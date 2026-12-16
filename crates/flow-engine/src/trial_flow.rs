@@ -49,6 +49,10 @@ pub fn trial_flow(agent_id: &AgentId, brief: &str) -> FlowGraph {
             target_port: PortId::from(ports::HARNESS_IN_FEEDBACK),
             kind: EdgeKind::Forward,
             interaction: Some(EdgeInteraction::OutputHandoff),
+            when: None,
+            is_default: None,
+            fan_out: None,
+            handoff_mode: None,
         }],
         ui_meta: None,
     }

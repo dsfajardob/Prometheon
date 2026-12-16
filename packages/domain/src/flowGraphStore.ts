@@ -1155,6 +1155,9 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
       } else if ('Agent' in sourceNode.kind || 'Harness' in sourceNode.kind) {
         sourcePort = CANONICAL_PORTS.HARNESS_OUT_TEXT;
         targetPort = CANONICAL_PORTS.HARNESS_IN_PROMPT;
+      } else if ('Router' in sourceNode.kind) {
+        sourcePort = sourceNode.outputs[0]?.id ?? CANONICAL_PORTS.ROUTER_OUT;
+        targetPort = CANONICAL_PORTS.HARNESS_IN_PROMPT;
       } else {
         return sourceNode.kind satisfies never;
       }

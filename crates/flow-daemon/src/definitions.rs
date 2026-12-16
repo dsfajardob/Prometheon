@@ -838,7 +838,8 @@ pub fn ensure_flow_graph_cli_ids(graph: &FlowGraph) -> Result<(), Vec<FieldValid
                 overrides: None, ..
             }
             | NodeKind::Harness { .. }
-            | NodeKind::LoopController { .. } => Vec::new(),
+            | NodeKind::LoopController { .. }
+            | NodeKind::Router { .. } => Vec::new(),
         })
         .collect();
     if errors.is_empty() {

@@ -21,6 +21,7 @@ import type {
   FlowNode,
   FlowNodeUiMeta,
   FlowRoundDef,
+  FlowRouterBindingDef,
   FlowTurnDef,
   FlowValue,
   LoopPolicy,
@@ -401,6 +402,9 @@ export function getNodeCardDimensions(node: FlowNode): NodeCardDimensions {
   }
   if ('LoopController' in node.kind) {
     return { width: LOOP_CARD_WIDTH, height: LOOP_CARD_HEIGHT };
+  }
+  if ('Router' in node.kind) {
+    return { width: 180, height: 88 };
   }
   if ('Agent' in node.kind || 'Harness' in node.kind) {
     const gateRole = node.ui_meta?.gate_role ?? null;
@@ -1857,6 +1861,7 @@ export class TurnRoundFlowEngineClass implements FlowEngineBackendInterface {
     const inputs: FlowInputBindingDef[] = [];
     const agents: FlowAgentBindingDef[] = [];
     const loops: FlowLoopBindingDef[] = [];
+    const routers: FlowRouterBindingDef[] = [];
 
     for (const node of normalized.nodes) {
       if ('Start' in node.kind || 'End' in node.kind) {
@@ -1921,6 +1926,20 @@ export class TurnRoundFlowEngineClass implements FlowEngineBackendInterface {
         });
         continue;
       }
+      if ('Router' in node.kind) {
+        routers.push({
+          node_id: node.id,
+          label: node.label,
+          turn_id: node.ui_meta?.turn_id ?? null,
+          round_id: node.ui_meta?.round_id ?? null,
+          parent_loop_id: node.ui_meta?.parent_loop_id ?? null,
+          route_field: node.kind.Router.route_field ?? null,
+          routes: (node.kind.Router.routes ?? []).map((rule) => ({ ...rule })),
+          position: { ...node.position },
+          enabled: node.ui_meta?.enabled ?? null,
+        });
+        continue;
+      }
       const unreachable: never = node.kind;
       throw new Error(`Unsupported node kind: ${String(unreachable)}`);
     }
@@ -1966,6 +1985,7 @@ export class TurnRoundFlowEngineClass implements FlowEngineBackendInterface {
       inputs,
       agents,
       loops,
+      ...(routers.length > 0 ? { routers } : {}),
       connections,
     };
   }
@@ -2071,6 +2091,31 @@ export class TurnRoundFlowEngineClass implements FlowEngineBackendInterface {
             agentDef.consult_agent_names !== null
               ? [...agentDef.consult_agent_names]
               : null,
+        },
+      });
+    }
+
+    for (const routerDef of config.routers ?? []) {
+      const routerKind: NodeKind = {
+        Router: {
+          route_field: routerDef.route_field ?? null,
+          routes: (routerDef.routes ?? []).map((rule) => ({ ...rule })),
+        },
+      };
+      const routerPorts = createDefaultPortsForKind(routerKind);
+      nodes.push({
+        id: routerDef.node_id,
+        label: routerDef.label,
+        position: { ...routerDef.position },
+        kind: routerKind,
+        inputs: routerPorts.inputs,
+        outputs: routerPorts.outputs,
+        ui_meta: {
+          ...makeEmptyNodeUiMeta(),
+          turn_id: routerDef.turn_id ?? null,
+          round_id: routerDef.round_id ?? null,
+          parent_loop_id: routerDef.parent_loop_id ?? null,
+          enabled: routerDef.enabled ?? null,
         },
       });
     }

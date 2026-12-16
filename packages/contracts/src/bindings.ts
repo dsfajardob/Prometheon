@@ -728,6 +728,7 @@ export type FlowAgentBindingDef = {
 	overrides?: AgentOverride | null,
 	override_patch?: AgentOverride | null,
 	enabled?: boolean | null,
+	turn_tasks?: FlowNodeTurnTask[] | null,
 };
 
 export type FlowConfigFile = {
@@ -745,7 +746,10 @@ export type FlowConfigFile = {
 	inputs: FlowInputBindingDef[],
 	agents: FlowAgentBindingDef[],
 	loops: FlowLoopBindingDef[],
+	routers?: FlowRouterBindingDef[] | null,
 	connections: FlowConnectionDef[],
+	talk_lines?: FlowTalkLineDef[] | null,
+	prerequisites?: string[] | null,
 	settings?: FlowSettings | null,
 	/**  Position in lists. Files without it follow, ordered by id. */
 	sort_index?: number | null,
@@ -768,6 +772,10 @@ export type FlowConnectionDef = {
 	to_port: PortId,
 	kind: EdgeKind,
 	interaction: EdgeInteraction,
+	when?: string | null,
+	is_default?: boolean | null,
+	fan_out?: boolean | null,
+	handoff_mode?: HandoffMode | null,
 };
 
 export type FlowEdge = {
@@ -778,6 +786,10 @@ export type FlowEdge = {
 	target_port: PortId,
 	kind: EdgeKind,
 	interaction?: EdgeInteraction | null,
+	when?: string | null,
+	is_default?: boolean | null,
+	fan_out?: boolean | null,
+	handoff_mode?: HandoffMode | null,
 };
 
 export type FlowEndpointNodeDef = {
@@ -805,6 +817,9 @@ export type FlowGraphUiMeta = {
 	active_round_id?: string | null,
 	engine_class?: string | null,
 	config_file_path?: string | null,
+	talk_lines?: FlowTalkLineDef[] | null,
+	prerequisites?: string[] | null,
+	sort_index?: number | null,
 };
 
 export type FlowId = string;
@@ -840,6 +855,15 @@ export type FlowNode = {
 	ui_meta?: FlowNodeUiMeta | null,
 };
 
+/**  Per-turn metadata for a shared node participating in multiple turns. */
+export type FlowNodeTurnTask = {
+	turn_id: StepId,
+	task_prompt?: string | null,
+	output_kind?: OutputKind | null,
+	position?: NodePosition | null,
+	parent_loop_id?: NodeId | null,
+};
+
 export type FlowNodeUiMeta = {
 	turn_id?: StepId | null,
 	round_id?: string | null,
@@ -850,6 +874,32 @@ export type FlowNodeUiMeta = {
 	loop_member_ids?: NodeId[] | null,
 	override_patch?: AgentOverride | null,
 	enabled?: boolean | null,
+	turn_tasks?: FlowNodeTurnTask[] | null,
+};
+
+/**  High-level flow overview response summarizing turns, nodes, and talk lines. */
+export type FlowOverviewResponse = {
+	flow_id: FlowId,
+	name: string,
+	description: string,
+	turns: FlowOverviewTurnSummary[],
+	active_node_ids: NodeId[],
+	entry_node_ids: NodeId[],
+	input_node_ids: NodeId[],
+	loop_node_ids: NodeId[],
+	router_node_ids: NodeId[],
+	talk_lines: FlowTalkLineDef[],
+};
+
+/**  Per-turn summary returned inside `FlowOverviewResponse`. */
+export type FlowOverviewTurnSummary = {
+	turn_id: StepId,
+	title: string,
+	active_node_ids: NodeId[],
+	entry_node_ids: NodeId[],
+	output_name?: string | null,
+	output_kind?: OutputKind | null,
+	gate?: StepGateDef | null,
 };
 
 export type FlowRoleSlot = {
@@ -869,6 +919,19 @@ export type FlowRoundDef = {
 	title: string,
 	turn_ids: StepId[],
 	auto_advance: boolean,
+};
+
+/**  Declarative binding for a `Router` node in a `FlowConfigFile`. */
+export type FlowRouterBindingDef = {
+	node_id: NodeId,
+	label: string,
+	turn_id?: StepId | null,
+	round_id?: string | null,
+	parent_loop_id?: NodeId | null,
+	route_field?: string | null,
+	routes?: RouterBranchRule[],
+	position: NodePosition,
+	enabled?: boolean | null,
 };
 
 /**
@@ -906,6 +969,18 @@ export type FlowSummary = {
 	node_count: number,
 	edge_count: number,
 	updated_at_ms: number,
+	current_version_id?: string | null,
+	session_count?: number | null,
+	last_run_at_utc_ms?: number | null,
+};
+
+/**  Declarative talk-line connection between two nodes. */
+export type FlowTalkLineDef = {
+	id: string,
+	from_node: NodeId,
+	to_node: NodeId,
+	direction?: TalkDirection | null,
+	turn_id?: StepId | null,
 };
 
 export type FlowTemplate = {
@@ -933,6 +1008,8 @@ export type FlowTurnDef = {
 	requires?: StepId[] | null,
 	/**  The app tools this step's agents may call. `None` means the engine's default set. */
 	app_tools?: AgentToolName[] | null,
+	optional?: boolean | null,
+	parallel_fan_out?: boolean | null,
 };
 
 export type FlowValue = ({ Text: string }) & { Asset?: never; Json?: never; Workspace?: never } | ({ Json: Value }) & { Asset?: never; Text?: never; Workspace?: never } | ({ Asset: AssetHandle }) & { Json?: never; Text?: never; Workspace?: never } | ({ Workspace: GitSnapshot }) & { Asset?: never; Json?: never; Text?: never } | "Skip";
@@ -996,6 +1073,9 @@ export type GitSnapshot = {
 	hidden_ref: string,
 	diff_asset?: AssetHandle | null,
 };
+
+/**  How context and workspace state are handed off across an edge. */
+export type HandoffMode = "full" | "summary" | "workspace_only" | "data_only";
 
 /**
  *  What a harness class can do. Declared by the class in code, because each flag promises that
@@ -1402,6 +1482,7 @@ export type LoopPolicy = {
 	max_run_tokens?: number | null,
 	break_on_quota_warning: boolean,
 	until_data: DataPredicate[],
+	exit_when?: string | null,
 };
 
 /**
@@ -1455,14 +1536,14 @@ export type NodeExecutionSnapshot = {
 
 export type NodeId = string;
 
-export type NodeKind = ({ Start: Record<string, never> }) & { Agent?: never; End?: never; Harness?: never; Input?: never; LoopController?: never } | ({ End: Record<string, never> }) & { Agent?: never; Harness?: never; Input?: never; LoopController?: never; Start?: never } | ({ Input: {
+export type NodeKind = ({ Start: Record<string, never> }) & { Agent?: never; End?: never; Harness?: never; Input?: never; LoopController?: never; Router?: never } | ({ End: Record<string, never> }) & { Agent?: never; Harness?: never; Input?: never; LoopController?: never; Router?: never; Start?: never } | ({ Input: {
 	value: FlowValue,
-} }) & { Agent?: never; End?: never; Harness?: never; LoopController?: never; Start?: never } | ({ Agent: {
+} }) & { Agent?: never; End?: never; Harness?: never; LoopController?: never; Router?: never; Start?: never } | ({ Agent: {
 	agent_id?: AgentId | null,
 	overrides?: AgentOverride | null,
 	output_globs: string[],
 	required_output?: OutputKind | null,
-} }) & { End?: never; Harness?: never; Input?: never; LoopController?: never; Start?: never } | ({ Harness: {
+} }) & { End?: never; Harness?: never; Input?: never; LoopController?: never; Router?: never; Start?: never } | ({ Harness: {
 	cli_bin: string,
 	args_template: string[],
 	prompt_template: string,
@@ -1473,9 +1554,12 @@ export type NodeKind = ({ Start: Record<string, never> }) & { Agent?: never; End
 	scratch_files?: ScratchFile[] | null,
 	stdin?: string | null,
 	static_vars?: { [key in string]: string } | null,
-} }) & { Agent?: never; End?: never; Input?: never; LoopController?: never; Start?: never } | ({ LoopController: {
+} }) & { Agent?: never; End?: never; Input?: never; LoopController?: never; Router?: never; Start?: never } | ({ LoopController: {
 	policy: LoopPolicy,
-} }) & { Agent?: never; End?: never; Harness?: never; Input?: never; Start?: never };
+} }) & { Agent?: never; End?: never; Harness?: never; Input?: never; Router?: never; Start?: never } | ({ Router: {
+	route_field?: string | null,
+	routes?: RouterBranchRule[],
+} }) & { Agent?: never; End?: never; Harness?: never; Input?: never; LoopController?: never; Start?: never };
 
 export type NodePosition = {
 	x: number,
@@ -1814,6 +1898,15 @@ export type ResolvedAgentSettings = {
 	runnable: boolean,
 	not_runnable_reason?: string | null,
 	provenance: { [key in string]: FieldProvenance },
+};
+
+/**  A single branch rule evaluated by a `Router` node. */
+export type RouterBranchRule = {
+	id: string,
+	label?: string | null,
+	when?: string | null,
+	is_default: boolean,
+	target_port?: PortId | null,
 };
 
 export type RunDetailsResponse = {
@@ -2236,6 +2329,9 @@ export type TakeBackOutcome = { outcome: "taken_back" } |
 { outcome: "moved"; current_head: string } | 
 /**  Nothing was changed, for the stated reason (uncommitted work in the target). */
 { outcome: "refused"; reason: string };
+
+/**  Whether a talk-line connection between two agents is one-way or two-way. */
+export type TalkDirection = "one_way" | "two_way";
 
 /**  Tightest active quota window reported by the backing CLI provider, or `reported: false` when absent. */
 export type TightestPlanHealth = {

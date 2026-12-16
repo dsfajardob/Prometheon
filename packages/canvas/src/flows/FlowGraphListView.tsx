@@ -133,6 +133,11 @@ function getNodeKindBadgeInfo(
         label: 'Loop',
         className: 'bg-status-warning/14 text-status-warning',
       };
+    case 'Router':
+      return {
+        label: 'Router',
+        className: 'bg-status-accent/14 text-status-accent',
+      };
     default:
       return tag satisfies never;
   }

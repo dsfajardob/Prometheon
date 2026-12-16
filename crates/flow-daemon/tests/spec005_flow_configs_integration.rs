@@ -416,6 +416,10 @@ async fn created_flow_config_file_duplicate_delete_and_start_harness_end_executi
             target_port: PortId::from(ports::HARNESS_IN_PROMPT),
             kind: EdgeKind::Forward,
             interaction: Some(EdgeInteraction::OutputHandoff),
+            when: None,
+            is_default: None,
+            fan_out: None,
+            handoff_mode: None,
         }],
         ui_meta: Some(FlowGraphUiMeta {
             turns: vec![FlowTurnDef {
@@ -429,6 +433,8 @@ async fn created_flow_config_file_duplicate_delete_and_start_harness_end_executi
                 gate: None,
                 requires: None,
                 app_tools: None,
+                optional: None,
+                parallel_fan_out: None,
             }],
             is_template: false,
             template_badge: None,
@@ -443,6 +449,9 @@ async fn created_flow_config_file_duplicate_delete_and_start_harness_end_executi
             active_round_id: Some("round_1".to_owned()),
             engine_class: Some("TurnRoundFlowEngine".to_owned()),
             config_file_path: Some("flows/flw_start_agent_end.json".to_owned()),
+            talk_lines: None,
+            prerequisites: None,
+            sort_index: None,
         }),
     };
 
@@ -674,6 +683,10 @@ fn build_single_agent_test_flow(
             target_port: PortId::from(ports::HARNESS_IN_PROMPT),
             kind: EdgeKind::Forward,
             interaction: Some(EdgeInteraction::OutputHandoff),
+            when: None,
+            is_default: None,
+            fan_out: None,
+            handoff_mode: None,
         }],
         ui_meta: Some(FlowGraphUiMeta {
             turns: vec![FlowTurnDef {
@@ -687,6 +700,8 @@ fn build_single_agent_test_flow(
                 gate: None,
                 requires: None,
                 app_tools: None,
+                optional: None,
+                parallel_fan_out: None,
             }],
             is_template: false,
             template_badge: None,
@@ -694,6 +709,9 @@ fn build_single_agent_test_flow(
             active_round_id: None,
             engine_class: Some("TurnRoundFlowEngine".to_owned()),
             config_file_path: Some(format!("flows/{flow_id}.json")),
+            talk_lines: None,
+            prerequisites: None,
+            sort_index: None,
         }),
     }
 }

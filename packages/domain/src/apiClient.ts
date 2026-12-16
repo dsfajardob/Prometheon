@@ -36,6 +36,7 @@ import type {
   PortDirection,
   PortSpec,
   QuotaStatus,
+  RouterBranchRule,
   RunDetailsResponse,
   RunEvent,
   RunId,
@@ -606,7 +607,47 @@ function parseNodeKind(value: unknown, field: string): NodeKind {
       },
     };
   }
+  if (Object.hasOwn(rec, 'Router')) {
+    const payload = expectRecord(rec.Router, `${field}.Router`);
+    const routeField = expectNullableString(
+      payload.route_field,
+      `${field}.Router.route_field`,
+    );
+    const routes: RouterBranchRule[] =
+      payload.routes === undefined || payload.routes === null
+        ? []
+        : expectArray(payload.routes, `${field}.Router.routes`).map(
+            (item, idx) =>
+              parseRouterBranchRule(item, `${field}.Router.routes[${String(idx)}]`),
+          );
+    return {
+      Router: {
+        ...(routeField !== null ? { route_field: routeField } : {}),
+        routes,
+      },
+    };
+  }
   throw new Error(`Invalid NodeKind for ${field}`);
+}
+
+function parseRouterBranchRule(
+  value: unknown,
+  field: string,
+): RouterBranchRule {
+  const rec = expectRecord(value, field);
+  const label = expectNullableString(rec.label, `${field}.label`);
+  const when = expectNullableString(rec.when, `${field}.when`);
+  const targetPort = expectNullableString(
+    rec.target_port,
+    `${field}.target_port`,
+  );
+  return {
+    id: expectString(rec.id, `${field}.id`),
+    ...(label !== null ? { label } : {}),
+    ...(when !== null ? { when } : {}),
+    is_default: expectBoolean(rec.is_default, `${field}.is_default`),
+    ...(targetPort !== null ? { target_port: targetPort } : {}),
+  };
 }
 
 function parsePortSpec(value: unknown, field: string): PortSpec {

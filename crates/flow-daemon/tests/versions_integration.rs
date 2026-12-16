@@ -246,6 +246,10 @@ fn sample_flow(id: &str, name: &str, turn_title: &str) -> FlowGraph {
             target_port: PortId::from(ports::HARNESS_IN_PROMPT),
             kind: EdgeKind::Forward,
             interaction: Some(EdgeInteraction::OutputHandoff),
+            when: None,
+            is_default: None,
+            fan_out: None,
+            handoff_mode: None,
         }],
         ui_meta: Some(FlowGraphUiMeta {
             turns: vec![FlowTurnDef {
@@ -259,6 +263,8 @@ fn sample_flow(id: &str, name: &str, turn_title: &str) -> FlowGraph {
                 gate: None,
                 requires: None,
                 app_tools: None,
+                optional: None,
+                parallel_fan_out: None,
             }],
             is_template: false,
             template_badge: None,
@@ -273,6 +279,9 @@ fn sample_flow(id: &str, name: &str, turn_title: &str) -> FlowGraph {
             active_round_id: Some("round_1".to_owned()),
             engine_class: Some("TurnRoundFlowEngine".to_owned()),
             config_file_path: Some(format!("flows/{id}.json")),
+            talk_lines: None,
+            prerequisites: None,
+            sort_index: None,
         }),
     }
 }

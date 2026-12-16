@@ -155,7 +155,8 @@ impl NodeExecutor for AgentExecutor {
             NodeKind::Start {}
             | NodeKind::End {}
             | NodeKind::Input { .. }
-            | NodeKind::LoopController { .. } => {
+            | NodeKind::LoopController { .. }
+            | NodeKind::Router { .. } => {
                 return Err(ContractError::InvalidInput(format!(
                     "AgentExecutor cannot execute non-Harness node '{}'",
                     req.node.id

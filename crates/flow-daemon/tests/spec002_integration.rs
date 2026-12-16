@@ -2576,6 +2576,10 @@ async fn direct_run_in_project_workspace_applies_project_agent_slots_and_project
             target_port: PortId::from(ports::HARNESS_IN_PROMPT),
             kind: EdgeKind::Forward,
             interaction: None,
+            when: None,
+            is_default: None,
+            fan_out: None,
+            handoff_mode: None,
         }],
         ui_meta: None,
     };

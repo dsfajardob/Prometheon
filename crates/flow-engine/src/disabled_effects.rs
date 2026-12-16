@@ -28,7 +28,8 @@ fn is_disabled(node: &FlowNode) -> bool {
             | NodeKind::End {}
             | NodeKind::Input { .. }
             | NodeKind::Harness { .. }
-            | NodeKind::LoopController { .. } => false,
+            | NodeKind::LoopController { .. }
+            | NodeKind::Router { .. } => false,
         }
 }
 
@@ -333,6 +334,8 @@ mod tests {
             gate: None,
             requires: None,
             app_tools: None,
+            optional: None,
+            parallel_fan_out: None,
         }
     }
 
@@ -345,6 +348,10 @@ mod tests {
             target_port: PortId::from(dst_port),
             kind: EdgeKind::Forward,
             interaction: Some(EdgeInteraction::OutputHandoff),
+            when: None,
+            is_default: None,
+            fan_out: None,
+            handoff_mode: None,
         }
     }
 

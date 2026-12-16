@@ -19,7 +19,8 @@ impl NodeExecutor for InputExecutor {
             | NodeKind::End {}
             | NodeKind::Agent { .. }
             | NodeKind::Harness { .. }
-            | NodeKind::LoopController { .. } => {
+            | NodeKind::LoopController { .. }
+            | NodeKind::Router { .. } => {
                 return Err(ContractError::InvalidInput(format!(
                     "InputExecutor cannot execute non-Input node '{}'",
                     req.node.id

@@ -4,7 +4,7 @@ use flow_contracts::{
     AssetKind, ContractError, ContractResult, FlowAgentBindingDef, FlowConfigFile,
     FlowConnectionDef, FlowEndpointNodeDef, FlowEngineBackend, FlowGraph, FlowGraphUiMeta,
     FlowInputBindingDef, FlowInputMediaKind, FlowLoopBindingDef, FlowNode, FlowNodeUiMeta,
-    FlowValue, NodeId, NodeKind, NodePosition, default_ports_for_kind,
+    FlowRouterBindingDef, FlowValue, NodeId, NodeKind, NodePosition, default_ports_for_kind,
 };
 
 const ENGINE_CLASS_NAME: &str = "TurnRoundFlowEngine";
@@ -134,6 +134,7 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
         let mut inputs = Vec::new();
         let mut agents = Vec::new();
         let mut loops = Vec::new();
+        let mut routers = Vec::new();
 
         for node in &graph.nodes {
             let ui_meta = node.ui_meta.as_ref();
@@ -195,6 +196,7 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
                         overrides: overrides.clone(),
                         override_patch: ui_meta.and_then(|meta| meta.override_patch.clone()),
                         enabled: ui_meta.and_then(|meta| meta.enabled),
+                        turn_tasks: ui_meta.and_then(|meta| meta.turn_tasks.clone()),
                     });
                 }
                 NodeKind::Harness { .. } => {
@@ -214,6 +216,22 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
                             .unwrap_or_default(),
                         policy: policy.clone(),
                         position: node.position,
+                    });
+                }
+                NodeKind::Router {
+                    route_field,
+                    routes,
+                } => {
+                    routers.push(FlowRouterBindingDef {
+                        node_id: node.id.clone(),
+                        label: node.label.clone(),
+                        turn_id: ui_meta.and_then(|meta| meta.turn_id.clone()),
+                        round_id: ui_meta.and_then(|meta| meta.round_id.clone()),
+                        parent_loop_id: ui_meta.and_then(|meta| meta.parent_loop_id.clone()),
+                        route_field: route_field.clone(),
+                        routes: routes.clone(),
+                        position: node.position,
+                        enabled: ui_meta.and_then(|meta| meta.enabled),
                     });
                 }
             }
@@ -243,7 +261,8 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
                 | NodeKind::Input { .. }
                 | NodeKind::Agent { .. }
                 | NodeKind::Harness { .. }
-                | NodeKind::LoopController { .. } => None,
+                | NodeKind::LoopController { .. }
+                | NodeKind::Router { .. } => None,
             })
             .collect();
 
@@ -261,6 +280,10 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
                 to_port: edge.target_port.clone(),
                 kind: edge.kind,
                 interaction: edge.interaction.unwrap_or_default(),
+                when: edge.when.clone(),
+                is_default: edge.is_default,
+                fan_out: edge.fan_out,
+                handoff_mode: edge.handoff_mode,
             })
             .collect();
 
@@ -283,9 +306,16 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
             inputs,
             agents,
             loops,
+            routers: if routers.is_empty() {
+                None
+            } else {
+                Some(routers)
+            },
             connections,
+            talk_lines: graph_ui.and_then(|meta| meta.talk_lines.clone()),
+            prerequisites: graph_ui.and_then(|meta| meta.prerequisites.clone()),
             settings: None,
-            sort_index: None,
+            sort_index: graph_ui.and_then(|meta| meta.sort_index),
         })
     }
 
@@ -370,9 +400,35 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
                     consult_agent_names: agent.consult_agent_names.clone(),
                     override_patch: agent.override_patch.clone(),
                     enabled: agent.enabled,
+                    turn_tasks: agent.turn_tasks.clone(),
                     ..Default::default()
                 }),
             });
+        }
+
+        if let Some(routers) = &config.routers {
+            for router in routers {
+                let kind = NodeKind::Router {
+                    route_field: router.route_field.clone(),
+                    routes: router.routes.clone(),
+                };
+                let (inputs, outputs) = default_ports_for_kind(&kind);
+                nodes.push(FlowNode {
+                    id: router.node_id.clone(),
+                    label: router.label.clone(),
+                    position: router.position,
+                    kind,
+                    inputs,
+                    outputs,
+                    ui_meta: Some(FlowNodeUiMeta {
+                        turn_id: router.turn_id.clone(),
+                        round_id: router.round_id.clone(),
+                        parent_loop_id: router.parent_loop_id.clone(),
+                        enabled: router.enabled,
+                        ..Default::default()
+                    }),
+                });
+            }
         }
 
         nodes.push(build_end_node(
@@ -395,6 +451,10 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
                 target_port: conn.to_port.clone(),
                 kind: conn.kind,
                 interaction: Some(conn.interaction),
+                when: conn.when.clone(),
+                is_default: conn.is_default,
+                fan_out: conn.fan_out,
+                handoff_mode: conn.handoff_mode,
             })
             .collect();
 
@@ -424,6 +484,9 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
                 active_round_id,
                 engine_class: Some(config.engine_class.clone()),
                 config_file_path: Some(format!("{subdir}/{}.json", config.flow_id)),
+                talk_lines: config.talk_lines.clone(),
+                prerequisites: config.prerequisites.clone(),
+                sort_index: config.sort_index,
             }),
         };
 
@@ -665,6 +728,7 @@ mod tests {
                 max_run_tokens: None,
                 break_on_quota_warning: true,
                 until_data: Vec::new(),
+                exit_when: None,
             },
         };
         let (l_in, l_out) = default_ports_for_kind(&loop_kind);
@@ -747,6 +811,10 @@ mod tests {
                     target_port: PortId::from(ports::LOOP_IN),
                     kind: EdgeKind::Forward,
                     interaction: Some(EdgeInteraction::OutputHandoff),
+                    when: None,
+                    is_default: None,
+                    fan_out: None,
+                    handoff_mode: None,
                 },
                 FlowEdge {
                     id: "e2".to_owned(),
@@ -756,6 +824,10 @@ mod tests {
                     target_port: PortId::from(ports::HARNESS_IN_FEEDBACK),
                     kind: EdgeKind::Forward,
                     interaction: Some(EdgeInteraction::OutputHandoff),
+                    when: None,
+                    is_default: None,
+                    fan_out: None,
+                    handoff_mode: None,
                 },
                 FlowEdge {
                     id: "e3".to_owned(),
@@ -765,6 +837,10 @@ mod tests {
                     target_port: PortId::from(ports::HARNESS_IN_PROMPT),
                     kind: EdgeKind::Forward,
                     interaction: Some(EdgeInteraction::OutputHandoff),
+                    when: None,
+                    is_default: None,
+                    fan_out: None,
+                    handoff_mode: None,
                 },
                 FlowEdge {
                     id: "e4".to_owned(),
@@ -774,6 +850,10 @@ mod tests {
                     target_port: PortId::from(ports::LOOP_FEEDBACK),
                     kind: EdgeKind::LoopBack,
                     interaction: Some(EdgeInteraction::Conversation),
+                    when: None,
+                    is_default: None,
+                    fan_out: None,
+                    handoff_mode: None,
                 },
             ],
             ui_meta: Some(FlowGraphUiMeta {
@@ -788,6 +868,8 @@ mod tests {
                     gate: None,
                     requires: None,
                     app_tools: None,
+                    optional: None,
+                    parallel_fan_out: None,
                 }],
                 is_template: true,
                 template_badge: Some("Loop".to_owned()),
@@ -802,6 +884,9 @@ mod tests {
                 active_round_id: Some("round_1".to_owned()),
                 engine_class: Some("TurnRoundFlowEngine".to_owned()),
                 config_file_path: Some("flow-templates/flw_roundtrip.json".to_owned()),
+                talk_lines: None,
+                prerequisites: None,
+                sort_index: None,
             }),
         };
 
@@ -856,6 +941,10 @@ mod tests {
             target_port: PortId::from(ports::END_IN),
             kind: EdgeKind::Forward,
             interaction: Some(EdgeInteraction::OutputHandoff),
+            when: None,
+            is_default: None,
+            fan_out: None,
+            handoff_mode: None,
         });
         let extracted_legacy = engine.extract_config_file(&legacy_graph, true)?;
         assert_eq!(extracted_legacy.connections.len(), 4);
@@ -869,6 +958,10 @@ mod tests {
             to_port: PortId::from(ports::END_IN),
             kind: EdgeKind::Forward,
             interaction: EdgeInteraction::OutputHandoff,
+            when: None,
+            is_default: None,
+            fan_out: None,
+            handoff_mode: None,
         });
         let compiled_legacy = engine.compile_config_to_graph(&legacy_config)?;
         assert_eq!(compiled_legacy.edges.len(), 4);
@@ -924,6 +1017,8 @@ mod tests {
                 gate: None,
                 requires: None,
                 app_tools: None,
+                optional: None,
+                parallel_fan_out: None,
             }],
             inputs: Vec::new(),
             agents: vec![FlowAgentBindingDef {
@@ -941,8 +1036,10 @@ mod tests {
                 overrides: None,
                 override_patch: None,
                 enabled: None,
+                turn_tasks: None,
             }],
             loops: Vec::new(),
+            routers: None,
             connections: vec![FlowConnectionDef {
                 id: "e_start_agent".to_owned(),
                 from_node: NodeId::from("node_start"),
@@ -951,7 +1048,13 @@ mod tests {
                 to_port: PortId::from(ports::HARNESS_IN_PROMPT),
                 kind: EdgeKind::Forward,
                 interaction: EdgeInteraction::OutputHandoff,
+                when: None,
+                is_default: None,
+                fan_out: None,
+                handoff_mode: None,
             }],
+            talk_lines: None,
+            prerequisites: None,
             settings: None,
             sort_index: None,
         };

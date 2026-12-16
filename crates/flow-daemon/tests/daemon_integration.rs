@@ -597,6 +597,10 @@ fn make_edge(
         target_port: PortId::from(dst_port),
         kind,
         interaction: None,
+        when: None,
+        is_default: None,
+        fan_out: None,
+        handoff_mode: None,
     }
 }
 
@@ -1368,6 +1372,7 @@ async fn bounded_cycle_breaks_on_data_predicate_and_rolls_back_on_quota_exhausti
                             port: PortId::from(ports::HARNESS_OUT_RESULT),
                             pointer: "/tests_passed".to_owned(),
                         }],
+                        exit_when: None,
                     },
                 },
             ),
@@ -1510,6 +1515,7 @@ async fn bounded_cycle_breaks_on_data_predicate_and_rolls_back_on_quota_exhausti
                         max_run_tokens: None,
                         break_on_quota_warning: false,
                         until_data: Vec::new(),
+                        exit_when: None,
                     },
                 },
             ),
@@ -3510,6 +3516,7 @@ async fn ws_forced_reconnect_replays_since_seq_and_persists_loop_iterations_and_
                             port: PortId::from(ports::HARNESS_OUT_RESULT),
                             pointer: "/tests_passed".to_owned(),
                         }],
+                        exit_when: None,
                     },
                 },
             ),
