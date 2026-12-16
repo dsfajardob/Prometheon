@@ -1349,13 +1349,17 @@ impl SchedulerState {
             for edge in loopback_edges {
                 if let Some(src_snap) = self.snapshots.get(&edge.source_node) {
                     for (port_id, val) in &src_snap.outputs {
-                        eval_outputs.insert(port_id.clone(), val.clone());
+                        if !val.is_skip() || !eval_outputs.contains_key(port_id) {
+                            eval_outputs.insert(port_id.clone(), val.clone());
+                        }
                     }
                 }
             }
         }
         for (port_id, val) in &feedback_inputs {
-            eval_outputs.insert(port_id.clone(), val.clone());
+            if !val.is_skip() || !eval_outputs.contains_key(port_id) {
+                eval_outputs.insert(port_id.clone(), val.clone());
+            }
         }
 
         let elapsed_ms = loop_state.started_at.map_or(0, |started| {
@@ -1370,7 +1374,29 @@ impl SchedulerState {
         };
         let feedback_value = select_loop_feedback_value(&feedback_inputs, &loop_state.entry_value);
 
-        match evaluate_loop_break(policy, &ctx, &eval_outputs) {
+        let mut break_reason = evaluate_loop_break(policy, &ctx, &eval_outputs);
+        let exit_when_matched = policy
+            .exit_when
+            .as_deref()
+            .map(str::trim)
+            .filter(|expr| !expr.is_empty())
+            .is_some_and(|expr| {
+                let primary = select_loop_eval_primary(&eval_outputs, &feedback_value);
+                let eval_ctx = crate::expr::build_eval_context(
+                    &primary,
+                    Some(&eval_outputs),
+                    None,
+                    ctx.iteration,
+                    Some(node_id),
+                );
+                crate::expr::eval_when(expr, &eval_ctx).unwrap_or(false)
+            });
+        if exit_when_matched && !matches!(break_reason, Some(BreakReason::DataConditionMet { .. }))
+        {
+            break_reason = Some(BreakReason::DataConditionMet { predicate_index: 0 });
+        }
+
+        match break_reason {
             None => {
                 let mut outputs = BTreeMap::new();
                 outputs.insert(PortId::from(ports::LOOP_CONTINUE), feedback_value);
@@ -1863,23 +1889,70 @@ impl SchedulerState {
         node_id: &NodeId,
         outputs: &BTreeMap<PortId, FlowValue>,
     ) {
+        let iteration = self.snapshots.get(node_id).map_or(0, |s| s.iteration);
         if let Some(fwd_edges) = topology.forward_out_edges.get(node_id) {
-            for edge in fwd_edges {
-                let value = outputs
-                    .get(&edge.source_port)
-                    .cloned()
-                    .unwrap_or(FlowValue::Skip);
-                self.publish_edge_ready(&edge.id, value);
-            }
+            self.publish_edge_group(fwd_edges, node_id, iteration, outputs);
         }
         if let Some(back_edges) = topology.loopback_out_edges.get(node_id) {
-            for edge in back_edges {
-                let value = outputs
-                    .get(&edge.source_port)
-                    .cloned()
-                    .unwrap_or(FlowValue::Skip);
-                self.publish_edge_ready(&edge.id, value);
-            }
+            self.publish_edge_group(back_edges, node_id, iteration, outputs);
+        }
+    }
+
+    fn publish_edge_group(
+        &mut self,
+        edges: &[FlowEdge],
+        node_id: &NodeId,
+        iteration: u32,
+        outputs: &BTreeMap<PortId, FlowValue>,
+    ) {
+        let mut any_conditional_matched = false;
+        let mut matched_flags = Vec::with_capacity(edges.len());
+
+        for edge in edges {
+            let port_val = outputs.get(&edge.source_port).unwrap_or(&FlowValue::Skip);
+            let when_expr = edge
+                .when
+                .as_deref()
+                .map(str::trim)
+                .filter(|w| !w.is_empty());
+            let matched = if port_val.is_skip() {
+                false
+            } else if let Some(expr_raw) = when_expr {
+                let eval_ctx = crate::expr::build_eval_context(
+                    port_val,
+                    Some(outputs),
+                    None,
+                    iteration,
+                    Some(node_id),
+                );
+                let ok = crate::expr::eval_when(expr_raw, &eval_ctx).unwrap_or(false);
+                if ok {
+                    any_conditional_matched = true;
+                }
+                ok
+            } else {
+                false
+            };
+            matched_flags.push(matched);
+        }
+
+        for (edge, matched) in edges.iter().zip(matched_flags) {
+            let has_when = edge.when.as_deref().is_some_and(|w| !w.trim().is_empty());
+            let is_default = edge.is_default == Some(true);
+            let port_val = outputs
+                .get(&edge.source_port)
+                .cloned()
+                .unwrap_or(FlowValue::Skip);
+
+            let deliver = if (!has_when && !is_default)
+                || (has_when && matched)
+                || (is_default && !any_conditional_matched)
+            {
+                port_val
+            } else {
+                FlowValue::Skip
+            };
+            self.publish_edge_ready(&edge.id, deliver);
         }
     }
 
@@ -2058,6 +2131,28 @@ fn build_skip_outputs(node: &FlowNode) -> BTreeMap<PortId, FlowValue> {
         }
     }
     outputs
+}
+
+fn select_loop_eval_primary(
+    eval_outputs: &BTreeMap<PortId, FlowValue>,
+    fallback: &FlowValue,
+) -> FlowValue {
+    if let Some(val) = eval_outputs.get(&PortId::from(ports::HARNESS_OUT_RESULT))
+        && matches!(val, FlowValue::Json(_))
+    {
+        return val.clone();
+    }
+    if let Some(val) = eval_outputs.get(&PortId::from(ports::LOOP_FEEDBACK))
+        && matches!(val, FlowValue::Json(_))
+    {
+        return val.clone();
+    }
+    for val in eval_outputs.values() {
+        if matches!(val, FlowValue::Json(_)) {
+            return val.clone();
+        }
+    }
+    fallback.clone()
 }
 
 fn select_loop_feedback_value(
@@ -4670,6 +4765,269 @@ mod tests {
                 ..
             })
         ));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn conditional_edges_route_matching_branch_and_default_fallback() -> TestResult {
+        let tmp = TempDir::new()?;
+        let worktrees = Arc::new(MockWorktreeDriver::new(tmp.path().to_path_buf()));
+        let assets = Arc::new(MockAssetStore::new(tmp.path().join("cas")));
+        let sink = Arc::new(RecordingEventSink::new());
+
+        let harness = Arc::new(ScriptedHarnessAdapter::new(
+            |req, _log_tx, _cancel| async move {
+                tokio::fs::write(&req.log_file, "ok\n").await?;
+                let verdict = if req.node_id.as_str() == "producer" {
+                    "needs_fix"
+                } else {
+                    "done"
+                };
+                Ok(HarnessOutcome {
+                    exit_code: 0,
+                    token_usage: TokenUsage {
+                        input_tokens: 5,
+                        output_tokens: 5,
+                    },
+                    quota_status: QuotaStatus::Healthy,
+                    stdout_json: Some(serde_json::json!({ "verdict": verdict })),
+                    stdout_text: verdict.to_owned(),
+                    captured_files: Vec::new(),
+                })
+            },
+        ));
+
+        let coordinator = FlowCoordinator::new(
+            CoordinatorConfig {
+                max_concurrency: 2,
+                ..CoordinatorConfig::default()
+            },
+            CoordinatorServices {
+                worktree_driver: worktrees,
+                asset_store: assets,
+                harness_adapter: harness,
+                event_sink: sink,
+            },
+        );
+
+        let mut e_approved = make_edge(
+            "e_approved",
+            "producer",
+            ports::HARNESS_OUT_RESULT,
+            "on_approved",
+            ports::HARNESS_IN_FEEDBACK,
+            EdgeKind::Forward,
+        );
+        e_approved.when = Some("verdict == 'approved'".to_owned());
+
+        let mut e_default = make_edge(
+            "e_default",
+            "producer",
+            ports::HARNESS_OUT_RESULT,
+            "on_default",
+            ports::HARNESS_IN_FEEDBACK,
+            EdgeKind::Forward,
+        );
+        e_default.is_default = Some(true);
+
+        let graph = FlowGraph {
+            id: FlowId::from("conditional-edges"),
+            name: "Conditional Edges".to_owned(),
+            description: String::new(),
+            nodes: vec![
+                make_node("start", NodeKind::Start {}),
+                make_harness("producer"),
+                make_harness("on_approved"),
+                make_harness("on_default"),
+                make_node("end", NodeKind::End {}),
+            ],
+            edges: vec![
+                make_edge(
+                    "e_start",
+                    "start",
+                    ports::START_OUT,
+                    "producer",
+                    ports::HARNESS_IN_PROMPT,
+                    EdgeKind::Forward,
+                ),
+                e_approved,
+                e_default,
+            ],
+            ui_meta: None,
+        };
+
+        let report = coordinator
+            .execute_flow(
+                RunId::from("run-cond-edges"),
+                WorkspacePaths::of(tmp.path()),
+                graph,
+                CancellationToken::new(),
+            )
+            .await?;
+
+        assert_eq!(report.status, RunStatus::Succeeded);
+        assert_eq!(
+            report
+                .nodes
+                .get(&NodeId::from("on_approved"))
+                .map(|s| s.status),
+            Some(NodeRunStatus::Skipped)
+        );
+        assert_eq!(
+            report
+                .nodes
+                .get(&NodeId::from("on_default"))
+                .map(|s| s.status),
+            Some(NodeRunStatus::Succeeded)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn loop_exit_when_evaluates_only_at_end_of_round_after_body_nodes_finish() -> TestResult {
+        let tmp = TempDir::new()?;
+        let worktrees = Arc::new(MockWorktreeDriver::new(tmp.path().to_path_buf()));
+        let assets = Arc::new(MockAssetStore::new(tmp.path().join("cas")));
+        let sink = Arc::new(RecordingEventSink::new());
+
+        let harness = Arc::new(ScriptedHarnessAdapter::new(
+            |req, _log_tx, _cancel| async move {
+                tokio::fs::write(&req.log_file, "ok\n").await?;
+                let payload = if req.node_id.as_str() == "step_a" {
+                    serde_json::json!({ "verdict": "approved" })
+                } else {
+                    serde_json::json!({ "finalized": true })
+                };
+                Ok(HarnessOutcome {
+                    exit_code: 0,
+                    token_usage: TokenUsage {
+                        input_tokens: 4,
+                        output_tokens: 4,
+                    },
+                    quota_status: QuotaStatus::Healthy,
+                    stdout_json: Some(payload),
+                    stdout_text: "ok".to_owned(),
+                    captured_files: Vec::new(),
+                })
+            },
+        ));
+
+        let coordinator = FlowCoordinator::new(
+            CoordinatorConfig {
+                max_concurrency: 2,
+                ..CoordinatorConfig::default()
+            },
+            CoordinatorServices {
+                worktree_driver: worktrees,
+                asset_store: assets,
+                harness_adapter: harness,
+                event_sink: sink,
+            },
+        );
+
+        let graph = FlowGraph {
+            id: FlowId::from("loop-exit-when"),
+            name: "Loop exit_when".to_owned(),
+            description: String::new(),
+            nodes: vec![
+                make_node("start", NodeKind::Start {}),
+                make_node(
+                    "loop_ctrl",
+                    NodeKind::LoopController {
+                        policy: LoopPolicy {
+                            max_iterations: nz(4),
+                            max_duration_ms: None,
+                            max_loop_tokens: None,
+                            max_run_tokens: None,
+                            break_on_quota_warning: false,
+                            until_data: Vec::new(),
+                            exit_when: Some("output.verdict == 'approved'".to_owned()),
+                        },
+                    },
+                ),
+                make_harness("step_a"),
+                make_harness("step_b"),
+                make_harness("after_loop"),
+                make_node("end", NodeKind::End {}),
+            ],
+            edges: vec![
+                make_edge(
+                    "e_in",
+                    "start",
+                    ports::START_OUT,
+                    "loop_ctrl",
+                    ports::LOOP_IN,
+                    EdgeKind::Forward,
+                ),
+                make_edge(
+                    "e_cont",
+                    "loop_ctrl",
+                    ports::LOOP_CONTINUE,
+                    "step_a",
+                    ports::HARNESS_IN_FEEDBACK,
+                    EdgeKind::Forward,
+                ),
+                make_edge(
+                    "e_ab",
+                    "step_a",
+                    ports::HARNESS_OUT_RESULT,
+                    "step_b",
+                    ports::HARNESS_IN_FEEDBACK,
+                    EdgeKind::Forward,
+                ),
+                make_edge(
+                    "e_back_a",
+                    "step_a",
+                    ports::HARNESS_OUT_RESULT,
+                    "loop_ctrl",
+                    ports::LOOP_FEEDBACK,
+                    EdgeKind::LoopBack,
+                ),
+                make_edge(
+                    "e_exit",
+                    "loop_ctrl",
+                    ports::LOOP_EXIT,
+                    "after_loop",
+                    ports::HARNESS_IN_FEEDBACK,
+                    EdgeKind::Forward,
+                ),
+            ],
+            ui_meta: None,
+        };
+
+        let report = coordinator
+            .execute_flow(
+                RunId::from("run-loop-exit-when"),
+                WorkspacePaths::of(tmp.path()),
+                graph,
+                CancellationToken::new(),
+            )
+            .await?;
+
+        assert_eq!(report.status, RunStatus::Succeeded);
+        let loop_snap = report
+            .nodes
+            .get(&NodeId::from("loop_ctrl"))
+            .ok_or("missing loop_ctrl")?;
+        assert_eq!(loop_snap.iteration, 1);
+        assert_eq!(
+            loop_snap.break_reason,
+            Some(BreakReason::DataConditionMet { predicate_index: 0 })
+        );
+        assert_eq!(
+            report
+                .nodes
+                .get(&NodeId::from("step_b"))
+                .map(|s| (s.status, s.iteration)),
+            Some((NodeRunStatus::Succeeded, 1))
+        );
+        assert_eq!(
+            report
+                .nodes
+                .get(&NodeId::from("after_loop"))
+                .map(|s| s.status),
+            Some(NodeRunStatus::Succeeded)
+        );
         Ok(())
     }
 }

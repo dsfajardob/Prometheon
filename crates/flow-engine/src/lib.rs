@@ -15,7 +15,9 @@ pub mod coordinator;
 pub mod custom_program;
 pub mod disabled_effects;
 pub mod executors;
+pub mod expr;
 pub mod flow_engine_class;
+pub mod flow_overview;
 pub mod library_inject;
 pub mod library_scan;
 pub mod loop_eval;
@@ -45,10 +47,12 @@ pub use custom_program::{
 pub use disabled_effects::predict_disabled_node_effects;
 pub use executors::{
     AgentExecutor, DefaultNodeExecutorRegistry, InputExecutor, LeaseTrackingWorktreeDriver,
-    LoopControllerExecutor, NodeKindKey, StartExecutor, UnregisteredNodeKindError,
+    LoopControllerExecutor, NodeKindKey, RouterExecutor, StartExecutor, UnregisteredNodeKindError,
     format_unregistered_executor_errors, validate_registered_executors,
 };
+pub use expr::{Expr, eval_expr, eval_when, parse_expr};
 pub use flow_engine_class::{TurnRoundFlowEngine, default_flow_engine};
+pub use flow_overview::build_flow_overview;
 pub use library_inject::{
     AssembledLibraryInjection, LibraryInjectionItem, assemble_library_injection,
 };

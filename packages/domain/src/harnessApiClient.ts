@@ -12,6 +12,7 @@ import type {
   FlowId,
   FlowInputBindingDef,
   FlowLoopBindingDef,
+  FlowRouterBindingDef,
   HarnessCapabilities,
   HarnessCommandReport,
   HarnessCommandSpec,
@@ -34,12 +35,16 @@ import {
   parseEdgeKind,
   parseFlowGraph,
   parseFlowInputMediaKind,
+  parseFlowNodeTurnTask,
   parseFlowRoundDef,
+  parseFlowTalkLineDef,
   parseFlowTurnDef,
   parseFlowValue,
+  parseHandoffMode,
   parseLoopPolicy,
   parseNodePosition,
   parseNullableFlowGateRole,
+  parseRouterBranchRule,
 } from './apiClient';
 import {
   parseAgentBackingKind,
@@ -511,6 +516,9 @@ function parseFlowAgentBindingDef(
   const rawConsults = rec['consult_agent_names'];
   const rawOutputGlobs = rec['output_globs'];
   const rawOverrides = rec['overrides'];
+  const rawOverridePatch = rec['override_patch'];
+  const rawEnabled = rec['enabled'];
+  const rawTurnTasks = rec['turn_tasks'];
   return {
     node_id: expectString(rec['node_id'], `${field}.node_id`),
     label: expectString(rec['label'], `${field}.label`),
@@ -553,6 +561,22 @@ function parseFlowAgentBindingDef(
               : parseAgentOverride(rawOverrides, `${field}.overrides`),
         }
       : {}),
+    ...(rawOverridePatch !== undefined
+      ? { override_patch: rawOverridePatch === null ? null : parseAgentOverride(rawOverridePatch, `${field}.override_patch`) }
+      : {}),
+    ...(rawEnabled !== undefined
+      ? { enabled: rawEnabled === null ? null : expectBoolean(rawEnabled, `${field}.enabled`) }
+      : {}),
+    ...(rawTurnTasks !== undefined
+      ? {
+          turn_tasks:
+            rawTurnTasks === null
+              ? null
+              : expectArray(rawTurnTasks, `${field}.turn_tasks`).map((item, idx) =>
+                  parseFlowNodeTurnTask(item, `${field}.turn_tasks[${String(idx)}]`),
+                ),
+        }
+      : {}),
     position: parseNodePosition(rec['position'], `${field}.position`),
   };
 }
@@ -576,11 +600,33 @@ function parseFlowLoopBindingDef(
   };
 }
 
+function parseFlowRouterBindingDef(value: unknown, field: string): FlowRouterBindingDef {
+  const rec = expectRecord(value, field);
+  const rawRoutes = rec['routes'];
+  const rawEnabled = rec['enabled'];
+  return {
+    node_id: expectString(rec['node_id'], `${field}.node_id`),
+    label: expectString(rec['label'], `${field}.label`),
+    turn_id: expectNullableString(rec['turn_id'], `${field}.turn_id`),
+    round_id: expectNullableString(rec['round_id'], `${field}.round_id`),
+    parent_loop_id: expectNullableString(rec['parent_loop_id'], `${field}.parent_loop_id`),
+    route_field: expectNullableString(rec['route_field'], `${field}.route_field`),
+    ...(rawRoutes !== undefined && rawRoutes !== null
+      ? { routes: expectArray(rawRoutes, `${field}.routes`).map((item, idx) => parseRouterBranchRule(item, `${field}.routes[${String(idx)}]`)) }
+      : {}),
+    position: parseNodePosition(rec['position'], `${field}.position`),
+    ...(rawEnabled !== undefined ? { enabled: rawEnabled === null ? null : expectBoolean(rawEnabled, `${field}.enabled`) } : {}),
+  };
+}
+
 function parseFlowConnectionDef(
   value: unknown,
   field: string,
 ): FlowConnectionDef {
   const rec = expectRecord(value, field);
+  const rawIsDefault = rec['is_default'];
+  const rawFanOut = rec['fan_out'];
+  const rawHandoffMode = rec['handoff_mode'];
   return {
     id: expectString(rec['id'], `${field}.id`),
     from_node: expectString(rec['from_node'], `${field}.from_node`),
@@ -588,10 +634,13 @@ function parseFlowConnectionDef(
     to_node: expectString(rec['to_node'], `${field}.to_node`),
     to_port: expectString(rec['to_port'], `${field}.to_port`),
     kind: parseEdgeKind(rec['kind'], `${field}.kind`),
-    interaction: parseEdgeInteraction(
-      rec['interaction'],
-      `${field}.interaction`,
-    ),
+    interaction: parseEdgeInteraction(rec['interaction'], `${field}.interaction`),
+    ...(rec['when'] !== undefined ? { when: expectNullableString(rec['when'], `${field}.when`) } : {}),
+    ...(rawIsDefault !== undefined ? { is_default: rawIsDefault === null ? null : expectBoolean(rawIsDefault, `${field}.is_default`) } : {}),
+    ...(rawFanOut !== undefined ? { fan_out: rawFanOut === null ? null : expectBoolean(rawFanOut, `${field}.fan_out`) } : {}),
+    ...(rawHandoffMode !== undefined
+      ? { handoff_mode: rawHandoffMode === null ? null : parseHandoffMode(rawHandoffMode, `${field}.handoff_mode`) }
+      : {}),
   };
 }
 
@@ -600,24 +649,19 @@ export function parseFlowConfigFile(
   field: string = 'FlowConfigFile',
 ): FlowConfigFile {
   const rec = expectRecord(value, field);
+  const rawRouters = rec['routers'];
+  const rawTalkLines = rec['talk_lines'];
+  const rawPrerequisites = rec['prerequisites'];
+  const rawSortIndex = rec['sort_index'];
   return {
-    schema_version: expectNumber(
-      rec['schema_version'],
-      `${field}.schema_version`,
-    ),
+    schema_version: expectNumber(rec['schema_version'], `${field}.schema_version`),
     flow_id: expectString(rec['flow_id'], `${field}.flow_id`),
     name: expectString(rec['name'], `${field}.name`),
     description: expectString(rec['description'], `${field}.description`),
     is_template: expectBoolean(rec['is_template'], `${field}.is_template`),
-    template_badge: expectNullableString(
-      rec['template_badge'],
-      `${field}.template_badge`,
-    ),
+    template_badge: expectNullableString(rec['template_badge'], `${field}.template_badge`),
     engine_class: expectString(rec['engine_class'], `${field}.engine_class`),
-    start_node: parseFlowEndpointNodeDef(
-      rec['start_node'],
-      `${field}.start_node`,
-    ),
+    start_node: parseFlowEndpointNodeDef(rec['start_node'], `${field}.start_node`),
     end_node: parseFlowEndpointNodeDef(rec['end_node'], `${field}.end_node`),
     rounds:
       rec['rounds'] === undefined || rec['rounds'] === null
@@ -637,10 +681,33 @@ export function parseFlowConfigFile(
     loops: expectArray(rec['loops'], `${field}.loops`).map((item, idx) =>
       parseFlowLoopBindingDef(item, `${field}.loops[${String(idx)}]`),
     ),
+    ...(rawRouters !== undefined
+      ? {
+          routers:
+            rawRouters === null
+              ? null
+              : expectArray(rawRouters, `${field}.routers`).map((item, idx) =>
+                  parseFlowRouterBindingDef(item, `${field}.routers[${String(idx)}]`),
+                ),
+        }
+      : {}),
     connections: expectArray(rec['connections'], `${field}.connections`).map(
-      (item, idx) =>
-        parseFlowConnectionDef(item, `${field}.connections[${String(idx)}]`),
+      (item, idx) => parseFlowConnectionDef(item, `${field}.connections[${String(idx)}]`),
     ),
+    ...(rawTalkLines !== undefined
+      ? {
+          talk_lines:
+            rawTalkLines === null
+              ? null
+              : expectArray(rawTalkLines, `${field}.talk_lines`).map((item, idx) =>
+                  parseFlowTalkLineDef(item, `${field}.talk_lines[${String(idx)}]`),
+                ),
+        }
+      : {}),
+    ...(rawPrerequisites !== undefined
+      ? { prerequisites: rawPrerequisites === null ? null : expectStringArray(rawPrerequisites, `${field}.prerequisites`) }
+      : {}),
+    ...(rawSortIndex !== undefined ? { sort_index: expectNullableNumber(rawSortIndex, `${field}.sort_index`) } : {}),
   };
 }
 
