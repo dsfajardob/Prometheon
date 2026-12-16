@@ -18,6 +18,7 @@ pub mod executors;
 pub mod expr;
 pub mod flow_engine_class;
 pub mod flow_overview;
+pub mod flow_validation;
 pub mod library_inject;
 pub mod library_scan;
 pub mod loop_eval;
@@ -53,6 +54,7 @@ pub use executors::{
 pub use expr::{Expr, eval_expr, eval_when, parse_expr};
 pub use flow_engine_class::{TurnRoundFlowEngine, default_flow_engine};
 pub use flow_overview::build_flow_overview;
+pub use flow_validation::{ValidationContext, validate_flow_diagnostics};
 pub use library_inject::{
     AssembledLibraryInjection, LibraryInjectionItem, assemble_library_injection,
 };
