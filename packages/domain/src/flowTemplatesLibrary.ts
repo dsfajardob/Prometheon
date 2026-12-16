@@ -3,11 +3,17 @@ import type {
   FlowGraph,
   FlowValue,
 } from '@prometheon/contracts';
+import { FlowApiError } from './apiClient';
 import {
   loadBuiltInFlowConfigDefinitions,
   loadBuiltInFlowGraphTemplates,
 } from './definitionRegistry';
 import { turnRoundFlowEngine } from './flowEngineClass';
+import type {
+  HarnessConfigApiClient,
+  InstantiateTemplateResponse,
+} from './harnessApiClient';
+import { Spec002ApiError } from './wireHelpers';
 
 let generatedIdCounter = 0;
 
@@ -47,6 +53,79 @@ export function findBuiltInFlowGraphTemplate(
   return turnRoundFlowEngine.compileConfigToGraph(
     findBuiltInFlowConfigDefinition(flowId, repoPath),
   );
+}
+
+export function getFlowTemplatePrerequisites(
+  template: FlowGraph | FlowConfigFile,
+): readonly string[] {
+  const raw =
+    'flow_id' in template
+      ? template.prerequisites
+      : template.ui_meta?.prerequisites;
+  if (raw === undefined || raw === null) {
+    return [];
+  }
+  return raw
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+}
+
+export function getFlowTemplateSortIndex(
+  template: FlowGraph | FlowConfigFile,
+): number {
+  const raw =
+    'flow_id' in template ? template.sort_index : template.ui_meta?.sort_index;
+  return typeof raw === 'number' && Number.isFinite(raw)
+    ? raw
+    : Number.MAX_SAFE_INTEGER;
+}
+
+export function sortFlowTemplates<T extends FlowGraph | FlowConfigFile>(
+  templates: readonly T[],
+): readonly T[] {
+  return [...templates].sort((left, right) => {
+    const orderDelta =
+      getFlowTemplateSortIndex(left) - getFlowTemplateSortIndex(right);
+    if (orderDelta !== 0) {
+      return orderDelta;
+    }
+    const leftId = 'flow_id' in left ? left.flow_id : left.id;
+    const rightId = 'flow_id' in right ? right.flow_id : right.id;
+    return leftId.localeCompare(rightId);
+  });
+}
+
+export async function instantiateTemplateWithFallback(
+  template: FlowGraph,
+  harnessClient?: HarnessConfigApiClient,
+  customName?: string,
+): Promise<InstantiateTemplateResponse> {
+  const trimmedName = customName?.trim();
+  const normalizedName =
+    trimmedName !== undefined && trimmedName.length > 0
+      ? trimmedName
+      : undefined;
+  if (harnessClient?.instantiateFlowTemplate !== undefined) {
+    try {
+      return await harnessClient.instantiateFlowTemplate(
+        template.id,
+        normalizedName !== undefined ? { name: normalizedName } : undefined,
+      );
+    } catch (err: unknown) {
+      if (
+        (err instanceof Spec002ApiError && err.status >= 400 && err.status < 500) ||
+        (err instanceof FlowApiError && err.status >= 400 && err.status < 500)
+      ) {
+        throw err;
+      }
+      // Offline/unreachable daemon fallback clones the template locally.
+    }
+  }
+  return {
+    flow: instantiateFlowFromTemplate(template, normalizedName),
+    created_agents: [],
+    reused_agent_ids: [],
+  };
 }
 
 export function listBuiltInFlowConfigDefinitions(

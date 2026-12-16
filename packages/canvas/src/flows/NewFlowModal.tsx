@@ -1,0 +1,161 @@
+import { useCallback, useEffect, useState } from 'react';
+import type { ChangeEvent, ReactElement } from 'react';
+import type { FlowGraph, FlowId } from '@prometheon/contracts';
+import { FlowApiError, Spec002ApiError, instantiateTemplateWithFallback } from '@prometheon/domain';
+import type { HarnessConfigApiClient, InstantiateTemplateResponse } from '@prometheon/domain';
+import { Button, ErrorBanner, Input } from '@prometheon/ui';
+import { Plus, X } from 'lucide-react';
+import { FlowTemplateGallery } from './FlowTemplateGallery';
+
+export interface NewFlowModalProps {
+  readonly isOpen: boolean;
+  readonly templates: readonly FlowGraph[];
+  readonly harnessClient?: HarnessConfigApiClient | undefined;
+  readonly onClose: () => void;
+  readonly onCreateBlankFlow: (customName?: string) => void | Promise<void>;
+  readonly onTemplateInstantiated: (result: InstantiateTemplateResponse) => void | Promise<void>;
+}
+
+function extractErrorMessages(err: unknown): readonly string[] {
+  if (err instanceof Spec002ApiError) {
+    const fieldMsgs = err.fields.map((f) => `${f.field}: ${f.message}`);
+    if (fieldMsgs.length > 0) return err.detail.trim().length > 0 ? [err.detail, ...fieldMsgs] : fieldMsgs;
+    return [err.detail.trim().length > 0 ? err.detail : 'Failed to create flow from template.'];
+  }
+  if (err instanceof FlowApiError) return [err.message.trim().length > 0 ? err.message : 'Failed to create flow from template.'];
+  if (err instanceof Error && err.message.trim().length > 0) return [err.message];
+  return ['Failed to create flow from template.'];
+}
+
+export function NewFlowModal(props: NewFlowModalProps): ReactElement | null {
+  const { isOpen, templates, harnessClient, onClose, onCreateBlankFlow, onTemplateInstantiated } = props;
+  const [flowName, setFlowName] = useState<string>('');
+  const [pendingTemplateId, setPendingTemplateId] = useState<FlowId | null>(null);
+  const [isCreatingBlank, setIsCreatingBlank] = useState<boolean>(false);
+  const [errors, setErrors] = useState<readonly string[]>([]);
+  const isBusy = pendingTemplateId !== null || isCreatingBlank;
+
+  const handleClose = useCallback((): void => {
+    if (isBusy) return;
+    setFlowName('');
+    setErrors([]);
+    onClose();
+  }, [isBusy, onClose]);
+
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        handleClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return (): void => { window.removeEventListener('keydown', onKeyDown, true); };
+  }, [isOpen, handleClose]);
+
+  if (!isOpen) return null;
+
+  const handleStartBlank = async (): Promise<void> => {
+    if (isBusy) return;
+    setErrors([]);
+    setIsCreatingBlank(true);
+    try {
+      const trimmed = flowName.trim();
+      await onCreateBlankFlow(trimmed.length > 0 ? trimmed : undefined);
+      setFlowName('');
+      onClose();
+    } catch (err: unknown) {
+      setErrors(extractErrorMessages(err));
+    } finally {
+      setIsCreatingBlank(false);
+    }
+  };
+
+  const handleUseTemplate = async (template: FlowGraph): Promise<void> => {
+    if (isBusy) return;
+    setErrors([]);
+    setPendingTemplateId(template.id);
+    try {
+      const result = await instantiateTemplateWithFallback(template, harnessClient, flowName);
+      await onTemplateInstantiated(result);
+      setFlowName('');
+      onClose();
+    } catch (err: unknown) {
+      setErrors(extractErrorMessages(err));
+    } finally {
+      setPendingTemplateId(null);
+    }
+  };
+
+  return (
+    <div data-testid="new-flow-modal" role="dialog" aria-modal="true" aria-labelledby="new-flow-modal-title" className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4 backdrop-blur-xs">
+      <div className="flex max-h-[85vh] w-full max-w-3xl flex-col gap-4 rounded-xl border border-border bg-popover p-5 text-popover-foreground shadow-pop">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0 space-y-0.5">
+            <h2 id="new-flow-modal-title" className="text-sm font-semibold tracking-tight text-popover-foreground">New flow</h2>
+            <p className="text-xs text-muted-foreground">Start with a blank step graph or instantiate a starter template.</p>
+          </div>
+          <button
+            type="button"
+            aria-label="Close new flow modal"
+            disabled={isBusy}
+            onClick={handleClose}
+            className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+
+        <div className="space-y-1.5">
+          <label htmlFor="new-flow-name-input" className="block text-xs font-medium text-foreground">
+            Flow name <span className="text-muted-foreground">(optional)</span>
+          </label>
+          <Input
+            id="new-flow-name-input"
+            testId="new-flow-name-input"
+            value={flowName}
+            disabled={isBusy}
+            placeholder="Leave blank to use the default or template name"
+            onChange={(event: ChangeEvent<HTMLInputElement>): void => { setFlowName(event.target.value); }}
+          />
+        </div>
+
+        {errors.length > 0 ? (
+          <ErrorBanner title="Could not create flow" messages={errors} onDismiss={(): void => { setErrors([]); }} testId="new-flow-modal-error" />
+        ) : null}
+
+        <div className="prometheon-sidebar-scroll min-h-0 flex-1 space-y-4 overflow-y-auto pr-1">
+          <section data-testid="new-flow-blank-section" className="flex flex-col justify-between gap-3 rounded-lg border border-border bg-card p-4 text-card-foreground sm:flex-row sm:items-center">
+            <div className="min-w-0 space-y-0.5">
+              <h3 className="text-sm font-semibold tracking-tight text-card-foreground">Blank flow</h3>
+              <p className="text-xs text-muted-foreground">Empty step graph with Start, Workspace input, Step 1, and End.</p>
+            </div>
+            <Button variant="primary" size="sm" disabled={isBusy} onClick={(): void => { void handleStartBlank(); }} testId="new-flow-start-blank">
+              <Plus aria-hidden="true" />
+              <span>{isCreatingBlank ? 'Creating…' : 'Start blank flow'}</span>
+            </Button>
+          </section>
+
+          <section data-testid="new-flow-templates-section" aria-label="Starter templates" className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Starter templates</h3>
+              <span className="text-[11px] tabular-nums text-muted-foreground">{String(templates.length)}</span>
+            </div>
+            <FlowTemplateGallery
+              templates={templates}
+              compact
+              pendingTemplateId={pendingTemplateId}
+              emptyText="No starter templates available."
+              cardTestIdPrefix="new-flow-template-card"
+              useButtonTestIdPrefix="new-flow-template-use"
+              gridClassName="grid grid-cols-1 gap-3 sm:grid-cols-2"
+              onUseTemplate={handleUseTemplate}
+            />
+          </section>
+        </div>
+      </div>
+    </div>
+  );
+}
