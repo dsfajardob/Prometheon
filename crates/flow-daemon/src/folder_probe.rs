@@ -6,13 +6,17 @@
 )]
 
 use std::{
+    collections::{BTreeSet, HashSet, VecDeque},
     fs::Metadata,
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
 };
 
-use flow_contracts::{FieldValidationError, WorkspacePaths};
+use flow_contracts::{
+    FieldValidationError, FolderAccessMode, FolderLinkStatus, LinkedFolder, WorkspacePaths,
+};
+use flow_engine::FolderPreflightFacts;
 use tokio::{fs::OpenOptions, io::AsyncWriteExt, process::Command};
 
 const GIT_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -216,6 +220,345 @@ pub async fn inspect_folder_readonly_for_field(
         is_writable_on_disk,
         git_branch,
     })
+}
+
+/// Derives [`FolderLinkStatus`] from disk existence, access mode, writability, and Git state.
+#[must_use]
+pub const fn derive_folder_link_status(
+    exists: bool,
+    access: FolderAccessMode,
+    is_writable: bool,
+    is_git_repo: bool,
+) -> FolderLinkStatus {
+    if !exists {
+        FolderLinkStatus::NotFound
+    } else if matches!(access, FolderAccessMode::ReadWrite) && !is_writable {
+        FolderLinkStatus::NotWritable
+    } else if !is_git_repo {
+        FolderLinkStatus::NonGit
+    } else {
+        FolderLinkStatus::Ready
+    }
+}
+
+struct GitDirsReadonly {
+    top: PathBuf,
+    git_dir: PathBuf,
+    common_dir: PathBuf,
+    is_bare: bool,
+    is_linked_worktree: bool,
+}
+
+fn resolve_rel(base: &Path, raw: &str) -> PathBuf {
+    let p = Path::new(raw.trim());
+    if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        base.join(p)
+    }
+}
+
+fn resolve_git_dirs_readonly(dir: &Path) -> Option<GitDirsReadonly> {
+    for anc in dir.ancestors() {
+        let dot_git = anc.join(".git");
+        let Ok(meta) = std::fs::metadata(&dot_git) else {
+            continue;
+        };
+        let git_dir = if meta.is_dir()
+            && (dot_git.join("HEAD").is_file() || dot_git.join("objects").is_dir())
+        {
+            dot_git
+        } else if meta.is_file() {
+            let body = std::fs::read_to_string(&dot_git).ok()?;
+            let raw = body.trim().strip_prefix("gitdir:")?.trim();
+            if raw.is_empty() {
+                return None;
+            }
+            resolve_rel(anc, raw)
+        } else {
+            continue;
+        };
+        let common_dir = std::fs::read_to_string(git_dir.join("commondir"))
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .map_or_else(|| git_dir.clone(), |rel| resolve_rel(&git_dir, &rel));
+        let linked = std::fs::canonicalize(&git_dir).unwrap_or_else(|_| git_dir.clone())
+            != std::fs::canonicalize(&common_dir).unwrap_or_else(|_| common_dir.clone());
+        return Some(GitDirsReadonly {
+            top: anc.to_path_buf(),
+            git_dir,
+            common_dir,
+            is_bare: false,
+            is_linked_worktree: linked,
+        });
+    }
+    (dir.join("HEAD").is_file() && dir.join("objects").is_dir() && dir.join("refs").is_dir()).then(
+        || {
+            let b = dir.to_path_buf();
+            GitDirsReadonly {
+                top: b.clone(),
+                git_dir: b.clone(),
+                common_dir: b,
+                is_bare: true,
+                is_linked_worktree: false,
+            }
+        },
+    )
+}
+
+/// Returns `true` when `dir` is inside a Git repository or is a bare Git repository (no subprocesses).
+#[must_use]
+pub fn detect_git_repo_readonly(dir: &Path) -> bool {
+    resolve_git_dirs_readonly(dir).is_some()
+}
+
+/// Lists local Git branches (`refs/heads/*` and `packed-refs`) via pure `std::fs` (zero subprocesses).
+#[must_use]
+pub fn list_branches_readonly(dir: &Path) -> Vec<String> {
+    let Some(dirs) = resolve_git_dirs_readonly(dir) else {
+        return Vec::new();
+    };
+    let heads = dirs.common_dir.join("refs/heads");
+    let (mut branches, mut stack) = (BTreeSet::new(), vec![heads.clone()]);
+    while let Some(cur) = stack.pop() {
+        for ent in std::fs::read_dir(&cur).into_iter().flatten().flatten() {
+            let Ok(ft) = ent.file_type() else { continue };
+            if ft.is_dir() {
+                stack.push(ent.path());
+            } else if (ft.is_file() || ft.is_symlink())
+                && let Ok(rel) = ent.path().strip_prefix(&heads)
+            {
+                let name = rel.to_string_lossy().replace('\\', "/");
+                if !name.is_empty() {
+                    branches.insert(name);
+                }
+            }
+        }
+    }
+    if let Ok(packed) = std::fs::read_to_string(dirs.common_dir.join("packed-refs")) {
+        for line in packed
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with(['#', '^']))
+        {
+            if let Some(r) = line
+                .split_whitespace()
+                .nth(1)
+                .and_then(|r| r.strip_prefix("refs/heads/"))
+                && !r.is_empty()
+            {
+                branches.insert(r.to_owned());
+            }
+        }
+    }
+    branches.into_iter().collect()
+}
+
+/// Refreshes `(is_writable_on_disk, git_branch, is_git_repo, link_status)` on `folder`.
+pub async fn probe_existing_folder(folder: &mut LinkedFolder, live: bool) {
+    let Some(meta) = tokio::fs::metadata(&folder.path)
+        .await
+        .ok()
+        .filter(|m| m.is_dir())
+    else {
+        (
+            folder.is_writable_on_disk,
+            folder.git_branch,
+            folder.is_git_repo,
+            folder.link_status,
+        ) = (false, None, Some(false), Some(FolderLinkStatus::NotFound));
+        return;
+    };
+    let writable = if live {
+        probe_directory_writable(&folder.path, &meta).await
+    } else {
+        is_path_writable_readonly(&folder.path, &meta)
+    };
+    let is_git = detect_git_repo_readonly(&folder.path);
+    let branch = if !is_git {
+        None
+    } else if live {
+        match detect_git_branch(&folder.path).await {
+            Some(b) => Some(b),
+            None => detect_git_branch_readonly(&folder.path).await,
+        }
+    } else {
+        detect_git_branch_readonly(&folder.path).await
+    };
+    folder.is_writable_on_disk = writable;
+    folder.git_branch = branch;
+    folder.is_git_repo = Some(is_git);
+    folder.link_status = Some(derive_folder_link_status(
+        true,
+        folder.access,
+        writable,
+        is_git,
+    ));
+}
+
+fn scan_tree_facts_readonly(root: &Path, is_git: bool) -> (bool, Option<usize>, bool) {
+    let (mut q, mut visited, mut seen) = (
+        VecDeque::from([(root.to_path_buf(), 0usize)]),
+        0usize,
+        HashSet::new(),
+    );
+    let (mut nested, mut max_len, mut collide) = (false, None::<usize>, false);
+    while let Some((dir, depth)) = q.pop_front().filter(|_| visited < 4_000) {
+        visited += 1;
+        for ent in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let name = ent.file_name().to_string_lossy().into_owned();
+            if matches!(
+                name.as_str(),
+                ".git" | ".prometheon" | "target" | "node_modules"
+            ) {
+                continue;
+            }
+            let Ok(ft) = ent.file_type() else { continue };
+            let child = ent.path();
+            if is_git && let Ok(rel) = child.strip_prefix(root) {
+                let s = rel.to_string_lossy();
+                max_len = Some(max_len.map_or(s.chars().count(), |m| m.max(s.chars().count())));
+                if !collide && !seen.insert(s.to_lowercase()) {
+                    collide = true;
+                }
+            }
+            if ft.is_dir() && !ft.is_symlink() && depth < 4 {
+                nested |= child.join(".git").exists();
+                q.push_back((child, depth + 1));
+            }
+        }
+    }
+    (nested, max_len, collide)
+}
+
+/// Probes directory and Git facts strictly read-only (zero subprocesses, zero writes) for preflight evaluation.
+#[must_use]
+pub fn probe_folder_preflight_facts_readonly(folder: &LinkedFolder) -> FolderPreflightFacts {
+    let mut facts = FolderPreflightFacts {
+        folder_id: Some(folder.id.clone()),
+        path: folder.path.to_string_lossy().into_owned(),
+        access: Some(folder.access),
+        hooks_enabled: folder.hooks_enabled.unwrap_or(false),
+        target_branch: folder.default_target_branch.clone(),
+        ..Default::default()
+    };
+    let Some(meta) = std::fs::metadata(&folder.path).ok().filter(|m| m.is_dir()) else {
+        return facts;
+    };
+    facts.directory_exists = true;
+    facts.is_writable = is_path_writable_readonly(&folder.path, &meta);
+    #[cfg(unix)]
+    {
+        facts.free_disk_mb = rustix::fs::statvfs(&folder.path)
+            .ok()
+            .map(|s| s.f_bavail.saturating_mul(s.f_frsize) / (1024 * 1024));
+    }
+    let Some(dirs) = resolve_git_dirs_readonly(&folder.path) else {
+        (facts.has_nested_git_repo, _, _) = scan_tree_facts_readonly(&folder.path, false);
+        return facts;
+    };
+    (
+        facts.is_git_repo,
+        facts.is_bare_repo,
+        facts.is_linked_worktree,
+    ) = (true, dirs.is_bare, dirs.is_linked_worktree);
+    if let Ok(head) = std::fs::read_to_string(dirs.git_dir.join("HEAD")) {
+        let t = head.trim();
+        if let Some(b) = t
+            .strip_prefix("ref: refs/heads/")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            facts.unborn_head = !dirs.common_dir.join("refs/heads").join(b).is_file()
+                && !list_branches_readonly(&folder.path).iter().any(|x| x == b);
+        } else if !t.is_empty() {
+            facts.detached_head = true;
+        }
+    }
+    facts.active_git_operation = [
+        ("rebase-merge", "rebase"),
+        ("rebase-apply", "rebase"),
+        ("MERGE_HEAD", "merge"),
+        ("CHERRY_PICK_HEAD", "cherry-pick"),
+        ("REVERT_HEAD", "revert"),
+        ("BISECT_LOG", "bisect"),
+    ]
+    .into_iter()
+    .find_map(|(m, op)| dirs.git_dir.join(m).exists().then(|| op.to_owned()));
+    facts.is_shallow_clone =
+        dirs.common_dir.join("shallow").is_file() || dirs.git_dir.join("shallow").is_file();
+    facts.has_submodules = dirs.top.join(".gitmodules").is_file();
+    facts.uses_git_lfs = dirs.common_dir.join("lfs").is_dir()
+        || std::fs::read_to_string(dirs.top.join(".gitattributes"))
+            .is_ok_and(|s| s.contains("filter=lfs"));
+    let (mut cfg, mut sec) = (std::collections::HashMap::new(), String::new());
+    for ln in std::fs::read_to_string(dirs.common_dir.join("config"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+    {
+        if ln.starts_with('[') && ln.ends_with(']') {
+            sec = ln[1..ln.len() - 1]
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase();
+        } else if let Some((k, v)) = ln.split_once('=')
+            && !ln.starts_with(['#', ';'])
+            && !sec.is_empty()
+        {
+            cfg.insert(
+                format!("{sec}.{}", k.trim().to_ascii_lowercase()),
+                v.trim().to_owned(),
+            );
+        }
+    }
+    facts.is_sparse_checkout = cfg
+        .get("core.sparsecheckout")
+        .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+        || dirs.git_dir.join("info/sparse-checkout").is_file();
+    facts.requires_commit_signing = cfg
+        .get("commit.gpgsign")
+        .is_some_and(|v| v.eq_ignore_ascii_case("true"));
+    facts.has_mixed_line_endings_config = cfg
+        .get("core.autocrlf")
+        .is_some_and(|v| v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("input"));
+    let hooks_dir = cfg.get("core.hookspath").map_or_else(
+        || dirs.common_dir.join("hooks"),
+        |p| resolve_rel(&dirs.top, p),
+    );
+    facts.has_active_hooks = std::fs::read_dir(hooks_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|e| {
+            !e.file_name().to_string_lossy().ends_with(".sample")
+                && e.metadata().is_ok_and(|m| {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        m.is_file() && (m.permissions().mode() & 0o111 != 0)
+                    }
+                    #[cfg(not(unix))]
+                    {
+                        m.is_file()
+                    }
+                })
+        });
+    facts.is_large_repo = std::fs::read_dir(dirs.common_dir.join("objects/pack"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.metadata().ok().map(|m| m.len()))
+        .sum::<u64>()
+        > 512 * 1024 * 1024;
+    (
+        facts.has_nested_git_repo,
+        facts.max_path_len,
+        facts.has_case_insensitive_collisions,
+    ) = scan_tree_facts_readonly(&dirs.top, !dirs.is_bare);
+    facts
 }
 
 /// Refreshes live `(is_writable_on_disk, git_branch)` for an already-linked directory without
