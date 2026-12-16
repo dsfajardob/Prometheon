@@ -18,6 +18,7 @@ import {
   ArrowLeft,
   ArrowRight,
   FileCode2,
+  History,
   Layers,
   MessageSquare,
   Play,
@@ -39,6 +40,7 @@ export interface WorkbenchToolbarProps {
   readonly isCancellingRun: boolean;
   readonly onBackToFlows?: (() => void) | undefined;
   readonly onOpenConfigModal?: (() => void) | undefined;
+  readonly onOpenVersionHistory?: (() => void) | undefined;
   readonly onChangeEdgeMode: (mode: EdgeKind) => void;
   readonly onChangeEdgeInteraction?:
     | ((interaction: EdgeInteraction) => void)
@@ -163,6 +165,7 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
     isCancellingRun,
     onBackToFlows,
     onOpenConfigModal,
+    onOpenVersionHistory,
     onChangeEdgeMode,
     onChangeEdgeInteraction,
     onToggleCatalog,
@@ -276,6 +279,17 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
                     <span className="inline-flex items-center gap-2">
                       <FileCode2 aria-hidden="true" />
                       <span>Config JSON</span>
+                    </span>
+                  </DropdownMenuItem>
+                ) : null}
+                {onOpenVersionHistory !== undefined ? (
+                  <DropdownMenuItem
+                    testId="toolbar-version-history"
+                    onSelect={onOpenVersionHistory}
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <History aria-hidden="true" />
+                      <span>Version history</span>
                     </span>
                   </DropdownMenuItem>
                 ) : null}

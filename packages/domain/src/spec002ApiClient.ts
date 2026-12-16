@@ -56,15 +56,21 @@ import {
   expectString,
   expectStringArray,
   fetchJson,
+  fetchJsonWithEtag,
   fetchVoid,
   isRecord,
   normalizeBaseUrl,
   parseFieldValidationError,
   parseNullableOutputKind,
   Spec002ApiError,
+  Spec002ConcurrencyConflictError,
 } from './wireHelpers';
 
-export { Spec002ApiError };
+export { Spec002ApiError, Spec002ConcurrencyConflictError };
+
+export interface UpdateAgentRequestOptions {
+  readonly ifMatchRevision?: number | undefined;
+}
 
 export interface Spec002ApiClient {
   listProjects(): Promise<Project[]>;
@@ -107,8 +113,10 @@ export interface Spec002ApiClient {
   updateAgent(
     id: AgentId,
     req: UpdateAgentProfileRequest,
+    options?: UpdateAgentRequestOptions,
   ): Promise<AgentProfile>;
   deleteAgent(id: AgentId): Promise<void>;
+  getAgentRevision?: ((id: AgentId) => number | null) | undefined;
 }
 
 function parseJsonValue(value: unknown, field: string): Value {
@@ -767,6 +775,13 @@ export function parseAgentProfile(value: unknown, field: string): AgentProfile {
 
 export function createSpec002ApiClient(baseUrl: string): Spec002ApiClient {
   const normalizedBase = normalizeBaseUrl(baseUrl);
+  const agentRevisions = new Map<AgentId, number>();
+
+  const recordAgentEtag = (id: AgentId, revision: number | null): void => {
+    if (revision !== null) {
+      agentRevisions.set(id, revision);
+    }
+  };
 
   return {
     listProjects(): Promise<Project[]> {
@@ -957,46 +972,27 @@ export function createSpec002ApiClient(baseUrl: string): Spec002ApiClient {
       );
     },
 
-    createAgent(req: CreateAgentProfileRequest): Promise<AgentProfile> {
-      return fetchJson(
-        `${normalizedBase}/api/agents`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(req),
-        },
-        (raw) => parseAgentProfile(raw, 'AgentProfile'),
-      );
+    async createAgent(req: CreateAgentProfileRequest): Promise<AgentProfile> {
+      const res = await fetchJsonWithEtag(`${normalizedBase}/api/agents`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(req) }, (raw) => parseAgentProfile(raw, 'AgentProfile'));
+      recordAgentEtag(res.data.id, res.revision);
+      return res.data;
     },
-
-    getAgent(id: AgentId): Promise<AgentProfile> {
-      return fetchJson(
-        `${normalizedBase}/api/agents/${encodeURIComponent(id)}`,
-        { method: 'GET' },
-        (raw) => parseAgentProfile(raw, 'AgentProfile'),
-      );
+    async getAgent(id: AgentId): Promise<AgentProfile> {
+      const res = await fetchJsonWithEtag(`${normalizedBase}/api/agents/${encodeURIComponent(id)}`, { method: 'GET' }, (raw) => parseAgentProfile(raw, 'AgentProfile'));
+      recordAgentEtag(res.data.id, res.revision);
+      return res.data;
     },
-
-    updateAgent(
-      id: AgentId,
-      req: UpdateAgentProfileRequest,
-    ): Promise<AgentProfile> {
-      return fetchJson(
-        `${normalizedBase}/api/agents/${encodeURIComponent(id)}`,
-        {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(req),
-        },
-        (raw) => parseAgentProfile(raw, 'AgentProfile'),
-      );
+    async updateAgent(id: AgentId, req: UpdateAgentProfileRequest, options?: UpdateAgentRequestOptions): Promise<AgentProfile> {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (options?.ifMatchRevision !== undefined) headers['If-Match'] = `"${String(options.ifMatchRevision)}"`;
+      const res = await fetchJsonWithEtag(`${normalizedBase}/api/agents/${encodeURIComponent(id)}`, { method: 'PUT', headers, body: JSON.stringify(req) }, (raw) => parseAgentProfile(raw, 'AgentProfile'));
+      recordAgentEtag(res.data.id, res.revision);
+      return res.data;
     },
-
-    deleteAgent(id: AgentId): Promise<void> {
-      return fetchVoid(
-        `${normalizedBase}/api/agents/${encodeURIComponent(id)}`,
-        { method: 'DELETE' },
-      );
+    async deleteAgent(id: AgentId): Promise<void> {
+      await fetchVoid(`${normalizedBase}/api/agents/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      agentRevisions.delete(id);
     },
+    getAgentRevision(id: AgentId): number | null { return agentRevisions.get(id) ?? null; },
   };
 }

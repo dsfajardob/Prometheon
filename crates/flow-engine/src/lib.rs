@@ -13,8 +13,11 @@ pub mod agent_profile_rules;
 pub mod coordinator;
 pub mod executors;
 pub mod flow_engine_class;
+pub mod library_scan;
 pub mod loop_eval;
+pub mod output_checks;
 pub mod project_rules;
+pub mod trial_flow;
 pub mod validator;
 pub mod version_diff;
 
@@ -31,7 +34,12 @@ pub use executors::{
     format_unregistered_executor_errors, validate_registered_executors,
 };
 pub use flow_engine_class::{TurnRoundFlowEngine, default_flow_engine};
+pub use library_scan::*;
 pub use loop_eval::evaluate_loop_break;
+pub use output_checks::{
+    AnyOutputCheck, AssetOutputCheck, CardsOutputCheck, CodeOutputCheck, DataOutputCheck,
+    TextOutputCheck, VerdictOutputCheck, contract_met, output_check_for,
+};
 pub use project_rules::{
     CORE_INSTRUCTION_WARN_CHARS, DEFAULT_INSTRUCTION_HEADINGS, FlowBindingEvaluation,
     SUPPORTED_PROMPT_VARIABLES, bind_flow_config, bind_flow_graph, compose_system_prompt,
@@ -39,4 +47,5 @@ pub use project_rules::{
     is_effectively_empty_instruction, is_safe_relative_path, render_agent_main_prompt,
     validate_agent_profile_fields, validate_asset_output_subdir,
 };
+pub use trial_flow::{TRIAL_AGENT_NODE_ID, trial_flow};
 pub use validator::{validate_authored_flow, validate_flow};

@@ -250,6 +250,7 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
       >();
     const onCancel = vi.fn<() => void>();
     const onDelete = vi.fn<(a: AgentProfile) => void>();
+    const onTestAgent = vi.fn<(a: AgentProfile) => void>();
 
     render(
       <InsideAgentEditor
@@ -258,6 +259,7 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
         existingAgents={[agent]}
         onSubmit={onSubmit}
         onCancel={onCancel}
+        onTestAgent={onTestAgent}
         onDelete={onDelete}
       />,
     );
@@ -311,11 +313,10 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
     fireEvent.click(screen.getByTestId('agent-editor-archive-btn'));
     expect(screen.getByTestId('agent-archived-badge')).toBeDefined();
 
-    // Dry-run Test button
+    // Saved agent Test button triggers onTestAgent without old dry-run banner
     fireEvent.click(screen.getByTestId('agent-editor-test-btn'));
-    expect(screen.getByTestId('agent-editor-test-banner').textContent).toContain(
-      'Ready to run',
-    );
+    expect(onTestAgent).toHaveBeenCalledWith(agent);
+    expect(screen.queryByTestId('agent-editor-test-banner')).toBeNull();
 
     // Delete button callback
     fireEvent.click(screen.getByTestId('agent-editor-more-actions'));
@@ -918,9 +919,10 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
     }
   });
 
-  it('closes Versions, Builder, Prompt lab, and Choose picture popovers via Escape or Close button with zero placeholder/CustomProgram text', () => {
+  it('invokes onOpenVersions and closes Builder, Prompt lab, and Choose picture popovers via Escape or Close button with zero placeholder/CustomProgram text', () => {
     const harnesses = makeHarnessesFixture();
     const agent = makeRichAgentFixture();
+    const onOpenVersions = vi.fn<(agent: AgentProfile) => void>();
     const { container } = render(
       <InsideAgentEditor
         agent={agent}
@@ -930,6 +932,7 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
           (payload: CreateAgentProfileRequest | UpdateAgentProfileRequest) => void
         >()}
         onCancel={vi.fn<() => void>()}
+        onOpenVersions={onOpenVersions}
       />,
     );
 
@@ -939,9 +942,8 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
 
     fireEvent.click(screen.getByTestId('agent-editor-more-actions'));
     fireEvent.click(screen.getByTestId('agent-editor-versions-btn'));
-    expect(screen.getByTestId('agent-versions-popover')).toBeDefined();
-    fireEvent.keyDown(window, { key: 'Escape' });
-    expect(screen.queryByTestId('agent-versions-popover')).toBeNull();
+    expect(onOpenVersions).toHaveBeenCalledTimes(1);
+    expect(onOpenVersions).toHaveBeenCalledWith(agent);
 
     fireEvent.click(screen.getByTestId('agent-editor-more-actions'));
     fireEvent.click(screen.getByTestId('agent-editor-builder-btn'));

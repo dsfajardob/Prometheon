@@ -49,8 +49,9 @@ export type {
   AgentNamedItem,
   AgentProfileFormProps,
   AgentScopeChoice,
-  AgentVersionSnapshot,
 } from './AgentProfileForm';
+export { TestAgentDialog } from './agentForm/TestAgentDialog';
+export type { TestAgentDialogProps, TestAgentWorkspaceOption } from './agentForm/TestAgentDialog';
 
 export { InsideAgentEditor } from './InsideAgentEditor';
 export type { InsideAgentEditorProps } from './InsideAgentEditor';

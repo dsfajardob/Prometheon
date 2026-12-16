@@ -7,6 +7,7 @@ import type {
   Blake3Hash,
   BreakReason,
   CancelRunResponse,
+  ConcurrencyConflictPayload,
   ContextMode,
   DataPredicate,
   EdgeInteraction,
@@ -54,6 +55,10 @@ import {
   parseNullableEffortId,
   parseToolPermissions,
 } from './spec002ApiClient';
+import {
+  parseEtagRevision,
+  tryParseConcurrencyConflictPayload,
+} from './wireHelpers';
 
 export interface RunEventHandlers {
   readonly onEvent: (event: RunEvent, seq?: number) => void;
@@ -65,16 +70,21 @@ export interface SequencedRunEventFrame {
   readonly event: RunEvent;
 }
 
+export interface SaveFlowOptions {
+  readonly ifMatchRevision?: number | undefined;
+}
+
 export interface FlowApiClient {
   listFlows(): Promise<FlowSummary[]>;
   getFlow(id: FlowId): Promise<FlowGraph>;
-  saveFlow(graph: FlowGraph): Promise<FlowGraph>;
+  saveFlow(graph: FlowGraph, options?: SaveFlowOptions): Promise<FlowGraph>;
   startRun(flowId: FlowId, req?: StartRunRequest): Promise<StartRunResponse>;
   getRun(runId: RunId): Promise<RunDetailsResponse>;
   cancelRun(runId: RunId): Promise<CancelRunResponse>;
   assetUrl(hash: Blake3Hash): string;
   fetchAssetText(hash: Blake3Hash): Promise<string>;
   connectRunEvents(runId: RunId, handlers: RunEventHandlers): () => void;
+  getFlowRevision?: ((id: FlowId) => number | null) | undefined;
 }
 
 export class FlowApiError extends Error {
@@ -94,6 +104,11 @@ export class FlowApiError extends Error {
     this.code = code;
     this.validationErrors = validationErrors;
   }
+}
+
+export class FlowConcurrencyConflictError extends FlowApiError {
+  readonly conflict: ConcurrencyConflictPayload;
+  constructor(conflict: ConcurrencyConflictPayload) { super(409, 'concurrency_conflict', conflict.summary, []); this.name = 'FlowConcurrencyConflictError'; this.conflict = conflict; }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -260,7 +275,7 @@ function parsePortDirection(value: unknown, field: string): PortDirection {
   }
 }
 
-function parseRunStatus(value: unknown, field: string): RunStatus {
+export function parseRunStatus(value: unknown, field: string): RunStatus {
   switch (value) {
     case 'Queued':
     case 'Running':
@@ -1162,7 +1177,7 @@ function tryParseApiErrorResponse(value: unknown): ApiErrorResponse | null {
   }
 }
 
-function parseStartRunResponse(value: unknown): StartRunResponse {
+export function parseStartRunResponse(value: unknown): StartRunResponse {
   const rec = expectRecord(value, 'StartRunResponse');
   return {
     run_id: expectString(rec.run_id, 'StartRunResponse.run_id'),
@@ -1234,7 +1249,7 @@ function parseRunResultBranch(value: unknown, field: string): RunResultBranch {
   };
 }
 
-function parseRunDetailsResponse(value: unknown): RunDetailsResponse {
+export function parseRunDetailsResponse(value: unknown): RunDetailsResponse {
   const rec = expectRecord(value, 'RunDetailsResponse');
   const rawBranches = rec.result_branches;
   const resultBranches =
@@ -1468,6 +1483,12 @@ async function throwForErrorResponse(response: Response): Promise<never> {
   if (rawText.trim().length > 0) {
     try {
       const parsedJson: unknown = JSON.parse(rawText);
+      if (status === 409) {
+        const conflict = tryParseConcurrencyConflictPayload(parsedJson);
+        if (conflict !== null) {
+          throw new FlowConcurrencyConflictError(conflict);
+        }
+      }
       const apiError = tryParseApiErrorResponse(parsedJson);
       if (apiError !== null) {
         throw new FlowApiError(
@@ -1488,29 +1509,24 @@ async function throwForErrorResponse(response: Response): Promise<never> {
   throw new FlowApiError(status, 'http_error', fallbackMessage, []);
 }
 
-async function fetchJson<T>(
-  url: string,
-  init: RequestInit,
-  parser: (raw: unknown) => T,
-): Promise<T> {
+async function fetchJsonWithEtag<T>(url: string, init: RequestInit, parser: (raw: unknown) => T): Promise<{ readonly data: T; readonly revision: number | null }> {
   const response = await fetch(url, init);
-  if (!response.ok) {
-    return throwForErrorResponse(response);
+  if (!response.ok) return throwForErrorResponse(response);
+  const revision = parseEtagRevision(response.headers?.get?.('etag') ?? null);
+  try { return { data: parser(JSON.parse(await response.text())), revision }; } catch (err: unknown) {
+    throw new FlowApiError(response.status, 'invalid_response', err instanceof Error ? err.message : 'Failed to parse JSON response', []);
   }
-  const text = await response.text();
-  try {
-    const parsed: unknown = JSON.parse(text);
-    return parser(parsed);
-  } catch (err: unknown) {
-    const message =
-      err instanceof Error ? err.message : 'Failed to parse JSON response';
-    throw new FlowApiError(response.status, 'invalid_response', message, []);
-  }
+}
+
+async function fetchJson<T>(url: string, init: RequestInit, parser: (raw: unknown) => T): Promise<T> {
+  return (await fetchJsonWithEtag(url, init, parser)).data;
 }
 
 export function createFlowApiClient(baseUrl: string): FlowApiClient {
   const normalizedBase = normalizeBaseUrl(baseUrl);
   const wsBase = toWebSocketBaseUrl(normalizedBase);
+  const flowRevisions = new Map<FlowId, number>();
+  const recordFlowEtag = (id: FlowId, rev: number | null): void => { if (rev !== null) flowRevisions.set(id, rev); };
 
   const assetUrl = (hash: Blake3Hash): string =>
     `${normalizedBase}/api/assets/${encodeURIComponent(hash)}`;
@@ -1527,25 +1543,21 @@ export function createFlowApiClient(baseUrl: string): FlowApiClient {
       );
     },
 
-    getFlow(id: FlowId): Promise<FlowGraph> {
-      return fetchJson(
-        `${normalizedBase}/api/flows/${encodeURIComponent(id)}`,
-        { method: 'GET' },
-        (raw) => parseFlowGraph(raw, 'FlowGraph'),
-      );
+    async getFlow(id: FlowId): Promise<FlowGraph> {
+      const res = await fetchJsonWithEtag(`${normalizedBase}/api/flows/${encodeURIComponent(id)}`, { method: 'GET' }, (raw) => parseFlowGraph(raw, 'FlowGraph'));
+      recordFlowEtag(res.data.id, res.revision);
+      return res.data;
     },
 
-    saveFlow(graph: FlowGraph): Promise<FlowGraph> {
-      return fetchJson(
-        `${normalizedBase}/api/flows/${encodeURIComponent(graph.id)}`,
-        {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(graph),
-        },
-        (raw) => parseFlowGraph(raw, 'FlowGraph'),
-      );
+    async saveFlow(graph: FlowGraph, options?: SaveFlowOptions): Promise<FlowGraph> {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (options?.ifMatchRevision !== undefined) headers['If-Match'] = `"${String(options.ifMatchRevision)}"`;
+      const res = await fetchJsonWithEtag(`${normalizedBase}/api/flows/${encodeURIComponent(graph.id)}`, { method: 'PUT', headers, body: JSON.stringify(graph) }, (raw) => parseFlowGraph(raw, 'FlowGraph'));
+      recordFlowEtag(res.data.id, res.revision);
+      return res.data;
     },
+
+    getFlowRevision(id: FlowId): number | null { return flowRevisions.get(id) ?? null; },
 
     startRun(
       flowId: FlowId,

@@ -8,16 +8,8 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
 } from '@prometheon/ui';
-import {
-  Archive,
-  FlaskConical,
-  History,
-  Sparkles,
-  Trash2,
-  X,
-} from 'lucide-react';
-import { joinClassNames } from '../classNames';
-import type { AgentFormValues, AgentVersionSnapshot } from './shared';
+import { Archive, FlaskConical, History, Sparkles, Trash2 } from 'lucide-react';
+import type { AgentFormValues } from './shared';
 
 const SAMPLE_PROMPT_VARIABLES: Readonly<Record<string, string>> = {
   '{{brief}}': 'Implement user authentication flow with unit tests',
@@ -45,28 +37,16 @@ export interface PageHeaderSectionProps {
   readonly initialAgent?: AgentProfile | null | undefined;
   readonly existingAgents: readonly AgentProfile[];
   readonly templateAgents?: readonly AgentProfile[] | undefined;
-  readonly versions: readonly AgentVersionSnapshot[];
   readonly values: AgentFormValues;
   readonly submitting: boolean;
-  readonly isVersionsOpen: boolean;
   readonly isPromptLabOpen: boolean;
   readonly isBuilderOpen: boolean;
-  readonly testResult: {
-    readonly ok: boolean;
-    readonly summary: string;
-  } | null;
   readonly setValues: Dispatch<SetStateAction<AgentFormValues>>;
-  readonly setIsVersionsOpen: Dispatch<SetStateAction<boolean>>;
   readonly setIsPromptLabOpen: Dispatch<SetStateAction<boolean>>;
   readonly setIsBuilderOpen: Dispatch<SetStateAction<boolean>>;
-  readonly setTestResult: Dispatch<
-    SetStateAction<{
-      readonly ok: boolean;
-      readonly summary: string;
-    } | null>
-  >;
   readonly clearLocalErrors: (fields: readonly string[]) => void;
-  readonly onRunDryTest: () => void;
+  readonly onTestAgent?: ((agent: AgentProfile) => void) | undefined;
+  readonly onOpenVersions?: ((agent: AgentProfile) => void) | undefined;
   readonly onCancel: () => void;
   readonly onDelete?: ((agent: AgentProfile) => void) | undefined;
 }
@@ -76,20 +56,16 @@ export function PageHeaderSection(props: PageHeaderSectionProps): ReactElement {
     initialAgent,
     existingAgents,
     templateAgents,
-    versions,
     values,
     submitting,
-    isVersionsOpen,
     isPromptLabOpen,
     isBuilderOpen,
-    testResult,
     setValues,
-    setIsVersionsOpen,
     setIsPromptLabOpen,
     setIsBuilderOpen,
-    setTestResult,
     clearLocalErrors,
-    onRunDryTest,
+    onTestAgent,
+    onOpenVersions,
     onCancel,
     onDelete,
   } = props;
@@ -149,19 +125,12 @@ export function PageHeaderSection(props: PageHeaderSectionProps): ReactElement {
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            testId="agent-editor-test-btn"
-            onClick={onRunDryTest}
-          >
-            <FlaskConical
-              className="h-3.5 w-3.5 shrink-0"
-              aria-hidden="true"
-            />
-            <span>Test</span>
-          </Button>
+          {isEditing && onTestAgent !== undefined ? (
+            <Button type="button" variant="secondary" size="sm" disabled={submitting} testId="agent-editor-test-btn" onClick={(): void => { onTestAgent(initialAgent); }}>
+              <FlaskConical className="size-3.5 shrink-0" aria-hidden="true" />
+              <span>Test</span>
+            </Button>
+          ) : null}
 
           <Button
             type="button"
@@ -188,16 +157,18 @@ export function PageHeaderSection(props: PageHeaderSectionProps): ReactElement {
             ariaLabel="More agent actions"
             testId="agent-editor-more-actions"
           >
-            <DropdownMenuItem
-              testId="agent-editor-versions-btn"
-              onSelect={(): void => {
-                setIsVersionsOpen((prev) => !prev);
-                setIsBuilderOpen(false);
-              }}
-            >
-              <span>Versions</span>
-              <History aria-hidden="true" />
-            </DropdownMenuItem>
+            {isEditing && onOpenVersions !== undefined ? (
+              <DropdownMenuItem
+                testId="agent-editor-versions-btn"
+                onSelect={(): void => {
+                  setIsBuilderOpen(false);
+                  onOpenVersions(initialAgent);
+                }}
+              >
+                <span>Version history</span>
+                <History aria-hidden="true" />
+              </DropdownMenuItem>
+            ) : null}
             <DropdownMenuItem
               testId="agent-editor-prompt-lab-btn"
               onSelect={(): void => {
@@ -211,7 +182,6 @@ export function PageHeaderSection(props: PageHeaderSectionProps): ReactElement {
               testId="agent-editor-builder-btn"
               onSelect={(): void => {
                 setIsBuilderOpen((prev) => !prev);
-                setIsVersionsOpen(false);
               }}
             >
               <span>Role templates</span>
@@ -242,53 +212,6 @@ export function PageHeaderSection(props: PageHeaderSectionProps): ReactElement {
           </ActionMenu>
         </div>
       </div>
-
-      {/* Versions Popover */}
-      {isVersionsOpen ? (
-        <div
-          data-testid="agent-versions-popover"
-          className="rounded-md bg-muted/50 p-3 text-xs text-foreground"
-        >
-          <div className="mb-2 flex items-center justify-between">
-            <span className="font-medium text-foreground">
-              Profile versions
-            </span>
-            <button
-              type="button"
-              onClick={(): void => {
-                setIsVersionsOpen(false);
-              }}
-              className="text-muted-foreground transition-colors hover:text-foreground"
-            >
-              Close
-            </button>
-          </div>
-          {versions.length > 0 ? (
-            <ul className="space-y-1">
-              {versions.map((ver) => (
-                <li
-                  key={ver.version}
-                  className="flex items-center justify-between py-1"
-                >
-                  <span className="font-mono text-foreground">
-                    {`v${String(ver.version)}`}
-                    {ver.note !== undefined ? ` — ${ver.note}` : ''}
-                  </span>
-                  <span className="text-[11px] tabular-nums text-muted-foreground">
-                    {new Date(ver.updated_at_utc_ms).toLocaleDateString()}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="text-muted-foreground">
-              {isEditing
-                ? `Current version · updated ${new Date(initialAgent.updated_at_utc_ms).toLocaleString()}`
-                : 'Unsaved draft — version history starts after first save.'}
-            </p>
-          )}
-        </div>
-      ) : null}
 
       {/* Builder Presets Popover */}
       {isBuilderOpen ? (
@@ -383,32 +306,6 @@ export function PageHeaderSection(props: PageHeaderSectionProps): ReactElement {
               </pre>
             </div>
           </div>
-        </div>
-      ) : null}
-
-      {/* Dry-run Test Banner */}
-      {testResult !== null ? (
-        <div
-          role="status"
-          data-testid="agent-editor-test-banner"
-          className={joinClassNames(
-            'flex items-center justify-between gap-2 rounded-md px-3 py-2 text-xs',
-            testResult.ok
-              ? 'bg-status-success/10 text-status-success'
-              : 'bg-status-warning/10 text-status-warning',
-          )}
-        >
-          <span>{testResult.summary}</span>
-          <button
-            type="button"
-            aria-label="Dismiss test result"
-            onClick={(): void => {
-              setTestResult(null);
-            }}
-            className="text-current opacity-70 hover:opacity-100"
-          >
-            <X className="h-3.5 w-3.5" aria-hidden="true" />
-          </button>
         </div>
       ) : null}
     </header>

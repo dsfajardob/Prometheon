@@ -11,45 +11,49 @@ use crate::{
     ApiErrorEnvelope, ApiErrorResponse, AssetHandle, AssetKind, AttentionItem, AttentionKind,
     Blake3Hash, BoardColumn, BreakReason, BrowseDirectoryResponse, CancelRunResponse, CardId,
     CardSize, CardWorktree, CheckCommandEvidence, CheckDirectoryRequest, CheckDirectoryResponse,
-    CommitAuthorMode, ComposedPromptPart, ComposedSystemPrompt, ContextMode, ConversationMode,
-    CopySpecToProjectRequest, CopySpecToProjectResponse, CreateAgentProfileRequest,
-    CreateDirectoryRequest, CreateProjectRequest, CreateProjectSpecRequest,
-    CreateSessionCardRequest, CreateSessionRequest, CreateSessionTurnInput, CutRunReason,
-    DataPredicate, DeliverRequest, DeliveryId, DeliveryOutcome, DeliveryPolicy, DeliveryRecord,
-    DiffFileStat, DiffFileStatus, DiffSummary, DisabledNodeRef, EdgeInteraction, EdgeKind,
-    EffortId, EnvChanges, EventFilter, EventPayload, ExecutionContext, FieldValidationError,
-    FindingSeverity, FlowAgentBindingDef, FlowConfigFile, FlowConfigFileDocument,
-    FlowConnectionDef, FlowEdge, FlowEndpointNodeDef, FlowGateRole, FlowGraph, FlowGraphUiMeta,
-    FlowId, FlowInputBindingDef, FlowInputMediaKind, FlowLoopBindingDef, FlowNode, FlowNodeUiMeta,
-    FlowRoleSlot, FlowRoundDef, FlowSettings, FlowSlotEdge, FlowSlotLoopBack, FlowSummary,
-    FlowTemplate, FlowTemplateId, FlowTurnDef, FlowValue, FolderAccessMode, FsDirectoryEntry,
-    FsShortcut, GateDecision, GateId, GateKind, GitIdentity, GitSnapshot, HarnessCapabilities,
-    HarnessCommandDef, HarnessCommandLine, HarnessCommandOutput, HarnessCommandReport,
-    HarnessCommandSpec, HarnessDefinitionFile, HarnessDescriptor, HarnessDetection, HarnessId,
-    HarnessModelDef, HarnessOverview, HarnessReportSection, HarnessStreamEvent, InvocationBudgets,
-    InvocationPreview, InvocationPreviewRequest, LimitKind, LinkedFolder, LinkedFolderInput,
-    LogStream, LoginState, LoopPolicy, McpServerSpec, MergeCardRequest, MergeOutcome, ModelPrice,
-    NodeExecutionSnapshot, NodeId, NodeKind, NodePosition, NodeRunStatus, OutputCheckContext,
-    OutputCheckResult, OutputContract, OutputEvidence, OutputFinding, OutputKind, OverrideLayer,
-    PauseReason, PlanQuotaWindow, PortDataType, PortDirection, PortId, PortSpec, Project,
-    ProjectAgentOverride, ProjectFlowBinding, ProjectFlowView, ProjectId, ProjectSettingsFile,
-    ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion, PromptPartOrigin,
-    QuestionId, QuestionTarget, QuotaStatus, ReportFact, ReportMeter, ReportTone, ResolvedAgent,
-    RunDetailsResponse, RunEvent, RunHarnessCommandRequest, RunId, RunProjectFlowRequest,
-    RunResultBranch, RunStatus, RunSummary, ScratchFile, Session, SessionAssetRecord,
-    SessionBranch, SessionCard, SessionCommand, SessionEvent, SessionId, SessionStatus,
-    SessionTemplateConfigFile, SessionTemplateDocument, SessionTemplateTurnDef,
+    CommitAuthorMode, ComposedPromptPart, ComposedSystemPrompt, ConcurrencyConflictPayload,
+    ContextMode, ConversationMode, CopySpecToProjectRequest, CopySpecToProjectResponse,
+    CreateAgentProfileRequest, CreateDirectoryRequest, CreateProjectRequest,
+    CreateProjectSpecRequest, CreateSessionCardRequest, CreateSessionRequest,
+    CreateSessionTurnInput, CutRunReason, DataPredicate, DeliverRequest, DeliveryId,
+    DeliveryOutcome, DeliveryPolicy, DeliveryRecord, DiffFileStat, DiffFileStatus, DiffSummary,
+    DisabledNodeRef, EdgeInteraction, EdgeKind, EffortId, EntityVersionDetail,
+    EntityVersionSummary, EnvChanges, EventFilter, EventPayload, ExecutionContext,
+    FieldValidationError, FindingSeverity, FlowAgentBindingDef, FlowConfigFile,
+    FlowConfigFileDocument, FlowConnectionDef, FlowEdge, FlowEndpointNodeDef, FlowGateRole,
+    FlowGraph, FlowGraphUiMeta, FlowId, FlowInputBindingDef, FlowInputMediaKind,
+    FlowLoopBindingDef, FlowNode, FlowNodeUiMeta, FlowRoleSlot, FlowRoundDef, FlowSettings,
+    FlowSlotEdge, FlowSlotLoopBack, FlowSummary, FlowTemplate, FlowTemplateId, FlowTurnDef,
+    FlowValue, FolderAccessMode, FsDirectoryEntry, FsShortcut, GateDecision, GateId, GateKind,
+    GitIdentity, GitSnapshot, HarnessCapabilities, HarnessCommandDef, HarnessCommandLine,
+    HarnessCommandOutput, HarnessCommandReport, HarnessCommandSpec, HarnessDefinitionFile,
+    HarnessDescriptor, HarnessDetection, HarnessId, HarnessModelDef, HarnessOverview,
+    HarnessReportSection, HarnessStreamEvent, InvocationBudgets, InvocationPreview,
+    InvocationPreviewRequest, LimitKind, LinkedFolder, LinkedFolderInput, LogStream, LoginState,
+    LoopPolicy, McpServerSpec, MergeCardRequest, MergeOutcome, ModelPrice, NodeExecutionSnapshot,
+    NodeId, NodeKind, NodePosition, NodeRunStatus, OutputCheckContext, OutputCheckResult,
+    OutputContract, OutputEvidence, OutputFinding, OutputKind, OverrideLayer, PauseReason,
+    PlanQuotaWindow, PortDataType, PortDirection, PortId, PortSpec, Project, ProjectAgentOverride,
+    ProjectFlowBinding, ProjectFlowView, ProjectId, ProjectSettingsFile, ProjectSpecDetail,
+    ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion, PromptPartOrigin, QuestionId,
+    QuestionTarget, QuotaStatus, RecentlyDeletedItem, ReportFact, ReportMeter, ReportTone,
+    ResolvedAgent, RunDetailsResponse, RunEvent, RunHarnessCommandRequest, RunId,
+    RunProjectFlowRequest, RunResultBranch, RunStatus, RunSummary, ScratchFile, Session,
+    SessionAssetRecord, SessionBranch, SessionCard, SessionCommand, SessionEvent, SessionId,
+    SessionStatus, SessionTemplateConfigFile, SessionTemplateDocument, SessionTemplateTurnDef,
     SessionTimelineSpan, SessionTurn, SettingOrigins, SlotReadiness, SpecId, StartRunRequest,
-    StartRunResponse, StepGateDef, StepId, StoredEvent, StreamSource, StructuredCardDraft,
-    SyncTurnCardsRequest, TakeBackOutcome, TimelineSpanKind, TokenUsage, ToolCaller, ToolEndpoint,
-    ToolPermissions, TurnActivityItem, TurnAgentExecution, TurnConversationItem, TurnId,
-    TurnOutputRecord, TurnOutputRequirement, TurnOutputSpec, TurnStatus, UpdateAgentProfileRequest,
-    UpdateFlowBindingRequest, UpdateProjectRequest, UpdateProjectSpecRequest,
-    UpdateSessionCardRequest, UpdateSessionRequest, UpdateSessionTurnRequest, UsageScope,
-    ValidationError, WorkspacePaths,
+    StartRunResponse, StartTrialRunRequest, StepGateDef, StepId, StoredEvent, StreamSource,
+    StructuredCardDraft, SyncTurnCardsRequest, TakeBackOutcome, TimelineSpanKind, TokenUsage,
+    ToolCaller, ToolEndpoint, ToolPermissions, TrialRunSummary, TrialRunView, TurnActivityItem,
+    TurnAgentExecution, TurnConversationItem, TurnId, TurnOutputRecord, TurnOutputRequirement,
+    TurnOutputSpec, TurnStatus, UpdateAgentProfileRequest, UpdateFlowBindingRequest,
+    UpdateProjectRequest, UpdateProjectSpecRequest, UpdateSessionCardRequest, UpdateSessionRequest,
+    UpdateSessionTurnRequest, UsageScope, ValidationError, VersionDiffEntry, VersionDiffResponse,
+    VersionedEntityKind, WorkspacePaths,
 };
 
 use crate::AppSettings;
+use crate::library::*;
 use crate::projects_agents::{DataFieldDef, DataFieldType};
 
 #[must_use]
@@ -282,6 +286,41 @@ pub fn collect_types() -> Types {
         .register::<StructuredCardDraft>()
         .register::<SyncTurnCardsRequest>()
         .register::<AppSettings>()
+        // FTR-VERSIONS: Edit history & recovery
+        .register::<VersionedEntityKind>()
+        .register::<EntityVersionSummary>()
+        .register::<EntityVersionDetail>()
+        .register::<VersionDiffEntry>()
+        .register::<VersionDiffResponse>()
+        .register::<RecentlyDeletedItem>()
+        .register::<ConcurrencyConflictPayload>()
+        // FTR-TRIAL: Trial runs
+        .register::<StartTrialRunRequest>()
+        .register::<TrialRunSummary>()
+        .register::<TrialRunView>()
+        // Library & Open Plugin Architecture
+        .register::<LibrarySourceId>()
+        .register::<LibraryItemId>()
+        .register::<LibrarySourceKind>()
+        .register::<LibraryItemKind>()
+        .register::<LibrarySupportLevel>()
+        .register::<LibraryWarningKind>()
+        .register::<PluginCapabilityKind>()
+        .register::<PluginSettingFieldType>()
+        .register::<PluginSettingField>()
+        .register::<PluginMcpServerDef>()
+        .register::<PluginInspectorTraceDef>()
+        .register::<PrometheonPluginManifest>()
+        .register::<LocalMcpServerConfig>()
+        .register::<LibrarySourceRecord>()
+        .register::<LibrarySourcesConfigFile>()
+        .register::<LibraryCliSupport>()
+        .register::<LibraryScannedItem>()
+        .register::<LibraryScanPreview>()
+        .register::<PreviewLibrarySourceRequest>()
+        .register::<InstallLibrarySourceRequest>()
+        .register::<UpdateLibrarySourceRequest>()
+        .register::<LibraryUpdateDiff>()
 }
 
 /// Renders the TypeScript contract definitions as a deterministic string.

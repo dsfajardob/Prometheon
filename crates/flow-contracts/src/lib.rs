@@ -10,6 +10,7 @@ pub mod delivery;
 pub mod export;
 pub mod flow_schema;
 pub mod harness;
+pub mod library;
 pub mod overrides;
 pub mod projects_agents;
 pub mod session_runtime;
@@ -40,6 +41,7 @@ pub use harness::{
     InvocationPreviewRequest, LoginState, McpServerSpec, ReportFact, ReportMeter, ReportTone,
     RunHarnessCommandRequest, ScratchFile, StreamSource, UsageScope,
 };
+pub use library::*;
 pub use overrides::{
     AgentOverride, ContextMode, DisabledNodeRef, OverrideLayer, ProjectAgentOverride,
     ProjectSettingsFile, ResolvedAgent, SettingOrigins,
@@ -60,9 +62,9 @@ pub use projects_agents::{
 };
 pub use session_runtime::{
     Actor, CheckCommandEvidence, CutRunReason, DeliveryId, DeliveryOutcome, EventFilter,
-    EventPayload, FindingSeverity, GateDecision, GateId, GateKind, LimitKind, NewEvent,
-    OutputCheckContext, OutputCheckResult, OutputEvidence, OutputFinding, PauseReason, QuestionId,
-    QuestionTarget, SessionCommand, SessionEvent, StepId, StoredEvent,
+    EventPayload, FindingSeverity, GateDecision, GateId, GateKind, GitEvidence, LimitKind,
+    NewEvent, OutputCheckContext, OutputCheckResult, OutputEvidence, OutputFinding, PauseReason,
+    QuestionId, QuestionTarget, SessionCommand, SessionEvent, StepId, StoredEvent,
 };
 pub use sessions_turns::{
     AttentionItem, AttentionKind, BoardColumn, BrowseDirectoryResponse, CardId, CardSize,
@@ -135,6 +137,7 @@ macro_rules! impl_branded_id {
         }
     };
 }
+pub(crate) use impl_branded_id;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
 #[serde(transparent)]

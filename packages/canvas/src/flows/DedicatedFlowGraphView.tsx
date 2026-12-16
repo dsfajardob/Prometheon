@@ -6,6 +6,7 @@ import type {
   CheckDirectoryResponse,
   EdgeInteraction,
   EdgeKind,
+  EntityVersionDetail,
   FlowGraph,
   FlowId,
   FlowNode,
@@ -16,12 +17,15 @@ import type {
 } from '@prometheon/contracts';
 import {
   FlowApiError,
+  createFlowApiClient,
   flowHasExplicitWorkspaceInput,
   forgetFlowWorkspace,
   getRememberedFlowWorkspace,
   rememberFlowWorkspace,
+  turnRoundFlowEngine,
   useFlowGraphStore,
 } from '@prometheon/domain';
+import type { FlowApiClient, VersionsApiClient } from '@prometheon/domain';
 import {
   Button,
   ErrorBanner,
@@ -38,6 +42,7 @@ import { FlowGraphPaletteSidebar } from './FlowGraphPaletteSidebar';
 import type { FlowPaletteNodeKind } from './FlowGraphPaletteSidebar';
 import { FlowUpperTimelineHeader } from './FlowUpperTimelineHeader';
 import { StepInspectorDrawer } from './StepInspectorDrawer';
+import { VersionHistoryDrawer } from '../versions/VersionHistoryDrawer';
 import {
   allocateNextPalettePosition,
   createPaletteFlowNode,
@@ -82,6 +87,11 @@ export interface DedicatedFlowGraphViewProps {
   readonly onUpdateNode: (updated: FlowNode) => void;
   readonly onDeleteNode: (nodeId: string) => void;
   readonly onDismissBanner: () => void;
+  readonly versionsClient?: VersionsApiClient | undefined;
+  readonly flowClient?: FlowApiClient | undefined;
+  readonly onFlowRestored?:
+    | ((flowId: FlowId, detail: EntityVersionDetail) => void | Promise<void>)
+    | undefined;
 }
 
 function folderDisplayName(folderPath: string): string {
@@ -125,9 +135,14 @@ export function DedicatedFlowGraphView(
     onUpdateNode,
     onDeleteNode,
     onDismissBanner,
+    versionsClient,
+    flowClient,
+    onFlowRestored,
   } = props;
 
   const [isConfigModalOpen, setIsConfigModalOpen] = useState<boolean>(false);
+  const [isVersionHistoryOpen, setIsVersionHistoryOpen] =
+    useState<boolean>(false);
   const [workspacePickerMode, setWorkspacePickerMode] = useState<
     'run' | 'change' | null
   >(null);
@@ -401,6 +416,28 @@ export function DedicatedFlowGraphView(
     [],
   );
 
+  const handleFlowRestored = useCallback(
+    async (detail: EntityVersionDetail): Promise<void> => {
+      const targetFlowId = flowId;
+      try {
+        const client = flowClient ?? createFlowApiClient(apiBaseUrl);
+        const reloaded = await client.getFlow(targetFlowId);
+        const normalized =
+          (reloaded.ui_meta?.turns.length ?? 0) > 0
+            ? turnRoundFlowEngine.ensureStartAndEndNodes(reloaded)
+            : reloaded;
+        useFlowGraphStore
+          .getState()
+          .loadFlow(normalized, client.getFlowRevision?.(reloaded.id) ?? null);
+      } catch {
+        // Best-effort reload when running offline/mocked without a flowClient.
+      }
+      onRefreshSavedFlows();
+      await onFlowRestored?.(targetFlowId, detail);
+    },
+    [apiBaseUrl, flowClient, flowId, onFlowRestored, onRefreshSavedFlows],
+  );
+
   const runFlow = useCallback(
     (workspaceRoot?: string): void => {
       const targetFlowId = flowId;
@@ -454,6 +491,11 @@ export function DedicatedFlowGraphView(
         onBackToFlows={onBackToFlows}
         onOpenConfigModal={(): void => {
           setIsConfigModalOpen(true);
+        }}
+        onOpenVersionHistory={(): void => {
+          setSelectedStepSelection(null);
+          onCloseInspector();
+          setIsVersionHistoryOpen(true);
         }}
         onChangeEdgeMode={onChangeEdgeMode}
         onChangeEdgeInteraction={onChangeEdgeInteraction}
@@ -579,7 +621,21 @@ export function DedicatedFlowGraphView(
           )}
         </div>
 
-        {inspectableNode !== null ? (
+        {isVersionHistoryOpen ? (
+          <div className="max-xl:absolute max-xl:inset-y-0 max-xl:right-0 max-xl:z-30 max-xl:flex max-xl:shadow-pop xl:contents">
+            <VersionHistoryDrawer
+              kind="flow"
+              entityId={flowId}
+              entityName={flowName}
+              apiBaseUrl={apiBaseUrl}
+              versionsClient={versionsClient}
+              onClose={(): void => {
+                setIsVersionHistoryOpen(false);
+              }}
+              onRestored={handleFlowRestored}
+            />
+          </div>
+        ) : inspectableNode !== null ? (
           <div className="max-xl:absolute max-xl:inset-y-0 max-xl:right-0 max-xl:z-30 max-xl:flex max-xl:shadow-pop xl:contents">
             <LazyInspectorHost
               node={inspectableNode}

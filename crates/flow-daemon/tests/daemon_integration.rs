@@ -223,6 +223,7 @@ async fn start_test_daemon_with_origins(
             &fake_agent_profile(),
             daemon.state().harness_registry.as_ref(),
             false,
+            None,
         )
         .await
         .map_err(|err| format!("failed to seed fake hermes agent: {err:?}"))?;
@@ -5832,7 +5833,8 @@ async fn secrets_and_unsafe_cli_ids_refused_at_every_write_and_load_point() -> T
             &data_dir,
             &bad_prof,
             daemon.state().harness_registry.as_ref(),
-            false
+            false,
+            None,
         )
         .await
         .is_err()
@@ -5841,7 +5843,7 @@ async fn secrets_and_unsafe_cli_ids_refused_at_every_write_and_load_point() -> T
     let mut bad_flow = flow_with_override("flw_direct_sec", AgentOverride::default());
     bad_flow.description = format!("desc {secret}");
     assert!(
-        persist_flow_file_first(&daemon.state().db, &data_dir, &bad_flow)
+        persist_flow_file_first(&daemon.state().db, &data_dir, &bad_flow, None)
             .await
             .is_err()
     );
