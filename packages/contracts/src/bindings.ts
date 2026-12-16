@@ -437,6 +437,8 @@ export type CustomAgentCodeResponse = {
 	current_hash: string,
 	approved_hash?: string | null,
 	hash_matches: boolean,
+	env_present?: { [key in string]: boolean },
+	recognized_framework?: string | null,
 };
 
 export type CustomAgentContractInput = {

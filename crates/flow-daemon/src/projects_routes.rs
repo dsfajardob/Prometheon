@@ -1220,6 +1220,20 @@ pub(crate) async fn save_agent(
     is_update: bool,
     restored_from: Option<u32>,
 ) -> Result<(AgentProfile, u32), Spec002ApiError> {
+    if entry_opt.is_none() && matches!(profile.runtime, AgentRuntimeConfig::CustomProgram { .. }) {
+        let msg = format!(
+            "Global agent '{}' uses an unsupported agent kind for /api/agents; use /api/agents/custom",
+            profile.id
+        );
+        return Err(Spec002ApiError::unprocessable(
+            msg.clone(),
+            vec![FieldValidationError {
+                field: "runtime.runtime_kind".to_owned(),
+                code: "unsupported_agent_kind".to_owned(),
+                message: msg,
+            }],
+        ));
+    }
     let harnesses = build_harness_overviews(
         state.harness_registry.descriptors(),
         state.detection_cache.get().await,
@@ -1255,6 +1269,7 @@ pub(crate) async fn save_agent(
                 store.db().create_agent(&profile).await?
             };
             let def_val = export_agent_config_file(&saved, state.harness_registry.as_ref())
+                .or_else(|| crate::agent_configs::export_custom_program_config_file(&saved))
                 .map_or_else(
                     || serde_json::to_value(&saved),
                     |cfg| serde_json::to_value(&cfg),

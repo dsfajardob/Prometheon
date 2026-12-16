@@ -9,6 +9,7 @@
 
 pub mod agent_configs;
 pub mod avatar;
+pub mod custom_agents_routes;
 pub mod db;
 pub mod definition_history;
 pub mod definition_trash;

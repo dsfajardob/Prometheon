@@ -5,6 +5,7 @@ use std::{
     ffi::OsStr,
     path::{Path, PathBuf},
     process::Stdio,
+    sync::Arc,
     time::Duration,
 };
 
@@ -15,19 +16,26 @@ use axum::{
     routing::{get, post},
 };
 use flow_contracts::{
-    AgentId, AgentNotRunnableReason, AssetKind, AssetStore, ContractError, FieldValidationError,
-    FlowValue, GitEvidence, NodeExecutionSnapshot, NodeId, OutputCheckContext, OutputContract,
-    OutputEvidence, OutputKind, PortId, RunId, StartRunResponse, StartTrialRunRequest,
-    StructuredCardDraft, TrialRunSummary, TrialRunView, ValidationError, WorkspacePaths,
-    is_safe_relative_path, ports,
+    AgentId, AgentNotRunnableReason, AgentProfile, AgentRuntimeConfig, AssetKind, AssetStore,
+    ContractError, FieldValidationError, FlowValue, GitEvidence, InvocationRecord,
+    NodeExecutionSnapshot, NodeId, NodeRunStatus, OutputCheckContext, OutputContract,
+    OutputEvidence, OutputKind, PortId, QuotaStatus, RunId, RunStatus, StartRunResponse,
+    StartTrialRunRequest, StructuredCardDraft, TokenUsage, TrialRunSummary, TrialRunView,
+    ValidationError, WorkspacePaths, is_safe_relative_path, now_utc_ms, ports,
 };
-use flow_engine::TRIAL_AGENT_NODE_ID;
+use flow_engine::{TRIAL_AGENT_NODE_ID, custom_program::parse_custom_program_stdout, trial_flow};
+use flow_harnesses::{
+    CustomInvocationKind, CustomProgramPaths, CustomProgramRequest, CustomProgramRunner,
+    CustomProgramStdinPayload,
+};
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use tokio::process::Command;
+use tokio_util::sync::CancellationToken;
 
 use crate::{
-    db::WorkspaceDb,
+    custom_agents_routes::{uv_bin_from_env, verify_approved_custom},
+    db::{WorkspaceDb, now_unix_ms},
     error::{DaemonError, Spec002ApiError},
     projects_routes::find_agent_location,
     routes::AppState,
@@ -78,14 +86,240 @@ pub(crate) fn field_err(field: &str, code: &str, msg: impl Into<String>) -> Spec
     )
 }
 
-async fn require_agent(state: &AppState, id: &AgentId) -> Result<(), Spec002ApiError> {
+async fn load_agent_ro(state: &AppState, id: &AgentId) -> Result<AgentProfile, Spec002ApiError> {
     match find_agent_location(state, id, false).await? {
-        WorkspaceSearch::Found(_) => Ok(()),
+        WorkspaceSearch::Found((_, agent)) => Ok(agent),
         WorkspaceSearch::NotFound => Err(Spec002ApiError::not_found(format!(
             "Agent '{id}' not found"
         ))),
         WorkspaceSearch::Unavailable(u) => Err(WorkspaceUnavailable::many_into_api_error(&u)),
     }
+}
+
+async fn insert_invocation_record(db: &WorkspaceDb, inv: &InvocationRecord) {
+    let tools = serde_json::to_string(&inv.reported_tool_calls).unwrap_or_else(|_| "[]".into());
+    let kpis = serde_json::to_string(&inv.custom_kpis).unwrap_or_else(|_| "[]".into());
+    if let Err(e) = sqlx::query(
+        "INSERT INTO invocations (id,run_id,node_id,agent_id,iteration,is_demo,succeeded,started_at_utc_ms,duration_ms,input_tokens,output_tokens,cost_usd,incomplete_metrics,reasoning_text,reported_tool_calls_json,custom_kpis_json) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
+    )
+    .bind(&inv.id).bind(inv.run_id.as_str()).bind(inv.node_id.as_str()).bind(inv.agent_id.as_str())
+    .bind(i64::from(inv.iteration)).bind(i64::from(inv.is_demo)).bind(i64::from(inv.succeeded))
+    .bind(inv.started_at_utc_ms).bind(i64::try_from(inv.duration_ms).unwrap_or(i64::MAX))
+    .bind(i64::try_from(inv.input_tokens).unwrap_or(i64::MAX)).bind(i64::try_from(inv.output_tokens).unwrap_or(i64::MAX))
+    .bind(inv.cost_usd).bind(i64::from(inv.incomplete_metrics)).bind(inv.reasoning_text.as_deref())
+    .bind(&tools).bind(&kpis).execute(db.pool()).await
+    {
+        tracing::warn!(run_id = %inv.run_id, error = %e, "failed to record invocation");
+    }
+}
+
+async fn start_custom_program_trial(
+    state: &AppState,
+    agent: AgentProfile,
+    req: StartTrialRunRequest,
+) -> Result<(StatusCode, Json<StartRunResponse>), Spec002ApiError> {
+    if req.brief.trim().is_empty() {
+        return Err(field_err(
+            "brief",
+            "required",
+            "Provide a non-empty trial brief",
+        ));
+    }
+    let workspace = validate_workspace_dir(&req.workspace_root, Some(state.data_dir.as_path()))
+        .await
+        .map_err(Spec002ApiError::from)?;
+    let (source_path, model_hint, decl) = verify_approved_custom(&agent).await?;
+    let run_id = RunId::new(uuid::Uuid::new_v4().to_string());
+    let (store, run_guard) = state
+        .workspaces
+        .open_for_run(&workspace.workspace_root, run_id.clone())
+        .await?;
+    let (db, asset_store) = (store.db().clone(), Arc::clone(store.asset_store()));
+    let authored = trial_flow(&agent.id, &req.brief);
+    let (started_unix_ms, started_utc_ms) = (now_unix_ms(), now_utc_ms());
+    db.insert_run(&run_id, &authored, RunStatus::Running, started_unix_ms)
+        .await?;
+    let (_, trial_exec) = start_trial_repo(
+        &workspace,
+        &db,
+        &run_id,
+        (
+            agent.id.clone(),
+            req.brief.clone(),
+            agent.output_contract.clone(),
+        ),
+    )
+    .await?;
+    let nid = NodeId::from(TRIAL_AGENT_NODE_ID);
+    let scratch_dir = store
+        .paths()
+        .run_scratch_dir(&run_id, &nid)
+        .ok_or_else(|| DaemonError::Internal("invalid run_id".into()))?;
+    let timeout = Duration::from_secs(u64::from(
+        decl.timeout_secs
+            .unwrap_or(agent.budgets.timeout_secs.get())
+            .max(1),
+    ));
+    let runner =
+        uv_bin_from_env().map_or_else(CustomProgramRunner::new, CustomProgramRunner::with_uv_bin);
+    let program_req = CustomProgramRequest {
+        node_id: nid.clone(),
+        source_path,
+        declared_env_names: decl.env_names,
+        timeout,
+        payload: CustomProgramStdinPayload {
+            kind: CustomInvocationKind::Work,
+            run_key: run_id.as_str().to_owned(),
+            turn_id: None,
+            iteration: 1,
+            prompt: req.brief,
+            system_prompt: agent.role,
+            inputs: Value::Object(Map::new()),
+            paths: CustomProgramPaths {
+                workspace_root: workspace.workspace_root,
+                working_dir: trial_exec.repo.clone(),
+                scratch_dir,
+            },
+            model: decl.model_hint.or(model_hint),
+            brain_write: agent.ui_meta.as_ref().is_some_and(|m| m.brain_write),
+        },
+    };
+    let resp = StartRunResponse {
+        run_id: run_id.clone(),
+        flow_id: authored.id,
+        status: RunStatus::Queued,
+    };
+
+    tokio::spawn(async move {
+        let _run_guard = run_guard;
+        let mut snap = NodeExecutionSnapshot {
+            node_id: nid.clone(),
+            status: NodeRunStatus::Running,
+            iteration: 1,
+            token_usage: TokenUsage::default(),
+            quota_status: QuotaStatus::Healthy,
+            break_reason: None,
+            outputs: BTreeMap::new(),
+            log_asset: None,
+            error: None,
+        };
+        let _ = db.upsert_node_run(&run_id, &snap).await;
+        let (log_tx, mut log_rx) = tokio::sync::mpsc::channel::<flow_contracts::RawLogChunk>(64);
+        let drain = tokio::spawn(async move {
+            let mut buf = Vec::new();
+            while let Some(c) = log_rx.recv().await {
+                if buf.len() < 256 * 1024 {
+                    buf.extend_from_slice(&c.bytes);
+                }
+            }
+            buf
+        });
+        let outcome = runner
+            .run(program_req, log_tx, CancellationToken::new())
+            .await;
+        let mut log_bytes = drain.await.unwrap_or_default();
+        let mut inv = InvocationRecord {
+            id: format!("inv_{}", uuid::Uuid::new_v4()),
+            run_id: run_id.clone(),
+            node_id: nid.clone(),
+            agent_id: agent.id.clone(),
+            iteration: 1,
+            is_demo: false,
+            succeeded: false,
+            started_at_utc_ms: started_utc_ms,
+            duration_ms: 0,
+            input_tokens: 0,
+            output_tokens: 0,
+            cost_usd: None,
+            incomplete_metrics: true,
+            reasoning_text: None,
+            reported_tool_calls: Vec::new(),
+            custom_kpis: Vec::new(),
+        };
+        let mut err_msg: Option<String> = None;
+        match outcome {
+            Ok(raw) => {
+                inv.duration_ms = raw.duration_ms;
+                let mut combined = raw.stdout.as_bytes().to_vec();
+                if !raw.stderr.is_empty() {
+                    combined.extend_from_slice(b"\n--- stderr ---\n");
+                    combined.extend_from_slice(raw.stderr.as_bytes());
+                }
+                if !combined.is_empty() {
+                    log_bytes = combined;
+                }
+                if raw.timed_out {
+                    err_msg = Some("custom program timed out".into());
+                } else if raw.exit_code != 0 {
+                    err_msg = Some(format!("exited {}: {}", raw.exit_code, raw.stderr.trim()));
+                } else {
+                    match parse_custom_program_stdout(&raw.stdout) {
+                        Ok(p) => {
+                            inv.succeeded = true;
+                            inv.input_tokens = p.input_tokens;
+                            inv.output_tokens = p.output_tokens;
+                            inv.cost_usd = p.cost_usd;
+                            inv.incomplete_metrics = p.incomplete_metrics;
+                            inv.reasoning_text = p.reasoning;
+                            inv.reported_tool_calls = p.tool_calls;
+                            inv.custom_kpis = p.kpis;
+                            let text = p.brief.unwrap_or_else(|| {
+                                serde_json::to_string(&p.data).unwrap_or_default()
+                            });
+                            snap.outputs.insert(
+                                PortId::from(ports::HARNESS_OUT_RESULT),
+                                FlowValue::Json(Value::Object(p.data)),
+                            );
+                            snap.outputs.insert(
+                                PortId::from(ports::HARNESS_OUT_TEXT),
+                                FlowValue::Text(text),
+                            );
+                        }
+                        Err(e) => {
+                            err_msg = Some(format!("invalid custom program stdout JSON: {e}"))
+                        }
+                    }
+                }
+            }
+            Err(e) => err_msg = Some(e.to_string()),
+        }
+        let tokens = TokenUsage {
+            input_tokens: inv.input_tokens,
+            output_tokens: inv.output_tokens,
+        };
+        insert_invocation_record(&db, &inv).await;
+        snap.log_asset = if log_bytes.is_empty() {
+            None
+        } else {
+            asset_store
+                .put_bytes(&log_bytes, "trial.log", AssetKind::Text, "text/plain", &nid)
+                .await
+                .ok()
+        };
+        snap.status = if inv.succeeded {
+            NodeRunStatus::Succeeded
+        } else {
+            NodeRunStatus::Failed
+        };
+        snap.token_usage = tokens;
+        snap.error = err_msg.clone();
+        let _ = db.upsert_node_run(&run_id, &snap).await;
+        if inv.succeeded {
+            let mut nodes = BTreeMap::new();
+            nodes.insert(nid, snap);
+            store_trial_check(&db, &run_id, &trial_exec, &nodes, asset_store.as_ref()).await;
+        }
+        let st = if inv.succeeded {
+            RunStatus::Succeeded
+        } else {
+            RunStatus::Failed
+        };
+        let _ = db
+            .update_run_terminal(&run_id, st, now_unix_ms(), tokens, err_msg.as_deref(), None)
+            .await;
+    });
+
+    Ok((StatusCode::ACCEPTED, Json(resp)))
 }
 
 async fn start_agent_trial(
@@ -94,7 +328,10 @@ async fn start_agent_trial(
     Json(req): Json<StartTrialRunRequest>,
 ) -> Result<(StatusCode, Json<StartRunResponse>), Spec002ApiError> {
     let agent_id = AgentId::new(id);
-    require_agent(&state, &agent_id).await?;
+    let agent = load_agent_ro(&state, &agent_id).await?;
+    if matches!(agent.runtime, AgentRuntimeConfig::CustomProgram { .. }) {
+        return start_custom_program_trial(&state, agent, req).await;
+    }
     let resp = state
         .run_manager
         .start_run(RunLaunch::Trial {
@@ -122,7 +359,7 @@ async fn list_agent_trials(
     Query(q): Query<TrialsQuery>,
 ) -> Result<Json<Vec<TrialRunSummary>>, Spec002ApiError> {
     let agent_id = AgentId::new(id);
-    require_agent(&state, &agent_id).await?;
+    let _ = load_agent_ro(&state, &agent_id).await?;
     let raw = q
         .workspace_root
         .ok_or_else(|| field_err("workspace_root", "required", "workspace_root is required"))?;

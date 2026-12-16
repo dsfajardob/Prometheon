@@ -3,6 +3,7 @@
 use crate::{AgentId, LibraryItemId, NodeId, ProjectId, RunId};
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct CustomAgentContractInput {
@@ -49,6 +50,10 @@ pub struct CustomAgentCodeResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approved_hash: Option<String>,
     pub hash_matches: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env_present: BTreeMap<String, bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recognized_framework: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

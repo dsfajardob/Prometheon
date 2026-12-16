@@ -21,7 +21,7 @@ use flow_contracts::{
     AgentProfile, AgentRuntimeConfig, AgentUiMetadata, EffortId, FieldValidationError,
     FlowConfigFile, FlowEngineBackend, FlowGraph, HarnessCommandReport, HarnessDescriptor,
     HarnessDetection, HarnessId, HarnessOverview, HarnessRegistry, InvocationPreview,
-    InvocationPreviewRequest, LoginState, RunHarnessCommandRequest, now_utc_ms,
+    InvocationPreviewRequest, LoginState, RunHarnessCommandRequest, ToolPermissions, now_utc_ms,
 };
 use flow_engine::TurnRoundFlowEngine;
 use flow_harnesses::{
@@ -173,6 +173,76 @@ pub fn export_agent_config_file(
     })
 }
 
+/// Builds a declarative [`AgentConfigFile`] (`schema_version: 1`) for a `CustomProgram` agent.
+#[must_use]
+pub fn export_custom_program_config_file(profile: &AgentProfile) -> Option<AgentConfigFile> {
+    let AgentRuntimeConfig::CustomProgram {
+        source_path,
+        approved_hash,
+        recognized_framework,
+        enabled,
+        library_item_id,
+        entry_rel_path,
+        declared_env_names,
+        declared_timeout_secs,
+        model_hint,
+        declaration_hash,
+        declared_inputs,
+        declared_outputs,
+    } = &profile.runtime
+    else {
+        return None;
+    };
+    let ui = profile.ui_meta.as_ref();
+    Some(AgentConfigFile {
+        schema_version: 1,
+        agent_id: profile.id.clone(),
+        name: profile.name.clone(),
+        role: profile.role.clone(),
+        category: ui.map_or(AgentCategory::Dev, |m| m.category),
+        backing_kind: Some(AgentBackingKind::ConfigFile),
+        harness_class: "CustomProgram".to_owned(),
+        provider: HarnessId::new(String::new()),
+        model: String::new(),
+        effort: None,
+        system_prompt: String::new(),
+        main_prompt: String::new(),
+        output_contract: profile.output_contract.clone(),
+        tools: ToolPermissions {
+            read: false,
+            edit: false,
+            shell: false,
+            web: false,
+            library_item_ids: Vec::new(),
+        },
+        fallback_models: Vec::new(),
+        fallback_when_judging: false,
+        capabilities: Vec::new(),
+        budgets: profile.budgets.clone(),
+        icon_glyph: ui.and_then(|m| m.icon_glyph.clone()),
+        icon_color: ui.and_then(|m| m.icon_color.clone()),
+        context_mode: ui.and_then(|m| m.context_mode),
+        env_names: ui
+            .and_then(|m| m.env_names.clone())
+            .or_else(|| declared_env_names.clone()),
+        sort_index: ui.and_then(|m| m.sort_index),
+        brain_write: ui.and_then(|m| m.brain_write.then_some(true)),
+        runtime_kind: Some("custom_program".to_owned()),
+        source_path: Some(source_path.to_string_lossy().into_owned()),
+        approved_hash: approved_hash.clone(),
+        recognized_framework: recognized_framework.clone(),
+        custom_program_enabled: Some(*enabled),
+        library_item_id: library_item_id.clone(),
+        entry_rel_path: entry_rel_path.clone(),
+        declared_env_names: declared_env_names.clone(),
+        declared_timeout_secs: *declared_timeout_secs,
+        model_hint: model_hint.clone(),
+        declaration_hash: declaration_hash.clone(),
+        declared_inputs: declared_inputs.clone(),
+        declared_outputs: declared_outputs.clone(),
+    })
+}
+
 /// Validates a declarative [`AgentConfigFile`] and materializes a strictly typed [`AgentProfile`].
 pub fn agent_profile_from_config_file(
     cfg: &AgentConfigFile,
@@ -196,6 +266,64 @@ pub fn agent_profile_from_config_file(
     let trimmed_role = cfg.role.trim();
     if trimmed_role.is_empty() {
         return Err("agent config 'role' must not be empty".to_owned());
+    }
+    if cfg.runtime_kind.as_deref() == Some("custom_program") {
+        let src = cfg
+            .source_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "custom_program agent config missing 'source_path'".to_owned())?;
+        if let Some(names) = &cfg.declared_env_names
+            && let Some(bad) = names
+                .iter()
+                .find(|n| !flow_engine::custom_program::is_valid_env_var_name(n))
+        {
+            return Err(format!("invalid declared_env_name '{bad}'"));
+        }
+        ensure_no_secret(cfg).map_err(|err| err.message)?;
+        return Ok(AgentProfile {
+            id: cfg.agent_id.clone(),
+            project_id: None,
+            name: trimmed_name.to_owned(),
+            role: trimmed_role.to_owned(),
+            avatar_cas_hash: None,
+            runtime: AgentRuntimeConfig::CustomProgram {
+                source_path: PathBuf::from(src),
+                approved_hash: cfg.approved_hash.clone(),
+                recognized_framework: cfg.recognized_framework.clone(),
+                enabled: cfg.custom_program_enabled.unwrap_or(false),
+                library_item_id: cfg.library_item_id.clone(),
+                entry_rel_path: cfg.entry_rel_path.clone(),
+                declared_env_names: cfg.declared_env_names.clone(),
+                declared_timeout_secs: cfg.declared_timeout_secs,
+                model_hint: cfg.model_hint.clone(),
+                declaration_hash: cfg.declaration_hash.clone(),
+                declared_inputs: cfg.declared_inputs.clone(),
+                declared_outputs: cfg.declared_outputs.clone(),
+            },
+            output_contract: cfg.output_contract.clone(),
+            budgets: cfg.budgets.clone(),
+            ui_meta: Some(AgentUiMetadata {
+                category: cfg.category,
+                icon_glyph: cfg.icon_glyph.clone(),
+                icon_color: cfg.icon_color.clone(),
+                brain_write: cfg.brain_write.unwrap_or(false),
+                stop_on_repeat: true,
+                backing_kind: Some(AgentBackingKind::ConfigFile),
+                harness_class: Some("CustomProgram".to_owned()),
+                config_file_path: Some(format!("{AGENTS_SUBDIR}/{}.json", cfg.agent_id)),
+                context_mode: cfg.context_mode,
+                env_names: cfg
+                    .env_names
+                    .clone()
+                    .or_else(|| cfg.declared_env_names.clone()),
+                sort_index: cfg.sort_index,
+                ..AgentUiMetadata::default()
+            }),
+            created_at_utc_ms: ts_ms,
+            updated_at_utc_ms: ts_ms,
+        });
     }
 
     if let Some(err) = agent_cli_id_errors(
@@ -416,6 +544,23 @@ pub async fn persist_global_agent_profile_file_first(
         .await
 }
 
+/// Validates and persists a global `CustomProgram` agent to `{data_dir}/agents/{id}.json` first.
+pub async fn persist_global_custom_program_file_first(
+    db: &DaemonDb,
+    data_dir: &Path,
+    profile: &AgentProfile,
+    is_update: bool,
+    restored_from: Option<u32>,
+) -> Result<(AgentProfile, u32), Spec002ApiError> {
+    validate_safe_agent_id(&profile.id)
+        .map_err(|e| Spec002ApiError::unprocessable(e.to_string(), vec![]))?;
+    ensure_no_secret(profile)?;
+    let cfg = export_custom_program_config_file(profile)
+        .ok_or_else(|| Spec002ApiError::unprocessable("Agent is not a CustomProgram", vec![]))?;
+    persist_global_agent_config_file_first(db, data_dir, profile, &cfg, is_update, restored_from)
+        .await
+}
+
 /// Deletes `{data_dir}/agents/{id}.json` if present.
 pub async fn delete_agent_config_file_on_disk(
     data_dir: &Path,
@@ -526,32 +671,27 @@ pub async fn load_agent_config_document(
                 raw_json,
             })
         }
-        AgentRuntimeConfig::CustomProgram {
-            source_path,
-            approved_hash,
-            recognized_framework,
-            enabled,
-            ..
-        } => {
-            let doc = serde_json::json!({
-                "backing_kind": AgentBackingKind::ConfigFile,
-                "agent_id": profile.id,
-                "name": profile.name,
-                "runtime_kind": "custom_program",
-                "source_path": source_path,
-                "approved_hash": approved_hash,
-                "recognized_framework": recognized_framework,
-                "enabled": enabled,
-            });
-            let raw_json = serde_json::to_string_pretty(&doc)
-                .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
-
+        AgentRuntimeConfig::CustomProgram { .. } => {
+            let disk_path = agent_config_path(data_dir, &profile.id);
+            let (raw_json, file_path) = match tokio::fs::read_to_string(&disk_path).await {
+                Ok(text) => (text, Some(format!("{AGENTS_SUBDIR}/{safe_id}.json"))),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    let cfg = export_custom_program_config_file(profile).ok_or_else(|| {
+                        std::io::Error::new(std::io::ErrorKind::NotFound, "Missing config")
+                    })?;
+                    let pretty = serde_json::to_string_pretty(&cfg)
+                        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+                    (format!("{pretty}\n"), None)
+                }
+                Err(err) => return Err(err),
+            };
+            let config: Option<AgentConfigFile> = serde_json::from_str(&raw_json).ok();
             Ok(AgentConfigFileDocument {
                 agent_id: profile.id.clone(),
                 backing_kind: AgentBackingKind::ConfigFile,
                 harness_class: "CustomProgram".to_owned(),
-                file_path: Some(source_path.to_string_lossy().into_owned()),
-                config: None,
+                file_path,
+                config,
                 raw_json,
             })
         }
