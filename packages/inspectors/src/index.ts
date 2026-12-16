@@ -47,3 +47,5 @@ export type {
   ReplacementLostConfigView,
 } from './NodeReplacementPanel';
 export { countAgentTurnsInGraph } from './agentTurns';
+export { TrialRunPanel } from './TrialRunPanel';
+export type { TrialRunPanelProps } from './TrialRunPanel';

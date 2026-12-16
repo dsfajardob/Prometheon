@@ -8,15 +8,7 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
 } from '@prometheon/ui';
-import {
-  Archive,
-  FlaskConical,
-  History,
-  Sparkles,
-  Trash2,
-  X,
-} from 'lucide-react';
-import { joinClassNames } from '../classNames';
+import { Archive, FlaskConical, History, Sparkles, Trash2 } from 'lucide-react';
 import type { AgentFormValues, AgentVersionSnapshot } from './shared';
 
 const SAMPLE_PROMPT_VARIABLES: Readonly<Record<string, string>> = {
@@ -51,22 +43,12 @@ export interface PageHeaderSectionProps {
   readonly isVersionsOpen: boolean;
   readonly isPromptLabOpen: boolean;
   readonly isBuilderOpen: boolean;
-  readonly testResult: {
-    readonly ok: boolean;
-    readonly summary: string;
-  } | null;
   readonly setValues: Dispatch<SetStateAction<AgentFormValues>>;
   readonly setIsVersionsOpen: Dispatch<SetStateAction<boolean>>;
   readonly setIsPromptLabOpen: Dispatch<SetStateAction<boolean>>;
   readonly setIsBuilderOpen: Dispatch<SetStateAction<boolean>>;
-  readonly setTestResult: Dispatch<
-    SetStateAction<{
-      readonly ok: boolean;
-      readonly summary: string;
-    } | null>
-  >;
   readonly clearLocalErrors: (fields: readonly string[]) => void;
-  readonly onRunDryTest: () => void;
+  readonly onTestAgent?: ((agent: AgentProfile) => void) | undefined;
   readonly onCancel: () => void;
   readonly onDelete?: ((agent: AgentProfile) => void) | undefined;
 }
@@ -82,14 +64,12 @@ export function PageHeaderSection(props: PageHeaderSectionProps): ReactElement {
     isVersionsOpen,
     isPromptLabOpen,
     isBuilderOpen,
-    testResult,
     setValues,
     setIsVersionsOpen,
     setIsPromptLabOpen,
     setIsBuilderOpen,
-    setTestResult,
     clearLocalErrors,
-    onRunDryTest,
+    onTestAgent,
     onCancel,
     onDelete,
   } = props;
@@ -149,19 +129,12 @@ export function PageHeaderSection(props: PageHeaderSectionProps): ReactElement {
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            testId="agent-editor-test-btn"
-            onClick={onRunDryTest}
-          >
-            <FlaskConical
-              className="h-3.5 w-3.5 shrink-0"
-              aria-hidden="true"
-            />
-            <span>Test</span>
-          </Button>
+          {isEditing && onTestAgent !== undefined ? (
+            <Button type="button" variant="secondary" size="sm" disabled={submitting} testId="agent-editor-test-btn" onClick={(): void => { onTestAgent(initialAgent); }}>
+              <FlaskConical className="size-3.5 shrink-0" aria-hidden="true" />
+              <span>Test</span>
+            </Button>
+          ) : null}
 
           <Button
             type="button"
@@ -383,32 +356,6 @@ export function PageHeaderSection(props: PageHeaderSectionProps): ReactElement {
               </pre>
             </div>
           </div>
-        </div>
-      ) : null}
-
-      {/* Dry-run Test Banner */}
-      {testResult !== null ? (
-        <div
-          role="status"
-          data-testid="agent-editor-test-banner"
-          className={joinClassNames(
-            'flex items-center justify-between gap-2 rounded-md px-3 py-2 text-xs',
-            testResult.ok
-              ? 'bg-status-success/10 text-status-success'
-              : 'bg-status-warning/10 text-status-warning',
-          )}
-        >
-          <span>{testResult.summary}</span>
-          <button
-            type="button"
-            aria-label="Dismiss test result"
-            onClick={(): void => {
-              setTestResult(null);
-            }}
-            className="text-current opacity-70 hover:opacity-100"
-          >
-            <X className="h-3.5 w-3.5" aria-hidden="true" />
-          </button>
         </div>
       ) : null}
     </header>

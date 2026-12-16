@@ -15,14 +15,13 @@ import type {
   RunHarnessCommandRequest,
   UpdateAgentProfileRequest,
 } from '@prometheon/contracts';
-import { ErrorBanner } from '@prometheon/ui';
+import { Button, ErrorBanner } from '@prometheon/ui';
 import {
   getAvailableEffortsForProvider,
   getCatalogModelsForProvider,
   getSupportedEffortsForModel,
   matchSupportedEffort,
   pickDefaultHarnessModel,
-  resolveProviderDisplayName,
 } from './agentHelpers';
 import { joinClassNames } from './classNames';
 import {
@@ -73,6 +72,7 @@ export interface AgentProfileFormProps {
     payload: CreateAgentProfileRequest | UpdateAgentProfileRequest,
   ) => void | Promise<void>;
   readonly onCancel: () => void;
+  readonly onTestAgent?: ((agent: AgentProfile) => void) | undefined;
   readonly onDelete?: ((agent: AgentProfile) => void) | undefined;
   readonly resolveAvatarUrl?: ((agentId: AgentId, updatedAtUtcMs: number) => string) | undefined;
   readonly onUploadAvatar?: ((agentId: AgentId, file: File) => Promise<AgentProfile | null>) | undefined;
@@ -109,6 +109,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     layout = 'drawer',
     onSubmit,
     onCancel,
+    onTestAgent,
     onDelete,
     resolveAvatarUrl,
     onUploadAvatar,
@@ -148,10 +149,6 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
   const [isPromptLabOpen, setIsPromptLabOpen] = useState<boolean>(false);
   const [isBuilderOpen, setIsBuilderOpen] = useState<boolean>(false);
   const [isVersionsOpen, setIsVersionsOpen] = useState<boolean>(false);
-  const [testResult, setTestResult] = useState<{
-    readonly ok: boolean;
-    readonly summary: string;
-  } | null>(null);
   const [isConfigJsonOpen, setIsConfigJsonOpen] = useState<boolean>(false);
   const [isCommandPreviewOpen, setIsCommandPreviewOpen] =
     useState<boolean>(false);
@@ -199,7 +196,6 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     setIsPromptLabOpen(false);
     setIsBuilderOpen(false);
     setIsVersionsOpen(false);
-    setTestResult(null);
     setIsConfigJsonOpen(false);
     setIsCommandPreviewOpen(false);
     setRunningHarnessCmd(null);
@@ -313,46 +309,6 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
       ? matchSupportedEffort(catalogSupportedEfforts, values.effort)
       : matchSupportedEffort(customModelEfforts, values.effort) ??
         values.effort;
-
-  function handleRunDryTest(): void {
-    const normalizedValues: AgentFormValues = {
-      ...values,
-      effort: resolvedEffortValue,
-    };
-    const errs = validateFormValues(
-      normalizedValues,
-      effectiveProjectId,
-      harnesses,
-      existingAgents,
-      isEditing ? initialAgent.id : undefined,
-    );
-    const errMessages = Object.values(errs);
-    if (errMessages.length > 0) {
-      setLocalErrors(errs);
-      setTestResult({
-        ok: false,
-        summary: `Dry-run check failed (${String(errMessages.length)} issue${errMessages.length === 1 ? '' : 's'}): ${errMessages[0] ?? 'Check highlighted fields.'}`,
-      });
-      return;
-    }
-    if (values.agentKind === 'custom_program' && !values.customEnabled) {
-      setTestResult({
-        ok: false,
-        summary:
-          'Custom source file is not enabled yet. Check "I have read this code, enable" to run it.',
-      });
-      return;
-    }
-
-    const runtimeLabel =
-      values.agentKind === 'cli_harness' && values.provider !== ''
-        ? `${resolveProviderDisplayName(harnesses, values.provider)} · ${getEffectiveModel(values).trim()}`
-        : `Custom (${values.customRecognizedFramework})`;
-    setTestResult({
-      ok: true,
-      summary: `Ready to run via ${runtimeLabel} · Output: ${values.outputKind}`,
-    });
-  }
 
   function handleFormSubmit(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
@@ -541,17 +497,19 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
           isVersionsOpen={isVersionsOpen}
           isPromptLabOpen={isPromptLabOpen}
           isBuilderOpen={isBuilderOpen}
-          testResult={testResult}
           setValues={setValues}
           setIsVersionsOpen={setIsVersionsOpen}
           setIsPromptLabOpen={setIsPromptLabOpen}
           setIsBuilderOpen={setIsBuilderOpen}
-          setTestResult={setTestResult}
           clearLocalErrors={clearLocalErrors}
-          onRunDryTest={handleRunDryTest}
+          onTestAgent={onTestAgent}
           onCancel={onCancel}
           onDelete={onDelete}
         />
+      ) : isEditing && onTestAgent !== undefined ? (
+        <div className="flex justify-end">
+          <Button type="button" variant="secondary" size="sm" disabled={submitting} testId="agent-editor-test-btn" onClick={(): void => { onTestAgent(initialAgent); }}>Test</Button>
+        </div>
       ) : null}
 
       {unmatchedServerErrors.length > 0 ? (
