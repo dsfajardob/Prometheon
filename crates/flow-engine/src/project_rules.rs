@@ -381,12 +381,44 @@ pub fn validate_agent_profile_fields(
                 }
             }
         }
-        AgentRuntimeConfig::CustomProgram { .. } => {
-            errors.push(FieldValidationError {
-                field: "runtime.runtime_kind".to_owned(),
-                code: "unsupported_runtime_kind".to_owned(),
-                message: "CustomProgram execution arrives in SPEC-003".to_owned(),
-            });
+        AgentRuntimeConfig::CustomProgram {
+            source_path,
+            approved_hash,
+            enabled,
+            declared_env_names,
+            ..
+        } => {
+            if source_path.as_os_str().is_empty() {
+                errors.push(FieldValidationError {
+                    field: "runtime.source_path".to_owned(),
+                    code: "required".to_owned(),
+                    message: "Custom program source_path is required".to_owned(),
+                });
+            }
+            if *enabled
+                && approved_hash
+                    .as_deref()
+                    .is_none_or(|hash| hash.trim().is_empty())
+            {
+                errors.push(FieldValidationError {
+                    field: "runtime.approved_hash".to_owned(),
+                    code: "missing_approved_hash".to_owned(),
+                    message: "Enabled custom program requires a non-empty approved_hash".to_owned(),
+                });
+            }
+            if let Some(names) = declared_env_names {
+                for name in names {
+                    if !crate::custom_program::is_valid_env_var_name(name) {
+                        errors.push(FieldValidationError {
+                            field: "runtime.declared_env_names".to_owned(),
+                            code: "invalid_env_name".to_owned(),
+                            message: format!(
+                                "Environment variable name '{name}' must be a bare ASCII identifier without '='"
+                            ),
+                        });
+                    }
+                }
+            }
         }
     }
 
@@ -551,14 +583,26 @@ pub fn evaluate_flow_binding(
                     issues.push(err);
                 }
             }
-            AgentRuntimeConfig::CustomProgram { .. } => {
-                let err = FieldValidationError {
-                    field,
-                    code: "unsupported_runtime_kind".to_owned(),
-                    message: "CustomProgram execution arrives in SPEC-003".to_owned(),
-                };
-                validation_errors.push(err.clone());
-                issues.push(err);
+            AgentRuntimeConfig::CustomProgram {
+                enabled,
+                approved_hash,
+                ..
+            } => {
+                let has_approved_hash = approved_hash
+                    .as_deref()
+                    .is_some_and(|hash| !hash.trim().is_empty());
+                if !*enabled || !has_approved_hash {
+                    let err = FieldValidationError {
+                        field,
+                        code: "custom_program_not_enabled".to_owned(),
+                        message: format!(
+                            "Custom program agent '{}' must be enabled and approved before running",
+                            agent.name
+                        ),
+                    };
+                    validation_errors.push(err.clone());
+                    issues.push(err);
+                }
             }
         }
 
@@ -1508,13 +1552,13 @@ mod tests {
             "PyAgent",
             "Coder",
             &AgentRuntimeConfig::CustomProgram {
-                source_path: PathBuf::from("agent.py"),
+                source_path: PathBuf::from(""),
                 approved_hash: None,
                 recognized_framework: None,
-                enabled: false,
+                enabled: true,
                 library_item_id: None,
                 entry_rel_path: None,
-                declared_env_names: None,
+                declared_env_names: Some(vec!["BAD=VALUE".to_owned()]),
                 declared_timeout_secs: None,
                 model_hint: None,
                 declaration_hash: None,
@@ -1526,16 +1570,51 @@ mod tests {
             },
             &providers,
         );
-        assert!(custom_program_err.iter().any(|e| {
-            e.field == "runtime.runtime_kind"
-                && e.code == "unsupported_runtime_kind"
-                && e.message == "CustomProgram execution arrives in SPEC-003"
-        }));
+        assert!(
+            custom_program_err
+                .iter()
+                .any(|e| { e.field == "runtime.source_path" && e.code == "required" })
+        );
+        assert!(
+            custom_program_err.iter().any(|e| {
+                e.field == "runtime.approved_hash" && e.code == "missing_approved_hash"
+            })
+        );
+        assert!(
+            custom_program_err.iter().any(|e| {
+                e.field == "runtime.declared_env_names" && e.code == "invalid_env_name"
+            })
+        );
         assert!(
             custom_program_err.iter().any(|e| {
                 e.field == "output_contract.accepted_mimes" && e.code == "invalid_mime"
             })
         );
+
+        let custom_program_ok = validate_agent_profile_fields(
+            "PyAgentValid",
+            "Coder",
+            &AgentRuntimeConfig::CustomProgram {
+                source_path: PathBuf::from("agent.py"),
+                approved_hash: Some("deadbeef".to_owned()),
+                recognized_framework: Some("ADK".to_owned()),
+                enabled: true,
+                library_item_id: None,
+                entry_rel_path: None,
+                declared_env_names: Some(vec!["CUSTOM_ENDPOINT_URL".to_owned()]),
+                declared_timeout_secs: Some(60),
+                model_hint: None,
+                declaration_hash: Some("deadbeef".to_owned()),
+                declared_inputs: None,
+                declared_outputs: None,
+            },
+            &OutputContract::Data {
+                json_schema: None,
+                fields: None,
+            },
+            &providers,
+        );
+        assert!(custom_program_ok.is_empty());
 
         // 6. Uninstalled harness still checks effort against its descriptor models.
         let uninstalled_with_catalog = vec![harness_overview("ClaudeCode", false)];
@@ -1793,7 +1872,7 @@ mod tests {
         assert!(eval_optional.slot_readiness[1].valid);
         assert!(eval_optional.slot_readiness[1].issues.is_empty());
 
-        // 6. CustomProgram agent assigned to a slot is rejected as unsupported_runtime_kind.
+        // 6. Disabled/unapproved CustomProgram agent reports custom_program_not_enabled; enabled + approved is ready.
         let mut custom_agent = code_agent.clone();
         custom_agent.id = AgentId::from("agt_custom_py");
         custom_agent.runtime = AgentRuntimeConfig::CustomProgram {
@@ -1822,8 +1901,34 @@ mod tests {
         );
         assert!(!eval_custom.ready_to_run);
         assert!(eval_custom.validation_errors.iter().any(|e| {
-            e.field == "slot_assignments.worker" && e.code == "unsupported_runtime_kind"
+            e.field == "slot_assignments.worker" && e.code == "custom_program_not_enabled"
         }));
+
+        if let Some(entry) = agents.get_mut(&custom_agent.id) {
+            entry.runtime = AgentRuntimeConfig::CustomProgram {
+                source_path: PathBuf::from("agent.py"),
+                approved_hash: Some("deadbeef".to_owned()),
+                recognized_framework: Some("Python".to_owned()),
+                enabled: true,
+                library_item_id: None,
+                entry_rel_path: None,
+                declared_env_names: None,
+                declared_timeout_secs: None,
+                model_hint: None,
+                declaration_hash: Some("deadbeef".to_owned()),
+                declared_inputs: None,
+                declared_outputs: None,
+            };
+        }
+        let eval_custom_enabled = evaluate_flow_binding(
+            single_tpl,
+            &custom_assign,
+            &agents,
+            &all_installed_overviews(),
+            false,
+        );
+        assert!(eval_custom_enabled.ready_to_run);
+        assert!(eval_custom_enabled.validation_errors.is_empty());
     }
 
     #[test]

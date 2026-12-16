@@ -11,6 +11,7 @@
 pub mod agent_binding;
 pub mod agent_profile_rules;
 pub mod coordinator;
+pub mod custom_program;
 pub mod executors;
 pub mod flow_engine_class;
 pub mod library_scan;
@@ -27,6 +28,11 @@ pub use agent_binding::{
 pub use coordinator::{
     CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, NoopEventSink,
     RunExecutionReport, compute_result_branches,
+};
+pub use custom_program::{
+    CustomProgramUsage, ParsedCustomProgramOutput, ParsedPythonAgentDeclaration,
+    RESERVED_PROTOCOL_KEYS, detect_python_framework, has_breaking_contract_diff,
+    is_valid_env_var_name, parse_custom_program_stdout, parse_python_agent_declaration,
 };
 pub use executors::{
     AgentExecutor, DefaultNodeExecutorRegistry, InputExecutor, LeaseTrackingWorktreeDriver,
