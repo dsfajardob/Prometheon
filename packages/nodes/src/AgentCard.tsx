@@ -1,11 +1,13 @@
 import { useState } from 'react';
-import type { ChangeEvent, ReactElement } from 'react';
+import type { ChangeEvent, DragEvent, ReactElement } from 'react';
 import { getOutputContractKind } from '@prometheon/contracts';
 import type {
   AgentProfile,
   AgentRuntimeConfig,
   EffortId,
   HarnessOverview,
+  LibraryItemId,
+  LibraryScannedItem,
   PlanQuotaWindow,
 } from '@prometheon/contracts';
 import {
@@ -16,7 +18,7 @@ import {
   DropdownMenuSeparator,
   IdenticonAvatar,
 } from '@prometheon/ui';
-import { Copy, FlaskConical, Pencil, Terminal, Trash2, TriangleAlert } from 'lucide-react';
+import { Copy, FlaskConical, Pencil, Plus, Terminal, Trash2, TriangleAlert, X } from 'lucide-react';
 import {
   findHarnessOverview,
   formatEffortLabel,
@@ -59,6 +61,18 @@ export interface AgentCardProps {
   readonly className?: string | undefined;
   readonly testId?: string | undefined;
   readonly avatarUrl?: string | null | undefined;
+  readonly attachedLibraryItems?: readonly LibraryScannedItem[] | undefined;
+  readonly removedLibraryItems?: readonly LibraryScannedItem[] | undefined;
+  readonly pickedLibraryItem?: LibraryScannedItem | null | undefined;
+  readonly onAttachLibraryItem?:
+    | ((agent: AgentProfile, itemId: LibraryItemId) => void)
+    | undefined;
+  readonly onDetachLibraryItem?:
+    | ((agent: AgentProfile, itemId: LibraryItemId) => void)
+    | undefined;
+  readonly onRestoreLibraryItem?:
+    | ((agent: AgentProfile, itemId: LibraryItemId) => void)
+    | undefined;
 }
 
 /** Quiet field recipe shared by the inline model & effort selects. */
@@ -177,9 +191,16 @@ export function AgentCard(props: AgentCardProps): ReactElement {
     className,
     testId,
     avatarUrl,
+    attachedLibraryItems = [],
+    removedLibraryItems = [],
+    pickedLibraryItem = null,
+    onAttachLibraryItem,
+    onDetachLibraryItem,
+    onRestoreLibraryItem,
   } = props;
 
   const [failedAvatarSrc, setFailedAvatarSrc] = useState<string | null>(null);
+  const [isLibraryDragOver, setIsLibraryDragOver] = useState<boolean>(false);
 
   const isListLayout = !compact && viewMode === 'list';
   const outputKind = getOutputContractKind(agent.output_contract);
@@ -298,6 +319,61 @@ export function AgentCard(props: AgentCardProps): ReactElement {
     }
     const nextEffort = parseEffortId(event.currentTarget.value);
     onQuickModelChange(agent, cliRuntime.model, nextEffort);
+  }
+
+  const canDropLibraryItem = !compact && onAttachLibraryItem !== undefined;
+  const isPickedAlreadyAttached =
+    pickedLibraryItem !== null &&
+    (attachedLibraryItems.some((item) => item.id === pickedLibraryItem.id) ||
+      (agent.runtime.runtime_kind === 'cli_harness' &&
+        agent.runtime.tools.library_item_ids.includes(pickedLibraryItem.id)));
+  const canAttachPicked =
+    canDropLibraryItem && pickedLibraryItem !== null && !isPickedAlreadyAttached;
+  const showLibraryRow =
+    !compact &&
+    (attachedLibraryItems.length > 0 ||
+      removedLibraryItems.length > 0 ||
+      canAttachPicked);
+
+  function handleLibraryDragOver(event: DragEvent<HTMLElement>): void {
+    if (!canDropLibraryItem) {
+      return;
+    }
+    event.preventDefault();
+    if (event.dataTransfer !== null) {
+      event.dataTransfer.dropEffect = 'copy';
+    }
+    if (!isLibraryDragOver) {
+      setIsLibraryDragOver(true);
+    }
+  }
+
+  function handleLibraryDragLeave(event: DragEvent<HTMLElement>): void {
+    if (
+      event.relatedTarget instanceof Node &&
+      event.currentTarget.contains(event.relatedTarget)
+    ) {
+      return;
+    }
+    setIsLibraryDragOver(false);
+  }
+
+  function handleLibraryDrop(event: DragEvent<HTMLElement>): void {
+    if (!canDropLibraryItem || onAttachLibraryItem === undefined) {
+      return;
+    }
+    event.preventDefault();
+    setIsLibraryDragOver(false);
+    const dt = event.dataTransfer;
+    if (dt === null) {
+      return;
+    }
+    const customId = dt.getData('application/x-prometheon-library-item-id').trim();
+    const fallbackId = dt.getData('text/plain').trim();
+    const itemId = customId.length > 0 ? customId : fallbackId;
+    if (itemId.length > 0) {
+      onAttachLibraryItem(agent, itemId);
+    }
   }
 
   const avatarFile = uiMeta?.avatar_file?.trim() ?? '';
@@ -537,6 +613,9 @@ export function AgentCard(props: AgentCardProps): ReactElement {
       data-compact={compact ? 'true' : 'false'}
       data-view-mode={viewMode}
       data-testid={testId ?? `agent-card-${agent.id}`}
+      onDragOver={canDropLibraryItem ? handleLibraryDragOver : undefined}
+      onDragLeave={canDropLibraryItem ? handleLibraryDragLeave : undefined}
+      onDrop={canDropLibraryItem ? handleLibraryDrop : undefined}
       className={joinClassNames(
         'flex text-card-foreground',
         compact
@@ -544,6 +623,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
           : isListLayout
             ? 'flex-col gap-3 rounded-lg border border-border bg-card px-4 py-3 shadow-card transition-[border-color,box-shadow] hover:border-border-strong lg:flex-row lg:items-center lg:gap-5'
             : 'flex-col gap-3.5 rounded-lg border border-border bg-card p-4 shadow-card transition-[border-color,box-shadow] hover:border-border-strong hover:shadow-raised',
+        isLibraryDragOver ? 'border-primary ring-2 ring-primary/25' : '',
         isArchived ? 'opacity-65' : '',
         className,
       )}
@@ -646,6 +726,74 @@ export function AgentCard(props: AgentCardProps): ReactElement {
       ) : null}
 
       {selectsElement}
+
+      {showLibraryRow ? (
+        <div
+          data-testid={`agent-library-items-${agent.id}`}
+          className="flex flex-wrap items-center gap-1.5"
+        >
+          {attachedLibraryItems.map((item) => (
+            <span
+              key={item.id}
+              data-testid={`agent-lib-chip-${agent.id}-${item.id}`}
+              className="inline-flex items-center gap-1 rounded-sm border border-border bg-muted/70 px-1.5 py-0.5 text-[11px] font-medium text-foreground"
+            >
+              <span className="max-w-36 truncate">{item.name}</span>
+              {onDetachLibraryItem !== undefined ? (
+                <button
+                  type="button"
+                  aria-label={`Detach ${item.name}`}
+                  title={`Detach ${item.name}`}
+                  data-testid={`agent-lib-detach-${agent.id}-${item.id}`}
+                  onClick={(): void => {
+                    onDetachLibraryItem(agent, item.id);
+                  }}
+                  className="inline-flex h-3.5 w-3.5 cursor-pointer items-center justify-center rounded-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                >
+                  <X className="h-2.5 w-2.5" aria-hidden="true" />
+                </button>
+              ) : null}
+            </span>
+          ))}
+          {removedLibraryItems.map((item) => (
+            <span
+              key={`removed-${item.id}`}
+              data-testid={`agent-lib-removed-chip-${agent.id}-${item.id}`}
+              className="inline-flex items-center gap-1 rounded-sm border border-border/70 bg-muted/40 px-1.5 py-0.5 text-[11px] text-muted-foreground line-through opacity-75"
+            >
+              <span className="max-w-36 truncate">{item.name}</span>
+              {onRestoreLibraryItem !== undefined ? (
+                <button
+                  type="button"
+                  aria-label={`Restore ${item.name}`}
+                  data-testid={`agent-lib-restore-${agent.id}-${item.id}`}
+                  onClick={(): void => {
+                    onRestoreLibraryItem(agent, item.id);
+                  }}
+                  className="ml-0.5 inline-block cursor-pointer font-medium text-primary no-underline hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                >
+                  Restore
+                </button>
+              ) : null}
+            </span>
+          ))}
+          {canAttachPicked && pickedLibraryItem !== null && onAttachLibraryItem !== undefined ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              testId={`agent-attach-picked-${agent.id}`}
+              title={`Attach ${pickedLibraryItem.name}`}
+              onClick={(): void => {
+                onAttachLibraryItem(agent, pickedLibraryItem.id);
+              }}
+              className="h-6 px-2 text-[11px]"
+            >
+              <Plus className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span>Attach</span>
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
 
       {isListLayout ? actionsElement : null}
     </article>

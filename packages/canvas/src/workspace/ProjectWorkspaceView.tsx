@@ -11,6 +11,7 @@ import type {
 import { PROJECT_WORKSPACE_TABS } from '@prometheon/domain';
 import type {
   HarnessConfigApiClient,
+  LibraryApiClient,
   ProjectWorkspaceTab,
 } from '@prometheon/domain';
 import { Button } from '@prometheon/ui';
@@ -80,6 +81,7 @@ export interface ProjectWorkspaceViewProps {
   readonly onOpenLibrary?: (() => void) | undefined;
   readonly apiClient?: FlowsTabProps['apiClient'];
   readonly harnessClient?: HarnessConfigApiClient | undefined;
+  readonly libraryClient?: LibraryApiClient | undefined;
 }
 
 interface WorkspaceTabMeta {
@@ -166,6 +168,7 @@ export function ProjectWorkspaceView(
     onOpenLibrary,
     apiClient,
     harnessClient,
+    libraryClient,
   } = props;
 
   const [uncontrolledTab, setUncontrolledTab] =
@@ -229,6 +232,7 @@ export function ProjectWorkspaceView(
             onClearErrors={onClearAgentErrors}
             onOpenLibrary={onOpenLibrary}
             harnessClient={harnessClient}
+            libraryClient={libraryClient}
           />
         );
       case 'specs':
