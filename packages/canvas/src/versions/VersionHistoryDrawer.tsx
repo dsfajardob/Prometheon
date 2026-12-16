@@ -1,0 +1,510 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import type { ReactElement } from 'react';
+import type {
+  EntityVersionDetail,
+  EntityVersionSummary,
+  VersionDiffResponse,
+  VersionedEntityKind,
+} from '@prometheon/contracts';
+import { createVersionsApiClient } from '@prometheon/domain';
+import type { VersionsApiClient } from '@prometheon/domain';
+import {
+  Badge,
+  Button,
+  DrawerShell,
+  ErrorBanner,
+  NativeSelect,
+  cn,
+} from '@prometheon/ui';
+import type { NativeSelectOption } from '@prometheon/ui';
+import { History, RotateCcw } from 'lucide-react';
+
+const EMPTY_VERSIONS: readonly EntityVersionSummary[] = [];
+
+export interface VersionHistoryDrawerProps {
+  readonly kind: VersionedEntityKind;
+  readonly entityId: string;
+  readonly entityName: string;
+  readonly apiBaseUrl: string;
+  readonly versionsClient?: VersionsApiClient | undefined;
+  readonly onClose: () => void;
+  readonly onRestored?:
+    | ((detail: EntityVersionDetail) => void | Promise<void>)
+    | undefined;
+}
+
+function formatVersionTimestamp(utcMs: number): string {
+  try {
+    return new Date(utcMs).toLocaleString();
+  } catch {
+    return String(utcMs);
+  }
+}
+
+function extractErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message.trim().length > 0) {
+    return err.message;
+  }
+  return fallback;
+}
+
+export function VersionHistoryDrawer(
+  props: VersionHistoryDrawerProps,
+): ReactElement {
+  const {
+    kind,
+    entityId,
+    entityName,
+    apiBaseUrl,
+    versionsClient,
+    onClose,
+    onRestored,
+  } = props;
+
+  const client = useMemo<VersionsApiClient>(
+    () => versionsClient ?? createVersionsApiClient(apiBaseUrl),
+    [apiBaseUrl, versionsClient],
+  );
+
+  const targetKey = `${kind}:${entityId}`;
+  const [versionsState, setVersionsState] = useState<{
+    readonly key: string;
+    readonly items: readonly EntityVersionSummary[];
+  } | null>(null);
+  const [selectedRevision, setSelectedRevision] = useState<number | null>(null);
+  const [fromRevision, setFromRevision] = useState<number | null>(null);
+  const [toRevision, setToRevision] = useState<number | null>(null);
+  const [diffState, setDiffState] = useState<{
+    readonly key: string;
+    readonly value: VersionDiffResponse;
+  } | null>(null);
+  const [diffError, setDiffError] = useState<string | null>(null);
+  const [restoring, setRestoring] = useState<boolean>(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const versions =
+    versionsState !== null && versionsState.key === targetKey
+      ? versionsState.items
+      : EMPTY_VERSIONS;
+  const loadingVersions =
+    versionsState === null || versionsState.key !== targetKey;
+
+  const currentDiffKey =
+    fromRevision !== null && toRevision !== null
+      ? `${targetKey}:${String(fromRevision)}->${String(toRevision)}`
+      : null;
+  const diff =
+    currentDiffKey !== null &&
+    diffState !== null &&
+    diffState.key === currentDiffKey
+      ? diffState.value
+      : null;
+  const loadingDiff =
+    currentDiffKey !== null &&
+    (diffState === null || diffState.key !== currentDiffKey) &&
+    diffError === null;
+
+  const applyDefaultSelection = useCallback(
+    (list: readonly EntityVersionSummary[]): void => {
+      const latest = list[0];
+      const previous = list[1];
+      if (latest === undefined) {
+        setSelectedRevision(null);
+        setFromRevision(null);
+        setToRevision(null);
+        return;
+      }
+      if (previous !== undefined) {
+        setSelectedRevision(previous.revision);
+        setFromRevision(previous.revision);
+        setToRevision(latest.revision);
+      } else {
+        setSelectedRevision(latest.revision);
+        setFromRevision(latest.revision);
+        setToRevision(latest.revision);
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+
+    void client
+      .listVersions(kind, entityId)
+      .then((list) => {
+        if (cancelled) {
+          return;
+        }
+        setErrorMessage(null);
+        setVersionsState({ key: targetKey, items: list });
+        applyDefaultSelection(list);
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setVersionsState({ key: targetKey, items: [] });
+          setErrorMessage(
+            extractErrorMessage(err, 'Failed to load version history.'),
+          );
+        }
+      });
+
+    return (): void => {
+      cancelled = true;
+    };
+  }, [applyDefaultSelection, client, entityId, kind, targetKey]);
+
+  useEffect(() => {
+    if (
+      fromRevision === null ||
+      toRevision === null ||
+      currentDiffKey === null
+    ) {
+      return undefined;
+    }
+    let cancelled = false;
+    const keyForRequest = currentDiffKey;
+
+    void client
+      .diffVersions(kind, entityId, fromRevision, toRevision)
+      .then((result) => {
+        if (!cancelled) {
+          setDiffError(null);
+          setDiffState({ key: keyForRequest, value: result });
+        }
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          const msg = extractErrorMessage(
+            err,
+            'Failed to compare selected versions.',
+          );
+          setDiffError(msg);
+          setErrorMessage(msg);
+        }
+      });
+
+    return (): void => {
+      cancelled = true;
+    };
+  }, [client, currentDiffKey, entityId, fromRevision, kind, toRevision]);
+
+  const latestRevision = versions[0]?.revision ?? null;
+  const canRestoreSelected =
+    selectedRevision !== null &&
+    latestRevision !== null &&
+    selectedRevision !== latestRevision &&
+    !restoring;
+
+  const revisionOptions = useMemo<readonly NativeSelectOption[]>(
+    () =>
+      versions.map((ver, idx) => ({
+        value: String(ver.revision),
+        label:
+          idx === 0
+            ? `v${String(ver.revision)} (Current)`
+            : `v${String(ver.revision)}`,
+      })),
+    [versions],
+  );
+
+  const handleSelectVersion = (ver: EntityVersionSummary): void => {
+    setSelectedRevision(ver.revision);
+    if (latestRevision === null) {
+      return;
+    }
+    setDiffError(null);
+    if (ver.revision !== latestRevision) {
+      setFromRevision(ver.revision);
+      setToRevision(latestRevision);
+    } else if (versions[1] !== undefined) {
+      setFromRevision(versions[1].revision);
+      setToRevision(latestRevision);
+    }
+  };
+
+  const handleRestore = async (): Promise<void> => {
+    if (selectedRevision === null || selectedRevision === latestRevision) {
+      return;
+    }
+    setRestoring(true);
+    setErrorMessage(null);
+    setDiffError(null);
+    try {
+      const detail = await client.restoreVersion(
+        kind,
+        entityId,
+        selectedRevision,
+      );
+      const refreshed = await client.listVersions(kind, entityId);
+      setVersionsState({ key: targetKey, items: refreshed });
+      const newLatest = refreshed[0];
+      const previous = refreshed[1];
+      if (newLatest !== undefined) {
+        setSelectedRevision(newLatest.revision);
+        setFromRevision(previous?.revision ?? newLatest.revision);
+        setToRevision(newLatest.revision);
+      }
+      await onRestored?.(detail);
+    } catch (err: unknown) {
+      setErrorMessage(
+        extractErrorMessage(err, 'Failed to restore selected version.'),
+      );
+    } finally {
+      setRestoring(false);
+    }
+  };
+
+  const kindLabel = kind === 'agent' ? 'Agent' : 'Flow';
+
+  return (
+    <DrawerShell
+      title={`Version history · ${entityName}`}
+      subtitle={`${kindLabel} · ${entityId}`}
+      onClose={onClose}
+      testId="version-history-drawer"
+      defaultWidth={500}
+      minWidth={380}
+      maxWidth={640}
+    >
+      <div className="flex flex-col gap-4">
+        {errorMessage !== null ? (
+          <ErrorBanner
+            title="Version history error"
+            messages={[errorMessage]}
+            onDismiss={(): void => {
+              setErrorMessage(null);
+            }}
+            testId="version-history-error"
+          />
+        ) : null}
+
+        {loadingVersions ? (
+          <p
+            data-testid="version-history-loading"
+            className="py-6 text-xs text-muted-foreground"
+          >
+            Loading version history...
+          </p>
+        ) : versions.length === 0 ? (
+          <div
+            data-testid="version-history-empty"
+            className="rounded-lg border border-border bg-card p-4 text-xs text-muted-foreground"
+          >
+            No saved versions yet. Save changes to start recording history.
+          </div>
+        ) : (
+          <>
+            <section
+              aria-label="Saved versions"
+              className="flex flex-col gap-2"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+                  <History className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                  <span>Saved versions</span>
+                  <span className="tabular-nums text-muted-foreground">
+                    ({String(versions.length)})
+                  </span>
+                </h3>
+              </div>
+
+              <ul
+                data-testid="version-history-list"
+                className="flex max-h-60 flex-col gap-1.5 overflow-y-auto pr-0.5"
+              >
+                {versions.map((ver, idx) => {
+                  const isLatest = idx === 0;
+                  const isSelected = selectedRevision === ver.revision;
+                  return (
+                    <li key={ver.revision}>
+                      <button
+                        type="button"
+                        data-testid={`version-item-${String(ver.revision)}`}
+                        data-selected={isSelected ? 'true' : 'false'}
+                        aria-pressed={isSelected}
+                        onClick={(): void => {
+                          handleSelectVersion(ver);
+                        }}
+                        className={cn(
+                          'flex w-full cursor-pointer flex-col gap-1 rounded-lg border px-3 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
+                          isSelected
+                            ? 'border-primary/50 bg-primary/8'
+                            : 'border-border bg-card hover:bg-muted/50',
+                        )}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5">
+                            <Badge
+                              tone={isLatest ? 'info' : 'neutral'}
+                              className="font-mono tabular-nums"
+                              testId={`version-badge-${String(ver.revision)}`}
+                            >
+                              {`v${String(ver.revision)}`}
+                            </Badge>
+                            {isLatest ? (
+                              <span className="text-[11px] font-medium text-status-running">
+                                Current
+                              </span>
+                            ) : null}
+                            {ver.restored_from !== undefined &&
+                            ver.restored_from !== null ? (
+                              <span
+                                data-testid={`version-restored-from-${String(ver.revision)}`}
+                                className="text-[11px] tabular-nums text-status-accent"
+                              >
+                                {`Restored from v${String(ver.restored_from)}`}
+                              </span>
+                            ) : null}
+                          </div>
+                          <time className="text-[11px] tabular-nums text-muted-foreground">
+                            {formatVersionTimestamp(ver.saved_at_utc_ms)}
+                          </time>
+                        </div>
+                        <p className="text-xs leading-relaxed text-foreground">
+                          {ver.summary}
+                        </p>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+
+            <section
+              aria-label="Restore selected version"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2.5"
+            >
+              <span className="text-xs tabular-nums text-muted-foreground">
+                {selectedRevision !== null &&
+                selectedRevision !== latestRevision
+                  ? `Selected: v${String(selectedRevision)}`
+                  : 'Select an earlier version to restore.'}
+              </span>
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                disabled={!canRestoreSelected}
+                onClick={(): void => {
+                  void handleRestore();
+                }}
+                testId="version-restore-button"
+              >
+                <RotateCcw className="size-3.5" aria-hidden="true" />
+                <span>
+                  {restoring ? 'Restoring...' : 'Restore as a new version'}
+                </span>
+              </Button>
+            </section>
+
+            <section
+              aria-label="Compare revisions"
+              className="flex flex-col gap-3 border-t border-border pt-3"
+            >
+              <div className="grid grid-cols-2 gap-2">
+                <NativeSelect
+                  id="version-diff-from"
+                  label="Compare from"
+                  value={fromRevision !== null ? String(fromRevision) : ''}
+                  onChange={(raw): void => {
+                    const parsed = Number.parseInt(raw, 10);
+                    if (Number.isFinite(parsed)) {
+                      setDiffError(null);
+                      setFromRevision(parsed);
+                    }
+                  }}
+                  options={revisionOptions}
+                  testId="version-diff-from-select"
+                />
+                <NativeSelect
+                  id="version-diff-to"
+                  label="To"
+                  value={toRevision !== null ? String(toRevision) : ''}
+                  onChange={(raw): void => {
+                    const parsed = Number.parseInt(raw, 10);
+                    if (Number.isFinite(parsed)) {
+                      setDiffError(null);
+                      setToRevision(parsed);
+                    }
+                  }}
+                  options={revisionOptions}
+                  testId="version-diff-to-select"
+                />
+              </div>
+
+              {loadingDiff ? (
+                <p
+                  data-testid="version-diff-loading"
+                  className="text-xs text-muted-foreground"
+                >
+                  Computing diff...
+                </p>
+              ) : diff === null || diff.entries.length === 0 ? (
+                <p
+                  data-testid="version-diff-empty"
+                  className="rounded-md border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground"
+                >
+                  {fromRevision !== null && toRevision !== null
+                    ? `No differences between v${String(fromRevision)} and v${String(toRevision)}.`
+                    : 'Select two revisions to inspect changes.'}
+                </p>
+              ) : (
+                <ul
+                  data-testid="version-diff-list"
+                  className="flex flex-col gap-2"
+                >
+                  {diff.entries.map((entry) => (
+                    <li
+                      key={entry.field}
+                      data-testid={`version-diff-entry-${entry.field}`}
+                      className="rounded-lg border border-border bg-card p-2.5"
+                    >
+                      <div className="mb-2 flex items-center justify-between gap-2">
+                        <code className="truncate font-mono text-[11px] font-medium text-foreground">
+                          {entry.field}
+                        </code>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2 text-xs">
+                        <div
+                          className={cn(
+                            'min-w-0 rounded-md border p-2',
+                            entry.before !== undefined && entry.before !== null
+                              ? 'border-status-error/25 bg-status-error/8'
+                              : 'border-border bg-muted/30',
+                          )}
+                        >
+                          <div className="mb-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                            Before
+                          </div>
+                          <pre className="whitespace-pre-wrap break-words font-mono text-[11px] text-foreground">
+                            {entry.before ?? '—'}
+                          </pre>
+                        </div>
+                        <div
+                          className={cn(
+                            'min-w-0 rounded-md border p-2',
+                            entry.after !== undefined && entry.after !== null
+                              ? 'border-status-success/25 bg-status-success/8'
+                              : 'border-border bg-muted/30',
+                          )}
+                        >
+                          <div className="mb-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                            After
+                          </div>
+                          <pre className="whitespace-pre-wrap break-words font-mono text-[11px] text-foreground">
+                            {entry.after ?? '—'}
+                          </pre>
+                        </div>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          </>
+        )}
+      </div>
+    </DrawerShell>
+  );
+}

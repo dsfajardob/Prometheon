@@ -1662,6 +1662,7 @@ async fn file_first_write_failure_unreadable_dir_and_custom_program_preserve_sta
         &direct_cp,
         daemon.state().harness_registry.as_ref(),
         false,
+        None,
     )
     .await
     .err()

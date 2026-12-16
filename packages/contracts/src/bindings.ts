@@ -323,6 +323,14 @@ export type ComposedSystemPrompt = {
 	rendered: string,
 };
 
+/**  The body of the 409 answer to a save against an older revision. */
+export type ConcurrencyConflictPayload = {
+	current_revision: number,
+	/**  One plain sentence saying what the other save changed. */
+	summary: string,
+	changes: VersionDiffEntry[],
+};
+
 /**  Whether an agent picks up its earlier conversation or starts clean each time it runs. */
 export type ContextMode = "resume" | "fresh";
 
@@ -506,6 +514,22 @@ export type EdgeKind = "Forward" | "LoopBack";
  *  definition file, and the harness class passes the id to its CLI.
  */
 export type EffortId = string;
+
+/**  One version with the definition as it was saved. */
+export type EntityVersionDetail = {
+	version: EntityVersionSummary,
+	definition: Value,
+};
+
+/**  One saved version in a definition's history, newest first in lists. */
+export type EntityVersionSummary = {
+	revision: number,
+	saved_at_utc_ms: number,
+	/**  One plain sentence saying what changed against the version before it. */
+	summary: string,
+	/**  The revision this one was restored from, when it was made by a restore. */
+	restored_from?: number | null,
+};
 
 /**
  *  Changes to the environment a subprocess inherits from the user. The values are run facts
@@ -1065,6 +1089,12 @@ cost_usd?: number | null } |
 /**  A structured line of a kind this harness class does not map. */
 { type: "unknown"; kind: string };
 
+export type InstallLibrarySourceRequest = {
+	location: string,
+	pinned_commit?: string | null,
+	selected_item_ids: LibraryItemId[],
+};
+
 export type InvocationBudgets = {
 	timeout_secs: number,
 	max_turns?: number | null,
@@ -1084,6 +1114,78 @@ export type InvocationPreviewRequest = {
 	system_prompt: string,
 	prompt: string,
 };
+
+export type LibraryCliSupport = {
+	harness_id: HarnessId,
+	level: LibrarySupportLevel,
+};
+
+export type LibraryItemId = string;
+
+export type LibraryItemKind = "Skill" | "McpServer" | "Plugin" | "Command" | "Rule" | "AgentTemplate" | "CustomAgent";
+
+export type LibraryScanPreview = {
+	source_location: string,
+	kind: LibrarySourceKind,
+	normalized_url?: string | null,
+	git_ref?: string | null,
+	subpath?: string | null,
+	pinned_commit?: string | null,
+	items: LibraryScannedItem[],
+	warnings: LibraryWarningKind[],
+	truncated: boolean,
+};
+
+export type LibraryScannedItem = {
+	id: LibraryItemId,
+	source_id: LibrarySourceId,
+	kind: LibraryItemKind,
+	name: string,
+	description: string,
+	rel_path: string,
+	env_names: string[],
+	warnings: LibraryWarningKind[],
+	enabled: boolean,
+	usage_count: number,
+	cli_support: LibraryCliSupport[],
+	plugin_manifest?: PrometheonPluginManifest | null,
+	content_preview?: string | null,
+};
+
+export type LibrarySourceId = string;
+
+export type LibrarySourceKind = "GitHub" | "LocalFolder" | "LocalMcp" | "BuiltinPlugin";
+
+export type LibrarySourceRecord = {
+	id: LibrarySourceId,
+	kind: LibrarySourceKind,
+	location: string,
+	subpath?: string | null,
+	git_ref?: string | null,
+	pinned_commit?: string | null,
+	enabled_item_ids: LibraryItemId[],
+	added_at_utc_ms: number,
+};
+
+export type LibrarySourcesConfigFile = {
+	schema_version: number,
+	sources: LibrarySourceRecord[],
+	local_mcp_servers: LocalMcpServerConfig[],
+	plugin_settings: { [key in string]: Value },
+};
+
+export type LibrarySupportLevel = "Native" | "PromptFallback" | "None";
+
+export type LibraryUpdateDiff = {
+	source_id: LibrarySourceId,
+	old_commit?: string | null,
+	new_commit?: string | null,
+	added: LibraryScannedItem[],
+	removed_ids: LibraryItemId[],
+	unchanged_count: number,
+};
+
+export type LibraryWarningKind = "RunsLocalProcess" | "ContainsScripts" | "UnsupportedHooks" | "UnsupportedForeignAdapter";
 
 export type LimitKind = "rounds" | "wall_clock" | "token_budget" | "quota";
 
@@ -1105,6 +1207,16 @@ export type LinkedFolderInput = {
 	is_primary_output: boolean,
 	access: FolderAccessMode,
 	description: string,
+};
+
+export type LocalMcpServerConfig = {
+	id: LibraryItemId,
+	name: string,
+	command: string,
+	args: string[],
+	env_names: string[],
+	enabled: boolean,
+	one_at_a_time?: boolean | null,
 };
 
 export type LogStream = "Stdout" | "Stderr" | "System";
@@ -1257,6 +1369,31 @@ export type PlanQuotaWindow = {
 	reset_note: string,
 };
 
+export type PluginCapabilityKind = "mcp_tools" | "skill" | "commands" | "inspector_trace";
+
+export type PluginInspectorTraceDef = {
+	label: string,
+	relative_glob: string,
+};
+
+export type PluginMcpServerDef = {
+	command: string,
+	args: string[],
+	transport: string,
+};
+
+export type PluginSettingField = {
+	key: string,
+	label: string,
+	field_type: PluginSettingFieldType,
+	default_value?: Value | null,
+	min?: number | null,
+	max?: number | null,
+	description?: string | null,
+};
+
+export type PluginSettingFieldType = "string" | "integer" | "boolean";
+
 export type PortDataType = "Text" | "Json" | "Asset" | "Workspace" | "Any";
 
 export type PortDirection = "Input" | "Output";
@@ -1269,6 +1406,10 @@ export type PortSpec = {
 	data_type: PortDataType,
 	required: boolean,
 	is_loop_feedback: boolean,
+};
+
+export type PreviewLibrarySourceRequest = {
+	location: string,
 };
 
 export type Project = {
@@ -1331,6 +1472,8 @@ export type ProjectSettingsFile = {
 	 *  `AgentOverride::env_names`), added to each agent's own list. Names only.
 	 */
 	env_names?: string[] | null,
+	enabled_plugins?: string[],
+	plugin_settings?: { [key in string]: Value },
 };
 
 export type ProjectSpecDetail = {
@@ -1358,6 +1501,23 @@ export type ProjectSpecVersion = {
 	created_at_utc_ms: number,
 };
 
+export type PrometheonPluginManifest = {
+	schema_version: number,
+	plugin_id: string,
+	name: string,
+	version: string,
+	description: string,
+	author?: string | null,
+	homepage?: string | null,
+	license?: string | null,
+	capabilities: PluginCapabilityKind[],
+	env_names: string[],
+	settings_schema: PluginSettingField[],
+	mcp_server?: PluginMcpServerDef | null,
+	skill_file?: string | null,
+	inspector_trace?: PluginInspectorTraceDef | null,
+};
+
 export type PromptPartOrigin = "AgentSystem" | "ProjectInstruction" | "ProjectFolders";
 
 export type QuestionId = string;
@@ -1371,6 +1531,14 @@ export type QuotaStatus = "Healthy" | ({ Warning: {
 	provider: string,
 	reset_unix_ms?: number | null,
 } }) & { Warning?: never };
+
+/**  A definition that was deleted and can still be put back. */
+export type RecentlyDeletedItem = {
+	kind: VersionedEntityKind,
+	id: string,
+	name: string,
+	deleted_at_utc_ms: number,
+};
 
 /**  One labelled value of a command report (`Version` / `2.1.0`). */
 export type ReportFact = {
@@ -1952,6 +2120,10 @@ export type UpdateFlowBindingRequest = {
 	slot_assignments: { [key in string]: AgentId },
 };
 
+export type UpdateLibrarySourceRequest = {
+	apply: boolean,
+};
+
 export type UpdateProjectRequest = {
 	name?: string | null,
 	description?: string | null,
@@ -2052,6 +2224,25 @@ export type ValidationError = ({ DuplicateNodeId: {
 } }) & { AgentNotChosen?: never; AgentNotRunnable?: never; DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; MissingNode?: never; MissingPort?: never; RawCommandNode?: never; UnguardedCycle?: never; UnknownAgent?: never };
 
 export type Value = null | boolean | number | string | Value[] | { [key in string]: Value };
+
+/**
+ *  One changed field between two versions. `before` or `after` is missing when the field was
+ *  added or removed.
+ */
+export type VersionDiffEntry = {
+	/**  A readable path of the field, for example `system_prompt` or `steps[2].name`. */
+	field: string,
+	before?: string | null,
+	after?: string | null,
+};
+
+export type VersionDiffResponse = {
+	from: number,
+	to: number,
+	entries: VersionDiffEntry[],
+};
+
+export type VersionedEntityKind = "agent" | "flow";
 
 /**  Every place Prometheon writes inside one workspace. Built only by [`WorkspacePaths::of`]. */
 export type WorkspacePaths = {

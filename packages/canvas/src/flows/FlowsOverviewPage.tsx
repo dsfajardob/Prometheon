@@ -1,14 +1,17 @@
 import { useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
+  AgentProfile,
   FlowConfigFile,
   FlowGraph,
   FlowId,
   FlowRoundDef,
   FlowSummary,
   FlowTurnDef,
+  RecentlyDeletedItem,
 } from '@prometheon/contracts';
 import { turnRoundFlowEngine } from '@prometheon/domain';
+import type { VersionsApiClient } from '@prometheon/domain';
 import {
   ActionMenu,
   Button,
@@ -35,6 +38,8 @@ import type {
 } from './FlowConfirmModal';
 import { FlowImportModal } from './FlowImportModal';
 import { MiniFlowGraphPreview } from './MiniFlowGraphPreview';
+import { resolveApiBaseUrl } from '../origin';
+import { RecentlyDeletedDrawer } from '../versions/RecentlyDeletedDrawer';
 
 export interface FlowsOverviewPageProps {
   readonly savedFlows: readonly FlowSummary[];
@@ -65,6 +70,11 @@ export interface FlowsOverviewPageProps {
     | undefined;
   readonly errorMessages?: readonly string[] | undefined;
   readonly onDismissErrors?: (() => void) | undefined;
+  readonly apiBaseUrl?: string | undefined;
+  readonly versionsClient?: VersionsApiClient | undefined;
+  readonly onDeletedItemRestored?:
+    | ((item: RecentlyDeletedItem, restored: AgentProfile | FlowGraph) => void | Promise<void>)
+    | undefined;
 }
 
 interface CreatedFlowCardItem {
@@ -149,6 +159,9 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
     onImportFlow,
     errorMessages,
     onDismissErrors,
+    apiBaseUrl,
+    versionsClient,
+    onDeletedItemRestored,
   } = props;
 
   const [confirmState, setConfirmState] = useState<PendingConfirmState>({
@@ -156,6 +169,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
   });
   const [isConfirmPending, setIsConfirmPending] = useState<boolean>(false);
   const [isImportModalOpen, setIsImportModalOpen] = useState<boolean>(false);
+  const [isRecentlyDeletedOpen, setIsRecentlyDeletedOpen] = useState<boolean>(false);
   const [exportModalGraph, setExportModalGraph] = useState<FlowGraph | null>(
     null,
   );
@@ -284,23 +298,22 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
   return (
     <div
       data-testid="flows-overview-page"
-      className="flex min-h-0 flex-1 flex-col overflow-y-auto text-foreground"
+      className="relative flex min-h-0 flex-1 overflow-hidden text-foreground"
     >
+      <div className="prometheon-sidebar-scroll min-w-0 flex-1 overflow-y-auto">
       <PageContainer width="wide">
         <PageHeader
           title="Flows"
           description="Build a flow from scratch, or start from a template."
           actions={
-            <Button
-              variant="ghost"
-              size="md"
-              onClick={onOpenActiveGraph}
-              title={`Open ${activeFlowGraph.name} in the editor`}
-              testId="flows-open-active-graph"
-            >
-              <ArrowUpRight aria-hidden="true" />
-              <span>Open current flow</span>
-            </Button>
+            <div className="flex items-center gap-2">
+              <Button variant="ghost" size="md" onClick={(): void => { setIsRecentlyDeletedOpen(true); }} testId="flows-recently-deleted-button">
+                <Trash2 aria-hidden="true" /><span>Recently deleted</span>
+              </Button>
+              <Button variant="ghost" size="md" onClick={onOpenActiveGraph} title={`Open ${activeFlowGraph.name} in the editor`} testId="flows-open-active-graph">
+                <ArrowUpRight aria-hidden="true" /><span>Open current flow</span>
+              </Button>
+            </div>
           }
         />
 
@@ -614,6 +627,18 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
           )}
         </section>
       </PageContainer>
+      </div>
+
+      {isRecentlyDeletedOpen ? (
+        <div className="h-full shrink-0 max-xl:absolute max-xl:inset-y-0 max-xl:right-0 max-xl:z-30">
+          <RecentlyDeletedDrawer
+            apiBaseUrl={apiBaseUrl ?? resolveApiBaseUrl()}
+            versionsClient={versionsClient}
+            onClose={(): void => { setIsRecentlyDeletedOpen(false); }}
+            onRestored={onDeletedItemRestored}
+          />
+        </div>
+      ) : null}
 
       <FlowConfirmModal
         isOpen={confirmState.open}
