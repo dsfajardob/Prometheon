@@ -39,6 +39,7 @@ use tower_http::{
 use crate::{
     agent_configs::harness_templates_router,
     avatar::avatar_router,
+    builder_mcp::{BuilderTokenStore, builder_mcp_router},
     custom_agents_routes::custom_agents_router,
     db::DaemonDb,
     definition_history::{
@@ -356,7 +357,10 @@ pub fn evaluate_origin_request(
         if is_websocket {
             return OriginDecision::Reject("WebSocket upgrades require an allowed Origin header");
         }
-        if *method != Method::GET && *method != Method::HEAD {
+        if *method != Method::GET
+            && *method != Method::HEAD
+            && !(*method == Method::POST && path == "/api/builder/mcp")
+        {
             return OriginDecision::Reject(
                 "State-changing requests require an allowed Origin header",
             );
@@ -501,6 +505,22 @@ impl HarnessDetectionCache {
     }
 }
 
+async fn reject_builder_tokens_outside_mcp(req: Request<Body>, next: Next) -> Response {
+    if req.uri().path() != "/api/builder/mcp"
+        && (req.headers().contains_key("x-builder-token")
+            || req.headers().contains_key(header::AUTHORIZATION))
+    {
+        let body = ApiErrorResponse {
+            code: "BUILDER_TOKEN_SCOPE_FORBIDDEN".to_owned(),
+            message: "Builder tickets are only valid on POST /api/builder/mcp".to_owned(),
+            validation_errors: Vec::new(),
+            fields: None,
+        };
+        return (StatusCode::FORBIDDEN, Json(body)).into_response();
+    }
+    next.run(req).await
+}
+
 /// Shared Axum application state injected into every HTTP and WebSocket handler.
 #[derive(Clone)]
 pub struct AppState {
@@ -512,6 +532,7 @@ pub struct AppState {
     pub harness_registry: Arc<dyn HarnessRegistry>,
     pub provider_detector: Arc<dyn CliProviderDetector>,
     pub detection_cache: HarnessDetectionCache,
+    pub builder_tokens: BuilderTokenStore,
 }
 
 #[derive(Serialize)]
@@ -554,6 +575,7 @@ pub fn build_router(
         .merge(crate::agent_cards_routes::agent_cards_router())
         .merge(crate::overrides_routes::overrides_router())
         .merge(crate::library_routes::library_router())
+        .merge(builder_mcp_router())
         .fallback(api_not_found)
         .with_state(state);
 
@@ -594,6 +616,7 @@ pub fn build_router(
 
     router
         .layer(cors)
+        .layer(middleware::from_fn(reject_builder_tokens_outside_mcp))
         .layer(middleware::from_fn_with_state(
             origin_policy,
             enforce_origin_boundary,

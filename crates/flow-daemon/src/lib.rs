@@ -11,6 +11,7 @@ pub mod agent_cards_routes;
 pub mod agent_configs;
 pub mod avatar;
 pub mod builder_db;
+pub mod builder_mcp;
 pub mod custom_agents_routes;
 pub mod db;
 pub mod definition_history;
@@ -46,6 +47,10 @@ use flow_harnesses::{HeadlessHarnessAdapter, HostCliProviderDetector};
 use tokio::{net::TcpListener, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
+pub use builder_mcp::{
+    BuilderRunTicket, BuilderTicketError, BuilderTokenStore, DEFAULT_MAX_TOOL_ROUNDS,
+    DEFAULT_TICKET_TTL,
+};
 pub use db::{DaemonDb, PersistingAssetStore, WorkspaceDb};
 pub use error::{DaemonError, Spec002ApiError};
 pub use event_store::WorkspaceEventStore;
@@ -228,6 +233,7 @@ async fn start_daemon_inner(
         harness_registry,
         provider_detector,
         detection_cache,
+        builder_tokens: BuilderTokenStore::new(),
     };
 
     let origin_policy = OriginPolicy::new(addr, &config.allowed_origins);
