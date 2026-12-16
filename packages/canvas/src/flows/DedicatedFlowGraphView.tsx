@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
   AgentProfile,
@@ -18,6 +18,8 @@ import type {
   NodeId,
   PluginRegistry,
   ProjectId,
+  ValidationDiagnostic,
+  ValidationSeverity,
 } from '@prometheon/contracts';
 import {
   FlowApiError,
@@ -29,6 +31,7 @@ import {
   isLoopMemberEligible,
   rememberFlowWorkspace,
   turnRoundFlowEngine,
+  useAgentRosterStore,
   useBuilderStore,
   useFlowGraphStore,
 } from '@prometheon/domain';
@@ -53,6 +56,7 @@ import { FlowGraphListView } from './FlowGraphListView';
 import { FlowGraphPaletteSidebar } from './FlowGraphPaletteSidebar';
 import type { FlowPaletteNodeKind } from './FlowGraphPaletteSidebar';
 import { FlowUpperTimelineHeader } from './FlowUpperTimelineHeader';
+import { FlowValidationPanel } from './FlowValidationPanel';
 import { StepInspectorDrawer } from './StepInspectorDrawer';
 import { VersionHistoryDrawer } from '../versions/VersionHistoryDrawer';
 import {
@@ -183,6 +187,8 @@ export function DedicatedFlowGraphView(
     readonly stepId: string;
   } | null>(null);
   const [fitViewSignal, setFitViewSignal] = useState<number>(0);
+  const [isValidationPanelOpen, setIsValidationPanelOpen] = useState<boolean>(false);
+  const canvasScopeRef = useRef<HTMLDivElement>(null);
   const [canvasSelection, setCanvasSelection] = useState<{ readonly flowId: FlowId; readonly nodeIds: readonly NodeId[] }>(() => ({ flowId: '', nodeIds: [] }));
   const flowId = useFlowGraphStore((state) => state.flowId);
   const flowName = useFlowGraphStore((state) => state.name);
@@ -191,6 +197,9 @@ export function DedicatedFlowGraphView(
   const nodes = useFlowGraphStore((state) => state.nodes);
   const edges = useFlowGraphStore((state) => state.edges);
   const isFlowDirty = useFlowGraphStore((state) => state.isDirty);
+  const validationDiagnostics = useFlowGraphStore((state) => state.validationDiagnostics);
+  const isValidatingDraft = useFlowGraphStore((state) => state.isValidatingDraft);
+  const harnesses = useAgentRosterStore((state) => state.harnesses);
   const canUndo = useFlowGraphStore((state) => state.undoStack.length > 0);
   const canRedo = useFlowGraphStore((state) => state.redoStack.length > 0);
   const undoGraphMutation = useFlowGraphStore((state) => state.undoGraphMutation);
@@ -361,14 +370,14 @@ export function DedicatedFlowGraphView(
     [onChangeTurnFilter],
   );
 
-  const currentGraph: FlowGraph = {
+  const currentGraph: FlowGraph = useMemo(() => ({
     id: flowId,
     name: flowName,
     description: flowDescription,
     nodes: [...nodes],
     edges: [...edges],
     ...(flowUiMeta !== null ? { ui_meta: flowUiMeta } : {}),
-  };
+  }), [flowId, flowName, flowDescription, nodes, edges, flowUiMeta]);
 
   const handleAddPaletteNodeKind = useCallback(
     (kind: FlowPaletteNodeKind): void => {
@@ -526,6 +535,56 @@ export function DedicatedFlowGraphView(
 
   const handleToolbarFitView = useCallback((): void => { setFitViewSignal((prev) => prev + 1); }, []);
 
+  useEffect(() => {
+    const installedHarnesses = harnesses.length > 0 ? new Set(harnesses.filter((h) => h.detection.installed).map((h) => h.descriptor.harness_id)) : undefined;
+    useFlowGraphStore.getState().setValidationContext({ agents: rosterAgents, ...(installedHarnesses !== undefined ? { installedHarnesses } : {}) });
+  }, [harnesses, rosterAgents]);
+
+  useEffect(() => {
+    if (flowClient?.validateFlowDraft === undefined) return undefined;
+    const timer = setTimeout(() => { void useFlowGraphStore.getState().syncDraftValidation(flowClient, flowId, currentGraph); }, 250);
+    return (): void => { clearTimeout(timer); };
+  }, [flowClient, flowId, currentGraph]);
+
+  useEffect(() => {
+    const root = canvasScopeRef.current;
+    if (root === null) return undefined;
+    const nMap = new Map<string, ValidationSeverity>();
+    const eMap = new Map<string, ValidationSeverity>();
+    const mark = (m: Map<string, ValidationSeverity>, k: string | null | undefined, sev: ValidationSeverity): void => {
+      if (k != null && m.get(k) !== 'error') m.set(k, sev);
+    };
+    for (const d of validationDiagnostics) { mark(nMap, d.node_id, d.severity); mark(nMap, d.loop_id, d.severity); mark(eMap, d.edge_id, d.severity); }
+    const sync = (): void => {
+      const apply = (sel: string, attr: string, map: ReadonlyMap<string, ValidationSeverity>): void => {
+        root.querySelectorAll(sel).forEach((el) => {
+          const id = el.getAttribute(attr);
+          const sev = id !== null ? map.get(id) : undefined;
+          if (sev !== undefined) el.setAttribute('data-validation-severity', sev); else el.removeAttribute('data-validation-severity');
+        });
+      };
+      apply('[data-node-id]', 'data-node-id', nMap);
+      apply('.react-flow__edge[data-id]', 'data-id', eMap);
+    };
+    sync();
+    const obs = new MutationObserver(sync);
+    obs.observe(root, { childList: true, subtree: true });
+    return (): void => { obs.disconnect(); };
+  }, [validationDiagnostics]);
+
+  const handleSelectDiagnostic = useCallback((diag: ValidationDiagnostic): void => {
+    const targetNodeId = diag.node_id ?? diag.loop_id ?? null;
+    if (targetNodeId !== null) {
+      setSelectedStepSelection(null);
+      if (diag.turn_id != null && activeTurnFilter !== null && activeTurnFilter !== diag.turn_id) onChangeTurnFilter(null);
+      useFlowGraphStore.getState().selectNode(targetNodeId);
+    } else if (diag.turn_id != null) { handleTimelineSelectStep(diag.turn_id); }
+    else if (diag.edge_id != null) {
+      const edge = edges.find((e) => e.id === diag.edge_id);
+      if (edge !== undefined) { setSelectedStepSelection(null); useFlowGraphStore.getState().selectNode(edge.source_node); }
+    }
+  }, [activeTurnFilter, edges, handleTimelineSelectStep, onChangeTurnFilter]);
+
   const handleToolbarRun = useCallback((): void => {
     const graphState = useFlowGraphStore.getState();
     if (
@@ -654,6 +713,8 @@ export function DedicatedFlowGraphView(
         rosterAgents={rosterAgents}
         onShowAllSteps={handleShowAllSteps}
         onStepAdded={handleSelectStep}
+        isValidationPanelOpen={isValidationPanelOpen}
+        onToggleValidationPanel={(): void => { setIsValidationPanelOpen((prev) => !prev); }}
       />
 
       <main className="relative flex min-h-0 flex-1 overflow-hidden">
@@ -707,7 +768,13 @@ export function DedicatedFlowGraphView(
             </button>
           ) : null}
           {viewMode === 'graph' ? (
-            <div className="absolute inset-0">
+            <div ref={canvasScopeRef} data-testid="flow-canvas-validation-scope" className="absolute inset-0">
+              <style>{`
+                [data-testid="flow-canvas-validation-scope"] [data-node-id][data-validation-severity="error"] { outline: 2px solid var(--status-error); outline-offset: 2px; }
+                [data-testid="flow-canvas-validation-scope"] [data-node-id][data-validation-severity="warning"] { outline: 2px solid var(--status-warning); outline-offset: 2px; }
+                [data-testid="flow-canvas-validation-scope"] .react-flow__edge[data-validation-severity="error"] .react-flow__edge-path { stroke: var(--status-error); stroke-width: 2.5px; }
+                [data-testid="flow-canvas-validation-scope"] .react-flow__edge[data-validation-severity="warning"] .react-flow__edge-path { stroke: var(--status-warning); stroke-width: 2.25px; }
+              `}</style>
               <FlowCanvas
                 registry={registry}
                 edgeMode={edgeMode}
@@ -739,6 +806,15 @@ export function DedicatedFlowGraphView(
               />
             </div>
           )}
+
+          {isValidationPanelOpen ? (
+            <div className="absolute top-3 right-3 z-30">
+              <FlowValidationPanel
+                diagnostics={validationDiagnostics} nodes={nodes} turns={orderedSteps} isValidating={isValidatingDraft}
+                onSelectDiagnostic={handleSelectDiagnostic} onClose={(): void => { setIsValidationPanelOpen(false); }}
+              />
+            </div>
+          ) : null}
         </div>
 
         {!isDraftMode && isVersionHistoryOpen ? (

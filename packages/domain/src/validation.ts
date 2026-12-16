@@ -1,11 +1,14 @@
 import { getNodeKindTag, isPortCompatible } from '@prometheon/contracts';
 import type {
-  FlowEdge,
-  FlowGraph,
-  FlowNode,
-  NodeId,
-  ValidationError,
+  AgentId, AgentProfile, FlowEdge, FlowGraph, FlowNode, FlowTurnDef, HarnessId, NodeId,
+  OutputContract, OutputKind, StepId, ValidateFlowResponse, ValidationDiagnostic, ValidationError, ValidationSeverity,
 } from '@prometheon/contracts';
+
+export interface SemanticValidationContext {
+  readonly agents?: readonly AgentProfile[] | ReadonlyMap<AgentId, AgentProfile> | undefined;
+  readonly installedHarnesses?: ReadonlySet<HarnessId> | undefined;
+  readonly disabledNodes?: ReadonlySet<NodeId> | undefined;
+}
 
 function findForwardCycles(
   nodeIds: readonly NodeId[],
@@ -356,4 +359,196 @@ export function formatValidationError(
     return `${label}: output pattern ${pattern} must stay inside the workspace`;
   }
   return error satisfies never;
+}
+
+const MAX_LOOP_ITERS = 10;
+const CONTRACT_KIND: Readonly<Record<OutputContract['kind'], OutputKind>> = {
+  any: 'Any', text: 'Text', code: 'Code', data: 'Data', verdict: 'Verdict', asset: 'Asset', cards: 'Cards',
+};
+const isDisabled = (n: FlowNode, disabled?: ReadonlySet<NodeId>): boolean =>
+  disabled?.has(n.id) === true || n.ui_meta?.enabled === false || n.ui_meta?.override_patch?.enabled === false || ('Agent' in n.kind && n.kind.Agent.overrides?.enabled === false);
+const hasVerdict = (s: string): boolean => /\b(?:output\.)?verdict\b/i.test(s);
+const isExhaustiveVerdict = (whens: readonly string[]): boolean =>
+  (['approved', 'rejected'] as const).every((v) =>
+    whens.some((r) => new RegExp(`(?:\\b(?:output\\.)?verdict\\s*==\\s*['"]${v}['"]|['"]${v}['"]\\s*==\\s*(?:output\\.)?verdict\\b)`, 'i').test(r)));
+
+function mapBaseError(err: ValidationError, graph: FlowGraph): ValidationDiagnostic {
+  const message = formatValidationError(err, graph);
+  if ('DuplicateNodeId' in err) return { severity: 'error', code: 'duplicate_node_id', message, node_id: err.DuplicateNodeId.node_id };
+  if ('DuplicateEdgeId' in err) return { severity: 'error', code: 'duplicate_edge_id', message, edge_id: err.DuplicateEdgeId.edge_id };
+  if ('MissingNode' in err) return { severity: 'error', code: 'missing_node', message, node_id: err.MissingNode.node_id, edge_id: err.MissingNode.edge_id };
+  if ('MissingPort' in err) return { severity: 'error', code: 'missing_port', message, node_id: err.MissingPort.node_id, edge_id: err.MissingPort.edge_id };
+  if ('IncompatiblePortTypes' in err) return { severity: 'error', code: 'incompatible_port_types', message, edge_id: err.IncompatiblePortTypes.edge_id };
+  if ('InvalidLoopBackTarget' in err) return { severity: 'error', code: 'invalid_loop_back_target', message, node_id: err.InvalidLoopBackTarget.target_node, edge_id: err.InvalidLoopBackTarget.edge_id };
+  if ('InvalidEndConnection' in err) return { severity: 'error', code: 'invalid_end_connection', message, node_id: err.InvalidEndConnection.node_id, edge_id: err.InvalidEndConnection.edge_id };
+  if ('UnguardedCycle' in err) return { severity: 'error', code: 'unguarded_cycle', message, ...(err.UnguardedCycle.nodes[0] !== undefined ? { node_id: err.UnguardedCycle.nodes[0] } : {}) };
+  if ('AgentNotChosen' in err) return { severity: 'error', code: 'agent_not_chosen', message, node_id: err.AgentNotChosen.node_id };
+  if ('UnknownAgent' in err) return { severity: 'error', code: 'unknown_agent', message, node_id: err.UnknownAgent.node_id };
+  if ('AgentNotRunnable' in err) return { severity: 'error', code: 'agent_not_runnable', message, node_id: err.AgentNotRunnable.node_id };
+  if ('RawCommandNode' in err) return { severity: 'error', code: 'raw_command_node', message, node_id: err.RawCommandNode.node_id };
+  if ('InvalidOutputGlob' in err) return { severity: 'error', code: 'invalid_output_glob', message, node_id: err.InvalidOutputGlob.node_id };
+  return err satisfies never;
+}
+
+/** Pure semantic validation returning structured errors and warnings for a flow graph. */
+export function validateFlowDiagnostics(graph: FlowGraph, context: SemanticValidationContext = {}): ValidateFlowResponse {
+  const errors: ValidationDiagnostic[] = [];
+  const warnings: ValidationDiagnostic[] = [];
+  const push = (
+    severity: ValidationSeverity, code: string, message: string,
+    r: { node_id?: NodeId | null; edge_id?: string | null; turn_id?: StepId | null; loop_id?: NodeId | null } = {},
+  ): void => {
+    (severity === 'error' ? errors : warnings).push({
+      severity, code, message,
+      ...(r.node_id != null ? { node_id: r.node_id } : {}), ...(r.edge_id != null ? { edge_id: r.edge_id } : {}),
+      ...(r.turn_id != null ? { turn_id: r.turn_id } : {}), ...(r.loop_id != null ? { loop_id: r.loop_id } : {}),
+    });
+  };
+
+  const agentMap = new Map<AgentId, AgentProfile>();
+  if (context.agents instanceof Map) { for (const [id, p] of context.agents) agentMap.set(id, p); }
+  else if (Array.isArray(context.agents)) { for (const p of context.agents) agentMap.set(p.id, p); }
+  const nodeMap = new Map<NodeId, FlowNode>();
+  for (const n of graph.nodes) if (!nodeMap.has(n.id)) nodeMap.set(n.id, n);
+  const turns = graph.ui_meta?.turns ?? [];
+  const turnMap = new Map<StepId, { readonly idx: number; readonly turn: FlowTurnDef }>();
+  turns.forEach((turn, idx) => turnMap.has(turn.id) ? push('error', 'duplicate_turn_id', `Duplicate step "${turn.id}".`, { turn_id: turn.id }) : turnMap.set(turn.id, { idx, turn }));
+
+  let starts = 0;
+  for (const n of graph.nodes) if ('Start' in n.kind && ++starts > 1) push('error', 'multiple_start_nodes', `Multiple Start nodes ("${n.id}").`, { node_id: n.id });
+  if (starts === 0) push('error', 'missing_start_node', 'Flow is missing a Start node.');
+  for (const baseErr of validateFlowGraph(graph)) errors.push(mapBaseError(baseErr, graph));
+  for (const e of graph.edges) if (((t) => t !== undefined && 'Start' in t.kind)(nodeMap.get(e.target_node))) push('error', 'invalid_start_connection', `Edge "${e.id}" cannot target Start.`, { edge_id: e.id, node_id: e.target_node });
+
+  for (const n of graph.nodes) {
+    if (!('Agent' in n.kind || 'Router' in n.kind || 'LoopController' in n.kind)) continue;
+    const refs = [...(n.ui_meta?.turn_id != null ? [n.ui_meta.turn_id] : []), ...(n.ui_meta?.turn_tasks?.map((t) => t.turn_id) ?? [])];
+    if (refs.length === 0) push('error', 'missing_node_turn', `${n.label.trim() || n.id} is not assigned to a step.`, { node_id: n.id });
+    for (const tid of refs) if (!turnMap.has(tid)) push('error', 'unknown_turn', `${n.label.trim() || n.id} references unknown step "${tid}".`, { node_id: n.id, turn_id: tid });
+  }
+  for (const t of graph.ui_meta?.talk_lines ?? []) if (t.turn_id != null && !turnMap.has(t.turn_id)) push('error', 'unknown_turn', `Talk line "${t.id}" references unknown step "${t.turn_id}".`, { edge_id: t.id, turn_id: t.turn_id });
+  const reqAdj = new Map<StepId, StepId[]>(turns.map((t) => [t.id, []]));
+  const selfReq = new Set<StepId>();
+  turns.forEach((turn, idx) => {
+    for (const req of turn.requires ?? []) {
+      if (req === turn.id) { selfReq.add(turn.id); continue; }
+      const target = turnMap.get(req);
+      if (target === undefined) push('error', 'unknown_required_turn', `Step "${turn.title}" requires unknown step "${req}".`, { turn_id: turn.id });
+      else {
+        if (target.turn.order_index > turn.order_index || (target.turn.order_index === turn.order_index && target.idx >= idx)) push('error', 'turn_requires_not_earlier', `Step "${turn.title}" requires later step "${target.turn.title}".`, { turn_id: turn.id });
+        reqAdj.get(turn.id)?.push(req);
+      }
+    }
+  });
+  for (const cycle of findForwardCycles(turns.map((t) => t.id), reqAdj, selfReq)) for (const tid of cycle) push('error', 'turn_requires_cycle', `Circular step requirement involving "${tid}".`, { turn_id: tid });
+  const nodeKindForTurn = (n: FlowNode, tid: StepId): OutputKind => {
+    const tk = n.ui_meta?.turn_tasks?.find((t) => t.turn_id === tid)?.output_kind;
+    if (tk != null) return tk;
+    if (!('Agent' in n.kind)) return 'Any';
+    const ro = n.kind.Agent.required_output;
+    if (ro != null && ro !== 'Any') return ro;
+    const p = n.kind.Agent.agent_id != null ? agentMap.get(n.kind.Agent.agent_id) : undefined;
+    return p !== undefined ? CONTRACT_KIND[p.output_contract.kind] : 'Any';
+  };
+  for (const turn of turns) {
+    if ((turn.output_name?.trim().length ?? 0) === 0 && turn.output_kind == null) continue;
+    const active = graph.nodes.filter((n) => ('Agent' in n.kind || 'Harness' in n.kind) && !isDisabled(n, context.disabledNodes) && (n.ui_meta?.turn_id === turn.id || (n.ui_meta?.turn_tasks?.some((t) => t.turn_id === turn.id) ?? false)));
+    if (active.length === 0) push('error', 'turn_missing_active_node', `Step "${turn.title}" has no enabled agent.`, { turn_id: turn.id });
+    else if (turn.output_kind != null && turn.output_kind !== 'Any' && !active.some((n) => { const k = nodeKindForTurn(n, turn.id); return k === 'Any' || k === turn.output_kind; })) push('error', 'turn_incompatible_output', `Step "${turn.title}" expects ${turn.output_kind} output.`, { turn_id: turn.id });
+  }
+
+  const loopMembers = (ln: FlowNode): NodeId[] => [...new Set([...(ln.ui_meta?.loop_member_ids ?? []), ...graph.nodes.filter((n) => n.ui_meta?.parent_loop_id === ln.id).map((n) => n.id)].filter((id) => id !== ln.id))];
+  const produces = (n: FlowNode, target: OutputKind, seen = new Set<NodeId>()): boolean => {
+    if (seen.has(n.id)) return false;
+    seen.add(n.id);
+    const tk = n.ui_meta?.turn_id != null ? turnMap.get(n.ui_meta.turn_id)?.turn.output_kind : undefined;
+    if ('Agent' in n.kind) {
+      const ro = n.kind.Agent.required_output;
+      if (ro === target || (n.ui_meta?.turn_tasks?.some((t) => t.output_kind === target) ?? false)) return true;
+      if (ro != null && ro !== 'Any') return false;
+      const pk = n.kind.Agent.agent_id != null ? agentMap.get(n.kind.Agent.agent_id)?.output_contract : undefined;
+      const ok = pk !== undefined ? CONTRACT_KIND[pk.kind] : undefined;
+      return ok === target || ((ok === undefined || ok === 'Any') && tk === target);
+    }
+    if ('LoopController' in n.kind) return tk === target || loopMembers(n).some((id) => ((m) => m !== undefined && produces(m, target, seen))(nodeMap.get(id)));
+    if ('Router' in n.kind) return tk === target || graph.edges.some((e) => e.target_node === n.id && e.kind === 'Forward' && e.interaction !== 'Conversation' && ((s) => s !== undefined && produces(s, target, seen))(nodeMap.get(e.source_node)));
+    return 'Harness' in n.kind && tk === target;
+  };
+  for (const e of graph.edges) {
+    const src = nodeMap.get(e.source_node);
+    const dt = src?.outputs.find((p) => p.id === e.source_port)?.data_type;
+    const t = src?.ui_meta?.turn_id ?? null;
+    if (e.fan_out === true && !((dt === undefined || dt === 'Json' || dt === 'Any') && src !== undefined && produces(src, 'Cards'))) push('error', 'invalid_fan_out_source', `Fan-out edge "${e.id}" requires a Cards source.`, { edge_id: e.id, node_id: e.source_node, turn_id: t });
+    if (e.when != null && hasVerdict(e.when) && !((dt === undefined || dt === 'Json' || dt === 'Text' || dt === 'Any') && src !== undefined && produces(src, 'Verdict'))) push('error', 'invalid_verdict_source', `Verdict condition on edge "${e.id}" requires a Verdict source.`, { edge_id: e.id, node_id: e.source_node, turn_id: t });
+  }
+  for (const n of graph.nodes) {
+    const t = n.ui_meta?.turn_id ?? null;
+    const fwd = graph.edges.filter((e) => e.source_node === n.id && e.kind === 'Forward' && e.interaction !== 'Conversation');
+    const conds = fwd.map((e) => e.when?.trim() ?? '').filter(Boolean);
+    if (conds.length > 0 && !fwd.some((e) => e.is_default === true) && !isExhaustiveVerdict(conds)) push('error', 'non_exhaustive_conditional_branches', `Conditional branches from "${n.label || n.id}" need a default or approved/rejected verdict paths.`, { node_id: n.id, turn_id: t });
+    if ('Router' in n.kind) {
+      const routes = n.kind.Router.routes ?? [];
+      const whens = routes.map((r) => r.when?.trim() ?? '').filter(Boolean);
+      if (whens.some(hasVerdict) && !produces(n, 'Verdict')) push('error', 'invalid_verdict_source', `Router "${n.label || n.id}" verdict rule requires a Verdict source.`, { node_id: n.id, turn_id: t });
+      if (whens.length > 0 && !routes.some((r) => r.is_default) && !isExhaustiveVerdict(whens)) push('error', 'non_exhaustive_conditional_branches', `Router "${n.label || n.id}" needs a default route or approved/rejected verdict routes.`, { node_id: n.id, turn_id: t });
+    }
+    const pl = n.ui_meta?.parent_loop_id;
+    if (pl != null && !((p) => p !== undefined && 'LoopController' in p.kind)(nodeMap.get(pl))) push('error', 'invalid_parent_loop', `Node "${n.id}" references invalid loop "${pl}".`, { loop_id: pl, node_id: n.id, turn_id: t });
+    if (!('LoopController' in n.kind)) continue;
+    if (n.kind.LoopController.policy.max_iterations > MAX_LOOP_ITERS) push('warning', 'loop_max_iterations_high', `Loop "${n.label || n.id}" max_iterations (${String(n.kind.LoopController.policy.max_iterations)}) exceeds ${String(MAX_LOOP_ITERS)}.`, { node_id: n.id, loop_id: n.id, turn_id: t });
+    const mTurns = new Set<StepId>();
+    for (const mid of loopMembers(n)) {
+      const m = nodeMap.get(mid);
+      if (m === undefined) continue;
+      const mt = m.ui_meta?.turn_id ?? null;
+      if (mt !== null) { mTurns.add(mt); if (t !== null && mt !== t) push('error', 'loop_crosses_turns', `Loop "${n.label || n.id}" crosses into step "${mt}".`, { loop_id: n.id, node_id: mid, turn_id: mt }); }
+      else if (t !== null && (m.ui_meta?.turn_tasks?.length ?? 0) > 0 && !m.ui_meta?.turn_tasks?.some((x) => x.turn_id === t)) push('error', 'loop_crosses_turns', `Loop "${n.label || n.id}" crosses steps.`, { loop_id: n.id, node_id: mid });
+    }
+    if (t === null && mTurns.size > 1) push('error', 'loop_crosses_turns', `Loop "${n.label || n.id}" spans multiple steps.`, { loop_id: n.id, node_id: n.id });
+  }
+
+  const enabledAgents: FlowNode[] = [];
+  const byName = new Map<string, Array<{ readonly node: FlowNode; readonly agentId: AgentId | null }>>();
+  for (const n of graph.nodes) {
+    if (!('Agent' in n.kind) || isDisabled(n, context.disabledNodes)) continue;
+    enabledAgents.push(n);
+    const aid = n.kind.Agent.agent_id?.trim() ? n.kind.Agent.agent_id : null;
+    const t = n.ui_meta?.turn_id ?? null;
+    const p = aid !== null ? agentMap.get(aid) : undefined;
+    const key = (p?.name.trim() || n.label.trim()).toLowerCase();
+    if (key.length > 0) byName.set(key, [...(byName.get(key) ?? []), { node: n, agentId: aid }]);
+    if (aid === null) push('error', 'agent_not_chosen', `Choose an agent for "${n.label || n.id}".`, { node_id: n.id, turn_id: t });
+    else if (context.agents !== undefined && p === undefined) push('error', 'unknown_agent', `Agent "${aid}" does not exist.`, { node_id: n.id, turn_id: t });
+    else if (p !== undefined) {
+      if (p.runtime.runtime_kind === 'cli_harness') {
+        const eff = n.ui_meta?.override_patch?.provider ?? n.kind.Agent.overrides?.provider ?? p.runtime.provider;
+        if (context.installedHarnesses !== undefined && !context.installedHarnesses.has(eff)) push('error', 'harness_not_installed', `${p.name} requires uninstalled CLI harness "${eff}".`, { node_id: n.id, turn_id: t });
+      } else if (!p.runtime.enabled || (p.runtime.approved_hash?.trim().length ?? 0) === 0) push('error', 'custom_program_not_enabled', `Custom agent "${p.name}" is not enabled.`, { node_id: n.id, turn_id: t });
+    }
+  }
+  for (const entries of byName.values()) {
+    if (entries.length < 2) continue;
+    entries.forEach((e, i) => {
+      const t = e.node.ui_meta?.turn_id ?? null;
+      if (entries.some((o, j) => i !== j && (e.agentId === null || o.agentId === null || e.agentId !== o.agentId || (t !== null && t === (o.node.ui_meta?.turn_id ?? null))))) push('error', 'duplicate_agent_name', `Duplicate agent name "${e.node.label || e.node.id}".`, { node_id: e.node.id, turn_id: t });
+    });
+  }
+  const talkPeers = new Set<NodeId>();
+  const talks = [
+    ...(graph.ui_meta?.talk_lines ?? []).map((t) => ({ id: t.id, from: t.from_node, to: t.to_node, turn: t.turn_id ?? null })),
+    ...graph.edges.filter((e) => e.interaction === 'Conversation').map((e) => ({ id: e.id, from: e.source_node, to: e.target_node, turn: nodeMap.get(e.source_node)?.ui_meta?.turn_id ?? null })),
+  ];
+  for (const talk of talks) {
+    if (talk.from === talk.to) { push('error', 'self_talk_line', `Talk line "${talk.id}" cannot target itself.`, { edge_id: talk.id, node_id: talk.from, turn_id: talk.turn }); continue; }
+    let ok = true;
+    for (const ep of [talk.from, talk.to]) {
+      const n = nodeMap.get(ep);
+      if (n === undefined || !('Agent' in n.kind) || isDisabled(n, context.disabledNodes)) { ok = false; push('error', 'invalid_talk_line_endpoint', `Talk line "${talk.id}" endpoint "${ep}" must be an enabled agent.`, { edge_id: talk.id, node_id: ep, turn_id: talk.turn }); }
+    }
+    if (ok) { talkPeers.add(talk.from); talkPeers.add(talk.to); }
+  }
+  if (enabledAgents.length >= 2 && (talks.length > 0 || turns.some((t) => (t.conversation_turns ?? 0) > 0))) {
+    for (const n of enabledAgents) if (!talkPeers.has(n.id) && !(n.ui_meta?.consult_agent_names?.some((s) => s.trim().length > 0) ?? false)) push('warning', 'isolated_agent_no_talk_lines', `${n.label || n.id} has no talk lines.`, { node_id: n.id, turn_id: n.ui_meta?.turn_id ?? null });
+  }
+  return { valid: errors.length === 0, errors, warnings };
 }
