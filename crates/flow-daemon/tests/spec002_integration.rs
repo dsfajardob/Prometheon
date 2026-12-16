@@ -19,17 +19,19 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    AgentOverride, AgentProfile, AgentRuntimeConfig, ApiErrorEnvelope, CommitAuthorMode,
-    CopySpecToProjectRequest, CopySpecToProjectResponse, CreateAgentProfileRequest,
-    CreateProjectRequest, CreateProjectSpecRequest, CreateSessionRequest, DEFAULT_CORE_INSTRUCTION,
-    DeliveryPolicy, DisabledNodeRef, EffortId, FlowEdge, FlowGraph, FlowId, FlowNode, FlowTemplate,
+    AgentOverride, AgentProfile, AgentRuntimeConfig, ApiErrorEnvelope, BoardColumn, CardId,
+    CardSize, CommitAuthorMode, CopySpecToProjectRequest, CopySpecToProjectResponse,
+    CreateAgentProfileRequest, CreateProjectRequest, CreateProjectSpecRequest,
+    CreateSessionRequest, DEFAULT_CORE_INSTRUCTION, DeliveryPolicy, DiffFileStatus,
+    DisabledNodeRef, EffortId, FlowEdge, FlowGraph, FlowId, FlowNode, FlowTemplate,
     FolderAccessMode, FolderLinkStatus, FolderPreflightReport, FolderPreflightStatus,
-    GitInitPreview, HarnessId, HarnessOverview, InvocationBudgets, LinkedFolder, LinkedFolderInput,
-    NodeId, NodeKind, NodePosition, NodeRunStatus, OutputContract, OutputKind, Project,
-    ProjectAgentOverride, ProjectFlowView, ProjectId, ProjectSettings, ProjectSettingsFile,
-    ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary, RunDetailsResponse,
-    RunProjectFlowRequest, RunStatus, Session, StartRunResponse, ToolPermissions,
-    UpdateAgentProfileRequest, UpdateFlowBindingRequest, UpdateProjectRequest,
+    GitInitPreview, HarnessId, HarnessOverview, ImportProjectSpecRequest, InvocationBudgets,
+    LinkedFolder, LinkedFolderInput, NodeId, NodeKind, NodePosition, NodeRunStatus, OutputContract,
+    OutputKind, Project, ProjectAgentOverride, ProjectFlowView, ProjectId, ProjectSettings,
+    ProjectSettingsFile, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary,
+    RunDetailsResponse, RunProjectFlowRequest, RunStatus, Session, SessionCard, SessionId,
+    SessionStatus, SpecDocument, SpecProgressReport, SpecVersionDiff, StartRunResponse,
+    ToolPermissions, UpdateAgentProfileRequest, UpdateFlowBindingRequest, UpdateProjectRequest,
     UpdateProjectSpecRequest, WorkspacePaths, default_ports_for_kind, ports,
 };
 use flow_daemon::{DaemonConfig, RunningDaemon, start_daemon_with_detector};
@@ -3492,6 +3494,490 @@ async fn folder_links_crud_git_init_branches_preflight_and_missing_dirs() -> Tes
     )
     .await?;
     assert_eq!(after_del.len(), 1);
+
+    daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn ac_spec02_multidoc_import_diff_progress_and_folder_copy() -> TestResult {
+    let tmp = TempDir::new()?;
+    let data_dir = tmp.path().join("flow-data");
+    let bin_dir = tmp.path().join("fake-bin");
+    let project_dir = tmp.path().join("main-project");
+    let rw_folder_dir = tmp.path().join("rw-docs-repo");
+    let ro_folder_dir = tmp.path().join("ro-ref-repo");
+    let other_project_dir = tmp.path().join("other-project");
+    let other_folder_dir = tmp.path().join("other-linked");
+    for dir in [
+        &bin_dir,
+        &project_dir,
+        &rw_folder_dir,
+        &ro_folder_dir,
+        &other_project_dir,
+        &other_folder_dir,
+    ] {
+        tokio::fs::create_dir_all(dir).await?;
+    }
+    let daemon = start_spec002_daemon(&data_dir, &bin_dir).await?;
+
+    let (p_st, project): (StatusCode, Project) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/projects",
+        Some(serde_json::to_value(CreateProjectRequest {
+            name: "MultiDoc Spec Demo".to_owned(),
+            description: String::new(),
+            root_path: project_dir.clone(),
+            asset_output_subdir: None,
+        })?),
+    )
+    .await?;
+    assert_eq!(p_st, StatusCode::CREATED);
+
+    let (op_st, other_project): (StatusCode, Project) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/projects",
+        Some(serde_json::to_value(CreateProjectRequest {
+            name: "Other Project".to_owned(),
+            description: String::new(),
+            root_path: other_project_dir,
+            asset_output_subdir: None,
+        })?),
+    )
+    .await?;
+    assert_eq!(op_st, StatusCode::CREATED);
+
+    // Link ReadWrite, ReadOnly, and other-project folders
+    let (rw_st, rw_folder): (StatusCode, LinkedFolder) = send_json(
+        &daemon,
+        Method::POST,
+        &format!("/api/projects/{}/folders", project.id),
+        Some(serde_json::to_value(LinkedFolderInput {
+            id: None,
+            path: rw_folder_dir.clone(),
+            label: "Docs Target".to_owned(),
+            is_primary_output: false,
+            access: FolderAccessMode::ReadWrite,
+            description: String::new(),
+            default_target_branch: None,
+            check_command: None,
+            hooks_enabled: None,
+            allow_submodule_commits: None,
+            ignored_files_to_copy: None,
+            is_git_repo: None,
+            link_status: None,
+            confirm_git_init: None,
+        })?),
+    )
+    .await?;
+    assert_eq!(rw_st, StatusCode::CREATED);
+
+    let (ro_st, ro_folder): (StatusCode, LinkedFolder) = send_json(
+        &daemon,
+        Method::POST,
+        &format!("/api/projects/{}/folders", project.id),
+        Some(serde_json::to_value(LinkedFolderInput {
+            id: None,
+            path: ro_folder_dir.clone(),
+            label: "ReadOnly Ref".to_owned(),
+            is_primary_output: false,
+            access: FolderAccessMode::ReadOnly,
+            description: String::new(),
+            default_target_branch: None,
+            check_command: None,
+            hooks_enabled: None,
+            allow_submodule_commits: None,
+            ignored_files_to_copy: None,
+            is_git_repo: None,
+            link_status: None,
+            confirm_git_init: None,
+        })?),
+    )
+    .await?;
+    assert_eq!(ro_st, StatusCode::CREATED);
+
+    let (of_st, other_folder): (StatusCode, LinkedFolder) = send_json(
+        &daemon,
+        Method::POST,
+        &format!("/api/projects/{}/folders", other_project.id),
+        Some(serde_json::to_value(LinkedFolderInput {
+            id: None,
+            path: other_folder_dir,
+            label: "Foreign Folder".to_owned(),
+            is_primary_output: false,
+            access: FolderAccessMode::ReadWrite,
+            description: String::new(),
+            default_target_branch: None,
+            check_command: None,
+            hooks_enabled: None,
+            allow_submodule_commits: None,
+            ignored_files_to_copy: None,
+            is_git_repo: None,
+            link_status: None,
+            confirm_git_init: None,
+        })?),
+    )
+    .await?;
+    assert_eq!(of_st, StatusCode::CREATED);
+
+    // 1. Legacy single-doc create still populates fallback documents = [product-spec.md] on GET
+    let (leg_st, legacy): (StatusCode, ProjectSpecDetail) = send_json(
+        &daemon,
+        Method::POST,
+        &format!("/api/projects/{}/specs", project.id),
+        Some(serde_json::to_value(CreateProjectSpecRequest {
+            title: "Legacy Single".to_owned(),
+            markdown_body: "# Legacy Body\n".to_owned(),
+            author_label: None,
+            documents: None,
+        })?),
+    )
+    .await?;
+    assert_eq!(leg_st, StatusCode::CREATED);
+    assert_eq!(
+        legacy.versions[0].documents,
+        Some(vec![SpecDocument {
+            path: "product-spec.md".to_owned(),
+            content: "# Legacy Body\n".to_owned(),
+        }])
+    );
+
+    // 2. Import validation: reject unsafe paths, bad extension, and secret patterns with 422
+    for (label, docs) in [
+        (
+            "traversal",
+            vec![SpecDocument {
+                path: "../escape.md".to_owned(),
+                content: "# bad".to_owned(),
+            }],
+        ),
+        (
+            "extension",
+            vec![SpecDocument {
+                path: "notes.exe".to_owned(),
+                content: "# bad".to_owned(),
+            }],
+        ),
+        (
+            "secret",
+            vec![SpecDocument {
+                path: "overview.md".to_owned(),
+                content: "OPENAI_API_KEY=sk-proj-1234567890abcdefghijklmnop\n".to_owned(),
+            }],
+        ),
+    ] {
+        let (bad_st, bad_err): (StatusCode, ApiErrorEnvelope) = send_json(
+            &daemon,
+            Method::POST,
+            &format!("/api/projects/{}/specs/import", project.id),
+            Some(serde_json::to_value(ImportProjectSpecRequest {
+                title: format!("Bad {label}"),
+                status: None,
+                markdown_body: None,
+                documents: Some(docs),
+                author_label: None,
+            })?),
+        )
+        .await?;
+        assert_eq!(
+            bad_st,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{label}: {bad_err:?}"
+        );
+        assert!(
+            !bad_err.fields.is_empty(),
+            "{label} should report field errors"
+        );
+    }
+
+    // 3. Valid multi-doc import creates v1 Draft and writes nothing outside .prometheon/
+    let v1_docs = vec![
+        SpecDocument {
+            path: "overview.md".to_owned(),
+            content: "# Overview\nLine A\nLine B\n".to_owned(),
+        },
+        SpecDocument {
+            path: "api/endpoints.markdown".to_owned(),
+            content: "# Endpoints\nGET /health\n".to_owned(),
+        },
+        SpecDocument {
+            path: "notes.txt".to_owned(),
+            content: "Legacy notes\n".to_owned(),
+        },
+    ];
+    let (imp_st, imported): (StatusCode, ProjectSpecDetail) = send_json(
+        &daemon,
+        Method::POST,
+        &format!("/api/projects/{}/specs/import", project.id),
+        Some(serde_json::to_value(ImportProjectSpecRequest {
+            title: "Imported Multi Spec".to_owned(),
+            status: None,
+            markdown_body: None,
+            documents: Some(v1_docs.clone()),
+            author_label: Some("importer".to_owned()),
+        })?),
+    )
+    .await?;
+    assert_eq!(imp_st, StatusCode::CREATED);
+    assert_eq!(imported.spec.status, ProjectSpecStatus::Draft);
+    assert_eq!(imported.spec.current_version, 1);
+    assert_eq!(imported.versions[0].author_label, "importer");
+    assert_eq!(imported.versions[0].documents.as_ref(), Some(&v1_docs));
+    assert_eq!(dir_entry_names(&project_dir)?, vec![".prometheon"]);
+
+    let (get_st, fetched): (StatusCode, ProjectSpecDetail) = send_json(
+        &daemon,
+        Method::GET,
+        &format!("/api/specs/{}", imported.spec.id),
+        None,
+    )
+    .await?;
+    assert_eq!(get_st, StatusCode::OK);
+    assert_eq!(fetched.versions[0].documents.as_ref(), Some(&v1_docs));
+
+    // 4. PATCH creates v2 with modified, deleted, and added documents
+    let v2_docs = vec![
+        SpecDocument {
+            path: "overview.md".to_owned(),
+            content: "# Overview\nLine A\nLine B updated\n".to_owned(),
+        },
+        SpecDocument {
+            path: "api/endpoints.markdown".to_owned(),
+            content: "# Endpoints\nGET /health\n".to_owned(),
+        },
+        SpecDocument {
+            path: "design/schema.md".to_owned(),
+            content: "# Schema\nTable specs\n".to_owned(),
+        },
+    ];
+    let (upd_st, updated): (StatusCode, ProjectSpecDetail) = send_json(
+        &daemon,
+        Method::PATCH,
+        &format!("/api/specs/{}", imported.spec.id),
+        Some(serde_json::to_value(UpdateProjectSpecRequest {
+            title: None,
+            status: Some(ProjectSpecStatus::InProgress),
+            markdown_body: None,
+            author_label: Some("editor".to_owned()),
+            documents: Some(v2_docs.clone()),
+        })?),
+    )
+    .await?;
+    assert_eq!(upd_st, StatusCode::OK);
+    assert_eq!(updated.spec.current_version, 2);
+    assert_eq!(updated.versions.len(), 2);
+    assert_eq!(updated.versions[1].documents.as_ref(), Some(&v2_docs));
+
+    // 5. GET /api/specs/{id}/versions/{a}/diff/{b}
+    let (diff_st, diff): (StatusCode, SpecVersionDiff) = send_json(
+        &daemon,
+        Method::GET,
+        &format!("/api/specs/{}/versions/1/diff/2", imported.spec.id),
+        None,
+    )
+    .await?;
+    assert_eq!(diff_st, StatusCode::OK);
+    assert_eq!(diff.from_version, 1);
+    assert_eq!(diff.to_version, 2);
+    assert_eq!(diff.documents.len(), 3);
+    assert_eq!(
+        diff.documents
+            .iter()
+            .find(|d| d.path == "design/schema.md")
+            .map(|d| d.status),
+        Some(DiffFileStatus::Added)
+    );
+    assert_eq!(
+        diff.documents
+            .iter()
+            .find(|d| d.path == "notes.txt")
+            .map(|d| d.status),
+        Some(DiffFileStatus::Deleted)
+    );
+    assert_eq!(
+        diff.documents
+            .iter()
+            .find(|d| d.path == "overview.md")
+            .map(|d| d.status),
+        Some(DiffFileStatus::Modified)
+    );
+    assert_eq!(
+        send_raw(
+            &daemon,
+            Method::GET,
+            &format!("/api/specs/{}/versions/1/diff/99", imported.spec.id),
+            None,
+        )
+        .await?
+        .0,
+        StatusCode::NOT_FOUND
+    );
+
+    // 6. GET /api/specs/{id}/progress (suggest_done false -> true)
+    let store = daemon.state().workspaces.open(&project.root_path).await?;
+    let sid = SessionId::generate();
+    let card_id = CardId::generate();
+    let mut session = Session {
+        id: sid.clone(),
+        project_id: Some(project.id.clone()),
+        flow_id: None,
+        project_name: project.name.clone(),
+        title: "Implement Imported Spec".to_owned(),
+        brief: "Work on spec".to_owned(),
+        status: SessionStatus::Running,
+        yolo_enabled: false,
+        delivered_round: 0,
+        current_round: 1,
+        delivery_policy: DeliveryPolicy::AfterEachRoundIntegration,
+        commit_author_mode: CommitAuthorMode::KeepAgentName,
+        active_turn_id: None,
+        linked_run_id: None,
+        spec_id: Some(imported.spec.id.clone()),
+        spec_version: Some(2),
+        skip_spec_turn: None,
+        skip_optional_steps: None,
+        folder_bindings: None,
+        turns: Vec::new(),
+        cards: vec![SessionCard {
+            id: card_id,
+            session_id: sid.clone(),
+            code: "C-1".to_owned(),
+            title: "Build endpoint".to_owned(),
+            brief: String::new(),
+            acceptance_criteria: None,
+            column: BoardColumn::InProgress,
+            group_name: None,
+            folder_id: None,
+            group_id: None,
+            tags: Vec::new(),
+            depends_on_codes: Vec::new(),
+            assigned_agent_name: None,
+            author_name: "user".to_owned(),
+            round: 1,
+            iteration: 1,
+            max_iterations: 3,
+            size: CardSize::M,
+            branch_name: None,
+            commits_count: 0,
+            passed_qa_first_try: false,
+            sent_back_count: 0,
+            total_tokens: 0,
+            updated_at_utc_ms: 1000,
+        }],
+        timeline: Vec::new(),
+        assets: Vec::new(),
+        created_at_utc_ms: 1000,
+        updated_at_utc_ms: 1000,
+    };
+    store.db().create_session(&session).await?;
+    sqlx::query("UPDATE sessions SET spec_id = ?1, spec_version = 2 WHERE id = ?2")
+        .bind(imported.spec.id.as_str())
+        .bind(sid.as_str())
+        .execute(store.db().pool())
+        .await?;
+
+    let (prog1_st, prog1): (StatusCode, SpecProgressReport) = send_json(
+        &daemon,
+        Method::GET,
+        &format!("/api/specs/{}/progress", imported.spec.id),
+        None,
+    )
+    .await?;
+    assert_eq!(prog1_st, StatusCode::OK);
+    assert_eq!(prog1.linked_sessions.len(), 1);
+    assert_eq!(prog1.card_counts.in_progress, 1);
+    assert!(!prog1.all_sessions_completed);
+    assert!(!prog1.suggest_done);
+
+    session.status = SessionStatus::Completed;
+    session.cards[0].column = BoardColumn::Done;
+    session.updated_at_utc_ms = 2000;
+    store.db().update_session(&session).await?;
+
+    let (prog2_st, prog2): (StatusCode, SpecProgressReport) = send_json(
+        &daemon,
+        Method::GET,
+        &format!("/api/specs/{}/progress", imported.spec.id),
+        None,
+    )
+    .await?;
+    assert_eq!(prog2_st, StatusCode::OK);
+    assert_eq!(prog2.card_counts.done, 1);
+    assert_eq!(prog2.non_done_cards, 0);
+    assert!(prog2.all_sessions_completed);
+    assert!(prog2.suggest_done);
+
+    // 7. POST /api/specs/{id}/copy-to-project targeting writable vs ReadOnly vs foreign/missing folders
+    let (ro_copy_st, ro_copy_err): (StatusCode, ApiErrorEnvelope) = send_json(
+        &daemon,
+        Method::POST,
+        &format!("/api/specs/{}/copy-to-project", imported.spec.id),
+        Some(serde_json::to_value(CopySpecToProjectRequest {
+            version: None,
+            folder_id: Some(ro_folder.id.clone()),
+        })?),
+    )
+    .await?;
+    assert_eq!(ro_copy_st, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        ro_copy_err
+            .fields
+            .iter()
+            .any(|f| f.field == "folder_id" && f.code == "folder_read_only"),
+        "expected folder_read_only, got {ro_copy_err:?}"
+    );
+    assert!(!ro_folder_dir.join("docs").exists());
+
+    for bad_fid in ["fld_nonexistent", other_folder.id.as_str()] {
+        let (bad_copy_st, bad_copy_err): (StatusCode, ApiErrorEnvelope) = send_json(
+            &daemon,
+            Method::POST,
+            &format!("/api/specs/{}/copy-to-project", imported.spec.id),
+            Some(serde_json::to_value(CopySpecToProjectRequest {
+                version: None,
+                folder_id: Some(bad_fid.to_owned()),
+            })?),
+        )
+        .await?;
+        assert_eq!(bad_copy_st, StatusCode::UNPROCESSABLE_ENTITY, "{bad_fid}");
+        assert!(
+            bad_copy_err.fields.iter().any(|f| f.field == "folder_id"),
+            "{bad_fid}: {bad_copy_err:?}"
+        );
+    }
+
+    let (rw_copy_st, rw_copied): (StatusCode, CopySpecToProjectResponse) = send_json(
+        &daemon,
+        Method::POST,
+        &format!("/api/specs/{}/copy-to-project", imported.spec.id),
+        Some(serde_json::to_value(CopySpecToProjectRequest {
+            version: Some(2),
+            folder_id: Some(rw_folder.id.clone()),
+        })?),
+    )
+    .await?;
+    assert_eq!(rw_copy_st, StatusCode::OK);
+    assert_eq!(rw_copied.version, 2);
+    assert_eq!(rw_copied.written_path, rw_folder.path.join("docs"));
+    assert_eq!(
+        tokio::fs::read_to_string(rw_folder.path.join("docs/overview.md")).await?,
+        "# Overview\nLine A\nLine B updated\n"
+    );
+    assert_eq!(
+        tokio::fs::read_to_string(rw_folder.path.join("docs/api/endpoints.markdown")).await?,
+        "# Endpoints\nGET /health\n"
+    );
+    assert_eq!(
+        tokio::fs::read_to_string(rw_folder.path.join("docs/design/schema.md")).await?,
+        "# Schema\nTable specs\n"
+    );
+    let expected_total_bytes: u64 = v2_docs
+        .iter()
+        .map(|d| u64::try_from(d.content.len()).unwrap_or(0))
+        .sum();
+    assert_eq!(rw_copied.bytes_written, expected_total_bytes);
 
     daemon.shutdown().await;
     Ok(())

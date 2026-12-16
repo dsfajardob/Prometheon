@@ -14,9 +14,10 @@ use std::{
 };
 
 use flow_contracts::{
-    FieldValidationError, FolderAccessMode, FolderLinkStatus, LinkedFolder, WorkspacePaths,
+    FieldValidationError, FolderAccessMode, FolderLinkStatus, LinkedFolder, SpecDocument,
+    WorkspacePaths, is_safe_relative_path,
 };
-use flow_engine::FolderPreflightFacts;
+use flow_engine::{FolderPreflightFacts, normalize_spec_doc_path};
 use tokio::{fs::OpenOptions, io::AsyncWriteExt, process::Command};
 
 const GIT_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -647,18 +648,12 @@ pub async fn detect_git_branch(dir: &Path) -> Option<String> {
     }
 }
 
-/// Atomically writes `markdown` to [`WorkspacePaths::exported_spec_file`], creating its folder if
-/// needed and staging through a sibling temp file before `rename`.
-pub async fn atomic_write_spec_to_project(
-    root_path: &Path,
-    markdown: &str,
-) -> Result<(PathBuf, u64), std::io::Error> {
-    let dest_path = WorkspacePaths::of(root_path).exported_spec_file();
-    let docs_dir = dest_path
+async fn atomic_write_bytes(dest_path: &Path, bytes: &[u8]) -> Result<u64, std::io::Error> {
+    let parent = dest_path
         .parent()
-        .map_or_else(|| root_path.to_path_buf(), Path::to_path_buf);
-    tokio::fs::create_dir_all(&docs_dir).await?;
-    let temp_path = docs_dir.join(format!(".product-spec.{}.tmp", uuid::Uuid::new_v4()));
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "missing parent"))?;
+    tokio::fs::create_dir_all(parent).await?;
+    let temp_path = parent.join(format!(".product-spec.{}.tmp", uuid::Uuid::new_v4()));
 
     let mut file = OpenOptions::new()
         .write(true)
@@ -666,7 +661,7 @@ pub async fn atomic_write_spec_to_project(
         .open(&temp_path)
         .await?;
 
-    if let Err(err) = file.write_all(markdown.as_bytes()).await {
+    if let Err(err) = file.write_all(bytes).await {
         drop(file);
         let _ = tokio::fs::remove_file(&temp_path).await;
         return Err(err);
@@ -680,13 +675,64 @@ pub async fn atomic_write_spec_to_project(
 
     drop(file);
 
-    if let Err(err) = tokio::fs::rename(&temp_path, &dest_path).await {
+    if let Err(err) = tokio::fs::rename(&temp_path, dest_path).await {
         let _ = tokio::fs::remove_file(&temp_path).await;
         return Err(err);
     }
 
-    let bytes_written = u64::try_from(markdown.len()).unwrap_or(u64::MAX);
+    Ok(u64::try_from(bytes.len()).unwrap_or(u64::MAX))
+}
+
+/// Atomically writes `markdown` to [`WorkspacePaths::exported_spec_file`], creating its folder if
+/// needed and staging through a sibling temp file before `rename`.
+pub async fn atomic_write_spec_to_project(
+    root_path: &Path,
+    markdown: &str,
+) -> Result<(PathBuf, u64), std::io::Error> {
+    let dest_path = WorkspacePaths::of(root_path).exported_spec_file();
+    let bytes_written = atomic_write_bytes(&dest_path, markdown.as_bytes()).await?;
     Ok((dest_path, bytes_written))
+}
+
+/// Atomically writes all `documents` under `<target_root>/docs/<doc.path>`, returning the
+/// single written file path (for 1 document) or `<target_root>/docs` (for multiple documents)
+/// alongside the total byte count.
+pub async fn atomic_write_spec_documents_to_folder(
+    target_root: &Path,
+    documents: &[SpecDocument],
+) -> Result<(PathBuf, u64), std::io::Error> {
+    if documents.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "spec must contain at least one document",
+        ));
+    }
+    let docs_dir = target_root.join("docs");
+    let mut total_bytes = 0u64;
+    let mut first_dest: Option<PathBuf> = None;
+
+    for doc in documents {
+        let rel = normalize_spec_doc_path(&doc.path);
+        if !is_safe_relative_path(&rel) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("unsafe spec document path '{rel}'"),
+            ));
+        }
+        let dest_path = docs_dir.join(&rel);
+        let written = atomic_write_bytes(&dest_path, doc.content.as_bytes()).await?;
+        total_bytes = total_bytes.saturating_add(written);
+        if first_dest.is_none() {
+            first_dest = Some(dest_path);
+        }
+    }
+
+    let written_path = if documents.len() == 1 {
+        first_dest.unwrap_or(docs_dir)
+    } else {
+        docs_dir
+    };
+    Ok((written_path, total_bytes))
 }
 
 #[cfg(test)]

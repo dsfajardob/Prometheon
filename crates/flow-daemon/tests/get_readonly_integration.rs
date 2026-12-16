@@ -566,6 +566,16 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         (
+            "/api/specs/{id}/versions/{a}/diff/{b}",
+            format!("/api/specs/{}/versions/1/diff/1", spec.spec.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/specs/{id}/progress",
+            format!("/api/specs/{}/progress", spec.spec.id),
+            StatusCode::OK,
+        ),
+        (
             "/api/flow-templates",
             "/api/flow-templates".to_owned(),
             StatusCode::OK,

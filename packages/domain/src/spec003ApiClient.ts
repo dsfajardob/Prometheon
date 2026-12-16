@@ -18,6 +18,8 @@ import type {
   FsDirectoryEntry,
   FsShortcut,
   ProjectId,
+  ReviseSessionSpecRequest,
+  ReviseSessionSpecResponse,
   Session,
   SessionAssetRecord,
   SessionCard,
@@ -107,10 +109,8 @@ export interface Spec003ApiClient {
     config: SessionTemplateConfigFile,
   ): Promise<SessionTemplateDocument>;
   listAttention(): Promise<AttentionItem[]>;
-  copySessionToProject?: (
-    sessionId: SessionId,
-    req: CopySessionDocsRequest,
-  ) => Promise<CopySessionDocsResponse>;
+  copySessionToProject?: (sessionId: SessionId, req: CopySessionDocsRequest) => Promise<CopySessionDocsResponse>;
+  reviseSessionSpec?: (sessionId: SessionId, req: ReviseSessionSpecRequest) => Promise<ReviseSessionSpecResponse>;
 }
 
 function parseSessionStatus(value: unknown, field: string): SessionStatus {
@@ -592,6 +592,18 @@ function parseCopySessionDocsResponse(value: unknown, field: string = 'CopySessi
   };
 }
 
+function parseReviseSessionSpecResponse(value: unknown, field: string = 'ReviseSessionSpecResponse'): ReviseSessionSpecResponse {
+  const rec = expectRecord(value, field);
+  return {
+    session: parseSession(rec['session'], `${field}.session`),
+    ...(rec['spec_version'] !== undefined ? { spec_version: expectNullableNumber(rec['spec_version'], `${field}.spec_version`) } : {}),
+    ...(rec['reset_turn_id'] !== undefined ? { reset_turn_id: expectNullableString(rec['reset_turn_id'], `${field}.reset_turn_id`) } : {}),
+    reopened_turn_ids: expectStringArray(rec['reopened_turn_ids'], `${field}.reopened_turn_ids`),
+    preserved_card_ids: expectStringArray(rec['preserved_card_ids'], `${field}.preserved_card_ids`),
+    replaced_card_ids: expectStringArray(rec['replaced_card_ids'], `${field}.replaced_card_ids`),
+  };
+}
+
 export function parseSession(
   value: unknown,
   field: string = 'Session',
@@ -627,6 +639,10 @@ export function parseSession(
       rec['linked_run_id'],
       `${field}.linked_run_id`,
     ),
+    ...(rec['spec_id'] !== undefined ? { spec_id: expectNullableString(rec['spec_id'], `${field}.spec_id`) } : {}),
+    ...(rec['spec_version'] !== undefined ? { spec_version: expectNullableNumber(rec['spec_version'], `${field}.spec_version`) } : {}),
+    ...(rec['skip_spec_turn'] !== undefined ? { skip_spec_turn: rec['skip_spec_turn'] === null ? null : expectBoolean(rec['skip_spec_turn'], `${field}.skip_spec_turn`) } : {}),
+    ...(rec['skip_optional_steps'] !== undefined ? { skip_optional_steps: rec['skip_optional_steps'] === null ? null : expectBoolean(rec['skip_optional_steps'], `${field}.skip_optional_steps`) } : {}),
     ...(rec['folder_bindings'] !== undefined
       ? {
           folder_bindings: rec['folder_bindings'] === null ? null : expectArray(rec['folder_bindings'], `${field}.folder_bindings`).map((item, idx) =>
@@ -930,6 +946,14 @@ export function createSpec003ApiClient(baseUrl: string): Spec003ApiClient {
         `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/copy-to-project`,
         { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(req) },
         (raw) => parseCopySessionDocsResponse(raw, 'CopySessionDocsResponse'),
+      );
+    },
+
+    reviseSessionSpec(sessionId: SessionId, req: ReviseSessionSpecRequest): Promise<ReviseSessionSpecResponse> {
+      return fetchJson(
+        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/spec/revise`,
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(req) },
+        (raw) => parseReviseSessionSpecResponse(raw, 'ReviseSessionSpecResponse'),
       );
     },
   };

@@ -14,8 +14,10 @@ use flow_contracts::{
     AgentId, AgentProfile, AgentRuntimeConfig, AgentUiMetadata, AgentUsageReference,
     FlowTemplateId, FolderAccessMode, InvocationBudgets, LinkedFolder, OutputContract,
     ProjectFlowBinding, ProjectId, ProjectSettings, ProjectSpecDetail, ProjectSpecStatus,
-    ProjectSpecSummary, ProjectSpecVersion, SpecId, generate_spec_version_id, now_utc_ms,
+    ProjectSpecSummary, ProjectSpecVersion, Session, SpecDocument, SpecId,
+    generate_spec_version_id, now_utc_ms,
 };
+use flow_engine::DEFAULT_SPEC_DOC_PATH;
 use sqlx::{Row, SqlitePool, sqlite::SqliteRow};
 use thiserror::Error;
 
@@ -274,6 +276,14 @@ fn row_to_spec_version(row: &SqliteRow) -> Result<ProjectSpecVersion, ProjectsDb
     let markdown_body: String = row.try_get("markdown_body")?;
     let author_label: String = row.try_get("author_label")?;
     let created_at_utc_ms: i64 = row.try_get("created_at_utc_ms")?;
+    let documents_json: Option<String> = row.try_get("documents_json")?;
+    let documents = match documents_json {
+        Some(raw) => Some(serde_json::from_str::<Vec<SpecDocument>>(&raw)?),
+        None => Some(vec![SpecDocument {
+            path: DEFAULT_SPEC_DOC_PATH.to_owned(),
+            content: markdown_body.clone(),
+        }]),
+    };
 
     Ok(ProjectSpecVersion {
         id,
@@ -282,7 +292,7 @@ fn row_to_spec_version(row: &SqliteRow) -> Result<ProjectSpecVersion, ProjectsDb
         markdown_body,
         author_label,
         created_at_utc_ms,
-        documents: None,
+        documents,
     })
 }
 
@@ -1000,10 +1010,16 @@ impl WorkspaceDb {
         .execute(&mut *tx)
         .await?;
 
+        let documents_json = version1
+            .documents
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
+
         sqlx::query(
             "INSERT INTO project_spec_versions (
-                id, spec_id, version, markdown_body, author_label, created_at_utc_ms
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                id, spec_id, version, markdown_body, author_label, created_at_utc_ms, documents_json
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         )
         .bind(&version1.id)
         .bind(version1.spec_id.as_str())
@@ -1011,14 +1027,23 @@ impl WorkspaceDb {
         .bind(&version1.markdown_body)
         .bind(&version1.author_label)
         .bind(version1.created_at_utc_ms)
+        .bind(documents_json.as_deref())
         .execute(&mut *tx)
         .await?;
 
         tx.commit().await?;
 
+        let mut stored_v1 = version1.clone();
+        if stored_v1.documents.is_none() {
+            stored_v1.documents = Some(vec![SpecDocument {
+                path: DEFAULT_SPEC_DOC_PATH.to_owned(),
+                content: stored_v1.markdown_body.clone(),
+            }]);
+        }
+
         Ok(ProjectSpecDetail {
             spec: summary.clone(),
-            versions: vec![version1.clone()],
+            versions: vec![stored_v1],
         })
     }
 
@@ -1043,7 +1068,7 @@ impl WorkspaceDb {
         let spec = row_to_spec_summary(&spec_row, project_id)?;
 
         let version_rows = sqlx::query(
-            "SELECT id, spec_id, version, markdown_body, author_label, created_at_utc_ms
+            "SELECT id, spec_id, version, markdown_body, author_label, created_at_utc_ms, documents_json
              FROM project_spec_versions
              WHERE spec_id = ?1
              ORDER BY version ASC",
@@ -1066,7 +1091,7 @@ impl WorkspaceDb {
         project_id: &ProjectId,
         title: Option<String>,
         status: Option<ProjectSpecStatus>,
-        new_markdown: Option<(String, String)>,
+        new_content: Option<(String, Option<Vec<SpecDocument>>, String)>,
         now_ms: i64,
     ) -> Result<Option<ProjectSpecDetail>, ProjectsDbError> {
         let mut tx = self.pool().begin().await?;
@@ -1087,7 +1112,7 @@ impl WorkspaceDb {
         let existing = row_to_spec_summary(&existing_row, project_id)?;
         let next_title = title.unwrap_or(existing.title);
         let next_status = status.unwrap_or(existing.status);
-        let next_version = if new_markdown.is_some() {
+        let next_version = if new_content.is_some() {
             existing.current_version.saturating_add(1)
         } else {
             existing.current_version
@@ -1109,12 +1134,13 @@ impl WorkspaceDb {
         .execute(&mut *tx)
         .await?;
 
-        if let Some((markdown_body, author_label)) = new_markdown {
+        if let Some((markdown_body, documents, author_label)) = new_content {
             let version_id = generate_spec_version_id();
+            let documents_json = documents.as_ref().map(serde_json::to_string).transpose()?;
             sqlx::query(
                 "INSERT INTO project_spec_versions (
-                    id, spec_id, version, markdown_body, author_label, created_at_utc_ms
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    id, spec_id, version, markdown_body, author_label, created_at_utc_ms, documents_json
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             )
             .bind(&version_id)
             .bind(spec_id.as_str())
@@ -1122,12 +1148,13 @@ impl WorkspaceDb {
             .bind(&markdown_body)
             .bind(&author_label)
             .bind(now_ms)
+            .bind(documents_json.as_deref())
             .execute(&mut *tx)
             .await?;
         }
 
         let version_rows = sqlx::query(
-            "SELECT id, spec_id, version, markdown_body, author_label, created_at_utc_ms
+            "SELECT id, spec_id, version, markdown_body, author_label, created_at_utc_ms, documents_json
              FROM project_spec_versions
              WHERE spec_id = ?1
              ORDER BY version ASC",
@@ -1154,6 +1181,42 @@ impl WorkspaceDb {
             },
             versions,
         }))
+    }
+
+    /// Queries linked sessions for `spec_id` strictly read-only from `WorkspaceDb`.
+    pub async fn list_sessions_for_spec(
+        &self,
+        spec_id: &SpecId,
+    ) -> Result<Vec<Session>, ProjectsDbError> {
+        let rows = sqlx::query(
+            "SELECT session_json, spec_id, spec_version
+             FROM sessions
+             WHERE spec_id = ?1 OR json_extract(session_json, '$.spec_id') = ?1
+             ORDER BY updated_at_utc_ms DESC, id ASC",
+        )
+        .bind(spec_id.as_str())
+        .fetch_all(self.pool())
+        .await?;
+
+        let mut sessions = Vec::with_capacity(rows.len());
+        for row in rows {
+            let session_json: String = row.try_get("session_json")?;
+            let col_spec_id: Option<String> = row.try_get("spec_id")?;
+            let col_spec_version: Option<i64> = row.try_get("spec_version")?;
+            let mut session: Session = serde_json::from_str(&session_json)?;
+            if session.spec_id.is_none()
+                && let Some(raw_id) = col_spec_id
+            {
+                session.spec_id = Some(SpecId::new(raw_id));
+            }
+            if session.spec_version.is_none()
+                && let Some(ver) = col_spec_version
+            {
+                session.spec_version = u32::try_from(ver).ok();
+            }
+            sessions.push(session);
+        }
+        Ok(sessions)
     }
 
     // ─── FLOW BINDINGS ──────────────────────────────────────────────────────
@@ -1452,13 +1515,20 @@ mod tests {
                 &w1.id,
                 Some("Product Spec v2".to_owned()),
                 Some(ProjectSpecStatus::InProgress),
-                Some(("# Version 2".to_owned(), "reviewer".to_owned())),
+                Some(("# Version 2".to_owned(), None, "reviewer".to_owned())),
                 2_200,
             )
             .await?
             .ok_or("spec should exist")?;
         assert_eq!(edited.spec.current_version, 2);
         assert_eq!(edited.versions.len(), 2);
+        assert_eq!(
+            edited.versions[0].documents,
+            Some(vec![SpecDocument {
+                path: DEFAULT_SPEC_DOC_PATH.to_owned(),
+                content: "# Version 1".to_owned(),
+            }])
+        );
 
         // Removing workspace from list leaves workspace store untouched.
         assert!(db.delete_workspace(&w1.id).await?);

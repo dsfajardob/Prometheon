@@ -4,6 +4,7 @@ import { ALL_OUTPUT_KINDS } from '@prometheon/contracts';
 import type {
   AgentProfile,
   OutputKind,
+  ReviseSessionSpecRequest,
   Session,
   SessionTurn,
   SessionViewProps,
@@ -15,16 +16,8 @@ import {
   parseStructuredCardsPayload,
   useSessionStore,
 } from '@prometheon/domain';
-import {
-  AlertTriangle,
-  Check,
-  Kanban,
-  Pencil,
-  Play,
-  RotateCcw,
-  Send,
-} from 'lucide-react';
-import { Button, FIELD_CLASS, SectionHeading } from '@prometheon/ui';
+import { AlertTriangle, Check, FileText, Kanban, Pencil, Play, RotateCcw, Send } from 'lucide-react';
+import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, FIELD_CLASS, SectionHeading } from '@prometheon/ui';
 import { PersonalizedTurnDialog } from './PersonalizedTurnDialog';
 import {
   formatDateTimeStamp,
@@ -65,6 +58,11 @@ function getStatusPillClass(status: SessionTurn['status']): string {
       return unreachable;
     }
   }
+}
+
+function canReviseSpecForTurn(session: Session, turn: SessionTurn): boolean {
+  if (session.spec_id == null || session.spec_id.trim().length === 0) return false;
+  return turn.output_spec.expected_kind === 'Text' || turn.output_spec.requirement === 'Optional' || turn.human_gate;
 }
 
 interface CardProducerResolution {
@@ -189,7 +187,16 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
   const [cardsSyncError, setCardsSyncError] = useState<string | null>(null);
   const [cardsSyncSuccess, setCardsSyncSuccess] = useState<string | null>(null);
   const [syncingCards, setSyncingCards] = useState<boolean>(false);
+  const [reviseOpen, setReviseOpen] = useState<boolean>(false);
+  const [reviseNote, setReviseNote] = useState<string>('');
+  const [reviseMarkdown, setReviseMarkdown] = useState<string>('');
+  const [reviseResetCards, setReviseResetCards] = useState<boolean>(false);
+  const [reviseSubmitting, setReviseSubmitting] = useState<boolean>(false);
+  const [reviseError, setReviseError] = useState<string | null>(null);
+  const [reviseNotice, setReviseNotice] = useState<string | null>(null);
   const [renderClockMs] = useState<number>(() => Date.now());
+
+  const canReviseSpec = canReviseSpecForTurn(session, turn);
 
   const { supportsCards: turnSupportsCards, producerName: resolvedCardProducerName } =
     useMemo<CardProducerResolution>(
@@ -299,6 +306,27 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
     });
   };
 
+  const handleReviseSpecSubmit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
+    event.preventDefault();
+    if (reviseSubmitting) return;
+    const trimmedNote = reviseNote.trim();
+    const trimmedMd = reviseMarkdown.trim();
+    if (trimmedNote.length === 0 && trimmedMd.length === 0) { setReviseError('Enter a revision comment or updated spec markdown.'); return; }
+    setReviseSubmitting(true);
+    setReviseError(null);
+    const req: ReviseSessionSpecRequest = {
+      spec_id: session.spec_id ?? null, spec_version: session.spec_version ?? null, target_turn_id: turn.id, reset_cards: reviseResetCards,
+      ...(trimmedNote.length > 0 ? { note: trimmedNote } : {}),
+      ...(trimmedMd.length > 0 ? { markdown_body: trimmedMd, documents: [{ path: 'product-spec.md', content: trimmedMd }] } : {}),
+    };
+    try {
+      const resp = await useSessionStore.getState().reviseSessionSpec(session.id, req);
+      if (resp === null) { setReviseError(useSessionStore.getState().errorMessage ?? 'Failed to revise spec.'); return; }
+      setReviseOpen(false); setReviseNote(''); setReviseMarkdown(''); setReviseResetCards(false);
+      setReviseNotice(resp.spec_version != null ? `Spec revised to v${String(resp.spec_version)}.` : 'Spec revision recorded.');
+    } finally { setReviseSubmitting(false); }
+  };
+
   const hasStateAction =
     turn.status === 'Pending' ||
     turn.status === 'WaitingForYou' ||
@@ -328,6 +356,13 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
+            {canReviseSpec ? (
+              <Button variant="secondary" testId="turn-revise-spec-button" onClick={() => { setReviseError(null); setReviseOpen(true); }}>
+                <FileText />
+                Revise spec
+              </Button>
+            ) : null}
+
             <Button
               variant="ghost"
               testId="turn-edit-button"
@@ -397,6 +432,13 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
         </div>
 
         {/* Metadata */}
+        {reviseNotice !== null ? (
+          <div role="status" data-testid="turn-revise-spec-notice" className="flex items-center gap-2 rounded-md border border-status-success/30 bg-status-success/10 px-3 py-1.5 text-xs text-status-success">
+            <Check className="size-3.5 shrink-0" aria-hidden="true" />
+            <span>{reviseNotice}</span>
+          </div>
+        ) : null}
+
         <dl className="grid grid-cols-2 gap-x-6 gap-y-4 text-xs sm:grid-cols-4">
           <div>
             <dt className="text-xs text-muted-foreground">Round</dt>
@@ -769,6 +811,36 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
           </div>
         )}
       </section>
+
+      <Dialog open={reviseOpen} onOpenChange={setReviseOpen}>
+        <DialogContent testId="revise-spec-dialog">
+          <DialogHeader>
+            <DialogTitle>Revise linked spec</DialogTitle>
+            <DialogDescription>Submit a revision comment or updated spec markdown for this turn&apos;s contract.</DialogDescription>
+          </DialogHeader>
+          <form onSubmit={(event) => { void handleReviseSpecSubmit(event); }} className="space-y-3 px-5 py-4">
+            <label className="flex flex-col gap-1">
+              <span className="text-xs font-medium text-muted-foreground">Revision comment</span>
+              <textarea rows={2} data-testid="revise-spec-note-input" aria-label="Revision note" value={reviseNote} onChange={(e) => setReviseNote(e.target.value)} placeholder="Describe what changed in the requirements..." className={`${FIELD_CLASS} h-auto w-full py-2`} />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-xs font-medium text-muted-foreground">Updated spec markdown (optional)</span>
+              <textarea rows={5} data-testid="revise-spec-markdown-input" aria-label="Updated spec markdown" value={reviseMarkdown} onChange={(e) => setReviseMarkdown(e.target.value)} placeholder="# Updated Product Spec..." className={`${FIELD_CLASS} h-auto w-full py-2 font-mono text-[11px]`} />
+            </label>
+            <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-foreground">
+              <input type="checkbox" data-testid="revise-spec-reset-cards" checked={reviseResetCards} onChange={(e) => setReviseResetCards(e.target.checked)} className="size-3.5 accent-primary" />
+              <span>Reset board cards for updated spec</span>
+            </label>
+            {reviseError !== null ? <p data-testid="revise-spec-error" className="text-xs text-status-error">{reviseError}</p> : null}
+            <DialogFooter className="border-t-0 px-0 pb-0">
+              <Button type="button" variant="ghost" size="sm" testId="revise-spec-cancel" disabled={reviseSubmitting} onClick={() => setReviseOpen(false)}>Cancel</Button>
+              <Button type="submit" variant="primary" size="sm" testId="revise-spec-submit" disabled={reviseSubmitting || (reviseNote.trim().length === 0 && reviseMarkdown.trim().length === 0)}>
+                {reviseSubmitting ? 'Revising...' : 'Submit revision'}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
