@@ -151,6 +151,31 @@ def in_scope(path):
             return True
     return False
 
+def rust_test_module_additions(path):
+    # Added lines that sit inside the unit-test module at the end of a Rust source file
+    # (from the first line that is exactly the cfg(test) attribute to the end of the file).
+    try:
+        with open(path, encoding="utf-8") as fh:
+            lines = fh.read().split("\n")
+    except OSError:
+        return 0
+    start = next((i + 1 for i, l in enumerate(lines) if l.strip() == "#[cfg(test)]" and not l.startswith(" ")), None)
+    if start is None:
+        return 0
+    try:
+        hunks = subprocess.check_output(["git", "diff", "-U0", base, "--", path], stderr=subprocess.DEVNULL, text=True)
+    except Exception:
+        return 0
+    count = 0
+    for h in hunks.split("\n"):
+        if not h.startswith("@@"):
+            continue
+        plus = h.split("+", 1)[1].split(" ", 1)[0]
+        first, _, length = plus.partition(",")
+        first, length = int(first), int(length) if length else 1
+        count += len([n for n in range(first, first + length) if n >= start])
+    return count
+
 numstat = subprocess.check_output(
     ["git", "diff", "--numstat", base],
     stderr=subprocess.DEVNULL,
@@ -174,7 +199,10 @@ for row in numstat:
         if path not in always_ok and not path.startswith("definitions/"):
             test_added += added
     else:
-        nontest_added += added
+        in_file_tests = rust_test_module_additions(path) if path.endswith(".rs") else 0
+        in_file_tests = min(in_file_tests, added)
+        test_added += in_file_tests
+        nontest_added += added - in_file_tests
     if allowed and not in_scope(path):
         out_of_scope.append(path)
 
