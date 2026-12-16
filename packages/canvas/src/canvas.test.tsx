@@ -13,8 +13,10 @@ import type {
   BrowseDirectoryResponse,
   CancelRunResponse,
   CheckDirectoryResponse,
+  CreateProjectRequest,
   FlowGraph,
   FlowSummary,
+  Project,
   RunDetailsResponse,
   RunEvent,
   StartRunRequest,
@@ -24,12 +26,14 @@ import {
   FLOW_WORKSPACES_STORAGE_KEY,
   FlowApiError,
   createHarnessConfigApiClient,
+  createSpec002ApiClient,
   createSpec003ApiClient,
   detectLoopExecutionGroups,
   findBuiltInFlowGraphTemplate,
   getRememberedFlowWorkspace,
   useFlowGraphStore,
   useNavigationStore,
+  useProjectStore,
   useRunTelemetryStore,
   useSessionStore,
 } from '@prometheon/domain';
@@ -37,6 +41,7 @@ import type {
   FlowApiClient,
   HarnessConfigApiClient,
   RunEventHandlers,
+  Spec002ApiClient,
   Spec003ApiClient,
 } from '@prometheon/domain';
 import {
@@ -161,6 +166,7 @@ function createMockApiClient(
 beforeEach(() => {
   window.localStorage.removeItem(FLOW_WORKSPACES_STORAGE_KEY);
   useNavigationStore.getState().resetNavigation();
+  useProjectStore.getState().reset();
   useFlowGraphStore.getState().loadFlow(findBuiltInFlowGraphTemplate('tpl_parallel_fanout'));
   useRunTelemetryStore.getState().reset();
   useSessionStore.getState().reset();
@@ -730,12 +736,52 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
     expect(toggleBtn.getAttribute('aria-label')).toBe('Collapse sidebar');
   });
 
-  it('8) Projects Browser adds a local Git project (zero credentials), selects it, applies its repo path to Workspace InputNode, and removes it', async () => {
+  it('8) Projects Browser adds a local Git project (zero credentials) via useProjectStore, selects it, applies its repo path to Workspace InputNode, and removes it', async () => {
     const mockApi = createMockApiClient();
+    const storedProjects: Project[] = [];
+    const mockSpec002Client: Spec002ApiClient = {
+      ...createSpec002ApiClient('http://127.0.0.1:4310'),
+      listProjects: vi.fn(() => Promise.resolve([...storedProjects])),
+      listAgents: vi.fn(() => Promise.resolve([])),
+      createProject: vi.fn((req: CreateProjectRequest) => {
+        const created: Project = {
+          id: `prj_${String(storedProjects.length + 1)}`,
+          name: req.name,
+          description: req.description,
+          root_path: req.root_path,
+          asset_output_subdir: req.asset_output_subdir ?? 'outputs',
+          linked_folders: [],
+          core_instruction: '',
+          created_at_utc_ms: 1_700_000_000_000,
+          updated_at_utc_ms: 1_700_000_000_000,
+        };
+        storedProjects.push(created);
+        return Promise.resolve(created);
+      }),
+      getProject: vi.fn((id: string) => {
+        const found = storedProjects.find((p) => p.id === id);
+        if (found === undefined) {
+          return Promise.reject(new Error(`Missing project ${id}`));
+        }
+        return Promise.resolve(found);
+      }),
+      listProjectSpecs: vi.fn(() => Promise.resolve([])),
+      listProjectFlows: vi.fn(() => Promise.resolve([])),
+      listProjectRagStrategies: vi.fn(() => Promise.resolve([])),
+      deleteProject: vi.fn((id: string) => {
+        const idx = storedProjects.findIndex((p) => p.id === id);
+        if (idx >= 0) {
+          storedProjects.splice(idx, 1);
+        }
+        return Promise.resolve();
+      }),
+    };
+
     const { container } = render(
       <FlowWorkbench
         apiBaseUrl="http://127.0.0.1:4310"
         apiClient={mockApi.client}
+        spec002Client={mockSpec002Client}
       />,
     );
     await waitFor(() => {
@@ -758,9 +804,11 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
     });
     fireEvent.click(screen.getByTestId('project-add-submit'));
 
-    // Form closes and new project is added and selected
-    expect(screen.queryByTestId('project-add-form')).toBeNull();
-    const addedProject = useNavigationStore
+    // Form closes and new project is added and selected via useProjectStore
+    await waitFor(() => {
+      expect(screen.queryByTestId('project-add-form')).toBeNull();
+    });
+    const addedProject = useProjectStore
       .getState()
       .projects.find((project) => project.name === 'Alpha Service');
     expect(addedProject).toBeDefined();
@@ -772,10 +820,14 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
     expect(projectRow.getAttribute('data-active')).toBe('true');
     expect(projectRow.textContent).toContain('/workspace/alpha-service');
 
-    // Navigate away to Home, then click "Apply Repo" to update active Workspace InputNode and return to Flows
+    // Navigate away to Home, re-select the project in Projects Browser, then click "Apply Repo" to update active Workspace InputNode and return to Flows
     fireEvent.click(screen.getByTestId('nav-item-home'));
     expect(screen.getByTestId('page-home')).toBeTruthy();
 
+    fireEvent.click(within(projectRow).getByRole('button', { name: /Alpha Service/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId(`project-apply-repo-${addedProject.id}`)).toBeTruthy();
+    });
     fireEvent.click(screen.getByTestId(`project-apply-repo-${addedProject.id}`));
 
     expect(screen.getByTestId('flow-canvas')).toBeTruthy();
@@ -794,13 +846,13 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
       );
     }
 
-    // Remove the custom project cleanly
+    // Remove the custom project cleanly via useProjectStore
     fireEvent.click(screen.getByTestId(`project-remove-${addedProject.id}`));
+    await waitFor(() => {
+      expect(screen.queryByTestId(`project-item-${addedProject.id}`)).toBeNull();
+    });
     expect(
-      screen.queryByTestId(`project-item-${addedProject.id}`),
-    ).toBeNull();
-    expect(
-      useNavigationStore
+      useProjectStore
         .getState()
         .projects.some((project) => project.id === addedProject.id),
     ).toBe(false);

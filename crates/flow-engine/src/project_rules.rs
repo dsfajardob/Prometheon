@@ -7,14 +7,17 @@ use std::{
 use flow_contracts::{
     AgentId, AgentNotRunnableReason, AgentProfile, AgentRuntimeConfig, ComposedPromptPart,
     ComposedSystemPrompt, EdgeInteraction, EdgeKind, EffortId, FieldValidationError,
-    FlowConfigFile, FlowEngineBackend, FlowGraph, FlowRoleSlot, FlowSlotEdge, FlowSlotLoopBack,
-    FlowTemplate, FlowTemplateId, FlowValue, FolderAccessMode, HarnessDetection, HarnessId,
-    HarnessModelDef, HarnessOverview, HarnessRegistry, NodeId, NodeKind, OutputContract,
-    OutputKind, Project, ProjectFlowBinding, PromptPartOrigin, SlotReadiness, ValidationError,
-    ports,
+    FlowConfigFile, FlowEngineBackend, FlowGraph, FlowNode, FlowRoleSlot, FlowSlotEdge,
+    FlowSlotLoopBack, FlowTemplate, FlowTemplateId, FlowValue, FolderAccessMode, HarnessDetection,
+    HarnessId, HarnessModelDef, HarnessOverview, HarnessRegistry, NodeId, NodeKind, OutputContract,
+    OutputKind, Project, ProjectFlowBinding, ProjectSettings, PromptPartOrigin, RagStrategyInfo,
+    SlotReadiness, ValidationError, ports,
 };
 
-use crate::{TurnRoundFlowEngine, agent_binding::bind_agent_nodes};
+use crate::{
+    TurnRoundFlowEngine, agent_binding::bind_agent_nodes, custom_program::is_valid_env_var_name,
+    flow_portability::collect_secret_pattern_hits,
+};
 
 /// Character count threshold above which the Project Core System Instruction
 /// editor displays a non-blocking token-budget warning banner.
@@ -1037,6 +1040,200 @@ pub fn bind_flow_config(
     })
 }
 
+// ─── 7. PROJECT SETTINGS, CODE FLOW DETECTION & RAG STRATEGIES ──────────────
+
+const MAX_PROJECT_NOTE_LIMIT: u32 = 100_000;
+
+fn push_secret_hit_error(field: String, value: &str, errors: &mut Vec<FieldValidationError>) {
+    let hits = collect_secret_pattern_hits(value);
+    if !hits.is_empty() {
+        errors.push(FieldValidationError {
+            field,
+            code: "forbidden_secret".to_owned(),
+            message: format!(
+                "Field must not contain credentials or secret patterns ({})",
+                hits.join(", ")
+            ),
+        });
+    }
+}
+
+/// Pure validator for [`ProjectSettings`], enforcing safe relative `documents_folder` paths,
+/// bounded `note_limit` values, bare POSIX `env_names`, and zero-credential secret checks.
+pub fn validate_project_settings(
+    settings: &ProjectSettings,
+) -> Result<(), Vec<FieldValidationError>> {
+    let mut errors = Vec::new();
+
+    if let Some(folder) = &settings.documents_folder {
+        if !is_safe_relative_path(folder) {
+            errors.push(FieldValidationError {
+                field: "documents_folder".to_owned(),
+                code: "invalid_relative_path".to_owned(),
+                message: "Documents folder must be a safe relative path without '..' or absolute prefixes".to_owned(),
+            });
+        }
+        push_secret_hit_error("documents_folder".to_owned(), folder, &mut errors);
+    }
+
+    if let Some(limit) = settings.note_limit
+        && (limit == 0 || limit > MAX_PROJECT_NOTE_LIMIT)
+    {
+        errors.push(FieldValidationError {
+            field: "note_limit".to_owned(),
+            code: "invalid_note_limit".to_owned(),
+            message: format!("Note limit must be between 1 and {MAX_PROJECT_NOTE_LIMIT}"),
+        });
+    }
+
+    if let Some(env_names) = &settings.env_names {
+        for (idx, name) in env_names.iter().enumerate() {
+            let field = format!("env_names[{idx}]");
+            if !is_valid_env_var_name(name) {
+                errors.push(FieldValidationError {
+                    field: field.clone(),
+                    code: "invalid_env_name".to_owned(),
+                    message: format!(
+                        "Environment variable name '{name}' must be a bare ASCII identifier without '=' or whitespace"
+                    ),
+                });
+            }
+            push_secret_hit_error(field, name, &mut errors);
+        }
+    }
+
+    if let Some(git_name) = &settings.git_name {
+        push_secret_hit_error("git_name".to_owned(), git_name, &mut errors);
+    }
+    if let Some(git_email) = &settings.git_email {
+        push_secret_hit_error("git_email".to_owned(), git_email, &mut errors);
+    }
+    if let Some(patterns) = &settings.clean_code_patterns {
+        for (idx, pattern) in patterns.iter().enumerate() {
+            push_secret_hit_error(format!("clean_code_patterns[{idx}]"), pattern, &mut errors);
+        }
+    }
+
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
+
+fn is_flow_node_disabled(node: &FlowNode, disabled_nodes: &BTreeSet<NodeId>) -> bool {
+    let ui = node.ui_meta.as_ref();
+    let override_disabled = matches!(
+        &node.kind,
+        NodeKind::Agent {
+            overrides: Some(ov),
+            ..
+        } if ov.enabled == Some(false)
+    );
+    disabled_nodes.contains(&node.id)
+        || ui.is_some_and(|m| {
+            m.enabled == Some(false)
+                || m.override_patch
+                    .as_ref()
+                    .is_some_and(|o| o.enabled == Some(false))
+        })
+        || override_disabled
+}
+
+/// Purely determines whether `graph` declares or actively produces [`OutputKind::Code`]
+/// via declarative step metadata, active `Agent` nodes/profiles, or active `Code` nodes.
+#[must_use]
+pub fn flow_outputs_code(
+    graph: &FlowGraph,
+    agents: &BTreeMap<AgentId, AgentProfile>,
+    disabled_nodes: &BTreeSet<NodeId>,
+) -> bool {
+    if graph.ui_meta.as_ref().is_some_and(|meta| {
+        meta.turns
+            .iter()
+            .any(|turn| turn.output_kind == Some(OutputKind::Code))
+    }) {
+        return true;
+    }
+
+    graph
+        .nodes
+        .iter()
+        .filter(|node| !is_flow_node_disabled(node, disabled_nodes))
+        .any(|node| match &node.kind {
+            NodeKind::Agent {
+                agent_id,
+                required_output,
+                ..
+            } => {
+                *required_output == Some(OutputKind::Code)
+                    || node
+                        .ui_meta
+                        .as_ref()
+                        .and_then(|meta| meta.turn_tasks.as_ref())
+                        .is_some_and(|tasks| {
+                            tasks
+                                .iter()
+                                .any(|task| task.output_kind == Some(OutputKind::Code))
+                        })
+                    || agent_id
+                        .as_ref()
+                        .and_then(|id| agents.get(id))
+                        .is_some_and(|profile| {
+                            matches!(profile.output_contract, OutputContract::Code { .. })
+                        })
+            }
+            NodeKind::Code {
+                output_kind,
+                writes_code,
+                ..
+            } => *output_kind == OutputKind::Code || *writes_code,
+            NodeKind::Start {}
+            | NodeKind::End {}
+            | NodeKind::Input { .. }
+            | NodeKind::Harness { .. }
+            | NodeKind::LoopController { .. }
+            | NodeKind::Router { .. } => false,
+        })
+}
+
+/// Validates whether a session may run without scoped project folders.
+/// Folderless sessions are permitted only when the flow does not produce code.
+pub fn validate_folderless_session(
+    has_scoped_folders: bool,
+    flow_returns_code: bool,
+) -> Result<(), String> {
+    if !has_scoped_folders && flow_returns_code {
+        return Err(
+            "Flows that produce code require at least one scoped project folder".to_owned(),
+        );
+    }
+    Ok(())
+}
+
+/// Returns the deterministic catalog of retrieval strategies and their host availability.
+#[must_use]
+pub fn list_rag_strategies(
+    local_embeddings_available: bool,
+    graph_rag_plugin_enabled: bool,
+) -> Vec<RagStrategyInfo> {
+    [
+        ("none", "None", "Disable retrieval-augmented context and rely only on explicit project files and prompts.", true, ""),
+        ("fts", "Keyword Search (FTS)", "Local full-text keyword search across project notes and documents without external models.", true, ""),
+        ("embeddings", "Local Embeddings", "Semantic vector similarity search across indexed project documents and notes.", local_embeddings_available, "No local embeddings model or vector index runtime is available on this host."),
+        ("graph_rag", "Graph RAG", "Entity and relationship graph retrieval powered by the Graph RAG library plugin.", graph_rag_plugin_enabled, "Enable the Graph RAG plugin in the Library to use graph-based retrieval."),
+    ]
+    .into_iter()
+    .map(|(id, label, description, available, reason)| RagStrategyInfo {
+        id: id.to_owned(),
+        label: label.to_owned(),
+        description: description.to_owned(),
+        available,
+        unavailable_reason: (!available).then(|| reason.to_owned()),
+    })
+    .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use std::{num::NonZeroU32, path::PathBuf, sync::Arc};
@@ -1083,6 +1280,7 @@ mod tests {
             created_at_utc_ms: 1_700_000_000_000,
             updated_at_utc_ms: 1_700_000_000_000,
             available: None,
+            settings: None,
         }
     }
 
@@ -2188,5 +2386,334 @@ mod tests {
         );
         assert_eq!(by_key.get("s_any").copied(), Some(None));
         assert_eq!(by_key.get("s_none").copied(), Some(None));
+    }
+
+    #[test]
+    fn validate_project_settings_accepts_valid_and_rejects_paths_limits_env_and_secrets() {
+        let valid = ProjectSettings {
+            rag_strategy: Some("fts".to_owned()),
+            git_name: Some("Prometheon Bot".to_owned()),
+            git_email: Some("bot@example.com".to_owned()),
+            clean_code_patterns: Some(vec!["*.tmp".to_owned(), "target/".to_owned()]),
+            note_limit: Some(100_000),
+            documents_folder: Some("docs/notes".to_owned()),
+            env_names: Some(vec!["CARGO_HOME".to_owned(), "RUST_LOG".to_owned()]),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_project_settings(&ProjectSettings::default()),
+            Ok(())
+        );
+        assert_eq!(validate_project_settings(&valid), Ok(()));
+
+        for bad_folder in ["../escape", "/etc/passwd", "C:\\docs", ""] {
+            let s = ProjectSettings {
+                documents_folder: Some(bad_folder.to_owned()),
+                ..Default::default()
+            };
+            let Err(errs) = validate_project_settings(&s) else {
+                panic!("expected documents_folder '{bad_folder}' to fail");
+            };
+            assert!(
+                errs.iter()
+                    .any(|e| e.field == "documents_folder" && e.code == "invalid_relative_path"),
+                "missing invalid_relative_path for '{bad_folder}': {errs:?}"
+            );
+        }
+
+        for bad_limit in [0, 100_001] {
+            let s = ProjectSettings {
+                note_limit: Some(bad_limit),
+                ..Default::default()
+            };
+            let Err(errs) = validate_project_settings(&s) else {
+                panic!("expected note_limit {bad_limit} to fail");
+            };
+            assert!(
+                errs.iter()
+                    .any(|e| e.field == "note_limit" && e.code == "invalid_note_limit")
+            );
+        }
+
+        let bad_env = ProjectSettings {
+            env_names: Some(vec![
+                "OPENAI_API_KEY=sk-test-123".to_owned(),
+                "HAS SPACE".to_owned(),
+                "1BAD".to_owned(),
+                "ghp_a1a1a1a1a1a1a1a1a1a1".to_owned(),
+            ]),
+            git_name: Some("sk-ant-api03-a1a1a1a1a1a1a1a1a1a1".to_owned()),
+            git_email: Some("Bearer abcdefghij123456".to_owned()),
+            clean_code_patterns: Some(vec!["AIzaa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a".to_owned()]),
+            documents_folder: Some("docs/AKIA1234567890123456".to_owned()),
+            ..Default::default()
+        };
+        let Err(errs) = validate_project_settings(&bad_env) else {
+            panic!("expected invalid env_names and secret fields to fail");
+        };
+        assert!(
+            errs.iter()
+                .any(|e| e.field == "env_names[0]" && e.code == "invalid_env_name")
+        );
+        assert!(
+            errs.iter()
+                .any(|e| e.field == "env_names[1]" && e.code == "invalid_env_name")
+        );
+        assert!(
+            errs.iter()
+                .any(|e| e.field == "env_names[2]" && e.code == "invalid_env_name")
+        );
+        assert!(
+            errs.iter()
+                .any(|e| e.field == "env_names[3]" && e.code == "forbidden_secret")
+        );
+        assert!(
+            errs.iter()
+                .any(|e| e.field == "git_name" && e.code == "forbidden_secret")
+        );
+        assert!(
+            errs.iter()
+                .any(|e| e.field == "git_email" && e.code == "forbidden_secret")
+        );
+        assert!(
+            errs.iter()
+                .any(|e| e.field == "clean_code_patterns[0]" && e.code == "forbidden_secret")
+        );
+        assert!(
+            errs.iter()
+                .any(|e| e.field == "documents_folder" && e.code == "forbidden_secret")
+        );
+    }
+
+    #[test]
+    fn flow_outputs_code_respects_steps_agents_code_nodes_and_disabled_nodes() {
+        use flow_contracts::{
+            AgentOverride, CodeLanguage, FlowGraphUiMeta, FlowId, FlowNode, FlowNodeTurnTask,
+            FlowNodeUiMeta, FlowTurnDef, NodePosition, StepId,
+        };
+
+        let make_node = |id: &str, kind: NodeKind, ui_meta: Option<FlowNodeUiMeta>| FlowNode {
+            id: NodeId::from(id),
+            label: id.to_owned(),
+            kind,
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+            position: NodePosition { x: 0.0, y: 0.0 },
+            ui_meta,
+        };
+        let base_graph = |nodes: Vec<FlowNode>, turns: Vec<FlowTurnDef>| FlowGraph {
+            id: FlowId::from("flw_test"),
+            name: "Neutral Flow".to_owned(),
+            description: String::new(),
+            nodes,
+            edges: Vec::new(),
+            ui_meta: Some(FlowGraphUiMeta {
+                turns,
+                ..Default::default()
+            }),
+        };
+
+        let code_agent = sample_agent(
+            "agt_writer",
+            "Writer",
+            "ClaudeCode",
+            "claude-sonnet-4-6",
+            None,
+            OutputContract::Code {
+                check_command: None,
+            },
+        );
+        let text_agent = sample_agent(
+            "agt_notes",
+            "Notes",
+            "ClaudeCode",
+            "claude-sonnet-4-6",
+            None,
+            OutputContract::Text {
+                expected_files: vec!["notes.md".to_owned()],
+            },
+        );
+        let agents = BTreeMap::from([
+            (code_agent.id.clone(), code_agent),
+            (text_agent.id.clone(), text_agent),
+        ]);
+        let empty_disabled = BTreeSet::new();
+
+        // 1. Declarative step declaring OutputKind::Code
+        let step_code = base_graph(
+            vec![make_node(
+                "n_text",
+                NodeKind::Agent {
+                    agent_id: Some(AgentId::from("agt_notes")),
+                    overrides: None,
+                    output_globs: Vec::new(),
+                    required_output: None,
+                },
+                None,
+            )],
+            vec![FlowTurnDef {
+                id: StepId::from("step_1"),
+                order_index: 1,
+                title: "Build".to_owned(),
+                description: String::new(),
+                output_name: None,
+                output_kind: Some(OutputKind::Code),
+                conversation_turns: None,
+                gate: None,
+                requires: None,
+                app_tools: None,
+                optional: None,
+                parallel_fan_out: None,
+            }],
+        );
+        assert!(flow_outputs_code(&step_code, &agents, &empty_disabled));
+
+        // 2. Active Agent via profile OutputContract::Code, disabled via disabled_nodes
+        let profile_code = base_graph(
+            vec![make_node(
+                "n_coder",
+                NodeKind::Agent {
+                    agent_id: Some(AgentId::from("agt_writer")),
+                    overrides: None,
+                    output_globs: Vec::new(),
+                    required_output: None,
+                },
+                None,
+            )],
+            Vec::new(),
+        );
+        assert!(flow_outputs_code(&profile_code, &agents, &empty_disabled));
+        assert!(!flow_outputs_code(
+            &profile_code,
+            &agents,
+            &BTreeSet::from([NodeId::from("n_coder")])
+        ));
+
+        // 3. Agent with required_output == Some(Code) and override enabled == Some(false)
+        let req_code = base_graph(
+            vec![make_node(
+                "n_req",
+                NodeKind::Agent {
+                    agent_id: Some(AgentId::from("agt_notes")),
+                    overrides: Some(AgentOverride {
+                        enabled: Some(false),
+                        ..Default::default()
+                    }),
+                    output_globs: Vec::new(),
+                    required_output: Some(OutputKind::Code),
+                },
+                None,
+            )],
+            Vec::new(),
+        );
+        assert!(!flow_outputs_code(&req_code, &agents, &empty_disabled));
+
+        // 4. Agent turn_tasks output_kind == Some(Code)
+        let turn_task_code = base_graph(
+            vec![make_node(
+                "n_tt",
+                NodeKind::Agent {
+                    agent_id: Some(AgentId::from("agt_notes")),
+                    overrides: None,
+                    output_globs: Vec::new(),
+                    required_output: None,
+                },
+                Some(FlowNodeUiMeta {
+                    turn_tasks: Some(vec![FlowNodeTurnTask {
+                        turn_id: StepId::from("step_1"),
+                        task_prompt: None,
+                        output_kind: Some(OutputKind::Code),
+                        position: None,
+                        parent_loop_id: None,
+                    }]),
+                    ..Default::default()
+                }),
+            )],
+            Vec::new(),
+        );
+        assert!(flow_outputs_code(&turn_task_code, &agents, &empty_disabled));
+
+        // 5. Code node with writes_code / output_kind == Code, plus non-Code flow
+        let code_node_graph = base_graph(
+            vec![make_node(
+                "n_script",
+                NodeKind::Code {
+                    language: CodeLanguage::Python,
+                    script: "print('hi')".to_owned(),
+                    output_kind: OutputKind::Data,
+                    writes_code: true,
+                    timeout_secs: 30,
+                    env_names: Vec::new(),
+                    reviewed: true,
+                },
+                None,
+            )],
+            Vec::new(),
+        );
+        assert!(flow_outputs_code(
+            &code_node_graph,
+            &agents,
+            &empty_disabled
+        ));
+        assert!(!flow_outputs_code(
+            &code_node_graph,
+            &agents,
+            &BTreeSet::from([NodeId::from("n_script")])
+        ));
+
+        let non_code = base_graph(
+            vec![make_node(
+                "n_notes",
+                NodeKind::Agent {
+                    agent_id: Some(AgentId::from("agt_notes")),
+                    overrides: None,
+                    output_globs: Vec::new(),
+                    required_output: Some(OutputKind::Text),
+                },
+                None,
+            )],
+            Vec::new(),
+        );
+        assert!(!flow_outputs_code(&non_code, &agents, &empty_disabled));
+    }
+
+    #[test]
+    fn validate_folderless_session_and_list_rag_strategies() {
+        assert_eq!(validate_folderless_session(false, false), Ok(()));
+        assert_eq!(validate_folderless_session(true, false), Ok(()));
+        assert_eq!(validate_folderless_session(true, true), Ok(()));
+        assert!(validate_folderless_session(false, true).is_err());
+
+        let none_enabled = list_rag_strategies(false, false);
+        assert_eq!(
+            none_enabled
+                .iter()
+                .map(|s| s.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["none", "fts", "embeddings", "graph_rag"]
+        );
+        assert!(none_enabled[0].available && none_enabled[0].unavailable_reason.is_none());
+        assert!(none_enabled[1].available && none_enabled[1].unavailable_reason.is_none());
+        assert!(
+            !none_enabled[2].available
+                && none_enabled[2]
+                    .unavailable_reason
+                    .as_deref()
+                    .is_some_and(|r| !r.is_empty())
+        );
+        assert!(
+            !none_enabled[3].available
+                && none_enabled[3]
+                    .unavailable_reason
+                    .as_deref()
+                    .is_some_and(|r| !r.is_empty())
+        );
+
+        let all_enabled = list_rag_strategies(true, true);
+        assert!(
+            all_enabled
+                .iter()
+                .all(|s| s.available && s.unavailable_reason.is_none())
+        );
     }
 }

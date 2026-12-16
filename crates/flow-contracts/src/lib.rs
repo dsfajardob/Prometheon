@@ -67,11 +67,11 @@ pub use projects_agents::{
     DEFAULT_CORE_INSTRUCTION, FieldValidationError, FlowRoleSlot, FlowSlotEdge, FlowSlotLoopBack,
     FlowTemplate, FlowTemplateId, FolderAccessMode, HarnessCommandSpec, InvocationBudgets,
     LinkedFolder, LinkedFolderInput, OutputContract, OutputKind, PlanQuotaWindow, Project,
-    ProjectFlowBinding, ProjectFlowView, ProjectId, ProjectSpecDetail, ProjectSpecStatus,
-    ProjectSpecSummary, ProjectSpecVersion, PromptPartOrigin, RunProjectFlowRequest, SlotReadiness,
-    SpecId, ToolPermissions, UpdateAgentProfileRequest, UpdateFlowBindingRequest,
-    UpdateProjectRequest, UpdateProjectSpecRequest, generate_linked_folder_id,
-    generate_prefixed_ulid, generate_spec_version_id, now_utc_ms,
+    ProjectFlowBinding, ProjectFlowView, ProjectId, ProjectSettings, ProjectSpecDetail,
+    ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion, PromptPartOrigin, RagStrategyInfo,
+    RunProjectFlowRequest, SlotReadiness, SpecId, ToolPermissions, UpdateAgentProfileRequest,
+    UpdateFlowBindingRequest, UpdateProjectRequest, UpdateProjectSpecRequest,
+    generate_linked_folder_id, generate_prefixed_ulid, generate_spec_version_id, now_utc_ms,
 };
 pub use session_runtime::{
     Actor, CheckCommandEvidence, CutRunReason, DeliveryId, DeliveryOutcome, EventFilter,

@@ -35,10 +35,12 @@ const MIGRATION_0007_CUSTOM_PROGRAMS: &str = include_str!("../migrations/0007_cu
 const MIGRATION_0008_SCOPED_OVERRIDES: &str =
     include_str!("../migrations/0008_scoped_overrides.sql");
 const MIGRATION_0009_BUILDER: &str = include_str!("../migrations/0009_builder.sql");
+const MIGRATION_EPC003_PROJECT_SETTINGS: &str =
+    include_str!("../migrations/epc003_project_settings.sql");
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 5;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 6;
 
 /// Returns the current wall-clock timestamp in Unix epoch milliseconds.
 #[must_use]
@@ -965,6 +967,27 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
         .execute(pool)
         .await?;
     sqlx::raw_sql(MIGRATION_0009_BUILDER).execute(pool).await?;
+
+    let project_cols: HashSet<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('workspace_project')")
+            .fetch_all(pool)
+            .await?
+            .into_iter()
+            .collect();
+    for stmt in MIGRATION_EPC003_PROJECT_SETTINGS
+        .split(';')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if let Some(col_name) = stmt
+            .split("ADD COLUMN ")
+            .nth(1)
+            .and_then(|rest| rest.split_whitespace().next())
+            && !project_cols.contains(col_name)
+        {
+            sqlx::query(stmt).execute(pool).await?;
+        }
+    }
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {WORKSPACE_SCHEMA_VERSION}"

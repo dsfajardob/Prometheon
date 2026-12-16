@@ -531,6 +531,9 @@ async fn personalized_sessions_turns_cards_and_attention_lifecycle() -> TestResu
         brief: "Empty title check".to_owned(),
         yolo_enabled: false,
         turns: Vec::new(),
+        delivery_policy: None,
+        commit_author_mode: None,
+        disabled_node_ids: None,
     };
     let (bad_status, bad_env): (_, ApiErrorEnvelope) = send_json(
         &daemon,
@@ -591,6 +594,9 @@ async fn personalized_sessions_turns_cards_and_attention_lifecycle() -> TestResu
                 agent_names: vec!["Coder".to_owned()],
             },
         ],
+        delivery_policy: None,
+        commit_author_mode: None,
+        disabled_node_ids: None,
     };
 
     let (create_status, session): (_, Session) = send_json(

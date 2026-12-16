@@ -7,8 +7,8 @@ use std::{
 };
 
 use crate::{
-    ContextMode, CustomAgentContractInput, CustomAgentContractOutput, EffortId, HarnessId,
-    LibraryItemId,
+    CommitAuthorMode, ContextMode, CustomAgentContractInput, CustomAgentContractOutput,
+    DeliveryPolicy, EffortId, HarnessId, LibraryItemId, NodeId,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -155,6 +155,46 @@ pub struct LinkedFolder {
     pub description: String,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ProjectSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rag_strategy: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_email: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yolo_defaults: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_policy: Option<DeliveryPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_author_mode: Option<CommitAuthorMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_commits: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tidy_up: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clean_code_patterns: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note_limit: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub documents_folder: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env_names: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disabled_node_ids: Option<Vec<NodeId>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct RagStrategyInfo {
+    pub id: String,
+    pub label: String,
+    pub description: String,
+    pub available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable_reason: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct Project {
     pub id: ProjectId,
@@ -170,6 +210,8 @@ pub struct Project {
     pub updated_at_utc_ms: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub available: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<ProjectSettings>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -587,13 +629,15 @@ pub struct CreateProjectRequest {
     pub asset_output_subdir: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct UpdateProjectRequest {
     pub name: Option<String>,
     pub description: Option<String>,
     pub asset_output_subdir: Option<String>,
     pub core_instruction: Option<String>,
     pub linked_folders: Option<Vec<LinkedFolderInput>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<ProjectSettings>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -824,6 +868,64 @@ mod tests {
                 ..
             }
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn project_and_update_request_preserve_legacy_json_and_roundtrip_settings()
+    -> Result<(), serde_json::Error> {
+        let legacy_project: Project = serde_json::from_str(
+            r#"{
+                "id": "prj_01JTESTPROJECT000000000000",
+                "name": "Legacy",
+                "description": "No settings field",
+                "root_path": "/tmp/legacy",
+                "asset_output_subdir": "outputs",
+                "linked_folders": [],
+                "core_instruction": "",
+                "created_at_utc_ms": 1700000000000,
+                "updated_at_utc_ms": 1700000000000
+            }"#,
+        )?;
+        assert_eq!(legacy_project.settings, None);
+        assert_eq!(legacy_project.available, None);
+
+        let legacy_update: UpdateProjectRequest = serde_json::from_str(
+            r#"{
+                "name": "Renamed",
+                "description": null,
+                "asset_output_subdir": null,
+                "core_instruction": null,
+                "linked_folders": null
+            }"#,
+        )?;
+        assert_eq!(legacy_update.settings, None);
+
+        let settings = ProjectSettings {
+            rag_strategy: Some("bm25".to_owned()),
+            git_name: Some("Prometheon Bot".to_owned()),
+            git_email: Some("bot@example.com".to_owned()),
+            yolo_defaults: Some(false),
+            delivery_policy: Some(DeliveryPolicy::AfterFinalTurn),
+            commit_author_mode: Some(CommitAuthorMode::UseGitConfig),
+            card_commits: Some(true),
+            tidy_up: Some(true),
+            clean_code_patterns: Some(vec!["*.tmp".to_owned()]),
+            note_limit: Some(50),
+            documents_folder: Some("docs".to_owned()),
+            env_names: Some(vec!["CARGO_HOME".to_owned()]),
+            disabled_node_ids: Some(vec![NodeId::from("node_1")]),
+        };
+        let mut project_with_settings = legacy_project;
+        project_with_settings.settings = Some(settings.clone());
+        let json = serde_json::to_string(&project_with_settings)?;
+        let decoded: Project = serde_json::from_str(&json)?;
+        assert_eq!(decoded.settings, Some(settings));
+
+        let partial_settings: ProjectSettings = serde_json::from_str(r#"{"tidy_up":true}"#)?;
+        assert_eq!(partial_settings.tidy_up, Some(true));
+        assert_eq!(partial_settings.rag_strategy, None);
+
         Ok(())
     }
 }

@@ -828,6 +828,7 @@ function createStatefulMockSpec002Client(
       bindingsByProject.delete(id);
       specsByProject.delete(id);
     },
+    listProjectRagStrategies: async () => [],
     listProjectSpecs: async (
       projectId: ProjectId,
       includeArchived?: boolean,

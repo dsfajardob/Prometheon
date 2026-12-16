@@ -994,6 +994,9 @@ async fn test_3_session_templates_structured_card_sync_wave_deps_and_isolation()
                 agent_names: vec!["PM".to_owned()],
             },
         ],
+        delivery_policy: None,
+        commit_author_mode: None,
+        disabled_node_ids: None,
     };
     let (status_a, session_a): (_, Session) = send_json(
         &daemon,
@@ -1029,6 +1032,9 @@ async fn test_3_session_templates_structured_card_sync_wave_deps_and_isolation()
             loop_label: Some("verify-loop".to_owned()),
             agent_names: vec!["Backend Dev".to_owned(), "QA".to_owned()],
         }],
+        delivery_policy: None,
+        commit_author_mode: None,
+        disabled_node_ids: None,
     };
     let (status_b, session_b): (_, Session) = send_json(
         &daemon,

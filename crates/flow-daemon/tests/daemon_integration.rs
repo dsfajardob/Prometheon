@@ -2618,6 +2618,7 @@ async fn workspace_store_isolates_records_opens_lazily_handles_missing_and_leave
             asset_output_subdir: None,
             core_instruction: Some("## Rules\nNever store records in FLOW_DATA_DIR.".to_owned()),
             linked_folders: None,
+            settings: None,
         })?),
     )
     .await?;
@@ -2659,6 +2660,9 @@ async fn workspace_store_isolates_records_opens_lazily_handles_missing_and_leave
                 loop_label: None,
                 agent_names: vec![],
             }],
+            delivery_policy: None,
+            commit_author_mode: None,
+            disabled_node_ids: None,
         })?),
     )
     .await?;

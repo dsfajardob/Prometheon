@@ -10,13 +10,14 @@ import type {
 import {
   APP_PAGES,
   computeAttentionItems,
+  createSpec002ApiClient,
   useAgentRosterStore,
   useNavigationStore,
   useProjectStore,
   useRunTelemetryStore,
   useSessionStore,
 } from '@prometheon/domain';
-import type { AppPage, ProjectEntry } from '@prometheon/domain';
+import type { AppPage, Spec002ApiClient } from '@prometheon/domain';
 import { FolderPickerModal, ThemeToggle } from '@prometheon/ui';
 import {
   BookOpen,
@@ -42,6 +43,7 @@ import {
   Workflow,
   X,
 } from 'lucide-react';
+import { resolveApiBaseUrl } from './origin';
 import { FolderUnavailableNote } from './workspace/FolderUnavailableNote';
 import { getPrimaryFolder, sortProjectsByRecency } from './workspace/shared';
 
@@ -49,10 +51,11 @@ export interface AppSidebarProps {
   readonly savedFlows: readonly FlowSummary[];
   readonly activeFlowId: FlowId;
   readonly onSelectFlow: (flowId: FlowId) => void;
-  readonly onCreateNewFlowForProject: (project: ProjectEntry) => void;
-  readonly onApplyProjectRepo: (project: ProjectEntry) => void;
+  readonly onCreateNewFlowForProject: (project: Project) => void;
+  readonly onApplyProjectRepo: (project: Project) => void;
   readonly onSelectWorkspaceProject?: (projectId: ProjectId | null) => void;
   readonly onOpenAgentLibrary?: () => void;
+  readonly spec002Client?: Spec002ApiClient | undefined;
   readonly onBrowseDirectory?:
     | ((
         path?: string,
@@ -159,6 +162,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
     onApplyProjectRepo,
     onSelectWorkspaceProject,
     onOpenAgentLibrary,
+    spec002Client,
     onBrowseDirectory,
     onCreateDirectory,
   } = props;
@@ -167,15 +171,15 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
   const sidebarCollapsed = useNavigationStore(
     (state) => state.sidebarCollapsed,
   );
-  const projects = useNavigationStore((state) => state.projects);
-  const activeProjectId = useNavigationStore((state) => state.activeProjectId);
-
-  const workspaceProjects = useProjectStore((state) => state.projects);
-  const activeWorkspaceProjectId = useProjectStore(
-    (state) => state.activeProjectId,
-  );
+  const projects = useProjectStore((state) => state.projects);
+  const activeProjectId = useProjectStore((state) => state.activeProjectId);
   const allAgents = useAgentRosterStore((state) => state.agents);
   const sessions = useSessionStore((state) => state.sessions);
+
+  const resolvedSpec002Client = useMemo<Spec002ApiClient>(
+    () => spec002Client ?? createSpec002ApiClient(resolveApiBaseUrl()),
+    [spec002Client],
+  );
 
   const attentionCount = useMemo<number>(
     () => computeAttentionItems(sessions, allAgents).length,
@@ -183,8 +187,8 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
   );
 
   const sortedWorkspaceProjects = useMemo<readonly Project[]>(
-    () => sortProjectsByRecency(workspaceProjects),
-    [workspaceProjects],
+    () => sortProjectsByRecency(projects),
+    [projects],
   );
 
   const globalAgentCount = useMemo<number>(
@@ -200,19 +204,9 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
       onSelectWorkspaceProject(projectId);
       return;
     }
-    if (projectId === null) {
-      useProjectStore.setState({
-        activeProjectId: null,
-        specs: [],
-        activeSpecDetail: null,
-        projectFlows: [],
-        loadingWorkspace: false,
-        errorMessage: null,
-        fieldErrors: {},
-      });
-    } else {
-      useProjectStore.setState({ activeProjectId: projectId });
-    }
+    void useProjectStore
+      .getState()
+      .selectProject(resolvedSpec002Client, projectId);
     useNavigationStore.getState().setActivePage('home');
   };
 
@@ -240,7 +234,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
       : projects.filter(
           (project) =>
             project.name.toLowerCase().includes(normalizedQuery) ||
-            project.repoPath.toLowerCase().includes(normalizedQuery) ||
+            project.root_path.toLowerCase().includes(normalizedQuery) ||
             project.description.toLowerCase().includes(normalizedQuery),
         );
 
@@ -257,7 +251,9 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
     setFormError(null);
   };
 
-  const handleAddProjectSubmit = (event: FormEvent<HTMLFormElement>): void => {
+  const handleAddProjectSubmit = async (
+    event: FormEvent<HTMLFormElement>,
+  ): Promise<void> => {
     event.preventDefault();
     const trimmedName = projectName.trim();
     const trimmedPath = projectRepoPath.trim();
@@ -272,22 +268,24 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
       return;
     }
 
-    try {
-      useNavigationStore.getState().addProject({
+    const created = await useProjectStore
+      .getState()
+      .createProject(resolvedSpec002Client, {
         name: trimmedName,
-        repoPath: trimmedPath,
-        ...(trimmedDesc.length > 0 ? { description: trimmedDesc } : {}),
+        description: trimmedDesc,
+        root_path: trimmedPath,
       });
-      setProjectName('');
-      setProjectRepoPath('');
-      setProjectDescription('');
-      setFormError(null);
-      setIsAddingProject(false);
-    } catch (err: unknown) {
+    if (created === null) {
       setFormError(
-        err instanceof Error ? err.message : 'Failed to add project.',
+        useProjectStore.getState().errorMessage ?? 'Failed to add project.',
       );
+      return;
     }
+    setProjectName('');
+    setProjectRepoPath('');
+    setProjectDescription('');
+    setFormError(null);
+    setIsAddingProject(false);
   };
 
   const browseHandler = useMemo(
@@ -478,7 +476,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
                     gitBranch !== null && gitBranch.trim().length > 0;
                   const isWorkspaceActive =
                     activePage === 'home' &&
-                    activeWorkspaceProjectId === workspaceProject.id;
+                    activeProjectId === workspaceProject.id;
 
                   return (
                     <button
@@ -653,7 +651,9 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
             {isAddingProject ? (
               <form
                 data-testid="project-add-form"
-                onSubmit={handleAddProjectSubmit}
+                onSubmit={(event): void => {
+                  void handleAddProjectSubmit(event);
+                }}
                 className="mx-2 mb-2 shrink-0 space-y-2 rounded-lg bg-card p-2.5 shadow-card"
               >
                 <div className="space-y-1">
@@ -795,9 +795,9 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
                       <button
                         type="button"
                         onClick={(): void => {
-                          useNavigationStore
+                          void useProjectStore
                             .getState()
-                            .selectProject(project.id);
+                            .selectProject(resolvedSpec002Client, project.id);
                         }}
                         className="flex w-full cursor-pointer items-start gap-2 rounded-md px-2.5 py-1.5 text-left"
                       >
@@ -826,13 +826,13 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
                           <div className="truncate text-[13px] font-medium text-sidebar-foreground">
                             {project.name}
                           </div>
-                          {project.repoPath.trim().length > 0 &&
-                          project.repoPath.trim() !== '.' ? (
+                          {project.root_path.trim().length > 0 &&
+                          project.root_path.trim() !== '.' ? (
                             <div
-                              title={project.repoPath}
+                              title={project.root_path}
                               className="truncate font-mono text-[10px] text-muted-foreground/70"
                             >
-                              {project.repoPath}
+                              {project.root_path}
                             </div>
                           ) : null}
                         </div>
@@ -867,9 +867,12 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
                               aria-label={`Remove ${project.name}`}
                               title={`Remove ${project.name}`}
                               onClick={(): void => {
-                                useNavigationStore
+                                void useProjectStore
                                   .getState()
-                                  .removeProject(project.id);
+                                  .deleteProject(
+                                    resolvedSpec002Client,
+                                    project.id,
+                                  );
                               }}
                               className="ml-auto inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-status-error/14 hover:text-status-error"
                             >
