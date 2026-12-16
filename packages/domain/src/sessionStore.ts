@@ -6,6 +6,8 @@ import type {
   CreateSessionRequest,
   CreateSessionTurnInput,
   ProjectId,
+  ReviseSessionSpecRequest,
+  ReviseSessionSpecResponse,
   Session,
   SessionCard,
   SessionId,
@@ -105,6 +107,7 @@ export interface SessionStoreState extends SessionStoreData {
     req: SyncTurnCardsRequest,
     client?: Spec003ApiClient,
   ) => Promise<Session | null>;
+  readonly reviseSessionSpec: (sessionId: SessionId, req: ReviseSessionSpecRequest, client?: Spec003ApiClient) => Promise<ReviseSessionSpecResponse | null>;
   readonly resolveAttentionItem: (
     itemId: string,
     decision: AttentionResolutionDecision,
@@ -406,6 +409,10 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
         commit_author_mode: req.commit_author_mode ?? 'KeepAgentName',
         active_turn_id: turns[0]?.id ?? null,
         linked_run_id: null,
+        ...(req.spec_id !== undefined ? { spec_id: req.spec_id } : {}),
+        ...(req.spec_version !== undefined ? { spec_version: req.spec_version } : {}),
+        ...(req.skip_spec_turn !== undefined ? { skip_spec_turn: req.skip_spec_turn } : {}),
+        ...(req.skip_optional_steps !== undefined ? { skip_optional_steps: req.skip_optional_steps } : {}),
         ...(req.folder_bindings !== undefined ? { folder_bindings: req.folder_bindings } : {}),
         turns,
         cards: [],
@@ -961,6 +968,27 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
         sessions: upsertSessionInList(state.sessions, synced.session),
       }));
       return synced.session;
+    },
+
+    async reviseSessionSpec(sessionId: SessionId, req: ReviseSessionSpecRequest, client?: Spec003ApiClient): Promise<ReviseSessionSpecResponse | null> {
+      set({ errorMessage: null });
+      const activeClient = client ?? get().client ?? undefined;
+      if (activeClient?.reviseSessionSpec !== undefined) {
+        try {
+          const response = await activeClient.reviseSessionSpec(sessionId, req);
+          set((state) => ({ sessions: upsertSessionInList(state.sessions, response.session) }));
+          return response;
+        } catch (err: unknown) {
+          set({ errorMessage: extractErrorMessage(err) });
+          return null;
+        }
+      }
+      const target = get().sessions.find((s) => s.id === sessionId);
+      if (target === undefined) return null;
+      const nextVersion = req.spec_version ?? (target.spec_version ?? 0) + 1;
+      const updated: Session = { ...target, ...(req.spec_id !== undefined ? { spec_id: req.spec_id } : {}), spec_version: nextVersion, updated_at_utc_ms: Date.now() };
+      set((state) => ({ sessions: upsertSessionInList(state.sessions, updated) }));
+      return { session: updated, spec_version: nextVersion, reset_turn_id: req.target_turn_id ?? null, reopened_turn_ids: [], preserved_card_ids: [], replaced_card_ids: [] };
     },
 
     async resolveAttentionItem(
