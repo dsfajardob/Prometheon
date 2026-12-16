@@ -192,8 +192,20 @@ function parseArgs(argv) {
         break;
       }
       case '--output-format':
-      case '--format': {
+      case '--format':
+      case '--setting-sources':
+      case '--permission-mode':
+      case '--tools':
+      case '--allowedTools':
+      case '--allowed-tools':
+      case '--resume':
+      case '--mcp-config': {
         takeValue();
+        break;
+      }
+      case '--strict-mcp-config':
+      case '--disable-slash-commands':
+      case '--fork-session': {
         break;
       }
       case '--deliverable': {
