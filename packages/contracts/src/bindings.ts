@@ -391,6 +391,42 @@ export type CheckDirectoryResponse = {
 	git_branch?: string | null,
 };
 
+export type CodeLanguage = "Python" | "Shell";
+
+export type CodeNodeStdinPayload = {
+	run_id: RunId,
+	node_id: NodeId,
+	step_id?: StepId | null,
+	iteration: number,
+	output_kind: OutputKind,
+	workspace_root: string,
+	inputs: { [key in PortId]: FlowValue },
+	prompt?: string | null,
+};
+
+export type CodeNodeTestRunRequest = {
+	workspace_root: string,
+	language: CodeLanguage,
+	script: string,
+	output_kind: OutputKind,
+	writes_code?: boolean,
+	timeout_secs?: number,
+	env_names?: string[],
+	inputs?: { [key in PortId]: FlowValue },
+};
+
+export type CodeNodeTestRunResponse = {
+	ok: boolean,
+	exit_code?: number | null,
+	timed_out: boolean,
+	duration_ms: number,
+	parsed_output?: FlowValue | null,
+	brief?: string | null,
+	stdout: string,
+	stderr: string,
+	error?: string | null,
+};
+
 export type CommitAuthorMode = "KeepAgentName" | "UseGitConfig";
 
 export type ComposedPromptPart = {
@@ -695,6 +731,12 @@ export type ExecutionContext = {
 	quota: QuotaStatus,
 };
 
+export type ExportSecretWarning = {
+	location: string,
+	pattern_id: string,
+	message: string,
+};
+
 /**  Origin and harness-support status for a single resolved agent setting. */
 export type FieldProvenance = {
 	layer: OverrideLayer,
@@ -731,6 +773,23 @@ export type FlowAgentBindingDef = {
 	turn_tasks?: FlowNodeTurnTask[] | null,
 };
 
+export type FlowCodeBindingDef = {
+	node_id: NodeId,
+	label: string,
+	language: CodeLanguage,
+	script: string,
+	output_kind: OutputKind,
+	writes_code?: boolean,
+	timeout_secs?: number,
+	env_names?: string[],
+	reviewed?: boolean,
+	turn_id?: StepId | null,
+	round_id?: string | null,
+	parent_loop_id?: NodeId | null,
+	position: NodePosition,
+	enabled?: boolean | null,
+};
+
 export type FlowConfigFile = {
 	schema_version: number,
 	flow_id: FlowId,
@@ -747,6 +806,7 @@ export type FlowConfigFile = {
 	agents: FlowAgentBindingDef[],
 	loops: FlowLoopBindingDef[],
 	routers?: FlowRouterBindingDef[] | null,
+	code_nodes?: FlowCodeBindingDef[] | null,
 	connections: FlowConnectionDef[],
 	talk_lines?: FlowTalkLineDef[] | null,
 	prerequisites?: string[] | null,
@@ -762,6 +822,7 @@ export type FlowConfigFileDocument = {
 	file_path: string,
 	config: FlowConfigFile,
 	raw_json: string,
+	secret_warnings?: ExportSecretWarning[] | null,
 };
 
 export type FlowConnectionDef = {
@@ -1319,6 +1380,19 @@ export type ImportCustomAgentRequest = {
 	project_id?: ProjectId | null,
 };
 
+export type ImportFlowResponse = {
+	flow: FlowGraph,
+	quarantine: ImportQuarantineReport,
+};
+
+export type ImportQuarantineReport = {
+	unreviewed_code_node_ids: NodeId[],
+	requested_brain_write_node_ids: NodeId[],
+	required_env_names: string[],
+	unresolved_agent_names?: string[] | null,
+	missing_env_names?: string[] | null,
+};
+
 export type InstallLibrarySourceRequest = {
 	location: string,
 	pinned_commit?: string | null,
@@ -1546,14 +1620,22 @@ export type NodeExecutionSnapshot = {
 
 export type NodeId = string;
 
-export type NodeKind = ({ Start: Record<string, never> }) & { Agent?: never; End?: never; Harness?: never; Input?: never; LoopController?: never; Router?: never } | ({ End: Record<string, never> }) & { Agent?: never; Harness?: never; Input?: never; LoopController?: never; Router?: never; Start?: never } | ({ Input: {
+export type NodeKind = ({ Start: Record<string, never> }) & { Agent?: never; Code?: never; End?: never; Harness?: never; Input?: never; LoopController?: never; Router?: never } | ({ End: Record<string, never> }) & { Agent?: never; Code?: never; Harness?: never; Input?: never; LoopController?: never; Router?: never; Start?: never } | ({ Input: {
 	value: FlowValue,
-} }) & { Agent?: never; End?: never; Harness?: never; LoopController?: never; Router?: never; Start?: never } | ({ Agent: {
+} }) & { Agent?: never; Code?: never; End?: never; Harness?: never; LoopController?: never; Router?: never; Start?: never } | ({ Agent: {
 	agent_id?: AgentId | null,
 	overrides?: AgentOverride | null,
 	output_globs: string[],
 	required_output?: OutputKind | null,
-} }) & { End?: never; Harness?: never; Input?: never; LoopController?: never; Router?: never; Start?: never } | ({ Harness: {
+} }) & { Code?: never; End?: never; Harness?: never; Input?: never; LoopController?: never; Router?: never; Start?: never } | ({ Code: {
+	language: CodeLanguage,
+	script: string,
+	output_kind: OutputKind,
+	writes_code?: boolean,
+	timeout_secs?: number,
+	env_names?: string[],
+	reviewed?: boolean,
+} }) & { Agent?: never; End?: never; Harness?: never; Input?: never; LoopController?: never; Router?: never; Start?: never } | ({ Harness: {
 	cli_bin: string,
 	args_template: string[],
 	prompt_template: string,
@@ -1564,12 +1646,12 @@ export type NodeKind = ({ Start: Record<string, never> }) & { Agent?: never; End
 	scratch_files?: ScratchFile[] | null,
 	stdin?: string | null,
 	static_vars?: { [key in string]: string } | null,
-} }) & { Agent?: never; End?: never; Input?: never; LoopController?: never; Router?: never; Start?: never } | ({ LoopController: {
+} }) & { Agent?: never; Code?: never; End?: never; Input?: never; LoopController?: never; Router?: never; Start?: never } | ({ LoopController: {
 	policy: LoopPolicy,
-} }) & { Agent?: never; End?: never; Harness?: never; Input?: never; Router?: never; Start?: never } | ({ Router: {
+} }) & { Agent?: never; Code?: never; End?: never; Harness?: never; Input?: never; Router?: never; Start?: never } | ({ Router: {
 	route_field?: string | null,
 	routes?: RouterBranchRule[],
-} }) & { Agent?: never; End?: never; Harness?: never; Input?: never; LoopController?: never; Start?: never };
+} }) & { Agent?: never; Code?: never; End?: never; Harness?: never; Input?: never; LoopController?: never; Start?: never };
 
 export type NodePosition = {
 	x: number,

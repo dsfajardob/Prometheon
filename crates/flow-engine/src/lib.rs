@@ -11,6 +11,7 @@
 pub mod agent_binding;
 pub mod agent_profile_rules;
 pub mod agent_score;
+pub mod code_output;
 pub mod coordinator;
 pub mod custom_program;
 pub mod disabled_effects;
@@ -18,6 +19,7 @@ pub mod executors;
 pub mod expr;
 pub mod flow_engine_class;
 pub mod flow_overview;
+pub mod flow_portability;
 pub mod flow_validation;
 pub mod library_inject;
 pub mod library_scan;
@@ -37,6 +39,7 @@ pub use agent_score::{
     AgentRunSample, MIN_RUNS_FOR_STATS, agent_level_scale_tiers, compute_agent_level,
     compute_agent_performance_record, compute_tightest_plan_health,
 };
+pub use code_output::{ParsedCodeOutput, parse_code_output};
 pub use coordinator::{
     CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, NoopEventSink,
     RunExecutionReport, compute_result_branches,
@@ -55,6 +58,10 @@ pub use executors::{
 pub use expr::{Expr, eval_expr, eval_when, parse_expr};
 pub use flow_engine_class::{TurnRoundFlowEngine, default_flow_engine};
 pub use flow_overview::build_flow_overview;
+pub use flow_portability::{
+    collect_secret_pattern_hits, prepare_flow_export, quarantine_imported_flow,
+    quarantine_imported_graph,
+};
 pub use flow_validation::{ValidationContext, validate_flow_diagnostics};
 pub use library_inject::{
     AssembledLibraryInjection, LibraryInjectionItem, assemble_library_injection,

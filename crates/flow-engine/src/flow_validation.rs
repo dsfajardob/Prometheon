@@ -13,6 +13,7 @@ use serde_json::Value;
 
 use crate::{
     agent_binding::resolve_agent,
+    custom_program::is_valid_env_var_name,
     expr::{BinaryOp, Expr, ExprRoot, parse_expr},
     validator::validate_flow,
 };
@@ -157,6 +158,20 @@ impl<'a> V<'a> {
                         err!(self, "invalid_expression", m, node_id: Some(n.id.clone()), loop_id: Some(n.id.clone()), turn_id: t);
                     }
                 }
+                NodeKind::Code {
+                    timeout_secs,
+                    env_names,
+                    ..
+                } => {
+                    if *timeout_secs == 0 {
+                        err!(self, "invalid_code_timeout", "Code node timeout_secs must be > 0", node_id: Some(n.id.clone()), turn_id: t.clone());
+                    }
+                    for env_name in env_names {
+                        if !is_valid_env_var_name(env_name) {
+                            err!(self, "invalid_code_env_name", format!("Invalid env_names entry '{env_name}'"), node_id: Some(n.id.clone()), turn_id: t.clone());
+                        }
+                    }
+                }
                 NodeKind::Agent { .. }
                 | NodeKind::End {}
                 | NodeKind::Input { .. }
@@ -225,7 +240,10 @@ impl<'a> V<'a> {
         for n in &self.graph.nodes {
             if !matches!(
                 n.kind,
-                NodeKind::Agent { .. } | NodeKind::Router { .. } | NodeKind::LoopController { .. }
+                NodeKind::Agent { .. }
+                    | NodeKind::Code { .. }
+                    | NodeKind::Router { .. }
+                    | NodeKind::LoopController { .. }
             ) {
                 continue;
             }
@@ -321,6 +339,9 @@ impl<'a> V<'a> {
         {
             return k;
         }
+        if let NodeKind::Code { output_kind, .. } = &node.kind {
+            return *output_kind;
+        }
         let NodeKind::Agent {
             agent_id,
             required_output,
@@ -387,6 +408,13 @@ impl<'a> V<'a> {
                                 .get(&e.source_node)
                                 .is_some_and(|s| self.produces(s, target, seen))
                     })
+            }
+            NodeKind::Code { output_kind, .. } => {
+                *output_kind == target
+                    || turn_tasks(node)
+                        .iter()
+                        .any(|t| t.output_kind == Some(target))
+                    || (*output_kind == OutputKind::Any && tk == Some(target))
             }
             NodeKind::Harness { .. } => tk == Some(target),
             NodeKind::Start {} | NodeKind::End {} | NodeKind::Input { .. } => false,
@@ -756,8 +784,10 @@ fn has_verdict_expr(raw: &str) -> bool {
     parse_expr(raw).is_ok_and(|e| expr_uses_verdict(&e))
 }
 fn in_turn_active(n: &FlowNode, tid: &StepId, dis: bool) -> bool {
-    matches!(n.kind, NodeKind::Agent { .. } | NodeKind::Harness { .. })
-        && !dis
+    matches!(
+        n.kind,
+        NodeKind::Agent { .. } | NodeKind::Code { .. } | NodeKind::Harness { .. }
+    ) && !dis
         && (turn_of(n) == Some(tid) || turn_tasks(n).iter().any(|t| &t.turn_id == tid))
 }
 fn loop_members(ln: &FlowNode, g: &FlowGraph) -> BTreeSet<NodeId> {
@@ -1544,5 +1574,128 @@ mod tests {
             sf_res.errors
         );
         Ok(())
+    }
+
+    #[test]
+    fn code_node_validation_rules_and_turn_consistency() {
+        let env = TestEnv::new();
+        let make_code = |output_kind: OutputKind,
+                         timeout_secs: u32,
+                         env_names: Vec<&str>,
+                         turn: Option<&str>| {
+            mk_node(
+                "code_1",
+                NodeKind::Code {
+                    language: flow_contracts::CodeLanguage::Python,
+                    script: "print('{}')".to_owned(),
+                    output_kind,
+                    writes_code: false,
+                    timeout_secs,
+                    env_names: env_names.into_iter().map(str::to_owned).collect(),
+                    reviewed: true,
+                },
+                turn,
+            )
+        };
+
+        // Valid code node satisfies turn output and produces Verdict.
+        let mut g_ok = FlowGraph {
+            id: FlowId::from("flow_code_ok"),
+            name: "Code OK".to_owned(),
+            description: String::new(),
+            nodes: vec![
+                mk_node("start", NodeKind::Start {}, None),
+                make_code(
+                    OutputKind::Verdict,
+                    300,
+                    vec!["MY_API_KEY_NAME"],
+                    Some("t1"),
+                ),
+                mk_agent_node("qa", Some("agt_qa"), Some("t2"), Some(OutputKind::Verdict)),
+                mk_node("end", NodeKind::End {}, None),
+            ],
+            edges: vec![
+                mk_edge(
+                    "e1",
+                    "start",
+                    ports::START_OUT,
+                    "code_1",
+                    ports::HARNESS_IN_PROMPT,
+                    EdgeKind::Forward,
+                ),
+                {
+                    let mut e = mk_edge(
+                        "e2",
+                        "code_1",
+                        ports::HARNESS_OUT_RESULT,
+                        "qa",
+                        ports::HARNESS_IN_FEEDBACK,
+                        EdgeKind::Forward,
+                    );
+                    e.when = Some("verdict == 'approved'".to_owned());
+                    e.is_default = Some(true);
+                    e
+                },
+            ],
+            ui_meta: Some(FlowGraphUiMeta {
+                turns: vec![
+                    mk_turn("t1", 1, Some("gate"), Some(OutputKind::Verdict)),
+                    mk_turn("t2", 2, Some("qa"), Some(OutputKind::Verdict)),
+                ],
+                ..Default::default()
+            }),
+        };
+        let res_ok = validate_flow_diagnostics(&g_ok, &env.ctx());
+        assert!(res_ok.valid, "errors: {:?}", res_ok.errors);
+
+        // Talk lines on Code nodes rejected, timeout == 0 rejected, KEY=VALUE env rejected, incompatible turn output rejected.
+        g_ok.nodes[1] = make_code(OutputKind::Data, 0, vec!["SECRET=abc", "1BAD"], Some("t1"));
+        if let Some(ui) = g_ok.ui_meta.as_mut() {
+            ui.talk_lines = Some(vec![FlowTalkLineDef {
+                id: "talk_code".to_owned(),
+                from_node: NodeId::from("code_1"),
+                to_node: NodeId::from("qa"),
+                direction: None,
+                turn_id: Some(StepId::from("t1")),
+            }]);
+        }
+        let res_bad = validate_flow_diagnostics(&g_ok, &env.ctx());
+        assert!(!res_bad.valid);
+        assert!(
+            res_bad
+                .errors
+                .iter()
+                .any(|e| e.code == "invalid_code_timeout")
+        );
+        assert_eq!(
+            res_bad
+                .errors
+                .iter()
+                .filter(|e| e.code == "invalid_code_env_name")
+                .count(),
+            2
+        );
+        assert!(
+            res_bad
+                .errors
+                .iter()
+                .any(|e| e.code == "invalid_talk_line_endpoint")
+        );
+        assert!(
+            res_bad
+                .errors
+                .iter()
+                .any(|e| e.code == "turn_incompatible_output")
+        );
+
+        // Missing turn on Code node emits missing_node_turn.
+        g_ok.nodes[1] = make_code(OutputKind::Data, 60, vec![], None);
+        let res_noturn = validate_flow_diagnostics(&g_ok, &env.ctx());
+        assert!(
+            res_noturn
+                .errors
+                .iter()
+                .any(|e| e.code == "missing_node_turn")
+        );
     }
 }
