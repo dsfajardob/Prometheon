@@ -970,9 +970,19 @@ pub async fn delete_flow_handler(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
 ) -> Result<StatusCode, DaemonError> {
+    let _write_guard = crate::definition_history::lock_definition_writes().await;
     let flow_id = FlowId::new(id);
     let _ = validate_safe_flow_id(&flow_id).map_err(map_safe_id_err)?;
-    delete_flow_config_file_on_disk(&state.data_dir, &flow_id).await?;
+    let Some(existing) = state.db.get_flow(&flow_id).await? else {
+        return Err(DaemonError::NotFound(format!("flow '{flow_id}' not found")));
+    };
+    crate::definition_trash::trash_flow(
+        &state.data_dir,
+        &flow_id,
+        &existing.name,
+        flow_contracts::now_utc_ms(),
+    )
+    .await?;
     let deleted = state.db.delete_flow(&flow_id).await?;
     if deleted {
         Ok(StatusCode::NO_CONTENT)

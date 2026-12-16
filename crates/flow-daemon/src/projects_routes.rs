@@ -36,8 +36,7 @@ use serde::Deserialize;
 
 use crate::{
     agent_configs::{
-        build_harness_overviews, delete_agent_config_file_on_disk, export_agent_config_file,
-        persist_global_agent_profile_file_first,
+        build_harness_overviews, export_agent_config_file, persist_global_agent_profile_file_first,
     },
     definition_history::{
         agent_history_dir_for, check_if_match_response, current_revision, etag_header,
@@ -1377,6 +1376,7 @@ async fn delete_agent(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
 ) -> Result<StatusCode, Spec002ApiError> {
+    let _write_guard = lock_definition_writes().await;
     let agent_id = AgentId::new(id);
     let (entry_opt, existing) = find_agent_location(&state, &agent_id, true)
         .await?
@@ -1439,13 +1439,18 @@ async fn delete_agent(
         ));
     }
 
-    if existing.project_id.is_none() {
-        delete_agent_config_file_on_disk(&state.data_dir, &agent_id)
-            .await
-            .map_err(|err| {
-                Spec002ApiError::internal(format!("Failed to delete agent config file: {err}"))
-            })?;
-    }
+    let trashed = if existing.project_id.is_none() {
+        crate::definition_trash::trash_global_agent(
+            &state.data_dir,
+            &agent_id,
+            &existing.name,
+            now_utc_ms(),
+        )
+        .await
+        .map_err(|err| Spec002ApiError::internal(format!("Failed to trash agent files: {err}")))?
+    } else {
+        false
+    };
 
     let deleted = match store_opt {
         Some(store) => store.db().delete_agent(&agent_id).await?,
@@ -1457,17 +1462,32 @@ async fn delete_agent(
         )));
     }
 
-    if let Err(err) = crate::avatar::remove_agent_avatar_files(
-        &state.data_dir,
-        entry_opt.as_ref().map(|entry| entry.root_path.as_path()),
-        &agent_id,
-    )
-    .await
+    if !trashed
+        && let Err(err) = crate::avatar::remove_agent_avatar_files(
+            &state.data_dir,
+            entry_opt.as_ref().map(|entry| entry.root_path.as_path()),
+            &agent_id,
+        )
+        .await
     {
         tracing::warn!(
             agent_id = %agent_id,
             error = %err,
             "agent deleted, but failed to remove avatar file"
+        );
+    }
+
+    if let Some(entry) = entry_opt.as_ref()
+        && let Some(history_dir) =
+            flow_contracts::WorkspacePaths::of(&entry.root_path).agent_history_dir(&agent_id)
+        && let Err(err) = tokio::fs::remove_dir_all(&history_dir).await
+        && err.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(
+            agent_id = %agent_id,
+            path = %history_dir.display(),
+            error = %err,
+            "project agent deleted, but failed to remove history directory"
         );
     }
 
