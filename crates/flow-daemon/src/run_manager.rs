@@ -18,9 +18,9 @@ use flow_contracts::{
     TokenUsage, TrialRunView, WorkspacePaths, WorktreeDriver, is_safe_relative_path,
 };
 use flow_engine::{
-    CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, TRIAL_AGENT_NODE_ID,
-    bind_flow_config, bind_flow_graph, executors::is_visual_only_kind, trial_flow,
-    validate_authored_flow, validate_flow,
+    CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, bind_flow_config,
+    bind_flow_graph, executors::is_visual_only_kind, trial_flow, validate_authored_flow,
+    validate_flow,
 };
 use flow_git_cas::{list_leases_for_run, worktree::probe_git_workspace};
 use flow_harnesses::LOG_COALESCE_INTERVAL_MS;
@@ -41,10 +41,7 @@ use crate::{
         build_project_from_parts, default_workspace_record, refresh_project_folders_live,
     },
     routes::HarnessDetectionCache,
-    trial_runs::{
-        empty_trial_brief_error, evaluate_trial_output_check, init_trial_scratch_repo,
-        map_trial_bind_errors, prune_old_trial_repos,
-    },
+    trial_runs::{field_err, map_trial_bind_errors, start_trial_repo, store_trial_check},
     workspace_stores::{
         WorkspaceLookup, WorkspaceStore, WorkspaceStores, is_blank_or_relative_path,
         validate_workspace_dir, workspace_open_error,
@@ -658,14 +655,6 @@ pub enum RunLaunch {
     },
 }
 
-struct TrialExecutionContext {
-    agent_id: AgentId,
-    brief: String,
-    contract: OutputContract,
-    trial_repo: PathBuf,
-    initial_commit: String,
-}
-
 /// Error returned by [`RunManager::start_run`], converting into [`DaemonError`] or [`Spec002ApiError`].
 #[derive(Debug)]
 pub enum StartRunError {
@@ -819,7 +808,11 @@ impl RunManager {
         Ok(None)
     }
 
-    async fn db_for_run(&self, run_id: &RunId) -> Result<Option<WorkspaceDb>, DaemonError> {
+    /// Loads [`RunDetailsResponse`] for `run_id` from its workspace store.
+    pub async fn get_run_details(
+        &self,
+        run_id: &RunId,
+    ) -> Result<Option<RunDetailsResponse>, DaemonError> {
         let active_db = {
             let reg = self.registry.read().await;
             reg.handles
@@ -828,23 +821,13 @@ impl RunManager {
                 .map(|h| h.workspace_db.clone())
         };
         if let Some(db) = active_db {
-            return Ok(Some(db));
+            return db.get_run_details(run_id).await;
         }
-        Ok(self
-            .find_store_with_run(run_id)
-            .await?
-            .map(|s| s.db().clone()))
-    }
 
-    /// Loads [`RunDetailsResponse`] for `run_id` from its workspace store.
-    pub async fn get_run_details(
-        &self,
-        run_id: &RunId,
-    ) -> Result<Option<RunDetailsResponse>, DaemonError> {
-        let Some(db) = self.db_for_run(run_id).await? else {
+        let Some(store) = self.find_store_with_run(run_id).await? else {
             return Ok(None);
         };
-        db.get_run_details(run_id).await
+        store.db().get_run_details(run_id).await
     }
 
     /// Loads [`TrialRunView`] for `run_id` from its workspace store, or `None` when absent or not a trial.
@@ -852,16 +835,15 @@ impl RunManager {
         &self,
         run_id: &RunId,
     ) -> Result<Option<TrialRunView>, DaemonError> {
-        let Some(db) = self.db_for_run(run_id).await? else {
+        let Some(store) = self.find_store_with_run(run_id).await? else {
             return Ok(None);
         };
-        db.get_trial_run_view(run_id).await
+        store.db().get_trial_run_view(run_id).await
     }
 
     async fn resolve_workspace_project(
         &self,
         workspace_root: &Path,
-        probe_live_folders: bool,
     ) -> Result<
         (
             Vec<AgentProfile>,
@@ -912,9 +894,7 @@ impl RunManager {
             default_workspace_record(&entry.root_path, entry.updated_at_utc_ms, &entry.id)
         });
         let mut project = build_project_from_parts(entry, record, store_opt.is_some());
-        if probe_live_folders {
-            refresh_project_folders_live(&mut project).await;
-        }
+        refresh_project_folders_live(&mut project).await;
         Ok((agents, Some((project, bindings))))
     }
 
@@ -935,7 +915,11 @@ impl RunManager {
                 ..
             } => {
                 if brief.trim().is_empty() {
-                    return Err(StartRunError::Spec002(empty_trial_brief_error()));
+                    return Err(StartRunError::Spec002(field_err(
+                        "brief",
+                        "required",
+                        "Provide a non-empty trial brief",
+                    )));
                 }
                 validate_run_workspace(workspace_root, data_dir).await?
             }
@@ -996,7 +980,7 @@ impl RunManager {
         let is_git_workspace = git_workspace.is_some();
         let workspace_git_head = git_workspace.map(|info| info.head_commit);
         let (agents_list, project_ctx) = self
-            .resolve_workspace_project(&workspace.workspace_root, !is_trial)
+            .resolve_workspace_project(&workspace.workspace_root)
             .await?;
         let agents_btree: BTreeMap<AgentId, AgentProfile> = agents_list
             .iter()
@@ -1004,7 +988,8 @@ impl RunManager {
             .collect();
         let detections = self.detection_cache.get().await;
 
-        let (mut flow, trial_meta) = match launch {
+        let mut trial_meta = None;
+        let mut flow = match launch {
             RunLaunch::Config {
                 config,
                 workspace_root: _,
@@ -1050,7 +1035,7 @@ impl RunManager {
                     ))
                 })?;
                 bound.id = FlowId::from(format!("{}_{}", config.flow_id, project.id));
-                (bound, None)
+                bound
             }
             RunLaunch::Graph {
                 flow,
@@ -1063,7 +1048,7 @@ impl RunManager {
                         .iter()
                         .find(|b| b.flow_template_id.as_str() == flow.id.as_str())
                 });
-                let bound = bind_flow_graph(
+                bind_flow_graph(
                     flow,
                     &workspace.workspace_root,
                     project,
@@ -1073,8 +1058,7 @@ impl RunManager {
                     self.harness_registry.as_ref(),
                     None,
                 )
-                .map_err(DaemonError::Validation)?;
-                (bound, None)
+                .map_err(DaemonError::Validation)?
             }
             RunLaunch::Trial {
                 agent_id,
@@ -1083,10 +1067,6 @@ impl RunManager {
             } => {
                 let authored = trial_flow(&agent_id, &brief);
                 validate_authored_flow(&authored).map_err(DaemonError::Validation)?;
-                let harnesses = build_harness_overviews(
-                    self.harness_registry.descriptors(),
-                    detections.clone(),
-                );
                 let bound = bind_flow_graph(
                     authored,
                     &workspace.workspace_root,
@@ -1097,12 +1077,12 @@ impl RunManager {
                     self.harness_registry.as_ref(),
                     None,
                 )
-                .map_err(|errs| map_trial_bind_errors(errs, &agents_btree, &harnesses))?;
+                .map_err(map_trial_bind_errors)?;
                 let contract = agents_btree
                     .get(&agent_id)
-                    .map(|p| p.output_contract.clone())
-                    .unwrap_or(OutputContract::Any);
-                (bound, Some((agent_id, brief, contract)))
+                    .map_or(OutputContract::Any, |p| p.output_contract.clone());
+                trial_meta = Some((agent_id, brief, contract));
+                bound
             }
         };
 
@@ -1121,10 +1101,11 @@ impl RunManager {
         }
 
         let mut node_output_subdirs = BTreeMap::new();
-        if let Some(sub) = project_ctx
-            .as_ref()
-            .map(|(project, _)| project.asset_output_subdir.trim())
-            .filter(|sub| is_safe_relative_path(sub))
+        if !is_trial
+            && let Some(sub) = project_ctx
+                .as_ref()
+                .map(|(project, _)| project.asset_output_subdir.trim())
+                .filter(|sub| is_safe_relative_path(sub))
         {
             for node in &flow.nodes {
                 if let NodeKind::Harness {
@@ -1149,31 +1130,8 @@ impl RunManager {
             .map_err(|err| StartRunError::WorkspaceOpen(workspace.workspace_root.clone(), err))?;
         let db = store.db().clone();
         let asset_store = Arc::clone(store.asset_store());
-        let asset_store_for_check: Arc<dyn AssetStore> =
-            Arc::clone(&asset_store) as Arc<dyn AssetStore>;
+        let check_assets: Arc<dyn AssetStore> = Arc::clone(&asset_store) as Arc<dyn AssetStore>;
         let worktree_driver = Arc::clone(store.worktree_driver());
-
-        let (exec_workspace, trial_exec) = match trial_meta {
-            Some((agent_id, brief, contract)) => {
-                let trial_repo = workspace.trial_repo(&run_id).ok_or_else(|| {
-                    DaemonError::Internal(format!("invalid trial run_id '{run_id}'"))
-                })?;
-                let initial_commit = init_trial_scratch_repo(&trial_repo).await?;
-                let mut trial_ws = workspace.clone();
-                trial_ws.workspace_root.clone_from(&trial_repo);
-                (
-                    trial_ws,
-                    Some(TrialExecutionContext {
-                        agent_id,
-                        brief,
-                        contract,
-                        trial_repo,
-                        initial_commit,
-                    }),
-                )
-            }
-            None => (workspace.clone(), None),
-        };
 
         let started_at_ms = now_unix_ms();
 
@@ -1196,10 +1154,7 @@ impl RunManager {
                     1
                 },
                 workspace_is_git: is_git_workspace,
-                workspace_git_head: match &trial_exec {
-                    Some(t) => Some(t.initial_commit.clone()),
-                    None => workspace_git_head,
-                },
+                workspace_git_head,
                 node_output_subdirs,
             },
             CoordinatorServices {
@@ -1224,7 +1179,7 @@ impl RunManager {
             }
         }
 
-        if trial_exec.is_none() {
+        if trial_meta.is_none() {
             self.daemon_db
                 .ensure_workspace_registered(&store.paths().workspace_root)
                 .await
@@ -1233,11 +1188,13 @@ impl RunManager {
 
         db.insert_run(&run_id, &flow, RunStatus::Queued, started_at_ms)
             .await?;
-        if let Some(ref trial) = trial_exec {
-            db.insert_trial_run(&run_id, &trial.agent_id, &trial.brief)
-                .await?;
-            prune_old_trial_repos(&workspace, &db).await;
-        }
+        let (exec_workspace, trial_exec) = match trial_meta {
+            Some(meta) => {
+                let (ws, ctx) = start_trial_repo(&workspace, &db, &run_id, meta).await?;
+                (ws, Some(ctx))
+            }
+            None => (workspace, None),
+        };
 
         {
             let mut reg = self.registry.write().await;
@@ -1292,24 +1249,14 @@ impl RunManager {
                     if status == RunStatus::Succeeded
                         && let Some(ref trial) = trial_exec
                     {
-                        let node_id = NodeId::from(TRIAL_AGENT_NODE_ID);
-                        let empty_outputs = BTreeMap::new();
-                        let outputs = report
-                            .nodes
-                            .get(&node_id)
-                            .map_or(&empty_outputs, |snap| &snap.outputs);
-                        let check_res = evaluate_trial_output_check(
-                            &trial.trial_repo,
-                            &trial.initial_commit,
-                            &trial.contract,
-                            &node_id,
-                            outputs,
-                            asset_store_for_check.as_ref(),
+                        store_trial_check(
+                            &db,
+                            &run_id,
+                            trial,
+                            &report.nodes,
+                            check_assets.as_ref(),
                         )
                         .await;
-                        if let Err(err) = db.update_trial_output_check(&run_id, &check_res).await {
-                            tracing::warn!(%run_id, error = %err, "failed to store trial output check");
-                        }
                     }
                     let branches_opt = (trial_exec.is_none()
                         && status == RunStatus::Succeeded
