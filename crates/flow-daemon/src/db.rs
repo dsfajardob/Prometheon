@@ -1160,6 +1160,7 @@ fn row_to_node_snapshot(row: &SqliteRow) -> Result<NodeExecutionSnapshot, Daemon
         outputs,
         log_asset,
         error,
+        composed_prompt: None,
     })
 }
 
@@ -1441,6 +1442,7 @@ mod tests {
                     )]),
                     log_asset: None,
                     error: None,
+                    composed_prompt: None,
                 },
             )
             .await?;

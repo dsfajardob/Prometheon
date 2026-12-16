@@ -534,6 +534,10 @@ async fn personalized_sessions_turns_cards_and_attention_lifecycle() -> TestResu
         delivery_policy: None,
         commit_author_mode: None,
         disabled_node_ids: None,
+        spec_id: None,
+        spec_version: None,
+        skip_spec_turn: None,
+        skip_optional_steps: None,
         folder_bindings: None,
     };
     let (bad_status, bad_env): (_, ApiErrorEnvelope) = send_json(
@@ -598,6 +602,10 @@ async fn personalized_sessions_turns_cards_and_attention_lifecycle() -> TestResu
         delivery_policy: None,
         commit_author_mode: None,
         disabled_node_ids: None,
+        spec_id: None,
+        spec_version: None,
+        skip_spec_turn: None,
+        skip_optional_steps: None,
         folder_bindings: None,
     };
 

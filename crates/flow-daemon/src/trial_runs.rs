@@ -202,6 +202,7 @@ async fn start_custom_program_trial(
             outputs: BTreeMap::new(),
             log_asset: None,
             error: None,
+            composed_prompt: None,
         };
         let _ = db.upsert_node_run(&run_id, &snap).await;
         let (log_tx, mut log_rx) = tokio::sync::mpsc::channel::<flow_contracts::RawLogChunk>(64);

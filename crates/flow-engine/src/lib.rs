@@ -29,6 +29,7 @@ pub mod loop_eval;
 pub mod output_checks;
 pub mod overrides;
 pub mod project_rules;
+pub mod spec_rules;
 pub mod template_instantiate;
 pub mod trial_flow;
 pub mod validator;
@@ -90,10 +91,16 @@ pub use overrides::resolve_agent_settings;
 pub use project_rules::{
     CORE_INSTRUCTION_WARN_CHARS, DEFAULT_INSTRUCTION_HEADINGS, FlowBindingEvaluation,
     SUPPORTED_PROMPT_VARIABLES, bind_flow_config, bind_flow_graph, compose_system_prompt,
-    estimate_token_count, evaluate_flow_binding, flow_outputs_code, flow_template_from_config,
-    is_effectively_empty_instruction, is_safe_relative_path, list_rag_strategies,
-    render_agent_main_prompt, validate_agent_profile_fields, validate_asset_output_subdir,
-    validate_folderless_session, validate_project_settings,
+    compose_system_prompt_with_skills, estimate_token_count, evaluate_flow_binding,
+    flow_outputs_code, flow_template_from_config, is_effectively_empty_instruction,
+    is_safe_relative_path, list_rag_strategies, render_agent_main_prompt,
+    validate_agent_profile_fields, validate_asset_output_subdir, validate_folderless_session,
+    validate_project_settings,
+};
+pub use spec_rules::{
+    DEFAULT_SPEC_DOC_PATH, SpecRevisionPlan, compute_spec_progress, compute_spec_version_diff,
+    is_manual_card_author, is_replaceable_generated_card, map_spec_documents_for_session,
+    normalize_spec_doc_path, plan_spec_revision, validate_spec_documents,
 };
 pub use template_instantiate::{
     PlannedAgentCreation, PlannedTemplateInstantiation, TemplateInstantiateError,

@@ -796,6 +796,7 @@ async fn create_project_spec(
         markdown_body: req.markdown_body,
         author_label,
         created_at_utc_ms: now,
+        documents: None,
     };
 
     let detail = store.db().create_project_spec(&summary, &version1).await?;

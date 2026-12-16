@@ -8,7 +8,8 @@ use std::{
 
 use crate::{
     CommitAuthorMode, ContextMode, CustomAgentContractInput, CustomAgentContractOutput,
-    DeliveryPolicy, EffortId, HarnessId, LibraryItemId, NodeId,
+    DeliveryPolicy, DiffFileStatus, EffortId, HarnessId, LibraryItemId, NodeId, SessionId,
+    SessionStatus,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -301,6 +302,12 @@ pub struct ProjectSpecSummary {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SpecDocument {
+    pub path: String,
+    pub content: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct ProjectSpecVersion {
     pub id: String, // "spv_01J..."
     pub spec_id: SpecId,
@@ -309,6 +316,8 @@ pub struct ProjectSpecVersion {
     pub author_label: String, // "user" or run/session id
     #[specta(type = specta_typescript::Number)]
     pub created_at_utc_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub documents: Option<Vec<SpecDocument>>,
 }
 
 // ─── 2. FLOW DEFINITIONS & ROLE SLOTS ───────────────────────────────────────
@@ -728,6 +737,8 @@ pub struct CreateProjectSpecRequest {
     pub title: String,
     pub markdown_body: String,
     pub author_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub documents: Option<Vec<SpecDocument>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -735,6 +746,21 @@ pub struct UpdateProjectSpecRequest {
     pub title: Option<String>,
     pub status: Option<ProjectSpecStatus>,
     pub markdown_body: Option<String>,
+    pub author_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub documents: Option<Vec<SpecDocument>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ImportProjectSpecRequest {
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<ProjectSpecStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub markdown_body: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub documents: Option<Vec<SpecDocument>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author_label: Option<String>,
 }
 
@@ -747,6 +773,8 @@ pub struct ProjectSpecDetail {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct CopySpecToProjectRequest {
     pub version: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -755,6 +783,80 @@ pub struct CopySpecToProjectResponse {
     pub version: u32,
     #[specta(type = specta_typescript::Number)]
     pub bytes_written: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum SpecDiffLineKind {
+    Context,
+    Added,
+    Removed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SpecDiffLine {
+    pub kind: SpecDiffLineKind,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_line: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_line: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SpecDocumentDiff {
+    pub path: String,
+    pub status: DiffFileStatus,
+    pub added_lines: u32,
+    pub removed_lines: u32,
+    pub lines: Vec<SpecDiffLine>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SpecVersionDiff {
+    pub from_version: u32,
+    pub to_version: u32,
+    pub documents: Vec<SpecDocumentDiff>,
+    pub total_added_lines: u32,
+    pub total_removed_lines: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SpecCardColumnCounts {
+    pub backlog: u32,
+    pub in_progress: u32,
+    pub to_test: u32,
+    pub human_review: u32,
+    pub done: u32,
+    pub blocked: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SpecLinkedSessionSummary {
+    pub session_id: SessionId,
+    pub title: String,
+    pub status: SessionStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec_version: Option<u32>,
+    pub card_counts: SpecCardColumnCounts,
+    pub total_cards: u32,
+    pub done_cards: u32,
+    pub non_done_cards: u32,
+    #[specta(type = specta_typescript::Number)]
+    pub updated_at_utc_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SpecProgressReport {
+    pub spec_id: SpecId,
+    pub current_version: u32,
+    pub linked_sessions: Vec<SpecLinkedSessionSummary>,
+    pub card_counts: SpecCardColumnCounts,
+    pub total_cards: u32,
+    pub done_cards: u32,
+    pub non_done_cards: u32,
+    pub all_sessions_completed: bool,
+    pub suggest_done: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -814,11 +916,14 @@ pub enum PromptPartOrigin {
     AgentSystem,
     ProjectInstruction,
     ProjectFolders,
+    SkillsAndRules,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct ComposedPromptPart {
     pub origin: PromptPartOrigin,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     pub content: String,
 }
 

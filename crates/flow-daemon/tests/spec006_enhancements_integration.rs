@@ -997,6 +997,10 @@ async fn test_3_session_templates_structured_card_sync_wave_deps_and_isolation()
         delivery_policy: None,
         commit_author_mode: None,
         disabled_node_ids: None,
+        spec_id: None,
+        spec_version: None,
+        skip_spec_turn: None,
+        skip_optional_steps: None,
         folder_bindings: None,
     };
     let (status_a, session_a): (_, Session) = send_json(
@@ -1036,6 +1040,10 @@ async fn test_3_session_templates_structured_card_sync_wave_deps_and_isolation()
         delivery_policy: None,
         commit_author_mode: None,
         disabled_node_ids: None,
+        spec_id: None,
+        spec_version: None,
+        skip_spec_turn: None,
+        skip_optional_steps: None,
         folder_bindings: None,
     };
     let (status_b, session_b): (_, Session) = send_json(

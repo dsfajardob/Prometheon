@@ -859,6 +859,7 @@ export function computeSessionUsage(session: Session): SessionUsageSummary {
         acc.errorsCount += 1;
         break;
       case 'GateWait':
+      case 'InstructionUpdated':
         break;
       default: {
         const unreachable: never = span.kind;

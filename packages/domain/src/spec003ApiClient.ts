@@ -208,6 +208,7 @@ function parseTimelineSpanKind(
     case 'Stuck':
     case 'CodeNode':
     case 'GateWait':
+    case 'InstructionUpdated':
       return value;
     default:
       throw new Error(`Invalid TimelineSpanKind for ${field}`);

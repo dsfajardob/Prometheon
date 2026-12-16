@@ -682,6 +682,7 @@ async fn ac2_spec_versioning_copy_to_project_and_archived_guard() -> TestResult 
             title: "Product Spec".to_owned(),
             markdown_body: "# Product Spec v1\nInitial requirements.\n".to_owned(),
             author_label: None,
+            documents: None,
         })?),
     )
     .await?;
@@ -709,6 +710,7 @@ async fn ac2_spec_versioning_copy_to_project_and_archived_guard() -> TestResult 
             status: Some(ProjectSpecStatus::InProgress),
             markdown_body: Some("# Product Spec v2\nExpanded technical details.\n".to_owned()),
             author_label: Some("reviewer".to_owned()),
+            documents: None,
         })?),
     )
     .await?;
@@ -759,6 +761,7 @@ async fn ac2_spec_versioning_copy_to_project_and_archived_guard() -> TestResult 
         &format!("/api/specs/{}/copy-to-project", created.spec.id),
         Some(serde_json::to_value(CopySpecToProjectRequest {
             version: Some(1),
+            folder_id: None,
         })?),
     )
     .await?;
@@ -794,6 +797,7 @@ async fn ac2_spec_versioning_copy_to_project_and_archived_guard() -> TestResult 
             status: Some(ProjectSpecStatus::Archived),
             markdown_body: None,
             author_label: None,
+            documents: None,
         })?),
     )
     .await?;
@@ -1014,6 +1018,7 @@ async fn ac3_single_agent_flow_prompt_composition_and_root_path_execution() -> T
             title: "Inspector Spec".to_owned(),
             markdown_body: "Requirement: zero orchestrator metadata in root_path.".to_owned(),
             author_label: None,
+            documents: None,
         })?),
     )
     .await?;
@@ -2664,6 +2669,7 @@ async fn direct_run_in_project_workspace_applies_project_agent_slots_and_project
         "/api/flows/flw_direct_proj/runs",
         Some(serde_json::to_value(StartRunRequest {
             workspace_root: Some(project.root_path.clone()),
+            project_id: None,
         })?),
     )
     .await?;
@@ -3008,6 +3014,11 @@ async fn epc003_project_settings_sync_folderless_sessions_and_clean_delete() -> 
             delivery_policy: None,
             commit_author_mode: None,
             disabled_node_ids: None,
+            spec_id: None,
+            spec_version: None,
+            skip_spec_turn: None,
+            skip_optional_steps: None,
+            folder_bindings: None,
         })?),
     )
     .await?;
@@ -3032,6 +3043,11 @@ async fn epc003_project_settings_sync_folderless_sessions_and_clean_delete() -> 
             delivery_policy: None,
             commit_author_mode: None,
             disabled_node_ids: None,
+            spec_id: None,
+            spec_version: None,
+            skip_spec_turn: None,
+            skip_optional_steps: None,
+            folder_bindings: None,
         })?),
     )
     .await?;
@@ -3133,6 +3149,11 @@ async fn epc003_project_settings_sync_folderless_sessions_and_clean_delete() -> 
             delivery_policy: None,
             commit_author_mode: None,
             disabled_node_ids: Some(vec![NodeId::from("code_1")]),
+            spec_id: None,
+            spec_version: None,
+            skip_spec_turn: None,
+            skip_optional_steps: None,
+            folder_bindings: None,
         })?),
     )
     .await?;
