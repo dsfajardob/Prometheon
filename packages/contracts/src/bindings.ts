@@ -356,6 +356,134 @@ export type BrowseDirectoryResponse = {
 	entries: FsDirectoryEntry[],
 };
 
+export type BuilderChat = {
+	id: BuilderChatId,
+	title: string,
+	summary?: string | null,
+	archived: boolean,
+	orchestrator_agent_id?: AgentId | null,
+	cli_conversation_id?: string | null,
+	target_flow_id?: FlowId | null,
+	target_agent_id?: AgentId | null,
+	draft_id?: BuilderDraftId | null,
+	created_at_utc_ms: number,
+	updated_at_utc_ms: number,
+};
+
+export type BuilderChatId = string;
+
+export type BuilderConflictChoice = "overwrite" | "save_as_copy" | "skip";
+
+export type BuilderDraft = {
+	id: BuilderDraftId,
+	chat_id: BuilderChatId,
+	current: BuilderDraftSnapshot,
+	steps?: BuilderDraftStep[],
+	edited_by_hand_pending_note: boolean,
+	updated_at_utc_ms: number,
+};
+
+export type BuilderDraftAgent = {
+	agent_id: AgentId,
+	config: AgentConfigFile,
+	base_revision?: number | null,
+	is_new: boolean,
+};
+
+export type BuilderDraftFlow = {
+	flow_id: FlowId,
+	config: FlowConfigFile,
+	base_revision?: number | null,
+	is_new: boolean,
+};
+
+export type BuilderDraftId = string;
+
+export type BuilderDraftSnapshot = {
+	agents?: BuilderDraftAgent[],
+	flows?: BuilderDraftFlow[],
+	rationales?: BuilderElementRationale[],
+};
+
+export type BuilderDraftStep = {
+	step_id: BuilderStepId,
+	message_id?: BuilderMessageId | null,
+	label: string,
+	snapshot: BuilderDraftSnapshot,
+	created_at_utc_ms: number,
+};
+
+export type BuilderElementRationale = {
+	target_kind: string,
+	target_id: string,
+	rationale: string,
+};
+
+export type BuilderMessage = {
+	id: BuilderMessageId,
+	chat_id: BuilderChatId,
+	role: BuilderMessageRole,
+	content: string,
+	tool_summaries?: BuilderToolCallSummary[],
+	changed_items?: string[],
+	step_id_before?: BuilderStepId | null,
+	token_usage?: TokenUsage | null,
+	created_at_utc_ms: number,
+};
+
+export type BuilderMessageId = string;
+
+export type BuilderMessageRole = "user" | "assistant" | "system";
+
+export type BuilderPermissionKind = "shell" | "edit" | "web" | "brain_write" | "code_node" | "custom_program";
+
+export type BuilderProposedPermission = {
+	id: string,
+	target_kind: string,
+	target_id: string,
+	target_name: string,
+	permission: BuilderPermissionKind,
+	description: string,
+};
+
+export type BuilderSaveConflict = {
+	target_kind: string,
+	target_id: string,
+	target_name: string,
+	reason: string,
+	expected_revision?: number | null,
+	current_revision?: number | null,
+};
+
+export type BuilderSavePreview = {
+	draft_id: BuilderDraftId,
+	valid: boolean,
+	errors: string[],
+	warnings: string[],
+	human_summary: string[],
+	json_diff: string,
+	proposed_permissions: BuilderProposedPermission[],
+	conflicts: BuilderSaveConflict[],
+};
+
+export type BuilderSaveRequest = {
+	approved_permission_ids: string[],
+	conflict_resolutions?: { [key in string]: BuilderConflictChoice },
+};
+
+export type BuilderSaveResponse = {
+	saved_agent_ids: AgentId[],
+	saved_flow_ids: FlowId[],
+};
+
+export type BuilderStepId = string;
+
+export type BuilderToolCallSummary = {
+	tool_name: string,
+	summary: string,
+	succeeded: boolean,
+};
+
 export type CancelRunResponse = {
 	run_id: RunId,
 	cancelled: boolean,
