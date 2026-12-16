@@ -1340,7 +1340,7 @@ mod tests {
     #[test]
     fn all_four_flow_graph_templates_pass_flow_engine_validation() {
         let templates = preconfigured_flow_graph_templates();
-        assert_eq!(templates.len(), 7);
+        assert_eq!(templates.len(), 10);
 
         for template in &templates {
             let validation = validate_flow(template);

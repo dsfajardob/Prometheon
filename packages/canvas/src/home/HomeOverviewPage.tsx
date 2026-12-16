@@ -7,6 +7,8 @@ import type {
   BrowseDirectoryResponse,
   CheckDirectoryResponse,
   CreateProjectRequest,
+  FlowGraph,
+  FlowId,
   Project,
   ProjectId,
   Session,
@@ -21,9 +23,18 @@ import {
   computeContinueSessions,
   computeLast30DaysOverview,
   describeSessionStand,
+  instantiateTemplateWithFallback,
+  listBuiltInFlowGraphTemplates,
+  sortFlowTemplates,
+  useFlowGraphStore,
+  useNavigationStore,
   useSessionStore,
 } from '@prometheon/domain';
-import type { AttentionResolutionDecision } from '@prometheon/domain';
+import type {
+  AttentionResolutionDecision,
+  HarnessConfigApiClient,
+  InstantiateTemplateResponse,
+} from '@prometheon/domain';
 import {
   ActionMenu,
   Button,
@@ -44,6 +55,7 @@ import {
   Play,
   Plus,
 } from 'lucide-react';
+import { FlowTemplateGallery } from '../flows/FlowTemplateGallery';
 import { FolderUnavailableNote } from '../workspace/FolderUnavailableNote';
 import {
   buildInputClassName,
@@ -91,6 +103,14 @@ export interface HomeOverviewPageProps {
     | undefined;
   readonly onCreateDirectory?:
     | ((parentPath: string, name: string) => Promise<BrowseDirectoryResponse>)
+    | undefined;
+  readonly templates?: readonly FlowGraph[] | undefined;
+  readonly harnessClient?: HarnessConfigApiClient | undefined;
+  readonly onUseTemplate?:
+    | ((template: FlowGraph) => void | Promise<void>)
+    | undefined;
+  readonly onTemplateInstantiated?:
+    | ((result: InstantiateTemplateResponse) => void | Promise<void>)
     | undefined;
 }
 
@@ -236,8 +256,13 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
     onBrowseDirectory,
     onCheckDirectory,
     onCreateDirectory,
+    templates,
+    harnessClient,
+    onUseTemplate,
+    onTemplateInstantiated,
   } = props;
 
+  const [pendingTemplateId, setPendingTemplateId] = useState<FlowId | null>(null);
   const [showNewProjectForm, setShowNewProjectForm] = useState<boolean>(false);
   const [isFolderPickerOpen, setIsFolderPickerOpen] = useState<boolean>(false);
   const [name, setName] = useState<string>('');
@@ -259,6 +284,30 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
   >({});
 
   const sessionErrorMessage = useSessionStore((state) => state.errorMessage);
+
+  const sortedStarterTemplates = useMemo<readonly FlowGraph[]>(
+    () => sortFlowTemplates(templates ?? listBuiltInFlowGraphTemplates()),
+    [templates],
+  );
+
+  const handleUseStarterTemplate = async (template: FlowGraph): Promise<void> => {
+    if (onUseTemplate !== undefined) {
+      await onUseTemplate(template);
+      return;
+    }
+    setPendingTemplateId(template.id);
+    try {
+      const result = await instantiateTemplateWithFallback(template, harnessClient);
+      if (onTemplateInstantiated !== undefined) {
+        await onTemplateInstantiated(result);
+      } else {
+        useFlowGraphStore.getState().loadFlow(result.flow);
+        useNavigationStore.getState().setActivePage('flows');
+      }
+    } finally {
+      setPendingTemplateId(null);
+    }
+  };
 
   const attentionItems = useMemo<readonly AttentionItem[]>(
     () => computeAttentionItems(sessions, agents),
@@ -1198,6 +1247,24 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
               })}
             </div>
           )}
+        </section>
+
+        <section
+          data-testid="home-section-starter-templates"
+          aria-label="Starter templates"
+          className="space-y-3"
+        >
+          <SectionHeading
+            title="Starter templates"
+            count={sortedStarterTemplates.length}
+            countTestId="home-starter-templates-count"
+          />
+          <FlowTemplateGallery
+            templates={sortedStarterTemplates}
+            compact
+            pendingTemplateId={pendingTemplateId}
+            onUseTemplate={handleUseStarterTemplate}
+          />
         </section>
       </PageContainer>
 
