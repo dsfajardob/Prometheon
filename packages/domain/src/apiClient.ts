@@ -53,9 +53,7 @@ import type {
   StartRunResponse,
   StepGateDef,
   TalkDirection,
-  TokenUsage,
-  ValidationError,
-  Value,
+  TokenUsage, ValidateFlowRequest, ValidateFlowResponse, ValidationDiagnostic, ValidationError, ValidationSeverity, Value,
 } from '@prometheon/contracts';
 import type { WebSocketConnectionState } from './runTelemetryStore';
 import {
@@ -95,6 +93,7 @@ export interface FlowApiClient {
     | ((flowId: FlowId) => Promise<FlowOverviewResponse>)
     | undefined;
   saveFlow(graph: FlowGraph, options?: SaveFlowOptions): Promise<FlowGraph>;
+  validateFlowDraft?: ((flowId: FlowId, graph?: FlowGraph) => Promise<ValidateFlowResponse>) | undefined;
   startRun(flowId: FlowId, req?: StartRunRequest): Promise<StartRunResponse>;
   getRun(runId: RunId): Promise<RunDetailsResponse>;
   cancelRun(runId: RunId): Promise<CancelRunResponse>;
@@ -107,6 +106,7 @@ export interface FlowApiClient {
 export interface FullFlowApiClient extends FlowApiClient {
   createFlow(input: CreateFlowInput): Promise<FlowGraph>;
   getFlowOverview(flowId: FlowId): Promise<FlowOverviewResponse>;
+  validateFlowDraft(flowId: FlowId, graph?: FlowGraph): Promise<ValidateFlowResponse>;
 }
 
 export class FlowApiError extends Error {
@@ -1659,6 +1659,31 @@ async function throwForErrorResponse(response: Response): Promise<never> {
   throw new FlowApiError(status, 'http_error', fallbackMessage, []);
 }
 
+function parseValidationDiagnostic(value: unknown, field: string): ValidationDiagnostic {
+  const rec = expectRecord(value, field);
+  const sev = rec['severity'];
+  if (sev !== 'error' && sev !== 'warning') throw new Error(`Invalid ValidationSeverity for ${field}.severity`);
+  const severity: ValidationSeverity = sev;
+  const nodeId = expectNullableString(rec['node_id'], `${field}.node_id`);
+  const edgeId = expectNullableString(rec['edge_id'], `${field}.edge_id`);
+  const turnId = expectNullableString(rec['turn_id'], `${field}.turn_id`);
+  const loopId = expectNullableString(rec['loop_id'], `${field}.loop_id`);
+  return {
+    severity, code: expectString(rec['code'], `${field}.code`), message: expectString(rec['message'], `${field}.message`),
+    ...(nodeId !== null ? { node_id: nodeId } : {}), ...(edgeId !== null ? { edge_id: edgeId } : {}),
+    ...(turnId !== null ? { turn_id: turnId } : {}), ...(loopId !== null ? { loop_id: loopId } : {}),
+  };
+}
+
+function parseValidateFlowResponse(value: unknown, field: string): ValidateFlowResponse {
+  const rec = expectRecord(value, field);
+  return {
+    valid: expectBoolean(rec['valid'], `${field}.valid`),
+    errors: expectArray(rec['errors'], `${field}.errors`).map((x, i) => parseValidationDiagnostic(x, `${field}.errors[${String(i)}]`)),
+    warnings: expectArray(rec['warnings'], `${field}.warnings`).map((x, i) => parseValidationDiagnostic(x, `${field}.warnings[${String(i)}]`)),
+  };
+}
+
 async function fetchJsonWithEtag<T>(url: string, init: RequestInit, parser: (raw: unknown) => T): Promise<{ readonly data: T; readonly revision: number | null }> {
   const response = await fetch(url, init);
   if (!response.ok) return throwForErrorResponse(response);
@@ -1730,6 +1755,13 @@ export function createFlowApiClient(baseUrl: string): FullFlowApiClient {
     },
 
     getFlowRevision(id: FlowId): number | null { return flowRevisions.get(id) ?? null; },
+
+    validateFlowDraft(flowId: FlowId, graph?: FlowGraph): Promise<ValidateFlowResponse> {
+      const body: ValidateFlowRequest = graph !== undefined ? { graph } : { graph: null };
+      return fetchJson(`${normalizedBase}/api/flows/${encodeURIComponent(flowId)}/validate`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+      }, (raw) => parseValidateFlowResponse(raw, 'ValidateFlowResponse'));
+    },
 
     startRun(
       flowId: FlowId,
