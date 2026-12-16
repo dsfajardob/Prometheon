@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use flow_contracts::{
     AgentProfile, AgentRuntimeConfig, AttentionItem, AttentionKind, BoardColumn,
     CreateSessionTurnInput, ProjectId, Session, SessionCard, SessionFolderBinding, SessionId,
-    SessionStatus, SessionTurn, TokenUsage, TurnActivityItem, TurnAgentExecution, TurnId,
+    SessionStatus, SessionTurn, SpecId, TokenUsage, TurnActivityItem, TurnAgentExecution, TurnId,
     TurnStatus, generate_prefixed_ulid,
 };
 use sqlx::{Row, sqlite::SqliteRow};
@@ -372,7 +372,19 @@ fn row_to_session(
     project_override: Option<(&ProjectId, &str)>,
 ) -> Result<Session, DaemonError> {
     let session_json: String = row.try_get("session_json")?;
+    let col_spec_id: Option<String> = row.try_get("spec_id")?;
+    let col_spec_version: Option<i64> = row.try_get("spec_version")?;
     let mut session: Session = serde_json::from_str(&session_json)?;
+    if session.spec_id.is_none()
+        && let Some(raw_id) = col_spec_id
+    {
+        session.spec_id = Some(SpecId::new(raw_id));
+    }
+    if session.spec_version.is_none()
+        && let Some(ver) = col_spec_version
+    {
+        session.spec_version = u32::try_from(ver).ok();
+    }
     if let Some((pid, pname)) = project_override {
         session.project_id = Some(pid.clone());
         session.project_name = pname.to_owned();
@@ -400,7 +412,7 @@ impl WorkspaceDb {
         project_override: Option<(&ProjectId, &str)>,
     ) -> Result<Vec<Session>, DaemonError> {
         let rows = sqlx::query(
-            "SELECT session_json
+            "SELECT session_json, spec_id, spec_version
              FROM sessions
              ORDER BY updated_at_utc_ms DESC, id ASC",
         )
@@ -445,7 +457,7 @@ impl WorkspaceDb {
         project_override: Option<(&ProjectId, &str)>,
     ) -> Result<Option<Session>, DaemonError> {
         let row = sqlx::query(
-            "SELECT session_json
+            "SELECT session_json, spec_id, spec_version
              FROM sessions
              WHERE id = ?1",
         )
@@ -484,12 +496,14 @@ impl WorkspaceDb {
         let mut tx = self.pool().begin().await?;
         sqlx::query(
             "INSERT INTO sessions (
-                id, status, session_json, created_at_utc_ms, updated_at_utc_ms
-             ) VALUES (?1, ?2, ?3, ?4, ?5)",
+                id, status, session_json, spec_id, spec_version, created_at_utc_ms, updated_at_utc_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         )
         .bind(session.id.as_str())
         .bind(session_status_to_str(session.status))
         .bind(&session_json)
+        .bind(session.spec_id.as_ref().map(SpecId::as_str))
+        .bind(session.spec_version.map(i64::from))
         .bind(session.created_at_utc_ms)
         .bind(session.updated_at_utc_ms)
         .execute(&mut *tx)
@@ -522,11 +536,15 @@ impl WorkspaceDb {
             "UPDATE sessions
              SET status = ?1,
                  session_json = ?2,
-                 updated_at_utc_ms = ?3
-             WHERE id = ?4",
+                 spec_id = ?3,
+                 spec_version = ?4,
+                 updated_at_utc_ms = ?5
+             WHERE id = ?6",
         )
         .bind(session_status_to_str(session.status))
         .bind(&session_json)
+        .bind(session.spec_id.as_ref().map(SpecId::as_str))
+        .bind(session.spec_version.map(i64::from))
         .bind(session.updated_at_utc_ms)
         .bind(session.id.as_str())
         .execute(self.pool())

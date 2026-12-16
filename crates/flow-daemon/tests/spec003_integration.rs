@@ -22,12 +22,14 @@ use flow_contracts::{
     AttentionItem, AttentionKind, BoardColumn, BrowseDirectoryResponse, CardSize,
     CheckDirectoryRequest, CheckDirectoryResponse, CliProviderDetector, CopySessionDocsRequest,
     CopySessionDocsResponse, CreateAgentProfileRequest, CreateDirectoryRequest,
-    CreateProjectRequest, CreateSessionCardRequest, CreateSessionRequest, CreateSessionTurnInput,
-    EffortId, FlowId, HarnessDetection, HarnessId, HarnessRegistry, InvocationBudgets,
-    LinkedFolder, LoginState, OutputContract, OutputKind, PlanQuotaWindow, Project,
-    ProjectSpecDetail, Session, SessionFolderBinding, SessionStatus, SyncTurnCardsRequest,
-    ToolPermissions, TurnConversationItem, TurnOutputRecord, TurnOutputRequirement, TurnOutputSpec,
-    TurnStatus, UpdateAgentProfileRequest, UpdateSessionCardRequest, UpdateSessionRequest,
+    CreateProjectRequest, CreateProjectSpecRequest, CreateSessionCardRequest, CreateSessionRequest,
+    CreateSessionTurnInput, EffortId, FlowId, HarnessDetection, HarnessId, HarnessRegistry,
+    InvocationBudgets, LinkedFolder, LoginState, OutputContract, OutputKind, PlanQuotaWindow,
+    Project, ProjectSpecDetail, ProjectSpecStatus, ReviseSessionSpecRequest,
+    ReviseSessionSpecResponse, Session, SessionFolderBinding, SessionStatus, SpecDocument,
+    SyncTurnCardsRequest, ToolPermissions, TurnConversationItem, TurnOutputRecord,
+    TurnOutputRequirement, TurnOutputSpec, TurnStatus, UpdateAgentProfileRequest,
+    UpdateProjectSpecRequest, UpdateSessionCardRequest, UpdateSessionRequest,
     UpdateSessionTurnRequest, WorkspacePaths,
 };
 use flow_daemon::{DaemonConfig, RunningDaemon, acquire_dir_lock, start_daemon_with_detector};
@@ -1913,6 +1915,574 @@ async fn session_cards_folder_scope_linked_groups_and_copy_to_project() -> TestR
             .contains("Use SQLite WAL and Git worktrees.")
     );
     assert!(!repo_b_dir.join("docs/session/ignored.md").exists());
+
+    daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn spec_linked_session_materialization_skip_turn_and_revision_lifecycle() -> TestResult {
+    let data_dir = TempDir::new()?;
+    let workspace_root = TempDir::new()?;
+    let project_a_dir = workspace_root.path().join("project-a");
+    let project_b_dir = workspace_root.path().join("project-b");
+    init_git_repo(&project_a_dir, "main").await?;
+    init_git_repo(&project_b_dir, "main").await?;
+    let daemon = start_spec003_daemon(data_dir.path()).await?;
+
+    let (st_pa, project_a): (_, Project) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/projects",
+        Some(serde_json::to_value(CreateProjectRequest {
+            name: "Project Alpha".to_owned(),
+            description: String::new(),
+            root_path: project_a_dir.clone(),
+            asset_output_subdir: None,
+        })?),
+    )
+    .await?;
+    assert_eq!(st_pa, StatusCode::CREATED);
+
+    let (st_pb, project_b): (_, Project) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/projects",
+        Some(serde_json::to_value(CreateProjectRequest {
+            name: "Project Beta".to_owned(),
+            description: String::new(),
+            root_path: project_b_dir.clone(),
+            asset_output_subdir: None,
+        })?),
+    )
+    .await?;
+    assert_eq!(st_pb, StatusCode::CREATED);
+
+    // 1. Create single-doc Draft spec, multi-doc Draft spec, and Archived spec in Project Alpha.
+    let (st_s1, single_spec): (_, ProjectSpecDetail) = send_json(
+        &daemon,
+        Method::POST,
+        &format!("/api/projects/{}/specs", project_a.id),
+        Some(serde_json::to_value(CreateProjectSpecRequest {
+            title: "Single Doc Spec".to_owned(),
+            markdown_body: "# Alpha Spec v1\nSingle document body.\n".to_owned(),
+            author_label: None,
+            documents: Some(vec![SpecDocument {
+                path: "notes/custom-single.md".to_owned(),
+                content: "# Alpha Spec v1\nSingle document body.\n".to_owned(),
+            }]),
+        })?),
+    )
+    .await?;
+    assert_eq!(st_s1, StatusCode::CREATED);
+    assert_eq!(single_spec.spec.status, ProjectSpecStatus::Draft);
+
+    let (st_sm, multi_spec): (_, ProjectSpecDetail) = send_json(
+        &daemon,
+        Method::POST,
+        &format!("/api/projects/{}/specs", project_a.id),
+        Some(serde_json::to_value(CreateProjectSpecRequest {
+            title: "Multi Doc Spec".to_owned(),
+            markdown_body: String::new(),
+            author_label: None,
+            documents: Some(vec![
+                SpecDocument {
+                    path: "overview.md".to_owned(),
+                    content: "# Multi Overview v1\n".to_owned(),
+                },
+                SpecDocument {
+                    path: "api/endpoints.md".to_owned(),
+                    content: "# Endpoints v1\n".to_owned(),
+                },
+            ]),
+        })?),
+    )
+    .await?;
+    assert_eq!(st_sm, StatusCode::CREATED);
+
+    let (st_sa, archived_spec): (_, ProjectSpecDetail) = send_json(
+        &daemon,
+        Method::POST,
+        &format!("/api/projects/{}/specs", project_a.id),
+        Some(serde_json::to_value(CreateProjectSpecRequest {
+            title: "Archived Spec".to_owned(),
+            markdown_body: "# Old".to_owned(),
+            author_label: None,
+            documents: None,
+        })?),
+    )
+    .await?;
+    assert_eq!(st_sa, StatusCode::CREATED);
+    let (st_arch, _): (_, ProjectSpecDetail) = send_json(
+        &daemon,
+        Method::PATCH,
+        &format!("/api/specs/{}", archived_spec.spec.id),
+        Some(serde_json::to_value(UpdateProjectSpecRequest {
+            title: None,
+            status: Some(ProjectSpecStatus::Archived),
+            markdown_body: None,
+            author_label: None,
+            documents: None,
+        })?),
+    )
+    .await?;
+    assert_eq!(st_arch, StatusCode::OK);
+
+    // 2. Reject Archived spec (422) and cross-project spec (404).
+    // Deliberately use non-"Spec"/non-"PM" names to verify HC1 contract-driven behavior.
+    let base_turns = || {
+        vec![
+            CreateSessionTurnInput {
+                title: "Phase Alpha".to_owned(),
+                round: 1,
+                requires: "Brief".to_owned(),
+                output_spec: TurnOutputSpec {
+                    requirement: TurnOutputRequirement::Optional,
+                    expected_kind: Some(OutputKind::Text),
+                    description: "Written requirements".to_owned(),
+                },
+                human_gate: true,
+                loop_label: None,
+                agent_names: vec!["AuthoringBot".to_owned()],
+            },
+            CreateSessionTurnInput {
+                title: "Phase Beta".to_owned(),
+                round: 1,
+                requires: "Requirements".to_owned(),
+                output_spec: TurnOutputSpec {
+                    requirement: TurnOutputRequirement::Required,
+                    expected_kind: Some(OutputKind::Cards),
+                    description: "Work cards".to_owned(),
+                },
+                human_gate: false,
+                loop_label: None,
+                agent_names: vec!["OrganizerBot".to_owned()],
+            },
+            CreateSessionTurnInput {
+                title: "Phase Gamma".to_owned(),
+                round: 1,
+                requires: "Cards".to_owned(),
+                output_spec: TurnOutputSpec {
+                    requirement: TurnOutputRequirement::Required,
+                    expected_kind: Some(OutputKind::Code),
+                    description: "Code changes".to_owned(),
+                },
+                human_gate: false,
+                loop_label: None,
+                agent_names: vec!["BuilderBot".to_owned()],
+            },
+        ]
+    };
+
+    let (arch_st, arch_err): (_, ApiErrorEnvelope) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/sessions",
+        Some(serde_json::to_value(CreateSessionRequest {
+            project_id: Some(project_a.id.clone()),
+            flow_id: None,
+            project_name: None,
+            title: "Should Fail Archived".to_owned(),
+            brief: "Test".to_owned(),
+            yolo_enabled: false,
+            turns: base_turns(),
+            delivery_policy: None,
+            commit_author_mode: None,
+            disabled_node_ids: None,
+            spec_id: Some(archived_spec.spec.id.clone()),
+            spec_version: None,
+            skip_spec_turn: None,
+            skip_optional_steps: None,
+            folder_bindings: None,
+        })?),
+    )
+    .await?;
+    assert_eq!(arch_st, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        arch_err
+            .fields
+            .iter()
+            .any(|f| f.field == "spec_id" && f.code == "archived_spec"),
+        "{arch_err:?}"
+    );
+
+    let (cross_st, _): (_, ApiErrorEnvelope) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/sessions",
+        Some(serde_json::to_value(CreateSessionRequest {
+            project_id: Some(project_b.id.clone()),
+            flow_id: None,
+            project_name: None,
+            title: "Cross Project".to_owned(),
+            brief: "Test".to_owned(),
+            yolo_enabled: false,
+            turns: base_turns(),
+            delivery_policy: None,
+            commit_author_mode: None,
+            disabled_node_ids: None,
+            spec_id: Some(single_spec.spec.id.clone()),
+            spec_version: None,
+            skip_spec_turn: None,
+            skip_optional_steps: None,
+            folder_bindings: None,
+        })?),
+    )
+    .await?;
+    assert!(
+        cross_st == StatusCode::NOT_FOUND || cross_st == StatusCode::UNPROCESSABLE_ENTITY,
+        "expected 404 or 422, got {cross_st}"
+    );
+
+    // 3. Create session linked to single-doc spec (default skip_spec_turn=true):
+    //    - transitions Draft -> InProgress
+    //    - pins spec_version=1 and returns it on GET /api/sessions & GET /api/sessions/{id}
+    //    - marks contract-matched Phase Alpha turn Skipped & advances active_turn_id to Phase Beta
+    //    - materializes single-doc to <workspace>/.prometheon/sessions/<id>/docs/product-spec.md
+    let (s1_st, ses1): (_, Session) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/sessions",
+        Some(serde_json::to_value(CreateSessionRequest {
+            project_id: Some(project_a.id.clone()),
+            flow_id: None,
+            project_name: None,
+            title: "Linked Single Spec".to_owned(),
+            brief: "Build from single spec".to_owned(),
+            yolo_enabled: false,
+            turns: base_turns(),
+            delivery_policy: None,
+            commit_author_mode: None,
+            disabled_node_ids: None,
+            spec_id: Some(single_spec.spec.id.clone()),
+            spec_version: None,
+            skip_spec_turn: None,
+            skip_optional_steps: None,
+            folder_bindings: None,
+        })?),
+    )
+    .await?;
+    assert_eq!(s1_st, StatusCode::CREATED);
+    assert_eq!(ses1.spec_id.as_ref(), Some(&single_spec.spec.id));
+    assert_eq!(ses1.spec_version, Some(1));
+    assert_eq!(ses1.skip_spec_turn, Some(true));
+    assert_eq!(ses1.turns[0].status, TurnStatus::Skipped);
+    assert_eq!(ses1.turns[1].status, TurnStatus::Pending);
+    assert_eq!(ses1.active_turn_id.as_ref(), Some(&ses1.turns[1].id));
+
+    let (get_spec_st, spec_after_create): (_, ProjectSpecDetail) = send_json(
+        &daemon,
+        Method::GET,
+        &format!("/api/specs/{}", single_spec.spec.id),
+        None,
+    )
+    .await?;
+    assert_eq!(get_spec_st, StatusCode::OK);
+    assert_eq!(spec_after_create.spec.status, ProjectSpecStatus::InProgress);
+
+    let (get_ses_st, got_ses1): (_, Session) = send_json(
+        &daemon,
+        Method::GET,
+        &format!("/api/sessions/{}", ses1.id),
+        None,
+    )
+    .await?;
+    assert_eq!(get_ses_st, StatusCode::OK);
+    assert_eq!(got_ses1.spec_id.as_ref(), Some(&single_spec.spec.id));
+    assert_eq!(got_ses1.spec_version, Some(1));
+
+    let (list_ses_st, listed_ses): (_, Vec<Session>) = send_json(
+        &daemon,
+        Method::GET,
+        &format!("/api/sessions?project_id={}", project_a.id),
+        None,
+    )
+    .await?;
+    assert_eq!(list_ses_st, StatusCode::OK);
+    assert_eq!(listed_ses[0].spec_id.as_ref(), Some(&single_spec.spec.id));
+    assert_eq!(listed_ses[0].spec_version, Some(1));
+
+    let ses1_docs_dir = WorkspacePaths::of(&project_a_dir)
+        .root
+        .join("sessions")
+        .join(ses1.id.as_str())
+        .join("docs");
+    assert_eq!(
+        tokio::fs::read_to_string(ses1_docs_dir.join("product-spec.md")).await?,
+        "# Alpha Spec v1\nSingle document body.\n"
+    );
+    assert!(!project_a_dir.join("docs").exists());
+    assert!(!data_dir.path().join("sessions").exists());
+
+    // 4. Multi-doc spec session with skip_spec_turn=false keeps Phase Alpha Pending
+    //    and materializes all relative doc files under .prometheon/sessions/<id>/docs/.
+    let (sm_st, ses_multi): (_, Session) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/sessions",
+        Some(serde_json::to_value(CreateSessionRequest {
+            project_id: Some(project_a.id.clone()),
+            flow_id: None,
+            project_name: None,
+            title: "Linked Multi Spec".to_owned(),
+            brief: "Build from multi spec".to_owned(),
+            yolo_enabled: false,
+            turns: base_turns(),
+            delivery_policy: None,
+            commit_author_mode: None,
+            disabled_node_ids: None,
+            spec_id: Some(multi_spec.spec.id.clone()),
+            spec_version: Some(1),
+            skip_spec_turn: Some(false),
+            skip_optional_steps: None,
+            folder_bindings: None,
+        })?),
+    )
+    .await?;
+    assert_eq!(sm_st, StatusCode::CREATED);
+    assert_eq!(ses_multi.skip_spec_turn, Some(false));
+    assert_eq!(ses_multi.turns[0].status, TurnStatus::Pending);
+    assert_eq!(
+        ses_multi.active_turn_id.as_ref(),
+        Some(&ses_multi.turns[0].id)
+    );
+
+    let ses_multi_docs_dir = WorkspacePaths::of(&project_a_dir)
+        .root
+        .join("sessions")
+        .join(ses_multi.id.as_str())
+        .join("docs");
+    assert_eq!(
+        tokio::fs::read_to_string(ses_multi_docs_dir.join("overview.md")).await?,
+        "# Multi Overview v1\n"
+    );
+    assert_eq!(
+        tokio::fs::read_to_string(ses_multi_docs_dir.join("api/endpoints.md")).await?,
+        "# Endpoints v1\n"
+    );
+    assert!(!project_a_dir.join("docs").exists());
+
+    // 5. Revise validation guards: unlinked session -> 422, path traversal & secret -> 422.
+    let (unlinked_st, unlinked_ses): (_, Session) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/sessions",
+        Some(serde_json::to_value(CreateSessionRequest {
+            project_id: Some(project_a.id.clone()),
+            flow_id: None,
+            project_name: None,
+            title: "Unlinked".to_owned(),
+            brief: "No spec".to_owned(),
+            yolo_enabled: false,
+            turns: base_turns(),
+            delivery_policy: None,
+            commit_author_mode: None,
+            disabled_node_ids: None,
+            spec_id: None,
+            spec_version: None,
+            skip_spec_turn: None,
+            skip_optional_steps: None,
+            folder_bindings: None,
+        })?),
+    )
+    .await?;
+    assert_eq!(unlinked_st, StatusCode::CREATED);
+
+    let (rev_unlinked_st, rev_unlinked_err): (_, ApiErrorEnvelope) = send_json(
+        &daemon,
+        Method::POST,
+        &format!("/api/sessions/{}/spec/revise", unlinked_ses.id),
+        Some(serde_json::to_value(ReviseSessionSpecRequest {
+            note: Some("Should reject".to_owned()),
+            ..ReviseSessionSpecRequest::default()
+        })?),
+    )
+    .await?;
+    assert_eq!(rev_unlinked_st, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        rev_unlinked_err
+            .fields
+            .iter()
+            .any(|f| f.code == "unlinked_spec"),
+        "{rev_unlinked_err:?}"
+    );
+
+    let (trav_st, trav_err): (_, ApiErrorEnvelope) = send_json(
+        &daemon,
+        Method::POST,
+        &format!("/api/sessions/{}/spec/revise", ses1.id),
+        Some(serde_json::to_value(ReviseSessionSpecRequest {
+            documents: Some(vec![SpecDocument {
+                path: "../outside.md".to_owned(),
+                content: "sk-ant-api03-secretvalue1234567890abcdef".to_owned(),
+            }]),
+            ..ReviseSessionSpecRequest::default()
+        })?),
+    )
+    .await?;
+    assert_eq!(trav_st, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        trav_err
+            .fields
+            .iter()
+            .any(|f| f.code == "invalid_relative_path"),
+        "{trav_err:?}"
+    );
+    assert!(
+        trav_err.fields.iter().any(|f| f.code == "forbidden_secret"),
+        "{trav_err:?}"
+    );
+
+    // 6. Seed cards on ses1: manual Backlog card, generated InProgress card, and generated unstarted Backlog card.
+    let (c_man_st, ses1): (_, Session) = send_json(
+        &daemon,
+        Method::POST,
+        &format!("/api/sessions/{}/cards", ses1.id),
+        Some(serde_json::to_value(CreateSessionCardRequest {
+            code: Some("C-1".to_owned()),
+            title: "Manual Backlog".to_owned(),
+            brief: "Created by user".to_owned(),
+            acceptance_criteria: None,
+            column: BoardColumn::Backlog,
+            group_name: None,
+            folder_id: None,
+            group_id: None,
+            tags: vec![],
+            depends_on_codes: vec![],
+            assigned_agent_name: None,
+            author_name: Some("User".to_owned()),
+            round: None,
+            size: None,
+        })?),
+    )
+    .await?;
+    assert_eq!(c_man_st, StatusCode::CREATED);
+    let manual_card_id = ses1.cards[0].id.clone();
+
+    let (c_sync_st, ses1): (_, Session) = send_json(
+        &daemon,
+        Method::POST,
+        &format!(
+            "/api/sessions/{}/turns/{}/sync-cards",
+            ses1.id, ses1.turns[1].id
+        ),
+        Some(serde_json::to_value(SyncTurnCardsRequest {
+            author_name: "OrganizerBot".to_owned(),
+            cards: vec![
+                flow_contracts::StructuredCardDraft {
+                    code: Some("C-2".to_owned()),
+                    title: "Started Generated Card".to_owned(),
+                    brief: "In progress".to_owned(),
+                    acceptance_criteria: None,
+                    tags: vec![],
+                    depends_on_codes: vec![],
+                    assigned_agent_name: None,
+                    group_name: None,
+                    folder_id: None,
+                    group_id: None,
+                    size: CardSize::M,
+                },
+                flow_contracts::StructuredCardDraft {
+                    code: Some("C-3".to_owned()),
+                    title: "Unstarted Generated Card".to_owned(),
+                    brief: "Replaceable".to_owned(),
+                    acceptance_criteria: None,
+                    tags: vec![],
+                    depends_on_codes: vec![],
+                    assigned_agent_name: None,
+                    group_name: None,
+                    folder_id: None,
+                    group_id: None,
+                    size: CardSize::S,
+                },
+            ],
+        })?),
+    )
+    .await?;
+    assert_eq!(c_sync_st, StatusCode::OK);
+    let started_card_id = ses1.cards[1].id.clone();
+    let unstarted_card_id = ses1.cards[2].id.clone();
+
+    let (move_st, ses1): (_, Session) = send_json(
+        &daemon,
+        Method::PATCH,
+        &format!("/api/sessions/{}/cards/{}", ses1.id, started_card_id),
+        Some(serde_json::to_value(UpdateSessionCardRequest {
+            title: None,
+            brief: None,
+            acceptance_criteria: None,
+            column: Some(BoardColumn::InProgress),
+            group_name: None,
+            folder_id: None,
+            group_id: None,
+            tags: None,
+            depends_on_codes: None,
+            assigned_agent_name: None,
+            size: None,
+        })?),
+    )
+    .await?;
+    assert_eq!(move_st, StatusCode::OK);
+    let _ = ses1;
+
+    // 7. POST /api/sessions/{id}/spec/revise:
+    //    - creates v2 on the spec,
+    //    - records note in contract-matched spec turn conversation,
+    //    - updates .prometheon/sessions/<id>/docs/product-spec.md,
+    //    - preserves manual + started cards and replaces unstarted generated Backlog card.
+    let (rev_st, revised): (_, ReviseSessionSpecResponse) = send_json(
+        &daemon,
+        Method::POST,
+        &format!("/api/sessions/{}/spec/revise", ses1.id),
+        Some(serde_json::to_value(ReviseSessionSpecRequest {
+            markdown_body: Some("# Alpha Spec v2\nRevised requirements.\n".to_owned()),
+            reset_cards: Some(true),
+            note: Some("Add rate limiting to login endpoint".to_owned()),
+            ..ReviseSessionSpecRequest::default()
+        })?),
+    )
+    .await?;
+    assert_eq!(rev_st, StatusCode::OK);
+    assert_eq!(revised.spec_version, Some(2));
+    assert_eq!(revised.session.spec_version, Some(2));
+    assert_eq!(revised.reset_turn_id.as_ref(), Some(&ses1.turns[0].id));
+    assert_eq!(revised.replaced_card_ids, vec![unstarted_card_id.clone()]);
+    assert_eq!(
+        revised.preserved_card_ids,
+        vec![manual_card_id.clone(), started_card_id.clone()]
+    );
+    assert_eq!(revised.session.cards.len(), 2);
+    assert!(
+        revised.session.cards.iter().any(|c| c.id == manual_card_id)
+            && revised
+                .session
+                .cards
+                .iter()
+                .any(|c| c.id == started_card_id)
+    );
+    assert_eq!(
+        revised.session.turns[0]
+            .conversation
+            .last()
+            .map(|c| c.text.as_str()),
+        Some("Add rate limiting to login endpoint")
+    );
+    assert_eq!(
+        tokio::fs::read_to_string(ses1_docs_dir.join("product-spec.md")).await?,
+        "# Alpha Spec v2\nRevised requirements.\n"
+    );
+
+    let (spec_v2_st, spec_v2): (_, ProjectSpecDetail) = send_json(
+        &daemon,
+        Method::GET,
+        &format!("/api/specs/{}", single_spec.spec.id),
+        None,
+    )
+    .await?;
+    assert_eq!(spec_v2_st, StatusCode::OK);
+    assert_eq!(spec_v2.spec.current_version, 2);
+    assert_eq!(spec_v2.versions.len(), 2);
+    assert!(!project_a_dir.join("docs").exists());
 
     daemon.shutdown().await;
     Ok(())
