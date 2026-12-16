@@ -252,6 +252,7 @@ function createE2EClientsBundle(): E2EClientsBundle {
       return found;
     },
     deleteProject: async (): Promise<void> => undefined,
+    listProjectRagStrategies: async () => [],
     listProjectSpecs: async (): Promise<ProjectSpecSummary[]> => [],
     createProjectSpec: async (
       _projectId: ProjectId,

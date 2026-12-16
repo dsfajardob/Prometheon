@@ -12,12 +12,13 @@ import type {
   ProjectId,
   ProjectSpecDetail,
   ProjectSpecSummary,
+  RagStrategyInfo,
   SpecId,
   UpdateProjectRequest,
   UpdateProjectSpecRequest,
 } from '@prometheon/contracts';
 import { mapApiErrorsToFields } from './agentFormRules';
-import { Spec002ApiError } from './spec002ApiClient';
+import { DEFAULT_RAG_STRATEGIES, Spec002ApiError } from './spec002ApiClient';
 import type { Spec002ApiClient } from './spec002ApiClient';
 
 export type ProjectWorkspaceTab =
@@ -43,8 +44,10 @@ interface ProjectStoreData {
   readonly includeArchivedSpecs: boolean;
   readonly activeSpecDetail: ProjectSpecDetail | null;
   readonly projectFlows: readonly ProjectFlowView[];
+  readonly ragStrategies: readonly RagStrategyInfo[];
   readonly loadingProjects: boolean;
   readonly loadingWorkspace: boolean;
+  readonly loadingRagStrategies: boolean;
   readonly errorMessage: string | null;
   readonly fieldErrors: Record<string, string>;
 }
@@ -79,6 +82,10 @@ export interface ProjectStoreState extends ProjectStoreData {
     client: Spec002ApiClient,
     projectId: ProjectId,
   ) => Promise<void>;
+  readonly listProjectRagStrategies: (
+    client: Spec002ApiClient,
+    projectId: ProjectId,
+  ) => Promise<readonly RagStrategyInfo[]>;
   readonly createSpec: (
     client: Spec002ApiClient,
     projectId: ProjectId,
@@ -141,8 +148,10 @@ function createInitialData(): ProjectStoreData {
     includeArchivedSpecs: false,
     activeSpecDetail: null,
     projectFlows: [],
+    ragStrategies: [],
     loadingProjects: false,
     loadingWorkspace: false,
+    loadingRagStrategies: false,
     errorMessage: null,
     fieldErrors: {},
   };
@@ -172,6 +181,7 @@ function upsertSpecSummary(
 }
 
 let workspaceRequestSeq = 0;
+let ragStrategiesRequestSeq = 0;
 
 export const useProjectStore: UseBoundStore<StoreApi<ProjectStoreState>> =
   create<ProjectStoreState>((set, get) => ({
@@ -196,6 +206,7 @@ export const useProjectStore: UseBoundStore<StoreApi<ProjectStoreState>> =
               specs: [],
               activeSpecDetail: null,
               projectFlows: [],
+              ragStrategies: [],
               loadingProjects: false,
             };
           }
@@ -220,12 +231,15 @@ export const useProjectStore: UseBoundStore<StoreApi<ProjectStoreState>> =
     ): Promise<void> {
       if (projectId === null) {
         workspaceRequestSeq += 1;
+        ragStrategiesRequestSeq += 1;
         set({
           activeProjectId: null,
           specs: [],
           activeSpecDetail: null,
           projectFlows: [],
+          ragStrategies: [],
           loadingWorkspace: false,
+          loadingRagStrategies: false,
           errorMessage: null,
           fieldErrors: {},
         });
@@ -238,6 +252,7 @@ export const useProjectStore: UseBoundStore<StoreApi<ProjectStoreState>> =
           specs: [],
           activeSpecDetail: null,
           projectFlows: [],
+          ragStrategies: [],
         });
       }
       await get().loadProjectWorkspace(client, projectId);
@@ -296,6 +311,7 @@ export const useProjectStore: UseBoundStore<StoreApi<ProjectStoreState>> =
           specs: [],
           activeSpecDetail: null,
           projectFlows: [],
+          ragStrategies: [],
         }));
         return created;
       } catch (err: unknown) {
@@ -339,13 +355,16 @@ export const useProjectStore: UseBoundStore<StoreApi<ProjectStoreState>> =
           const nextProjects = state.projects.filter((item) => item.id !== id);
           if (state.activeProjectId === id) {
             workspaceRequestSeq += 1;
+            ragStrategiesRequestSeq += 1;
             return {
               projects: nextProjects,
               activeProjectId: null,
               specs: [],
               activeSpecDetail: null,
               projectFlows: [],
+              ragStrategies: [],
               loadingWorkspace: false,
+              loadingRagStrategies: false,
             };
           }
           return {
@@ -403,6 +422,56 @@ export const useProjectStore: UseBoundStore<StoreApi<ProjectStoreState>> =
           loadingWorkspace: false,
           ...extractError(err),
         });
+      }
+    },
+
+    async listProjectRagStrategies(
+      client: Spec002ApiClient,
+      projectId: ProjectId,
+    ): Promise<readonly RagStrategyInfo[]> {
+      ragStrategiesRequestSeq += 1;
+      const reqSeq = ragStrategiesRequestSeq;
+      set({
+        loadingRagStrategies: true,
+        errorMessage: null,
+        fieldErrors: {},
+      });
+      try {
+        const strategies = await client.listProjectRagStrategies(projectId);
+        if (reqSeq !== ragStrategiesRequestSeq) {
+          return get().ragStrategies;
+        }
+        const activeId = get().activeProjectId;
+        if (activeId !== null && activeId !== projectId) {
+          set({ loadingRagStrategies: false });
+          return get().ragStrategies;
+        }
+        set({
+          ragStrategies: strategies,
+          loadingRagStrategies: false,
+        });
+        return strategies;
+      } catch (err: unknown) {
+        if (reqSeq !== ragStrategiesRequestSeq) {
+          return get().ragStrategies;
+        }
+        const isNotFoundOrOffline =
+          err instanceof Spec002ApiError
+            ? err.status === 404
+            : err instanceof Error;
+        if (isNotFoundOrOffline) {
+          const fallback = DEFAULT_RAG_STRATEGIES.map((item) => ({ ...item }));
+          set({
+            ragStrategies: fallback,
+            loadingRagStrategies: false,
+          });
+          return fallback;
+        }
+        set({
+          loadingRagStrategies: false,
+          ...extractError(err),
+        });
+        return get().ragStrategies;
       }
     },
 
@@ -551,6 +620,7 @@ export const useProjectStore: UseBoundStore<StoreApi<ProjectStoreState>> =
 
     reset(): void {
       workspaceRequestSeq += 1;
+      ragStrategiesRequestSeq += 1;
       set(createInitialData());
     },
   }));

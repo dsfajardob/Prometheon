@@ -50,7 +50,6 @@ import type {
   FlowApiClient,
   HarnessConfigApiClient,
   LibraryApiClient,
-  ProjectEntry,
   ProjectWorkspaceTab,
   Spec002ApiClient,
   Spec003ApiClient,
@@ -82,7 +81,7 @@ import { AgentsTab, ProjectWorkspaceView } from '../workspace';
 
 export interface WorkspacePagesProps {
   readonly activePage: Exclude<AppPage, 'flows'>;
-  readonly activeProject: ProjectEntry | undefined;
+  readonly activeProject: Project | null | undefined;
   readonly savedFlows: readonly FlowSummary[];
   readonly apiClient?: FlowApiClient | undefined;
   readonly spec002Client: Spec002ApiClient;
