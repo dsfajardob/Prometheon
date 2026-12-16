@@ -119,6 +119,7 @@ export interface AgentsTabProps {
     | ((agentId: AgentId, detail: EntityVersionDetail) => void | Promise<void>)
     | undefined;
   readonly registry?: PluginRegistry | undefined;
+  readonly hideLibraryPanel?: boolean | undefined;
 }
 
 interface ActiveTrialState { readonly runId: RunId; readonly agent: AgentProfile; readonly initialStatus: RunStatus; readonly view: TrialRunView | null; readonly logs: readonly LogLineEntry[]; readonly errorMessage: string | null }
@@ -485,6 +486,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     onOpenHarness,
     harnessClient,
     workerClient, projectRootPath, trialsClient, spec002Client, spec003Client, versionsClient, libraryClient, onAgentRestored, registry,
+    hideLibraryPanel = false,
   } = props;
 
   const apiBaseUrl = resolveApiBaseUrl();
@@ -2198,7 +2200,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
             )}
             </div>
 
-            {enabledLibraryItems.length > 0 ? (
+            {!hideLibraryPanel && enabledLibraryItems.length > 0 ? (
               <CompactLibraryPanel
                 items={enabledLibraryItems}
                 pickedItemId={pickedLibraryItemId}
@@ -2211,7 +2213,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
             ) : null}
           </div>
 
-          {enabledLibraryItems.length === 0 ? (
+          {!hideLibraryPanel && enabledLibraryItems.length === 0 ? (
             <CompactLibraryPanel
               items={enabledLibraryItems}
               pickedItemId={pickedLibraryItemId}
