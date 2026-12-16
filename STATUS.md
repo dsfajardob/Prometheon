@@ -1,13 +1,14 @@
 # STATUS
 
-Updated 2026-12-15 23:00. Rules: `docs/plan/RULES.md`. Archive: `IMPLEMENTATION_PLAN.md` (frozen; reach it through `brief.py`, grep or line ranges). Keep this file under 5 KB.
+Updated 2026-12-15 22:00 (clock time; two earlier notes of this evening carried estimated times that ran ahead). Rules: `docs/plan/RULES.md`. Archive: `IMPLEMENTATION_PLAN.md` (frozen). Keep this file under 5 KB.
 
 ## Resume here
-Checkout: `epic/EPC-001-workers`. Two features are open; two runs are in flight.
-1. **TRIAL** (`feature/EPC-001-TRIAL`, tip `f051f45`): TRIAL-01 merged (pure output checks; I added `GitEvidence` to `OutputEvidence`). **TRIAL-02 is running on Carbon** (dispatched 22:20, `--timeout 2400`; notes `briefs/TRIAL-02.notes.txt`): when it returns, fast gate, one Opus pass (engine and storage; ask it to look at TRIAL-01's checks too), one fresh fix round at most, merge, record Carbon's cost here. Then TRIAL-03 (UI: test dialog and result drawer; two screens).
-2. **VERSIONS** (`feature/EPC-001-VERSIONS`): VERSIONS-02 merged. VERSIONS-03 was reviewed by Opus: Ship after must-fixes (no lock across check, write and revision; identical saves added versions; 817 formatted lines against 650). **Its one fresh fix round is running** (`briefs/VERSIONS-03.fix1.txt`): when it returns, fast gate (the size line must be at or under 650, else record why), a look at the lock and the cuts, merge. Then VERSIONS-06 (trash; decide there that a deleted definition's history moves into the trash with it), VERSIONS-04, 05, 07 (UI).
+**The session ended on `QUOTA_PAUSED` (exit 75) at 21:59:** today's weekly slice (my cap of 3 points; 25% at the start of the evening, 22% now) is used. Nothing was retried. Checkout: `epic/EPC-001-workers`.
+0. Next session: read `agy usage` first. Weekly resets 12-20 01:32Z; only what is above 15% is usable (7 points at 22%). Cap per day: usable points divided by the days left, rounded down (2 on 12-16 unless the meter says otherwise). **Carbon is expensive: one 40-minute Carbon run took about 1.5 to 2 points**, against at most 0.2 for a `neon:high` task. Before dispatching another Carbon row, try to split it into `neon:high` tasks.
+1. **TRIAL-02** (Carbon, worktree `.worktrees/TRIAL-02`, branch `task/TRIAL-02`): it was STILL RUNNING when the session ended (time limit 40 minutes, started 21:22). It had two commits (`6826948`, `834b512`) and uncommitted edits. First check `git -C .worktrees/TRIAL-02 status --short` and `tail -1` of `_runs.log` for TRIAL-02. If the tree is dirty, `cargo fmt --all`, stage and run `gate.sh .worktrees/TRIAL-02 --fast --task TRIAL-02`; commit what is there as it is. Then one Opus pass (engine and storage; ask it to look at TRIAL-01's `output_checks.rs` too), one fresh fix round at most (`neon:medium`, `--timeout 1500`), merge into `feature/EPC-001-TRIAL`. Then TRIAL-03 (UI).
+2. **VERSIONS-06** (trash; worktree `.worktrees/VERSIONS-06`): its first run ended early with an empty reply; I committed its work as `a0758cf` (wip: does NOT compile: duplicate test helpers `TINY_PNG` and `send_bytes`, three type mismatches). Its second and last run was refused by the quota guard and has NOT run: `dispatch.sh VERSIONS-06 --fresh --timeout 1500 --note "$(cat .worktrees/_orchestration/briefs/VERSIONS-06.notes.txt)" --note "$(cat .worktrees/_orchestration/briefs/VERSIONS-06.fix1.txt)"`. Then fast gate, one Opus pass (storage), merge into `feature/EPC-001-VERSIONS` (which holds VERSIONS-02 and 03). Then VERSIONS-04, 05, 07 (UI).
 3. Merging a task: `git -C .worktrees/<task> checkout feature/EPC-001-<NAME> && git -C .worktrees/<task> merge --no-ff task/<task>`, then remove the worktree and the task branch. Both features edit `export.rs` and `bindings.ts`: when the second one merges into the epic, regenerate the bindings.
-4. After these two features: LIBRARY (rework per §5.1: a list of sources only, content per workspace), OVERRIDES, PROGRAM, SCORE; then the epic's Opus audit against `product-decomposition/`.
+4. After these two features: LIBRARY (rework per §5.1), OVERRIDES, PROGRAM, SCORE; then the epic's Opus audit against `product-decomposition/`.
 
 ## Tracker
 - **E00 foundation: done** (39 tasks; `docs/plan/E00-VERIFICATION.md`). It awaits the user's merge to `main`.
@@ -26,8 +27,9 @@ Checkout: `epic/EPC-001-workers`. Two features are open; two runs are in flight.
 |---|---|---|
 | 12-15 15:49 | 24-25% / 73% | Session start; today's cap `AGY_MAX_DAILY_WEEKLY_BURN_PCT=4`; reset 12-20 01:32Z; the 15% floor leaves 9 points. |
 | 12-15 20:05 | 24% / 96% | After 7 `neon:high` tasks (144 k to 434 k tokens, one round each), 3 fix rounds (2 fresh at 108 k and 144 k, 1 resumed at 1.27 M), 8 `neon:low` runs: at most 1 point in all. |
+| 12-15 21:59 | 22% / 89% | Evening session, one hour: 25% at 21:01. Four `neon:high` runs (150 k to 355 k tokens), one fresh fix round (304 k, hit its 900 s limit after committing), and one Carbon run of 37 minutes: 3 points. `QUOTA_PAUSED` on the daily cap of 3. |
 
-- **Pilot result:** a task costs at most about 0.2 weekly points (E00 baseline 1.25): more than 80% cheaper. A resumed fix round cost 12 times a fresh one. Carbon is not measured yet (first: LIBRARY-05).
+- **Measured:** a `neon:high` task costs about 0.1 to 0.3 weekly points (E00 baseline 1.25); a resumed fix round cost 12 times a fresh one; one Carbon run cost about 1.5 to 2 points.
 - **Projection:** 527 tasks plus about 60 splits, cleanups and explorations and about 150 fix rounds, at 0.1 to 0.25 points: 60 to 150 points, one to two weekly windows. The Claude side (orchestration, 70 k to 90 k Opus tokens per review) is the tighter limit. **Decision: scale** in the order of plan §7.2, within the caps.
 
 ## Overrides used
