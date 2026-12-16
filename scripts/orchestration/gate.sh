@@ -262,7 +262,7 @@ elif [ "$mode" = "fast" ]; then
           run_ts=1
           broad_vitest=1
           ;;
-        packages/*)
+        packages/*|plugins/*|vitest.config.ts)
           run_ts=1
           ;;
         crates/flow-contracts/*)
