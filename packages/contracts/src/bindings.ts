@@ -323,6 +323,14 @@ export type ComposedSystemPrompt = {
 	rendered: string,
 };
 
+/**  The body of the 409 answer to a save against an older revision. */
+export type ConcurrencyConflictPayload = {
+	current_revision: number,
+	/**  One plain sentence saying what the other save changed. */
+	summary: string,
+	changes: VersionDiffEntry[],
+};
+
 /**  Whether an agent picks up its earlier conversation or starts clean each time it runs. */
 export type ContextMode = "resume" | "fresh";
 
@@ -506,6 +514,22 @@ export type EdgeKind = "Forward" | "LoopBack";
  *  definition file, and the harness class passes the id to its CLI.
  */
 export type EffortId = string;
+
+/**  One version with the definition as it was saved. */
+export type EntityVersionDetail = {
+	version: EntityVersionSummary,
+	definition: Value,
+};
+
+/**  One saved version in a definition's history, newest first in lists. */
+export type EntityVersionSummary = {
+	revision: number,
+	saved_at_utc_ms: number,
+	/**  One plain sentence saying what changed against the version before it. */
+	summary: string,
+	/**  The revision this one was restored from, when it was made by a restore. */
+	restored_from?: number | null,
+};
 
 /**
  *  Changes to the environment a subprocess inherits from the user. The values are run facts
@@ -1362,6 +1386,14 @@ export type QuotaStatus = "Healthy" | ({ Warning: {
 	reset_unix_ms?: number | null,
 } }) & { Warning?: never };
 
+/**  A definition that was deleted and can still be put back. */
+export type RecentlyDeletedItem = {
+	kind: VersionedEntityKind,
+	id: string,
+	name: string,
+	deleted_at_utc_ms: number,
+};
+
 /**  One labelled value of a command report (`Version` / `2.1.0`). */
 export type ReportFact = {
 	label: string,
@@ -2014,6 +2046,25 @@ export type ValidationError = ({ DuplicateNodeId: {
 } }) & { AgentNotChosen?: never; AgentNotRunnable?: never; DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; MissingNode?: never; MissingPort?: never; RawCommandNode?: never; UnguardedCycle?: never; UnknownAgent?: never };
 
 export type Value = null | boolean | number | string | Value[] | { [key in string]: Value };
+
+/**
+ *  One changed field between two versions. `before` or `after` is missing when the field was
+ *  added or removed.
+ */
+export type VersionDiffEntry = {
+	/**  A readable path of the field, for example `system_prompt` or `steps[2].name`. */
+	field: string,
+	before?: string | null,
+	after?: string | null,
+};
+
+export type VersionDiffResponse = {
+	from: number,
+	to: number,
+	entries: VersionDiffEntry[],
+};
+
+export type VersionedEntityKind = "agent" | "flow";
 
 /**  Every place Prometheon writes inside one workspace. Built only by [`WorkspacePaths::of`]. */
 export type WorkspacePaths = {
