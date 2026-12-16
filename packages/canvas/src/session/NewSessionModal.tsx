@@ -6,8 +6,10 @@ import {
 } from '@prometheon/contracts';
 import type {
   AgentProfile,
+  CommitAuthorMode,
   CreateSessionRequest,
   CreateSessionTurnInput,
+  DeliveryPolicy,
   FlowGraph,
   FlowId,
   OutputKind,
@@ -172,19 +174,28 @@ function NewSessionModalBody(
   useEffect(() => {
     agentsRef.current = agents;
   }, [agents]);
+  const projectsRef = useRef<readonly Project[]>(projects);
+  useEffect(() => {
+    projectsRef.current = projects;
+  }, [projects]);
   const userPickedTemplateRef = useRef<boolean>(false);
+  const userToggledYoloRef = useRef<boolean>(false);
 
-  const [projectId, setProjectId] = useState<string>(() => {
-    if (defaultProjectId !== undefined && defaultProjectId !== null) {
-      const matched = projects.find(
-        (p) => p.id === defaultProjectId && p.available !== false,
-      );
-      if (matched !== undefined) {
-        return matched.id;
-      }
-    }
-    return '';
-  });
+  const initialMatchedProject =
+    defaultProjectId !== undefined && defaultProjectId !== null
+      ? projects.find(
+          (p) => p.id === defaultProjectId && p.available !== false,
+        )
+      : undefined;
+
+  const [projectId, setProjectId] = useState<string>(
+    initialMatchedProject !== undefined ? initialMatchedProject.id : '',
+  );
+  const projectIdRef = useRef<string>(projectId);
+  useEffect(() => {
+    projectIdRef.current = projectId;
+  }, [projectId]);
+
   const [title, setTitle] = useState<string>('');
   const [brief, setBrief] = useState<string>('');
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>(
@@ -194,7 +205,8 @@ function NewSessionModalBody(
     firstTemplate !== undefined ? (firstTemplate.config.flow_id ?? null) : null,
   );
   const [yoloEnabled, setYoloEnabled] = useState<boolean>(
-    firstTemplate !== undefined ? firstTemplate.config.yolo_default : false,
+    initialMatchedProject?.settings?.yolo_defaults ??
+      (firstTemplate !== undefined ? firstTemplate.config.yolo_default : false),
   );
   const [turns, setTurns] = useState<readonly EditableTurnDraft[]>(() =>
     firstTemplate !== undefined
@@ -243,11 +255,17 @@ function NewSessionModalBody(
         setTemplatesLoadError(null);
         setRawTemplates(fetched);
         if (!userPickedTemplateRef.current) {
+          const activeProject = projectsRef.current.find(
+            (p) => p.id === projectIdRef.current && p.available !== false,
+          );
+          const projectYolo = activeProject?.settings?.yolo_defaults;
           const first = fetched[0];
           if (first !== undefined) {
             setSelectedTemplateId(first.template_id);
             setSelectedFlowId(first.config.flow_id ?? null);
-            setYoloEnabled(first.config.yolo_default);
+            if (!userToggledYoloRef.current) {
+              setYoloEnabled(projectYolo ?? first.config.yolo_default);
+            }
             setTurns(
               mapTemplateConfigToTurnDrafts(
                 first.config,
@@ -258,7 +276,9 @@ function NewSessionModalBody(
           } else {
             setSelectedTemplateId(CUSTOM_PRESET_ID);
             setSelectedFlowId(null);
-            setYoloEnabled(false);
+            if (!userToggledYoloRef.current) {
+              setYoloEnabled(projectYolo ?? false);
+            }
             setTurns([buildCustomBlankTurnDraft()]);
           }
         }
@@ -420,6 +440,15 @@ function NewSessionModalBody(
         agent_names: [...t.agentNames],
       }));
 
+    const resolvedDeliveryPolicy: DeliveryPolicy | null =
+      chosenProject.settings?.delivery_policy ??
+      selectedTemplateDoc?.config.delivery_policy ??
+      null;
+    const resolvedCommitAuthorMode: CommitAuthorMode | null =
+      chosenProject.settings?.commit_author_mode ??
+      selectedTemplateDoc?.config.commit_author_mode ??
+      null;
+
     const req: CreateSessionRequest = {
       project_id: chosenProject.id,
       flow_id: selectedFlowId,
@@ -428,6 +457,12 @@ function NewSessionModalBody(
       brief: brief.trim() || trimmedTitle,
       yolo_enabled: yoloEnabled,
       turns: turnInputs,
+      ...(resolvedDeliveryPolicy !== null
+        ? { delivery_policy: resolvedDeliveryPolicy }
+        : {}),
+      ...(resolvedCommitAuthorMode !== null
+        ? { commit_author_mode: resolvedCommitAuthorMode }
+        : {}),
     };
 
     setSubmitting(true);
@@ -499,7 +534,18 @@ function NewSessionModalBody(
                     data-testid="new-session-project"
                     value={projectId}
                     onChange={(e) => {
-                      setProjectId(e.target.value);
+                      const nextId = e.target.value;
+                      setProjectId(nextId);
+                      const matched = projects.find(
+                        (p) => p.id === nextId && p.available !== false,
+                      );
+                      if (
+                        !userToggledYoloRef.current &&
+                        matched?.settings?.yolo_defaults !== undefined &&
+                        matched.settings.yolo_defaults !== null
+                      ) {
+                        setYoloEnabled(matched.settings.yolo_defaults);
+                      }
                     }}
                     className={`${FIELD_CLASS} mt-1 w-full`}
                   >
@@ -883,6 +929,7 @@ function NewSessionModalBody(
                 ariaPressed={yoloEnabled}
                 title="YOLO: run turns without stopping for approval"
                 onClick={() => {
+                  userToggledYoloRef.current = true;
                   setYoloEnabled((prev) => !prev);
                 }}
                 className={
@@ -894,6 +941,24 @@ function NewSessionModalBody(
                 <Zap />
                 {yoloEnabled ? 'YOLO on' : 'YOLO off'}
               </Button>
+              {chosenProject?.settings?.delivery_policy != null ||
+              chosenProject?.settings?.commit_author_mode != null ? (
+                <span
+                  data-testid="new-session-project-defaults"
+                  className="text-[11px] text-muted-foreground"
+                >
+                  {[
+                    chosenProject.settings.delivery_policy != null
+                      ? `Delivery: ${chosenProject.settings.delivery_policy}`
+                      : null,
+                    chosenProject.settings.commit_author_mode != null
+                      ? `Author: ${chosenProject.settings.commit_author_mode}`
+                      : null,
+                  ]
+                    .filter((part): part is string => part !== null)
+                    .join(' · ')}
+                </span>
+              ) : null}
               {!hasChosenProject ? (
                 <p
                   data-testid="new-session-project-hint"

@@ -5,6 +5,7 @@ import type {
   AgentProfile,
   AgentRuntimeConfig,
   AgentUiMetadata,
+  CommitAuthorMode,
   ContextMode,
   CopySpecToProjectRequest,
   CopySpecToProjectResponse,
@@ -13,6 +14,7 @@ import type {
   CreateProjectSpecRequest,
   DataFieldDef,
   DataFieldType,
+  DeliveryPolicy,
   EffortId,
   FlowRoleSlot,
   FlowSlotEdge,
@@ -29,10 +31,12 @@ import type {
   ProjectFlowBinding,
   ProjectFlowView,
   ProjectId,
+  ProjectSettings,
   ProjectSpecDetail,
   ProjectSpecStatus,
   ProjectSpecSummary,
   ProjectSpecVersion,
+  RagStrategyInfo,
   RunProjectFlowRequest,
   RunStatus,
   SlotReadiness,
@@ -78,6 +82,7 @@ export interface Spec002ApiClient {
   getProject(id: ProjectId): Promise<Project>;
   updateProject(id: ProjectId, req: UpdateProjectRequest): Promise<Project>;
   deleteProject(id: ProjectId): Promise<void>;
+  listProjectRagStrategies(projectId: ProjectId): Promise<RagStrategyInfo[]>;
   listProjectSpecs(
     projectId: ProjectId,
     includeArchived?: boolean,
@@ -235,6 +240,92 @@ function parseLinkedFolder(value: unknown, field: string): LinkedFolder {
   };
 }
 
+export const DEFAULT_RAG_STRATEGIES: readonly RagStrategyInfo[] = [
+  { id: 'none', label: 'None', description: 'Explicit files and project instructions without retrieval indexing.', available: true, unavailable_reason: null },
+  { id: 'bm25', label: 'BM25 Keyword', description: 'Fast local lexical search across indexed workspace files.', available: true, unavailable_reason: null },
+  { id: 'semantic', label: 'Semantic Embeddings', description: 'Vector similarity retrieval over workspace chunks.', available: false, unavailable_reason: 'Local embedding index not configured.' },
+  { id: 'hybrid', label: 'Hybrid (BM25 + Semantic)', description: 'Combines lexical BM25 scoring with vector similarity.', available: false, unavailable_reason: 'Requires an available semantic embedding index.' },
+];
+
+function parseOpt<T>(value: unknown, parser: (v: unknown) => T): T | null {
+  return value === undefined || value === null ? null : parser(value);
+}
+
+function parseDeliveryPolicyField(value: unknown, field: string): DeliveryPolicy {
+  if (value === 'AfterEachRoundIntegration' || value === 'AfterFinalTurn' || value === 'Manual') return value;
+  throw new Error(`Invalid DeliveryPolicy for ${field}`);
+}
+
+function parseCommitAuthorModeField(value: unknown, field: string): CommitAuthorMode {
+  if (value === 'KeepAgentName' || value === 'UseGitConfig') return value;
+  throw new Error(`Invalid CommitAuthorMode for ${field}`);
+}
+
+export function parseProjectSettings(value: unknown, field: string): ProjectSettings {
+  const rec = expectRecord(value, field);
+  const out: ProjectSettings = {};
+  if (rec['rag_strategy'] !== undefined) out.rag_strategy = expectNullableString(rec['rag_strategy'], `${field}.rag_strategy`);
+  if (rec['git_name'] !== undefined) out.git_name = expectNullableString(rec['git_name'], `${field}.git_name`);
+  if (rec['git_email'] !== undefined) out.git_email = expectNullableString(rec['git_email'], `${field}.git_email`);
+  if (rec['yolo_defaults'] !== undefined) out.yolo_defaults = parseOpt(rec['yolo_defaults'], (v) => expectBoolean(v, `${field}.yolo_defaults`));
+  if (rec['delivery_policy'] !== undefined) out.delivery_policy = parseOpt(rec['delivery_policy'], (v) => parseDeliveryPolicyField(v, `${field}.delivery_policy`));
+  if (rec['commit_author_mode'] !== undefined) out.commit_author_mode = parseOpt(rec['commit_author_mode'], (v) => parseCommitAuthorModeField(v, `${field}.commit_author_mode`));
+  if (rec['card_commits'] !== undefined) out.card_commits = parseOpt(rec['card_commits'], (v) => expectBoolean(v, `${field}.card_commits`));
+  if (rec['tidy_up'] !== undefined) out.tidy_up = parseOpt(rec['tidy_up'], (v) => expectBoolean(v, `${field}.tidy_up`));
+  if (rec['clean_code_patterns'] !== undefined) out.clean_code_patterns = parseOpt(rec['clean_code_patterns'], (v) => expectStringArray(v, `${field}.clean_code_patterns`));
+  if (rec['note_limit'] !== undefined) out.note_limit = expectNullableNumber(rec['note_limit'], `${field}.note_limit`);
+  if (rec['documents_folder'] !== undefined) out.documents_folder = expectNullableString(rec['documents_folder'], `${field}.documents_folder`);
+  if (rec['env_names'] !== undefined) out.env_names = parseOpt(rec['env_names'], (v) => expectStringArray(v, `${field}.env_names`));
+  if (rec['disabled_node_ids'] !== undefined) out.disabled_node_ids = parseOpt(rec['disabled_node_ids'], (v) => expectStringArray(v, `${field}.disabled_node_ids`));
+  return out;
+}
+
+export function serializeProjectSettings(settings: ProjectSettings): ProjectSettings {
+  const out: ProjectSettings = {};
+  if (settings.rag_strategy !== undefined) out.rag_strategy = settings.rag_strategy;
+  if (settings.git_name !== undefined) out.git_name = settings.git_name;
+  if (settings.git_email !== undefined) out.git_email = settings.git_email;
+  if (settings.yolo_defaults !== undefined) out.yolo_defaults = settings.yolo_defaults;
+  if (settings.delivery_policy !== undefined) out.delivery_policy = settings.delivery_policy;
+  if (settings.commit_author_mode !== undefined) out.commit_author_mode = settings.commit_author_mode;
+  if (settings.card_commits !== undefined) out.card_commits = settings.card_commits;
+  if (settings.tidy_up !== undefined) out.tidy_up = settings.tidy_up;
+  if (settings.clean_code_patterns !== undefined) out.clean_code_patterns = settings.clean_code_patterns === null ? null : [...settings.clean_code_patterns];
+  if (settings.note_limit !== undefined) out.note_limit = settings.note_limit;
+  if (settings.documents_folder !== undefined) out.documents_folder = settings.documents_folder;
+  if (settings.env_names !== undefined) out.env_names = settings.env_names === null ? null : [...settings.env_names];
+  if (settings.disabled_node_ids !== undefined) out.disabled_node_ids = settings.disabled_node_ids === null ? null : [...settings.disabled_node_ids];
+  return out;
+}
+
+export function serializeUpdateProjectRequest(req: UpdateProjectRequest): UpdateProjectRequest {
+  const out: UpdateProjectRequest = {};
+  if (req.name !== undefined) out.name = req.name;
+  if (req.description !== undefined) out.description = req.description;
+  if (req.asset_output_subdir !== undefined) out.asset_output_subdir = req.asset_output_subdir;
+  if (req.core_instruction !== undefined) out.core_instruction = req.core_instruction;
+  if (req.linked_folders !== undefined) out.linked_folders = req.linked_folders;
+  if (req.settings !== undefined) out.settings = req.settings === null ? null : serializeProjectSettings(req.settings);
+  return out;
+}
+
+export function parseRagStrategyInfo(value: unknown, field: string): RagStrategyInfo {
+  const rec = expectRecord(value, field);
+  return {
+    id: expectString(rec['id'], `${field}.id`),
+    label: expectString(rec['label'], `${field}.label`),
+    description: expectString(rec['description'], `${field}.description`),
+    available: expectBoolean(rec['available'], `${field}.available`),
+    ...(rec['unavailable_reason'] !== undefined
+      ? { unavailable_reason: expectNullableString(rec['unavailable_reason'], `${field}.unavailable_reason`) }
+      : {}),
+  };
+}
+
+function isRagFallbackError(err: unknown): boolean {
+  return err instanceof Spec002ApiError ? err.status === 404 : err instanceof Error;
+}
+
 function parseProject(value: unknown, field: string): Project {
   const rec = expectRecord(value, field);
   return {
@@ -270,6 +361,14 @@ function parseProject(value: unknown, field: string): Project {
             rec['available'] === null
               ? null
               : expectBoolean(rec['available'], `${field}.available`),
+        }
+      : {}),
+    ...(rec['settings'] !== undefined
+      ? {
+          settings:
+            rec['settings'] === null
+              ? null
+              : parseProjectSettings(rec['settings'], `${field}.settings`),
         }
       : {}),
   };
@@ -821,7 +920,7 @@ export function createSpec002ApiClient(baseUrl: string): Spec002ApiClient {
         {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(req),
+          body: JSON.stringify(serializeUpdateProjectRequest(req)),
         },
         (raw) => parseProject(raw, 'Project'),
       );
@@ -832,6 +931,26 @@ export function createSpec002ApiClient(baseUrl: string): Spec002ApiClient {
         `${normalizedBase}/api/projects/${encodeURIComponent(id)}`,
         { method: 'DELETE' },
       );
+    },
+
+    async listProjectRagStrategies(
+      projectId: ProjectId,
+    ): Promise<RagStrategyInfo[]> {
+      try {
+        return await fetchJson(
+          `${normalizedBase}/api/projects/${encodeURIComponent(projectId)}/rag-strategies`,
+          { method: 'GET' },
+          (raw) =>
+            expectArray(raw, 'RagStrategyInfo[]').map((item, idx) =>
+              parseRagStrategyInfo(item, `RagStrategyInfo[${String(idx)}]`),
+            ),
+        );
+      } catch (err: unknown) {
+        if (isRagFallbackError(err)) {
+          return DEFAULT_RAG_STRATEGIES.map((strategy) => ({ ...strategy }));
+        }
+        throw err;
+      }
     },
 
     listProjectSpecs(
