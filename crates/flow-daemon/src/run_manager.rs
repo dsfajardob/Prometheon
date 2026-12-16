@@ -11,19 +11,20 @@ use std::{
 use async_trait::async_trait;
 use flow_contracts::{
     AgentId, AgentInvocation, AgentOverride, AgentProfile, AssetStore, CancelRunResponse,
-    ConversationMode, EventPayload, EventStore, FieldValidationError, FlowConfigFile, FlowGraph,
-    FlowId, FlowTemplateId, FlowValue, HarnessAdapter, HarnessDescriptor, HarnessId,
-    HarnessRegistry, LibraryItemKind, LibrarySourceKind, LibrarySourceRecord, LogStream,
-    McpServerSpec, NewEvent, NodeExecutionSnapshot, NodeId, NodeKind, NodeRunStatus,
-    OutputContract, OutputKind, OverrideLayer, Project, ProjectFlowBinding, ProjectSettingsFile,
-    QuotaStatus, RunDetailsResponse, RunEvent, RunEventSink, RunId, RunStatus, StartRunResponse,
-    StoredEvent, TokenUsage, TrialRunView, ValidationDiagnostic, ValidationError, WorkspacePaths,
+    ComposedPromptPart, ComposedSystemPrompt, ConversationMode, EventPayload, EventStore,
+    FieldValidationError, FlowConfigFile, FlowGraph, FlowId, FlowTemplateId, FlowValue,
+    HarnessAdapter, HarnessDescriptor, HarnessId, HarnessRegistry, LibraryItemKind,
+    LibrarySourceKind, LibrarySourceRecord, LogStream, McpServerSpec, NewEvent,
+    NodeExecutionSnapshot, NodeId, NodeKind, NodeRunStatus, OutputContract, OutputKind,
+    OverrideLayer, Project, ProjectFlowBinding, ProjectSettingsFile, PromptPartOrigin, QuotaStatus,
+    RunDetailsResponse, RunEvent, RunEventSink, RunId, RunStatus, StartRunResponse, StoredEvent,
+    TokenUsage, TrialRunView, ValidationDiagnostic, ValidationError, WorkspacePaths,
     WorktreeDriver, is_safe_relative_path,
 };
 use flow_engine::{
     CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, LibraryInjectionItem,
     ValidationContext, assemble_library_injection, bind_flow_config, bind_flow_graph,
-    compose_system_prompt,
+    compose_system_prompt_with_skills,
     executors::{NodeKindKey, is_visual_only_kind},
     library_scan::scan_library_tree,
     resolve_agent, trial_flow, validate_authored_flow, validate_flow, validate_flow_diagnostics,
@@ -288,6 +289,7 @@ struct RunProjection {
     total_tokens: TokenUsage,
     terminal_timestamp_ms: Option<u64>,
     current_iteration: BTreeMap<NodeId, u32>,
+    composed_prompts: BTreeMap<NodeId, ComposedSystemPrompt>,
     nodes: BTreeMap<(NodeId, u32), NodeExecutionSnapshot>,
 }
 
@@ -306,8 +308,16 @@ impl RunProjection {
             total_tokens: TokenUsage::default(),
             terminal_timestamp_ms: None,
             current_iteration,
+            composed_prompts: BTreeMap::new(),
             nodes,
         }
+    }
+
+    fn set_composed_prompts(&mut self, prompts: BTreeMap<NodeId, ComposedSystemPrompt>) {
+        for ((nid, _), snap) in &mut self.nodes {
+            snap.composed_prompt = prompts.get(nid).cloned();
+        }
+        self.composed_prompts = prompts;
     }
 
     fn entry_for_iteration_mut(
@@ -318,7 +328,11 @@ impl RunProjection {
         self.current_iteration.insert(node_id.clone(), iteration);
         self.nodes
             .entry((node_id.clone(), iteration))
-            .or_insert_with(|| default_node_snapshot(node_id, iteration))
+            .or_insert_with(|| {
+                let mut snap = default_node_snapshot(node_id, iteration);
+                snap.composed_prompt = self.composed_prompts.get(node_id).cloned();
+                snap
+            })
     }
 
     fn entry_current_mut(&mut self, node_id: &NodeId) -> &mut NodeExecutionSnapshot {
@@ -348,6 +362,9 @@ impl RunProjection {
         if snapshot.log_asset.is_some() {
             entry.log_asset = snapshot.log_asset.clone();
         }
+        if snapshot.composed_prompt.is_some() {
+            entry.composed_prompt = snapshot.composed_prompt.clone();
+        }
         entry.error = snapshot.error.clone();
         entry.clone()
     }
@@ -371,6 +388,10 @@ impl DaemonEventSink {
             publisher: Arc::new(EventPublisher::new(run_id, event_store, cancel)),
             deferred_succeeded: AtomicBool::new(false),
         }
+    }
+
+    async fn set_composed_prompts(&self, prompts: BTreeMap<NodeId, ComposedSystemPrompt>) {
+        self.projection.lock().await.set_composed_prompts(prompts);
     }
 
     fn take_deferred_succeeded(&self) -> bool {
@@ -1308,7 +1329,9 @@ impl RunManager {
         validate_flow(&flow).map_err(DaemonError::Validation)?;
 
         let run_id = RunId::new(uuid::Uuid::new_v4().to_string());
-        if !is_trial {
+        let composed_prompts = if is_trial {
+            BTreeMap::new()
+        } else {
             apply_workspace_library_injection(
                 &mut flow,
                 &workspace,
@@ -1319,8 +1342,8 @@ impl RunManager {
                 project_ctx.as_ref().map(|(proj, _)| proj),
                 self.harness_registry.as_ref(),
             )
-            .await;
-        }
+            .await
+        };
         let (store, run_guard) = self
             .workspaces
             .open_for_run(&workspace.workspace_root, run_id.clone())
@@ -1343,6 +1366,7 @@ impl RunManager {
             db.clone(),
             cancel.clone(),
         ));
+        sink.set_composed_prompts(composed_prompts.clone()).await;
 
         let coordinator = FlowCoordinator::with_custom_executors(
             CoordinatorConfig {
@@ -1397,6 +1421,8 @@ impl RunManager {
         }
 
         db.insert_run(&run_id, &flow, RunStatus::Queued, started_at_ms)
+            .await?;
+        db.set_run_composed_prompts(&run_id, &composed_prompts)
             .await?;
         let (exec_workspace, trial_exec) = match trial_meta {
             Some(meta) => {
@@ -1830,6 +1856,43 @@ fn load_source_items(
         .collect()
 }
 
+fn compose_agent_and_skills_without_project(
+    agent_system_prompt: &str,
+    agent_name: &str,
+    skills_and_rules: &[(&str, &str)],
+) -> Option<ComposedSystemPrompt> {
+    let mut parts = Vec::new();
+    let trimmed_agent = agent_system_prompt.trim();
+    if !trimmed_agent.is_empty() {
+        let source = (!agent_name.trim().is_empty()).then(|| agent_name.trim().to_owned());
+        parts.push(ComposedPromptPart {
+            origin: PromptPartOrigin::AgentSystem,
+            source,
+            content: trimmed_agent.to_owned(),
+        });
+    }
+    for &(label, body) in skills_and_rules {
+        let trimmed = body.trim();
+        if !trimmed.is_empty() {
+            let source = (!label.trim().is_empty()).then(|| label.trim().to_owned());
+            parts.push(ComposedPromptPart {
+                origin: PromptPartOrigin::SkillsAndRules,
+                source,
+                content: trimmed.to_owned(),
+            });
+        }
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    let rendered = parts
+        .iter()
+        .map(|p| p.content.as_str())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    Some(ComposedSystemPrompt { parts, rendered })
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn apply_workspace_library_injection(
     flow: &mut FlowGraph,
@@ -1840,7 +1903,7 @@ async fn apply_workspace_library_injection(
     node_overrides: &BTreeMap<NodeId, AgentOverride>,
     project: Option<&Project>,
     harness_registry: &dyn HarnessRegistry,
-) {
+) -> BTreeMap<NodeId, ComposedSystemPrompt> {
     let ps: ProjectSettingsFile = tokio::fs::read_to_string(&workspace.settings_file)
         .await
         .ok()
@@ -1857,40 +1920,44 @@ async fn apply_workspace_library_injection(
         )
     };
     let has_refs = flow.nodes.iter().any(|n| matches!(&n.kind, NodeKind::Harness { agent_id: Some(aid), .. } if agents.get(aid).is_some_and(|p| !res_agent(p, &n.id).tools.library_item_ids.is_empty())));
-    if !has_refs && ps.enabled_plugins.is_empty() {
-        return;
+    if !has_refs && ps.enabled_plugins.is_empty() && project.is_none() {
+        return BTreeMap::new();
     }
 
-    let store = LibraryConfigStore::new(data_dir.unwrap_or_else(|| Path::new("")));
-    let cfg = data_dir
-        .map(|_| store.load().unwrap_or_default())
-        .unwrap_or_default();
-    let mut catalog: Vec<_> = store
-        .discover_builtin_plugin_sources()
-        .into_iter()
-        .flat_map(|(s, d)| load_source_items(&s, &d, &ps, &cfg.plugin_settings))
-        .collect();
-    for src in &cfg.sources {
-        let dir = match src.kind {
-            LibrarySourceKind::LocalFolder | LibrarySourceKind::BuiltinPlugin => {
-                Some(PathBuf::from(&src.location)).filter(|p| p.is_dir())
+    let mut catalog = Vec::new();
+    if has_refs || !ps.enabled_plugins.is_empty() {
+        let store = LibraryConfigStore::new(data_dir.unwrap_or_else(|| Path::new("")));
+        let cfg = data_dir
+            .map(|_| store.load().unwrap_or_default())
+            .unwrap_or_default();
+        catalog.extend(
+            store
+                .discover_builtin_plugin_sources()
+                .into_iter()
+                .flat_map(|(s, d)| load_source_items(&s, &d, &ps, &cfg.plugin_settings)),
+        );
+        for src in &cfg.sources {
+            let dir = match src.kind {
+                LibrarySourceKind::LocalFolder | LibrarySourceKind::BuiltinPlugin => {
+                    Some(PathBuf::from(&src.location)).filter(|p| p.is_dir())
+                }
+                LibrarySourceKind::GitHub => {
+                    workspace.library_source_dir(&src.id).filter(|p| p.is_dir())
+                }
+                LibrarySourceKind::LocalMcp => None,
+            };
+            if let Some(d) = dir {
+                catalog.extend(load_source_items(src, &d, &ps, &cfg.plugin_settings));
             }
-            LibrarySourceKind::GitHub => {
-                workspace.library_source_dir(&src.id).filter(|p| p.is_dir())
-            }
-            LibrarySourceKind::LocalMcp => None,
-        };
-        if let Some(d) = dir {
-            catalog.extend(load_source_items(src, &d, &ps, &cfg.plugin_settings));
         }
+        catalog.extend(
+            cfg.local_mcp_servers
+                .iter()
+                .map(LibraryInjectionItem::from_local_mcp),
+        );
     }
-    catalog.extend(
-        cfg.local_mcp_servers
-            .iter()
-            .map(LibraryInjectionItem::from_local_mcp),
-    );
 
-    let psys = project.map(|proj| {
+    let run_project = project.map(|proj| {
         let mut rp = proj.clone();
         let ph = PathBuf::from("{{project.root_path}}");
         rp.linked_folders
@@ -1898,10 +1965,10 @@ async fn apply_workspace_library_injection(
             .filter(|f| f.path == proj.root_path)
             .for_each(|f| f.path.clone_from(&ph));
         rp.root_path = ph;
-        compose_system_prompt("", &rp).rendered
+        rp
     });
-    let t_psys = psys.as_deref().map(str::trim).filter(|s| !s.is_empty());
 
+    let mut composed_prompts_out = BTreeMap::new();
     for node in &mut flow.nodes {
         let NodeKind::Harness {
             agent_id: Some(aid),
@@ -1937,31 +2004,80 @@ async fn apply_workspace_library_injection(
             })
             .cloned()
             .collect();
-        if attached.is_empty() {
+
+        let skills_and_rules: Vec<(&str, &str)> = attached
+            .iter()
+            .filter(|e| e.item.enabled)
+            .filter_map(|e| match e.item.kind {
+                LibraryItemKind::Skill
+                | LibraryItemKind::Rule
+                | LibraryItemKind::Command
+                | LibraryItemKind::Plugin => e
+                    .resolved_content
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|body| (e.item.name.as_str(), body)),
+                LibraryItemKind::McpServer
+                | LibraryItemKind::AgentTemplate
+                | LibraryItemKind::CustomAgent => None,
+            })
+            .collect();
+
+        let composed_for_node = match project {
+            Some(proj) => Some(compose_system_prompt_with_skills(
+                &resolved.system_prompt,
+                Some(&resolved.name),
+                proj,
+                &skills_and_rules,
+            )),
+            None => compose_agent_and_skills_without_project(
+                &resolved.system_prompt,
+                &resolved.name,
+                &skills_and_rules,
+            ),
+        };
+        if let Some(composed) = composed_for_node {
+            composed_prompts_out.insert(node.id.clone(), composed);
+        }
+
+        if attached.is_empty() && run_project.is_none() {
             continue;
         }
 
+        let caps = harness.harness_capabilities();
         let asm = assemble_library_injection(
             &resolved.tools,
             &attached,
-            &harness.harness_capabilities(),
+            &caps,
             workspace,
             run_id,
             &node.id,
             false,
         );
-        let mut sys = match (resolved.system_prompt.trim(), t_psys) {
-            ("", Some(e)) => e.into(),
-            (s, Some(e)) => format!("{s}\n\n{e}"),
-            ("", None) => String::new(),
-            (_, None) => resolved.system_prompt.clone(),
-        };
-        if !asm.system_prompt_append.is_empty() {
-            if !sys.is_empty() {
-                sys.push_str("\n\n");
+        let sys = if let Some(ref rp) = run_project {
+            let exec_skills: &[(&str, &str)] = if caps.system_prompt {
+                &skills_and_rules
+            } else {
+                &[]
+            };
+            compose_system_prompt_with_skills(
+                &resolved.system_prompt,
+                Some(&resolved.name),
+                rp,
+                exec_skills,
+            )
+            .rendered
+        } else {
+            let mut s = resolved.system_prompt.clone();
+            if !asm.system_prompt_append.is_empty() {
+                if !s.trim().is_empty() {
+                    s.push_str("\n\n");
+                }
+                s.push_str(&asm.system_prompt_append);
             }
-            sys.push_str(&asm.system_prompt_append);
-        }
+            s
+        };
         let cmd = harness.build_invocation(&AgentInvocation {
             model: resolved.model.clone(),
             effort: resolved.effort.clone(),
@@ -1978,13 +2094,12 @@ async fn apply_workspace_library_injection(
         });
         *args_template = cmd.args;
         *stdin = cmd.stdin;
-        let mut menv = env.take().unwrap_or_default();
-        menv.remove
-            .extend(cmd.env.remove.into_iter().chain(asm.env.remove));
-        menv.set.extend(cmd.env.set.into_iter().chain(asm.env.set));
+        let mut menv = cmd.env;
+        menv.remove.extend(asm.env.remove);
+        menv.set.extend(asm.env.set);
         *env = (!menv.set.is_empty() || !menv.remove.is_empty()).then_some(menv);
-        let mut msf = scratch_files.take().unwrap_or_default();
-        msf.extend(cmd.scratch_files.into_iter().chain(asm.scratch_files));
+        let mut msf = cmd.scratch_files;
+        msf.extend(asm.scratch_files);
         *scratch_files = (!msf.is_empty()).then_some(msf);
         if !asm.task_prompt_prepend.is_empty() {
             *prompt_template = if prompt_template.trim().is_empty() {
@@ -1994,6 +2109,7 @@ async fn apply_workspace_library_injection(
             };
         }
     }
+    composed_prompts_out
 }
 
 #[cfg(test)]

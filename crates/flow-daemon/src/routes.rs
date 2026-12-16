@@ -829,7 +829,39 @@ async fn start_flow_run(
         return Err(DaemonError::NotFound(format!("flow '{flow_id}' not found")));
     };
 
-    let workspace_root = body.and_then(|Json(req)| req.workspace_root);
+    let (req_ws, req_pid) = match body {
+        Some(Json(req)) => (req.workspace_root, req.project_id),
+        None => (None, None),
+    };
+    let workspace_root = match (req_ws, req_pid) {
+        (ws_opt, Some(pid)) => {
+            let Some(entry) = state
+                .db
+                .get_workspace(&pid)
+                .await
+                .map_err(|err| DaemonError::Database(err.to_string()))?
+            else {
+                return Err(DaemonError::NotFound(format!("project '{pid}' not found")));
+            };
+            if let Some(ws) = ws_opt {
+                let ws_canon = tokio::fs::canonicalize(&ws)
+                    .await
+                    .unwrap_or_else(|_| ws.clone());
+                let entry_canon = tokio::fs::canonicalize(&entry.root_path)
+                    .await
+                    .unwrap_or_else(|_| entry.root_path.clone());
+                if ws_canon != entry_canon {
+                    return Err(DaemonError::Unprocessable(format!(
+                        "workspace_root '{}' does not match project '{pid}' root '{}'",
+                        ws.display(),
+                        entry.root_path.display()
+                    )));
+                }
+            }
+            Some(entry.root_path)
+        }
+        (ws_opt, None) => ws_opt,
+    };
     match state
         .run_manager
         .start_run(RunLaunch::Graph {
