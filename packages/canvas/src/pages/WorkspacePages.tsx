@@ -50,7 +50,6 @@ import type {
   FlowApiClient,
   HarnessConfigApiClient,
   LibraryApiClient,
-  ProjectEntry,
   ProjectWorkspaceTab,
   Spec002ApiClient,
   Spec003ApiClient,
@@ -82,7 +81,7 @@ import { AgentsTab, ProjectWorkspaceView } from '../workspace';
 
 export interface WorkspacePagesProps {
   readonly activePage: Exclude<AppPage, 'flows'>;
-  readonly activeProject: ProjectEntry | undefined;
+  readonly activeProject: Project | null | undefined;
   readonly savedFlows: readonly FlowSummary[];
   readonly apiClient?: FlowApiClient | undefined;
   readonly spec002Client: Spec002ApiClient;
@@ -256,6 +255,13 @@ function HomePage(props: {
   const handleDeleteAgent = (id: AgentId): Promise<boolean> =>
     useAgentRosterStore.getState().deleteAgent(spec002Client, id);
 
+  const handleOpenSession = (
+    sessionId: SessionId,
+    tab?: SessionViewTab,
+  ): void => {
+    useNavigationStore.getState().openSession(sessionId, tab);
+  };
+
   if (activeBackendProject !== null) {
     const projectId = activeBackendProject.id;
 
@@ -328,7 +334,7 @@ function HomePage(props: {
       }
     };
 
-    const handleUpdateFolders = async (
+    const handleUpdateProject = async (
       req: UpdateProjectRequest,
     ): Promise<Project | null> => {
       setSavingProject(true);
@@ -383,23 +389,21 @@ function HomePage(props: {
           onUpdateSpec={handleUpdateSpec}
           onCopySpecToProject={handleCopySpecToProject}
           onSaveInstruction={handleSaveInstruction}
-          onUpdateFolders={handleUpdateFolders}
+          onUpdateFolders={handleUpdateProject}
+          onUpdateProject={handleUpdateProject}
+          sessions={sessions}
+          onOpenSession={handleOpenSession}
+          onOpenNewSessionModal={onOpenNewSessionModal}
           onBrowseDirectory={onBrowseDirectory}
           onCheckDirectory={onCheckDirectory}
           onCreateDirectory={onCreateDirectory}
           apiClient={apiClient}
+          spec003Client={spec003Client}
           harnessClient={harnessClient}
         />
       </div>
     );
   }
-
-  const handleOpenSession = (
-    sessionId: SessionId,
-    tab?: SessionViewTab,
-  ): void => {
-    useNavigationStore.getState().openSession(sessionId, tab);
-  };
 
   const handleResolveAttention = (
     itemId: string,

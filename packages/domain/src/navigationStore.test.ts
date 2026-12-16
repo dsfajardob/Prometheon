@@ -1,12 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   APP_PAGES,
-  parseStoredProjects,
-  PROJECTS_STORAGE_KEY,
-  selectActiveProject,
   useNavigationStore,
 } from './navigationStore';
-import type { AppPage, ProjectEntry } from './navigationStore';
+import type { AppPage } from './navigationStore';
 
 describe('useNavigationStore', () => {
   beforeEach(() => {
@@ -18,7 +15,7 @@ describe('useNavigationStore', () => {
     window.localStorage.clear();
   });
 
-  it('starts on the home page with no seeded project at 1440x900 baseline', () => {
+  it('starts on the home page with clean navigation state at 1440x900 baseline and no legacy project fields', () => {
     expect(window.innerWidth).toBe(1440);
     expect(window.innerHeight).toBe(900);
 
@@ -26,10 +23,15 @@ describe('useNavigationStore', () => {
     expect(state.activePage).toBe('home');
     expect(state.activeSessionId).toBeNull();
     expect(state.activeSessionTab).toBe('summary');
+    expect(state.activeHarnessId).toBeNull();
     expect(state.sidebarCollapsed).toBe(false);
-    expect(state.activeProjectId).toBeNull();
-    expect(state.projects).toEqual([]);
-    expect(selectActiveProject(state)).toBeUndefined();
+    expect(state.beforeLeaveGuard).toBeNull();
+    expect('projects' in state).toBe(false);
+    expect('activeProjectId' in state).toBe(false);
+    expect('addProject' in state).toBe(false);
+    expect('removeProject' in state).toBe(false);
+    expect('selectProject' in state).toBe(false);
+    expect(window.localStorage.getItem('prometheon.projects.v1')).toBeNull();
   });
 
   it('switches across all 7 AppPages and toggles sidebar state', () => {
@@ -108,148 +110,23 @@ describe('useNavigationStore', () => {
     expect(useNavigationStore.getState().activeHarnessId).toBeNull();
   });
 
-  it('adds, selects, and removes projects with localStorage persistence', () => {
-    const added = useNavigationStore.getState().addProject({
-      name: '  Prometheon Core  ',
-      repoPath: '  /Users/dev/prometheon  ',
-      description: '  Main Rust + TS monorepo  ',
+  it('respects beforeLeaveGuard on page, session, and harness transitions', () => {
+    let blockedCount = 0;
+    useNavigationStore.getState().setBeforeLeaveGuard(() => {
+      blockedCount += 1;
+      return false;
     });
 
-    expect(added.name).toBe('Prometheon Core');
-    expect(added.repoPath).toBe('/Users/dev/prometheon');
-    expect(added.description).toBe('Main Rust + TS monorepo');
-    expect(useNavigationStore.getState().activeProjectId).toBe(added.id);
-    expect(selectActiveProject(useNavigationStore.getState())).toEqual(added);
+    useNavigationStore.getState().setActivePage('flows');
+    expect(useNavigationStore.getState().activePage).toBe('home');
+    expect(blockedCount).toBe(1);
 
-    // Persisted cleanly in localStorage
-    const rawStored = window.localStorage.getItem(PROJECTS_STORAGE_KEY);
-    expect(rawStored).not.toBeNull();
-    const reparsed = parseStoredProjects(rawStored);
-    expect(reparsed.length).toBe(1);
-    expect(reparsed[0]?.id).toBe(added.id);
+    useNavigationStore.getState().openHarness('Codex');
+    expect(useNavigationStore.getState().activePage).toBe('home');
+    expect(blockedCount).toBe(2);
 
-    // Duplicate name produces a distinct ID
-    const second = useNavigationStore.getState().addProject({
-      name: 'Prometheon Core',
-      repoPath: '/Users/dev/prometheon-worktree',
-    });
-    expect(second.id).not.toBe(added.id);
-    expect(second.description).toBe('');
-    expect(useNavigationStore.getState().activeProjectId).toBe(second.id);
-
-    // Selecting existing project works; unknown ID is ignored
-    useNavigationStore.getState().selectProject(added.id);
-    expect(useNavigationStore.getState().activeProjectId).toBe(added.id);
-    useNavigationStore.getState().selectProject('nonexistent-project-id');
-    expect(useNavigationStore.getState().activeProjectId).toBe(added.id);
-
-    // Removing the currently active project falls back to the next remaining project, then null
-    useNavigationStore.getState().removeProject(added.id);
-    expect(useNavigationStore.getState().activeProjectId).toBe(second.id);
-    expect(
-      useNavigationStore
-        .getState()
-        .projects.some((project) => project.id === added.id),
-    ).toBe(false);
-
-    useNavigationStore.getState().removeProject(second.id);
-    expect(useNavigationStore.getState().projects).toEqual([]);
-    expect(useNavigationStore.getState().activeProjectId).toBeNull();
-
-    // Rejects blank name or repoPath
-    expect(() =>
-      useNavigationStore.getState().addProject({
-        name: '   ',
-        repoPath: '/tmp/repo',
-      }),
-    ).toThrow();
-    expect(() =>
-      useNavigationStore.getState().addProject({
-        name: 'Valid Name',
-        repoPath: '   ',
-      }),
-    ).toThrow();
-  });
-
-  it('recovers cleanly from malformed or invalid localStorage payloads and hydrates persisted projects', async () => {
-    // Pure parser recovery tests (including stripping legacy "." default entries)
-    expect(parseStoredProjects(null)).toEqual([]);
-    expect(parseStoredProjects('{not-valid-json')).toEqual([]);
-    expect(parseStoredProjects('{"wrong":"shape"}')).toEqual([]);
-    expect(parseStoredProjects('[]')).toEqual([]);
-    expect(
-      parseStoredProjects(JSON.stringify([{ id: '', name: 123 }])),
-    ).toEqual([]);
-    expect(
-      parseStoredProjects(
-        JSON.stringify([
-          {
-            id: 'project-local-workspace',
-            name: 'Current Workspace',
-            repoPath: '.',
-            description: 'Local host Git repository',
-            isDefault: true,
-            createdAtMs: 0,
-          },
-          {
-            id: 'project-dot',
-            name: 'Dot Repo',
-            repoPath: '.',
-            description: '',
-            createdAtMs: 1,
-          },
-        ]),
-      ),
-    ).toEqual([]);
-
-    // Fresh store module reload with malformed JSON recovers without throwing
-    window.localStorage.setItem(PROJECTS_STORAGE_KEY, '{corrupt json!!!');
-    vi.resetModules();
-    const recoveredModule = await import('./navigationStore');
-    expect(recoveredModule.useNavigationStore.getState().projects).toEqual([]);
-    expect(
-      recoveredModule.useNavigationStore.getState().activeProjectId,
-    ).toBeNull();
-
-    // Fresh store module reload with persisted custom projects hydrates cleanly
-    const persistedProjects: readonly ProjectEntry[] = [
-      {
-        id: 'project-alpha',
-        name: 'Alpha Repo',
-        repoPath: '/Users/dev/alpha',
-        description: 'Hydrated project',
-        createdAtMs: 1_700_000_000_000,
-      },
-      {
-        id: 'project-beta',
-        name: 'Beta Repo',
-        repoPath: '/Users/dev/beta',
-        description: '',
-        createdAtMs: 1_700_000_000_100,
-      },
-    ];
-    window.localStorage.setItem(
-      PROJECTS_STORAGE_KEY,
-      JSON.stringify([
-        ...persistedProjects,
-        { id: 'bad-entry', name: null },
-      ]),
-    );
-    vi.resetModules();
-    const hydratedModule = await import('./navigationStore');
-    const hydratedState = hydratedModule.useNavigationStore.getState();
-    expect(hydratedState.projects).toEqual(persistedProjects);
-    expect(hydratedState.activeProjectId).toBe('project-alpha');
-    expect(hydratedModule.selectActiveProject(hydratedState)).toEqual(
-      persistedProjects[0],
-    );
-
-    // resetNavigation clears localStorage and restores empty projects list
-    hydratedState.resetNavigation();
-    expect(window.localStorage.getItem(PROJECTS_STORAGE_KEY)).toBeNull();
-    expect(hydratedModule.useNavigationStore.getState().projects).toEqual([]);
-    expect(
-      hydratedModule.useNavigationStore.getState().activeProjectId,
-    ).toBeNull();
+    useNavigationStore.getState().setBeforeLeaveGuard(null);
+    useNavigationStore.getState().setActivePage('flows');
+    expect(useNavigationStore.getState().activePage).toBe('flows');
   });
 });
