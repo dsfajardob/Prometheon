@@ -13,8 +13,8 @@ use std::{
 use flow_contracts::{
     AgentId, AgentProfile, AgentRuntimeConfig, AgentUiMetadata, AgentUsageReference,
     FlowTemplateId, FolderAccessMode, InvocationBudgets, LinkedFolder, OutputContract,
-    ProjectFlowBinding, ProjectId, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary,
-    ProjectSpecVersion, SpecId, generate_spec_version_id, now_utc_ms,
+    ProjectFlowBinding, ProjectId, ProjectSettings, ProjectSpecDetail, ProjectSpecStatus,
+    ProjectSpecSummary, ProjectSpecVersion, SpecId, generate_spec_version_id, now_utc_ms,
 };
 use sqlx::{Row, SqlitePool, sqlite::SqliteRow};
 use thiserror::Error;
@@ -54,6 +54,7 @@ pub struct WorkspaceProjectRecord {
     pub asset_output_subdir: String,
     pub core_instruction: String,
     pub linked_folders: Vec<LinkedFolder>,
+    pub settings: Option<ProjectSettings>,
     pub updated_at_utc_ms: i64,
 }
 
@@ -723,7 +724,8 @@ impl WorkspaceDb {
         &self,
     ) -> Result<Option<WorkspaceProjectRecord>, ProjectsDbError> {
         let row = sqlx::query(
-            "SELECT description, asset_output_subdir, core_instruction, updated_at_utc_ms
+            "SELECT description, asset_output_subdir, core_instruction,
+                    rag_strategy, git_name, git_email, settings_json, updated_at_utc_ms
              FROM workspace_project
              WHERE singleton = 1",
         )
@@ -747,11 +749,41 @@ impl WorkspaceDb {
             .map(row_to_linked_folder)
             .collect::<Result<Vec<_>, _>>()?;
 
+        let rag_strategy: Option<String> = row.try_get("rag_strategy")?;
+        let git_name: Option<String> = row.try_get("git_name")?;
+        let git_email: Option<String> = row.try_get("git_email")?;
+        let settings_json: Option<String> = row.try_get("settings_json")?;
+        let settings = match settings_json {
+            Some(raw) => {
+                let mut parsed: ProjectSettings = serde_json::from_str(&raw)?;
+                if parsed.rag_strategy.is_none() {
+                    parsed.rag_strategy = rag_strategy;
+                }
+                if parsed.git_name.is_none() {
+                    parsed.git_name = git_name;
+                }
+                if parsed.git_email.is_none() {
+                    parsed.git_email = git_email;
+                }
+                Some(parsed)
+            }
+            None if rag_strategy.is_some() || git_name.is_some() || git_email.is_some() => {
+                Some(ProjectSettings {
+                    rag_strategy,
+                    git_name,
+                    git_email,
+                    ..ProjectSettings::default()
+                })
+            }
+            None => None,
+        };
+
         Ok(Some(WorkspaceProjectRecord {
             description: row.try_get("description")?,
             asset_output_subdir: row.try_get("asset_output_subdir")?,
             core_instruction: row.try_get("core_instruction")?,
             linked_folders,
+            settings,
             updated_at_utc_ms: row.try_get("updated_at_utc_ms")?,
         }))
     }
@@ -761,21 +793,45 @@ impl WorkspaceDb {
         &self,
         record: &WorkspaceProjectRecord,
     ) -> Result<(), ProjectsDbError> {
+        let rag_strategy = record
+            .settings
+            .as_ref()
+            .and_then(|s| s.rag_strategy.as_deref());
+        let git_name = record.settings.as_ref().and_then(|s| s.git_name.as_deref());
+        let git_email = record
+            .settings
+            .as_ref()
+            .and_then(|s| s.git_email.as_deref());
+        let settings_json = record
+            .settings
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
+
         let mut tx = self.pool().begin().await?;
 
         sqlx::query(
             "INSERT INTO workspace_project (
-                singleton, description, asset_output_subdir, core_instruction, updated_at_utc_ms
-             ) VALUES (1, ?1, ?2, ?3, ?4)
+                singleton, description, asset_output_subdir, core_instruction,
+                rag_strategy, git_name, git_email, settings_json, updated_at_utc_ms
+             ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT(singleton) DO UPDATE SET
                 description = excluded.description,
                 asset_output_subdir = excluded.asset_output_subdir,
                 core_instruction = excluded.core_instruction,
+                rag_strategy = excluded.rag_strategy,
+                git_name = excluded.git_name,
+                git_email = excluded.git_email,
+                settings_json = excluded.settings_json,
                 updated_at_utc_ms = excluded.updated_at_utc_ms",
         )
         .bind(&record.description)
         .bind(&record.asset_output_subdir)
         .bind(&record.core_instruction)
+        .bind(rag_strategy)
+        .bind(git_name)
+        .bind(git_email)
+        .bind(settings_json.as_deref())
         .bind(record.updated_at_utc_ms)
         .execute(&mut *tx)
         .await?;
@@ -1265,6 +1321,15 @@ mod tests {
                 git_branch: Some("main".to_owned()),
                 description: String::new(),
             }],
+            settings: Some(ProjectSettings {
+                rag_strategy: Some("fts".to_owned()),
+                git_name: Some("Ada Lovelace".to_owned()),
+                git_email: Some("ada@prometheon.local".to_owned()),
+                note_limit: Some(500),
+                documents_folder: Some("docs/notes".to_owned()),
+                env_names: Some(vec!["RUST_LOG".to_owned()]),
+                ..ProjectSettings::default()
+            }),
             updated_at_utc_ms: 1_500,
         };
         ws_db.upsert_workspace_project(&record).await?;

@@ -19,14 +19,17 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    AgentProfile, AgentRuntimeConfig, ApiErrorEnvelope, CopySpecToProjectRequest,
-    CopySpecToProjectResponse, CreateAgentProfileRequest, CreateProjectRequest,
-    CreateProjectSpecRequest, DEFAULT_CORE_INSTRUCTION, EffortId, FlowTemplate, FolderAccessMode,
-    HarnessId, HarnessOverview, InvocationBudgets, LinkedFolderInput, NodeRunStatus,
-    OutputContract, OutputKind, Project, ProjectFlowView, ProjectId, ProjectSpecDetail,
-    ProjectSpecStatus, ProjectSpecSummary, RunDetailsResponse, RunProjectFlowRequest, RunStatus,
-    StartRunResponse, ToolPermissions, UpdateAgentProfileRequest, UpdateFlowBindingRequest,
-    UpdateProjectRequest, UpdateProjectSpecRequest,
+    AgentOverride, AgentProfile, AgentRuntimeConfig, ApiErrorEnvelope, CommitAuthorMode,
+    CopySpecToProjectRequest, CopySpecToProjectResponse, CreateAgentProfileRequest,
+    CreateProjectRequest, CreateProjectSpecRequest, CreateSessionRequest, DEFAULT_CORE_INSTRUCTION,
+    DeliveryPolicy, DisabledNodeRef, EffortId, FlowEdge, FlowGraph, FlowId, FlowNode, FlowTemplate,
+    FolderAccessMode, HarnessId, HarnessOverview, InvocationBudgets, LinkedFolderInput, NodeId,
+    NodeKind, NodePosition, NodeRunStatus, OutputContract, OutputKind, Project,
+    ProjectAgentOverride, ProjectFlowView, ProjectId, ProjectSettings, ProjectSettingsFile,
+    ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary, RunDetailsResponse,
+    RunProjectFlowRequest, RunStatus, Session, StartRunResponse, ToolPermissions,
+    UpdateAgentProfileRequest, UpdateFlowBindingRequest, UpdateProjectRequest,
+    UpdateProjectSpecRequest, WorkspacePaths, default_ports_for_kind, ports,
 };
 use flow_daemon::{DaemonConfig, RunningDaemon, start_daemon_with_detector};
 use flow_harnesses::HostCliProviderDetector;
@@ -2718,6 +2721,411 @@ async fn direct_run_in_project_workspace_applies_project_agent_slots_and_project
             .any(|f| f.field == "root_path" && f.code == "invalid_directory"),
         "expected invalid_directory on root_path, got: {rel_err:?}"
     );
+
+    daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn epc003_project_settings_sync_folderless_sessions_and_clean_delete() -> TestResult {
+    let tmp = TempDir::new()?;
+    let data_dir = tmp.path().join("flow-data");
+    let bin_dir = tmp.path().join("fake-bin");
+    let ws_dir = tmp.path().join("settings-ws");
+    tokio::fs::create_dir_all(&bin_dir).await?;
+    tokio::fs::create_dir_all(&ws_dir).await?;
+    tokio::fs::write(ws_dir.join("user-notes.md"), "# Keep me\n").await?;
+
+    let daemon = start_spec002_daemon(&data_dir, &bin_dir).await?;
+
+    let (proj_st, project): (StatusCode, Project) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/projects",
+        Some(serde_json::to_value(CreateProjectRequest {
+            name: "Settings Workspace".to_owned(),
+            description: "EPC-003 verification".to_owned(),
+            root_path: ws_dir.clone(),
+            asset_output_subdir: None,
+        })?),
+    )
+    .await?;
+    assert_eq!(proj_st, StatusCode::CREATED);
+    assert_eq!(project.settings, None);
+
+    // Epic ruling: no retrieval-strategy endpoint.
+    let (rag_st, _) = send_raw(
+        &daemon,
+        Method::GET,
+        &format!("/api/projects/{}/rag-strategies", project.id),
+        None,
+    )
+    .await?;
+    assert_eq!(rag_st, StatusCode::NOT_FOUND);
+
+    // 1. 422 validation & secret rejection on PATCH /api/projects/{id}.
+    let invalid_cases = [
+        (
+            "traversal documents_folder",
+            ProjectSettings {
+                documents_folder: Some("../escape".to_owned()),
+                ..ProjectSettings::default()
+            },
+            "documents_folder",
+            "invalid_relative_path",
+        ),
+        (
+            "zero note_limit",
+            ProjectSettings {
+                note_limit: Some(0),
+                ..ProjectSettings::default()
+            },
+            "note_limit",
+            "invalid_note_limit",
+        ),
+        (
+            "KEY=VALUE in env_names",
+            ProjectSettings {
+                env_names: Some(vec![
+                    "OPENAI_API_KEY=sk-proj-12345678901234567890".to_owned(),
+                ]),
+                ..ProjectSettings::default()
+            },
+            "env_names[0]",
+            "invalid_env_name",
+        ),
+        (
+            "secret in git_name",
+            ProjectSettings {
+                git_name: Some("sk-ant-api03-12345678901234567890".to_owned()),
+                ..ProjectSettings::default()
+            },
+            "git_name",
+            "forbidden_secret",
+        ),
+        (
+            "secret in rag_strategy",
+            ProjectSettings {
+                rag_strategy: Some("sk-proj-12345678901234567890".to_owned()),
+                ..ProjectSettings::default()
+            },
+            "rag_strategy",
+            "forbidden_secret",
+        ),
+    ];
+
+    for (label, bad_settings, expected_field, expected_code) in invalid_cases {
+        let (st, err): (StatusCode, ApiErrorEnvelope) = send_json(
+            &daemon,
+            Method::PATCH,
+            &format!("/api/projects/{}", project.id),
+            Some(serde_json::to_value(UpdateProjectRequest {
+                settings: Some(bad_settings),
+                ..UpdateProjectRequest::default()
+            })?),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{label}: {err:?}");
+        assert!(
+            err.fields
+                .iter()
+                .any(|f| f.field == expected_field && f.code == expected_code),
+            "{label}: expected ({expected_field}, {expected_code}), got {err:?}"
+        );
+    }
+
+    let ws_paths = WorkspacePaths::of(&project.root_path);
+    assert!(
+        !ws_paths.settings_file.exists(),
+        "failed validation must not create settings.json"
+    );
+
+    // 2. Seed existing overrides/disabled_nodes/plugins in settings.json and verify merge sync.
+    let seeded_file = ProjectSettingsFile {
+        schema_version: Some(1),
+        agent_overrides: Some(vec![ProjectAgentOverride {
+            agent_id: flow_contracts::AgentId::from("__all__"),
+            changes: AgentOverride {
+                env_names: Some(vec!["RUST_LOG".to_owned()]),
+                ..AgentOverride::default()
+            },
+        }]),
+        disabled_nodes: Some(vec![DisabledNodeRef {
+            flow_id: FlowId::from("flw_custom_keep"),
+            node_id: NodeId::from("node_keep"),
+        }]),
+        documents_of_record: Some(true),
+        enabled_plugins: vec!["plg_keep".to_owned()],
+        ..ProjectSettingsFile::default()
+    };
+    tokio::fs::write(
+        &ws_paths.settings_file,
+        serde_json::to_string_pretty(&seeded_file)?,
+    )
+    .await?;
+
+    let valid_settings = ProjectSettings {
+        rag_strategy: Some("fts".to_owned()),
+        git_name: Some("Ada Lovelace".to_owned()),
+        git_email: Some("ada@prometheon.local".to_owned()),
+        yolo_defaults: Some(false),
+        delivery_policy: Some(DeliveryPolicy::Manual),
+        commit_author_mode: Some(CommitAuthorMode::UseGitConfig),
+        card_commits: Some(true),
+        tidy_up: Some(true),
+        clean_code_patterns: Some(vec!["target/**".to_owned()]),
+        note_limit: Some(500),
+        documents_folder: Some("docs/notes".to_owned()),
+        env_names: Some(vec!["CARGO_HOME".to_owned(), "OPENAI_API_KEY".to_owned()]),
+        disabled_node_ids: None,
+    };
+
+    let (patch_st, patched): (StatusCode, Project) = send_json(
+        &daemon,
+        Method::PATCH,
+        &format!("/api/projects/{}", project.id),
+        Some(serde_json::to_value(UpdateProjectRequest {
+            settings: Some(valid_settings.clone()),
+            ..UpdateProjectRequest::default()
+        })?),
+    )
+    .await?;
+    assert_eq!(patch_st, StatusCode::OK);
+    assert_eq!(patched.settings.as_ref(), Some(&valid_settings));
+
+    // Read-only GETs return persisted ProjectSettings and never write to data_dir/projects.
+    let (get_st, fetched): (StatusCode, Project) = send_json(
+        &daemon,
+        Method::GET,
+        &format!("/api/projects/{}", project.id),
+        None,
+    )
+    .await?;
+    assert_eq!(get_st, StatusCode::OK);
+    assert_eq!(fetched.settings.as_ref(), Some(&valid_settings));
+    assert!(!data_dir.join("projects").exists());
+
+    // Unrelated PATCH (settings: None) preserves existing ProjectSettings.
+    let (desc_st, desc_patched): (StatusCode, Project) = send_json(
+        &daemon,
+        Method::PATCH,
+        &format!("/api/projects/{}", project.id),
+        Some(serde_json::to_value(UpdateProjectRequest {
+            description: Some("Updated description".to_owned()),
+            ..UpdateProjectRequest::default()
+        })?),
+    )
+    .await?;
+    assert_eq!(desc_st, StatusCode::OK);
+    assert_eq!(desc_patched.settings.as_ref(), Some(&valid_settings));
+
+    // Verify <workspace>/.prometheon/settings.json sync preserved overrides & disabled_nodes.
+    let synced_raw = tokio::fs::read_to_string(&ws_paths.settings_file).await?;
+    let synced: ProjectSettingsFile = serde_json::from_str(&synced_raw)?;
+    assert_eq!(synced.delivery_policy, Some(DeliveryPolicy::Manual));
+    assert_eq!(
+        synced.commit_author_mode,
+        Some(CommitAuthorMode::UseGitConfig)
+    );
+    assert_eq!(synced.documents_folder.as_deref(), Some("docs/notes"));
+    assert_eq!(
+        synced.env_names.as_ref(),
+        Some(&vec!["CARGO_HOME".to_owned(), "OPENAI_API_KEY".to_owned()])
+    );
+    assert_eq!(synced.agent_overrides, seeded_file.agent_overrides);
+    assert_eq!(synced.disabled_nodes, seeded_file.disabled_nodes);
+    assert_eq!(synced.documents_of_record, Some(true));
+    assert_eq!(synced.enabled_plugins, vec!["plg_keep".to_owned()]);
+
+    // Reopen workspace store after closing to verify idempotent schema migration.
+    daemon.state().workspaces.close_all().await;
+    let reopened = daemon.state().workspaces.open(&project.root_path).await?;
+    let stored_record = reopened
+        .db()
+        .get_workspace_project()
+        .await?
+        .ok_or("expected workspace_project row after reopen")?;
+    assert_eq!(stored_record.settings.as_ref(), Some(&valid_settings));
+
+    // 3. Folderless sessions: clear linked_folders -> non-code flow succeeds (201), code flow -> 422.
+    let (clear_st, folderless_proj): (StatusCode, Project) = send_json(
+        &daemon,
+        Method::PATCH,
+        &format!("/api/projects/{}", project.id),
+        Some(serde_json::to_value(UpdateProjectRequest {
+            linked_folders: Some(Vec::new()),
+            ..UpdateProjectRequest::default()
+        })?),
+    )
+    .await?;
+    assert_eq!(clear_st, StatusCode::OK);
+    assert!(folderless_proj.linked_folders.is_empty());
+
+    let (non_code_st, non_code_ses): (StatusCode, Session) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/sessions",
+        Some(serde_json::to_value(CreateSessionRequest {
+            project_id: Some(project.id.clone()),
+            flow_id: Some(FlowId::from("tpl_research_report")),
+            project_name: None,
+            title: "Folderless Research".to_owned(),
+            brief: "Produce research summary without repo folder".to_owned(),
+            yolo_enabled: false,
+            turns: Vec::new(),
+            delivery_policy: None,
+            commit_author_mode: None,
+            disabled_node_ids: None,
+        })?),
+    )
+    .await?;
+    assert_eq!(non_code_st, StatusCode::CREATED);
+    assert_eq!(
+        non_code_ses.flow_id,
+        Some(FlowId::from("tpl_research_report"))
+    );
+
+    let (code_st, code_err): (StatusCode, ApiErrorEnvelope) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/sessions",
+        Some(serde_json::to_value(CreateSessionRequest {
+            project_id: Some(project.id.clone()),
+            flow_id: Some(FlowId::from("tpl_software_factory")),
+            project_name: None,
+            title: "Folderless Code Blocked".to_owned(),
+            brief: "Should fail without linked folders".to_owned(),
+            yolo_enabled: false,
+            turns: Vec::new(),
+            delivery_policy: None,
+            commit_author_mode: None,
+            disabled_node_ids: None,
+        })?),
+    )
+    .await?;
+    assert_eq!(code_st, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        code_err
+            .fields
+            .iter()
+            .any(|f| f.field == "flow_id" && f.code == "folder_required_for_code_flow"),
+        "expected folder_required_for_code_flow error, got: {code_err:?}"
+    );
+
+    // Custom flow with disabled code node succeeds folderless when code node is disabled.
+    let (in_ports_i, in_ports_o) = default_ports_for_kind(&NodeKind::Input {
+        value: flow_contracts::FlowValue::Text("brief".to_owned()),
+    });
+    let (start_i, start_o) = default_ports_for_kind(&NodeKind::Start {});
+    let code_kind = NodeKind::Code {
+        language: flow_contracts::CodeLanguage::Python,
+        script: "print('hi')".to_owned(),
+        output_kind: OutputKind::Code,
+        writes_code: true,
+        timeout_secs: 60,
+        env_names: Vec::new(),
+        reviewed: true,
+    };
+    let (code_i, code_o) = default_ports_for_kind(&code_kind);
+    let custom_code_flow = FlowGraph {
+        id: FlowId::from("flw_epc003_code_node"),
+        name: "Custom Code Flow".to_owned(),
+        description: "Tests disabled code node folderless rule".to_owned(),
+        nodes: vec![
+            FlowNode {
+                id: NodeId::from("node_start"),
+                label: "Start".to_owned(),
+                position: NodePosition::default(),
+                kind: NodeKind::Start {},
+                inputs: start_i,
+                outputs: start_o,
+                ui_meta: None,
+            },
+            FlowNode {
+                id: NodeId::from("in_1"),
+                label: "Input".to_owned(),
+                position: NodePosition { x: 120.0, y: 0.0 },
+                kind: NodeKind::Input {
+                    value: flow_contracts::FlowValue::Text("brief".to_owned()),
+                },
+                inputs: in_ports_i,
+                outputs: in_ports_o,
+                ui_meta: None,
+            },
+            FlowNode {
+                id: NodeId::from("code_1"),
+                label: "Code Step".to_owned(),
+                position: NodePosition { x: 240.0, y: 0.0 },
+                kind: code_kind,
+                inputs: code_i,
+                outputs: code_o,
+                ui_meta: None,
+            },
+        ],
+        edges: vec![FlowEdge {
+            id: "e1".to_owned(),
+            source_node: NodeId::from("in_1"),
+            source_port: flow_contracts::PortId::from(ports::INPUT_OUT),
+            target_node: NodeId::from("code_1"),
+            target_port: flow_contracts::PortId::from(ports::HARNESS_IN_PROMPT),
+            kind: flow_contracts::EdgeKind::Forward,
+            interaction: None,
+            when: None,
+            is_default: None,
+            fan_out: None,
+            handoff_mode: None,
+        }],
+        ui_meta: None,
+    };
+    let (flw_st, _): (StatusCode, FlowGraph) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/flows",
+        Some(serde_json::to_value(&custom_code_flow)?),
+    )
+    .await?;
+    assert_eq!(flw_st, StatusCode::CREATED);
+
+    let (disabled_ok_st, _): (StatusCode, Session) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/sessions",
+        Some(serde_json::to_value(CreateSessionRequest {
+            project_id: Some(project.id.clone()),
+            flow_id: Some(custom_code_flow.id),
+            project_name: None,
+            title: "Folderless With Disabled Code".to_owned(),
+            brief: "Code node disabled".to_owned(),
+            yolo_enabled: false,
+            turns: Vec::new(),
+            delivery_policy: None,
+            commit_author_mode: None,
+            disabled_node_ids: Some(vec![NodeId::from("code_1")]),
+        })?),
+    )
+    .await?;
+    assert_eq!(disabled_ok_st, StatusCode::CREATED);
+
+    // 4. Metadata-only project delete keeps user files and settings.json intact on disk.
+    let (del_st, _) = send_raw(
+        &daemon,
+        Method::DELETE,
+        &format!("/api/projects/{}", project.id),
+        None,
+    )
+    .await?;
+    assert_eq!(del_st, StatusCode::NO_CONTENT);
+    assert!(ws_dir.join("user-notes.md").is_file());
+    assert!(ws_paths.settings_file.is_file());
+
+    let (after_del_st, _): (StatusCode, ApiErrorEnvelope) = send_json(
+        &daemon,
+        Method::GET,
+        &format!("/api/projects/{}", project.id),
+        None,
+    )
+    .await?;
+    assert_eq!(after_del_st, StatusCode::NOT_FOUND);
 
     daemon.shutdown().await;
     Ok(())

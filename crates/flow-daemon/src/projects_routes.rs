@@ -23,14 +23,14 @@ use flow_contracts::{
     CopySpecToProjectResponse, CreateAgentProfileRequest, CreateProjectRequest,
     CreateProjectSpecRequest, DEFAULT_CORE_INSTRUCTION, FieldValidationError, FlowConfigFile,
     FlowTemplate, FlowTemplateId, FolderAccessMode, LinkedFolder, Project, ProjectFlowBinding,
-    ProjectFlowView, ProjectId, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary,
-    ProjectSpecVersion, RunProjectFlowRequest, SpecId, StartRunResponse, UpdateAgentProfileRequest,
-    UpdateFlowBindingRequest, UpdateProjectRequest, UpdateProjectSpecRequest,
-    generate_linked_folder_id, generate_spec_version_id, now_utc_ms,
+    ProjectFlowView, ProjectId, ProjectSettings, ProjectSettingsFile, ProjectSpecDetail,
+    ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion, RunProjectFlowRequest, SpecId,
+    StartRunResponse, UpdateAgentProfileRequest, UpdateFlowBindingRequest, UpdateProjectRequest,
+    UpdateProjectSpecRequest, generate_linked_folder_id, generate_spec_version_id, now_utc_ms,
 };
 use flow_engine::{
     evaluate_flow_binding, flow_template_from_config, validate_agent_profile_fields,
-    validate_asset_output_subdir,
+    validate_asset_output_subdir, validate_project_settings,
 };
 use serde::Deserialize;
 
@@ -42,7 +42,7 @@ use crate::{
         agent_history_dir_for, check_if_match_response, current_revision, etag_header,
         lock_definition_writes, record_version_best_effort,
     },
-    definitions::{agent_runtime_cli_id_errors, ensure_no_secret},
+    definitions::{agent_runtime_cli_id_errors, atomic_write_file, ensure_no_secret},
     error::{DaemonError, Spec002ApiError},
     flow_configs::list_valid_flow_configs,
     folder_probe::{
@@ -125,6 +125,7 @@ pub(crate) fn default_workspace_record(
         asset_output_subdir: ".".to_owned(),
         core_instruction: DEFAULT_CORE_INSTRUCTION.to_owned(),
         linked_folders: vec![default_root_folder(id, root_path)],
+        settings: None,
         updated_at_utc_ms,
     }
 }
@@ -134,24 +135,38 @@ pub(crate) fn build_project_from_parts(
     record: WorkspaceProjectRecord,
     available: bool,
 ) -> Project {
-    let linked_folders = if record.linked_folders.is_empty() {
-        vec![default_root_folder(&entry.id, &entry.root_path)]
-    } else {
-        record.linked_folders
-    };
     Project {
         id: entry.id,
         name: entry.name,
         description: record.description,
         root_path: entry.root_path,
         asset_output_subdir: record.asset_output_subdir,
-        linked_folders,
+        linked_folders: record.linked_folders,
         core_instruction: record.core_instruction,
         created_at_utc_ms: entry.created_at_utc_ms,
         updated_at_utc_ms: entry.updated_at_utc_ms.max(record.updated_at_utc_ms),
         available: Some(available),
-        settings: None,
+        settings: record.settings,
     }
+}
+
+async fn sync_settings_file_project_settings(
+    settings_path: &Path,
+    settings: &ProjectSettings,
+) -> Result<(), DaemonError> {
+    let mut file = match tokio::fs::read_to_string(settings_path).await {
+        Ok(raw) => serde_json::from_str::<ProjectSettingsFile>(&raw)?,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => ProjectSettingsFile::default(),
+        Err(err) => return Err(DaemonError::Io(err)),
+    };
+    file.schema_version = file.schema_version.or(Some(1));
+    file.delivery_policy = settings.delivery_policy;
+    file.commit_author_mode = settings.commit_author_mode;
+    file.documents_folder.clone_from(&settings.documents_folder);
+    file.env_names.clone_from(&settings.env_names);
+    let pretty = format!("{}\n", serde_json::to_string_pretty(&file)?);
+    atomic_write_file(settings_path, &pretty).await?;
+    Ok(())
 }
 
 pub(crate) async fn open_project_store_for_write(
@@ -430,6 +445,7 @@ async fn create_project(
                     git_branch: inspection.git_branch,
                     description: String::new(),
                 }],
+                settings: None,
                 updated_at_utc_ms: now,
             };
             if let Err(err) = store.db().upsert_workspace_project(&record).await {
@@ -516,6 +532,21 @@ async fn update_project(
 
     if let Some(core_instruction) = req.core_instruction {
         project.core_instruction = core_instruction;
+    }
+
+    let settings_updated = req.settings.as_ref().is_some();
+    if let Some(settings) = req.settings {
+        if let Err(mut settings_errors) = validate_project_settings(&settings) {
+            errors.append(&mut settings_errors);
+        }
+        if let Err(secret_err) = ensure_no_secret(&settings)
+            && !errors
+                .iter()
+                .any(|e| e.code == "forbidden_secret" && e.field == secret_err.field)
+        {
+            errors.push(secret_err);
+        }
+        project.settings = Some(settings);
     }
 
     let folders_replaced = req.linked_folders.is_some();
@@ -624,9 +655,13 @@ async fn update_project(
         asset_output_subdir: project.asset_output_subdir,
         core_instruction: project.core_instruction,
         linked_folders: project.linked_folders,
+        settings: project.settings,
         updated_at_utc_ms: now,
     };
     store.db().upsert_workspace_project(&record).await?;
+    if settings_updated && let Some(ref settings) = record.settings {
+        sync_settings_file_project_settings(&store.paths().settings_file, settings).await?;
+    }
 
     Ok(Json(build_project_from_parts(updated_entry, record, true)))
 }
