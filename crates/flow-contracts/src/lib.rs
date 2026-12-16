@@ -62,20 +62,20 @@ pub use overrides::{
 pub use projects_agents::{
     AgentBackingKind, AgentCategory, AgentConfigFile, AgentConfigFileDocument, AgentId,
     AgentProfile, AgentRuntimeConfig, AgentUiMetadata, AgentUsageReference, ApiErrorEnvelope,
-    ComposedPromptPart, ComposedSystemPrompt, CopySpecToProjectRequest, CopySpecToProjectResponse,
-    CreateAgentProfileRequest, CreateProjectRequest, CreateProjectSpecRequest,
-    DEFAULT_CORE_INSTRUCTION, FieldValidationError, FlowRoleSlot, FlowSlotEdge, FlowSlotLoopBack,
-    FlowTemplate, FlowTemplateId, FolderAccessMode, FolderLinkStatus, FolderPreflightCategory,
-    FolderPreflightCheck, FolderPreflightReport, FolderPreflightStatus, GitInitPreview,
-    HarnessCommandSpec, ImportProjectSpecRequest, InvocationBudgets, LinkedFolder,
-    LinkedFolderInput, OutputContract, OutputKind, PlanQuotaWindow, Project, ProjectFlowBinding,
-    ProjectFlowView, ProjectId, ProjectSettings, ProjectSpecDetail, ProjectSpecStatus,
-    ProjectSpecSummary, ProjectSpecVersion, PromptPartOrigin, RagStrategyInfo,
-    RunProjectFlowRequest, SlotReadiness, SpecCardColumnCounts, SpecDiffLine, SpecDiffLineKind,
-    SpecDocument, SpecDocumentDiff, SpecId, SpecLinkedSessionSummary, SpecProgressReport,
-    SpecVersionDiff, ToolPermissions, UpdateAgentProfileRequest, UpdateFlowBindingRequest,
-    UpdateProjectRequest, UpdateProjectSpecRequest, generate_linked_folder_id,
-    generate_prefixed_ulid, generate_spec_version_id, now_utc_ms,
+    ComposedPromptBundle, ComposedPromptPart, ComposedSystemPrompt, CopySpecToProjectRequest,
+    CopySpecToProjectResponse, CreateAgentProfileRequest, CreateProjectRequest,
+    CreateProjectSpecRequest, DEFAULT_CORE_INSTRUCTION, FieldValidationError, FlowRoleSlot,
+    FlowSlotEdge, FlowSlotLoopBack, FlowTemplate, FlowTemplateId, FolderAccessMode,
+    FolderLinkStatus, FolderPreflightCategory, FolderPreflightCheck, FolderPreflightReport,
+    FolderPreflightStatus, GitInitPreview, HarnessCommandSpec, ImportProjectSpecRequest,
+    InvocationBudgets, LinkedFolder, LinkedFolderInput, OutputContract, OutputKind,
+    PlanQuotaWindow, Project, ProjectFlowBinding, ProjectFlowView, ProjectId, ProjectSettings,
+    ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion, PromptPartOrigin,
+    RagStrategyInfo, RunProjectFlowRequest, SlotReadiness, SpecCardColumnCounts, SpecDiffLine,
+    SpecDiffLineKind, SpecDocument, SpecDocumentDiff, SpecId, SpecLinkedSessionSummary,
+    SpecProgressReport, SpecVersionDiff, ToolPermissions, UpdateAgentProfileRequest,
+    UpdateFlowBindingRequest, UpdateProjectRequest, UpdateProjectSpecRequest,
+    generate_linked_folder_id, generate_prefixed_ulid, generate_spec_version_id, now_utc_ms,
 };
 pub use session_runtime::{
     Actor, CheckCommandEvidence, CutRunReason, DeliveryId, DeliveryOutcome, EventFilter,
@@ -511,6 +511,10 @@ pub struct FlowNodeUiMeta {
     pub enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_tasks: Option<Vec<FlowNodeTurnTask>>,
+    /// Whether this node's agent resumes its earlier conversation or starts fresh; `None`
+    /// inherits the agent's own setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_mode: Option<ContextMode>,
 }
 
 fn deserialize_opt_step_id_list<'de, D>(deserializer: D) -> Result<Option<Vec<StepId>>, D::Error>
@@ -799,6 +803,7 @@ pub struct FlowConnectionDef {
     pub is_default: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fan_out: Option<bool>,
+    /// How the upstream output reaches the target; `None` means `HandoffMode::Brief`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handoff_mode: Option<HandoffMode>,
 }
@@ -919,6 +924,7 @@ pub struct FlowEdge {
     pub is_default: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fan_out: Option<bool>,
+    /// How the upstream output reaches the target; `None` means `HandoffMode::Brief`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handoff_mode: Option<HandoffMode>,
 }
