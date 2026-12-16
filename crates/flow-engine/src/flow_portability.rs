@@ -547,6 +547,7 @@ pub fn quarantine_imported_flow(
         requested_brain_write_node_ids,
         required_env_names: required_env_set.into_iter().collect(),
         unresolved_agent_names: None,
+        missing_env_names: None,
     };
     (sanitized, report)
 }
@@ -602,6 +603,7 @@ pub fn quarantine_imported_graph(graph: &FlowGraph) -> (FlowGraph, ImportQuarant
         requested_brain_write_node_ids,
         required_env_names: required_env_set.into_iter().collect(),
         unresolved_agent_names: None,
+        missing_env_names: None,
     };
     (sanitized, report)
 }

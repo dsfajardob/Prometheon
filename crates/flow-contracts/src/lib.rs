@@ -848,6 +848,8 @@ pub struct ImportQuarantineReport {
     pub required_env_names: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unresolved_agent_names: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing_env_names: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]

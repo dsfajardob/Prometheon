@@ -1390,6 +1390,7 @@ export type ImportQuarantineReport = {
 	requested_brain_write_node_ids: NodeId[],
 	required_env_names: string[],
 	unresolved_agent_names?: string[] | null,
+	missing_env_names?: string[] | null,
 };
 
 export type InstallLibrarySourceRequest = {
