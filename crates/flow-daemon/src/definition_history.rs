@@ -278,6 +278,7 @@ pub fn history_router() -> Router<AppState> {
             "/flows/{id}/versions/{revision}/restore",
             post(restore_flow_version),
         )
+        .merge(crate::definition_trash::trash_router())
 }
 
 async fn load_versions<const IS_FLOW: bool>(

@@ -13,15 +13,21 @@ use axum::{
     http::{HeaderMap, Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    AgentCategory, AgentId, AgentProfile, AgentRuntimeConfig, AgentUiMetadata, CliProviderDetector,
-    ConcurrencyConflictPayload, CreateAgentProfileRequest, CreateProjectRequest, EdgeInteraction,
-    EdgeKind, EntityVersionDetail, EntityVersionSummary, FlowEdge, FlowGraph, FlowGraphUiMeta,
-    FlowId, FlowNode, FlowNodeUiMeta, FlowRoundDef, FlowTurnDef, FlowValue, HarnessDetection,
-    HarnessId, InvocationBudgets, LoginState, MAX_KEPT_VERSIONS, NodeId, NodeKind, NodePosition,
-    OutputContract, OutputKind, PlanQuotaWindow, PortId, Project, StepId, ToolPermissions,
-    UpdateAgentProfileRequest, VersionDiffResponse, WorkspacePaths, default_ports_for_kind, ports,
+    AgentCategory, AgentId, AgentProfile, AgentRuntimeConfig, AgentUiMetadata, ApiErrorEnvelope,
+    CliProviderDetector, ConcurrencyConflictPayload, CreateAgentProfileRequest,
+    CreateProjectRequest, EdgeInteraction, EdgeKind, EntityVersionDetail, EntityVersionSummary,
+    FlowEdge, FlowGraph, FlowGraphUiMeta, FlowId, FlowNode, FlowNodeUiMeta, FlowRoundDef,
+    FlowSummary, FlowTurnDef, FlowValue, HarnessDetection, HarnessId, InvocationBudgets,
+    LoginState, MAX_KEPT_VERSIONS, NodeId, NodeKind, NodePosition, OutputContract, OutputKind,
+    PlanQuotaWindow, PortId, Project, RecentlyDeletedItem, StepId, ToolPermissions,
+    UpdateAgentProfileRequest, VersionDiffResponse, VersionedEntityKind, WorkspacePaths,
+    default_ports_for_kind, now_utc_ms, ports,
 };
-use flow_daemon::{DaemonConfig, RunningDaemon, start_daemon_with_detector};
+use flow_daemon::{
+    DaemonConfig, RunningDaemon,
+    definition_trash::{TRASH_RETENTION_MS, sweep_expired_trash},
+    start_daemon_with_detector,
+};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use sqlx::Row;
@@ -1183,6 +1189,529 @@ async fn identical_saves_do_not_create_duplicate_versions_or_evict_history() -> 
         versions.iter().map(|v| v.revision).collect::<Vec<_>>(),
         vec![2, 1]
     );
+
+    daemon.shutdown().await;
+    Ok(())
+}
+
+const TINY_PNG: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde";
+
+async fn send_bytes(
+    daemon: &RunningDaemon,
+    method: Method,
+    uri: &str,
+    content_type: &str,
+    body: Vec<u8>,
+) -> TestResult<(StatusCode, Vec<u8>)> {
+    let req = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::HOST, daemon.addr().to_string())
+        .header(header::ORIGIN, daemon.origin())
+        .header(header::CONTENT_TYPE, content_type)
+        .body(Body::from(body))?;
+    let resp = daemon.router().oneshot(req).await?;
+    let status = resp.status();
+    let bytes = to_bytes(resp.into_body(), 2 * 1024 * 1024).await?.to_vec();
+    Ok((status, bytes))
+}
+
+#[tokio::test]
+async fn trash_delete_list_restore_with_history_and_avatar_and_restart_isolation() -> TestResult {
+    let data_dir = TempDir::new()?;
+    let daemon = boot_daemon(data_dir.path()).await?;
+    let tables_before = sqlite_table_names(&daemon).await?;
+
+    // 1. Global agent with two versions and an avatar picture
+    let (st, _, agent): (_, _, AgentProfile) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/agents",
+        None,
+        Some(serde_json::to_value(agent_create_req(
+            "Trashable Agent",
+            "v1 prompt",
+            "claude-sonnet-4-6",
+        ))?),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CREATED);
+    let agent_url = format!("/api/agents/{}", agent.id);
+    let (st, _) = send_bytes(
+        &daemon,
+        Method::POST,
+        &format!("{agent_url}/avatar"),
+        "image/png",
+        TINY_PNG.to_vec(),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _, _): (_, _, AgentProfile) = send_json(
+        &daemon,
+        Method::PUT,
+        &agent_url,
+        Some("\"1\""),
+        Some(serde_json::to_value(agent_update_req(
+            "Trashable Agent",
+            "v2 prompt",
+            "claude-sonnet-4-6",
+        ))?),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    // 2. Flow with two versions
+    let flow_id = "flw_trash_roundtrip";
+    let flow_url = format!("/api/flows/{flow_id}");
+    let (st, _, _): (_, _, FlowGraph) = send_json(
+        &daemon,
+        Method::PUT,
+        &flow_url,
+        None,
+        Some(serde_json::to_value(sample_flow(
+            flow_id,
+            "Trashable Flow",
+            "Step One",
+        ))?),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _, _): (_, _, FlowGraph) = send_json(
+        &daemon,
+        Method::PUT,
+        &flow_url,
+        Some("\"1\""),
+        Some(serde_json::to_value(sample_flow(
+            flow_id,
+            "Trashable Flow",
+            "Step Two",
+        ))?),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    // Delete agent first, then flow (ensure distinct timestamps for newest-first check)
+    let (st, _, _) = send(&daemon, Method::DELETE, &agent_url, None, None).await?;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let (st, _, _) = send(&daemon, Method::DELETE, &flow_url, None, None).await?;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+
+    let agent_trash = data_dir
+        .path()
+        .join("agents/.trash")
+        .join(agent.id.as_str());
+    let flow_trash = data_dir.path().join("flows/.trash").join(flow_id);
+    assert!(agent_trash.join("definition.json").is_file());
+    assert!(agent_trash.join("deleted.json").is_file());
+    assert!(agent_trash.join("history/1.json").is_file());
+    assert!(agent_trash.join("history/2.json").is_file());
+    assert!(
+        agent_trash
+            .join(format!("{}.avatar.png", agent.id))
+            .is_file()
+    );
+    assert!(
+        !data_dir
+            .path()
+            .join("agents")
+            .join(format!("{}.json", agent.id))
+            .exists()
+    );
+    assert!(flow_trash.join("definition.json").is_file());
+    assert!(flow_trash.join("history/1.json").is_file());
+    assert!(flow_trash.join("history/2.json").is_file());
+
+    // Malformed trash entry must be skipped without breaking GET /api/deleted-items
+    let corrupt_dir = data_dir.path().join("agents/.trash/agt_corrupt");
+    std::fs::create_dir_all(&corrupt_dir)?;
+    std::fs::write(corrupt_dir.join("definition.json"), "{}")?;
+    std::fs::write(corrupt_dir.join("deleted.json"), "not-json")?;
+
+    // Neither trashed definition appears in live lists, even after a daemon restart
+    daemon.shutdown().await;
+    let daemon = boot_daemon(data_dir.path()).await?;
+
+    let (_, _, agents): (_, _, Vec<AgentProfile>) =
+        send_json(&daemon, Method::GET, "/api/agents", None, None).await?;
+    assert!(!agents.iter().any(|a| a.id == agent.id));
+    let (_, _, flows): (_, _, Vec<FlowSummary>) =
+        send_json(&daemon, Method::GET, "/api/flows", None, None).await?;
+    assert!(!flows.iter().any(|f| f.id.as_str() == flow_id));
+    let (st, _, _) = send(
+        &daemon,
+        Method::GET,
+        &format!("{agent_url}/versions"),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, _, _) = send(
+        &daemon,
+        Method::GET,
+        &format!("{flow_url}/versions"),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    let (st, _, deleted): (_, _, Vec<RecentlyDeletedItem>) =
+        send_json(&daemon, Method::GET, "/api/deleted-items", None, None).await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(deleted.len(), 2);
+    assert_eq!(deleted[0].kind, VersionedEntityKind::Flow);
+    assert_eq!(deleted[0].id, flow_id);
+    assert_eq!(deleted[1].kind, VersionedEntityKind::Agent);
+    assert_eq!(deleted[1].id, agent.id.as_str());
+
+    // Restore agent: profile, both versions (no new version), and avatar bytes all return
+    let (st, hdrs, restored_agent): (_, _, AgentProfile) = send_json(
+        &daemon,
+        Method::POST,
+        &format!("/api/deleted-items/agent/{}/restore", agent.id),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(etag_str(&hdrs), Some("\"2\""));
+    assert_eq!(restored_agent.name, "Trashable Agent");
+    assert_eq!(
+        restored_agent
+            .ui_meta
+            .as_ref()
+            .and_then(|m| m.avatar_file.as_deref()),
+        Some(format!("{}.avatar.png", agent.id).as_str())
+    );
+    let (_, _, agent_versions): (_, _, Vec<EntityVersionSummary>) = send_json(
+        &daemon,
+        Method::GET,
+        &format!("{agent_url}/versions"),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(
+        agent_versions
+            .iter()
+            .map(|v| v.revision)
+            .collect::<Vec<_>>(),
+        vec![2, 1]
+    );
+    let (st, _, avatar_bytes) = send(
+        &daemon,
+        Method::GET,
+        &format!("{agent_url}/avatar"),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(avatar_bytes, TINY_PNG);
+
+    // Restore flow: graph and both versions return without recording a new version
+    let (st, hdrs, restored_flow): (_, _, FlowGraph) = send_json(
+        &daemon,
+        Method::POST,
+        &format!("/api/deleted-items/flow/{flow_id}/restore"),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(etag_str(&hdrs), Some("\"2\""));
+    assert_eq!(restored_flow.name, "Trashable Flow");
+    let (_, _, flow_versions): (_, _, Vec<EntityVersionSummary>) = send_json(
+        &daemon,
+        Method::GET,
+        &format!("{flow_url}/versions"),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(
+        flow_versions.iter().map(|v| v.revision).collect::<Vec<_>>(),
+        vec![2, 1]
+    );
+
+    let (_, _, remaining): (_, _, Vec<RecentlyDeletedItem>) =
+        send_json(&daemon, Method::GET, "/api/deleted-items", None, None).await?;
+    assert!(remaining.is_empty());
+
+    assert_eq!(sqlite_table_names(&daemon).await?, tables_before);
+    daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn trash_conflicts_purge_sweep_and_project_agent_bypass() -> TestResult {
+    let data_dir = TempDir::new()?;
+    let ws_dir = TempDir::new()?;
+    let daemon = boot_daemon(data_dir.path()).await?;
+
+    // 1. Name taken in between (case-insensitive) refuses restore with 409, then purge removes it
+    let (_, _, orig): (_, _, AgentProfile) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/agents",
+        None,
+        Some(serde_json::to_value(agent_create_req(
+            "Unique Name",
+            "prompt",
+            "claude-sonnet-4-6",
+        ))?),
+    )
+    .await?;
+    let (st, _, _) = send(
+        &daemon,
+        Method::DELETE,
+        &format!("/api/agents/{}", orig.id),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+
+    let (st, _, _): (_, _, AgentProfile) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/agents",
+        None,
+        Some(serde_json::to_value(agent_create_req(
+            "unique name",
+            "other prompt",
+            "claude-sonnet-4-6",
+        ))?),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CREATED);
+
+    let (st, _, conflict): (_, _, ApiErrorEnvelope) = send_json(
+        &daemon,
+        Method::POST,
+        &format!("/api/deleted-items/agent/{}/restore", orig.id),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert!(conflict.fields.iter().any(|f| f.field == "name"));
+
+    // Flow id taken in between refuses restore with 409
+    let flow_id = "flw_conflict_id";
+    let (st, _, _): (_, _, FlowGraph) = send_json(
+        &daemon,
+        Method::PUT,
+        &format!("/api/flows/{flow_id}"),
+        None,
+        Some(serde_json::to_value(sample_flow(flow_id, "Flow A", "T1"))?),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _, _) = send(
+        &daemon,
+        Method::DELETE,
+        &format!("/api/flows/{flow_id}"),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let (st, _, _): (_, _, FlowGraph) = send_json(
+        &daemon,
+        Method::PUT,
+        &format!("/api/flows/{flow_id}"),
+        None,
+        Some(serde_json::to_value(sample_flow(flow_id, "Flow B", "T1"))?),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _, id_conflict): (_, _, ApiErrorEnvelope) = send_json(
+        &daemon,
+        Method::POST,
+        &format!("/api/deleted-items/flow/{flow_id}/restore"),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert!(id_conflict.fields.iter().any(|f| f.field == "id"));
+
+    // Deleting again with the same id replaces the older trash entry of that id
+    let (st, _, _) = send(
+        &daemon,
+        Method::DELETE,
+        &format!("/api/flows/{flow_id}"),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let (_, _, trashed_now): (_, _, Vec<RecentlyDeletedItem>) =
+        send_json(&daemon, Method::GET, "/api/deleted-items", None, None).await?;
+    assert_eq!(
+        trashed_now
+            .iter()
+            .find(|i| i.id == flow_id)
+            .map(|i| i.name.as_str()),
+        Some("Flow B")
+    );
+
+    // Purge permanently deletes the entry (204) and second purge is 404
+    let purge_url = format!("/api/deleted-items/agent/{}", orig.id);
+    let (st, _, _) = send(&daemon, Method::DELETE, &purge_url, None, None).await?;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    assert!(
+        !data_dir
+            .path()
+            .join("agents/.trash")
+            .join(orig.id.as_str())
+            .exists()
+    );
+    let (st, _, _) = send(&daemon, Method::DELETE, &purge_url, None, None).await?;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, _, _) = send(
+        &daemon,
+        Method::DELETE,
+        &format!("/api/deleted-items/flow/{flow_id}"),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+
+    // 2. Project agent delete leaves no trash and removes its workspace history folder
+    let (st, _, project): (_, _, Project) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/projects",
+        None,
+        Some(serde_json::to_value(CreateProjectRequest {
+            name: "Trash WS".to_owned(),
+            root_path: ws_dir.path().to_path_buf(),
+            description: String::new(),
+            asset_output_subdir: None,
+        })?),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CREATED);
+    let mut proj_req = agent_create_req("Scoped Bot", "p1", "claude-sonnet-4-6");
+    proj_req.project_id = Some(project.id);
+    let (st, _, proj_agent): (_, _, AgentProfile) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/agents",
+        None,
+        Some(serde_json::to_value(proj_req)?),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CREATED);
+    let Some(ws_history) = WorkspacePaths::of(ws_dir.path()).agent_history_dir(&proj_agent.id)
+    else {
+        return Err("expected project agent history path".into());
+    };
+    assert!(ws_history.join("1.json").is_file());
+    let (st, _, _) = send(
+        &daemon,
+        Method::DELETE,
+        &format!("/api/agents/{}", proj_agent.id),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    assert!(!ws_history.exists());
+    assert!(
+        !data_dir
+            .path()
+            .join("agents/.trash")
+            .join(proj_agent.id.as_str())
+            .exists()
+    );
+
+    // 3. 30-day sweep: GET changes no state; startup sweep drops 31-day-old entry, keeps fresh
+    let (_, _, old_agent): (_, _, AgentProfile) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/agents",
+        None,
+        Some(serde_json::to_value(agent_create_req(
+            "Old One",
+            "p",
+            "claude-sonnet-4-6",
+        ))?),
+    )
+    .await?;
+    let (_, _, fresh_agent): (_, _, AgentProfile) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/agents",
+        None,
+        Some(serde_json::to_value(agent_create_req(
+            "Fresh One",
+            "p",
+            "claude-sonnet-4-6",
+        ))?),
+    )
+    .await?;
+    let _ = send(
+        &daemon,
+        Method::DELETE,
+        &format!("/api/agents/{}", old_agent.id),
+        None,
+        None,
+    )
+    .await?;
+    let _ = send(
+        &daemon,
+        Method::DELETE,
+        &format!("/api/agents/{}", fresh_agent.id),
+        None,
+        None,
+    )
+    .await?;
+
+    let old_meta_path = data_dir
+        .path()
+        .join("agents/.trash")
+        .join(old_agent.id.as_str())
+        .join("deleted.json");
+    let expired_ts = now_utc_ms() - TRASH_RETENTION_MS - (24 * 60 * 60 * 1000);
+    std::fs::write(
+        &old_meta_path,
+        serde_json::to_string(&serde_json::json!({
+            "deleted_at_utc_ms": expired_ts,
+            "name": "Old One"
+        }))?,
+    )?;
+
+    // GET must not mutate or sweep expired items
+    let (_, _, before_restart): (_, _, Vec<RecentlyDeletedItem>) =
+        send_json(&daemon, Method::GET, "/api/deleted-items", None, None).await?;
+    assert_eq!(before_restart.len(), 2);
+    assert!(old_meta_path.is_file());
+
+    // Restart runs the startup sweep: 31-day-old entry removed, fresh entry kept
+    daemon.shutdown().await;
+    let daemon = boot_daemon(data_dir.path()).await?;
+    let (_, _, after_restart): (_, _, Vec<RecentlyDeletedItem>) =
+        send_json(&daemon, Method::GET, "/api/deleted-items", None, None).await?;
+    assert_eq!(after_restart.len(), 1);
+    assert_eq!(after_restart[0].id, fresh_agent.id.as_str());
+    assert!(!old_meta_path.exists());
+
+    // Direct clock-injected sweep removes the fresh entry once 31 days have passed
+    let removed = sweep_expired_trash(
+        data_dir.path(),
+        now_utc_ms() + TRASH_RETENTION_MS + (24 * 60 * 60 * 1000),
+    )
+    .await?;
+    assert_eq!(removed, 1);
+    let (_, _, after_sweep): (_, _, Vec<RecentlyDeletedItem>) =
+        send_json(&daemon, Method::GET, "/api/deleted-items", None, None).await?;
+    assert!(after_sweep.is_empty());
 
     daemon.shutdown().await;
     Ok(())
