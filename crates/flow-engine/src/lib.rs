@@ -11,6 +11,7 @@
 pub mod agent_binding;
 pub mod agent_profile_rules;
 pub mod agent_score;
+pub mod code_output;
 pub mod coordinator;
 pub mod custom_program;
 pub mod disabled_effects;
@@ -37,6 +38,7 @@ pub use agent_score::{
     AgentRunSample, MIN_RUNS_FOR_STATS, agent_level_scale_tiers, compute_agent_level,
     compute_agent_performance_record, compute_tightest_plan_health,
 };
+pub use code_output::{ParsedCodeOutput, parse_code_output};
 pub use coordinator::{
     CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, NoopEventSink,
     RunExecutionReport, compute_result_branches,

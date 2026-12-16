@@ -834,6 +834,7 @@ pub fn ensure_flow_graph_cli_ids(graph: &FlowGraph) -> Result<(), Vec<FieldValid
             NodeKind::Start {}
             | NodeKind::End {}
             | NodeKind::Input { .. }
+            | NodeKind::Code { .. }
             | NodeKind::Agent {
                 overrides: None, ..
             }

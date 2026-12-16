@@ -362,6 +362,20 @@ impl FlowValue {
     }
 }
 
+const fn default_true() -> bool {
+    true
+}
+
+const fn default_code_timeout_secs() -> u32 {
+    300
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum CodeLanguage {
+    Python,
+    Shell,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 pub enum NodeKind {
     Start {},
@@ -377,6 +391,19 @@ pub enum NodeKind {
         output_globs: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         required_output: Option<OutputKind>,
+    },
+    Code {
+        language: CodeLanguage,
+        script: String,
+        output_kind: OutputKind,
+        #[serde(default)]
+        writes_code: bool,
+        #[serde(default = "default_code_timeout_secs")]
+        timeout_secs: u32,
+        #[serde(default)]
+        env_names: Vec<String>,
+        #[serde(default = "default_true")]
+        reviewed: bool,
     },
     Harness {
         cli_bin: String,
@@ -588,6 +615,80 @@ pub struct FlowAgentBindingDef {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct FlowCodeBindingDef {
+    pub node_id: NodeId,
+    pub label: String,
+    pub language: CodeLanguage,
+    pub script: String,
+    pub output_kind: OutputKind,
+    #[serde(default)]
+    pub writes_code: bool,
+    #[serde(default = "default_code_timeout_secs")]
+    pub timeout_secs: u32,
+    #[serde(default)]
+    pub env_names: Vec<String>,
+    #[serde(default = "default_true")]
+    pub reviewed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<StepId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_loop_id: Option<NodeId>,
+    pub position: NodePosition,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct CodeNodeStdinPayload {
+    pub run_id: RunId,
+    pub node_id: NodeId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_id: Option<StepId>,
+    pub iteration: u32,
+    pub output_kind: OutputKind,
+    pub workspace_root: PathBuf,
+    pub inputs: BTreeMap<PortId, FlowValue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct CodeNodeTestRunRequest {
+    pub workspace_root: PathBuf,
+    pub language: CodeLanguage,
+    pub script: String,
+    pub output_kind: OutputKind,
+    #[serde(default)]
+    pub writes_code: bool,
+    #[serde(default = "default_code_timeout_secs")]
+    pub timeout_secs: u32,
+    #[serde(default)]
+    pub env_names: Vec<String>,
+    #[serde(default)]
+    pub inputs: BTreeMap<PortId, FlowValue>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct CodeNodeTestRunResponse {
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    pub timed_out: bool,
+    #[specta(type = specta_typescript::Number)]
+    pub duration_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parsed_output: Option<FlowValue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brief: Option<String>,
+    pub stdout: String,
+    pub stderr: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 pub struct FlowLoopBindingDef {
     pub node_id: NodeId,
     pub label: String,
@@ -639,6 +740,8 @@ pub struct FlowConfigFile {
     pub loops: Vec<FlowLoopBindingDef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routers: Option<Vec<FlowRouterBindingDef>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code_nodes: Option<Vec<FlowCodeBindingDef>>,
     pub connections: Vec<FlowConnectionDef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub talk_lines: Option<Vec<FlowTalkLineDef>>,
@@ -1047,7 +1150,7 @@ pub fn default_ports_for_kind(kind: &NodeKind) -> (Vec<PortSpec>, Vec<PortSpec>)
                 }],
             )
         }
-        NodeKind::Agent { .. } | NodeKind::Harness { .. } => (
+        NodeKind::Agent { .. } | NodeKind::Code { .. } | NodeKind::Harness { .. } => (
             vec![
                 PortSpec {
                     id: PortId::from(ports::HARNESS_IN_WORKSPACE),
@@ -1432,6 +1535,7 @@ mod tests {
             prerequisites: Some(vec!["git".to_owned()]),
             settings: None,
             sort_index: Some(10),
+            code_nodes: None,
         };
 
         let json = serde_json::to_string_pretty(&config)?;

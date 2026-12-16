@@ -782,6 +782,7 @@ fn diagnostic_to_validation_error(
                     NodeKind::Start {}
                     | NodeKind::End {}
                     | NodeKind::Input { .. }
+                    | NodeKind::Code { .. }
                     | NodeKind::Agent { agent_id: None, .. }
                     | NodeKind::Harness { .. }
                     | NodeKind::LoopController { .. }

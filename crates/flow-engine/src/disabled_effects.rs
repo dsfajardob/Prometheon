@@ -27,6 +27,7 @@ fn is_disabled(node: &FlowNode) -> bool {
             | NodeKind::Start {}
             | NodeKind::End {}
             | NodeKind::Input { .. }
+            | NodeKind::Code { .. }
             | NodeKind::Harness { .. }
             | NodeKind::LoopController { .. }
             | NodeKind::Router { .. } => false,

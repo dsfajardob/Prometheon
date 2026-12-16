@@ -21,6 +21,8 @@ function getPaletteNodePrefix(kind: FlowPaletteNodeKind): string {
       return 'input';
     case 'Agent':
       return 'agent';
+    case 'Code':
+      return 'code';
     case 'LoopController':
       return 'loop';
     case 'Router':
@@ -38,6 +40,7 @@ function toBaseNodeKindTag(kind: FlowPaletteNodeKind): NodeKindTag {
     case 'End':
     case 'Input':
     case 'Agent':
+    case 'Code':
     case 'LoopController':
     case 'Router':
       return kind;

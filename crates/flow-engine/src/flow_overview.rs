@@ -23,6 +23,7 @@ fn is_disabled(node: &FlowNode) -> bool {
             | NodeKind::Start {}
             | NodeKind::End {}
             | NodeKind::Input { .. }
+            | NodeKind::Code { .. }
             | NodeKind::Harness { .. }
             | NodeKind::LoopController { .. }
             | NodeKind::Router { .. } => false,
@@ -87,6 +88,7 @@ pub fn build_flow_overview(graph: &FlowGraph) -> FlowOverviewResponse {
             NodeKind::Start {}
             | NodeKind::End {}
             | NodeKind::Agent { .. }
+            | NodeKind::Code { .. }
             | NodeKind::Harness { .. } => {}
         }
     }

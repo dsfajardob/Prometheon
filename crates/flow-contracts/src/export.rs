@@ -12,7 +12,8 @@ use crate::{
     AgentUiMetadata, AgentUsageReference, ApiErrorEnvelope, ApiErrorResponse, AssetHandle,
     AssetKind, AttentionItem, AttentionKind, Blake3Hash, BoardColumn, BreakReason,
     BrowseDirectoryResponse, CancelRunResponse, CardId, CardSize, CardWorktree,
-    CheckCommandEvidence, CheckDirectoryRequest, CheckDirectoryResponse, CommitAuthorMode,
+    CheckCommandEvidence, CheckDirectoryRequest, CheckDirectoryResponse, CodeLanguage,
+    CodeNodeStdinPayload, CodeNodeTestRunRequest, CodeNodeTestRunResponse, CommitAuthorMode,
     ComposedPromptPart, ComposedSystemPrompt, ConcurrencyConflictPayload, ContextMode,
     ConversationMode, CopySpecToProjectRequest, CopySpecToProjectResponse,
     CreateAgentProfileRequest, CreateDirectoryRequest, CreateProjectRequest,
@@ -22,25 +23,25 @@ use crate::{
     DisabledImpactSeverity, DisabledNodeEffect, DisabledNodeRef, EdgeInteraction, EdgeKind,
     EffortId, EntityVersionDetail, EntityVersionSummary, EnvChanges, EventFilter, EventPayload,
     ExecutionContext, FieldProvenance, FieldValidationError, FindingSeverity, FlowAgentBindingDef,
-    FlowConfigFile, FlowConfigFileDocument, FlowConnectionDef, FlowEdge, FlowEndpointNodeDef,
-    FlowGateRole, FlowGraph, FlowGraphUiMeta, FlowId, FlowInputBindingDef, FlowInputMediaKind,
-    FlowLoopBindingDef, FlowNode, FlowNodeTurnTask, FlowNodeUiMeta, FlowOverviewResponse,
-    FlowOverviewTurnSummary, FlowRoleSlot, FlowRoundDef, FlowRouterBindingDef, FlowSettings,
-    FlowSlotEdge, FlowSlotLoopBack, FlowSummary, FlowTalkLineDef, FlowTemplate, FlowTemplateId,
-    FlowTurnDef, FlowValue, FolderAccessMode, FsDirectoryEntry, FsShortcut, GateDecision, GateId,
-    GateKind, GitIdentity, GitSnapshot, HandoffMode, HarnessCapabilities, HarnessCommandDef,
-    HarnessCommandLine, HarnessCommandOutput, HarnessCommandReport, HarnessCommandSpec,
-    HarnessDefinitionFile, HarnessDescriptor, HarnessDetection, HarnessId, HarnessModelDef,
-    HarnessOverview, HarnessReportSection, HarnessStreamEvent, InstantiateTemplateRequest,
-    InstantiateTemplateResponse, InvocationBudgets, InvocationPreview, InvocationPreviewRequest,
-    LimitKind, LinkedFolder, LinkedFolderInput, LogStream, LoginState, LoopPolicy, McpServerSpec,
-    MergeCardRequest, MergeOutcome, ModelPrice, NodeExecutionSnapshot, NodeId, NodeKind,
-    NodePosition, NodeRunStatus, OutputCheckContext, OutputCheckResult, OutputContract,
-    OutputEvidence, OutputFinding, OutputKind, OverrideLayer, PauseReason, PlanQuotaWindow,
-    PortDataType, PortDirection, PortId, PortSpec, PredictDisabledEffectsRequest, Project,
-    ProjectAgentOverride, ProjectAgentOverrideRow, ProjectAgentOverrideUpdate,
-    ProjectAgentOverridesResponse, ProjectFlowBinding, ProjectFlowView, ProjectId,
-    ProjectSettingsFile, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary,
+    FlowCodeBindingDef, FlowConfigFile, FlowConfigFileDocument, FlowConnectionDef, FlowEdge,
+    FlowEndpointNodeDef, FlowGateRole, FlowGraph, FlowGraphUiMeta, FlowId, FlowInputBindingDef,
+    FlowInputMediaKind, FlowLoopBindingDef, FlowNode, FlowNodeTurnTask, FlowNodeUiMeta,
+    FlowOverviewResponse, FlowOverviewTurnSummary, FlowRoleSlot, FlowRoundDef,
+    FlowRouterBindingDef, FlowSettings, FlowSlotEdge, FlowSlotLoopBack, FlowSummary,
+    FlowTalkLineDef, FlowTemplate, FlowTemplateId, FlowTurnDef, FlowValue, FolderAccessMode,
+    FsDirectoryEntry, FsShortcut, GateDecision, GateId, GateKind, GitIdentity, GitSnapshot,
+    HandoffMode, HarnessCapabilities, HarnessCommandDef, HarnessCommandLine, HarnessCommandOutput,
+    HarnessCommandReport, HarnessCommandSpec, HarnessDefinitionFile, HarnessDescriptor,
+    HarnessDetection, HarnessId, HarnessModelDef, HarnessOverview, HarnessReportSection,
+    HarnessStreamEvent, InstantiateTemplateRequest, InstantiateTemplateResponse, InvocationBudgets,
+    InvocationPreview, InvocationPreviewRequest, LimitKind, LinkedFolder, LinkedFolderInput,
+    LogStream, LoginState, LoopPolicy, McpServerSpec, MergeCardRequest, MergeOutcome, ModelPrice,
+    NodeExecutionSnapshot, NodeId, NodeKind, NodePosition, NodeRunStatus, OutputCheckContext,
+    OutputCheckResult, OutputContract, OutputEvidence, OutputFinding, OutputKind, OverrideLayer,
+    PauseReason, PlanQuotaWindow, PortDataType, PortDirection, PortId, PortSpec,
+    PredictDisabledEffectsRequest, Project, ProjectAgentOverride, ProjectAgentOverrideRow,
+    ProjectAgentOverrideUpdate, ProjectAgentOverridesResponse, ProjectFlowBinding, ProjectFlowView,
+    ProjectId, ProjectSettingsFile, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary,
     ProjectSpecVersion, PromptPartOrigin, QuestionId, QuestionTarget, QuotaStatus,
     RecentlyDeletedItem, ReportFact, ReportMeter, ReportTone, ResolvedAgent, ResolvedAgentSettings,
     RouterBranchRule, RunDetailsResponse, RunEvent, RunHarnessCommandRequest, RunId,
@@ -305,6 +306,11 @@ pub fn collect_types() -> Types {
         .register::<FlowEndpointNodeDef>()
         .register::<FlowInputBindingDef>()
         .register::<FlowAgentBindingDef>()
+        .register::<CodeLanguage>()
+        .register::<FlowCodeBindingDef>()
+        .register::<CodeNodeStdinPayload>()
+        .register::<CodeNodeTestRunRequest>()
+        .register::<CodeNodeTestRunResponse>()
         .register::<FlowLoopBindingDef>()
         .register::<FlowConnectionDef>()
         .register::<FlowConfigFile>()
