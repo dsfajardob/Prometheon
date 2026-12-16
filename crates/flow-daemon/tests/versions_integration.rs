@@ -47,6 +47,8 @@ impl CliProviderDetector for StaticDetector {
             version: Some("1.0.0-test".to_owned()),
             resolved_path: Some("/usr/bin/claude".into()),
             login: LoginState::SignedIn,
+            checked_versions: None,
+            checked_version_notice: None,
         }]
     }
 }

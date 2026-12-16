@@ -187,6 +187,10 @@ impl StreamSummary {
                     self.has_text_line = true;
                     self.text.push_str(&text);
                 }
+                HarnessStreamEvent::TextDelta { text } => {
+                    self.has_text_line = true;
+                    self.text.push_str(&text);
+                }
                 HarnessStreamEvent::Usage { usage, scope, .. } => match scope {
                     UsageScope::Delta => {
                         self.token_usage = self.token_usage.saturating_add(&usage);
@@ -199,7 +203,8 @@ impl StreamSummary {
                     let current = std::mem::take(&mut self.quota_status);
                     self.quota_status = merge_quota_status(current, status);
                 }
-                HarnessStreamEvent::Result { text, json } => {
+                HarnessStreamEvent::Result { text, json }
+                | HarnessStreamEvent::Final { text, json } => {
                     if source == StreamSource::Stdout {
                         if let Some(val) = json {
                             self.result_json = Some(val);
@@ -210,16 +215,21 @@ impl StreamSummary {
                         }
                     }
                 }
-                HarnessStreamEvent::Unknown { kind } => {
+                HarnessStreamEvent::Unknown { kind }
+                | HarnessStreamEvent::UnknownEvent { kind, .. } => {
                     self.unknown_event_count = self.unknown_event_count.saturating_add(1);
                     let entry = self.unknown_event_kinds.entry(kind).or_insert(0);
                     *entry = entry.saturating_add(1);
                 }
                 HarnessStreamEvent::Reasoning { .. }
+                | HarnessStreamEvent::ReasoningDelta { .. }
                 | HarnessStreamEvent::ToolCall { .. }
                 | HarnessStreamEvent::ToolResult { .. }
+                | HarnessStreamEvent::LogLine { .. }
                 | HarnessStreamEvent::Asset { .. }
+                | HarnessStreamEvent::LimitHit { .. }
                 | HarnessStreamEvent::Conversation { .. }
+                | HarnessStreamEvent::SessionStarted { .. }
                 | HarnessStreamEvent::Error { .. } => {}
             }
         }

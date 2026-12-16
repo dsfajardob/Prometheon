@@ -53,6 +53,8 @@ impl CliProviderDetector for TrialFakeDetector {
             version: bin.as_ref().map(|_| "1.0.0-fake".to_owned()),
             resolved_path: bin,
             login: LoginState::SignedIn,
+            checked_versions: None,
+            checked_version_notice: None,
         };
         vec![
             mk("ClaudeCode", Some(self.claude_bin.clone())),
@@ -629,6 +631,8 @@ fn trial_flow_validates_binds_brief_and_reports_typed_binder_errors() {
         version: Some("1.0".to_owned()),
         resolved_path: Some("/bin/claude".into()),
         login: LoginState::SignedIn,
+        checked_versions: None,
+        checked_version_notice: None,
     }];
     let reg = DefaultHarnessRegistry::default();
 

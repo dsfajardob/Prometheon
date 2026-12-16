@@ -322,6 +322,9 @@ pub fn bind_agent_nodes(
                     extra_dirs: Vec::new(),
                     mcp_servers: Vec::new(),
                     scratch_dir: PathBuf::new(),
+                    resume_session_id: None,
+                    fork_session: None,
+                    stdin_prompt: None,
                 };
                 let cmd = harness.build_invocation(&invocation);
 

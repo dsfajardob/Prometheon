@@ -190,6 +190,14 @@ function parseHarnessCommandSpec(
   };
 }
 
+function parseOptionalCapability(
+  value: unknown,
+  field: string,
+): boolean {
+  if (value === undefined) return false;
+  return expectBoolean(value, field);
+}
+
 function parseHarnessCapabilities(
   value: unknown,
   field: string,
@@ -217,6 +225,28 @@ function parseHarnessCapabilities(
     asset_generation: expectBoolean(
       rec['asset_generation'],
       `${field}.asset_generation`,
+    ),
+    reasoning: parseOptionalCapability(rec['reasoning'], `${field}.reasoning`),
+    session_resume: parseOptionalCapability(
+      rec['session_resume'],
+      `${field}.session_resume`,
+    ),
+    session_fork: parseOptionalCapability(
+      rec['session_fork'],
+      `${field}.session_fork`,
+    ),
+    cost_reporting: parseOptionalCapability(
+      rec['cost_reporting'],
+      `${field}.cost_reporting`,
+    ),
+    web_tools: parseOptionalCapability(rec['web_tools'], `${field}.web_tools`),
+    permission_rules: parseOptionalCapability(
+      rec['permission_rules'],
+      `${field}.permission_rules`,
+    ),
+    local_model_server: parseOptionalCapability(
+      rec['local_model_server'],
+      `${field}.local_model_server`,
     ),
   };
 }
@@ -296,6 +326,25 @@ function parseHarnessDetection(
         }
       : {}),
     login: parseLoginState(rec['login'], `${field}.login`),
+    ...(rec['checked_versions'] !== undefined
+      ? {
+          checked_versions:
+            rec['checked_versions'] === null
+              ? null
+              : expectStringArray(
+                  rec['checked_versions'],
+                  `${field}.checked_versions`,
+                ),
+        }
+      : {}),
+    ...(rec['checked_version_notice'] !== undefined
+      ? {
+          checked_version_notice: expectNullableString(
+            rec['checked_version_notice'],
+            `${field}.checked_version_notice`,
+          ),
+        }
+      : {}),
   };
 }
 

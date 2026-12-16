@@ -66,6 +66,7 @@ impl From<String> for HarnessId {
 /// What a harness class can do. Declared by the class in code, because each flag promises that
 /// the class implements it. Callers branch on these flags, never on which harness it is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default)]
 pub struct HarnessCapabilities {
     /// Emits machine-readable stream lines that `parse_stream_line` understands.
     pub structured_stream: bool,
@@ -87,6 +88,20 @@ pub struct HarnessCapabilities {
     pub list_models: bool,
     /// Can produce image assets itself.
     pub asset_generation: bool,
+    /// Supports reasoning effort or thinking output.
+    pub reasoning: bool,
+    /// Can resume an earlier CLI session by session id.
+    pub session_resume: bool,
+    /// Can fork an earlier CLI session into a new session.
+    pub session_fork: bool,
+    /// Reports invocation cost metrics.
+    pub cost_reporting: bool,
+    /// Provides built-in web search or fetch tools.
+    pub web_tools: bool,
+    /// Supports declarative permission rules.
+    pub permission_rules: bool,
+    /// Supports connecting to or hosting a local model server.
+    pub local_model_server: bool,
 }
 
 /// One harness as the rest of the system sees it: the class's identity and capabilities merged
@@ -146,6 +161,12 @@ pub struct AgentInvocation {
     pub mcp_servers: Vec<McpServerSpec>,
     /// A folder that exists only for this run. Files the command line needs go here.
     pub scratch_dir: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork_session: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stdin_prompt: Option<String>,
 }
 
 /// Changes to the environment a subprocess inherits from the user. The values are run facts
@@ -227,8 +248,16 @@ pub enum HarnessStreamEvent {
     Text {
         text: String,
     },
+    /// Incremental text delta streamed by the agent.
+    TextDelta {
+        text: String,
+    },
     /// The agent's reasoning, when the harness streams it.
     Reasoning {
+        text: String,
+    },
+    /// Incremental reasoning delta streamed by the agent.
+    ReasoningDelta {
         text: String,
     },
     /// The agent started using a tool. `call_id` pairs it with its result when the CLI runs
@@ -247,6 +276,12 @@ pub enum HarnessStreamEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         call_id: Option<String>,
     },
+    /// A diagnostic or progress log line emitted by the harness subprocess.
+    LogLine {
+        line: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<StreamSource>,
+    },
     /// Tokens spent. `usage.input_tokens` counts fresh input, including what the provider wrote
     /// to its cache; input served FROM the cache is reported separately in `cached_input_tokens`.
     /// The optional figures are absent when the CLI reported nothing.
@@ -256,6 +291,13 @@ pub enum HarnessStreamEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(type = Option<specta_typescript::Number>)]
+        cache_write_tokens: Option<u64>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            alias = "cache_read_tokens"
+        )]
         #[specta(type = Option<specta_typescript::Number>)]
         cached_input_tokens: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -275,12 +317,33 @@ pub enum HarnessStreamEvent {
     Quota {
         status: QuotaStatus,
     },
+    /// A rate-limit, quota, or budget limit was reached during the invocation.
+    LimitHit {
+        kind: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(type = Option<specta_typescript::Number>)]
+        reset_unix_ms: Option<u64>,
+    },
     /// The id to pass back in `ConversationMode::Resume` or `Fork`.
     Conversation {
         conversation_id: String,
     },
+    /// A CLI session started and reported its session identifier.
+    SessionStarted {
+        session_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+    },
     /// The final answer of the invocation.
     Result {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        json: Option<serde_json::Value>,
+    },
+    /// Explicit final completion event of the stream.
+    Final {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         json: Option<serde_json::Value>,
@@ -291,6 +354,12 @@ pub enum HarnessStreamEvent {
     /// A structured line of a kind this harness class does not map.
     Unknown {
         kind: String,
+    },
+    /// An unrecognized stream event preserved with its optional raw payload.
+    UnknownEvent {
+        kind: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        raw: Option<String>,
     },
 }
 
@@ -316,6 +385,10 @@ pub struct HarnessDetection {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_path: Option<PathBuf>,
     pub login: LoginState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked_versions: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked_version_notice: Option<String>,
 }
 
 /// One harness's descriptor paired with its detected state on this computer.
@@ -444,4 +517,180 @@ pub struct HarnessCommandReport {
     /// The output as printed (stdout followed by stderr), always present so nothing is hidden by
     /// parsing.
     pub raw: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::HarnessDefinitionFile;
+
+    #[test]
+    fn harness_definitions_deserialize_backward_compatibly() -> Result<(), serde_json::Error> {
+        let manifests = [
+            include_str!("../../../definitions/harnesses/Antigravity.json"),
+            include_str!("../../../definitions/harnesses/ClaudeCode.json"),
+            include_str!("../../../definitions/harnesses/Codex.json"),
+            include_str!("../../../definitions/harnesses/Hermes.json"),
+            include_str!("../../../definitions/harnesses/OpenCode.json"),
+            include_str!("../../../definitions/harnesses/Pi.json"),
+        ];
+        for raw in manifests {
+            let def: HarnessDefinitionFile = serde_json::from_str(raw)?;
+            assert!(!def.harness_class.is_empty());
+            assert!(!def.models.is_empty());
+        }
+
+        let empty_caps: HarnessCapabilities = serde_json::from_str("{}")?;
+        assert_eq!(empty_caps, HarnessCapabilities::default());
+
+        let legacy_caps: HarnessCapabilities = serde_json::from_str(
+            r#"{"structured_stream":true,"mcp":true,"reasoning":true,"local_model_server":true}"#,
+        )?;
+        assert!(legacy_caps.structured_stream);
+        assert!(legacy_caps.mcp);
+        assert!(legacy_caps.reasoning);
+        assert!(legacy_caps.local_model_server);
+        assert!(!legacy_caps.cost_reporting);
+        assert!(!legacy_caps.permission_rules);
+
+        let legacy_detection: HarnessDetection = serde_json::from_str(
+            r#"{"harness_id":"Codex","installed":true,"version":"0.177.1","login":"signed_in"}"#,
+        )?;
+        assert_eq!(legacy_detection.checked_versions, None);
+        assert_eq!(legacy_detection.checked_version_notice, None);
+
+        let legacy_invocation: AgentInvocation = serde_json::from_str(
+            r#"{
+                "system_prompt":"sys",
+                "prompt":"task",
+                "conversation":{"mode":"fresh"},
+                "permissions":{"read":true,"edit":false,"shell":false,"web":false,"library_item_ids":[]},
+                "working_dir":"/tmp/work",
+                "extra_dirs":[],
+                "mcp_servers":[],
+                "scratch_dir":"/tmp/scratch"
+            }"#,
+        )?;
+        assert_eq!(legacy_invocation.resume_session_id, None);
+        assert_eq!(legacy_invocation.fork_session, None);
+        assert_eq!(legacy_invocation.stdin_prompt, None);
+        Ok(())
+    }
+
+    #[test]
+    fn harness_stream_event_variants_and_usage_cache_fields_roundtrip()
+    -> Result<(), serde_json::Error> {
+        let events = vec![
+            HarnessStreamEvent::Text {
+                text: "hello".to_owned(),
+            },
+            HarnessStreamEvent::TextDelta {
+                text: "hel".to_owned(),
+            },
+            HarnessStreamEvent::Reasoning {
+                text: "thinking".to_owned(),
+            },
+            HarnessStreamEvent::ReasoningDelta {
+                text: "thin".to_owned(),
+            },
+            HarnessStreamEvent::ToolCall {
+                name: "read_file".to_owned(),
+                summary: "README.md".to_owned(),
+                call_id: Some("c1".to_owned()),
+            },
+            HarnessStreamEvent::ToolResult {
+                name: "read_file".to_owned(),
+                ok: true,
+                summary: "ok".to_owned(),
+                call_id: Some("c1".to_owned()),
+            },
+            HarnessStreamEvent::LogLine {
+                line: "starting".to_owned(),
+                source: Some(StreamSource::Stderr),
+            },
+            HarnessStreamEvent::Usage {
+                usage: TokenUsage {
+                    input_tokens: 120,
+                    output_tokens: 45,
+                },
+                scope: UsageScope::Delta,
+                model: Some("claude-sonnet-4-6".to_owned()),
+                cache_write_tokens: Some(40),
+                cached_input_tokens: Some(300),
+                reasoning_tokens: Some(12),
+                cost_usd: Some(0.015),
+            },
+            HarnessStreamEvent::Asset {
+                path: PathBuf::from("out/hero.png"),
+                kind: Some(AssetKind::Image),
+            },
+            HarnessStreamEvent::Quota {
+                status: QuotaStatus::Warning {
+                    message: "80% used".to_owned(),
+                },
+            },
+            HarnessStreamEvent::LimitHit {
+                kind: "rate_limit".to_owned(),
+                message: Some("429".to_owned()),
+                reset_unix_ms: Some(1_797_000_000_000),
+            },
+            HarnessStreamEvent::Conversation {
+                conversation_id: "conv_1".to_owned(),
+            },
+            HarnessStreamEvent::SessionStarted {
+                session_id: "sess_1".to_owned(),
+                model: Some("gpt-5.4".to_owned()),
+            },
+            HarnessStreamEvent::Result {
+                text: "done".to_owned(),
+                json: Some(serde_json::json!({ "ok": true })),
+            },
+            HarnessStreamEvent::Final {
+                text: "final".to_owned(),
+                json: None,
+            },
+            HarnessStreamEvent::Error {
+                message: "boom".to_owned(),
+            },
+            HarnessStreamEvent::Unknown {
+                kind: "custom".to_owned(),
+            },
+            HarnessStreamEvent::UnknownEvent {
+                kind: "legacy_ping".to_owned(),
+                raw: Some("{\"type\":\"legacy_ping\"}".to_owned()),
+            },
+        ];
+
+        for ev in &events {
+            let encoded = serde_json::to_string(ev)?;
+            let decoded: HarnessStreamEvent = serde_json::from_str(&encoded)?;
+            assert_eq!(&decoded, ev);
+        }
+
+        let aliased_usage: HarnessStreamEvent = serde_json::from_str(
+            r#"{
+                "type":"usage",
+                "usage":{"input_tokens":100,"output_tokens":20},
+                "scope":"total",
+                "cache_write_tokens":25,
+                "cache_read_tokens":500
+            }"#,
+        )?;
+        assert_eq!(
+            aliased_usage,
+            HarnessStreamEvent::Usage {
+                usage: TokenUsage {
+                    input_tokens: 100,
+                    output_tokens: 20,
+                },
+                scope: UsageScope::Total,
+                model: None,
+                cache_write_tokens: Some(25),
+                cached_input_tokens: Some(500),
+                reasoning_tokens: None,
+                cost_usd: None,
+            }
+        );
+        Ok(())
+    }
 }

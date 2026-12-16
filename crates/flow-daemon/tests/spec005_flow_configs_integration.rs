@@ -58,6 +58,8 @@ impl CliProviderDetector for FakeCliDetector {
                     version: Some("1.0.0-fake".to_owned()),
                     resolved_path: Some(bin_path),
                     login: LoginState::Unknown,
+                    checked_versions: None,
+                    checked_version_notice: None,
                 }
             })
             .collect()

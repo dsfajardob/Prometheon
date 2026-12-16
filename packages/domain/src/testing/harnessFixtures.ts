@@ -18,6 +18,13 @@ export const EMPTY_HARNESS_CAPABILITIES: HarnessCapabilities = {
   plan_windows: false,
   list_models: false,
   asset_generation: false,
+  reasoning: false,
+  session_resume: false,
+  session_fork: false,
+  cost_reporting: false,
+  web_tools: false,
+  permission_rules: false,
+  local_model_server: false,
 };
 
 export function makeHarnessOverviewsFromDefinitions(): HarnessOverview[] {

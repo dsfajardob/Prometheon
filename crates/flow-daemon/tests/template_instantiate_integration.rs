@@ -52,6 +52,8 @@ impl CliProviderDetector for SelectiveDetector {
                     resolved_path: installed
                         .then(|| format!("/fake/bin/{}", desc.binary_name).into()),
                     login: LoginState::Unknown,
+                    checked_versions: None,
+                    checked_version_notice: None,
                 }
             })
             .collect()

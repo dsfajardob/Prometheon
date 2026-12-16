@@ -1000,6 +1000,8 @@ async fn older_schema_store_preserves_project_record_on_patch_and_upgrades_on_wr
                 version: Some("1.0.0-test".to_owned()),
                 resolved_path: Some(PathBuf::from("/usr/bin/true")),
                 login: LoginState::Unknown,
+                checked_versions: None,
+                checked_version_notice: None,
             }]
         }
     }

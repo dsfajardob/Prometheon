@@ -320,6 +320,9 @@ async fn single_agent_invocation_against_fake_cli_writes_deliverable_and_reports
         extra_dirs: Vec::new(),
         mcp_servers: Vec::new(),
         scratch_dir: scratch_dir.clone(),
+        resume_session_id: None,
+        fork_session: None,
+        stdin_prompt: None,
     };
 
     let mut command_line = ClaudeCodeHarness.build_invocation(&invocation);

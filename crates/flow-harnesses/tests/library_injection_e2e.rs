@@ -195,6 +195,9 @@ async fn e2e_stages_mcp_and_skills_strictly_in_scratch_dir_keeping_workdir_clean
             env_names: vec!["GRAPH_RAG_DEBUG".to_owned()],
         }],
         scratch_dir: scratch_dir.clone(),
+        resume_session_id: None,
+        fork_session: None,
+        stdin_prompt: None,
     });
     cmd.program = fake_cli.to_string_lossy().into_owned();
     cmd.scratch_files.push(ScratchFile {
@@ -324,6 +327,9 @@ async fn e2e_stages_mcp_and_skills_strictly_in_scratch_dir_keeping_workdir_clean
             env_names: Vec::new(),
         }],
         scratch_dir: scratch_dir.clone(),
+        resume_session_id: None,
+        fork_session: None,
+        stdin_prompt: None,
     });
     assert!(
         codex_cmd
@@ -353,6 +359,9 @@ async fn e2e_stages_mcp_and_skills_strictly_in_scratch_dir_keeping_workdir_clean
         extra_dirs: Vec::new(),
         mcp_servers: Vec::new(),
         scratch_dir,
+        resume_session_id: None,
+        fork_session: None,
+        stdin_prompt: None,
     });
     assert!(consult_cmd.scratch_files.is_empty());
     assert!(!consult_cmd.args.iter().any(|a| a == "--mcp-config"));

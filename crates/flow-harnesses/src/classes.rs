@@ -178,6 +178,9 @@ pub fn preview_invocation(
         extra_dirs: Vec::new(),
         mcp_servers: Vec::new(),
         scratch_dir: PathBuf::new(),
+        resume_session_id: None,
+        fork_session: None,
+        stdin_prompt: None,
     }
 }
 
@@ -974,6 +977,7 @@ mod tests {
             asset_generation: evs
                 .iter()
                 .any(|e| matches!(e, HarnessStreamEvent::Asset { .. })),
+            ..HarnessCapabilities::default()
         };
         assert_eq!(h.harness_capabilities(), expected, "{}", h.class_name());
     }
