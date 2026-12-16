@@ -1,22 +1,52 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { FlowConfigFileDocument, FlowGraph } from '@prometheon/contracts';
-import { turnRoundFlowEngine } from '@prometheon/domain';
-import { Badge, Button } from '@prometheon/ui';
-import { Check, Copy, Download, X } from 'lucide-react';
+import {
+  scanFlowConfigExportWarnings,
+  turnRoundFlowEngine,
+} from '@prometheon/domain';
+import type {
+  ExportSecretWarning,
+  HarnessConfigApiClient,
+} from '@prometheon/domain';
+import { Alert, AlertDescription, AlertTitle, Badge, Button } from '@prometheon/ui';
+import { AlertTriangle, Check, Copy, Download, X } from 'lucide-react';
 
 export interface FlowConfigModalProps {
   readonly isOpen: boolean;
   readonly graph: FlowGraph;
   readonly onClose: () => void;
+  readonly harnessClient?: HarnessConfigApiClient | undefined;
+  readonly secretWarnings?: readonly ExportSecretWarning[] | undefined;
+}
+
+function mergeSecretWarnings(
+  ...lists: readonly (readonly ExportSecretWarning[] | undefined)[]
+): readonly ExportSecretWarning[] {
+  const seen = new Set<string>();
+  const merged: ExportSecretWarning[] = [];
+  for (const list of lists) {
+    for (const warning of list ?? []) {
+      const key = `${warning.location}:${warning.pattern_id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(warning);
+    }
+  }
+  return merged;
 }
 
 export function FlowConfigModal(
   props: FlowConfigModalProps,
 ): ReactElement | null {
-  const { isOpen, graph, onClose } = props;
+  const { isOpen, graph, onClose, harnessClient, secretWarnings } = props;
   const [copied, setCopied] = useState<boolean>(false);
   const [exportedFlowKey, setExportedFlowKey] = useState<string | null>(null);
+  const [acknowledgedKey, setAcknowledgedKey] = useState<string | null>(null);
+  const [serverWarnings, setServerWarnings] = useState<{
+    readonly key: string;
+    readonly items: readonly ExportSecretWarning[];
+  } | null>(null);
 
   const buildResult = useMemo<{
     readonly doc: FlowConfigFileDocument | null;
@@ -45,10 +75,51 @@ export function FlowConfigModal(
       : null;
   const exported =
     isOpen && currentExportKey !== null && exportedFlowKey === currentExportKey;
+  const isAcknowledged =
+    currentExportKey !== null && acknowledgedKey === currentExportKey;
+
+  useEffect(() => {
+    if (!isOpen || configDocument === null || currentExportKey === null || harnessClient === undefined) {
+      return undefined;
+    }
+    const fetchDoc = configDocument.is_template
+      ? harnessClient.getFlowTemplateConfigFile
+      : harnessClient.getFlowConfigFile;
+    if (fetchDoc === undefined) {
+      return undefined;
+    }
+    let cancelled = false;
+    void fetchDoc(configDocument.flow_id)
+      .then((doc) => {
+        if (!cancelled && doc.secret_warnings !== undefined && doc.secret_warnings !== null && doc.secret_warnings.length > 0) {
+          setServerWarnings({ key: currentExportKey, items: doc.secret_warnings });
+        }
+      })
+      .catch(() => undefined);
+    return (): void => {
+      cancelled = true;
+    };
+  }, [isOpen, configDocument, currentExportKey, harnessClient]);
+
+  const warnings = useMemo<readonly ExportSecretWarning[]>(() => {
+    if (!isOpen || configDocument === null) {
+      return [];
+    }
+    const localWarnings = scanFlowConfigExportWarnings(configDocument.config);
+    const fetchedWarnings =
+      serverWarnings !== null && serverWarnings.key === currentExportKey
+        ? serverWarnings.items
+        : undefined;
+    return mergeSecretWarnings(secretWarnings, fetchedWarnings, localWarnings);
+  }, [isOpen, configDocument, secretWarnings, serverWarnings, currentExportKey]);
+
+  const exportBlocked = warnings.length > 0 && !isAcknowledged;
 
   const handleClose = useCallback((): void => {
     setCopied(false);
     setExportedFlowKey(null);
+    setAcknowledgedKey(null);
+    setServerWarnings(null);
     onClose();
   }, [onClose]);
 
@@ -74,6 +145,9 @@ export function FlowConfigModal(
   }
 
   const handleCopyJson = (): void => {
+    if (exportBlocked) {
+      return;
+    }
     if (
       configDocument !== null &&
       typeof navigator !== 'undefined' &&
@@ -90,7 +164,7 @@ export function FlowConfigModal(
   };
 
   const handleExportJson = (): void => {
-    if (configDocument === null) {
+    if (configDocument === null || exportBlocked) {
       return;
     }
     if (
@@ -152,6 +226,7 @@ export function FlowConfigModal(
                 <Button
                   variant="secondary"
                   size="sm"
+                  disabled={exportBlocked}
                   onClick={handleExportJson}
                   testId="flow-config-export-json"
                 >
@@ -161,6 +236,7 @@ export function FlowConfigModal(
                 <Button
                   variant="ghost"
                   size="sm"
+                  disabled={exportBlocked}
                   onClick={handleCopyJson}
                   testId="flow-config-copy-json"
                 >
@@ -184,6 +260,54 @@ export function FlowConfigModal(
             </button>
           </div>
         </div>
+
+        {warnings.length > 0 ? (
+          <div className="border-b border-border px-5 py-3">
+            <Alert variant="warning" testId="flow-config-secret-warnings">
+              <AlertTitle className="flex items-center gap-2">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>Secret warning before export</span>
+                <Badge tone="warning" className="tabular-nums">
+                  {warnings.length}
+                </Badge>
+              </AlertTitle>
+              <AlertDescription className="space-y-2 text-foreground">
+                <p>
+                  Remove credentials before sharing this flow. Export and copy are locked until you confirm.
+                </p>
+                <ul className="space-y-1">
+                  {warnings.map((warning, idx) => (
+                    <li
+                      key={`${warning.location}:${warning.pattern_id}`}
+                      data-testid={`flow-config-secret-warning-${String(idx)}`}
+                      className="flex flex-wrap items-center gap-1.5 text-xs"
+                    >
+                      <code className="rounded-sm bg-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground">
+                        {warning.location}
+                      </code>
+                      <Badge tone="warning">{warning.pattern_id}</Badge>
+                      <span className="text-muted-foreground">{warning.message}</span>
+                    </li>
+                  ))}
+                </ul>
+                <label className="inline-flex cursor-pointer items-center gap-2 pt-1 text-xs font-medium text-foreground">
+                  <input
+                    type="checkbox"
+                    data-testid="flow-config-acknowledge-secrets"
+                    checked={isAcknowledged}
+                    onChange={(event): void => {
+                      setAcknowledgedKey(
+                        event.currentTarget.checked ? currentExportKey : null,
+                      );
+                    }}
+                    className="h-3.5 w-3.5 rounded border-input bg-background accent-primary focus:ring-ring"
+                  />
+                  <span>I reviewed these warnings and still want to export or copy JSON</span>
+                </label>
+              </AlertDescription>
+            </Alert>
+          </div>
+        ) : null}
 
         <div className="min-h-0 flex-1 overflow-auto bg-muted/60 px-5 py-4">
           {configDocument !== null ? (

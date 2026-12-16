@@ -952,6 +952,7 @@ mod tests {
             }],
             loops: Vec::new(),
             routers: None,
+            code_nodes: None,
             connections: vec![FlowConnectionDef {
                 id: "edge-start".to_owned(),
                 from_node: NodeId::from("start"),

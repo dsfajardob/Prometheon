@@ -134,6 +134,7 @@ pub fn validate_flow(graph: &FlowGraph) -> Result<(), Vec<ValidationError>> {
                         | NodeKind::End {}
                         | NodeKind::Input { .. }
                         | NodeKind::Agent { .. }
+                        | NodeKind::Code { .. }
                         | NodeKind::Harness { .. }
                         | NodeKind::Router { .. } => false,
                     };
@@ -204,6 +205,7 @@ pub fn validate_authored_flow(graph: &FlowGraph) -> Result<(), Vec<ValidationErr
             NodeKind::Start {}
             | NodeKind::End {}
             | NodeKind::Input { .. }
+            | NodeKind::Code { .. }
             | NodeKind::LoopController { .. }
             | NodeKind::Router { .. } => {}
         }

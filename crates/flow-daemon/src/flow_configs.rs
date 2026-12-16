@@ -12,22 +12,25 @@ use std::{
 
 use axum::{
     Json, Router,
-    extract::{Path as AxumPath, State},
+    extract::{Path as AxumPath, Query, State},
     http::StatusCode,
+    response::{IntoResponse, Response},
     routing::{delete, get, post},
 };
 use flow_contracts::{
     AgentConfigFile, AgentId, AgentProfile, AppSettings, FieldValidationError, FlowConfigFile,
     FlowConfigFileDocument, FlowEngineBackend, FlowGraph, FlowGraphUiMeta, FlowId, FlowNode,
-    FlowRoundDef, FlowTurnDef, FlowValue, HarnessDescriptor, HarnessId, InstantiateTemplateRequest,
-    InstantiateTemplateResponse, NodeId, NodeKind, NodePosition, ProjectSettingsFile, StepId,
-    ValidateFlowResponse, ValidationError, WorkspacePaths, default_ports_for_kind,
-    generate_prefixed_ulid, now_utc_ms,
+    FlowRoundDef, FlowTurnDef, FlowValue, HarnessDescriptor, HarnessId, ImportFlowResponse,
+    ImportQuarantineReport, InstantiateTemplateRequest, InstantiateTemplateResponse, NodeId,
+    NodeKind, NodePosition, ProjectSettingsFile, StepId, ValidateFlowResponse, ValidationError,
+    WorkspacePaths, default_ports_for_kind, generate_prefixed_ulid, now_utc_ms,
 };
 use flow_engine::{
     TemplateInstantiateError, TemplateInstantiationInput, TurnRoundFlowEngine, ValidationContext,
-    plan_template_instantiation, validate_authored_flow, validate_flow_diagnostics,
+    plan_template_instantiation, prepare_flow_export, quarantine_imported_flow,
+    validate_authored_flow, validate_flow_diagnostics,
 };
+use serde::Deserialize;
 
 use crate::{
     agent_configs::{
@@ -150,6 +153,52 @@ pub(crate) async fn read_disabled_nodes_for_flow(
         .collect()
 }
 
+async fn collect_workspace_project_agents(
+    state: &AppState,
+    ws_roots: &[PathBuf],
+    disabled_flow_id: Option<&FlowId>,
+) -> Result<(Vec<AgentProfile>, BTreeSet<NodeId>), DaemonError> {
+    let mut project_agents = Vec::new();
+    let mut disabled_nodes = BTreeSet::new();
+    if ws_roots.is_empty() {
+        return Ok((project_agents, disabled_nodes));
+    }
+    let entries = state
+        .db
+        .list_workspaces()
+        .await
+        .map_err(|err| DaemonError::Database(err.to_string()))?;
+    for raw_root in ws_roots {
+        let canonical_root = tokio::fs::canonicalize(raw_root)
+            .await
+            .unwrap_or_else(|_| raw_root.clone());
+        for entry in &entries {
+            let entry_canonical = tokio::fs::canonicalize(&entry.root_path)
+                .await
+                .unwrap_or_else(|_| entry.root_path.clone());
+            if entry.root_path == *raw_root || entry_canonical == canonical_root {
+                if let WorkspaceLookup::Open(store) =
+                    state.workspaces.lookup(&entry.root_path).await?
+                {
+                    project_agents.extend(
+                        store
+                            .db()
+                            .list_project_agents(&entry.id)
+                            .await
+                            .map_err(|err| DaemonError::Database(err.to_string()))?,
+                    );
+                }
+                break;
+            }
+        }
+        if let Some(flow_id) = disabled_flow_id {
+            let settings_path = WorkspacePaths::of(&canonical_root).settings_file;
+            disabled_nodes.extend(read_disabled_nodes_for_flow(&settings_path, flow_id).await);
+        }
+    }
+    Ok((project_agents, disabled_nodes))
+}
+
 /// Runs [`validate_flow_diagnostics`] against daemon state strictly read-only (using cached
 /// harness detections, stored agents, and optional workspace project agents / disabled-node
 /// overrides without spawning CLI probes or mutating disk/DB).
@@ -180,40 +229,10 @@ pub(crate) async fn validate_flow_graph_with_state(
         })
         .collect();
 
-    let mut disabled_nodes = BTreeSet::new();
-    if !ws_roots.is_empty() {
-        let entries = state
-            .db
-            .list_workspaces()
-            .await
-            .map_err(|err| DaemonError::Database(err.to_string()))?;
-        for raw_root in ws_roots {
-            let canonical_root = tokio::fs::canonicalize(&raw_root)
-                .await
-                .unwrap_or_else(|_| raw_root.clone());
-            for entry in &entries {
-                let entry_canonical = tokio::fs::canonicalize(&entry.root_path)
-                    .await
-                    .unwrap_or_else(|_| entry.root_path.clone());
-                if entry.root_path == raw_root || entry_canonical == canonical_root {
-                    if let WorkspaceLookup::Open(store) =
-                        state.workspaces.lookup(&entry.root_path).await?
-                    {
-                        for profile in store
-                            .db()
-                            .list_project_agents(&entry.id)
-                            .await
-                            .map_err(|err| DaemonError::Database(err.to_string()))?
-                        {
-                            agents.insert(profile.id.clone(), profile);
-                        }
-                    }
-                    break;
-                }
-            }
-            let settings_path = WorkspacePaths::of(&canonical_root).settings_file;
-            disabled_nodes.extend(read_disabled_nodes_for_flow(&settings_path, &graph.id).await);
-        }
+    let (project_agents, disabled_nodes) =
+        collect_workspace_project_agents(state, &ws_roots, Some(&graph.id)).await?;
+    for profile in project_agents {
+        agents.insert(profile.id.clone(), profile);
     }
 
     let harnesses: BTreeMap<HarnessId, HarnessDescriptor> = state
@@ -293,6 +312,25 @@ pub async fn delete_flow_config_file_on_disk(
     }
 }
 
+fn sanitize_flow_document(
+    flow_id: FlowId,
+    is_template: bool,
+    file_path: String,
+    config: FlowConfigFile,
+) -> Result<FlowConfigFileDocument, DaemonError> {
+    let (sanitized, warnings) = prepare_flow_export(&config);
+    let raw_json = format!("{}\n", serde_json::to_string_pretty(&sanitized)?);
+    Ok(FlowConfigFileDocument {
+        flow_id,
+        is_template,
+        engine_class: sanitized.engine_class.clone(),
+        file_path,
+        config: sanitized,
+        raw_json,
+        secret_warnings: Some(warnings),
+    })
+}
+
 /// Loads the [`FlowConfigFileDocument`] for a persisted created flow, rendering in memory
 /// without writing to disk when `{data_dir}/flows/{id}.json` is absent.
 pub async fn load_flow_config_document(
@@ -304,25 +342,20 @@ pub async fn load_flow_config_document(
         .to_owned();
     let path = flow_config_path(data_dir, &graph.id);
 
-    let raw_json = match tokio::fs::read_to_string(&path).await {
-        Ok(text) => text,
+    let config: FlowConfigFile = match tokio::fs::read_to_string(&path).await {
+        Ok(text) => serde_json::from_str(&text)?,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            let config = TurnRoundFlowEngine.extract_config_file(graph, false)?;
-            let pretty = serde_json::to_string_pretty(&config)?;
-            format!("{pretty}\n")
+            TurnRoundFlowEngine.extract_config_file(graph, false)?
         }
         Err(err) => return Err(DaemonError::Io(err)),
     };
 
-    let config: FlowConfigFile = serde_json::from_str(&raw_json)?;
-    Ok(FlowConfigFileDocument {
-        flow_id: graph.id.clone(),
-        is_template: false,
-        engine_class: config.engine_class.clone(),
-        file_path: format!("{FLOWS_SUBDIR}/{safe_id}.json"),
+    sanitize_flow_document(
+        graph.id.clone(),
+        false,
+        format!("{FLOWS_SUBDIR}/{safe_id}.json"),
         config,
-        raw_json,
-    })
+    )
 }
 
 fn parse_seeded_marker(contents: &str) -> Option<HashMap<String, Option<String>>> {
@@ -905,14 +938,12 @@ pub async fn load_flow_template_config_document(
     };
 
     let config: FlowConfigFile = serde_json::from_str(&raw_json)?;
-    Ok(FlowConfigFileDocument {
-        flow_id: template_id.clone(),
-        is_template: true,
-        engine_class: config.engine_class.clone(),
-        file_path: format!("{FLOW_TEMPLATES_SUBDIR}/{safe_id}.json"),
+    sanitize_flow_document(
+        template_id.clone(),
+        true,
+        format!("{FLOW_TEMPLATES_SUBDIR}/{safe_id}.json"),
         config,
-        raw_json,
-    })
+    )
 }
 
 /// Duplicates `{data_dir}/flow-templates/{id}.json` to `{data_dir}/flow-templates/{copy_id}.json`
@@ -1045,48 +1076,231 @@ fn validate_and_compile_imported_flow(
     Ok((config, graph))
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct ImportFlowQuery {
+    #[serde(default)]
+    include_quarantine: bool,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct ExportFlowQuery {
+    #[serde(default)]
+    include_warnings: bool,
+}
+
+fn extract_raw_agent_names(raw_value: &serde_json::Value) -> Vec<Option<String>> {
+    let Some(items) = raw_value
+        .get("agents")
+        .and_then(serde_json::Value::as_array)
+    else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .map(|item| {
+            item.get("agent_name")
+                .and_then(serde_json::Value::as_str)
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+        })
+        .collect()
+}
+
+async fn collect_local_agents_for_flow_inputs(
+    state: &AppState,
+    config: &FlowConfigFile,
+) -> Result<Vec<AgentProfile>, DaemonError> {
+    let mut agents = state
+        .db
+        .list_agents()
+        .await
+        .map_err(|err| DaemonError::Database(err.to_string()))?;
+    let ws_roots: Vec<PathBuf> = config
+        .inputs
+        .iter()
+        .filter_map(|input| {
+            let FlowValue::Workspace(snap) = &input.value else {
+                return None;
+            };
+            (!is_blank_or_relative_path(&snap.repo_root)).then(|| snap.repo_root.clone())
+        })
+        .collect();
+    let (project_agents, _) = collect_workspace_project_agents(state, &ws_roots, None).await?;
+    agents.extend(project_agents);
+    Ok(agents)
+}
+
+fn resolve_imported_agent_refs(
+    config: &mut FlowConfigFile,
+    raw_agent_names: &[Option<String>],
+    local_agents: &[AgentProfile],
+) -> Vec<String> {
+    let known_ids: HashSet<&str> = local_agents.iter().map(|a| a.id.as_str()).collect();
+    let mut name_to_id: HashMap<String, AgentId> = HashMap::new();
+    for profile in local_agents {
+        let key = profile.name.trim().to_lowercase();
+        if !key.is_empty() {
+            name_to_id.entry(key).or_insert_with(|| profile.id.clone());
+        }
+    }
+
+    let mut unresolved = Vec::new();
+    for (idx, agent) in config.agents.iter_mut().enumerate() {
+        let has_known_id = agent
+            .agent_id
+            .as_ref()
+            .is_some_and(|id| !id.as_str().trim().is_empty() && known_ids.contains(id.as_str()));
+        if has_known_id {
+            continue;
+        }
+        let explicit_name = raw_agent_names.get(idx).and_then(Option::as_deref);
+        let fallback_label = (!agent.label.trim().is_empty()).then_some(agent.label.trim());
+        let lookup_name = explicit_name.or(fallback_label);
+        if let Some(name) = lookup_name {
+            if let Some(matched_id) = name_to_id.get(&name.to_lowercase()) {
+                agent.agent_id = Some(matched_id.clone());
+            } else {
+                let _ = agent.agent_id.take();
+                if !unresolved.iter().any(|existing| existing == name) {
+                    unresolved.push(name.to_owned());
+                }
+            }
+        } else if let Some(missing_id) = agent.agent_id.take() {
+            let raw_id = missing_id.as_str().to_owned();
+            if !raw_id.trim().is_empty() && !unresolved.iter().any(|existing| existing == &raw_id) {
+                unresolved.push(raw_id);
+            }
+        }
+    }
+    unresolved
+}
+
+async fn prepare_imported_flow(
+    state: &AppState,
+    raw_value: serde_json::Value,
+    is_template: bool,
+) -> Result<(FlowConfigFile, FlowGraph, ImportQuarantineReport), DaemonError> {
+    ensure_no_secret(&raw_value)?;
+
+    let raw_errors = detect_raw_command_nodes_in_json(&raw_value);
+    if !raw_errors.is_empty() {
+        return Err(DaemonError::Validation(raw_errors));
+    }
+
+    let raw_agent_names = extract_raw_agent_names(&raw_value);
+    let mut config: FlowConfigFile = serde_json::from_value(raw_value).map_err(|err| {
+        DaemonError::Unprocessable(format!("Invalid FlowConfigFile schema: {err}"))
+    })?;
+    validate_flow_config_structure(&config, true)?;
+
+    let local_agents = collect_local_agents_for_flow_inputs(state, &config).await?;
+    let unresolved = resolve_imported_agent_refs(&mut config, &raw_agent_names, &local_agents);
+    let (mut quarantined, mut report) = quarantine_imported_flow(&config);
+    if !unresolved.is_empty() {
+        report.unresolved_agent_names = Some(unresolved);
+    }
+    // HC2: Check host presence as booleans only; never read or return env var values.
+    let missing_env_names: Vec<String> = report
+        .required_env_names
+        .iter()
+        .filter(|name| std::env::var_os(name.as_str()).is_none())
+        .cloned()
+        .collect();
+    report.missing_env_names = Some(missing_env_names);
+
+    quarantined.is_template = is_template;
+    let graph = TurnRoundFlowEngine
+        .compile_config_to_graph(&quarantined)
+        .map_err(|err| DaemonError::Unprocessable(err.to_string()))?;
+    if let Err(errors) = validate_authored_flow(&graph) {
+        return Err(DaemonError::Validation(errors));
+    }
+
+    Ok((quarantined, graph, report))
+}
+
+fn import_flow_http_response(
+    graph: FlowGraph,
+    quarantine: ImportQuarantineReport,
+    include_quarantine: bool,
+) -> Response {
+    if include_quarantine {
+        (
+            StatusCode::CREATED,
+            Json(ImportFlowResponse {
+                flow: graph,
+                quarantine,
+            }),
+        )
+            .into_response()
+    } else {
+        (StatusCode::CREATED, Json(graph)).into_response()
+    }
+}
+
 async fn import_flow(
     State(state): State<AppState>,
+    Query(query): Query<ImportFlowQuery>,
     Json(raw_value): Json<serde_json::Value>,
-) -> Result<(StatusCode, Json<FlowGraph>), DaemonError> {
+) -> Result<Response, DaemonError> {
     let _write_guard = crate::definition_history::lock_definition_writes().await;
-    let (_config, graph) = validate_and_compile_imported_flow(raw_value, false, true)?;
+    let (_config, graph, report) = prepare_imported_flow(&state, raw_value, false).await?;
     persist_flow_file_first(&state.db, &state.data_dir, &graph, None).await?;
-    Ok((StatusCode::CREATED, Json(graph)))
+    Ok(import_flow_http_response(
+        graph,
+        report,
+        query.include_quarantine,
+    ))
 }
 
 async fn export_flow(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
-) -> Result<Json<FlowConfigFile>, DaemonError> {
+    Query(query): Query<ExportFlowQuery>,
+) -> Result<Response, DaemonError> {
     let flow_id = FlowId::new(id);
     let _ = validate_safe_flow_id(&flow_id).map_err(map_safe_id_err)?;
     let Some(graph) = state.db.get_flow(&flow_id).await? else {
         return Err(DaemonError::NotFound(format!("flow '{flow_id}' not found")));
     };
-    let config = TurnRoundFlowEngine.extract_config_file(&graph, false)?;
-    Ok(Json(config))
+    let doc = load_flow_config_document(&state.data_dir, &graph).await?;
+    if query.include_warnings {
+        Ok(Json(doc).into_response())
+    } else {
+        Ok(Json(doc.config).into_response())
+    }
 }
 
 async fn import_flow_template(
     State(state): State<AppState>,
+    Query(query): Query<ImportFlowQuery>,
     Json(raw_value): Json<serde_json::Value>,
-) -> Result<(StatusCode, Json<FlowGraph>), DaemonError> {
+) -> Result<Response, DaemonError> {
+    let _write_guard = crate::definition_history::lock_definition_writes().await;
     ensure_flow_templates_seeded(&state.data_dir).await?;
-    let (config, graph) = validate_and_compile_imported_flow(raw_value, true, true)?;
+    let (config, graph, report) = prepare_imported_flow(&state, raw_value, true).await?;
     let path = flow_template_config_path(&state.data_dir, &config.flow_id);
     let pretty = serde_json::to_string_pretty(&config)?;
     atomic_write_file(&path, &format!("{pretty}\n")).await?;
-    Ok((StatusCode::CREATED, Json(graph)))
+    Ok(import_flow_http_response(
+        graph,
+        report,
+        query.include_quarantine,
+    ))
 }
 
 async fn export_flow_template(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
-) -> Result<Json<FlowConfigFile>, DaemonError> {
+    Query(query): Query<ExportFlowQuery>,
+) -> Result<Response, DaemonError> {
     let template_id = FlowId::new(id);
     let doc = load_flow_template_config_document(&state.data_dir, &template_id).await?;
-    Ok(Json(doc.config))
+    if query.include_warnings {
+        Ok(Json(doc).into_response())
+    } else {
+        Ok(Json(doc.config).into_response())
+    }
 }
 
 /// Parses a `POST /api/flows` JSON payload, accepting either a full [`FlowGraph`] or a

@@ -18,6 +18,7 @@ impl NodeExecutor for InputExecutor {
             NodeKind::Start {}
             | NodeKind::End {}
             | NodeKind::Agent { .. }
+            | NodeKind::Code { .. }
             | NodeKind::Harness { .. }
             | NodeKind::LoopController { .. }
             | NodeKind::Router { .. } => {

@@ -31,6 +31,7 @@ pub enum NodeKindKey {
     Start,
     Input,
     Agent,
+    Code,
     LoopController,
     Router,
 }
@@ -45,6 +46,7 @@ impl NodeKindKey {
             NodeKind::End {} => None,
             NodeKind::Input { .. } => Some(Self::Input),
             NodeKind::Agent { .. } | NodeKind::Harness { .. } => Some(Self::Agent),
+            NodeKind::Code { .. } => Some(Self::Code),
             NodeKind::LoopController { .. } => Some(Self::LoopController),
             NodeKind::Router { .. } => Some(Self::Router),
         }
@@ -66,6 +68,7 @@ pub const fn loop_policy(kind: &NodeKind) -> Option<&LoopPolicy> {
         | NodeKind::End {}
         | NodeKind::Input { .. }
         | NodeKind::Agent { .. }
+        | NodeKind::Code { .. }
         | NodeKind::Harness { .. }
         | NodeKind::Router { .. } => None,
     }
@@ -79,6 +82,7 @@ const fn node_kind_label(kind: &NodeKind) -> &'static str {
         NodeKind::End {} => "End",
         NodeKind::Input { .. } => "Input",
         NodeKind::Agent { .. } | NodeKind::Harness { .. } => "Agent",
+        NodeKind::Code { .. } => "Code",
         NodeKind::LoopController { .. } => "LoopController",
         NodeKind::Router { .. } => "Router",
     }

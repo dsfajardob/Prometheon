@@ -34,6 +34,7 @@ export type NodeKindTag =
   | 'End'
   | 'Input'
   | 'Agent'
+  | 'Code'
   | 'LoopController'
   | 'Router';
 
@@ -280,6 +281,9 @@ export function getNodeKindTag(kind: NodeKind): NodeKindTag {
   if ('Agent' in kind || 'Harness' in kind) {
     return 'Agent';
   }
+  if ('Code' in kind) {
+    return 'Code';
+  }
   if ('LoopController' in kind) {
     return 'LoopController';
   }
@@ -373,7 +377,7 @@ export function createDefaultPortsForKind(kind: NodeKind): {
       ],
     };
   }
-  if ('Agent' in kind || 'Harness' in kind) {
+  if ('Agent' in kind || 'Code' in kind || 'Harness' in kind) {
     return {
       inputs: [
         {
@@ -525,6 +529,7 @@ export function createPluginRegistry(
   let endPlugin: NodePlugin | undefined;
   let inputPlugin: NodePlugin | undefined;
   let agentPlugin: NodePlugin | undefined;
+  let codePlugin: NodePlugin | undefined;
   let loopPlugin: NodePlugin | undefined;
   let routerPlugin: NodePlugin | undefined;
 
@@ -541,6 +546,9 @@ export function createPluginRegistry(
         break;
       case 'Agent':
         agentPlugin = plugin;
+        break;
+      case 'Code':
+        codePlugin = plugin;
         break;
       case 'LoopController':
         loopPlugin = plugin;
@@ -573,6 +581,7 @@ export function createPluginRegistry(
     End: endPlugin,
     Input: inputPlugin,
     Agent: agentPlugin,
+    Code: codePlugin ?? agentPlugin,
     LoopController: loopPlugin,
     Router: routerPlugin,
   };

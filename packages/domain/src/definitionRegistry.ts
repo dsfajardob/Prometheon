@@ -97,6 +97,16 @@ export interface DefinitionRegistry {
 
 export { findSecretPatternMatches };
 
+const BEARER_TOKEN_REGEX = /\bBearer\s+[A-Za-z0-9._~+/-]{12,}/;
+
+function scanDefinitionSecrets(rawText: string): readonly string[] {
+  const hits = [...findSecretPatternMatches(rawText)];
+  if (BEARER_TOKEN_REGEX.test(rawText) && !hits.includes('bearer-token')) {
+    hits.push('bearer-token');
+  }
+  return hits;
+}
+
 const SAFE_DEFINITION_ID_REGEX = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 
 function isSafeDefinitionId(id: string): boolean {
@@ -237,7 +247,7 @@ export function parseAndValidateAgentConfigJson(
   rawJson: string,
   tsMs: number = Date.now(),
 ): ParseAgentConfigResult {
-  const secretHits = findSecretPatternMatches(rawJson);
+  const secretHits = scanDefinitionSecrets(rawJson);
   if (secretHits.length > 0) {
     return {
       ok: false,
@@ -328,7 +338,7 @@ export function parseAndValidateFlowConfigJson(
   rawJson: string,
   options?: ParseFlowConfigOptions,
 ): ParseFlowConfigResult {
-  const secretHits = findSecretPatternMatches(rawJson);
+  const secretHits = scanDefinitionSecrets(rawJson);
   if (secretHits.length > 0) {
     return {
       ok: false,
@@ -730,7 +740,7 @@ export function parseAndValidateSessionTemplateJson(
   agents?: readonly AgentProfile[],
   flows?: readonly FlowGraph[],
 ): ParseSessionTemplateResult {
-  const secretHits = findSecretPatternMatches(rawJson);
+  const secretHits = scanDefinitionSecrets(rawJson);
   if (secretHits.length > 0) {
     return {
       ok: false,

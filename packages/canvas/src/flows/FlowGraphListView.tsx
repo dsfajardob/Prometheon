@@ -143,6 +143,11 @@ function getNodeKindBadgeInfo(
         label: 'Router',
         className: 'bg-status-accent/14 text-status-accent',
       };
+    case 'Code':
+      return {
+        label: 'Code',
+        className: 'bg-secondary text-secondary-foreground',
+      };
     default:
       return tag satisfies never;
   }

@@ -155,6 +155,7 @@ impl NodeExecutor for AgentExecutor {
             NodeKind::Start {}
             | NodeKind::End {}
             | NodeKind::Input { .. }
+            | NodeKind::Code { .. }
             | NodeKind::LoopController { .. }
             | NodeKind::Router { .. } => {
                 return Err(ContractError::InvalidInput(format!(

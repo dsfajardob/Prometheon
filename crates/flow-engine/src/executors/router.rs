@@ -28,6 +28,7 @@ impl NodeExecutor for RouterExecutor {
             | NodeKind::End {}
             | NodeKind::Input { .. }
             | NodeKind::Agent { .. }
+            | NodeKind::Code { .. }
             | NodeKind::Harness { .. }
             | NodeKind::LoopController { .. } => {
                 return Err(ContractError::InvalidInput(format!(
