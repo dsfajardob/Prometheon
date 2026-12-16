@@ -89,8 +89,11 @@ export interface FlowGraphStoreState {
   readonly validationErrors: readonly ValidationError[];
   readonly lastConnectionError: string | null;
   readonly isDirty: boolean;
+  readonly loadedRevision: number | null;
+  readonly revisionsByFlowId: Readonly<Record<FlowId, number>>;
   readonly undoStack: readonly FlowGraph[];
-  readonly loadFlow: (graph: FlowGraph) => void;
+  readonly loadFlow: (graph: FlowGraph, revision?: number | null) => void;
+  readonly setFlowRevision: (flowId: FlowId, revision: number | null) => void;
   readonly setMetadata: (name: string, description: string) => void;
   readonly addFlowTurn: (title: string, description?: string) => FlowTurnDef;
   readonly renameFlowTurn: (turnId: string, title: string) => void;
@@ -472,6 +475,17 @@ function generateEdgeId(
 
 const initialFlow: FlowGraph = createBlankTurnAwareFlow();
 
+function updateFlowRevisionMap(current: Readonly<Record<FlowId, number>>, flowId: FlowId, rev: number | null | undefined): Readonly<Record<FlowId, number>> {
+  if (rev === undefined) return current;
+  if (rev === null) {
+    if (!Object.hasOwn(current, flowId)) return current;
+    const next = { ...current };
+    delete next[flowId];
+    return next;
+  }
+  return { ...current, [flowId]: rev };
+}
+
 export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
   create<FlowGraphStoreState>((set, get) => ({
     flowId: initialFlow.id,
@@ -484,12 +498,19 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
     validationErrors: validateFlowGraph(initialFlow),
     lastConnectionError: null,
     isDirty: false,
+    loadedRevision: null,
+    revisionsByFlowId: {},
     undoStack: [],
 
-    loadFlow(graph: FlowGraph): void {
+    loadFlow(graph: FlowGraph, revision?: number | null): void {
       const nodes = [...graph.nodes];
       const edges = [...graph.edges];
       const flowUiMeta = cloneFlowUiMeta(graph.ui_meta);
+      const nextRevisions = updateFlowRevisionMap(
+        get().revisionsByFlowId,
+        graph.id,
+        revision,
+      );
       set({
         flowId: graph.id,
         name: graph.name,
@@ -510,7 +531,16 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         ),
         lastConnectionError: null,
         isDirty: false,
+        revisionsByFlowId: nextRevisions,
+        loadedRevision: nextRevisions[graph.id] ?? null,
         undoStack: [],
+      });
+    },
+
+    setFlowRevision(flowId: FlowId, revision: number | null): void {
+      set((state) => {
+        const nextRevisions = updateFlowRevisionMap(state.revisionsByFlowId, flowId, revision);
+        return { revisionsByFlowId: nextRevisions, loadedRevision: state.flowId === flowId ? (nextRevisions[flowId] ?? null) : state.loadedRevision };
       });
     },
 

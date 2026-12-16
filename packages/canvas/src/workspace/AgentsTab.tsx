@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent, FormEvent, ReactElement } from 'react';
-import { getOutputContractKind, type LogLineEntry, type PluginRegistry, type RunId, type RunStatus, type StartTrialRunRequest, type TrialRunView } from '@prometheon/contracts';
+import { getOutputContractKind, type EntityVersionDetail, type LogLineEntry, type PluginRegistry, type RecentlyDeletedItem, type RunId, type RunStatus, type StartTrialRunRequest, type TrialRunView } from '@prometheon/contracts';
 import type {
   AgentCategory,
   AgentConfigFileDocument,
@@ -21,13 +21,14 @@ import {
   Spec002ApiError,
   createWorkerApiClient,
   exportAgentProfileJson,
+  extractConcurrencyConflict,
   mapApiErrorsToFields,
   parseAndValidateAgentConfigJson,
   useAgentRosterStore,
   useNavigationStore,
   versionedAgentAvatarUrl,
 } from '@prometheon/domain';
-import { createSpec003ApiClient, createTrialsApiClient, useProjectStore, type Spec003ApiClient, type TrialsApiClient } from '@prometheon/domain';
+import { createSpec002ApiClient, createSpec003ApiClient, createTrialsApiClient, createVersionsApiClient, useProjectStore, type Spec002ApiClient, type Spec003ApiClient, type TrialsApiClient, type UpdateAgentRequestOptions, type VersionsApiClient } from '@prometheon/domain';
 import type {
   HarnessConfigApiClient,
   WorkerApiClient,
@@ -61,10 +62,14 @@ import {
   RefreshCw,
   Sparkles,
   Terminal,
+  Trash2,
   Upload,
   X,
 } from 'lucide-react';
 import { extractSubmissionError } from './shared';
+import { RecentlyDeletedDrawer } from '../versions/RecentlyDeletedDrawer';
+import { VersionRecoveryOverlay, type ConflictState, type UndoActionState } from '../versions/UndoBanner';
+import { VersionHistoryDrawer } from '../versions/VersionHistoryDrawer';
 
 export type AgentScopeFilter = 'all' | 'global' | 'project';
 export type AgentViewMode = 'cards' | 'list';
@@ -88,6 +93,7 @@ export interface AgentsTabProps {
   readonly onUpdateAgent: (
     id: AgentId,
     req: UpdateAgentProfileRequest,
+    options?: UpdateAgentRequestOptions,
   ) => Promise<AgentProfile | null | void> | void;
   readonly onDuplicateAgent: (
     agent: AgentProfile,
@@ -101,7 +107,12 @@ export interface AgentsTabProps {
   readonly workerClient?: WorkerApiClient | undefined;
   readonly projectRootPath?: string | null | undefined;
   readonly trialsClient?: TrialsApiClient | undefined;
+  readonly spec002Client?: Spec002ApiClient | undefined;
   readonly spec003Client?: Spec003ApiClient | undefined;
+  readonly versionsClient?: VersionsApiClient | undefined;
+  readonly onAgentRestored?:
+    | ((agentId: AgentId, detail: EntityVersionDetail) => void | Promise<void>)
+    | undefined;
   readonly registry?: PluginRegistry | undefined;
 }
 
@@ -468,13 +479,15 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     onLoadStarterAgents,
     onOpenHarness,
     harnessClient,
-    workerClient, projectRootPath, trialsClient, spec003Client, registry,
+    workerClient, projectRootPath, trialsClient, spec002Client, spec003Client, versionsClient, onAgentRestored, registry,
   } = props;
 
   const apiBaseUrl = resolveApiBaseUrl();
   const resolvedWorkerClient = useMemo<WorkerApiClient>(() => workerClient ?? createWorkerApiClient(apiBaseUrl), [apiBaseUrl, workerClient]);
   const resolvedTrialsClient = useMemo<TrialsApiClient>(() => trialsClient ?? createTrialsApiClient(apiBaseUrl), [apiBaseUrl, trialsClient]);
+  const resolvedSpec002Client = useMemo<Spec002ApiClient>(() => spec002Client ?? createSpec002ApiClient(apiBaseUrl), [apiBaseUrl, spec002Client]);
   const resolvedSpec003Client = useMemo<Spec003ApiClient>(() => spec003Client ?? createSpec003ApiClient(apiBaseUrl), [apiBaseUrl, spec003Client]);
+  const resolvedVersionsClient = useMemo<VersionsApiClient>(() => versionsClient ?? createVersionsApiClient(apiBaseUrl), [apiBaseUrl, versionsClient]);
   const storeProjects = useProjectStore((s) => s.projects);
   const defaultWorkspaceRoot = projectRootPath ?? (projectId !== null ? storeProjects.find((p) => p.id === projectId)?.root_path : undefined) ?? null;
   const workspaceOptions = useMemo(() => storeProjects.map((p) => ({ path: p.root_path, label: `${p.name} (${p.root_path})` })), [storeProjects]);
@@ -487,6 +500,10 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
   const [viewMode, setViewMode] = useState<AgentViewMode>('cards');
   const [showArchived, setShowArchived] = useState<boolean>(false);
   const [editorState, setEditorState] = useState<EditorState | null>(null);
+  const [versionsAgent, setVersionsAgent] = useState<AgentProfile | null>(null);
+  const [isRecentlyDeletedOpen, setIsRecentlyDeletedOpen] = useState<boolean>(false);
+  const [pendingConflict, setPendingConflict] = useState<ConflictState<{ readonly req: UpdateAgentProfileRequest; readonly closeEditor: boolean }> | null>(null);
+  const [undoState, setUndoState] = useState<UndoActionState | null>(null);
   const [isChatModalOpen, setIsChatModalOpen] = useState<boolean>(false);
   const [chatPrompt, setChatPrompt] = useState<string>('');
   const [selectedChatTemplate, setSelectedChatTemplate] =
@@ -970,11 +987,20 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     }
     setExportedAgentId(null);
     onClearErrors?.();
+    setIsRecentlyDeletedOpen(false);
     setEditorState({ mode: 'edit', agent });
+    if (spec002Client !== undefined) {
+      void spec002Client.getAgent(agent.id).then((fresh) => {
+        const rev = spec002Client.getAgentRevision?.(fresh.id) ?? null;
+        if (rev !== null) useAgentRosterStore.getState().setAgentRevision(fresh.id, rev);
+        if (fresh.updated_at_utc_ms > agent.updated_at_utc_ms) syncLoadedAgent(fresh, true);
+      }).catch((): void => {});
+    }
   }
 
   function handleCloseEditor(): void {
     setEditorState(null);
+    setVersionsAgent(null);
     setLocalFormErrors({});
     if (exportResetTimerRef.current !== null) {
       clearTimeout(exportResetTimerRef.current);
@@ -1176,6 +1202,9 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
         setSessionImportedAgents((prev) =>
           prev.filter((item) => item.id !== agent.id),
         );
+        if ((agent.project_id ?? null) === null) {
+          setUndoState({ kind: 'delete', id: agent.id, name: agent.name });
+        }
       }
       return deleted !== false;
     } catch (err: unknown) {
@@ -1183,6 +1212,24 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
       return false;
     }
   }
+
+  const syncLoadedAgent = (loaded: AgentProfile, updateEditor: boolean): void => {
+    const rev = resolvedSpec002Client.getAgentRevision?.(loaded.id) ?? null;
+    if (rev !== null) useAgentRosterStore.getState().setAgentRevision(loaded.id, rev);
+    upsertAgentInRosterStore(loaded);
+    if (sessionImportedAgents.some((i) => i.id === loaded.id)) setSessionImportedAgents((p) => upsertAgentProfileInList(p, loaded));
+    if (updateEditor) setEditorState((p) => (p !== null && p.mode === 'edit' && p.agent.id === loaded.id ? { mode: 'edit', agent: loaded } : p));
+  };
+  const applySavedAgentUpdate = (updated: AgentProfile, prevRev: number | null, closeEditor: boolean): void => {
+    syncLoadedAgent(updated, false);
+    if (closeEditor) setEditorState(null);
+    if (prevRev !== null && prevRev >= 1) setUndoState({ kind: 'save', id: updated.id, name: updated.name, prevRevision: prevRev });
+  };
+  const readAgentRevision = (agentId: AgentId): number | null =>
+    useAgentRosterStore.getState().agentRevisions[agentId] ?? resolvedSpec002Client.getAgentRevision?.(agentId) ?? null;
+  const toUpdatePayload = (p: CreateAgentProfileRequest | UpdateAgentProfileRequest): UpdateAgentProfileRequest => ({
+    name: p.name, role: p.role, avatar_cas_hash: p.avatar_cas_hash ?? null, runtime: p.runtime, output_contract: p.output_contract, budgets: p.budgets, ui_meta: p.ui_meta ?? null,
+  });
 
   async function handleQuickModelChange(
     agent: AgentProfile,
@@ -1207,18 +1254,13 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
       budgets: agent.budgets,
       ui_meta: agent.ui_meta ?? null,
     };
+    const prevRev = readAgentRevision(agent.id);
     try {
-      const updated = await onUpdateAgent(agent.id, updatePayload);
-      if (
-        updated !== undefined &&
-        updated !== null &&
-        sessionImportedAgents.some((item) => item.id === updated.id)
-      ) {
-        setSessionImportedAgents((prev) =>
-          upsertAgentProfileInList(prev, updated),
-        );
-      }
+      const updated = prevRev !== null ? await onUpdateAgent(agent.id, updatePayload, { ifMatchRevision: prevRev }) : await onUpdateAgent(agent.id, updatePayload);
+      if (updated !== undefined && updated !== null) applySavedAgentUpdate(updated, prevRev, false);
     } catch (err: unknown) {
+      const conflict = extractConcurrencyConflict(err);
+      if (conflict !== null) { setPendingConflict({ id: agent.id, name: agent.name, payload: { req: updatePayload, closeEditor: false }, conflict }); return; }
       setRosterErrors(collectRosterErrorMessages(err));
     }
   }
@@ -1244,18 +1286,9 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
           budgets: payload.budgets,
           ui_meta: payload.ui_meta ?? null,
         };
-        const updated = await onUpdateAgent(editorState.agent.id, updatePayload);
-        if (updated !== null) {
-          if (
-            updated !== undefined &&
-            sessionImportedAgents.some((item) => item.id === updated.id)
-          ) {
-            setSessionImportedAgents((prev) =>
-              upsertAgentProfileInList(prev, updated),
-            );
-          }
-          setEditorState(null);
-        }
+        const prevRev = readAgentRevision(editorState.agent.id);
+        const updated = prevRev !== null ? await onUpdateAgent(editorState.agent.id, updatePayload, { ifMatchRevision: prevRev }) : await onUpdateAgent(editorState.agent.id, updatePayload);
+        if (updated !== undefined && updated !== null) applySavedAgentUpdate(updated, prevRev, true);
       } else {
         const targetProjectId =
           'project_id' in payload
@@ -1279,6 +1312,8 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
         }
       }
     } catch (err: unknown) {
+      const conflict = editorState.mode === 'edit' ? extractConcurrencyConflict(err) : null;
+      if (conflict !== null && editorState.mode === 'edit') { setPendingConflict({ id: editorState.agent.id, name: payload.name, payload: { req: toUpdatePayload(payload), closeEditor: true }, conflict }); return; }
       setLocalFormErrors(extractFormErrors(err));
     } finally {
       setSubmittingForm(false);
@@ -1329,6 +1364,70 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     (harnessesProp === undefined &&
       harnessClient !== undefined &&
       loadedHarnesses === null);
+
+  const handleAgentRestored = async (
+    detail: EntityVersionDetail,
+  ): Promise<void> => {
+    if (versionsAgent === null) {
+      return;
+    }
+    const targetId = versionsAgent.id;
+    try {
+      const reloaded = await resolvedSpec002Client.getAgent(targetId);
+      upsertAgentInRosterStore(reloaded);
+      setSessionImportedAgents((prev) =>
+        prev.some((item) => item.id === reloaded.id)
+          ? upsertAgentProfileInList(prev, reloaded)
+          : prev,
+      );
+      setEditorState((prev) =>
+        prev !== null && prev.mode === 'edit' && prev.agent.id === reloaded.id
+          ? { mode: 'edit', agent: reloaded }
+          : prev,
+      );
+      setVersionsAgent(reloaded);
+    } catch {
+      // Best-effort refresh when offline or using mocked versionsClient only.
+    }
+    await onAgentRestored?.(targetId, detail);
+  };
+
+  const recentlyDeletedDrawerElement: ReactElement | null = isRecentlyDeletedOpen ? (
+    <div className="h-full shrink-0 max-xl:absolute max-xl:inset-y-0 max-xl:right-0 max-xl:z-30">
+      <RecentlyDeletedDrawer apiBaseUrl={apiBaseUrl} versionsClient={resolvedVersionsClient} onClose={(): void => { setIsRecentlyDeletedOpen(false); }} onRestored={(item: RecentlyDeletedItem, restored): void => { if (item.kind === 'agent' && 'runtime' in restored) syncLoadedAgent(restored, false); }} />
+    </div>
+  ) : null;
+
+  const recoveryOverlayElement: ReactElement = (
+    <VersionRecoveryOverlay
+      entityKindLabel="agent" conflictState={pendingConflict} onUpdateConflict={setPendingConflict}
+      onKeepMine={async (s): Promise<void> => { const u = await onUpdateAgent(s.id, s.payload.req, { ifMatchRevision: s.conflict.current_revision }); if (u !== undefined && u !== null) { setPendingConflict(null); applySavedAgentUpdate(u, s.conflict.current_revision, s.payload.closeEditor); } }}
+      onTakeTheirs={async (s): Promise<void> => { syncLoadedAgent(await resolvedSpec002Client.getAgent(s.id), true); setPendingConflict(null); }}
+      undoState={undoState} onClearUndo={(): void => { setUndoState(null); }}
+      onUndo={async (s): Promise<void> => {
+        if (s.kind === 'save') { await resolvedVersionsClient.restoreVersion('agent', s.id, s.prevRevision); try { syncLoadedAgent(await resolvedSpec002Client.getAgent(s.id), true); } catch { /* offline */ } }
+        else { const r = await resolvedVersionsClient.restoreDeletedItem('agent', s.id); if ('runtime' in r) syncLoadedAgent(r, false); }
+      }}
+      onUndoError={(err): void => { setRosterErrors(collectRosterErrorMessages(err)); }}
+    />
+  );
+
+  const versionsDrawerElement: ReactElement | null =
+    versionsAgent !== null ? (
+      <div className="h-full shrink-0 max-xl:absolute max-xl:inset-y-0 max-xl:right-0 max-xl:z-30">
+        <VersionHistoryDrawer
+          kind="agent"
+          entityId={versionsAgent.id}
+          entityName={versionsAgent.name}
+          apiBaseUrl={apiBaseUrl}
+          versionsClient={resolvedVersionsClient}
+          onClose={(): void => {
+            setVersionsAgent(null);
+          }}
+          onRestored={handleAgentRestored}
+        />
+      </div>
+    ) : null;
 
   const trialDrawerElement: ReactElement | null = activeTrial !== null ? (
     <div className="h-full shrink-0 max-xl:absolute max-xl:inset-y-0 max-xl:right-0 max-xl:z-30">
@@ -1430,6 +1529,14 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
             onTestAgent={
               editorState.mode === 'edit' ? handleOpenTestAgent : undefined
             }
+            onOpenVersions={
+              editorState.mode === 'edit'
+                ? (selected): void => {
+                    setActiveTrial(null);
+                    setVersionsAgent(selected);
+                  }
+                : undefined
+            }
             onDelete={
               editorState.mode === 'edit'
                 ? (selected): void => {
@@ -1443,8 +1550,10 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
             }
           />
         </div>
+        {versionsDrawerElement}
         {trialDrawerElement}
         {testAgentDialogElement}
+        {recoveryOverlayElement}
       </section>
     );
   }
@@ -1508,6 +1617,17 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
         >
           <span>Import agent JSON</span>
           <Upload aria-hidden="true" />
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          testId="agents-recently-deleted-button"
+          onSelect={(): void => {
+            setVersionsAgent(null);
+            setActiveTrial(null);
+            setIsRecentlyDeletedOpen(true);
+          }}
+        >
+          <span>Recently deleted</span>
+          <Trash2 aria-hidden="true" />
         </DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuItem
@@ -1886,8 +2006,11 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
         </PageContainer>
       </div>
 
+      {versionsDrawerElement}
+      {recentlyDeletedDrawerElement}
       {trialDrawerElement}
       {testAgentDialogElement}
+      {recoveryOverlayElement}
 
       {/* Import Declarative Agent JSON Modal */}
       {isImportModalOpen ? (

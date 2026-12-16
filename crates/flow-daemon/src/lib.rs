@@ -11,6 +11,7 @@ pub mod agent_configs;
 pub mod avatar;
 pub mod db;
 pub mod definition_history;
+pub mod definition_trash;
 pub mod definitions;
 pub mod error;
 pub mod event_store;
@@ -177,6 +178,7 @@ async fn start_daemon_inner(
         .await?;
     flow_configs::ensure_flow_templates_seeded(&config.data_dir).await?;
     flow_configs::sync_disk_flows_into_db(&db, &config.data_dir).await?;
+    definition_trash::sweep_expired_trash(&config.data_dir, flow_contracts::now_utc_ms()).await?;
 
     let canonical_data_dir = tokio::fs::canonicalize(&config.data_dir)
         .await

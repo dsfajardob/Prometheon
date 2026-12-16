@@ -307,15 +307,16 @@ pub(crate) async fn write_agent_config_struct(
     Ok((path, hash))
 }
 
-/// Writes `{data_dir}/agents/{id}.json` first and then creates or updates the SQLite global-agent
-/// index row, rolling back the file on disk if the database write fails.
+/// Writes `{data_dir}/agents/{id}.json` first, upserts the SQLite global-agent index row
+/// (rolling back on DB error), and records an immutable version in `agents/.history/{id}/`.
 pub(crate) async fn persist_global_agent_config_file_first(
     db: &DaemonDb,
     data_dir: &Path,
     profile: &AgentProfile,
     config: &AgentConfigFile,
     is_update: bool,
-) -> Result<AgentProfile, Spec002ApiError> {
+    restored_from: Option<u32>,
+) -> Result<(AgentProfile, u32), Spec002ApiError> {
     let path = agent_config_path(data_dir, &profile.id);
     let previous = tokio::fs::read_to_string(&path).await.ok();
     let (_, hash) = write_agent_config_struct(data_dir, config)
@@ -337,13 +338,20 @@ pub(crate) async fn persist_global_agent_config_file_first(
             .await
             .map_err(Spec002ApiError::from)
     };
-    match db_res {
-        Ok(saved) => Ok(saved),
+    let saved = match db_res {
+        Ok(saved) => saved,
         Err(err) => {
             rollback_file(&path, previous.as_deref()).await;
-            Err(err)
+            return Err(err);
         }
-    }
+    };
+    let rev = crate::definition_history::record_version_best_effort(
+        crate::definition_history::agent_history_dir_for(data_dir, None, &saved.id),
+        serde_json::to_value(config),
+        restored_from,
+    )
+    .await;
+    Ok((saved, rev))
 }
 
 /// Validates `profile`, writes `{data_dir}/agents/{id}.json` first, and persists the global-agent
@@ -354,7 +362,8 @@ pub async fn persist_global_agent_profile_file_first(
     profile: &AgentProfile,
     registry: &dyn HarnessRegistry,
     is_update: bool,
-) -> Result<AgentProfile, Spec002ApiError> {
+    restored_from: Option<u32>,
+) -> Result<(AgentProfile, u32), Spec002ApiError> {
     let _ = validate_safe_agent_id(&profile.id).map_err(|err| {
         let msg = err.to_string();
         Spec002ApiError::unprocessable(
@@ -390,7 +399,8 @@ pub async fn persist_global_agent_profile_file_first(
             }],
         ));
     };
-    persist_global_agent_config_file_first(db, data_dir, profile, &config, is_update).await
+    persist_global_agent_config_file_first(db, data_dir, profile, &config, is_update, restored_from)
+        .await
 }
 
 /// Deletes `{data_dir}/agents/{id}.json` if present.
@@ -925,13 +935,15 @@ async fn import_agent_config(
         normalized_cfg.model.clone_from(model);
     }
 
+    let _write_guard = crate::definition_history::lock_definition_writes().await;
     let is_update = state.db.get_agent(&profile.id).await?.is_some();
-    let saved = persist_global_agent_config_file_first(
+    let (saved, _) = persist_global_agent_config_file_first(
         &state.db,
         &state.data_dir,
         &profile,
         &normalized_cfg,
         is_update,
+        None,
     )
     .await?;
 
@@ -1267,6 +1279,7 @@ mod tests {
             raw_agent,
             registry.as_ref(),
             false,
+            None,
         )
         .await
         .map_err(|e| e.0.detail)?;
@@ -1288,6 +1301,7 @@ mod tests {
             artist_agent,
             registry.as_ref(),
             false,
+            None,
         )
         .await
         .map_err(|e| e.0.detail)?;
@@ -1351,6 +1365,7 @@ mod tests {
             &profile,
             registry.as_ref(),
             false,
+            None,
         )
         .await
         .map_err(|e| e.0.detail)?;

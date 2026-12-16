@@ -157,8 +157,10 @@ async fn persist_avatar_metadata(
                     updated,
                     state.harness_registry.as_ref(),
                     true,
+                    None,
                 )
                 .await
+                .map(|(saved, _)| saved)
             }
         }
     }

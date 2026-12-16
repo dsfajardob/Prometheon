@@ -442,6 +442,21 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         (
+            "/api/flows/{id}/versions",
+            "/api/flows/flw_get_audit/versions".to_owned(),
+            StatusCode::OK,
+        ),
+        (
+            "/api/flows/{id}/versions/{revision}",
+            "/api/flows/flw_get_audit/versions/1".to_owned(),
+            StatusCode::OK,
+        ),
+        (
+            "/api/flows/{id}/versions/diff",
+            "/api/flows/flw_get_audit/versions/diff?from=1&to=1".to_owned(),
+            StatusCode::OK,
+        ),
+        (
             "/api/flow-graph-templates",
             "/api/flow-graph-templates".to_owned(),
             StatusCode::OK,
@@ -529,6 +544,21 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         (
+            "/api/agents/{id}/versions",
+            format!("/api/agents/{}/versions", agent.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/agents/{id}/versions/{revision}",
+            format!("/api/agents/{}/versions/1", agent.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/agents/{id}/versions/diff",
+            format!("/api/agents/{}/versions/diff?from=1&to=1", agent.id),
+            StatusCode::OK,
+        ),
+        (
             "/api/agents/{id}/trials",
             format!("/api/agents/{}/trials?workspace_root={project_q}", agent.id),
             StatusCode::OK,
@@ -563,6 +593,11 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         (
             "/api/attention",
             "/api/attention".to_owned(),
+            StatusCode::OK,
+        ),
+        (
+            "/api/deleted-items",
+            "/api/deleted-items".to_owned(),
             StatusCode::OK,
         ),
     ];

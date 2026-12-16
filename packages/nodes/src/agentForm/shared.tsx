@@ -16,12 +16,6 @@ import { joinClassNames } from '../classNames';
 
 export type AgentScopeChoice = 'global' | 'project';
 
-export interface AgentVersionSnapshot {
-  readonly version: number;
-  readonly updated_at_utc_ms: number;
-  readonly note?: string | undefined;
-}
-
 export interface AgentNamedItem {
   readonly id: string;
   readonly name: string;
