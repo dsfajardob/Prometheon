@@ -10,8 +10,12 @@ import {
 import { codeNodePlugin } from '@prometheon/nodes';
 import {
   antigravityHarnessScreenPlugin,
+  claudeCodeHarnessScreenPlugin,
+  codexHarnessScreenPlugin,
   createDefaultPluginRegistry,
   defaultHarnessScreenPlugin,
+  hermesHarnessScreenPlugin,
+  openCodeHarnessScreenPlugin,
 } from './registry';
 
 describe('createDefaultPluginRegistry output renderers', () => {
@@ -37,20 +41,25 @@ describe('createDefaultPluginRegistry output renderers', () => {
     }
   });
 
-  it('returns Antigravity screen plugin for AntigravityHarness and default fallback for other harnesses', () => {
+  it('returns dedicated screen plugins for all 5 registered harnesses and default fallback for others', () => {
     const registry = createDefaultPluginRegistry();
 
+    expect(registry.getHarnessScreen('ClaudeCodeHarness')).toBe(
+      claudeCodeHarnessScreenPlugin,
+    );
+    expect(registry.getHarnessScreen('CodexHarness')).toBe(
+      codexHarnessScreenPlugin,
+    );
+    expect(registry.getHarnessScreen('OpenCodeHarness')).toBe(
+      openCodeHarnessScreenPlugin,
+    );
     expect(registry.getHarnessScreen('AntigravityHarness')).toBe(
       antigravityHarnessScreenPlugin,
     );
-    for (const other of [
-      'ClaudeCodeHarness',
-      'CodexHarness',
-      'PiHarness',
-      'OpenCodeHarness',
-      'HermesHarness',
-      'CustomHarness',
-    ]) {
+    expect(registry.getHarnessScreen('HermesHarness')).toBe(
+      hermesHarnessScreenPlugin,
+    );
+    for (const other of ['PiHarness', 'CustomHarness']) {
       expect(registry.getHarnessScreen(other)).toBe(defaultHarnessScreenPlugin);
     }
   });
