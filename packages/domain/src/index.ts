@@ -2,6 +2,7 @@ export const DOMAIN_READY: boolean = true;
 
 export * from './validation';
 export * from './loopGroups';
+export * from './pipelineLayout';
 export * from './navigationStore';
 export * from './flowGraphStore';
 export * from './runTelemetryStore';

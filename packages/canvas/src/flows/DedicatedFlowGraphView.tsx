@@ -21,6 +21,7 @@ import {
   flowHasExplicitWorkspaceInput,
   forgetFlowWorkspace,
   getRememberedFlowWorkspace,
+  isLoopMemberEligible,
   rememberFlowWorkspace,
   turnRoundFlowEngine,
   useFlowGraphStore,
@@ -155,13 +156,18 @@ export function DedicatedFlowGraphView(
     readonly flowId: FlowId;
     readonly stepId: string;
   } | null>(null);
-
+  const [fitViewSignal, setFitViewSignal] = useState<number>(0);
+  const [canvasSelection, setCanvasSelection] = useState<{ readonly flowId: FlowId; readonly nodeIds: readonly NodeId[] }>(() => ({ flowId: '', nodeIds: [] }));
   const flowId = useFlowGraphStore((state) => state.flowId);
   const flowName = useFlowGraphStore((state) => state.name);
   const flowDescription = useFlowGraphStore((state) => state.description);
   const flowUiMeta = useFlowGraphStore((state) => state.flowUiMeta);
   const nodes = useFlowGraphStore((state) => state.nodes);
   const edges = useFlowGraphStore((state) => state.edges);
+  const canUndo = useFlowGraphStore((state) => state.undoStack.length > 0);
+  const canRedo = useFlowGraphStore((state) => state.redoStack.length > 0);
+  const undoGraphMutation = useFlowGraphStore((state) => state.undoGraphMutation);
+  const redoGraphMutation = useFlowGraphStore((state) => state.redoGraphMutation);
 
   const [rememberedPref, setRememberedPref] = useState<{
     readonly flowId: FlowId;
@@ -254,6 +260,15 @@ export function DedicatedFlowGraphView(
       if (hasPrimaryMod && !event.shiftKey && keyLower === 'z') {
         event.preventDefault();
         useFlowGraphStore.getState().undoGraphMutation();
+        return;
+      }
+      if (
+        !event.defaultPrevented &&
+        ((hasPrimaryMod && event.shiftKey && keyLower === 'z') ||
+          (hasPrimaryMod && !event.shiftKey && keyLower === 'y'))
+      ) {
+        event.preventDefault();
+        useFlowGraphStore.getState().redoGraphMutation();
         return;
       }
       if (hasPrimaryMod && keyLower === 'd' && inspectableNode !== null) {
@@ -459,6 +474,31 @@ export function DedicatedFlowGraphView(
     [flowId, onRun],
   );
 
+  const handleSelectedNodeIdsChange = useCallback((nodeIds: readonly NodeId[]): void => {
+    setCanvasSelection({ flowId, nodeIds });
+  }, [flowId]);
+
+  const effectiveSelectedNodeIds = useMemo<readonly NodeId[]>(
+    () => (canvasSelection.flowId === flowId && canvasSelection.nodeIds.length > 0 ? canvasSelection.nodeIds : selectedNode !== null ? [selectedNode.id] : []),
+    [canvasSelection, flowId, selectedNode],
+  );
+
+  const canGroupAsLoop = useMemo<boolean>(() => {
+    if (effectiveSelectedNodeIds.length === 0) return false;
+    const nodeById = new Map<NodeId, FlowNode>(nodes.map((n) => [n.id, n]));
+    const eligible = effectiveSelectedNodeIds.map((id) => nodeById.get(id)).filter((n): n is FlowNode => n !== undefined && isLoopMemberEligible(n));
+    const first = eligible[0];
+    if (first === undefined) return false;
+    const commonTurnId = first.ui_meta?.turn_id ?? null;
+    return eligible.every((n) => (n.ui_meta?.turn_id ?? null) === commonTurnId);
+  }, [effectiveSelectedNodeIds, nodes]);
+
+  const handleGroupSelectionAsLoop = useCallback((): void => {
+    if (effectiveSelectedNodeIds.length > 0) useFlowGraphStore.getState().groupSelectionAsLoop(effectiveSelectedNodeIds);
+  }, [effectiveSelectedNodeIds]);
+
+  const handleToolbarFitView = useCallback((): void => { setFitViewSignal((prev) => prev + 1); }, []);
+
   const handleToolbarRun = useCallback((): void => {
     const graphState = useFlowGraphStore.getState();
     if (
@@ -506,6 +546,15 @@ export function DedicatedFlowGraphView(
         onSave={onSave}
         onRun={handleToolbarRun}
         onCancel={onCancel}
+        canUndo={canUndo}
+        canRedo={canRedo}
+        onUndo={(): void => { undoGraphMutation(); }}
+        onRedo={(): void => { redoGraphMutation(); }}
+        canGroupAsLoop={canGroupAsLoop}
+        onGroupAsLoop={handleGroupSelectionAsLoop}
+        onFitView={handleToolbarFitView}
+        hideTalkLines={hideTalkLines}
+        onToggleHideTalkLines={onToggleHideTalkLines}
         runFolderAction={
           !hasExplicitWorkspace &&
           rememberedWorkspace !== null &&
@@ -607,6 +656,8 @@ export function DedicatedFlowGraphView(
                 viewMode={viewMode}
                 onChangeViewMode={setViewMode}
                 onSave={onSave}
+                fitViewSignal={fitViewSignal}
+                onSelectedNodeIdsChange={handleSelectedNodeIdsChange}
               />
             </div>
           ) : (

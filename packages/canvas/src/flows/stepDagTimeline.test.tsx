@@ -161,4 +161,100 @@ describe('Step DAG timeline rail', () => {
     fireEvent.click(screen.getByTestId('timeline-turn-turn_5_ship'));
     expect(onSelectTurn).toHaveBeenCalledWith('turn_5_ship');
   });
+
+  it('renders gate diamonds from FlowTurnDef.gate, dashed NextRound connectors, and All turns focus reset', () => {
+    const base = listBuiltInFlowGraphTemplates().find(
+      (graph) => graph.id === 'tpl_parallel_fanout',
+    );
+    if (base === undefined) {
+      throw new Error('Parallel fan-out template is missing from the bundle.');
+    }
+
+    // Linear flow without gates, loops, or NextRound edges renders neither diamonds nor Next round connectors
+    useFlowGraphStore.getState().loadFlow(base);
+    const onSelectTurn = vi.fn();
+    const { rerender } = render(
+      <FlowUpperTimelineHeader activeTurnFilter={null} onSelectTurn={onSelectTurn} />,
+    );
+    expect(screen.queryByTestId('timeline-next-round-connector')).toBeNull();
+    expect(screen.queryByTestId('timeline-focus-all-turns')).toBeNull();
+
+    // Add a second turn, a gate on turn 1, and a NextRound edge back to turn 1
+    const firstTurn = base.ui_meta?.turns[0];
+    const workingNodes = base.nodes.filter((n) => 'Agent' in n.kind || 'Harness' in n.kind);
+    const targetNode = workingNodes[0];
+    const sourceNode = workingNodes[1];
+    if (firstTurn === undefined || sourceNode === undefined || targetNode === undefined) {
+      throw new Error('Expected initial turn and at least 2 working nodes in tpl_parallel_fanout');
+    }
+    const secondTurnId = 'turn_2_review';
+
+    const gatedGraph: FlowGraph = {
+      ...base,
+      nodes: base.nodes.map((n) =>
+        n.id === sourceNode.id
+          ? { ...n, ui_meta: { ...(n.ui_meta ?? {}), turn_id: secondTurnId } }
+          : n.id === targetNode.id
+            ? { ...n, ui_meta: { ...(n.ui_meta ?? {}), turn_id: firstTurn.id } }
+            : n,
+      ),
+      ui_meta: {
+        ...(base.ui_meta ?? { turns: [], is_template: false }),
+        turns: [
+          {
+            ...firstTurn,
+            gate: {
+              kind: 'approve_output',
+              prompt: 'Approve spec before parallel execution',
+            },
+          },
+          {
+            id: secondTurnId,
+            order_index: firstTurn.order_index + 1,
+            title: '2 Review',
+            description: 'Review parallel outputs',
+          },
+        ],
+      },
+      edges: [
+        ...base.edges,
+        {
+          id: 'edge_next_round_1',
+          source_node: sourceNode.id,
+          source_port: sourceNode.outputs[0]?.id ?? 'text',
+          target_node: targetNode.id,
+          target_port: targetNode.inputs[0]?.id ?? 'in',
+          kind: 'Forward',
+          interaction: 'NextRound',
+        },
+      ],
+    };
+
+    act(() => {
+      useFlowGraphStore.getState().loadFlow(gatedGraph);
+    });
+
+    const diamond = screen.getByTestId(`timeline-gate-diamond-${firstTurn.id}`);
+    expect(diamond.getAttribute('data-gate-kind')).toBe('approve_output');
+    expect(screen.queryByTestId(`timeline-gate-diamond-${secondTurnId}`)).toBeNull();
+
+    const nextRoundConnector = screen.getByTestId('timeline-next-round-connector');
+    expect(nextRoundConnector.textContent).toContain('Next round');
+    expect(nextRoundConnector.className).toContain('border-dashed');
+
+    fireEvent.click(nextRoundConnector);
+    expect(onSelectTurn).toHaveBeenCalledWith(firstTurn.id);
+
+    // Focused turn reveals "All turns" reset button, which restores all steps
+    rerender(
+      <FlowUpperTimelineHeader
+        activeTurnFilter={firstTurn.id}
+        onSelectTurn={onSelectTurn}
+      />,
+    );
+    const allTurnsBtn = screen.getByTestId('timeline-focus-all-turns');
+    expect(allTurnsBtn.textContent).toContain('All turns');
+    fireEvent.click(allTurnsBtn);
+    expect(onSelectTurn).toHaveBeenLastCalledWith(null);
+  });
 });
