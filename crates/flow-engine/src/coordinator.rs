@@ -112,10 +112,24 @@ pub struct FlowCoordinator {
 impl FlowCoordinator {
     #[must_use]
     pub fn new(config: CoordinatorConfig, services: CoordinatorServices) -> Self {
+        Self::with_custom_executors(config, services, |_, _| {})
+    }
+
+    /// Builds a [`FlowCoordinator`] and allows callers in higher crates (such as `flow-daemon`)
+    /// to register additional [`NodeExecutor`]s sharing the coordinator's `lease_tracker`.
+    #[must_use]
+    pub fn with_custom_executors<F>(
+        config: CoordinatorConfig,
+        services: CoordinatorServices,
+        customize: F,
+    ) -> Self
+    where
+        F: FnOnce(&mut DefaultNodeExecutorRegistry, Arc<LeaseTrackingWorktreeDriver>),
+    {
         let lease_tracker = Arc::new(LeaseTrackingWorktreeDriver::new(Arc::clone(
             &services.worktree_driver,
         )));
-        let executor_registry = Arc::new(DefaultNodeExecutorRegistry::with_workspace_config(
+        let mut registry = DefaultNodeExecutorRegistry::with_workspace_config(
             Arc::clone(&lease_tracker),
             Arc::clone(&services.asset_store),
             Arc::clone(&services.harness_adapter),
@@ -123,12 +137,13 @@ impl FlowCoordinator {
             config.workspace_is_git,
             config.workspace_git_head.clone(),
             config.node_output_subdirs.clone(),
-        ));
+        );
+        customize(&mut registry, Arc::clone(&lease_tracker));
         Self {
             config,
             lease_tracker,
             event_sink: services.event_sink,
-            executor_registry,
+            executor_registry: Arc::new(registry),
         }
     }
 
@@ -2044,7 +2059,18 @@ pub fn compute_result_branches(
     let agent_node_ids: BTreeSet<&NodeId> = graph
         .nodes
         .iter()
-        .filter(|n| matches!(n.kind, NodeKind::Agent { .. } | NodeKind::Harness { .. }))
+        .filter(|n| {
+            matches!(
+                n.kind,
+                NodeKind::Agent { .. }
+                    | NodeKind::Harness { .. }
+                    | NodeKind::Code {
+                        writes_code: true,
+                        output_kind: flow_contracts::OutputKind::Code,
+                        ..
+                    }
+            )
+        })
         .map(|n| &n.id)
         .collect();
     let is_active_target = |target: &NodeId| -> bool {

@@ -6,6 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CANONICAL_PORTS, describeNodeAgent } from '@prometheon/contracts';
 import type {
   AgentProfile,
+  CodeNodeTestRunRequest,
+  CodeNodeTestRunResponse,
+  FlowCodeBindingDef,
   FlowConfigFile,
   FlowGraph,
   FlowNode,
@@ -1401,6 +1404,183 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
         name: 'New Flow',
         description: 'Created from client',
       });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('TurnRoundFlowEngineClass preserves code_nodes <-> NodeKind::Code across compileConfigToGraph and extractConfigFile', () => {
+    const base = turnRoundFlowEngine.extractConfigFile(
+      createBlankTurnAwareFlow('Code Roundtrip'),
+    );
+    const codeBinding: FlowCodeBindingDef = {
+      node_id: 'code-1',
+      label: 'Summarize Diff',
+      language: 'Python',
+      script: 'print(\'{"ok":true,"brief":"done"}\')',
+      output_kind: 'Data',
+      writes_code: false,
+      timeout_secs: 45,
+      env_names: ['CI_BRANCH'],
+      reviewed: false,
+      turn_id: base.turns[0]!.id,
+      round_id: base.rounds?.[0]?.id ?? null,
+      parent_loop_id: null,
+      position: { x: 260, y: 180 },
+      enabled: true,
+    };
+    const config: FlowConfigFile = {
+      ...base,
+      code_nodes: [codeBinding],
+      connections: [
+        {
+          id: 'edge-start-code',
+          from_node: base.start_node.node_id,
+          from_port: CANONICAL_PORTS.START_OUT,
+          to_node: 'code-1',
+          to_port: CANONICAL_PORTS.HARNESS_IN_PROMPT,
+          kind: 'Forward',
+          interaction: 'OutputHandoff',
+        },
+      ],
+    };
+
+    const compiled = turnRoundFlowEngine.compileConfigToGraph(config);
+    const codeNode = compiled.nodes.find((n) => n.id === 'code-1');
+    expect(codeNode).toBeDefined();
+    expect(codeNode?.kind).toEqual({
+      Code: {
+        language: 'Python',
+        script: 'print(\'{"ok":true,"brief":"done"}\')',
+        output_kind: 'Data',
+        writes_code: false,
+        timeout_secs: 45,
+        env_names: ['CI_BRANCH'],
+        reviewed: false,
+      },
+    });
+    expect(codeNode?.ui_meta?.turn_id).toBe(base.turns[0]!.id);
+    expect(codeNode?.ui_meta?.enabled).toBe(true);
+    expect(codeNode?.outputs.map((p) => p.id)).toContain(
+      CANONICAL_PORTS.HARNESS_OUT_RESULT,
+    );
+
+    const extracted = turnRoundFlowEngine.extractConfigFile(compiled);
+    expect(extracted.code_nodes).toEqual([codeBinding]);
+  });
+
+  it('FlowApiClient supports testRunCodeNode and markCodeNodeReviewed with NodeKind::Code decoding', async () => {
+    const base = turnRoundFlowEngine.extractConfigFile(
+      createBlankTurnAwareFlow('Code Client Flow'),
+    );
+    const reviewedGraph = turnRoundFlowEngine.compileConfigToGraph({
+      ...base,
+      code_nodes: [
+        {
+          node_id: 'code-1',
+          label: 'Shell Checker',
+          language: 'Shell',
+          script: 'echo \'{"ok":true}\'',
+          output_kind: 'Data',
+          writes_code: false,
+          timeout_secs: 30,
+          env_names: [],
+          reviewed: true,
+          turn_id: base.turns[0]!.id,
+          round_id: base.rounds?.[0]?.id ?? null,
+          parent_loop_id: null,
+          position: { x: 240, y: 180 },
+        },
+      ],
+    });
+    const testRunResp: CodeNodeTestRunResponse = {
+      ok: true,
+      exit_code: 0,
+      timed_out: false,
+      duration_ms: 14,
+      parsed_output: { Json: { ok: true } },
+      brief: 'passed',
+      stdout: '{"ok":true,"brief":"passed"}\n',
+      stderr: '',
+    };
+
+    const requests: { method: string; url: string; body: string | null }[] = [];
+    vi.stubGlobal(
+      'fetch',
+      (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+        const url =
+          typeof input === 'string'
+            ? input
+            : input instanceof URL
+              ? input.href
+              : input.url;
+        const method = init?.method ?? 'GET';
+        const body = typeof init?.body === 'string' ? init.body : null;
+        requests.push({ method, url, body });
+
+        if (
+          url.endsWith(`/api/flows/${reviewedGraph.id}/nodes/code-1/test-run`) &&
+          method === 'POST'
+        ) {
+          return Promise.resolve(
+            new Response(JSON.stringify(testRunResp), { status: 200 }),
+          );
+        }
+        if (
+          url.endsWith(`/api/flows/${reviewedGraph.id}/nodes/code-1/review-code`) &&
+          method === 'POST'
+        ) {
+          return Promise.resolve(
+            new Response(JSON.stringify(reviewedGraph), {
+              status: 200,
+              headers: { ETag: '"5"' },
+            }),
+          );
+        }
+        return Promise.resolve(new Response('Not found', { status: 404 }));
+      },
+    );
+
+    const client = createFlowApiClient('http://127.0.0.1:4321');
+    try {
+      const reqPayload: CodeNodeTestRunRequest = {
+        workspace_root: '/tmp/ws',
+        language: 'Shell',
+        script: 'echo \'{"ok":true,"brief":"passed"}\'',
+        output_kind: 'Data',
+        writes_code: false,
+        timeout_secs: 30,
+        env_names: [],
+        inputs: {},
+      };
+      const testRes = await client.testRunCodeNode(
+        reviewedGraph.id,
+        'code-1',
+        reqPayload,
+      );
+      expect(testRes).toEqual(testRunResp);
+
+      const reviewed = await client.markCodeNodeReviewed(
+        reviewedGraph.id,
+        'code-1',
+      );
+      expect(client.getFlowRevision?.(reviewedGraph.id)).toBe(5);
+      const codeNode = reviewed.nodes.find((n) => n.id === 'code-1');
+      expect(codeNode?.kind).toEqual({
+        Code: {
+          language: 'Shell',
+          script: 'echo \'{"ok":true}\'',
+          output_kind: 'Data',
+          writes_code: false,
+          timeout_secs: 30,
+          env_names: [],
+          reviewed: true,
+        },
+      });
+      expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual([
+        `POST http://127.0.0.1:4321/api/flows/${reviewedGraph.id}/nodes/code-1/test-run`,
+        `POST http://127.0.0.1:4321/api/flows/${reviewedGraph.id}/nodes/code-1/review-code`,
+      ]);
     } finally {
       vi.unstubAllGlobals();
     }

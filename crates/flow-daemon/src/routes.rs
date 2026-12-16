@@ -39,6 +39,7 @@ use tower_http::{
 use crate::{
     agent_configs::harness_templates_router,
     avatar::avatar_router,
+    code_routes::code_routes_router,
     custom_agents_routes::custom_agents_router,
     db::DaemonDb,
     definition_history::{
@@ -544,6 +545,7 @@ pub fn build_router(
         .merge(spec002_router())
         .merge(harness_templates_router())
         .merge(flow_configs_router())
+        .merge(code_routes_router())
         .merge(fs_browse_router())
         .merge(sessions_router())
         .merge(settings_router())

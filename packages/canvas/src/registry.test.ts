@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import type { OutputKind } from '@prometheon/contracts';
+import type { FlowNode, OutputKind } from '@prometheon/contracts';
 import {
+  codeNodeInspectorPlugin,
   dataOutputRendererPlugin,
   defaultOutputRendererPlugin,
   textOutputRendererPlugin,
   verdictOutputRendererPlugin,
 } from '@prometheon/inspectors';
+import { codeNodePlugin } from '@prometheon/nodes';
 import {
   antigravityHarnessScreenPlugin,
   createDefaultPluginRegistry,
@@ -51,5 +53,13 @@ describe('createDefaultPluginRegistry output renderers', () => {
     ]) {
       expect(registry.getHarnessScreen(other)).toBe(defaultHarnessScreenPlugin);
     }
+  });
+
+  it('registers codeNodePlugin and codeNodeInspectorPlugin for Code nodes', () => {
+    const registry = createDefaultPluginRegistry();
+    expect(registry.nodes.Code).toBe(codeNodePlugin);
+    const codeNode: FlowNode = codeNodePlugin.createDefaultNode('code_reg', { x: 0, y: 0 });
+    expect(registry.getNodePlugin(codeNode.kind)).toBe(codeNodePlugin);
+    expect(registry.getInspectorsForNode(codeNode)[0]).toBe(codeNodeInspectorPlugin);
   });
 });
