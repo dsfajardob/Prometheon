@@ -260,7 +260,7 @@ function parsePortDirection(value: unknown, field: string): PortDirection {
   }
 }
 
-function parseRunStatus(value: unknown, field: string): RunStatus {
+export function parseRunStatus(value: unknown, field: string): RunStatus {
   switch (value) {
     case 'Queued':
     case 'Running':
@@ -1162,7 +1162,7 @@ function tryParseApiErrorResponse(value: unknown): ApiErrorResponse | null {
   }
 }
 
-function parseStartRunResponse(value: unknown): StartRunResponse {
+export function parseStartRunResponse(value: unknown): StartRunResponse {
   const rec = expectRecord(value, 'StartRunResponse');
   return {
     run_id: expectString(rec.run_id, 'StartRunResponse.run_id'),
@@ -1234,7 +1234,7 @@ function parseRunResultBranch(value: unknown, field: string): RunResultBranch {
   };
 }
 
-function parseRunDetailsResponse(value: unknown): RunDetailsResponse {
+export function parseRunDetailsResponse(value: unknown): RunDetailsResponse {
   const rec = expectRecord(value, 'RunDetailsResponse');
   const rawBranches = rec.result_branches;
   const resultBranches =

@@ -16,7 +16,7 @@ import {
   DropdownMenuSeparator,
   IdenticonAvatar,
 } from '@prometheon/ui';
-import { Copy, Pencil, Terminal, Trash2, TriangleAlert } from 'lucide-react';
+import { Copy, FlaskConical, Pencil, Terminal, Trash2, TriangleAlert } from 'lucide-react';
 import {
   findHarnessOverview,
   formatEffortLabel,
@@ -46,6 +46,7 @@ export interface AgentCardProps {
   readonly showCategory?: boolean | undefined;
   readonly onSelect?: ((agent: AgentProfile) => void) | undefined;
   readonly onEdit?: ((agent: AgentProfile) => void) | undefined;
+  readonly onTest?: ((agent: AgentProfile) => void) | undefined;
   readonly onDuplicate?: ((agent: AgentProfile) => void) | undefined;
   readonly onDelete?: ((agent: AgentProfile) => void) | undefined;
   readonly onQuickModelChange?:
@@ -169,6 +170,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
     showCategory = true,
     onSelect,
     onEdit,
+    onTest,
     onDuplicate,
     onDelete,
     onQuickModelChange,
@@ -212,9 +214,13 @@ export function AgentCard(props: AgentCardProps): ReactElement {
   const showActions =
     !compact &&
     (onEdit !== undefined ||
+      onTest !== undefined ||
       onDuplicate !== undefined ||
       onDelete !== undefined);
-  const hasMenuActions = onDuplicate !== undefined || onDelete !== undefined;
+  const hasMenuActions =
+    onTest !== undefined ||
+    onDuplicate !== undefined ||
+    onDelete !== undefined;
 
   const primaryClickHandler = onSelect ?? onEdit;
 
@@ -443,6 +449,12 @@ export function AgentCard(props: AgentCardProps): ReactElement {
           ariaLabel={`More actions for ${agent.name}`}
           testId={`agent-actions-menu-${agent.id}`}
         >
+          {onTest !== undefined ? (
+            <DropdownMenuItem testId={`agent-test-${agent.id}`} onSelect={(): void => { onTest(agent); }}>
+              <span>Test</span>
+              <FlaskConical aria-hidden="true" />
+            </DropdownMenuItem>
+          ) : null}
           {onDuplicate !== undefined ? (
             <DropdownMenuItem
               testId={`agent-duplicate-${agent.id}`}
@@ -454,7 +466,8 @@ export function AgentCard(props: AgentCardProps): ReactElement {
               <Copy aria-hidden="true" />
             </DropdownMenuItem>
           ) : null}
-          {onDuplicate !== undefined && onDelete !== undefined ? (
+          {(onTest !== undefined || onDuplicate !== undefined) &&
+          onDelete !== undefined ? (
             <DropdownMenuSeparator />
           ) : null}
           {onDelete !== undefined ? (
