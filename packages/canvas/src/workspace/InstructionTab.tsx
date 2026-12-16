@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
-import type { FormEvent, ReactElement } from 'react';
+import type { FormEvent, ReactElement, ReactNode } from 'react';
 import { DEFAULT_CORE_INSTRUCTION } from '@prometheon/contracts';
-import type { Project, ProjectId } from '@prometheon/contracts';
+import type { ComposedPromptPart, ComposedSystemPrompt, Project, ProjectId } from '@prometheon/contracts';
 import {
   CORE_INSTRUCTION_WARN_CHARS,
   estimateTokenCount,
@@ -16,6 +16,7 @@ import {
   PromptTextarea,
   SectionHeading,
 } from '@prometheon/ui';
+import type { BadgeTone } from '@prometheon/ui';
 import {
   CheckCircle2,
   Layers,
@@ -24,11 +25,17 @@ import {
 } from 'lucide-react';
 import { extractSubmissionError, mergeFieldErrors } from './shared';
 
+export interface InstructionPreviewSkill {
+  readonly source: string;
+  readonly content: string;
+}
+
 export interface InstructionTabProps {
   readonly project: Project;
   readonly saving?: boolean | undefined;
   readonly errorMessage?: string | null | undefined;
   readonly fieldErrors?: Readonly<Record<string, string>> | undefined;
+  readonly previewSkills?: readonly InstructionPreviewSkill[] | undefined;
   readonly onSaveInstruction: (
     coreInstruction: string,
   ) => Promise<Project | null | void>;
@@ -49,12 +56,79 @@ interface LocalErrorState {
 const INSTRUCTION_WARN_MESSAGE: string =
   'Instruction exceeds 8,000 characters — consider trimming to keep per-run prompt tokens lean.';
 
+interface PromptPreviewLayer {
+  readonly index: number;
+  readonly title: string;
+  readonly code: string;
+  readonly statusTone: BadgeTone;
+  readonly statusText: string;
+  readonly sources: readonly string[];
+  readonly dimmed: boolean;
+  readonly body: ReactNode;
+}
+
+function buildComposedPreview(
+  project: Project,
+  draft: string,
+  isEffectivelyEmpty: boolean,
+  estimatedTokens: number,
+  previewSkills: readonly InstructionPreviewSkill[],
+): { readonly composed: ComposedSystemPrompt; readonly layers: readonly PromptPreviewLayer[] } {
+  const projectSource = project.name.trim().length > 0 ? project.name.trim() : null;
+  const linkedCount = project.linked_folders.length;
+  const foldersSource = `${String(linkedCount)} linked folder${linkedCount === 1 ? '' : 's'}`;
+  const parts: ComposedPromptPart[] = [
+    { origin: 'AgentSystem', source: 'Agent profile', content: 'Agent profile system_prompt and output contract rules.' },
+    ...(isEffectivelyEmpty ? [] : [{ origin: 'ProjectInstruction' as const, source: projectSource, content: draft.trim() }]),
+    { origin: 'ProjectFolders', source: foldersSource, content: `Root ${project.root_path}, output ${project.asset_output_subdir}` },
+    ...previewSkills.flatMap((s) => {
+      const body = s.content.trim();
+      if (body.length === 0) return [];
+      const src = s.source.trim();
+      return [{ origin: 'SkillsAndRules' as const, source: src.length > 0 ? src : null, content: body }];
+    }),
+  ];
+  const skillSources = parts.filter((p) => p.origin === 'SkillsAndRules').map((p) => p.source).filter((s): s is string => Boolean(s));
+  return {
+    composed: { parts, rendered: parts.map((part) => part.content).join('\n\n') },
+    layers: [
+      {
+        index: 1, title: 'Agent system', code: '1. agent_system', statusTone: 'info', statusText: 'Always active',
+        sources: ['Agent profile'], dimmed: false,
+        body: <>The assigned Agent Profile&apos;s own <code className="font-mono text-foreground">system_prompt</code> establishes role identity and output contract rules first.</>,
+      },
+      {
+        index: 2, title: 'Project instruction', code: '2. project_instruction',
+        statusTone: isEffectivelyEmpty ? 'neutral' : 'success',
+        statusText: isEffectivelyEmpty ? 'Omitted (0 tokens)' : `Included (~${String(estimatedTokens)} tokens)`,
+        sources: !isEffectivelyEmpty && projectSource !== null ? [projectSource] : [], dimmed: isEffectivelyEmpty,
+        body: isEffectivelyEmpty
+          ? 'Empty or default headings only — omitted at runtime so runs pay zero extra prompt tokens.'
+          : 'Your project-wide rules and architecture guidance are injected verbatim after the agent system prompt.',
+      },
+      {
+        index: 3, title: 'Project folders', code: '3. project_folders', statusTone: 'accent', statusText: 'Auto-generated',
+        sources: [foldersSource], dimmed: false,
+        body: <>Summary of <code className="font-mono text-foreground">{project.root_path}</code>, output sink <code className="font-mono text-foreground">{project.asset_output_subdir}</code>, and {foldersSource}.</>,
+      },
+      {
+        index: 4, title: 'Skills & rules', code: '4. skills_and_rules',
+        statusTone: skillSources.length > 0 ? 'info' : 'neutral',
+        statusText: skillSources.length > 0 ? `${String(skillSources.length)} active` : 'Per-agent',
+        sources: skillSources.length > 0 ? skillSources : ['Library skills'], dimmed: false,
+        body: <>Non-empty library skills and rules attached to the agent run after project folders, each labeled with its <code className="font-mono text-foreground">source</code>.</>,
+      },
+    ],
+  };
+}
+
 export function InstructionTab(props: InstructionTabProps): ReactElement {
   const {
     project,
     saving = false,
     errorMessage,
     fieldErrors,
+    previewSkills = [],
     onSaveInstruction,
     onClearErrors,
   } = props;
@@ -82,6 +156,11 @@ export function InstructionTab(props: InstructionTabProps): ReactElement {
   const isDirty = draft !== project.core_instruction;
   const isEffectivelyEmpty = isEffectivelyEmptyInstruction(draft);
   const estimatedTokens = estimateTokenCount(draft);
+  const { composed: composedPreview, layers: previewLayers } = useMemo(
+    () => buildComposedPreview(project, draft, isEffectivelyEmpty, estimatedTokens, previewSkills),
+    [project, draft, isEffectivelyEmpty, estimatedTokens, previewSkills],
+  );
+  const hasSkills = composedPreview.parts.some((p) => p.origin === 'SkillsAndRules');
 
   const mergedFieldErrors = useMemo<Record<string, string>>(
     () => mergeFieldErrors(fieldErrors, activeLocalError?.fields ?? {}),
@@ -267,77 +346,26 @@ export function InstructionTab(props: InstructionTabProps): ReactElement {
           testId="prompt-composition-preview"
         >
           <div className="space-y-4">
-            <div className="grid grid-cols-1 gap-6 md:grid-cols-3">
-              <div
-                data-testid="composition-layer-1"
-                className="space-y-2"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
-                  <span className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold text-foreground">
-                    <Layers className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>1. agent_system</span>
-                  </span>
-                  <Badge tone="info">Always active</Badge>
+            <div className="grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-4">
+              {previewLayers.map((layer) => (
+                <div key={layer.code} data-testid={`composition-layer-${String(layer.index)}`} className={layer.dimmed ? 'space-y-2 opacity-70' : 'space-y-2'}>
+                  <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground"><Layers className="h-3.5 w-3.5" aria-hidden="true" /><span>{layer.title}</span></span>
+                    <Badge tone={layer.statusTone} className="tabular-nums">{layer.statusText}</Badge>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-mono text-[11px] text-muted-foreground">{layer.code}</span>
+                    {layer.sources.map((src, idx) => (
+                      <Badge key={`${src}-${String(idx)}`} tone={layer.index === 4 && hasSkills ? 'accent' : 'neutral'} className="tabular-nums" testId={layer.index === 4 && hasSkills ? `composition-layer-4-source-${String(idx)}` : `composition-layer-${String(layer.index)}-source`}>{src}</Badge>
+                    ))}
+                  </div>
+                  <p className="text-[11px] leading-relaxed text-muted-foreground">{layer.body}</p>
                 </div>
-                <p className="text-[11px] leading-relaxed text-muted-foreground">
-                  The assigned Agent Profile&apos;s own{' '}
-                  <code className="font-mono text-foreground">
-                    system_prompt
-                  </code>{' '}
-                  establishes role identity and output contract rules first.
-                </p>
-              </div>
-
-              <div
-                data-testid="composition-layer-2"
-                className={
-                  isEffectivelyEmpty ? 'space-y-2 opacity-70' : 'space-y-2'
-                }
-              >
-                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
-                  <span className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold text-foreground">
-                    <Layers className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>2. project_instruction</span>
-                  </span>
-                  {isEffectivelyEmpty ? (
-                    <Badge tone="neutral">Omitted (0 tokens)</Badge>
-                  ) : (
-                    <Badge tone="success" className="tabular-nums">
-                      {`Included (~${String(estimatedTokens)} tokens)`}
-                    </Badge>
-                  )}
-                </div>
-                <p className="text-[11px] leading-relaxed text-muted-foreground">
-                  {isEffectivelyEmpty
-                    ? 'Only default headings detected — this layer is omitted at runtime so runs pay zero extra prompt tokens.'
-                    : 'Your project-wide rules and architecture guidance are injected verbatim after the agent system prompt.'}
-                </p>
-              </div>
-
-              <div
-                data-testid="composition-layer-3"
-                className="space-y-2"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
-                  <span className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold text-foreground">
-                    <Layers className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>3. project_folders</span>
-                  </span>
-                  <Badge tone="accent">Auto-generated</Badge>
-                </div>
-                <p className="text-[11px] leading-relaxed text-muted-foreground">
-                  Summary of{' '}
-                  <code className="font-mono text-foreground">
-                    {project.root_path}
-                  </code>
-                  , output sink{' '}
-                  <code className="font-mono text-foreground">
-                    {project.asset_output_subdir}
-                  </code>
-                  , and {String(project.linked_folders.length)} linked folder
-                  {project.linked_folders.length === 1 ? '' : 's'}.
-                </p>
-              </div>
+              ))}
+            </div>
+            <div data-testid="instruction-composition-summary" className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3 text-[11px] tabular-nums text-muted-foreground">
+              <span>{`Assembled preview layers: ${String(composedPreview.parts.length)}`}</span>
+              <span>{isEffectivelyEmpty ? 'Layer 2 omitted (0 tokens)' : `Layer 2 included (~${String(estimatedTokens)} tokens)`}</span>
             </div>
 
             <div

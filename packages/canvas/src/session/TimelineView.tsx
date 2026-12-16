@@ -6,7 +6,8 @@ import type {
   TimelineSpanKind,
 } from '@prometheon/contracts';
 import { ZoomIn, ZoomOut } from 'lucide-react';
-import { Button } from '@prometheon/ui';
+import { Badge, Button } from '@prometheon/ui';
+import type { BadgeTone } from '@prometheon/ui';
 import {
   formatDurationCompact,
   formatTimelineTick,
@@ -14,70 +15,35 @@ import {
 
 const ZOOM_LEVELS: readonly number[] = [0.5, 1, 2, 4];
 
-const LEGEND_ITEMS: ReadonlyArray<{
-  readonly kind: TimelineSpanKind;
-  readonly label: string;
-  readonly swatchClass: string;
-}> = [
-  {
-    kind: 'Work',
-    label: 'Work',
-    swatchClass: 'bg-status-success/80',
-  },
-  {
-    kind: 'QuestionAnswer',
-    label: 'Answer to a question',
-    swatchClass: 'bg-status-running/75',
-  },
-  {
-    kind: 'Retry',
-    label: 'A new try',
-    swatchClass: 'bg-status-warning/75',
-  },
-  {
-    kind: 'FallbackModel',
-    label: 'On another model',
-    swatchClass: 'bg-status-accent/75',
-  },
-  {
-    kind: 'Stuck',
-    label: 'Stuck',
-    swatchClass: 'bg-status-error/80',
-  },
-  {
-    kind: 'CodeNode',
-    label: 'Code node',
-    swatchClass: 'bg-status-idle/75',
-  },
-  {
-    kind: 'GateWait',
-    label: 'Gate, Wait between rounds, In line for a place',
-    swatchClass: 'bg-border-strong',
-  },
+const LEGEND_KINDS: readonly TimelineSpanKind[] = [
+  'Work', 'QuestionAnswer', 'Retry', 'FallbackModel', 'Stuck', 'CodeNode', 'GateWait', 'InstructionUpdated',
 ];
 
-function getSpanBarClass(kind: TimelineSpanKind): string {
+function getSpanPresentation(kind: TimelineSpanKind): {
+  readonly label: string;
+  readonly tone: BadgeTone;
+  readonly swatchClass: string;
+  readonly barClass: string;
+} {
   switch (kind) {
     case 'Work':
-      return 'bg-status-success/75 hover:bg-status-success/90';
+      return { label: 'Work', tone: 'success', swatchClass: 'bg-status-success/80', barClass: 'bg-status-success/75 hover:bg-status-success/90' };
     case 'QuestionAnswer':
-      return 'bg-status-running/70 hover:bg-status-running/90';
+      return { label: 'Answer to a question', tone: 'info', swatchClass: 'bg-status-running/75', barClass: 'bg-status-running/70 hover:bg-status-running/90' };
     case 'Retry':
-      return 'bg-status-warning/70 hover:bg-status-warning/90';
+      return { label: 'A new try', tone: 'warning', swatchClass: 'bg-status-warning/75', barClass: 'bg-status-warning/70 hover:bg-status-warning/90' };
     case 'FallbackModel':
-      return 'bg-status-accent/70 hover:bg-status-accent/90';
+      return { label: 'On another model', tone: 'accent', swatchClass: 'bg-status-accent/75', barClass: 'bg-status-accent/70 hover:bg-status-accent/90' };
     case 'Stuck':
-      return 'bg-status-error/75 hover:bg-status-error/95';
+      return { label: 'Stuck', tone: 'danger', swatchClass: 'bg-status-error/80', barClass: 'bg-status-error/75 hover:bg-status-error/95' };
     case 'CodeNode':
-      return 'bg-status-idle/75 hover:bg-status-idle/90';
+      return { label: 'Code node', tone: 'neutral', swatchClass: 'bg-status-idle/75', barClass: 'bg-status-idle/75 hover:bg-status-idle/90' };
     case 'GateWait':
-      return 'bg-border-strong hover:bg-accent';
+      return { label: 'Gate, Wait between rounds, In line for a place', tone: 'neutral', swatchClass: 'bg-border-strong', barClass: 'bg-border-strong hover:bg-accent' };
     case 'InstructionUpdated':
-      return 'bg-status-accent/70 hover:bg-status-accent/90';
-    default: {
-      const unreachable: never = kind;
-      return unreachable;
-    }
+      return { label: 'Instruction updated', tone: 'accent', swatchClass: 'bg-status-accent/80', barClass: 'bg-status-accent/80 hover:bg-status-accent' };
+    default:
+      return kind satisfies never;
   }
 }
 
@@ -142,14 +108,15 @@ export function TimelineView(props: SessionViewProps): ReactElement {
           className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-muted-foreground"
           title="Time goes from left to right, an agent per line. Point at a bar to see what it was; click it to open its run."
         >
-          {LEGEND_ITEMS.map((item) => (
-            <div key={item.kind} className="flex items-center gap-1.5">
-              <span
-                className={`inline-block size-2 rounded-full ${item.swatchClass}`}
-              />
-              <span>{item.label}</span>
-            </div>
-          ))}
+          {LEGEND_KINDS.map((kind) => {
+            const pres = getSpanPresentation(kind);
+            return (
+              <div key={kind} className="flex items-center gap-1.5">
+                <span className={`inline-block size-2 rounded-full ${pres.swatchClass}`} />
+                <span>{pres.label}</span>
+              </div>
+            );
+          })}
         </div>
 
         <div className="flex items-center gap-0.5">
@@ -235,11 +202,14 @@ export function TimelineView(props: SessionViewProps): ReactElement {
                         ),
                       );
                       const isSelected = selectedSpan?.id === span.id;
+                      const pres = getSpanPresentation(span.kind);
                       return (
                         <button
                           key={span.id}
                           type="button"
                           data-testid={`timeline-span-${span.id}`}
+                          data-span-kind={span.kind}
+                          aria-label={`${span.agent_name} · ${pres.label} · ${span.label}`}
                           title={`${span.agent_name}: ${span.label} (${formatDurationCompact(span.end_utc_ms - span.start_utc_ms)})`}
                           onClick={() => {
                             setSelectedSpan(span);
@@ -248,7 +218,7 @@ export function TimelineView(props: SessionViewProps): ReactElement {
                             left: `${leftPct.toFixed(2)}%`,
                             width: `${widthPct.toFixed(2)}%`,
                           }}
-                          className={`absolute top-1 h-4 rounded-sm transition-[left,width,box-shadow,background-color] ${getSpanBarClass(span.kind)} ${isSelected ? 'ring-2 ring-ring' : ''}`}
+                          className={`absolute top-1 h-4 rounded-sm transition-[left,width,box-shadow,background-color] ${pres.barClass} ${isSelected ? 'ring-2 ring-ring' : ''}`}
                         />
                       );
                     })}
@@ -267,15 +237,12 @@ export function TimelineView(props: SessionViewProps): ReactElement {
             <div className="font-medium text-foreground">
               {selectedSpan.agent_name} &middot; {selectedSpan.label}
             </div>
-            <div className="mt-0.5 text-[11px] tabular-nums text-muted-foreground">
-              Kind: {selectedSpan.kind} &middot; Duration:{' '}
-              {formatDurationCompact(
-                selectedSpan.end_utc_ms - selectedSpan.start_utc_ms,
-              )}
-              {selectedSpan.card_code !== null &&
-              selectedSpan.card_code !== undefined
-                ? ` · Card ${selectedSpan.card_code}`
-                : ''}
+            <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] tabular-nums text-muted-foreground">
+              <Badge tone={getSpanPresentation(selectedSpan.kind).tone} testId="timeline-selected-kind-badge">
+                {getSpanPresentation(selectedSpan.kind).label}
+              </Badge>
+              <span>Duration: {formatDurationCompact(selectedSpan.end_utc_ms - selectedSpan.start_utc_ms)}</span>
+              {selectedSpan.card_code !== null && selectedSpan.card_code !== undefined ? ` · Card ${selectedSpan.card_code}` : ''}
             </div>
           </div>
           {selectedSpan.turn_id !== null &&
@@ -322,7 +289,11 @@ export function TimelineView(props: SessionViewProps): ReactElement {
                   <td className="py-1.5 pr-3 font-medium text-foreground">
                     {span.agent_name}
                   </td>
-                  <td className="py-1.5 pr-3">{span.kind}</td>
+                  <td className="py-1.5 pr-3">
+                    <Badge tone={getSpanPresentation(span.kind).tone} testId={`timeline-table-kind-${span.id}`}>
+                      {getSpanPresentation(span.kind).label}
+                    </Badge>
+                  </td>
                   <td className="py-1.5 pr-3">{span.label}</td>
                   <td className="py-1.5 pr-3 font-mono text-muted-foreground">
                     {span.card_code ?? '—'}

@@ -6,7 +6,7 @@
 )]
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -22,17 +22,19 @@ use flow_contracts::{
     AgentId, AgentProfile, AgentRuntimeConfig, AgentUiMetadata, CopySpecToProjectRequest,
     CopySpecToProjectResponse, CreateAgentProfileRequest, CreateProjectRequest,
     CreateProjectSpecRequest, DEFAULT_CORE_INSTRUCTION, FieldValidationError, FlowConfigFile,
-    FlowTemplate, FlowTemplateId, FolderAccessMode, FolderPreflightReport, LinkedFolder,
-    LinkedFolderInput, Project, ProjectFlowBinding, ProjectFlowView, ProjectId, ProjectSettings,
-    ProjectSettingsFile, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary,
-    ProjectSpecVersion, RunProjectFlowRequest, SpecId, StartRunResponse, UpdateAgentProfileRequest,
+    FlowTemplate, FlowTemplateId, FolderAccessMode, FolderPreflightReport,
+    ImportProjectSpecRequest, LinkedFolder, LinkedFolderInput, Project, ProjectFlowBinding,
+    ProjectFlowView, ProjectId, ProjectSettings, ProjectSettingsFile, ProjectSpecDetail,
+    ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion, RunProjectFlowRequest, SpecDocument,
+    SpecId, SpecProgressReport, SpecVersionDiff, StartRunResponse, UpdateAgentProfileRequest,
     UpdateFlowBindingRequest, UpdateProjectRequest, UpdateProjectSpecRequest,
     generate_linked_folder_id, generate_spec_version_id, now_utc_ms,
 };
 use flow_engine::{
-    evaluate_flow_binding, evaluate_folder_preflight, flow_template_from_config,
-    validate_agent_profile_fields, validate_asset_output_subdir, validate_ignored_files_to_copy,
-    validate_project_settings,
+    DEFAULT_SPEC_DOC_PATH, compute_spec_progress, compute_spec_version_diff, evaluate_flow_binding,
+    evaluate_folder_preflight, flow_template_from_config, validate_agent_profile_fields,
+    validate_asset_output_subdir, validate_ignored_files_to_copy, validate_project_settings,
+    validate_spec_documents,
 };
 use flow_git_cas::{confirm_git_init, preview_git_init};
 use serde::Deserialize;
@@ -49,7 +51,7 @@ use crate::{
     error::{DaemonError, Spec002ApiError},
     flow_configs::list_valid_flow_configs,
     folder_probe::{
-        atomic_write_spec_to_project, derive_folder_link_status, detect_git_repo_readonly,
+        atomic_write_spec_documents_to_folder, derive_folder_link_status, detect_git_repo_readonly,
         inspect_folder, inspect_folder_for_field, list_branches_readonly, probe_existing_folder,
         probe_folder_preflight_facts_readonly,
     },
@@ -106,7 +108,10 @@ pub fn spec002_router() -> Router<AppState> {
             "/projects/{id}/specs",
             get(list_project_specs).post(create_project_spec),
         )
+        .route("/projects/{id}/specs/import", post(import_project_spec))
         .route("/specs/{id}", get(get_spec).patch(update_spec))
+        .route("/specs/{id}/versions/{a}/diff/{b}", get(diff_spec_versions))
+        .route("/specs/{id}/progress", get(get_spec_progress))
         .route("/specs/{id}/copy-to-project", post(copy_spec_to_project))
         .route("/flow-templates", get(list_flow_templates))
         .route("/projects/{id}/flows", get(list_project_flows))
@@ -330,11 +335,14 @@ pub(crate) async fn list_agents_for_scope(
     Ok(agents)
 }
 
-async fn find_spec_across_workspaces(
+async fn find_spec_with_store(
     state: &AppState,
     spec_id: &SpecId,
     for_write: bool,
-) -> Result<WorkspaceSearch<(WorkspaceListEntry, ProjectSpecDetail)>, Spec002ApiError> {
+) -> Result<
+    WorkspaceSearch<(WorkspaceListEntry, Arc<WorkspaceStore>, ProjectSpecDetail)>,
+    Spec002ApiError,
+> {
     state
         .workspaces
         .search(&state.db, for_write, |entry, store| async move {
@@ -342,9 +350,23 @@ async fn find_spec_across_workspaces(
                 .db()
                 .get_project_spec_detail(spec_id, &entry.id)
                 .await?
-                .map(|d| (entry, d)))
+                .map(|d| (entry, store, d)))
         })
         .await
+}
+
+async fn find_spec_across_workspaces(
+    state: &AppState,
+    spec_id: &SpecId,
+    for_write: bool,
+) -> Result<WorkspaceSearch<(WorkspaceListEntry, ProjectSpecDetail)>, Spec002ApiError> {
+    Ok(
+        match find_spec_with_store(state, spec_id, for_write).await? {
+            WorkspaceSearch::Found((entry, _, detail)) => WorkspaceSearch::Found((entry, detail)),
+            WorkspaceSearch::NotFound => WorkspaceSearch::NotFound,
+            WorkspaceSearch::Unavailable(items) => WorkspaceSearch::Unavailable(items),
+        },
+    )
 }
 
 // ─── PROJECTS ───────────────────────────────────────────────────────────────
@@ -1133,56 +1155,151 @@ async fn list_project_specs(
     Ok(Json(specs))
 }
 
+fn err_422(field: &str, code: &str, msg: impl Into<String>) -> Spec002ApiError {
+    let message = msg.into();
+    Spec002ApiError::unprocessable(message.clone(), vec![f_err(None, field, code, message)])
+}
+
+fn validate_spec_title(raw_title: &str, empty_msg: &str) -> Result<String, FieldValidationError> {
+    let trimmed = raw_title.trim();
+    if trimmed.is_empty() {
+        return Err(f_err(None, "title", "required", empty_msg));
+    }
+    if let Err(mut err) = ensure_no_secret(&trimmed) {
+        err.field = "title".to_owned();
+        return Err(err);
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn resolve_validated_spec_content(
+    documents: Option<&[SpecDocument]>,
+    markdown_body: Option<&str>,
+) -> Result<(String, Vec<SpecDocument>), Vec<FieldValidationError>> {
+    let mut errors = Vec::new();
+    let docs = validate_spec_documents(documents, markdown_body).unwrap_or_else(|mut errs| {
+        errors.append(&mut errs);
+        Vec::new()
+    });
+    if documents.is_some()
+        && let Some(body) = markdown_body
+        && !body.is_empty()
+        && let Err(mut secret_err) = ensure_no_secret(&body)
+    {
+        secret_err.field = "markdown_body".to_owned();
+        errors.push(secret_err);
+    }
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    let effective_markdown = match markdown_body {
+        Some(body) if !body.trim().is_empty() => body.to_owned(),
+        Some(_) | None => docs
+            .iter()
+            .find(|d| d.path == DEFAULT_SPEC_DOC_PATH)
+            .or_else(|| docs.first())
+            .map_or_else(String::new, |d| d.content.clone()),
+    };
+    Ok((effective_markdown, docs))
+}
+
+fn version_docs_or_fallback(version: &ProjectSpecVersion) -> Vec<SpecDocument> {
+    match &version.documents {
+        Some(docs) if !docs.is_empty() => docs.clone(),
+        Some(_) | None => vec![SpecDocument {
+            path: DEFAULT_SPEC_DOC_PATH.to_owned(),
+            content: version.markdown_body.clone(),
+        }],
+    }
+}
+
+async fn create_spec_in_project(
+    state: &AppState,
+    id: String,
+    raw_title: String,
+    status: ProjectSpecStatus,
+    markdown_body: Option<String>,
+    documents: Option<Vec<SpecDocument>>,
+    author_label: Option<String>,
+) -> Result<(StatusCode, Json<ProjectSpecDetail>), Spec002ApiError> {
+    let entry = get_workspace_entry(state, id).await?;
+    let mut errors = Vec::new();
+    let trimmed_title =
+        validate_spec_title(&raw_title, "Spec title is required").unwrap_or_else(|e| {
+            errors.push(e);
+            String::new()
+        });
+    let content = resolve_validated_spec_content(documents.as_deref(), markdown_body.as_deref())
+        .unwrap_or_else(|mut errs| {
+            errors.append(&mut errs);
+            (String::new(), Vec::new())
+        });
+    if !errors.is_empty() {
+        return Err(Spec002ApiError::unprocessable(
+            "Project spec validation failed",
+            errors,
+        ));
+    }
+    let (effective_markdown, validated_docs) = content;
+
+    let store = open_project_store_for_write(state, &entry.root_path).await?;
+    let now = now_utc_ms();
+    let spec_id = SpecId::generate();
+    let summary = ProjectSpecSummary {
+        id: spec_id.clone(),
+        project_id: entry.id,
+        title: trimmed_title,
+        status,
+        current_version: 1,
+        updated_at_utc_ms: now,
+    };
+    let version1 = ProjectSpecVersion {
+        id: generate_spec_version_id(),
+        spec_id,
+        version: 1,
+        markdown_body: effective_markdown,
+        author_label: normalize_author_label(author_label.as_deref()),
+        created_at_utc_ms: now,
+        documents: Some(validated_docs),
+    };
+    Ok((
+        StatusCode::CREATED,
+        Json(store.db().create_project_spec(&summary, &version1).await?),
+    ))
+}
+
 async fn create_project_spec(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
     Json(req): Json<CreateProjectSpecRequest>,
 ) -> Result<(StatusCode, Json<ProjectSpecDetail>), Spec002ApiError> {
-    let project_id = ProjectId::new(id);
-    let Some(entry) = state.db.get_workspace(&project_id).await? else {
-        return Err(Spec002ApiError::not_found(format!(
-            "Project '{project_id}' not found"
-        )));
-    };
+    create_spec_in_project(
+        &state,
+        id,
+        req.title,
+        ProjectSpecStatus::Draft,
+        Some(req.markdown_body),
+        req.documents,
+        req.author_label,
+    )
+    .await
+}
 
-    let trimmed_title = req.title.trim();
-    if trimmed_title.is_empty() {
-        return Err(Spec002ApiError::unprocessable(
-            "Project spec validation failed",
-            vec![FieldValidationError {
-                field: "title".to_owned(),
-                code: "required".to_owned(),
-                message: "Spec title is required".to_owned(),
-            }],
-        ));
-    }
-
-    let store = open_project_store_for_write(&state, &entry.root_path).await?;
-    let now = now_utc_ms();
-    let spec_id = SpecId::generate();
-    let author_label = normalize_author_label(req.author_label.as_deref());
-
-    let summary = ProjectSpecSummary {
-        id: spec_id.clone(),
-        project_id,
-        title: trimmed_title.to_owned(),
-        status: ProjectSpecStatus::Draft,
-        current_version: 1,
-        updated_at_utc_ms: now,
-    };
-
-    let version1 = ProjectSpecVersion {
-        id: generate_spec_version_id(),
-        spec_id,
-        version: 1,
-        markdown_body: req.markdown_body,
-        author_label,
-        created_at_utc_ms: now,
-        documents: None,
-    };
-
-    let detail = store.db().create_project_spec(&summary, &version1).await?;
-    Ok((StatusCode::CREATED, Json(detail)))
+async fn import_project_spec(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<ImportProjectSpecRequest>,
+) -> Result<(StatusCode, Json<ProjectSpecDetail>), Spec002ApiError> {
+    create_spec_in_project(
+        &state,
+        id,
+        req.title,
+        req.status.unwrap_or(ProjectSpecStatus::Draft),
+        req.markdown_body,
+        req.documents,
+        req.author_label,
+    )
+    .await
 }
 
 async fn get_spec(
@@ -1206,52 +1323,176 @@ async fn update_spec(
     Json(req): Json<UpdateProjectSpecRequest>,
 ) -> Result<Json<ProjectSpecDetail>, Spec002ApiError> {
     let spec_id = SpecId::new(id);
-
-    let normalized_title = match req.title {
-        Some(raw_title) => {
-            let trimmed = raw_title.trim();
-            if trimmed.is_empty() {
-                return Err(Spec002ApiError::unprocessable(
-                    "Project spec validation failed",
-                    vec![FieldValidationError {
-                        field: "title".to_owned(),
-                        code: "required".to_owned(),
-                        message: "Spec title must not be empty".to_owned(),
-                    }],
-                ));
-            }
-            Some(trimmed.to_owned())
-        }
-        None => None,
-    };
+    let mut errors = Vec::new();
+    let normalized_title = req.title.and_then(|raw| {
+        validate_spec_title(&raw, "Spec title must not be empty")
+            .map_err(|e| errors.push(e))
+            .ok()
+    });
+    let new_content = (req.documents.is_some() || req.markdown_body.is_some())
+        .then(|| {
+            resolve_validated_spec_content(req.documents.as_deref(), req.markdown_body.as_deref())
+                .map(|(body, docs)| {
+                    (
+                        body,
+                        Some(docs),
+                        normalize_author_label(req.author_label.as_deref()),
+                    )
+                })
+                .map_err(|mut errs| errors.append(&mut errs))
+                .ok()
+        })
+        .flatten();
+    if !errors.is_empty() {
+        return Err(Spec002ApiError::unprocessable(
+            "Project spec validation failed",
+            errors,
+        ));
+    }
 
     let (entry, _) = find_spec_across_workspaces(&state, &spec_id, true)
         .await?
         .into_write_result(format!("Spec '{spec_id}' not found"))?;
     let store = open_project_store_for_write(&state, &entry.root_path).await?;
-
-    let new_markdown = req
-        .markdown_body
-        .map(|body| (body, normalize_author_label(req.author_label.as_deref())));
-
-    let Some(detail) = store
+    let detail = store
         .db()
         .update_project_spec(
             &spec_id,
             &entry.id,
             normalized_title,
             req.status,
-            new_markdown,
+            new_content,
             now_utc_ms(),
         )
         .await?
+        .ok_or_else(|| Spec002ApiError::not_found(format!("Spec '{spec_id}' not found")))?;
+    Ok(Json(detail))
+}
+
+async fn diff_spec_versions(
+    State(state): State<AppState>,
+    AxumPath((id, ver_a, ver_b)): AxumPath<(String, u32, u32)>,
+) -> Result<Json<SpecVersionDiff>, Spec002ApiError> {
+    let spec_id = SpecId::new(id);
+    let WorkspaceSearch::Found((_, _, detail)) =
+        find_spec_with_store(&state, &spec_id, false).await?
     else {
         return Err(Spec002ApiError::not_found(format!(
             "Spec '{spec_id}' not found"
         )));
     };
+    let find_ver = |v: u32| -> Result<&ProjectSpecVersion, Spec002ApiError> {
+        detail
+            .versions
+            .iter()
+            .find(|item| item.version == v)
+            .ok_or_else(|| {
+                Spec002ApiError::new(
+                    StatusCode::NOT_FOUND,
+                    format!("Spec '{spec_id}' version {v} not found"),
+                    vec![f_err(
+                        None,
+                        "version",
+                        "version_not_found",
+                        format!("Version {v} does not exist for spec '{spec_id}'"),
+                    )],
+                )
+            })
+    };
+    let (docs_a, docs_b) = (
+        version_docs_or_fallback(find_ver(ver_a)?),
+        version_docs_or_fallback(find_ver(ver_b)?),
+    );
+    Ok(Json(compute_spec_version_diff(
+        ver_a, &docs_a, ver_b, &docs_b,
+    )))
+}
 
-    Ok(Json(detail))
+async fn get_spec_progress(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<SpecProgressReport>, Spec002ApiError> {
+    let spec_id = SpecId::new(id);
+    let WorkspaceSearch::Found((_, store, detail)) =
+        find_spec_with_store(&state, &spec_id, false).await?
+    else {
+        return Err(Spec002ApiError::not_found(format!(
+            "Spec '{spec_id}' not found"
+        )));
+    };
+    let sessions = store.db().list_sessions_for_spec(&spec_id).await?;
+    Ok(Json(compute_spec_progress(
+        &spec_id,
+        detail.spec.current_version,
+        &sessions,
+        &BTreeMap::new(),
+    )))
+}
+
+async fn resolve_copy_target_root(
+    entry: &WorkspaceListEntry,
+    store: &WorkspaceStore,
+    folder_id: Option<&str>,
+) -> Result<PathBuf, Spec002ApiError> {
+    let Some(raw_fid) = folder_id else {
+        return Ok(entry.root_path.clone());
+    };
+    let fid = raw_fid.trim();
+    if fid.is_empty() {
+        return Err(err_422(
+            "folder_id",
+            "invalid_folder_id",
+            "Target folder ID must not be empty",
+        ));
+    }
+    let folder = match store.db().get_linked_folder(fid).await? {
+        Some(f) => Some(f),
+        None if store.db().get_workspace_project().await?.is_none()
+            && fid == format!("fld_root_{}", entry.id) =>
+        {
+            Some(default_root_folder(&entry.id, &entry.root_path))
+        }
+        None => None,
+    };
+    let Some(folder) = folder else {
+        return Err(err_422(
+            "folder_id",
+            "folder_not_found",
+            format!(
+                "Linked folder '{fid}' does not belong to project '{}'",
+                entry.id
+            ),
+        ));
+    };
+    match folder.access {
+        FolderAccessMode::ReadOnly => {
+            return Err(err_422(
+                "folder_id",
+                "folder_read_only",
+                format!(
+                    "Linked folder '{}' is ReadOnly and cannot be written to",
+                    folder.label
+                ),
+            ));
+        }
+        FolderAccessMode::ReadWrite => {}
+    }
+    let inspection = inspect_folder_for_field(&folder.path, "folder_id")
+        .await
+        .map_err(|err| {
+            Spec002ApiError::unprocessable("Target linked folder is unavailable on disk", vec![err])
+        })?;
+    if !inspection.is_writable_on_disk {
+        return Err(err_422(
+            "folder_id",
+            "folder_not_writable",
+            format!(
+                "Target folder '{}' is not writable on disk",
+                inspection.canonical_path.display()
+            ),
+        ));
+    }
+    Ok(inspection.canonical_path)
 }
 
 async fn copy_spec_to_project(
@@ -1260,51 +1501,42 @@ async fn copy_spec_to_project(
     body: Option<Json<CopySpecToProjectRequest>>,
 ) -> Result<Json<CopySpecToProjectResponse>, Spec002ApiError> {
     let spec_id = SpecId::new(id);
-    let (entry, detail) = find_spec_across_workspaces(&state, &spec_id, true)
+    let (entry, store, detail) = find_spec_with_store(&state, &spec_id, true)
         .await?
         .into_write_result(format!("Spec '{spec_id}' not found"))?;
-
-    let target_version = body
-        .and_then(|Json(req)| req.version)
+    let req = body.map(|Json(r)| r);
+    let target_version = req
+        .as_ref()
+        .and_then(|r| r.version)
         .unwrap_or(detail.spec.current_version);
-
-    let Some(selected) = detail
-        .versions
-        .iter()
-        .find(|version| version.version == target_version)
-    else {
+    let folder_id = req.and_then(|r| r.folder_id);
+    let Some(selected) = detail.versions.iter().find(|v| v.version == target_version) else {
         return Err(Spec002ApiError::new(
             StatusCode::NOT_FOUND,
             format!("Spec '{spec_id}' version {target_version} not found"),
-            vec![FieldValidationError {
-                field: "version".to_owned(),
-                code: "version_not_found".to_owned(),
-                message: format!("Version {target_version} does not exist for spec '{spec_id}'"),
-            }],
+            vec![f_err(
+                None,
+                "version",
+                "version_not_found",
+                format!("Version {target_version} does not exist for spec '{spec_id}'"),
+            )],
         ));
     };
-
-    let (written_path, bytes_written) =
-        atomic_write_spec_to_project(&entry.root_path, &selected.markdown_body)
-            .await
-            .map_err(|err| {
-                if err.kind() == std::io::ErrorKind::PermissionDenied {
-                    Spec002ApiError::unprocessable(
-                        "Project root folder is not writable",
-                        vec![FieldValidationError {
-                            field: "root_path".to_owned(),
-                            code: "folder_not_writable".to_owned(),
-                            message: format!(
-                                "Cannot write spec to '{}': {err}",
-                                entry.root_path.display()
-                            ),
-                        }],
-                    )
-                } else {
-                    Spec002ApiError::internal(format!("Failed to write spec to project: {err}"))
-                }
-            })?;
-
+    let target_root = resolve_copy_target_root(&entry, &store, folder_id.as_deref()).await?;
+    let docs = version_docs_or_fallback(selected);
+    let (written_path, bytes_written) = atomic_write_spec_documents_to_folder(&target_root, &docs)
+        .await
+        .map_err(|err| {
+            if err.kind() == std::io::ErrorKind::PermissionDenied {
+                err_422(
+                    folder_id.as_ref().map_or("root_path", |_| "folder_id"),
+                    "folder_not_writable",
+                    format!("Cannot write spec to '{}': {err}", target_root.display()),
+                )
+            } else {
+                Spec002ApiError::internal(format!("Failed to write spec to project: {err}"))
+            }
+        })?;
     Ok(Json(CopySpecToProjectResponse {
         written_path,
         version: selected.version,

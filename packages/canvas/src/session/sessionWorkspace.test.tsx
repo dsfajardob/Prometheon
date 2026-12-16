@@ -9,16 +9,19 @@ import {
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_CORE_INSTRUCTION, SESSION_VIEW_TABS, createPluginRegistry } from '@prometheon/contracts';
-import type { CopySessionDocsRequest, CopySessionDocsResponse, LinkedFolder, Project, Session, SessionId, SessionViewPlugin, SessionViewProps, SessionViewTab } from '@prometheon/contracts';
-import { createSpec003ApiClient, createStarterAgents, isKanbanBoardAvailable, useProjectStore, useSessionStore } from '@prometheon/domain';
+import type { CopySessionDocsRequest, CopySessionDocsResponse, LinkedFolder, Project, ProjectSpecSummary, Session, SessionId, SessionViewPlugin, SessionViewProps, SessionViewTab } from '@prometheon/contracts';
+import { createSpec003ApiClient, createStarterAgents, isKanbanBoardAvailable, useNavigationStore, useProjectStore, useSessionStore } from '@prometheon/domain';
 import type { Spec003ApiClient } from '@prometheon/domain';
 import { makeCard, makeExec, makeSession, makeTurn } from '@prometheon/domain/testing';
 import { STARTER_INSPECTOR_PLUGINS } from '@prometheon/inspectors';
 import { STARTER_NODE_PLUGINS } from '@prometheon/nodes';
 import { createDefaultPluginRegistry } from '../registry';
+import { ProjectSessionsTab } from '../workspace/ProjectSessionsTab';
 import { NewSessionModal, SessionWorkspace } from './index';
 import { STARTER_SESSION_VIEW_PLUGINS, boardSessionViewPlugin, replaySessionViewPlugin, summarySessionViewPlugin } from './sessionViews';
+import { TurnView } from './TurnView';
 import { UsageView } from './UsageView';
+import { TimelineView } from './TimelineView';
 
 function makeStarterProject(): Project {
   return {
@@ -628,6 +631,50 @@ describe('SessionWorkspace & 9 Views', () => {
     expect(screen.queryByTestId('turn-output-open-board')).toBeNull();
   });
 
+  it('renders InstructionUpdated spans in TimelineView with semantic badge and exhaustive label', () => {
+    const session = makeSession({
+      timeline: [
+        {
+          id: 'spn_inst_1',
+          agent_name: 'Architect',
+          turn_id: null,
+          card_code: null,
+          kind: 'InstructionUpdated',
+          label: 'Reloaded project rules',
+          start_utc_ms: 1_700_000_010_000,
+          end_utc_ms: 1_700_000_025_000,
+        },
+      ],
+    });
+
+    render(
+      <TimelineView
+        session={session}
+        agents={[]}
+        flows={[]}
+        selectedTurnId={null}
+        visibleViewIds={['timeline']}
+        onSelectTurn={(): void => undefined}
+        onAddTurn={(): void => undefined}
+        onOpenView={(): void => undefined}
+      />,
+    );
+
+    const view = screen.getByTestId('session-view-timeline');
+    expect(view.textContent).toContain('Instruction updated');
+    expect(screen.getByTestId('timeline-table-kind-spn_inst_1').textContent).toBe(
+      'Instruction updated',
+    );
+
+    const spanBtn = screen.getByTestId('timeline-span-spn_inst_1');
+    expect(spanBtn.getAttribute('data-span-kind')).toBe('InstructionUpdated');
+    expect(spanBtn.className).toContain('bg-status-accent');
+    fireEvent.click(spanBtn);
+    expect(screen.getByTestId('timeline-selected-kind-badge').textContent).toBe(
+      'Instruction updated',
+    );
+  });
+
   it('scopes linked folders & branches in NewSessionModal, blocks NotFound/non-writable code flows, and permits empty/non-Git for non-code flows', async () => {
     const folders: LinkedFolder[] = [
       { id: 'fld_rw', path: '/repo/app', label: 'App Repo', is_primary_output: true, access: 'ReadWrite', is_writable_on_disk: true, git_branch: 'main', default_target_branch: 'develop', description: 'App', is_git_repo: true, link_status: 'Ready' },
@@ -747,5 +794,298 @@ describe('SessionWorkspace & 9 Views', () => {
     await waitFor(() => expect(copySpy).toHaveBeenCalledWith('ses_multi_cards', { folder_id: 'fld_web' }));
 
     useProjectStore.getState().reset();
+  });
+
+  it('links non-Archived project specs in NewSessionModal, defaults skip_spec_turn to true, toggles false, and serializes via spec003ApiClient at 1440x900', async () => {
+    window.innerWidth = 1440;
+    window.innerHeight = 900;
+    const project = makeStarterProject();
+    const specs: readonly ProjectSpecSummary[] = [
+      { id: 'spc_active', project_id: project.id, title: 'Auth Redesign', status: 'InProgress', current_version: 2, updated_at_utc_ms: 1_765_000_100_000 },
+      { id: 'spc_archived', project_id: project.id, title: 'Old Spec', status: 'Archived', current_version: 1, updated_at_utc_ms: 1_765_000_000_000 },
+    ];
+    const getUrl = (input: RequestInfo | URL): string =>
+      typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const fetchSpy = vi.fn<typeof fetch>().mockImplementation(async (url, init) => {
+      if (getUrl(url).endsWith('/api/session-templates')) {
+        return new Response(JSON.stringify([]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      const parsedBody: unknown = JSON.parse(typeof init?.body === 'string' ? init.body : '{}');
+      const rec = typeof parsedBody === 'object' && parsedBody !== null ? parsedBody : {};
+      const reqSpecId = 'spec_id' in rec && typeof rec.spec_id === 'string' ? rec.spec_id : null;
+      const reqSpecVer = 'spec_version' in rec && typeof rec.spec_version === 'number' ? rec.spec_version : null;
+      const reqSkip = 'skip_spec_turn' in rec && typeof rec.skip_spec_turn === 'boolean' ? rec.skip_spec_turn : null;
+      const createdWire = makeSession({
+        id: 'ses_spec_created',
+        project_id: project.id,
+        project_name: project.name,
+        title: 'Spec Session',
+        spec_id: reqSpecId,
+        spec_version: reqSpecVer,
+        skip_spec_turn: reqSkip,
+      });
+      return new Response(JSON.stringify(createdWire), { status: 201, headers: { 'Content-Type': 'application/json' } });
+    });
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const apiClient = createSpec003ApiClient('http://127.0.0.1:4310');
+    const onCreated = vi.fn<(session: Session) => void>();
+
+    try {
+      const { rerender } = render(
+        <NewSessionModal
+          isOpen
+          projects={[project]}
+          defaultProjectId={project.id}
+          specs={specs}
+          agents={[]}
+          spec003Client={apiClient}
+          onClose={vi.fn()}
+          onCreated={onCreated}
+        />,
+      );
+
+      fireEvent.click(screen.getByTestId('new-session-brief-mode-spec'));
+      const specSelect = screen.getByTestId('new-session-spec-select');
+      expect(specSelect.textContent).toContain('Auth Redesign');
+      expect(specSelect.textContent).not.toContain('Old Spec');
+
+      fireEvent.change(specSelect, { target: { value: 'spc_active' } });
+      const skipCheck = screen.getByTestId('new-session-skip-spec-turn');
+      expect(skipCheck instanceof HTMLInputElement && skipCheck.checked).toBe(true);
+
+      fireEvent.click(skipCheck);
+      expect(skipCheck instanceof HTMLInputElement && skipCheck.checked).toBe(false);
+
+      fireEvent.change(screen.getByTestId('new-session-title'), { target: { value: 'Spec Linked Run' } });
+      fireEvent.click(screen.getByTestId('new-session-submit'));
+      await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1));
+      expect(onCreated.mock.calls[0]?.[0]?.spec_id).toBe('spc_active');
+      expect(onCreated.mock.calls[0]?.[0]?.spec_version).toBe(2);
+      expect(onCreated.mock.calls[0]?.[0]?.skip_spec_turn).toBe(false);
+
+      const postCall = fetchSpy.mock.calls.find(([u]) => getUrl(u).endsWith('/api/sessions'));
+      const postBodyRaw: unknown = JSON.parse(typeof postCall?.[1]?.body === 'string' ? postCall[1].body : '{}');
+      expect(postBodyRaw).toMatchObject({ spec_id: 'spc_active', spec_version: 2, skip_spec_turn: false });
+
+      // Pre-seeded from defaultSpecId defaults skip_spec_turn to true
+      rerender(
+        <NewSessionModal
+          isOpen
+          projects={[project]}
+          defaultProjectId={project.id}
+          specs={specs}
+          defaultSpecId="spc_active"
+          defaultSpecVersion={2}
+          agents={[]}
+          onClose={vi.fn()}
+          onCreated={onCreated}
+        />,
+      );
+      const seededSkip = screen.getByTestId('new-session-skip-spec-turn');
+      expect(seededSkip instanceof HTMLInputElement && seededSkip.checked).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('displays linked spec link and stale version notice in SessionWorkspace and navigates to Specs tab at 1440x900', () => {
+    window.innerWidth = 1440;
+    window.innerHeight = 900;
+    const project = makeStarterProject();
+    const specs: readonly ProjectSpecSummary[] = [
+      { id: 'spc_auth', project_id: project.id, title: 'Auth Flow Spec', status: 'InProgress', current_version: 3, updated_at_utc_ms: 1_765_000_200_000 },
+    ];
+    useProjectStore.setState({ projects: [project], activeProjectId: project.id, activeTab: 'sessions', specs });
+    useNavigationStore.getState().openSession('ses_stale_spec', 'summary');
+
+    const staleSession = makeSession({
+      id: 'ses_stale_spec',
+      project_id: project.id,
+      project_name: project.name,
+      spec_id: 'spc_auth',
+      spec_version: 1,
+    });
+    const { rerender } = render(
+      <SessionWorkspace
+        session={staleSession}
+        activeTab="summary"
+        agents={[]}
+        specs={specs}
+        onChangeTab={vi.fn()}
+        onBackToHome={vi.fn()}
+      />,
+    );
+
+    const specLink = screen.getByTestId('session-linked-spec-link');
+    expect(specLink.textContent).toContain('Auth Flow Spec');
+    expect(specLink.textContent).toContain('v1');
+    const notice = screen.getByTestId('session-spec-stale-notice');
+    expect(notice.textContent).toContain('A newer version of this spec exists');
+    expect(notice.textContent).toContain('v3');
+
+    fireEvent.click(specLink);
+    expect(useProjectStore.getState().activeTab).toBe('specs');
+    expect(useNavigationStore.getState().activeSessionId).toBeNull();
+
+    // Up-to-date version hides stale notice
+    rerender(
+      <SessionWorkspace
+        session={{ ...staleSession, spec_version: 3 }}
+        activeTab="summary"
+        agents={[]}
+        specs={specs}
+        onChangeTab={vi.fn()}
+        onBackToHome={vi.fn()}
+      />,
+    );
+    expect(screen.queryByTestId('session-spec-stale-notice')).toBeNull();
+    useProjectStore.getState().reset();
+    useNavigationStore.getState().resetNavigation();
+  });
+
+  it('groups project sessions by linked spec in ProjectSessionsTab with Unlinked sessions section', () => {
+    const project = makeStarterProject();
+    const specs: readonly ProjectSpecSummary[] = [
+      { id: 'spc_1', project_id: project.id, title: 'Payments Spec', status: 'InProgress', current_version: 2, updated_at_utc_ms: 1_765_000_100_000 },
+    ];
+    const sessions: readonly Session[] = [
+      makeSession({ id: 'ses_s1', project_id: project.id, title: 'Checkout Run', spec_id: 'spc_1', spec_version: 2, updated_at_utc_ms: 1_765_000_300_000 }),
+      makeSession({ id: 'ses_u1', project_id: project.id, title: 'Adhoc Fix', spec_id: null, updated_at_utc_ms: 1_765_000_200_000 }),
+    ];
+
+    render(
+      <ProjectSessionsTab
+        project={project}
+        sessions={sessions}
+        specs={specs}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId('project-sessions-list')).toBeTruthy();
+    expect(screen.getByTestId('project-session-spec-badge-ses_s1').textContent).toContain('Payments Spec');
+
+    fireEvent.click(screen.getByTestId('project-sessions-group-by-spec-toggle'));
+    expect(screen.getByTestId('project-sessions-grouped')).toBeTruthy();
+    expect(screen.getByTestId('project-sessions-group-spc_1').textContent).toContain('Payments Spec');
+    expect(screen.getByTestId('project-sessions-group-spc_1').textContent).toContain('Checkout Run');
+    expect(screen.getByTestId('project-sessions-group-unlinked').textContent).toContain('Unlinked sessions');
+    expect(screen.getByTestId('project-sessions-group-unlinked').textContent).toContain('Adhoc Fix');
+  });
+
+  it('gates Revise spec dialog in TurnView strictly by turn contract (never Spec/PM names) and posts to /spec/revise', async () => {
+    const pmNamedCodeTurn = makeTurn({
+      id: 'trn_code_pm',
+      title: 'Spec',
+      output_spec: { requirement: 'Required', expected_kind: 'Code', description: 'Code only' },
+      human_gate: false,
+      agents: [makeExec({ agent_name: 'PM', agent_role: 'Product' })],
+    });
+    const textContractTurn = makeTurn({
+      id: 'trn_custom_text',
+      title: 'Custom Review',
+      output_spec: { requirement: 'Optional', expected_kind: 'Text', description: 'Updated spec notes' },
+      human_gate: false,
+      agents: [makeExec({ agent_name: 'Reviewer', agent_role: 'Review' })],
+    });
+    const linkedSession = makeSession({
+      id: 'ses_revise',
+      project_id: 'prj_01JCALCULADORA',
+      spec_id: 'spc_rev',
+      spec_version: 1,
+      turns: [pmNamedCodeTurn, textContractTurn],
+    });
+
+    const revisedSession: Session = { ...linkedSession, spec_version: 2 };
+    const fetchSpy = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          session: revisedSession,
+          spec_version: 2,
+          reset_turn_id: 'trn_custom_text',
+          reopened_turn_ids: ['trn_custom_text'],
+          preserved_card_ids: [],
+          replaced_card_ids: [],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const apiClient = createSpec003ApiClient('http://127.0.0.1:4310');
+    useSessionStore.getState().setClient(apiClient);
+    useSessionStore.getState().setSessions([linkedSession]);
+
+    try {
+      // 1. Unlinked session with Text turn -> hidden
+      const { rerender } = render(
+        <TurnView
+          session={{ ...linkedSession, spec_id: null }}
+          agents={[]}
+          flows={[]}
+          selectedTurnId="trn_custom_text"
+          onSelectTurn={vi.fn()}
+          onOpenView={vi.fn()}
+          visibleViewIds={['summary', 'turn']}
+          onAddTurn={vi.fn()}
+        />,
+      );
+      expect(screen.queryByTestId('turn-revise-spec-button')).toBeNull();
+
+      // 2. Spec-linked session on turn named "Spec" with "PM" agent but Required Code contract -> hidden (HC1)
+      rerender(
+        <TurnView
+          session={linkedSession}
+          agents={[]}
+          flows={[]}
+          selectedTurnId="trn_code_pm"
+          onSelectTurn={vi.fn()}
+          onOpenView={vi.fn()}
+          visibleViewIds={['summary', 'turn']}
+          onAddTurn={vi.fn()}
+        />,
+      );
+      expect(screen.queryByTestId('turn-revise-spec-button')).toBeNull();
+
+      // 3. Spec-linked session on turn with Text/Optional contract -> visible & posts /spec/revise
+      rerender(
+        <TurnView
+          session={linkedSession}
+          agents={[]}
+          flows={[]}
+          selectedTurnId="trn_custom_text"
+          onSelectTurn={vi.fn()}
+          onOpenView={vi.fn()}
+          visibleViewIds={['summary', 'turn']}
+          onAddTurn={vi.fn()}
+        />,
+      );
+      fireEvent.click(screen.getByTestId('turn-revise-spec-button'));
+      expect(screen.getByTestId('revise-spec-dialog')).toBeTruthy();
+
+      fireEvent.change(screen.getByTestId('revise-spec-note-input'), { target: { value: 'Add rate-limit section' } });
+      fireEvent.change(screen.getByTestId('revise-spec-markdown-input'), { target: { value: '# Updated Spec\nAdd limits.' } });
+      fireEvent.click(screen.getByTestId('revise-spec-reset-cards'));
+      fireEvent.click(screen.getByTestId('revise-spec-submit'));
+
+      await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
+      const [url, init] = fetchSpy.mock.calls[0] ?? [];
+      const urlStr = url === undefined ? '' : typeof url === 'string' ? url : url instanceof URL ? url.toString() : url.url;
+      expect(urlStr).toContain('/api/sessions/ses_revise/spec/revise');
+      const sentRaw: unknown = JSON.parse(typeof init?.body === 'string' ? init.body : '{}');
+      expect(sentRaw).toMatchObject({
+        spec_id: 'spc_rev',
+        spec_version: 1,
+        target_turn_id: 'trn_custom_text',
+        note: 'Add rate-limit section',
+        markdown_body: '# Updated Spec\nAdd limits.',
+        reset_cards: true,
+      });
+      expect(await screen.findByTestId('turn-revise-spec-notice')).toBeTruthy();
+      expect(useSessionStore.getState().sessions.find((s) => s.id === 'ses_revise')?.spec_version).toBe(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

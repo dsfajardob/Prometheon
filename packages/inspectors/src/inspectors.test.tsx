@@ -11,10 +11,12 @@ import { createDefaultPortsForKind } from '@prometheon/contracts';
 import type {
   AgentProfile,
   AssetHandle,
+  ComposedSystemPrompt,
   FlowNode,
   FlowValue,
   GitSnapshot,
   LogLineEntry,
+  NodeExecutionSnapshot,
   NodeKind,
   NodeRuntimeState,
   OutputCheckResult,
@@ -920,5 +922,89 @@ describe('output renderer plugins', () => {
       }
       unmount();
     }
+  });
+
+  it('renders all four ComposedSystemPrompt origin labels and source badges from nodeSnapshot and runtime without DESIGN.md violations', () => {
+    const composedPrompt: ComposedSystemPrompt = {
+      parts: [
+        { origin: 'AgentSystem', source: 'Architect', content: 'Always verify invariants.' },
+        { origin: 'ProjectInstruction', source: 'Prometheon', content: 'Enforce strict contracts.' },
+        { origin: 'ProjectFolders', source: '2 linked folders', content: '## Project Folders\nRoot: /repo' },
+        { origin: 'SkillsAndRules', source: 'rust-style', content: 'Prefer pure functions.' },
+        { origin: 'SkillsAndRules', source: null, content: 'Fallback rule without source label.' },
+      ],
+      rendered: 'Always verify invariants.\n\nEnforce strict contracts.',
+    };
+    const node = makeHarnessNode('node_architect', 'Architect');
+    const nodeSnapshot: NodeExecutionSnapshot = {
+      node_id: node.id,
+      status: 'Succeeded',
+      iteration: 1,
+      token_usage: { input_tokens: 100, output_tokens: 50 },
+      quota_status: 'Healthy',
+      break_reason: null,
+      outputs: {},
+      log_asset: null,
+      error: null,
+      composed_prompt: composedPrompt,
+    };
+
+    const { rerender, unmount } = render(
+      <NodeInspectorDrawer
+        node={node}
+        runtime={undefined}
+        logs={[]}
+        apiBaseUrl="http://127.0.0.1:4310"
+        onClose={(): void => undefined}
+        nodeSnapshot={nodeSnapshot}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('inspector-tab-details'));
+
+    const panel = screen.getByTestId('inspector-composed-prompt-panel');
+    expect(screen.getByTestId('inspector-composed-prompt-origin-0').textContent).toBe('Agent system');
+    expect(screen.getByTestId('inspector-composed-prompt-source-0').textContent).toBe('Architect');
+    expect(screen.getByTestId('inspector-composed-prompt-origin-1').textContent).toBe('Project instruction');
+    expect(screen.getByTestId('inspector-composed-prompt-source-1').textContent).toBe('Prometheon');
+    expect(screen.getByTestId('inspector-composed-prompt-origin-2').textContent).toBe('Project folders');
+    expect(screen.getByTestId('inspector-composed-prompt-source-2').textContent).toBe('2 linked folders');
+    expect(screen.getByTestId('inspector-composed-prompt-origin-3').textContent).toBe('Skills & rules');
+    expect(screen.getByTestId('inspector-composed-prompt-source-3').textContent).toBe('rust-style');
+    expect(screen.getByTestId('inspector-composed-prompt-origin-4').textContent).toBe('Skills & rules');
+    expect(screen.queryByTestId('inspector-composed-prompt-source-4')).toBeNull();
+    expect(panel.textContent).toContain('Prefer pure functions.');
+
+    // Verify zero DESIGN.md token violations in rendered markup
+    const html = panel.innerHTML;
+    expect(html).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+    expect(html).not.toMatch(/\b(?:bg|text|border)-(?:zinc|slate|gray|neutral|black|white)-|\bdark:|transition-all/);
+
+    // Also verify reading composed_prompt directly from runtime when nodeSnapshot is absent
+    const runtimeWithPrompt: NodeRuntimeState & { readonly composed_prompt: ComposedSystemPrompt } = {
+      nodeId: node.id,
+      status: 'Succeeded',
+      iteration: 1,
+      tokenUsage: { input_tokens: 100, output_tokens: 50 },
+      quotaStatus: 'Healthy',
+      breakReason: null,
+      outputs: {},
+      logAsset: null,
+      error: null,
+      composed_prompt: composedPrompt,
+    };
+    rerender(
+      <NodeInspectorDrawer
+        node={node}
+        runtime={runtimeWithPrompt}
+        logs={[]}
+        apiBaseUrl="http://127.0.0.1:4310"
+        onClose={(): void => undefined}
+      />,
+    );
+    expect(screen.getByTestId('inspector-composed-prompt-origin-0').textContent).toBe('Agent system');
+    expect(screen.getByTestId('inspector-composed-prompt-origin-3').textContent).toBe('Skills & rules');
+    expect(screen.getByTestId('inspector-composed-prompt-source-3').textContent).toBe('rust-style');
+    unmount();
   });
 });

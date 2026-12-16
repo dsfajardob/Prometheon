@@ -16,10 +16,12 @@ import type {
   OutputKind,
   Project,
   ProjectId,
+  ProjectSpecSummary,
   Session,
   SessionFolderBinding,
   SessionTemplateConfigFile,
   SessionTemplateDocument,
+  SpecId,
   TurnOutputRequirement,
 } from '@prometheon/contracts';
 import {
@@ -54,6 +56,9 @@ export interface NewSessionModalProps {
   readonly isOpen: boolean;
   readonly projects: readonly Project[];
   readonly defaultProjectId?: ProjectId | null | undefined;
+  readonly specs?: readonly ProjectSpecSummary[] | undefined;
+  readonly defaultSpecId?: SpecId | null | undefined;
+  readonly defaultSpecVersion?: number | null | undefined;
   readonly agents: readonly AgentProfile[];
   readonly flows?: readonly FlowGraph[] | undefined;
   readonly spec002Client?: Spec002ApiClient | undefined;
@@ -169,6 +174,9 @@ function NewSessionModalBody(
   const {
     projects,
     defaultProjectId,
+    specs: propSpecs,
+    defaultSpecId,
+    defaultSpecVersion,
     agents,
     flows,
     spec002Client,
@@ -223,8 +231,15 @@ function NewSessionModalBody(
     projectIdRef.current = projectId;
   }, [projectId]);
 
-  const [title, setTitle] = useState<string>('');
+  const storeSpecs = useProjectStore((s) => s.specs);
+  const initialMatchedSpec = defaultSpecId != null ? (propSpecs ?? storeSpecs).find((s) => s.id === defaultSpecId && s.status !== 'Archived') : undefined;
+  const [title, setTitle] = useState<string>(initialMatchedSpec?.title ?? '');
   const [brief, setBrief] = useState<string>('');
+  const [briefSourceMode, setBriefSourceMode] = useState<'brief' | 'spec'>(defaultSpecId != null ? 'spec' : 'brief');
+  const [selectedSpecId, setSelectedSpecId] = useState<string>(defaultSpecId ?? '');
+  const [selectedSpecVersion, setSelectedSpecVersion] = useState<number | null>(defaultSpecVersion ?? initialMatchedSpec?.current_version ?? null);
+  const [skipSpecTurn, setSkipSpecTurn] = useState<boolean>(defaultSpecId != null);
+  const [loadedSpecsByProject, setLoadedSpecsByProject] = useState<Readonly<Record<string, readonly ProjectSpecSummary[]>>>({});
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>(
     firstTemplate !== undefined ? firstTemplate.template_id : CUSTOM_PRESET_ID,
   );
@@ -463,6 +478,26 @@ function NewSessionModalBody(
     return () => { cancelled = true; };
   }, [chosenProject, listFolderBranches, spec002Client]);
 
+  useEffect(() => {
+    if (chosenProject === undefined || propSpecs !== undefined || spec002Client?.listProjectSpecs === undefined) return undefined;
+    let cancelled = false;
+    void spec002Client.listProjectSpecs(chosenProject.id, false).then((fetched) => {
+      if (!cancelled && Array.isArray(fetched)) setLoadedSpecsByProject((prev) => ({ ...prev, [chosenProject.id]: fetched }));
+    }).catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [chosenProject, propSpecs, spec002Client]);
+
+  const availableSpecs = useMemo<readonly ProjectSpecSummary[]>(() => {
+    if (chosenProject === undefined) return [];
+    const source = propSpecs ?? loadedSpecsByProject[chosenProject.id] ?? storeSpecs;
+    return source.filter((spec) => spec.project_id === chosenProject.id && spec.status !== 'Archived');
+  }, [chosenProject, propSpecs, loadedSpecsByProject, storeSpecs]);
+
+  const selectedSpec = useMemo<ProjectSpecSummary | undefined>(
+    () => availableSpecs.find((spec) => spec.id === selectedSpecId),
+    [availableSpecs, selectedSpecId],
+  );
+
   const selectedFlowProducesCode = useMemo<boolean>(() => {
     const flow = selectedFlowId !== null ? resolvedFlows.find((f) => f.id === selectedFlowId) : undefined;
     if (flow !== undefined) return flowOutputsCode(flow, agents, chosenProject?.settings?.disabled_node_ids);
@@ -483,7 +518,7 @@ function NewSessionModalBody(
   ): Promise<void> => {
     event.preventDefault();
     const trimmedTitle = title.trim();
-    if (trimmedTitle.length === 0 || chosenProject === undefined || submitting || folderScopeError !== null) {
+    if (trimmedTitle.length === 0 || chosenProject === undefined || submitting || folderScopeError !== null || (briefSourceMode === 'spec' && selectedSpec === undefined)) {
       return;
     }
 
@@ -527,9 +562,10 @@ function NewSessionModalBody(
       flow_id: selectedFlowId,
       project_name: chosenProject.name,
       title: trimmedTitle,
-      brief: brief.trim() || trimmedTitle,
+      brief: briefSourceMode === 'spec' && selectedSpec !== undefined ? brief.trim() || selectedSpec.title || trimmedTitle : brief.trim() || trimmedTitle,
       yolo_enabled: yoloEnabled,
       turns: turnInputs,
+      ...(briefSourceMode === 'spec' && selectedSpec !== undefined ? { spec_id: selectedSpec.id, spec_version: selectedSpecVersion ?? selectedSpec.current_version, skip_spec_turn: skipSpecTurn } : {}),
       ...(chosenProject.linked_folders.length > 0 || folderBindings.length > 0
         ? { folder_bindings: folderBindings }
         : {}),
@@ -612,6 +648,8 @@ function NewSessionModalBody(
                     onChange={(e) => {
                       const nextId = e.target.value;
                       setProjectId(nextId);
+                      setSelectedSpecId('');
+                      setSelectedSpecVersion(null);
                       const matched = projects.find(
                         (p) => p.id === nextId && p.available !== false,
                       );
@@ -656,19 +694,38 @@ function NewSessionModalBody(
                 </label>
               </div>
 
-              <label className="block">
-                <span className={LABEL_CLASS}>Spec / Brief</span>
-                <textarea
-                  rows={2}
-                  data-testid="new-session-brief"
-                  value={brief}
-                  onChange={(e) => {
-                    setBrief(e.target.value);
-                  }}
-                  placeholder="What should this session accomplish?"
-                  className={`${FIELD_CLASS} mt-1 h-auto w-full py-2`}
-                />
-              </label>
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className={LABEL_CLASS}>Spec / Brief</span>
+                  <div role="group" aria-label="Session brief source" className="inline-flex rounded-md border border-border bg-muted p-0.5">
+                    <button type="button" data-testid="new-session-brief-mode-typed" aria-pressed={briefSourceMode === 'brief'} onClick={() => setBriefSourceMode('brief')} className={briefSourceMode === 'brief' ? 'rounded-sm bg-card px-2 py-0.5 text-[11px] font-medium text-foreground shadow-xs' : 'cursor-pointer rounded-sm px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:text-foreground'}>Typed brief</button>
+                    <button type="button" data-testid="new-session-brief-mode-spec" aria-pressed={briefSourceMode === 'spec'} onClick={() => { setBriefSourceMode('spec'); if (selectedSpecId.length > 0) setSkipSpecTurn(true); }} className={briefSourceMode === 'spec' ? 'rounded-sm bg-card px-2 py-0.5 text-[11px] font-medium text-foreground shadow-xs' : 'cursor-pointer rounded-sm px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:text-foreground'}>Link project spec</button>
+                  </div>
+                </div>
+                {briefSourceMode === 'brief' ? (
+                  <textarea rows={2} aria-label="Spec / Brief" data-testid="new-session-brief" value={brief} onChange={(e) => setBrief(e.target.value)} placeholder="What should this session accomplish?" className={`${FIELD_CLASS} h-auto w-full py-2`} />
+                ) : (
+                  <div className="space-y-2 rounded-md border border-border bg-card p-3">
+                    {availableSpecs.length === 0 ? (
+                      <p data-testid="new-session-specs-empty" className="text-xs text-muted-foreground">No active specs in this project. Archived specs cannot be linked.</p>
+                    ) : (
+                      <select aria-label="Project spec" data-testid="new-session-spec-select" value={selectedSpecId} onChange={(e) => { const nextId = e.target.value; setSelectedSpecId(nextId); const matched = availableSpecs.find((s) => s.id === nextId); setSelectedSpecVersion(matched?.current_version ?? null); if (nextId.length > 0) setSkipSpecTurn(true); }} className={`${FIELD_CLASS} w-full`}>
+                        <option value="">Choose a project spec</option>
+                        {availableSpecs.map((spec) => <option key={spec.id} value={spec.id}>{`${spec.title} · v${String(spec.current_version)} (${spec.status})`}</option>)}
+                      </select>
+                    )}
+                    {selectedSpec !== undefined ? (
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                        <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-foreground">
+                          <input type="checkbox" data-testid="new-session-skip-spec-turn" checked={skipSpecTurn} onChange={(e) => setSkipSpecTurn(e.target.checked)} className="size-3.5 accent-primary" />
+                          <span>Skip optional spec step</span>
+                        </label>
+                        <span className="text-[11px] tabular-nums text-muted-foreground">{`Linked v${String(selectedSpecVersion ?? selectedSpec.current_version)} · ${selectedSpec.status}`}</span>
+                      </div>
+                    ) : null}
+                  </div>
+                )}
+              </div>
             </div>
 
             <section className="space-y-2">
@@ -1126,12 +1183,7 @@ function NewSessionModalBody(
                 type="submit"
                 variant="primary"
                 testId="new-session-submit"
-                disabled={
-                  submitting ||
-                  !hasChosenProject ||
-                  title.trim().length === 0 ||
-                  folderScopeError !== null
-                }
+                disabled={submitting || !hasChosenProject || title.trim().length === 0 || folderScopeError !== null || (briefSourceMode === 'spec' && selectedSpec === undefined)}
               >
                 Start session
               </Button>
@@ -1150,6 +1202,6 @@ export function NewSessionModal(
   if (!isOpen) {
     return null;
   }
-  const instanceKey = rest.defaultProjectId ?? 'default';
+  const instanceKey = `${rest.defaultProjectId ?? 'default'}:${rest.defaultSpecId ?? ''}`;
   return <NewSessionModalBody key={instanceKey} {...rest} />;
 }

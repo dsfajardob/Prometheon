@@ -21,6 +21,8 @@ import type {
   LinkedFolder,
   PluginRegistry,
   Project,
+  ProjectId,
+  ProjectSpecSummary,
   Session,
   SessionStatus,
   SessionTurn,
@@ -29,17 +31,20 @@ import type {
   SessionViewPlugin,
   SessionViewProps,
   SessionViewTab,
+  SpecId,
   TurnId,
 } from '@prometheon/contracts';
-import { useFlowGraphStore, useProjectStore, useSessionStore } from '@prometheon/domain';
-import type { Spec003ApiClient } from '@prometheon/domain';
+import { useFlowGraphStore, useNavigationStore, useProjectStore, useSessionStore } from '@prometheon/domain';
+import type { Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
 import { getOfflineBundledFlows } from '../offlineDefinitions';
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, FIELD_CLASS, Popover, PopoverContent, PopoverTrigger, Skeleton } from '@prometheon/ui';
 import {
+  AlertTriangle,
   ArrowLeft,
   Check,
   ChevronDown,
   Copy,
+  FileText,
   GitBranch,
   Pause,
   Pencil,
@@ -58,10 +63,13 @@ export interface SessionWorkspaceProps {
   readonly agents: readonly AgentProfile[];
   readonly flows?: readonly FlowGraph[] | undefined;
   readonly projects?: readonly Project[] | undefined;
+  readonly specs?: readonly ProjectSpecSummary[] | undefined;
+  readonly spec002Client?: Spec002ApiClient | undefined;
   readonly spec003Client?: Spec003ApiClient | undefined;
   readonly registry?: PluginRegistry | undefined;
   readonly onChangeTab: (tab: SessionViewTab) => void;
   readonly onBackToHome: () => void;
+  readonly onOpenProjectSpec?: ((projectId: ProjectId, specId: SpecId) => void) | undefined;
   readonly onCopyToProject?: ((session: Session) => void) | undefined;
 }
 
@@ -151,10 +159,13 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     agents,
     flows,
     projects,
+    specs: propSpecs,
+    spec002Client,
     spec003Client,
     registry,
     onChangeTab,
     onBackToHome,
+    onOpenProjectSpec,
     onCopyToProject,
   } = props;
 
@@ -196,8 +207,40 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
 
   const sessionClient = useSessionStore((state) => state.client);
   const storeProjects = useProjectStore((state) => state.projects);
+  const storeSpecs = useProjectStore((state) => state.specs);
+  const [fetchedSpecs, setFetchedSpecs] = useState<readonly ProjectSpecSummary[]>([]);
   const effectiveClient = spec003Client ?? sessionClient;
   const effectiveProjects = projects ?? storeProjects;
+
+  useEffect(() => {
+    if (session.spec_id == null || propSpecs !== undefined || spec002Client?.listProjectSpecs === undefined || session.project_id == null) return undefined;
+    let cancelled = false;
+    void spec002Client.listProjectSpecs(session.project_id, true).then((list) => {
+      if (!cancelled && Array.isArray(list)) setFetchedSpecs(list);
+    }).catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [session.spec_id, session.project_id, propSpecs, spec002Client]);
+
+  const linkedSpec = useMemo<ProjectSpecSummary | undefined>(() => {
+    if (session.spec_id == null) return undefined;
+    return (propSpecs ?? (storeSpecs.length > 0 ? storeSpecs : fetchedSpecs)).find((s) => s.id === session.spec_id);
+  }, [session.spec_id, propSpecs, storeSpecs, fetchedSpecs]);
+
+  const linkedSpecVersion = session.spec_version ?? linkedSpec?.current_version ?? null;
+  const isSpecStale = linkedSpec !== undefined && session.spec_version != null && linkedSpec.current_version > session.spec_version;
+
+  const handleOpenLinkedSpec = useCallback((): void => {
+    if (session.spec_id == null) return;
+    if (onOpenProjectSpec !== undefined && session.project_id != null) { onOpenProjectSpec(session.project_id, session.spec_id); return; }
+    const projectStore = useProjectStore.getState();
+    if (session.project_id != null && projectStore.activeProjectId !== session.project_id) {
+      if (spec002Client !== undefined) void projectStore.selectProject(spec002Client, session.project_id);
+      else useProjectStore.setState({ activeProjectId: session.project_id });
+    }
+    if (spec002Client !== undefined) void projectStore.selectSpec(spec002Client, session.spec_id);
+    projectStore.setActiveTab('specs');
+    useNavigationStore.getState().setActivePage('home');
+  }, [session.spec_id, session.project_id, onOpenProjectSpec, spec002Client]);
   const writableFolders = useMemo<readonly LinkedFolder[]>(() => {
     const project = effectiveProjects.find((p) => p.id === session.project_id);
     return (project?.linked_folders ?? []).filter((f) => f.access === 'ReadWrite' && f.link_status !== 'NotFound' && f.link_status !== 'NotWritable');
@@ -489,6 +532,16 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
             <span className="truncate" title={session.project_name}>
               {session.project_name}
             </span>
+            {session.spec_id != null ? (
+              <>
+                <span aria-hidden="true">·</span>
+                <button type="button" data-testid="session-linked-spec-link" onClick={handleOpenLinkedSpec} className="inline-flex max-w-60 cursor-pointer items-center gap-1 rounded-sm bg-secondary px-1.5 py-0.5 text-[11px] font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
+                  <FileText className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <span className="truncate">{linkedSpec?.title ?? session.spec_id}</span>
+                  {linkedSpecVersion !== null ? <span className="shrink-0 tabular-nums text-muted-foreground">{`v${String(linkedSpecVersion)}`}</span> : null}
+                </button>
+              </>
+            ) : null}
           </span>
         </div>
 
@@ -672,6 +725,16 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
           ) : null}
         </div>
       </header>
+
+      {isSpecStale && linkedSpec !== undefined ? (
+        <div role="status" data-testid="session-spec-stale-notice" className="mx-4 mt-1 flex items-center justify-between gap-3 rounded-md border border-status-warning/30 bg-status-warning/10 px-3 py-1.5 text-xs text-status-warning">
+          <div className="flex min-w-0 items-center gap-2">
+            <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
+            <span>{'A newer version of this spec exists '}<span className="font-medium tabular-nums">{`(v${String(linkedSpec.current_version)} vs linked v${String(session.spec_version)})`}</span></span>
+          </div>
+          <Button type="button" variant="ghost" size="sm" testId="session-spec-stale-open" onClick={handleOpenLinkedSpec} className="h-6 shrink-0 text-xs text-status-warning hover:bg-status-warning/15 hover:text-status-warning">View in Specs</Button>
+        </div>
+      ) : null}
 
       {/* Row 2: Turn line */}
       <SessionTurnLine

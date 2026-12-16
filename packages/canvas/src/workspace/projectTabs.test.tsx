@@ -980,6 +980,46 @@ describe('InstructionTab', () => {
       'Empty default headings — omitted at runtime (0 tokens)',
     );
   });
+
+  it('displays all four composition layers including Skills & rules with source badges and omits Layer 2 when empty', () => {
+    const project = makeProject({
+      name: 'Prometheon',
+      core_instruction: DEFAULT_CORE_INSTRUCTION,
+    });
+    const { rerender } = render(
+      <InstructionTab
+        project={project}
+        previewSkills={[
+          { source: 'rust-style', content: 'Prefer pure functions.' },
+          { source: 'security-rules', content: 'Never store secrets.' },
+        ]}
+        onSaveInstruction={vi.fn().mockResolvedValue(project)}
+      />,
+    );
+
+    expect(screen.getByTestId('composition-layer-1').textContent).toContain('Agent system');
+    expect(screen.getByTestId('composition-layer-2').textContent).toContain('Project instruction');
+    expect(screen.getByTestId('composition-layer-2').textContent).toContain('Omitted (0 tokens)');
+    expect(screen.queryByTestId('composition-layer-2-source')).toBeNull();
+    expect(screen.getByTestId('composition-layer-3').textContent).toContain('Project folders');
+    expect(screen.getByTestId('composition-layer-3-source').textContent).toBe('1 linked folder');
+    expect(screen.getByTestId('composition-layer-4').textContent).toContain('Skills & rules');
+    expect(screen.getByTestId('composition-layer-4-source-0').textContent).toBe('rust-style');
+    expect(screen.getByTestId('composition-layer-4-source-1').textContent).toBe('security-rules');
+
+    rerender(
+      <InstructionTab
+        project={makeProject({
+          name: 'Prometheon',
+          core_instruction: '## Global rules\n- Enforce strict contracts.',
+        })}
+        previewSkills={[{ source: 'rust-style', content: 'Prefer pure functions.' }]}
+        onSaveInstruction={vi.fn().mockResolvedValue(project)}
+      />,
+    );
+    expect(screen.getByTestId('composition-layer-2-source').textContent).toBe('Prometheon');
+    expect(screen.getByTestId('composition-layer-2').textContent).toContain('Included (~');
+  });
 });
 
 describe('FoldersTab', () => {

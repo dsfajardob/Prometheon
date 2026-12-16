@@ -18,18 +18,21 @@ use axum::{
     routing::{get, patch, post},
 };
 use flow_contracts::{
-    AgentId, AgentProfile, AttentionItem, BoardColumn, CardId, CommitAuthorMode,
-    CopySessionDocsRequest, CopySessionDocsResponse, CreateSessionCardRequest,
-    CreateSessionRequest, CreateSessionTurnInput, DeliveryPolicy, FieldValidationError, FlowGraph,
-    FlowId, FolderAccessMode, FolderLinkStatus, LinkedFolder, NodeId, NodeKind, OutputContract,
-    OutputKind, ProjectId, Session, SessionCard, SessionFolderBinding, SessionId,
-    SessionTemplateConfigFile, SessionTemplateDocument, SyncTurnCardsRequest, TurnId,
-    TurnOutputRecord, TurnStatus, UpdateSessionCardRequest, UpdateSessionRequest,
-    UpdateSessionTurnRequest, generate_prefixed_ulid, is_safe_relative_path, now_utc_ms,
+    AgentId, AgentProfile, AttentionItem, BoardColumn, CardId, CopySessionDocsRequest,
+    CopySessionDocsResponse, CreateSessionCardRequest, CreateSessionRequest,
+    CreateSessionTurnInput, FieldValidationError, FlowGraph, FlowId, FolderAccessMode,
+    FolderLinkStatus, LinkedFolder, NodeId, NodeKind, OutputContract, OutputKind, ProjectId,
+    ProjectSpecDetail, ProjectSpecStatus, ProjectSpecVersion, ReviseSessionSpecRequest,
+    ReviseSessionSpecResponse, Session, SessionCard, SessionFolderBinding, SessionId,
+    SessionTemplateConfigFile, SessionTemplateDocument, SpecDocument, SyncTurnCardsRequest,
+    TurnConversationItem, TurnId, TurnOutputRecord, TurnStatus, UpdateSessionCardRequest,
+    UpdateSessionRequest, UpdateSessionTurnRequest, WorkspacePaths, generate_prefixed_ulid,
+    is_safe_relative_path, now_utc_ms,
 };
 use flow_engine::{
-    flow_outputs_code, validate_card_folder_scope, validate_folderless_session,
-    validate_linked_card_groups,
+    DEFAULT_SPEC_DOC_PATH, flow_outputs_code, map_spec_documents_for_session,
+    normalize_spec_doc_path, plan_spec_revision, validate_card_folder_scope,
+    validate_folderless_session, validate_linked_card_groups, validate_spec_documents,
 };
 use serde::Deserialize;
 use tokio::io::AsyncWriteExt;
@@ -42,7 +45,7 @@ use crate::{
     },
     error::Spec002ApiError,
     flow_configs::{list_flow_template_graphs, read_disabled_nodes_for_flow},
-    folder_probe::probe_existing_folder,
+    folder_probe::{atomic_write_spec_documents_to_folder, probe_existing_folder},
     projects_db::WorkspaceListEntry,
     projects_routes::{
         default_workspace_record, list_agents_for_scope, open_project_store_for_write,
@@ -97,6 +100,7 @@ pub fn sessions_router() -> Router<AppState> {
             "/sessions/{id}/copy-to-project",
             post(copy_session_to_project),
         )
+        .route("/sessions/{id}/spec/revise", post(revise_session_spec))
         .route("/attention", get(list_attention_items))
 }
 
@@ -110,6 +114,20 @@ fn recompute_status_preserving_explicit_pause(session: &mut Session, turn_status
     }
 }
 
+async fn load_agents_vec_for_scope(
+    state: &AppState,
+    project_id: Option<&ProjectId>,
+) -> Result<Vec<AgentProfile>, Spec002ApiError> {
+    let mut by_id: BTreeMap<AgentId, AgentProfile> = preconfigured_agent_profiles()
+        .into_iter()
+        .map(|agent| (agent.id.clone(), agent))
+        .collect();
+    for agent in list_agents_for_scope(state, project_id).await? {
+        by_id.insert(agent.id.clone(), agent);
+    }
+    Ok(by_id.into_values().collect())
+}
+
 async fn load_agents_by_name_lower(
     state: &AppState,
     project_id: Option<&ProjectId>,
@@ -119,6 +137,220 @@ async fn load_agents_by_name_lower(
         .into_iter()
         .map(|agent| (agent.name.trim().to_lowercase(), agent))
         .collect())
+}
+
+fn version_docs_or_fallback(version: &ProjectSpecVersion) -> Vec<SpecDocument> {
+    match &version.documents {
+        Some(docs) if !docs.is_empty() => docs.clone(),
+        Some(_) | None => vec![SpecDocument {
+            path: DEFAULT_SPEC_DOC_PATH.to_owned(),
+            content: version.markdown_body.clone(),
+        }],
+    }
+}
+
+async fn load_non_archived_spec(
+    store: &WorkspaceStore,
+    spec_id: &flow_contracts::SpecId,
+    project_id: &ProjectId,
+) -> Result<ProjectSpecDetail, Spec002ApiError> {
+    if spec_id.as_str().trim().is_empty() {
+        return Err(unprocessable_field(
+            "spec_id",
+            "required",
+            "Spec ID must not be empty",
+        ));
+    }
+    let detail = store
+        .db()
+        .get_project_spec_detail(spec_id, project_id)
+        .await?
+        .ok_or_else(|| {
+            Spec002ApiError::not_found(format!(
+                "Spec '{spec_id}' not found in project '{project_id}'"
+            ))
+        })?;
+    if detail.spec.status == ProjectSpecStatus::Archived {
+        return Err(unprocessable_field(
+            "spec_id",
+            "archived_spec",
+            format!("Spec '{spec_id}' is Archived"),
+        ));
+    }
+    Ok(detail)
+}
+
+fn find_spec_version(
+    detail: &ProjectSpecDetail,
+    version: u32,
+) -> Result<&ProjectSpecVersion, Spec002ApiError> {
+    detail
+        .versions
+        .iter()
+        .find(|v| v.version == version)
+        .ok_or_else(|| {
+            unprocessable_field(
+                "spec_version",
+                "version_not_found",
+                format!("Version {version} does not exist"),
+            )
+        })
+}
+
+fn resolve_validated_spec_content(
+    documents: Option<&[SpecDocument]>,
+    markdown_body: Option<&str>,
+) -> Result<(String, Vec<SpecDocument>), Spec002ApiError> {
+    let mut errors = Vec::new();
+    let docs = validate_spec_documents(documents, markdown_body).unwrap_or_else(|mut e| {
+        errors.append(&mut e);
+        Vec::new()
+    });
+    if documents.is_some()
+        && let Some(body) = markdown_body
+        && !body.is_empty()
+        && let Err(mut se) = ensure_no_secret(&body)
+    {
+        se.field = "markdown_body".to_owned();
+        errors.push(se);
+    }
+    if !errors.is_empty() {
+        return Err(Spec002ApiError::unprocessable(
+            "Project spec validation failed",
+            errors,
+        ));
+    }
+    let md = markdown_body.filter(|b| !b.trim().is_empty()).map_or_else(
+        || {
+            docs.iter()
+                .find(|d| d.path == DEFAULT_SPEC_DOC_PATH)
+                .or_else(|| docs.first())
+                .map_or_else(String::new, |d| d.content.clone())
+        },
+        str::to_owned,
+    );
+    Ok((md, docs))
+}
+
+fn session_dir_in_workspace(
+    paths: &WorkspacePaths,
+    session_id: &SessionId,
+) -> Result<PathBuf, Spec002ApiError> {
+    is_single_normal_segment(session_id.as_str())
+        .then(|| paths.root.join("sessions").join(session_id.as_str()))
+        .ok_or_else(|| Spec002ApiError::bad_request(format!("Invalid session id '{session_id}'")))
+}
+
+async fn materialize_session_spec_docs(
+    paths: &WorkspacePaths,
+    session_id: &SessionId,
+    previous_docs: Option<&[SpecDocument]>,
+    next_docs: &[SpecDocument],
+) -> Result<(), Spec002ApiError> {
+    let session_dir = session_dir_in_workspace(paths, session_id)?;
+    let mapped_next = map_spec_documents_for_session(next_docs);
+    if let Some(prev) = previous_docs {
+        let keep: HashSet<String> = mapped_next
+            .iter()
+            .map(|d| normalize_spec_doc_path(&d.path))
+            .collect();
+        let docs_dir = session_dir.join("docs");
+        for old in map_spec_documents_for_session(prev) {
+            let rel = normalize_spec_doc_path(&old.path);
+            if !keep.contains(&rel) && is_safe_relative_path(&rel) {
+                let _ = tokio::fs::remove_file(docs_dir.join(&rel)).await;
+            }
+        }
+    }
+    atomic_write_spec_documents_to_folder(&session_dir, &mapped_next)
+        .await
+        .map_err(|err| {
+            Spec002ApiError::internal(format!("Failed to materialize session spec docs: {err}"))
+        })?;
+    Ok(())
+}
+
+fn turn_has_text_contract(
+    turn: &flow_contracts::SessionTurn,
+    flow_graph: Option<&FlowGraph>,
+    agents: &[AgentProfile],
+) -> bool {
+    if let Some(kind) = turn
+        .output_spec
+        .expected_kind
+        .filter(|k| *k != OutputKind::Any)
+    {
+        return kind == OutputKind::Text;
+    }
+    if let Some(ft) = flow_graph.and_then(|g| g.ui_meta.as_ref()).and_then(|ui| {
+        ui.turns
+            .iter()
+            .find(|ft| ft.order_index == turn.order_index)
+    }) && let Some(kind) = ft.output_kind.filter(|k| *k != OutputKind::Any)
+    {
+        return kind == OutputKind::Text;
+    }
+    turn.agents.iter().any(|ta| {
+        agents.iter().any(|a| {
+            (ta.agent_id.as_ref() == Some(&a.id)
+                || a.name.trim().eq_ignore_ascii_case(ta.agent_name.trim()))
+                && a.output_contract.kind() == OutputKind::Text
+        })
+    })
+}
+
+fn select_turns_to_skip_for_spec(
+    session: &Session,
+    flow_graph: Option<&FlowGraph>,
+    agents: &[AgentProfile],
+    skip_spec_turn: bool,
+    skip_optional_steps: bool,
+) -> HashSet<TurnId> {
+    if !skip_spec_turn && !skip_optional_steps {
+        return HashSet::new();
+    }
+    let plan = plan_spec_revision(session, flow_graph, agents, None, false);
+    let mut to_skip: HashSet<TurnId> = if skip_optional_steps {
+        plan.skippable_turn_ids.iter().cloned().collect()
+    } else {
+        HashSet::new()
+    };
+    if !skip_spec_turn {
+        return to_skip;
+    }
+    let first_work = session
+        .turns
+        .iter()
+        .filter(|t| {
+            plan.cards_turn_ids.contains(&t.id)
+                || t.output_spec.expected_kind == Some(OutputKind::Code)
+        })
+        .map(|t| t.order_index)
+        .min();
+    let pre_work: Vec<TurnId> = plan
+        .skippable_turn_ids
+        .iter()
+        .filter(|tid| {
+            session
+                .turns
+                .iter()
+                .any(|t| &t.id == *tid && first_work.is_none_or(|o| t.order_index < o))
+        })
+        .cloned()
+        .collect();
+    if !pre_work.is_empty() {
+        to_skip.extend(pre_work);
+    } else if session.turns.len() > 1 {
+        let mut ordered: Vec<_> = session.turns.iter().collect();
+        ordered.sort_by_key(|t| t.order_index);
+        if let Some(t) = ordered.into_iter().find(|t| {
+            first_work.is_none_or(|o| t.order_index < o)
+                && turn_has_text_contract(t, flow_graph, agents)
+        }) {
+            to_skip.insert(t.id.clone());
+        }
+    }
+    to_skip
 }
 
 async fn list_sessions_across_workspaces(
@@ -423,6 +655,32 @@ async fn create_session(
     let project_name = entry.name;
 
     let now = now_utc_ms();
+    let pinned_spec = if let Some(ref spec_id) = req.spec_id {
+        let detail = load_non_archived_spec(&store, spec_id, &project_id).await?;
+        let target_ver = req.spec_version.unwrap_or(detail.spec.current_version);
+        let selected_ver = find_spec_version(&detail, target_ver)?.clone();
+        if detail.spec.status == ProjectSpecStatus::Draft {
+            store
+                .db()
+                .update_project_spec(
+                    spec_id,
+                    &project_id,
+                    None,
+                    Some(ProjectSpecStatus::InProgress),
+                    None,
+                    now,
+                )
+                .await?;
+        }
+        Some((
+            spec_id.clone(),
+            target_ver,
+            version_docs_or_fallback(&selected_ver),
+        ))
+    } else {
+        None
+    };
+
     let workspace_record = store.db().get_workspace_project().await?;
     let raw_folders = workspace_record
         .as_ref()
@@ -432,17 +690,17 @@ async fn create_session(
         });
     let linked_folders = probe_linked_folders(raw_folders).await;
 
+    let agents_vec = load_agents_vec_for_scope(&state, Some(&project_id)).await?;
+    let flow_graph = match req.flow_id {
+        Some(ref flow_id) => resolve_flow_graph_for_lookup(&state, flow_id).await,
+        None => None,
+    };
     let mut flow_returns_code = false;
-    if let Some(ref flow_id) = req.flow_id
-        && let Some(flow_graph) = resolve_flow_graph_for_lookup(&state, flow_id).await
-    {
-        let mut agents_by_id: BTreeMap<AgentId, AgentProfile> = preconfigured_agent_profiles()
-            .into_iter()
-            .map(|agent| (agent.id.clone(), agent))
+    if let (Some(flow_id), Some(flow_graph)) = (req.flow_id.as_ref(), flow_graph.as_ref()) {
+        let agents_by_id: BTreeMap<AgentId, AgentProfile> = agents_vec
+            .iter()
+            .map(|agent| (agent.id.clone(), agent.clone()))
             .collect();
-        for agent in list_agents_for_scope(&state, Some(&project_id)).await? {
-            agents_by_id.insert(agent.id.clone(), agent);
-        }
         let mut disabled_nodes: BTreeSet<NodeId> =
             req.disabled_node_ids.iter().flatten().cloned().collect();
         if let Some(project_disabled) = workspace_record
@@ -455,7 +713,7 @@ async fn create_session(
         disabled_nodes
             .extend(read_disabled_nodes_for_flow(&store.paths().settings_file, flow_id).await);
 
-        flow_returns_code = flow_outputs_code(&flow_graph, &agents_by_id, &disabled_nodes);
+        flow_returns_code = flow_outputs_code(flow_graph, &agents_by_id, &disabled_nodes);
     }
 
     let resolved_bindings = resolve_and_validate_session_folders(
@@ -477,40 +735,89 @@ async fn create_session(
         })
         .collect();
 
-    let active_turn_id = turns.first().map(|turn| turn.id.clone());
-    let current_round = turns.first().map_or(1, |turn| turn.round);
-    let cards = Vec::new();
-    let status = compute_session_status(&turns, &cards);
+    let effective_skip_spec_turn = if pinned_spec.is_some() {
+        Some(req.skip_spec_turn.unwrap_or(true))
+    } else {
+        req.skip_spec_turn
+    };
+    let (pinned_spec_id, pinned_spec_version, docs_to_materialize) = match pinned_spec {
+        Some((sid, ver, docs)) => (Some(sid), Some(ver), Some(docs)),
+        None => (None, None, None),
+    };
 
-    let session = Session {
-        id: session_id,
+    let mut session = Session {
+        id: session_id.clone(),
         project_id: Some(project_id),
         flow_id: req.flow_id,
         project_name,
         title: trimmed_title.to_owned(),
         brief: req.brief,
-        status,
+        status: flow_contracts::SessionStatus::Paused,
         yolo_enabled: req.yolo_enabled,
         delivered_round: 0,
-        current_round,
-        delivery_policy: DeliveryPolicy::default(),
-        commit_author_mode: CommitAuthorMode::default(),
-        active_turn_id,
+        current_round: 1,
+        delivery_policy: req.delivery_policy.unwrap_or_default(),
+        commit_author_mode: req.commit_author_mode.unwrap_or_default(),
+        active_turn_id: None,
         linked_run_id: None,
-        spec_id: None,
-        spec_version: None,
-        skip_spec_turn: None,
-        skip_optional_steps: None,
+        spec_id: pinned_spec_id,
+        spec_version: pinned_spec_version,
+        skip_spec_turn: effective_skip_spec_turn,
+        skip_optional_steps: req.skip_optional_steps,
         folder_bindings: Some(resolved_bindings),
         turns,
-        cards,
+        cards: Vec::new(),
         timeline: Vec::new(),
         assets: Vec::new(),
         created_at_utc_ms: now,
         updated_at_utc_ms: now,
     };
 
-    let created = store.db().create_session(&session).await?;
+    let turns_to_skip = select_turns_to_skip_for_spec(
+        &session,
+        flow_graph.as_ref(),
+        &agents_vec,
+        effective_skip_spec_turn == Some(true),
+        req.skip_optional_steps == Some(true),
+    );
+    for turn in &mut session.turns {
+        if turns_to_skip.contains(&turn.id) {
+            apply_turn_status_transition(turn, TurnStatus::Skipped, now);
+        }
+    }
+    session.active_turn_id = session
+        .turns
+        .iter()
+        .find(|t| {
+            matches!(
+                t.status,
+                TurnStatus::Pending | TurnStatus::WaitingForYou | TurnStatus::Running
+            )
+        })
+        .map(|t| t.id.clone());
+    session.current_round = session
+        .active_turn_id
+        .as_ref()
+        .and_then(|aid| session.turns.iter().find(|t| &t.id == aid))
+        .or_else(|| session.turns.first())
+        .map_or(1, |t| t.round);
+    session.status = compute_session_status(&session.turns, &session.cards);
+
+    if let Some(ref docs) = docs_to_materialize {
+        materialize_session_spec_docs(store.paths(), &session_id, None, docs).await?;
+    }
+
+    let created = match store.db().create_session(&session).await {
+        Ok(saved) => saved,
+        Err(err) => {
+            if docs_to_materialize.is_some()
+                && let Ok(session_dir) = session_dir_in_workspace(store.paths(), &session_id)
+            {
+                let _ = tokio::fs::remove_dir_all(session_dir).await;
+            }
+            return Err(err.into());
+        }
+    };
     Ok((StatusCode::CREATED, Json(created)))
 }
 
@@ -2177,5 +2484,217 @@ async fn copy_session_to_project(
     Ok(Json(CopySessionDocsResponse {
         folder_id: folder.id.clone(),
         written_paths,
+    }))
+}
+
+// ─── SESSION SPEC REVISION ──────────────────────────────────────────────────
+
+async fn apply_spec_revision_version(
+    store: &WorkspaceStore,
+    session: &Session,
+    detail: &ProjectSpecDetail,
+    req: &ReviseSessionSpecRequest,
+    now: i64,
+) -> Result<u32, Spec002ApiError> {
+    let project_id = session.project_id.as_ref().ok_or_else(|| {
+        unprocessable_field(
+            "project_id",
+            "required",
+            "Session requires a project workspace",
+        )
+    })?;
+    let current_ver = session.spec_version.unwrap_or(detail.spec.current_version);
+    let pinned_obj = detail.versions.iter().find(|v| v.version == current_ver);
+    let old_docs = pinned_obj.map(version_docs_or_fallback).unwrap_or_default();
+
+    let (next_ver, rematerialize): (u32, Option<Vec<SpecDocument>>) = if req.documents.is_some()
+        || req.markdown_body.is_some()
+    {
+        let (effective_md, validated_docs) =
+            resolve_validated_spec_content(req.documents.as_deref(), req.markdown_body.as_deref())?;
+        let norm_old: Vec<_> = old_docs
+            .iter()
+            .map(|d| SpecDocument {
+                path: normalize_spec_doc_path(&d.path),
+                content: d.content.clone(),
+            })
+            .collect();
+        let differs = if req.documents.is_none() && old_docs.len() == 1 && validated_docs.len() == 1
+        {
+            old_docs[0].content != validated_docs[0].content
+        } else {
+            pinned_obj.is_none() || norm_old != validated_docs
+        };
+        if differs {
+            let next_status = (detail.spec.status == ProjectSpecStatus::Draft)
+                .then_some(ProjectSpecStatus::InProgress);
+            let updated = store
+                .db()
+                .update_project_spec(
+                    &detail.spec.id,
+                    project_id,
+                    None,
+                    next_status,
+                    Some((
+                        effective_md,
+                        Some(validated_docs.clone()),
+                        "user".to_owned(),
+                    )),
+                    now,
+                )
+                .await?
+                .ok_or_else(|| {
+                    Spec002ApiError::not_found(format!("Spec '{}' not found", detail.spec.id))
+                })?;
+            (updated.spec.current_version, Some(validated_docs))
+        } else {
+            (current_ver, None)
+        }
+    } else if let Some(requested_ver) = req.spec_version {
+        let target_obj = find_spec_version(detail, requested_ver)?;
+        (
+            requested_ver,
+            (requested_ver != current_ver).then(|| version_docs_or_fallback(target_obj)),
+        )
+    } else {
+        (current_ver, None)
+    };
+
+    if let Some(docs_to_write) = rematerialize {
+        materialize_session_spec_docs(store.paths(), &session.id, Some(&old_docs), &docs_to_write)
+            .await?;
+    }
+    Ok(next_ver)
+}
+
+async fn revise_session_spec(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<ReviseSessionSpecRequest>,
+) -> Result<Json<ReviseSessionSpecResponse>, Spec002ApiError> {
+    let session_id = SessionId::new(id);
+    let (store, mut session) = find_session_store_for_write(&state, &session_id).await?;
+    let linked_spec_id = session.spec_id.clone().ok_or_else(|| {
+        unprocessable_field(
+            "spec_id",
+            "unlinked_spec",
+            format!("Session '{session_id}' is not linked to a project spec"),
+        )
+    })?;
+    if let Some(ref req_spec_id) = req.spec_id
+        && req_spec_id != &linked_spec_id
+    {
+        return Err(unprocessable_field(
+            "spec_id",
+            "spec_mismatch",
+            format!(
+                "Request spec_id '{req_spec_id}' does not match session spec '{linked_spec_id}'"
+            ),
+        ));
+    }
+    let project_id = session.project_id.clone().ok_or_else(|| {
+        unprocessable_field(
+            "project_id",
+            "required",
+            "Session requires a project workspace",
+        )
+    })?;
+    let detail = load_non_archived_spec(&store, &linked_spec_id, &project_id).await?;
+
+    let trimmed_note = trim_opt(req.note.clone());
+    if let Some(ref note_text) = trimmed_note
+        && let Err(mut err) = ensure_no_secret(note_text)
+    {
+        err.field = "note".to_owned();
+        return Err(err.into());
+    }
+    if let Some(ref target_tid) = req.target_turn_id
+        && !session.turns.iter().any(|t| &t.id == target_tid)
+    {
+        return Err(unprocessable_field(
+            "target_turn_id",
+            "turn_not_found",
+            format!("Turn '{target_tid}' does not exist in session '{session_id}'"),
+        ));
+    }
+
+    let now = now_utc_ms();
+    let next_spec_version =
+        apply_spec_revision_version(&store, &session, &detail, &req, now).await?;
+    session.spec_version = Some(next_spec_version);
+
+    let flow_graph = match session.flow_id {
+        Some(ref fid) => resolve_flow_graph_for_lookup(&state, fid).await,
+        None => None,
+    };
+    let agents = load_agents_vec_for_scope(&state, Some(&project_id)).await?;
+    let plan = plan_spec_revision(
+        &session,
+        flow_graph.as_ref(),
+        &agents,
+        req.target_turn_id.as_ref(),
+        req.reset_cards.unwrap_or(false),
+    );
+
+    let comment_turn_id = plan
+        .reset_turn_id
+        .clone()
+        .or_else(|| session.active_turn_id.clone())
+        .or_else(|| session.turns.first().map(|t| t.id.clone()));
+    if let Some(ref tid) = comment_turn_id
+        && let Some(turn) = session.turns.iter_mut().find(|t| &t.id == tid)
+    {
+        let act_text = match trimmed_note {
+            Some(note_text) => {
+                turn.conversation.push(TurnConversationItem {
+                    id: generate_prefixed_ulid("cnv"),
+                    speaker: "User".to_owned(),
+                    role: "brief".to_owned(),
+                    text: note_text.clone(),
+                    timestamp_utc_ms: now,
+                });
+                format!("Spec revised to v{next_spec_version}: {note_text}")
+            }
+            None => format!("Spec revised to v{next_spec_version}"),
+        };
+        turn.activity.push(make_turn_activity_item(act_text, now));
+    }
+
+    let reopen_set: HashSet<&TurnId> = plan.reopened_turn_ids.iter().collect();
+    for turn in session
+        .turns
+        .iter_mut()
+        .filter(|t| reopen_set.contains(&t.id))
+    {
+        apply_turn_status_transition(turn, TurnStatus::Pending, now);
+        turn.started_at_utc_ms = None;
+        turn.ended_at_utc_ms = None;
+        turn.duration_ms = 0;
+    }
+    if let Some(ref reset_tid) = plan.reset_turn_id {
+        session.active_turn_id = Some(reset_tid.clone());
+        if let Some(t) = session.turns.iter().find(|t| &t.id == reset_tid) {
+            session.current_round = t.round;
+        }
+    }
+    if !plan.replaceable_card_ids.is_empty() {
+        let replace_set: HashSet<&CardId> = plan.replaceable_card_ids.iter().collect();
+        session.cards.retain(|c| !replace_set.contains(&c.id));
+    }
+
+    recompute_status_preserving_explicit_pause(&mut session, !plan.reopened_turn_ids.is_empty());
+    session.updated_at_utc_ms = now;
+    let saved =
+        store.db().update_session(&session).await?.ok_or_else(|| {
+            Spec002ApiError::not_found(format!("Session '{session_id}' not found"))
+        })?;
+
+    Ok(Json(ReviseSessionSpecResponse {
+        session: saved,
+        spec_version: Some(next_spec_version),
+        reset_turn_id: plan.reset_turn_id,
+        reopened_turn_ids: plan.reopened_turn_ids,
+        preserved_card_ids: plan.preserved_card_ids,
+        replaced_card_ids: plan.replaceable_card_ids,
     }))
 }

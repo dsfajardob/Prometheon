@@ -8,13 +8,18 @@ import type {
   AgentPerformanceCardPayload,
   AgentProfile,
   BreakReason,
+  ComposedPromptPart,
+  ComposedSystemPrompt,
   DataPredicate,
   FlowNode,
   FlowNodeTurnTask,
   InspectorPanelProps,
   InvocationRecord,
+  NodeExecutionSnapshot,
   NodeKindTag,
+  NodeRuntimeState,
   OutputKind,
+  PromptPartOrigin,
   QuotaStatus,
 } from '@prometheon/contracts';
 import {
@@ -30,7 +35,7 @@ import {
   TokenChip,
   cn,
 } from '@prometheon/ui';
-import type { UiQuotaKind } from '@prometheon/ui';
+import type { BadgeTone, UiQuotaKind } from '@prometheon/ui';
 import {
   AssetAndDiffPanel,
   extractAssetHandles,
@@ -46,6 +51,7 @@ export interface NodeInspectorDrawerProps extends InspectorPanelProps {
   readonly pluginTraceEntries?: readonly PluginTraceEntry[] | undefined;
   readonly agentCard?: AgentPerformanceCardPayload | null | undefined;
   readonly agentCardPayload?: AgentPerformanceCardPayload | null | undefined;
+  readonly nodeSnapshot?: NodeExecutionSnapshot | null | undefined;
 }
 
 type InspectorTab = 'logs' | 'assets' | 'details';
@@ -173,6 +179,62 @@ function renderOutputGlobsRow(outputGlobs: readonly string[]): ReactElement {
         )}
       </dd>
     </div>
+  );
+}
+
+function getPromptOriginPresentation(origin: PromptPartOrigin): { readonly label: string; readonly tone: BadgeTone } {
+  switch (origin) {
+    case 'AgentSystem': return { label: 'Agent system', tone: 'info' };
+    case 'ProjectInstruction': return { label: 'Project instruction', tone: 'success' };
+    case 'ProjectFolders': return { label: 'Project folders', tone: 'neutral' };
+    case 'SkillsAndRules': return { label: 'Skills & rules', tone: 'accent' };
+    default: return origin satisfies never;
+  }
+}
+
+function isComposedPromptPart(value: unknown): value is ComposedPromptPart {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  if (!('origin' in value) || (value.origin !== 'AgentSystem' && value.origin !== 'ProjectInstruction' && value.origin !== 'ProjectFolders' && value.origin !== 'SkillsAndRules')) return false;
+  if (!('content' in value) || typeof value.content !== 'string') return false;
+  return !('source' in value) || value.source === undefined || value.source === null || typeof value.source === 'string';
+}
+
+function resolveComposedPrompt(runtime: NodeRuntimeState | undefined, nodeSnapshot: NodeExecutionSnapshot | null | undefined): ComposedSystemPrompt | null {
+  if (
+    runtime !== undefined && 'composed_prompt' in runtime &&
+    typeof runtime.composed_prompt === 'object' && runtime.composed_prompt !== null && !Array.isArray(runtime.composed_prompt) &&
+    'parts' in runtime.composed_prompt && Array.isArray(runtime.composed_prompt.parts) &&
+    'rendered' in runtime.composed_prompt && typeof runtime.composed_prompt.rendered === 'string' &&
+    runtime.composed_prompt.parts.every(isComposedPromptPart)
+  ) {
+    return { parts: runtime.composed_prompt.parts, rendered: runtime.composed_prompt.rendered };
+  }
+  return nodeSnapshot?.composed_prompt ?? null;
+}
+
+function renderComposedPromptPanel(composedPrompt: ComposedSystemPrompt): ReactElement {
+  return (
+    <Panel title="Composed System Prompt" testId="inspector-composed-prompt-panel">
+      {composedPrompt.parts.length === 0 ? (
+        <p className="text-xs text-muted-foreground">No prompt layers assembled.</p>
+      ) : (
+        <div className="space-y-2.5">
+          {composedPrompt.parts.map((part, index) => {
+            const originPres = getPromptOriginPresentation(part.origin);
+            const src = part.source?.trim();
+            return (
+              <div key={`${part.origin}-${String(index)}`} data-testid={`inspector-composed-prompt-part-${String(index)}`} className="space-y-1.5 rounded-md border border-border bg-muted/40 p-2.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Badge tone={originPres.tone} testId={`inspector-composed-prompt-origin-${String(index)}`}>{originPres.label}</Badge>
+                  {src !== undefined && src.length > 0 ? <Badge tone="neutral" className="font-mono" testId={`inspector-composed-prompt-source-${String(index)}`}>{src}</Badge> : null}
+                </div>
+                <pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded-sm bg-muted p-2 font-mono text-[11px] leading-5 text-foreground">{part.content}</pre>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </Panel>
   );
 }
 
@@ -349,8 +411,10 @@ export function NodeInspectorDrawer(
     pluginTraceEntries,
     agentCard,
     agentCardPayload,
+    nodeSnapshot,
   } = props;
   const resolvedAgentCard = agentCard ?? agentCardPayload ?? null;
+  const composedPrompt = resolveComposedPrompt(runtime, nodeSnapshot);
   const isAgentNode = 'Agent' in node.kind || 'Harness' in node.kind;
   const [activeTab, setActiveTab] = useState<InspectorTab>('logs');
   const instanceId = useId();
@@ -588,6 +652,8 @@ export function NodeInspectorDrawer(
             >
               {renderNodeKindMetadata(node, rosterAgents)}
             </Panel>
+
+            {composedPrompt !== null ? renderComposedPromptPanel(composedPrompt) : null}
 
             {isAgentNode && onUpdateNode !== undefined && (node.ui_meta?.turn_tasks?.length ?? 0) > 0 ? (
               <Panel title="Per-Step Tasks & Outputs" testId="inspector-turn-tasks-panel">
