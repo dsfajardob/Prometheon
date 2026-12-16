@@ -16,6 +16,7 @@ pub mod flow_engine_class;
 pub mod loop_eval;
 pub mod output_checks;
 pub mod project_rules;
+pub mod trial_flow;
 pub mod validator;
 pub mod version_diff;
 
@@ -44,4 +45,5 @@ pub use project_rules::{
     is_effectively_empty_instruction, is_safe_relative_path, render_agent_main_prompt,
     validate_agent_profile_fields, validate_asset_output_subdir,
 };
+pub use trial_flow::{TRIAL_AGENT_NODE_ID, trial_flow};
 pub use validator::{validate_authored_flow, validate_flow};
