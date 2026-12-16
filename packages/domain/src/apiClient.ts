@@ -19,12 +19,18 @@ import type {
   FlowId,
   FlowInputMediaKind,
   FlowNode,
+  FlowNodeTurnTask,
   FlowNodeUiMeta,
+  FlowOverviewResponse,
+  FlowOverviewTurnSummary,
   FlowRoundDef,
   FlowSummary,
+  FlowTalkLineDef,
   FlowTurnDef,
   FlowValue,
+  GateKind,
   GitSnapshot,
+  HandoffMode,
   LogStream,
   LoopPolicy,
   NodeExecutionSnapshot,
@@ -45,6 +51,8 @@ import type {
   RunSummary,
   StartRunRequest,
   StartRunResponse,
+  StepGateDef,
+  TalkDirection,
   TokenUsage,
   ValidationError,
   Value,
@@ -75,9 +83,17 @@ export interface SaveFlowOptions {
   readonly ifMatchRevision?: number | undefined;
 }
 
+export type CreateFlowInput =
+  | { readonly name: string; readonly description?: string }
+  | FlowGraph;
+
 export interface FlowApiClient {
   listFlows(): Promise<FlowSummary[]>;
   getFlow(id: FlowId): Promise<FlowGraph>;
+  createFlow?: ((input: CreateFlowInput) => Promise<FlowGraph>) | undefined;
+  getFlowOverview?:
+    | ((flowId: FlowId) => Promise<FlowOverviewResponse>)
+    | undefined;
   saveFlow(graph: FlowGraph, options?: SaveFlowOptions): Promise<FlowGraph>;
   startRun(flowId: FlowId, req?: StartRunRequest): Promise<StartRunResponse>;
   getRun(runId: RunId): Promise<RunDetailsResponse>;
@@ -86,6 +102,11 @@ export interface FlowApiClient {
   fetchAssetText(hash: Blake3Hash): Promise<string>;
   connectRunEvents(runId: RunId, handlers: RunEventHandlers): () => void;
   getFlowRevision?: ((id: FlowId) => number | null) | undefined;
+}
+
+export interface FullFlowApiClient extends FlowApiClient {
+  createFlow(input: CreateFlowInput): Promise<FlowGraph>;
+  getFlowOverview(flowId: FlowId): Promise<FlowOverviewResponse>;
 }
 
 export class FlowApiError extends Error {
@@ -163,6 +184,16 @@ function expectNullableNumber(value: unknown, field: string): number | null {
     return null;
   }
   return expectNumber(value, field);
+}
+
+function expectNullableBoolean(
+  value: unknown,
+  field: string,
+): boolean | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  return expectBoolean(value, field);
 }
 
 function expectStringArray(value: unknown, field: string): string[] {
@@ -474,6 +505,11 @@ export function parseLoopPolicy(value: unknown, field: string): LoopPolicy {
       (item, idx) =>
         parseDataPredicate(item, `${field}.until_data[${String(idx)}]`),
     ),
+    ...(rec.exit_when !== undefined
+      ? {
+          exit_when: expectNullableString(rec.exit_when, `${field}.exit_when`),
+        }
+      : {}),
   };
 }
 
@@ -496,40 +532,20 @@ function parseNullableContextMode(
   }
 }
 
-export function parseAgentOverride(
-  value: unknown,
-  field: string,
-): AgentOverride {
+export function parseAgentOverride(value: unknown, field: string): AgentOverride {
   const rec = expectRecord(value, field);
-  return {
-    model: expectNullableString(rec.model, `${field}.model`),
-    effort: parseNullableEffortId(rec.effort, `${field}.effort`),
-    system_prompt: expectNullableString(
-      rec.system_prompt,
-      `${field}.system_prompt`,
-    ),
-    main_prompt: expectNullableString(rec.main_prompt, `${field}.main_prompt`),
-    tools:
-      rec.tools === undefined || rec.tools === null
-        ? null
-        : parseToolPermissions(rec.tools, `${field}.tools`),
-    budgets:
-      rec.budgets === undefined || rec.budgets === null
-        ? null
-        : parseInvocationBudgets(rec.budgets, `${field}.budgets`),
-    fallback_models:
-      rec.fallback_models === undefined || rec.fallback_models === null
-        ? null
-        : expectStringArray(rec.fallback_models, `${field}.fallback_models`),
-    context_mode: parseNullableContextMode(
-      rec.context_mode,
-      `${field}.context_mode`,
-    ),
-    env_names:
-      rec.env_names === undefined || rec.env_names === null
-        ? null
-        : expectStringArray(rec.env_names, `${field}.env_names`),
-  };
+  const out: AgentOverride = {};
+  if (rec.model !== undefined) out.model = expectNullableString(rec.model, `${field}.model`);
+  if (rec.effort !== undefined) out.effort = parseNullableEffortId(rec.effort, `${field}.effort`);
+  if (rec.system_prompt !== undefined) out.system_prompt = expectNullableString(rec.system_prompt, `${field}.system_prompt`);
+  if (rec.main_prompt !== undefined) out.main_prompt = expectNullableString(rec.main_prompt, `${field}.main_prompt`);
+  if (rec.tools !== undefined) out.tools = rec.tools === null ? null : parseToolPermissions(rec.tools, `${field}.tools`);
+  if (rec.budgets !== undefined) out.budgets = rec.budgets === null ? null : parseInvocationBudgets(rec.budgets, `${field}.budgets`);
+  if (rec.fallback_models !== undefined) out.fallback_models = rec.fallback_models === null ? null : expectStringArray(rec.fallback_models, `${field}.fallback_models`);
+  if (rec.context_mode !== undefined) out.context_mode = parseNullableContextMode(rec.context_mode, `${field}.context_mode`);
+  if (rec.env_names !== undefined) out.env_names = rec.env_names === null ? null : expectStringArray(rec.env_names, `${field}.env_names`);
+  if (rec.enabled !== undefined) out.enabled = expectNullableBoolean(rec.enabled, `${field}.enabled`);
+  return out;
 }
 
 function parseNodeKind(value: unknown, field: string): NodeKind {
@@ -630,7 +646,7 @@ function parseNodeKind(value: unknown, field: string): NodeKind {
   throw new Error(`Invalid NodeKind for ${field}`);
 }
 
-function parseRouterBranchRule(
+export function parseRouterBranchRule(
   value: unknown,
   field: string,
 ): RouterBranchRule {
@@ -745,31 +761,92 @@ export function parseNullableFlowGateRole(
   }
 }
 
+export function parseHandoffMode(value: unknown, field: string): HandoffMode {
+  if (value === 'full' || value === 'summary' || value === 'workspace_only' || value === 'data_only') return value;
+  throw new Error(`Invalid HandoffMode for ${field}`);
+}
+
+export function parseTalkDirection(value: unknown, field: string): TalkDirection {
+  if (value === 'one_way' || value === 'two_way') return value;
+  throw new Error(`Invalid TalkDirection for ${field}`);
+}
+
+export function parseGateKind(value: unknown, field: string): GateKind {
+  if (
+    value === 'approve_output' ||
+    value === 'select_items' ||
+    value === 'approve_card' ||
+    value === 'approve_fix' ||
+    value === 'confirm_delivery' ||
+    value === 'limit_decision'
+  ) {
+    return value;
+  }
+  throw new Error(`Invalid GateKind for ${field}`);
+}
+
+export function parseStepGateDef(value: unknown, field: string): StepGateDef {
+  const rec = expectRecord(value, field);
+  return {
+    kind: parseGateKind(rec.kind, `${field}.kind`),
+    ...(rec.prompt !== undefined ? { prompt: expectNullableString(rec.prompt, `${field}.prompt`) } : {}),
+  };
+}
+
+export function parseFlowTalkLineDef(value: unknown, field: string): FlowTalkLineDef {
+  const rec = expectRecord(value, field);
+  return {
+    id: expectString(rec.id, `${field}.id`),
+    from_node: expectString(rec.from_node, `${field}.from_node`),
+    to_node: expectString(rec.to_node, `${field}.to_node`),
+    ...(rec.direction !== undefined
+      ? { direction: rec.direction === null ? null : parseTalkDirection(rec.direction, `${field}.direction`) }
+      : {}),
+    ...(rec.turn_id !== undefined ? { turn_id: expectNullableString(rec.turn_id, `${field}.turn_id`) } : {}),
+  };
+}
+
+export function parseFlowNodeTurnTask(value: unknown, field: string): FlowNodeTurnTask {
+  const rec = expectRecord(value, field);
+  return {
+    turn_id: expectString(rec.turn_id, `${field}.turn_id`),
+    ...(rec.task_prompt !== undefined ? { task_prompt: expectNullableString(rec.task_prompt, `${field}.task_prompt`) } : {}),
+    ...(rec.output_kind !== undefined ? { output_kind: parseNullableOutputKindForNode(rec.output_kind, `${field}.output_kind`) } : {}),
+    ...(rec.position !== undefined ? { position: rec.position === null ? null : parseNodePosition(rec.position, `${field}.position`) } : {}),
+    ...(rec.parent_loop_id !== undefined ? { parent_loop_id: expectNullableString(rec.parent_loop_id, `${field}.parent_loop_id`) } : {}),
+  };
+}
+
 function parseFlowNodeUiMeta(value: unknown, field: string): FlowNodeUiMeta {
   const rec = expectRecord(value, field);
   return {
     turn_id: expectNullableString(rec.turn_id, `${field}.turn_id`),
     round_id: expectNullableString(rec.round_id, `${field}.round_id`),
-    parent_loop_id: expectNullableString(
-      rec.parent_loop_id,
-      `${field}.parent_loop_id`,
-    ),
+    parent_loop_id: expectNullableString(rec.parent_loop_id, `${field}.parent_loop_id`),
     gate_role: parseNullableFlowGateRole(rec.gate_role, `${field}.gate_role`),
     consult_agent_names:
       rec.consult_agent_names === undefined || rec.consult_agent_names === null
         ? null
-        : expectStringArray(
-            rec.consult_agent_names,
-            `${field}.consult_agent_names`,
-          ),
-    input_media_kind: parseNullableFlowInputMediaKind(
-      rec.input_media_kind,
-      `${field}.input_media_kind`,
-    ),
+        : expectStringArray(rec.consult_agent_names, `${field}.consult_agent_names`),
+    input_media_kind: parseNullableFlowInputMediaKind(rec.input_media_kind, `${field}.input_media_kind`),
     loop_member_ids:
       rec.loop_member_ids === undefined || rec.loop_member_ids === null
         ? null
         : expectStringArray(rec.loop_member_ids, `${field}.loop_member_ids`),
+    ...(rec.override_patch !== undefined
+      ? { override_patch: rec.override_patch === null ? null : parseAgentOverride(rec.override_patch, `${field}.override_patch`) }
+      : {}),
+    ...(rec.enabled !== undefined ? { enabled: expectNullableBoolean(rec.enabled, `${field}.enabled`) } : {}),
+    ...(rec.turn_tasks !== undefined
+      ? {
+          turn_tasks:
+            rec.turn_tasks === null
+              ? null
+              : expectArray(rec.turn_tasks, `${field}.turn_tasks`).map((item, idx) =>
+                  parseFlowNodeTurnTask(item, `${field}.turn_tasks[${String(idx)}]`),
+                ),
+        }
+      : {}),
   };
 }
 
@@ -814,14 +891,8 @@ export function parseFlowRoundDef(value: unknown, field: string): FlowRoundDef {
 
 export function parseFlowTurnDef(value: unknown, field: string): FlowTurnDef {
   const rec = expectRecord(value, field);
-  const rawConversationTurns = expectNullableNumber(
-    rec.conversation_turns,
-    `${field}.conversation_turns`,
-  );
-  if (
-    rawConversationTurns !== null &&
-    (!Number.isInteger(rawConversationTurns) || rawConversationTurns < 1)
-  ) {
+  const rawConversationTurns = expectNullableNumber(rec.conversation_turns, `${field}.conversation_turns`);
+  if (rawConversationTurns !== null && (!Number.isInteger(rawConversationTurns) || rawConversationTurns < 1)) {
     throw new Error(`Invalid conversation_turns for ${field}`);
   }
   return {
@@ -829,47 +900,43 @@ export function parseFlowTurnDef(value: unknown, field: string): FlowTurnDef {
     order_index: expectNumber(rec.order_index, `${field}.order_index`),
     title: expectString(rec.title, `${field}.title`),
     description: expectString(rec.description, `${field}.description`),
-    output_name: expectNullableString(
-      rec.output_name,
-      `${field}.output_name`,
-    ),
-    output_kind: parseNullableOutputKindForNode(
-      rec.output_kind,
-      `${field}.output_kind`,
-    ),
+    output_name: expectNullableString(rec.output_name, `${field}.output_name`),
+    output_kind: parseNullableOutputKindForNode(rec.output_kind, `${field}.output_kind`),
     conversation_turns: rawConversationTurns,
+    ...(rec.gate !== undefined ? { gate: rec.gate === null ? null : parseStepGateDef(rec.gate, `${field}.gate`) } : {}),
+    ...(rec.requires !== undefined ? { requires: rec.requires === null ? null : expectStringArray(rec.requires, `${field}.requires`) } : {}),
+    ...(rec.optional !== undefined ? { optional: expectNullableBoolean(rec.optional, `${field}.optional`) } : {}),
+    ...(rec.parallel_fan_out !== undefined ? { parallel_fan_out: expectNullableBoolean(rec.parallel_fan_out, `${field}.parallel_fan_out`) } : {}),
   };
 }
 
 function parseFlowGraphUiMeta(value: unknown, field: string): FlowGraphUiMeta {
   const rec = expectRecord(value, field);
   return {
-    turns: expectArray(rec.turns, `${field}.turns`).map((item, idx) =>
-      parseFlowTurnDef(item, `${field}.turns[${String(idx)}]`),
-    ),
+    turns: expectArray(rec.turns, `${field}.turns`).map((item, idx) => parseFlowTurnDef(item, `${field}.turns[${String(idx)}]`)),
     is_template: expectBoolean(rec.is_template, `${field}.is_template`),
-    template_badge: expectNullableString(
-      rec.template_badge,
-      `${field}.template_badge`,
-    ),
+    template_badge: expectNullableString(rec.template_badge, `${field}.template_badge`),
     rounds:
       rec.rounds === undefined || rec.rounds === null
         ? null
-        : expectArray(rec.rounds, `${field}.rounds`).map((item, idx) =>
-            parseFlowRoundDef(item, `${field}.rounds[${String(idx)}]`),
-          ),
-    active_round_id: expectNullableString(
-      rec.active_round_id,
-      `${field}.active_round_id`,
-    ),
-    engine_class: expectNullableString(
-      rec.engine_class,
-      `${field}.engine_class`,
-    ),
-    config_file_path: expectNullableString(
-      rec.config_file_path,
-      `${field}.config_file_path`,
-    ),
+        : expectArray(rec.rounds, `${field}.rounds`).map((item, idx) => parseFlowRoundDef(item, `${field}.rounds[${String(idx)}]`)),
+    active_round_id: expectNullableString(rec.active_round_id, `${field}.active_round_id`),
+    engine_class: expectNullableString(rec.engine_class, `${field}.engine_class`),
+    config_file_path: expectNullableString(rec.config_file_path, `${field}.config_file_path`),
+    ...(rec.talk_lines !== undefined
+      ? {
+          talk_lines:
+            rec.talk_lines === null
+              ? null
+              : expectArray(rec.talk_lines, `${field}.talk_lines`).map((item, idx) =>
+                  parseFlowTalkLineDef(item, `${field}.talk_lines[${String(idx)}]`),
+                ),
+        }
+      : {}),
+    ...(rec.prerequisites !== undefined
+      ? { prerequisites: rec.prerequisites === null ? null : expectStringArray(rec.prerequisites, `${field}.prerequisites`) }
+      : {}),
+    ...(rec.sort_index !== undefined ? { sort_index: expectNullableNumber(rec.sort_index, `${field}.sort_index`) } : {}),
   };
 }
 
@@ -898,22 +965,22 @@ function parseFlowNode(value: unknown, field: string): FlowNode {
 
 function parseFlowEdge(value: unknown, field: string): FlowEdge {
   const rec = expectRecord(value, field);
-  const base: FlowEdge = {
+  const interaction = parseNullableEdgeInteraction(rec.interaction, `${field}.interaction`);
+  return {
     id: expectString(rec.id, `${field}.id`),
     source_node: expectString(rec.source_node, `${field}.source_node`),
     source_port: expectString(rec.source_port, `${field}.source_port`),
     target_node: expectString(rec.target_node, `${field}.target_node`),
     target_port: expectString(rec.target_port, `${field}.target_port`),
     kind: parseEdgeKind(rec.kind, `${field}.kind`),
+    ...(interaction !== null ? { interaction } : {}),
+    ...(rec.when !== undefined ? { when: expectNullableString(rec.when, `${field}.when`) } : {}),
+    ...(rec.is_default !== undefined ? { is_default: expectNullableBoolean(rec.is_default, `${field}.is_default`) } : {}),
+    ...(rec.fan_out !== undefined ? { fan_out: expectNullableBoolean(rec.fan_out, `${field}.fan_out`) } : {}),
+    ...(rec.handoff_mode !== undefined
+      ? { handoff_mode: rec.handoff_mode === null ? null : parseHandoffMode(rec.handoff_mode, `${field}.handoff_mode`) }
+      : {}),
   };
-  const interaction = parseNullableEdgeInteraction(
-    rec.interaction,
-    `${field}.interaction`,
-  );
-  if (interaction !== null) {
-    return { ...base, interaction };
-  }
-  return base;
 }
 
 export function parseFlowGraph(value: unknown, field: string): FlowGraph {
@@ -947,6 +1014,48 @@ function parseFlowSummary(value: unknown, field: string): FlowSummary {
     node_count: expectNumber(rec.node_count, `${field}.node_count`),
     edge_count: expectNumber(rec.edge_count, `${field}.edge_count`),
     updated_at_ms: expectNumber(rec.updated_at_ms, `${field}.updated_at_ms`),
+    ...(rec.current_version_id !== undefined
+      ? { current_version_id: expectNullableString(rec.current_version_id, `${field}.current_version_id`) }
+      : {}),
+    ...(rec.session_count !== undefined
+      ? { session_count: expectNullableNumber(rec.session_count, `${field}.session_count`) }
+      : {}),
+    ...(rec.last_run_at_utc_ms !== undefined
+      ? { last_run_at_utc_ms: expectNullableNumber(rec.last_run_at_utc_ms, `${field}.last_run_at_utc_ms`) }
+      : {}),
+  };
+}
+
+function parseFlowOverviewTurnSummary(value: unknown, field: string): FlowOverviewTurnSummary {
+  const rec = expectRecord(value, field);
+  return {
+    turn_id: expectString(rec.turn_id, `${field}.turn_id`),
+    title: expectString(rec.title, `${field}.title`),
+    active_node_ids: expectStringArray(rec.active_node_ids, `${field}.active_node_ids`),
+    entry_node_ids: expectStringArray(rec.entry_node_ids, `${field}.entry_node_ids`),
+    ...(rec.output_name !== undefined ? { output_name: expectNullableString(rec.output_name, `${field}.output_name`) } : {}),
+    ...(rec.output_kind !== undefined ? { output_kind: parseNullableOutputKindForNode(rec.output_kind, `${field}.output_kind`) } : {}),
+    ...(rec.gate !== undefined ? { gate: rec.gate === null ? null : parseStepGateDef(rec.gate, `${field}.gate`) } : {}),
+  };
+}
+
+export function parseFlowOverviewResponse(value: unknown, field: string = 'FlowOverviewResponse'): FlowOverviewResponse {
+  const rec = expectRecord(value, field);
+  return {
+    flow_id: expectString(rec.flow_id, `${field}.flow_id`),
+    name: expectString(rec.name, `${field}.name`),
+    description: expectString(rec.description, `${field}.description`),
+    turns: expectArray(rec.turns, `${field}.turns`).map((item, idx) =>
+      parseFlowOverviewTurnSummary(item, `${field}.turns[${String(idx)}]`),
+    ),
+    active_node_ids: expectStringArray(rec.active_node_ids, `${field}.active_node_ids`),
+    entry_node_ids: expectStringArray(rec.entry_node_ids, `${field}.entry_node_ids`),
+    input_node_ids: expectStringArray(rec.input_node_ids, `${field}.input_node_ids`),
+    loop_node_ids: expectStringArray(rec.loop_node_ids, `${field}.loop_node_ids`),
+    router_node_ids: expectStringArray(rec.router_node_ids, `${field}.router_node_ids`),
+    talk_lines: expectArray(rec.talk_lines, `${field}.talk_lines`).map((item, idx) =>
+      parseFlowTalkLineDef(item, `${field}.talk_lines[${String(idx)}]`),
+    ),
   };
 }
 
@@ -1563,7 +1672,7 @@ async function fetchJson<T>(url: string, init: RequestInit, parser: (raw: unknow
   return (await fetchJsonWithEtag(url, init, parser)).data;
 }
 
-export function createFlowApiClient(baseUrl: string): FlowApiClient {
+export function createFlowApiClient(baseUrl: string): FullFlowApiClient {
   const normalizedBase = normalizeBaseUrl(baseUrl);
   const wsBase = toWebSocketBaseUrl(normalizedBase);
   const flowRevisions = new Map<FlowId, number>();
@@ -1588,6 +1697,28 @@ export function createFlowApiClient(baseUrl: string): FlowApiClient {
       const res = await fetchJsonWithEtag(`${normalizedBase}/api/flows/${encodeURIComponent(id)}`, { method: 'GET' }, (raw) => parseFlowGraph(raw, 'FlowGraph'));
       recordFlowEtag(res.data.id, res.revision);
       return res.data;
+    },
+
+    async createFlow(input: CreateFlowInput): Promise<FlowGraph> {
+      const res = await fetchJsonWithEtag(
+        `${normalizedBase}/api/flows`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(input),
+        },
+        (raw) => parseFlowGraph(raw, 'FlowGraph'),
+      );
+      recordFlowEtag(res.data.id, res.revision);
+      return res.data;
+    },
+
+    getFlowOverview(flowId: FlowId): Promise<FlowOverviewResponse> {
+      return fetchJson(
+        `${normalizedBase}/api/flows/${encodeURIComponent(flowId)}/overview`,
+        { method: 'GET' },
+        (raw) => parseFlowOverviewResponse(raw, 'FlowOverviewResponse'),
+      );
     },
 
     async saveFlow(graph: FlowGraph, options?: SaveFlowOptions): Promise<FlowGraph> {
