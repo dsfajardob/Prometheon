@@ -2529,6 +2529,26 @@ export type UpsertProjectAgentOverridesRequest = {
  */
 export type UsageScope = "delta" | "total";
 
+export type ValidateFlowRequest = {
+	graph?: FlowGraph | null,
+};
+
+export type ValidateFlowResponse = {
+	valid: boolean,
+	errors: ValidationDiagnostic[],
+	warnings: ValidationDiagnostic[],
+};
+
+export type ValidationDiagnostic = {
+	severity: ValidationSeverity,
+	code: string,
+	message: string,
+	node_id?: NodeId | null,
+	edge_id?: string | null,
+	turn_id?: StepId | null,
+	loop_id?: NodeId | null,
+};
+
 export type ValidationError = ({ DuplicateNodeId: {
 	node_id: NodeId,
 } }) & { AgentNotChosen?: never; AgentNotRunnable?: never; DuplicateEdgeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; InvalidOutputGlob?: never; MissingNode?: never; MissingPort?: never; RawCommandNode?: never; UnguardedCycle?: never; UnknownAgent?: never } | ({ DuplicateEdgeId: {
@@ -2569,6 +2589,8 @@ export type ValidationError = ({ DuplicateNodeId: {
 	node_id: NodeId,
 	pattern: string,
 } }) & { AgentNotChosen?: never; AgentNotRunnable?: never; DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; MissingNode?: never; MissingPort?: never; RawCommandNode?: never; UnguardedCycle?: never; UnknownAgent?: never };
+
+export type ValidationSeverity = "error" | "warning";
 
 export type Value = null | boolean | number | string | Value[] | { [key in string]: Value };
 

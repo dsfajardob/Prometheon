@@ -16,6 +16,7 @@ import type {
   FlowGraphUiMeta,
   FlowId,
   FlowNode,
+  FlowNodeTurnTask,
   FlowRoundDef,
   FlowTurnDef,
   NodeId,
@@ -24,6 +25,7 @@ import type {
   OutputKind,
   PluginRegistry,
   PortId,
+  StepId,
   ValidationError,
 } from '@prometheon/contracts';
 import {
@@ -33,6 +35,7 @@ import {
 import {
   detectLoopExecutionGroups,
   ESTIMATED_NODE_CARD_WIDTH,
+  isLoopMemberEligible,
   LOOP_PACKAGE_HEADER_HEIGHT,
   LOOP_PACKAGE_ROUTER_LANE_WIDTH,
 } from './loopGroups';
@@ -92,6 +95,7 @@ export interface FlowGraphStoreState {
   readonly loadedRevision: number | null;
   readonly revisionsByFlowId: Readonly<Record<FlowId, number>>;
   readonly undoStack: readonly FlowGraph[];
+  readonly redoStack: readonly FlowGraph[];
   readonly loadFlow: (graph: FlowGraph, revision?: number | null) => void;
   readonly setFlowRevision: (flowId: FlowId, revision: number | null) => void;
   readonly setMetadata: (name: string, description: string) => void;
@@ -130,6 +134,21 @@ export interface FlowGraphStoreState {
   readonly removeNode: (nodeId: NodeId) => void;
   readonly removeNodes: (nodeIds: readonly NodeId[]) => number;
   readonly undoGraphMutation: () => boolean;
+  readonly redoGraphMutation: () => boolean;
+  readonly moveNodeInstanceToTurn: (
+    nodeId: NodeId,
+    targetTurnId: StepId | null,
+    sourceTurnId?: StepId | null,
+    position?: NodePosition,
+  ) => void;
+  readonly setNodeLoopMembership: (
+    nodeId: NodeId,
+    loopNodeId: NodeId | null,
+  ) => void;
+  readonly groupSelectionAsLoop: (
+    nodeIds: readonly NodeId[],
+    label?: string,
+  ) => NodeId | null;
   readonly toggleNodeConsultPartner: (
     nodeId: NodeId,
     partnerName: string,
@@ -494,6 +513,54 @@ function generateEdgeId(
   return `${base}#${String(suffix)}`;
 }
 
+function restoreHistorySnapshot(
+  target: FlowGraph,
+  undoStack: readonly FlowGraph[],
+  redoStack: readonly FlowGraph[],
+): Partial<FlowGraphStoreState> {
+  return {
+    flowId: target.id, name: target.name, description: target.description,
+    flowUiMeta: cloneFlowUiMeta(target.ui_meta), nodes: [...target.nodes], edges: [...target.edges],
+    selectedNodeId: null, validationErrors: validateFlowGraph(target),
+    lastConnectionError: null, isDirty: true, undoStack, redoStack,
+  };
+}
+
+function commitNodeGraphMutation(
+  state: FlowGraphStoreState,
+  nextNodes: readonly FlowNode[],
+  snapshot: FlowGraph,
+  selectedNodeId?: NodeId | null,
+): Partial<FlowGraphStoreState> {
+  const nextGraph = buildFlowGraph({
+    flowId: state.flowId,
+    name: state.name,
+    description: state.description,
+    flowUiMeta: state.flowUiMeta,
+    nodes: nextNodes,
+    edges: state.edges,
+  });
+  return {
+    nodes: [...nextNodes],
+    ...(selectedNodeId !== undefined ? { selectedNodeId } : {}),
+    validationErrors: validateFlowGraph(nextGraph),
+    isDirty: true,
+    undoStack: [...state.undoStack.slice(-14), snapshot],
+    redoStack: [],
+  };
+}
+
+function stripNodeFromLoopMembers(node: FlowNode, memberId: NodeId): FlowNode {
+  const members = node.ui_meta?.loop_member_ids;
+  if (!('LoopController' in node.kind) || members === undefined || members === null || !members.includes(memberId)) {
+    return node;
+  }
+  return {
+    ...node,
+    ui_meta: { ...node.ui_meta, loop_member_ids: members.filter((id) => id !== memberId) },
+  };
+}
+
 const initialFlow: FlowGraph = createBlankTurnAwareFlow();
 
 function updateFlowRevisionMap(current: Readonly<Record<FlowId, number>>, flowId: FlowId, rev: number | null | undefined): Readonly<Record<FlowId, number>> {
@@ -522,6 +589,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
     loadedRevision: null,
     revisionsByFlowId: {},
     undoStack: [],
+    redoStack: [],
 
     loadFlow(graph: FlowGraph, revision?: number | null): void {
       const nodes = [...graph.nodes];
@@ -555,6 +623,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         revisionsByFlowId: nextRevisions,
         loadedRevision: nextRevisions[graph.id] ?? null,
         undoStack: [],
+        redoStack: [],
       });
     },
 
@@ -621,6 +690,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         flowUiMeta: nextMeta,
         isDirty: true,
         undoStack: [...state.undoStack.slice(-14), snapshot],
+        redoStack: [],
       });
       return newTurn;
     },
@@ -650,6 +720,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
           },
           isDirty: true,
           undoStack: [...state.undoStack.slice(-14), snapshot],
+          redoStack: [],
         };
       });
     },
@@ -725,6 +796,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
           },
           isDirty: true,
           undoStack: [...state.undoStack.slice(-14), snapshot],
+          redoStack: [],
         };
       });
     },
@@ -1354,6 +1426,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
           validationErrors: validateFlowGraph(nextGraph),
           isDirty: true,
           undoStack: [...state.undoStack.slice(-14), snapshot],
+          redoStack: [],
         };
       });
     },
@@ -1483,6 +1556,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         validationErrors: validateFlowGraph(nextGraph),
         isDirty: true,
         undoStack: [...state.undoStack.slice(-14), snapshot],
+        redoStack: [],
       });
       return clonedNode;
     },
@@ -1521,6 +1595,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
           validationErrors: validateFlowGraph(nextGraph),
           isDirty: true,
           undoStack: [...state.undoStack.slice(-14), snapshot],
+          redoStack: [],
         };
       });
     },
@@ -1568,6 +1643,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         validationErrors: validateFlowGraph(nextGraph),
         isDirty: true,
         undoStack: [...state.undoStack.slice(-14), snapshot],
+        redoStack: [],
       });
       return targetIds.size;
     },
@@ -1575,26 +1651,208 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
     undoGraphMutation(): boolean {
       const state = get();
       const previous = state.undoStack[state.undoStack.length - 1];
-      if (previous === undefined) {
-        return false;
-      }
-      const flowUiMeta = cloneFlowUiMeta(previous.ui_meta);
-      const nodes = [...previous.nodes];
-      const edges = [...previous.edges];
-      set({
-        flowId: previous.id,
-        name: previous.name,
-        description: previous.description,
-        flowUiMeta,
-        nodes,
-        edges,
-        selectedNodeId: null,
-        validationErrors: validateFlowGraph(previous),
-        lastConnectionError: null,
-        isDirty: true,
-        undoStack: state.undoStack.slice(0, -1),
-      });
+      if (previous === undefined) return false;
+      set(restoreHistorySnapshot(previous, state.undoStack.slice(0, -1), [...state.redoStack.slice(-14), buildFlowGraph(state)]));
       return true;
+    },
+
+    redoGraphMutation(): boolean {
+      const state = get();
+      const next = state.redoStack[state.redoStack.length - 1];
+      if (next === undefined) return false;
+      set(restoreHistorySnapshot(next, [...state.undoStack.slice(-14), buildFlowGraph(state)], state.redoStack.slice(0, -1)));
+      return true;
+    },
+
+    moveNodeInstanceToTurn(
+      nodeId: NodeId,
+      targetTurnId: StepId | null,
+      sourceTurnId?: StepId | null,
+      position?: NodePosition,
+    ): void {
+      set((state) => {
+        const target = state.nodes.find((n) => n.id === nodeId);
+        if (target === undefined || 'Start' in target.kind || 'End' in target.kind) return state;
+
+        const currentTurnId = target.ui_meta?.turn_id ?? null;
+        const srcTurnId = sourceTurnId !== undefined ? sourceTurnId : currentTurnId;
+        const existingTasks = target.ui_meta?.turn_tasks ?? [];
+        const snappedPos = position !== undefined ? { x: snapToGrid(position.x), y: snapToGrid(position.y) } : undefined;
+
+        let nextPrimaryTurnId: StepId | null = currentTurnId;
+        let nextTurnTasks: FlowNodeTurnTask[] | null = existingTasks.length > 0 ? existingTasks.map((t) => ({ ...t })) : null;
+        let nextPosition = target.position;
+        let movedPrimary = false;
+
+        if (existingTasks.length === 0) {
+          if (currentTurnId === targetTurnId && snappedPos === undefined) return state;
+          nextPrimaryTurnId = targetTurnId;
+          movedPrimary = currentTurnId !== targetTurnId;
+          if (snappedPos !== undefined) nextPosition = snappedPos;
+        } else if (targetTurnId === null) {
+          const filtered = srcTurnId !== null ? existingTasks.filter((t) => t.turn_id !== srcTurnId).map((t) => ({ ...t })) : [];
+          nextTurnTasks = filtered.length > 0 ? filtered : null;
+          if (srcTurnId === null || currentTurnId === srcTurnId) {
+            nextPrimaryTurnId = filtered[0]?.turn_id ?? null;
+            movedPrimary = currentTurnId !== nextPrimaryTurnId;
+          }
+        } else if (srcTurnId !== null && existingTasks.some((t) => t.turn_id === srcTurnId)) {
+          const deduped: FlowNodeTurnTask[] = [];
+          const seen = new Set<StepId>();
+          for (const task of existingTasks) {
+            if (task.turn_id === srcTurnId) {
+              if (!seen.has(targetTurnId)) {
+                seen.add(targetTurnId);
+                deduped.push({
+                  ...task,
+                  turn_id: targetTurnId,
+                  position: snappedPos ?? task.position ?? null,
+                  parent_loop_id: targetTurnId === srcTurnId ? (task.parent_loop_id ?? null) : null,
+                });
+              }
+            } else if (!seen.has(task.turn_id)) {
+              seen.add(task.turn_id);
+              deduped.push({ ...task });
+            }
+          }
+          nextTurnTasks = deduped;
+          if (currentTurnId === srcTurnId) {
+            nextPrimaryTurnId = targetTurnId;
+            movedPrimary = currentTurnId !== targetTurnId;
+            if (snappedPos !== undefined) nextPosition = snappedPos;
+          }
+        } else {
+          nextPrimaryTurnId = targetTurnId;
+          movedPrimary = currentTurnId !== targetTurnId;
+          if (snappedPos !== undefined) nextPosition = snappedPos;
+        }
+
+        const oldParentLoopId = target.ui_meta?.parent_loop_id ?? null;
+        const oldLoopTurnId = oldParentLoopId !== null ? (state.nodes.find((n) => n.id === oldParentLoopId)?.ui_meta?.turn_id ?? null) : null;
+        const shouldDetachLoop = oldParentLoopId !== null && (movedPrimary || nextPrimaryTurnId !== oldLoopTurnId) && nextPrimaryTurnId !== oldLoopTurnId;
+        const nextParentLoopId = shouldDetachLoop ? null : oldParentLoopId;
+
+        const snapshot = buildFlowGraph(state);
+        const nextNodes = state.nodes.map((node) => {
+          if (node.id === nodeId) {
+            return {
+              ...node,
+              position: nextPosition,
+              ui_meta: { ...(node.ui_meta ?? {}), turn_id: nextPrimaryTurnId, parent_loop_id: nextParentLoopId, turn_tasks: nextTurnTasks },
+            };
+          }
+          return (node.ui_meta?.turn_id ?? null) !== nextPrimaryTurnId ? stripNodeFromLoopMembers(node, nodeId) : node;
+        });
+        return commitNodeGraphMutation(state, nextNodes, snapshot);
+      });
+    },
+
+    setNodeLoopMembership(nodeId: NodeId, loopNodeId: NodeId | null): void {
+      set((state) => {
+        const target = state.nodes.find((n) => n.id === nodeId);
+        if (target === undefined || !isLoopMemberEligible(target)) return state;
+
+        if (loopNodeId === null) {
+          const oldLoopId = target.ui_meta?.parent_loop_id ?? null;
+          const listed = state.nodes.some((n) => 'LoopController' in n.kind && (n.ui_meta?.loop_member_ids?.includes(nodeId) ?? false));
+          if (oldLoopId === null && !listed) return state;
+          const snapshot = buildFlowGraph(state);
+          const nextNodes = state.nodes.map((node) =>
+            node.id === nodeId
+              ? { ...node, ui_meta: { ...(node.ui_meta ?? {}), parent_loop_id: null } }
+              : stripNodeFromLoopMembers(node, nodeId),
+          );
+          return commitNodeGraphMutation(state, nextNodes, snapshot);
+        }
+
+        const targetLoop = state.nodes.find((n) => n.id === loopNodeId);
+        if (targetLoop === undefined || !('LoopController' in targetLoop.kind)) return state;
+        const loopTurnId = targetLoop.ui_meta?.turn_id ?? null;
+        if (
+          target.ui_meta?.parent_loop_id === loopNodeId &&
+          (target.ui_meta?.turn_id ?? null) === loopTurnId &&
+          (targetLoop.ui_meta?.loop_member_ids?.includes(nodeId) ?? false)
+        ) {
+          return state;
+        }
+
+        const snapshot = buildFlowGraph(state);
+        const nextNodes = state.nodes.map((node) => {
+          if (node.id === nodeId) {
+            return { ...node, ui_meta: { ...(node.ui_meta ?? {}), turn_id: loopTurnId, parent_loop_id: loopNodeId } };
+          }
+          if (node.id === loopNodeId) {
+            const members = node.ui_meta?.loop_member_ids ?? [];
+            return {
+              ...node,
+              ui_meta: { ...(node.ui_meta ?? {}), loop_member_ids: members.includes(nodeId) ? members : [...members, nodeId] },
+            };
+          }
+          return stripNodeFromLoopMembers(node, nodeId);
+        });
+        return commitNodeGraphMutation(state, nextNodes, snapshot);
+      });
+    },
+
+    groupSelectionAsLoop(nodeIds: readonly NodeId[], label?: string): NodeId | null {
+      const state = get();
+      const nodeById = new Map<NodeId, FlowNode>(state.nodes.map((n) => [n.id, n]));
+      const seen = new Set<NodeId>();
+      const eligible: FlowNode[] = [];
+      for (const id of nodeIds) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+        const node = nodeById.get(id);
+        if (node !== undefined && isLoopMemberEligible(node)) eligible.push(node);
+      }
+      const first = eligible[0];
+      if (first === undefined) return null;
+      const commonTurnId = first.ui_meta?.turn_id ?? null;
+      if (eligible.some((n) => (n.ui_meta?.turn_id ?? null) !== commonTurnId)) return null;
+
+      const eligibleIds = eligible.map((n) => n.id);
+      const eligibleSet = new Set<NodeId>(eligibleIds);
+      const loopNodeId = generateUniqueNodeId(state.nodes, 'loop-group');
+      const loopKind: NodeKind = {
+        LoopController: {
+          policy: { max_iterations: 3, max_duration_ms: null, max_loop_tokens: null, max_run_tokens: null, break_on_quota_warning: true, until_data: [], exit_when: null },
+        },
+      };
+      const ports = createDefaultPortsForKind(loopKind);
+      const loopNode: FlowNode = {
+        id: loopNodeId,
+        label: label !== undefined && label.trim().length > 0 ? label.trim() : 'Iteration Loop',
+        position: {
+          x: snapToGrid(Math.min(...eligible.map((n) => n.position.x)) - LOOP_PACKAGE_ROUTER_LANE_WIDTH),
+          y: snapToGrid(Math.min(...eligible.map((n) => n.position.y)) - LOOP_PACKAGE_HEADER_HEIGHT - 20),
+        },
+        kind: loopKind,
+        inputs: ports.inputs,
+        outputs: ports.outputs,
+        ui_meta: {
+          turn_id: commonTurnId,
+          round_id: first.ui_meta?.round_id ?? null,
+          parent_loop_id: null,
+          gate_role: null,
+          consult_agent_names: null,
+          input_media_kind: null,
+          loop_member_ids: eligibleIds,
+        },
+      };
+
+      const snapshot = buildFlowGraph(state);
+      const updated = state.nodes.map((node) => {
+        if (eligibleSet.has(node.id)) {
+          return { ...node, ui_meta: { ...(node.ui_meta ?? {}), parent_loop_id: loopNodeId } };
+        }
+        let nextNode = node;
+        for (const memberId of eligibleIds) {
+          nextNode = stripNodeFromLoopMembers(nextNode, memberId);
+        }
+        return nextNode;
+      });
+      set(commitNodeGraphMutation(state, [...updated, loopNode], snapshot, loopNodeId));
+      return loopNodeId;
     },
 
     toggleNodeConsultPartner(
@@ -1727,6 +1985,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
           validationErrors: validateFlowGraph(nextGraph),
           isDirty: true,
           undoStack: [...state.undoStack.slice(-14), snapshot],
+          redoStack: [],
         };
       });
     },
@@ -1793,6 +2052,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
           validationErrors: validateFlowGraph(nextGraph),
           isDirty: true,
           undoStack: [...state.undoStack.slice(-14), snapshot],
+          redoStack: [],
         };
       });
     },
@@ -1837,6 +2097,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
           lastConnectionError: null,
           isDirty: true,
           undoStack: [...state.undoStack.slice(-14), snapshot],
+          redoStack: [],
         });
         return { ok: true, errors: [] };
       }
@@ -1946,6 +2207,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         lastConnectionError: null,
         isDirty: true,
         undoStack: [...state.undoStack.slice(-14), currentGraph],
+        redoStack: [],
       });
       return { ok: true, errors: [] };
     },
@@ -2085,6 +2347,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
           validationErrors: validateFlowGraph(nextGraph),
           isDirty: true,
           undoStack: [...state.undoStack.slice(-14), snapshot],
+          redoStack: [],
         };
       });
     },

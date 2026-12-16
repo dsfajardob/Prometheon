@@ -15,9 +15,14 @@ import type {
   OutputKind,
   PortSpec,
 } from '@prometheon/contracts';
-import { useFlowGraphStore } from '@prometheon/domain';
+import {
+  isFlowNodeDisabled,
+  projectPipelineLayout,
+  useFlowGraphStore,
+} from '@prometheon/domain';
 import { getOutputKindBadgeStyle } from '@prometheon/nodes';
-import { toast } from '@prometheon/ui';
+import { Badge, toast } from '@prometheon/ui';
+import { resolveFlowEdgePresentation } from './FlowEdgeRenderers';
 import {
   ArrowRight,
   LayoutGrid,
@@ -168,12 +173,65 @@ function resolveNodeOutputKind(
   }
 }
 
+function ListNodeTurnTasks(props: {
+  readonly node: FlowNode;
+  readonly projectedTurnIds: readonly (string | null)[];
+  readonly turnTitleById: ReadonlyMap<string, string>;
+}): ReactElement | null {
+  const { node, projectedTurnIds, turnTitleById } = props;
+  const turnTasks = node.ui_meta?.turn_tasks ?? [];
+  if (turnTasks.length === 0 && projectedTurnIds.length <= 1) return null;
+  const items =
+    turnTasks.length > 0
+      ? turnTasks.map((t) => ({ turnId: t.turn_id, outputKind: t.output_kind ?? null, taskPrompt: t.task_prompt ?? null }))
+      : projectedTurnIds.filter((id): id is string => id !== null).map((turnId) => ({ turnId, outputKind: null, taskPrompt: null }));
+  return (
+    <div data-testid={`flow-list-node-turn-tasks-${node.id}`} className="mt-1 flex flex-wrap items-center gap-1">
+      {items.map((entry) => {
+        const title = turnTitleById.get(entry.turnId) ?? entry.turnId;
+        return (
+          <Badge key={`${node.id}-${entry.turnId}`} tone="accent" title={entry.taskPrompt ?? title} className="px-1.5 py-0 text-[10px]">
+            {entry.outputKind !== null ? `${title} · ${entry.outputKind}` : title}
+          </Badge>
+        );
+      })}
+    </div>
+  );
+}
+
+function ListEdgeConditionBadges(props: { readonly edge: FlowEdge }): ReactElement | null {
+  const { edge } = props;
+  const presentation = resolveFlowEdgePresentation(edge);
+  const trimmedWhen = edge.when?.trim() ?? '';
+  if (!presentation.isConditional && !presentation.isFanOut) return null;
+  return (
+    <div className="mt-1 flex flex-wrap items-center gap-1">
+      {trimmedWhen.length > 0 ? (
+        <Badge tone="accent" testId={`flow-list-edge-when-${edge.id}`} className="px-1.5 py-0 font-mono text-[10px]">
+          {`when: ${trimmedWhen}`}
+        </Badge>
+      ) : null}
+      {presentation.isDefault ? (
+        <Badge tone="neutral" testId={`flow-list-edge-default-${edge.id}`} className="px-1.5 py-0 font-mono text-[10px]">
+          default
+        </Badge>
+      ) : null}
+      {presentation.isFanOut ? (
+        <Badge tone="warning" testId={`flow-list-edge-fanout-${edge.id}`} className="px-1.5 py-0 font-mono text-[10px]">
+          fan_out
+        </Badge>
+      ) : null}
+    </div>
+  );
+}
+
 export function FlowGraphListView(
   props: FlowGraphListViewProps,
 ): ReactElement {
   const { rosterAgents, activeTurnFilter, onChangeViewMode, onAddAgent } =
     props;
 
+  const flowId = useFlowGraphStore((state) => state.flowId);
   const flowName = useFlowGraphStore((state) => state.name);
   const flowUiMeta = useFlowGraphStore((state) => state.flowUiMeta);
   const nodes = useFlowGraphStore((state) => state.nodes);
@@ -204,6 +262,24 @@ export function FlowGraphListView(
     const turns = flowUiMeta?.turns ?? [];
     return [...turns].sort((a, b) => a.order_index - b.order_index);
   }, [flowUiMeta]);
+
+  const turnTitleById = useMemo<ReadonlyMap<string, string>>(
+    () => new Map(orderedTurns.map((turn) => [turn.id, turn.title])),
+    [orderedTurns],
+  );
+
+  const pipelineProjection = useMemo(
+    () =>
+      projectPipelineLayout({
+        id: flowId,
+        name: flowName,
+        description: '',
+        nodes: [...nodes],
+        edges: [...edges],
+        ...(flowUiMeta !== null ? { ui_meta: flowUiMeta } : {}),
+      }),
+    [edges, flowId, flowName, flowUiMeta, nodes],
+  );
 
   const nodeLabelById = useMemo<ReadonlyMap<string, string>>(() => {
     const map = new Map<string, string>();
@@ -425,21 +501,30 @@ export function FlowGraphListView(
                   const isStart = 'Start' in node.kind;
                   const isEnd = 'End' in node.kind;
                   const isStartOrEnd = isStart || isEnd;
+                  const isDisabled = isFlowNodeDisabled(node);
                   const isSelected = !isStartOrEnd && selectedNodeId === node.id;
-                  const matchesActiveTurn =
-                    activeTurnFilter !== null &&
-                    node.ui_meta?.turn_id === activeTurnFilter;
+                  const projectedInstances = pipelineProjection.instancesByLogicalNodeId.get(node.id) ?? [];
+                  const activeTurnIds =
+                    projectedInstances.length > 0
+                      ? projectedInstances.map((i) => i.turnId).filter((t): t is string => t !== null)
+                      : node.ui_meta?.turn_id != null
+                        ? [node.ui_meta.turn_id]
+                        : [];
+                  const matchesActiveTurn = activeTurnFilter !== null && activeTurnIds.includes(activeTurnFilter);
+                  const routerRoutes = 'Router' in node.kind ? (node.kind.Router.routes?.length ?? 0) : 0;
+                  const routerField = 'Router' in node.kind ? (node.kind.Router.route_field?.trim() || 'auto') : null;
 
                   return (
                     <tr
                       key={node.id}
                       data-testid={`flow-list-node-row-${node.id}`}
+                      data-disabled={isDisabled ? 'true' : undefined}
                       className={
                         isSelected
-                          ? 'border-t border-border bg-primary/14'
+                          ? `border-t border-border bg-primary/14${isDisabled ? ' opacity-60' : ''}`
                           : matchesActiveTurn
-                            ? 'border-t border-border bg-primary/6 hover:bg-accent/50'
-                            : 'border-t border-border hover:bg-accent/50'
+                            ? `border-t border-border bg-primary/6 hover:bg-accent/50${isDisabled ? ' opacity-60' : ''}`
+                            : `border-t border-border hover:bg-accent/50${isDisabled ? ' opacity-60' : ''}`
                       }
                     >
                       <td className="px-4 py-2.5">
@@ -462,6 +547,11 @@ export function FlowGraphListView(
                             {displayName}
                           </button>
                         )}
+                        {isDisabled ? (
+                          <Badge tone="neutral" testId={`flow-list-node-disabled-${node.id}`} className="ml-1.5 px-1.5 py-0 text-[10px]">
+                            Disabled
+                          </Badge>
+                        ) : null}
                         <div
                           title={node.id}
                           className="max-w-44 truncate font-mono text-[10px] text-muted-foreground"
@@ -475,6 +565,11 @@ export function FlowGraphListView(
                         >
                           {kindBadge.label}
                         </span>
+                        {routerField !== null ? (
+                          <div data-testid={`flow-list-router-meta-${node.id}`} className="mt-1 font-mono text-[10px] tabular-nums text-muted-foreground">
+                            {`${routerField} · ${String(routerRoutes)} ${routerRoutes === 1 ? 'branch' : 'branches'}`}
+                          </div>
+                        ) : null}
                       </td>
                       <td className="px-4 py-2.5">
                         <span
@@ -499,26 +594,33 @@ export function FlowGraphListView(
                             Visual termination · Final turn
                           </span>
                         ) : (
-                          <select
-                            aria-label={`Turn for ${node.label}`}
-                            data-testid={`flow-list-node-turn-${node.id}`}
-                            value={node.ui_meta?.turn_id ?? ''}
-                            onChange={(event): void => {
-                              const nextTurnId = event.currentTarget.value;
-                              assignNodeToTurn(
-                                node.id,
-                                nextTurnId.length > 0 ? nextTurnId : null,
-                              );
-                            }}
-                            className="h-7 rounded-md border border-input bg-field px-2 text-xs text-foreground transition-colors hover:border-border-strong focus:border-ring focus:ring-2 focus:ring-ring/25 focus:outline-none"
-                          >
-                            <option value="">Unassigned</option>
-                            {orderedTurns.map((turn) => (
-                              <option key={turn.id} value={turn.id}>
-                                {turn.title}
-                              </option>
-                            ))}
-                          </select>
+                          <>
+                            <select
+                              aria-label={`Turn for ${node.label}`}
+                              data-testid={`flow-list-node-turn-${node.id}`}
+                              value={node.ui_meta?.turn_id ?? ''}
+                              onChange={(event): void => {
+                                const nextTurnId = event.currentTarget.value;
+                                assignNodeToTurn(
+                                  node.id,
+                                  nextTurnId.length > 0 ? nextTurnId : null,
+                                );
+                              }}
+                              className="h-7 rounded-md border border-input bg-field px-2 text-xs text-foreground transition-colors hover:border-border-strong focus:border-ring focus:ring-2 focus:ring-ring/25 focus:outline-none"
+                            >
+                              <option value="">Unassigned</option>
+                              {orderedTurns.map((turn) => (
+                                <option key={turn.id} value={turn.id}>
+                                  {turn.title}
+                                </option>
+                              ))}
+                            </select>
+                            <ListNodeTurnTasks
+                              node={node}
+                              projectedTurnIds={projectedInstances.map((i) => i.turnId)}
+                              turnTitleById={turnTitleById}
+                            />
+                          </>
                         )}
                       </td>
                       <td className="px-4 py-2.5 text-right">
@@ -726,6 +828,7 @@ export function FlowGraphListView(
                             <option value="NextRound">Next round</option>
                             <option value="LoopBack">Loop back</option>
                           </select>
+                          <ListEdgeConditionBadges edge={edge} />
                         </td>
                         <td className="px-4 py-2.5 text-right">
                           <button

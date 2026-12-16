@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 import type {
   EdgeInteraction,
@@ -13,20 +14,26 @@ import {
   DropdownMenuItem,
   RunStatusBadge,
   TokenChip,
+  isEditableElementFocused,
 } from '@prometheon/ui';
 import {
   ArrowLeft,
   ArrowRight,
+  Eye,
+  EyeOff,
   FileCode2,
   History,
   Layers,
+  Maximize2,
   MessageSquare,
   Play,
   Plus,
+  Redo2,
   RefreshCw,
   Repeat,
   Save,
   Square,
+  Undo2,
 } from 'lucide-react';
 
 export interface WorkbenchToolbarProps {
@@ -51,6 +58,15 @@ export interface WorkbenchToolbarProps {
   readonly onSave: () => void;
   readonly onRun: () => void;
   readonly onCancel: () => void;
+  readonly canUndo?: boolean | undefined;
+  readonly canRedo?: boolean | undefined;
+  readonly onUndo?: (() => void) | undefined;
+  readonly onRedo?: (() => void) | undefined;
+  readonly canGroupAsLoop?: boolean | undefined;
+  readonly onGroupAsLoop?: (() => void) | undefined;
+  readonly onFitView?: (() => void) | undefined;
+  readonly hideTalkLines?: boolean | undefined;
+  readonly onToggleHideTalkLines?: (() => void) | undefined;
   readonly runFolderAction?: ReactNode | undefined;
 }
 
@@ -174,6 +190,15 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
     onSave,
     onRun,
     onCancel,
+    canUndo,
+    canRedo,
+    onUndo,
+    onRedo,
+    canGroupAsLoop = false,
+    onGroupAsLoop,
+    onFitView,
+    hideTalkLines = false,
+    onToggleHideTalkLines,
     runFolderAction,
   } = props;
 
@@ -186,6 +211,30 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
   );
   const isDirty = useFlowGraphStore((state) => state.isDirty);
   const setMetadata = useFlowGraphStore((state) => state.setMetadata);
+  const storeCanUndo = useFlowGraphStore((state) => state.undoStack.length > 0);
+  const storeCanRedo = useFlowGraphStore((state) => state.redoStack.length > 0);
+  const storeUndo = useFlowGraphStore((state) => state.undoGraphMutation);
+  const storeRedo = useFlowGraphStore((state) => state.redoGraphMutation);
+
+  const resolvedCanUndo = canUndo ?? storeCanUndo;
+  const resolvedCanRedo = canRedo ?? storeCanRedo;
+  const resolvedOnUndo = onUndo ?? storeUndo;
+  const resolvedOnRedo = onRedo ?? storeRedo;
+
+  useEffect(() => {
+    function handleRedoKeyDown(event: globalThis.KeyboardEvent): void {
+      if (event.defaultPrevented || isEditableElementFocused(event.target)) return;
+      if (typeof document !== 'undefined' && document.querySelector('[role="dialog"], [role="alertdialog"]') !== null) return;
+      const hasMod = (event.metaKey || event.ctrlKey) && !event.altKey;
+      const key = event.key.toLowerCase();
+      if ((hasMod && event.shiftKey && key === 'z') || (hasMod && !event.shiftKey && key === 'y')) {
+        event.preventDefault();
+        resolvedOnRedo();
+      }
+    }
+    window.addEventListener('keydown', handleRedoKeyDown);
+    return (): void => { window.removeEventListener('keydown', handleRedoKeyDown); };
+  }, [resolvedOnRedo]);
 
   const hasValidationErrors = validationErrorCount > 0;
 
@@ -256,6 +305,27 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
               <span>Catalog</span>
             </Button>
           ) : null}
+
+          <div role="group" aria-label="Canvas history and layout actions" className="ml-1 flex items-center gap-1">
+            <Button variant="ghost" size="sm" disabled={!resolvedCanUndo} onClick={(): void => { resolvedOnUndo(); }} ariaLabel="Undo" title="Undo (⌘Z)" testId="toolbar-undo-btn">
+              <Undo2 aria-hidden="true" />
+            </Button>
+            <Button variant="ghost" size="sm" disabled={!resolvedCanRedo} onClick={(): void => { resolvedOnRedo(); }} ariaLabel="Redo" title="Redo (⌘⇧Z / Ctrl+Y)" testId="toolbar-redo-btn">
+              <Redo2 aria-hidden="true" />
+            </Button>
+            <Button variant="secondary" size="sm" disabled={!canGroupAsLoop || onGroupAsLoop === undefined} onClick={onGroupAsLoop} title="Group selected nodes in a loop" testId="toolbar-group-as-loop-btn">
+              <Repeat aria-hidden="true" />
+              <span>Group as loop</span>
+            </Button>
+            <Button variant="ghost" size="sm" disabled={onFitView === undefined} onClick={onFitView} title="Fit graph in viewport (F)" testId="toolbar-fit-btn">
+              <Maximize2 aria-hidden="true" />
+              <span>Fit</span>
+            </Button>
+            <Button variant={hideTalkLines ? 'ghost' : 'secondary'} size="sm" ariaPressed={hideTalkLines} disabled={onToggleHideTalkLines === undefined} onClick={onToggleHideTalkLines} title={hideTalkLines ? 'Show talk lines' : 'Hide talk lines'} testId="toolbar-toggle-talk-lines">
+              {hideTalkLines ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
+              <span>Talk lines</span>
+            </Button>
+          </div>
         </div>
 
         <RunControlsTelemetry

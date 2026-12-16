@@ -59,6 +59,7 @@ import { FlowGraphListView } from './FlowGraphListView';
 import { FlowGraphPaletteSidebar } from './FlowGraphPaletteSidebar';
 import { StepInspectorDrawer } from './StepInspectorDrawer';
 import {
+  FlowCanvas,
   buildFlowCanvasTopology,
   isHandleCompatibleWithDragSource,
   toReactFlowEdge,
@@ -2699,5 +2700,315 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
       'Daemon Custom Software Factory',
     );
     expect(screen.queryByTestId('flow-template-card-tpl_code_qa_loop')).toBeNull();
+  });
+
+  it('12) turn focus fades non-focused turn boxes, nodes, Start/End, and connectors to opacity-25 and restores via Escape (focus-guarded) or All turns', async () => {
+    const starterAgents = createStarterAgents(1_765_000_000_000);
+    const mockFlow = createMockFlowClient();
+    const mockHarness = createMockHarnessClient(starterAgents);
+
+    render(
+      <FlowWorkbench
+        apiBaseUrl="http://127.0.0.1:4310"
+        apiClient={mockFlow}
+        harnessClient={mockHarness.client}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('nav-item-flows'));
+    await waitFor(() => {
+      expect(useAgentRosterStore.getState().agents).toHaveLength(15);
+    });
+    fireEvent.click(
+      screen.getByTestId('use-flow-template-tpl_software_factory'),
+    );
+
+    const canvas = screen.getByTestId('flow-canvas');
+    // Click Step 2 in the upper timeline to focus turn_2_plan
+    fireEvent.click(screen.getByTestId('timeline-turn-turn_2_plan'));
+    expect(canvas.getAttribute('data-focused-turn-id')).toBe('turn_2_plan');
+
+    // Non-focused turn box, non-focused nodes, Start and End fade to opacity-25 with data-turn-faded="true"
+    const fadedTurn1 = within(canvas)
+      .getByTestId('turn-group-container-turn_1_spec')
+      .closest('[data-turn-faded]');
+    expect(fadedTurn1?.getAttribute('data-turn-faded')).toBe('true');
+    expect(
+      within(canvas)
+        .getByTestId('turn-group-container-turn_1_spec')
+        .closest('.react-flow__node')?.className,
+    ).toContain('opacity-25');
+
+    const focusedTurn2 = within(canvas)
+      .getByTestId('turn-group-container-turn_2_plan')
+      .closest('.react-flow__node');
+    expect(focusedTurn2?.className).not.toContain('opacity-25');
+    expect(
+      within(canvas)
+        .getByTestId('turn-group-container-turn_2_plan')
+        .closest('[data-turn-faded]'),
+    ).toBeNull();
+
+    expect(
+      within(canvas)
+        .getByTestId('node-card-node-start')
+        .closest('[data-turn-faded]')
+        ?.getAttribute('data-turn-faded'),
+    ).toBe('true');
+    expect(
+      within(canvas)
+        .getByTestId('node-card-node-end')
+        .closest('[data-turn-faded]')
+        ?.getAttribute('data-turn-faded'),
+    ).toBe('true');
+    expect(
+      within(canvas)
+        .getByTestId('node-card-agent-architect')
+        .closest('[data-turn-faded]')
+        ?.getAttribute('data-turn-faded'),
+    ).toBe('true');
+    expect(
+      within(canvas)
+        .getByTestId('node-card-agent-pm')
+        .closest('[data-turn-faded]'),
+    ).toBeNull();
+
+    // Verify non-focused connectors are faded in topology output
+    const currentGraph = {
+      id: useFlowGraphStore.getState().flowId,
+      name: useFlowGraphStore.getState().name,
+      description: useFlowGraphStore.getState().description,
+      nodes: [...useFlowGraphStore.getState().nodes],
+      edges: [...useFlowGraphStore.getState().edges],
+      ...(useFlowGraphStore.getState().flowUiMeta !== null
+        ? { ui_meta: useFlowGraphStore.getState().flowUiMeta! }
+        : {}),
+    };
+    const turnContainers = turnRoundFlowEngine.computeTurnGroupContainers(currentGraph);
+    const loopGroups = detectLoopExecutionGroups(currentGraph.nodes, currentGraph.edges);
+    const loopParentMap = getLoopParentMap(loopGroups);
+    const focusedTopology = buildFlowCanvasTopology({
+      graph: currentGraph,
+      turnContainers,
+      endTerminationTurnId: deriveEndTerminationTurnId(currentGraph),
+      loopGroups,
+      loopGroupByControllerId: new Map(loopGroups.map((g) => [g.loopNodeId, g])),
+      loopParentMap,
+      internalLoopEdgeIds: new Set(),
+      availableAgents: starterAgents,
+      liveTurnPositions: new Map(),
+      selectedNodeId: null,
+      selectedEdgeId: null,
+      highlightedAgentId: null,
+      activeTurnFilter: 'turn_2_plan',
+      activeRound: null,
+      roundTurnSet: new Set(),
+      hideTalkLines: false,
+      heatMode: 'none',
+      registry: createDefaultPluginRegistry(),
+    });
+    expect(
+      focusedTopology.rfEdges.some(
+        (edge) =>
+          edge.className?.includes('opacity-25') === true &&
+          edge.style?.opacity === 0.25,
+      ),
+    ).toBe(true);
+
+    // Editable input focus guards Escape from clearing turn focus
+    const stepTitleInput = within(
+      screen.getByTestId('step-inspector-drawer'),
+    ).getByTestId('step-inspector-title-input');
+    stepTitleInput.focus();
+    fireEvent.keyDown(stepTitleInput, { key: 'Escape' });
+    expect(canvas.getAttribute('data-focused-turn-id')).toBe('turn_2_plan');
+
+    // Escape on window restores full opacity (100%)
+    stepTitleInput.blur();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(canvas.getAttribute('data-focused-turn-id')).toBe('');
+    expect(
+      within(canvas)
+        .getByTestId('node-card-node-start')
+        .closest('[data-turn-faded]'),
+    ).toBeNull();
+    expect(
+      within(canvas)
+        .getByTestId('turn-group-container-turn_1_spec')
+        .closest('.react-flow__node')?.className,
+    ).not.toContain('opacity-25');
+
+    // Clicking a turn box header focuses that turn, and clicking "All turns" restores 100%
+    fireEvent.click(within(canvas).getByTestId('turn-group-subtitle-turn_1_spec'));
+    expect(canvas.getAttribute('data-focused-turn-id')).toBe('turn_1_spec');
+    expect(
+      within(canvas)
+        .getByTestId('turn-group-container-turn_2_plan')
+        .closest('[data-turn-faded]')
+        ?.getAttribute('data-turn-faded'),
+    ).toBe('true');
+
+    fireEvent.click(screen.getByTestId('timeline-focus-all-turns'));
+    expect(canvas.getAttribute('data-focused-turn-id')).toBe('');
+    expect(
+      within(canvas)
+        .getByTestId('turn-group-container-turn_2_plan')
+        .closest('[data-turn-faded]'),
+    ).toBeNull();
+  });
+
+  it('13) FlowGraphListView syncs multi-turn turn_tasks, Router route_field & branch count, when/is_default/fan_out edge badges, and Disabled nodes', () => {
+    const starterAgents = createStarterAgents(1_765_000_000_000);
+    const base = findBuiltInFlowGraphTemplate('tpl_software_factory');
+    const turns = base.ui_meta?.turns ?? [];
+    const firstTurnId = turns[0]?.id ?? 'turn_1_spec';
+    const secondTurnId = turns[1]?.id ?? 'turn_2_plan';
+
+    const syncGraph: FlowGraph = {
+      ...base,
+      nodes: [
+        ...base.nodes.map((node) =>
+          node.id === 'agent-architect'
+            ? {
+                ...node,
+                ui_meta: {
+                  ...(node.ui_meta ?? {}),
+                  turn_id: firstTurnId,
+                  enabled: false,
+                  turn_tasks: [
+                    { turn_id: firstTurnId, task_prompt: 'Initial pass' },
+                    { turn_id: secondTurnId, task_prompt: 'Follow-up review', output_kind: 'Verdict' as const },
+                  ],
+                },
+              }
+            : node,
+        ),
+        {
+          id: 'router-verdict',
+          label: 'Verdict Router',
+          kind: {
+            Router: {
+              route_field: 'verdict',
+              routes: [
+                { id: 'r_approve', label: 'Approved', when: 'verdict == "approve"', is_default: false },
+                { id: 'r_fallback', label: 'Default', when: null, is_default: true },
+              ],
+            },
+          },
+          inputs: [{ id: 'in', label: 'In', data_type: 'Any', required: false, is_loop_feedback: false }],
+          outputs: [{ id: 'out', label: 'Out', data_type: 'Any', required: false, is_loop_feedback: false }],
+          position: { x: 600, y: 200 },
+          ui_meta: { turn_id: secondTurnId },
+        },
+      ],
+      edges: [
+        ...base.edges,
+        {
+          id: 'edge_cond_fanout',
+          source_node: 'router-verdict',
+          source_port: 'out',
+          target_node: 'agent-architect',
+          target_port: 'in',
+          kind: 'Forward',
+          interaction: 'OutputHandoff',
+          when: 'verdict == "approve"',
+          fan_out: true,
+        },
+        {
+          id: 'edge_default_branch',
+          source_node: 'router-verdict',
+          source_port: 'out',
+          target_node: 'agent-pm',
+          target_port: 'in',
+          kind: 'Forward',
+          interaction: 'OutputHandoff',
+          is_default: true,
+        },
+      ],
+    };
+
+    act(() => {
+      useFlowGraphStore.getState().loadFlow(syncGraph);
+    });
+
+    render(
+      <FlowGraphListView
+        rosterAgents={starterAgents}
+        activeTurnFilter={secondTurnId}
+        onChangeViewMode={vi.fn()}
+        onAddAgent={vi.fn()}
+      />,
+    );
+
+    const listView = screen.getByTestId('flow-graph-list-view');
+    const sharedNodeId = 'agent-architect';
+    expect(
+      within(listView).getByTestId(`flow-list-node-disabled-${sharedNodeId}`).textContent,
+    ).toBe('Disabled');
+    expect(
+      within(listView).getByTestId(`flow-list-node-turn-tasks-${sharedNodeId}`).textContent,
+    ).toContain('Verdict');
+    expect(
+      within(listView).getByTestId(`flow-list-node-row-${sharedNodeId}`).className,
+    ).toContain('bg-primary/6');
+
+    expect(
+      within(listView).getByTestId('flow-list-router-meta-router-verdict').textContent,
+    ).toContain('verdict · 2 branches');
+
+    expect(
+      within(listView).getByTestId('flow-list-edge-when-edge_cond_fanout').textContent,
+    ).toContain('when: verdict == "approve"');
+    expect(
+      within(listView).getByTestId('flow-list-edge-fanout-edge_cond_fanout').textContent,
+    ).toBe('fan_out');
+    expect(
+      within(listView).getByTestId('flow-list-edge-default-edge_default_branch').textContent,
+    ).toBe('default');
+  });
+
+  it('14) FlowCanvas mode="live" disables canvas mutations while preserving selection and turn focus', () => {
+    const starterAgents = createStarterAgents(1_765_000_000_000);
+    const tpl = findBuiltInFlowGraphTemplate('tpl_software_factory');
+    act(() => {
+      useFlowGraphStore.getState().loadFlow(tpl);
+    });
+    const initialNodeCount = useFlowGraphStore.getState().nodes.length;
+    const initialEdgeCount = useFlowGraphStore.getState().edges.length;
+
+    render(
+      <div style={{ width: 1200, height: 800 }}>
+        <FlowCanvas
+          registry={createDefaultPluginRegistry()}
+          edgeMode="Forward"
+          mode="live"
+          paletteAgents={starterAgents}
+        />
+      </div>,
+    );
+
+    const canvas = screen.getByTestId('flow-canvas');
+    expect(canvas.getAttribute('data-canvas-mode')).toBe('live');
+
+    // Mutating HUD controls are hidden in live mode
+    expect(screen.queryByTestId('flow-canvas-quick-add-trigger')).toBeNull();
+    expect(screen.queryByTestId('flow-canvas-undo')).toBeNull();
+    expect(screen.queryByTestId('flow-canvas-auto-layout')).toBeNull();
+
+    // Selecting a node still works in live mode, while Delete and '/' quick-add are blocked
+    fireEvent.click(screen.getByTestId('node-card-agent-architect'));
+    expect(useFlowGraphStore.getState().selectedNodeId).toBe('agent-architect');
+
+    fireEvent.keyDown(window, { key: 'Delete' });
+    fireEvent.keyDown(window, { key: '/' });
+    expect(screen.queryByTestId('flow-canvas-quick-add-popover')).toBeNull();
+    expect(useFlowGraphStore.getState().nodes).toHaveLength(initialNodeCount);
+    expect(useFlowGraphStore.getState().edges).toHaveLength(initialEdgeCount);
+
+    // Escape still clears selection/focus in live mode
+    fireEvent.click(within(canvas).getByTestId('turn-group-subtitle-turn_1_spec'));
+    expect(canvas.getAttribute('data-focused-turn-id')).toBe('turn_1_spec');
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(canvas.getAttribute('data-focused-turn-id')).toBe('');
   });
 });

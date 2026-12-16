@@ -6,7 +6,7 @@
 )]
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
 };
 
@@ -17,11 +17,15 @@ use axum::{
     routing::{delete, get, post},
 };
 use flow_contracts::{
-    FieldValidationError, FlowConfigFile, FlowConfigFileDocument, FlowEngineBackend, FlowGraph,
-    FlowGraphUiMeta, FlowId, FlowNode, FlowRoundDef, FlowTurnDef, NodeId, NodeKind, NodePosition,
-    StepId, ValidationError, default_ports_for_kind, generate_prefixed_ulid,
+    AgentId, AgentProfile, FieldValidationError, FlowConfigFile, FlowConfigFileDocument,
+    FlowEngineBackend, FlowGraph, FlowGraphUiMeta, FlowId, FlowNode, FlowRoundDef, FlowTurnDef,
+    FlowValue, HarnessDescriptor, HarnessId, NodeId, NodeKind, NodePosition, ProjectSettingsFile,
+    StepId, ValidateFlowResponse, ValidationError, WorkspacePaths, default_ports_for_kind,
+    generate_prefixed_ulid,
 };
-use flow_engine::{TurnRoundFlowEngine, validate_authored_flow};
+use flow_engine::{
+    TurnRoundFlowEngine, ValidationContext, validate_authored_flow, validate_flow_diagnostics,
+};
 
 use crate::{
     agent_configs::preconfigured_flow_template_configs_from,
@@ -34,7 +38,7 @@ use crate::{
     },
     error::{DaemonError, Spec002ApiError},
     routes::AppState,
-    workspace_stores::WorkspaceLookup,
+    workspace_stores::{WorkspaceLookup, is_blank_or_relative_path},
 };
 
 pub const FLOWS_SUBDIR: &str = "flows";
@@ -118,6 +122,116 @@ pub(crate) fn validate_flow_for_write(graph: &FlowGraph) -> Result<(), DaemonErr
     ensure_no_secret(graph)?;
     ensure_flow_graph_cli_ids(graph)?;
     validate_authored_flow(graph).map_err(DaemonError::Validation)
+}
+
+/// Reads `<workspace>/.prometheon/settings.json` strictly read-only and returns node IDs
+/// disabled for `flow_id`. Missing or unreadable settings files yield an empty set.
+pub(crate) async fn read_disabled_nodes_for_flow(
+    settings_path: &Path,
+    flow_id: &FlowId,
+) -> BTreeSet<NodeId> {
+    let settings: ProjectSettingsFile = tokio::fs::read_to_string(settings_path)
+        .await
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+    settings
+        .disabled_nodes
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|entry| &entry.flow_id == flow_id)
+        .map(|entry| entry.node_id)
+        .collect()
+}
+
+/// Runs [`validate_flow_diagnostics`] against daemon state strictly read-only (using cached
+/// harness detections, stored agents, and optional workspace project agents / disabled-node
+/// overrides without spawning CLI probes or mutating disk/DB).
+pub(crate) async fn validate_flow_graph_with_state(
+    state: &AppState,
+    graph: &FlowGraph,
+) -> Result<ValidateFlowResponse, DaemonError> {
+    let mut agents: BTreeMap<AgentId, AgentProfile> = state
+        .db
+        .list_agents()
+        .await
+        .map_err(|err| DaemonError::Database(err.to_string()))?
+        .into_iter()
+        .map(|profile| (profile.id.clone(), profile))
+        .collect();
+
+    let ws_roots: Vec<PathBuf> = graph
+        .nodes
+        .iter()
+        .filter_map(|node| {
+            let NodeKind::Input {
+                value: FlowValue::Workspace(snap),
+            } = &node.kind
+            else {
+                return None;
+            };
+            (!is_blank_or_relative_path(&snap.repo_root)).then(|| snap.repo_root.clone())
+        })
+        .collect();
+
+    let mut disabled_nodes = BTreeSet::new();
+    if !ws_roots.is_empty() {
+        let entries = state
+            .db
+            .list_workspaces()
+            .await
+            .map_err(|err| DaemonError::Database(err.to_string()))?;
+        for raw_root in ws_roots {
+            let canonical_root = tokio::fs::canonicalize(&raw_root)
+                .await
+                .unwrap_or_else(|_| raw_root.clone());
+            for entry in &entries {
+                let entry_canonical = tokio::fs::canonicalize(&entry.root_path)
+                    .await
+                    .unwrap_or_else(|_| entry.root_path.clone());
+                if entry.root_path == raw_root || entry_canonical == canonical_root {
+                    if let WorkspaceLookup::Open(store) =
+                        state.workspaces.lookup(&entry.root_path).await?
+                    {
+                        for profile in store
+                            .db()
+                            .list_project_agents(&entry.id)
+                            .await
+                            .map_err(|err| DaemonError::Database(err.to_string()))?
+                        {
+                            agents.insert(profile.id.clone(), profile);
+                        }
+                    }
+                    break;
+                }
+            }
+            let settings_path = WorkspacePaths::of(&canonical_root).settings_file;
+            disabled_nodes.extend(read_disabled_nodes_for_flow(&settings_path, &graph.id).await);
+        }
+    }
+
+    let harnesses: BTreeMap<HarnessId, HarnessDescriptor> = state
+        .harness_registry
+        .descriptors()
+        .into_iter()
+        .map(|desc| (desc.harness_id.clone(), desc))
+        .collect();
+    let installed_harnesses: BTreeSet<HarnessId> = state
+        .detection_cache
+        .get()
+        .await
+        .into_iter()
+        .filter(|det| det.installed)
+        .map(|det| det.harness_id)
+        .collect();
+
+    let ctx = ValidationContext {
+        agents: &agents,
+        harnesses: &harnesses,
+        installed_harnesses: &installed_harnesses,
+        disabled_nodes: &disabled_nodes,
+    };
+    Ok(validate_flow_diagnostics(graph, &ctx))
 }
 
 fn build_flow_config(graph: &FlowGraph) -> Result<(FlowConfigFile, String), DaemonError> {
