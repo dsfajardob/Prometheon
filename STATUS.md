@@ -29,5 +29,5 @@ Updated 2026-12-15 22:10 (clock time; two earlier notes of this evening carried 
 - `[size-ok]` for WORKER-03, allowed after the fact: four screens in one row. The sub-agent had marked its own commit; `gate.sh` now accepts the mark only when the task row carries it.
 
 ## For the user (nothing here blocks the next step)
-- My decisions you can overturn: the flash-tier stand-in; the EPC-001 storage rulings (library content per workspace, picture beside the definition, trials in a chosen workspace, definition history as files).
+- Mine to overturn: the flash-tier stand-in (`gemini-4-neon:low`); the EPC-001 storage and design rulings (plan §5.1, row EPC-001).
 - E00 awaits your merge to `main`. Nothing has been pushed.
