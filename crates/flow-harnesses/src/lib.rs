@@ -13,6 +13,8 @@ pub mod coalescer;
 #[forbid(unsafe_code)]
 pub mod command_runner;
 #[forbid(unsafe_code)]
+pub mod custom_program_runner;
+#[forbid(unsafe_code)]
 pub mod parser;
 pub mod platform;
 pub mod provider_detect;
@@ -28,6 +30,12 @@ pub use classes::{
 pub use command_runner::{
     DEFAULT_COMMAND_TIMEOUT, MAX_COMMAND_STREAM_BYTES, RunHarnessCommandError,
     build_command_report, run_harness_command,
+};
+pub use custom_program_runner::{
+    CustomInvocationKind, CustomProgramError, CustomProgramPaths, CustomProgramPrepareReport,
+    CustomProgramRawOutcome, CustomProgramRequest, CustomProgramRunner, CustomProgramStdinPayload,
+    DEFAULT_PREPARE_TIMEOUT, FACTORY_AGENT_PY, MAX_CUSTOM_PROGRAM_STREAM_BYTES,
+    has_pep723_script_metadata, prepare_custom_program,
 };
 pub use registry::{
     DefaultHarnessRegistry, find_harness_by_binary, harness_commands_to_specs, known_harness_ids,
