@@ -2,34 +2,41 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { KeyboardEvent, ReactElement } from 'react';
 import type {
   AgentId, AgentProfile, BrowseDirectoryResponse, BuilderChat, BuilderChatId,
-  BuilderDraft, BuilderMessage, CheckDirectoryResponse, EdgeInteraction, EdgeKind,
-  FlowSummary, PluginRegistry, ProjectId,
+  BuilderDraft, BuilderMessage, BuilderSaveRequest, BuilderSaveResponse,
+  CheckDirectoryResponse, EdgeInteraction, EdgeKind, FlowSummary, PluginRegistry, ProjectId,
 } from '@prometheon/contracts';
 import {
-  createBuilderApiClient, turnRoundFlowEngine, useAgentRosterStore,
-  useBuilderStore, useFlowGraphStore,
+  createBuilderApiClient, createVersionsApiClient, turnRoundFlowEngine,
+  useAgentRosterStore, useBuilderStore, useFlowGraphStore,
 } from '@prometheon/domain';
-import type { BuilderApiClient } from '@prometheon/domain';
+import type { BuilderApiClient, VersionsApiClient } from '@prometheon/domain';
 import {
-  ActionMenu, Badge, Button, DropdownMenuItem, ErrorBanner, TokenChip, cn,
+  ActionMenu, Badge, Button, DropdownMenuItem, ErrorBanner, TokenChip, cn, toast,
 } from '@prometheon/ui';
 import { Plus, RotateCcw, Send } from 'lucide-react';
 import { DedicatedFlowGraphView } from '../flows/DedicatedFlowGraphView';
 import { resolveApiBaseUrl } from '../origin';
+import { UndoBanner } from '../versions/UndoBanner';
 import { BuilderDraftPreview } from './BuilderDraftPreview';
+import { BuilderSaveDialog } from './BuilderSaveDialog';
 
 export interface BuilderPageProps {
   readonly registry: PluginRegistry;
   readonly apiBaseUrl?: string | undefined;
   readonly builderClient?: BuilderApiClient | undefined;
+  readonly versionsClient?: VersionsApiClient | undefined;
   readonly projectId?: ProjectId | undefined;
   readonly savedFlows?: readonly FlowSummary[] | undefined;
+  readonly hideChatSidebar?: boolean | undefined;
+  readonly skipInitialLoad?: boolean | undefined;
   readonly onOpenInEditor?: ((draft: BuilderDraft) => void) | undefined;
   readonly onOpenSaveDialog?: (() => void) | undefined;
+  readonly onSaved?: ((response: BuilderSaveResponse) => void) | undefined;
   readonly onBrowseDirectory?: ((path?: string, includeHidden?: boolean) => Promise<BrowseDirectoryResponse>) | undefined;
   readonly onCheckDirectory?: ((path: string) => Promise<CheckDirectoryResponse>) | undefined;
   readonly onCreateDirectory?: ((parentPath: string, name: string) => Promise<BrowseDirectoryResponse>) | undefined;
 }
+const isSaveItIntent = (text: string): boolean => /^save\s+it[.!]?$/i.test(text.trim());
 const TIME_FORMATTER = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 const formatTimestamp = (utcMs: number): string => (!Number.isFinite(utcMs) || utcMs <= 0 ? '—' : TIME_FORMATTER.format(new Date(utcMs)));
 const defaultBrowseDirectory = (): Promise<BrowseDirectoryResponse> => Promise.resolve({ current_path: '/', parent_path: null, is_writable_on_disk: false, shortcuts: [], entries: [] });
@@ -89,9 +96,14 @@ function BuilderMessageCard(props: {
 }
 
 export function BuilderPage(props: BuilderPageProps): ReactElement {
-  const { registry, apiBaseUrl, builderClient, projectId, savedFlows = [], onOpenInEditor, onOpenSaveDialog, onBrowseDirectory, onCheckDirectory, onCreateDirectory } = props;
+  const {
+    registry, apiBaseUrl, builderClient, versionsClient, projectId, savedFlows = [],
+    hideChatSidebar = false, skipInitialLoad = false, onOpenInEditor, onOpenSaveDialog, onSaved,
+    onBrowseDirectory, onCheckDirectory, onCreateDirectory,
+  } = props;
   const resolvedBaseUrl = useMemo<string>(() => apiBaseUrl ?? resolveApiBaseUrl(), [apiBaseUrl]);
   const client = useMemo<BuilderApiClient>(() => builderClient ?? createBuilderApiClient(resolvedBaseUrl), [builderClient, resolvedBaseUrl]);
+  const resolvedVersionsClient = useMemo<VersionsApiClient>(() => versionsClient ?? createVersionsApiClient(resolvedBaseUrl), [resolvedBaseUrl, versionsClient]);
 
   const chats = useBuilderStore((s) => s.chats);
   const activeChatId = useBuilderStore((s) => s.activeChatId);
@@ -118,14 +130,23 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
   const [editorEdgeInteraction, setEditorEdgeInteraction] = useState<EdgeInteraction>('OutputHandoff');
   const [editorTurnFilter, setEditorTurnFilter] = useState<string | null>(null);
   const [editorHideTalkLines, setEditorHideTalkLines] = useState<boolean>(false);
+  const [isSaveDialogOpen, setIsSaveDialogOpen] = useState<boolean>(false);
+  const [isSavingDraft, setIsSavingDraft] = useState<boolean>(false);
+  const [saveDialogError, setSaveDialogError] = useState<string | null>(null);
+  const [undoSaveState, setUndoSaveState] = useState<{
+    readonly message: string;
+    readonly items: readonly { readonly kind: 'agent' | 'flow'; readonly id: string; readonly prevRevision: number }[];
+  } | null>(null);
+  const [undoBusy, setUndoBusy] = useState<boolean>(false);
 
   const activeChat: BuilderChat | null = useMemo(() => chats.find((c) => c.id === activeChatId) ?? null, [chats, activeChatId]);
   const effectiveOrchestratorId = selectedOrchestratorId.length > 0 ? selectedOrchestratorId : (activeChat?.orchestrator_agent_id ?? rosterAgents[0]?.id ?? '');
   const primaryFlow = activeDraft?.current.flows?.[0] ?? null;
 
   useEffect(() => {
+    if (skipInitialLoad) return;
     void useBuilderStore.getState().loadChats(client, projectId, includeArchived);
-  }, [client, projectId, includeArchived]);
+  }, [client, projectId, includeArchived, skipInitialLoad]);
 
   useEffect(() => {
     if (activeChatId === null) return undefined;
@@ -142,12 +163,20 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
     });
   }, [client, effectiveOrchestratorId, projectId]);
 
+  const openSaveDialogForDraft = useCallback((draftId: string): void => {
+    if (onOpenSaveDialog !== undefined) { onOpenSaveDialog(); return; }
+    setSaveDialogError(null);
+    setIsSaveDialogOpen(true);
+    void useBuilderStore.getState().loadSavePreview(client, draftId, projectId);
+  }, [client, onOpenSaveDialog, projectId]);
+
   const handleSend = useCallback(async (): Promise<void> => {
     const trimmed = composerText.trim();
     if (trimmed.length === 0 || isStreaming) return;
+    const saveIntent = isSaveItIntent(trimmed);
     const store = useBuilderStore.getState();
     let targetChatId = store.activeChatId;
-    if (targetChatId === null) {
+    if (targetChatId === null && !(saveIntent && store.activeDraft !== null)) {
       const created = await store.startChat(client, {
         title: trimmed.slice(0, 48),
         ...(projectId !== undefined ? { project_id: projectId } : {}),
@@ -157,11 +186,17 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
       targetChatId = created.id;
     }
     setComposerText('');
-    await store.sendChatMessage(client, targetChatId, trimmed, {
-      ...(projectId !== undefined ? { projectId } : {}),
-      ...(effectiveOrchestratorId.length > 0 ? { orchestratorAgentId: effectiveOrchestratorId } : {}),
-    });
-  }, [client, composerText, effectiveOrchestratorId, isStreaming, projectId]);
+    if (targetChatId !== null) {
+      await store.sendChatMessage(client, targetChatId, trimmed, {
+        ...(projectId !== undefined ? { projectId } : {}),
+        ...(effectiveOrchestratorId.length > 0 ? { orchestratorAgentId: effectiveOrchestratorId } : {}),
+      });
+    }
+    if (saveIntent) {
+      const latestDraft = useBuilderStore.getState().activeDraft;
+      if (latestDraft !== null) openSaveDialogForDraft(latestDraft.id);
+    }
+  }, [client, composerText, effectiveOrchestratorId, isStreaming, openSaveDialogForDraft, projectId]);
 
   const commitRename = useCallback(async (chatId: BuilderChatId): Promise<void> => {
     const trimmed = renameDraftTitle.trim();
@@ -178,9 +213,54 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
 
   const handleReviewSave = useCallback((): void => {
     if (activeDraft === null) return;
-    if (onOpenSaveDialog !== undefined) { onOpenSaveDialog(); return; }
-    void useBuilderStore.getState().loadSavePreview(client, activeDraft.id, projectId);
-  }, [activeDraft, client, onOpenSaveDialog, projectId]);
+    openSaveDialogForDraft(activeDraft.id);
+  }, [activeDraft, openSaveDialogForDraft]);
+
+  const runUndoSavedEntities = useCallback(async (items: readonly { readonly kind: 'agent' | 'flow'; readonly id: string; readonly prevRevision: number }[]): Promise<void> => {
+    setUndoBusy(true);
+    try {
+      for (const item of items) {
+        await resolvedVersionsClient.restoreVersion(item.kind, item.id, item.prevRevision);
+      }
+      setUndoSaveState(null);
+    } catch (err: unknown) {
+      useBuilderStore.setState({ error: err instanceof Error ? err.message : 'Unable to undo Builder save.' });
+    } finally {
+      setUndoBusy(false);
+    }
+  }, [resolvedVersionsClient]);
+
+  const handleConfirmSave = useCallback(async (request: BuilderSaveRequest): Promise<void> => {
+    if (activeDraft === null || isSavingDraft) return;
+    const snapshotBefore = activeDraft.current;
+    setIsSavingDraft(true);
+    setSaveDialogError(null);
+    try {
+      const response = await useBuilderStore.getState().commitDraftSave(client, activeDraft.id, request, projectId);
+      if (response === null) {
+        setSaveDialogError(useBuilderStore.getState().error ?? 'Failed to save Builder draft.');
+        return;
+      }
+      setIsSaveDialogOpen(false);
+      const savedCount = response.saved_agent_ids.length + response.saved_flow_ids.length;
+      const summaryMessage = `Saved ${String(savedCount)} Builder ${savedCount === 1 ? 'item' : 'items'}.`;
+      const restorableItems = [
+        ...(snapshotBefore.agents ?? [])
+          .filter((a) => !a.is_new && a.base_revision != null && response.saved_agent_ids.includes(a.agent_id))
+          .map((a) => ({ kind: 'agent' as const, id: a.agent_id, prevRevision: a.base_revision ?? 1 })),
+        ...(snapshotBefore.flows ?? [])
+          .filter((f) => !f.is_new && f.base_revision != null && response.saved_flow_ids.includes(f.flow_id))
+          .map((f) => ({ kind: 'flow' as const, id: f.flow_id, prevRevision: f.base_revision ?? 1 })),
+      ];
+      setUndoSaveState({ message: summaryMessage, items: restorableItems });
+      toast.success(summaryMessage, {
+        action: { label: 'Undo', onClick: (): void => { void runUndoSavedEntities(restorableItems); } },
+      });
+      onSaved?.(response);
+    } finally {
+      setIsSavingDraft(false);
+    }
+  }, [activeDraft, client, isSavingDraft, onSaved, projectId, runUndoSavedEntities]);
 
   if (isEditingInGraph && activeDraft !== null) {
     const selectedNode = selectedNodeId !== null ? (flowNodes.find((n) => n.id === selectedNodeId) ?? null) : null;
@@ -207,8 +287,9 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
   }
 
   return (
-    <div data-testid="builder-page" className="flex h-full min-h-0 flex-1 overflow-hidden bg-canvas text-foreground">
-      <aside aria-label="Builder chats" className="flex w-72 shrink-0 flex-col border-r border-border bg-card text-card-foreground">
+    <div data-testid="builder-page" className="relative flex h-full min-h-0 flex-1 overflow-hidden bg-canvas text-foreground">
+      {!hideChatSidebar ? (
+        <aside aria-label="Builder chats" className="flex w-72 shrink-0 flex-col border-r border-border bg-card text-card-foreground">
         <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2.5">
           <h2 className="text-sm font-semibold tracking-tight text-foreground">Builder</h2>
           <Button variant="primary" size="sm" testId="builder-new-chat-btn" onClick={(): void => { void handleStartNewChat(); }}>
@@ -278,6 +359,7 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
           )}
         </div>
       </aside>
+      ) : null}
 
       <section aria-label="Builder conversation" className="flex min-w-0 flex-1 flex-col bg-background">
         <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2.5">
@@ -382,6 +464,31 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
           </Button>
         </div>
       </aside>
+
+      <BuilderSaveDialog
+        open={isSaveDialogOpen}
+        draft={activeDraft}
+        savePreview={savePreview}
+        loadingPreview={loading && savePreview === null}
+        saving={isSavingDraft}
+        error={saveDialogError}
+        existingAgents={rosterAgents}
+        existingFlows={savedFlows}
+        onConfirmSave={handleConfirmSave}
+        onClose={(): void => { setIsSaveDialogOpen(false); setSaveDialogError(null); }}
+      />
+
+      {undoSaveState !== null ? (
+        <div className="pointer-events-none fixed right-4 bottom-4 z-50">
+          <UndoBanner
+            testId="builder-save-undo-banner"
+            message={undoSaveState.message}
+            busy={undoBusy}
+            onUndo={(): Promise<void> => runUndoSavedEntities(undoSaveState.items)}
+            onDismiss={(): void => { setUndoSaveState(null); }}
+          />
+        </div>
+      ) : null}
     </div>
   );
 }

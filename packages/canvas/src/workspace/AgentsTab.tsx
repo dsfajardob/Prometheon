@@ -30,20 +30,37 @@ import {
   useNavigationStore,
   versionedAgentAvatarUrl,
 } from '@prometheon/domain';
-import { createAgentCardsApiClient, createCustomAgentsApiClient, createSpec002ApiClient, createSpec003ApiClient, createTrialsApiClient, createVersionsApiClient, useAgentCardsStore, useProjectStore, type AgentCardsApiClient, type CustomAgentsApiClient, type LibraryApiClient, type Spec002ApiClient, type Spec003ApiClient, type TrialsApiClient, type UpdateAgentRequestOptions, type VersionsApiClient } from '@prometheon/domain';
-import type {
-  HarnessConfigApiClient,
-  WorkerApiClient,
+import {
+  createAgentCardsApiClient,
+  createCustomAgentsApiClient,
+  createSpec002ApiClient,
+  createSpec003ApiClient,
+  createTrialsApiClient,
+  createVersionsApiClient,
+  useAgentCardsStore,
+  useProjectStore,
+  type AgentCardsApiClient,
+  type BuilderApiClient,
+  type CustomAgentsApiClient,
+  type HarnessConfigApiClient,
+  type LibraryApiClient,
+  type Spec002ApiClient,
+  type Spec003ApiClient,
+  type TrialsApiClient,
+  type UpdateAgentRequestOptions,
+  type VersionsApiClient,
+  type WorkerApiClient,
 } from '@prometheon/domain';
 import { TrialRunPanel } from '@prometheon/inspectors';
+import { BuilderModalSheet } from '../builder';
 import { resolveApiBaseUrl } from '../origin';
+import { createDefaultPluginRegistry } from '../registry';
 import { getOfflineBundledAgents } from '../offlineDefinitions';
 import {
   AgentCard,
   CustomAgentActionsProvider,
   InsideAgentEditor,
   TestAgentDialog,
-  createDefaultAgentUiMetadata,
   getAgentCategoryMeta,
 } from '@prometheon/nodes';
 import type { AgentNamedItem } from '@prometheon/nodes';
@@ -127,6 +144,7 @@ export interface AgentsTabProps {
   readonly libraryClient?: LibraryApiClient | undefined;
   readonly agentCardsClient?: AgentCardsApiClient | undefined;
   readonly customAgentsClient?: CustomAgentsApiClient | undefined;
+  readonly builderClient?: BuilderApiClient | undefined;
   readonly onAgentRestored?:
     | ((agentId: AgentId, detail: EntityVersionDetail) => void | Promise<void>)
     | undefined;
@@ -405,79 +423,6 @@ function triggerJsonFileDownload(fileName: string, jsonContent: string): void {
   }
 }
 
-function buildDraftAgentFromDescription(
-  description: string,
-  harnesses: readonly HarnessOverview[],
-  projectId: ProjectId | null,
-  templateAgent?: AgentProfile,
-): AgentProfile {
-  const trimmed = description.trim();
-  const templateCli =
-    templateAgent !== undefined &&
-    templateAgent.runtime.runtime_kind === 'cli_harness'
-      ? templateAgent.runtime
-      : null;
-
-  const providerId = resolveProviderFromDescription(trimmed, harnesses);
-  const matchedHarness = harnesses.find(
-    (entry) => entry.descriptor.harness_id === providerId,
-  );
-  const defaultModel =
-    matchedHarness?.descriptor.default_model ??
-    matchedHarness?.descriptor.models[0]?.id ??
-    '';
-
-  const now = Date.now();
-  const baseUi = createDefaultAgentUiMetadata();
-
-  return {
-    id: '__draft__',
-    project_id: projectId,
-    name:
-      templateAgent !== undefined
-        ? templateAgent.name
-        : trimmed.length > 0 && trimmed.length <= 40
-          ? trimmed
-          : 'Custom Agent',
-    role:
-      templateAgent !== undefined
-        ? templateAgent.role
-        : trimmed.length > 0
-          ? trimmed
-          : 'Custom Agent',
-    avatar_cas_hash: null,
-    runtime: {
-      runtime_kind: 'cli_harness',
-      provider: providerId,
-      model: defaultModel,
-      effort: null,
-      system_prompt: templateCli?.system_prompt ?? '',
-      main_prompt: templateCli?.main_prompt ?? '',
-      tools: {
-        read: templateCli?.tools.read ?? true,
-        edit: templateCli?.tools.edit ?? true,
-        shell: templateCli?.tools.shell ?? false,
-        web: templateCli?.tools.web ?? false,
-        library_item_ids: [],
-      },
-    },
-    output_contract: templateAgent?.output_contract ?? { kind: 'any' },
-    budgets: {
-      timeout_secs: templateAgent?.budgets.timeout_secs ?? 1800,
-      max_turns: templateAgent?.budgets.max_turns ?? 50,
-      max_consults: templateAgent?.budgets.max_consults ?? 10,
-    },
-    ui_meta: {
-      ...baseUi,
-      category: templateAgent?.ui_meta?.category ?? 'None',
-      icon_glyph: templateAgent?.ui_meta?.icon_glyph ?? '*',
-      icon_color: templateAgent?.ui_meta?.icon_color ?? 'rose',
-    },
-    created_at_utc_ms: now,
-    updated_at_utc_ms: now,
-  };
-}
-
 export function AgentsTab(props: AgentsTabProps): ReactElement {
   const {
     projectId,
@@ -497,7 +442,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     onLoadStarterAgents,
     onOpenHarness,
     harnessClient,
-    workerClient, projectRootPath, trialsClient, spec002Client, spec003Client, versionsClient, libraryClient, agentCardsClient, customAgentsClient, onAgentRestored, registry,
+    workerClient, projectRootPath, trialsClient, spec002Client, spec003Client, versionsClient, libraryClient, agentCardsClient, customAgentsClient, builderClient, onAgentRestored, registry,
     hideLibraryPanel = false,
   } = props;
 
@@ -532,10 +477,11 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
   const [isRecentlyDeletedOpen, setIsRecentlyDeletedOpen] = useState<boolean>(false);
   const [pendingConflict, setPendingConflict] = useState<ConflictState<{ readonly req: UpdateAgentProfileRequest; readonly closeEditor: boolean }> | null>(null);
   const [undoState, setUndoState] = useState<UndoActionState | null>(null);
-  const [isChatModalOpen, setIsChatModalOpen] = useState<boolean>(false);
-  const [chatPrompt, setChatPrompt] = useState<string>('');
-  const [selectedChatTemplate, setSelectedChatTemplate] =
-    useState<AgentProfile | null>(null);
+  const [builderSheetState, setBuilderSheetState] = useState<{
+    readonly open: boolean;
+    readonly agentId?: AgentId | undefined;
+    readonly title?: string | undefined;
+  }>({ open: false });
   const [isImportModalOpen, setIsImportModalOpen] = useState<boolean>(false);
   const [importJsonText, setImportJsonText] = useState<string>('');
   const [importFileName, setImportFileName] = useState<string | null>(null);
@@ -691,21 +637,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     };
   }, [isImportModalOpen, isImporting]);
 
-  useEffect(() => {
-    if (!isChatModalOpen) {
-      return undefined;
-    }
-    const handleKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        setIsChatModalOpen(false);
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return (): void => {
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [isChatModalOpen]);
+  const resolvedRegistry = useMemo<PluginRegistry>(() => registry ?? createDefaultPluginRegistry(), [registry]);
 
   const effectiveAgents = useMemo<readonly AgentProfile[]>(() => {
     if (sessionImportedAgents.length === 0) {
@@ -737,14 +669,6 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     }
     return [...byId.values()];
   }, [effectiveAgents, harnessClient]);
-
-  const chatTemplateSuggestions = useMemo<readonly AgentProfile[]>(
-    () =>
-      templateAgents
-        .filter((agent) => agent.ui_meta?.category !== 'Cli')
-        .slice(0, 4),
-    [templateAgents],
-  );
 
   useEffect(() => {
     if (harnessesProp !== undefined || harnessClient === undefined) {
@@ -1572,23 +1496,6 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     }
   }
 
-  function handleChatCreateSubmit(event: FormEvent<HTMLFormElement>): void {
-    event.preventDefault();
-    if (chatPrompt.trim().length === 0) {
-      return;
-    }
-    const draft = buildDraftAgentFromDescription(
-      chatPrompt,
-      resolvedHarnesses,
-      isProjectContext ? projectId : null,
-      selectedChatTemplate ?? undefined,
-    );
-    setIsChatModalOpen(false);
-    setChatPrompt('');
-    setSelectedChatTemplate(null);
-    handleOpenCreateEditor(draft);
-  }
-
   function getScopeCount(scope: AgentScopeFilter): number {
     switch (scope) {
       case 'all':
@@ -1702,6 +1609,20 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     />
   );
 
+  const builderModalElement: ReactElement = (
+    <BuilderModalSheet
+      open={builderSheetState.open}
+      onClose={(): void => { setBuilderSheetState({ open: false }); }}
+      registry={resolvedRegistry}
+      apiBaseUrl={apiBaseUrl}
+      builderClient={builderClient}
+      versionsClient={resolvedVersionsClient}
+      projectId={isProjectContext ? projectId : undefined}
+      targetAgentId={builderSheetState.agentId}
+      entityTitle={builderSheetState.title}
+    />
+  );
+
   if (editorState !== null) {
     return (
       <section
@@ -1810,6 +1731,12 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
             onTestAgent={
               editorState.mode === 'edit' ? handleOpenTestAgent : undefined
             }
+            onOpenBuilder={(): void => {
+              setBuilderSheetState({
+                open: true,
+                ...(editorState.mode === 'edit' ? { agentId: editorState.agent.id, title: editorState.agent.name } : {}),
+              });
+            }}
             onOpenVersions={
               editorState.mode === 'edit'
                 ? (selected): void => {
@@ -1836,6 +1763,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
         {trialDrawerElement}
         {testAgentDialogElement}
         {recoveryOverlayElement}
+        {builderModalElement}
       </section>
     );
   }
@@ -1942,8 +1870,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
         size="sm"
         testId="new-agent-by-chat-button"
         onClick={(): void => {
-          setSelectedChatTemplate(null);
-          setIsChatModalOpen(true);
+          setBuilderSheetState({ open: true });
         }}
       >
         <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
@@ -2333,6 +2260,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
       {trialDrawerElement}
       {testAgentDialogElement}
       {recoveryOverlayElement}
+      {builderModalElement}
 
       {/* Import Declarative Agent JSON Modal */}
       {isImportModalOpen ? (
@@ -2473,103 +2401,6 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                   testId="agent-import-submit"
                 >
                   {isImporting ? 'Importing...' : 'Import Agent'}
-                </Button>
-              </div>
-            </form>
-          </div>
-        </div>
-      ) : null}
-
-      {/* New Agent by Chat Modal */}
-      {isChatModalOpen ? (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4 backdrop-blur-xs"
-          onClick={(event): void => {
-            if (event.target === event.currentTarget) {
-              setIsChatModalOpen(false);
-            }
-          }}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="New agent by chat"
-            data-testid="new-agent-by-chat-modal"
-            className="w-full max-w-lg rounded-xl border border-border bg-popover p-5 text-popover-foreground shadow-pop"
-          >
-            <div className="mb-2 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <h3 className="text-sm font-semibold text-popover-foreground">
-                  New agent by chat
-                </h3>
-              </div>
-              <button
-                type="button"
-                aria-label="Close new agent by chat"
-                onClick={(): void => {
-                  setIsChatModalOpen(false);
-                }}
-                className="rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-accent-foreground"
-              >
-                <X className="h-4 w-4" aria-hidden="true" />
-              </button>
-            </div>
-
-            <p className="mb-3 text-xs text-muted-foreground">
-              Describe the agent you want or pick a definition below as a
-              starting template.
-            </p>
-
-            <form onSubmit={handleChatCreateSubmit} className="space-y-3">
-              <textarea
-                data-testid="new-agent-chat-input"
-                aria-label="Describe the agent you want"
-                rows={3}
-                value={chatPrompt}
-                onChange={(event): void => {
-                  setChatPrompt(event.currentTarget.value);
-                  setSelectedChatTemplate(null);
-                }}
-                placeholder="Describe the agent you want to create..."
-                className="w-full rounded-md border border-input bg-field p-3 text-sm text-foreground placeholder:text-muted-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
-              />
-
-              <div className="flex flex-wrap gap-1.5">
-                {chatTemplateSuggestions.map((template) => (
-                  <button
-                    key={template.id}
-                    type="button"
-                    data-testid={`new-agent-chat-template-${template.id}`}
-                    onClick={(): void => {
-                      setSelectedChatTemplate(template);
-                      setChatPrompt(`${template.name} — ${template.role}`);
-                    }}
-                    className="cursor-pointer rounded-sm bg-secondary px-2 py-1 text-[11px] text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
-                  >
-                    {`${template.name} — ${template.role}`}
-                  </button>
-                ))}
-              </div>
-
-              <div className="flex items-center justify-end gap-2 pt-2">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={(): void => {
-                    setIsChatModalOpen(false);
-                  }}
-                >
-                  Cancel
-                </Button>
-                <Button
-                  type="submit"
-                  variant="primary"
-                  size="sm"
-                  disabled={chatPrompt.trim().length === 0}
-                  testId="new-agent-chat-submit"
-                >
-                  Continue to Editor
                 </Button>
               </div>
             </form>

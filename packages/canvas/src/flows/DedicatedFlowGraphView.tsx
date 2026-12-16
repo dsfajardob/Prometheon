@@ -47,7 +47,8 @@ import {
   FolderPickerModal,
   isEditableElementFocused,
 } from '@prometheon/ui';
-import { ArrowLeft, ChevronLeft, ChevronRight } from 'lucide-react';
+import { ArrowLeft, ChevronLeft, ChevronRight, Sparkles } from 'lucide-react';
+import { BuilderModalSheet } from '../builder';
 import { FlowCanvas } from '../FlowCanvas';
 import { LazyInspectorHost } from '../LazyInspectorHost';
 import { WorkbenchToolbar } from '../WorkbenchToolbar';
@@ -172,6 +173,7 @@ export function DedicatedFlowGraphView(
     builderDraftId ?? (isDraftMode ? activeBuilderDraft?.id : undefined);
 
   const [isConfigModalOpen, setIsConfigModalOpen] = useState<boolean>(false);
+  const [isBuilderSheetOpen, setIsBuilderSheetOpen] = useState<boolean>(false);
   const [isVersionHistoryOpen, setIsVersionHistoryOpen] =
     useState<boolean>(false);
   const [workspacePickerMode, setWorkspacePickerMode] = useState<
@@ -814,6 +816,19 @@ export function DedicatedFlowGraphView(
                 onSelectDiagnostic={handleSelectDiagnostic} onClose={(): void => { setIsValidationPanelOpen(false); }}
               />
             </div>
+          ) : !isDraftMode ? (
+            <div className="absolute top-3 right-3 z-20">
+              <Button
+                variant="secondary"
+                size="sm"
+                testId="flow-ask-builder-btn"
+                onClick={(): void => { setIsBuilderSheetOpen(true); }}
+                className="bg-popover/90 shadow-pop backdrop-blur-md"
+              >
+                <Sparkles className="size-3.5" aria-hidden="true" />
+                <span>Ask Builder</span>
+              </Button>
+            </div>
           ) : null}
         </div>
 
@@ -872,6 +887,22 @@ export function DedicatedFlowGraphView(
           onClose={(): void => {
             setIsConfigModalOpen(false);
           }}
+        />
+      ) : null}
+
+      {!isDraftMode ? (
+        <BuilderModalSheet
+          open={isBuilderSheetOpen}
+          onClose={(): void => { setIsBuilderSheetOpen(false); }}
+          registry={registry}
+          apiBaseUrl={apiBaseUrl}
+          builderClient={builderClient}
+          versionsClient={versionsClient}
+          projectId={builderProjectId}
+          targetFlowId={flowId}
+          entityTitle={flowName}
+          savedFlows={savedFlows}
+          onSaved={onRefreshSavedFlows}
         />
       ) : null}
 
