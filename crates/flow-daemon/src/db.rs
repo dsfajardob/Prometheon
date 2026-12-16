@@ -37,10 +37,11 @@ const MIGRATION_0008_SCOPED_OVERRIDES: &str =
 const MIGRATION_0009_BUILDER: &str = include_str!("../migrations/0009_builder.sql");
 const MIGRATION_EPC003_PROJECT_SETTINGS: &str =
     include_str!("../migrations/epc003_project_settings.sql");
+const MIGRATION_EPC003_FOLDER_LINKS: &str = include_str!("../migrations/epc003_folder_links.sql");
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 6;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 7;
 
 /// Returns the current wall-clock timestamp in Unix epoch milliseconds.
 #[must_use]
@@ -968,13 +969,37 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
         .await?;
     sqlx::raw_sql(MIGRATION_0009_BUILDER).execute(pool).await?;
 
-    let project_cols: HashSet<String> =
-        sqlx::query_scalar("SELECT name FROM pragma_table_info('workspace_project')")
-            .fetch_all(pool)
-            .await?
-            .into_iter()
-            .collect();
-    for stmt in MIGRATION_EPC003_PROJECT_SETTINGS
+    apply_additive_table_migration(pool, "workspace_project", MIGRATION_EPC003_PROJECT_SETTINGS)
+        .await?;
+    apply_additive_table_migration(
+        pool,
+        "project_linked_folders",
+        MIGRATION_EPC003_FOLDER_LINKS,
+    )
+    .await?;
+
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "PRAGMA user_version = {WORKSPACE_SCHEMA_VERSION}"
+    )))
+    .execute(pool)
+    .await?;
+
+    Ok(())
+}
+
+async fn apply_additive_table_migration(
+    pool: &SqlitePool,
+    table: &str,
+    migration_sql: &'static str,
+) -> Result<(), DaemonError> {
+    let cols: HashSet<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT name FROM pragma_table_info('{table}')"
+    )))
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .collect();
+    for stmt in migration_sql
         .split(';')
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -983,18 +1008,14 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
             .split("ADD COLUMN ")
             .nth(1)
             .and_then(|rest| rest.split_whitespace().next())
-            && !project_cols.contains(col_name)
         {
+            if !cols.contains(col_name) {
+                sqlx::query(stmt).execute(pool).await?;
+            }
+        } else {
             sqlx::query(stmt).execute(pool).await?;
         }
     }
-
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "PRAGMA user_version = {WORKSPACE_SCHEMA_VERSION}"
-    )))
-    .execute(pool)
-    .await?;
-
     Ok(())
 }
 

@@ -1,3 +1,4 @@
+import { isSafeRelativePath } from '@prometheon/contracts';
 import type {
   FolderAccessMode,
   LinkedFolder,
@@ -118,14 +119,46 @@ export function parseFolderAccessMode(raw: string): FolderAccessMode | null {
   }
 }
 
+export function getFolderLinkStatusMeta(folder: LinkedFolder): StatusDisplayMeta {
+  if (folder.link_status === 'NotFound') return { label: 'Not found', tone: 'danger' };
+  if (folder.link_status === 'NotWritable') return { label: 'Not writable', tone: 'danger' };
+  if (folder.link_status === 'NonGit') return { label: 'Non-Git', tone: 'neutral' };
+  if (folder.link_status === 'Ready') return { label: 'Ready', tone: 'success' };
+  if (!folder.is_writable_on_disk && folder.access === 'ReadWrite') return { label: 'Not writable', tone: 'danger' };
+  if (folder.is_git_repo === false || (folder.is_git_repo !== true && (folder.git_branch ?? '').trim().length === 0)) {
+    return { label: 'Non-Git', tone: 'neutral' };
+  }
+  return { label: 'Ready', tone: 'success' };
+}
+
+export function normalizeIgnoredCopyPath(raw: string): string {
+  return raw.trim().split(/[/\\]/).filter((seg) => seg.length > 0 && seg !== '.').join('/');
+}
+
+export function validateIgnoredCopyPath(raw: string): string | null {
+  const t = raw.trim();
+  if (t.length === 0) return 'Enter a relative path inside the folder.';
+  if (t.startsWith('/') || t.startsWith('\\') || /^[A-Za-z]:/.test(t)) return 'Absolute paths are not allowed; use a path relative to the folder.';
+  if (t.split(/[/\\]/).includes('..')) return 'Parent directory traversal ("..") is not allowed.';
+  if (!isSafeRelativePath(t)) return 'Enter a valid relative path inside the folder.';
+  const norm = normalizeIgnoredCopyPath(t);
+  if (norm.length === 0) return 'Enter a valid relative path inside the folder.';
+  if (norm.split('/').some((s) => s.toLowerCase() === '.git' || s.toLowerCase() === '.prometheon')) {
+    return 'Internal .git and .prometheon paths cannot be added.';
+  }
+  return null;
+}
+
 export function linkedFolderToInput(folder: LinkedFolder): LinkedFolderInput {
   return {
-    id: folder.id,
-    path: folder.path,
-    label: folder.label,
-    is_primary_output: folder.is_primary_output,
-    access: folder.access,
-    description: folder.description,
+    id: folder.id, path: folder.path, label: folder.label, is_primary_output: folder.is_primary_output, access: folder.access, description: folder.description,
+    ...(folder.default_target_branch !== undefined ? { default_target_branch: folder.default_target_branch } : {}),
+    ...(folder.check_command !== undefined ? { check_command: folder.check_command } : {}),
+    ...(folder.hooks_enabled !== undefined ? { hooks_enabled: folder.hooks_enabled } : {}),
+    ...(folder.allow_submodule_commits !== undefined ? { allow_submodule_commits: folder.allow_submodule_commits } : {}),
+    ...(folder.ignored_files_to_copy !== undefined ? { ignored_files_to_copy: folder.ignored_files_to_copy } : {}),
+    ...(folder.is_git_repo !== undefined ? { is_git_repo: folder.is_git_repo } : {}),
+    ...(folder.link_status !== undefined ? { link_status: folder.link_status } : {}),
   };
 }
 

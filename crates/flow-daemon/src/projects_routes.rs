@@ -22,16 +22,19 @@ use flow_contracts::{
     AgentId, AgentProfile, AgentRuntimeConfig, AgentUiMetadata, CopySpecToProjectRequest,
     CopySpecToProjectResponse, CreateAgentProfileRequest, CreateProjectRequest,
     CreateProjectSpecRequest, DEFAULT_CORE_INSTRUCTION, FieldValidationError, FlowConfigFile,
-    FlowTemplate, FlowTemplateId, FolderAccessMode, LinkedFolder, Project, ProjectFlowBinding,
-    ProjectFlowView, ProjectId, ProjectSettings, ProjectSettingsFile, ProjectSpecDetail,
-    ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion, RunProjectFlowRequest, SpecId,
-    StartRunResponse, UpdateAgentProfileRequest, UpdateFlowBindingRequest, UpdateProjectRequest,
-    UpdateProjectSpecRequest, generate_linked_folder_id, generate_spec_version_id, now_utc_ms,
+    FlowTemplate, FlowTemplateId, FolderAccessMode, FolderPreflightReport, LinkedFolder,
+    LinkedFolderInput, Project, ProjectFlowBinding, ProjectFlowView, ProjectId, ProjectSettings,
+    ProjectSettingsFile, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary,
+    ProjectSpecVersion, RunProjectFlowRequest, SpecId, StartRunResponse, UpdateAgentProfileRequest,
+    UpdateFlowBindingRequest, UpdateProjectRequest, UpdateProjectSpecRequest,
+    generate_linked_folder_id, generate_spec_version_id, now_utc_ms,
 };
 use flow_engine::{
-    evaluate_flow_binding, flow_template_from_config, validate_agent_profile_fields,
-    validate_asset_output_subdir, validate_project_settings,
+    evaluate_flow_binding, evaluate_folder_preflight, flow_template_from_config,
+    validate_agent_profile_fields, validate_asset_output_subdir, validate_ignored_files_to_copy,
+    validate_project_settings,
 };
+use flow_git_cas::{confirm_git_init, preview_git_init};
 use serde::Deserialize;
 
 use crate::{
@@ -46,8 +49,9 @@ use crate::{
     error::{DaemonError, Spec002ApiError},
     flow_configs::list_valid_flow_configs,
     folder_probe::{
-        atomic_write_spec_to_project, inspect_folder, inspect_folder_for_field,
-        inspect_folder_readonly_for_field, probe_existing_folder_status,
+        atomic_write_spec_to_project, derive_folder_link_status, detect_git_repo_readonly,
+        inspect_folder, inspect_folder_for_field, list_branches_readonly, probe_existing_folder,
+        probe_folder_preflight_facts_readonly,
     },
     projects_db::{WorkspaceListEntry, WorkspaceProjectRecord},
     routes::AppState,
@@ -69,6 +73,14 @@ struct ListAgentsQuery {
     project_id: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+struct CreateFolderRequest {
+    #[serde(flatten)]
+    input: LinkedFolderInput,
+    #[serde(default)]
+    init_git: Option<bool>,
+}
+
 /// Builds the sub-router containing all SPEC-002 REST endpoints (nested under `/api`).
 pub fn spec002_router() -> Router<AppState> {
     Router::new()
@@ -79,6 +91,17 @@ pub fn spec002_router() -> Router<AppState> {
                 .patch(update_project)
                 .delete(delete_project),
         )
+        .route(
+            "/projects/{id}/folders",
+            get(list_project_folders).post(create_project_folder),
+        )
+        .route(
+            "/projects/{id}/folders/{folder_id}",
+            put(update_project_folder).delete(delete_project_folder),
+        )
+        .route("/folders/{id}", put(update_folder).delete(delete_folder))
+        .route("/folders/{id}/branches", get(list_folder_branches))
+        .route("/folders/{id}/preflight", get(get_folder_preflight))
         .route(
             "/projects/{id}/specs",
             get(list_project_specs).post(create_project_spec),
@@ -195,7 +218,9 @@ async fn hydrate_project_readonly(
         WorkspaceLookup::Unavailable(_) | WorkspaceLookup::Outdated(_) => {
             let record =
                 default_workspace_record(&entry.root_path, entry.updated_at_utc_ms, &entry.id);
-            Ok(build_project_from_parts(entry, record, false))
+            let mut project = build_project_from_parts(entry, record, false);
+            refresh_project_folders_readonly(&mut project).await;
+            Ok(project)
         }
         WorkspaceLookup::Uninitialized(_) => {
             let record =
@@ -221,21 +246,13 @@ async fn hydrate_project_readonly(
 
 pub(crate) async fn refresh_project_folders_live(project: &mut Project) {
     for folder in &mut project.linked_folders {
-        let (is_writable_on_disk, git_branch) = probe_existing_folder_status(&folder.path).await;
-        folder.is_writable_on_disk = is_writable_on_disk;
-        folder.git_branch = git_branch;
+        probe_existing_folder(folder, true).await;
     }
 }
 
 async fn refresh_project_folders_readonly(project: &mut Project) {
     for folder in &mut project.linked_folders {
-        let inspected = inspect_folder_readonly_for_field(&folder.path, "path")
-            .await
-            .ok();
-        folder.is_writable_on_disk = inspected
-            .as_ref()
-            .is_some_and(|info| info.is_writable_on_disk);
-        folder.git_branch = inspected.and_then(|info| info.git_branch);
+        probe_existing_folder(folder, false).await;
     }
 }
 
@@ -581,58 +598,36 @@ async fn update_project(
         let mut new_primary_root: Option<PathBuf> = None;
 
         for (idx, input) in folder_inputs.into_iter().enumerate() {
-            let path_field = format!("linked_folders.{idx}.path");
-            if input.is_primary_output && input.access != FolderAccessMode::ReadWrite {
-                errors.push(FieldValidationError {
-                    field: format!("linked_folders.{idx}.access"),
-                    code: "primary_must_be_read_write".to_owned(),
-                    message: "Primary output folder must use ReadWrite access mode".to_owned(),
-                });
+            let prefix = format!("linked_folders.{idx}");
+            if let Some(folder) = validate_folder_input(
+                input
+                    .id
+                    .clone()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(generate_linked_folder_id),
+                input,
+                &[],
+                Some(&prefix),
+                &mut errors,
+            )
+            .await
+            {
+                if folder.is_primary_output {
+                    new_primary_root = Some(folder.path.clone());
+                }
+                validated_folders.push(folder);
             }
-
-            match inspect_folder_for_field(&input.path, &path_field).await {
-                Ok(inspected) => {
-                    if (input.is_primary_output || input.access == FolderAccessMode::ReadWrite)
-                        && !inspected.is_writable_on_disk
-                    {
-                        errors.push(FieldValidationError {
-                            field: path_field,
-                            code: "folder_not_writable".to_owned(),
-                            message: format!(
-                                "Folder '{}' is not writable on disk",
-                                inspected.canonical_path.display()
-                            ),
-                        });
-                    }
-
-                    if input.is_primary_output {
-                        new_primary_root = Some(inspected.canonical_path.clone());
-                    }
-
-                    let folder_id = input
-                        .id
-                        .filter(|existing_id| !existing_id.trim().is_empty())
-                        .unwrap_or_else(generate_linked_folder_id);
-
-                    validated_folders.push(LinkedFolder {
-                        id: folder_id,
-                        path: inspected.canonical_path,
-                        label: input.label.trim().to_owned(),
-                        is_primary_output: input.is_primary_output,
-                        access: input.access,
-                        is_writable_on_disk: inspected.is_writable_on_disk,
-                        git_branch: inspected.git_branch,
-                        description: input.description,
-                        default_target_branch: None,
-                        check_command: None,
-                        hooks_enabled: None,
-                        allow_submodule_commits: None,
-                        ignored_files_to_copy: None,
-                        is_git_repo: None,
-                        link_status: None,
+        }
+        if errors.is_empty() {
+            let mut seen_labels = HashSet::new();
+            for (idx, f) in validated_folders.iter().enumerate() {
+                if !seen_labels.insert(f.label.to_ascii_lowercase()) {
+                    errors.push(FieldValidationError {
+                        field: format!("linked_folders.{idx}.label"),
+                        code: "duplicate_label".to_owned(),
+                        message: format!("Folder label '{}' is already in use", f.label),
                     });
                 }
-                Err(err) => errors.push(err),
             }
         }
 
@@ -721,6 +716,393 @@ async fn delete_project(
     Ok(StatusCode::NO_CONTENT)
 }
 
+// ─── LINKED FOLDERS ─────────────────────────────────────────────────────────
+
+fn opt_trimmed(raw: Option<String>) -> Option<String> {
+    raw.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
+}
+
+fn f_err(
+    prefix: Option<&str>,
+    field: &str,
+    code: &str,
+    msg: impl Into<String>,
+) -> FieldValidationError {
+    FieldValidationError {
+        field: prefix.map_or_else(|| field.to_owned(), |p| format!("{p}.{field}")),
+        code: code.to_owned(),
+        message: msg.into(),
+    }
+}
+
+async fn get_workspace_entry(
+    state: &AppState,
+    id: String,
+) -> Result<WorkspaceListEntry, Spec002ApiError> {
+    let pid = ProjectId::new(id);
+    state
+        .db
+        .get_workspace(&pid)
+        .await?
+        .ok_or_else(|| Spec002ApiError::not_found(format!("Project '{pid}' not found")))
+}
+
+async fn validate_folder_input(
+    folder_id: String,
+    input: LinkedFolderInput,
+    existing: &[LinkedFolder],
+    prefix: Option<&str>,
+    errors: &mut Vec<FieldValidationError>,
+) -> Option<LinkedFolder> {
+    if let Err(e) = ensure_no_secret(&input) {
+        errors.push(f_err(prefix, &e.field, &e.code, e.message));
+    }
+    let label = input.label.trim().to_owned();
+    if label.is_empty() {
+        errors.push(f_err(
+            prefix,
+            "label",
+            "required",
+            "Folder label is required",
+        ));
+    } else if existing
+        .iter()
+        .any(|f| f.id != folder_id && f.label.trim().eq_ignore_ascii_case(&label))
+    {
+        errors.push(f_err(
+            prefix,
+            "label",
+            "duplicate_label",
+            format!("Folder label '{label}' is already in use"),
+        ));
+    }
+    if input.is_primary_output && input.access != FolderAccessMode::ReadWrite {
+        errors.push(f_err(
+            prefix,
+            "access",
+            "primary_must_be_read_write",
+            "Primary output folder must use ReadWrite access mode",
+        ));
+    } else if input.is_primary_output
+        && existing
+            .iter()
+            .any(|f| f.id != folder_id && f.is_primary_output)
+    {
+        errors.push(f_err(
+            prefix,
+            "is_primary_output",
+            "multiple_primary_folders",
+            "At most one linked folder may be marked as primary output",
+        ));
+    }
+    let ignored_files_to_copy = input.ignored_files_to_copy.and_then(|paths| {
+        match validate_ignored_files_to_copy(&paths) {
+            Ok(norm) => Some(norm),
+            Err(bad) => {
+                errors.push(f_err(
+                    prefix,
+                    "ignored_files_to_copy",
+                    "invalid_relative_path",
+                    format!("Unsafe ignored_files_to_copy path(s): {}", bad.join(", ")),
+                ));
+                None
+            }
+        }
+    });
+    let path_field = prefix.map_or_else(|| "path".to_owned(), |p| format!("{p}.path"));
+    let inspected = match inspect_folder_for_field(&input.path, &path_field).await {
+        Ok(ok) => ok,
+        Err(err) => {
+            errors.push(err);
+            return None;
+        }
+    };
+    if (input.is_primary_output || input.access == FolderAccessMode::ReadWrite)
+        && !inspected.is_writable_on_disk
+    {
+        errors.push(f_err(
+            prefix,
+            "path",
+            "folder_not_writable",
+            format!(
+                "Folder '{}' is not writable on disk",
+                inspected.canonical_path.display()
+            ),
+        ));
+    }
+    if existing
+        .iter()
+        .any(|f| f.id != folder_id && f.path == inspected.canonical_path)
+    {
+        errors.push(f_err(
+            prefix,
+            "path",
+            "duplicate_path",
+            format!(
+                "Folder '{}' is already linked to this project",
+                inspected.canonical_path.display()
+            ),
+        ));
+    }
+    let is_git = detect_git_repo_readonly(&inspected.canonical_path);
+    Some(LinkedFolder {
+        id: folder_id,
+        path: inspected.canonical_path,
+        label,
+        is_primary_output: input.is_primary_output,
+        access: input.access,
+        is_writable_on_disk: inspected.is_writable_on_disk,
+        git_branch: inspected.git_branch,
+        description: input.description,
+        default_target_branch: opt_trimmed(input.default_target_branch),
+        check_command: opt_trimmed(input.check_command),
+        hooks_enabled: input.hooks_enabled,
+        allow_submodule_commits: input.allow_submodule_commits,
+        ignored_files_to_copy,
+        is_git_repo: Some(is_git),
+        link_status: Some(derive_folder_link_status(
+            true,
+            input.access,
+            inspected.is_writable_on_disk,
+            is_git,
+        )),
+    })
+}
+
+async fn find_folder_across_workspaces(
+    state: &AppState,
+    folder_id: &str,
+    for_write: bool,
+) -> Result<WorkspaceSearch<(WorkspaceListEntry, Arc<WorkspaceStore>, LinkedFolder)>, Spec002ApiError>
+{
+    let fid = folder_id.to_owned();
+    state
+        .workspaces
+        .search(&state.db, for_write, |entry, store| {
+            let fid = fid.clone();
+            async move {
+                Ok(store
+                    .db()
+                    .get_linked_folder(&fid)
+                    .await?
+                    .map(|f| (entry, store, f)))
+            }
+        })
+        .await
+}
+
+async fn resolve_folder_write(
+    state: &AppState,
+    project_id: Option<String>,
+    folder_id: Option<&str>,
+) -> Result<(WorkspaceListEntry, Arc<WorkspaceStore>, Vec<LinkedFolder>), Spec002ApiError> {
+    let (entry, store) = match (project_id, folder_id) {
+        (Some(pid), _) => {
+            let entry = get_workspace_entry(state, pid).await?;
+            let store = open_project_store_for_write(state, &entry.root_path).await?;
+            (entry, store)
+        }
+        (None, Some(fid)) => {
+            let (e, s, _) = find_folder_across_workspaces(state, fid, true)
+                .await?
+                .into_write_result(format!("Folder '{fid}' not found"))?;
+            (e, s)
+        }
+        (None, None) => return Err(Spec002ApiError::internal("Missing folder lookup key")),
+    };
+    if store.db().get_workspace_project().await?.is_none() {
+        store
+            .db()
+            .upsert_workspace_project(&default_workspace_record(
+                &entry.root_path,
+                entry.updated_at_utc_ms,
+                &entry.id,
+            ))
+            .await?;
+    }
+    let existing = store.db().list_linked_folders().await?;
+    if let Some(fid) = folder_id
+        && !existing.iter().any(|f| f.id == fid)
+    {
+        return Err(Spec002ApiError::not_found(format!(
+            "Folder '{fid}' not found"
+        )));
+    }
+    Ok((entry, store, existing))
+}
+
+async fn save_folder_in_store(
+    store: &WorkspaceStore,
+    existing: &[LinkedFolder],
+    folder_id: String,
+    input: LinkedFolderInput,
+    init_git: Option<bool>,
+    status_on_save: StatusCode,
+) -> Result<Response, Spec002ApiError> {
+    let confirm = input.confirm_git_init;
+    let mut errors = Vec::new();
+    let folder_opt = validate_folder_input(folder_id, input, existing, None, &mut errors).await;
+    if !errors.is_empty() {
+        return Err(Spec002ApiError::unprocessable(
+            "Folder validation failed",
+            errors,
+        ));
+    }
+    let Some(mut folder) = folder_opt else {
+        return Err(Spec002ApiError::internal(
+            "Folder validation produced no result",
+        ));
+    };
+    if folder.is_git_repo != Some(true) && (init_git == Some(true) || confirm.is_some()) {
+        if folder.access != FolderAccessMode::ReadWrite || !folder.is_writable_on_disk {
+            return Err(Spec002ApiError::unprocessable(
+                "Folder must be ReadWrite and writable on disk to initialize Git",
+                vec![f_err(
+                    None,
+                    "access",
+                    "folder_not_writable",
+                    "Cannot initialize Git in a ReadOnly or unwritable folder",
+                )],
+            ));
+        }
+        if confirm != Some(true) {
+            let preview = preview_git_init(&folder.path)
+                .await
+                .map_err(DaemonError::Contract)?;
+            return Ok((StatusCode::OK, Json(preview)).into_response());
+        }
+        let settings = store
+            .db()
+            .get_workspace_project()
+            .await?
+            .and_then(|r| r.settings);
+        let (gn, ge) = (
+            settings.as_ref().and_then(|s| s.git_name.as_deref()),
+            settings.as_ref().and_then(|s| s.git_email.as_deref()),
+        );
+        confirm_git_init(&folder.path, gn, ge)
+            .await
+            .map_err(DaemonError::Contract)?;
+        probe_existing_folder(&mut folder, true).await;
+    }
+    store.db().upsert_linked_folder(&folder).await?;
+    Ok((status_on_save, Json(folder)).into_response())
+}
+
+async fn list_project_folders(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Vec<LinkedFolder>>, Spec002ApiError> {
+    let entry = get_workspace_entry(&state, id).await?;
+    let mut folders = match state.workspaces.lookup(&entry.root_path).await? {
+        WorkspaceLookup::Open(store) => store
+            .db()
+            .get_workspace_project()
+            .await?
+            .map(|r| r.linked_folders),
+        WorkspaceLookup::Unavailable(_)
+        | WorkspaceLookup::Outdated(_)
+        | WorkspaceLookup::Uninitialized(_) => None,
+    }
+    .unwrap_or_else(|| {
+        default_workspace_record(&entry.root_path, entry.updated_at_utc_ms, &entry.id)
+            .linked_folders
+    });
+    for folder in &mut folders {
+        probe_existing_folder(folder, false).await;
+    }
+    Ok(Json(folders))
+}
+
+async fn create_project_folder(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<CreateFolderRequest>,
+) -> Result<Response, Spec002ApiError> {
+    let (_, store, existing) = resolve_folder_write(&state, Some(id), None).await?;
+    let fid = req
+        .input
+        .id
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(generate_linked_folder_id);
+    save_folder_in_store(
+        &store,
+        &existing,
+        fid,
+        req.input,
+        req.init_git,
+        StatusCode::CREATED,
+    )
+    .await
+}
+
+async fn update_folder(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(input): Json<LinkedFolderInput>,
+) -> Result<Response, Spec002ApiError> {
+    let (_, store, existing) = resolve_folder_write(&state, None, Some(&id)).await?;
+    save_folder_in_store(&store, &existing, id, input, None, StatusCode::OK).await
+}
+
+async fn update_project_folder(
+    State(state): State<AppState>,
+    AxumPath((pid, fid)): AxumPath<(String, String)>,
+    Json(input): Json<LinkedFolderInput>,
+) -> Result<Response, Spec002ApiError> {
+    let (_, store, existing) = resolve_folder_write(&state, Some(pid), Some(&fid)).await?;
+    save_folder_in_store(&store, &existing, fid, input, None, StatusCode::OK).await
+}
+
+async fn delete_folder(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<StatusCode, Spec002ApiError> {
+    let (_, store, _) = resolve_folder_write(&state, None, Some(&id)).await?;
+    store.db().delete_linked_folder(&id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn delete_project_folder(
+    State(state): State<AppState>,
+    AxumPath((pid, fid)): AxumPath<(String, String)>,
+) -> Result<StatusCode, Spec002ApiError> {
+    let (_, store, _) = resolve_folder_write(&state, Some(pid), Some(&fid)).await?;
+    store.db().delete_linked_folder(&fid).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn find_folder_readonly(
+    state: &AppState,
+    folder_id: &str,
+) -> Result<LinkedFolder, Spec002ApiError> {
+    match find_folder_across_workspaces(state, folder_id, false).await? {
+        WorkspaceSearch::Found((_, _, folder)) => Ok(folder),
+        WorkspaceSearch::NotFound | WorkspaceSearch::Unavailable(_) => Err(
+            Spec002ApiError::not_found(format!("Folder '{folder_id}' not found")),
+        ),
+    }
+}
+
+async fn list_folder_branches(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Vec<String>>, Spec002ApiError> {
+    Ok(Json(list_branches_readonly(
+        &find_folder_readonly(&state, &id).await?.path,
+    )))
+}
+
+async fn get_folder_preflight(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<FolderPreflightReport>, Spec002ApiError> {
+    Ok(Json(evaluate_folder_preflight(
+        &probe_folder_preflight_facts_readonly(&find_folder_readonly(&state, &id).await?),
+    )))
+}
+
 // ─── PROJECT SPECS ──────────────────────────────────────────────────────────
 
 async fn list_project_specs(
@@ -796,6 +1178,7 @@ async fn create_project_spec(
         markdown_body: req.markdown_body,
         author_label,
         created_at_utc_ms: now,
+        documents: None,
     };
 
     let detail = store.db().create_project_spec(&summary, &version1).await?;

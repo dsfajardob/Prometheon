@@ -20,13 +20,15 @@ use axum::{
 use flow_contracts::{
     AgentCategory, AgentProfile, AgentRuntimeConfig, AgentUiMetadata, ApiErrorEnvelope,
     AttentionItem, AttentionKind, BoardColumn, BrowseDirectoryResponse, CardSize,
-    CheckDirectoryRequest, CheckDirectoryResponse, CliProviderDetector, CreateAgentProfileRequest,
-    CreateDirectoryRequest, CreateProjectRequest, CreateSessionCardRequest, CreateSessionRequest,
-    CreateSessionTurnInput, EffortId, HarnessDetection, HarnessId, HarnessRegistry,
-    InvocationBudgets, LoginState, OutputContract, OutputKind, PlanQuotaWindow, Project,
-    ProjectSpecDetail, Session, SessionStatus, ToolPermissions, TurnConversationItem,
-    TurnOutputRecord, TurnOutputRequirement, TurnOutputSpec, TurnStatus, UpdateAgentProfileRequest,
-    UpdateSessionCardRequest, UpdateSessionRequest, UpdateSessionTurnRequest, WorkspacePaths,
+    CheckDirectoryRequest, CheckDirectoryResponse, CliProviderDetector, CopySessionDocsRequest,
+    CopySessionDocsResponse, CreateAgentProfileRequest, CreateDirectoryRequest,
+    CreateProjectRequest, CreateSessionCardRequest, CreateSessionRequest, CreateSessionTurnInput,
+    EffortId, FlowId, HarnessDetection, HarnessId, HarnessRegistry, InvocationBudgets,
+    LinkedFolder, LoginState, OutputContract, OutputKind, PlanQuotaWindow, Project,
+    ProjectSpecDetail, Session, SessionFolderBinding, SessionStatus, SyncTurnCardsRequest,
+    ToolPermissions, TurnConversationItem, TurnOutputRecord, TurnOutputRequirement, TurnOutputSpec,
+    TurnStatus, UpdateAgentProfileRequest, UpdateSessionCardRequest, UpdateSessionRequest,
+    UpdateSessionTurnRequest, WorkspacePaths,
 };
 use flow_daemon::{DaemonConfig, RunningDaemon, acquire_dir_lock, start_daemon_with_detector};
 use flow_harnesses::DefaultHarnessRegistry;
@@ -534,6 +536,10 @@ async fn personalized_sessions_turns_cards_and_attention_lifecycle() -> TestResu
         delivery_policy: None,
         commit_author_mode: None,
         disabled_node_ids: None,
+        spec_id: None,
+        spec_version: None,
+        skip_spec_turn: None,
+        skip_optional_steps: None,
         folder_bindings: None,
     };
     let (bad_status, bad_env): (_, ApiErrorEnvelope) = send_json(
@@ -598,6 +604,10 @@ async fn personalized_sessions_turns_cards_and_attention_lifecycle() -> TestResu
         delivery_policy: None,
         commit_author_mode: None,
         disabled_node_ids: None,
+        spec_id: None,
+        spec_version: None,
+        skip_spec_turn: None,
+        skip_optional_steps: None,
         folder_bindings: None,
     };
 
@@ -1230,6 +1240,679 @@ async fn writes_to_unavailable_workspace_return_409_with_folder_and_reason() -> 
         .await?,
         "missing",
     );
+
+    daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn folder_scoped_session_launch_validation_and_persistence() -> TestResult {
+    let tmp = TempDir::new()?;
+    let (data_dir, git_rw_dir, git_rw2_dir, non_git_dir, ro_dir, missing_dir) = (
+        tmp.path().join("data"),
+        tmp.path().join("git-rw"),
+        tmp.path().join("git-rw-2"),
+        tmp.path().join("non-git-rw"),
+        tmp.path().join("docs-ro"),
+        tmp.path().join("missing-dir"),
+    );
+    init_git_repo(&git_rw_dir, "main").await?;
+    init_git_repo(&git_rw2_dir, "develop").await?;
+    tokio::fs::create_dir_all(&non_git_dir).await?;
+    tokio::fs::create_dir_all(&ro_dir).await?;
+    tokio::fs::create_dir_all(&missing_dir).await?;
+
+    let daemon = start_spec003_daemon(&data_dir).await?;
+    let (p_st, project): (_, Project) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/projects",
+        Some(json!({ "name": "MultiFolder", "description": "", "root_path": git_rw_dir })),
+    )
+    .await?;
+    assert_eq!(p_st, StatusCode::CREATED);
+
+    let root_folder_id = project.linked_folders[0].id.clone();
+    // Set default_target_branch on root folder.
+    let (upd_st, root_updated): (_, LinkedFolder) = send_json(
+        &daemon,
+        Method::PUT,
+        &format!("/api/projects/{}/folders/{root_folder_id}", project.id),
+        Some(json!({
+            "path": git_rw_dir, "label": "Project Root", "is_primary_output": true,
+            "access": "ReadWrite", "description": "", "default_target_branch": "main"
+        })),
+    )
+    .await?;
+    assert_eq!(upd_st, StatusCode::OK);
+    assert_eq!(root_updated.default_target_branch.as_deref(), Some("main"));
+
+    let (_, git_rw2): (_, LinkedFolder) = send_json(
+        &daemon,
+        Method::POST,
+        &format!("/api/projects/{}/folders", project.id),
+        Some(json!({
+            "path": git_rw2_dir, "label": "Worker Repo", "is_primary_output": false,
+            "access": "ReadWrite", "description": "", "default_target_branch": "develop"
+        })),
+    )
+    .await?;
+    let (_, non_git): (_, LinkedFolder) = send_json(
+        &daemon,
+        Method::POST,
+        &format!("/api/projects/{}/folders", project.id),
+        Some(json!({
+            "path": non_git_dir, "label": "Asset Out", "is_primary_output": false,
+            "access": "ReadWrite", "description": ""
+        })),
+    )
+    .await?;
+    let (_, docs_ro): (_, LinkedFolder) = send_json(
+        &daemon,
+        Method::POST,
+        &format!("/api/projects/{}/folders", project.id),
+        Some(json!({
+            "path": ro_dir, "label": "Ref Docs", "is_primary_output": false,
+            "access": "ReadOnly", "description": ""
+        })),
+    )
+    .await?;
+    let (_, missing_fld): (_, LinkedFolder) = send_json(
+        &daemon,
+        Method::POST,
+        &format!("/api/projects/{}/folders", project.id),
+        Some(json!({
+            "path": missing_dir, "label": "Gone Soon", "is_primary_output": false,
+            "access": "ReadWrite", "description": ""
+        })),
+    )
+    .await?;
+
+    // Delete missing_dir on disk -> NotFound blocks session creation with 422.
+    tokio::fs::remove_dir_all(&missing_dir).await?;
+    let (missing_st, missing_err): (_, ApiErrorEnvelope) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/sessions",
+        Some(json!({
+            "project_id": project.id,
+            "flow_id": "tpl_research_report",
+            "title": "Blocked Missing",
+            "brief": "Should fail",
+            "yolo_enabled": false,
+            "turns": [],
+            "folder_bindings": [{ "folder_id": missing_fld.id }]
+        })),
+    )
+    .await?;
+    assert_eq!(missing_st, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        missing_err
+            .fields
+            .iter()
+            .any(|f| f.code == "folder_not_found")
+    );
+
+    // Unknown folder_id -> 422.
+    let (unknown_st, _): (_, ApiErrorEnvelope) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/sessions",
+        Some(json!({
+            "project_id": project.id,
+            "title": "Unknown Folder",
+            "brief": "Should fail",
+            "yolo_enabled": false,
+            "turns": [],
+            "folder_bindings": [{ "folder_id": "fld_not_in_project" }]
+        })),
+    )
+    .await?;
+    assert_eq!(unknown_st, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Remove the missing folder so default folder_bindings omits it.
+    let (del_f_st, _) = send_raw(
+        &daemon,
+        Method::DELETE,
+        &format!("/api/projects/{}/folders/{}", project.id, missing_fld.id),
+        None,
+    )
+    .await?;
+    assert_eq!(del_f_st, StatusCode::NO_CONTENT);
+
+    // Reshape rule: code flow with only non-Git writable folder -> 422; only ReadOnly -> 422.
+    for (label, fid) in [("non-git", &non_git.id), ("readonly", &docs_ro.id)] {
+        let (st, err): (_, ApiErrorEnvelope) = send_json(
+            &daemon,
+            Method::POST,
+            "/api/sessions",
+            Some(json!({
+                "project_id": project.id,
+                "flow_id": "tpl_software_factory",
+                "title": format!("Code Blocked {label}"),
+                "brief": "Requires RW Git repo",
+                "yolo_enabled": false,
+                "turns": [],
+                "folder_bindings": [{ "folder_id": fid }]
+            })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{label}: {err:?}");
+        assert!(
+            err.fields
+                .iter()
+                .any(|f| f.code == "writable_git_folder_required")
+        );
+    }
+
+    // Non-code flow with non-Git writable folder -> 201, and folderless -> 201.
+    let (ng_ok_st, ng_ses): (_, Session) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/sessions",
+        Some(json!({
+            "project_id": project.id,
+            "flow_id": "tpl_research_report",
+            "title": "Non-Git Research",
+            "brief": "Allowed",
+            "yolo_enabled": false,
+            "turns": [],
+            "folder_bindings": [{ "folder_id": non_git.id }]
+        })),
+    )
+    .await?;
+    assert_eq!(ng_ok_st, StatusCode::CREATED);
+    assert_eq!(
+        ng_ses.folder_bindings,
+        Some(vec![SessionFolderBinding {
+            folder_id: non_git.id.clone(),
+            target_branch: None,
+            session_branch: None,
+        }])
+    );
+
+    let (fl_ok_st, fl_ses): (_, Session) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/sessions",
+        Some(json!({
+            "project_id": project.id,
+            "flow_id": "tpl_research_report",
+            "title": "Folderless Research",
+            "brief": "Allowed",
+            "yolo_enabled": false,
+            "turns": [],
+            "folder_bindings": []
+        })),
+    )
+    .await?;
+    assert_eq!(fl_ok_st, StatusCode::CREATED);
+    assert_eq!(fl_ses.folder_bindings, Some(Vec::new()));
+
+    // Omitting folder_bindings defaults to all project linked folders with default_target_branch
+    // and persists rows in session_folders, round-tripping through GET /api/sessions & GET /api/sessions/{id}.
+    let (def_st, def_ses): (_, Session) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/sessions",
+        Some(json!({
+            "project_id": project.id,
+            "flow_id": "tpl_software_factory",
+            "title": "Default Scoped Code Session",
+            "brief": "Uses project folders",
+            "yolo_enabled": false,
+            "turns": []
+        })),
+    )
+    .await?;
+    assert_eq!(def_st, StatusCode::CREATED);
+    let expected_bindings = vec![
+        SessionFolderBinding {
+            folder_id: root_folder_id.clone(),
+            target_branch: Some("main".to_owned()),
+            session_branch: None,
+        },
+        SessionFolderBinding {
+            folder_id: git_rw2.id.clone(),
+            target_branch: Some("develop".to_owned()),
+            session_branch: None,
+        },
+        SessionFolderBinding {
+            folder_id: non_git.id.clone(),
+            target_branch: None,
+            session_branch: None,
+        },
+        SessionFolderBinding {
+            folder_id: docs_ro.id.clone(),
+            target_branch: None,
+            session_branch: None,
+        },
+    ];
+    assert_eq!(def_ses.folder_bindings.as_ref(), Some(&expected_bindings));
+
+    let store = daemon.state().workspaces.open(&project.root_path).await?;
+    let sf_rows: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT folder_id, target_branch FROM session_folders WHERE session_id = ?1 ORDER BY rowid ASC",
+    )
+    .bind(def_ses.id.as_str())
+    .fetch_all(store.db().pool())
+    .await?;
+    assert_eq!(
+        sf_rows,
+        vec![
+            (root_folder_id, Some("main".to_owned())),
+            (git_rw2.id, Some("develop".to_owned())),
+            (non_git.id, None),
+            (docs_ro.id, None),
+        ]
+    );
+
+    let (get_st, got_ses): (_, Session) = send_json(
+        &daemon,
+        Method::GET,
+        &format!("/api/sessions/{}", def_ses.id),
+        None,
+    )
+    .await?;
+    assert_eq!(get_st, StatusCode::OK);
+    assert_eq!(got_ses.folder_bindings.as_ref(), Some(&expected_bindings));
+
+    let (list_st, listed): (_, Vec<Session>) =
+        send_json(&daemon, Method::GET, "/api/sessions", None).await?;
+    assert_eq!(list_st, StatusCode::OK);
+    let listed_def = listed
+        .iter()
+        .find(|s| s.id == def_ses.id)
+        .ok_or("missing default session in list")?;
+    assert_eq!(
+        listed_def.folder_bindings.as_ref(),
+        Some(&expected_bindings)
+    );
+
+    daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn session_cards_folder_scope_linked_groups_and_copy_to_project() -> TestResult {
+    let tmp = TempDir::new()?;
+    let (data_dir, repo_a_dir, repo_b_dir, ro_dir) = (
+        tmp.path().join("data"),
+        tmp.path().join("repo-a"),
+        tmp.path().join("repo-b"),
+        tmp.path().join("docs-ro"),
+    );
+    init_git_repo(&repo_a_dir, "main").await?;
+    init_git_repo(&repo_b_dir, "main").await?;
+    tokio::fs::create_dir_all(&ro_dir).await?;
+
+    let daemon = start_spec003_daemon(&data_dir).await?;
+    let (_, project): (_, Project) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/projects",
+        Some(json!({ "name": "CardsScope", "description": "", "root_path": repo_a_dir })),
+    )
+    .await?;
+    let fld_a = project.linked_folders[0].id.clone();
+    let (_, fld_b): (_, LinkedFolder) = send_json(
+        &daemon,
+        Method::POST,
+        &format!("/api/projects/{}/folders", project.id),
+        Some(json!({
+            "path": repo_b_dir, "label": "Repo B", "is_primary_output": false,
+            "access": "ReadWrite", "description": ""
+        })),
+    )
+    .await?;
+    let (_, fld_ro): (_, LinkedFolder) = send_json(
+        &daemon,
+        Method::POST,
+        &format!("/api/projects/{}/folders", project.id),
+        Some(json!({
+            "path": ro_dir, "label": "ReadOnly Docs", "is_primary_output": false,
+            "access": "ReadOnly", "description": ""
+        })),
+    )
+    .await?;
+
+    let (ses_st, session): (_, Session) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/sessions",
+        Some(serde_json::to_value(CreateSessionRequest {
+            project_id: Some(project.id.clone()),
+            flow_id: Some(FlowId::from("tpl_software_factory")),
+            project_name: None,
+            title: "Card Scope & Copy".to_owned(),
+            brief: "Test card folders, groups, and doc copy".to_owned(),
+            yolo_enabled: false,
+            turns: vec![
+                CreateSessionTurnInput {
+                    title: "Plan".to_owned(),
+                    round: 1,
+                    requires: String::new(),
+                    output_spec: TurnOutputSpec {
+                        requirement: TurnOutputRequirement::Required,
+                        expected_kind: Some(OutputKind::Cards),
+                        description: "Cards".to_owned(),
+                    },
+                    human_gate: false,
+                    loop_label: None,
+                    agent_names: vec!["PM".to_owned()],
+                },
+                CreateSessionTurnInput {
+                    title: "Write Spec".to_owned(),
+                    round: 1,
+                    requires: String::new(),
+                    output_spec: TurnOutputSpec {
+                        requirement: TurnOutputRequirement::Required,
+                        expected_kind: Some(OutputKind::Text),
+                        description: "Markdown doc".to_owned(),
+                    },
+                    human_gate: false,
+                    loop_label: None,
+                    agent_names: vec!["Architect".to_owned()],
+                },
+            ],
+            delivery_policy: None,
+            commit_author_mode: None,
+            disabled_node_ids: None,
+            spec_id: None,
+            spec_version: None,
+            skip_spec_turn: None,
+            skip_optional_steps: None,
+            folder_bindings: Some(vec![
+                SessionFolderBinding {
+                    folder_id: fld_a.clone(),
+                    target_branch: Some("main".to_owned()),
+                    session_branch: None,
+                },
+                SessionFolderBinding {
+                    folder_id: fld_b.id.clone(),
+                    target_branch: Some("main".to_owned()),
+                    session_branch: None,
+                },
+                SessionFolderBinding {
+                    folder_id: fld_ro.id.clone(),
+                    target_branch: None,
+                    session_branch: None,
+                },
+            ]),
+        })?),
+    )
+    .await?;
+    assert_eq!(ses_st, StatusCode::CREATED);
+
+    // 1. Card folder validation: missing folder_id in multi-folder session, ReadOnly, unscoped -> 422.
+    for (bad_folder, expected_code) in [
+        (None, "ambiguous_card_folder"),
+        (Some(fld_ro.id.as_str()), "folder_not_writable"),
+        (Some("fld_unscoped"), "folder_out_of_scope"),
+    ] {
+        let (st, err): (_, ApiErrorEnvelope) = send_json(
+            &daemon,
+            Method::POST,
+            &format!("/api/sessions/{}/cards", session.id),
+            Some(serde_json::to_value(CreateSessionCardRequest {
+                code: None,
+                title: "Bad Card".to_owned(),
+                brief: "Should reject".to_owned(),
+                acceptance_criteria: None,
+                column: BoardColumn::Backlog,
+                group_name: None,
+                folder_id: bad_folder.map(str::to_owned),
+                group_id: None,
+                tags: vec![],
+                depends_on_codes: vec![],
+                assigned_agent_name: None,
+                author_name: None,
+                round: None,
+                size: None,
+            })?),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(
+            err.fields.iter().any(|f| f.code == expected_code),
+            "{err:?}"
+        );
+    }
+
+    // Create C-1 in Backlog targeting fld_a, edit folder_id in Backlog -> fld_b, move to InProgress,
+    // then changing folder_id out of Backlog is rejected with 422.
+    let (c1_st, s_c1): (_, Session) = send_json(
+        &daemon,
+        Method::POST,
+        &format!("/api/sessions/{}/cards", session.id),
+        Some(serde_json::to_value(CreateSessionCardRequest {
+            code: Some("C-1".to_owned()),
+            title: "Root Auth Card".to_owned(),
+            brief: "Backend auth".to_owned(),
+            acceptance_criteria: None,
+            column: BoardColumn::Backlog,
+            group_name: None,
+            folder_id: Some(fld_a.clone()),
+            group_id: Some("grp_auth".to_owned()),
+            tags: vec![],
+            depends_on_codes: vec![],
+            assigned_agent_name: None,
+            author_name: None,
+            round: None,
+            size: None,
+        })?),
+    )
+    .await?;
+    assert_eq!(c1_st, StatusCode::CREATED);
+    let c1_id = s_c1.cards[0].id.clone();
+
+    let (edit_bl_st, s_bl): (_, Session) = send_json(
+        &daemon,
+        Method::PATCH,
+        &format!("/api/sessions/{}/cards/{c1_id}", session.id),
+        Some(json!({ "folder_id": fld_b.id })),
+    )
+    .await?;
+    assert_eq!(edit_bl_st, StatusCode::OK);
+    assert_eq!(s_bl.cards[0].folder_id.as_deref(), Some(fld_b.id.as_str()));
+
+    let (start_st, _): (_, Session) = send_json(
+        &daemon,
+        Method::PATCH,
+        &format!("/api/sessions/{}/cards/{c1_id}", session.id),
+        Some(json!({ "column": "InProgress" })),
+    )
+    .await?;
+    assert_eq!(start_st, StatusCode::OK);
+
+    let (locked_st, locked_err): (_, ApiErrorEnvelope) = send_json(
+        &daemon,
+        Method::PATCH,
+        &format!("/api/sessions/{}/cards/{c1_id}", session.id),
+        Some(json!({ "folder_id": fld_a })),
+    )
+    .await?;
+    assert_eq!(locked_st, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        locked_err
+            .fields
+            .iter()
+            .any(|f| f.code == "folder_locked_outside_backlog")
+    );
+
+    // 2. Multi-root linked-card group -> 422, then valid linked child via sync-cards -> 200.
+    let (multi_root_st, multi_root_err): (_, ApiErrorEnvelope) = send_json(
+        &daemon,
+        Method::POST,
+        &format!("/api/sessions/{}/cards", session.id),
+        Some(serde_json::to_value(CreateSessionCardRequest {
+            code: Some("C-2".to_owned()),
+            title: "Independent Root In Same Group".to_owned(),
+            brief: "No dep on C-1".to_owned(),
+            acceptance_criteria: None,
+            column: BoardColumn::Backlog,
+            group_name: None,
+            folder_id: Some(fld_a.clone()),
+            group_id: Some("grp_auth".to_owned()),
+            tags: vec![],
+            depends_on_codes: vec![],
+            assigned_agent_name: None,
+            author_name: None,
+            round: None,
+            size: None,
+        })?),
+    )
+    .await?;
+    assert_eq!(multi_root_st, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        multi_root_err
+            .fields
+            .iter()
+            .any(|f| f.code == "multiple_group_roots")
+    );
+
+    let plan_turn_id = session.turns[0].id.clone();
+    let (sync_ok_st, s_synced): (_, Session) = send_json(
+        &daemon,
+        Method::POST,
+        &format!(
+            "/api/sessions/{}/turns/{plan_turn_id}/sync-cards",
+            session.id
+        ),
+        Some(serde_json::to_value(SyncTurnCardsRequest {
+            author_name: "PM".to_owned(),
+            cards: vec![flow_contracts::StructuredCardDraft {
+                code: Some("C-2".to_owned()),
+                title: "UI Auth Card".to_owned(),
+                brief: "Depends on C-1".to_owned(),
+                acceptance_criteria: None,
+                tags: vec![],
+                depends_on_codes: vec!["C-1".to_owned()],
+                assigned_agent_name: None,
+                group_name: None,
+                folder_id: Some(fld_a.clone()),
+                group_id: Some("grp_auth".to_owned()),
+                size: CardSize::M,
+            }],
+        })?),
+    )
+    .await?;
+    assert_eq!(sync_ok_st, StatusCode::OK);
+    assert_eq!(s_synced.cards.len(), 2);
+
+    let (cycle_st, cycle_err): (_, ApiErrorEnvelope) = send_json(
+        &daemon,
+        Method::PATCH,
+        &format!("/api/sessions/{}/cards/{c1_id}", session.id),
+        Some(json!({ "depends_on_codes": ["C-2"] })),
+    )
+    .await?;
+    assert_eq!(cycle_st, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        cycle_err
+            .fields
+            .iter()
+            .any(|f| f.code == "group_dependency_cycle")
+    );
+
+    // 3. Copy session docs to project folder + ReadOnly/missing/unsafe rejection.
+    let docs_turn_id = session.turns[1].id.clone();
+    let (done_turn_st, _): (_, Session) = send_json(
+        &daemon,
+        Method::PATCH,
+        &format!("/api/sessions/{}/turns/{docs_turn_id}", session.id),
+        Some(serde_json::to_value(UpdateSessionTurnRequest {
+            title: None,
+            round: None,
+            requires: None,
+            output_spec: None,
+            human_gate: None,
+            loop_label: None,
+            status: Some(TurnStatus::Done),
+            add_output: Some(TurnOutputRecord {
+                id: "out_doc".to_owned(),
+                label: "Decision Log".to_owned(),
+                kind: OutputKind::Text,
+                summary: "Use SQLite WAL and Git worktrees.".to_owned(),
+                card_code: None,
+                branch_or_path: None,
+                status_badge: None,
+                asset_hash: None,
+                created_at_utc_ms: 1_700_000_001_000,
+            }),
+            add_conversation: None,
+            add_activity: None,
+        })?),
+    )
+    .await?;
+    assert_eq!(done_turn_st, StatusCode::OK);
+
+    let session_docs_dir = WorkspacePaths::of(&repo_a_dir)
+        .root
+        .join("sessions")
+        .join(session.id.as_str())
+        .join("docs");
+    tokio::fs::create_dir_all(&session_docs_dir).await?;
+    tokio::fs::write(session_docs_dir.join("plan.md"), "# Session Plan\nBody\n").await?;
+    tokio::fs::write(session_docs_dir.join("ignored.md"), "# Excluded\n").await?;
+
+    for (bad_fid, bad_paths, expected_code) in [
+        (fld_ro.id.as_str(), None, "folder_not_writable"),
+        ("fld_missing", None, "folder_not_found"),
+        (
+            fld_a.as_str(),
+            Some(vec!["../secret.md".to_owned()]),
+            "invalid_relative_path",
+        ),
+    ] {
+        let (st, err): (_, ApiErrorEnvelope) = send_json(
+            &daemon,
+            Method::POST,
+            &format!("/api/sessions/{}/copy-to-project", session.id),
+            Some(serde_json::to_value(CopySessionDocsRequest {
+                folder_id: bad_fid.to_owned(),
+                relative_paths: bad_paths,
+                target_subdir: Some("docs/session".to_owned()),
+            })?),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{err:?}");
+        assert!(
+            err.fields.iter().any(|f| f.code == expected_code),
+            "{err:?}"
+        );
+    }
+
+    let (copy_st, copied): (_, CopySessionDocsResponse) = send_json(
+        &daemon,
+        Method::POST,
+        &format!("/api/sessions/{}/copy-to-project", session.id),
+        Some(serde_json::to_value(CopySessionDocsRequest {
+            folder_id: fld_b.id.clone(),
+            relative_paths: Some(vec!["plan.md".to_owned(), "decision-log.md".to_owned()]),
+            target_subdir: Some("docs/session".to_owned()),
+        })?),
+    )
+    .await?;
+    assert_eq!(copy_st, StatusCode::OK);
+    assert_eq!(copied.folder_id, fld_b.id);
+    assert_eq!(
+        copied.written_paths,
+        vec![
+            "docs/session/decision-log.md".to_owned(),
+            "docs/session/plan.md".to_owned(),
+        ]
+    );
+    assert_eq!(
+        tokio::fs::read_to_string(repo_b_dir.join("docs/session/plan.md")).await?,
+        "# Session Plan\nBody\n"
+    );
+    assert!(
+        tokio::fs::read_to_string(repo_b_dir.join("docs/session/decision-log.md"))
+            .await?
+            .contains("Use SQLite WAL and Git worktrees.")
+    );
+    assert!(!repo_b_dir.join("docs/session/ignored.md").exists());
 
     daemon.shutdown().await;
     Ok(())

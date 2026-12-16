@@ -1212,6 +1212,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
             defaultProjectId={activeBackendProjectId}
             agents={rosterAgents}
             flows={knownFlows}
+            spec002Client={resolvedSpec002Client}
             spec003Client={resolvedSpec003Client}
             onClose={(): void => {
               setIsNewSessionModalOpen(false);

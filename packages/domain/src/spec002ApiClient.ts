@@ -15,6 +15,7 @@ import type {
   DataFieldDef,
   DataFieldType,
   DeliveryPolicy,
+  DiffFileStatus,
   EffortId,
   FlowRoleSlot,
   FlowSlotEdge,
@@ -22,9 +23,17 @@ import type {
   FlowTemplate,
   FlowTemplateId,
   FolderAccessMode,
+  FolderLinkStatus,
+  FolderPreflightCategory,
+  FolderPreflightCheck,
+  FolderPreflightReport,
+  FolderPreflightStatus,
+  GitInitPreview,
   HarnessId,
+  ImportProjectSpecRequest,
   InvocationBudgets,
   LinkedFolder,
+  LinkedFolderInput,
   OutputContract,
   PlanQuotaWindow,
   Project,
@@ -39,8 +48,18 @@ import type {
   RagStrategyInfo,
   RunProjectFlowRequest,
   RunStatus,
+  SessionId,
+  SessionStatus,
   SlotReadiness,
+  SpecCardColumnCounts,
+  SpecDiffLine,
+  SpecDiffLineKind,
+  SpecDocument,
+  SpecDocumentDiff,
   SpecId,
+  SpecLinkedSessionSummary,
+  SpecProgressReport,
+  SpecVersionDiff,
   StartRunResponse,
   ToolPermissions,
   UpdateAgentProfileRequest,
@@ -76,6 +95,14 @@ export interface UpdateAgentRequestOptions {
   readonly ifMatchRevision?: number | undefined;
 }
 
+export type CreateLinkedFolderRequest = LinkedFolderInput & {
+  readonly init_git?: boolean | undefined;
+};
+
+export type CreateFolderResponse =
+  | { readonly kind: 'linked'; readonly folder: LinkedFolder }
+  | { readonly kind: 'git_init_preview'; readonly preview: GitInitPreview };
+
 export interface Spec002ApiClient {
   listProjects(): Promise<Project[]>;
   createProject(req: CreateProjectRequest): Promise<Project>;
@@ -100,6 +127,9 @@ export interface Spec002ApiClient {
     specId: SpecId,
     req?: CopySpecToProjectRequest,
   ): Promise<CopySpecToProjectResponse>;
+  importProjectSpec?: ((projectId: ProjectId, req: ImportProjectSpecRequest) => Promise<ProjectSpecDetail>) | undefined;
+  diffSpecVersions?: ((specId: SpecId, verA: number, verB: number) => Promise<SpecVersionDiff>) | undefined;
+  getSpecProgress?: ((specId: SpecId) => Promise<SpecProgressReport>) | undefined;
   listFlowTemplates(): Promise<FlowTemplate[]>;
   listProjectFlows(projectId: ProjectId): Promise<ProjectFlowView[]>;
   updateProjectFlowBinding(
@@ -122,6 +152,12 @@ export interface Spec002ApiClient {
   ): Promise<AgentProfile>;
   deleteAgent(id: AgentId): Promise<void>;
   getAgentRevision?: ((id: AgentId) => number | null) | undefined;
+  listProjectFolders?: ((projectId: ProjectId) => Promise<LinkedFolder[]>) | undefined;
+  createProjectFolder?: ((projectId: ProjectId, req: CreateLinkedFolderRequest) => Promise<CreateFolderResponse>) | undefined;
+  updateFolder?: ((folderId: string, req: LinkedFolderInput) => Promise<LinkedFolder>) | undefined;
+  deleteFolder?: ((folderId: string) => Promise<void>) | undefined;
+  listFolderBranches?: ((folderId: string) => Promise<string[]>) | undefined;
+  getFolderPreflight?: ((folderId: string) => Promise<FolderPreflightReport>) | undefined;
 }
 
 function parseJsonValue(value: unknown, field: string): Value {
@@ -220,23 +256,54 @@ function parseRunStatus(value: unknown, field: string): RunStatus {
   }
 }
 
+function parseFolderLinkStatus(v: unknown, f: string): FolderLinkStatus {
+  if (v === 'Ready' || v === 'NotFound' || v === 'NotWritable' || v === 'NonGit') return v;
+  throw new Error(`Invalid FolderLinkStatus for ${f}`);
+}
+function parseGitInitPreview(v: unknown, f: string): GitInitPreview {
+  const r = expectRecord(v, f);
+  return { path: expectString(r['path'], `${f}.path`), file_count: expectNumber(r['file_count'], `${f}.file_count`), sample_files: expectStringArray(r['sample_files'], `${f}.sample_files`), ignored_count: expectNumber(r['ignored_count'], `${f}.ignored_count`), proposed_branch: expectString(r['proposed_branch'], `${f}.proposed_branch`) };
+}
+function tryParsePreviewRecord(r: Record<string, unknown>): GitInitPreview | null {
+  if (r['git_init_preview'] != null) return parseGitInitPreview(r['git_init_preview'], 'git_init_preview');
+  if (r['preview'] != null) return parseGitInitPreview(r['preview'], 'preview');
+  if (typeof r['path'] === 'string' && typeof r['file_count'] === 'number' && typeof r['proposed_branch'] === 'string') return parseGitInitPreview(r, 'GitInitPreview');
+  return null;
+}
+function parsePreflightCat(v: unknown, f: string): FolderPreflightCategory {
+  if (v === 'Layout' || v === 'State' || v === 'Rules' || v === 'Names' || v === 'Place') return v;
+  throw new Error(`Invalid FolderPreflightCategory for ${f}`);
+}
+function parsePreflightStatus(v: unknown, f: string): FolderPreflightStatus {
+  if (v === 'Pass' || v === 'Warn' || v === 'Fail') return v;
+  throw new Error(`Invalid FolderPreflightStatus for ${f}`);
+}
+function parseFolderPreflightReport(v: unknown, f: string): FolderPreflightReport {
+  const r = expectRecord(v, f);
+  const checks = expectArray(r['checks'], `${f}.checks`).map((item, i): FolderPreflightCheck => {
+    const c = expectRecord(item, `${f}.checks[${String(i)}]`);
+    return {
+      id: expectString(c['id'], `${f}.checks[${String(i)}].id`), category: parsePreflightCat(c['category'], `${f}.checks[${String(i)}].category`),
+      status: parsePreflightStatus(c['status'], `${f}.checks[${String(i)}].status`), summary: expectString(c['summary'], `${f}.checks[${String(i)}].summary`),
+      ...(c['remediation'] !== undefined ? { remediation: expectNullableString(c['remediation'], `${f}.checks[${String(i)}].remediation`) } : {}),
+    };
+  });
+  return { ...(r['folder_id'] !== undefined ? { folder_id: expectNullableString(r['folder_id'], `${f}.folder_id`) } : {}), path: expectString(r['path'], `${f}.path`), is_git_repo: expectBoolean(r['is_git_repo'], `${f}.is_git_repo`), overall_status: parsePreflightStatus(r['overall_status'], `${f}.overall_status`), checks };
+}
 function parseLinkedFolder(value: unknown, field: string): LinkedFolder {
   const rec = expectRecord(value, field);
   return {
-    id: expectString(rec['id'], `${field}.id`),
-    path: expectString(rec['path'], `${field}.path`),
-    label: expectString(rec['label'], `${field}.label`),
-    is_primary_output: expectBoolean(
-      rec['is_primary_output'],
-      `${field}.is_primary_output`,
-    ),
-    access: parseFolderAccessMode(rec['access'], `${field}.access`),
-    is_writable_on_disk: expectBoolean(
-      rec['is_writable_on_disk'],
-      `${field}.is_writable_on_disk`,
-    ),
-    git_branch: expectNullableString(rec['git_branch'], `${field}.git_branch`),
+    id: expectString(rec['id'], `${field}.id`), path: expectString(rec['path'], `${field}.path`), label: expectString(rec['label'], `${field}.label`),
+    is_primary_output: expectBoolean(rec['is_primary_output'], `${field}.is_primary_output`), access: parseFolderAccessMode(rec['access'], `${field}.access`),
+    is_writable_on_disk: expectBoolean(rec['is_writable_on_disk'], `${field}.is_writable_on_disk`), git_branch: expectNullableString(rec['git_branch'], `${field}.git_branch`),
     description: expectString(rec['description'], `${field}.description`),
+    ...(rec['default_target_branch'] !== undefined ? { default_target_branch: expectNullableString(rec['default_target_branch'], `${field}.default_target_branch`) } : {}),
+    ...(rec['check_command'] !== undefined ? { check_command: expectNullableString(rec['check_command'], `${field}.check_command`) } : {}),
+    ...(rec['hooks_enabled'] !== undefined ? { hooks_enabled: parseOpt(rec['hooks_enabled'], (v) => expectBoolean(v, `${field}.hooks_enabled`)) } : {}),
+    ...(rec['allow_submodule_commits'] !== undefined ? { allow_submodule_commits: parseOpt(rec['allow_submodule_commits'], (v) => expectBoolean(v, `${field}.allow_submodule_commits`)) } : {}),
+    ...(rec['ignored_files_to_copy'] !== undefined ? { ignored_files_to_copy: parseOpt(rec['ignored_files_to_copy'], (v) => expectStringArray(v, `${field}.ignored_files_to_copy`)) } : {}),
+    ...(rec['is_git_repo'] !== undefined ? { is_git_repo: parseOpt(rec['is_git_repo'], (v) => expectBoolean(v, `${field}.is_git_repo`)) } : {}),
+    ...(rec['link_status'] !== undefined ? { link_status: parseOpt(rec['link_status'], (v) => parseFolderLinkStatus(v, `${field}.link_status`)) } : {}),
   };
 }
 
@@ -395,10 +462,12 @@ function parseProjectSpecSummary(
   };
 }
 
-function parseProjectSpecVersion(
-  value: unknown,
-  field: string,
-): ProjectSpecVersion {
+function parseSpecDoc(v: unknown, f: string): SpecDocument {
+  const r = expectRecord(v, f);
+  return { path: expectString(r['path'], `${f}.path`), content: expectString(r['content'], `${f}.content`) };
+}
+
+function parseProjectSpecVersion(value: unknown, field: string): ProjectSpecVersion {
   const rec = expectRecord(value, field);
   return {
     id: expectString(rec['id'], `${field}.id`),
@@ -406,11 +475,53 @@ function parseProjectSpecVersion(
     version: expectNumber(rec['version'], `${field}.version`),
     markdown_body: expectString(rec['markdown_body'], `${field}.markdown_body`),
     author_label: expectString(rec['author_label'], `${field}.author_label`),
-    created_at_utc_ms: expectNumber(
-      rec['created_at_utc_ms'],
-      `${field}.created_at_utc_ms`,
-    ),
+    created_at_utc_ms: expectNumber(rec['created_at_utc_ms'], `${field}.created_at_utc_ms`),
+    ...(rec['documents'] !== undefined ? { documents: parseOpt(rec['documents'], (d) => expectArray(d, `${field}.documents`).map((x, i) => parseSpecDoc(x, `${field}.documents[${String(i)}]`))) } : {}),
   };
+}
+
+const parseDiffStatus = (v: unknown, f: string): DiffFileStatus => { if (v === 'added' || v === 'modified' || v === 'deleted' || v === 'renamed') return v; throw new Error(`Invalid DiffFileStatus for ${f}`); };
+const parseDiffKind = (v: unknown, f: string): SpecDiffLineKind => { if (v === 'context' || v === 'added' || v === 'removed') return v; throw new Error(`Invalid SpecDiffLineKind for ${f}`); };
+const parseSessStatus = (v: unknown, f: string): SessionStatus => { if (v === 'Running' || v === 'NeedsYou' || v === 'Paused' || v === 'Completed' || v === 'Failed') return v; throw new Error(`Invalid SessionStatus for ${f}`); };
+const parseCardCounts = (v: unknown, f: string): SpecCardColumnCounts => {
+  const r = expectRecord(v, f);
+  return { backlog: expectNumber(r['backlog'], `${f}.backlog`), in_progress: expectNumber(r['in_progress'], `${f}.in_progress`), to_test: expectNumber(r['to_test'], `${f}.to_test`), human_review: expectNumber(r['human_review'], `${f}.human_review`), done: expectNumber(r['done'], `${f}.done`), blocked: expectNumber(r['blocked'], `${f}.blocked`) };
+};
+function parseSpecVersionDiff(v: unknown, f: string): SpecVersionDiff {
+  const r = expectRecord(v, f);
+  return {
+    from_version: expectNumber(r['from_version'], `${f}.from_version`), to_version: expectNumber(r['to_version'], `${f}.to_version`),
+    total_added_lines: expectNumber(r['total_added_lines'], `${f}.total_added_lines`), total_removed_lines: expectNumber(r['total_removed_lines'], `${f}.total_removed_lines`),
+    documents: expectArray(r['documents'], `${f}.documents`).map((d, i): SpecDocumentDiff => {
+      const dr = expectRecord(d, `${f}.d[${String(i)}]`);
+      return {
+        path: expectString(dr['path'], `${f}.path`), status: parseDiffStatus(dr['status'], `${f}.status`),
+        added_lines: expectNumber(dr['added_lines'], `${f}.added`), removed_lines: expectNumber(dr['removed_lines'], `${f}.removed`),
+        lines: expectArray(dr['lines'], `${f}.lines`).map((l): SpecDiffLine => {
+          const lr = expectRecord(l, `${f}.line`);
+          return { kind: parseDiffKind(lr['kind'], `${f}.kind`), text: expectString(lr['text'], `${f}.text`), ...(lr['old_line'] !== undefined ? { old_line: expectNullableNumber(lr['old_line'], `${f}.old_line`) } : {}), ...(lr['new_line'] !== undefined ? { new_line: expectNullableNumber(lr['new_line'], `${f}.new_line`) } : {}) };
+        }),
+      };
+    }),
+  };
+}
+function parseSpecProgressReport(v: unknown, f: string): SpecProgressReport {
+  const r = expectRecord(v, f);
+  return {
+    spec_id: expectString(r['spec_id'], `${f}.spec_id`), current_version: expectNumber(r['current_version'], `${f}.current_version`),
+    card_counts: parseCardCounts(r['card_counts'], `${f}.card_counts`), total_cards: expectNumber(r['total_cards'], `${f}.total_cards`),
+    done_cards: expectNumber(r['done_cards'], `${f}.done_cards`), non_done_cards: expectNumber(r['non_done_cards'], `${f}.non_done_cards`),
+    all_sessions_completed: expectBoolean(r['all_sessions_completed'], `${f}.all_sessions_completed`), suggest_done: expectBoolean(r['suggest_done'], `${f}.suggest_done`),
+    linked_sessions: expectArray(r['linked_sessions'], `${f}.linked_sessions`).map((s, i): SpecLinkedSessionSummary => {
+      const sr = expectRecord(s, `${f}.s[${String(i)}]`);
+      const sid: SessionId = expectString(sr['session_id'], `${f}.session_id`);
+      return { session_id: sid, title: expectString(sr['title'], `${f}.title`), status: parseSessStatus(sr['status'], `${f}.status`), ...(sr['spec_version'] !== undefined ? { spec_version: expectNullableNumber(sr['spec_version'], `${f}.spec_version`) } : {}), card_counts: parseCardCounts(sr['card_counts'], `${f}.card_counts`), total_cards: expectNumber(sr['total_cards'], `${f}.total_cards`), done_cards: expectNumber(sr['done_cards'], `${f}.done_cards`), non_done_cards: expectNumber(sr['non_done_cards'], `${f}.non_done_cards`), updated_at_utc_ms: expectNumber(sr['updated_at_utc_ms'], `${f}.updated_at_utc_ms`) };
+    }),
+  };
+}
+function serializeSpecBody(req: CreateProjectSpecRequest | UpdateProjectSpecRequest | ImportProjectSpecRequest): string {
+  const docs = req.documents;
+  return JSON.stringify(docs === undefined ? req : { ...req, documents: docs === null ? null : docs.map((d) => ({ path: d.path, content: d.content })) });
 }
 
 function parseProjectSpecDetail(
@@ -968,58 +1079,26 @@ export function createSpec002ApiClient(baseUrl: string): Spec002ApiClient {
       );
     },
 
-    createProjectSpec(
-      projectId: ProjectId,
-      req: CreateProjectSpecRequest,
-    ): Promise<ProjectSpecDetail> {
-      return fetchJson(
-        `${normalizedBase}/api/projects/${encodeURIComponent(projectId)}/specs`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(req),
-        },
-        (raw) => parseProjectSpecDetail(raw, 'ProjectSpecDetail'),
-      );
+    createProjectSpec(projectId, req) {
+      return fetchJson(`${normalizedBase}/api/projects/${encodeURIComponent(projectId)}/specs`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: serializeSpecBody(req) }, (raw) => parseProjectSpecDetail(raw, 'ProjectSpecDetail'));
     },
-
-    getSpec(specId: SpecId): Promise<ProjectSpecDetail> {
-      return fetchJson(
-        `${normalizedBase}/api/specs/${encodeURIComponent(specId)}`,
-        { method: 'GET' },
-        (raw) => parseProjectSpecDetail(raw, 'ProjectSpecDetail'),
-      );
+    getSpec(specId) {
+      return fetchJson(`${normalizedBase}/api/specs/${encodeURIComponent(specId)}`, { method: 'GET' }, (raw) => parseProjectSpecDetail(raw, 'ProjectSpecDetail'));
     },
-
-    updateSpec(
-      specId: SpecId,
-      req: UpdateProjectSpecRequest,
-    ): Promise<ProjectSpecDetail> {
-      return fetchJson(
-        `${normalizedBase}/api/specs/${encodeURIComponent(specId)}`,
-        {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(req),
-        },
-        (raw) => parseProjectSpecDetail(raw, 'ProjectSpecDetail'),
-      );
+    updateSpec(specId, req) {
+      return fetchJson(`${normalizedBase}/api/specs/${encodeURIComponent(specId)}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: serializeSpecBody(req) }, (raw) => parseProjectSpecDetail(raw, 'ProjectSpecDetail'));
     },
-
-    copySpecToProject(
-      specId: SpecId,
-      req?: CopySpecToProjectRequest,
-    ): Promise<CopySpecToProjectResponse> {
-      return fetchJson(
-        `${normalizedBase}/api/specs/${encodeURIComponent(specId)}/copy-to-project`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(req ?? {}),
-        },
-        (raw) =>
-          parseCopySpecToProjectResponse(raw, 'CopySpecToProjectResponse'),
-      );
+    copySpecToProject(specId, req) {
+      return fetchJson(`${normalizedBase}/api/specs/${encodeURIComponent(specId)}/copy-to-project`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(req ?? {}) }, (raw) => parseCopySpecToProjectResponse(raw, 'CopySpecToProjectResponse'));
+    },
+    importProjectSpec(projectId, req) {
+      return fetchJson(`${normalizedBase}/api/projects/${encodeURIComponent(projectId)}/specs/import`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: serializeSpecBody(req) }, (raw) => parseProjectSpecDetail(raw, 'ProjectSpecDetail'));
+    },
+    diffSpecVersions(specId, verA, verB) {
+      return fetchJson(`${normalizedBase}/api/specs/${encodeURIComponent(specId)}/versions/${encodeURIComponent(String(verA))}/diff/${encodeURIComponent(String(verB))}`, { method: 'GET' }, (raw) => parseSpecVersionDiff(raw, 'SpecVersionDiff'));
+    },
+    getSpecProgress(specId) {
+      return fetchJson(`${normalizedBase}/api/specs/${encodeURIComponent(specId)}/progress`, { method: 'GET' }, (raw) => parseSpecProgressReport(raw, 'SpecProgressReport'));
     },
 
     listFlowTemplates(): Promise<FlowTemplate[]> {
@@ -1113,5 +1192,48 @@ export function createSpec002ApiClient(baseUrl: string): Spec002ApiClient {
       agentRevisions.delete(id);
     },
     getAgentRevision(id: AgentId): number | null { return agentRevisions.get(id) ?? null; },
+
+    listProjectFolders(projectId) {
+      return fetchJson(`${normalizedBase}/api/projects/${encodeURIComponent(projectId)}/folders`, { method: 'GET' }, (raw) =>
+        expectArray(raw, 'LinkedFolder[]').map((item, i) => parseLinkedFolder(item, `LinkedFolder[${String(i)}]`)),
+      );
+    },
+    async createProjectFolder(projectId, req) {
+      const res = await fetch(`${normalizedBase}/api/projects/${encodeURIComponent(projectId)}/folders`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(req),
+      });
+      const rawText = await res.text();
+      if (rawText.trim().length === 0) throw new Spec002ApiError(res.status, res.statusText || `HTTP ${String(res.status)}`, []);
+      let parsed: unknown;
+      try { parsed = JSON.parse(rawText); } catch (err: unknown) {
+        throw new Spec002ApiError(res.status, !res.ok ? rawText : err instanceof Error ? err.message : 'Invalid JSON', []);
+      }
+      if ((res.ok || res.status === 409) && isRecord(parsed)) {
+        const preview = tryParsePreviewRecord(parsed);
+        if (preview !== null) return { kind: 'git_init_preview', preview };
+      }
+      if (res.ok) return { kind: 'linked', folder: parseLinkedFolder(parsed, 'LinkedFolder') };
+      const detail = isRecord(parsed) && typeof parsed['detail'] === 'string' ? parsed['detail'] : isRecord(parsed) && typeof parsed['message'] === 'string' ? parsed['message'] : rawText;
+      const fields = isRecord(parsed) && Array.isArray(parsed['fields']) ? parsed['fields'].map((x, i) => parseFieldValidationError(x, `fields[${String(i)}]`)) : [];
+      throw new Spec002ApiError(res.status, detail, fields);
+    },
+    updateFolder(folderId, req) {
+      return fetchJson(`${normalizedBase}/api/folders/${encodeURIComponent(folderId)}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(req) }, (raw) =>
+        parseLinkedFolder(raw, 'LinkedFolder'),
+      );
+    },
+    deleteFolder(folderId) {
+      return fetchVoid(`${normalizedBase}/api/folders/${encodeURIComponent(folderId)}`, { method: 'DELETE' });
+    },
+    listFolderBranches(folderId) {
+      return fetchJson(`${normalizedBase}/api/folders/${encodeURIComponent(folderId)}/branches`, { method: 'GET' }, (raw) =>
+        Array.isArray(raw) ? expectStringArray(raw, 'branches') : expectStringArray(expectRecord(raw, 'branches')['branches'], 'branches'),
+      );
+    },
+    getFolderPreflight(folderId) {
+      return fetchJson(`${normalizedBase}/api/folders/${encodeURIComponent(folderId)}/preflight`, { method: 'GET' }, (raw) =>
+        parseFolderPreflightReport(raw, 'FolderPreflightReport'),
+      );
+    },
   };
 }

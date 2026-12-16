@@ -40,33 +40,36 @@ use crate::{
     HarnessCommandLine, HarnessCommandOutput, HarnessCommandReport, HarnessCommandSpec,
     HarnessDefinitionFile, HarnessDescriptor, HarnessDetection, HarnessId, HarnessModelDef,
     HarnessOverview, HarnessReportSection, HarnessStreamEvent, ImportFlowResponse,
-    ImportQuarantineReport, InstantiateTemplateRequest, InstantiateTemplateResponse,
-    InvocationBudgets, InvocationPreview, InvocationPreviewRequest, LimitKind, LinkedFolder,
-    LinkedFolderInput, LogStream, LoginState, LoopPolicy, McpServerSpec, MergeCardRequest,
-    MergeOutcome, ModelPrice, NodeExecutionSnapshot, NodeId, NodeKind, NodePosition, NodeRunStatus,
-    OutputCheckContext, OutputCheckResult, OutputContract, OutputEvidence, OutputFinding,
-    OutputKind, OverrideLayer, PauseReason, PlanQuotaWindow, PortDataType, PortDirection, PortId,
-    PortSpec, PredictDisabledEffectsRequest, Project, ProjectAgentOverride,
-    ProjectAgentOverrideRow, ProjectAgentOverrideUpdate, ProjectAgentOverridesResponse,
-    ProjectFlowBinding, ProjectFlowView, ProjectId, ProjectSettings, ProjectSettingsFile,
-    ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion, PromptPartOrigin,
-    QuestionId, QuestionTarget, QuotaStatus, RagStrategyInfo, RecentlyDeletedItem, ReportFact,
-    ReportMeter, ReportTone, ResolvedAgent, ResolvedAgentSettings, RouterBranchRule,
-    RunDetailsResponse, RunEvent, RunHarnessCommandRequest, RunId, RunProjectFlowRequest,
-    RunResultBranch, RunStatus, RunSummary, SampledMetric, ScratchFile, Session,
-    SessionAssetRecord, SessionBranch, SessionCard, SessionCommand, SessionEvent,
-    SessionFolderBinding, SessionId, SessionStatus, SessionTemplateConfigFile,
-    SessionTemplateDocument, SessionTemplateTurnDef, SessionTimelineSpan, SessionTurn,
-    SettingOrigins, SlotReadiness, SpecId, StartRunRequest, StartRunResponse, StartTrialRunRequest,
-    StepGateDef, StepId, StoredEvent, StreamSource, StructuredCardDraft, SyncTurnCardsRequest,
-    TakeBackOutcome, TalkDirection, TightestPlanHealth, TimelineSpanKind, TokenUsage, ToolCaller,
-    ToolEndpoint, ToolPermissions, TrialRunSummary, TrialRunView, TurnActivityItem,
-    TurnAgentExecution, TurnConversationItem, TurnId, TurnOutputRecord, TurnOutputRequirement,
-    TurnOutputSpec, TurnStatus, UpdateAgentProfileRequest, UpdateFlowBindingRequest,
-    UpdateProjectRequest, UpdateProjectSpecRequest, UpdateSessionCardRequest, UpdateSessionRequest,
-    UpdateSessionTurnRequest, UpsertProjectAgentOverridesRequest, UsageScope, ValidateFlowRequest,
-    ValidateFlowResponse, ValidationDiagnostic, ValidationError, ValidationSeverity,
-    VersionDiffEntry, VersionDiffResponse, VersionedEntityKind, WorkspacePaths,
+    ImportProjectSpecRequest, ImportQuarantineReport, InstantiateTemplateRequest,
+    InstantiateTemplateResponse, InvocationBudgets, InvocationPreview, InvocationPreviewRequest,
+    LimitKind, LinkedFolder, LinkedFolderInput, LogStream, LoginState, LoopPolicy, McpServerSpec,
+    MergeCardRequest, MergeOutcome, ModelPrice, NodeExecutionSnapshot, NodeId, NodeKind,
+    NodePosition, NodeRunStatus, OutputCheckContext, OutputCheckResult, OutputContract,
+    OutputEvidence, OutputFinding, OutputKind, OverrideLayer, PauseReason, PlanQuotaWindow,
+    PortDataType, PortDirection, PortId, PortSpec, PredictDisabledEffectsRequest, Project,
+    ProjectAgentOverride, ProjectAgentOverrideRow, ProjectAgentOverrideUpdate,
+    ProjectAgentOverridesResponse, ProjectFlowBinding, ProjectFlowView, ProjectId, ProjectSettings,
+    ProjectSettingsFile, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary,
+    ProjectSpecVersion, PromptPartOrigin, QuestionId, QuestionTarget, QuotaStatus, RagStrategyInfo,
+    RecentlyDeletedItem, ReportFact, ReportMeter, ReportTone, ResolvedAgent, ResolvedAgentSettings,
+    ReviseSessionSpecRequest, ReviseSessionSpecResponse, RouterBranchRule, RunDetailsResponse,
+    RunEvent, RunHarnessCommandRequest, RunId, RunProjectFlowRequest, RunResultBranch, RunStatus,
+    RunSummary, SampledMetric, ScratchFile, Session, SessionAssetRecord, SessionBranch,
+    SessionCard, SessionCommand, SessionEvent, SessionFolderBinding, SessionId, SessionStatus,
+    SessionTemplateConfigFile, SessionTemplateDocument, SessionTemplateTurnDef,
+    SessionTimelineSpan, SessionTurn, SettingOrigins, SlotReadiness, SpecCardColumnCounts,
+    SpecDiffLine, SpecDiffLineKind, SpecDocument, SpecDocumentDiff, SpecId,
+    SpecLinkedSessionSummary, SpecProgressReport, SpecVersionDiff, StartRunRequest,
+    StartRunResponse, StartTrialRunRequest, StepGateDef, StepId, StoredEvent, StreamSource,
+    StructuredCardDraft, SyncTurnCardsRequest, TakeBackOutcome, TalkDirection, TightestPlanHealth,
+    TimelineSpanKind, TokenUsage, ToolCaller, ToolEndpoint, ToolPermissions, TrialRunSummary,
+    TrialRunView, TurnActivityItem, TurnAgentExecution, TurnConversationItem, TurnId,
+    TurnOutputRecord, TurnOutputRequirement, TurnOutputSpec, TurnStatus, UpdateAgentProfileRequest,
+    UpdateFlowBindingRequest, UpdateProjectRequest, UpdateProjectSpecRequest,
+    UpdateSessionCardRequest, UpdateSessionRequest, UpdateSessionTurnRequest,
+    UpsertProjectAgentOverridesRequest, UsageScope, ValidateFlowRequest, ValidateFlowResponse,
+    ValidationDiagnostic, ValidationError, ValidationSeverity, VersionDiffEntry,
+    VersionDiffResponse, VersionedEntityKind, WorkspacePaths,
 };
 
 use crate::AppSettings;
@@ -159,6 +162,15 @@ pub fn collect_types() -> Types {
         .register::<UpdateProjectRequest>()
         .register::<CreateProjectSpecRequest>()
         .register::<UpdateProjectSpecRequest>()
+        .register::<ImportProjectSpecRequest>()
+        .register::<SpecDocument>()
+        .register::<SpecDiffLineKind>()
+        .register::<SpecDiffLine>()
+        .register::<SpecDocumentDiff>()
+        .register::<SpecVersionDiff>()
+        .register::<SpecCardColumnCounts>()
+        .register::<SpecLinkedSessionSummary>()
+        .register::<SpecProgressReport>()
         .register::<ProjectSpecDetail>()
         .register::<CopySpecToProjectRequest>()
         .register::<CopySpecToProjectResponse>()
@@ -345,6 +357,8 @@ pub fn collect_types() -> Types {
         .register::<SessionTemplateDocument>()
         .register::<StructuredCardDraft>()
         .register::<SyncTurnCardsRequest>()
+        .register::<ReviseSessionSpecRequest>()
+        .register::<ReviseSessionSpecResponse>()
         .register::<AppSettings>()
         // FTR-VERSIONS: Edit history & recovery
         .register::<VersionedEntityKind>()

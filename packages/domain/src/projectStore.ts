@@ -7,6 +7,10 @@ import type {
   CreateProjectRequest,
   CreateProjectSpecRequest,
   FlowTemplateId,
+  FolderPreflightReport,
+  ImportProjectSpecRequest,
+  LinkedFolder,
+  LinkedFolderInput,
   Project,
   ProjectFlowView,
   ProjectId,
@@ -14,12 +18,18 @@ import type {
   ProjectSpecSummary,
   RagStrategyInfo,
   SpecId,
+  SpecProgressReport,
+  SpecVersionDiff,
   UpdateProjectRequest,
   UpdateProjectSpecRequest,
 } from '@prometheon/contracts';
 import { mapApiErrorsToFields } from './agentFormRules';
 import { DEFAULT_RAG_STRATEGIES, Spec002ApiError } from './spec002ApiClient';
-import type { Spec002ApiClient } from './spec002ApiClient';
+import type {
+  CreateFolderResponse,
+  CreateLinkedFolderRequest,
+  Spec002ApiClient,
+} from './spec002ApiClient';
 
 export type ProjectWorkspaceTab =
   | 'sessions'
@@ -52,6 +62,13 @@ interface ProjectStoreData {
   readonly loadingProjects: boolean;
   readonly loadingWorkspace: boolean;
   readonly loadingRagStrategies: boolean;
+  readonly folderBranchesById: Readonly<Record<string, readonly string[]>>;
+  readonly folderPreflightById: Readonly<Record<string, FolderPreflightReport>>;
+  readonly loadingFolderPreflightId: string | null;
+  readonly specProgressById: Readonly<Record<string, SpecProgressReport>>;
+  readonly loadingSpecProgressId: string | null;
+  readonly specDiff: SpecVersionDiff | null;
+  readonly loadingSpecDiff: boolean;
   readonly errorMessage: string | null;
   readonly fieldErrors: Record<string, string>;
 }
@@ -104,17 +121,17 @@ export interface ProjectStoreState extends ProjectStoreData {
     specId: SpecId,
     req: UpdateProjectSpecRequest,
   ) => Promise<ProjectSpecDetail | null>;
-  readonly copySpecToProject: (
-    client: Spec002ApiClient,
-    specId: SpecId,
-    version?: number,
-  ) => Promise<CopySpecToProjectResponse | null>;
-  readonly updateFlowBinding: (
-    client: Spec002ApiClient,
-    projectId: ProjectId,
-    flowId: FlowTemplateId,
-    slotAssignments: Record<string, AgentId>,
-  ) => Promise<ProjectFlowView | null>;
+  readonly copySpecToProject: (client: Spec002ApiClient, specId: SpecId, version?: number, folderId?: string) => Promise<CopySpecToProjectResponse | null>;
+  readonly importSpec: (client: Spec002ApiClient, projectId: ProjectId, req: ImportProjectSpecRequest) => Promise<ProjectSpecDetail | null>;
+  readonly loadSpecProgress: (client: Spec002ApiClient, specId: SpecId) => Promise<SpecProgressReport | null>;
+  readonly loadSpecDiff: (client: Spec002ApiClient, specId: SpecId, verA: number, verB: number) => Promise<SpecVersionDiff | null>;
+  readonly updateFlowBinding: (client: Spec002ApiClient, projectId: ProjectId, flowId: FlowTemplateId, slotAssignments: Record<string, AgentId>) => Promise<ProjectFlowView | null>;
+  readonly loadProjectFolders: (client: Spec002ApiClient, projectId: ProjectId) => Promise<readonly LinkedFolder[]>;
+  readonly createProjectFolder: (client: Spec002ApiClient, projectId: ProjectId, req: CreateLinkedFolderRequest) => Promise<CreateFolderResponse | null>;
+  readonly updateLinkedFolder: (client: Spec002ApiClient, projectId: ProjectId, folderId: string, req: LinkedFolderInput) => Promise<LinkedFolder | null>;
+  readonly deleteLinkedFolder: (client: Spec002ApiClient, projectId: ProjectId, folderId: string) => Promise<boolean>;
+  readonly loadFolderBranches: (client: Spec002ApiClient, folderId: string) => Promise<readonly string[]>;
+  readonly loadFolderPreflight: (client: Spec002ApiClient, folderId: string) => Promise<FolderPreflightReport | null>;
   readonly clearErrors: () => void;
   readonly reset: () => void;
 }
@@ -156,9 +173,26 @@ function createInitialData(): ProjectStoreData {
     loadingProjects: false,
     loadingWorkspace: false,
     loadingRagStrategies: false,
+    folderBranchesById: {},
+    folderPreflightById: {},
+    loadingFolderPreflightId: null,
+    specProgressById: {},
+    loadingSpecProgressId: null,
+    specDiff: null,
+    loadingSpecDiff: false,
     errorMessage: null,
     fieldErrors: {},
   };
+}
+
+function updateProjectLinkedFolders(
+  projects: readonly Project[],
+  projectId: ProjectId,
+  updater: (folders: readonly LinkedFolder[]) => LinkedFolder[],
+): readonly Project[] {
+  return projects.map((item) =>
+    item.id === projectId ? { ...item, linked_folders: updater(item.linked_folders) } : item,
+  );
 }
 
 function upsertProject(
@@ -244,6 +278,13 @@ export const useProjectStore: UseBoundStore<StoreApi<ProjectStoreState>> =
           ragStrategies: [],
           loadingWorkspace: false,
           loadingRagStrategies: false,
+          folderBranchesById: {},
+          folderPreflightById: {},
+          loadingFolderPreflightId: null,
+          specProgressById: {},
+          loadingSpecProgressId: null,
+          specDiff: null,
+          loadingSpecDiff: false,
           errorMessage: null,
           fieldErrors: {},
         });
@@ -369,6 +410,13 @@ export const useProjectStore: UseBoundStore<StoreApi<ProjectStoreState>> =
               ragStrategies: [],
               loadingWorkspace: false,
               loadingRagStrategies: false,
+              folderBranchesById: {},
+              folderPreflightById: {},
+              loadingFolderPreflightId: null,
+              specProgressById: {},
+              loadingSpecProgressId: null,
+              specDiff: null,
+              loadingSpecDiff: false,
             };
           }
           return {
@@ -560,23 +608,36 @@ export const useProjectStore: UseBoundStore<StoreApi<ProjectStoreState>> =
       }
     },
 
-    async copySpecToProject(
-      client: Spec002ApiClient,
-      specId: SpecId,
-      version?: number,
-    ): Promise<CopySpecToProjectResponse | null> {
-      set({
-        errorMessage: null,
-        fieldErrors: {},
-      });
+    async copySpecToProject(client, specId, version, folderId) {
+      set({ errorMessage: null, fieldErrors: {} });
       try {
-        const req: CopySpecToProjectRequest =
-          version !== undefined ? { version } : {};
+        const req: CopySpecToProjectRequest = { ...(version !== undefined ? { version } : {}), ...(folderId !== undefined ? { folder_id: folderId } : {}) };
         return await client.copySpecToProject(specId, req);
-      } catch (err: unknown) {
-        set(extractError(err));
-        return null;
-      }
+      } catch (err: unknown) { set(extractError(err)); return null; }
+    },
+    async importSpec(client, projectId, req) {
+      set({ errorMessage: null, fieldErrors: {} });
+      if (!client.importProjectSpec) return null;
+      try {
+        const detail = await client.importProjectSpec(projectId, req);
+        set((s) => s.activeProjectId !== null && s.activeProjectId !== projectId ? s : { specs: upsertSpecSummary(s.specs, detail.spec), activeSpecDetail: detail, specDiff: null });
+        return detail;
+      } catch (err: unknown) { set(extractError(err)); return null; }
+    },
+    async loadSpecProgress(client, specId) {
+      if (!client.getSpecProgress) return null;
+      set({ loadingSpecProgressId: specId });
+      try {
+        const r = await client.getSpecProgress(specId);
+        set((s) => ({ specProgressById: { ...s.specProgressById, [specId]: r }, loadingSpecProgressId: s.loadingSpecProgressId === specId ? null : s.loadingSpecProgressId }));
+        return r;
+      } catch (err: unknown) { set((s) => ({ loadingSpecProgressId: s.loadingSpecProgressId === specId ? null : s.loadingSpecProgressId, ...extractError(err) })); return null; }
+    },
+    async loadSpecDiff(client, specId, verA, verB) {
+      if (!client.diffSpecVersions) return null;
+      set({ loadingSpecDiff: true, errorMessage: null });
+      try { const d = await client.diffSpecVersions(specId, verA, verB); set({ specDiff: d, loadingSpecDiff: false }); return d; }
+      catch (err: unknown) { set({ loadingSpecDiff: false, ...extractError(err) }); return null; }
     },
 
     async updateFlowBinding(
@@ -613,6 +674,44 @@ export const useProjectStore: UseBoundStore<StoreApi<ProjectStoreState>> =
         set(extractError(err));
         return null;
       }
+    },
+
+    async loadProjectFolders(client, projectId) {
+      if (!client.listProjectFolders) return [];
+      try { const fs = await client.listProjectFolders(projectId); set((s) => ({ projects: updateProjectLinkedFolders(s.projects, projectId, () => fs) })); return fs; }
+      catch (err: unknown) { set(extractError(err)); return []; }
+    },
+    async createProjectFolder(client, projectId, req) {
+      set({ errorMessage: null, fieldErrors: {} });
+      if (!client.createProjectFolder) return null;
+      try {
+        const res = await client.createProjectFolder(projectId, req);
+        if (res.kind === 'linked') set((s) => ({ projects: updateProjectLinkedFolders(s.projects, projectId, (fs) => fs.some((f) => f.id === res.folder.id) ? fs.map((f) => (f.id === res.folder.id ? res.folder : f)) : [...fs, res.folder]) }));
+        return res;
+      } catch (err: unknown) { set(extractError(err)); return null; }
+    },
+    async updateLinkedFolder(client, projectId, folderId, req) {
+      set({ errorMessage: null, fieldErrors: {} });
+      if (!client.updateFolder) return null;
+      try { const u = await client.updateFolder(folderId, req); set((s) => ({ projects: updateProjectLinkedFolders(s.projects, projectId, (fs) => fs.map((f) => (f.id === folderId ? u : f))) })); return u; }
+      catch (err: unknown) { set(extractError(err)); return null; }
+    },
+    async deleteLinkedFolder(client, projectId, folderId) {
+      set({ errorMessage: null, fieldErrors: {} });
+      if (!client.deleteFolder) return false;
+      try { await client.deleteFolder(folderId); set((s) => ({ projects: updateProjectLinkedFolders(s.projects, projectId, (fs) => fs.filter((f) => f.id !== folderId)) })); return true; }
+      catch (err: unknown) { set(extractError(err)); return false; }
+    },
+    async loadFolderBranches(client, folderId) {
+      if (!client.listFolderBranches) return [];
+      try { const b = await client.listFolderBranches(folderId); set((s) => ({ folderBranchesById: { ...s.folderBranchesById, [folderId]: b } })); return b; }
+      catch { return get().folderBranchesById[folderId] ?? []; }
+    },
+    async loadFolderPreflight(client, folderId) {
+      if (!client.getFolderPreflight) return null;
+      set({ loadingFolderPreflightId: folderId });
+      try { const r = await client.getFolderPreflight(folderId); set((s) => ({ folderPreflightById: { ...s.folderPreflightById, [folderId]: r }, loadingFolderPreflightId: s.loadingFolderPreflightId === folderId ? null : s.loadingFolderPreflightId })); return r; }
+      catch (err: unknown) { set((s) => ({ loadingFolderPreflightId: s.loadingFolderPreflightId === folderId ? null : s.loadingFolderPreflightId, ...extractError(err) })); return null; }
     },
 
     clearErrors(): void {

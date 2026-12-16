@@ -9,8 +9,9 @@ use std::collections::{HashMap, HashSet};
 
 use flow_contracts::{
     AgentProfile, AgentRuntimeConfig, AttentionItem, AttentionKind, BoardColumn,
-    CreateSessionTurnInput, ProjectId, Session, SessionCard, SessionId, SessionStatus, SessionTurn,
-    TokenUsage, TurnActivityItem, TurnAgentExecution, TurnId, TurnStatus, generate_prefixed_ulid,
+    CreateSessionTurnInput, ProjectId, Session, SessionCard, SessionFolderBinding, SessionId,
+    SessionStatus, SessionTurn, TokenUsage, TurnActivityItem, TurnAgentExecution, TurnId,
+    TurnStatus, generate_prefixed_ulid,
 };
 use sqlx::{Row, sqlite::SqliteRow};
 
@@ -379,6 +380,19 @@ fn row_to_session(
     Ok(session)
 }
 
+fn apply_session_folder_bindings(
+    session: &mut Session,
+    bindings: Option<Vec<SessionFolderBinding>>,
+) {
+    match bindings {
+        Some(list) if !list.is_empty() => session.folder_bindings = Some(list),
+        Some(_) | None if session.folder_bindings.is_some() => {
+            session.folder_bindings = Some(Vec::new());
+        }
+        Some(_) | None => {}
+    }
+}
+
 impl WorkspaceDb {
     /// Lists all persisted sessions in this workspace store ordered by `updated_at_utc_ms DESC`.
     pub async fn list_sessions(
@@ -393,9 +407,35 @@ impl WorkspaceDb {
         .fetch_all(self.pool())
         .await?;
 
-        rows.iter()
+        let folder_rows: Vec<(String, String, Option<String>, Option<String>)> = sqlx::query_as(
+            "SELECT session_id, folder_id, target_branch, session_branch
+             FROM session_folders
+             ORDER BY session_id ASC, rowid ASC",
+        )
+        .fetch_all(self.pool())
+        .await?;
+
+        let mut bindings_by_session: HashMap<String, Vec<SessionFolderBinding>> = HashMap::new();
+        for (sid, folder_id, target_branch, session_branch) in folder_rows {
+            bindings_by_session
+                .entry(sid)
+                .or_default()
+                .push(SessionFolderBinding {
+                    folder_id,
+                    target_branch,
+                    session_branch,
+                });
+        }
+
+        let mut sessions = rows
+            .iter()
             .map(|row| row_to_session(row, project_override))
-            .collect()
+            .collect::<Result<Vec<_>, _>>()?;
+        for session in &mut sessions {
+            let bindings = bindings_by_session.remove(session.id.as_str());
+            apply_session_folder_bindings(session, bindings);
+        }
+        Ok(sessions)
     }
 
     /// Loads a [`Session`] by [`SessionId`], or `None` if absent.
@@ -413,16 +453,35 @@ impl WorkspaceDb {
         .fetch_optional(self.pool())
         .await?;
 
-        match row {
-            Some(ref r) => Ok(Some(row_to_session(r, project_override)?)),
-            None => Ok(None),
-        }
+        let Some(ref r) = row else {
+            return Ok(None);
+        };
+        let mut session = row_to_session(r, project_override)?;
+        let folder_rows: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
+            "SELECT folder_id, target_branch, session_branch
+             FROM session_folders WHERE session_id = ?1 ORDER BY rowid ASC",
+        )
+        .bind(id.as_str())
+        .fetch_all(self.pool())
+        .await?;
+        let bindings = folder_rows
+            .into_iter()
+            .map(
+                |(folder_id, target_branch, session_branch)| SessionFolderBinding {
+                    folder_id,
+                    target_branch,
+                    session_branch,
+                },
+            )
+            .collect();
+        apply_session_folder_bindings(&mut session, Some(bindings));
+        Ok(Some(session))
     }
 
-    /// Inserts a new [`Session`] row into SQLite.
+    /// Inserts a new [`Session`] row (and any `session_folders` bindings) into SQLite.
     pub async fn create_session(&self, session: &Session) -> Result<Session, DaemonError> {
         let session_json = serde_json::to_string(session)?;
-
+        let mut tx = self.pool().begin().await?;
         sqlx::query(
             "INSERT INTO sessions (
                 id, status, session_json, created_at_utc_ms, updated_at_utc_ms
@@ -433,9 +492,24 @@ impl WorkspaceDb {
         .bind(&session_json)
         .bind(session.created_at_utc_ms)
         .bind(session.updated_at_utc_ms)
-        .execute(self.pool())
+        .execute(&mut *tx)
         .await?;
 
+        for binding in session.folder_bindings.iter().flatten() {
+            sqlx::query(
+                "INSERT INTO session_folders (session_id, folder_id, target_branch, session_branch)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(session_id, folder_id) DO UPDATE SET
+                    target_branch = excluded.target_branch, session_branch = excluded.session_branch",
+            )
+            .bind(session.id.as_str())
+            .bind(&binding.folder_id)
+            .bind(binding.target_branch.as_deref())
+            .bind(binding.session_branch.as_deref())
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
         Ok(session.clone())
     }
 
@@ -465,12 +539,19 @@ impl WorkspaceDb {
         Ok(Some(session.clone()))
     }
 
-    /// Deletes a [`Session`] by [`SessionId`]. Returns `true` if a row was removed.
+    /// Deletes a [`Session`] (and its `session_folders` bindings) by [`SessionId`].
+    /// Returns `true` if a row was removed.
     pub async fn delete_session(&self, id: &SessionId) -> Result<bool, DaemonError> {
+        let mut tx = self.pool().begin().await?;
+        sqlx::query("DELETE FROM session_folders WHERE session_id = ?1")
+            .bind(id.as_str())
+            .execute(&mut *tx)
+            .await?;
         let result = sqlx::query("DELETE FROM sessions WHERE id = ?1")
             .bind(id.as_str())
-            .execute(self.pool())
+            .execute(&mut *tx)
             .await?;
+        tx.commit().await?;
         Ok(result.rows_affected() > 0)
     }
 }
@@ -610,7 +691,15 @@ mod tests {
             commit_author_mode: CommitAuthorMode::KeepAgentName,
             active_turn_id: Some(turn.id.clone()),
             linked_run_id: None,
-            folder_bindings: None,
+            spec_id: None,
+            spec_version: None,
+            skip_spec_turn: None,
+            skip_optional_steps: None,
+            folder_bindings: Some(vec![SessionFolderBinding {
+                folder_id: "fld_01TEST".to_owned(),
+                target_branch: Some("main".to_owned()),
+                session_branch: Some("prometheon/ses-test".to_owned()),
+            }]),
             turns: vec![turn],
             cards: vec![card],
             timeline: Vec::new(),
@@ -620,6 +709,12 @@ mod tests {
         };
 
         db.create_session(&session).await?;
+        let sf_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM session_folders WHERE session_id = ?1")
+                .bind(sid.as_str())
+                .fetch_one(db.pool())
+                .await?;
+        assert_eq!(sf_count, 1);
         assert_eq!(db.get_session(&sid, None).await?, Some(session.clone()));
         assert_eq!(db.list_sessions(None).await?, vec![session.clone()]);
 
@@ -629,6 +724,12 @@ mod tests {
         assert_eq!(attention[1].kind, AttentionKind::BlockedCard);
 
         assert!(db.delete_session(&sid).await?);
+        let sf_after: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM session_folders WHERE session_id = ?1")
+                .bind(sid.as_str())
+                .fetch_one(db.pool())
+                .await?;
+        assert_eq!(sf_after, 0);
         assert_eq!(db.get_session(&sid, None).await?, None);
 
         Ok(())

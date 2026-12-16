@@ -11,9 +11,12 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_CORE_INSTRUCTION } from '@prometheon/contracts';
 import type {
+  BrowseDirectoryResponse,
   CopySpecToProjectResponse,
   CreateProjectRequest,
   CreateProjectSpecRequest,
+  FolderPreflightReport,
+  ImportProjectSpecRequest,
   LinkedFolder,
   Project,
   ProjectId,
@@ -23,6 +26,8 @@ import type {
   SessionId,
   SessionViewTab,
   SpecId,
+  SpecProgressReport,
+  SpecVersionDiff,
   UpdateProjectRequest,
   UpdateProjectSpecRequest,
 } from '@prometheon/contracts';
@@ -70,6 +75,17 @@ function makeProject(overrides: Partial<Project> = {}): Project {
     updated_at_utc_ms: 1_760_000_100_000,
     ...overrides,
   };
+}
+
+function parseMockBodyRecord(body: BodyInit | null | undefined): Record<string, unknown> {
+  if (typeof body !== 'string') throw new Error('Expected string fetch body');
+  const parsed: unknown = JSON.parse(body);
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new Error('Expected object fetch body');
+  }
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(parsed)) out[k] = v;
+  return out;
 }
 
 describe('ProjectHomePage', () => {
@@ -515,6 +531,365 @@ describe('SpecsTab', () => {
       );
     });
   });
+
+  it('supports multi-doc tabs, clickable heading outline, .md/.txt import, Archived session-start disable, SpecDiffPanel, and SpecProgressPanel at 1440x900', async () => {
+    vi.stubGlobal('innerWidth', 1440);
+    vi.stubGlobal('innerHeight', 900);
+    useProjectStore.getState().reset();
+
+    const readOnlyFolder: LinkedFolder = {
+      id: 'fld_ro',
+      path: '/Users/dev/my-app/vendor',
+      label: 'Vendor Docs (RO)',
+      is_primary_output: false,
+      access: 'ReadOnly',
+      is_writable_on_disk: false,
+      git_branch: 'main',
+      description: 'Read-only reference',
+    };
+    const secondaryRwFolder: LinkedFolder = {
+      id: 'fld_rw_docs',
+      path: '/Users/dev/my-app/specs-out',
+      label: 'Specs Output (RW)',
+      is_primary_output: false,
+      access: 'ReadWrite',
+      is_writable_on_disk: true,
+      git_branch: 'main',
+      description: 'Secondary writable folder',
+    };
+    const project = makeProject({
+      root_path: '/Users/dev/my-app',
+      linked_folders: [
+        ...makeProject({ root_path: '/Users/dev/my-app' }).linked_folders,
+        readOnlyFolder,
+        secondaryRwFolder,
+      ],
+    });
+
+    const multiDocDetail: ProjectSpecDetail = {
+      spec: {
+        id: 'spc_multi',
+        project_id: project.id,
+        title: 'Multi-Doc Architecture Spec',
+        status: 'InProgress',
+        current_version: 2,
+        updated_at_utc_ms: 1_760_000_200_000,
+      },
+      versions: [
+        {
+          id: 'spv_m1',
+          spec_id: 'spc_multi',
+          version: 1,
+          markdown_body: '# Overview\nInitial v1',
+          author_label: 'user',
+          created_at_utc_ms: 1_760_000_100_000,
+        },
+        {
+          id: 'spv_m2',
+          spec_id: 'spc_multi',
+          version: 2,
+          markdown_body: '# Overview\nIntro\n## Goals\nGoal A\n### Details\nDetail 1',
+          author_label: 'user',
+          created_at_utc_ms: 1_760_000_200_000,
+          documents: [
+            { path: 'product-spec.md', content: '# Overview\nIntro\n## Goals\nGoal A\n### Details\nDetail 1' },
+            { path: 'api.md', content: '# Endpoints\nGET /health' },
+          ],
+        },
+      ],
+    };
+    const archivedDetail: ProjectSpecDetail = {
+      spec: {
+        id: 'spc_arch',
+        project_id: project.id,
+        title: 'Retired Spec',
+        status: 'Archived',
+        current_version: 1,
+        updated_at_utc_ms: 1_760_000_050_000,
+      },
+      versions: [
+        {
+          id: 'spv_a1',
+          spec_id: 'spc_arch',
+          version: 1,
+          markdown_body: '# Legacy\nOld content',
+          author_label: 'user',
+          created_at_utc_ms: 1_760_000_050_000,
+        },
+      ],
+    };
+
+    const diffPayload: SpecVersionDiff = {
+      from_version: 1,
+      to_version: 2,
+      total_added_lines: 2,
+      total_removed_lines: 1,
+      documents: [
+        {
+          path: 'product-spec.md',
+          status: 'modified',
+          added_lines: 2,
+          removed_lines: 1,
+          lines: [
+            { kind: 'context', text: '# Overview', old_line: 1, new_line: 1 },
+            { kind: 'removed', text: 'Initial v1', old_line: 2, new_line: null },
+            { kind: 'added', text: 'Intro', old_line: null, new_line: 2 },
+            { kind: 'added', text: '## Goals', old_line: null, new_line: 3 },
+          ],
+        },
+      ],
+    };
+    const progressPayload: SpecProgressReport = {
+      spec_id: 'spc_multi',
+      current_version: 2,
+      linked_sessions: [
+        {
+          session_id: 'ses_linked_01',
+          title: 'Build Multi-Doc UI',
+          status: 'Completed',
+          spec_version: 2,
+          card_counts: { backlog: 0, in_progress: 0, to_test: 0, human_review: 0, done: 3, blocked: 0 },
+          total_cards: 3,
+          done_cards: 3,
+          non_done_cards: 0,
+          updated_at_utc_ms: 1_760_000_300_000,
+        },
+      ],
+      card_counts: { backlog: 0, in_progress: 0, to_test: 0, human_review: 0, done: 3, blocked: 0 },
+      total_cards: 3,
+      done_cards: 3,
+      non_done_cards: 0,
+      all_sessions_completed: true,
+      suggest_done: true,
+    };
+
+    const fetchCalls: { readonly url: string; readonly method: string; readonly body?: string }[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        const method = init?.method ?? 'GET';
+        const body = typeof init?.body === 'string' ? init.body : undefined;
+        fetchCalls.push({ url, method, ...(body !== undefined ? { body } : {}) });
+
+        if (url.endsWith(`/api/projects/${project.id}/specs/import`) && method === 'POST') {
+          const parsed = parseMockBodyRecord(body);
+          const importedDetail: ProjectSpecDetail = {
+            spec: {
+              id: 'spc_imported',
+              project_id: project.id,
+              title: typeof parsed['title'] === 'string' ? parsed['title'] : 'Imported',
+              status: 'Draft',
+              current_version: 1,
+              updated_at_utc_ms: 1_760_000_400_000,
+            },
+            versions: [
+              {
+                id: 'spv_imp_1',
+                spec_id: 'spc_imported',
+                version: 1,
+                markdown_body: typeof parsed['markdown_body'] === 'string' ? parsed['markdown_body'] : '',
+                author_label: 'user',
+                created_at_utc_ms: 1_760_000_400_000,
+                documents: Array.isArray(parsed['documents'])
+                  ? parsed['documents'].filter((d): d is { path: string; content: string } =>
+                      typeof d === 'object' && d !== null && 'path' in d && 'content' in d)
+                  : null,
+              },
+            ],
+          };
+          return new Response(JSON.stringify(importedDetail), { status: 200 });
+        }
+        if (url.includes('/versions/') && url.includes('/diff/')) {
+          return new Response(JSON.stringify(diffPayload), { status: 200 });
+        }
+        if (url.endsWith('/progress')) {
+          return new Response(JSON.stringify(progressPayload), { status: 200 });
+        }
+        if (url.endsWith('/copy-to-project') && method === 'POST') {
+          return new Response(
+            JSON.stringify({
+              written_path: `${secondaryRwFolder.path}/docs/product-spec.md`,
+              version: 2,
+              bytes_written: 256,
+            } satisfies CopySpecToProjectResponse),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ detail: 'Not found' }), { status: 404 });
+      }),
+    );
+
+    const apiClient = createSpec002ApiClient('http://127.0.0.1:4310');
+    const startSessionSpy = vi.fn<(spec: ProjectSpecSummary, version: number) => void>();
+    const openSessionSpy = vi.fn<(sessionId: SessionId, tab?: SessionViewTab) => void>();
+
+    function FullSpecHarness(): ReactElement {
+      const [specs, setSpecs] = useState<readonly ProjectSpecSummary[]>([
+        multiDocDetail.spec,
+        archivedDetail.spec,
+      ]);
+      const [detailsById, setDetailsById] = useState<Record<string, ProjectSpecDetail>>({
+        [multiDocDetail.spec.id]: multiDocDetail,
+        [archivedDetail.spec.id]: archivedDetail,
+      });
+      const [activeId, setActiveId] = useState<SpecId>(multiDocDetail.spec.id);
+      const [includeArchived, setIncludeArchived] = useState<boolean>(true);
+      const activeDetail = detailsById[activeId] ?? null;
+
+      return (
+        <SpecsTab
+          project={project}
+          specs={specs}
+          activeSpecDetail={activeDetail}
+          includeArchived={includeArchived}
+          apiClient={apiClient}
+          onToggleIncludeArchived={setIncludeArchived}
+          onSelectSpec={(id): void => { setActiveId(id); }}
+          onCreateSpec={async (req: CreateProjectSpecRequest): Promise<ProjectSpecDetail | null> => {
+            const detail: ProjectSpecDetail = {
+              spec: { id: 'spc_new', project_id: project.id, title: req.title, status: 'Draft', current_version: 1, updated_at_utc_ms: 1_760_000_500_000 },
+              versions: [{ id: 'spv_new', spec_id: 'spc_new', version: 1, markdown_body: req.markdown_body, author_label: 'user', created_at_utc_ms: 1_760_000_500_000 }],
+            };
+            setSpecs((p) => [detail.spec, ...p]);
+            setDetailsById((p) => ({ ...p, [detail.spec.id]: detail }));
+            setActiveId(detail.spec.id);
+            return detail;
+          }}
+          onImportSpec={async (req: ImportProjectSpecRequest): Promise<ProjectSpecDetail | null> => {
+            const imported = await useProjectStore.getState().importSpec(apiClient, project.id, req);
+            if (imported !== null) {
+              setSpecs((p) => [imported.spec, ...p]);
+              setDetailsById((p) => ({ ...p, [imported.spec.id]: imported }));
+              setActiveId(imported.spec.id);
+            }
+            return imported;
+          }}
+          onUpdateSpec={async (specId: SpecId, req: UpdateProjectSpecRequest): Promise<ProjectSpecDetail | null> => {
+            const existing = detailsById[specId];
+            if (existing === undefined) return null;
+            const nextSummary: ProjectSpecSummary = {
+              ...existing.spec,
+              title: req.title ?? existing.spec.title,
+              status: req.status ?? existing.spec.status,
+              updated_at_utc_ms: 1_760_000_600_000,
+            };
+            const nextDetail: ProjectSpecDetail = { ...existing, spec: nextSummary };
+            setSpecs((p) => p.map((s) => (s.id === specId ? nextSummary : s)));
+            setDetailsById((p) => ({ ...p, [specId]: nextDetail }));
+            return nextDetail;
+          }}
+          onCopyToProject={(specId, version, folderId) =>
+            useProjectStore.getState().copySpecToProject(apiClient, specId, version, folderId)
+          }
+          onStartSessionFromSpec={startSessionSpy}
+          onOpenSession={openSessionSpy}
+        />
+      );
+    }
+
+    render(<FullSpecHarness />);
+
+    // 1. Status badge, tabular-nums version, linked session & card counts, primary Start session action
+    expect(screen.getByTestId('spec-detail-status-badge').textContent).toBe('InProgress');
+    expect(screen.getByTestId('spec-detail-version-badge').textContent).toBe('v2');
+    expect(screen.getByTestId('spec-detail-version-badge').className).toContain('tabular-nums');
+    await waitFor(() => {
+      expect(screen.getByTestId('spec-detail-sessions-count').textContent).toBe('1 sessions');
+      expect(screen.getByTestId('spec-detail-cards-count').textContent).toBe('3/3 cards');
+    });
+    expect(screen.getByTestId('spec-detail-sessions-count').className).toContain('tabular-nums');
+    expect(screen.getByTestId('spec-detail-cards-count').className).toContain('tabular-nums');
+
+    const startBtn = screen.getByTestId('spec-start-session-button');
+    expect(startBtn.hasAttribute('disabled')).toBe(false);
+    fireEvent.click(startBtn);
+    expect(startSessionSpy).toHaveBeenCalledWith(multiDocDetail.spec, 2);
+
+    // 2. Multi-doc tabs & clickable heading outline
+    expect(screen.getByTestId('spec-doc-tab-product-spec.md')).toBeTruthy();
+    expect(screen.getByTestId('spec-doc-tab-api.md')).toBeTruthy();
+    expect(screen.getByTestId('spec-outline-item-0').textContent).toBe('Overview');
+    expect(screen.getByTestId('spec-outline-item-1').textContent).toBe('Goals');
+    expect(screen.getByTestId('spec-outline-item-2').textContent).toBe('Details');
+
+    fireEvent.click(screen.getByTestId('spec-outline-item-1'));
+    expect(screen.getByTestId('spec-outline-item-1').getAttribute('aria-current')).toBe('location');
+    const editorEl = screen.getByTestId('spec-editor-body');
+    expect(editorEl instanceof HTMLTextAreaElement ? editorEl.selectionStart : -1).toBe(
+      '# Overview\nIntro\n'.length,
+    );
+
+    fireEvent.click(screen.getByTestId('spec-doc-tab-api.md'));
+    expect(editorEl instanceof HTMLTextAreaElement ? editorEl.value : '').toBe('# Endpoints\nGET /health');
+    expect(screen.getByTestId('spec-outline-item-0').textContent).toBe('Endpoints');
+
+    // Legacy single-doc fallback when inspecting v1 without documents array
+    fireEvent.change(screen.getByTestId('spec-version-select'), { target: { value: '1' } });
+    expect(screen.getByTestId('spec-doc-tab-product-spec.md')).toBeTruthy();
+    expect(editorEl instanceof HTMLTextAreaElement ? editorEl.value : '').toBe('# Overview\nInitial v1');
+
+    // 3. SpecDiffPanel version diff display
+    fireEvent.click(screen.getByTestId('spec-view-tab-diff'));
+    await waitFor(() => {
+      expect(screen.getByTestId('spec-diff-doc-product-spec.md')).toBeTruthy();
+    });
+    expect(screen.getByTestId('spec-diff-result').textContent).toContain('+2');
+    expect(screen.getByTestId('spec-diff-result').textContent).toContain('-1');
+    expect(screen.getByTestId('spec-diff-doc-product-spec.md').textContent).toContain('## Goals');
+
+    // 4. SpecProgressPanel: column counts, linked session click-to-open, suggest_done + Mark as Done, targeted ReadWrite folder copy
+    fireEvent.click(screen.getByTestId('spec-view-tab-progress'));
+    await waitFor(() => {
+      expect(screen.getByTestId('spec-suggest-done-banner')).toBeTruthy();
+    });
+    expect(screen.getByTestId('spec-suggest-done-banner').textContent).toContain('All linked sessions and cards are done');
+    expect(screen.getByTestId('spec-progress-col-done').textContent).toContain('3');
+    expect(screen.getByTestId('spec-progress-col-done').innerHTML).toContain('tabular-nums');
+
+    fireEvent.click(screen.getByTestId('spec-linked-session-open-ses_linked_01'));
+    expect(openSessionSpy).toHaveBeenCalledWith('ses_linked_01', 'graph');
+
+    const folderSelect = screen.getByTestId('spec-copy-folder-select');
+    expect(folderSelect.textContent).toContain('Specs Output (RW)');
+    expect(folderSelect.textContent).not.toContain('Vendor Docs (RO)');
+    fireEvent.change(folderSelect, { target: { value: secondaryRwFolder.id } });
+    fireEvent.click(screen.getByTestId('spec-progress-copy-button'));
+    await waitFor(() => {
+      expect(screen.getByTestId('spec-copy-confirmation').textContent).toContain(
+        `${secondaryRwFolder.path}/docs/product-spec.md`,
+      );
+    });
+    const copyCall = fetchCalls.find((c) => c.url.endsWith('/copy-to-project'));
+    expect(copyCall?.body).toBe(JSON.stringify({ version: 1, folder_id: secondaryRwFolder.id }));
+
+    fireEvent.click(screen.getByTestId('spec-mark-done-button'));
+    await waitFor(() => {
+      expect(screen.getByTestId('spec-detail-status-badge').textContent).toBe('Done');
+    });
+
+    // 5. Archived spec disables "Start session from this spec"
+    fireEvent.click(screen.getByTestId('spec-list-item-spc_arch'));
+    expect(screen.getByTestId('spec-start-session-button').hasAttribute('disabled')).toBe(true);
+
+    // 6. Multi-file .md / .txt import
+    const importInput = screen.getByTestId('spec-import-input');
+    const mdFile = new File(['# Architecture\nLayer 1'], 'arch.md', { type: 'text/markdown' });
+    const txtFile = new File(['Notes body'], 'notes.txt', { type: 'text/plain' });
+    fireEvent.change(importInput, { target: { files: [mdFile, txtFile] } });
+    await waitFor(() => {
+      expect(screen.getByTestId('spec-doc-tab-arch.md')).toBeTruthy();
+      expect(screen.getByTestId('spec-doc-tab-notes.txt')).toBeTruthy();
+    });
+    const importCall = fetchCalls.find((c) => c.url.endsWith(`/api/projects/${project.id}/specs/import`));
+    expect(importCall).toBeTruthy();
+    const importReq = parseMockBodyRecord(importCall?.body);
+    expect(importReq['title']).toBe('arch');
+    const importDocs = importReq['documents'];
+    expect(Array.isArray(importDocs) ? importDocs.length : -1).toBe(2);
+
+    vi.unstubAllGlobals();
+  });
 });
 
 describe('InstructionTab', () => {
@@ -837,6 +1212,401 @@ describe('FoldersTab', () => {
     expect(screen.getByTestId('primary-git-branch-pill').textContent).toContain(
       'Non-Git workspace',
     );
+  });
+
+  it('displays status badges (Not found, Non-Git, Not writable, Ready), target branch, check_command, and ActionMenu Edit/Remove controls at 1440x900', () => {
+    window.innerWidth = 1440;
+    window.innerHeight = 900;
+    const project = makeProject({
+      linked_folders: [
+        {
+          id: 'fld_ready',
+          path: '/Users/dev/app',
+          label: 'App Repo',
+          is_primary_output: true,
+          access: 'ReadWrite',
+          is_writable_on_disk: true,
+          git_branch: 'main',
+          default_target_branch: 'main',
+          check_command: 'cargo test',
+          link_status: 'Ready',
+          description: '',
+        },
+        {
+          id: 'fld_missing',
+          path: '/Users/dev/gone',
+          label: 'Missing Folder',
+          is_primary_output: false,
+          access: 'ReadOnly',
+          is_writable_on_disk: false,
+          git_branch: null,
+          link_status: 'NotFound',
+          description: '',
+        },
+        {
+          id: 'fld_nongit',
+          path: '/Users/dev/renders',
+          label: 'Render Output',
+          is_primary_output: false,
+          access: 'ReadWrite',
+          is_writable_on_disk: true,
+          git_branch: null,
+          link_status: 'NonGit',
+          description: '',
+        },
+        {
+          id: 'fld_ro',
+          path: '/mnt/ro',
+          label: 'Locked Repo',
+          is_primary_output: false,
+          access: 'ReadWrite',
+          is_writable_on_disk: false,
+          git_branch: 'main',
+          link_status: 'NotWritable',
+          description: '',
+        },
+      ],
+    });
+
+    render(<FoldersTab project={project} onUpdateFolders={vi.fn().mockResolvedValue(project)} />);
+
+    expect(screen.getByTestId('linked-folder-status-fld_ready').textContent).toBe('Ready');
+    expect(screen.getByTestId('linked-folder-status-fld_missing').textContent).toBe('Not found');
+    expect(screen.getByTestId('linked-folder-status-fld_nongit').textContent).toBe('Non-Git');
+    expect(screen.getByTestId('linked-folder-status-fld_ro').textContent).toBe('Not writable');
+    expect(screen.getByTestId('linked-folder-target-branch-fld_ready').textContent).toContain('Target: main');
+    expect(screen.getByTestId('linked-folder-check-cmd-fld_ready').textContent).toContain('cargo test');
+
+    fireEvent.click(screen.getByTestId('linked-folder-menu-fld_ready'));
+    expect(screen.getByTestId('edit-linked-folder-fld_ready')).toBeTruthy();
+    expect(screen.queryByTestId('remove-linked-folder-fld_ready')).toBeNull();
+    fireEvent.click(screen.getByTestId('linked-folder-menu-fld_ready'));
+
+    fireEvent.click(screen.getByTestId('linked-folder-menu-fld_missing'));
+    expect(screen.getByTestId('edit-linked-folder-fld_missing')).toBeTruthy();
+    expect(screen.getByTestId('remove-linked-folder-fld_missing')).toBeTruthy();
+  });
+
+  it('edits folder via dialog with FolderPickerModal, searchable branch selector, toggles, and ignored_files_to_copy validation', async () => {
+    window.innerWidth = 1440;
+    window.innerHeight = 900;
+    const project = makeProject({
+      linked_folders: [
+        {
+          id: 'fld_repo',
+          path: '/Users/dev/repo',
+          label: 'Repo',
+          is_primary_output: true,
+          access: 'ReadWrite',
+          is_writable_on_disk: true,
+          git_branch: 'main',
+          default_target_branch: 'main',
+          check_command: 'cargo check',
+          hooks_enabled: false,
+          allow_submodule_commits: false,
+          ignored_files_to_copy: [],
+          link_status: 'Ready',
+          description: '',
+        },
+      ],
+    });
+
+    const fetchMock = vi.fn(async (input: string | URL, init?: RequestInit): Promise<Response> => {
+      const url = String(input);
+      if (url.endsWith('/api/folders/fld_repo/branches') && init?.method === 'GET') {
+        return new Response(JSON.stringify({ branches: ['main', 'develop', 'release/v1'] }), { status: 200 });
+      }
+      if (url.endsWith('/api/folders/fld_repo') && init?.method === 'PUT') {
+        const body = parseMockBodyRecord(init.body);
+        return new Response(
+          JSON.stringify({
+            id: 'fld_repo',
+            path: body['path'],
+            label: body['label'],
+            is_primary_output: true,
+            access: body['access'],
+            is_writable_on_disk: true,
+            git_branch: 'main',
+            description: body['description'],
+            default_target_branch: body['default_target_branch'],
+            check_command: body['check_command'],
+            hooks_enabled: body['hooks_enabled'],
+            allow_submodule_commits: body['allow_submodule_commits'],
+            ignored_files_to_copy: body['ignored_files_to_copy'],
+            link_status: 'Ready',
+          }),
+          { status: 200 },
+        );
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const client = createSpec002ApiClient('http://127.0.0.1:4310');
+
+    const browseMock = vi.fn(async (): Promise<BrowseDirectoryResponse> => ({
+      current_path: '/Users/dev',
+      parent_path: '/Users',
+      is_writable_on_disk: true,
+      git_branch: null,
+      shortcuts: [],
+      entries: [{ name: 'repo-v2', path: '/Users/dev/repo-v2', is_writable_on_disk: true, git_branch: 'develop', is_hidden: false }],
+    }));
+
+    render(
+      <FoldersTab
+        project={project}
+        apiClient={client}
+        onBrowseDirectory={browseMock}
+        onUpdateFolders={vi.fn().mockResolvedValue(project)}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('linked-folder-menu-fld_repo'));
+    fireEvent.click(screen.getByTestId('edit-linked-folder-fld_repo'));
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        'http://127.0.0.1:4310/api/folders/fld_repo/branches',
+        expect.objectContaining({ method: 'GET' }),
+      );
+    });
+
+    // Searchable branch selector
+    fireEvent.click(screen.getByTestId('branch-selector-trigger'));
+    await waitFor(() => {
+      expect(screen.getByTestId('branch-option-develop')).toBeTruthy();
+    });
+    fireEvent.change(screen.getByTestId('branch-selector-search'), { target: { value: 'dev' } });
+    expect(screen.queryByTestId('branch-option-main')).toBeNull();
+    fireEvent.click(screen.getByTestId('branch-option-develop'));
+    expect(screen.getByTestId('branch-selector-trigger').textContent).toContain('develop');
+
+    // FolderPickerModal inside dialog
+    fireEvent.click(screen.getByTestId('dialog-folder-browse-button'));
+    const picker = await screen.findByTestId('folder-picker-modal');
+    await waitFor(() => {
+      expect(within(picker).getByText('repo-v2')).toBeTruthy();
+    });
+    fireEvent.click(within(picker).getByText('repo-v2'));
+    fireEvent.click(within(picker).getByTestId('folder-picker-confirm'));
+    const dialogPathInput = screen.getByTestId('dialog-folder-path');
+    expect(dialogPathInput instanceof HTMLInputElement ? dialogPathInput.value : '').toBe('/Users/dev/repo-v2');
+
+    // Toggles and check_command
+    fireEvent.change(screen.getByTestId('dialog-folder-check-command'), { target: { value: 'pnpm test' } });
+    fireEvent.click(screen.getByTestId('dialog-folder-hooks-toggle'));
+    fireEvent.click(screen.getByTestId('dialog-folder-submodules-toggle'));
+
+    // ignored_files_to_copy inline validation (rejects traversal & absolute paths)
+    const ignoredInput = screen.getByTestId('ignored-files-input');
+    fireEvent.change(ignoredInput, { target: { value: '../secret' } });
+    expect(screen.getByTestId('ignored-files-error').textContent).toContain('..');
+    expect(screen.getByTestId('ignored-files-add-button').hasAttribute('disabled')).toBe(true);
+
+    fireEvent.change(ignoredInput, { target: { value: '/etc/passwd' } });
+    expect(screen.getByTestId('ignored-files-error').textContent).toContain('Absolute');
+    expect(screen.getByTestId('ignored-files-add-button').hasAttribute('disabled')).toBe(true);
+
+    fireEvent.change(ignoredInput, { target: { value: '.env.local' } });
+    expect(screen.queryByTestId('ignored-files-error')).toBeNull();
+    fireEvent.click(screen.getByTestId('ignored-files-add-button'));
+    expect(screen.getByTestId('ignored-file-item-0').textContent).toContain('.env.local');
+
+    fireEvent.click(screen.getByTestId('folder-editor-submit'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('linked-folder-target-branch-fld_repo').textContent).toContain('Target: develop');
+    });
+    expect(screen.getByTestId('linked-folder-check-cmd-fld_repo').textContent).toContain('pnpm test');
+  });
+
+  it('permits direct non-Git folder linking and requires explicit confirmation for GitInitPreview', async () => {
+    window.innerWidth = 1440;
+    window.innerHeight = 900;
+    const project = makeProject({ id: 'prj_gitinit' });
+    const postPayloads: Array<Record<string, unknown>> = [];
+
+    const fetchMock = vi.fn(async (input: string | URL, init?: RequestInit): Promise<Response> => {
+      const url = String(input);
+      if (url.endsWith('/api/projects/prj_gitinit/folders') && init?.method === 'POST') {
+        const body = parseMockBodyRecord(init.body);
+        postPayloads.push(body);
+        if (body['init_git'] === true && body['confirm_git_init'] !== true) {
+          return new Response(
+            JSON.stringify({
+              git_init_preview: {
+                path: String(body['path']),
+                file_count: 14,
+                sample_files: ['README.md', 'src/index.ts'],
+                ignored_count: 2,
+                proposed_branch: 'main',
+              },
+            }),
+            { status: 409 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            id: body['init_git'] === true ? 'fld_git_now' : 'fld_plain_out',
+            path: body['path'],
+            label: body['label'],
+            is_primary_output: false,
+            access: body['access'],
+            is_writable_on_disk: true,
+            git_branch: body['init_git'] === true ? 'main' : null,
+            description: body['description'] ?? '',
+            link_status: body['init_git'] === true ? 'Ready' : 'NonGit',
+          }),
+          { status: 200 },
+        );
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const client = createSpec002ApiClient('http://127.0.0.1:4310');
+
+    render(<FoldersTab project={project} apiClient={client} onUpdateFolders={vi.fn().mockResolvedValue(project)} />);
+
+    // 1) Direct non-Git folder link without forcing git init
+    fireEvent.click(screen.getByTestId('add-folder-dialog-button'));
+    fireEvent.change(screen.getByTestId('dialog-folder-path'), { target: { value: '/Users/dev/plain-outputs' } });
+    fireEvent.change(screen.getByTestId('dialog-folder-label'), { target: { value: 'Plain Outputs' } });
+    fireEvent.click(screen.getByTestId('folder-editor-submit'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('linked-folder-status-fld_plain_out').textContent).toBe('Non-Git');
+    });
+    expect(postPayloads[0]?.['confirm_git_init']).toBeUndefined();
+
+    // 2) Non-Git folder with Git init requested -> shows GitInitPreview before confirming
+    fireEvent.click(screen.getByTestId('add-folder-dialog-button'));
+    fireEvent.change(screen.getByTestId('dialog-folder-path'), { target: { value: '/Users/dev/new-repo' } });
+    fireEvent.change(screen.getByTestId('dialog-folder-label'), { target: { value: 'New Repo' } });
+    fireEvent.click(screen.getByTestId('dialog-folder-init-git-toggle'));
+    fireEvent.click(screen.getByTestId('folder-editor-submit'));
+
+    const preview = await screen.findByTestId('git-init-preview-panel');
+    expect(preview.textContent).toContain('14');
+    expect(preview.textContent).toContain('2');
+    expect(preview.textContent).toContain('main');
+    expect(preview.textContent).toContain('README.md');
+    expect(preview.textContent).toContain('src/index.ts');
+    expect(preview.innerHTML).toContain('tabular-nums');
+    expect(postPayloads[1]?.['confirm_git_init']).toBe(false);
+
+    fireEvent.click(screen.getByTestId('git-init-confirm-button'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('linked-folder-status-fld_git_now').textContent).toBe('Ready');
+    });
+    expect(postPayloads[2]?.['confirm_git_init']).toBe(true);
+  });
+
+  it('renders FolderPreflightPanel grouped across Layout/State/Rules/Names/Place and refreshes via GET /api/folders/{id}/preflight', async () => {
+    window.innerWidth = 1440;
+    window.innerHeight = 900;
+    const project = makeProject();
+    let callCount = 0;
+
+    const makeReport = (overall: 'Warn' | 'Pass'): FolderPreflightReport => ({
+      folder_id: 'fld_primary_01',
+      path: project.root_path,
+      is_git_repo: true,
+      overall_status: overall,
+      checks: [
+        { id: 'layout_ok', category: 'Layout', status: 'Pass', summary: 'Repository layout looks compatible.' },
+        { id: 'state_ok', category: 'State', status: 'Pass', summary: 'Folder state is ready.' },
+        {
+          id: 'active_hooks',
+          category: 'Rules',
+          status: overall === 'Warn' ? 'Warn' : 'Pass',
+          summary: overall === 'Warn' ? 'Git hooks are active.' : 'No blocking hooks.',
+          remediation: overall === 'Warn' ? 'Disable interactive hooks for this folder.' : null,
+        },
+        { id: 'path_spaces', category: 'Names', status: 'Fail', summary: 'Folder path contains spaces.', remediation: 'Rename path without spaces.' },
+        { id: 'place_ok', category: 'Place', status: 'Pass', summary: 'Location and disk space look good.' },
+      ],
+    });
+
+    const fetchMock = vi.fn(async (input: string | URL): Promise<Response> => {
+      if (String(input).endsWith('/api/folders/fld_primary_01/preflight')) {
+        callCount += 1;
+        return new Response(JSON.stringify(makeReport(callCount === 1 ? 'Warn' : 'Pass')), { status: 200 });
+      }
+      throw new Error(`Unexpected fetch: ${String(input)}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const client = createSpec002ApiClient('http://127.0.0.1:4310');
+
+    render(<FoldersTab project={project} apiClient={client} onUpdateFolders={vi.fn().mockResolvedValue(project)} />);
+
+    fireEvent.click(screen.getByTestId('preflight-trigger-fld_primary_01'));
+
+    const panel = await screen.findByTestId('folder-preflight-panel');
+    expect(panel.textContent).toContain('Can agents work here?');
+    for (const cat of ['Layout', 'State', 'Rules', 'Names', 'Place']) {
+      expect(within(panel).getByTestId(`preflight-category-${cat}`)).toBeTruthy();
+    }
+    expect(within(panel).getByTestId('preflight-check-status-active_hooks').textContent).toBe('Warn');
+    expect(within(panel).getByTestId('preflight-check-status-path_spaces').textContent).toBe('Fail');
+    expect(within(panel).getByText('Disable interactive hooks for this folder.')).toBeTruthy();
+    expect(within(panel).getByTestId('preflight-counts').className).toContain('tabular-nums');
+
+    fireEvent.click(within(panel).getByTestId('preflight-refresh-button'));
+    await waitFor(() => {
+      expect(within(panel).getByTestId('preflight-check-status-active_hooks').textContent).toBe('Pass');
+    });
+  });
+
+  it('syncs folder CRUD, branches, and preflight through useProjectStore', async () => {
+    const project = makeProject({ id: 'prj_store_fld' });
+    const client: Spec002ApiClient = {
+      ...createSpec002ApiClient('http://127.0.0.1:4310'),
+      listProjects: vi.fn<() => Promise<Project[]>>().mockResolvedValue([project]),
+      listProjectFolders: vi.fn().mockResolvedValue(project.linked_folders),
+      createProjectFolder: vi.fn().mockResolvedValue({
+        kind: 'linked',
+        folder: { ...project.linked_folders[0], id: 'fld_added', label: 'Added', is_primary_output: false },
+      }),
+      updateFolder: vi.fn().mockResolvedValue({ ...project.linked_folders[0], label: 'Renamed Primary' }),
+      deleteFolder: vi.fn().mockResolvedValue(undefined),
+      listFolderBranches: vi.fn().mockResolvedValue(['main', 'next']),
+      getFolderPreflight: vi.fn().mockResolvedValue({
+        folder_id: 'fld_primary_01',
+        path: project.root_path,
+        is_git_repo: true,
+        overall_status: 'Pass',
+        checks: [{ id: 'layout_ok', category: 'Layout', status: 'Pass', summary: 'OK' }],
+      }),
+    };
+
+    await useProjectStore.getState().loadProjects(client);
+    await useProjectStore.getState().loadProjectFolders(client, project.id);
+    await useProjectStore.getState().createProjectFolder(client, project.id, {
+      path: '/Users/dev/added',
+      label: 'Added',
+      is_primary_output: false,
+      access: 'ReadOnly',
+      description: '',
+    });
+    expect(useProjectStore.getState().projects[0]?.linked_folders).toHaveLength(2);
+
+    await useProjectStore.getState().updateLinkedFolder(client, project.id, 'fld_primary_01', {
+      path: project.root_path,
+      label: 'Renamed Primary',
+      is_primary_output: true,
+      access: 'ReadWrite',
+      description: '',
+    });
+    expect(useProjectStore.getState().projects[0]?.linked_folders[0]?.label).toBe('Renamed Primary');
+
+    const branches = await useProjectStore.getState().loadFolderBranches(client, 'fld_primary_01');
+    expect(branches).toEqual(['main', 'next']);
+    const report = await useProjectStore.getState().loadFolderPreflight(client, 'fld_primary_01');
+    expect(report?.overall_status).toBe('Pass');
+
+    await useProjectStore.getState().deleteLinkedFolder(client, project.id, 'fld_added');
+    expect(useProjectStore.getState().projects[0]?.linked_folders).toHaveLength(1);
   });
 });
 

@@ -22,12 +22,14 @@ pub mod flow_engine_class;
 pub mod flow_overview;
 pub mod flow_portability;
 pub mod flow_validation;
+pub mod folder_rules;
 pub mod library_inject;
 pub mod library_scan;
 pub mod loop_eval;
 pub mod output_checks;
 pub mod overrides;
 pub mod project_rules;
+pub mod spec_rules;
 pub mod template_instantiate;
 pub mod trial_flow;
 pub mod validator;
@@ -71,6 +73,11 @@ pub use flow_portability::{
     quarantine_imported_graph,
 };
 pub use flow_validation::{ValidationContext, validate_flow_diagnostics};
+pub use folder_rules::{
+    EXCESSIVE_PATH_LEN, FolderPreflightFacts, LOW_DISK_FAIL_MB, LOW_DISK_WARN_MB,
+    PartialGroupSelectionWarning, evaluate_folder_preflight, find_partial_group_selections,
+    validate_card_folder_scope, validate_ignored_files_to_copy, validate_linked_card_groups,
+};
 pub use library_inject::{
     AssembledLibraryInjection, LibraryInjectionItem, assemble_library_injection,
 };
@@ -89,6 +96,11 @@ pub use project_rules::{
     is_safe_relative_path, list_rag_strategies, render_agent_main_prompt,
     validate_agent_profile_fields, validate_asset_output_subdir, validate_folderless_session,
     validate_project_settings,
+};
+pub use spec_rules::{
+    DEFAULT_SPEC_DOC_PATH, SpecRevisionPlan, compute_spec_progress, compute_spec_version_diff,
+    is_manual_card_author, is_replaceable_generated_card, map_spec_documents_for_session,
+    normalize_spec_doc_path, plan_spec_revision, validate_spec_documents,
 };
 pub use template_instantiate::{
     PlannedAgentCreation, PlannedTemplateInstantiation, TemplateInstantiateError,
