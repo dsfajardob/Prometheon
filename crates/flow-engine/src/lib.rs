@@ -90,9 +90,10 @@ pub use overrides::resolve_agent_settings;
 pub use project_rules::{
     CORE_INSTRUCTION_WARN_CHARS, DEFAULT_INSTRUCTION_HEADINGS, FlowBindingEvaluation,
     SUPPORTED_PROMPT_VARIABLES, bind_flow_config, bind_flow_graph, compose_system_prompt,
-    estimate_token_count, evaluate_flow_binding, flow_template_from_config,
-    is_effectively_empty_instruction, is_safe_relative_path, render_agent_main_prompt,
-    validate_agent_profile_fields, validate_asset_output_subdir,
+    estimate_token_count, evaluate_flow_binding, flow_outputs_code, flow_template_from_config,
+    is_effectively_empty_instruction, is_safe_relative_path, list_rag_strategies,
+    render_agent_main_prompt, validate_agent_profile_fields, validate_asset_output_subdir,
+    validate_folderless_session, validate_project_settings,
 };
 pub use template_instantiate::{
     PlannedAgentCreation, PlannedTemplateInstantiation, TemplateInstantiateError,

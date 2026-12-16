@@ -6,8 +6,9 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_CORE_INSTRUCTION } from '@prometheon/contracts';
 import type {
   CopySpecToProjectResponse,
@@ -15,14 +16,34 @@ import type {
   CreateProjectSpecRequest,
   LinkedFolder,
   Project,
+  ProjectId,
   ProjectSpecDetail,
   ProjectSpecSummary,
+  Session,
+  SessionId,
+  SessionViewTab,
   SpecId,
   UpdateProjectRequest,
   UpdateProjectSpecRequest,
 } from '@prometheon/contracts';
-import { CORE_INSTRUCTION_WARN_CHARS, Spec002ApiError } from '@prometheon/domain';
-import { FoldersTab, InstructionTab, ProjectHomePage, SpecsTab } from './index';
+import {
+  CORE_INSTRUCTION_WARN_CHARS,
+  PROJECT_WORKSPACE_TABS,
+  Spec002ApiError,
+  createSpec002ApiClient,
+  useProjectStore,
+  useSessionStore,
+} from '@prometheon/domain';
+import type { ProjectWorkspaceTab, Spec002ApiClient } from '@prometheon/domain';
+import {
+  FoldersTab,
+  InstructionTab,
+  ProjectHomePage,
+  ProjectSessionsTab,
+  ProjectSettingsTab,
+  ProjectWorkspaceView,
+  SpecsTab,
+} from './index';
 
 function makeProject(overrides: Partial<Project> = {}): Project {
   const rootPath = overrides.root_path ?? '/Users/dev/prometheon-demo';
@@ -776,5 +797,391 @@ describe('FoldersTab', () => {
     expect(screen.getByTestId('primary-git-branch-pill').textContent).toContain(
       'Non-Git workspace',
     );
+  });
+});
+
+function makeTabSession(overrides: Partial<Session> = {}): Session {
+  return {
+    id: overrides.id ?? 'ses_alpha_01',
+    project_id: 'prj_alpha',
+    flow_id: null,
+    project_name: 'Alpha Studio',
+    title: 'Implement project tabs',
+    brief: 'Build project sessions and settings tabs',
+    status: 'Running',
+    yolo_enabled: false,
+    delivered_round: 0,
+    current_round: 1,
+    delivery_policy: 'AfterEachRoundIntegration',
+    commit_author_mode: 'KeepAgentName',
+    active_turn_id: null,
+    linked_run_id: null,
+    turns: [],
+    cards: [],
+    timeline: [],
+    assets: [],
+    created_at_utc_ms: 1_760_000_000_000,
+    updated_at_utc_ms: 1_760_000_200_000,
+    ...overrides,
+  };
+}
+
+describe('Project 7-tab workspace, ProjectSessionsTab & ProjectSettingsTab', () => {
+  beforeEach(() => {
+    window.innerWidth = 1440;
+    window.innerHeight = 900;
+    useProjectStore.getState().reset();
+    useSessionStore.getState().reset();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it('renders the 7-tab bar (Sessions..Settings, no Knowledge tab) and surfaces documents_folder in InstructionTab', () => {
+    const project = makeProject({
+      settings: {
+        documents_folder: 'architecture-docs',
+      },
+    });
+
+    function Harness(): ReactElement {
+      const [activeTab, setActiveTab] = useState<ProjectWorkspaceTab>('flows');
+      return (
+        <ProjectWorkspaceView
+          project={project}
+          activeTab={activeTab}
+          onSelectTab={setActiveTab}
+          onBackToProjects={vi.fn()}
+          projectFlows={[]}
+          agents={[]}
+          harnesses={[]}
+          specs={[]}
+          activeSpecDetail={null}
+          includeArchivedSpecs={false}
+          sessions={[]}
+          onAssignFlowSlot={vi.fn()}
+          onRunSingleAgentFlow={vi.fn()}
+          onRefreshHarnesses={vi.fn()}
+          onCreateAgent={vi.fn().mockResolvedValue(null)}
+          onUpdateAgent={vi.fn().mockResolvedValue(null)}
+          onDuplicateAgent={vi.fn().mockResolvedValue(null)}
+          onDeleteAgent={vi.fn().mockResolvedValue(true)}
+          onToggleIncludeArchivedSpecs={vi.fn()}
+          onSelectSpec={vi.fn().mockResolvedValue(null)}
+          onCreateSpec={vi.fn().mockResolvedValue(null)}
+          onUpdateSpec={vi.fn().mockResolvedValue(null)}
+          onCopySpecToProject={vi.fn().mockResolvedValue(null)}
+          onSaveInstruction={vi.fn().mockResolvedValue(project)}
+          onUpdateFolders={vi.fn().mockResolvedValue(project)}
+        />
+      );
+    }
+
+    render(<Harness />);
+
+    expect(PROJECT_WORKSPACE_TABS).toEqual([
+      'sessions',
+      'flows',
+      'agents',
+      'specs',
+      'instruction',
+      'folders',
+      'settings',
+    ]);
+
+    const tablist = screen.getByTestId('project-workspace-tablist');
+    const tabs = within(tablist).getAllByRole('tab');
+    expect(tabs.map((el) => el.textContent)).toEqual([
+      'Sessions',
+      'Flows',
+      'Agents',
+      'Specs',
+      'Instruction',
+      'Folders',
+      'Settings',
+    ]);
+    expect(screen.queryByTestId('workspace-tab-knowledge')).toBeNull();
+    expect(tablist.textContent).not.toMatch(/knowledge/i);
+
+    fireEvent.click(screen.getByTestId('workspace-tab-instruction'));
+    expect(
+      screen.getByTestId('instruction-context-files-note').textContent,
+    ).toContain('architecture-docs');
+
+    fireEvent.click(screen.getByTestId('workspace-tab-sessions'));
+    expect(screen.getByTestId('project-sessions-tab')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('workspace-tab-settings'));
+    expect(screen.getByTestId('project-settings-tab')).toBeTruthy();
+  });
+
+  it('filters sessions by project_id, navigates on click, and launches NewSessionModal pre-seeded with ProjectSettings defaults', async () => {
+    const project = makeProject({
+      id: 'prj_alpha',
+      name: 'Alpha Studio',
+      available: true,
+      settings: {
+        yolo_defaults: true,
+        delivery_policy: 'AfterFinalTurn',
+        commit_author_mode: 'UseGitConfig',
+      },
+    });
+    const sessions: readonly Session[] = [
+      makeTabSession({
+        id: 'ses_alpha_run',
+        project_id: 'prj_alpha',
+        title: 'Alpha Running Session',
+        status: 'Running',
+        updated_at_utc_ms: 1_760_000_500_000,
+      }),
+      makeTabSession({
+        id: 'ses_alpha_need',
+        project_id: 'prj_alpha',
+        title: 'Alpha Gate Session',
+        status: 'NeedsYou',
+        updated_at_utc_ms: 1_760_000_300_000,
+      }),
+      makeTabSession({
+        id: 'ses_beta_other',
+        project_id: 'prj_beta',
+        project_name: 'Beta Studio',
+        title: 'Beta Foreign Session',
+        status: 'Completed',
+        updated_at_utc_ms: 1_760_000_900_000,
+      }),
+    ];
+
+    const onOpenSession =
+      vi.fn<(sessionId: SessionId, tab?: SessionViewTab) => void>();
+    const onSessionCreated = vi.fn<(session: Session) => void>();
+
+    render(
+      <ProjectSessionsTab
+        project={project}
+        sessions={sessions}
+        agents={[]}
+        onOpenSession={onOpenSession}
+        onSessionCreated={onSessionCreated}
+      />,
+    );
+
+    expect(screen.getByTestId('project-session-row-ses_alpha_run')).toBeTruthy();
+    expect(
+      screen.getByTestId('project-session-row-ses_alpha_need'),
+    ).toBeTruthy();
+    expect(screen.queryByTestId('project-session-row-ses_beta_other')).toBeNull();
+
+    expect(
+      screen.getByTestId('project-session-status-ses_alpha_run').textContent,
+    ).toBe('Running');
+    expect(
+      screen.getByTestId('project-session-status-ses_alpha_need').textContent,
+    ).toBe('Needs you');
+    expect(
+      screen.getByTestId('project-session-updated-ses_alpha_run').textContent,
+    ).toContain('UTC');
+
+    fireEvent.click(screen.getByTestId('project-session-open-ses_alpha_need'));
+    expect(onOpenSession).toHaveBeenCalledWith('ses_alpha_need', undefined);
+
+    const startBtn = screen.getByTestId('project-sessions-start-button');
+    expect(startBtn.textContent).toContain('Start session');
+    fireEvent.click(startBtn);
+
+    const modal = screen.getByTestId('new-session-modal');
+    const projectSelect = within(modal).getByTestId('new-session-project');
+    expect(
+      projectSelect instanceof HTMLSelectElement ? projectSelect.value : '',
+    ).toBe('prj_alpha');
+    expect(within(modal).getByTestId('new-session-yolo').textContent).toContain(
+      'YOLO on',
+    );
+    expect(
+      within(modal).getByTestId('new-session-project-defaults').textContent,
+    ).toContain('AfterFinalTurn');
+    expect(
+      within(modal).getByTestId('new-session-project-defaults').textContent,
+    ).toContain('UseGitConfig');
+
+    fireEvent.change(within(modal).getByTestId('new-session-title'), {
+      target: { value: 'Pre-seeded Project Session' },
+    });
+    fireEvent.click(within(modal).getByTestId('new-session-submit'));
+
+    await waitFor(() => {
+      expect(onSessionCreated).toHaveBeenCalledTimes(1);
+    });
+    const created = onSessionCreated.mock.calls[0]?.[0];
+    expect(created?.project_id).toBe('prj_alpha');
+    expect(created?.yolo_enabled).toBe(true);
+    expect(created?.delivery_policy).toBe('AfterFinalTurn');
+    expect(created?.commit_author_mode).toBe('UseGitConfig');
+  });
+
+  it('edits all ProjectSettings fields, rejects traversal and KEY=VALUE env entries with zero password inputs, and saves via useProjectStore', async () => {
+    const initialProject = makeProject({
+      id: 'prj_settings',
+      name: 'Settings Project',
+      description: 'Initial description',
+      settings: {
+        rag_strategy: 'none',
+        git_name: 'Old Bot',
+        git_email: 'old@example.com',
+        yolo_defaults: false,
+        delivery_policy: 'AfterEachRoundIntegration',
+        commit_author_mode: 'KeepAgentName',
+        card_commits: false,
+        tidy_up: false,
+        clean_code_patterns: ['*.log'],
+        note_limit: 20,
+        documents_folder: 'docs',
+        env_names: ['RUST_LOG'],
+      },
+    });
+
+    const updateProjectMock = vi
+      .fn<(id: ProjectId, req: UpdateProjectRequest) => Promise<Project>>()
+      .mockImplementation(async (id, req) => ({
+        ...initialProject,
+        id,
+        name: req.name ?? initialProject.name,
+        description: req.description ?? initialProject.description,
+        settings: req.settings ?? initialProject.settings ?? null,
+        updated_at_utc_ms: initialProject.updated_at_utc_ms + 5000,
+      }));
+
+    const client: Spec002ApiClient = {
+      ...createSpec002ApiClient('http://127.0.0.1:4310'),
+      listProjects: vi.fn<() => Promise<Project[]>>().mockResolvedValue([
+        initialProject,
+      ]),
+      updateProject: updateProjectMock,
+    };
+
+    await useProjectStore.getState().loadProjects(client);
+
+    function SettingsHarness(): ReactElement {
+      const projects = useProjectStore((s) => s.projects);
+      const errorMessage = useProjectStore((s) => s.errorMessage);
+      const fieldErrors = useProjectStore((s) => s.fieldErrors);
+      const active =
+        projects.find((p) => p.id === initialProject.id) ?? initialProject;
+      return (
+        <ProjectSettingsTab
+          project={active}
+          errorMessage={errorMessage}
+          fieldErrors={fieldErrors}
+          onUpdateProject={(req) =>
+            useProjectStore.getState().updateProject(client, active.id, req)
+          }
+          onClearErrors={(): void => {
+            useProjectStore.getState().clearErrors();
+          }}
+        />
+      );
+    }
+
+    const { container } = render(<SettingsHarness />);
+
+    expect(container.querySelectorAll('input[type="password"]').length).toBe(0);
+
+    const noteLimitInput = screen.getByTestId('project-settings-note-limit');
+    expect(noteLimitInput.className).toContain('tabular-nums');
+
+    fireEvent.change(screen.getByTestId('project-settings-documents-folder'), {
+      target: { value: '../outside' },
+    });
+    expect(
+      screen.getByTestId('project-settings-documents-folder-error').textContent,
+    ).toContain('..');
+
+    fireEvent.change(screen.getByTestId('project-settings-env-input'), {
+      target: { value: 'OPENAI_API_KEY=sk-secret' },
+    });
+    expect(
+      screen.getByTestId('project-settings-env-error').textContent,
+    ).toContain("no '='");
+    expect(
+      screen.getByTestId('project-settings-env-add').hasAttribute('disabled'),
+    ).toBe(true);
+
+    fireEvent.change(screen.getByTestId('project-settings-documents-folder'), {
+      target: { value: 'specs/docs' },
+    });
+    expect(
+      screen.queryByTestId('project-settings-documents-folder-error'),
+    ).toBeNull();
+
+    fireEvent.change(screen.getByTestId('project-settings-env-input'), {
+      target: { value: 'CARGO_HOME' },
+    });
+    fireEvent.click(screen.getByTestId('project-settings-env-add'));
+    expect(
+      screen.getByTestId('project-settings-env-chip-CARGO_HOME'),
+    ).toBeTruthy();
+
+    fireEvent.change(screen.getByTestId('project-settings-name'), {
+      target: { value: 'Renamed Studio' },
+    });
+    fireEvent.change(screen.getByTestId('project-settings-description'), {
+      target: { value: 'Updated workspace description' },
+    });
+    fireEvent.change(screen.getByTestId('project-settings-git-name'), {
+      target: { value: 'Prometheon Bot' },
+    });
+    fireEvent.change(screen.getByTestId('project-settings-git-email'), {
+      target: { value: 'bot@prometheon.dev' },
+    });
+    fireEvent.click(screen.getByTestId('project-settings-yolo-defaults'));
+    fireEvent.change(screen.getByTestId('project-settings-delivery-policy'), {
+      target: { value: 'Manual' },
+    });
+    fireEvent.change(
+      screen.getByTestId('project-settings-commit-author-mode'),
+      { target: { value: 'UseGitConfig' } },
+    );
+    fireEvent.click(screen.getByTestId('project-settings-card-commits'));
+    fireEvent.click(screen.getByTestId('project-settings-tidy-up'));
+    fireEvent.change(
+      screen.getByTestId('project-settings-clean-code-patterns'),
+      { target: { value: '*.tmp\ndist/' } },
+    );
+    fireEvent.change(noteLimitInput, { target: { value: '42' } });
+
+    fireEvent.click(screen.getByTestId('project-settings-save'));
+
+    await waitFor(() => {
+      expect(updateProjectMock).toHaveBeenCalledTimes(1);
+    });
+
+    expect(updateProjectMock).toHaveBeenCalledWith('prj_settings', {
+      name: 'Renamed Studio',
+      description: 'Updated workspace description',
+      settings: {
+        rag_strategy: 'none',
+        git_name: 'Prometheon Bot',
+        git_email: 'bot@prometheon.dev',
+        yolo_defaults: true,
+        delivery_policy: 'Manual',
+        commit_author_mode: 'UseGitConfig',
+        card_commits: true,
+        tidy_up: true,
+        clean_code_patterns: ['*.tmp', 'dist/'],
+        note_limit: 42,
+        documents_folder: 'specs/docs',
+        env_names: ['RUST_LOG', 'CARGO_HOME'],
+      },
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('project-settings-saved-badge')).toBeTruthy();
+    });
+    expect(
+      useProjectStore.getState().projects.find((p) => p.id === 'prj_settings')
+        ?.settings?.documents_folder,
+    ).toBe('specs/docs');
+    expect(container.querySelectorAll('input[type="password"]').length).toBe(0);
   });
 });
