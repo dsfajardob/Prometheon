@@ -731,6 +731,12 @@ export type ExecutionContext = {
 	quota: QuotaStatus,
 };
 
+export type ExportSecretWarning = {
+	location: string,
+	pattern_id: string,
+	message: string,
+};
+
 /**  Origin and harness-support status for a single resolved agent setting. */
 export type FieldProvenance = {
 	layer: OverrideLayer,
@@ -816,6 +822,7 @@ export type FlowConfigFileDocument = {
 	file_path: string,
 	config: FlowConfigFile,
 	raw_json: string,
+	secret_warnings?: ExportSecretWarning[] | null,
 };
 
 export type FlowConnectionDef = {
@@ -1371,6 +1378,18 @@ export type ImportCustomAgentRequest = {
 	source_path: string,
 	library_item_id?: LibraryItemId | null,
 	project_id?: ProjectId | null,
+};
+
+export type ImportFlowResponse = {
+	flow: FlowGraph,
+	quarantine: ImportQuarantineReport,
+};
+
+export type ImportQuarantineReport = {
+	unreviewed_code_node_ids: NodeId[],
+	requested_brain_write_node_ids: NodeId[],
+	required_env_names: string[],
+	unresolved_agent_names?: string[] | null,
 };
 
 export type InstallLibrarySourceRequest = {

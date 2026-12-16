@@ -91,7 +91,7 @@ export function FlowConfigModal(
     let cancelled = false;
     void fetchDoc(configDocument.flow_id)
       .then((doc) => {
-        if (!cancelled && doc.secret_warnings !== undefined && doc.secret_warnings.length > 0) {
+        if (!cancelled && doc.secret_warnings !== undefined && doc.secret_warnings !== null && doc.secret_warnings.length > 0) {
           setServerWarnings({ key: currentExportKey, items: doc.secret_warnings });
         }
       })

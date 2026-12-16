@@ -505,6 +505,71 @@ pub struct FlowNodeUiMeta {
     pub turn_tasks: Option<Vec<FlowNodeTurnTask>>,
 }
 
+fn deserialize_opt_step_id_list<'de, D>(deserializer: D) -> Result<Option<Vec<StepId>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum StepIdListInput {
+        Single(StepId),
+        List(Vec<StepId>),
+    }
+
+    let opt = Option::<StepIdListInput>::deserialize(deserializer)?;
+    Ok(opt.map(|input| match input {
+        StepIdListInput::Single(step) => vec![step],
+        StepIdListInput::List(steps) => steps,
+    }))
+}
+
+fn deserialize_opt_talk_lines<'de, D>(
+    deserializer: D,
+) -> Result<Option<Vec<FlowTalkLineDef>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum TalkLineEntryInput {
+        Full(FlowTalkLineDef),
+        Pair(Vec<NodeId>),
+    }
+
+    let Some(entries) = Option::<Vec<TalkLineEntryInput>>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    let mut out = Vec::with_capacity(entries.len());
+    for entry in entries {
+        match entry {
+            TalkLineEntryInput::Full(def) => out.push(def),
+            TalkLineEntryInput::Pair(pair) => {
+                let [from_node, to_node]: [NodeId; 2] =
+                    pair.try_into().map_err(|v: Vec<NodeId>| {
+                        serde::de::Error::invalid_length(
+                            v.len(),
+                            &"two node IDs [from_node, to_node]",
+                        )
+                    })?;
+                if from_node.as_str().trim().is_empty() || to_node.as_str().trim().is_empty() {
+                    return Err(serde::de::Error::custom(
+                        "talk_lines shorthand pair must contain non-empty node IDs",
+                    ));
+                }
+                let id = format!("talk_{}_{}", from_node.as_str(), to_node.as_str());
+                out.push(FlowTalkLineDef {
+                    id,
+                    from_node,
+                    to_node,
+                    direction: Some(TalkDirection::TwoWay),
+                    turn_id: None,
+                });
+            }
+        }
+    }
+    Ok(Some(out))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct FlowTurnDef {
     pub id: StepId,
@@ -521,7 +586,12 @@ pub struct FlowTurnDef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate: Option<StepGateDef>,
     /// Steps whose outputs must exist before this one starts, beyond what the graph implies.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_step_id_list"
+    )]
+    #[specta(type = Option<Vec<StepId>>)]
     pub requires: Option<Vec<StepId>>,
     /// The app tools this step's agents may call. `None` means the engine's default set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -556,7 +626,12 @@ pub struct FlowGraphUiMeta {
     pub engine_class: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config_file_path: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_talk_lines"
+    )]
+    #[specta(type = Option<Vec<FlowTalkLineDef>>)]
     pub talk_lines: Option<Vec<FlowTalkLineDef>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prerequisites: Option<Vec<String>>,
@@ -743,7 +818,12 @@ pub struct FlowConfigFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code_nodes: Option<Vec<FlowCodeBindingDef>>,
     pub connections: Vec<FlowConnectionDef>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_talk_lines"
+    )]
+    #[specta(type = Option<Vec<FlowTalkLineDef>>)]
     pub talk_lines: Option<Vec<FlowTalkLineDef>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prerequisites: Option<Vec<String>>,
@@ -754,6 +834,28 @@ pub struct FlowConfigFile {
     pub sort_index: Option<u32>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ExportSecretWarning {
+    pub location: String,
+    pub pattern_id: String,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ImportQuarantineReport {
+    pub unreviewed_code_node_ids: Vec<NodeId>,
+    pub requested_brain_write_node_ids: Vec<NodeId>,
+    pub required_env_names: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unresolved_agent_names: Option<Vec<String>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct ImportFlowResponse {
+    pub flow: FlowGraph,
+    pub quarantine: ImportQuarantineReport,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 pub struct FlowConfigFileDocument {
     pub flow_id: FlowId,
@@ -762,6 +864,8 @@ pub struct FlowConfigFileDocument {
     pub file_path: String,
     pub config: FlowConfigFile,
     pub raw_json: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_warnings: Option<Vec<ExportSecretWarning>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1339,6 +1443,10 @@ mod tests {
             assert!(ts.contains("export type FlowTalkLineDef"));
             assert!(ts.contains("export type FlowOverviewTurnSummary"));
             assert!(ts.contains("export type FlowOverviewResponse"));
+            assert!(ts.contains("export type ExportSecretWarning"));
+            assert!(ts.contains("export type ImportQuarantineReport"));
+            assert!(ts.contains("export type ImportFlowResponse"));
+            assert!(ts.contains("secret_warnings"));
         }
     }
 
@@ -1541,6 +1649,77 @@ mod tests {
         let json = serde_json::to_string_pretty(&config)?;
         let decoded: FlowConfigFile = serde_json::from_str(&json)?;
         assert_eq!(config, decoded);
+        Ok(())
+    }
+
+    #[test]
+    fn flow_config_shorthand_talk_lines_and_turn_requires_canonicalize()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut raw: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../definitions/flows/tpl_parallel_fanout.json"
+        ))?;
+        let obj = raw.as_object_mut().ok_or("expected object")?;
+        if let Some(turns) = obj.get_mut("turns").and_then(|v| v.as_array_mut())
+            && let Some(first) = turns.first_mut().and_then(|v| v.as_object_mut())
+        {
+            first.insert("requires".to_owned(), serde_json::json!("step_0"));
+        }
+        obj.insert(
+            "talk_lines".to_owned(),
+            serde_json::json!([
+                ["agent_a", "agent_b"],
+                {
+                    "id": "talk-explicit",
+                    "from_node": "agent_b",
+                    "to_node": "agent_c",
+                    "direction": "one_way",
+                    "turn_id": "step_1"
+                }
+            ]),
+        );
+
+        let parsed: FlowConfigFile = serde_json::from_value(raw)?;
+        assert_eq!(parsed.turns[0].requires, Some(vec![StepId::from("step_0")]));
+        let talks = parsed.talk_lines.as_ref().ok_or("expected talk_lines")?;
+        assert_eq!(talks.len(), 2);
+        assert_eq!(
+            talks[0],
+            FlowTalkLineDef {
+                id: "talk_agent_a_agent_b".to_owned(),
+                from_node: NodeId::from("agent_a"),
+                to_node: NodeId::from("agent_b"),
+                direction: Some(TalkDirection::TwoWay),
+                turn_id: None,
+            }
+        );
+        assert_eq!(talks[1].id, "talk-explicit");
+        assert_eq!(talks[1].direction, Some(TalkDirection::OneWay));
+
+        let canonical_json = serde_json::to_value(&parsed)?;
+        assert_eq!(
+            canonical_json["turns"][0]["requires"],
+            serde_json::json!(["step_0"])
+        );
+        assert!(canonical_json["talk_lines"][0].is_object());
+        assert_eq!(canonical_json["talk_lines"][0]["direction"], "two_way");
+
+        let bad_pair: Result<FlowConfigFile, _> = serde_json::from_value(serde_json::json!({
+            "schema_version": 1,
+            "flow_id": "flw_bad",
+            "name": "Bad",
+            "description": "Bad",
+            "is_template": false,
+            "engine_class": "TurnRoundFlowEngine",
+            "start_node": { "node_id": "s", "label": "S", "position": { "x": 0.0, "y": 0.0 } },
+            "end_node": { "node_id": "e", "label": "E", "position": { "x": 100.0, "y": 0.0 } },
+            "turns": [],
+            "inputs": [],
+            "agents": [],
+            "loops": [],
+            "connections": [],
+            "talk_lines": [["only_one"]]
+        }));
+        assert!(bad_pair.is_err());
         Ok(())
     }
 }

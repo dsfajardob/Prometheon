@@ -3,6 +3,7 @@ import type {
   AgentConfigFileDocument,
   AgentId,
   AgentProfile,
+  ExportSecretWarning,
   FlowAgentBindingDef,
   FlowConfigFile,
   FlowConfigFileDocument,
@@ -21,6 +22,7 @@ import type {
   HarnessId,
   HarnessOverview,
   HarnessReportSection,
+  ImportQuarantineReport,
   InstantiateTemplateResponse,
   InvocationPreview,
   InvocationPreviewRequest,
@@ -78,29 +80,19 @@ import {
   Spec002ApiError,
 } from './wireHelpers';
 
-export type { InstantiateTemplateResponse } from '@prometheon/contracts';
-
-export interface ExportSecretWarning {
-  readonly location: string;
-  readonly pattern_id: string;
-  readonly message: string;
-}
-
-export interface ImportQuarantineReport {
-  readonly unreviewed_code_node_ids: readonly NodeId[];
-  readonly requested_brain_write_node_ids: readonly NodeId[];
-  readonly required_env_names: readonly string[];
-  readonly unresolved_agent_names?: readonly string[] | undefined;
-}
+export type {
+  ExportSecretWarning,
+  ImportFlowResponse,
+  ImportQuarantineReport,
+  InstantiateTemplateResponse,
+} from '@prometheon/contracts';
 
 export interface ImportFlowResult {
   readonly flow: FlowGraph;
   readonly quarantine?: ImportQuarantineReport | undefined;
 }
 
-export type FlowConfigFileDocumentWithWarnings = FlowConfigFileDocument & {
-  readonly secret_warnings?: readonly ExportSecretWarning[] | undefined;
-};
+export type FlowConfigFileDocumentWithWarnings = FlowConfigFileDocument;
 
 export interface HarnessConfigApiClient {
   listHarnesses(): Promise<HarnessOverview[]>;
@@ -808,6 +800,9 @@ export function scanFlowConfigExportWarnings(
     for (const task of agent.turn_tasks ?? []) {
       collectSecretWarningsForText(`agents.${agent.node_id}.turn_tasks.${task.turn_id}.task_prompt`, task.task_prompt, warnings);
     }
+  }
+  for (const code of config.code_nodes ?? []) {
+    collectSecretWarningsForText(`code_nodes.${code.node_id}.script`, code.script, warnings);
   }
   for (const conn of config.connections) {
     collectSecretWarningsForText(`connections.${conn.id}.when`, conn.when, warnings);

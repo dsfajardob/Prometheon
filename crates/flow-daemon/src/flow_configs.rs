@@ -322,6 +322,7 @@ pub async fn load_flow_config_document(
         file_path: format!("{FLOWS_SUBDIR}/{safe_id}.json"),
         config,
         raw_json,
+        secret_warnings: None,
     })
 }
 
@@ -912,6 +913,7 @@ pub async fn load_flow_template_config_document(
         file_path: format!("{FLOW_TEMPLATES_SUBDIR}/{safe_id}.json"),
         config,
         raw_json,
+        secret_warnings: None,
     })
 }
 
