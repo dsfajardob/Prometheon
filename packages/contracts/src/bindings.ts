@@ -1439,6 +1439,11 @@ export type PortSpec = {
 	is_loop_feedback: boolean,
 };
 
+/**  Request payload for `POST /api/flows/{id}/disabled-effects`. */
+export type PredictDisabledEffectsRequest = {
+	disabled_node_ids: NodeId[],
+};
+
 export type PreviewLibrarySourceRequest = {
 	location: string,
 };
@@ -1471,10 +1476,19 @@ export type ProjectAgentOverrideRow = {
 	updated_at_utc_ms: number,
 };
 
+/**  One scoped override update for `PUT /api/projects/{id}/agent-overrides`. */
+export type ProjectAgentOverrideUpdate = {
+	agent_id?: AgentId | null,
+	override_patch: AgentOverride,
+	expected_revision?: number | null,
+	replace?: boolean,
+};
+
 /**  Workspace-scoped project overrides payload returned by the daemon API. */
 export type ProjectAgentOverridesResponse = {
 	all_agents?: ProjectAgentOverrideRow | null,
 	agent_overrides: ProjectAgentOverrideRow[],
+	resolved_agents?: ResolvedAgentSettings[],
 };
 
 export type ProjectFlowBinding = {
@@ -2244,6 +2258,11 @@ export type UpdateSessionTurnRequest = {
 	add_output?: TurnOutputRecord | null,
 	add_conversation?: TurnConversationItem | null,
 	add_activity?: string | null,
+};
+
+/**  Request payload for `PUT /api/projects/{id}/agent-overrides`. */
+export type UpsertProjectAgentOverridesRequest = {
+	updates: ProjectAgentOverrideUpdate[],
 };
 
 /**

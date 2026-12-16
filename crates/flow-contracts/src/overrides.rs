@@ -250,4 +250,30 @@ pub struct ProjectAgentOverridesResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub all_agents: Option<ProjectAgentOverrideRow>,
     pub agent_overrides: Vec<ProjectAgentOverrideRow>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resolved_agents: Vec<ResolvedAgentSettings>,
+}
+
+/// One scoped override update for `PUT /api/projects/{id}/agent-overrides`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct ProjectAgentOverrideUpdate {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<AgentId>,
+    pub override_patch: AgentOverride,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_revision: Option<u32>,
+    #[serde(default)]
+    pub replace: bool,
+}
+
+/// Request payload for `PUT /api/projects/{id}/agent-overrides`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+pub struct UpsertProjectAgentOverridesRequest {
+    pub updates: Vec<ProjectAgentOverrideUpdate>,
+}
+
+/// Request payload for `POST /api/flows/{id}/disabled-effects`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PredictDisabledEffectsRequest {
+    pub disabled_node_ids: Vec<NodeId>,
 }

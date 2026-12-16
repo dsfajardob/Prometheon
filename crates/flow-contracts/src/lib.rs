@@ -44,9 +44,10 @@ pub use harness::{
 pub use library::*;
 pub use overrides::{
     AgentOverride, ContextMode, DisabledImpactSeverity, DisabledNodeEffect, DisabledNodeRef,
-    FieldProvenance, OverrideLayer, ProjectAgentOverride, ProjectAgentOverrideRow,
-    ProjectAgentOverridesResponse, ProjectSettingsFile, ResolvedAgent, ResolvedAgentSettings,
-    SettingOrigins,
+    FieldProvenance, OverrideLayer, PredictDisabledEffectsRequest, ProjectAgentOverride,
+    ProjectAgentOverrideRow, ProjectAgentOverrideUpdate, ProjectAgentOverridesResponse,
+    ProjectSettingsFile, ResolvedAgent, ResolvedAgentSettings, SettingOrigins,
+    UpsertProjectAgentOverridesRequest,
 };
 pub use projects_agents::{
     AgentBackingKind, AgentCategory, AgentConfigFile, AgentConfigFileDocument, AgentId,

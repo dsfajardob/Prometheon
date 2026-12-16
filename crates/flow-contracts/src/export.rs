@@ -33,9 +33,10 @@ use crate::{
     LoopPolicy, McpServerSpec, MergeCardRequest, MergeOutcome, ModelPrice, NodeExecutionSnapshot,
     NodeId, NodeKind, NodePosition, NodeRunStatus, OutputCheckContext, OutputCheckResult,
     OutputContract, OutputEvidence, OutputFinding, OutputKind, OverrideLayer, PauseReason,
-    PlanQuotaWindow, PortDataType, PortDirection, PortId, PortSpec, Project, ProjectAgentOverride,
-    ProjectAgentOverrideRow, ProjectAgentOverridesResponse, ProjectFlowBinding, ProjectFlowView,
-    ProjectId, ProjectSettingsFile, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary,
+    PlanQuotaWindow, PortDataType, PortDirection, PortId, PortSpec, PredictDisabledEffectsRequest,
+    Project, ProjectAgentOverride, ProjectAgentOverrideRow, ProjectAgentOverrideUpdate,
+    ProjectAgentOverridesResponse, ProjectFlowBinding, ProjectFlowView, ProjectId,
+    ProjectSettingsFile, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary,
     ProjectSpecVersion, PromptPartOrigin, QuestionId, QuestionTarget, QuotaStatus,
     RecentlyDeletedItem, ReportFact, ReportMeter, ReportTone, ResolvedAgent, ResolvedAgentSettings,
     RunDetailsResponse, RunEvent, RunHarnessCommandRequest, RunId, RunProjectFlowRequest,
@@ -49,8 +50,8 @@ use crate::{
     TurnAgentExecution, TurnConversationItem, TurnId, TurnOutputRecord, TurnOutputRequirement,
     TurnOutputSpec, TurnStatus, UpdateAgentProfileRequest, UpdateFlowBindingRequest,
     UpdateProjectRequest, UpdateProjectSpecRequest, UpdateSessionCardRequest, UpdateSessionRequest,
-    UpdateSessionTurnRequest, UsageScope, ValidationError, VersionDiffEntry, VersionDiffResponse,
-    VersionedEntityKind, WorkspacePaths,
+    UpdateSessionTurnRequest, UpsertProjectAgentOverridesRequest, UsageScope, ValidationError,
+    VersionDiffEntry, VersionDiffResponse, VersionedEntityKind, WorkspacePaths,
 };
 
 use crate::AppSettings;
@@ -222,6 +223,9 @@ pub fn collect_types() -> Types {
         .register::<DisabledNodeEffect>()
         .register::<ProjectAgentOverride>()
         .register::<ProjectAgentOverrideRow>()
+        .register::<ProjectAgentOverrideUpdate>()
+        .register::<UpsertProjectAgentOverridesRequest>()
+        .register::<PredictDisabledEffectsRequest>()
         .register::<ProjectAgentOverridesResponse>()
         .register::<DisabledNodeRef>()
         .register::<ProjectSettingsFile>()

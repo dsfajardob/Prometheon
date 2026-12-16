@@ -542,6 +542,7 @@ pub fn build_router(
         .merge(avatar_router())
         .merge(trial_router())
         .merge(history_router())
+        .merge(crate::overrides_routes::overrides_router())
         .fallback(api_not_found)
         .with_state(state);
 
