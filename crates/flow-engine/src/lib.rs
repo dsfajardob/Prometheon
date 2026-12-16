@@ -12,6 +12,7 @@ pub mod agent_binding;
 pub mod agent_profile_rules;
 pub mod agent_score;
 pub mod builder_draft;
+pub mod catalog_rules;
 pub mod code_output;
 pub mod coordinator;
 pub mod custom_program;
@@ -48,6 +49,12 @@ pub use builder_draft::{
     ExistingTargetMeta, apply_draft_patches, apply_snapshot_patches, build_atomic_save_plan,
     compute_draft_preview, draft_agent_to_provisional_profile, revert_before_message,
     undo_draft_to_step, validate_builder_draft,
+};
+pub use catalog_rules::{
+    AgentModelRef, HarnessCatalogView, active_catalog_models, compute_catalog_refresh_diff,
+    compute_harness_catalog_refresh_diff, find_agent_configs_with_removed_models,
+    find_agent_profiles_with_removed_models, find_agents_with_removed_models, merge_catalog_layers,
+    merge_harness_catalog,
 };
 pub use code_output::{ParsedCodeOutput, parse_code_output};
 pub use coordinator::{

@@ -9,7 +9,7 @@
 //!
 //! This module holds types only. No logic, no I/O.
 
-use std::fmt;
+use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Deserializer, Serialize};
 use specta::Type;
@@ -139,4 +139,117 @@ pub struct HarnessDefinitionFile {
     /// Position in lists. Files without it follow, ordered by id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sort_index: Option<u32>,
+}
+
+/// Current schema version for `{FLOW_DATA_DIR}/catalog.json`.
+pub const MODEL_CATALOG_OVERRIDES_SCHEMA_VERSION: u32 = 1;
+
+/// Where a model entry in the merged harness catalog originated.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum CatalogEntryProvenance {
+    #[default]
+    Shipped,
+    Cli,
+    User,
+}
+
+/// Authentication state reported by probing a local CLI harness.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum LoginProbeStatus {
+    LoggedIn,
+    LoggedOut,
+    #[default]
+    Unknown,
+}
+
+/// One model entry in an effective merged harness catalog, tagged with its provenance.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct CatalogModelEntry {
+    pub model: HarnessModelDef,
+    pub provenance: CatalogEntryProvenance,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed: Option<bool>,
+}
+
+/// Persisted CLI-refreshed snapshot and user overrides for a single harness.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct CatalogHarnessEntry {
+    pub harness_id: HarnessId,
+    #[serde(default)]
+    pub cli_models: Vec<HarnessModelDef>,
+    #[serde(default)]
+    pub user_overrides: Vec<HarnessModelDef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed_model_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub refreshed_at_utc_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login_status: Option<LoginProbeStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli_version: Option<String>,
+}
+
+/// Persistent catalog override & CLI snapshot store (`{FLOW_DATA_DIR}/catalog.json`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct ModelCatalogOverridesFile {
+    pub schema_version: u32,
+    #[serde(default)]
+    pub harnesses: BTreeMap<HarnessId, CatalogHarnessEntry>,
+}
+
+impl Default for ModelCatalogOverridesFile {
+    fn default() -> Self {
+        Self {
+            schema_version: MODEL_CATALOG_OVERRIDES_SCHEMA_VERSION,
+            harnesses: BTreeMap::new(),
+        }
+    }
+}
+
+/// One added or removed model entry recorded in a [`CatalogRefreshDiff`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct CatalogDiffModelEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness_id: Option<HarnessId>,
+    pub model: HarnessModelDef,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<CatalogEntryProvenance>,
+}
+
+/// One modified model entry recorded in a [`CatalogRefreshDiff`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct CatalogModelChange {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness_id: Option<HarnessId>,
+    pub before: HarnessModelDef,
+    pub after: HarnessModelDef,
+}
+
+/// Classification of catalog changes produced by a CLI model refresh.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+pub struct CatalogRefreshDiff {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness_id: Option<HarnessId>,
+    pub added: Vec<CatalogDiffModelEntry>,
+    pub changed: Vec<CatalogModelChange>,
+    pub removed: Vec<CatalogDiffModelEntry>,
+}
+
+/// Advisory warning emitted when an agent references a model missing from its harness catalog.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct RemovedModelWarning {
+    pub agent_id: String,
+    pub agent_name: String,
+    pub harness_id: HarnessId,
+    pub missing_model: String,
+    pub suggested_replacements: Vec<String>,
 }
