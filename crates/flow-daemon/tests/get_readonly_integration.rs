@@ -446,6 +446,11 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         (
+            "/api/flows/{id}/overview",
+            "/api/flows/flw_get_audit/overview".to_owned(),
+            StatusCode::OK,
+        ),
+        (
             "/api/flows/{id}/export",
             "/api/flows/flw_get_audit/export".to_owned(),
             StatusCode::OK,

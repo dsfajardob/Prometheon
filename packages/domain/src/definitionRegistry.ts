@@ -440,49 +440,44 @@ export function parseAndValidateFlowConfigJson(
     }
   }
 
-  const agentNodeIds = new Set<string>(
-    config.agents.map((agentDef) => agentDef.node_id),
-  );
-  const loopNodeIds = new Set<string>(
-    config.loops.map((loopDef) => loopDef.node_id),
-  );
+  const agentNodeIds = new Set<string>(config.agents.map((a) => a.node_id));
+  const loopNodeIds = new Set<string>(config.loops.map((l) => l.node_id));
+  const allConnectableNodeIds = new Set<string>([
+    config.start_node.node_id,
+    ...config.inputs.map((i) => i.node_id),
+    ...agentNodeIds,
+    ...loopNodeIds,
+    ...(config.routers ?? []).map((r) => r.node_id),
+  ]);
+  const checkScopeRefs = (
+    kind: string,
+    nodeId: string,
+    turnId?: string | null,
+    roundId?: string | null,
+    parentLoopId?: string | null,
+  ): void => {
+    if (turnId !== undefined && turnId !== null && !turnIds.has(turnId)) {
+      errors.push(`${kind} node "${nodeId}" references unknown turn_id "${turnId}".`);
+    }
+    if (roundId !== undefined && roundId !== null && !roundIds.has(roundId)) {
+      errors.push(`${kind} node "${nodeId}" references unknown round_id "${roundId}".`);
+    }
+    if (parentLoopId !== undefined && parentLoopId !== null && !loopNodeIds.has(parentLoopId)) {
+      errors.push(`${kind} node "${nodeId}" references unknown parent_loop_id "${parentLoopId}".`);
+    }
+  };
 
   for (const inputDef of config.inputs) {
-    if (
-      inputDef.turn_id !== undefined &&
-      inputDef.turn_id !== null &&
-      !turnIds.has(inputDef.turn_id)
-    ) {
-      errors.push(
-        `Input node "${inputDef.node_id}" references unknown turn_id "${inputDef.turn_id}".`,
-      );
-    }
+    checkScopeRefs('Input', inputDef.node_id, inputDef.turn_id);
   }
-
   for (const loopDef of config.loops) {
-    if (
-      loopDef.turn_id !== undefined &&
-      loopDef.turn_id !== null &&
-      !turnIds.has(loopDef.turn_id)
-    ) {
-      errors.push(
-        `Loop node "${loopDef.node_id}" references unknown turn_id "${loopDef.turn_id}".`,
-      );
-    }
-    if (
-      loopDef.round_id !== undefined &&
-      loopDef.round_id !== null &&
-      !roundIds.has(loopDef.round_id)
-    ) {
-      errors.push(
-        `Loop node "${loopDef.node_id}" references unknown round_id "${loopDef.round_id}".`,
-      );
+    checkScopeRefs('Loop', loopDef.node_id, loopDef.turn_id, loopDef.round_id);
+    if (!Number.isInteger(loopDef.policy.max_iterations) || loopDef.policy.max_iterations < 1) {
+      errors.push(`Loop node "${loopDef.node_id}" policy.max_iterations must be a positive integer.`);
     }
     for (const memberNodeId of loopDef.member_node_ids) {
       if (!agentNodeIds.has(memberNodeId)) {
-        errors.push(
-          `Loop node "${loopDef.node_id}" references unknown agent node "${memberNodeId}" in member_node_ids.`,
-        );
+        errors.push(`Loop node "${loopDef.node_id}" references unknown agent node "${memberNodeId}" in member_node_ids.`);
       }
     }
   }
@@ -493,43 +488,44 @@ export function parseAndValidateFlowConfigJson(
       : null;
 
   for (const agentDef of config.agents) {
-    if (
-      agentDef.turn_id !== undefined &&
-      agentDef.turn_id !== null &&
-      !turnIds.has(agentDef.turn_id)
-    ) {
-      errors.push(
-        `Agent node "${agentDef.node_id}" references unknown turn_id "${agentDef.turn_id}".`,
-      );
+    checkScopeRefs('Agent', agentDef.node_id, agentDef.turn_id, agentDef.round_id, agentDef.parent_loop_id);
+    if (knownAgentIds !== null && agentDef.agent_id !== undefined && agentDef.agent_id !== null && !knownAgentIds.has(agentDef.agent_id)) {
+      errors.push(`Agent node "${agentDef.node_id}" references unknown agent_id "${agentDef.agent_id}".`);
     }
-    if (
-      agentDef.round_id !== undefined &&
-      agentDef.round_id !== null &&
-      !roundIds.has(agentDef.round_id)
-    ) {
-      errors.push(
-        `Agent node "${agentDef.node_id}" references unknown round_id "${agentDef.round_id}".`,
-      );
+    for (const task of agentDef.turn_tasks ?? []) {
+      checkScopeRefs('Agent', `${agentDef.node_id} (turn_tasks)`, task.turn_id, undefined, task.parent_loop_id);
     }
-    if (
-      agentDef.parent_loop_id !== undefined &&
-      agentDef.parent_loop_id !== null &&
-      !loopNodeIds.has(agentDef.parent_loop_id)
-    ) {
-      errors.push(
-        `Agent node "${agentDef.node_id}" references unknown parent_loop_id "${agentDef.parent_loop_id}".`,
-      );
+  }
+
+  for (const routerDef of config.routers ?? []) {
+    checkScopeRefs('Router', routerDef.node_id, routerDef.turn_id, routerDef.round_id, routerDef.parent_loop_id);
+    const routeIds = new Set<string>();
+    let defaultRouteCount = 0;
+    for (const rule of routerDef.routes ?? []) {
+      if (rule.id.trim().length === 0) errors.push(`Router node "${routerDef.node_id}" contains a route with an empty id.`);
+      else if (routeIds.has(rule.id)) errors.push(`Router node "${routerDef.node_id}" has duplicate route id "${rule.id}".`);
+      else routeIds.add(rule.id);
+      if (rule.is_default) defaultRouteCount += 1;
     }
-    if (
-      knownAgentIds !== null &&
-      agentDef.agent_id !== undefined &&
-      agentDef.agent_id !== null &&
-      !knownAgentIds.has(agentDef.agent_id)
-    ) {
-      errors.push(
-        `Agent node "${agentDef.node_id}" references unknown agent_id "${agentDef.agent_id}".`,
-      );
+    if (defaultRouteCount > 1) {
+      errors.push(`Router node "${routerDef.node_id}" cannot declare more than one default branch.`);
     }
+  }
+
+  const talkLineIds = new Set<string>();
+  for (const talk of config.talk_lines ?? []) {
+    if (talk.id.trim().length === 0) errors.push('talk_lines entry id must not be empty.');
+    else if (talkLineIds.has(talk.id)) errors.push(`Duplicate talk_line id "${talk.id}" in flow definition.`);
+    else talkLineIds.add(talk.id);
+    if (!allConnectableNodeIds.has(talk.from_node)) errors.push(`Talk line "${talk.id}" references unknown from_node "${talk.from_node}".`);
+    if (!allConnectableNodeIds.has(talk.to_node)) errors.push(`Talk line "${talk.id}" references unknown to_node "${talk.to_node}".`);
+    if (talk.turn_id !== undefined && talk.turn_id !== null && !turnIds.has(talk.turn_id)) {
+      errors.push(`Talk line "${talk.id}" references unknown turn_id "${talk.turn_id}".`);
+    }
+  }
+
+  for (const [idx, prereq] of (config.prerequisites ?? []).entries()) {
+    if (prereq.trim().length === 0) errors.push(`prerequisites[${String(idx)}] must not be empty.`);
   }
 
   for (const conn of config.connections) {
