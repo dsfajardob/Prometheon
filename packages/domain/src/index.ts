@@ -22,3 +22,4 @@ export * from './definitionRegistry';
 export * from './kanbanRules';
 export * from './nodeReplacement';
 export * from './trialsApiClient';
+export * from './versionsApiClient';

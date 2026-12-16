@@ -14,10 +14,7 @@ import type {
   UpdateAgentProfileRequest,
 } from '@prometheon/contracts';
 import { AgentProfileForm } from './AgentProfileForm';
-import type {
-  AgentNamedItem,
-  AgentVersionSnapshot,
-} from './AgentProfileForm';
+import type { AgentNamedItem } from './AgentProfileForm';
 import { joinClassNames } from './classNames';
 
 export interface InsideAgentEditorProps {
@@ -33,6 +30,7 @@ export interface InsideAgentEditorProps {
   ) => void | Promise<void>;
   readonly onCancel: () => void;
   readonly onTestAgent?: ((agent: AgentProfile) => void) | undefined;
+  readonly onOpenVersions?: ((agent: AgentProfile) => void) | undefined;
   readonly onDelete?: ((agent: AgentProfile) => void) | undefined;
   readonly resolveAvatarUrl?: ((agentId: AgentId, updatedAtUtcMs: number) => string) | undefined;
   readonly onUploadAvatar?: ((agentId: AgentId, file: File) => Promise<AgentProfile | null>) | undefined;
@@ -53,7 +51,6 @@ export interface InsideAgentEditorProps {
   readonly availableFallbackModels?: readonly string[] | undefined;
   readonly librarySkills?: readonly AgentNamedItem[] | undefined;
   readonly mcpServers?: readonly AgentNamedItem[] | undefined;
-  readonly versions?: readonly AgentVersionSnapshot[] | undefined;
   readonly className?: string | undefined;
   readonly testId?: string | undefined;
 }
@@ -72,6 +69,7 @@ export function InsideAgentEditor(
     onSubmit,
     onCancel,
     onTestAgent,
+    onOpenVersions,
     onDelete,
     resolveAvatarUrl,
     onUploadAvatar,
@@ -82,7 +80,6 @@ export function InsideAgentEditor(
     availableFallbackModels,
     librarySkills,
     mcpServers,
-    versions,
     className,
     testId,
   } = props;
@@ -108,6 +105,7 @@ export function InsideAgentEditor(
           onSubmit={onSubmit}
           onCancel={onCancel}
           onTestAgent={onTestAgent}
+          onOpenVersions={onOpenVersions}
           onDelete={onDelete}
           resolveAvatarUrl={resolveAvatarUrl}
           onUploadAvatar={onUploadAvatar}
@@ -118,7 +116,6 @@ export function InsideAgentEditor(
           availableFallbackModels={availableFallbackModels}
           librarySkills={librarySkills}
           mcpServers={mcpServers}
-          versions={versions}
         />
       </div>
     </div>

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent, FormEvent, ReactElement } from 'react';
-import { getOutputContractKind, type LogLineEntry, type PluginRegistry, type RunId, type RunStatus, type StartTrialRunRequest, type TrialRunView } from '@prometheon/contracts';
+import { getOutputContractKind, type EntityVersionDetail, type LogLineEntry, type PluginRegistry, type RunId, type RunStatus, type StartTrialRunRequest, type TrialRunView } from '@prometheon/contracts';
 import type {
   AgentCategory,
   AgentConfigFileDocument,
@@ -27,7 +27,7 @@ import {
   useNavigationStore,
   versionedAgentAvatarUrl,
 } from '@prometheon/domain';
-import { createSpec003ApiClient, createTrialsApiClient, useProjectStore, type Spec003ApiClient, type TrialsApiClient } from '@prometheon/domain';
+import { createSpec002ApiClient, createSpec003ApiClient, createTrialsApiClient, createVersionsApiClient, useProjectStore, type Spec002ApiClient, type Spec003ApiClient, type TrialsApiClient, type VersionsApiClient } from '@prometheon/domain';
 import type {
   HarnessConfigApiClient,
   WorkerApiClient,
@@ -65,6 +65,7 @@ import {
   X,
 } from 'lucide-react';
 import { extractSubmissionError } from './shared';
+import { VersionHistoryDrawer } from '../versions/VersionHistoryDrawer';
 
 export type AgentScopeFilter = 'all' | 'global' | 'project';
 export type AgentViewMode = 'cards' | 'list';
@@ -101,7 +102,12 @@ export interface AgentsTabProps {
   readonly workerClient?: WorkerApiClient | undefined;
   readonly projectRootPath?: string | null | undefined;
   readonly trialsClient?: TrialsApiClient | undefined;
+  readonly spec002Client?: Spec002ApiClient | undefined;
   readonly spec003Client?: Spec003ApiClient | undefined;
+  readonly versionsClient?: VersionsApiClient | undefined;
+  readonly onAgentRestored?:
+    | ((agentId: AgentId, detail: EntityVersionDetail) => void | Promise<void>)
+    | undefined;
   readonly registry?: PluginRegistry | undefined;
 }
 
@@ -468,13 +474,15 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     onLoadStarterAgents,
     onOpenHarness,
     harnessClient,
-    workerClient, projectRootPath, trialsClient, spec003Client, registry,
+    workerClient, projectRootPath, trialsClient, spec002Client, spec003Client, versionsClient, onAgentRestored, registry,
   } = props;
 
   const apiBaseUrl = resolveApiBaseUrl();
   const resolvedWorkerClient = useMemo<WorkerApiClient>(() => workerClient ?? createWorkerApiClient(apiBaseUrl), [apiBaseUrl, workerClient]);
   const resolvedTrialsClient = useMemo<TrialsApiClient>(() => trialsClient ?? createTrialsApiClient(apiBaseUrl), [apiBaseUrl, trialsClient]);
+  const resolvedSpec002Client = useMemo<Spec002ApiClient>(() => spec002Client ?? createSpec002ApiClient(apiBaseUrl), [apiBaseUrl, spec002Client]);
   const resolvedSpec003Client = useMemo<Spec003ApiClient>(() => spec003Client ?? createSpec003ApiClient(apiBaseUrl), [apiBaseUrl, spec003Client]);
+  const resolvedVersionsClient = useMemo<VersionsApiClient>(() => versionsClient ?? createVersionsApiClient(apiBaseUrl), [apiBaseUrl, versionsClient]);
   const storeProjects = useProjectStore((s) => s.projects);
   const defaultWorkspaceRoot = projectRootPath ?? (projectId !== null ? storeProjects.find((p) => p.id === projectId)?.root_path : undefined) ?? null;
   const workspaceOptions = useMemo(() => storeProjects.map((p) => ({ path: p.root_path, label: `${p.name} (${p.root_path})` })), [storeProjects]);
@@ -487,6 +495,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
   const [viewMode, setViewMode] = useState<AgentViewMode>('cards');
   const [showArchived, setShowArchived] = useState<boolean>(false);
   const [editorState, setEditorState] = useState<EditorState | null>(null);
+  const [versionsAgent, setVersionsAgent] = useState<AgentProfile | null>(null);
   const [isChatModalOpen, setIsChatModalOpen] = useState<boolean>(false);
   const [chatPrompt, setChatPrompt] = useState<string>('');
   const [selectedChatTemplate, setSelectedChatTemplate] =
@@ -975,6 +984,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
 
   function handleCloseEditor(): void {
     setEditorState(null);
+    setVersionsAgent(null);
     setLocalFormErrors({});
     if (exportResetTimerRef.current !== null) {
       clearTimeout(exportResetTimerRef.current);
@@ -1330,6 +1340,50 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
       harnessClient !== undefined &&
       loadedHarnesses === null);
 
+  const handleAgentRestored = async (
+    detail: EntityVersionDetail,
+  ): Promise<void> => {
+    if (versionsAgent === null) {
+      return;
+    }
+    const targetId = versionsAgent.id;
+    try {
+      const reloaded = await resolvedSpec002Client.getAgent(targetId);
+      upsertAgentInRosterStore(reloaded);
+      setSessionImportedAgents((prev) =>
+        prev.some((item) => item.id === reloaded.id)
+          ? upsertAgentProfileInList(prev, reloaded)
+          : prev,
+      );
+      setEditorState((prev) =>
+        prev !== null && prev.mode === 'edit' && prev.agent.id === reloaded.id
+          ? { mode: 'edit', agent: reloaded }
+          : prev,
+      );
+      setVersionsAgent(reloaded);
+    } catch {
+      // Best-effort refresh when offline or using mocked versionsClient only.
+    }
+    await onAgentRestored?.(targetId, detail);
+  };
+
+  const versionsDrawerElement: ReactElement | null =
+    versionsAgent !== null ? (
+      <div className="h-full shrink-0 max-xl:absolute max-xl:inset-y-0 max-xl:right-0 max-xl:z-30">
+        <VersionHistoryDrawer
+          kind="agent"
+          entityId={versionsAgent.id}
+          entityName={versionsAgent.name}
+          apiBaseUrl={apiBaseUrl}
+          versionsClient={resolvedVersionsClient}
+          onClose={(): void => {
+            setVersionsAgent(null);
+          }}
+          onRestored={handleAgentRestored}
+        />
+      </div>
+    ) : null;
+
   const trialDrawerElement: ReactElement | null = activeTrial !== null ? (
     <div className="h-full shrink-0 max-xl:absolute max-xl:inset-y-0 max-xl:right-0 max-xl:z-30">
       <TrialRunPanel
@@ -1430,6 +1484,14 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
             onTestAgent={
               editorState.mode === 'edit' ? handleOpenTestAgent : undefined
             }
+            onOpenVersions={
+              editorState.mode === 'edit'
+                ? (selected): void => {
+                    setActiveTrial(null);
+                    setVersionsAgent(selected);
+                  }
+                : undefined
+            }
             onDelete={
               editorState.mode === 'edit'
                 ? (selected): void => {
@@ -1443,6 +1505,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
             }
           />
         </div>
+        {versionsDrawerElement}
         {trialDrawerElement}
         {testAgentDialogElement}
       </section>
@@ -1886,6 +1949,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
         </PageContainer>
       </div>
 
+      {versionsDrawerElement}
       {trialDrawerElement}
       {testAgentDialogElement}
 
