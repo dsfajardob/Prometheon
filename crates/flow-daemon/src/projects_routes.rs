@@ -1279,6 +1279,8 @@ async fn create_agent(
             }
             None => None,
         };
+    crate::library_routes::check_agent_lib_ids(&state, req.project_id.as_ref(), &req.runtime)
+        .await?;
 
     let now = now_utc_ms();
     let profile = AgentProfile {
@@ -1337,6 +1339,8 @@ async fn update_agent(
     ) {
         return Ok(conflict);
     }
+    crate::library_routes::check_agent_lib_ids(&state, existing.project_id.as_ref(), &req.runtime)
+        .await?;
 
     let existing_avatar_file = existing
         .ui_meta

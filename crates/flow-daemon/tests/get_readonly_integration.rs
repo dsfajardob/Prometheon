@@ -600,6 +600,26 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             "/api/deleted-items".to_owned(),
             StatusCode::OK,
         ),
+        (
+            "/api/library/sources",
+            "/api/library/sources".to_owned(),
+            StatusCode::OK,
+        ),
+        (
+            "/api/library/local-mcp",
+            "/api/library/local-mcp".to_owned(),
+            StatusCode::OK,
+        ),
+        (
+            "/api/library/items",
+            "/api/library/items".to_owned(),
+            StatusCode::OK,
+        ),
+        (
+            "/api/library/items/{id}",
+            "/api/library/items/nonexistent_item".to_owned(),
+            StatusCode::NOT_FOUND,
+        ),
     ];
 
     let covered: BTreeSet<String> = cases.iter().map(|(p, _, _)| (*p).to_owned()).collect();
