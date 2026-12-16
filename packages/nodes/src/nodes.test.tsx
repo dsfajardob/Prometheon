@@ -23,6 +23,7 @@ import {
   STARTER_NODE_PLUGINS,
   TurnGroupContainer,
   agentNodePlugin,
+  codeNodePlugin,
   endNodePlugin,
   extractQuotaUiProps,
   formatBreakReason,
@@ -1663,5 +1664,48 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
 
       unmount();
     }
+  });
+
+  it('registers codeNodePlugin, renders </>, language, output pill, unreviewed badge, handoff ports, and zero talk-line UI', () => {
+    const registry = createPluginRegistry(STARTER_NODE_PLUGINS, []);
+    expect(registry.nodes.Code).toBe(codeNodePlugin);
+    const CodeCard = codeNodePlugin.CardComponent;
+
+    const pyNode = codeNodePlugin.createDefaultNode('code_py', { x: 40, y: 80 });
+    expect('Code' in pyNode.kind).toBe(true);
+    if ('Code' in pyNode.kind) {
+      pyNode.kind.Code.output_kind = 'Verdict';
+      pyNode.kind.Code.reviewed = false;
+    }
+
+    const { container } = renderInReactFlow(
+      <CodeCard
+        node={pyNode}
+        selected={false}
+        runtime={undefined}
+        footerSlot={<span>Can talk</span>}
+      />,
+    );
+
+    const card = screen.getByTestId('node-card-code_py');
+    expect(card.textContent).toContain('</>');
+    expect(screen.getByTestId('code-node-language-badge-code_py').textContent).toBe('Python');
+    expect(screen.getByTestId('code-node-output-pill-code_py').textContent).toBe('verdict');
+    expect(screen.getByTestId('code-node-unreviewed-badge-code_py').textContent).toContain('Unreviewed');
+    expect(screen.getByTestId('node-card-disabled-badge-code_py').textContent).toBe('Disabled');
+    expect(card.textContent).not.toContain('Can talk');
+    expect(container.querySelector('[data-handleid="workspace"]')).not.toBeNull();
+    expect(container.querySelector('[data-handleid="result"]')).not.toBeNull();
+
+    const shellNode: FlowNode = {
+      ...pyNode,
+      id: 'code_sh',
+      label: 'Lint Check',
+      kind: { Code: { language: 'Shell', script: 'echo ok', output_kind: 'Cards', reviewed: true } },
+    };
+    renderInReactFlow(<CodeCard node={shellNode} selected runtime={undefined} />);
+    expect(screen.getByTestId('code-node-language-badge-code_sh').textContent).toBe('Shell');
+    expect(screen.getByTestId('code-node-output-pill-code_sh').textContent).toBe('cards');
+    expect(screen.queryByTestId('code-node-unreviewed-badge-code_sh')).toBeNull();
   });
 });
