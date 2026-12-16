@@ -496,11 +496,11 @@ describe('HomeOverviewPage & FolderPickerModal Integration', () => {
       'create a simple web calculator',
     );
 
-    // Library shows built-in starter packs without Parallel Fan-Out or Bounded Loop
+    // Library shows empty-by-default library page without Parallel Fan-Out or Bounded Loop
     fireEvent.click(screen.getByTestId('nav-item-library'));
-    expect(screen.getByTestId('library-pack-single-agent')).toBeTruthy();
-    expect(screen.getByTestId('library-pack-software-team')).toBeTruthy();
-    expect(screen.getByTestId('library-pack-starter-agents')).toBeTruthy();
+    expect(screen.getByTestId('page-library')).toBeTruthy();
+    expect(screen.getByTestId('library-empty-state')).toBeTruthy();
+    expect(screen.getByTestId('library-install-open')).toBeTruthy();
     expect(screen.queryByText('Parallel Fan-Out')).toBeNull();
     expect(screen.queryByText('Bounded Loop')).toBeNull();
   });
