@@ -1,0 +1,272 @@
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type {
+  HarnessCapabilities,
+  HarnessCommandReport,
+  HarnessCommandSpec,
+  HarnessDefinitionFile,
+  HarnessOverview,
+} from '@prometheon/contracts';
+import { createDefinitionRegistry } from '@prometheon/domain';
+import { createDefaultPluginRegistry, piHarnessScreenPlugin } from '../registry';
+import { HarnessScreenShell } from './HarnessScreenShell';
+import { derivePiBillingMode } from './PiScreen';
+
+const PI_CAPABILITIES: HarnessCapabilities = {
+  structured_stream: false,
+  system_prompt: true,
+  resume: false,
+  fork: false,
+  reasoning_stream: false,
+  mcp: false,
+  sub_agents: false,
+  plan_windows: false,
+  list_models: false,
+  asset_generation: false,
+  reasoning: false,
+  session_resume: false,
+  session_fork: false,
+  cost_reporting: false,
+  web_tools: false,
+  permission_rules: false,
+  local_model_server: false,
+};
+
+function toCommandSpec(binaryName: string, def: HarnessDefinitionFile['commands'][number]): HarnessCommandSpec {
+  const args = def.args ?? null;
+  return {
+    command: def.command,
+    label: def.label,
+    description: def.description,
+    cli_args_preview: args !== null ? `${binaryName} ${args.join(' ')}` : def.command,
+    args,
+    output_parser: def.output_parser ?? null,
+  };
+}
+
+function makePiOverview(overrides?: {
+  readonly capabilities?: Partial<HarnessCapabilities>;
+  readonly installed?: boolean;
+  readonly version?: string | null;
+  readonly login?: HarnessOverview['detection']['login'];
+}): HarnessOverview {
+  const defRegistry = createDefinitionRegistry();
+  const piDef = defRegistry.getHarness('Pi');
+  if (piDef === undefined) {
+    throw new Error('Missing bundled Pi harness definition');
+  }
+  const installed = overrides?.installed ?? true;
+  return {
+    descriptor: {
+      harness_id: piDef.harness_id,
+      harness_class: piDef.harness_class,
+      display_name: piDef.display_name,
+      binary_name: piDef.binary_name,
+      capabilities: { ...PI_CAPABILITIES, ...overrides?.capabilities },
+      commands: piDef.commands.map((cmd) => toCommandSpec(piDef.binary_name, cmd)),
+      models: piDef.models,
+      default_model: piDef.default_model ?? null,
+      install_hint: piDef.install_hint ?? null,
+      checked_versions: piDef.checked_versions ?? null,
+    },
+    detection: {
+      harness_id: piDef.harness_id,
+      installed,
+      version: installed ? (overrides?.version ?? '0.65.0') : null,
+      resolved_path: installed ? '/usr/local/bin/pi' : null,
+      login: overrides?.login ?? 'signed_in',
+    },
+  };
+}
+
+describe('Pi harness definition, agent defaults, and PiScreen plugin', () => {
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it('ships Pi.json with 7 thinking levels, checked_versions, install_hint, /login command, and agt_cli_pi with web disabled', () => {
+    const defRegistry = createDefinitionRegistry();
+    const piDef = defRegistry.getHarness('Pi');
+    expect(piDef).toBeDefined();
+    expect(piDef?.harness_class).toBe('PiHarness');
+    expect(piDef?.checked_versions).toBe('>=0.65 <1.0');
+    expect(piDef?.install_hint).toBe('npm install -g @mariozechner/pi-coding-agent');
+    expect(piDef?.commands.map((c) => c.command)).toEqual([
+      '/login',
+      '/status',
+      '/usage',
+      '/model',
+      '/session',
+      '/tree',
+    ]);
+    expect(piDef?.commands[0]?.args).toEqual(['auth', 'check', '--json']);
+    const defaultModel = piDef?.models.find((m) => m.id === 'pi-default');
+    expect(defaultModel?.efforts).toEqual(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+    expect(defaultModel?.default_effort).toBe('medium');
+
+    const piAgent = defRegistry.listAgents().find((a) => a.id === 'agt_cli_pi');
+    expect(piAgent).toBeDefined();
+    if (piAgent !== undefined && 'provider' in piAgent.runtime) {
+      expect(piAgent.runtime.tools.web).toBe(false);
+      expect(piAgent.runtime.effort).toBe('high');
+    } else {
+      throw new Error('Expected agt_cli_pi to use cli_harness runtime');
+    }
+  });
+
+  it('registers PiHarness in canvasPluginRegistry and renders PiScreen with capability notices and interactive commands at 1440x900', async () => {
+    expect(window.innerWidth).toBe(1440);
+    expect(window.innerHeight).toBe(900);
+
+    const registry = createDefaultPluginRegistry();
+    expect(registry.getHarnessScreen('PiHarness')).toBe(piHarnessScreenPlugin);
+
+    const runCommand = vi.fn<(command: string) => Promise<HarnessCommandReport>>();
+    render(
+      <HarnessScreenShell
+        overview={makePiOverview()}
+        plugin={registry.getHarnessScreen('PiHarness')}
+        runCommand={runCommand}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('pi-harness-screen')).toBeTruthy();
+    });
+
+    expect(screen.getByTestId('harness-screen-title').textContent).toBe('Pi');
+    expect(screen.getByTestId('harness-checked-versions').textContent).toContain('>=0.65 <1.0');
+    expect(screen.getByTestId('harness-model-pi-default').textContent).toContain(
+      'off, minimal, low, medium (default), high, xhigh, max',
+    );
+
+    // Capability notices for web_tools: false and permission_rules: false
+    const webNotice = screen.getByTestId('pi-notice-no-web-tools');
+    expect(webNotice.textContent).toContain('No built-in web tools');
+    const permNotice = screen.getByTestId('pi-notice-no-permission-rules');
+    expect(permNotice.textContent).toContain('No declarative permission rules');
+
+    // Interactive commands summary + runnable /login
+    const interactiveSummary = screen.getByTestId('pi-interactive-commands');
+    for (const cmd of ['/status', '/usage', '/model', '/session', '/tree']) {
+      expect(interactiveSummary.textContent).toContain(cmd);
+    }
+    expect(screen.getByTestId('harness-command-run-/login')).toBeTruthy();
+    expect(within(screen.getByTestId('harness-command-/status')).queryByRole('button')).toBeNull();
+
+    // Initial factual billing mode before running /login is unknown, with zero invented percentages
+    const billingBadge = screen.getByTestId('pi-billing-mode-badge');
+    expect(billingBadge.textContent).toBe('Unknown');
+    expect(screen.getByTestId('pi-billing-mode').getAttribute('data-billing-mode')).toBe('unknown');
+    expect(screen.getByTestId('pi-billing-card').textContent).not.toMatch(/%/);
+  });
+
+  it('derives and displays factual billing modes (plan, billed, unknown) without inventing quota percentages', async () => {
+    const planReport: HarnessCommandReport = {
+      harness_id: 'Pi',
+      command: '/login',
+      invoked: 'pi auth check --json',
+      exit_code: 0,
+      timed_out: false,
+      executed_at_utc_ms: 1_797_300_000_000,
+      sections: [
+        {
+          kind: 'facts',
+          title: 'Authentication',
+          items: [
+            { label: 'Status', value: 'Signed in', tone: 'good' },
+            { label: 'Billing mode', value: 'plan', tone: 'good' },
+          ],
+        },
+      ],
+      raw: '{"authenticated":true,"billing_mode":"plan"}\n',
+    };
+    const billedReport: HarnessCommandReport = {
+      ...planReport,
+      sections: [],
+      raw: '{"authenticated":true,"billing_mode":"billed"}\n',
+    };
+    const unknownReport: HarnessCommandReport = {
+      ...planReport,
+      sections: [{ kind: 'text', title: 'Status', body: 'Session active' }],
+      raw: '{"authenticated":true}\n',
+    };
+
+    expect(derivePiBillingMode(planReport)).toBe('plan');
+    expect(derivePiBillingMode(billedReport)).toBe('billed');
+    expect(derivePiBillingMode(unknownReport)).toBe('unknown');
+    expect(derivePiBillingMode(null)).toBe('unknown');
+
+    const runCommand = vi
+      .fn<(command: string) => Promise<HarnessCommandReport>>()
+      .mockResolvedValueOnce(planReport)
+      .mockResolvedValueOnce(billedReport)
+      .mockResolvedValueOnce(unknownReport);
+
+    render(
+      <HarnessScreenShell
+        overview={makePiOverview()}
+        plugin={piHarnessScreenPlugin}
+        runCommand={runCommand}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('pi-check-billing-button')).toBeTruthy();
+    });
+
+    // 1. Plan billing
+    fireEvent.click(screen.getByTestId('pi-check-billing-button'));
+    await waitFor(() => {
+      expect(screen.getByTestId('pi-billing-mode-badge').textContent).toBe('Plan');
+    });
+    expect(screen.getByTestId('pi-billing-mode').getAttribute('data-billing-mode')).toBe('plan');
+    expect(screen.getByTestId('pi-login-display-billing').textContent).toContain('Plan');
+    expect(screen.getByTestId('pi-login-display').textContent).not.toMatch(/%\s*remaining/);
+
+    // 2. Billed billing
+    fireEvent.click(screen.getByTestId('pi-check-billing-button'));
+    await waitFor(() => {
+      expect(screen.getByTestId('pi-billing-mode-badge').textContent).toBe('Billed');
+    });
+    expect(screen.getByTestId('pi-billing-mode').getAttribute('data-billing-mode')).toBe('billed');
+    expect(screen.getByTestId('pi-login-display-billing').textContent).toContain('Billed');
+    expect(screen.getByTestId('pi-login-display').textContent).not.toMatch(/%\s*remaining/);
+
+    // 3. Unknown billing
+    fireEvent.click(screen.getByTestId('pi-check-billing-button'));
+    await waitFor(() => {
+      expect(screen.getByTestId('pi-billing-mode-badge').textContent).toBe('Unknown');
+    });
+    expect(screen.getByTestId('pi-billing-mode').getAttribute('data-billing-mode')).toBe('unknown');
+    expect(screen.getByTestId('pi-login-display-billing').textContent).toContain('Unknown');
+  });
+
+  it('hides capability notices when web_tools and permission_rules are true and renders install hint when uninstalled', async () => {
+    const runCommand = vi.fn<(command: string) => Promise<HarnessCommandReport>>();
+    render(
+      <HarnessScreenShell
+        overview={makePiOverview({
+          installed: false,
+          login: 'unknown',
+          capabilities: { web_tools: true, permission_rules: true },
+        })}
+        plugin={piHarnessScreenPlugin}
+        runCommand={runCommand}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('pi-harness-screen')).toBeTruthy();
+    });
+
+    expect(screen.queryByTestId('pi-capability-notices')).toBeNull();
+    expect(screen.queryByTestId('pi-notice-no-web-tools')).toBeNull();
+    expect(screen.queryByTestId('pi-notice-no-permission-rules')).toBeNull();
+    expect(screen.queryByTestId('pi-check-billing-button')).toBeNull();
+    expect(screen.getByTestId('harness-install-hint').textContent).toBe(
+      'npm install -g @mariozechner/pi-coding-agent',
+    );
+  });
+});

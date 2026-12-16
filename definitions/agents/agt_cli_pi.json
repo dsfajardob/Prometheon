@@ -18,7 +18,7 @@
     "read": true,
     "edit": true,
     "shell": true,
-    "web": true,
+    "web": false,
     "library_item_ids": []
   },
   "fallback_models": [],

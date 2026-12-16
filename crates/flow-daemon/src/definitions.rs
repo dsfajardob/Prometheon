@@ -970,7 +970,7 @@ mod tests {
                 5,
                 6,
             ),
-            ("Pi", "PiHarness", "pi", "pi-default", 2, 5),
+            ("Pi", "PiHarness", "pi", "pi-default", 2, 6),
             ("Hermes", "HermesHarness", "hermes", "hermes-default", 2, 3),
             (
                 "OpenCode",
@@ -1000,15 +1000,18 @@ mod tests {
                 raw_val.get("capabilities").is_none(),
                 "{id} must not declare capabilities"
             );
-            assert!(
-                entry.definition.install_hint.is_none(),
-                "{id} must not ship install_hint"
+            let expected_install_hint =
+                (id == "Pi").then_some("npm install -g @mariozechner/pi-coding-agent");
+            assert_eq!(
+                entry.definition.install_hint.as_deref(),
+                expected_install_hint,
+                "{id} unexpected install_hint"
             );
             let expected_version = match id {
                 "ClaudeCode" => Some("2.1.332"),
                 "Codex" => Some("0.177.1"),
                 "Antigravity" => Some("1.5.31"),
-                "Pi" => Some("1.8.0"),
+                "Pi" => Some(">=0.65 <1.0"),
                 "OpenCode" => Some("2.5.1"),
                 _ => None,
             };
@@ -1018,9 +1021,15 @@ mod tests {
                 "{id} unexpected checked_versions"
             );
             for model in &entry.definition.models {
-                assert!(
-                    model.default_effort.is_none(),
-                    "{id}/{} must not ship default_effort",
+                let expected_default_effort =
+                    (id == "Pi" && model.id == "pi-default").then_some("medium");
+                assert_eq!(
+                    model
+                        .default_effort
+                        .as_ref()
+                        .map(flow_contracts::EffortId::as_str),
+                    expected_default_effort,
+                    "{id}/{} unexpected default_effort",
                     model.id
                 );
                 assert!(
@@ -1039,7 +1048,13 @@ mod tests {
                     cmd.command
                 );
                 let expected_args: Option<&[&str]> =
-                    (id == "Antigravity" && cmd.command == "/usage").then_some(&["usage"]);
+                    if id == "Antigravity" && cmd.command == "/usage" {
+                        Some(&["usage"])
+                    } else if id == "Pi" && cmd.command == "/login" {
+                        Some(&["auth", "check", "--json"])
+                    } else {
+                        None
+                    };
                 assert_eq!(
                     cmd.args,
                     expected_args.map(|items| items.iter().map(|s| (*s).to_owned()).collect()),
