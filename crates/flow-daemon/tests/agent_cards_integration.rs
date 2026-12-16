@@ -197,6 +197,22 @@ async fn untouched_workspace_cards_are_readonly_and_populate_moves_without_fake_
         .ensure_workspace_registered(&canonical_ws)
         .await?;
 
+    let (mcp_st, _) = send_raw(
+        &daemon,
+        Method::PUT,
+        "/api/library/local-mcp",
+        Some(json!([{
+            "id": "mcp_github",
+            "name": "mcp_github",
+            "command": "npx",
+            "args": ["-y", "@modelcontextprotocol/server-github"],
+            "env_names": ["GITHUB_TOKEN"],
+            "enabled": true
+        }])),
+    )
+    .await?;
+    assert_eq!(mcp_st, StatusCode::OK);
+
     let (st, agent): (_, AgentProfile) = send_json(
         &daemon,
         Method::POST,
@@ -498,29 +514,12 @@ async fn demo_runs_excluded_and_five_real_runs_unlock_stats_and_level_regular() 
     )
     .await?; // dur=2000, tok=200
 
-    // Seed an invocations table that duplicates run_real_1 to verify zero double-counting.
-    sqlx::raw_sql(
-        "CREATE TABLE invocations (
-            id TEXT PRIMARY KEY,
-            run_id TEXT,
-            node_id TEXT,
-            iteration INTEGER,
-            agent_id TEXT NOT NULL,
-            is_demo INTEGER NOT NULL DEFAULT 0,
-            succeeded INTEGER NOT NULL,
-            duration_ms INTEGER,
-            input_tokens INTEGER,
-            output_tokens INTEGER,
-            cost_usd REAL
-         );",
-    )
-    .execute(db_a.pool())
-    .await?;
+    // Seed an invocations row that duplicates run_real_1 to verify zero double-counting.
     sqlx::query(
         "INSERT INTO invocations (
             id, run_id, node_id, iteration, agent_id, is_demo, succeeded,
-            duration_ms, input_tokens, output_tokens, cost_usd
-         ) VALUES ('inv_dup_1', 'run_real_1', 'node_agent_1', 0, ?1, 0, 1, 1000, 100, 50, NULL)",
+            started_at_utc_ms, duration_ms, input_tokens, output_tokens, cost_usd
+         ) VALUES ('inv_dup_1', 'run_real_1', 'node_agent_1', 0, ?1, 0, 1, 1000, 1000, 100, 50, NULL)",
     )
     .bind(agent.id.as_str())
     .execute(db_a.pool())
