@@ -7,10 +7,11 @@ use std::{
 
 use async_trait::async_trait;
 use flow_contracts::{
-    AssetHandle, AssetKind, AssetStore, Blake3Hash, BreakReason, ContractError, ContractResult,
-    EventStore, FlowGraph, FlowId, FlowSummary, FlowValue, NewEvent, NodeExecutionSnapshot, NodeId,
-    NodeKind, NodeRunStatus, PortId, QuotaStatus, RunDetailsResponse, RunEvent, RunId,
-    RunResultBranch, RunStatus, RunSummary, TokenUsage,
+    AgentId, AssetHandle, AssetKind, AssetStore, Blake3Hash, BreakReason, ContractError,
+    ContractResult, EventStore, FlowGraph, FlowId, FlowSummary, FlowValue, NewEvent,
+    NodeExecutionSnapshot, NodeId, NodeKind, NodeRunStatus, OutputCheckResult, PortId, QuotaStatus,
+    RunDetailsResponse, RunEvent, RunId, RunResultBranch, RunStatus, RunSummary, TokenUsage,
+    TrialRunSummary, TrialRunView,
 };
 use flow_git_cas::{FsAssetStore, init_worktree_leases_schema};
 use sqlx::{
@@ -33,7 +34,7 @@ const MIGRATION_0004_WORKSPACE_STORE: &str = include_str!("../migrations/0004_wo
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 1;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 2;
 
 /// Returns the current wall-clock timestamp in Unix epoch milliseconds.
 #[must_use]
@@ -668,6 +669,100 @@ impl WorkspaceDb {
         Ok(row.is_some())
     }
 
+    pub async fn insert_trial_run(
+        &self,
+        run_id: &RunId,
+        agent_id: &AgentId,
+        brief: &str,
+    ) -> Result<(), DaemonError> {
+        sqlx::query("INSERT INTO trial_runs (run_id, agent_id, brief, output_check_json) VALUES (?1, ?2, ?3, NULL)")
+            .bind(run_id.as_str())
+            .bind(agent_id.as_str())
+            .bind(brief)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn update_trial_output_check(
+        &self,
+        run_id: &RunId,
+        check: &OutputCheckResult,
+    ) -> Result<(), DaemonError> {
+        sqlx::query("UPDATE trial_runs SET output_check_json = ?1 WHERE run_id = ?2")
+            .bind(serde_json::to_string(check)?)
+            .bind(run_id.as_str())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn get_trial_run_view(
+        &self,
+        run_id: &RunId,
+    ) -> Result<Option<TrialRunView>, DaemonError> {
+        let row: Option<(String, String, Option<String>)> = sqlx::query_as(
+            "SELECT agent_id, brief, output_check_json FROM trial_runs WHERE run_id = ?1",
+        )
+        .bind(run_id.as_str())
+        .fetch_optional(&self.pool)
+        .await?;
+        let (Some((agent_id, brief, check_raw)), Some(run)) =
+            (row, self.get_run_details(run_id).await?)
+        else {
+            return Ok(None);
+        };
+        let output_check = check_raw
+            .map(|raw| serde_json::from_str(&raw))
+            .transpose()?;
+        Ok(Some(TrialRunView {
+            agent_id: AgentId::new(agent_id),
+            brief,
+            run,
+            output_check,
+        }))
+    }
+
+    pub async fn list_agent_trial_runs(
+        &self,
+        agent_id: &AgentId,
+    ) -> Result<Vec<TrialRunSummary>, DaemonError> {
+        type TrialSummaryRow = (String, String, i64, Option<i64>, Option<String>);
+        let rows: Vec<TrialSummaryRow> = sqlx::query_as(
+            "SELECT t.run_id, r.status, r.started_at_ms, r.finished_at_ms, t.output_check_json
+             FROM trial_runs t JOIN runs r ON r.id = t.run_id
+             WHERE t.agent_id = ?1 ORDER BY r.started_at_ms DESC, t.rowid DESC",
+        )
+        .bind(agent_id.as_str())
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|(rid, st, started, finished, check_raw)| {
+                let passed = check_raw
+                    .map(|raw| serde_json::from_str::<OutputCheckResult>(&raw))
+                    .transpose()?
+                    .map(|c| flow_engine::contract_met(&c));
+                Ok(TrialRunSummary {
+                    run_id: RunId::new(rid),
+                    agent_id: agent_id.clone(),
+                    status: run_status_from_str(&st)?,
+                    started_at_ms: i64_to_u64(started),
+                    finished_at_ms: finished.map(i64_to_u64),
+                    passed,
+                })
+            })
+            .collect()
+    }
+
+    pub async fn list_trial_run_ids_newest_first(&self) -> Result<Vec<RunId>, DaemonError> {
+        let ids: Vec<String> = sqlx::query_scalar(
+            "SELECT t.run_id FROM trial_runs t JOIN runs r ON r.id = t.run_id ORDER BY r.started_at_ms DESC, t.rowid DESC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(ids.into_iter().map(RunId::new).collect())
+    }
+
     /// Persists an [`AssetHandle`]'s metadata row into the `assets` table (idempotent on `hash`).
     pub async fn insert_asset(&self, handle: &AssetHandle) -> Result<(), DaemonError> {
         let created_at_ms = now_unix_ms();
@@ -774,6 +869,21 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     migrate_node_runs_primary_key(pool).await?;
 
     init_worktree_leases_schema(pool).await?;
+
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS trial_runs (
+            run_id TEXT PRIMARY KEY,
+            agent_id TEXT NOT NULL,
+            brief TEXT NOT NULL,
+            output_check_json TEXT
+        )",
+    )
+    .execute(pool)
+    .await?;
+
+    sqlx::query("CREATE INDEX IF NOT EXISTS idx_trial_runs_agent_id ON trial_runs(agent_id)")
+        .execute(pool)
+        .await?;
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {WORKSPACE_SCHEMA_VERSION}"
