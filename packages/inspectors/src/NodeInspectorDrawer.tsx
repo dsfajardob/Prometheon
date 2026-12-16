@@ -5,6 +5,7 @@ import {
   getNodeKindTag,
 } from '@prometheon/contracts';
 import type {
+  AgentPerformanceCardPayload,
   AgentProfile,
   BreakReason,
   DataPredicate,
@@ -14,6 +15,7 @@ import type {
   QuotaStatus,
 } from '@prometheon/contracts';
 import {
+  AgentPerformanceCardPreview,
   Badge,
   DrawerShell,
   ErrorBanner,
@@ -277,9 +279,27 @@ function renderNodeKindMetadata(
   return kind satisfies never;
 }
 
-export function NodeInspectorDrawer(props: InspectorPanelProps): ReactElement {
-  const { node, runtime, logs, apiBaseUrl, onClose, graph, rosterAgents } =
-    props;
+export interface NodeInspectorDrawerProps extends InspectorPanelProps {
+  readonly agentCard?: AgentPerformanceCardPayload | null | undefined;
+  readonly agentCardPayload?: AgentPerformanceCardPayload | null | undefined;
+}
+
+export function NodeInspectorDrawer(
+  props: NodeInspectorDrawerProps,
+): ReactElement {
+  const {
+    node,
+    runtime,
+    logs,
+    apiBaseUrl,
+    onClose,
+    graph,
+    rosterAgents,
+    agentCard,
+    agentCardPayload,
+  } = props;
+  const resolvedAgentCard = agentCard ?? agentCardPayload ?? null;
+  const isAgentNode = 'Agent' in node.kind || 'Harness' in node.kind;
   const [activeTab, setActiveTab] = useState<InspectorTab>('logs');
   const instanceId = useId();
   const tabRefs = useRef<Record<InspectorTab, HTMLButtonElement | null>>({
@@ -576,6 +596,13 @@ export function NodeInspectorDrawer(props: InspectorPanelProps): ReactElement {
       testId="node-inspector-drawer"
     >
       <div className="space-y-4">
+        {isAgentNode && resolvedAgentCard !== null ? (
+          <AgentPerformanceCardPreview
+            card={resolvedAgentCard}
+            compact
+            testId="inspector-agent-card-preview"
+          />
+        ) : null}
         <div
           role="tablist"
           aria-label="Node inspector sections"

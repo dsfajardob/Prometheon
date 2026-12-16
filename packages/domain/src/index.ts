@@ -23,3 +23,4 @@ export * from './kanbanRules';
 export * from './nodeReplacement';
 export * from './trialsApiClient';
 export * from './versionsApiClient';
+export * from './agentCardsClient';
