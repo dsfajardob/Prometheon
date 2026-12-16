@@ -19,12 +19,17 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    AgentId, AgentProfile, AgentRuntimeConfig, ApiErrorEnvelope, CliProviderDetector, FlowGraph,
-    FlowId, FlowNode, FlowValue, GitSnapshot, HarnessDetection, HarnessId, LoginState, NodeId,
-    NodeKind, NodePosition, OutputContract, RunDetailsResponse, RunId, RunStatus, StartRunResponse,
-    TrialRunSummary, TrialRunView, WORKSPACE_DIR_NAME, WorkspacePaths, default_ports_for_kind,
+    AgentId, AgentNotRunnableReason, AgentProfile, AgentRuntimeConfig, ApiErrorEnvelope,
+    CliProviderDetector, FlowGraph, FlowId, FlowNode, FlowValue, GitSnapshot, HarnessDetection,
+    HarnessId, InvocationBudgets, LoginState, NodeId, NodeKind, NodePosition, OutputContract,
+    RunDetailsResponse, RunId, RunStatus, StartRunResponse, ToolPermissions, TrialRunSummary,
+    TrialRunView, ValidationError, WORKSPACE_DIR_NAME, WorkspacePaths, default_ports_for_kind,
 };
 use flow_daemon::{DaemonConfig, RunningDaemon, start_daemon_with_detector};
+use flow_engine::{
+    TRIAL_AGENT_NODE_ID, bind_flow_graph, trial_flow, validate_authored_flow, validate_flow,
+};
+use flow_harnesses::DefaultHarnessRegistry;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use sqlx::Row;
@@ -578,4 +583,108 @@ async fn list_newest_first_and_retention_prunes_beyond_ten_scratch_repos() -> Te
     );
     assert!(pass_rows.iter().all(|r| r.passed == Some(true)));
     Ok(())
+}
+
+#[test]
+fn trial_flow_validates_binds_brief_and_reports_typed_binder_errors() {
+    let aid = AgentId::from("agt_trial_unit");
+    let brief = "Check edge cases in parser";
+    let authored = trial_flow(&aid, brief);
+    assert!(validate_authored_flow(&authored).is_ok());
+
+    let profile = AgentProfile {
+        id: aid.clone(),
+        project_id: None,
+        name: "Reviewer".to_owned(),
+        role: "Review".to_owned(),
+        avatar_cas_hash: None,
+        runtime: AgentRuntimeConfig::CliHarness {
+            provider: HarnessId::new("ClaudeCode"),
+            model: "claude-sonnet-4-6".to_owned(),
+            effort: None,
+            system_prompt: "Be concise.".to_owned(),
+            main_prompt: "Replaced by trial brief".to_owned(),
+            tools: ToolPermissions {
+                read: true,
+                edit: false,
+                shell: false,
+                web: false,
+                library_item_ids: Vec::new(),
+            },
+        },
+        output_contract: OutputContract::Any,
+        budgets: InvocationBudgets {
+            timeout_secs: std::num::NonZeroU32::MIN,
+            max_turns: None,
+            max_consults: None,
+        },
+        ui_meta: None,
+        created_at_utc_ms: 0,
+        updated_at_utc_ms: 0,
+    };
+    let agents = std::collections::BTreeMap::from([(aid.clone(), profile)]);
+    let installed = vec![HarnessDetection {
+        harness_id: HarnessId::new("ClaudeCode"),
+        installed: true,
+        version: Some("1.0".to_owned()),
+        resolved_path: Some("/bin/claude".into()),
+        login: LoginState::SignedIn,
+    }];
+    let reg = DefaultHarnessRegistry::default();
+
+    let bound = bind_flow_graph(
+        authored.clone(),
+        Path::new("/ws"),
+        None,
+        None,
+        &agents,
+        &installed,
+        &reg,
+        None,
+    );
+    assert!(bound.as_ref().is_ok_and(|g| {
+        validate_flow(g).is_ok()
+            && g.nodes.iter().any(|n| {
+                matches!(
+                    &n.kind,
+                    NodeKind::Harness { prompt_template, agent_id: Some(id), .. }
+                        if prompt_template == brief && id == &aid
+                )
+            })
+    }));
+    assert_eq!(
+        bind_flow_graph(
+            authored.clone(),
+            Path::new("/ws"),
+            None,
+            None,
+            &std::collections::BTreeMap::new(),
+            &installed,
+            &reg,
+            None
+        ),
+        Err(vec![ValidationError::UnknownAgent {
+            node_id: NodeId::from(TRIAL_AGENT_NODE_ID),
+            agent_id: aid.clone(),
+        }]),
+    );
+    assert_eq!(
+        bind_flow_graph(
+            authored,
+            Path::new("/ws"),
+            None,
+            None,
+            &agents,
+            &[],
+            &reg,
+            None
+        ),
+        Err(vec![ValidationError::AgentNotRunnable {
+            node_id: NodeId::from(TRIAL_AGENT_NODE_ID),
+            agent_id: aid,
+            reason: AgentNotRunnableReason::HarnessNotInstalled {
+                harness_id: HarnessId::new("ClaudeCode"),
+            },
+        }]),
+    );
 }
