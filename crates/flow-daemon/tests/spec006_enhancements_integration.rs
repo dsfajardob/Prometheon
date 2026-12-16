@@ -941,8 +941,16 @@ async fn test_3_session_templates_structured_card_sync_wave_deps_and_isolation()
     assert_eq!(export_tpl_status, StatusCode::OK);
     assert_eq!(exported_tpl_cfg, custom_tpl_cfg);
 
-    // 3. Create a workspace project and Session A (Planning turn with Cards contract) + Session B (non-card verification).
+    // 3. Create a Git-backed workspace project and Session A (Planning turn with Cards contract) + Session B (non-card verification).
     let ws_dir = TempDir::new()?;
+    let git_status = tokio::process::Command::new("git")
+        .arg("-C")
+        .arg(ws_dir.path())
+        .args(["init", "-b", "main"])
+        .stdin(std::process::Stdio::null())
+        .status()
+        .await?;
+    assert!(git_status.success(), "git init failed in test workspace");
     let (proj_status, project): (_, flow_contracts::Project) = send_json(
         &daemon,
         Method::POST,

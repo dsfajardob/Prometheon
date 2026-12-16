@@ -7,7 +7,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::Arc,
 };
 
@@ -19,26 +19,34 @@ use axum::{
 };
 use flow_contracts::{
     AgentId, AgentProfile, AttentionItem, BoardColumn, CardId, CommitAuthorMode,
-    CreateSessionCardRequest, CreateSessionRequest, CreateSessionTurnInput, DeliveryPolicy,
-    FieldValidationError, FlowGraph, FlowId, NodeId, NodeKind, OutputContract, OutputKind,
-    ProjectId, Session, SessionCard, SessionId, SessionTemplateConfigFile, SessionTemplateDocument,
-    SyncTurnCardsRequest, TurnId, TurnOutputRecord, TurnStatus, UpdateSessionCardRequest,
-    UpdateSessionRequest, UpdateSessionTurnRequest, generate_prefixed_ulid, now_utc_ms,
+    CopySessionDocsRequest, CopySessionDocsResponse, CreateSessionCardRequest,
+    CreateSessionRequest, CreateSessionTurnInput, DeliveryPolicy, FieldValidationError, FlowGraph,
+    FlowId, FolderAccessMode, FolderLinkStatus, LinkedFolder, NodeId, NodeKind, OutputContract,
+    OutputKind, ProjectId, Session, SessionCard, SessionFolderBinding, SessionId,
+    SessionTemplateConfigFile, SessionTemplateDocument, SyncTurnCardsRequest, TurnId,
+    TurnOutputRecord, TurnStatus, UpdateSessionCardRequest, UpdateSessionRequest,
+    UpdateSessionTurnRequest, generate_prefixed_ulid, is_safe_relative_path, now_utc_ms,
 };
-use flow_engine::{flow_outputs_code, validate_folderless_session};
+use flow_engine::{
+    flow_outputs_code, validate_card_folder_scope, validate_folderless_session,
+    validate_linked_card_groups,
+};
 use serde::Deserialize;
 use tokio::io::AsyncWriteExt;
 
 use crate::{
     agent_configs::preconfigured_agent_profiles,
     definitions::{
-        definition_sort_key, ensure_no_secret, load_session_definition_entries, parse_json_defs,
-        scan_json_defs,
+        atomic_write_bytes, definition_sort_key, ensure_no_secret, load_session_definition_entries,
+        parse_json_defs, scan_json_defs,
     },
     error::Spec002ApiError,
     flow_configs::{list_flow_template_graphs, read_disabled_nodes_for_flow},
+    folder_probe::probe_existing_folder,
     projects_db::WorkspaceListEntry,
-    projects_routes::{list_agents_for_scope, open_project_store_for_write},
+    projects_routes::{
+        default_workspace_record, list_agents_for_scope, open_project_store_for_write,
+    },
     routes::AppState,
     sessions_db::{
         apply_turn_status_transition, build_session_turn, compute_session_status,
@@ -84,6 +92,10 @@ pub fn sessions_router() -> Router<AppState> {
         .route(
             "/sessions/{id}/cards/{card_id}",
             patch(update_session_card).delete(delete_session_card),
+        )
+        .route(
+            "/sessions/{id}/copy-to-project",
+            post(copy_session_to_project),
         )
         .route("/attention", get(list_attention_items))
 }
@@ -178,6 +190,171 @@ async fn find_session_store_for_write(
     Ok((store, session))
 }
 
+async fn probe_linked_folders(mut folders: Vec<LinkedFolder>) -> Vec<LinkedFolder> {
+    for folder in &mut folders {
+        probe_existing_folder(folder, false).await;
+    }
+    folders
+}
+
+async fn load_probed_project_folders(
+    store: &WorkspaceStore,
+    project_id: Option<&ProjectId>,
+    fallback_ts: i64,
+) -> Result<Vec<LinkedFolder>, Spec002ApiError> {
+    let folders = match store.db().get_workspace_project().await? {
+        Some(record) => record.linked_folders,
+        None => project_id
+            .map(|pid| {
+                default_workspace_record(&store.paths().workspace_root, fallback_ts, pid)
+                    .linked_folders
+            })
+            .unwrap_or_default(),
+    };
+    Ok(probe_linked_folders(folders).await)
+}
+
+fn trim_opt(raw: Option<String>) -> Option<String> {
+    raw.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
+}
+
+fn field_err(
+    field: impl Into<String>,
+    code: &str,
+    message: impl Into<String>,
+) -> FieldValidationError {
+    FieldValidationError {
+        field: field.into(),
+        code: code.to_owned(),
+        message: message.into(),
+    }
+}
+
+fn unprocessable_field(
+    field: impl Into<String>,
+    code: &str,
+    message: impl Into<String>,
+) -> Spec002ApiError {
+    let msg = message.into();
+    Spec002ApiError::unprocessable(msg.clone(), vec![field_err(field, code, msg)])
+}
+
+fn resolve_and_validate_session_folders(
+    req_bindings: Option<Vec<SessionFolderBinding>>,
+    linked_folders: &[LinkedFolder],
+    flow_returns_code: bool,
+) -> Result<Vec<SessionFolderBinding>, Spec002ApiError> {
+    let folder_map: HashMap<&str, &LinkedFolder> =
+        linked_folders.iter().map(|f| (f.id.as_str(), f)).collect();
+    let mut errors = Vec::new();
+    let mut resolved = Vec::new();
+
+    match req_bindings {
+        Some(bindings) => {
+            let mut seen = HashSet::new();
+            for (idx, binding) in bindings.into_iter().enumerate() {
+                let fid = binding.folder_id.trim().to_owned();
+                let field = format!("folder_bindings.{idx}.folder_id");
+                if fid.is_empty() {
+                    errors.push(field_err(field, "required", "Scoped folder_id is required"));
+                } else if !seen.insert(fid.clone()) {
+                    errors.push(field_err(
+                        field,
+                        "duplicate_folder_binding",
+                        format!("Duplicate scoped folder_id '{fid}'"),
+                    ));
+                } else {
+                    match folder_map.get(fid.as_str()) {
+                        None => errors.push(field_err(
+                            field,
+                            "folder_not_in_project",
+                            format!("Scoped folder '{fid}' does not belong to this project"),
+                        )),
+                        Some(f) if f.link_status == Some(FolderLinkStatus::NotFound) => {
+                            errors.push(field_err(
+                                field,
+                                "folder_not_found",
+                                format!("Scoped folder '{}' is missing on disk", f.label),
+                            ));
+                        }
+                        Some(_) => resolved.push(SessionFolderBinding {
+                            folder_id: fid,
+                            target_branch: trim_opt(binding.target_branch),
+                            session_branch: trim_opt(binding.session_branch),
+                        }),
+                    }
+                }
+            }
+        }
+        None => {
+            for (idx, folder) in linked_folders.iter().enumerate() {
+                if folder.link_status == Some(FolderLinkStatus::NotFound) {
+                    errors.push(field_err(
+                        format!("folder_bindings.{idx}.folder_id"),
+                        "folder_not_found",
+                        format!("Scoped folder '{}' is missing on disk", folder.label),
+                    ));
+                } else {
+                    resolved.push(SessionFolderBinding {
+                        folder_id: folder.id.clone(),
+                        target_branch: folder.default_target_branch.clone(),
+                        session_branch: None,
+                    });
+                }
+            }
+        }
+    }
+
+    if !errors.is_empty() {
+        return Err(Spec002ApiError::unprocessable(
+            "Session folder validation failed",
+            errors,
+        ));
+    }
+    if let Err(message) = validate_folderless_session(!resolved.is_empty(), flow_returns_code) {
+        return Err(unprocessable_field(
+            "flow_id",
+            "folder_required_for_code_flow",
+            message,
+        ));
+    }
+    if flow_returns_code
+        && !resolved.iter().any(|b| {
+            folder_map.get(b.folder_id.as_str()).is_some_and(|f| {
+                f.access == FolderAccessMode::ReadWrite && f.is_git_repo == Some(true)
+            })
+        })
+    {
+        return Err(unprocessable_field(
+            "folder_bindings",
+            "writable_git_folder_required",
+            "Flows that produce code require at least one ReadWrite Git repository folder in scope",
+        ));
+    }
+    Ok(resolved)
+}
+
+fn validate_and_resolve_cards(
+    cards: &mut [SessionCard],
+    folder_bindings: Option<&[SessionFolderBinding]>,
+    linked_folders: &[LinkedFolder],
+) -> Result<(), Spec002ApiError> {
+    let resolved =
+        validate_card_folder_scope(cards, folder_bindings.unwrap_or(&[]), linked_folders).map_err(
+            |errs| Spec002ApiError::unprocessable("Card folder validation failed", errs),
+        )?;
+
+    for card in cards.iter_mut() {
+        if card.folder_id.is_none() {
+            card.folder_id = resolved.get(&card.id).cloned();
+        }
+    }
+
+    validate_linked_card_groups(cards)
+        .map_err(|errs| Spec002ApiError::unprocessable("Card group validation failed", errs))?;
+    Ok(())
+}
+
 // ─── SESSIONS ───────────────────────────────────────────────────────────────
 
 async fn list_sessions(
@@ -245,11 +422,17 @@ async fn create_session(
     let store = open_project_store_for_write(&state, &entry.root_path).await?;
     let project_name = entry.name;
 
+    let now = now_utc_ms();
     let workspace_record = store.db().get_workspace_project().await?;
-    let has_scoped_folders = workspace_record
+    let raw_folders = workspace_record
         .as_ref()
-        .is_none_or(|record| !record.linked_folders.is_empty());
+        .map(|record| record.linked_folders.clone())
+        .unwrap_or_else(|| {
+            default_workspace_record(&entry.root_path, now, &project_id).linked_folders
+        });
+    let linked_folders = probe_linked_folders(raw_folders).await;
 
+    let mut flow_returns_code = false;
     if let Some(ref flow_id) = req.flow_id
         && let Some(flow_graph) = resolve_flow_graph_for_lookup(&state, flow_id).await
     {
@@ -272,22 +455,17 @@ async fn create_session(
         disabled_nodes
             .extend(read_disabled_nodes_for_flow(&store.paths().settings_file, flow_id).await);
 
-        let flow_returns_code = flow_outputs_code(&flow_graph, &agents_by_id, &disabled_nodes);
-        if let Err(message) = validate_folderless_session(has_scoped_folders, flow_returns_code) {
-            return Err(Spec002ApiError::unprocessable(
-                message.clone(),
-                vec![FieldValidationError {
-                    field: "flow_id".to_owned(),
-                    code: "folder_required_for_code_flow".to_owned(),
-                    message,
-                }],
-            ));
-        }
+        flow_returns_code = flow_outputs_code(&flow_graph, &agents_by_id, &disabled_nodes);
     }
+
+    let resolved_bindings = resolve_and_validate_session_folders(
+        req.folder_bindings,
+        &linked_folders,
+        flow_returns_code,
+    )?;
 
     let agents_map = load_agents_by_name_lower(&state, Some(&project_id)).await?;
     let session_id = SessionId::generate();
-    let now = now_utc_ms();
 
     let turns: Vec<_> = req
         .turns
@@ -323,7 +501,7 @@ async fn create_session(
         spec_version: None,
         skip_spec_turn: None,
         skip_optional_steps: None,
-        folder_bindings: req.folder_bindings,
+        folder_bindings: Some(resolved_bindings),
         turns,
         cards,
         timeline: Vec::new(),
@@ -687,8 +865,8 @@ async fn create_session_card(
             .group_name
             .map(|g| g.trim().to_owned())
             .filter(|g| !g.is_empty()),
-        folder_id: req.folder_id,
-        group_id: req.group_id,
+        folder_id: trim_opt(req.folder_id),
+        group_id: trim_opt(req.group_id),
         tags: req.tags,
         depends_on_codes: req.depends_on_codes,
         assigned_agent_name: req
@@ -715,6 +893,14 @@ async fn create_session_card(
     };
 
     session.cards.push(card);
+    let linked_folders =
+        load_probed_project_folders(&store, session.project_id.as_ref(), now).await?;
+    validate_and_resolve_cards(
+        &mut session.cards,
+        session.folder_bindings.as_deref(),
+        &linked_folders,
+    )?;
+
     recompute_status_preserving_explicit_pause(&mut session, false);
     session.updated_at_utc_ms = now;
 
@@ -785,6 +971,25 @@ async fn update_session_card(
         }
     }
 
+    if let Some(ref raw_folder_id) = req.folder_id {
+        let trimmed = raw_folder_id.trim();
+        let next_folder_id = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+        if card_snapshot.column != BoardColumn::Backlog && next_folder_id != card_snapshot.folder_id
+        {
+            return Err(Spec002ApiError::unprocessable(
+                "Card folder_id cannot be changed outside Backlog",
+                vec![FieldValidationError {
+                    field: "folder_id".to_owned(),
+                    code: "folder_locked_outside_backlog".to_owned(),
+                    message: format!(
+                        "Cannot change folder_id on card '{}' once it has moved out of Backlog",
+                        card_snapshot.code
+                    ),
+                }],
+            ));
+        }
+    }
+
     let now = now_utc_ms();
     if let Some(card) = session.cards.get_mut(card_idx) {
         if let Some(raw_title) = req.title {
@@ -816,6 +1021,12 @@ async fn update_session_card(
                 Some(trimmed.to_owned())
             };
         }
+        if let Some(folder_id) = req.folder_id {
+            card.folder_id = trim_opt(Some(folder_id));
+        }
+        if let Some(group_id) = req.group_id {
+            card.group_id = trim_opt(Some(group_id));
+        }
         if let Some(tags) = req.tags {
             card.tags = tags;
         }
@@ -835,6 +1046,14 @@ async fn update_session_card(
         }
         card.updated_at_utc_ms = now;
     }
+
+    let linked_folders =
+        load_probed_project_folders(&store, session.project_id.as_ref(), now).await?;
+    validate_and_resolve_cards(
+        &mut session.cards,
+        session.folder_bindings.as_deref(),
+        &linked_folders,
+    )?;
 
     recompute_status_preserving_explicit_pause(&mut session, false);
     session.updated_at_utc_ms = now;
@@ -1217,12 +1436,31 @@ async fn sync_turn_cards(
             .filter(|c| !c.is_empty())
             .map(str::to_owned);
 
+        let cleaned_folder_id = trim_opt(draft.folder_id);
+        let cleaned_group_id = trim_opt(draft.group_id);
+
         if let Some(ref target_code) = explicit_code
             && let Some(existing) = session
                 .cards
                 .iter_mut()
                 .find(|c| c.session_id == session_id && c.code == *target_code)
         {
+            if let Some(ref next_fid) = cleaned_folder_id
+                && existing.column != BoardColumn::Backlog
+                && existing.folder_id.as_deref() != Some(next_fid.as_str())
+            {
+                return Err(Spec002ApiError::unprocessable(
+                    "Card folder_id cannot be changed outside Backlog",
+                    vec![FieldValidationError {
+                        field: "folder_id".to_owned(),
+                        code: "folder_locked_outside_backlog".to_owned(),
+                        message: format!(
+                            "Cannot change folder_id on card '{}' once it has moved out of Backlog",
+                            existing.code
+                        ),
+                    }],
+                ));
+            }
             existing.title = trimmed_title.clone();
             existing.brief = draft.brief;
             existing.acceptance_criteria = cleaned_acceptance;
@@ -1230,6 +1468,12 @@ async fn sync_turn_cards(
             existing.depends_on_codes = cleaned_deps;
             existing.assigned_agent_name = cleaned_assignee;
             existing.group_name = cleaned_group;
+            if cleaned_folder_id.is_some() {
+                existing.folder_id = cleaned_folder_id;
+            }
+            if cleaned_group_id.is_some() {
+                existing.group_id = cleaned_group_id;
+            }
             existing.size = draft.size;
             existing.updated_at_utc_ms = now;
             synced_summaries.push(format!("{target_code}: {trimmed_title}"));
@@ -1248,8 +1492,8 @@ async fn sync_turn_cards(
             acceptance_criteria: cleaned_acceptance,
             column: BoardColumn::Backlog,
             group_name: cleaned_group,
-            folder_id: draft.folder_id,
-            group_id: draft.group_id,
+            folder_id: cleaned_folder_id,
+            group_id: cleaned_group_id,
             tags: draft.tags,
             depends_on_codes: cleaned_deps,
             assigned_agent_name: cleaned_assignee,
@@ -1266,6 +1510,14 @@ async fn sync_turn_cards(
             updated_at_utc_ms: now,
         });
     }
+
+    let linked_folders =
+        load_probed_project_folders(&store, session.project_id.as_ref(), now).await?;
+    validate_and_resolve_cards(
+        &mut session.cards,
+        session.folder_bindings.as_deref(),
+        &linked_folders,
+    )?;
 
     let synced_count = synced_summaries.len();
     let label = format!("{synced_count} Kanban cards synchronized");
@@ -1660,4 +1912,270 @@ async fn list_attention_items(
 ) -> Result<Json<Vec<AttentionItem>>, Spec002ApiError> {
     let sessions = list_sessions_across_workspaces(&state, None).await?;
     Ok(Json(derive_attention_items(&sessions)))
+}
+
+// ─── COPY SESSION DOCS TO PROJECT FOLDER ────────────────────────────────────
+
+fn normalize_safe_rel_path(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if !is_safe_relative_path(trimmed) {
+        return None;
+    }
+    let segments: Vec<&str> = trimmed
+        .split(['/', '\\'])
+        .filter(|s| !s.is_empty() && *s != ".")
+        .collect();
+    let has_internal = segments
+        .iter()
+        .any(|s| s.eq_ignore_ascii_case(".git") || s.eq_ignore_ascii_case(".prometheon"));
+    (!segments.is_empty() && !has_internal).then(|| segments.join("/"))
+}
+
+fn is_single_normal_segment(raw: &str) -> bool {
+    let mut comps = Path::new(raw).components();
+    matches!(
+        (comps.next(), comps.next()),
+        (Some(Component::Normal(_)), None)
+    )
+}
+
+fn turn_output_doc_rel_path(output: &TurnOutputRecord, turn_order: u32, idx: usize) -> String {
+    if let Some(rel) = output
+        .branch_or_path
+        .as_deref()
+        .and_then(normalize_safe_rel_path)
+    {
+        return rel;
+    }
+    let trimmed_label = output.label.trim();
+    if (trimmed_label.ends_with(".md") || trimmed_label.ends_with(".txt"))
+        && let Some(rel) = normalize_safe_rel_path(trimmed_label)
+    {
+        return rel;
+    }
+    let mut slug = String::new();
+    let mut prev_dash = false;
+    for ch in trimmed_label.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !prev_dash && !slug.is_empty() {
+            slug.push('-');
+            prev_dash = true;
+        }
+    }
+    let slug = slug.trim_matches('-');
+    if slug.is_empty() {
+        format!("turn-{}-{}.md", turn_order.saturating_add(1), idx + 1)
+    } else {
+        format!("{slug}.md")
+    }
+}
+
+async fn collect_session_docs(
+    store: &WorkspaceStore,
+    session: &Session,
+) -> Result<BTreeMap<String, Vec<u8>>, Spec002ApiError> {
+    let mut docs = BTreeMap::new();
+    if is_single_normal_segment(session.id.as_str()) {
+        let docs_dir = store
+            .paths()
+            .root
+            .join("sessions")
+            .join(session.id.as_str())
+            .join("docs");
+        if tokio::fs::symlink_metadata(&docs_dir)
+            .await
+            .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+        {
+            let mut stack = vec![(docs_dir, String::new())];
+            while let Some((dir, prefix)) = stack.pop() {
+                let mut entries = tokio::fs::read_dir(&dir).await.map_err(|err| {
+                    Spec002ApiError::internal(format!("Failed to read session docs: {err}"))
+                })?;
+                while let Some(entry) = entries.next_entry().await.map_err(|err| {
+                    Spec002ApiError::internal(format!("Failed to read session docs entry: {err}"))
+                })? {
+                    let path = entry.path();
+                    let Ok(meta) = tokio::fs::symlink_metadata(&path).await else {
+                        continue;
+                    };
+                    if meta.file_type().is_symlink() {
+                        continue;
+                    }
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    let rel = if prefix.is_empty() {
+                        name
+                    } else {
+                        format!("{prefix}/{name}")
+                    };
+                    if meta.is_dir() {
+                        stack.push((path, rel));
+                    } else if meta.is_file()
+                        && let Some(safe_rel) = normalize_safe_rel_path(&rel)
+                    {
+                        let bytes = tokio::fs::read(&path).await.map_err(|err| {
+                            Spec002ApiError::internal(format!(
+                                "Failed to read session doc '{}': {err}",
+                                path.display()
+                            ))
+                        })?;
+                        docs.insert(safe_rel, bytes);
+                    }
+                }
+            }
+        }
+    }
+
+    for turn in &session.turns {
+        if turn.status != TurnStatus::Done {
+            continue;
+        }
+        for (idx, output) in turn.outputs.iter().enumerate() {
+            if !matches!(
+                output.kind,
+                OutputKind::Text | OutputKind::Any | OutputKind::Data | OutputKind::Verdict
+            ) {
+                continue;
+            }
+            let rel_path = turn_output_doc_rel_path(output, turn.order_index, idx);
+            let body = if output.summary.trim_start().starts_with('#') {
+                format!("{}\n", output.summary.trim_end())
+            } else if output.summary.trim().is_empty() {
+                format!("# {}\n", output.label.trim())
+            } else {
+                format!(
+                    "# {}\n\n{}\n",
+                    output.label.trim(),
+                    output.summary.trim_end()
+                )
+            };
+            docs.entry(rel_path).or_insert_with(|| body.into_bytes());
+        }
+    }
+
+    Ok(docs)
+}
+
+async fn copy_session_to_project(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<CopySessionDocsRequest>,
+) -> Result<Json<CopySessionDocsResponse>, Spec002ApiError> {
+    let session_id = SessionId::new(id);
+    let (store, session) = find_session_store_for_write(&state, &session_id).await?;
+    let linked_folders = load_probed_project_folders(
+        &store,
+        session.project_id.as_ref(),
+        session.updated_at_utc_ms,
+    )
+    .await?;
+
+    let target_fid = req.folder_id.trim();
+    if target_fid.is_empty() {
+        return Err(unprocessable_field(
+            "folder_id",
+            "required",
+            "Target folder_id is required",
+        ));
+    }
+    let Some(folder) = linked_folders.iter().find(|f| f.id == target_fid) else {
+        return Err(unprocessable_field(
+            "folder_id",
+            "folder_not_found",
+            format!("Folder '{target_fid}' does not belong to this project"),
+        ));
+    };
+    if folder.link_status == Some(FolderLinkStatus::NotFound) {
+        return Err(unprocessable_field(
+            "folder_id",
+            "folder_not_found",
+            format!("Target folder '{}' does not exist on disk", folder.label),
+        ));
+    }
+    if folder.access != FolderAccessMode::ReadWrite
+        || folder.link_status == Some(FolderLinkStatus::NotWritable)
+    {
+        return Err(unprocessable_field(
+            "folder_id",
+            "folder_not_writable",
+            format!(
+                "Target folder '{}' is read-only or not writable",
+                folder.label
+            ),
+        ));
+    }
+
+    let subdir = match req.target_subdir.as_deref().map(str::trim) {
+        None | Some("") => "docs".to_owned(),
+        Some(".") => ".".to_owned(),
+        Some(raw) => normalize_safe_rel_path(raw).ok_or_else(|| {
+            unprocessable_field(
+                "target_subdir",
+                "invalid_relative_path",
+                "target_subdir must be '.' or a safe relative path",
+            )
+        })?,
+    };
+    let requested_filter = req
+        .relative_paths
+        .map(|paths| {
+            paths
+                .iter()
+                .enumerate()
+                .map(|(idx, raw)| {
+                    normalize_safe_rel_path(raw).ok_or_else(|| {
+                        unprocessable_field(
+                            format!("relative_paths.{idx}"),
+                            "invalid_relative_path",
+                            format!("Relative path '{raw}' is unsafe or invalid"),
+                        )
+                    })
+                })
+                .collect::<Result<BTreeSet<_>, _>>()
+        })
+        .transpose()?;
+
+    let docs = collect_session_docs(&store, &session).await?;
+    let dest_root = if subdir == "." {
+        folder.path.clone()
+    } else {
+        folder.path.join(&subdir)
+    };
+    let mut written_paths = Vec::new();
+    for (rel_path, bytes) in docs {
+        if requested_filter
+            .as_ref()
+            .is_some_and(|f| !f.contains(&rel_path))
+        {
+            continue;
+        }
+        let dest_file = dest_root.join(&rel_path);
+        atomic_write_bytes(&dest_file, &bytes)
+            .await
+            .map_err(|err| {
+                if err.kind() == std::io::ErrorKind::PermissionDenied {
+                    unprocessable_field(
+                        "folder_id",
+                        "folder_not_writable",
+                        format!("Cannot write '{}': {err}", dest_file.display()),
+                    )
+                } else {
+                    Spec002ApiError::internal(format!(
+                        "Failed to write session doc '{}': {err}",
+                        dest_file.display()
+                    ))
+                }
+            })?;
+        written_paths.push(if subdir == "." {
+            rel_path
+        } else {
+            format!("{subdir}/{rel_path}")
+        });
+    }
+
+    Ok(Json(CopySessionDocsResponse {
+        folder_id: folder.id.clone(),
+        written_paths,
+    }))
 }
