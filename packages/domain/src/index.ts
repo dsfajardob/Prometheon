@@ -25,3 +25,5 @@ export * from './trialsApiClient';
 export * from './versionsApiClient';
 export * from './overridesClient';
 export * from './overridesStore';
+export * from './libraryApiClient';
+export * from './libraryStore';

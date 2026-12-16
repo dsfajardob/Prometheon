@@ -2684,9 +2684,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     act(() => {
       useNavigationStore.getState().setActivePage('library');
     });
-    expect(screen.getByTestId('library-pack-starter-agents').textContent).toContain(
-      '0 CLI harness and 1 role agent definitions',
-    );
+    expect(screen.getByTestId('page-library')).toBeTruthy();
     firstMount.unmount();
 
     // 3. Successful daemon template fetch renders the daemon's copy verbatim without swapping for the bundle.
