@@ -53,6 +53,7 @@ use crate::{
 };
 
 use crate::AppSettings;
+use crate::invocations::*;
 use crate::library::*;
 use crate::projects_agents::{DataFieldDef, DataFieldType};
 
@@ -321,6 +322,16 @@ pub fn collect_types() -> Types {
         .register::<InstallLibrarySourceRequest>()
         .register::<UpdateLibrarySourceRequest>()
         .register::<LibraryUpdateDiff>()
+        // Custom Program Agents & Invocation Telemetry
+        .register::<CustomAgentContractInput>()
+        .register::<CustomAgentContractOutput>()
+        .register::<CustomAgentKpi>()
+        .register::<CustomAgentReportedToolCall>()
+        .register::<CustomAgentCodeResponse>()
+        .register::<ImportCustomAgentRequest>()
+        .register::<EnableCustomAgentRequest>()
+        .register::<PrepareCustomAgentResponse>()
+        .register::<InvocationRecord>()
 }
 
 /// Renders the TypeScript contract definitions as a deterministic string.

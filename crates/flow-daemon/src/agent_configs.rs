@@ -157,6 +157,19 @@ pub fn export_agent_config_file(
         env_names: ui_meta.and_then(|meta| meta.env_names.clone()),
         sort_index: ui_meta.and_then(|meta| meta.sort_index),
         brain_write: ui_meta.and_then(|meta| meta.brain_write.then_some(true)),
+        runtime_kind: None,
+        source_path: None,
+        approved_hash: None,
+        recognized_framework: None,
+        custom_program_enabled: None,
+        library_item_id: None,
+        entry_rel_path: None,
+        declared_env_names: None,
+        declared_timeout_secs: None,
+        model_hint: None,
+        declaration_hash: None,
+        declared_inputs: None,
+        declared_outputs: None,
     })
 }
 
@@ -518,6 +531,7 @@ pub async fn load_agent_config_document(
             approved_hash,
             recognized_framework,
             enabled,
+            ..
         } => {
             let doc = serde_json::json!({
                 "backing_kind": AgentBackingKind::ConfigFile,

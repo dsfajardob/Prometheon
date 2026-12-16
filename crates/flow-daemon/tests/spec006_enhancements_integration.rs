@@ -376,6 +376,19 @@ fn make_custom_agent_config(agent_id: &str, name: &str) -> AgentConfigFile {
         env_names: None,
         sort_index: None,
         brain_write: None,
+        runtime_kind: None,
+        source_path: None,
+        approved_hash: None,
+        recognized_framework: None,
+        custom_program_enabled: None,
+        library_item_id: None,
+        entry_rel_path: None,
+        declared_env_names: None,
+        declared_timeout_secs: None,
+        model_hint: None,
+        declaration_hash: None,
+        declared_inputs: None,
+        declared_outputs: None,
     }
 }
 

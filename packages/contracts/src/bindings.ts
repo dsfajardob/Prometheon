@@ -47,6 +47,19 @@ export type AgentConfigFile = {
 	sort_index?: number | null,
 	/**  Whether the agent may write notes to the project brain. Defaults to false when omitted. */
 	brain_write?: boolean | null,
+	runtime_kind?: string | null,
+	source_path?: string | null,
+	approved_hash?: string | null,
+	recognized_framework?: string | null,
+	custom_program_enabled?: boolean | null,
+	library_item_id?: LibraryItemId | null,
+	entry_rel_path?: string | null,
+	declared_env_names?: string[] | null,
+	declared_timeout_secs?: number | null,
+	model_hint?: string | null,
+	declaration_hash?: string | null,
+	declared_inputs?: CustomAgentContractInput[] | null,
+	declared_outputs?: CustomAgentContractOutput[] | null,
 };
 
 export type AgentConfigFileDocument = {
@@ -133,7 +146,7 @@ export type AgentProfile = {
 
 export type AgentRuntimeConfig = { runtime_kind: "cli_harness"; provider: HarnessId; model: string; effort?: EffortId | null; system_prompt: string; main_prompt: string; tools: ToolPermissions } | 
 /**  Reserved for SPEC-003+ (`uv run` Python custom agents; hidden in SPEC-002 form) */
-{ runtime_kind: "custom_program"; source_path: string; approved_hash?: string | null; recognized_framework?: string | null; enabled: boolean };
+{ runtime_kind: "custom_program"; source_path: string; approved_hash?: string | null; recognized_framework?: string | null; enabled: boolean; library_item_id?: LibraryItemId | null; entry_rel_path?: string | null; declared_env_names?: string[] | null; declared_timeout_secs?: number | null; model_hint?: string | null; declaration_hash?: string | null; declared_inputs?: CustomAgentContractInput[] | null; declared_outputs?: CustomAgentContractOutput[] | null };
 
 /**  One call an agent makes. */
 export type AgentToolCall = 
@@ -417,6 +430,40 @@ export type CreateSessionTurnInput = {
 	agent_names: string[],
 };
 
+export type CustomAgentCodeResponse = {
+	agent_id: AgentId,
+	source_path: string,
+	source_code: string,
+	current_hash: string,
+	approved_hash?: string | null,
+	hash_matches: boolean,
+};
+
+export type CustomAgentContractInput = {
+	name: string,
+	field_type: string,
+	required: boolean,
+	description?: string | null,
+};
+
+export type CustomAgentContractOutput = {
+	name: string,
+	field_type: string,
+	description?: string | null,
+};
+
+export type CustomAgentKpi = {
+	label: string,
+	value: number,
+	unit?: string | null,
+};
+
+export type CustomAgentReportedToolCall = {
+	name: string,
+	summary?: string | null,
+	duration_ms?: number | null,
+};
+
 /**  Why a running agent invocation was ended before it finished. */
 export type CutRunReason = "user_stop" | "pause" | "timeout" | "token_budget" | "quota" | 
 /**  Its result is no longer wanted (the work was sent back or restarted). */
@@ -514,6 +561,11 @@ export type EdgeKind = "Forward" | "LoopBack";
  *  definition file, and the harness class passes the id to its CLI.
  */
 export type EffortId = string;
+
+export type EnableCustomAgentRequest = {
+	approved_hash: string,
+	enabled: boolean,
+};
 
 /**  One version with the definition as it was saved. */
 export type EntityVersionDetail = {
@@ -1089,6 +1141,12 @@ cost_usd?: number | null } |
 /**  A structured line of a kind this harness class does not map. */
 { type: "unknown"; kind: string };
 
+export type ImportCustomAgentRequest = {
+	source_path: string,
+	library_item_id?: LibraryItemId | null,
+	project_id?: ProjectId | null,
+};
+
 export type InstallLibrarySourceRequest = {
 	location: string,
 	pinned_commit?: string | null,
@@ -1113,6 +1171,25 @@ export type InvocationPreviewRequest = {
 	effort?: EffortId | null,
 	system_prompt: string,
 	prompt: string,
+};
+
+export type InvocationRecord = {
+	id: string,
+	run_id: RunId,
+	node_id: NodeId,
+	agent_id: AgentId,
+	iteration: number,
+	is_demo: boolean,
+	succeeded: boolean,
+	started_at_utc_ms: number,
+	duration_ms: number,
+	input_tokens: number,
+	output_tokens: number,
+	cost_usd?: number | null,
+	incomplete_metrics: boolean,
+	reasoning_text?: string | null,
+	reported_tool_calls?: CustomAgentReportedToolCall[],
+	custom_kpis?: CustomAgentKpi[],
 };
 
 export type LibraryCliSupport = {
@@ -1406,6 +1483,15 @@ export type PortSpec = {
 	data_type: PortDataType,
 	required: boolean,
 	is_loop_feedback: boolean,
+};
+
+export type PrepareCustomAgentResponse = {
+	agent_id: AgentId,
+	uv_version: string,
+	exit_code: number,
+	stdout: string,
+	stderr: string,
+	duration_ms: number,
 };
 
 export type PreviewLibrarySourceRequest = {

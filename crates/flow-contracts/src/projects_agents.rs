@@ -6,7 +6,10 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use crate::{ContextMode, EffortId, HarnessId};
+use crate::{
+    ContextMode, CustomAgentContractInput, CustomAgentContractOutput, EffortId, HarnessId,
+    LibraryItemId,
+};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
@@ -359,6 +362,22 @@ pub enum AgentRuntimeConfig {
         approved_hash: Option<String>,
         recognized_framework: Option<String>,
         enabled: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        library_item_id: Option<LibraryItemId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        entry_rel_path: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        declared_env_names: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        declared_timeout_secs: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model_hint: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        declaration_hash: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        declared_inputs: Option<Vec<CustomAgentContractInput>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        declared_outputs: Option<Vec<CustomAgentContractOutput>>,
     },
 }
 
@@ -447,6 +466,32 @@ pub struct AgentConfigFile {
     /// Whether the agent may write notes to the project brain. Defaults to false when omitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brain_write: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recognized_framework: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_program_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library_item_id: Option<LibraryItemId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_rel_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declared_env_names: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declared_timeout_secs: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_hint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declaration_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declared_inputs: Option<Vec<CustomAgentContractInput>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declared_outputs: Option<Vec<CustomAgentContractOutput>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -755,6 +800,30 @@ mod tests {
 
         let empty: crate::AppSettings = serde_json::from_str(r#"{}"#)?;
         assert_eq!(empty, crate::AppSettings::default());
+
+        let legacy_custom_program: AgentRuntimeConfig = serde_json::from_str(
+            r#"{
+                "runtime_kind": "custom_program",
+                "source_path": "agents/worker.py",
+                "approved_hash": null,
+                "recognized_framework": null,
+                "enabled": false
+            }"#,
+        )?;
+        assert!(matches!(
+            legacy_custom_program,
+            AgentRuntimeConfig::CustomProgram {
+                library_item_id: None,
+                entry_rel_path: None,
+                declared_env_names: None,
+                declared_timeout_secs: None,
+                model_hint: None,
+                declaration_hash: None,
+                declared_inputs: None,
+                declared_outputs: None,
+                ..
+            }
+        ));
         Ok(())
     }
 }

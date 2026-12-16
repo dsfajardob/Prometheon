@@ -10,6 +10,7 @@ pub mod delivery;
 pub mod export;
 pub mod flow_schema;
 pub mod harness;
+pub mod invocations;
 pub mod library;
 pub mod overrides;
 pub mod projects_agents;
@@ -41,6 +42,7 @@ pub use harness::{
     InvocationPreviewRequest, LoginState, McpServerSpec, ReportFact, ReportMeter, ReportTone,
     RunHarnessCommandRequest, ScratchFile, StreamSource, UsageScope,
 };
+pub use invocations::*;
 pub use library::*;
 pub use overrides::{
     AgentOverride, ContextMode, DisabledNodeRef, OverrideLayer, ProjectAgentOverride,

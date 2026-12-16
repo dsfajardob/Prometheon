@@ -1629,6 +1629,14 @@ async fn file_first_write_failure_unreadable_dir_and_custom_program_preserve_sta
         approved_hash: None,
         recognized_framework: None,
         enabled: true,
+        library_item_id: None,
+        entry_rel_path: None,
+        declared_env_names: None,
+        declared_timeout_secs: None,
+        model_hint: None,
+        declaration_hash: None,
+        declared_inputs: None,
+        declared_outputs: None,
     };
     let (cp_st, cp_err): (_, ApiErrorEnvelope) = send_json(
         &daemon,

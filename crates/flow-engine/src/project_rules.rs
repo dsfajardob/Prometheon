@@ -1512,6 +1512,14 @@ mod tests {
                 approved_hash: None,
                 recognized_framework: None,
                 enabled: false,
+                library_item_id: None,
+                entry_rel_path: None,
+                declared_env_names: None,
+                declared_timeout_secs: None,
+                model_hint: None,
+                declaration_hash: None,
+                declared_inputs: None,
+                declared_outputs: None,
             },
             &OutputContract::Asset {
                 accepted_mimes: vec!["image/png".to_owned(), "   ".to_owned()],
@@ -1793,6 +1801,14 @@ mod tests {
             approved_hash: None,
             recognized_framework: None,
             enabled: false,
+            library_item_id: None,
+            entry_rel_path: None,
+            declared_env_names: None,
+            declared_timeout_secs: None,
+            model_hint: None,
+            declaration_hash: None,
+            declared_inputs: None,
+            declared_outputs: None,
         };
         agents.insert(custom_agent.id.clone(), custom_agent.clone());
         let mut custom_assign = HashMap::new();

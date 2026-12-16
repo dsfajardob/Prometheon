@@ -31,10 +31,11 @@ const BUSY_TIMEOUT_SECS: u64 = 5;
 const MIGRATION_0002_PROJECTS_AGENTS: &str = include_str!("../migrations/0002_projects_agents.sql");
 const MIGRATION_0003_SESSIONS_TURNS: &str = include_str!("../migrations/0003_sessions_turns.sql");
 const MIGRATION_0004_WORKSPACE_STORE: &str = include_str!("../migrations/0004_workspace_store.sql");
+const MIGRATION_0007_CUSTOM_PROGRAMS: &str = include_str!("../migrations/0007_custom_programs.sql");
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 2;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 3;
 
 /// Returns the current wall-clock timestamp in Unix epoch milliseconds.
 #[must_use]
@@ -826,6 +827,10 @@ async fn run_daemon_migrations(pool: &SqlitePool) -> Result<(), DaemonError> {
             "SELECT 1 FROM pragma_table_info('agent_profiles') WHERE name = 'content_hash'",
             "ALTER TABLE agent_profiles ADD COLUMN content_hash TEXT",
         ),
+        (
+            "SELECT 1 FROM pragma_table_info('agent_profiles') WHERE name = 'library_item_id'",
+            "ALTER TABLE agent_profiles ADD COLUMN library_item_id TEXT",
+        ),
     ] {
         let present: Option<i64> = sqlx::query_scalar(probe_sql).fetch_optional(pool).await?;
         if present.is_none() {
@@ -864,6 +869,21 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     )
     .execute(pool)
     .await?;
+
+    sqlx::raw_sql(MIGRATION_0007_CUSTOM_PROGRAMS)
+        .execute(pool)
+        .await?;
+
+    let has_library_item_id: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM pragma_table_info('agent_profiles') WHERE name = 'library_item_id'",
+    )
+    .fetch_optional(pool)
+    .await?;
+    if has_library_item_id.is_none() {
+        sqlx::query("ALTER TABLE agent_profiles ADD COLUMN library_item_id TEXT")
+            .execute(pool)
+            .await?;
+    }
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {WORKSPACE_SCHEMA_VERSION}"
@@ -1377,6 +1397,61 @@ mod tests {
             )
             .await?;
         assert_eq!(events.len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn custom_programs_migration_is_workspace_only_and_idempotent()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let data_tmp = TempDir::new()?;
+        let ws_tmp = TempDir::new()?;
+
+        let db = DaemonDb::connect(data_tmp.path()).await?;
+        let ws_paths = WorkspacePaths::of(ws_tmp.path());
+        let ws_db = WorkspaceDb::connect(&ws_paths.store_db).await?;
+
+        // Reconnect both stores to verify idempotent migrations.
+        drop(db);
+        drop(ws_db);
+        let db = DaemonDb::connect(data_tmp.path()).await?;
+        let ws_db = WorkspaceDb::connect(&ws_paths.store_db).await?;
+
+        let daemon_invocations: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'invocations'",
+        )
+        .fetch_one(db.pool())
+        .await?;
+        assert_eq!(
+            daemon_invocations, 0,
+            "HC8: invocations telemetry belongs only in WorkspaceDb"
+        );
+
+        let ws_invocations: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'invocations'",
+        )
+        .fetch_one(ws_db.pool())
+        .await?;
+        assert_eq!(ws_invocations, 1);
+
+        let daemon_col: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM pragma_table_info('agent_profiles') WHERE name = 'library_item_id'",
+        )
+        .fetch_optional(db.pool())
+        .await?;
+        assert_eq!(daemon_col, Some(1));
+
+        let ws_col: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM pragma_table_info('agent_profiles') WHERE name = 'library_item_id'",
+        )
+        .fetch_optional(ws_db.pool())
+        .await?;
+        assert_eq!(ws_col, Some(1));
+
+        let user_version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(ws_db.pool())
+            .await?;
+        assert_eq!(user_version, WORKSPACE_SCHEMA_VERSION);
+
         Ok(())
     }
 }
