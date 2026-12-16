@@ -9,6 +9,7 @@
 
 pub mod cas;
 pub mod leases;
+pub mod repo_inspect;
 pub mod worktree;
 
 pub use cas::{FsAssetStore, validate_blake3_hash};
@@ -16,6 +17,9 @@ pub use leases::{
     WorktreeLease, delete_lease, delete_lease_by_id, get_lease, init_worktree_leases_schema,
     lease_id_for, list_all_leases, list_expired_leases, list_leases_for_run, now_unix_ms,
     upsert_lease,
+};
+pub use repo_inspect::{
+    RepoPreflightFacts, confirm_git_init, inspect_repo_facts, list_branches, preview_git_init,
 };
 pub use worktree::{
     DEFAULT_LEASE_TTL_MS, GitWorktreeDriver, SharedRepoLocks, parse_producer_node_from_ref,

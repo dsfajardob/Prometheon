@@ -1199,6 +1199,7 @@ impl SchedulerState {
                     outputs: BTreeMap::new(),
                     log_asset: None,
                     error: None,
+                    composed_prompt: None,
                 },
             );
             node_runtime.insert(node_id.clone(), NodeRuntimeState::default());

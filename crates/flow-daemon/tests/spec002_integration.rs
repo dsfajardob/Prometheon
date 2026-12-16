@@ -23,8 +23,9 @@ use flow_contracts::{
     CopySpecToProjectRequest, CopySpecToProjectResponse, CreateAgentProfileRequest,
     CreateProjectRequest, CreateProjectSpecRequest, CreateSessionRequest, DEFAULT_CORE_INSTRUCTION,
     DeliveryPolicy, DisabledNodeRef, EffortId, FlowEdge, FlowGraph, FlowId, FlowNode, FlowTemplate,
-    FolderAccessMode, HarnessId, HarnessOverview, InvocationBudgets, LinkedFolderInput, NodeId,
-    NodeKind, NodePosition, NodeRunStatus, OutputContract, OutputKind, Project,
+    FolderAccessMode, FolderLinkStatus, FolderPreflightReport, FolderPreflightStatus,
+    GitInitPreview, HarnessId, HarnessOverview, InvocationBudgets, LinkedFolder, LinkedFolderInput,
+    NodeId, NodeKind, NodePosition, NodeRunStatus, OutputContract, OutputKind, Project,
     ProjectAgentOverride, ProjectFlowView, ProjectId, ProjectSettings, ProjectSettingsFile,
     ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary, RunDetailsResponse,
     RunProjectFlowRequest, RunStatus, Session, StartRunResponse, ToolPermissions,
@@ -501,6 +502,14 @@ async fn ac1_folder_backed_project_git_non_git_readonly_guard_and_clean_delete()
                         is_primary_output: true,
                         access: FolderAccessMode::ReadWrite,
                         description: "Primary".to_owned(),
+                        default_target_branch: None,
+                        check_command: None,
+                        hooks_enabled: None,
+                        allow_submodule_commits: None,
+                        ignored_files_to_copy: None,
+                        is_git_repo: None,
+                        link_status: None,
+                        confirm_git_init: None,
                     },
                     LinkedFolderInput {
                         id: None,
@@ -509,6 +518,14 @@ async fn ac1_folder_backed_project_git_non_git_readonly_guard_and_clean_delete()
                         is_primary_output: false,
                         access: FolderAccessMode::ReadOnly,
                         description: "Design assets".to_owned(),
+                        default_target_branch: None,
+                        check_command: None,
+                        hooks_enabled: None,
+                        allow_submodule_commits: None,
+                        ignored_files_to_copy: None,
+                        is_git_repo: None,
+                        link_status: None,
+                        confirm_git_init: None,
                     },
                 ]),
                 settings: None,
@@ -533,6 +550,14 @@ async fn ac1_folder_backed_project_git_non_git_readonly_guard_and_clean_delete()
                         is_primary_output: true,
                         access: FolderAccessMode::ReadWrite,
                         description: String::new(),
+                        default_target_branch: None,
+                        check_command: None,
+                        hooks_enabled: None,
+                        allow_submodule_commits: None,
+                        ignored_files_to_copy: None,
+                        is_git_repo: None,
+                        link_status: None,
+                        confirm_git_init: None,
                     },
                     LinkedFolderInput {
                         id: None,
@@ -541,6 +566,14 @@ async fn ac1_folder_backed_project_git_non_git_readonly_guard_and_clean_delete()
                         is_primary_output: false,
                         access: FolderAccessMode::ReadWrite,
                         description: String::new(),
+                        default_target_branch: None,
+                        check_command: None,
+                        hooks_enabled: None,
+                        allow_submodule_commits: None,
+                        ignored_files_to_copy: None,
+                        is_git_repo: None,
+                        link_status: None,
+                        confirm_git_init: None,
                     },
                 ]),
                 settings: None,
@@ -650,6 +683,7 @@ async fn ac2_spec_versioning_copy_to_project_and_archived_guard() -> TestResult 
             title: "Product Spec".to_owned(),
             markdown_body: "# Product Spec v1\nInitial requirements.\n".to_owned(),
             author_label: None,
+            documents: None,
         })?),
     )
     .await?;
@@ -677,6 +711,7 @@ async fn ac2_spec_versioning_copy_to_project_and_archived_guard() -> TestResult 
             status: Some(ProjectSpecStatus::InProgress),
             markdown_body: Some("# Product Spec v2\nExpanded technical details.\n".to_owned()),
             author_label: Some("reviewer".to_owned()),
+            documents: None,
         })?),
     )
     .await?;
@@ -727,6 +762,7 @@ async fn ac2_spec_versioning_copy_to_project_and_archived_guard() -> TestResult 
         &format!("/api/specs/{}/copy-to-project", created.spec.id),
         Some(serde_json::to_value(CopySpecToProjectRequest {
             version: Some(1),
+            folder_id: None,
         })?),
     )
     .await?;
@@ -762,6 +798,7 @@ async fn ac2_spec_versioning_copy_to_project_and_archived_guard() -> TestResult 
             status: Some(ProjectSpecStatus::Archived),
             markdown_body: None,
             author_label: None,
+            documents: None,
         })?),
     )
     .await?;
@@ -982,6 +1019,7 @@ async fn ac3_single_agent_flow_prompt_composition_and_root_path_execution() -> T
             title: "Inspector Spec".to_owned(),
             markdown_body: "Requirement: zero orchestrator metadata in root_path.".to_owned(),
             author_label: None,
+            documents: None,
         })?),
     )
     .await?;
@@ -2632,6 +2670,7 @@ async fn direct_run_in_project_workspace_applies_project_agent_slots_and_project
         "/api/flows/flw_direct_proj/runs",
         Some(serde_json::to_value(StartRunRequest {
             workspace_root: Some(project.root_path.clone()),
+            project_id: None,
         })?),
     )
     .await?;
@@ -2976,6 +3015,11 @@ async fn epc003_project_settings_sync_folderless_sessions_and_clean_delete() -> 
             delivery_policy: None,
             commit_author_mode: None,
             disabled_node_ids: None,
+            spec_id: None,
+            spec_version: None,
+            skip_spec_turn: None,
+            skip_optional_steps: None,
+            folder_bindings: None,
         })?),
     )
     .await?;
@@ -3000,6 +3044,11 @@ async fn epc003_project_settings_sync_folderless_sessions_and_clean_delete() -> 
             delivery_policy: None,
             commit_author_mode: None,
             disabled_node_ids: None,
+            spec_id: None,
+            spec_version: None,
+            skip_spec_turn: None,
+            skip_optional_steps: None,
+            folder_bindings: None,
         })?),
     )
     .await?;
@@ -3101,6 +3150,11 @@ async fn epc003_project_settings_sync_folderless_sessions_and_clean_delete() -> 
             delivery_policy: None,
             commit_author_mode: None,
             disabled_node_ids: Some(vec![NodeId::from("code_1")]),
+            spec_id: None,
+            spec_version: None,
+            skip_spec_turn: None,
+            skip_optional_steps: None,
+            folder_bindings: None,
         })?),
     )
     .await?;
@@ -3126,6 +3180,318 @@ async fn epc003_project_settings_sync_folderless_sessions_and_clean_delete() -> 
     )
     .await?;
     assert_eq!(after_del_st, StatusCode::NOT_FOUND);
+
+    daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn folder_links_crud_git_init_branches_preflight_and_missing_dirs() -> TestResult {
+    let tmp = TempDir::new()?;
+    let (data_dir, bin_dir) = (tmp.path().join("flow-data"), tmp.path().join("fake-bin"));
+    tokio::fs::create_dir_all(&bin_dir).await?;
+    let daemon = start_spec002_daemon(&data_dir, &bin_dir).await?;
+
+    let root_dir = tmp.path().join("main-repo");
+    init_git_repo(&root_dir, "main").await?;
+    run_git(&root_dir, &["branch", "feat/alpha"]).await?;
+    let (_, project): (_, Project) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/projects",
+        Some(serde_json::to_value(CreateProjectRequest {
+            name: "Multi Folder".to_owned(),
+            description: String::new(),
+            root_path: root_dir.clone(),
+            asset_output_subdir: None,
+        })?),
+    )
+    .await?;
+
+    // Verify WorkspaceDb migration columns & session_folders table
+    let store = daemon.state().workspaces.open(&project.root_path).await?;
+    let session_folders_tbl: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'session_folders'",
+    )
+    .fetch_one(store.db().pool())
+    .await?;
+    assert_eq!(session_folders_tbl, 1);
+
+    // 1. Direct linking of non-Git output folder
+    let assets_dir = tmp.path().join("assets-out");
+    tokio::fs::create_dir_all(&assets_dir).await?;
+    let (ng_st, ng_folder): (StatusCode, LinkedFolder) = send_json(
+        &daemon,
+        Method::POST,
+        &format!("/api/projects/{}/folders", project.id),
+        Some(serde_json::json!({
+            "path": assets_dir,
+            "label": "Assets",
+            "is_primary_output": false,
+            "access": "ReadWrite",
+            "description": "Rendered assets"
+        })),
+    )
+    .await?;
+    assert_eq!(ng_st, StatusCode::CREATED);
+    assert_eq!(ng_folder.is_git_repo, Some(false));
+    assert_eq!(ng_folder.link_status, Some(FolderLinkStatus::NonGit));
+
+    // 2. Validation rejections (empty label, duplicate label, unsafe ignored_files_to_copy, secret)
+    let scratch_dir = tmp.path().join("scratch-validation");
+    tokio::fs::create_dir_all(&scratch_dir).await?;
+    for (payload, expected_code) in [
+        (
+            serde_json::json!({ "path": scratch_dir, "label": "  ", "is_primary_output": false, "access": "ReadWrite", "description": "" }),
+            "required",
+        ),
+        (
+            serde_json::json!({ "path": scratch_dir, "label": "assets", "is_primary_output": false, "access": "ReadWrite", "description": "" }),
+            "duplicate_label",
+        ),
+        (
+            serde_json::json!({ "path": scratch_dir, "label": "BadPaths", "is_primary_output": false, "access": "ReadWrite", "description": "", "ignored_files_to_copy": ["../escape.env", ".git/config"] }),
+            "invalid_relative_path",
+        ),
+        (
+            serde_json::json!({ "path": scratch_dir, "label": "SecretCmd", "is_primary_output": false, "access": "ReadWrite", "description": "", "check_command": "KEY=sk-ant-a1a1a1a1a1a1a1a1a1a1a1a1" }),
+            "forbidden_secret",
+        ),
+    ] {
+        let (st, err): (StatusCode, ApiErrorEnvelope) = send_json(
+            &daemon,
+            Method::POST,
+            &format!("/api/projects/{}/folders", project.id),
+            Some(payload),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(
+            err.fields.iter().any(|f| f.code == expected_code),
+            "expected {expected_code}, got {err:?}"
+        );
+    }
+
+    // 3. GitInitPreview -> confirmed git init
+    let init_dir = tmp.path().join("new-service");
+    tokio::fs::create_dir_all(&init_dir).await?;
+    tokio::fs::write(init_dir.join("main.rs"), "fn main() {}\n").await?;
+
+    let (prev_st, preview): (StatusCode, GitInitPreview) = send_json(
+        &daemon,
+        Method::POST,
+        &format!("/api/projects/{}/folders", project.id),
+        Some(serde_json::json!({
+            "path": init_dir,
+            "label": "Service",
+            "is_primary_output": false,
+            "access": "ReadWrite",
+            "description": "Backend service",
+            "init_git": true
+        })),
+    )
+    .await?;
+    assert_eq!(prev_st, StatusCode::OK);
+    assert_eq!(preview.proposed_branch, "main");
+    assert_eq!(preview.file_count, 1);
+    assert!(
+        !init_dir.join(".git").exists(),
+        "preview must not create .git"
+    );
+
+    let (init_st, git_folder): (StatusCode, LinkedFolder) = send_json(
+        &daemon,
+        Method::POST,
+        &format!("/api/projects/{}/folders", project.id),
+        Some(serde_json::json!({
+            "path": init_dir,
+            "label": "Service",
+            "is_primary_output": false,
+            "access": "ReadWrite",
+            "description": "Backend service",
+            "init_git": true,
+            "confirm_git_init": true,
+            "ignored_files_to_copy": ["./.env.local"]
+        })),
+    )
+    .await?;
+    assert_eq!(init_st, StatusCode::CREATED);
+    assert_eq!(git_folder.is_git_repo, Some(true));
+    assert_eq!(git_folder.link_status, Some(FolderLinkStatus::Ready));
+    assert_eq!(git_folder.git_branch.as_deref(), Some("main"));
+    assert_eq!(
+        git_folder.ignored_files_to_copy,
+        Some(vec![".env.local".to_owned()])
+    );
+
+    // 4. Branches & preflight (pure read-only GETs)
+    let root_id = &project.linked_folders[0].id;
+    let (br_st, branches): (StatusCode, Vec<String>) = send_json(
+        &daemon,
+        Method::GET,
+        &format!("/api/folders/{root_id}/branches"),
+        None,
+    )
+    .await?;
+    assert_eq!(br_st, StatusCode::OK);
+    assert_eq!(branches, vec!["feat/alpha".to_owned(), "main".to_owned()]);
+
+    let (ng_br_st, ng_branches): (StatusCode, Vec<String>) = send_json(
+        &daemon,
+        Method::GET,
+        &format!("/api/folders/{}/branches", ng_folder.id),
+        None,
+    )
+    .await?;
+    assert_eq!(ng_br_st, StatusCode::OK);
+    assert!(ng_branches.is_empty());
+
+    let (pf_st, pf_report): (StatusCode, FolderPreflightReport) = send_json(
+        &daemon,
+        Method::GET,
+        &format!("/api/folders/{root_id}/preflight"),
+        None,
+    )
+    .await?;
+    assert_eq!(pf_st, StatusCode::OK);
+    assert!(pf_report.is_git_repo);
+    assert_eq!(pf_report.overall_status, FolderPreflightStatus::Pass);
+
+    let (ng_pf_st, ng_pf): (StatusCode, FolderPreflightReport) = send_json(
+        &daemon,
+        Method::GET,
+        &format!("/api/folders/{}/preflight", ng_folder.id),
+        None,
+    )
+    .await?;
+    assert_eq!(ng_pf_st, StatusCode::OK);
+    assert!(!ng_pf.is_git_repo);
+    assert_eq!(ng_pf.overall_status, FolderPreflightStatus::Warn);
+
+    // 5. PUT /api/folders/{id} & backward-compatible PUT /api/projects/{id}/folders/{fid}
+    let (upd_st, updated): (StatusCode, LinkedFolder) = send_json(
+        &daemon,
+        Method::PUT,
+        &format!("/api/folders/{}", git_folder.id),
+        Some(serde_json::json!({
+            "path": init_dir,
+            "label": "Service API",
+            "is_primary_output": false,
+            "access": "ReadWrite",
+            "description": "Updated",
+            "default_target_branch": "main",
+            "check_command": "cargo test",
+            "hooks_enabled": true,
+            "allow_submodule_commits": false,
+            "ignored_files_to_copy": ["config\\dev.json"]
+        })),
+    )
+    .await?;
+    assert_eq!(upd_st, StatusCode::OK);
+    assert_eq!(updated.label, "Service API");
+    assert_eq!(updated.default_target_branch.as_deref(), Some("main"));
+    assert_eq!(updated.check_command.as_deref(), Some("cargo test"));
+    assert_eq!(updated.hooks_enabled, Some(true));
+    assert_eq!(updated.allow_submodule_commits, Some(false));
+    assert_eq!(
+        updated.ignored_files_to_copy,
+        Some(vec!["config/dev.json".to_owned()])
+    );
+
+    let (compat_upd_st, compat_upd): (StatusCode, LinkedFolder) = send_json(
+        &daemon,
+        Method::PUT,
+        &format!("/api/projects/{}/folders/{}", project.id, ng_folder.id),
+        Some(serde_json::json!({
+            "path": assets_dir,
+            "label": "Rendered Assets",
+            "is_primary_output": false,
+            "access": "ReadOnly",
+            "description": "RO assets"
+        })),
+    )
+    .await?;
+    assert_eq!(compat_upd_st, StatusCode::OK);
+    assert_eq!(compat_upd.access, FolderAccessMode::ReadOnly);
+
+    // 6. Missing directory on disk surfaces NotFound on GET /projects/{id} & /folders
+    tokio::fs::remove_dir_all(&assets_dir).await?;
+    let (get_p_st, fetched_proj): (StatusCode, Project) = send_json(
+        &daemon,
+        Method::GET,
+        &format!("/api/projects/{}", project.id),
+        None,
+    )
+    .await?;
+    assert_eq!(get_p_st, StatusCode::OK);
+    let missing_on_proj = fetched_proj
+        .linked_folders
+        .iter()
+        .find(|f| f.id == ng_folder.id)
+        .ok_or("missing ng_folder on project")?;
+    assert_eq!(
+        missing_on_proj.link_status,
+        Some(FolderLinkStatus::NotFound)
+    );
+
+    let (list_f_st, listed_folders): (StatusCode, Vec<LinkedFolder>) = send_json(
+        &daemon,
+        Method::GET,
+        &format!("/api/projects/{}/folders", project.id),
+        None,
+    )
+    .await?;
+    assert_eq!(list_f_st, StatusCode::OK);
+    assert_eq!(listed_folders.len(), 3);
+    assert_eq!(
+        listed_folders
+            .iter()
+            .find(|f| f.id == ng_folder.id)
+            .and_then(|f| f.link_status),
+        Some(FolderLinkStatus::NotFound)
+    );
+
+    let (miss_pf_st, miss_pf): (StatusCode, FolderPreflightReport) = send_json(
+        &daemon,
+        Method::GET,
+        &format!("/api/folders/{}/preflight", ng_folder.id),
+        None,
+    )
+    .await?;
+    assert_eq!(miss_pf_st, StatusCode::OK);
+    assert_eq!(miss_pf.overall_status, FolderPreflightStatus::Fail);
+
+    // 7. DELETE /api/folders/{id} & backward-compatible DELETE /api/projects/{id}/folders/{fid}
+    let (del1_st, _) = send_raw(
+        &daemon,
+        Method::DELETE,
+        &format!("/api/folders/{}", git_folder.id),
+        None,
+    )
+    .await?;
+    assert_eq!(del1_st, StatusCode::NO_CONTENT);
+    assert!(
+        init_dir.join("main.rs").is_file(),
+        "DELETE must not delete user files"
+    );
+
+    let (del2_st, _) = send_raw(
+        &daemon,
+        Method::DELETE,
+        &format!("/api/projects/{}/folders/{}", project.id, ng_folder.id),
+        None,
+    )
+    .await?;
+    assert_eq!(del2_st, StatusCode::NO_CONTENT);
+
+    let (_, after_del): (StatusCode, Vec<LinkedFolder>) = send_json(
+        &daemon,
+        Method::GET,
+        &format!("/api/projects/{}/folders", project.id),
+        None,
+    )
+    .await?;
+    assert_eq!(after_del.len(), 1);
 
     daemon.shutdown().await;
     Ok(())

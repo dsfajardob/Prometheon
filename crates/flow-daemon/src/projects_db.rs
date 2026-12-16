@@ -160,6 +160,10 @@ fn row_to_workspace_entry(row: &SqliteRow) -> Result<WorkspaceListEntry, Project
     })
 }
 
+const LINKED_FOLDER_COLS: &str = "id, path, label, is_primary_output, access, git_branch, description, \
+     default_target_branch, check_command, hooks_enabled, allow_submodule_commits, \
+     ignored_files_to_copy_json";
+
 fn row_to_linked_folder(row: &SqliteRow) -> Result<LinkedFolder, ProjectsDbError> {
     let id: String = row.try_get("id")?;
     let path: String = row.try_get("path")?;
@@ -168,6 +172,14 @@ fn row_to_linked_folder(row: &SqliteRow) -> Result<LinkedFolder, ProjectsDbError
     let access_raw: String = row.try_get("access")?;
     let git_branch: Option<String> = row.try_get("git_branch")?;
     let description: String = row.try_get("description")?;
+    let default_target_branch: Option<String> = row.try_get("default_target_branch")?;
+    let check_command: Option<String> = row.try_get("check_command")?;
+    let hooks_enabled_int: Option<i64> = row.try_get("hooks_enabled")?;
+    let allow_submodule_commits_int: Option<i64> = row.try_get("allow_submodule_commits")?;
+    let ignored_files_raw: Option<String> = row.try_get("ignored_files_to_copy_json")?;
+    let ignored_files_to_copy = ignored_files_raw
+        .map(|raw| serde_json::from_str::<Vec<String>>(&raw))
+        .transpose()?;
 
     let access = folder_access_mode_from_str(&access_raw)?;
     Ok(LinkedFolder {
@@ -179,7 +191,60 @@ fn row_to_linked_folder(row: &SqliteRow) -> Result<LinkedFolder, ProjectsDbError
         is_writable_on_disk: access == FolderAccessMode::ReadWrite,
         git_branch,
         description,
+        default_target_branch,
+        check_command,
+        hooks_enabled: hooks_enabled_int.map(|v| v != 0),
+        allow_submodule_commits: allow_submodule_commits_int.map(|v| v != 0),
+        ignored_files_to_copy,
+        is_git_repo: None,
+        link_status: None,
     })
+}
+
+async fn upsert_linked_folder_exec<'e, E: sqlx::Executor<'e, Database = sqlx::Sqlite>>(
+    exec: E,
+    folder: &LinkedFolder,
+) -> Result<(), ProjectsDbError> {
+    let folder_path = folder.path.to_string_lossy().into_owned();
+    let ignored_json = folder
+        .ignored_files_to_copy
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()?;
+    sqlx::query(
+        "INSERT INTO project_linked_folders (
+            id, path, label, is_primary_output, access, git_branch, description,
+            default_target_branch, check_command, hooks_enabled, allow_submodule_commits,
+            ignored_files_to_copy_json
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+         ON CONFLICT(id) DO UPDATE SET
+            path = excluded.path,
+            label = excluded.label,
+            is_primary_output = excluded.is_primary_output,
+            access = excluded.access,
+            git_branch = excluded.git_branch,
+            description = excluded.description,
+            default_target_branch = excluded.default_target_branch,
+            check_command = excluded.check_command,
+            hooks_enabled = excluded.hooks_enabled,
+            allow_submodule_commits = excluded.allow_submodule_commits,
+            ignored_files_to_copy_json = excluded.ignored_files_to_copy_json",
+    )
+    .bind(&folder.id)
+    .bind(&folder_path)
+    .bind(&folder.label)
+    .bind(i64::from(folder.is_primary_output))
+    .bind(folder_access_mode_to_str(folder.access))
+    .bind(folder.git_branch.as_deref())
+    .bind(&folder.description)
+    .bind(folder.default_target_branch.as_deref())
+    .bind(folder.check_command.as_deref())
+    .bind(folder.hooks_enabled.map(i64::from))
+    .bind(folder.allow_submodule_commits.map(i64::from))
+    .bind(ignored_json.as_deref())
+    .execute(exec)
+    .await?;
+    Ok(())
 }
 
 fn row_to_spec_summary(
@@ -217,6 +282,7 @@ fn row_to_spec_version(row: &SqliteRow) -> Result<ProjectSpecVersion, ProjectsDb
         markdown_body,
         author_label,
         created_at_utc_ms,
+        documents: None,
     })
 }
 
@@ -736,18 +802,7 @@ impl WorkspaceDb {
             return Ok(None);
         };
 
-        let folder_rows = sqlx::query(
-            "SELECT id, path, label, is_primary_output, access, git_branch, description
-             FROM project_linked_folders
-             ORDER BY is_primary_output DESC, id ASC",
-        )
-        .fetch_all(self.pool())
-        .await?;
-
-        let linked_folders = folder_rows
-            .iter()
-            .map(row_to_linked_folder)
-            .collect::<Result<Vec<_>, _>>()?;
+        let linked_folders = self.list_linked_folders().await?;
 
         let rag_strategy: Option<String> = row.try_get("rag_strategy")?;
         let git_name: Option<String> = row.try_get("git_name")?;
@@ -841,25 +896,55 @@ impl WorkspaceDb {
             .await?;
 
         for folder in &record.linked_folders {
-            let folder_path = folder.path.to_string_lossy().into_owned();
-            sqlx::query(
-                "INSERT INTO project_linked_folders (
-                    id, path, label, is_primary_output, access, git_branch, description
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            )
-            .bind(&folder.id)
-            .bind(&folder_path)
-            .bind(&folder.label)
-            .bind(i64::from(folder.is_primary_output))
-            .bind(folder_access_mode_to_str(folder.access))
-            .bind(folder.git_branch.as_deref())
-            .bind(&folder.description)
-            .execute(&mut *tx)
-            .await?;
+            upsert_linked_folder_exec(&mut *tx, folder).await?;
         }
 
         tx.commit().await?;
         Ok(())
+    }
+
+    /// Lists all linked folders stored in this workspace DB.
+    pub async fn list_linked_folders(&self) -> Result<Vec<LinkedFolder>, ProjectsDbError> {
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT {LINKED_FOLDER_COLS} FROM project_linked_folders ORDER BY is_primary_output DESC, id ASC"
+        )))
+        .fetch_all(self.pool())
+        .await?;
+        rows.iter().map(row_to_linked_folder).collect()
+    }
+
+    /// Loads a single linked folder by ID, if present in this workspace DB.
+    pub async fn get_linked_folder(
+        &self,
+        id: &str,
+    ) -> Result<Option<LinkedFolder>, ProjectsDbError> {
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT {LINKED_FOLDER_COLS} FROM project_linked_folders WHERE id = ?1"
+        )))
+        .bind(id)
+        .fetch_optional(self.pool())
+        .await?;
+        row.as_ref().map(row_to_linked_folder).transpose()
+    }
+
+    /// Inserts or updates a single linked folder row in `project_linked_folders`.
+    pub async fn upsert_linked_folder(&self, folder: &LinkedFolder) -> Result<(), ProjectsDbError> {
+        upsert_linked_folder_exec(self.pool(), folder).await
+    }
+
+    /// Deletes a linked folder row (and any `session_folders` bindings) by ID.
+    pub async fn delete_linked_folder(&self, id: &str) -> Result<bool, ProjectsDbError> {
+        let mut tx = self.pool().begin().await?;
+        sqlx::query("DELETE FROM session_folders WHERE folder_id = ?1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        let res = sqlx::query("DELETE FROM project_linked_folders WHERE id = ?1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(res.rows_affected() > 0)
     }
 
     // ─── PROJECT SPECS & VERSIONS ───────────────────────────────────────────
@@ -1320,6 +1405,13 @@ mod tests {
                 is_writable_on_disk: true,
                 git_branch: Some("main".to_owned()),
                 description: String::new(),
+                default_target_branch: None,
+                check_command: None,
+                hooks_enabled: None,
+                allow_submodule_commits: None,
+                ignored_files_to_copy: None,
+                is_git_repo: None,
+                link_status: None,
             }],
             settings: Some(ProjectSettings {
                 rag_strategy: Some("fts".to_owned()),
@@ -1351,6 +1443,7 @@ mod tests {
             markdown_body: "# Version 1".to_owned(),
             author_label: "user".to_owned(),
             created_at_utc_ms: 1_600,
+            documents: None,
         };
         ws_db.create_project_spec(&summary, &v1).await?;
         let edited = ws_db

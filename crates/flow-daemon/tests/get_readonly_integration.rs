@@ -541,6 +541,21 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         (
+            "/api/projects/{id}/folders",
+            format!("/api/projects/{}/folders", project.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/folders/{id}/branches",
+            format!("/api/folders/{}/branches", project.linked_folders[0].id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/folders/{id}/preflight",
+            format!("/api/folders/{}/preflight", project.linked_folders[0].id),
+            StatusCode::OK,
+        ),
+        (
             "/api/projects/{id}/specs",
             format!("/api/projects/{}/specs", project.id),
             StatusCode::OK,

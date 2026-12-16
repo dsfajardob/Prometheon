@@ -941,8 +941,16 @@ async fn test_3_session_templates_structured_card_sync_wave_deps_and_isolation()
     assert_eq!(export_tpl_status, StatusCode::OK);
     assert_eq!(exported_tpl_cfg, custom_tpl_cfg);
 
-    // 3. Create a workspace project and Session A (Planning turn with Cards contract) + Session B (non-card verification).
+    // 3. Create a Git-backed workspace project and Session A (Planning turn with Cards contract) + Session B (non-card verification).
     let ws_dir = TempDir::new()?;
+    let git_status = tokio::process::Command::new("git")
+        .arg("-C")
+        .arg(ws_dir.path())
+        .args(["init", "-b", "main"])
+        .stdin(std::process::Stdio::null())
+        .status()
+        .await?;
+    assert!(git_status.success(), "git init failed in test workspace");
     let (proj_status, project): (_, flow_contracts::Project) = send_json(
         &daemon,
         Method::POST,
@@ -997,6 +1005,11 @@ async fn test_3_session_templates_structured_card_sync_wave_deps_and_isolation()
         delivery_policy: None,
         commit_author_mode: None,
         disabled_node_ids: None,
+        spec_id: None,
+        spec_version: None,
+        skip_spec_turn: None,
+        skip_optional_steps: None,
+        folder_bindings: None,
     };
     let (status_a, session_a): (_, Session) = send_json(
         &daemon,
@@ -1035,6 +1048,11 @@ async fn test_3_session_templates_structured_card_sync_wave_deps_and_isolation()
         delivery_policy: None,
         commit_author_mode: None,
         disabled_node_ids: None,
+        spec_id: None,
+        spec_version: None,
+        skip_spec_turn: None,
+        skip_optional_steps: None,
+        folder_bindings: None,
     };
     let (status_b, session_b): (_, Session) = send_json(
         &daemon,
@@ -1062,6 +1080,8 @@ async fn test_3_session_templates_structured_card_sync_wave_deps_and_isolation()
                 depends_on_codes: vec![],
                 assigned_agent_name: Some("Backend Dev".to_owned()),
                 group_name: Some("Wave 1".to_owned()),
+                folder_id: None,
+                group_id: None,
                 size: CardSize::S,
             },
             StructuredCardDraft {
@@ -1073,6 +1093,8 @@ async fn test_3_session_templates_structured_card_sync_wave_deps_and_isolation()
                 depends_on_codes: vec!["C-1".to_owned()],
                 assigned_agent_name: Some("Frontend Dev".to_owned()),
                 group_name: Some("Wave 2".to_owned()),
+                folder_id: None,
+                group_id: None,
                 size: CardSize::M,
             },
         ],
@@ -1147,6 +1169,8 @@ async fn test_3_session_templates_structured_card_sync_wave_deps_and_isolation()
                 depends_on_codes: vec![],
                 assigned_agent_name: Some("Backend Dev".to_owned()),
                 group_name: Some("Wave 1".to_owned()),
+                folder_id: None,
+                group_id: None,
                 size: CardSize::S,
             },
             StructuredCardDraft {
@@ -1158,6 +1182,8 @@ async fn test_3_session_templates_structured_card_sync_wave_deps_and_isolation()
                 depends_on_codes: vec![],
                 assigned_agent_name: None,
                 group_name: None,
+                folder_id: None,
+                group_id: None,
                 size: CardSize::S,
             },
         ],
@@ -1213,6 +1239,8 @@ async fn test_3_session_templates_structured_card_sync_wave_deps_and_isolation()
             acceptance_criteria: None,
             column: Some(BoardColumn::InProgress),
             group_name: None,
+            folder_id: None,
+            group_id: None,
             tags: None,
             depends_on_codes: None,
             assigned_agent_name: None,
@@ -1235,6 +1263,8 @@ async fn test_3_session_templates_structured_card_sync_wave_deps_and_isolation()
             acceptance_criteria: None,
             column: Some(BoardColumn::HumanReview),
             group_name: None,
+            folder_id: None,
+            group_id: None,
             tags: None,
             depends_on_codes: None,
             assigned_agent_name: None,
@@ -1254,6 +1284,8 @@ async fn test_3_session_templates_structured_card_sync_wave_deps_and_isolation()
             acceptance_criteria: None,
             column: Some(BoardColumn::InProgress),
             group_name: None,
+            folder_id: None,
+            group_id: None,
             tags: None,
             depends_on_codes: None,
             assigned_agent_name: None,
@@ -1279,6 +1311,8 @@ async fn test_3_session_templates_structured_card_sync_wave_deps_and_isolation()
             acceptance_criteria: None,
             column: Some(BoardColumn::Done),
             group_name: None,
+            folder_id: None,
+            group_id: None,
             tags: None,
             depends_on_codes: None,
             assigned_agent_name: None,
@@ -1298,6 +1332,8 @@ async fn test_3_session_templates_structured_card_sync_wave_deps_and_isolation()
             acceptance_criteria: None,
             column: Some(BoardColumn::InProgress),
             group_name: None,
+            folder_id: None,
+            group_id: None,
             tags: None,
             depends_on_codes: None,
             assigned_agent_name: None,
@@ -1342,6 +1378,8 @@ async fn test_3_session_templates_structured_card_sync_wave_deps_and_isolation()
                 depends_on_codes: vec![],
                 assigned_agent_name: None,
                 group_name: None,
+                folder_id: None,
+                group_id: None,
                 size: CardSize::S,
             }],
         })?),

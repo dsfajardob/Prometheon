@@ -2632,6 +2632,7 @@ async fn workspace_store_isolates_records_opens_lazily_handles_missing_and_leave
             title: "Workspace Spec".to_owned(),
             markdown_body: "# Spec in store.db".to_owned(),
             author_label: None,
+            documents: None,
         })?),
     )
     .await?;
@@ -2663,6 +2664,11 @@ async fn workspace_store_isolates_records_opens_lazily_handles_missing_and_leave
             delivery_policy: None,
             commit_author_mode: None,
             disabled_node_ids: None,
+            spec_id: None,
+            spec_version: None,
+            skip_spec_turn: None,
+            skip_optional_steps: None,
+            folder_bindings: None,
         })?),
     )
     .await?;
@@ -2677,6 +2683,8 @@ async fn workspace_store_isolates_records_opens_lazily_handles_missing_and_leave
             acceptance_criteria: None,
             column: BoardColumn::Backlog,
             group_name: None,
+            folder_id: None,
+            group_id: None,
             tags: vec![],
             depends_on_codes: vec![],
             assigned_agent_name: None,
@@ -3425,6 +3433,7 @@ async fn start_flow_run_workspace_root_request_field_and_validation() -> TestRes
             url,
             Some(serde_json::to_value(StartRunRequest {
                 workspace_root: Some(bad.clone()),
+                project_id: None,
             })?),
         )
         .await?;
@@ -3455,6 +3464,7 @@ async fn start_flow_run_workspace_root_request_field_and_validation() -> TestRes
         "/api/flows/flw-no-ws-input/runs",
         Some(serde_json::to_value(StartRunRequest {
             workspace_root: Some(valid_ws.clone()),
+            project_id: None,
         })?),
     )
     .await?;

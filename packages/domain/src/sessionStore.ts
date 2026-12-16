@@ -406,6 +406,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
         commit_author_mode: req.commit_author_mode ?? 'KeepAgentName',
         active_turn_id: turns[0]?.id ?? null,
         linked_run_id: null,
+        ...(req.folder_bindings !== undefined ? { folder_bindings: req.folder_bindings } : {}),
         turns,
         cards: [],
         timeline: [],
@@ -740,6 +741,8 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
         acceptance_criteria: req.acceptance_criteria ?? null,
         column: req.column,
         group_name: req.group_name ?? null,
+        ...(req.folder_id !== undefined ? { folder_id: req.folder_id } : {}),
+        ...(req.group_id !== undefined ? { group_id: req.group_id } : {}),
         tags: [...req.tags],
         depends_on_codes: [...req.depends_on_codes],
         assigned_agent_name: req.assigned_agent_name ?? null,
@@ -846,6 +849,8 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
           group_name:
             (req.group_name !== undefined ? req.group_name : card.group_name) ??
             null,
+          folder_id: req.folder_id !== undefined ? req.folder_id : (card.folder_id ?? null),
+          group_id: req.group_id !== undefined ? req.group_id : (card.group_id ?? null),
           tags:
             req.tags !== undefined && req.tags !== null
               ? [...req.tags]

@@ -69,38 +69,71 @@ pub fn estimate_token_count(text: &str) -> usize {
     text.chars().count() / 4
 }
 
-// ─── 2. DETERMINISTIC 3-LAYER SYSTEM PROMPT COMPOSER ────────────────────────
+// ─── 2. DETERMINISTIC 4-LAYER SYSTEM PROMPT COMPOSER ────────────────────────
 
-/// Deterministically assembles a worker's system prompt in exact SPEC-002
-/// 3-layer order:
+/// Deterministically assembles a worker's system prompt in exact 4-layer order:
 /// 1. `PromptPartOrigin::AgentSystem` — `agent_system_prompt.trim()` (if non-empty)
 /// 2. `PromptPartOrigin::ProjectInstruction` — `project.core_instruction.trim()`
 ///    (only when `!is_effectively_empty_instruction(&project.core_instruction)`)
-/// 3. `PromptPartOrigin::ProjectFolders` — always included deterministic
-///    Markdown summary of `root_path`, `asset_output_subdir`, and `linked_folders`.
+/// 3. `PromptPartOrigin::ProjectFolders` — deterministic Markdown summary of
+///    `root_path`, `asset_output_subdir`, and `linked_folders`.
+/// 4. `PromptPartOrigin::SkillsAndRules` — non-empty attached library skills/rules
+///    items in order, carrying their `source` label.
 #[must_use]
-pub fn compose_system_prompt(agent_system_prompt: &str, project: &Project) -> ComposedSystemPrompt {
-    let mut parts = Vec::with_capacity(3);
+pub fn compose_system_prompt_with_skills(
+    agent_system_prompt: &str,
+    agent_name: Option<&str>,
+    project: &Project,
+    skills_and_rules: &[(&str, &str)],
+) -> ComposedSystemPrompt {
+    let mut parts = Vec::with_capacity(3 + skills_and_rules.len());
 
     let trimmed_agent = agent_system_prompt.trim();
     if !trimmed_agent.is_empty() {
+        let source = agent_name
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned);
         parts.push(ComposedPromptPart {
             origin: PromptPartOrigin::AgentSystem,
+            source,
             content: trimmed_agent.to_owned(),
         });
     }
 
     if !is_effectively_empty_instruction(&project.core_instruction) {
+        let project_source =
+            (!project.name.trim().is_empty()).then(|| project.name.trim().to_owned());
         parts.push(ComposedPromptPart {
             origin: PromptPartOrigin::ProjectInstruction,
+            source: project_source,
             content: project.core_instruction.trim().to_owned(),
         });
     }
 
+    let linked_count = project.linked_folders.len();
+    let folders_source = format!(
+        "{linked_count} linked folder{}",
+        if linked_count == 1 { "" } else { "s" }
+    );
     parts.push(ComposedPromptPart {
         origin: PromptPartOrigin::ProjectFolders,
+        source: Some(folders_source),
         content: render_project_folders_summary(project),
     });
+
+    for &(source_label, body) in skills_and_rules {
+        let trimmed_body = body.trim();
+        if trimmed_body.is_empty() {
+            continue;
+        }
+        let source = (!source_label.trim().is_empty()).then(|| source_label.trim().to_owned());
+        parts.push(ComposedPromptPart {
+            origin: PromptPartOrigin::SkillsAndRules,
+            source,
+            content: trimmed_body.to_owned(),
+        });
+    }
 
     let rendered = parts
         .iter()
@@ -109,6 +142,13 @@ pub fn compose_system_prompt(agent_system_prompt: &str, project: &Project) -> Co
         .join("\n\n");
 
     ComposedSystemPrompt { parts, rendered }
+}
+
+/// Deterministically assembles a worker's system prompt without attached
+/// skills/rules (delegates to [`compose_system_prompt_with_skills`]).
+#[must_use]
+pub fn compose_system_prompt(agent_system_prompt: &str, project: &Project) -> ComposedSystemPrompt {
+    compose_system_prompt_with_skills(agent_system_prompt, None, project, &[])
 }
 
 fn render_project_folders_summary(project: &Project) -> String {
@@ -1264,6 +1304,13 @@ mod tests {
                     is_writable_on_disk: true,
                     git_branch: Some("feat/002-projects-flows-agents".to_owned()),
                     description: "Primary repository".to_owned(),
+                    default_target_branch: None,
+                    check_command: None,
+                    hooks_enabled: None,
+                    allow_submodule_commits: None,
+                    ignored_files_to_copy: None,
+                    is_git_repo: None,
+                    link_status: None,
                 },
                 LinkedFolder {
                     id: "fld_01DESIGN000000000000000000".to_owned(),
@@ -1274,6 +1321,13 @@ mod tests {
                     is_writable_on_disk: false,
                     git_branch: None,
                     description: String::new(),
+                    default_target_branch: None,
+                    check_command: None,
+                    hooks_enabled: None,
+                    allow_submodule_commits: None,
+                    ignored_files_to_copy: None,
+                    is_git_repo: None,
+                    link_status: None,
                 },
             ],
             core_instruction: core_instruction.to_owned(),
@@ -1527,6 +1581,78 @@ mod tests {
         assert!(composed_minimal.rendered.contains("/workspace/prometheon"));
         assert!(composed_minimal.rendered.contains("outputs"));
         assert!(!composed_minimal.rendered.contains("Linked folders:"));
+    }
+
+    #[test]
+    fn compose_system_prompt_with_skills_orders_four_layers_and_carries_sources() {
+        let project_with_rules = sample_project("## Global rules\n- Enforce strict contracts.\n");
+        let composed = compose_system_prompt_with_skills(
+            "  Always verify invariants.  ",
+            Some("Architect"),
+            &project_with_rules,
+            &[
+                ("rust-style", "Prefer pure functions."),
+                ("ignored-empty", "   \n\t "),
+                ("security-rules", "Never log credentials."),
+            ],
+        );
+
+        assert_eq!(composed.parts.len(), 5);
+        assert_eq!(composed.parts[0].origin, PromptPartOrigin::AgentSystem);
+        assert_eq!(composed.parts[0].source.as_deref(), Some("Architect"));
+        assert_eq!(composed.parts[0].content, "Always verify invariants.");
+
+        assert_eq!(
+            composed.parts[1].origin,
+            PromptPartOrigin::ProjectInstruction
+        );
+        assert_eq!(composed.parts[1].source.as_deref(), Some("Prometheon"));
+        assert!(
+            composed.parts[1]
+                .content
+                .contains("Enforce strict contracts.")
+        );
+
+        assert_eq!(composed.parts[2].origin, PromptPartOrigin::ProjectFolders);
+        assert_eq!(
+            composed.parts[2].source.as_deref(),
+            Some("2 linked folders")
+        );
+
+        assert_eq!(composed.parts[3].origin, PromptPartOrigin::SkillsAndRules);
+        assert_eq!(composed.parts[3].source.as_deref(), Some("rust-style"));
+        assert_eq!(composed.parts[3].content, "Prefer pure functions.");
+
+        assert_eq!(composed.parts[4].origin, PromptPartOrigin::SkillsAndRules);
+        assert_eq!(composed.parts[4].source.as_deref(), Some("security-rules"));
+        assert_eq!(composed.parts[4].content, "Never log credentials.");
+
+        let expected_joined = composed
+            .parts
+            .iter()
+            .map(|p| p.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        assert_eq!(composed.rendered, expected_joined);
+
+        // Default-heading-only instruction omits ProjectInstruction with zero tokens
+        // while keeping AgentSystem, ProjectFolders, and SkillsAndRules in order.
+        let mut default_only = sample_project(DEFAULT_CORE_INSTRUCTION);
+        default_only.linked_folders.truncate(1);
+        let omitted = compose_system_prompt_with_skills(
+            "Focus on tests.",
+            Some("QA"),
+            &default_only,
+            &[("qa-checklist", "Run cargo test.")],
+        );
+        assert_eq!(omitted.parts.len(), 3);
+        assert_eq!(omitted.parts[0].origin, PromptPartOrigin::AgentSystem);
+        assert_eq!(omitted.parts[1].origin, PromptPartOrigin::ProjectFolders);
+        assert_eq!(omitted.parts[1].source.as_deref(), Some("1 linked folder"));
+        assert_eq!(omitted.parts[2].origin, PromptPartOrigin::SkillsAndRules);
+        assert_eq!(omitted.parts[2].source.as_deref(), Some("qa-checklist"));
+        assert!(!omitted.rendered.contains("## Global rules"));
+        assert!(!omitted.rendered.contains("## Architecture guidelines"));
     }
 
     #[test]

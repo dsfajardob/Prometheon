@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::{
-    AgentId, AssetKind, Blake3Hash, FlowId, NodeId, OutputKind, ProjectId, RunId, TokenUsage,
-    generate_prefixed_ulid,
+    AgentId, AssetKind, Blake3Hash, FlowId, NodeId, OutputKind, ProjectId, RunId, SpecDocument,
+    SpecId, TokenUsage, generate_prefixed_ulid,
 };
 
 // ─── BRANDED PREFIXED ULID IDENTIFIERS FOR SESSIONS, TURNS & CARDS ──────────
@@ -273,6 +273,10 @@ pub struct SessionCard {
     pub acceptance_criteria: Option<String>,
     pub column: BoardColumn,
     pub group_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
     pub tags: Vec<String>,
     pub depends_on_codes: Vec<String>,
     pub assigned_agent_name: Option<String>,
@@ -302,6 +306,7 @@ pub enum TimelineSpanKind {
     Stuck,
     CodeNode,
     GateWait,
+    InstructionUpdated,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -335,6 +340,30 @@ pub struct SessionAssetRecord {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SessionFolderBinding {
+    pub folder_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_branch: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct CopySessionDocsRequest {
+    pub folder_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relative_paths: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_subdir: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct CopySessionDocsResponse {
+    pub folder_id: String,
+    pub written_paths: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct Session {
     pub id: SessionId,
     pub project_id: Option<ProjectId>,
@@ -351,6 +380,16 @@ pub struct Session {
     pub commit_author_mode: CommitAuthorMode,
     pub active_turn_id: Option<TurnId>,
     pub linked_run_id: Option<RunId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec_id: Option<SpecId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec_version: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip_spec_turn: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip_optional_steps: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_bindings: Option<Vec<SessionFolderBinding>>,
     pub turns: Vec<SessionTurn>,
     pub cards: Vec<SessionCard>,
     pub timeline: Vec<SessionTimelineSpan>,
@@ -416,6 +455,16 @@ pub struct CreateSessionRequest {
     pub commit_author_mode: Option<CommitAuthorMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disabled_node_ids: Option<Vec<NodeId>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec_id: Option<SpecId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec_version: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip_spec_turn: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip_optional_steps: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_bindings: Option<Vec<SessionFolderBinding>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -455,6 +504,10 @@ pub struct CreateSessionCardRequest {
     pub acceptance_criteria: Option<String>,
     pub column: BoardColumn,
     pub group_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
     pub tags: Vec<String>,
     pub depends_on_codes: Vec<String>,
     pub assigned_agent_name: Option<String>,
@@ -471,6 +524,10 @@ pub struct UpdateSessionCardRequest {
     pub acceptance_criteria: Option<String>,
     pub column: Option<BoardColumn>,
     pub group_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
     pub tags: Option<Vec<String>>,
     pub depends_on_codes: Option<Vec<String>>,
     pub assigned_agent_name: Option<String>,
@@ -536,6 +593,10 @@ pub struct StructuredCardDraft {
     pub assigned_agent_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
     #[serde(default)]
     pub size: CardSize,
 }
@@ -544,6 +605,36 @@ pub struct StructuredCardDraft {
 pub struct SyncTurnCardsRequest {
     pub author_name: String,
     pub cards: Vec<StructuredCardDraft>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ReviseSessionSpecRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec_id: Option<SpecId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec_version: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub markdown_body: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub documents: Option<Vec<SpecDocument>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_turn_id: Option<TurnId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reset_cards: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ReviseSessionSpecResponse {
+    pub session: Session,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec_version: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reset_turn_id: Option<TurnId>,
+    pub reopened_turn_ids: Vec<TurnId>,
+    pub preserved_card_ids: Vec<CardId>,
+    pub replaced_card_ids: Vec<CardId>,
 }
 
 #[cfg(test)]
@@ -566,16 +657,99 @@ mod tests {
         assert_eq!(legacy.delivery_policy, None);
         assert_eq!(legacy.commit_author_mode, None);
         assert_eq!(legacy.disabled_node_ids, None);
+        assert_eq!(legacy.spec_id, None);
+        assert_eq!(legacy.spec_version, None);
+        assert_eq!(legacy.skip_spec_turn, None);
+        assert_eq!(legacy.skip_optional_steps, None);
 
         let full = CreateSessionRequest {
             delivery_policy: Some(DeliveryPolicy::Manual),
             commit_author_mode: Some(CommitAuthorMode::UseGitConfig),
             disabled_node_ids: Some(vec![NodeId::from("node_skip")]),
+            spec_id: Some(SpecId::new("spc_01TEST")),
+            spec_version: Some(3),
+            skip_spec_turn: Some(true),
+            skip_optional_steps: Some(true),
+            folder_bindings: Some(vec![SessionFolderBinding {
+                folder_id: "fld_01TEST".to_owned(),
+                target_branch: Some("main".to_owned()),
+                session_branch: Some("prometheon/ses-1".to_owned()),
+            }]),
             ..legacy
         };
         let json = serde_json::to_string(&full)?;
         let decoded: CreateSessionRequest = serde_json::from_str(&json)?;
         assert_eq!(decoded, full);
+        Ok(())
+    }
+
+    #[test]
+    fn card_and_copy_docs_preserve_legacy_json_and_roundtrip() -> Result<(), serde_json::Error> {
+        let legacy_card: SessionCard = serde_json::from_str(
+            r#"{
+                "id": "crd_01LEGACY0000000000000000",
+                "session_id": "ses_01LEGACY0000000000000000",
+                "code": "C-1",
+                "title": "Legacy Card",
+                "brief": "No folder_id",
+                "column": "Backlog",
+                "group_name": null,
+                "tags": [],
+                "depends_on_codes": [],
+                "assigned_agent_name": null,
+                "author_name": "User",
+                "round": 1,
+                "iteration": 1,
+                "max_iterations": 3,
+                "size": "M",
+                "branch_name": null,
+                "commits_count": 0,
+                "passed_qa_first_try": false,
+                "sent_back_count": 0,
+                "total_tokens": 0,
+                "updated_at_utc_ms": 1700000000000
+            }"#,
+        )?;
+        assert_eq!(legacy_card.folder_id, None);
+        assert_eq!(legacy_card.group_id, None);
+
+        let full_card = SessionCard {
+            folder_id: Some("fld_01TEST".to_owned()),
+            group_id: Some("grp_1".to_owned()),
+            ..legacy_card
+        };
+        let card_json = serde_json::to_string(&full_card)?;
+        assert_eq!(serde_json::from_str::<SessionCard>(&card_json)?, full_card);
+
+        let legacy_draft: StructuredCardDraft = serde_json::from_str(
+            r#"{
+                "title": "Draft",
+                "brief": "Body"
+            }"#,
+        )?;
+        assert_eq!(legacy_draft.folder_id, None);
+        assert_eq!(legacy_draft.group_id, None);
+
+        let req = CopySessionDocsRequest {
+            folder_id: "fld_01TEST".to_owned(),
+            relative_paths: Some(vec!["plan.md".to_owned()]),
+            target_subdir: Some("docs/session".to_owned()),
+        };
+        let req_json = serde_json::to_string(&req)?;
+        assert_eq!(
+            serde_json::from_str::<CopySessionDocsRequest>(&req_json)?,
+            req
+        );
+
+        let resp = CopySessionDocsResponse {
+            folder_id: "fld_01TEST".to_owned(),
+            written_paths: vec!["docs/session/plan.md".to_owned()],
+        };
+        let resp_json = serde_json::to_string(&resp)?;
+        assert_eq!(
+            serde_json::from_str::<CopySessionDocsResponse>(&resp_json)?,
+            resp
+        );
         Ok(())
     }
 }

@@ -72,6 +72,8 @@ function getSpanBarClass(kind: TimelineSpanKind): string {
       return 'bg-status-idle/75 hover:bg-status-idle/90';
     case 'GateWait':
       return 'bg-border-strong hover:bg-accent';
+    case 'InstructionUpdated':
+      return 'bg-status-accent/70 hover:bg-status-accent/90';
     default: {
       const unreachable: never = kind;
       return unreachable;

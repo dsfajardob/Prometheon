@@ -19,9 +19,10 @@ use crate::{
     CancelRunResponse, CardId, CardSize, CardWorktree, CheckCommandEvidence, CheckDirectoryRequest,
     CheckDirectoryResponse, CodeLanguage, CodeNodeStdinPayload, CodeNodeTestRunRequest,
     CodeNodeTestRunResponse, CommitAuthorMode, ComposedPromptPart, ComposedSystemPrompt,
-    ConcurrencyConflictPayload, ContextMode, ConversationMode, CopySpecToProjectRequest,
-    CopySpecToProjectResponse, CreateAgentProfileRequest, CreateDirectoryRequest,
-    CreateProjectRequest, CreateProjectSpecRequest, CreateSessionCardRequest, CreateSessionRequest,
+    ConcurrencyConflictPayload, ContextMode, ConversationMode, CopySessionDocsRequest,
+    CopySessionDocsResponse, CopySpecToProjectRequest, CopySpecToProjectResponse,
+    CreateAgentProfileRequest, CreateDirectoryRequest, CreateProjectRequest,
+    CreateProjectSpecRequest, CreateSessionCardRequest, CreateSessionRequest,
     CreateSessionTurnInput, CutRunReason, DataPredicate, DeliverRequest, DeliveryId,
     DeliveryOutcome, DeliveryPolicy, DeliveryRecord, DiffFileStat, DiffFileStatus, DiffSummary,
     DisabledImpactSeverity, DisabledNodeEffect, DisabledNodeRef, EdgeInteraction, EdgeKind,
@@ -33,11 +34,13 @@ use crate::{
     FlowNodeTurnTask, FlowNodeUiMeta, FlowOverviewResponse, FlowOverviewTurnSummary, FlowRoleSlot,
     FlowRoundDef, FlowRouterBindingDef, FlowSettings, FlowSlotEdge, FlowSlotLoopBack, FlowSummary,
     FlowTalkLineDef, FlowTemplate, FlowTemplateId, FlowTurnDef, FlowValue, FolderAccessMode,
-    FsDirectoryEntry, FsShortcut, GateDecision, GateId, GateKind, GitIdentity, GitSnapshot,
-    HandoffMode, HarnessCapabilities, HarnessCommandDef, HarnessCommandLine, HarnessCommandOutput,
-    HarnessCommandReport, HarnessCommandSpec, HarnessDefinitionFile, HarnessDescriptor,
-    HarnessDetection, HarnessId, HarnessModelDef, HarnessOverview, HarnessReportSection,
-    HarnessStreamEvent, ImportFlowResponse, ImportQuarantineReport, InstantiateTemplateRequest,
+    FolderLinkStatus, FolderPreflightCategory, FolderPreflightCheck, FolderPreflightReport,
+    FolderPreflightStatus, FsDirectoryEntry, FsShortcut, GateDecision, GateId, GateKind,
+    GitIdentity, GitInitPreview, GitSnapshot, HandoffMode, HarnessCapabilities, HarnessCommandDef,
+    HarnessCommandLine, HarnessCommandOutput, HarnessCommandReport, HarnessCommandSpec,
+    HarnessDefinitionFile, HarnessDescriptor, HarnessDetection, HarnessId, HarnessModelDef,
+    HarnessOverview, HarnessReportSection, HarnessStreamEvent, ImportFlowResponse,
+    ImportProjectSpecRequest, ImportQuarantineReport, InstantiateTemplateRequest,
     InstantiateTemplateResponse, InvocationBudgets, InvocationPreview, InvocationPreviewRequest,
     LimitKind, LinkedFolder, LinkedFolderInput, LogStream, LoginState, LoopPolicy, McpServerSpec,
     MergeCardRequest, MergeOutcome, ModelPrice, NodeExecutionSnapshot, NodeId, NodeKind,
@@ -49,21 +52,24 @@ use crate::{
     ProjectSettingsFile, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary,
     ProjectSpecVersion, PromptPartOrigin, QuestionId, QuestionTarget, QuotaStatus, RagStrategyInfo,
     RecentlyDeletedItem, ReportFact, ReportMeter, ReportTone, ResolvedAgent, ResolvedAgentSettings,
-    RouterBranchRule, RunDetailsResponse, RunEvent, RunHarnessCommandRequest, RunId,
-    RunProjectFlowRequest, RunResultBranch, RunStatus, RunSummary, SampledMetric, ScratchFile,
-    Session, SessionAssetRecord, SessionBranch, SessionCard, SessionCommand, SessionEvent,
-    SessionId, SessionStatus, SessionTemplateConfigFile, SessionTemplateDocument,
-    SessionTemplateTurnDef, SessionTimelineSpan, SessionTurn, SettingOrigins, SlotReadiness,
-    SpecId, StartRunRequest, StartRunResponse, StartTrialRunRequest, StepGateDef, StepId,
-    StoredEvent, StreamSource, StructuredCardDraft, SyncTurnCardsRequest, TakeBackOutcome,
-    TalkDirection, TightestPlanHealth, TimelineSpanKind, TokenUsage, ToolCaller, ToolEndpoint,
-    ToolPermissions, TrialRunSummary, TrialRunView, TurnActivityItem, TurnAgentExecution,
-    TurnConversationItem, TurnId, TurnOutputRecord, TurnOutputRequirement, TurnOutputSpec,
-    TurnStatus, UpdateAgentProfileRequest, UpdateFlowBindingRequest, UpdateProjectRequest,
-    UpdateProjectSpecRequest, UpdateSessionCardRequest, UpdateSessionRequest,
-    UpdateSessionTurnRequest, UpsertProjectAgentOverridesRequest, UsageScope, ValidateFlowRequest,
-    ValidateFlowResponse, ValidationDiagnostic, ValidationError, ValidationSeverity,
-    VersionDiffEntry, VersionDiffResponse, VersionedEntityKind, WorkspacePaths,
+    ReviseSessionSpecRequest, ReviseSessionSpecResponse, RouterBranchRule, RunDetailsResponse,
+    RunEvent, RunHarnessCommandRequest, RunId, RunProjectFlowRequest, RunResultBranch, RunStatus,
+    RunSummary, SampledMetric, ScratchFile, Session, SessionAssetRecord, SessionBranch,
+    SessionCard, SessionCommand, SessionEvent, SessionFolderBinding, SessionId, SessionStatus,
+    SessionTemplateConfigFile, SessionTemplateDocument, SessionTemplateTurnDef,
+    SessionTimelineSpan, SessionTurn, SettingOrigins, SlotReadiness, SpecCardColumnCounts,
+    SpecDiffLine, SpecDiffLineKind, SpecDocument, SpecDocumentDiff, SpecId,
+    SpecLinkedSessionSummary, SpecProgressReport, SpecVersionDiff, StartRunRequest,
+    StartRunResponse, StartTrialRunRequest, StepGateDef, StepId, StoredEvent, StreamSource,
+    StructuredCardDraft, SyncTurnCardsRequest, TakeBackOutcome, TalkDirection, TightestPlanHealth,
+    TimelineSpanKind, TokenUsage, ToolCaller, ToolEndpoint, ToolPermissions, TrialRunSummary,
+    TrialRunView, TurnActivityItem, TurnAgentExecution, TurnConversationItem, TurnId,
+    TurnOutputRecord, TurnOutputRequirement, TurnOutputSpec, TurnStatus, UpdateAgentProfileRequest,
+    UpdateFlowBindingRequest, UpdateProjectRequest, UpdateProjectSpecRequest,
+    UpdateSessionCardRequest, UpdateSessionRequest, UpdateSessionTurnRequest,
+    UpsertProjectAgentOverridesRequest, UsageScope, ValidateFlowRequest, ValidateFlowResponse,
+    ValidationDiagnostic, ValidationError, ValidationSeverity, VersionDiffEntry,
+    VersionDiffResponse, VersionedEntityKind, WorkspacePaths,
 };
 
 use crate::AppSettings;
@@ -123,6 +129,12 @@ pub fn collect_types() -> Types {
         .register::<AgentId>()
         .register::<SpecId>()
         .register::<FolderAccessMode>()
+        .register::<FolderLinkStatus>()
+        .register::<FolderPreflightCategory>()
+        .register::<FolderPreflightStatus>()
+        .register::<FolderPreflightCheck>()
+        .register::<FolderPreflightReport>()
+        .register::<GitInitPreview>()
         .register::<LinkedFolder>()
         .register::<Project>()
         .register::<ProjectSettings>()
@@ -150,6 +162,15 @@ pub fn collect_types() -> Types {
         .register::<UpdateProjectRequest>()
         .register::<CreateProjectSpecRequest>()
         .register::<UpdateProjectSpecRequest>()
+        .register::<ImportProjectSpecRequest>()
+        .register::<SpecDocument>()
+        .register::<SpecDiffLineKind>()
+        .register::<SpecDiffLine>()
+        .register::<SpecDocumentDiff>()
+        .register::<SpecVersionDiff>()
+        .register::<SpecCardColumnCounts>()
+        .register::<SpecLinkedSessionSummary>()
+        .register::<SpecProgressReport>()
         .register::<ProjectSpecDetail>()
         .register::<CopySpecToProjectRequest>()
         .register::<CopySpecToProjectResponse>()
@@ -193,6 +214,9 @@ pub fn collect_types() -> Types {
         .register::<TimelineSpanKind>()
         .register::<SessionTimelineSpan>()
         .register::<SessionAssetRecord>()
+        .register::<SessionFolderBinding>()
+        .register::<CopySessionDocsRequest>()
+        .register::<CopySessionDocsResponse>()
         .register::<Session>()
         .register::<AttentionKind>()
         .register::<AttentionItem>()
@@ -333,6 +357,8 @@ pub fn collect_types() -> Types {
         .register::<SessionTemplateDocument>()
         .register::<StructuredCardDraft>()
         .register::<SyncTurnCardsRequest>()
+        .register::<ReviseSessionSpecRequest>()
+        .register::<ReviseSessionSpecResponse>()
         .register::<AppSettings>()
         // FTR-VERSIONS: Edit history & recovery
         .register::<VersionedEntityKind>()

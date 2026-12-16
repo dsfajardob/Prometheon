@@ -249,6 +249,8 @@ fn unavailable_reason_on_open(err: &DaemonError) -> Option<String> {
         | DaemonError::Contract(
             ContractError::InvalidInput(_)
             | ContractError::Git(_)
+            | ContractError::GitHookRejected { .. }
+            | ContractError::GitSigningBlocked { .. }
             | ContractError::Cas(_)
             | ContractError::Harness(_)
             | ContractError::Database(_)

@@ -27,6 +27,10 @@ pub enum ContractError {
     Io(#[from] std::io::Error),
     #[error("git operation failed: {0}")]
     Git(String),
+    #[error("git hook '{hook}' rejected operation: {output}")]
+    GitHookRejected { hook: String, output: String },
+    #[error("git signing blocked: {reason}")]
+    GitSigningBlocked { reason: String },
     #[error("CAS error: {0}")]
     Cas(String),
     #[error("harness execution failed: {0}")]
@@ -49,6 +53,14 @@ pub enum WorktreeMergeOutcome {
     Conflict,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WorktreeOptions {
+    pub hooks_enabled: bool,
+    pub allow_submodule_commits: bool,
+    pub ignored_files_to_copy: Vec<String>,
+    pub target_branch: Option<String>,
+}
+
 #[async_trait]
 pub trait WorktreeDriver: Send + Sync {
     /// Acquires an isolated detached checkout at `dest` (computed by the caller via
@@ -61,6 +73,19 @@ pub trait WorktreeDriver: Send + Sync {
         dest: &Path,
         exclusive_handoff: bool,
     ) -> ContractResult<PathBuf>;
+
+    async fn acquire_worktree_with_options(
+        &self,
+        run_id: &RunId,
+        node_id: &NodeId,
+        base: &GitSnapshot,
+        dest: &Path,
+        exclusive_handoff: bool,
+        _options: &WorktreeOptions,
+    ) -> ContractResult<PathBuf> {
+        self.acquire(run_id, node_id, base, dest, exclusive_handoff)
+            .await
+    }
 
     async fn checkpoint(&self, worktree: &Path, hidden_ref: &str) -> ContractResult<GitSnapshot>;
 
@@ -231,6 +256,13 @@ impl Clone for NodeExecutionFailure {
                     ContractError::Io(std::io::Error::new(io_err.kind(), io_err.to_string()))
                 }
                 ContractError::Git(msg) => ContractError::Git(msg.clone()),
+                ContractError::GitHookRejected { hook, output } => ContractError::GitHookRejected {
+                    hook: hook.clone(),
+                    output: output.clone(),
+                },
+                ContractError::GitSigningBlocked { reason } => ContractError::GitSigningBlocked {
+                    reason: reason.clone(),
+                },
                 ContractError::Cas(msg) => ContractError::Cas(msg.clone()),
                 ContractError::Harness(msg) => ContractError::Harness(msg.clone()),
                 ContractError::Database(msg) => ContractError::Database(msg.clone()),
@@ -578,4 +610,93 @@ pub trait FlowEngineBackend: Send + Sync {
     ) -> ContractResult<FlowConfigFile>;
 
     fn compile_config_to_graph(&self, config: &FlowConfigFile) -> ContractResult<FlowGraph>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct DelegatingDriver;
+
+    #[async_trait]
+    impl WorktreeDriver for DelegatingDriver {
+        async fn acquire(
+            &self,
+            _run_id: &RunId,
+            _node_id: &NodeId,
+            _base: &GitSnapshot,
+            dest: &Path,
+            _exclusive_handoff: bool,
+        ) -> ContractResult<PathBuf> {
+            Ok(dest.to_path_buf())
+        }
+
+        async fn checkpoint(
+            &self,
+            _worktree: &Path,
+            _hidden_ref: &str,
+        ) -> ContractResult<GitSnapshot> {
+            Err(ContractError::Other("unused".to_owned()))
+        }
+
+        async fn rollback(&self, _worktree: &Path, _hidden_ref: &str) -> ContractResult<()> {
+            Ok(())
+        }
+
+        async fn release(&self, _run_id: &RunId, _node_id: &NodeId) -> ContractResult<()> {
+            Ok(())
+        }
+
+        async fn prune_expired_leases(&self) -> ContractResult<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn worktree_options_default_and_trait_delegation() -> ContractResult<()> {
+        let opts = WorktreeOptions::default();
+        assert!(!opts.hooks_enabled);
+        assert!(!opts.allow_submodule_commits);
+        assert!(opts.ignored_files_to_copy.is_empty());
+        assert_eq!(opts.target_branch, None);
+
+        let driver = DelegatingDriver;
+        let base = GitSnapshot {
+            repo_root: PathBuf::from("/tmp/repo"),
+            commit_sha: "abc123".to_owned(),
+            hidden_ref: "refs/heads/main".to_owned(),
+            diff_asset: None,
+        };
+        let dest = Path::new("/tmp/wt");
+        let got = driver
+            .acquire_worktree_with_options(
+                &RunId::from("run_1"),
+                &NodeId::from("node_1"),
+                &base,
+                dest,
+                false,
+                &opts,
+            )
+            .await?;
+        assert_eq!(got, dest);
+
+        let hook_err = NodeExecutionFailure::Contract(ContractError::GitHookRejected {
+            hook: "pre-commit".to_owned(),
+            output: "lint failed".to_owned(),
+        })
+        .clone();
+        assert!(matches!(
+            hook_err,
+            NodeExecutionFailure::Contract(ContractError::GitHookRejected { .. })
+        ));
+        let sign_err = NodeExecutionFailure::Contract(ContractError::GitSigningBlocked {
+            reason: "pinentry unavailable".to_owned(),
+        })
+        .clone();
+        assert!(matches!(
+            sign_err,
+            NodeExecutionFailure::Contract(ContractError::GitSigningBlocked { .. })
+        ));
+        Ok(())
+    }
 }

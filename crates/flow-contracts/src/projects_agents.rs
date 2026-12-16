@@ -8,7 +8,8 @@ use std::{
 
 use crate::{
     CommitAuthorMode, ContextMode, CustomAgentContractInput, CustomAgentContractOutput,
-    DeliveryPolicy, EffortId, HarnessId, LibraryItemId, NodeId,
+    DeliveryPolicy, DiffFileStatus, EffortId, HarnessId, LibraryItemId, NodeId, SessionId,
+    SessionStatus,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -143,6 +144,14 @@ pub enum FolderAccessMode {
     ReadOnly,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum FolderLinkStatus {
+    Ready,
+    NotFound,
+    NotWritable,
+    NonGit,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct LinkedFolder {
     pub id: String, // "fld_01J..."
@@ -153,6 +162,65 @@ pub struct LinkedFolder {
     pub is_writable_on_disk: bool,
     pub git_branch: Option<String>,
     pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_target_branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hooks_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_submodule_commits: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ignored_files_to_copy: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_git_repo: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_status: Option<FolderLinkStatus>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum FolderPreflightCategory {
+    Layout,
+    State,
+    Rules,
+    Names,
+    Place,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum FolderPreflightStatus {
+    Pass,
+    Warn,
+    Fail,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct FolderPreflightCheck {
+    pub id: String,
+    pub category: FolderPreflightCategory,
+    pub status: FolderPreflightStatus,
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remediation: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct FolderPreflightReport {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_id: Option<String>,
+    pub path: String,
+    pub is_git_repo: bool,
+    pub overall_status: FolderPreflightStatus,
+    pub checks: Vec<FolderPreflightCheck>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct GitInitPreview {
+    pub path: String,
+    pub file_count: u32,
+    pub sample_files: Vec<String>,
+    pub ignored_count: u32,
+    pub proposed_branch: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -234,6 +302,12 @@ pub struct ProjectSpecSummary {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SpecDocument {
+    pub path: String,
+    pub content: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct ProjectSpecVersion {
     pub id: String, // "spv_01J..."
     pub spec_id: SpecId,
@@ -242,6 +316,8 @@ pub struct ProjectSpecVersion {
     pub author_label: String, // "user" or run/session id
     #[specta(type = specta_typescript::Number)]
     pub created_at_utc_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub documents: Option<Vec<SpecDocument>>,
 }
 
 // ─── 2. FLOW DEFINITIONS & ROLE SLOTS ───────────────────────────────────────
@@ -619,6 +695,22 @@ pub struct LinkedFolderInput {
     pub is_primary_output: bool,
     pub access: FolderAccessMode,
     pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_target_branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hooks_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_submodule_commits: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ignored_files_to_copy: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_git_repo: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_status: Option<FolderLinkStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm_git_init: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -645,6 +737,8 @@ pub struct CreateProjectSpecRequest {
     pub title: String,
     pub markdown_body: String,
     pub author_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub documents: Option<Vec<SpecDocument>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -652,6 +746,21 @@ pub struct UpdateProjectSpecRequest {
     pub title: Option<String>,
     pub status: Option<ProjectSpecStatus>,
     pub markdown_body: Option<String>,
+    pub author_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub documents: Option<Vec<SpecDocument>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ImportProjectSpecRequest {
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<ProjectSpecStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub markdown_body: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub documents: Option<Vec<SpecDocument>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author_label: Option<String>,
 }
 
@@ -664,6 +773,8 @@ pub struct ProjectSpecDetail {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct CopySpecToProjectRequest {
     pub version: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -672,6 +783,80 @@ pub struct CopySpecToProjectResponse {
     pub version: u32,
     #[specta(type = specta_typescript::Number)]
     pub bytes_written: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum SpecDiffLineKind {
+    Context,
+    Added,
+    Removed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SpecDiffLine {
+    pub kind: SpecDiffLineKind,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_line: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_line: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SpecDocumentDiff {
+    pub path: String,
+    pub status: DiffFileStatus,
+    pub added_lines: u32,
+    pub removed_lines: u32,
+    pub lines: Vec<SpecDiffLine>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SpecVersionDiff {
+    pub from_version: u32,
+    pub to_version: u32,
+    pub documents: Vec<SpecDocumentDiff>,
+    pub total_added_lines: u32,
+    pub total_removed_lines: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SpecCardColumnCounts {
+    pub backlog: u32,
+    pub in_progress: u32,
+    pub to_test: u32,
+    pub human_review: u32,
+    pub done: u32,
+    pub blocked: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SpecLinkedSessionSummary {
+    pub session_id: SessionId,
+    pub title: String,
+    pub status: SessionStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec_version: Option<u32>,
+    pub card_counts: SpecCardColumnCounts,
+    pub total_cards: u32,
+    pub done_cards: u32,
+    pub non_done_cards: u32,
+    #[specta(type = specta_typescript::Number)]
+    pub updated_at_utc_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SpecProgressReport {
+    pub spec_id: SpecId,
+    pub current_version: u32,
+    pub linked_sessions: Vec<SpecLinkedSessionSummary>,
+    pub card_counts: SpecCardColumnCounts,
+    pub total_cards: u32,
+    pub done_cards: u32,
+    pub non_done_cards: u32,
+    pub all_sessions_completed: bool,
+    pub suggest_done: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -731,11 +916,14 @@ pub enum PromptPartOrigin {
     AgentSystem,
     ProjectInstruction,
     ProjectFolders,
+    SkillsAndRules,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct ComposedPromptPart {
     pub origin: PromptPartOrigin,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     pub content: String,
 }
 
@@ -925,6 +1113,101 @@ mod tests {
         let partial_settings: ProjectSettings = serde_json::from_str(r#"{"tidy_up":true}"#)?;
         assert_eq!(partial_settings.tidy_up, Some(true));
         assert_eq!(partial_settings.rag_strategy, None);
+
+        Ok(())
+    }
+
+    #[test]
+    fn linked_folder_and_preflight_preserve_legacy_json_and_roundtrip()
+    -> Result<(), serde_json::Error> {
+        let legacy_folder: LinkedFolder = serde_json::from_str(
+            r#"{
+                "id": "fld_01LEGACY0000000000000000",
+                "path": "/tmp/repo",
+                "label": "Repo",
+                "is_primary_output": true,
+                "access": "ReadWrite",
+                "is_writable_on_disk": true,
+                "git_branch": "main",
+                "description": "Primary"
+            }"#,
+        )?;
+        assert_eq!(legacy_folder.default_target_branch, None);
+        assert_eq!(legacy_folder.link_status, None);
+
+        let full_folder = LinkedFolder {
+            default_target_branch: Some("main".to_owned()),
+            check_command: Some("cargo test".to_owned()),
+            hooks_enabled: Some(true),
+            allow_submodule_commits: Some(false),
+            ignored_files_to_copy: Some(vec![".env.example".to_owned()]),
+            is_git_repo: Some(true),
+            link_status: Some(FolderLinkStatus::Ready),
+            ..legacy_folder
+        };
+        let encoded = serde_json::to_string(&full_folder)?;
+        assert_eq!(serde_json::from_str::<LinkedFolder>(&encoded)?, full_folder);
+
+        let legacy_input: LinkedFolderInput = serde_json::from_str(
+            r#"{
+                "id": null,
+                "path": "/tmp/repo",
+                "label": "Repo",
+                "is_primary_output": true,
+                "access": "ReadWrite",
+                "description": ""
+            }"#,
+        )?;
+        assert_eq!(legacy_input.confirm_git_init, None);
+
+        let full_input = LinkedFolderInput {
+            default_target_branch: Some("develop".to_owned()),
+            check_command: Some("npm test".to_owned()),
+            hooks_enabled: Some(false),
+            allow_submodule_commits: Some(true),
+            ignored_files_to_copy: Some(vec!["config.local.json".to_owned()]),
+            is_git_repo: Some(false),
+            link_status: Some(FolderLinkStatus::NonGit),
+            confirm_git_init: Some(true),
+            ..legacy_input
+        };
+        let input_json = serde_json::to_string(&full_input)?;
+        assert_eq!(
+            serde_json::from_str::<LinkedFolderInput>(&input_json)?,
+            full_input
+        );
+
+        let report = FolderPreflightReport {
+            folder_id: Some("fld_01TEST".to_owned()),
+            path: "/tmp/repo".to_owned(),
+            is_git_repo: true,
+            overall_status: FolderPreflightStatus::Warn,
+            checks: vec![FolderPreflightCheck {
+                id: "clean_tree".to_owned(),
+                category: FolderPreflightCategory::State,
+                status: FolderPreflightStatus::Warn,
+                summary: "Uncommitted changes present".to_owned(),
+                remediation: Some("Commit or stash changes".to_owned()),
+            }],
+        };
+        let report_json = serde_json::to_string(&report)?;
+        assert_eq!(
+            serde_json::from_str::<FolderPreflightReport>(&report_json)?,
+            report
+        );
+
+        let preview = GitInitPreview {
+            path: "/tmp/new-folder".to_owned(),
+            file_count: 12,
+            sample_files: vec!["README.md".to_owned()],
+            ignored_count: 2,
+            proposed_branch: "main".to_owned(),
+        };
+        let preview_json = serde_json::to_string(&preview)?;
+        assert_eq!(
+            serde_json::from_str::<GitInitPreview>(&preview_json)?,
+            preview
+        );
 
         Ok(())
     }

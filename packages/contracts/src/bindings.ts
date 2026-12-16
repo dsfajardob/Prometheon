@@ -560,6 +560,7 @@ export type CommitAuthorMode = "KeepAgentName" | "UseGitConfig";
 
 export type ComposedPromptPart = {
 	origin: PromptPartOrigin,
+	source?: string | null,
 	content: string,
 };
 
@@ -588,8 +589,20 @@ export type ConversationMode =
 /**  Start a new conversation that begins with the history of this one. */
 { mode: "fork"; conversation_id: string };
 
+export type CopySessionDocsRequest = {
+	folder_id: string,
+	relative_paths?: string[] | null,
+	target_subdir?: string | null,
+};
+
+export type CopySessionDocsResponse = {
+	folder_id: string,
+	written_paths: string[],
+};
+
 export type CopySpecToProjectRequest = {
 	version?: number | null,
+	folder_id?: string | null,
 };
 
 export type CopySpecToProjectResponse = {
@@ -625,6 +638,7 @@ export type CreateProjectSpecRequest = {
 	title: string,
 	markdown_body: string,
 	author_label?: string | null,
+	documents?: SpecDocument[] | null,
 };
 
 export type CreateSessionCardRequest = {
@@ -634,6 +648,8 @@ export type CreateSessionCardRequest = {
 	acceptance_criteria?: string | null,
 	column: BoardColumn,
 	group_name?: string | null,
+	folder_id?: string | null,
+	group_id?: string | null,
 	tags: string[],
 	depends_on_codes: string[],
 	assigned_agent_name?: string | null,
@@ -653,6 +669,11 @@ export type CreateSessionRequest = {
 	delivery_policy?: DeliveryPolicy | null,
 	commit_author_mode?: CommitAuthorMode | null,
 	disabled_node_ids?: NodeId[] | null,
+	spec_id?: SpecId | null,
+	spec_version?: number | null,
+	skip_spec_turn?: boolean | null,
+	skip_optional_steps?: boolean | null,
+	folder_bindings?: SessionFolderBinding[] | null,
 };
 
 export type CreateSessionTurnInput = {
@@ -1209,6 +1230,28 @@ export type FlowValue = ({ Text: string }) & { Asset?: never; Json?: never; Work
 
 export type FolderAccessMode = "ReadWrite" | "ReadOnly";
 
+export type FolderLinkStatus = "Ready" | "NotFound" | "NotWritable" | "NonGit";
+
+export type FolderPreflightCategory = "Layout" | "State" | "Rules" | "Names" | "Place";
+
+export type FolderPreflightCheck = {
+	id: string,
+	category: FolderPreflightCategory,
+	status: FolderPreflightStatus,
+	summary: string,
+	remediation?: string | null,
+};
+
+export type FolderPreflightReport = {
+	folder_id?: string | null,
+	path: string,
+	is_git_repo: boolean,
+	overall_status: FolderPreflightStatus,
+	checks: FolderPreflightCheck[],
+};
+
+export type FolderPreflightStatus = "Pass" | "Warn" | "Fail";
+
 export type FsDirectoryEntry = {
 	name: string,
 	path: string,
@@ -1258,6 +1301,14 @@ export type GitEvidence = {
 export type GitIdentity = {
 	name: string,
 	email: string,
+};
+
+export type GitInitPreview = {
+	path: string,
+	file_count: number,
+	sample_files: string[],
+	ignored_count: number,
+	proposed_branch: string,
 };
 
 export type GitSnapshot = {
@@ -1517,6 +1568,14 @@ export type ImportFlowResponse = {
 	quarantine: ImportQuarantineReport,
 };
 
+export type ImportProjectSpecRequest = {
+	title: string,
+	status?: ProjectSpecStatus | null,
+	markdown_body?: string | null,
+	documents?: SpecDocument[] | null,
+	author_label?: string | null,
+};
+
 export type ImportQuarantineReport = {
 	unreviewed_code_node_ids: NodeId[],
 	requested_brain_write_node_ids: NodeId[],
@@ -1663,6 +1722,13 @@ export type LinkedFolder = {
 	is_writable_on_disk: boolean,
 	git_branch?: string | null,
 	description: string,
+	default_target_branch?: string | null,
+	check_command?: string | null,
+	hooks_enabled?: boolean | null,
+	allow_submodule_commits?: boolean | null,
+	ignored_files_to_copy?: string[] | null,
+	is_git_repo?: boolean | null,
+	link_status?: FolderLinkStatus | null,
 };
 
 export type LinkedFolderInput = {
@@ -1672,6 +1738,14 @@ export type LinkedFolderInput = {
 	is_primary_output: boolean,
 	access: FolderAccessMode,
 	description: string,
+	default_target_branch?: string | null,
+	check_command?: string | null,
+	hooks_enabled?: boolean | null,
+	allow_submodule_commits?: boolean | null,
+	ignored_files_to_copy?: string[] | null,
+	is_git_repo?: boolean | null,
+	link_status?: FolderLinkStatus | null,
+	confirm_git_init?: boolean | null,
 };
 
 export type LocalMcpServerConfig = {
@@ -1748,6 +1822,7 @@ export type NodeExecutionSnapshot = {
 	outputs: { [key in PortId]: FlowValue },
 	log_asset?: AssetHandle | null,
 	error?: string | null,
+	composed_prompt?: ComposedSystemPrompt | null,
 };
 
 export type NodeId = string;
@@ -2031,6 +2106,7 @@ export type ProjectSpecVersion = {
 	markdown_body: string,
 	author_label: string,
 	created_at_utc_ms: number,
+	documents?: SpecDocument[] | null,
 };
 
 export type PrometheonPluginManifest = {
@@ -2050,7 +2126,7 @@ export type PrometheonPluginManifest = {
 	inspector_trace?: PluginInspectorTraceDef | null,
 };
 
-export type PromptPartOrigin = "AgentSystem" | "ProjectInstruction" | "ProjectFolders";
+export type PromptPartOrigin = "AgentSystem" | "ProjectInstruction" | "ProjectFolders" | "SkillsAndRules";
 
 export type QuestionId = string;
 
@@ -2147,6 +2223,25 @@ export type ResolvedAgentSettings = {
 	runnable: boolean,
 	not_runnable_reason?: string | null,
 	provenance: { [key in string]: FieldProvenance },
+};
+
+export type ReviseSessionSpecRequest = {
+	spec_id?: SpecId | null,
+	spec_version?: number | null,
+	markdown_body?: string | null,
+	documents?: SpecDocument[] | null,
+	target_turn_id?: TurnId | null,
+	reset_cards?: boolean | null,
+	note?: string | null,
+};
+
+export type ReviseSessionSpecResponse = {
+	session: Session,
+	spec_version?: number | null,
+	reset_turn_id?: TurnId | null,
+	reopened_turn_ids: TurnId[],
+	preserved_card_ids: CardId[],
+	replaced_card_ids: CardId[],
 };
 
 /**  A single branch rule evaluated by a `Router` node. */
@@ -2266,6 +2361,11 @@ export type Session = {
 	commit_author_mode: CommitAuthorMode,
 	active_turn_id?: TurnId | null,
 	linked_run_id?: RunId | null,
+	spec_id?: SpecId | null,
+	spec_version?: number | null,
+	skip_spec_turn?: boolean | null,
+	skip_optional_steps?: boolean | null,
+	folder_bindings?: SessionFolderBinding[] | null,
 	turns: SessionTurn[],
 	cards: SessionCard[],
 	timeline: SessionTimelineSpan[],
@@ -2304,6 +2404,8 @@ export type SessionCard = {
 	acceptance_criteria?: string | null,
 	column: BoardColumn,
 	group_name?: string | null,
+	folder_id?: string | null,
+	group_id?: string | null,
 	tags: string[],
 	depends_on_codes: string[],
 	assigned_agent_name?: string | null,
@@ -2412,6 +2514,12 @@ cost_usd?: number | null } |
  */
 { type: "agent_override_changed"; agent_id: AgentId; changes: AgentOverride; by: Actor };
 
+export type SessionFolderBinding = {
+	folder_id: string,
+	target_branch?: string | null,
+	session_branch?: string | null,
+};
+
 export type SessionId = string;
 
 export type SessionStatus = "Running" | "NeedsYou" | "Paused" | "Completed" | "Failed";
@@ -2505,10 +2613,74 @@ export type SlotReadiness = {
 	issues: FieldValidationError[],
 };
 
+export type SpecCardColumnCounts = {
+	backlog: number,
+	in_progress: number,
+	to_test: number,
+	human_review: number,
+	done: number,
+	blocked: number,
+};
+
+export type SpecDiffLine = {
+	kind: SpecDiffLineKind,
+	text: string,
+	old_line?: number | null,
+	new_line?: number | null,
+};
+
+export type SpecDiffLineKind = "context" | "added" | "removed";
+
+export type SpecDocument = {
+	path: string,
+	content: string,
+};
+
+export type SpecDocumentDiff = {
+	path: string,
+	status: DiffFileStatus,
+	added_lines: number,
+	removed_lines: number,
+	lines: SpecDiffLine[],
+};
+
 export type SpecId = string;
+
+export type SpecLinkedSessionSummary = {
+	session_id: SessionId,
+	title: string,
+	status: SessionStatus,
+	spec_version?: number | null,
+	card_counts: SpecCardColumnCounts,
+	total_cards: number,
+	done_cards: number,
+	non_done_cards: number,
+	updated_at_utc_ms: number,
+};
+
+export type SpecProgressReport = {
+	spec_id: SpecId,
+	current_version: number,
+	linked_sessions: SpecLinkedSessionSummary[],
+	card_counts: SpecCardColumnCounts,
+	total_cards: number,
+	done_cards: number,
+	non_done_cards: number,
+	all_sessions_completed: boolean,
+	suggest_done: boolean,
+};
+
+export type SpecVersionDiff = {
+	from_version: number,
+	to_version: number,
+	documents: SpecDocumentDiff[],
+	total_added_lines: number,
+	total_removed_lines: number,
+};
 
 export type StartRunRequest = {
 	workspace_root?: string | null,
+	project_id?: ProjectId | null,
 };
 
 export type StartRunResponse = {
@@ -2564,6 +2736,8 @@ export type StructuredCardDraft = {
 	depends_on_codes?: string[],
 	assigned_agent_name?: string | null,
 	group_name?: string | null,
+	folder_id?: string | null,
+	group_id?: string | null,
 	size?: CardSize,
 };
 
@@ -2591,7 +2765,7 @@ export type TightestPlanHealth = {
 	resets_at_label?: string | null,
 };
 
-export type TimelineSpanKind = "Work" | "QuestionAnswer" | "Retry" | "FallbackModel" | "Stuck" | "CodeNode" | "GateWait";
+export type TimelineSpanKind = "Work" | "QuestionAnswer" | "Retry" | "FallbackModel" | "Stuck" | "CodeNode" | "GateWait" | "InstructionUpdated";
 
 export type TokenUsage = {
 	input_tokens: number,
@@ -2729,6 +2903,7 @@ export type UpdateProjectSpecRequest = {
 	status?: ProjectSpecStatus | null,
 	markdown_body?: string | null,
 	author_label?: string | null,
+	documents?: SpecDocument[] | null,
 };
 
 export type UpdateSessionCardRequest = {
@@ -2737,6 +2912,8 @@ export type UpdateSessionCardRequest = {
 	acceptance_criteria?: string | null,
 	column?: BoardColumn | null,
 	group_name?: string | null,
+	folder_id?: string | null,
+	group_id?: string | null,
 	tags?: string[] | null,
 	depends_on_codes?: string[] | null,
 	assigned_agent_name?: string | null,

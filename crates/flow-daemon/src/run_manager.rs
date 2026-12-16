@@ -280,6 +280,7 @@ fn default_node_snapshot(node_id: &NodeId, iteration: u32) -> NodeExecutionSnaps
         outputs: BTreeMap::new(),
         log_asset: None,
         error: None,
+        composed_prompt: None,
     }
 }
 

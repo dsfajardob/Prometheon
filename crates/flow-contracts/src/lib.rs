@@ -65,13 +65,17 @@ pub use projects_agents::{
     ComposedPromptPart, ComposedSystemPrompt, CopySpecToProjectRequest, CopySpecToProjectResponse,
     CreateAgentProfileRequest, CreateProjectRequest, CreateProjectSpecRequest,
     DEFAULT_CORE_INSTRUCTION, FieldValidationError, FlowRoleSlot, FlowSlotEdge, FlowSlotLoopBack,
-    FlowTemplate, FlowTemplateId, FolderAccessMode, HarnessCommandSpec, InvocationBudgets,
-    LinkedFolder, LinkedFolderInput, OutputContract, OutputKind, PlanQuotaWindow, Project,
-    ProjectFlowBinding, ProjectFlowView, ProjectId, ProjectSettings, ProjectSpecDetail,
-    ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion, PromptPartOrigin, RagStrategyInfo,
-    RunProjectFlowRequest, SlotReadiness, SpecId, ToolPermissions, UpdateAgentProfileRequest,
-    UpdateFlowBindingRequest, UpdateProjectRequest, UpdateProjectSpecRequest,
-    generate_linked_folder_id, generate_prefixed_ulid, generate_spec_version_id, now_utc_ms,
+    FlowTemplate, FlowTemplateId, FolderAccessMode, FolderLinkStatus, FolderPreflightCategory,
+    FolderPreflightCheck, FolderPreflightReport, FolderPreflightStatus, GitInitPreview,
+    HarnessCommandSpec, ImportProjectSpecRequest, InvocationBudgets, LinkedFolder,
+    LinkedFolderInput, OutputContract, OutputKind, PlanQuotaWindow, Project, ProjectFlowBinding,
+    ProjectFlowView, ProjectId, ProjectSettings, ProjectSpecDetail, ProjectSpecStatus,
+    ProjectSpecSummary, ProjectSpecVersion, PromptPartOrigin, RagStrategyInfo,
+    RunProjectFlowRequest, SlotReadiness, SpecCardColumnCounts, SpecDiffLine, SpecDiffLineKind,
+    SpecDocument, SpecDocumentDiff, SpecId, SpecLinkedSessionSummary, SpecProgressReport,
+    SpecVersionDiff, ToolPermissions, UpdateAgentProfileRequest, UpdateFlowBindingRequest,
+    UpdateProjectRequest, UpdateProjectSpecRequest, generate_linked_folder_id,
+    generate_prefixed_ulid, generate_spec_version_id, now_utc_ms,
 };
 pub use session_runtime::{
     Actor, CheckCommandEvidence, CutRunReason, DeliveryId, DeliveryOutcome, EventFilter,
@@ -81,14 +85,16 @@ pub use session_runtime::{
 };
 pub use sessions_turns::{
     AttentionItem, AttentionKind, BoardColumn, BrowseDirectoryResponse, CardId, CardSize,
-    CheckDirectoryRequest, CheckDirectoryResponse, CommitAuthorMode, CreateDirectoryRequest,
-    CreateSessionCardRequest, CreateSessionRequest, CreateSessionTurnInput, DeliveryPolicy,
-    FsDirectoryEntry, FsShortcut, Session, SessionAssetRecord, SessionCard, SessionId,
-    SessionStatus, SessionTemplateConfigFile, SessionTemplateDocument, SessionTemplateTurnDef,
-    SessionTimelineSpan, SessionTurn, StructuredCardDraft, SyncTurnCardsRequest, TimelineSpanKind,
-    TurnActivityItem, TurnAgentExecution, TurnConversationItem, TurnId, TurnOutputRecord,
-    TurnOutputRequirement, TurnOutputSpec, TurnStatus, UpdateSessionCardRequest,
-    UpdateSessionRequest, UpdateSessionTurnRequest,
+    CheckDirectoryRequest, CheckDirectoryResponse, CommitAuthorMode, CopySessionDocsRequest,
+    CopySessionDocsResponse, CreateDirectoryRequest, CreateSessionCardRequest,
+    CreateSessionRequest, CreateSessionTurnInput, DeliveryPolicy, FsDirectoryEntry, FsShortcut,
+    ReviseSessionSpecRequest, ReviseSessionSpecResponse, Session, SessionAssetRecord, SessionCard,
+    SessionFolderBinding, SessionId, SessionStatus, SessionTemplateConfigFile,
+    SessionTemplateDocument, SessionTemplateTurnDef, SessionTimelineSpan, SessionTurn,
+    StructuredCardDraft, SyncTurnCardsRequest, TimelineSpanKind, TurnActivityItem,
+    TurnAgentExecution, TurnConversationItem, TurnId, TurnOutputRecord, TurnOutputRequirement,
+    TurnOutputSpec, TurnStatus, UpdateSessionCardRequest, UpdateSessionRequest,
+    UpdateSessionTurnRequest,
 };
 pub use settings::AppSettings;
 pub use tools::{
@@ -100,7 +106,7 @@ pub use traits::{
     HarnessOutcome, HarnessRegistry, HarnessRequest, KeepAwakeGuard, NodeExecutionFailure,
     NodeExecutionRequest, NodeExecutionResult, NodeExecutor, NodeExecutorRegistry, OutputCheck,
     PlatformServices, ProcessTree, RunEventSink, SessionCommandRunner, WorktreeDriver,
-    WorktreeMergeOutcome,
+    WorktreeMergeOutcome, WorktreeOptions,
 };
 pub use trials::{StartTrialRunRequest, TrialRunSummary, TrialRunView};
 pub use versions::{
@@ -1092,6 +1098,8 @@ pub struct NodeExecutionSnapshot {
     pub outputs: BTreeMap<PortId, FlowValue>,
     pub log_asset: Option<AssetHandle>,
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub composed_prompt: Option<ComposedSystemPrompt>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1110,6 +1118,8 @@ pub struct RunSummary {
 pub struct StartRunRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_root: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<ProjectId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
