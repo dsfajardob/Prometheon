@@ -23,7 +23,9 @@ use flow_contracts::{
 use flow_engine::{
     CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, LibraryInjectionItem,
     ValidationContext, assemble_library_injection, bind_flow_config, bind_flow_graph,
-    compose_system_prompt, executors::is_visual_only_kind, library_scan::scan_library_tree,
+    compose_system_prompt,
+    executors::{NodeKindKey, is_visual_only_kind},
+    library_scan::scan_library_tree,
     resolve_agent, trial_flow, validate_authored_flow, validate_flow, validate_flow_diagnostics,
 };
 use flow_git_cas::{list_leases_for_run, worktree::probe_git_workspace};
@@ -36,6 +38,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     agent_configs::build_harness_overviews,
+    code_executor::CodeExecutor,
     db::{DaemonDb, WorkspaceDb, now_unix_ms},
     error::{DaemonError, Spec002ApiError},
     event_store::WorkspaceEventStore,
@@ -1340,7 +1343,7 @@ impl RunManager {
             cancel.clone(),
         ));
 
-        let coordinator = FlowCoordinator::new(
+        let coordinator = FlowCoordinator::with_custom_executors(
             CoordinatorConfig {
                 max_concurrency: if is_git_workspace {
                     self.max_concurrency
@@ -1348,14 +1351,26 @@ impl RunManager {
                     1
                 },
                 workspace_is_git: is_git_workspace,
-                workspace_git_head,
+                workspace_git_head: workspace_git_head.clone(),
                 node_output_subdirs,
             },
             CoordinatorServices {
                 worktree_driver: Arc::clone(&worktree_driver),
-                asset_store: asset_store as Arc<dyn AssetStore>,
+                asset_store: Arc::clone(&asset_store) as Arc<dyn AssetStore>,
                 harness_adapter: Arc::clone(&self.harness_adapter),
                 event_sink: Arc::clone(&sink) as Arc<dyn RunEventSink>,
+            },
+            |registry, lease_tracker| {
+                registry.register(
+                    NodeKindKey::Code,
+                    Arc::new(CodeExecutor::new(
+                        lease_tracker,
+                        Arc::clone(&asset_store) as Arc<dyn AssetStore>,
+                        Arc::clone(&sink) as Arc<dyn RunEventSink>,
+                        is_git_workspace,
+                        workspace_git_head,
+                    )),
+                );
             },
         );
 

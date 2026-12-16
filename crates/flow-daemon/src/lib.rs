@@ -10,6 +10,7 @@
 pub mod agent_cards_routes;
 pub mod agent_configs;
 pub mod avatar;
+pub mod code_executor;
 pub mod custom_agents_routes;
 pub mod db;
 pub mod definition_history;
@@ -45,6 +46,7 @@ use flow_harnesses::{HeadlessHarnessAdapter, HostCliProviderDetector};
 use tokio::{net::TcpListener, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
+pub use code_executor::CodeExecutor;
 pub use db::{DaemonDb, PersistingAssetStore, WorkspaceDb};
 pub use error::{DaemonError, Spec002ApiError};
 pub use event_store::WorkspaceEventStore;

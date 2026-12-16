@@ -1,0 +1,739 @@
+use std::{
+    collections::BTreeMap,
+    ffi::OsStr,
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::Arc,
+    time::Duration,
+};
+
+use async_trait::async_trait;
+use flow_contracts::traits::NodeExecutionFailure;
+use flow_contracts::{
+    AssetHandle, AssetKind, AssetStore, CodeLanguage, CodeNodeStdinPayload, ContractError,
+    ContractResult, FlowValue, GitSnapshot, LogStream, NodeExecutionRequest, NodeExecutionResult,
+    NodeExecutor, NodeId, NodeKind, OutputKind, PortId, QuotaStatus, RunEvent, RunEventSink, RunId,
+    TokenUsage, WorktreeDriver, WorktreeMergeOutcome, now_utc_ms, ports,
+};
+use flow_engine::{
+    code_output::parse_code_output, custom_program::is_valid_env_var_name,
+    executors::LeaseTrackingWorktreeDriver,
+};
+use flow_harnesses::{
+    DEFAULT_GRACE_PERIOD_MS, ProcessTreeGuard, configure_process_group, terminate_process_tree,
+};
+use tokio::{io::AsyncReadExt, io::AsyncWriteExt, process::Command, task::JoinHandle};
+
+const MAX_STREAM: usize = 1024 * 1024;
+const DRAIN_TIMEOUT: Duration = Duration::from_millis(250);
+const RUNTIME_ENV: [&str; 5] = ["PATH", "HOME", "TMPDIR", "USERPROFILE", "SYSTEMROOT"];
+const GIT_ENV: [&str; 6] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+];
+
+/// [`NodeExecutor`] for deterministic `NodeKind::Code` nodes (`Python` via `uv`, `Shell` via host shell).
+pub struct CodeExecutor {
+    worktree_driver: Arc<LeaseTrackingWorktreeDriver>,
+    asset_store: Arc<dyn AssetStore>,
+    event_sink: Arc<dyn RunEventSink>,
+    workspace_is_git: bool,
+    workspace_git_head: Option<String>,
+    uv_bin: PathBuf,
+    grace_period_ms: u64,
+}
+
+impl CodeExecutor {
+    #[must_use]
+    pub fn new(
+        worktree_driver: Arc<LeaseTrackingWorktreeDriver>,
+        asset_store: Arc<dyn AssetStore>,
+        event_sink: Arc<dyn RunEventSink>,
+        workspace_is_git: bool,
+        workspace_git_head: Option<String>,
+    ) -> Self {
+        let uv_bin = std::env::var_os("FLOW_UV_BIN")
+            .filter(|v| !v.is_empty())
+            .or_else(|| std::env::var_os("PROMETHEON_UV_BIN").filter(|v| !v.is_empty()))
+            .map_or_else(|| PathBuf::from("uv"), PathBuf::from);
+        Self {
+            worktree_driver,
+            asset_store,
+            event_sink,
+            workspace_is_git,
+            workspace_git_head,
+            uv_bin,
+            grace_period_ms: DEFAULT_GRACE_PERIOD_MS,
+        }
+    }
+
+    #[must_use]
+    pub fn with_uv_bin(mut self, uv_bin: impl Into<PathBuf>) -> Self {
+        self.uv_bin = uv_bin.into();
+        self
+    }
+
+    #[must_use]
+    pub const fn with_grace_period_ms(mut self, grace_period_ms: u64) -> Self {
+        self.grace_period_ms = grace_period_ms;
+        self
+    }
+
+    async fn fail(
+        &self,
+        req: &NodeExecutionRequest,
+        wt: Option<PathBuf>,
+        log_asset: Option<AssetHandle>,
+        rollback: bool,
+        msg: String,
+    ) -> NodeExecutionResult {
+        let rolled_back_to_ref = match (rollback, wt.as_deref(), req.prev_clean_snapshot.as_ref()) {
+            (true, Some(p), Some(prev)) => self
+                .worktree_driver
+                .rollback(p, &prev.hidden_ref)
+                .await
+                .ok()
+                .map(|()| prev.hidden_ref.clone()),
+            _ => None,
+        };
+        NodeExecutionResult {
+            log_asset,
+            worktree_path: wt,
+            rolled_back_to_ref,
+            failure: Some(NodeExecutionFailure::Execution(msg)),
+            ..NodeExecutionResult::default()
+        }
+    }
+}
+
+#[async_trait]
+impl NodeExecutor for CodeExecutor {
+    async fn execute(&self, req: NodeExecutionRequest) -> ContractResult<NodeExecutionResult> {
+        let NodeKind::Code {
+            language,
+            ref script,
+            output_kind,
+            writes_code,
+            timeout_secs,
+            ref env_names,
+            reviewed,
+        } = req.node.kind
+        else {
+            return Err(ContractError::InvalidInput(format!(
+                "non-Code node '{}'",
+                req.node.id
+            )));
+        };
+        if !reviewed {
+            return Err(ContractError::InvalidInput(format!(
+                "code node '{}' is unreviewed (reviewed = false)",
+                req.node.id
+            )));
+        }
+        if timeout_secs == 0 {
+            return Err(ContractError::InvalidInput(
+                "timeout_secs must be > 0".into(),
+            ));
+        }
+        if let Some(bad) = env_names.iter().find(|n| !is_valid_env_var_name(n)) {
+            return Err(ContractError::InvalidInput(format!(
+                "invalid env var '{bad}'"
+            )));
+        }
+        if req.cancel.is_cancelled() {
+            return Err(ContractError::Cancelled);
+        }
+
+        let nid = &req.node.id;
+        let scratch = req
+            .workspace
+            .run_scratch_dir(&req.run_id, nid)
+            .ok_or_else(|| ContractError::InvalidInput("invalid run_id or node_id".into()))?;
+        tokio::fs::create_dir_all(&scratch).await?;
+
+        let (workdir, wt_path, base_snap) = self.acquire_workdir(&req).await?;
+        if let (true, Some((_, rest))) = (self.workspace_is_git, req.workspace_inputs.split_first())
+        {
+            for (other, snap) in rest {
+                if self.worktree_driver.merge_snapshot(&workdir, snap).await?
+                    == WorktreeMergeOutcome::Conflict
+                {
+                    return Ok(self
+                        .fail(
+                            &req,
+                            wt_path,
+                            None,
+                            false,
+                            format!("merge conflict from '{other}'"),
+                        )
+                        .await);
+                }
+            }
+        }
+
+        let ng_snap = (!self.workspace_is_git && !writes_code)
+            .then(|| scratch.join(format!("snap_{}", req.iteration)));
+        if let Some(ref snap) = ng_snap {
+            let (src, dst) = (workdir.clone(), snap.clone());
+            tokio::task::spawn_blocking(move || snapshot_nongit(&src, &dst))
+                .await
+                .map_err(|e| ContractError::Other(e.to_string()))??;
+        }
+
+        let ext = match language {
+            CodeLanguage::Python => "py",
+            CodeLanguage::Shell if cfg!(windows) => "cmd",
+            CodeLanguage::Shell => "sh",
+        };
+        let script_path = scratch.join(format!("code_iter_{}.{ext}", req.iteration));
+        tokio::fs::write(&script_path, script).await?;
+        let prompt = if let Some(FlowValue::Text(t)) =
+            req.inputs.get(&PortId::from(ports::HARNESS_IN_PROMPT))
+        {
+            Some(t.clone())
+        } else {
+            None
+        };
+        let mut stdin = serde_json::to_vec(&CodeNodeStdinPayload {
+            run_id: req.run_id.clone(),
+            node_id: nid.clone(),
+            step_id: req.node.ui_meta.as_ref().and_then(|m| m.turn_id.clone()),
+            iteration: req.iteration,
+            output_kind,
+            workspace_root: workdir.clone(),
+            inputs: req.inputs.clone(),
+            prompt,
+        })
+        .map_err(|e| ContractError::InvalidInput(format!("stdin JSON: {e}")))?;
+        stdin.push(b'\n');
+
+        let child_res = self
+            .spawn_and_wait(
+                &req,
+                build_cmd(&self.uv_bin, language, &script_path, &workdir, env_names),
+                stdin,
+                Duration::from_secs(u64::from(timeout_secs)),
+            )
+            .await;
+        if !writes_code {
+            match (wt_path.as_deref(), ng_snap.as_ref()) {
+                (Some(wt), _) => discard_git(wt).await?,
+                (None, Some(snap)) => {
+                    let (dst, src) = (workdir.clone(), snap.clone());
+                    tokio::task::spawn_blocking(move || restore_nongit(&dst, &src))
+                        .await
+                        .map_err(|e| ContractError::Other(e.to_string()))??;
+                }
+                (None, None) => {}
+            }
+        }
+
+        let (code, timed_out, cancelled, wait_err, stdout, stderr) = child_res?;
+        let log_asset = seal_stderr(
+            self.asset_store.as_ref(),
+            self.event_sink.as_ref(),
+            &req.run_id,
+            nid,
+            &stderr,
+        )
+        .await;
+        if cancelled {
+            return Err(ContractError::Cancelled);
+        }
+
+        let parsed = if let Some(err) = wait_err {
+            Err(err.to_string())
+        } else if timed_out {
+            Err(format!("code node '{nid}' timed out after {timeout_secs}s"))
+        } else if code != Some(0) {
+            Err(format!(
+                "code node '{nid}' exited with status {}",
+                code.unwrap_or(-1)
+            ))
+        } else {
+            parse_code_output(&stdout, output_kind).map_err(|e| format!("invalid stdout: {e}"))
+        };
+        let parsed = match parsed {
+            Ok(p) => p,
+            Err(msg) => return Ok(self.fail(&req, wt_path, log_asset, writes_code, msg).await),
+        };
+
+        let (out_snap, checkpoint_ref) = self
+            .finalize_workspace(
+                &req,
+                wt_path.as_deref(),
+                base_snap,
+                writes_code,
+                output_kind,
+            )
+            .await?;
+        let out_text = if let FlowValue::Text(s) = &parsed.value {
+            s.clone()
+        } else {
+            parsed
+                .brief
+                .unwrap_or_else(|| serde_json::to_string(&parsed.json).unwrap_or_default())
+        };
+        Ok(NodeExecutionResult {
+            outputs: BTreeMap::from([
+                (
+                    PortId::from(ports::HARNESS_OUT_WORKSPACE),
+                    FlowValue::Workspace(out_snap),
+                ),
+                (
+                    PortId::from(ports::HARNESS_OUT_RESULT),
+                    FlowValue::Json(parsed.json),
+                ),
+                (
+                    PortId::from(ports::HARNESS_OUT_TEXT),
+                    FlowValue::Text(out_text),
+                ),
+            ]),
+            token_usage: TokenUsage::default(),
+            quota_status: QuotaStatus::Healthy,
+            log_asset,
+            worktree_path: wt_path,
+            checkpoint_ref,
+            rolled_back_to_ref: None,
+            failure: None,
+        })
+    }
+}
+
+impl CodeExecutor {
+    async fn acquire_workdir(
+        &self,
+        req: &NodeExecutionRequest,
+    ) -> ContractResult<(PathBuf, Option<PathBuf>, GitSnapshot)> {
+        let mut base = GitSnapshot {
+            repo_root: req.workspace.workspace_root.clone(),
+            commit_sha: self.workspace_git_head.clone().unwrap_or_default(),
+            hidden_ref: String::new(),
+            diff_asset: None,
+        };
+        if !self.workspace_is_git {
+            base.commit_sha.clear();
+            return Ok((req.workspace.workspace_root.clone(), None, base));
+        }
+        let mut ws_inputs = req.workspace_inputs.clone();
+        if ws_inputs.is_empty()
+            && let Some(s) = [ports::HARNESS_IN_WORKSPACE, ports::HARNESS_IN_FEEDBACK]
+                .into_iter()
+                .find_map(|p| {
+                    if let Some(FlowValue::Workspace(s)) = req.inputs.get(&PortId::from(p)) {
+                        Some(s.clone())
+                    } else {
+                        None
+                    }
+                })
+        {
+            ws_inputs.push((NodeId::from("workspace"), s));
+        }
+        if let Some((_, s)) = ws_inputs.first() {
+            base = s.clone();
+        }
+        let dest = req
+            .workspace
+            .run_worktree(&req.run_id, &req.node.id)
+            .ok_or_else(|| ContractError::InvalidInput("invalid worktree path".into()))?;
+        let reuse = req.iteration > 1
+            && ws_inputs.len() <= 1
+            && self
+                .worktree_driver
+                .can_reuse_worktree(&req.run_id, &req.node.id, &base.commit_sha)
+                .await;
+        let wt = self
+            .worktree_driver
+            .acquire(&req.run_id, &req.node.id, &base, &dest, reuse)
+            .await?;
+        Ok((wt.clone(), Some(wt), base))
+    }
+
+    async fn spawn_and_wait(
+        &self,
+        req: &NodeExecutionRequest,
+        mut cmd: Command,
+        stdin_bytes: Vec<u8>,
+        timeout: Duration,
+    ) -> ContractResult<(
+        Option<i32>,
+        bool,
+        bool,
+        Option<std::io::Error>,
+        String,
+        Vec<u8>,
+    )> {
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| ContractError::Harness(format!("spawn: {e}")))?;
+        let mut guard = ProcessTreeGuard::attach(&child)
+            .map_err(|e| ContractError::Harness(format!("guard: {e}")))?;
+        let stdin_task = child.stdin.take().map(|mut p| {
+            tokio::spawn(async move {
+                let _ = p.write_all(&stdin_bytes).await;
+                let _ = p.shutdown().await;
+            })
+        });
+        let out_t = child
+            .stdout
+            .take()
+            .map(|r| tokio::spawn(drain_stream(r, None)));
+        let live = (
+            req.run_id.clone(),
+            req.node.id.clone(),
+            Arc::clone(&self.event_sink),
+        );
+        let err_t = child
+            .stderr
+            .take()
+            .map(|r| tokio::spawn(drain_stream(r, Some(live))));
+
+        let (code, timed_out, cancelled, wait_err) = tokio::select! {
+            biased;
+            () = req.cancel.cancelled() => (None, false, true, None),
+            res = tokio::time::timeout(timeout, child.wait()) => match res {
+                Ok(Ok(s)) => (s.code(), false, false, None),
+                Ok(Err(e)) => (None, false, false, Some(e)),
+                Err(_) => (None, true, false, None),
+            },
+        };
+        if let Some(t) = stdin_task {
+            t.abort();
+            let _ = t.await;
+        }
+        if timed_out || cancelled || wait_err.is_some() {
+            terminate_process_tree(&mut child, &mut guard, self.grace_period_ms).await;
+        }
+        let ((out_b, oc), (err_b, ec)) = tokio::join!(drain_reader(out_t), drain_reader(err_t));
+        if !timed_out && !cancelled && wait_err.is_none() {
+            if oc || ec {
+                terminate_process_tree(&mut child, &mut guard, self.grace_period_ms).await;
+            } else {
+                guard.disarm();
+            }
+        }
+        Ok((
+            code,
+            timed_out,
+            cancelled,
+            wait_err,
+            String::from_utf8_lossy(&out_b).into_owned(),
+            err_b,
+        ))
+    }
+
+    async fn finalize_workspace(
+        &self,
+        req: &NodeExecutionRequest,
+        wt: Option<&Path>,
+        mut base: GitSnapshot,
+        writes_code: bool,
+        output_kind: OutputKind,
+    ) -> ContractResult<(GitSnapshot, Option<String>)> {
+        let Some(wt) = wt else {
+            return Ok((base, None));
+        };
+        let hidden_ref = format!(
+            "refs/flows/{}/{}/iter_{}",
+            req.run_id, req.node.id, req.iteration
+        );
+        if writes_code && output_kind == OutputKind::Code {
+            let snap = commit_attributed(
+                wt,
+                &req.workspace.workspace_root,
+                &req.node.id,
+                &req.node.label,
+                &hidden_ref,
+                self.asset_store.as_ref(),
+            )
+            .await?;
+            self.worktree_driver
+                .record_head_commit(wt, &snap.commit_sha)
+                .await;
+            return Ok((snap, Some(hidden_ref)));
+        }
+        if writes_code {
+            let mut snap = self.worktree_driver.checkpoint(wt, &hidden_ref).await?;
+            snap.repo_root = req.workspace.workspace_root.clone();
+            return Ok((snap, Some(hidden_ref)));
+        }
+        base.repo_root = req.workspace.workspace_root.clone();
+        if base.commit_sha.trim().is_empty() {
+            base.commit_sha = String::from_utf8_lossy(&git(wt, ["rev-parse", "HEAD"]).await?)
+                .trim()
+                .to_owned();
+        }
+        Ok((base, None))
+    }
+}
+
+fn build_cmd(
+    uv_bin: &Path,
+    lang: CodeLanguage,
+    script_path: &Path,
+    workdir: &Path,
+    env_names: &[String],
+) -> Command {
+    let mut cmd = match lang {
+        CodeLanguage::Python => {
+            let mut c = Command::new(uv_bin);
+            c.args(["run", "--no-project", "--script"]).arg(script_path);
+            c
+        }
+        CodeLanguage::Shell => {
+            #[cfg(unix)]
+            let mut c = Command::new("sh");
+            #[cfg(windows)]
+            let mut c = {
+                let mut w = Command::new("cmd");
+                w.arg("/C");
+                w
+            };
+            c.arg(script_path);
+            c
+        }
+    };
+    cmd.current_dir(workdir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .env_clear();
+    for key in RUNTIME_ENV
+        .iter()
+        .copied()
+        .chain(env_names.iter().map(String::as_str))
+    {
+        if let Ok(val) = std::env::var(key) {
+            cmd.env(key, val);
+        }
+    }
+    configure_process_group(&mut cmd);
+    cmd
+}
+
+async fn drain_stream<R: tokio::io::AsyncRead + Unpin>(
+    mut reader: R,
+    live: Option<(RunId, NodeId, Arc<dyn RunEventSink>)>,
+) -> Vec<u8> {
+    let (mut out, mut buf) = (Vec::new(), [0_u8; 4096]);
+    while let Ok(n) = reader.read(&mut buf).await {
+        let Some(slice) = buf.get(..n).filter(|s| !s.is_empty()) else {
+            break;
+        };
+        if let Some(k) = slice.get(..slice.len().min(MAX_STREAM.saturating_sub(out.len()))) {
+            out.extend_from_slice(k);
+        }
+        if let Some((run_id, node_id, sink)) = &live {
+            sink.emit(RunEvent::NodeLogChunk {
+                run_id: run_id.clone(),
+                node_id: node_id.clone(),
+                stream: LogStream::Stderr,
+                text: String::from_utf8_lossy(slice).into_owned(),
+                timestamp_unix_ms: u64::try_from(now_utc_ms()).unwrap_or(0),
+            })
+            .await;
+        }
+    }
+    out
+}
+
+async fn drain_reader(task: Option<JoinHandle<Vec<u8>>>) -> (Vec<u8>, bool) {
+    let Some(mut task) = task else {
+        return (Vec::new(), false);
+    };
+    if let Ok(res) = tokio::time::timeout(DRAIN_TIMEOUT, &mut task).await {
+        (res.unwrap_or_default(), false)
+    } else {
+        task.abort();
+        let _ = task.await;
+        (Vec::new(), true)
+    }
+}
+
+async fn seal_stderr(
+    assets: &dyn AssetStore,
+    sink: &dyn RunEventSink,
+    run_id: &RunId,
+    node_id: &NodeId,
+    stderr: &[u8],
+) -> Option<AssetHandle> {
+    let handle = assets
+        .put_bytes(
+            stderr,
+            &format!("{}.log", node_id.as_str()),
+            AssetKind::Log,
+            "text/plain",
+            node_id,
+        )
+        .await
+        .ok()?;
+    sink.emit(RunEvent::NodeLogSealed {
+        run_id: run_id.clone(),
+        node_id: node_id.clone(),
+        log_asset: handle.clone(),
+    })
+    .await;
+    Some(handle)
+}
+
+async fn git<I: IntoIterator<Item = S>, S: AsRef<OsStr>>(
+    cwd: &Path,
+    args: I,
+) -> ContractResult<Vec<u8>> {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C")
+        .arg(cwd)
+        .args(args)
+        .stdin(Stdio::null())
+        .env("GIT_TERMINAL_PROMPT", "0");
+    for key in GIT_ENV {
+        cmd.env_remove(key);
+    }
+    let out = cmd
+        .output()
+        .await
+        .map_err(|e| ContractError::Git(format!("spawn git: {e}")))?;
+    if !out.status.success() {
+        return Err(ContractError::Git(format!(
+            "git failed ({:?}): {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
+    Ok(out.stdout)
+}
+
+async fn discard_git(worktree: &Path) -> ContractResult<()> {
+    let top = PathBuf::from(
+        String::from_utf8_lossy(&git(worktree, ["rev-parse", "--show-toplevel"]).await?).trim(),
+    );
+    git(&top, ["reset", "--hard", "HEAD"]).await?;
+    git(&top, ["clean", "-fd", "-e", ".prometheon"]).await?;
+    Ok(())
+}
+
+async fn commit_attributed(
+    worktree: &Path,
+    ws_root: &Path,
+    node_id: &NodeId,
+    label: &str,
+    hidden_ref: &str,
+    assets: &dyn AssetStore,
+) -> ContractResult<GitSnapshot> {
+    let top = PathBuf::from(
+        String::from_utf8_lossy(&git(worktree, ["rev-parse", "--show-toplevel"]).await?).trim(),
+    );
+    let diff_asset = if git(&top, ["status", "--porcelain"])
+        .await?
+        .iter()
+        .all(u8::is_ascii_whitespace)
+    {
+        None
+    } else {
+        git(&top, ["add", "-A"]).await?;
+        let diff = git(&top, ["diff", "--cached", "--stat", "--patch"]).await?;
+        let asset = if diff.iter().all(u8::is_ascii_whitespace) {
+            None
+        } else {
+            Some(
+                assets
+                    .put_bytes(&diff, "diff.patch", AssetKind::Text, "text/x-diff", node_id)
+                    .await?,
+            )
+        };
+        let cleaned: String = label
+            .chars()
+            .filter(|c| !c.is_control() && !matches!(c, '<' | '>'))
+            .collect();
+        let author = match cleaned.trim() {
+            "" => node_id.as_str(),
+            s => s,
+        };
+        let (cfg, msg) = (
+            format!("user.name={author}"),
+            format!("code({author}): apply changes ({})", node_id.as_str()),
+        );
+        git(
+            &top,
+            [
+                "-c",
+                &cfg,
+                "-c",
+                "user.email=prometheon@local",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--no-verify",
+                "-m",
+                &msg,
+            ],
+        )
+        .await?;
+        asset
+    };
+    let commit_sha = String::from_utf8_lossy(&git(&top, ["rev-parse", "HEAD"]).await?)
+        .trim()
+        .to_owned();
+    git(&top, ["update-ref", hidden_ref, &commit_sha]).await?;
+    Ok(GitSnapshot {
+        repo_root: ws_root.to_path_buf(),
+        commit_sha,
+        hidden_ref: hidden_ref.to_owned(),
+        diff_asset,
+    })
+}
+
+fn snapshot_nongit(ws_root: &Path, snap_dir: &Path) -> ContractResult<()> {
+    if snap_dir.exists() {
+        std::fs::remove_dir_all(snap_dir)?;
+    }
+    copy_tree_sync(ws_root, snap_dir, true)
+}
+
+fn restore_nongit(ws_root: &Path, snap_dir: &Path) -> ContractResult<()> {
+    for entry in std::fs::read_dir(ws_root)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name == OsStr::new(".prometheon") || name == OsStr::new(".git") {
+            continue;
+        }
+        if entry.file_type()?.is_dir() {
+            std::fs::remove_dir_all(entry.path())?;
+        } else {
+            std::fs::remove_file(entry.path())?;
+        }
+    }
+    copy_tree_sync(snap_dir, ws_root, false)?;
+    let _ = std::fs::remove_dir_all(snap_dir);
+    Ok(())
+}
+
+fn copy_tree_sync(src: &Path, dst: &Path, skip_meta: bool) -> ContractResult<()> {
+    let mut stack = vec![PathBuf::new()];
+    while let Some(rel) = stack.pop() {
+        std::fs::create_dir_all(dst.join(&rel))?;
+        for entry in std::fs::read_dir(src.join(&rel))? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if skip_meta
+                && rel.as_os_str().is_empty()
+                && (name == OsStr::new(".prometheon") || name == OsStr::new(".git"))
+            {
+                continue;
+            }
+            let rel_child = rel.join(&name);
+            let ft = entry.file_type()?;
+            if ft.is_dir() {
+                stack.push(rel_child);
+            } else if ft.is_file() {
+                std::fs::copy(entry.path(), dst.join(&rel_child))?;
+            }
+        }
+    }
+    Ok(())
+}

@@ -1,0 +1,957 @@
+#![forbid(unsafe_code)]
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::wildcard_enum_match_arm
+)]
+
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::Arc,
+    time::Duration,
+};
+
+use async_trait::async_trait;
+use axum::{
+    body::{Body, to_bytes},
+    http::{Method, Request, StatusCode, header},
+};
+use flow_contracts::{
+    AssetKind, AssetStore, Blake3Hash, CliProviderDetector, CodeLanguage, ContractError, EdgeKind,
+    FlowEdge, FlowGraph, FlowId, FlowNode, HarnessAdapter, HarnessDetection, HarnessOutcome,
+    HarnessRequest, NodeExecutionRequest, NodeExecutor, NodeId, NodeKind, NodePosition,
+    NodeRunStatus, OutputKind, PortId, RawLogChunk, RunEvent, RunEventSink, RunId, RunStatus,
+    StartRunResponse, WorkspacePaths, WorktreeDriver, default_ports_for_kind, ports,
+};
+use flow_daemon::{CodeExecutor, DaemonConfig, RunningDaemon, start_daemon_with_detector};
+use flow_engine::{
+    CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator,
+    executors::{LeaseTrackingWorktreeDriver, NodeKindKey},
+};
+use flow_git_cas::{FsAssetStore, GitWorktreeDriver};
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+use tempfile::TempDir;
+use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
+use tower::ServiceExt;
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+struct EmptyDetector;
+
+#[async_trait]
+impl CliProviderDetector for EmptyDetector {
+    async fn detect(&self) -> Vec<HarnessDetection> {
+        Vec::new()
+    }
+}
+
+struct UnusedHarnessAdapter;
+
+#[async_trait]
+impl HarnessAdapter for UnusedHarnessAdapter {
+    async fn execute(
+        &self,
+        _req: HarnessRequest,
+        _log_tx: tokio::sync::mpsc::Sender<RawLogChunk>,
+        _cancel: CancellationToken,
+    ) -> flow_contracts::ContractResult<HarnessOutcome> {
+        Err(ContractError::Harness(
+            "UnusedHarnessAdapter must never be called for Code nodes".to_owned(),
+        ))
+    }
+}
+
+#[derive(Default)]
+struct RecordingEventSink {
+    events: Mutex<Vec<RunEvent>>,
+}
+
+#[async_trait]
+impl RunEventSink for RecordingEventSink {
+    async fn emit(&self, event: RunEvent) {
+        self.events.lock().await.push(event);
+    }
+}
+
+impl RecordingEventSink {
+    async fn events(&self) -> Vec<RunEvent> {
+        self.events.lock().await.clone()
+    }
+}
+
+fn install_fake_uv_shim(bin_dir: &Path) -> TestResult<PathBuf> {
+    std::fs::create_dir_all(bin_dir)?;
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/fake-uv.mjs");
+    let fixture_str = fixture.to_string_lossy();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let shim = bin_dir.join("uv");
+        let escaped = fixture_str.replace('\'', "'\\''");
+        std::fs::write(
+            &shim,
+            format!("#!/usr/bin/env sh\nexec node '{escaped}' \"$@\"\n"),
+        )?;
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755))?;
+        Ok(shim)
+    }
+    #[cfg(windows)]
+    {
+        let shim = bin_dir.join("uv.cmd");
+        std::fs::write(&shim, format!("@node \"{fixture_str}\" %*\r\n"))?;
+        Ok(shim)
+    }
+}
+
+async fn run_git_checked(cwd: &Path, args: &[&str]) -> TestResult<String> {
+    let mut cmd = tokio::process::Command::new("git");
+    cmd.arg("-C").arg(cwd).args(args).stdin(Stdio::null());
+    cmd.env("GIT_TERMINAL_PROMPT", "0");
+    for key in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_COMMON_DIR",
+    ] {
+        cmd.env_remove(key);
+    }
+    let out = cmd.output().await?;
+    if !out.status.success() {
+        return Err(format!(
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        )
+        .into());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+async fn init_git_repo(repo_dir: &Path) -> TestResult<String> {
+    std::fs::create_dir_all(repo_dir)?;
+    run_git_checked(repo_dir, &["init", "-b", "main"]).await?;
+    std::fs::write(repo_dir.join("tracked.txt"), "initial-content\n")?;
+    run_git_checked(repo_dir, &["add", "-A"]).await?;
+    run_git_checked(
+        repo_dir,
+        &[
+            "-c",
+            "user.name=User",
+            "-c",
+            "user.email=user@local",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-m",
+            "initial commit",
+        ],
+    )
+    .await?;
+    run_git_checked(repo_dir, &["rev-parse", "HEAD"]).await
+}
+
+async fn make_git_driver(
+    db_path: &Path,
+    asset_store: Arc<dyn AssetStore>,
+) -> TestResult<Arc<LeaseTrackingWorktreeDriver>> {
+    let pool = SqlitePoolOptions::new()
+        .max_connections(2)
+        .connect_with(
+            SqliteConnectOptions::new()
+                .filename(db_path)
+                .create_if_missing(true)
+                .journal_mode(SqliteJournalMode::Wal),
+        )
+        .await?;
+    let raw = Arc::new(GitWorktreeDriver::new(pool, asset_store));
+    raw.init_schema().await?;
+    Ok(Arc::new(LeaseTrackingWorktreeDriver::new(raw)))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn make_code_node(
+    id: &str,
+    label: &str,
+    language: CodeLanguage,
+    script: &str,
+    output_kind: OutputKind,
+    writes_code: bool,
+    timeout_secs: u32,
+    env_names: Vec<&str>,
+    reviewed: bool,
+) -> FlowNode {
+    let kind = NodeKind::Code {
+        language,
+        script: script.to_owned(),
+        output_kind,
+        writes_code,
+        timeout_secs,
+        env_names: env_names.into_iter().map(str::to_owned).collect(),
+        reviewed,
+    };
+    let (inputs, outputs) = default_ports_for_kind(&kind);
+    FlowNode {
+        id: NodeId::from(id),
+        label: label.to_owned(),
+        kind,
+        position: NodePosition { x: 0.0, y: 0.0 },
+        inputs,
+        outputs,
+        ui_meta: None,
+    }
+}
+
+fn make_start_node(id: &str) -> FlowNode {
+    let kind = NodeKind::Start {};
+    let (inputs, outputs) = default_ports_for_kind(&kind);
+    FlowNode {
+        id: NodeId::from(id),
+        label: "Start".to_owned(),
+        kind,
+        position: NodePosition { x: 0.0, y: 0.0 },
+        inputs,
+        outputs,
+        ui_meta: None,
+    }
+}
+
+fn make_edge(id: &str, src: &str, src_port: &str, dst: &str, dst_port: &str) -> FlowEdge {
+    FlowEdge {
+        id: id.to_owned(),
+        source_node: NodeId::from(src),
+        source_port: PortId::from(src_port),
+        target_node: NodeId::from(dst),
+        target_port: PortId::from(dst_port),
+        kind: EdgeKind::Forward,
+        when: None,
+        interaction: None,
+        is_default: None,
+        fan_out: None,
+        handoff_mode: None,
+    }
+}
+
+async fn send_json<T: DeserializeOwned>(
+    daemon: &RunningDaemon,
+    method: Method,
+    uri: &str,
+    body: Option<Value>,
+) -> TestResult<(StatusCode, T)> {
+    let builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::HOST, daemon.addr().to_string())
+        .header(header::ORIGIN, daemon.origin());
+    let req = match body {
+        Some(v) => builder
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(serde_json::to_vec(&v)?))?,
+        None => builder.body(Body::empty())?,
+    };
+    let resp = daemon.router().oneshot(req).await?;
+    let status = resp.status();
+    let bytes = to_bytes(resp.into_body(), 4 * 1024 * 1024).await?.to_vec();
+    let parsed: T = serde_json::from_slice(&bytes)?;
+    Ok((status, parsed))
+}
+
+#[tokio::test]
+async fn python_and_shell_execution_with_env_isolation_and_daemon_run() -> TestResult {
+    if std::env::var_os("PROMETHEON_CODE_EXEC_CHILD").is_none() {
+        let shim_tmp = TempDir::new()?;
+        let uv_shim = install_fake_uv_shim(shim_tmp.path())?;
+        let out = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "python_and_shell_execution_with_env_isolation_and_daemon_run",
+                "--nocapture",
+            ])
+            .env("PROMETHEON_CODE_EXEC_CHILD", "1")
+            .env("FLOW_UV_BIN", &uv_shim)
+            .env("PROMETHEON_CODE_ALLOWED", "allowed-value")
+            .env("PROMETHEON_CODE_UNLISTED_VAR", "must-not-inherit")
+            .output()?;
+        if !out.status.success() {
+            return Err(format!(
+                "child failed:\n{}\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            )
+            .into());
+        }
+        return Ok(());
+    }
+
+    let tmp = TempDir::new()?;
+    let data_dir = tmp.path().join("data");
+    let ws_root = tmp.path().join("workspace");
+    let head_sha = init_git_repo(&ws_root).await?;
+
+    let daemon = start_daemon_with_detector(
+        DaemonConfig {
+            data_dir,
+            port: 0,
+            max_concurrency: 2,
+            ..DaemonConfig::default()
+        },
+        Arc::new(EmptyDetector),
+    )
+    .await?;
+
+    let py_node = make_code_node(
+        "py_check",
+        "Python Analyzer",
+        CodeLanguage::Python,
+        "# fake-uv: check-env=PROMETHEON_CODE_ALLOWED,PROMETHEON_CODE_UNLISTED_VAR\n# fake-uv: stderr-chunk=py-stderr-line\n",
+        OutputKind::Data,
+        false,
+        30,
+        vec!["PROMETHEON_CODE_ALLOWED"],
+        true,
+    );
+
+    #[cfg(unix)]
+    let sh_script = r#"
+cat >/dev/null
+printf 'shell-stderr-line\n' >&2
+if [ -n "${PROMETHEON_CODE_UNLISTED_VAR:-}" ]; then
+  echo '{"verdict":"fail","brief":"leaked"}'
+  exit 1
+fi
+printf '{"verdict":"pass","allowed":"%s","brief":"shell ok"}\n' "${PROMETHEON_CODE_ALLOWED:-}"
+"#;
+    #[cfg(windows)]
+    let sh_script = "@echo off\r\n>&2 echo shell-stderr-line\r\nif defined PROMETHEON_CODE_UNLISTED_VAR (exit /b 1)\r\necho {\"verdict\":\"pass\",\"allowed\":\"%PROMETHEON_CODE_ALLOWED%\",\"brief\":\"shell ok\"}\r\n";
+
+    let sh_node = make_code_node(
+        "sh_check",
+        "Shell Verifier",
+        CodeLanguage::Shell,
+        sh_script,
+        OutputKind::Verdict,
+        false,
+        30,
+        vec!["PROMETHEON_CODE_ALLOWED"],
+        true,
+    );
+
+    let flow = FlowGraph {
+        id: FlowId::from("code-env-flow"),
+        name: "Code Env Flow".to_owned(),
+        description: String::new(),
+        nodes: vec![make_start_node("start"), py_node, sh_node],
+        edges: vec![
+            make_edge(
+                "e1",
+                "start",
+                ports::START_OUT,
+                "py_check",
+                ports::HARNESS_IN_PROMPT,
+            ),
+            make_edge(
+                "e2",
+                "py_check",
+                ports::HARNESS_OUT_RESULT,
+                "sh_check",
+                ports::HARNESS_IN_FEEDBACK,
+            ),
+        ],
+        ui_meta: None,
+    };
+
+    let (create_st, created_flow): (StatusCode, Value) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/flows",
+        Some(serde_json::to_value(&flow)?),
+    )
+    .await?;
+    assert_eq!(
+        create_st,
+        StatusCode::CREATED,
+        "create_flow: {created_flow}"
+    );
+
+    let (st, started): (StatusCode, StartRunResponse) = send_json(
+        &daemon,
+        Method::POST,
+        &format!("/api/flows/{}/runs", flow.id),
+        Some(json!({
+            "workspace_root": ws_root,
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::ACCEPTED);
+
+    let mut run_view: Option<Value> = None;
+    let mut last_body: Option<Value> = None;
+    for _ in 0..200 {
+        let (gst, body): (StatusCode, Value) = send_json(
+            &daemon,
+            Method::GET,
+            &format!("/api/runs/{}", started.run_id),
+            None,
+        )
+        .await?;
+        assert_eq!(gst, StatusCode::OK);
+        let status = body.pointer("/summary/status").and_then(Value::as_str);
+        if matches!(status, Some("Succeeded" | "Failed" | "Cancelled")) {
+            run_view = Some(body);
+            break;
+        }
+        last_body = Some(body);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let view = run_view.ok_or_else(|| format!("daemon run timed out: {last_body:?}"))?;
+    assert_eq!(
+        view.pointer("/summary/status").and_then(Value::as_str),
+        Some("Succeeded")
+    );
+    assert_eq!(
+        view.pointer("/summary/total_tokens/input_tokens")
+            .and_then(Value::as_u64),
+        Some(0)
+    );
+    assert_eq!(
+        view.pointer("/summary/total_tokens/output_tokens")
+            .and_then(Value::as_u64),
+        Some(0)
+    );
+
+    let nodes = view
+        .get("nodes")
+        .and_then(Value::as_array)
+        .ok_or("missing nodes")?;
+    let py_snap = nodes
+        .iter()
+        .find(|n| n.get("node_id").and_then(Value::as_str) == Some("py_check"))
+        .ok_or("missing py_check node")?;
+    assert_eq!(
+        py_snap
+            .pointer("/outputs/result/Json/output/env_present/PROMETHEON_CODE_ALLOWED")
+            .and_then(Value::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        py_snap
+            .pointer("/outputs/result/Json/output/env_present/PROMETHEON_CODE_UNLISTED_VAR")
+            .and_then(Value::as_bool),
+        Some(false)
+    );
+    assert_eq!(
+        py_snap
+            .pointer("/outputs/result/Json/output/echo_stdin/node_id")
+            .and_then(Value::as_str),
+        Some("py_check")
+    );
+    let py_log_hash = py_snap
+        .pointer("/log_asset/hash")
+        .and_then(Value::as_str)
+        .ok_or("py_check missing sealed stderr log_asset")?;
+    let log_path = FsAssetStore::new(&WorkspacePaths::of(&ws_root).assets)
+        .blob_path(&Blake3Hash::new(py_log_hash.to_owned()))?;
+    let log_bytes = tokio::fs::read(log_path).await?;
+    assert!(String::from_utf8_lossy(&log_bytes).contains("py-stderr-line"));
+
+    let sh_snap = nodes
+        .iter()
+        .find(|n| n.get("node_id").and_then(Value::as_str) == Some("sh_check"))
+        .ok_or("missing sh_check node")?;
+    assert_eq!(
+        sh_snap
+            .pointer("/outputs/result/Json/verdict")
+            .and_then(Value::as_str),
+        Some("pass")
+    );
+    assert_eq!(
+        sh_snap
+            .pointer("/outputs/result/Json/allowed")
+            .and_then(Value::as_str),
+        Some("allowed-value")
+    );
+    assert_eq!(
+        run_git_checked(&ws_root, &["rev-parse", "HEAD"]).await?,
+        head_sha
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn immediate_failure_without_retry_on_exit_invalid_stdout_and_timeout() -> TestResult {
+    let tmp = TempDir::new()?;
+    let uv_shim = install_fake_uv_shim(&tmp.path().join("bin"))?;
+    let ws_root = tmp.path().join("ws");
+    let ws_paths = WorkspacePaths::of(&ws_root);
+    let asset_store: Arc<dyn AssetStore> = Arc::new(FsAssetStore::new(&ws_paths.assets));
+    let lease_tracker =
+        make_git_driver(&tmp.path().join("leases.db"), Arc::clone(&asset_store)).await?;
+    let sink = Arc::new(RecordingEventSink::default());
+
+    let exec = CodeExecutor::new(
+        Arc::clone(&lease_tracker),
+        Arc::clone(&asset_store),
+        Arc::clone(&sink) as Arc<dyn RunEventSink>,
+        false,
+        None,
+    )
+    .with_uv_bin(&uv_shim)
+    .with_grace_period_ms(100);
+
+    // 1. Non-zero exit runs exactly once (no retry) and seals stderr.
+    let counter_file = tmp.path().join("run_count.txt");
+    #[cfg(unix)]
+    let fail_script = format!(
+        "printf 'x' >> '{}'\nprintf 'boom-stderr\\n' >&2\nexit 7\n",
+        counter_file.display()
+    );
+    #[cfg(windows)]
+    let fail_script = format!(
+        "<nul set /p =x>>\"{}\"\r\n>&2 echo boom-stderr\r\nexit /b 7\r\n",
+        counter_file.display()
+    );
+    let fail_node = make_code_node(
+        "fail_once",
+        "Fail Once",
+        CodeLanguage::Shell,
+        &fail_script,
+        OutputKind::Data,
+        false,
+        10,
+        vec![],
+        true,
+    );
+    let res = exec
+        .execute(NodeExecutionRequest::new(
+            RunId::from("run-fail"),
+            ws_paths.clone(),
+            fail_node,
+            1,
+            BTreeMap::new(),
+            CancellationToken::new(),
+            None,
+        ))
+        .await?;
+    assert!(res.failure.is_some());
+    assert_eq!(std::fs::read_to_string(&counter_file)?, "x");
+    let log_handle = res
+        .log_asset
+        .ok_or("expected stderr log_asset on failure")?;
+    assert_eq!(log_handle.kind, AssetKind::Log);
+    assert!(
+        tokio::fs::read_to_string(asset_store.blob_path(&log_handle.hash)?)
+            .await?
+            .contains("boom-stderr")
+    );
+
+    // 2. Invalid stdout JSON fails immediately without retry.
+    let invalid_node = make_code_node(
+        "bad_json",
+        "Bad JSON",
+        CodeLanguage::Python,
+        "# fake-uv: write-marker=bad_json_ran.txt\n# fake-uv: raw-stdout=not-json\n",
+        OutputKind::Verdict,
+        true,
+        10,
+        vec![],
+        true,
+    );
+    let bad_res = exec
+        .execute(NodeExecutionRequest::new(
+            RunId::from("run-bad-json"),
+            ws_paths.clone(),
+            invalid_node,
+            1,
+            BTreeMap::new(),
+            CancellationToken::new(),
+            None,
+        ))
+        .await?;
+    assert!(bad_res.failure.is_some());
+    assert!(bad_res.log_asset.is_some());
+
+    // 3. Timeout kills the entire process tree (including SIGTERM-ignoring child + grandchild).
+    let pid_file = tmp.path().join("pids.json");
+    let timeout_script = format!(
+        "# fake-uv: ignore-sigterm\n# fake-uv: spawn-grandchild-pid-file={}\n# fake-uv: stderr-chunk=timed-out-stderr\n# fake-uv: sleep-ms=30000\n",
+        pid_file.display()
+    );
+    let timeout_node = make_code_node(
+        "slow_code",
+        "Slow Code",
+        CodeLanguage::Python,
+        &timeout_script,
+        OutputKind::Data,
+        false,
+        1,
+        vec![],
+        true,
+    );
+    let timeout_res = exec
+        .execute(NodeExecutionRequest::new(
+            RunId::from("run-timeout"),
+            ws_paths,
+            timeout_node,
+            1,
+            BTreeMap::new(),
+            CancellationToken::new(),
+            None,
+        ))
+        .await?;
+    assert!(timeout_res.failure.is_some());
+    let pids: Value = serde_json::from_str(&std::fs::read_to_string(&pid_file)?)?;
+    let grandchild_pid = u32::try_from(
+        pids.get("grandchild_pid")
+            .and_then(Value::as_u64)
+            .ok_or("missing grandchild_pid")?,
+    )?;
+    assert!(grandchild_pid > 0);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!flow_harnesses::is_process_alive(grandchild_pid));
+
+    let events = sink.events().await;
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, RunEvent::NodeLogSealed { .. }))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn worktree_write_control_discard_vs_attributed_commit_and_nongit_restore() -> TestResult {
+    let tmp = TempDir::new()?;
+
+    // A. Non-git workspace with writes_code = false restores workspace and preserves .prometheon/.
+    let nongit_ws = tmp.path().join("nongit-ws");
+    let nongit_paths = WorkspacePaths::of(&nongit_ws);
+    tokio::fs::create_dir_all(&nongit_paths.runs).await?;
+    tokio::fs::write(nongit_ws.join("keep.txt"), "original-nongit").await?;
+    let sentinel_meta = nongit_paths.root.join("sentinel.txt");
+    tokio::fs::write(&sentinel_meta, "must-survive").await?;
+
+    let nongit_assets: Arc<dyn AssetStore> = Arc::new(FsAssetStore::new(&nongit_paths.assets));
+    let nongit_driver =
+        make_git_driver(&tmp.path().join("ng.db"), Arc::clone(&nongit_assets)).await?;
+    let nongit_sink = Arc::new(RecordingEventSink::default());
+    let nongit_exec = CodeExecutor::new(nongit_driver, nongit_assets, nongit_sink, false, None);
+
+    #[cfg(unix)]
+    let mutate_script =
+        "printf 'mutated' > keep.txt\nprintf 'extra' > extra.txt\nprintf '{\"ok\":true}\\n'\n";
+    #[cfg(windows)]
+    let mutate_script = "echo mutated>keep.txt\r\necho extra>extra.txt\r\necho {\"ok\":true}\r\n";
+
+    let ro_nongit = make_code_node(
+        "ro_nongit",
+        "RO NonGit",
+        CodeLanguage::Shell,
+        mutate_script,
+        OutputKind::Data,
+        false,
+        10,
+        vec![],
+        true,
+    );
+    let ng_res = nongit_exec
+        .execute(NodeExecutionRequest::new(
+            RunId::from("run-ng"),
+            nongit_paths.clone(),
+            ro_nongit,
+            1,
+            BTreeMap::new(),
+            CancellationToken::new(),
+            None,
+        ))
+        .await?;
+    assert!(ng_res.failure.is_none());
+    assert_eq!(
+        tokio::fs::read_to_string(nongit_ws.join("keep.txt")).await?,
+        "original-nongit"
+    );
+    assert!(!tokio::fs::try_exists(nongit_ws.join("extra.txt")).await?);
+    assert_eq!(
+        tokio::fs::read_to_string(&sentinel_meta).await?,
+        "must-survive"
+    );
+
+    // B. Git workspace: writes_code = false discards tracked+untracked edits;
+    //    writes_code = true + OutputKind::Code commits attributed to node label & leaves main untouched.
+    let git_ws = tmp.path().join("git-ws");
+    let head_sha = init_git_repo(&git_ws).await?;
+    let git_paths = WorkspacePaths::of(&git_ws);
+    let git_assets: Arc<dyn AssetStore> = Arc::new(FsAssetStore::new(&git_paths.assets));
+    let raw_driver: Arc<dyn WorktreeDriver> = {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(2)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(tmp.path().join("git-wt.db"))
+                    .create_if_missing(true)
+                    .journal_mode(SqliteJournalMode::Wal),
+            )
+            .await?;
+        let d = Arc::new(GitWorktreeDriver::new(pool, Arc::clone(&git_assets)));
+        d.init_schema().await?;
+        d
+    };
+    let git_sink = Arc::new(RecordingEventSink::default());
+
+    let coordinator = FlowCoordinator::with_custom_executors(
+        CoordinatorConfig {
+            max_concurrency: 1,
+            workspace_is_git: true,
+            workspace_git_head: Some(head_sha.clone()),
+            node_output_subdirs: BTreeMap::new(),
+        },
+        CoordinatorServices {
+            worktree_driver: Arc::clone(&raw_driver),
+            asset_store: Arc::clone(&git_assets),
+            harness_adapter: Arc::new(UnusedHarnessAdapter),
+            event_sink: Arc::clone(&git_sink) as Arc<dyn RunEventSink>,
+        },
+        |registry, tracker| {
+            registry.register(
+                NodeKindKey::Code,
+                Arc::new(CodeExecutor::new(
+                    tracker,
+                    Arc::clone(&git_assets),
+                    Arc::clone(&git_sink) as Arc<dyn RunEventSink>,
+                    true,
+                    Some(head_sha.clone()),
+                )),
+            );
+        },
+    );
+
+    #[cfg(unix)]
+    let ro_git_script = "printf 'dirty' > tracked.txt\nprintf 'untracked' > temp.txt\ngit add temp.txt\nprintf '{\"clean\":true}\\n'\n";
+    #[cfg(windows)]
+    let ro_git_script = "echo dirty>tracked.txt\r\necho untracked>temp.txt\r\ngit add temp.txt\r\necho {\"clean\":true}\r\n";
+
+    #[cfg(unix)]
+    let rw_git_script = "printf 'generated-code\\n' > generated.rs\nprintf '{\"file\":\"generated.rs\",\"brief\":\"wrote generated.rs\"}\\n'\n";
+    #[cfg(windows)]
+    let rw_git_script = "echo generated-code>generated.rs\r\necho {\"file\":\"generated.rs\",\"brief\":\"wrote generated.rs\"}\r\n";
+
+    let ro_node = make_code_node(
+        "ro_git",
+        "Readonly Script",
+        CodeLanguage::Shell,
+        ro_git_script,
+        OutputKind::Data,
+        false,
+        15,
+        vec![],
+        true,
+    );
+    let rw_node = make_code_node(
+        "rw_git",
+        "Code Generator Bot",
+        CodeLanguage::Shell,
+        rw_git_script,
+        OutputKind::Code,
+        true,
+        15,
+        vec![],
+        true,
+    );
+    let graph = FlowGraph {
+        id: FlowId::from("git-write-control"),
+        name: "Git Write Control".to_owned(),
+        description: String::new(),
+        nodes: vec![make_start_node("start"), ro_node, rw_node],
+        edges: vec![
+            make_edge(
+                "e1",
+                "start",
+                ports::START_OUT,
+                "ro_git",
+                ports::HARNESS_IN_PROMPT,
+            ),
+            make_edge(
+                "e2",
+                "ro_git",
+                ports::HARNESS_OUT_WORKSPACE,
+                "rw_git",
+                ports::HARNESS_IN_WORKSPACE,
+            ),
+        ],
+        ui_meta: None,
+    };
+
+    let report = coordinator
+        .execute_flow(
+            RunId::from("run-git-wc"),
+            git_paths,
+            graph,
+            CancellationToken::new(),
+        )
+        .await?;
+    assert_eq!(report.status, RunStatus::Succeeded);
+    assert_eq!(report.result_branches.len(), 1);
+    let published_branch = &report.result_branches[0].branch;
+
+    // Verify user branch `main` is completely untouched.
+    assert_eq!(
+        run_git_checked(&git_ws, &["rev-parse", "main"]).await?,
+        head_sha
+    );
+    assert!(
+        run_git_checked(&git_ws, &["status", "--porcelain"])
+            .await?
+            .is_empty()
+    );
+
+    // Verify published branch has `generated.rs`, does NOT have discarded `temp.txt` or `dirty` tracked.txt,
+    // and commit is attributed to `Code Generator Bot`.
+    let tree_files =
+        run_git_checked(&git_ws, &["ls-tree", "--name-only", published_branch]).await?;
+    assert!(tree_files.lines().any(|l| l == "generated.rs"));
+    assert!(!tree_files.lines().any(|l| l == "temp.txt"));
+    assert_eq!(
+        run_git_checked(
+            &git_ws,
+            &["show", &format!("{published_branch}:tracked.txt")]
+        )
+        .await?,
+        "initial-content"
+    );
+    let commit_meta = run_git_checked(
+        &git_ws,
+        &["log", "-1", "--format=%an%n%s", published_branch],
+    )
+    .await?;
+    assert!(commit_meta.contains("Code Generator Bot"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn unreviewed_code_node_is_refused_before_spawning_process() -> TestResult {
+    let tmp = TempDir::new()?;
+    let uv_shim = install_fake_uv_shim(&tmp.path().join("bin"))?;
+    let ws_root = tmp.path().join("ws");
+    let ws_paths = WorkspacePaths::of(&ws_root);
+    tokio::fs::create_dir_all(&ws_root).await?;
+
+    let asset_store: Arc<dyn AssetStore> = Arc::new(FsAssetStore::new(&ws_paths.assets));
+    let driver = make_git_driver(&tmp.path().join("unrev.db"), Arc::clone(&asset_store)).await?;
+    let sink = Arc::new(RecordingEventSink::default());
+    let exec = CodeExecutor::new(driver, asset_store, sink, false, None).with_uv_bin(&uv_shim);
+
+    let marker = ws_root.join("should_not_exist.txt");
+    let unreviewed_py = make_code_node(
+        "unreviewed",
+        "Unreviewed Python",
+        CodeLanguage::Python,
+        "# fake-uv: write-marker=should_not_exist.txt\n",
+        OutputKind::Data,
+        true,
+        10,
+        vec![],
+        false,
+    );
+
+    let err = exec
+        .execute(NodeExecutionRequest::new(
+            RunId::from("run-unreviewed"),
+            ws_paths.clone(),
+            unreviewed_py.clone(),
+            1,
+            BTreeMap::new(),
+            CancellationToken::new(),
+            None,
+        ))
+        .await
+        .err()
+        .ok_or("expected refusal for reviewed == false")?;
+    assert!(matches!(err, ContractError::InvalidInput(_)));
+    assert!(
+        !marker.exists(),
+        "process must never spawn when reviewed == false"
+    );
+
+    // Also verify refusal through FlowCoordinator dispatch.
+    let raw_driver: Arc<dyn WorktreeDriver> = {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(tmp.path().join("unrev-coord.db"))
+                    .create_if_missing(true),
+            )
+            .await?;
+        let d = Arc::new(GitWorktreeDriver::new(
+            pool,
+            Arc::new(FsAssetStore::new(&ws_paths.assets)),
+        ));
+        d.init_schema().await?;
+        d
+    };
+    let coord_assets: Arc<dyn AssetStore> = Arc::new(FsAssetStore::new(&ws_paths.assets));
+    let coord_sink: Arc<dyn RunEventSink> = Arc::new(RecordingEventSink::default());
+    let coordinator = FlowCoordinator::with_custom_executors(
+        CoordinatorConfig {
+            max_concurrency: 1,
+            workspace_is_git: false,
+            workspace_git_head: None,
+            node_output_subdirs: BTreeMap::new(),
+        },
+        CoordinatorServices {
+            worktree_driver: raw_driver,
+            asset_store: Arc::clone(&coord_assets),
+            harness_adapter: Arc::new(UnusedHarnessAdapter),
+            event_sink: Arc::clone(&coord_sink),
+        },
+        |registry, tracker| {
+            registry.register(
+                NodeKindKey::Code,
+                Arc::new(
+                    CodeExecutor::new(tracker, coord_assets, coord_sink, false, None)
+                        .with_uv_bin(&uv_shim),
+                ),
+            );
+        },
+    );
+    let graph = FlowGraph {
+        id: FlowId::from("unreviewed-flow"),
+        name: "Unreviewed Flow".to_owned(),
+        description: String::new(),
+        nodes: vec![make_start_node("start"), unreviewed_py],
+        edges: vec![make_edge(
+            "e1",
+            "start",
+            ports::START_OUT,
+            "unreviewed",
+            ports::HARNESS_IN_PROMPT,
+        )],
+        ui_meta: None,
+    };
+    let coord_err = coordinator
+        .execute_flow(
+            RunId::from("run-unrev-coord"),
+            ws_paths,
+            graph,
+            CancellationToken::new(),
+        )
+        .await
+        .err()
+        .ok_or("expected coordinator refusal for unreviewed node")?;
+    assert!(matches!(
+        coord_err,
+        EngineError::Contract(ContractError::InvalidInput(_))
+    ));
+    assert!(
+        !marker.exists(),
+        "coordinator must never spawn unreviewed code node"
+    );
+    let _ = NodeRunStatus::Failed;
+    Ok(())
+}

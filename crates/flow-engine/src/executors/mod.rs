@@ -274,6 +274,17 @@ impl LeaseTrackingWorktreeDriver {
             .collect()
     }
 
+    /// Updates the tracked head commit for `worktree` after an external commit (such as an
+    /// attributed `CodeExecutor` commit) so subsequent loop rounds can reuse the worktree.
+    pub async fn record_head_commit(&self, worktree: &Path, commit_sha: &str) {
+        let mut leases = self.leases.lock().await;
+        for lease in leases.values_mut() {
+            if lease.path == worktree {
+                lease.head_commit = Some(commit_sha.to_owned());
+            }
+        }
+    }
+
     pub async fn release_run(&self, run_id: &RunId) {
         let node_ids: Vec<NodeId> = {
             let mut guard = self.leases.lock().await;
