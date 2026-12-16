@@ -22,6 +22,7 @@ pub mod flow_engine_class;
 pub mod flow_overview;
 pub mod flow_portability;
 pub mod flow_validation;
+pub mod folder_rules;
 pub mod library_inject;
 pub mod library_scan;
 pub mod loop_eval;
@@ -71,6 +72,11 @@ pub use flow_portability::{
     quarantine_imported_graph,
 };
 pub use flow_validation::{ValidationContext, validate_flow_diagnostics};
+pub use folder_rules::{
+    EXCESSIVE_PATH_LEN, FolderPreflightFacts, LOW_DISK_FAIL_MB, LOW_DISK_WARN_MB,
+    PartialGroupSelectionWarning, evaluate_folder_preflight, find_partial_group_selections,
+    validate_card_folder_scope, validate_ignored_files_to_copy, validate_linked_card_groups,
+};
 pub use library_inject::{
     AssembledLibraryInjection, LibraryInjectionItem, assemble_library_injection,
 };
