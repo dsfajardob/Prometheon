@@ -18,6 +18,7 @@ import { createDefaultPluginRegistry } from '../registry';
 import { NewSessionModal, SessionWorkspace } from './index';
 import { STARTER_SESSION_VIEW_PLUGINS, boardSessionViewPlugin, replaySessionViewPlugin, summarySessionViewPlugin } from './sessionViews';
 import { UsageView } from './UsageView';
+import { TimelineView } from './TimelineView';
 
 function makeStarterProject(): Project {
   return {
@@ -612,5 +613,49 @@ describe('SessionWorkspace & 9 Views', () => {
     );
     expect(await screen.findByTestId('session-view-turn')).toBeDefined();
     expect(screen.queryByTestId('turn-output-open-board')).toBeNull();
+  });
+
+  it('renders InstructionUpdated spans in TimelineView with semantic badge and exhaustive label', () => {
+    const session = makeSession({
+      timeline: [
+        {
+          id: 'spn_inst_1',
+          agent_name: 'Architect',
+          turn_id: null,
+          card_code: null,
+          kind: 'InstructionUpdated',
+          label: 'Reloaded project rules',
+          start_utc_ms: 1_700_000_010_000,
+          end_utc_ms: 1_700_000_025_000,
+        },
+      ],
+    });
+
+    render(
+      <TimelineView
+        session={session}
+        agents={[]}
+        flows={[]}
+        selectedTurnId={null}
+        visibleViewIds={['timeline']}
+        onSelectTurn={(): void => undefined}
+        onAddTurn={(): void => undefined}
+        onOpenView={(): void => undefined}
+      />,
+    );
+
+    const view = screen.getByTestId('session-view-timeline');
+    expect(view.textContent).toContain('Instruction updated');
+    expect(screen.getByTestId('timeline-table-kind-spn_inst_1').textContent).toBe(
+      'Instruction updated',
+    );
+
+    const spanBtn = screen.getByTestId('timeline-span-spn_inst_1');
+    expect(spanBtn.getAttribute('data-span-kind')).toBe('InstructionUpdated');
+    expect(spanBtn.className).toContain('bg-status-accent');
+    fireEvent.click(spanBtn);
+    expect(screen.getByTestId('timeline-selected-kind-badge').textContent).toBe(
+      'Instruction updated',
+    );
   });
 });

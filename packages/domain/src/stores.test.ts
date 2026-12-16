@@ -14,6 +14,8 @@ import type {
   StoredEvent,
 } from '@prometheon/contracts';
 import { createFlowApiClient, FlowApiError, parseRunEvent } from './apiClient';
+import { createSpec003ApiClient } from './spec003ApiClient';
+import { makeSession } from './testing';
 import { useFlowGraphStore } from './flowGraphStore';
 import {
   MAX_LOG_LINES_PER_NODE,
@@ -681,5 +683,88 @@ describe('FlowApiClient', () => {
     expect(FakeWebSocket.instances.length - countBeforeRetryCap).toBe(11);
     expect(retryCapStates.at(-1)).toBe('error');
     unsubscribeCap();
+  });
+
+  it('parses composed_prompt on NodeExecutionSnapshot, serializes project_id on startRun, and parses InstructionUpdated spans', async () => {
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ run_id: 'run_proj', flow_id: 'flw_1', status: 'Queued' }),
+          { status: 202, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            summary: {
+              run_id: 'run_proj',
+              flow_id: 'flw_1',
+              status: 'Succeeded',
+              started_at_ms: 100,
+              finished_at_ms: 200,
+              total_tokens: { input_tokens: 10, output_tokens: 20 },
+            },
+            nodes: [
+              {
+                node_id: 'worker',
+                status: 'Succeeded',
+                iteration: 1,
+                token_usage: { input_tokens: 10, output_tokens: 20 },
+                quota_status: 'Healthy',
+                break_reason: null,
+                outputs: {},
+                log_asset: null,
+                error: null,
+                composed_prompt: {
+                  parts: [
+                    { origin: 'AgentSystem', source: 'Architect', content: 'Verify invariants.' },
+                    { origin: 'SkillsAndRules', source: 'rust-style', content: 'Use pure core.' },
+                  ],
+                  rendered: 'Verify invariants.\n\nUse pure core.',
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify(
+            makeSession({
+              id: 'ses_1',
+              timeline: [
+                {
+                  id: 'spn_inst',
+                  agent_name: 'Architect',
+                  turn_id: null,
+                  card_code: null,
+                  kind: 'InstructionUpdated',
+                  label: 'Instruction updated mid-run',
+                  start_utc_ms: 100,
+                  end_utc_ms: 120,
+                },
+              ],
+            }),
+          ),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const client = createFlowApiClient('http://127.0.0.1:4321');
+    await client.startRun('flw_1', { project_id: 'prj_1', workspace_root: '/repo' });
+    const startInit = fetchMock.mock.calls[0]?.[1];
+    expect(startInit?.body).toBe(JSON.stringify({ workspace_root: '/repo', project_id: 'prj_1' }));
+
+    const run = await client.getRun('run_proj');
+    expect(run.nodes[0]?.composed_prompt?.parts).toEqual([
+      { origin: 'AgentSystem', source: 'Architect', content: 'Verify invariants.' },
+      { origin: 'SkillsAndRules', source: 'rust-style', content: 'Use pure core.' },
+    ]);
+
+    const spec003Client = createSpec003ApiClient('http://127.0.0.1:4321');
+    const session = await spec003Client.getSession('ses_1');
+    expect(session.timeline[0]?.kind).toBe('InstructionUpdated');
   });
 });

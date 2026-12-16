@@ -10,6 +10,8 @@ import type {
   CodeLanguage,
   CodeNodeTestRunRequest,
   CodeNodeTestRunResponse,
+  ComposedPromptPart,
+  ComposedSystemPrompt,
   ConcurrencyConflictPayload,
   ContextMode,
   DataPredicate,
@@ -45,6 +47,7 @@ import type {
   PortDataType,
   PortDirection,
   PortSpec,
+  PromptPartOrigin,
   QuotaStatus,
   RouterBranchRule,
   RunDetailsResponse,
@@ -436,6 +439,37 @@ function parseGitSnapshot(value: unknown, field: string): GitSnapshot {
       rec.diff_asset === undefined || rec.diff_asset === null
         ? null
         : parseAssetHandle(rec.diff_asset, `${field}.diff_asset`),
+  };
+}
+
+function parsePromptPartOrigin(value: unknown, field: string): PromptPartOrigin {
+  if (
+    value === 'AgentSystem' ||
+    value === 'ProjectInstruction' ||
+    value === 'ProjectFolders' ||
+    value === 'SkillsAndRules'
+  ) {
+    return value;
+  }
+  throw new Error(`Invalid PromptPartOrigin for ${field}`);
+}
+
+function parseComposedPromptPart(value: unknown, field: string): ComposedPromptPart {
+  const rec = expectRecord(value, field);
+  return {
+    origin: parsePromptPartOrigin(rec.origin, `${field}.origin`),
+    source: expectNullableString(rec.source, `${field}.source`),
+    content: expectString(rec.content, `${field}.content`),
+  };
+}
+
+function parseComposedSystemPrompt(value: unknown, field: string): ComposedSystemPrompt {
+  const rec = expectRecord(value, field);
+  return {
+    parts: expectArray(rec.parts, `${field}.parts`).map((item, idx) =>
+      parseComposedPromptPart(item, `${field}.parts[${String(idx)}]`),
+    ),
+    rendered: expectString(rec.rendered, `${field}.rendered`),
   };
 }
 
@@ -1447,6 +1481,10 @@ function parseNodeExecutionSnapshot(
         ? null
         : parseAssetHandle(rec.log_asset, `${field}.log_asset`),
     error: expectNullableString(rec.error, `${field}.error`),
+    composed_prompt:
+      rec.composed_prompt === undefined || rec.composed_prompt === null
+        ? null
+        : parseComposedSystemPrompt(rec.composed_prompt, `${field}.composed_prompt`),
   };
 }
 
@@ -1878,24 +1916,18 @@ export function createFlowApiClient(baseUrl: string): FullFlowApiClient {
       return res.data;
     },
 
-    startRun(
-      flowId: FlowId,
-      req?: StartRunRequest,
-    ): Promise<StartRunResponse> {
+    startRun(flowId: FlowId, req?: StartRunRequest): Promise<StartRunResponse> {
       const workspaceRoot = req?.workspace_root?.trim();
+      const projectId = req?.project_id?.trim();
+      const payload: StartRunRequest = {
+        ...(workspaceRoot !== undefined && workspaceRoot.length > 0 ? { workspace_root: workspaceRoot } : {}),
+        ...(projectId !== undefined && projectId.length > 0 ? { project_id: projectId } : {}),
+      };
       const init: RequestInit =
-        workspaceRoot !== undefined && workspaceRoot.length > 0
-          ? {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ workspace_root: workspaceRoot }),
-            }
+        payload.workspace_root !== undefined || payload.project_id !== undefined
+          ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }
           : { method: 'POST' };
-      return fetchJson(
-        `${normalizedBase}/api/flows/${encodeURIComponent(flowId)}/runs`,
-        init,
-        parseStartRunResponse,
-      );
+      return fetchJson(`${normalizedBase}/api/flows/${encodeURIComponent(flowId)}/runs`, init, parseStartRunResponse);
     },
 
     getRun(runId: RunId): Promise<RunDetailsResponse> {
