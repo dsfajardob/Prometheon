@@ -192,10 +192,10 @@ pub fn list_deleted_items(data_dir: &Path) -> Vec<RecentlyDeletedItem> {
             continue;
         };
         for entry in read_dir.flatten() {
-            let path = entry.path();
-            if !path.is_dir() {
+            if !entry.file_type().is_ok_and(|ft| ft.is_dir()) {
                 continue;
             }
+            let path = entry.path();
             let id = entry.file_name().to_string_lossy().into_owned();
             if validate_id_for_kind(kind, &id).is_err() {
                 tracing::warn!(path = %path.display(), "skipping trash entry with unsafe id");
@@ -233,6 +233,7 @@ pub fn list_deleted_items(data_dir: &Path) -> Vec<RecentlyDeletedItem> {
 /// Removes trashed global definitions whose `deleted_at_utc_ms` is older than
 /// [`TRASH_RETENTION_MS`] relative to `now_ms`. Called at daemon startup.
 pub async fn sweep_expired_trash(data_dir: &Path, now_ms: i64) -> std::io::Result<usize> {
+    let _write_guard = lock_definition_writes().await;
     let mut removed = 0usize;
     for kind in [VersionedEntityKind::Agent, VersionedEntityKind::Flow] {
         let root = trash_root(data_dir, kind);
@@ -245,10 +246,10 @@ pub async fn sweep_expired_trash(data_dir: &Path, now_ms: i64) -> std::io::Resul
             }
         };
         while let Some(entry) = read_dir.next_entry().await? {
-            let path = entry.path();
-            if !path.is_dir() {
+            if !entry.file_type().await.is_ok_and(|ft| ft.is_dir()) {
                 continue;
             }
+            let path = entry.path();
             let meta_path = path.join(DELETED_META_FILE);
             let Ok(raw) = tokio::fs::read_to_string(&meta_path).await else {
                 tracing::warn!(path = %meta_path.display(), "skipping trash entry without readable metadata during sweep");
@@ -334,31 +335,61 @@ fn duplicate_id_conflict(kind_label: &str, id: &str) -> Spec002ApiError {
     )
 }
 
-async fn restore_trashed_agent(state: &AppState, id: String) -> Result<Response, Spec002ApiError> {
-    let agent_id = AgentId::new(id);
-    let safe_id = validate_safe_agent_id(&agent_id)
-        .map_err(|err| Spec002ApiError::bad_request(err.to_string()))?
-        .to_owned();
-    let entry_dir = trash_root(&state.data_dir, VersionedEntityKind::Agent).join(&safe_id);
+async fn load_trashed_definition(
+    data_dir: &Path,
+    kind: VersionedEntityKind,
+    kind_label: &str,
+    safe_id: &str,
+) -> Result<(PathBuf, PathBuf, String, Value), Spec002ApiError> {
+    let entry_dir = trash_root(data_dir, kind).join(safe_id);
     let trash_def = entry_dir.join(DEFINITION_FILE);
     let raw_json = match tokio::fs::read_to_string(&trash_def).await {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             return Err(Spec002ApiError::not_found(format!(
-                "Deleted agent '{safe_id}' not found"
+                "Deleted {kind_label} '{safe_id}' not found"
             )));
         }
         Err(err) => {
             return Err(Spec002ApiError::internal(format!(
-                "Failed to read trashed agent definition: {err}"
+                "Failed to read trashed {kind_label} definition: {err}"
             )));
         }
     };
-
     let raw_val: Value = serde_json::from_str(&raw_json).map_err(|err| {
-        Spec002ApiError::unprocessable(format!("Invalid trashed agent JSON: {err}"), Vec::new())
+        Spec002ApiError::unprocessable(
+            format!("Invalid trashed {kind_label} JSON: {err}"),
+            Vec::new(),
+        )
     })?;
     ensure_no_secret(&raw_val)?;
+    Ok((entry_dir, trash_def, raw_json, raw_val))
+}
+
+async fn restore_history_dir(entry_dir: &Path, dest_history: &Path) -> bool {
+    let trash_history = entry_dir.join(HISTORY_SUBDIR);
+    if tokio::fs::try_exists(&trash_history).await.unwrap_or(false) {
+        let _ = remove_dir_if_exists(dest_history).await;
+        rename_if_exists(&trash_history, dest_history)
+            .await
+            .unwrap_or(false)
+    } else {
+        false
+    }
+}
+
+async fn restore_trashed_agent(state: &AppState, id: String) -> Result<Response, Spec002ApiError> {
+    let agent_id = AgentId::new(id);
+    let safe_id = validate_safe_agent_id(&agent_id)
+        .map_err(|err| Spec002ApiError::bad_request(err.to_string()))?
+        .to_owned();
+    let (entry_dir, trash_def, raw_json, raw_val) = load_trashed_definition(
+        &state.data_dir,
+        VersionedEntityKind::Agent,
+        "agent",
+        &safe_id,
+    )
+    .await?;
     let cfg: AgentConfigFile = serde_json::from_value(raw_val).map_err(|err| {
         Spec002ApiError::unprocessable(format!("Invalid trashed agent config: {err}"), Vec::new())
     })?;
@@ -376,10 +407,11 @@ async fn restore_trashed_agent(state: &AppState, id: String) -> Result<Response,
             .map_err(|msg| Spec002ApiError::unprocessable(msg, Vec::new()))?;
 
     let dest_def = agent_config_path(&state.data_dir, &agent_id);
-    let def_exists = tokio::fs::try_exists(&dest_def)
+    if tokio::fs::try_exists(&dest_def)
         .await
-        .map_err(|err| Spec002ApiError::internal(err.to_string()))?;
-    if def_exists || state.db.get_agent(&agent_id).await?.is_some() {
+        .map_err(|err| Spec002ApiError::internal(err.to_string()))?
+        || state.db.get_agent(&agent_id).await?.is_some()
+    {
         return Err(duplicate_id_conflict("agent", &safe_id));
     }
     let target_name_lower = profile.name.to_lowercase();
@@ -390,36 +422,19 @@ async fn restore_trashed_agent(state: &AppState, id: String) -> Result<Response,
         .iter()
         .any(|other| other.name.to_lowercase() == target_name_lower)
     {
-        return Err(Spec002ApiError::conflict(
-            "An agent with this name already exists in this scope",
-            vec![FieldValidationError {
-                field: "name".to_owned(),
-                code: "duplicate_name".to_owned(),
-                message: "An agent with this name already exists in this scope".to_owned(),
-            }],
-        ));
+        return Err(crate::projects_db::ProjectsDbError::DuplicateAgentName.into());
     }
 
-    let trash_history = entry_dir.join(HISTORY_SUBDIR);
     let dest_history = agent_history_dir_for(&state.data_dir, None, &agent_id)
         .map_err(|err| Spec002ApiError::internal(err.to_string()))?;
     let agents_dir = state.data_dir.join("agents");
     tokio::fs::create_dir_all(&agents_dir)
         .await
         .map_err(|err| Spec002ApiError::internal(err.to_string()))?;
-
     tokio::fs::rename(&trash_def, &dest_def)
         .await
         .map_err(|err| Spec002ApiError::internal(format!("Failed to restore agent file: {err}")))?;
-
-    let history_moved = if tokio::fs::try_exists(&trash_history).await.unwrap_or(false) {
-        let _ = remove_dir_if_exists(&dest_history).await;
-        rename_if_exists(&trash_history, &dest_history)
-            .await
-            .unwrap_or(false)
-    } else {
-        false
-    };
+    let history_moved = restore_history_dir(&entry_dir, &dest_history).await;
 
     let mut moved_avatars: Vec<String> = Vec::new();
     for ext in AVATAR_EXTS {
@@ -438,11 +453,14 @@ async fn restore_trashed_agent(state: &AppState, id: String) -> Result<Response,
             .avatar_file = Some(avatar_file.clone());
     }
 
-    let hash = content_hash(&raw_json);
-    if let Err(err) = state.db.upsert_indexed_agent(&profile, &hash).await {
+    if let Err(err) = state
+        .db
+        .upsert_indexed_agent(&profile, &content_hash(&raw_json))
+        .await
+    {
         let _ = tokio::fs::rename(&dest_def, &trash_def).await;
         if history_moved {
-            let _ = rename_if_exists(&dest_history, &trash_history).await;
+            let _ = rename_if_exists(&dest_history, &entry_dir.join(HISTORY_SUBDIR)).await;
         }
         for file_name in &moved_avatars {
             let _ = rename_if_exists(&agents_dir.join(file_name), &entry_dir.join(file_name)).await;
@@ -453,8 +471,7 @@ async fn restore_trashed_agent(state: &AppState, id: String) -> Result<Response,
     if let Err(err) = remove_dir_if_exists(&entry_dir).await {
         tracing::warn!(path = %entry_dir.display(), error = %err, "failed to clean up restored agent trash dir");
     }
-    let rev = current_revision(&dest_history);
-    Ok((etag_header(rev), Json(profile)).into_response())
+    Ok((etag_header(current_revision(&dest_history)), Json(profile)).into_response())
 }
 
 async fn restore_trashed_flow(state: &AppState, id: String) -> Result<Response, Spec002ApiError> {
@@ -462,26 +479,9 @@ async fn restore_trashed_flow(state: &AppState, id: String) -> Result<Response, 
     let safe_id = validate_safe_flow_id(&flow_id)
         .map_err(|err| Spec002ApiError::bad_request(err.to_string()))?
         .to_owned();
-    let entry_dir = trash_root(&state.data_dir, VersionedEntityKind::Flow).join(&safe_id);
-    let trash_def = entry_dir.join(DEFINITION_FILE);
-    let raw_json = match tokio::fs::read_to_string(&trash_def).await {
-        Ok(text) => text,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return Err(Spec002ApiError::not_found(format!(
-                "Deleted flow '{safe_id}' not found"
-            )));
-        }
-        Err(err) => {
-            return Err(Spec002ApiError::internal(format!(
-                "Failed to read trashed flow definition: {err}"
-            )));
-        }
-    };
-
-    let raw_val: Value = serde_json::from_str(&raw_json).map_err(|err| {
-        Spec002ApiError::unprocessable(format!("Invalid trashed flow JSON: {err}"), Vec::new())
-    })?;
-    ensure_no_secret(&raw_val)?;
+    let (entry_dir, trash_def, raw_json, raw_val) =
+        load_trashed_definition(&state.data_dir, VersionedEntityKind::Flow, "flow", &safe_id)
+            .await?;
     let (_, graph) = parse_valid_flow_config_value(raw_val, Some(false))
         .map_err(|msg| Spec002ApiError::unprocessable(msg, Vec::new()))?;
     if graph.id != flow_id {
@@ -492,38 +492,32 @@ async fn restore_trashed_flow(state: &AppState, id: String) -> Result<Response, 
     }
 
     let dest_def = flow_config_path(&state.data_dir, &flow_id);
-    let def_exists = tokio::fs::try_exists(&dest_def)
+    if tokio::fs::try_exists(&dest_def)
         .await
-        .map_err(|err| Spec002ApiError::internal(err.to_string()))?;
-    if def_exists || state.db.get_flow(&flow_id).await?.is_some() {
+        .map_err(|err| Spec002ApiError::internal(err.to_string()))?
+        || state.db.get_flow(&flow_id).await?.is_some()
+    {
         return Err(duplicate_id_conflict("flow", &safe_id));
     }
 
-    let trash_history = entry_dir.join(HISTORY_SUBDIR);
     let dest_history = flow_history_dir(&state.data_dir, &flow_id)
         .map_err(|err| Spec002ApiError::internal(err.to_string()))?;
     tokio::fs::create_dir_all(state.data_dir.join("flows"))
         .await
         .map_err(|err| Spec002ApiError::internal(err.to_string()))?;
-
     tokio::fs::rename(&trash_def, &dest_def)
         .await
         .map_err(|err| Spec002ApiError::internal(format!("Failed to restore flow file: {err}")))?;
+    let history_moved = restore_history_dir(&entry_dir, &dest_history).await;
 
-    let history_moved = if tokio::fs::try_exists(&trash_history).await.unwrap_or(false) {
-        let _ = remove_dir_if_exists(&dest_history).await;
-        rename_if_exists(&trash_history, &dest_history)
-            .await
-            .unwrap_or(false)
-    } else {
-        false
-    };
-
-    let hash = content_hash(&raw_json);
-    if let Err(err) = state.db.upsert_flow_with_hash(&graph, &hash).await {
+    if let Err(err) = state
+        .db
+        .upsert_flow_with_hash(&graph, &content_hash(&raw_json))
+        .await
+    {
         let _ = tokio::fs::rename(&dest_def, &trash_def).await;
         if history_moved {
-            let _ = rename_if_exists(&dest_history, &trash_history).await;
+            let _ = rename_if_exists(&dest_history, &entry_dir.join(HISTORY_SUBDIR)).await;
         }
         return Err(Spec002ApiError::from(err));
     }
@@ -531,6 +525,5 @@ async fn restore_trashed_flow(state: &AppState, id: String) -> Result<Response, 
     if let Err(err) = remove_dir_if_exists(&entry_dir).await {
         tracing::warn!(path = %entry_dir.display(), error = %err, "failed to clean up restored flow trash dir");
     }
-    let rev = current_revision(&dest_history);
-    Ok((etag_header(rev), Json(graph)).into_response())
+    Ok((etag_header(current_revision(&dest_history)), Json(graph)).into_response())
 }
