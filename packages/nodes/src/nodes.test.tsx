@@ -1,5 +1,9 @@
 import type { ReactElement } from 'react';
-import { CANONICAL_PORTS, createPluginRegistry } from '@prometheon/contracts';
+import {
+  CANONICAL_PORTS,
+  createDefaultPortsForKind,
+  createPluginRegistry,
+} from '@prometheon/contracts';
 import type {
   AgentProfile,
   FlowGateRole,
@@ -10,21 +14,25 @@ import type {
 } from '@prometheon/contracts';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { ReactFlowProvider } from '@xyflow/react';
+import { GitFork } from 'lucide-react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   FlowStepsProvider,
   LoopPackageContainer,
+  NodeCardShell,
   STARTER_NODE_PLUGINS,
   TurnGroupContainer,
+  agentNodePlugin,
   endNodePlugin,
   extractQuotaUiProps,
   formatBreakReason,
-  agentNodePlugin,
   inputNodePlugin,
   loopControllerNodePlugin,
+  resolveZoomDetailTier,
+  routerNodePlugin,
   startNodePlugin,
 } from './index';
-import type { TurnGroupTone } from './index';
+import type { TurnGroupTone, ZoomDetailTier } from './index';
 
 afterEach(() => {
   cleanup();
@@ -1446,5 +1454,214 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     expect(
       screen.getByTestId('turn-group-container-turn-sober').className,
     ).toContain('border-border');
+  });
+
+  it('routerNodePlugin exposes dynamic branch ports, card metadata, and full route rule editor', () => {
+    const initial = routerNodePlugin.createDefaultNode('router_1', {
+      x: 100,
+      y: 120,
+    });
+    const defaultPorts = routerNodePlugin.getPorts(initial);
+    expect(defaultPorts.inputs.map((port) => port.id)).toEqual([
+      CANONICAL_PORTS.ROUTER_IN,
+    ]);
+    expect(defaultPorts.outputs.map((port) => port.id)).toEqual([
+      CANONICAL_PORTS.ROUTER_OUT,
+    ]);
+
+    const RouterCard = routerNodePlugin.CardComponent;
+    const RouterEditor = routerNodePlugin.ConfigEditorComponent;
+    expect(RouterEditor).toBeDefined();
+    if (RouterEditor === undefined) {
+      return;
+    }
+
+    const onChange = vi.fn<(updated: FlowNode) => void>();
+    const { rerender, unmount } = render(
+      <RouterEditor node={initial} onChange={onChange} />,
+    );
+
+    fireEvent.change(screen.getByTestId('router-label-input-router_1'), {
+      target: { value: 'Verdict Router' },
+    });
+    let current = onChange.mock.calls[0]?.[0] ?? initial;
+    expect(current.label).toBe('Verdict Router');
+    rerender(<RouterEditor node={current} onChange={onChange} />);
+
+    fireEvent.change(screen.getByTestId('router-route-field-input-router_1'), {
+      target: { value: 'verdict' },
+    });
+    current = onChange.mock.calls[1]?.[0] ?? current;
+    expect('Router' in current.kind && current.kind.Router.route_field).toBe(
+      'verdict',
+    );
+    rerender(<RouterEditor node={current} onChange={onChange} />);
+
+    fireEvent.click(screen.getByTestId('router-add-branch-router_1'));
+    current = onChange.mock.calls[2]?.[0] ?? current;
+    expect('Router' in current.kind && current.kind.Router.routes).toHaveLength(
+      1,
+    );
+    expect(current.outputs.map((port) => port.id)).toEqual(['branch_1']);
+    rerender(<RouterEditor node={current} onChange={onChange} />);
+
+    fireEvent.change(screen.getByTestId('router-branch-label-branch_1'), {
+      target: { value: 'Approved' },
+    });
+    current = onChange.mock.calls[3]?.[0] ?? current;
+    rerender(<RouterEditor node={current} onChange={onChange} />);
+
+    fireEvent.change(screen.getByTestId('router-branch-when-branch_1'), {
+      target: { value: '== "approve"' },
+    });
+    current = onChange.mock.calls[4]?.[0] ?? current;
+    rerender(<RouterEditor node={current} onChange={onChange} />);
+
+    fireEvent.click(screen.getByTestId('router-add-branch-router_1'));
+    current = onChange.mock.calls[5]?.[0] ?? current;
+    rerender(<RouterEditor node={current} onChange={onChange} />);
+
+    fireEvent.click(screen.getByTestId('router-branch-default-branch_2'));
+    current = onChange.mock.calls[6]?.[0] ?? current;
+    expect(current.outputs).toEqual(createDefaultPortsForKind(current.kind).outputs);
+    expect(current.outputs.map((port) => port.label)).toEqual([
+      'Approved',
+      'Branch 2',
+    ]);
+    rerender(<RouterEditor node={current} onChange={onChange} />);
+
+    const { container: cardContainer, unmount: unmountCard } = renderInReactFlow(
+      <RouterCard node={current} selected={false} runtime={undefined} />,
+    );
+    expect(screen.getByTestId('router-route-field-router_1').textContent).toBe(
+      'field: verdict',
+    );
+    expect(screen.getByTestId('router-branch-count-router_1').textContent).toBe(
+      '2 out',
+    );
+    expect(
+      screen.getByTestId('router-card-branch-router_1-branch_1').textContent,
+    ).toContain('== "approve"');
+    expect(
+      screen.getByTestId('router-card-branch-router_1-branch_2').textContent,
+    ).toContain('default');
+    expect(cardContainer.querySelector('[data-handleid="branch_1"]')).not.toBeNull();
+    expect(cardContainer.querySelector('[data-handleid="branch_2"]')).not.toBeNull();
+    expect(cardContainer.textContent).not.toContain('Can talk');
+    unmountCard();
+
+    fireEvent.click(screen.getByTestId('router-remove-branch-branch_1'));
+    const afterRemove = onChange.mock.calls[7]?.[0];
+    expect(afterRemove?.outputs.map((port) => port.id)).toEqual(['branch_2']);
+    unmount();
+  });
+
+  it('NodeCardShell and AgentNodeCard render disabled greyed surface + Disabled badge across ui_meta and Agent overrides', () => {
+    const baseAgent = agentNodePlugin.createDefaultNode('agent_dis', {
+      x: 0,
+      y: 0,
+    });
+    const AgentCardComp = agentNodePlugin.CardComponent;
+
+    const disabledViaUiMeta: FlowNode = {
+      ...baseAgent,
+      id: 'agent_dis_ui',
+      label: 'Disabled UI',
+      ui_meta: { enabled: false },
+    };
+    const { unmount: unmountUi } = renderInReactFlow(
+      <AgentCardComp node={disabledViaUiMeta} selected={false} runtime={undefined} />,
+    );
+    const uiCard = screen.getByTestId('node-card-agent_dis_ui');
+    expect(uiCard.getAttribute('data-disabled')).toBe('true');
+    expect(uiCard.className).toContain('opacity-60');
+    expect(uiCard.className).toContain('bg-muted/60');
+    expect(uiCard.className).toContain('border-dashed');
+    expect(
+      screen.getByTestId('node-card-disabled-badge-agent_dis_ui').textContent,
+    ).toBe('Disabled');
+    unmountUi();
+
+    const disabledViaOverride: FlowNode = {
+      ...baseAgent,
+      id: 'agent_dis_ovr',
+      label: 'Disabled Override',
+      kind: {
+        Agent: {
+          agent_id: 'agt_dev',
+          overrides: { enabled: false },
+          output_globs: [],
+        },
+      },
+    };
+    const { unmount: unmountOvr } = renderInReactFlow(
+      <AgentCardComp node={disabledViaOverride} selected={false} runtime={undefined} />,
+    );
+    expect(
+      screen.getByTestId('node-card-disabled-badge-agent_dis_ovr').textContent,
+    ).toBe('Disabled');
+    unmountOvr();
+  });
+
+  it('resolveZoomDetailTier and NodeCardShell 3-tier zoom LOD render far, middle, and near detail levels', () => {
+    expect(resolveZoomDetailTier(0.35)).toBe('far');
+    expect(resolveZoomDetailTier(0.54)).toBe('far');
+    expect(resolveZoomDetailTier(0.55)).toBe('middle');
+    expect(resolveZoomDetailTier(0.89)).toBe('middle');
+    expect(resolveZoomDetailTier(0.9)).toBe('near');
+    expect(resolveZoomDetailTier(1.25)).toBe('near');
+
+    const tiers: readonly ZoomDetailTier[] = ['far', 'middle', 'near'];
+    const ports = createDefaultPortsForKind({
+      Router: { route_field: 'verdict', routes: [] },
+    });
+
+    for (const tier of tiers) {
+      const { container, unmount } = renderInReactFlow(
+        <NodeCardShell
+          nodeId="lod_node"
+          title="LOD Card"
+          kindLabel="Router"
+          kindBadgeTone="accent"
+          accentClass="border-border"
+          icon={<GitFork className="h-3 w-3" aria-hidden="true" />}
+          selected={false}
+          runtime={undefined}
+          inputs={ports.inputs}
+          outputs={ports.outputs}
+          zoomTier={tier}
+          headerRight={<span data-testid="lod-header-right">1 out</span>}
+          middleSlot={<span data-testid="lod-middle-pill">field: verdict</span>}
+          footerSlot={<span data-testid="lod-footer">Footer chips</span>}
+        >
+          <p data-testid="lod-extended-body">Extended node description</p>
+        </NodeCardShell>,
+      );
+
+      const card = screen.getByTestId('node-card-lod_node');
+      expect(card.getAttribute('data-zoom-tier')).toBe(tier);
+      expect(card.textContent).toContain('LOD Card');
+      expect(screen.getByTestId('node-status-dot-lod_node')).toBeTruthy();
+      expect(container.querySelector('[data-handleid="in"]')).not.toBeNull();
+      expect(container.querySelector('[data-handleid="out"]')).not.toBeNull();
+
+      if (tier === 'far') {
+        expect(screen.queryByTestId('lod-header-right')).toBeNull();
+        expect(screen.queryByTestId('lod-middle-pill')).toBeNull();
+        expect(screen.queryByTestId('lod-extended-body')).toBeNull();
+        expect(screen.queryByTestId('lod-footer')).toBeNull();
+      } else if (tier === 'middle') {
+        expect(screen.getByTestId('lod-header-right')).toBeTruthy();
+        expect(screen.getByTestId('lod-middle-pill')).toBeTruthy();
+        expect(screen.queryByTestId('lod-extended-body')).toBeNull();
+        expect(screen.queryByTestId('lod-footer')).toBeNull();
+      } else {
+        expect(screen.getByTestId('lod-header-right')).toBeTruthy();
+        expect(screen.getByTestId('lod-extended-body')).toBeTruthy();
+        expect(screen.getByTestId('lod-footer')).toBeTruthy();
+      }
+
+      unmount();
+    }
   });
 });

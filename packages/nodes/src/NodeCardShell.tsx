@@ -1,5 +1,6 @@
 import type { ReactElement, ReactNode } from 'react';
 import type {
+  FlowNode,
   NodeId,
   NodeRunStatus,
   NodeRuntimeState,
@@ -12,13 +13,34 @@ import {
   TokenChip,
 } from '@prometheon/ui';
 import type { BadgeTone, UiQuotaKind } from '@prometheon/ui';
-import { Handle, Position } from '@xyflow/react';
+import { Handle, Position, useStore } from '@xyflow/react';
 import { joinClassNames } from './classNames';
 import {
   extractQuotaUiProps,
   formatBreakReason,
   getBreakReasonTone,
 } from './telemetry';
+
+export type ZoomDetailTier = 'far' | 'middle' | 'near';
+
+export function resolveZoomDetailTier(zoom: number): ZoomDetailTier {
+  if (!Number.isFinite(zoom)) return 'near';
+  if (zoom < 0.55) return 'far';
+  if (zoom < 0.9) return 'middle';
+  return 'near';
+}
+
+export function useZoomDetailTier(): ZoomDetailTier {
+  return useStore((state) => resolveZoomDetailTier(state.transform[2]));
+}
+
+export function isNodeCardDisabled(node: FlowNode): boolean {
+  if ('Start' in node.kind || 'End' in node.kind) return false;
+  if (node.ui_meta?.enabled === false || node.ui_meta?.override_patch?.enabled === false) {
+    return true;
+  }
+  return 'Agent' in node.kind && node.kind.Agent.overrides?.enabled === false;
+}
 
 export interface NodeCardShellProps {
   readonly nodeId: NodeId;
@@ -39,6 +61,10 @@ export interface NodeCardShellProps {
   readonly agentId?: string | null | undefined;
   readonly headerRight?: ReactNode | undefined;
   readonly footerSlot?: ReactNode | undefined;
+  readonly node?: FlowNode | undefined;
+  readonly disabled?: boolean | undefined;
+  readonly zoomTier?: ZoomDetailTier | undefined;
+  readonly middleSlot?: ReactNode | undefined;
 }
 
 interface StatusDotPresentation {
@@ -192,6 +218,7 @@ export function NodeCardShell(props: NodeCardShellProps): ReactElement {
     nodeId,
     title,
     kindLabel,
+    kindBadgeTone,
     accentClass,
     icon,
     selected,
@@ -206,7 +233,14 @@ export function NodeCardShell(props: NodeCardShellProps): ReactElement {
     agentId,
     headerRight,
     footerSlot,
+    node,
+    disabled,
+    zoomTier = 'near',
+    middleSlot,
   } = props;
+
+  const isDisabled =
+    disabled ?? (node !== undefined ? isNodeCardDisabled(node) : false);
 
   const quotaUi =
     runtime !== undefined
@@ -244,21 +278,20 @@ export function NodeCardShell(props: NodeCardShellProps): ReactElement {
       data-node-id={nodeId}
       data-node-kind={kindLabel}
       data-selected={selected ? 'true' : 'false'}
+      data-disabled={isDisabled ? 'true' : 'false'}
+      data-zoom-tier={zoomTier}
       data-testid={testId ?? `node-card-${nodeId}`}
       {...(trimmedAgentId.length > 0 ? { 'data-agent-id': trimmedAgentId } : {})}
       className={joinClassNames(
-        'prometheon-node-card relative flex flex-col justify-between gap-1 rounded-xl border bg-card px-3 py-2 text-card-foreground shadow-2xs transition-[border-color,box-shadow,background-color]',
+        'prometheon-node-card relative flex flex-col justify-between gap-1 rounded-xl border px-3 py-2 text-card-foreground shadow-2xs transition-[border-color,box-shadow,background-color]',
+        isDisabled ? 'opacity-60 bg-muted/60 border-dashed' : 'bg-card',
         widthClass ?? 'w-[212px]',
-        minHeightClass ?? 'min-h-[82px]',
+        zoomTier === 'far' ? 'min-h-[42px]' : (minHeightClass ?? 'min-h-[82px]'),
         borderClass,
       )}
     >
-      {inputs.map((port, index) =>
-        renderInputMicroHandle(nodeId, port, index, inputs.length),
-      )}
-      {outputs.map((port, index) =>
-        renderOutputMicroHandle(nodeId, port, index, outputs.length),
-      )}
+      {inputs.map((port, index) => renderInputMicroHandle(nodeId, port, index, inputs.length))}
+      {outputs.map((port, index) => renderOutputMicroHandle(nodeId, port, index, outputs.length))}
 
       <header className="flex min-w-0 items-center justify-between gap-1.5">
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
@@ -269,20 +302,22 @@ export function NodeCardShell(props: NodeCardShellProps): ReactElement {
           >
             {icon}
           </span>
-          <span
-            title={title}
-            className="truncate text-xs font-semibold leading-4 tracking-tight text-card-foreground"
-          >
+          <span title={title} className="truncate text-xs font-semibold leading-4 tracking-tight text-card-foreground">
             {title}
           </span>
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
-          {compactTokensLabel !== null ? (
-            <span className="font-mono text-[9.5px] leading-none tabular-nums text-muted-foreground">
+          {isDisabled ? (
+            <Badge tone="neutral" testId={`node-card-disabled-badge-${nodeId}`} className="px-1.5 py-0 text-[11px]">
+              Disabled
+            </Badge>
+          ) : null}
+          {zoomTier !== 'far' && compactTokensLabel !== null ? (
+            <span className="font-mono text-[11px] leading-none tabular-nums text-muted-foreground">
               {compactTokensLabel}
             </span>
           ) : null}
-          {headerRight}
+          {zoomTier !== 'far' ? headerRight : null}
           <span
             aria-hidden="true"
             data-testid={`node-status-dot-${nodeId}`}
@@ -295,61 +330,43 @@ export function NodeCardShell(props: NodeCardShellProps): ReactElement {
         </div>
       </header>
 
-      <div className="min-w-0 text-[10.5px] leading-3.5 text-muted-foreground">
-        {children}
-      </div>
-
-      {runtime !== undefined ? (
-        <>
-          {trimmedError.length > 0 ? (
-            <p
-              data-testid={`node-error-${nodeId}`}
-              title={trimmedError}
-              className="w-full truncate font-mono text-[9.5px] leading-3.5 text-status-error"
-            >
-              {trimmedError}
-            </p>
-          ) : null}
-          <div data-testid={`node-telemetry-${nodeId}`} className="sr-only">
-            <NodeStatusBadge
-              status={runtime.status}
-              testId={`node-status-${nodeId}`}
-            />
-            <span data-testid={`node-iteration-${nodeId}`}>
-              {maxIterations !== undefined
-                ? `iter ${String(runtime.iteration)} / ${String(maxIterations)}`
-                : `iter ${String(runtime.iteration)}`}
-            </span>
-            <TokenChip
-              inputTokens={runtime.tokenUsage.input_tokens}
-              outputTokens={runtime.tokenUsage.output_tokens}
-              compact
-              testId={`node-tokens-${nodeId}`}
-            />
-            {quotaUi !== undefined && quotaUi.kind !== 'Healthy' ? (
-              <QuotaStatusBadge
-                kind={quotaUi.kind}
-                testId={`node-quota-${nodeId}`}
-                {...(quotaUi.detail !== undefined
-                  ? { detail: quotaUi.detail }
-                  : {})}
-              />
-            ) : null}
-            {runtime.breakReason !== null ? (
-              <Badge
-                tone={getBreakReasonTone(runtime.breakReason)}
-                testId={`node-break-reason-${nodeId}`}
-              >
-                {formatBreakReason(runtime.breakReason)}
-              </Badge>
-            ) : null}
-          </div>
-        </>
-      ) : null}
-      {footerSlot !== undefined ? (
-        <div className="nodrag nopan border-t border-border/70 pt-1">
-          {footerSlot}
+      {zoomTier === 'middle' ? (
+        <div data-testid={`node-middle-summary-${nodeId}`} className="min-w-0 text-[11px] leading-4 text-muted-foreground">
+          {middleSlot ?? <Badge tone={kindBadgeTone} className="px-1.5 py-0 text-[11px]">{kindLabel}</Badge>}
         </div>
+      ) : null}
+
+      {zoomTier === 'near' ? (
+        <>
+          <div className="min-w-0 text-[11px] leading-4 text-muted-foreground">{children}</div>
+          {runtime !== undefined ? (
+            <>
+              {trimmedError.length > 0 ? (
+                <p data-testid={`node-error-${nodeId}`} title={trimmedError} className="w-full truncate font-mono text-[11px] leading-4 text-status-error">
+                  {trimmedError}
+                </p>
+              ) : null}
+              <div data-testid={`node-telemetry-${nodeId}`} className="sr-only">
+                <NodeStatusBadge status={runtime.status} testId={`node-status-${nodeId}`} />
+                <span data-testid={`node-iteration-${nodeId}`}>
+                  {maxIterations !== undefined ? `iter ${String(runtime.iteration)} / ${String(maxIterations)}` : `iter ${String(runtime.iteration)}`}
+                </span>
+                <TokenChip inputTokens={runtime.tokenUsage.input_tokens} outputTokens={runtime.tokenUsage.output_tokens} compact testId={`node-tokens-${nodeId}`} />
+                {quotaUi !== undefined && quotaUi.kind !== 'Healthy' ? (
+                  <QuotaStatusBadge kind={quotaUi.kind} testId={`node-quota-${nodeId}`} {...(quotaUi.detail !== undefined ? { detail: quotaUi.detail } : {})} />
+                ) : null}
+                {runtime.breakReason !== null ? (
+                  <Badge tone={getBreakReasonTone(runtime.breakReason)} testId={`node-break-reason-${nodeId}`}>
+                    {formatBreakReason(runtime.breakReason)}
+                  </Badge>
+                ) : null}
+              </div>
+            </>
+          ) : null}
+          {footerSlot !== undefined ? (
+            <div className="nodrag nopan border-t border-border/70 pt-1">{footerSlot}</div>
+          ) : null}
+        </>
       ) : null}
     </div>
   );

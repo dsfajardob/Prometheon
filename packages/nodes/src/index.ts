@@ -6,8 +6,13 @@ import { loopControllerNodePlugin } from './loopControllerNodePlugin';
 import { routerNodePlugin } from './routerNodePlugin';
 import { startNodePlugin } from './startNodePlugin';
 
-export { NodeCardShell } from './NodeCardShell';
-export type { NodeCardShellProps } from './NodeCardShell';
+export {
+  NodeCardShell,
+  isNodeCardDisabled,
+  resolveZoomDetailTier,
+  useZoomDetailTier,
+} from './NodeCardShell';
+export type { NodeCardShellProps, ZoomDetailTier } from './NodeCardShell';
 
 export { LoopPackageContainer } from './LoopPackageContainer';
 export type { LoopPackageContainerProps } from './LoopPackageContainer';
