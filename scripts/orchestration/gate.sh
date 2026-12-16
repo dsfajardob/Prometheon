@@ -16,6 +16,9 @@
 #   GATE_ALLOW_LARGE=1               Bypass the D-040 non-test line cap
 #   GATE_STRICT_SCOPE=1              Fail (instead of warn) when non-test files outside task scope change
 set -u
+[ -d /tmp ] && [ -w /tmp ] && export TMPDIR="/tmp"
+ulimit -n 4096 2>/dev/null || true
+export RUST_TEST_THREADS="${RUST_TEST_THREADS:-2}"
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 case "$ROOT" in */.worktrees/*) ROOT="${ROOT%%/.worktrees/*}" ;; esac
