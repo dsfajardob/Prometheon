@@ -4,6 +4,7 @@ import type {
   CardId,
   CardSize,
   FlowGraph,
+  NodeId,
   Session,
   SessionCard,
   SessionStatus,
@@ -57,6 +58,68 @@ export function recomputeSessionStatus(
     return 'Running';
   }
   return currentStatus ?? 'Paused';
+}
+
+export interface PartialGroupSelectionWarning {
+  readonly groupId: string;
+  readonly selectedCardIds: readonly CardId[];
+  readonly selectedCardCodes: readonly string[];
+  readonly missingCardIds: readonly CardId[];
+  readonly missingCardCodes: readonly string[];
+  readonly message: string;
+}
+
+export function findPartialGroupSelections(
+  allCards: readonly SessionCard[],
+  selectedCardIds: ReadonlySet<CardId> | readonly CardId[],
+): readonly PartialGroupSelectionWarning[] {
+  const selectedSet = selectedCardIds instanceof Set ? selectedCardIds : new Set<CardId>(selectedCardIds);
+  const groups = new Map<string, SessionCard[]>();
+  for (const card of allCards) {
+    const gid = card.group_id?.trim() ?? '';
+    if (gid.length === 0) continue;
+    const list = groups.get(gid);
+    if (list !== undefined) list.push(card);
+    else groups.set(gid, [card]);
+  }
+  const warnings: PartialGroupSelectionWarning[] = [];
+  for (const groupId of Array.from(groups.keys()).sort()) {
+    const cards = [...(groups.get(groupId) ?? [])].sort((a, b) => a.code.localeCompare(b.code) || a.id.localeCompare(b.id));
+    const selIds: CardId[] = [], selCodes: string[] = [], missIds: CardId[] = [], missCodes: string[] = [];
+    for (const c of cards) {
+      if (selectedSet.has(c.id)) { selIds.push(c.id); selCodes.push(c.code); }
+      else if (c.column !== 'Done') { missIds.push(c.id); missCodes.push(c.code); }
+    }
+    if (selIds.length > 0 && missIds.length > 0) {
+      warnings.push({
+        groupId, selectedCardIds: selIds, selectedCardCodes: selCodes, missingCardIds: missIds, missingCardCodes: missCodes,
+        message: `Group '${groupId}' is partially selected (selected: ${selCodes.join(', ')}; missing non-Done siblings: ${missCodes.join(', ')}).`,
+      });
+    }
+  }
+  return warnings;
+}
+
+export function flowOutputsCode(
+  graph: FlowGraph,
+  agents?: readonly AgentProfile[],
+  disabledNodeIds?: readonly NodeId[] | null,
+): boolean {
+  if (graph.ui_meta?.turns.some((t) => t.output_kind === 'Code') === true) return true;
+  const disabledSet = new Set<NodeId>(disabledNodeIds ?? []);
+  const agentById = new Map<string, AgentProfile>(agents?.map((a) => [a.id, a]) ?? []);
+  for (const node of graph.nodes) {
+    if (node.ui_meta?.enabled === false || disabledSet.has(node.id)) continue;
+    if ('Agent' in node.kind) {
+      if (node.kind.Agent.required_output === 'Code') return true;
+      if (node.ui_meta?.turn_tasks?.some((t) => t.output_kind === 'Code') === true) return true;
+      const aid = getFlowNodeAgentId(node);
+      if (aid !== null && agentById.get(aid)?.output_contract.kind === 'code') return true;
+    } else if ('Code' in node.kind && (node.kind.Code.output_kind === 'Code' || node.kind.Code.writes_code === true)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function isFlowCardProducing(

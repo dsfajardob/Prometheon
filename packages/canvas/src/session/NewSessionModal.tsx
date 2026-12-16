@@ -12,23 +12,32 @@ import type {
   DeliveryPolicy,
   FlowGraph,
   FlowId,
+  LinkedFolder,
   OutputKind,
   Project,
   ProjectId,
   Session,
+  SessionFolderBinding,
   SessionTemplateConfigFile,
   SessionTemplateDocument,
   TurnOutputRequirement,
 } from '@prometheon/contracts';
 import {
   computeSessionTemplateHasCardsContract,
+  flowOutputsCode,
   parseAndValidateSessionTemplateJson,
+  useProjectStore,
   useSessionStore,
 } from '@prometheon/domain';
-import type { Spec003ApiClient } from '@prometheon/domain';
-import { AlertTriangle, Check, FileUp, Kanban, Plus, Trash2, X, Zap } from 'lucide-react';
+import type { Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
+import { AlertTriangle, Check, ChevronDown, FileUp, Folder, Kanban, Plus, Trash2, X, Zap } from 'lucide-react';
 import {
   Button,
+  Command,
+  CommandEmpty,
+  CommandInput,
+  CommandItem,
+  CommandList,
   FIELD_CLASS,
   Popover,
   PopoverContent,
@@ -47,9 +56,25 @@ export interface NewSessionModalProps {
   readonly defaultProjectId?: ProjectId | null | undefined;
   readonly agents: readonly AgentProfile[];
   readonly flows?: readonly FlowGraph[] | undefined;
+  readonly spec002Client?: Spec002ApiClient | undefined;
   readonly spec003Client?: Spec003ApiClient | undefined;
+  readonly listFolderBranches?:
+    | ((folderId: string) => Promise<readonly string[]>)
+    | undefined;
   readonly onClose: () => void;
   readonly onCreated: (session: Session) => void;
+}
+
+function isWritableGitFolder(f: LinkedFolder): boolean {
+  return f.access === 'ReadWrite' && f.is_git_repo !== false && f.link_status !== 'NonGit' && f.link_status !== 'NotFound' && f.link_status !== 'NotWritable';
+}
+
+function defaultCheckedFolderIds(project: Project | undefined): Set<string> {
+  return new Set((project?.linked_folders ?? []).filter((f) => f.link_status !== 'NotFound').map((f) => f.id));
+}
+
+function defaultBranchMap(project: Project | undefined): Record<string, string> {
+  return Object.fromEntries((project?.linked_folders ?? []).map((f) => [f.id, f.default_target_branch ?? f.git_branch ?? '']));
 }
 
 interface EditableTurnDraft {
@@ -146,7 +171,9 @@ function NewSessionModalBody(
     defaultProjectId,
     agents,
     flows,
+    spec002Client,
     spec003Client,
+    listFolderBranches,
     onClose,
     onCreated,
   } = props;
@@ -224,6 +251,12 @@ function NewSessionModalBody(
   );
   const [importingTemplate, setImportingTemplate] = useState<boolean>(false);
   const [submitting, setSubmitting] = useState<boolean>(false);
+  const storeFolderBranches = useProjectStore((s) => s.folderBranchesById);
+  const [checkedFolderIds, setCheckedFolderIds] = useState<ReadonlySet<string>>(() => defaultCheckedFolderIds(initialMatchedProject));
+  const [targetBranchByFolderId, setTargetBranchByFolderId] = useState<Readonly<Record<string, string>>>(() => defaultBranchMap(initialMatchedProject));
+  const [localBranchesByFolderId, setLocalBranchesByFolderId] = useState<Readonly<Record<string, readonly string[]>>>({});
+  const [openBranchFolderId, setOpenBranchFolderId] = useState<string | null>(null);
+  const seededProjectIdRef = useRef<string>(initialMatchedProject?.id ?? '');
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent): void => {
@@ -412,12 +445,45 @@ function NewSessionModalBody(
   );
   const hasChosenProject = chosenProject !== undefined;
 
+  useEffect(() => {
+    if (chosenProject === undefined) return undefined;
+    if (seededProjectIdRef.current !== chosenProject.id) {
+      seededProjectIdRef.current = chosenProject.id;
+      setCheckedFolderIds(defaultCheckedFolderIds(chosenProject));
+      setTargetBranchByFolderId(defaultBranchMap(chosenProject));
+    }
+    const fetchBranches = listFolderBranches ?? spec002Client?.listFolderBranches;
+    if (fetchBranches === undefined) return undefined;
+    let cancelled = false;
+    for (const f of chosenProject.linked_folders) {
+      if (f.is_git_repo !== false && f.link_status !== 'NonGit' && f.link_status !== 'NotFound') {
+        void fetchBranches(f.id).then((b) => { if (!cancelled) setLocalBranchesByFolderId((p) => ({ ...p, [f.id]: b })); }).catch(() => undefined);
+      }
+    }
+    return () => { cancelled = true; };
+  }, [chosenProject, listFolderBranches, spec002Client]);
+
+  const selectedFlowProducesCode = useMemo<boolean>(() => {
+    const flow = selectedFlowId !== null ? resolvedFlows.find((f) => f.id === selectedFlowId) : undefined;
+    if (flow !== undefined) return flowOutputsCode(flow, agents, chosenProject?.settings?.disabled_node_ids);
+    return turns.some((t) => (t.requirement !== 'None' && t.expectedKind === 'Code') || t.agentNames.some((n) => agents.find((a) => a.name === n)?.output_contract.kind === 'code'));
+  }, [selectedFlowId, resolvedFlows, agents, chosenProject, turns]);
+
+  const folderScopeError = useMemo<string | null>(() => {
+    if (chosenProject === undefined) return null;
+    const checked = chosenProject.linked_folders.filter((f) => checkedFolderIds.has(f.id));
+    const missing = checked.find((f) => f.link_status === 'NotFound');
+    if (missing !== undefined) return `Checked folder "${missing.label}" was not found on disk.`;
+    if (selectedFlowProducesCode && !checked.some(isWritableGitFolder)) return 'Code-producing flows require at least one checked writable Git folder (ReadWrite).';
+    return null;
+  }, [chosenProject, checkedFolderIds, selectedFlowProducesCode]);
+
   const handleSubmit = async (
     event: FormEvent<HTMLFormElement>,
   ): Promise<void> => {
     event.preventDefault();
     const trimmedTitle = title.trim();
-    if (trimmedTitle.length === 0 || chosenProject === undefined || submitting) {
+    if (trimmedTitle.length === 0 || chosenProject === undefined || submitting || folderScopeError !== null) {
       return;
     }
 
@@ -449,6 +515,13 @@ function NewSessionModalBody(
       selectedTemplateDoc?.config.commit_author_mode ??
       null;
 
+    const folderBindings: SessionFolderBinding[] = chosenProject.linked_folders
+      .filter((f) => checkedFolderIds.has(f.id))
+      .map((f) => {
+        const branch = (targetBranchByFolderId[f.id] ?? '').trim();
+        return { folder_id: f.id, target_branch: branch.length > 0 ? branch : null, session_branch: null };
+      });
+
     const req: CreateSessionRequest = {
       project_id: chosenProject.id,
       flow_id: selectedFlowId,
@@ -457,6 +530,9 @@ function NewSessionModalBody(
       brief: brief.trim() || trimmedTitle,
       yolo_enabled: yoloEnabled,
       turns: turnInputs,
+      ...(chosenProject.linked_folders.length > 0 || folderBindings.length > 0
+        ? { folder_bindings: folderBindings }
+        : {}),
       ...(resolvedDeliveryPolicy !== null
         ? { delivery_policy: resolvedDeliveryPolicy }
         : {}),
@@ -700,6 +776,76 @@ function NewSessionModalBody(
                       Import template
                     </Button>
                   </div>
+                </div>
+              ) : null}
+            </section>
+
+            <section className="space-y-2" data-testid="new-session-folder-scope">
+              <SectionHeading title="Linked folders" count={chosenProject?.linked_folders.length ?? 0} />
+              {chosenProject === undefined ? (
+                <p className="text-[11px] text-muted-foreground">Choose a project to configure folder scope and target branches.</p>
+              ) : chosenProject.linked_folders.length === 0 ? (
+                <p data-testid="new-session-folders-empty" className="text-[11px] text-muted-foreground">No linked folders on this project.</p>
+              ) : (
+                <div className="space-y-1.5">
+                  {chosenProject.linked_folders.map((folder) => {
+                    const checked = checkedFolderIds.has(folder.id);
+                    const isGit = folder.is_git_repo !== false && folder.link_status !== 'NonGit';
+                    const selectedBranch = targetBranchByFolderId[folder.id] ?? '';
+                    const branchOptions = Array.from(new Set<string>([
+                      ...(localBranchesByFolderId[folder.id] ?? []), ...(storeFolderBranches[folder.id] ?? []),
+                      ...(folder.default_target_branch ? [folder.default_target_branch] : []),
+                      ...(folder.git_branch ? [folder.git_branch] : []),
+                      ...(selectedBranch.length > 0 ? [selectedBranch] : []),
+                    ]));
+                    return (
+                      <div key={folder.id} data-testid={`new-session-folder-row-${folder.id}`} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-card px-3 py-1.5 text-xs">
+                        <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
+                          <input type="checkbox" data-testid={`new-session-folder-check-${folder.id}`} checked={checked} className="size-3.5 accent-primary" onChange={(e) => {
+                            const nextChecked = e.target.checked;
+                            setCheckedFolderIds((prev) => { const n = new Set(prev); if (nextChecked) n.add(folder.id); else n.delete(folder.id); return n; });
+                          }} />
+                          <Folder className="size-3.5 shrink-0 text-muted-foreground" />
+                          <span className="truncate font-medium text-foreground">{folder.label}</span>
+                          <span className="rounded-sm bg-secondary px-1.5 py-0.5 text-[10px] text-secondary-foreground">{folder.access}</span>
+                          {folder.link_status && folder.link_status !== 'Ready' ? (
+                            <span data-testid={`new-session-folder-status-${folder.id}`} className={folder.link_status === 'NotFound' || folder.link_status === 'NotWritable' ? 'rounded-sm bg-status-error/14 px-1.5 py-0.5 text-[10px] text-status-error' : 'rounded-sm bg-status-warning/14 px-1.5 py-0.5 text-[10px] text-status-warning'}>
+                              {folder.link_status}
+                            </span>
+                          ) : null}
+                        </label>
+                        {isGit && checked ? (
+                          <Popover open={openBranchFolderId === folder.id} onOpenChange={(open) => setOpenBranchFolderId(open ? folder.id : null)}>
+                            <PopoverTrigger variant="secondary" testId={`new-session-folder-branch-trigger-${folder.id}`} className="h-7 min-w-[140px] justify-between border border-input bg-field font-mono text-[11px]">
+                              <span className="truncate">{selectedBranch || 'Default branch'}</span>
+                              <ChevronDown className="size-3 shrink-0 text-muted-foreground" />
+                            </PopoverTrigger>
+                            <PopoverContent align="end" className="w-56 p-0" testId={`new-session-folder-branch-popover-${folder.id}`}>
+                              <Command>
+                                <CommandInput placeholder="Search branches..." testId={`new-session-folder-branch-search-${folder.id}`} />
+                                <CommandList>
+                                  <CommandEmpty>No branches.</CommandEmpty>
+                                  {branchOptions.map((b) => (
+                                    <CommandItem key={b} keywords={[b]} testId={`new-session-folder-branch-option-${folder.id}-${b}`} onSelect={() => {
+                                      setTargetBranchByFolderId((prev) => ({ ...prev, [folder.id]: b }));
+                                      setOpenBranchFolderId(null);
+                                    }}>
+                                      <span className="font-mono text-xs">{b}</span>
+                                    </CommandItem>
+                                  ))}
+                                </CommandList>
+                              </Command>
+                            </PopoverContent>
+                          </Popover>
+                        ) : <span className="text-[11px] text-muted-foreground">{isGit ? (selectedBranch || 'Excluded') : 'Non-Git'}</span>}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+              {folderScopeError !== null ? (
+                <div data-testid="new-session-folder-scope-error" className="flex items-center gap-1.5 text-[11px] text-status-error">
+                  <AlertTriangle className="size-3.5 shrink-0" /><span>{folderScopeError}</span>
                 </div>
               ) : null}
             </section>
@@ -981,7 +1127,10 @@ function NewSessionModalBody(
                 variant="primary"
                 testId="new-session-submit"
                 disabled={
-                  submitting || !hasChosenProject || title.trim().length === 0
+                  submitting ||
+                  !hasChosenProject ||
+                  title.trim().length === 0 ||
+                  folderScopeError !== null
                 }
               >
                 Start session

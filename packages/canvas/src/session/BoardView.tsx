@@ -7,6 +7,7 @@ import type {
   CardId,
   CardSize,
   CreateSessionCardRequest,
+  LinkedFolder,
   Session,
   SessionCard,
   SessionTurn,
@@ -15,18 +16,10 @@ import type {
 import {
   computeCardWaves,
   getUnmetCardDependencies,
+  useProjectStore,
   useSessionStore,
 } from '@prometheon/domain';
-import {
-  AlertTriangle,
-  ArrowRight,
-  CheckCircle2,
-  CircleDot,
-  Play,
-  Plus,
-  RotateCcw,
-  Search,
-} from 'lucide-react';
+import { AlertTriangle, ArrowRight, CheckCircle2, CircleDot, Folder, Link2, Play, Plus, RotateCcw, Search } from 'lucide-react';
 import { Button, FIELD_CLASS } from '@prometheon/ui';
 import {
   formatBoardColumnLabel,
@@ -97,6 +90,14 @@ export function BoardView(props: SessionViewProps): ReactElement {
   const { session, agents, onSelectTurn, onOpenView } = props;
 
   const errorMessage = useSessionStore((state) => state.errorMessage);
+  const projects = useProjectStore((state) => state.projects);
+  const project = useMemo(() => projects.find((p) => p.id === session.project_id), [projects, session.project_id]);
+  const folderLabelById = useMemo(() => new Map((project?.linked_folders ?? []).map((f) => [f.id, f.label])), [project]);
+  const writableScopedFolders = useMemo<readonly LinkedFolder[]>(() => {
+    const folders = project?.linked_folders ?? [];
+    const scoped = new Set((session.folder_bindings ?? []).map((b) => b.folder_id));
+    return folders.filter((f) => f.access === 'ReadWrite' && (scoped.size === 0 || scoped.has(f.id)));
+  }, [project, session.folder_bindings]);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [agentFilter, setAgentFilter] = useState<string>('ALL');
   const [tagFilter, setTagFilter] = useState<string>('ALL');
@@ -574,6 +575,16 @@ export function BoardView(props: SessionViewProps): ReactElement {
                             {tag}
                           </span>
                         ))}
+                        {card.folder_id ? (
+                          <span data-testid={`board-card-folder-${card.code}`} className={`inline-flex items-center gap-1 ${PILL_CLASS} bg-primary/14 font-medium text-foreground`}>
+                            <Folder className="size-2.5" aria-hidden="true" />{folderLabelById.get(card.folder_id) ?? card.folder_id}
+                          </span>
+                        ) : null}
+                        {card.group_id ? (
+                          <span data-testid={`board-card-group-id-${card.code}`} className={`inline-flex items-center gap-1 ${PILL_CLASS} bg-status-accent/14 font-medium text-status-accent`}>
+                            <Link2 className="size-2.5" aria-hidden="true" />{card.group_id}
+                          </span>
+                        ) : null}
                         {card.group_name !== null &&
                         card.group_name !== undefined &&
                         card.group_name.length > 0 ? (
@@ -670,6 +681,15 @@ export function BoardView(props: SessionViewProps): ReactElement {
                           <span />
                         )}
 
+                        {card.column === 'Backlog' && writableScopedFolders.length > 0 ? (
+                          <select aria-label={`Target folder for ${card.code}`} data-testid={`board-card-folder-select-${card.code}`} value={card.folder_id ?? ''}
+                            onChange={(e) => { void useSessionStore.getState().updateCard(session.id, card.id, { folder_id: e.target.value || null }); }}
+                            className="h-6 max-w-[115px] cursor-pointer rounded-sm bg-transparent px-1 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                          >
+                            <option value="">Folder...</option>
+                            {writableScopedFolders.map((f) => <option key={f.id} value={f.id}>{f.label}</option>)}
+                          </select>
+                        ) : null}
                         <select
                           aria-label={`Move ${card.code} stage`}
                           value={card.column}

@@ -9,8 +9,9 @@ import {
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_CORE_INSTRUCTION, SESSION_VIEW_TABS, createPluginRegistry } from '@prometheon/contracts';
-import type { Project, Session, SessionViewPlugin, SessionViewProps, SessionViewTab } from '@prometheon/contracts';
-import { createStarterAgents, isKanbanBoardAvailable, useSessionStore } from '@prometheon/domain';
+import type { CopySessionDocsRequest, CopySessionDocsResponse, LinkedFolder, Project, Session, SessionId, SessionViewPlugin, SessionViewProps, SessionViewTab } from '@prometheon/contracts';
+import { createSpec003ApiClient, createStarterAgents, isKanbanBoardAvailable, useProjectStore, useSessionStore } from '@prometheon/domain';
+import type { Spec003ApiClient } from '@prometheon/domain';
 import { makeCard, makeExec, makeSession, makeTurn } from '@prometheon/domain/testing';
 import { STARTER_INSPECTOR_PLUGINS } from '@prometheon/inspectors';
 import { STARTER_NODE_PLUGINS } from '@prometheon/nodes';
@@ -26,7 +27,20 @@ function makeStarterProject(): Project {
     description: 'Scientific web calculator with 2D function plotter',
     root_path: '/Users/dev/calculadora',
     asset_output_subdir: 'artifacts',
-    linked_folders: [],
+    linked_folders: [
+      {
+        id: 'fld_starter_primary',
+        path: '/Users/dev/calculadora',
+        label: 'Main Repo',
+        is_primary_output: true,
+        access: 'ReadWrite',
+        is_writable_on_disk: true,
+        git_branch: 'main',
+        description: 'Primary repository',
+        is_git_repo: true,
+        link_status: 'Ready',
+      },
+    ],
     core_instruction: DEFAULT_CORE_INSTRUCTION,
     created_at_utc_ms: 1_760_000_000_000,
     updated_at_utc_ms: 1_760_000_100_000,
@@ -612,5 +626,126 @@ describe('SessionWorkspace & 9 Views', () => {
     );
     expect(await screen.findByTestId('session-view-turn')).toBeDefined();
     expect(screen.queryByTestId('turn-output-open-board')).toBeNull();
+  });
+
+  it('scopes linked folders & branches in NewSessionModal, blocks NotFound/non-writable code flows, and permits empty/non-Git for non-code flows', async () => {
+    const folders: LinkedFolder[] = [
+      { id: 'fld_rw', path: '/repo/app', label: 'App Repo', is_primary_output: true, access: 'ReadWrite', is_writable_on_disk: true, git_branch: 'main', default_target_branch: 'develop', description: 'App', is_git_repo: true, link_status: 'Ready' },
+      { id: 'fld_nongit', path: '/repo/docs', label: 'Docs Folder', is_primary_output: false, access: 'ReadOnly', is_writable_on_disk: true, description: 'Docs', is_git_repo: false, link_status: 'NonGit' },
+      { id: 'fld_missing', path: '/repo/missing', label: 'Missing Repo', is_primary_output: false, access: 'ReadWrite', is_writable_on_disk: false, description: 'Missing', is_git_repo: true, link_status: 'NotFound' },
+    ];
+    const multiProject: Project = { ...makeStarterProject(), id: 'prj_multi', name: 'Multi', linked_folders: folders };
+    const emptyProject: Project = { ...makeStarterProject(), id: 'prj_empty', name: 'Empty', linked_folders: [] };
+    const listFolderBranches = vi.fn<(id: string) => Promise<string[]>>().mockResolvedValue(['main', 'develop', 'release/v2']);
+    const onCreated = vi.fn<(session: Session) => void>();
+
+    render(
+      <NewSessionModal
+        isOpen
+        projects={[multiProject, emptyProject]}
+        defaultProjectId={multiProject.id}
+        agents={createStarterAgents(1_765_000_000_000)}
+        listFolderBranches={listFolderBranches}
+        onClose={vi.fn()}
+        onCreated={onCreated}
+      />,
+    );
+
+    const rwCheck = screen.getByTestId('new-session-folder-check-fld_rw');
+    const missingCheck = screen.getByTestId('new-session-folder-check-fld_missing');
+    expect(rwCheck instanceof HTMLInputElement && rwCheck.checked).toBe(true);
+    expect(missingCheck instanceof HTMLInputElement && missingCheck.checked).toBe(false);
+
+    fireEvent.change(screen.getByTestId('new-session-title'), { target: { value: 'Folder Scoped Run' } });
+    fireEvent.click(screen.getByTestId('new-session-folder-branch-trigger-fld_rw'));
+    fireEvent.click(await screen.findByTestId('new-session-folder-branch-option-fld_rw-release/v2'));
+
+    // Checking a NotFound folder blocks submit with inline error
+    fireEvent.click(missingCheck);
+    expect(screen.getByTestId('new-session-folder-scope-error').textContent).toContain('not found on disk');
+    expect(screen.getByTestId('new-session-submit').hasAttribute('disabled')).toBe(true);
+    fireEvent.click(missingCheck);
+
+    // Unchecking the only writable Git folder blocks a Code-producing template
+    fireEvent.click(rwCheck);
+    expect(screen.getByTestId('new-session-folder-scope-error').textContent).toContain('writable Git folder');
+    expect(screen.getByTestId('new-session-submit').hasAttribute('disabled')).toBe(true);
+
+    // Switching to non-code custom turns permits non-Git / empty folders
+    fireEvent.change(screen.getByTestId('new-session-template-select'), { target: { value: 'custom' } });
+    expect(screen.queryByTestId('new-session-folder-scope-error')).toBeNull();
+    expect(screen.getByTestId('new-session-submit').hasAttribute('disabled')).toBe(false);
+
+    // Re-check rw folder and submit to verify folder_bindings
+    fireEvent.click(rwCheck);
+    fireEvent.click(screen.getByTestId('new-session-submit'));
+    await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1));
+    expect(onCreated.mock.calls[0]?.[0]?.folder_bindings).toEqual([
+      { folder_id: 'fld_rw', target_branch: 'release/v2', session_branch: null },
+      { folder_id: 'fld_nongit', target_branch: null, session_branch: null },
+    ]);
+  });
+
+  it('renders folder badges, group_id pills, Backlog folder selector in BoardView, partial-group warnings in PlanView, and Copy to project dialog', async () => {
+    const folders: LinkedFolder[] = [
+      { id: 'fld_api', path: '/repo/api', label: 'API Repo', is_primary_output: true, access: 'ReadWrite', is_writable_on_disk: true, description: 'API', is_git_repo: true, link_status: 'Ready' },
+      { id: 'fld_web', path: '/repo/web', label: 'Web Repo', is_primary_output: false, access: 'ReadWrite', is_writable_on_disk: true, description: 'Web', is_git_repo: true, link_status: 'Ready' },
+      { id: 'fld_ro', path: '/repo/ro', label: 'Ref Docs', is_primary_output: false, access: 'ReadOnly', is_writable_on_disk: true, description: 'RO', is_git_repo: false, link_status: 'NonGit' },
+    ];
+    const proj: Project = { ...makeStarterProject(), id: 'prj_multi_2', name: 'Multi Workspace', linked_folders: folders };
+    useProjectStore.setState({ projects: [proj] });
+
+    const session = makeSession({
+      id: 'ses_multi_cards',
+      project_id: proj.id,
+      project_name: proj.name,
+      folder_bindings: [
+        { folder_id: 'fld_api', target_branch: 'main', session_branch: null },
+        { folder_id: 'fld_web', target_branch: 'main', session_branch: null },
+        { folder_id: 'fld_ro', target_branch: null, session_branch: null },
+      ],
+      cards: [
+        makeCard({ id: 'crd_1', session_id: 'ses_multi_cards', code: 'C-1', column: 'Backlog', folder_id: 'fld_api', group_id: 'grp_checkout', group_name: 'Checkout' }),
+        makeCard({ id: 'crd_2', session_id: 'ses_multi_cards', code: 'C-2', column: 'InProgress', folder_id: 'fld_web', group_id: 'grp_checkout', group_name: 'Checkout' }),
+      ],
+    });
+    useSessionStore.getState().setSessions([session]);
+
+    const copySpy = vi.fn<(sid: SessionId, req: CopySessionDocsRequest) => Promise<CopySessionDocsResponse>>()
+      .mockResolvedValue({ folder_id: 'fld_web', written_paths: ['docs/spec.md'] });
+    const client: Spec003ApiClient = { ...createSpec003ApiClient('http://127.0.0.1:4310'), copySessionToProject: copySpy };
+    useSessionStore.getState().setClient(client);
+
+    render(<Harness initialSessionId="ses_multi_cards" initialTab="board" />);
+    expect((await screen.findByTestId('board-card-folder-C-1')).textContent).toContain('API Repo');
+    expect(screen.getByTestId('board-card-group-id-C-1').textContent).toContain('grp_checkout');
+
+    const backlogSelect = screen.getByTestId('board-card-folder-select-C-1');
+    expect(backlogSelect.textContent).toContain('Web Repo');
+    expect(backlogSelect.textContent).not.toContain('Ref Docs');
+    expect(screen.queryByTestId('board-card-folder-select-C-2')).toBeNull();
+    fireEvent.change(backlogSelect, { target: { value: 'fld_web' } });
+    await waitFor(() => {
+      const updated = useSessionStore.getState().sessions.find((s) => s.id === 'ses_multi_cards');
+      expect(updated?.cards.find((c) => c.code === 'C-1')?.folder_id).toBe('fld_web');
+    });
+
+    fireEvent.click(screen.getByTestId('session-tab-plan'));
+    expect(await screen.findByTestId('plan-group-frame-grp_checkout')).toBeDefined();
+    expect(screen.getByTestId('plan-card-folder-C-1').textContent).toContain('Web Repo');
+    fireEvent.click(screen.getByTestId('plan-card-select-C-1'));
+    expect(screen.getByTestId('plan-partial-group-warnings').textContent).toContain('C-2');
+    fireEvent.click(screen.getByTestId('plan-card-select-C-2'));
+    expect(screen.queryByTestId('plan-partial-group-warnings')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('session-delivery-trigger'));
+    fireEvent.click(screen.getByTestId('session-copy-to-project'));
+    const copyDialog = screen.getByTestId('copy-to-project-dialog');
+    expect(copyDialog.textContent).not.toContain('Ref Docs');
+    fireEvent.change(screen.getByTestId('copy-to-project-folder-select'), { target: { value: 'fld_web' } });
+    fireEvent.click(screen.getByTestId('copy-to-project-confirm'));
+    await waitFor(() => expect(copySpy).toHaveBeenCalledWith('ses_multi_cards', { folder_id: 'fld_web' }));
+
+    useProjectStore.getState().reset();
   });
 });
