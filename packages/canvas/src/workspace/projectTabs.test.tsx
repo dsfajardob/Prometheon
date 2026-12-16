@@ -11,9 +11,11 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_CORE_INSTRUCTION } from '@prometheon/contracts';
 import type {
+  BrowseDirectoryResponse,
   CopySpecToProjectResponse,
   CreateProjectRequest,
   CreateProjectSpecRequest,
+  FolderPreflightReport,
   LinkedFolder,
   Project,
   ProjectId,
@@ -70,6 +72,17 @@ function makeProject(overrides: Partial<Project> = {}): Project {
     updated_at_utc_ms: 1_760_000_100_000,
     ...overrides,
   };
+}
+
+function parseMockBodyRecord(body: BodyInit | null | undefined): Record<string, unknown> {
+  if (typeof body !== 'string') throw new Error('Expected string fetch body');
+  const parsed: unknown = JSON.parse(body);
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new Error('Expected object fetch body');
+  }
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(parsed)) out[k] = v;
+  return out;
 }
 
 describe('ProjectHomePage', () => {
@@ -797,6 +810,401 @@ describe('FoldersTab', () => {
     expect(screen.getByTestId('primary-git-branch-pill').textContent).toContain(
       'Non-Git workspace',
     );
+  });
+
+  it('displays status badges (Not found, Non-Git, Not writable, Ready), target branch, check_command, and ActionMenu Edit/Remove controls at 1440x900', () => {
+    window.innerWidth = 1440;
+    window.innerHeight = 900;
+    const project = makeProject({
+      linked_folders: [
+        {
+          id: 'fld_ready',
+          path: '/Users/dev/app',
+          label: 'App Repo',
+          is_primary_output: true,
+          access: 'ReadWrite',
+          is_writable_on_disk: true,
+          git_branch: 'main',
+          default_target_branch: 'main',
+          check_command: 'cargo test',
+          link_status: 'Ready',
+          description: '',
+        },
+        {
+          id: 'fld_missing',
+          path: '/Users/dev/gone',
+          label: 'Missing Folder',
+          is_primary_output: false,
+          access: 'ReadOnly',
+          is_writable_on_disk: false,
+          git_branch: null,
+          link_status: 'NotFound',
+          description: '',
+        },
+        {
+          id: 'fld_nongit',
+          path: '/Users/dev/renders',
+          label: 'Render Output',
+          is_primary_output: false,
+          access: 'ReadWrite',
+          is_writable_on_disk: true,
+          git_branch: null,
+          link_status: 'NonGit',
+          description: '',
+        },
+        {
+          id: 'fld_ro',
+          path: '/mnt/ro',
+          label: 'Locked Repo',
+          is_primary_output: false,
+          access: 'ReadWrite',
+          is_writable_on_disk: false,
+          git_branch: 'main',
+          link_status: 'NotWritable',
+          description: '',
+        },
+      ],
+    });
+
+    render(<FoldersTab project={project} onUpdateFolders={vi.fn().mockResolvedValue(project)} />);
+
+    expect(screen.getByTestId('linked-folder-status-fld_ready').textContent).toBe('Ready');
+    expect(screen.getByTestId('linked-folder-status-fld_missing').textContent).toBe('Not found');
+    expect(screen.getByTestId('linked-folder-status-fld_nongit').textContent).toBe('Non-Git');
+    expect(screen.getByTestId('linked-folder-status-fld_ro').textContent).toBe('Not writable');
+    expect(screen.getByTestId('linked-folder-target-branch-fld_ready').textContent).toContain('Target: main');
+    expect(screen.getByTestId('linked-folder-check-cmd-fld_ready').textContent).toContain('cargo test');
+
+    fireEvent.click(screen.getByTestId('linked-folder-menu-fld_ready'));
+    expect(screen.getByTestId('edit-linked-folder-fld_ready')).toBeTruthy();
+    expect(screen.queryByTestId('remove-linked-folder-fld_ready')).toBeNull();
+    fireEvent.click(screen.getByTestId('linked-folder-menu-fld_ready'));
+
+    fireEvent.click(screen.getByTestId('linked-folder-menu-fld_missing'));
+    expect(screen.getByTestId('edit-linked-folder-fld_missing')).toBeTruthy();
+    expect(screen.getByTestId('remove-linked-folder-fld_missing')).toBeTruthy();
+  });
+
+  it('edits folder via dialog with FolderPickerModal, searchable branch selector, toggles, and ignored_files_to_copy validation', async () => {
+    window.innerWidth = 1440;
+    window.innerHeight = 900;
+    const project = makeProject({
+      linked_folders: [
+        {
+          id: 'fld_repo',
+          path: '/Users/dev/repo',
+          label: 'Repo',
+          is_primary_output: true,
+          access: 'ReadWrite',
+          is_writable_on_disk: true,
+          git_branch: 'main',
+          default_target_branch: 'main',
+          check_command: 'cargo check',
+          hooks_enabled: false,
+          allow_submodule_commits: false,
+          ignored_files_to_copy: [],
+          link_status: 'Ready',
+          description: '',
+        },
+      ],
+    });
+
+    const fetchMock = vi.fn(async (input: string | URL, init?: RequestInit): Promise<Response> => {
+      const url = String(input);
+      if (url.endsWith('/api/folders/fld_repo/branches') && init?.method === 'GET') {
+        return new Response(JSON.stringify({ branches: ['main', 'develop', 'release/v1'] }), { status: 200 });
+      }
+      if (url.endsWith('/api/folders/fld_repo') && init?.method === 'PUT') {
+        const body = parseMockBodyRecord(init.body);
+        return new Response(
+          JSON.stringify({
+            id: 'fld_repo',
+            path: body['path'],
+            label: body['label'],
+            is_primary_output: true,
+            access: body['access'],
+            is_writable_on_disk: true,
+            git_branch: 'main',
+            description: body['description'],
+            default_target_branch: body['default_target_branch'],
+            check_command: body['check_command'],
+            hooks_enabled: body['hooks_enabled'],
+            allow_submodule_commits: body['allow_submodule_commits'],
+            ignored_files_to_copy: body['ignored_files_to_copy'],
+            link_status: 'Ready',
+          }),
+          { status: 200 },
+        );
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const client = createSpec002ApiClient('http://127.0.0.1:4310');
+
+    const browseMock = vi.fn(async (): Promise<BrowseDirectoryResponse> => ({
+      current_path: '/Users/dev',
+      parent_path: '/Users',
+      is_writable_on_disk: true,
+      git_branch: null,
+      shortcuts: [],
+      entries: [{ name: 'repo-v2', path: '/Users/dev/repo-v2', is_writable_on_disk: true, git_branch: 'develop', is_hidden: false }],
+    }));
+
+    render(
+      <FoldersTab
+        project={project}
+        apiClient={client}
+        onBrowseDirectory={browseMock}
+        onUpdateFolders={vi.fn().mockResolvedValue(project)}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('linked-folder-menu-fld_repo'));
+    fireEvent.click(screen.getByTestId('edit-linked-folder-fld_repo'));
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        'http://127.0.0.1:4310/api/folders/fld_repo/branches',
+        expect.objectContaining({ method: 'GET' }),
+      );
+    });
+
+    // Searchable branch selector
+    fireEvent.click(screen.getByTestId('branch-selector-trigger'));
+    await waitFor(() => {
+      expect(screen.getByTestId('branch-option-develop')).toBeTruthy();
+    });
+    fireEvent.change(screen.getByTestId('branch-selector-search'), { target: { value: 'dev' } });
+    expect(screen.queryByTestId('branch-option-main')).toBeNull();
+    fireEvent.click(screen.getByTestId('branch-option-develop'));
+    expect(screen.getByTestId('branch-selector-trigger').textContent).toContain('develop');
+
+    // FolderPickerModal inside dialog
+    fireEvent.click(screen.getByTestId('dialog-folder-browse-button'));
+    const picker = await screen.findByTestId('folder-picker-modal');
+    await waitFor(() => {
+      expect(within(picker).getByText('repo-v2')).toBeTruthy();
+    });
+    fireEvent.click(within(picker).getByText('repo-v2'));
+    fireEvent.click(within(picker).getByTestId('folder-picker-confirm'));
+    const dialogPathInput = screen.getByTestId('dialog-folder-path');
+    expect(dialogPathInput instanceof HTMLInputElement ? dialogPathInput.value : '').toBe('/Users/dev/repo-v2');
+
+    // Toggles and check_command
+    fireEvent.change(screen.getByTestId('dialog-folder-check-command'), { target: { value: 'pnpm test' } });
+    fireEvent.click(screen.getByTestId('dialog-folder-hooks-toggle'));
+    fireEvent.click(screen.getByTestId('dialog-folder-submodules-toggle'));
+
+    // ignored_files_to_copy inline validation (rejects traversal & absolute paths)
+    const ignoredInput = screen.getByTestId('ignored-files-input');
+    fireEvent.change(ignoredInput, { target: { value: '../secret' } });
+    expect(screen.getByTestId('ignored-files-error').textContent).toContain('..');
+    expect(screen.getByTestId('ignored-files-add-button').hasAttribute('disabled')).toBe(true);
+
+    fireEvent.change(ignoredInput, { target: { value: '/etc/passwd' } });
+    expect(screen.getByTestId('ignored-files-error').textContent).toContain('Absolute');
+    expect(screen.getByTestId('ignored-files-add-button').hasAttribute('disabled')).toBe(true);
+
+    fireEvent.change(ignoredInput, { target: { value: '.env.local' } });
+    expect(screen.queryByTestId('ignored-files-error')).toBeNull();
+    fireEvent.click(screen.getByTestId('ignored-files-add-button'));
+    expect(screen.getByTestId('ignored-file-item-0').textContent).toContain('.env.local');
+
+    fireEvent.click(screen.getByTestId('folder-editor-submit'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('linked-folder-target-branch-fld_repo').textContent).toContain('Target: develop');
+    });
+    expect(screen.getByTestId('linked-folder-check-cmd-fld_repo').textContent).toContain('pnpm test');
+  });
+
+  it('permits direct non-Git folder linking and requires explicit confirmation for GitInitPreview', async () => {
+    window.innerWidth = 1440;
+    window.innerHeight = 900;
+    const project = makeProject({ id: 'prj_gitinit' });
+    const postPayloads: Array<Record<string, unknown>> = [];
+
+    const fetchMock = vi.fn(async (input: string | URL, init?: RequestInit): Promise<Response> => {
+      const url = String(input);
+      if (url.endsWith('/api/projects/prj_gitinit/folders') && init?.method === 'POST') {
+        const body = parseMockBodyRecord(init.body);
+        postPayloads.push(body);
+        if (body['init_git'] === true && body['confirm_git_init'] !== true) {
+          return new Response(
+            JSON.stringify({
+              git_init_preview: {
+                path: String(body['path']),
+                file_count: 14,
+                sample_files: ['README.md', 'src/index.ts'],
+                ignored_count: 2,
+                proposed_branch: 'main',
+              },
+            }),
+            { status: 409 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            id: body['init_git'] === true ? 'fld_git_now' : 'fld_plain_out',
+            path: body['path'],
+            label: body['label'],
+            is_primary_output: false,
+            access: body['access'],
+            is_writable_on_disk: true,
+            git_branch: body['init_git'] === true ? 'main' : null,
+            description: body['description'] ?? '',
+            link_status: body['init_git'] === true ? 'Ready' : 'NonGit',
+          }),
+          { status: 200 },
+        );
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const client = createSpec002ApiClient('http://127.0.0.1:4310');
+
+    render(<FoldersTab project={project} apiClient={client} onUpdateFolders={vi.fn().mockResolvedValue(project)} />);
+
+    // 1) Direct non-Git folder link without forcing git init
+    fireEvent.click(screen.getByTestId('add-folder-dialog-button'));
+    fireEvent.change(screen.getByTestId('dialog-folder-path'), { target: { value: '/Users/dev/plain-outputs' } });
+    fireEvent.change(screen.getByTestId('dialog-folder-label'), { target: { value: 'Plain Outputs' } });
+    fireEvent.click(screen.getByTestId('folder-editor-submit'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('linked-folder-status-fld_plain_out').textContent).toBe('Non-Git');
+    });
+    expect(postPayloads[0]?.['confirm_git_init']).toBeUndefined();
+
+    // 2) Non-Git folder with Git init requested -> shows GitInitPreview before confirming
+    fireEvent.click(screen.getByTestId('add-folder-dialog-button'));
+    fireEvent.change(screen.getByTestId('dialog-folder-path'), { target: { value: '/Users/dev/new-repo' } });
+    fireEvent.change(screen.getByTestId('dialog-folder-label'), { target: { value: 'New Repo' } });
+    fireEvent.click(screen.getByTestId('dialog-folder-init-git-toggle'));
+    fireEvent.click(screen.getByTestId('folder-editor-submit'));
+
+    const preview = await screen.findByTestId('git-init-preview-panel');
+    expect(preview.textContent).toContain('14');
+    expect(preview.textContent).toContain('2');
+    expect(preview.textContent).toContain('main');
+    expect(preview.textContent).toContain('README.md');
+    expect(preview.textContent).toContain('src/index.ts');
+    expect(preview.innerHTML).toContain('tabular-nums');
+    expect(postPayloads[1]?.['confirm_git_init']).toBe(false);
+
+    fireEvent.click(screen.getByTestId('git-init-confirm-button'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('linked-folder-status-fld_git_now').textContent).toBe('Ready');
+    });
+    expect(postPayloads[2]?.['confirm_git_init']).toBe(true);
+  });
+
+  it('renders FolderPreflightPanel grouped across Layout/State/Rules/Names/Place and refreshes via GET /api/folders/{id}/preflight', async () => {
+    window.innerWidth = 1440;
+    window.innerHeight = 900;
+    const project = makeProject();
+    let callCount = 0;
+
+    const makeReport = (overall: 'Warn' | 'Pass'): FolderPreflightReport => ({
+      folder_id: 'fld_primary_01',
+      path: project.root_path,
+      is_git_repo: true,
+      overall_status: overall,
+      checks: [
+        { id: 'layout_ok', category: 'Layout', status: 'Pass', summary: 'Repository layout looks compatible.' },
+        { id: 'state_ok', category: 'State', status: 'Pass', summary: 'Folder state is ready.' },
+        {
+          id: 'active_hooks',
+          category: 'Rules',
+          status: overall === 'Warn' ? 'Warn' : 'Pass',
+          summary: overall === 'Warn' ? 'Git hooks are active.' : 'No blocking hooks.',
+          remediation: overall === 'Warn' ? 'Disable interactive hooks for this folder.' : null,
+        },
+        { id: 'path_spaces', category: 'Names', status: 'Fail', summary: 'Folder path contains spaces.', remediation: 'Rename path without spaces.' },
+        { id: 'place_ok', category: 'Place', status: 'Pass', summary: 'Location and disk space look good.' },
+      ],
+    });
+
+    const fetchMock = vi.fn(async (input: string | URL): Promise<Response> => {
+      if (String(input).endsWith('/api/folders/fld_primary_01/preflight')) {
+        callCount += 1;
+        return new Response(JSON.stringify(makeReport(callCount === 1 ? 'Warn' : 'Pass')), { status: 200 });
+      }
+      throw new Error(`Unexpected fetch: ${String(input)}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const client = createSpec002ApiClient('http://127.0.0.1:4310');
+
+    render(<FoldersTab project={project} apiClient={client} onUpdateFolders={vi.fn().mockResolvedValue(project)} />);
+
+    fireEvent.click(screen.getByTestId('preflight-trigger-fld_primary_01'));
+
+    const panel = await screen.findByTestId('folder-preflight-panel');
+    expect(panel.textContent).toContain('Can agents work here?');
+    for (const cat of ['Layout', 'State', 'Rules', 'Names', 'Place']) {
+      expect(within(panel).getByTestId(`preflight-category-${cat}`)).toBeTruthy();
+    }
+    expect(within(panel).getByTestId('preflight-check-status-active_hooks').textContent).toBe('Warn');
+    expect(within(panel).getByTestId('preflight-check-status-path_spaces').textContent).toBe('Fail');
+    expect(within(panel).getByText('Disable interactive hooks for this folder.')).toBeTruthy();
+    expect(within(panel).getByTestId('preflight-counts').className).toContain('tabular-nums');
+
+    fireEvent.click(within(panel).getByTestId('preflight-refresh-button'));
+    await waitFor(() => {
+      expect(within(panel).getByTestId('preflight-check-status-active_hooks').textContent).toBe('Pass');
+    });
+  });
+
+  it('syncs folder CRUD, branches, and preflight through useProjectStore', async () => {
+    const project = makeProject({ id: 'prj_store_fld' });
+    const client: Spec002ApiClient = {
+      ...createSpec002ApiClient('http://127.0.0.1:4310'),
+      listProjects: vi.fn<() => Promise<Project[]>>().mockResolvedValue([project]),
+      listProjectFolders: vi.fn().mockResolvedValue(project.linked_folders),
+      createProjectFolder: vi.fn().mockResolvedValue({
+        kind: 'linked',
+        folder: { ...project.linked_folders[0], id: 'fld_added', label: 'Added', is_primary_output: false },
+      }),
+      updateFolder: vi.fn().mockResolvedValue({ ...project.linked_folders[0], label: 'Renamed Primary' }),
+      deleteFolder: vi.fn().mockResolvedValue(undefined),
+      listFolderBranches: vi.fn().mockResolvedValue(['main', 'next']),
+      getFolderPreflight: vi.fn().mockResolvedValue({
+        folder_id: 'fld_primary_01',
+        path: project.root_path,
+        is_git_repo: true,
+        overall_status: 'Pass',
+        checks: [{ id: 'layout_ok', category: 'Layout', status: 'Pass', summary: 'OK' }],
+      }),
+    };
+
+    await useProjectStore.getState().loadProjects(client);
+    await useProjectStore.getState().loadProjectFolders(client, project.id);
+    await useProjectStore.getState().createProjectFolder(client, project.id, {
+      path: '/Users/dev/added',
+      label: 'Added',
+      is_primary_output: false,
+      access: 'ReadOnly',
+      description: '',
+    });
+    expect(useProjectStore.getState().projects[0]?.linked_folders).toHaveLength(2);
+
+    await useProjectStore.getState().updateLinkedFolder(client, project.id, 'fld_primary_01', {
+      path: project.root_path,
+      label: 'Renamed Primary',
+      is_primary_output: true,
+      access: 'ReadWrite',
+      description: '',
+    });
+    expect(useProjectStore.getState().projects[0]?.linked_folders[0]?.label).toBe('Renamed Primary');
+
+    const branches = await useProjectStore.getState().loadFolderBranches(client, 'fld_primary_01');
+    expect(branches).toEqual(['main', 'next']);
+    const report = await useProjectStore.getState().loadFolderPreflight(client, 'fld_primary_01');
+    expect(report?.overall_status).toBe('Pass');
+
+    await useProjectStore.getState().deleteLinkedFolder(client, project.id, 'fld_added');
+    expect(useProjectStore.getState().projects[0]?.linked_folders).toHaveLength(1);
   });
 });
 
