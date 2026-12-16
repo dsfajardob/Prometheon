@@ -663,6 +663,19 @@ pub struct FlowConfigFileDocument {
     pub raw_json: String,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct InstantiateTemplateRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct InstantiateTemplateResponse {
+    pub flow: FlowGraph,
+    pub created_agents: Vec<AgentProfile>,
+    pub reused_agent_ids: Vec<AgentId>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 pub struct FlowNode {
     pub id: NodeId,
@@ -1273,7 +1286,7 @@ mod tests {
 
     #[test]
     fn legacy_flow_config_file_round_trips_json() -> Result<(), Box<dyn std::error::Error>> {
-        let raw = include_str!("../../../definitions/flows/tpl_software_factory.json");
+        let raw = include_str!("../../../definitions/flows/tpl_parallel_fanout.json");
         let parsed: FlowConfigFile = serde_json::from_str(raw)?;
         assert!(parsed.routers.is_none());
         assert!(parsed.talk_lines.is_none());
