@@ -8,9 +8,18 @@
 //! HTTP routes for Library sources, items, local MCP servers, and plugin settings (HC1, HC2, HC8).
 
 use crate::{
-    agent_configs::*, definition_history::lock_definition_writes, definitions::*, error::*,
-    library_db::LibraryConfigStore, library_fetch::*, projects_db::*, projects_routes::*,
-    routes::AppState, settings::settings_file_path, workspace_stores::WorkspaceLookup,
+    agent_configs::*,
+    custom_agents_routes::{build_custom_profile, save_custom_agent},
+    definition_history::lock_definition_writes,
+    definitions::*,
+    error::*,
+    library_db::LibraryConfigStore,
+    library_fetch::*,
+    projects_db::*,
+    projects_routes::*,
+    routes::AppState,
+    settings::settings_file_path,
+    workspace_stores::WorkspaceLookup,
 };
 use axum::{
     Json, Router,
@@ -235,6 +244,86 @@ async fn create_templates(st: &AppState, tpls: &[String]) -> Res<()> {
     }
     Ok(())
 }
+async fn create_custom_agents(
+    st: &AppState,
+    specs: &[(LibraryItemId, String, PathBuf, String)],
+) -> Res<()> {
+    if specs.is_empty() {
+        return Ok(());
+    }
+    let _g = lock_definition_writes().await;
+    let mut names: HashSet<_> = st
+        .db
+        .list_agents()
+        .await?
+        .into_iter()
+        .map(|a| a.name.trim().to_lowercase())
+        .collect();
+    let ts = now_utc_ms();
+    let mut profiles = Vec::with_capacity(specs.len());
+    for (id, rel, path, code) in specs {
+        let p = build_custom_profile(
+            AgentId::generate(),
+            None,
+            path.clone(),
+            code,
+            None,
+            false,
+            Some(id.clone()),
+            Some(rel.clone()),
+            ts,
+        )?;
+        if !names.insert(p.name.trim().to_lowercase()) {
+            return Err(ProjectsDbError::DuplicateAgentName.into());
+        }
+        profiles.push(p);
+    }
+    for p in &profiles {
+        save_custom_agent(st, None, p, false).await?;
+    }
+    Ok(())
+}
+async fn disable_source_custom_agents(
+    st: &AppState,
+    sid: &LibrarySourceId,
+    wss: &[WorkspaceListEntry],
+) -> Res<()> {
+    let _g = lock_definition_writes().await;
+    let pfx = format!("{sid}--");
+    let mut targets: Vec<_> = st
+        .db
+        .list_agents()
+        .await?
+        .into_iter()
+        .map(|a| (None, a))
+        .collect();
+    for e in wss {
+        if let WorkspaceLookup::Open(ws) = st.workspaces.lookup(&e.root_path).await? {
+            targets.extend(
+                ws.db()
+                    .list_project_agents(&e.id)
+                    .await?
+                    .into_iter()
+                    .map(|a| (Some(e.clone()), a)),
+            );
+        }
+    }
+    for (entry_opt, mut a) in targets {
+        if let AgentRuntimeConfig::CustomProgram {
+            library_item_id: Some(ref lid),
+            ref mut enabled,
+            ref mut approved_hash,
+            ..
+        } = a.runtime
+            && lid.as_str().starts_with(&pfx)
+        {
+            (*enabled, *approved_hash) = (false, None);
+            a.updated_at_utc_ms = now_utc_ms().max(a.created_at_utc_ms.saturating_add(1));
+            save_custom_agent(st, entry_opt.as_ref(), &a, true).await?;
+        }
+    }
+    Ok(())
+}
 async fn install_source(
     State(st): State<AppState>,
     AxumPath(raw): AxumPath<String>,
@@ -285,17 +374,37 @@ async fn install_source(
     };
     let sel: HashSet<_> = req.selected_item_ids.iter().collect();
     if !sel.is_empty() {
-        let mut tpls = vec![];
+        let (mut tpls, mut custom) = (vec![], vec![]);
         if let Some(d) = root {
+            let scan_root = rec
+                .subpath
+                .as_deref()
+                .map_or_else(|| d.clone(), |s| d.join(s));
             let files = walk_library_files(&d, rec.subpath.as_deref())?.0;
             for it in scan_library_tree(&rec.id, &files, &descs, &caps).0 {
-                if it.kind == LibraryItemKind::AgentTemplate && sel.contains(&it.id) {
-                    tpls.extend(
-                        files
-                            .iter()
-                            .find(|f| f.rel_path == it.rel_path)
-                            .and_then(|f| f.content.clone()),
-                    );
+                if !sel.contains(&it.id) {
+                    continue;
+                }
+                let text = files
+                    .iter()
+                    .find(|f| f.rel_path == it.rel_path)
+                    .and_then(|f| f.content.clone());
+                if it.kind == LibraryItemKind::AgentTemplate {
+                    tpls.extend(text);
+                } else if it.kind == LibraryItemKind::CustomAgent {
+                    let code = text.ok_or_else(|| {
+                        fv(
+                            "selected_item_ids",
+                            "unreadable",
+                            "Missing custom agent source",
+                        )
+                    })?;
+                    custom.push((
+                        it.id,
+                        it.rel_path.clone(),
+                        scan_root.join(&it.rel_path),
+                        code,
+                    ));
                 }
             }
         } else {
@@ -303,14 +412,22 @@ async fn install_source(
             for it in prev.items {
                 let tail = it.id.as_str().split_once("--").map_or("", |(_, r)| r);
                 let alt = LibraryItemId::new(format!("{}--{tail}", rec.id));
-                if it.kind == LibraryItemKind::AgentTemplate
-                    && (sel.contains(&it.id) || sel.contains(&alt))
-                {
+                if !(sel.contains(&it.id) || sel.contains(&alt)) {
+                    continue;
+                }
+                if it.kind == LibraryItemKind::AgentTemplate {
                     tpls.extend(it.content_preview);
+                } else if it.kind == LibraryItemKind::CustomAgent {
+                    return Err(fv(
+                        "selected_item_ids",
+                        "no_workspace",
+                        "Workspace required",
+                    ));
                 }
             }
         }
         create_templates(&st, &tpls).await?;
+        create_custom_agents(&st, &custom).await?;
     }
     LibraryConfigStore::new(&st.data_dir).upsert_source(rec.clone())?;
     Ok(Json(rec))
@@ -355,13 +472,16 @@ async fn update_source(
         ov.as_deref(),
     )
     .await?;
-    if req.apply && src.kind == LibrarySourceKind::GitHub {
-        for e in wss {
-            let ws = WorkspacePaths::of(&e.root_path);
-            if ws.workspace_root != primary.workspace_root && has_g(&ws) {
-                let _ = ensure_workspace_source_dir(&ws, &src, ov.as_deref()).await?;
+    if req.apply {
+        if src.kind == LibrarySourceKind::GitHub {
+            for e in &wss {
+                let ws = WorkspacePaths::of(&e.root_path);
+                if ws.workspace_root != primary.workspace_root && has_g(&ws) {
+                    let _ = ensure_workspace_source_dir(&ws, &src, ov.as_deref()).await?;
+                }
             }
         }
+        disable_source_custom_agents(&st, &sid, &wss).await?;
     }
     Ok(Json(diff))
 }
@@ -369,6 +489,7 @@ async fn delete_source(
     State(st): State<AppState>,
     AxumPath(raw): AxumPath<String>,
 ) -> Res<StatusCode> {
+    let _g = lock_definition_writes().await;
     let (store, sid, src) = find_src(&st, &raw)?;
     let (wss, (descs, caps)) = (st.db.list_workspaces().await?, h_caps(&st));
     let mut ids: HashSet<_> = src.enabled_item_ids.iter().map(|i| i.0.clone()).collect();
@@ -387,6 +508,13 @@ async fn delete_source(
                 .library_item_ids
                 .iter()
                 .any(|l| ids.contains(l) || l.starts_with(&pfx))
+        {
+            refs.insert(a.name);
+        } else if let AgentRuntimeConfig::CustomProgram {
+            library_item_id: Some(l),
+            ..
+        } = &a.runtime
+            && (ids.contains(l.as_str()) || l.as_str().starts_with(&pfx))
         {
             refs.insert(a.name);
         }
@@ -429,6 +557,12 @@ async fn collect_items_ro(
             for lid in tools.library_item_ids.into_iter().collect::<HashSet<_>>() {
                 *counts.entry(lid).or_insert(0) += 1;
             }
+        } else if let AgentRuntimeConfig::CustomProgram {
+            library_item_id: Some(l),
+            ..
+        } = a.runtime
+        {
+            *counts.entry(l.0).or_insert(0) += 1;
         }
     }
     let (cfg_mcps, srcs) = merged_srcs(st)?;

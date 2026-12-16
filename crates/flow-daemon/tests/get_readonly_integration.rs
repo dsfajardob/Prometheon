@@ -293,6 +293,20 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         })),
     )
     .await?;
+    let custom_py = tmp.path().join("audit_custom_agent.py");
+    tokio::fs::write(
+        &custom_py,
+        "AGENT = {\"name\": \"Audit Custom\", \"role\": \"Tester\", \"env_names\": [\"PATH\"]}\n",
+    )
+    .await?;
+    let (custom_st, custom_agent): (_, AgentProfile) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/agents/custom",
+        Some(json!({ "source_path": custom_py })),
+    )
+    .await?;
+    assert_eq!(custom_st, StatusCode::CREATED);
 
     let input_kind = NodeKind::Input {
         value: FlowValue::Workspace(GitSnapshot {
@@ -576,6 +590,16 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         (
             "/api/agents/{id}/versions/diff",
             format!("/api/agents/{}/versions/diff?from=1&to=1", agent.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/agents/{id}/code",
+            format!("/api/agents/{}/code", custom_agent.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/agents/custom/helper/factory_agent.py",
+            "/api/agents/custom/helper/factory_agent.py".to_owned(),
             StatusCode::OK,
         ),
         (
