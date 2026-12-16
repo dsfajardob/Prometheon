@@ -22,18 +22,22 @@ import { DEFAULT_RAG_STRATEGIES, Spec002ApiError } from './spec002ApiClient';
 import type { Spec002ApiClient } from './spec002ApiClient';
 
 export type ProjectWorkspaceTab =
+  | 'sessions'
   | 'flows'
   | 'agents'
   | 'specs'
   | 'instruction'
-  | 'folders';
+  | 'folders'
+  | 'settings';
 
 export const PROJECT_WORKSPACE_TABS: readonly ProjectWorkspaceTab[] = [
+  'sessions',
   'flows',
   'agents',
   'specs',
   'instruction',
   'folders',
+  'settings',
 ];
 
 interface ProjectStoreData {

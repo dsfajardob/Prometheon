@@ -339,6 +339,24 @@ export function InstructionTab(props: InstructionTabProps): ReactElement {
                 </p>
               </div>
             </div>
+
+            <div
+              data-testid="instruction-context-files-note"
+              className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3 text-[11px] text-muted-foreground"
+            >
+              <span>
+                Context files &amp; documents folder:{' '}
+                <code className="font-mono text-foreground">
+                  {project.settings?.documents_folder ?? 'docs'}
+                </code>
+              </span>
+              <span>
+                {project.settings?.documents_folder !== undefined &&
+                project.settings?.documents_folder !== null
+                  ? 'Configured in Settings'
+                  : 'Default relative path (configure in Settings)'}
+              </span>
+            </div>
           </div>
         </Panel>
       </PageContainer>
