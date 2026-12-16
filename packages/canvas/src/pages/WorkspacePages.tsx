@@ -73,6 +73,7 @@ import {
   Activity,
   ArrowRight,
 } from 'lucide-react';
+import { BuilderPage } from '../builder';
 import { HarnessesPage } from '../harness/HarnessesPage';
 import { HomeOverviewPage } from '../home';
 import { LibraryPage } from '../library/LibraryPage';
@@ -1067,12 +1068,19 @@ export function WorkspacePages(props: WorkspacePagesProps): ReactElement {
       );
     case 'builder':
       return (
-        <main
+        <div
           data-testid="page-builder"
-          className="flex h-full min-h-0 flex-1 flex-col items-center justify-center bg-canvas p-6 text-foreground"
+          className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-canvas text-foreground"
         >
-          <p className="text-sm text-muted-foreground">Builder</p>
-        </main>
+          <BuilderPage
+            registry={registry}
+            projectId={props.activeProject?.id}
+            savedFlows={props.savedFlows}
+            onBrowseDirectory={onBrowseDirectory}
+            onCheckDirectory={onCheckDirectory}
+            onCreateDirectory={onCreateDirectory}
+          />
+        </div>
       );
     case 'settings':
       return (

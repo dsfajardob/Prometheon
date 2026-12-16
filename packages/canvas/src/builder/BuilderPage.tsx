@@ -1,0 +1,387 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import type { KeyboardEvent, ReactElement } from 'react';
+import type {
+  AgentId, AgentProfile, BrowseDirectoryResponse, BuilderChat, BuilderChatId,
+  BuilderDraft, BuilderMessage, CheckDirectoryResponse, EdgeInteraction, EdgeKind,
+  FlowSummary, PluginRegistry, ProjectId,
+} from '@prometheon/contracts';
+import {
+  createBuilderApiClient, turnRoundFlowEngine, useAgentRosterStore,
+  useBuilderStore, useFlowGraphStore,
+} from '@prometheon/domain';
+import type { BuilderApiClient } from '@prometheon/domain';
+import {
+  ActionMenu, Badge, Button, DropdownMenuItem, ErrorBanner, TokenChip, cn,
+} from '@prometheon/ui';
+import { Plus, RotateCcw, Send } from 'lucide-react';
+import { DedicatedFlowGraphView } from '../flows/DedicatedFlowGraphView';
+import { resolveApiBaseUrl } from '../origin';
+import { BuilderDraftPreview } from './BuilderDraftPreview';
+
+export interface BuilderPageProps {
+  readonly registry: PluginRegistry;
+  readonly apiBaseUrl?: string | undefined;
+  readonly builderClient?: BuilderApiClient | undefined;
+  readonly projectId?: ProjectId | undefined;
+  readonly savedFlows?: readonly FlowSummary[] | undefined;
+  readonly onOpenInEditor?: ((draft: BuilderDraft) => void) | undefined;
+  readonly onOpenSaveDialog?: (() => void) | undefined;
+  readonly onBrowseDirectory?: ((path?: string, includeHidden?: boolean) => Promise<BrowseDirectoryResponse>) | undefined;
+  readonly onCheckDirectory?: ((path: string) => Promise<CheckDirectoryResponse>) | undefined;
+  readonly onCreateDirectory?: ((parentPath: string, name: string) => Promise<BrowseDirectoryResponse>) | undefined;
+}
+const TIME_FORMATTER = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+const formatTimestamp = (utcMs: number): string => (!Number.isFinite(utcMs) || utcMs <= 0 ? '—' : TIME_FORMATTER.format(new Date(utcMs)));
+const defaultBrowseDirectory = (): Promise<BrowseDirectoryResponse> => Promise.resolve({ current_path: '/', parent_path: null, is_writable_on_disk: false, shortcuts: [], entries: [] });
+
+function BuilderMessageCard(props: {
+  readonly message: BuilderMessage;
+  readonly canRevert: boolean;
+  readonly onRevert: (stepId: string) => void;
+}): ReactElement {
+  const { message, canRevert, onRevert } = props;
+  const roleLabel = message.role === 'user' ? 'You' : message.role === 'assistant' ? 'Builder' : 'System';
+
+  return (
+    <article
+      data-testid={`builder-message-${message.id}`}
+      className={cn(
+        'space-y-2 rounded-lg border p-3',
+        message.role === 'user' ? 'ml-8 border-primary/30 bg-primary/8 text-foreground' : 'mr-8 border-border bg-card text-card-foreground',
+      )}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <span className="text-xs font-semibold text-foreground">{roleLabel}</span>
+          <span className="text-[11px] tabular-nums text-muted-foreground">{formatTimestamp(message.created_at_utc_ms)}</span>
+        </div>
+        {message.token_usage !== undefined && message.token_usage !== null ? (
+          <TokenChip inputTokens={message.token_usage.input_tokens} outputTokens={message.token_usage.output_tokens} testId={`builder-msg-tokens-${message.id}`} />
+        ) : null}
+      </div>
+      <p className="whitespace-pre-wrap text-xs leading-relaxed text-foreground">{message.content}</p>
+      {(message.tool_summaries?.length ?? 0) > 0 ? (
+        <div className="flex flex-wrap gap-1.5">
+          {message.tool_summaries?.map((tool, idx) => (
+            <Badge key={`${tool.tool_name}:${String(idx)}`} tone={tool.succeeded ? 'success' : 'danger'}>
+              {`${tool.tool_name}: ${tool.summary}`}
+            </Badge>
+          ))}
+        </div>
+      ) : null}
+      {(message.changed_items?.length ?? 0) > 0 ? (
+        <div className="flex flex-wrap gap-1.5">
+          {message.changed_items?.map((item, idx) => (
+            <Badge key={`${item}:${String(idx)}`} variant="outline">{item}</Badge>
+          ))}
+        </div>
+      ) : null}
+      {canRevert && message.step_id_before !== undefined && message.step_id_before !== null ? (
+        <div className="pt-1">
+          <Button variant="ghost" size="xs" testId={`builder-revert-btn-${message.id}`} onClick={(): void => { if (message.step_id_before != null) onRevert(message.step_id_before); }}>
+            <RotateCcw aria-hidden="true" />
+            <span>Back to before this message</span>
+          </Button>
+        </div>
+      ) : null}
+    </article>
+  );
+}
+
+export function BuilderPage(props: BuilderPageProps): ReactElement {
+  const { registry, apiBaseUrl, builderClient, projectId, savedFlows = [], onOpenInEditor, onOpenSaveDialog, onBrowseDirectory, onCheckDirectory, onCreateDirectory } = props;
+  const resolvedBaseUrl = useMemo<string>(() => apiBaseUrl ?? resolveApiBaseUrl(), [apiBaseUrl]);
+  const client = useMemo<BuilderApiClient>(() => builderClient ?? createBuilderApiClient(resolvedBaseUrl), [builderClient, resolvedBaseUrl]);
+
+  const chats = useBuilderStore((s) => s.chats);
+  const activeChatId = useBuilderStore((s) => s.activeChatId);
+  const messages = useBuilderStore((s) => s.messages);
+  const activeDraft = useBuilderStore((s) => s.activeDraft);
+  const savePreview = useBuilderStore((s) => s.savePreview);
+  const streamingText = useBuilderStore((s) => s.streamingText);
+  const streamingToolSummaries = useBuilderStore((s) => s.streamingToolSummaries);
+  const streamingTokens = useBuilderStore((s) => s.streamingTokens);
+  const isStreaming = useBuilderStore((s) => s.isStreaming);
+  const loading = useBuilderStore((s) => s.loading);
+  const error = useBuilderStore((s) => s.error);
+  const includeArchived = useBuilderStore((s) => s.includeArchived);
+  const rosterAgents: readonly AgentProfile[] = useAgentRosterStore((s) => s.agents);
+  const selectedNodeId = useFlowGraphStore((s) => s.selectedNodeId);
+  const flowNodes = useFlowGraphStore((s) => s.nodes);
+
+  const [composerText, setComposerText] = useState<string>('');
+  const [selectedOrchestratorId, setSelectedOrchestratorId] = useState<AgentId>('');
+  const [renamingChatId, setRenamingChatId] = useState<BuilderChatId | null>(null);
+  const [renameDraftTitle, setRenameDraftTitle] = useState<string>('');
+  const [isEditingInGraph, setIsEditingInGraph] = useState<boolean>(false);
+  const [editorEdgeMode, setEditorEdgeMode] = useState<EdgeKind>('Forward');
+  const [editorEdgeInteraction, setEditorEdgeInteraction] = useState<EdgeInteraction>('OutputHandoff');
+  const [editorTurnFilter, setEditorTurnFilter] = useState<string | null>(null);
+  const [editorHideTalkLines, setEditorHideTalkLines] = useState<boolean>(false);
+
+  const activeChat: BuilderChat | null = useMemo(() => chats.find((c) => c.id === activeChatId) ?? null, [chats, activeChatId]);
+  const effectiveOrchestratorId = selectedOrchestratorId.length > 0 ? selectedOrchestratorId : (activeChat?.orchestrator_agent_id ?? rosterAgents[0]?.id ?? '');
+  const primaryFlow = activeDraft?.current.flows?.[0] ?? null;
+
+  useEffect(() => {
+    void useBuilderStore.getState().loadChats(client, projectId, includeArchived);
+  }, [client, projectId, includeArchived]);
+
+  useEffect(() => {
+    if (activeChatId === null) return undefined;
+    try {
+      return client.subscribeChatStream(activeChatId, (frame): void => { useBuilderStore.getState().applyStreamFrame(frame); }, projectId !== undefined ? { projectId } : undefined);
+    } catch { return undefined; }
+  }, [activeChatId, client, projectId]);
+
+  const handleStartNewChat = useCallback(async (): Promise<void> => {
+    await useBuilderStore.getState().startChat(client, {
+      title: 'New builder chat',
+      ...(projectId !== undefined ? { project_id: projectId } : {}),
+      ...(effectiveOrchestratorId.length > 0 ? { orchestrator_agent_id: effectiveOrchestratorId } : {}),
+    });
+  }, [client, effectiveOrchestratorId, projectId]);
+
+  const handleSend = useCallback(async (): Promise<void> => {
+    const trimmed = composerText.trim();
+    if (trimmed.length === 0 || isStreaming) return;
+    const store = useBuilderStore.getState();
+    let targetChatId = store.activeChatId;
+    if (targetChatId === null) {
+      const created = await store.startChat(client, {
+        title: trimmed.slice(0, 48),
+        ...(projectId !== undefined ? { project_id: projectId } : {}),
+        ...(effectiveOrchestratorId.length > 0 ? { orchestrator_agent_id: effectiveOrchestratorId } : {}),
+      });
+      if (created === null) return;
+      targetChatId = created.id;
+    }
+    setComposerText('');
+    await store.sendChatMessage(client, targetChatId, trimmed, {
+      ...(projectId !== undefined ? { projectId } : {}),
+      ...(effectiveOrchestratorId.length > 0 ? { orchestratorAgentId: effectiveOrchestratorId } : {}),
+    });
+  }, [client, composerText, effectiveOrchestratorId, isStreaming, projectId]);
+
+  const commitRename = useCallback(async (chatId: BuilderChatId): Promise<void> => {
+    const trimmed = renameDraftTitle.trim();
+    setRenamingChatId(null);
+    if (trimmed.length > 0) await useBuilderStore.getState().renameChat(client, chatId, trimmed, projectId);
+  }, [client, projectId, renameDraftTitle]);
+
+  const handleOpenInEditor = useCallback((): void => {
+    if (activeDraft === null || primaryFlow === null) return;
+    useFlowGraphStore.getState().loadFlow(turnRoundFlowEngine.compileConfigToGraph(primaryFlow.config), primaryFlow.base_revision ?? null);
+    if (onOpenInEditor !== undefined) { onOpenInEditor(activeDraft); return; }
+    setIsEditingInGraph(true);
+  }, [activeDraft, onOpenInEditor, primaryFlow]);
+
+  const handleReviewSave = useCallback((): void => {
+    if (activeDraft === null) return;
+    if (onOpenSaveDialog !== undefined) { onOpenSaveDialog(); return; }
+    void useBuilderStore.getState().loadSavePreview(client, activeDraft.id, projectId);
+  }, [activeDraft, client, onOpenSaveDialog, projectId]);
+
+  if (isEditingInGraph && activeDraft !== null) {
+    const selectedNode = selectedNodeId !== null ? (flowNodes.find((n) => n.id === selectedNodeId) ?? null) : null;
+    const exitEditor = (): void => { setIsEditingInGraph(false); };
+    const noop = (): void => undefined;
+    return (
+      <DedicatedFlowGraphView
+        registry={registry} apiBaseUrl={resolvedBaseUrl} rosterAgents={rosterAgents} savedFlows={savedFlows}
+        edgeMode={editorEdgeMode} edgeInteraction={editorEdgeInteraction} activeTurnFilter={editorTurnFilter}
+        hideTalkLines={editorHideTalkLines} isSaving={loading} isStartingRun={false} isCancellingRun={false}
+        selectedNode={selectedNode} bannerTitle="Builder draft" bannerMessages={error !== null ? [error] : []}
+        canDismissBanner={true} onBackToFlows={exitEditor} onBackToBuilder={exitEditor}
+        onChangeEdgeMode={setEditorEdgeMode} onChangeEdgeInteraction={setEditorEdgeInteraction}
+        onChangeTurnFilter={setEditorTurnFilter} onToggleHideTalkLines={(): void => { setEditorHideTalkLines((prev) => !prev); }}
+        onRefreshSavedFlows={noop} onSave={noop} onRun={async (): Promise<void> => undefined} onCancel={noop}
+        onBrowseDirectory={onBrowseDirectory ?? defaultBrowseDirectory} onCheckDirectory={onCheckDirectory}
+        onCreateDirectory={onCreateDirectory} onCloseInspector={(): void => { useFlowGraphStore.getState().selectNode(null); }}
+        onUpdateNode={(updated): void => { useFlowGraphStore.getState().updateNode(updated); }}
+        onDeleteNode={(nodeId): void => { useFlowGraphStore.getState().removeNode(nodeId); }}
+        onDismissBanner={(): void => { useBuilderStore.setState({ error: null }); }}
+        builderDraftId={activeDraft.id} isBuilderDraft={true} builderClient={client} builderProjectId={projectId}
+      />
+    );
+  }
+
+  return (
+    <div data-testid="builder-page" className="flex h-full min-h-0 flex-1 overflow-hidden bg-canvas text-foreground">
+      <aside aria-label="Builder chats" className="flex w-72 shrink-0 flex-col border-r border-border bg-card text-card-foreground">
+        <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2.5">
+          <h2 className="text-sm font-semibold tracking-tight text-foreground">Builder</h2>
+          <Button variant="primary" size="sm" testId="builder-new-chat-btn" onClick={(): void => { void handleStartNewChat(); }}>
+            <Plus aria-hidden="true" />
+            <span>New chat</span>
+          </Button>
+        </div>
+
+        <label className="flex cursor-pointer items-center gap-2 border-b border-border px-3 py-2 text-xs text-muted-foreground">
+          <input
+            type="checkbox"
+            data-testid="builder-include-archived"
+            checked={includeArchived}
+            onChange={(event): void => { void useBuilderStore.getState().loadChats(client, projectId, event.currentTarget.checked); }}
+            className="h-3.5 w-3.5 rounded border-input accent-primary"
+          />
+          <span>Include archived</span>
+        </label>
+
+        <div data-testid="builder-chat-list" className="min-h-0 flex-1 space-y-1 overflow-y-auto p-2">
+          {chats.length === 0 ? (
+            <p className="px-2 py-4 text-center text-xs text-muted-foreground">No builder chats yet.</p>
+          ) : (
+            chats.map((chat) => {
+              const isActive = chat.id === activeChatId;
+              const isRenaming = renamingChatId === chat.id;
+              return (
+                <div key={chat.id} data-testid={`builder-chat-item-${chat.id}`} className={cn('flex items-start gap-1.5 rounded-lg border p-2 transition-colors', isActive ? 'border-primary/40 bg-accent text-accent-foreground' : 'border-transparent hover:bg-muted/70')}>
+                  {isRenaming ? (
+                    <div className="flex min-w-0 flex-1 items-center gap-1">
+                      <input
+                        type="text"
+                        aria-label="Chat title"
+                        data-testid={`builder-chat-rename-input-${chat.id}`}
+                        value={renameDraftTitle}
+                        onChange={(event): void => { setRenameDraftTitle(event.currentTarget.value); }}
+                        onKeyDown={(event): void => {
+                          if (event.key === 'Enter') { event.preventDefault(); void commitRename(chat.id); }
+                          else if (event.key === 'Escape') { setRenamingChatId(null); }
+                        }}
+                        className="h-7 min-w-0 flex-1 rounded border border-input bg-field px-2 text-xs text-foreground focus:border-ring focus:outline-none"
+                      />
+                      <Button variant="secondary" size="xs" testId={`builder-chat-rename-save-${chat.id}`} onClick={(): void => { void commitRename(chat.id); }}>Save</Button>
+                    </div>
+                  ) : (
+                    <>
+                      <button type="button" onClick={(): void => { void useBuilderStore.getState().selectChat(client, chat.id, projectId); }} className="min-w-0 flex-1 cursor-pointer text-left">
+                        <div className="flex items-center gap-1.5">
+                          <span className="truncate text-xs font-medium text-foreground">{chat.title}</span>
+                          {chat.archived ? <Badge variant="outline">Archived</Badge> : null}
+                        </div>
+                        {chat.summary !== undefined && chat.summary !== null && chat.summary.trim().length > 0 ? (
+                          <p className="mt-0.5 line-clamp-2 text-[11px] text-muted-foreground">{chat.summary}</p>
+                        ) : null}
+                        <span className="mt-1 block text-[10px] tabular-nums text-muted-foreground">{formatTimestamp(chat.updated_at_utc_ms)}</span>
+                      </button>
+                      <ActionMenu ariaLabel={`Actions for ${chat.title}`} testId={`builder-chat-menu-${chat.id}`}>
+                        <DropdownMenuItem testId={`builder-chat-rename-${chat.id}`} onSelect={(): void => { setRenamingChatId(chat.id); setRenameDraftTitle(chat.title); }}>Rename</DropdownMenuItem>
+                        <DropdownMenuItem testId={`builder-chat-archive-${chat.id}`} onSelect={(): void => { void useBuilderStore.getState().archiveChat(client, chat.id, !chat.archived, projectId); }}>{chat.archived ? 'Unarchive' : 'Archive'}</DropdownMenuItem>
+                        <DropdownMenuItem destructive testId={`builder-chat-delete-${chat.id}`} onSelect={(): void => { void useBuilderStore.getState().deleteChat(client, chat.id, projectId); }}>Delete</DropdownMenuItem>
+                      </ActionMenu>
+                    </>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+      </aside>
+
+      <section aria-label="Builder conversation" className="flex min-w-0 flex-1 flex-col bg-background">
+        <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2.5">
+          <h1 className="truncate text-sm font-semibold text-foreground">{activeChat?.title ?? 'Start a Builder conversation'}</h1>
+          <label className="flex items-center gap-2 text-xs text-muted-foreground">
+            <span>Orchestrator</span>
+            <select
+              aria-label="Orchestrator agent"
+              data-testid="builder-orchestrator-select"
+              value={effectiveOrchestratorId}
+              onChange={(event): void => {
+                const nextId = event.currentTarget.value;
+                setSelectedOrchestratorId(nextId);
+                if (activeChat !== null) {
+                  void client.updateChat(activeChat.id, { orchestrator_agent_id: nextId.length > 0 ? nextId : null, ...(projectId !== undefined ? { project_id: projectId } : {}) });
+                }
+              }}
+              className="h-8 rounded-md border border-input bg-field px-2 text-xs text-foreground focus:border-ring focus:ring-2 focus:ring-ring/25 focus:outline-none"
+            >
+              {rosterAgents.length === 0 ? <option value="">Default orchestrator</option> : rosterAgents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+            </select>
+          </label>
+        </header>
+
+        {error !== null ? (
+          <div className="px-4 pt-3">
+            <ErrorBanner title="Builder error" messages={[error]} testId="builder-error-banner" onDismiss={(): void => { useBuilderStore.setState({ error: null }); }} />
+          </div>
+        ) : null}
+
+        <div data-testid="builder-message-list" className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
+          {messages.length === 0 && !isStreaming ? (
+            <div className="flex h-full items-center justify-center rounded-lg border border-dashed border-border bg-muted/30 p-6 text-center text-xs text-muted-foreground">
+              Ask the Builder to design a team of agents, wire steps, or adjust an existing flow.
+            </div>
+          ) : null}
+          {messages.map((message) => (
+            <BuilderMessageCard
+              key={message.id}
+              message={message}
+              canRevert={activeDraft !== null}
+              onRevert={(stepId): void => { if (activeDraft !== null) void useBuilderStore.getState().revertToStep(client, activeDraft.id, stepId, projectId); }}
+            />
+          ))}
+          {isStreaming ? (
+            <article data-testid="builder-streaming-bubble" className="mr-8 space-y-2 rounded-lg border border-primary/40 bg-card p-3 text-card-foreground">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-semibold text-foreground">Builder</span>
+                  <Badge tone="info">Streaming</Badge>
+                </div>
+                {streamingTokens !== null ? <TokenChip inputTokens={streamingTokens.input_tokens} outputTokens={streamingTokens.output_tokens} testId="builder-streaming-tokens" /> : null}
+              </div>
+              <p className="whitespace-pre-wrap text-xs leading-relaxed text-foreground">{streamingText.length > 0 ? streamingText : 'Thinking...'}</p>
+              {streamingToolSummaries.length > 0 ? (
+                <div className="flex flex-wrap gap-1.5">
+                  {streamingToolSummaries.map((tool, idx) => (
+                    <Badge key={`${tool.tool_name}:${String(idx)}`} tone={tool.succeeded ? 'success' : 'danger'}>{`${tool.tool_name}: ${tool.summary}`}</Badge>
+                  ))}
+                </div>
+              ) : null}
+            </article>
+          ) : null}
+        </div>
+
+        <footer className="border-t border-border bg-card p-3">
+          <div className="flex items-end gap-2">
+            <textarea
+              data-testid="builder-composer-input"
+              aria-label="Message Builder"
+              rows={3}
+              value={composerText}
+              onChange={(event): void => { setComposerText(event.currentTarget.value); }}
+              onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>): void => {
+                if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void handleSend(); }
+              }}
+              placeholder="Describe the agents or workflow you want to build..."
+              className="min-h-[68px] flex-1 resize-none rounded-md border border-input bg-field px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:border-ring focus:ring-2 focus:ring-ring/25 focus:outline-none"
+            />
+            <Button variant="primary" size="md" testId="builder-send-btn" disabled={isStreaming || composerText.trim().length === 0} onClick={(): void => { void handleSend(); }}>
+              <Send aria-hidden="true" />
+              <span>Send</span>
+            </Button>
+          </div>
+        </footer>
+      </section>
+
+      <aside aria-label="Draft preview" className="flex w-96 shrink-0 flex-col border-l border-border bg-card text-card-foreground">
+        <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2.5">
+          <h2 className="text-sm font-semibold tracking-tight text-foreground">Draft preview</h2>
+          {activeDraft?.edited_by_hand_pending_note === true ? <Badge tone="warning" testId="builder-edited-by-hand-badge">Edited by hand</Badge> : null}
+        </div>
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-3">
+          <BuilderDraftPreview draft={activeDraft} savePreview={savePreview} registry={registry} />
+        </div>
+        <div className="flex items-center justify-end gap-2 border-t border-border px-3 py-2.5">
+          <Button variant="secondary" size="md" testId="builder-open-in-editor-btn" disabled={activeDraft === null || primaryFlow === null} onClick={handleOpenInEditor}>
+            Open in editor
+          </Button>
+          <Button variant="primary" size="md" testId="builder-review-save-btn" disabled={activeDraft === null} onClick={handleReviewSave}>
+            Review &amp; Save
+          </Button>
+        </div>
+      </aside>
+    </div>
+  );
+}

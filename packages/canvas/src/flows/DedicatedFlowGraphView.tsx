@@ -3,6 +3,9 @@ import type { ReactElement } from 'react';
 import type {
   AgentProfile,
   BrowseDirectoryResponse,
+  BuilderDraftFlow,
+  BuilderDraftId,
+  BuilderDraftSnapshot,
   CheckDirectoryResponse,
   EdgeInteraction,
   EdgeKind,
@@ -14,25 +17,33 @@ import type {
   FlowTurnDef,
   NodeId,
   PluginRegistry,
+  ProjectId,
 } from '@prometheon/contracts';
 import {
   FlowApiError,
+  createBuilderApiClient,
   createFlowApiClient,
   flowHasExplicitWorkspaceInput,
   forgetFlowWorkspace,
   getRememberedFlowWorkspace,
   rememberFlowWorkspace,
   turnRoundFlowEngine,
+  useBuilderStore,
   useFlowGraphStore,
 } from '@prometheon/domain';
-import type { FlowApiClient, VersionsApiClient } from '@prometheon/domain';
+import type {
+  BuilderApiClient,
+  FlowApiClient,
+  VersionsApiClient,
+} from '@prometheon/domain';
 import {
+  Badge,
   Button,
   ErrorBanner,
   FolderPickerModal,
   isEditableElementFocused,
 } from '@prometheon/ui';
-import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { ArrowLeft, ChevronLeft, ChevronRight } from 'lucide-react';
 import { FlowCanvas } from '../FlowCanvas';
 import { LazyInspectorHost } from '../LazyInspectorHost';
 import { WorkbenchToolbar } from '../WorkbenchToolbar';
@@ -92,6 +103,11 @@ export interface DedicatedFlowGraphViewProps {
   readonly onFlowRestored?:
     | ((flowId: FlowId, detail: EntityVersionDetail) => void | Promise<void>)
     | undefined;
+  readonly builderDraftId?: BuilderDraftId | undefined;
+  readonly isBuilderDraft?: boolean | undefined;
+  readonly builderClient?: BuilderApiClient | undefined;
+  readonly builderProjectId?: ProjectId | undefined;
+  readonly onBackToBuilder?: (() => void) | undefined;
 }
 
 function folderDisplayName(folderPath: string): string {
@@ -138,7 +154,17 @@ export function DedicatedFlowGraphView(
     versionsClient,
     flowClient,
     onFlowRestored,
+    builderDraftId,
+    isBuilderDraft,
+    builderClient,
+    builderProjectId,
+    onBackToBuilder,
   } = props;
+
+  const activeBuilderDraft = useBuilderStore((state) => state.activeDraft);
+  const isDraftMode = isBuilderDraft === true || builderDraftId !== undefined;
+  const resolvedDraftId =
+    builderDraftId ?? (isDraftMode ? activeBuilderDraft?.id : undefined);
 
   const [isConfigModalOpen, setIsConfigModalOpen] = useState<boolean>(false);
   const [isVersionHistoryOpen, setIsVersionHistoryOpen] =
@@ -162,6 +188,7 @@ export function DedicatedFlowGraphView(
   const flowUiMeta = useFlowGraphStore((state) => state.flowUiMeta);
   const nodes = useFlowGraphStore((state) => state.nodes);
   const edges = useFlowGraphStore((state) => state.edges);
+  const isFlowDirty = useFlowGraphStore((state) => state.isDirty);
 
   const [rememberedPref, setRememberedPref] = useState<{
     readonly flowId: FlowId;
@@ -475,11 +502,61 @@ export function DedicatedFlowGraphView(
     setWorkspacePickerMode('run');
   }, [rememberedWorkspace, runFlow]);
 
+  const syncDraftNow = useCallback(async (): Promise<void> => {
+    if (!isDraftMode || resolvedDraftId === undefined || activeBuilderDraft === null) return;
+    const graph: FlowGraph = {
+      id: flowId,
+      name: flowName,
+      description: flowDescription,
+      nodes: [...nodes],
+      edges: [...edges],
+      ...(flowUiMeta !== null ? { ui_meta: flowUiMeta } : {}),
+    };
+    let config: ReturnType<typeof turnRoundFlowEngine.extractConfigFile>;
+    try { config = turnRoundFlowEngine.extractConfigFile(graph); } catch { return; }
+    const existing = activeBuilderDraft.current.flows ?? [];
+    const idx = existing.findIndex((f) => f.flow_id === config.flow_id);
+    const updated: BuilderDraftFlow = idx >= 0 && existing[idx] !== undefined ? { ...existing[idx], config } : { flow_id: config.flow_id, config, base_revision: null, is_new: true };
+    const snapshot: BuilderDraftSnapshot = {
+      ...(activeBuilderDraft.current.agents !== undefined ? { agents: activeBuilderDraft.current.agents } : {}),
+      flows: idx >= 0 ? existing.map((f, i) => (i === idx ? updated : f)) : [updated, ...existing],
+      ...(activeBuilderDraft.current.rationales !== undefined ? { rationales: activeBuilderDraft.current.rationales } : {}),
+    };
+    await useBuilderStore.getState().syncHandEditedDraft(builderClient ?? createBuilderApiClient(apiBaseUrl), resolvedDraftId, snapshot, builderProjectId);
+  }, [activeBuilderDraft, apiBaseUrl, builderClient, builderProjectId, edges, flowDescription, flowId, flowName, flowUiMeta, isDraftMode, nodes, resolvedDraftId]);
+
+  useEffect(() => {
+    if (!isDraftMode || !isFlowDirty) return undefined;
+    const timer = window.setTimeout((): void => { void syncDraftNow(); }, 200);
+    return (): void => { window.clearTimeout(timer); };
+  }, [isDraftMode, isFlowDirty, syncDraftNow]);
+
+  const handleEffectiveSave = useCallback((): void => {
+    if (isDraftMode) { void syncDraftNow(); return; }
+    onSave();
+  }, [isDraftMode, onSave, syncDraftNow]);
+
+  const handleBackToBuilder = useCallback((): void => {
+    if (useFlowGraphStore.getState().isDirty) void syncDraftNow();
+    if (onBackToBuilder !== undefined) onBackToBuilder();
+    else onBackToFlows();
+  }, [onBackToBuilder, onBackToFlows, syncDraftNow]);
+
   return (
-    <div
-      data-testid="dedicated-flow-graph-view"
-      className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background text-foreground"
-    >
+    <div data-testid="dedicated-flow-graph-view" className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background text-foreground">
+      {isDraftMode ? (
+        <div data-testid="builder-draft-editor-banner" className="flex shrink-0 items-center justify-between gap-3 border-b border-border bg-card px-3 py-2 text-card-foreground">
+          <div className="flex items-center gap-2">
+            <Badge tone="warning" testId="builder-draft-editor-pill">Editing unsaved Builder draft</Badge>
+            <span className="text-xs text-muted-foreground">Changes sync back to your Builder draft.</span>
+          </div>
+          <Button variant="secondary" size="sm" testId="builder-back-to-builder-btn" onClick={handleBackToBuilder}>
+            <ArrowLeft aria-hidden="true" />
+            <span>Back to Builder</span>
+          </Button>
+        </div>
+      ) : null}
+
       <WorkbenchToolbar
         edgeMode={edgeMode}
         edgeInteraction={edgeInteraction}
@@ -488,22 +565,14 @@ export function DedicatedFlowGraphView(
         isSaving={isSaving}
         isStartingRun={isStartingRun}
         isCancellingRun={isCancellingRun}
-        onBackToFlows={onBackToFlows}
-        onOpenConfigModal={(): void => {
-          setIsConfigModalOpen(true);
-        }}
-        onOpenVersionHistory={(): void => {
-          setSelectedStepSelection(null);
-          onCloseInspector();
-          setIsVersionHistoryOpen(true);
-        }}
+        onBackToFlows={isDraftMode ? undefined : onBackToFlows}
+        onOpenConfigModal={isDraftMode ? undefined : (): void => { setIsConfigModalOpen(true); }}
+        onOpenVersionHistory={isDraftMode ? undefined : (): void => { setSelectedStepSelection(null); onCloseInspector(); setIsVersionHistoryOpen(true); }}
         onChangeEdgeMode={onChangeEdgeMode}
         onChangeEdgeInteraction={onChangeEdgeInteraction}
         onRefreshSavedFlows={onRefreshSavedFlows}
-        onAddNodeKind={(kind): void => {
-          handleAddPaletteNodeKind(kind);
-        }}
-        onSave={onSave}
+        onAddNodeKind={(kind): void => { handleAddPaletteNodeKind(kind); }}
+        onSave={handleEffectiveSave}
         onRun={handleToolbarRun}
         onCancel={onCancel}
         runFolderAction={
@@ -606,7 +675,7 @@ export function DedicatedFlowGraphView(
                 onSelectStep={handleSelectStep}
                 viewMode={viewMode}
                 onChangeViewMode={setViewMode}
-                onSave={onSave}
+                onSave={handleEffectiveSave}
               />
             </div>
           ) : (
@@ -621,7 +690,7 @@ export function DedicatedFlowGraphView(
           )}
         </div>
 
-        {isVersionHistoryOpen ? (
+        {!isDraftMode && isVersionHistoryOpen ? (
           <div className="max-xl:absolute max-xl:inset-y-0 max-xl:right-0 max-xl:z-30 max-xl:flex max-xl:shadow-pop xl:contents">
             <VersionHistoryDrawer
               kind="flow"
@@ -669,13 +738,15 @@ export function DedicatedFlowGraphView(
         ) : null}
       </main>
 
-      <FlowConfigModal
-        isOpen={isConfigModalOpen}
-        graph={currentGraph}
-        onClose={(): void => {
-          setIsConfigModalOpen(false);
-        }}
-      />
+      {!isDraftMode ? (
+        <FlowConfigModal
+          isOpen={isConfigModalOpen}
+          graph={currentGraph}
+          onClose={(): void => {
+            setIsConfigModalOpen(false);
+          }}
+        />
+      ) : null}
 
       <FolderPickerModal
         isOpen={workspacePickerMode !== null}
