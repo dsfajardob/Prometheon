@@ -10,6 +10,7 @@
 pub mod agent_configs;
 pub mod avatar;
 pub mod db;
+pub mod definition_history;
 pub mod definitions;
 pub mod error;
 pub mod event_store;

@@ -135,6 +135,18 @@ impl WorkspacePaths {
         Some(self.runs.join(segment(run_id.as_str())?))
     }
 
+    /// `agents/.history/<agent_id>`: the earlier versions of a project agent's definition.
+    /// `None` when the id is not a plain path segment.
+    #[must_use]
+    pub fn agent_history_dir(&self, agent_id: &AgentId) -> Option<PathBuf> {
+        Some(
+            self.root
+                .join("agents")
+                .join(".history")
+                .join(segment(agent_id.as_str())?),
+        )
+    }
+
     /// `trials/<run_id>/repo`: the scratch Git repository a trial run works in, instead of the
     /// user's files. `None` when the id is not a plain path segment.
     #[must_use]
