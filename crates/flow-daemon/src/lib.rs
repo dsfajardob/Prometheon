@@ -18,6 +18,8 @@ pub mod event_store;
 pub mod flow_configs;
 pub mod folder_probe;
 pub mod fs_browse;
+pub mod library_db;
+pub mod library_fetch;
 pub mod lock;
 pub mod projects_db;
 pub mod projects_routes;
