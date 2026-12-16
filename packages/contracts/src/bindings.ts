@@ -12,6 +12,14 @@ export type AgentBackingKind =
 /**  Declarative JSON config file (`agents/<id>.json`) pointing to a concrete CLI harness class. */
 "ConfigFile";
 
+/**  One capability entry ("move") displayed on an agent card. */
+export type AgentCardMove = {
+	id: string,
+	label: string,
+	/**  Capability kind such as `"tool"`, `"skill"`, `"mcp"`, `"plugin"`, or `"command"`. */
+	kind: string,
+};
+
 export type AgentCategory = "None" | "Cli" | "Dev" | "Artist" | "Product" | "Qa" | "Research" | "Writer";
 
 export type AgentConfigFile = {
@@ -85,6 +93,24 @@ export type AgentInvocation = {
 	scratch_dir: string,
 };
 
+/**  Level progress and full tier scale for an agent's performance card back. */
+export type AgentLevelInfo = {
+	level: number,
+	title: string,
+	completed_real_runs: number,
+	next_level_at_runs?: number | null,
+	/**  Full tier scale printed directly on the card back so levels are 100% transparent & purely informational. */
+	scale_tiers: AgentLevelTier[],
+};
+
+/**  One tier on an agent's transparent, purely informational run-count scale. */
+export type AgentLevelTier = {
+	level: number,
+	title: string,
+	min_runs: number,
+	max_runs?: number | null,
+};
+
 export type AgentNotRunnableReason = ({ HarnessNotInstalled: {
 	harness_id: HarnessId,
 } }) & { UnknownHarness?: never } | ({ UnknownHarness: {
@@ -115,6 +141,39 @@ export type AgentOverride = {
 	 *  user's own environment when the run starts and are never stored.
 	 */
 	env_names?: string[] | null,
+};
+
+/**  Complete payload for rendering an agent performance card. */
+export type AgentPerformanceCardPayload = {
+	agent_id: AgentId,
+	name: string,
+	role: string,
+	category: AgentCategory,
+	provider_label: string,
+	model_label?: string | null,
+	effort_label?: string | null,
+	output_kind: OutputKind,
+	icon_glyph?: string | null,
+	icon_color?: string | null,
+	avatar_file?: string | null,
+	level_info: AgentLevelInfo,
+	record: AgentPerformanceRecord,
+	plan_health: TightestPlanHealth,
+	moves: AgentCardMove[],
+	fallback_models: string[],
+};
+
+/**  Performance record computed strictly from non-demo runs and gated by `min_runs_threshold` (5). */
+export type AgentPerformanceRecord = {
+	total_real_runs: number,
+	excluded_demo_runs: number,
+	/**  Must be `false` whenever `total_real_runs < 5`, withholding median/rate stats! */
+	threshold_met: boolean,
+	min_runs_threshold: number,
+	success_rate_pct?: SampledMetric | null,
+	median_duration_ms?: SampledMetric | null,
+	median_total_tokens?: SampledMetric | null,
+	median_cost_usd?: SampledMetric | null,
 };
 
 export type AgentProfile = {
@@ -1662,6 +1721,12 @@ export type RunSummary = {
 	total_tokens: TokenUsage,
 };
 
+/**  A summary metric paired with the number of real samples that contributed to it. */
+export type SampledMetric = {
+	value: number,
+	sample_count: number,
+};
+
 /**
  *  A file the adapter writes before it starts the process. It lets a pure command-line
  *  builder ask for a config file without doing I/O itself.
@@ -1999,6 +2064,15 @@ export type TakeBackOutcome = { outcome: "taken_back" } |
 { outcome: "moved"; current_head: string } | 
 /**  Nothing was changed, for the stated reason (uncommitted work in the target). */
 { outcome: "refused"; reason: string };
+
+/**  Tightest active quota window reported by the backing CLI provider, or `reported: false` when absent. */
+export type TightestPlanHealth = {
+	/**  `false` whenever no live provider quota window is recorded (never fabricate percentages!). */
+	reported: boolean,
+	window_label?: string | null,
+	remaining_percent?: number | null,
+	resets_at_label?: string | null,
+};
 
 export type TimelineSpanKind = "Work" | "QuestionAnswer" | "Retry" | "FallbackModel" | "Stuck" | "CodeNode" | "GateWait";
 

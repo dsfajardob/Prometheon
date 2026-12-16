@@ -5,14 +5,16 @@ use specta_typescript::Typescript;
 use specta_util::Remapper;
 
 use crate::{
-    Actor, AgentBackingKind, AgentCategory, AgentConfigFile, AgentConfigFileDocument, AgentId,
-    AgentInvocation, AgentNotRunnableReason, AgentOverride, AgentProfile, AgentRuntimeConfig,
-    AgentToolCall, AgentToolName, AgentToolResult, AgentUiMetadata, AgentUsageReference,
-    ApiErrorEnvelope, ApiErrorResponse, AssetHandle, AssetKind, AttentionItem, AttentionKind,
-    Blake3Hash, BoardColumn, BreakReason, BrowseDirectoryResponse, CancelRunResponse, CardId,
-    CardSize, CardWorktree, CheckCommandEvidence, CheckDirectoryRequest, CheckDirectoryResponse,
-    CommitAuthorMode, ComposedPromptPart, ComposedSystemPrompt, ConcurrencyConflictPayload,
-    ContextMode, ConversationMode, CopySpecToProjectRequest, CopySpecToProjectResponse,
+    Actor, AgentBackingKind, AgentCardMove, AgentCategory, AgentConfigFile,
+    AgentConfigFileDocument, AgentId, AgentInvocation, AgentLevelInfo, AgentLevelTier,
+    AgentNotRunnableReason, AgentOverride, AgentPerformanceCardPayload, AgentPerformanceRecord,
+    AgentProfile, AgentRuntimeConfig, AgentToolCall, AgentToolName, AgentToolResult,
+    AgentUiMetadata, AgentUsageReference, ApiErrorEnvelope, ApiErrorResponse, AssetHandle,
+    AssetKind, AttentionItem, AttentionKind, Blake3Hash, BoardColumn, BreakReason,
+    BrowseDirectoryResponse, CancelRunResponse, CardId, CardSize, CardWorktree,
+    CheckCommandEvidence, CheckDirectoryRequest, CheckDirectoryResponse, CommitAuthorMode,
+    ComposedPromptPart, ComposedSystemPrompt, ConcurrencyConflictPayload, ContextMode,
+    ConversationMode, CopySpecToProjectRequest, CopySpecToProjectResponse,
     CreateAgentProfileRequest, CreateDirectoryRequest, CreateProjectRequest,
     CreateProjectSpecRequest, CreateSessionCardRequest, CreateSessionRequest,
     CreateSessionTurnInput, CutRunReason, DataPredicate, DeliverRequest, DeliveryId,
@@ -38,16 +40,17 @@ use crate::{
     ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion, PromptPartOrigin, QuestionId,
     QuestionTarget, QuotaStatus, RecentlyDeletedItem, ReportFact, ReportMeter, ReportTone,
     ResolvedAgent, RunDetailsResponse, RunEvent, RunHarnessCommandRequest, RunId,
-    RunProjectFlowRequest, RunResultBranch, RunStatus, RunSummary, ScratchFile, Session,
-    SessionAssetRecord, SessionBranch, SessionCard, SessionCommand, SessionEvent, SessionId,
-    SessionStatus, SessionTemplateConfigFile, SessionTemplateDocument, SessionTemplateTurnDef,
-    SessionTimelineSpan, SessionTurn, SettingOrigins, SlotReadiness, SpecId, StartRunRequest,
-    StartRunResponse, StartTrialRunRequest, StepGateDef, StepId, StoredEvent, StreamSource,
-    StructuredCardDraft, SyncTurnCardsRequest, TakeBackOutcome, TimelineSpanKind, TokenUsage,
-    ToolCaller, ToolEndpoint, ToolPermissions, TrialRunSummary, TrialRunView, TurnActivityItem,
-    TurnAgentExecution, TurnConversationItem, TurnId, TurnOutputRecord, TurnOutputRequirement,
-    TurnOutputSpec, TurnStatus, UpdateAgentProfileRequest, UpdateFlowBindingRequest,
-    UpdateProjectRequest, UpdateProjectSpecRequest, UpdateSessionCardRequest, UpdateSessionRequest,
+    RunProjectFlowRequest, RunResultBranch, RunStatus, RunSummary, SampledMetric, ScratchFile,
+    Session, SessionAssetRecord, SessionBranch, SessionCard, SessionCommand, SessionEvent,
+    SessionId, SessionStatus, SessionTemplateConfigFile, SessionTemplateDocument,
+    SessionTemplateTurnDef, SessionTimelineSpan, SessionTurn, SettingOrigins, SlotReadiness,
+    SpecId, StartRunRequest, StartRunResponse, StartTrialRunRequest, StepGateDef, StepId,
+    StoredEvent, StreamSource, StructuredCardDraft, SyncTurnCardsRequest, TakeBackOutcome,
+    TightestPlanHealth, TimelineSpanKind, TokenUsage, ToolCaller, ToolEndpoint, ToolPermissions,
+    TrialRunSummary, TrialRunView, TurnActivityItem, TurnAgentExecution, TurnConversationItem,
+    TurnId, TurnOutputRecord, TurnOutputRequirement, TurnOutputSpec, TurnStatus,
+    UpdateAgentProfileRequest, UpdateFlowBindingRequest, UpdateProjectRequest,
+    UpdateProjectSpecRequest, UpdateSessionCardRequest, UpdateSessionRequest,
     UpdateSessionTurnRequest, UsageScope, ValidationError, VersionDiffEntry, VersionDiffResponse,
     VersionedEntityKind, WorkspacePaths,
 };
@@ -321,6 +324,14 @@ pub fn collect_types() -> Types {
         .register::<InstallLibrarySourceRequest>()
         .register::<UpdateLibrarySourceRequest>()
         .register::<LibraryUpdateDiff>()
+        // SCORE-01: Agent performance card contracts
+        .register::<AgentLevelTier>()
+        .register::<AgentLevelInfo>()
+        .register::<SampledMetric>()
+        .register::<AgentPerformanceRecord>()
+        .register::<TightestPlanHealth>()
+        .register::<AgentCardMove>()
+        .register::<AgentPerformanceCardPayload>()
 }
 
 /// Renders the TypeScript contract definitions as a deterministic string.

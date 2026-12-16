@@ -5,6 +5,7 @@
     clippy::wildcard_enum_match_arm
 )]
 
+pub mod agent_cards;
 pub mod catalog;
 pub mod delivery;
 pub mod export;
@@ -26,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::{collections::BTreeMap, fmt, num::NonZeroU32, path::PathBuf};
 
+pub use agent_cards::*;
 pub use catalog::{
     EffortId, HarnessCommandDef, HarnessDefinitionFile, HarnessModelDef, ModelPrice,
 };
