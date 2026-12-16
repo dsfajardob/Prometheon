@@ -34,14 +34,15 @@ Read this and `STATUS.md` at the start of every session, then the current epic's
 - Overrides that need a written reason in `STATUS.md` first: `--allow-root-dir`, `--full-gate`, `AGY_RAW_PLAN_MODELS=1`, `GATE_ALLOW_LARGE=1` / `[size-ok]`, `--model` on a fix round, raising `AGY_MIN_5H_PCT`, `AGY_MIN_WEEKLY_PCT` or `AGY_MAX_DAILY_WEEKLY_BURN_PCT` (lowering is always allowed).
 - Exploration: `agy-run.sh <name> flash "$PWD/.worktrees/EXPLORE" <brief> [--add-dir "$PWD/product-decomposition"]`. The run writes its full findings to a file in that worktree and replies in at most 15 lines. A script is cheaper than a run whenever the question is about ids, counts or paths.
 
-## Quota rules
-- Session start: weekly remaining ÷ days until reset. If below 14, export `AGY_MAX_DAILY_WEEKLY_BURN_PCT` at that lower number, and lower still when the 15% weekly floor is close.
-- Exit 75 / `QUOTA_PAUSED`: update `STATUS.md`, commit, end the session. No retry, no polling, no waiting loop.
+## Quota rules (updated by user directive on 2026-12-16)
+- Do **not** throttle or pause on daily weekly-slice caps (`AGY_MAX_DAILY_WEEKLY_BURN_PCT=100`). Continue implementation non-stop across features and epics.
+- **Session / 5-hour window:** only pause to wait for reset if 5-hour usage reaches **90%** (`<= 10%` remaining; `AGY_MIN_5H_PCT=10`).
+- **Weekly window:** only pause to wait if weekly usage reaches **95%** (`<= 5%` remaining; `AGY_MIN_WEEKLY_PCT=5`), and **hard stop** only if the weekly quota runs totally dry (`0%` remaining).
 - At most 3 runs in parallel. At most 2 runs per task (the first and one fix); after that rewrite the brief or do it yourself.
 - A run killed by the timeout is a brief failure: fix the brief, never retry it unchanged.
 - Pace on the measured percentage, never on token counts. Record points per task by tier in `STATUS.md`.
-- Watch `cache=` on resumed fix rounds; if they cost more than fresh rounds, switch to `--fix-round --include-diff` and note it.
-- Claude side: sub-agent returns are 15 lines at most; Opus only at feature merges, epic closes and core tasks; checkpoint after every feature; end the session near 70% of a session limit.
+- Watch `cache=` on resumed fix rounds; prefer fresh `--fix-round --include-diff` rounds.
+- Keep sub-agent returns to 15 lines at most; checkpoint `STATUS.md` after every feature merge.
 
 ## Routing (take the tier from `brief.py --field model`; never upgrade it by hand)
 | Tier | Use for |
@@ -80,6 +81,10 @@ Read this and `STATUS.md` at the start of every session, then the current epic's
 - A run never touches the user's branches; it publishes `prometheon/run-<8 hex>[/<node>]` (D-057). A flow file names agents by id and never holds a command line (D-051, D-054).
 - Oversized files (over about 800 lines): a task may make a targeted edit there only when its brief names the function and says to read only that function. New routes go into a new module exposing `<name>_router()`, which the orchestrator merges into `routes::build_router` before the dispatch. Anything broader waits for a split task.
 - Branch flow: the orchestrator's contract and pre-wiring commits go on the epic branch and are merged into the feature branch before the next dispatch. A task merges into its feature branch after the fast gate, the orchestrator's look at the diff and, for core types, the engine or storage, one Opus pass. The feature merges into the epic once, after the full gate and one Opus pass.
+- The gate checks `cargo fmt --all -- --check`, and the size budget is measured on formatted code (Rust unit-test modules inside a source file count as tests). A `[size-ok]` mark counts only when the task's row carries it.
+- One concern per daemon task (a store with its hooks, OR its routes), at most two screens per UI task: a row that holds more is split before dispatch. Realistic size per task: about 450 lines of formatted non-test code.
+- One Opus pass may cover two task diffs when both are due at the same time.
 - Fix rounds go out with `dispatch.sh <task> --fresh --note …` (a resumed round cost twelve times a fresh one on 2026-12-15).
 - An agent or flow definition file gets no schema version bump and no migration while every new field is optional.
 - Workspace stores: reads open read-only and take no lock; only a write takes the folder lock and upgrades the schema. A GET never changes state and never starts a process.
+- **Open Plugin Capability & Optional Graph RAG Plugin (D-061, user directive 2026-12-16):** Prometheon supports an open, schema-validated plugin format (`prometheon-plugin.json`) that users and the community can author, install via the Library (local folder or Git source), and enable/disable per project or agent (zero overhead when absent or disabled). Plugins declare capabilities (`mcp_tools`, `skills`, `commands`, `settings_schema`, `inspector_trace`), bare `env_names` only (HC2), and store all plugin indexes/caches strictly under `<workspace>/.prometheon/plugins/<plugin_id>/` via `WorkspacePaths::plugin_data_dir` (HC8). Graph RAG (`FTR-GRAPHSEARCH` — linked Markdown/wiki traversal: `graph_rag_overview`, `graph_rag_search` up to 8 entry points, `graph_rag_open` with link/backlink lines, `notes_left` budget, and recorded Knowledge Path, plus `graph_rag_neighbors`) ships as an optional first-party plugin (`plugins/graph-rag/`) built purely on the open plugin contract (zero hardcoded `graph-rag` branches in Rust/TS engine code, HC1/HC5), accompanied by developer & community authoring documentation in `docs/PLUGINS.md`.
