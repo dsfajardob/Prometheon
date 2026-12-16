@@ -19,9 +19,10 @@ use crate::{
     CancelRunResponse, CardId, CardSize, CardWorktree, CheckCommandEvidence, CheckDirectoryRequest,
     CheckDirectoryResponse, CodeLanguage, CodeNodeStdinPayload, CodeNodeTestRunRequest,
     CodeNodeTestRunResponse, CommitAuthorMode, ComposedPromptPart, ComposedSystemPrompt,
-    ConcurrencyConflictPayload, ContextMode, ConversationMode, CopySpecToProjectRequest,
-    CopySpecToProjectResponse, CreateAgentProfileRequest, CreateDirectoryRequest,
-    CreateProjectRequest, CreateProjectSpecRequest, CreateSessionCardRequest, CreateSessionRequest,
+    ConcurrencyConflictPayload, ContextMode, ConversationMode, CopySessionDocsRequest,
+    CopySessionDocsResponse, CopySpecToProjectRequest, CopySpecToProjectResponse,
+    CreateAgentProfileRequest, CreateDirectoryRequest, CreateProjectRequest,
+    CreateProjectSpecRequest, CreateSessionCardRequest, CreateSessionRequest,
     CreateSessionTurnInput, CutRunReason, DataPredicate, DeliverRequest, DeliveryId,
     DeliveryOutcome, DeliveryPolicy, DeliveryRecord, DiffFileStat, DiffFileStatus, DiffSummary,
     DisabledImpactSeverity, DisabledNodeEffect, DisabledNodeRef, EdgeInteraction, EdgeKind,
@@ -33,34 +34,36 @@ use crate::{
     FlowNodeTurnTask, FlowNodeUiMeta, FlowOverviewResponse, FlowOverviewTurnSummary, FlowRoleSlot,
     FlowRoundDef, FlowRouterBindingDef, FlowSettings, FlowSlotEdge, FlowSlotLoopBack, FlowSummary,
     FlowTalkLineDef, FlowTemplate, FlowTemplateId, FlowTurnDef, FlowValue, FolderAccessMode,
-    FsDirectoryEntry, FsShortcut, GateDecision, GateId, GateKind, GitIdentity, GitSnapshot,
-    HandoffMode, HarnessCapabilities, HarnessCommandDef, HarnessCommandLine, HarnessCommandOutput,
-    HarnessCommandReport, HarnessCommandSpec, HarnessDefinitionFile, HarnessDescriptor,
-    HarnessDetection, HarnessId, HarnessModelDef, HarnessOverview, HarnessReportSection,
-    HarnessStreamEvent, ImportFlowResponse, ImportQuarantineReport, InstantiateTemplateRequest,
-    InstantiateTemplateResponse, InvocationBudgets, InvocationPreview, InvocationPreviewRequest,
-    LimitKind, LinkedFolder, LinkedFolderInput, LogStream, LoginState, LoopPolicy, McpServerSpec,
-    MergeCardRequest, MergeOutcome, ModelPrice, NodeExecutionSnapshot, NodeId, NodeKind,
-    NodePosition, NodeRunStatus, OutputCheckContext, OutputCheckResult, OutputContract,
-    OutputEvidence, OutputFinding, OutputKind, OverrideLayer, PauseReason, PlanQuotaWindow,
-    PortDataType, PortDirection, PortId, PortSpec, PredictDisabledEffectsRequest, Project,
-    ProjectAgentOverride, ProjectAgentOverrideRow, ProjectAgentOverrideUpdate,
-    ProjectAgentOverridesResponse, ProjectFlowBinding, ProjectFlowView, ProjectId, ProjectSettings,
-    ProjectSettingsFile, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary,
-    ProjectSpecVersion, PromptPartOrigin, QuestionId, QuestionTarget, QuotaStatus, RagStrategyInfo,
-    RecentlyDeletedItem, ReportFact, ReportMeter, ReportTone, ResolvedAgent, ResolvedAgentSettings,
-    RouterBranchRule, RunDetailsResponse, RunEvent, RunHarnessCommandRequest, RunId,
-    RunProjectFlowRequest, RunResultBranch, RunStatus, RunSummary, SampledMetric, ScratchFile,
-    Session, SessionAssetRecord, SessionBranch, SessionCard, SessionCommand, SessionEvent,
-    SessionId, SessionStatus, SessionTemplateConfigFile, SessionTemplateDocument,
-    SessionTemplateTurnDef, SessionTimelineSpan, SessionTurn, SettingOrigins, SlotReadiness,
-    SpecId, StartRunRequest, StartRunResponse, StartTrialRunRequest, StepGateDef, StepId,
-    StoredEvent, StreamSource, StructuredCardDraft, SyncTurnCardsRequest, TakeBackOutcome,
-    TalkDirection, TightestPlanHealth, TimelineSpanKind, TokenUsage, ToolCaller, ToolEndpoint,
-    ToolPermissions, TrialRunSummary, TrialRunView, TurnActivityItem, TurnAgentExecution,
-    TurnConversationItem, TurnId, TurnOutputRecord, TurnOutputRequirement, TurnOutputSpec,
-    TurnStatus, UpdateAgentProfileRequest, UpdateFlowBindingRequest, UpdateProjectRequest,
-    UpdateProjectSpecRequest, UpdateSessionCardRequest, UpdateSessionRequest,
+    FolderLinkStatus, FolderPreflightCategory, FolderPreflightCheck, FolderPreflightReport,
+    FolderPreflightStatus, FsDirectoryEntry, FsShortcut, GateDecision, GateId, GateKind,
+    GitIdentity, GitInitPreview, GitSnapshot, HandoffMode, HarnessCapabilities, HarnessCommandDef,
+    HarnessCommandLine, HarnessCommandOutput, HarnessCommandReport, HarnessCommandSpec,
+    HarnessDefinitionFile, HarnessDescriptor, HarnessDetection, HarnessId, HarnessModelDef,
+    HarnessOverview, HarnessReportSection, HarnessStreamEvent, ImportFlowResponse,
+    ImportQuarantineReport, InstantiateTemplateRequest, InstantiateTemplateResponse,
+    InvocationBudgets, InvocationPreview, InvocationPreviewRequest, LimitKind, LinkedFolder,
+    LinkedFolderInput, LogStream, LoginState, LoopPolicy, McpServerSpec, MergeCardRequest,
+    MergeOutcome, ModelPrice, NodeExecutionSnapshot, NodeId, NodeKind, NodePosition, NodeRunStatus,
+    OutputCheckContext, OutputCheckResult, OutputContract, OutputEvidence, OutputFinding,
+    OutputKind, OverrideLayer, PauseReason, PlanQuotaWindow, PortDataType, PortDirection, PortId,
+    PortSpec, PredictDisabledEffectsRequest, Project, ProjectAgentOverride,
+    ProjectAgentOverrideRow, ProjectAgentOverrideUpdate, ProjectAgentOverridesResponse,
+    ProjectFlowBinding, ProjectFlowView, ProjectId, ProjectSettings, ProjectSettingsFile,
+    ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion, PromptPartOrigin,
+    QuestionId, QuestionTarget, QuotaStatus, RagStrategyInfo, RecentlyDeletedItem, ReportFact,
+    ReportMeter, ReportTone, ResolvedAgent, ResolvedAgentSettings, RouterBranchRule,
+    RunDetailsResponse, RunEvent, RunHarnessCommandRequest, RunId, RunProjectFlowRequest,
+    RunResultBranch, RunStatus, RunSummary, SampledMetric, ScratchFile, Session,
+    SessionAssetRecord, SessionBranch, SessionCard, SessionCommand, SessionEvent,
+    SessionFolderBinding, SessionId, SessionStatus, SessionTemplateConfigFile,
+    SessionTemplateDocument, SessionTemplateTurnDef, SessionTimelineSpan, SessionTurn,
+    SettingOrigins, SlotReadiness, SpecId, StartRunRequest, StartRunResponse, StartTrialRunRequest,
+    StepGateDef, StepId, StoredEvent, StreamSource, StructuredCardDraft, SyncTurnCardsRequest,
+    TakeBackOutcome, TalkDirection, TightestPlanHealth, TimelineSpanKind, TokenUsage, ToolCaller,
+    ToolEndpoint, ToolPermissions, TrialRunSummary, TrialRunView, TurnActivityItem,
+    TurnAgentExecution, TurnConversationItem, TurnId, TurnOutputRecord, TurnOutputRequirement,
+    TurnOutputSpec, TurnStatus, UpdateAgentProfileRequest, UpdateFlowBindingRequest,
+    UpdateProjectRequest, UpdateProjectSpecRequest, UpdateSessionCardRequest, UpdateSessionRequest,
     UpdateSessionTurnRequest, UpsertProjectAgentOverridesRequest, UsageScope, ValidateFlowRequest,
     ValidateFlowResponse, ValidationDiagnostic, ValidationError, ValidationSeverity,
     VersionDiffEntry, VersionDiffResponse, VersionedEntityKind, WorkspacePaths,
@@ -123,6 +126,12 @@ pub fn collect_types() -> Types {
         .register::<AgentId>()
         .register::<SpecId>()
         .register::<FolderAccessMode>()
+        .register::<FolderLinkStatus>()
+        .register::<FolderPreflightCategory>()
+        .register::<FolderPreflightStatus>()
+        .register::<FolderPreflightCheck>()
+        .register::<FolderPreflightReport>()
+        .register::<GitInitPreview>()
         .register::<LinkedFolder>()
         .register::<Project>()
         .register::<ProjectSettings>()
@@ -193,6 +202,9 @@ pub fn collect_types() -> Types {
         .register::<TimelineSpanKind>()
         .register::<SessionTimelineSpan>()
         .register::<SessionAssetRecord>()
+        .register::<SessionFolderBinding>()
+        .register::<CopySessionDocsRequest>()
+        .register::<CopySessionDocsResponse>()
         .register::<Session>()
         .register::<AttentionKind>()
         .register::<AttentionItem>()

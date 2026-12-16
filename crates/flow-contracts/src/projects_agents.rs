@@ -143,6 +143,14 @@ pub enum FolderAccessMode {
     ReadOnly,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum FolderLinkStatus {
+    Ready,
+    NotFound,
+    NotWritable,
+    NonGit,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct LinkedFolder {
     pub id: String, // "fld_01J..."
@@ -153,6 +161,65 @@ pub struct LinkedFolder {
     pub is_writable_on_disk: bool,
     pub git_branch: Option<String>,
     pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_target_branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hooks_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_submodule_commits: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ignored_files_to_copy: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_git_repo: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_status: Option<FolderLinkStatus>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum FolderPreflightCategory {
+    Layout,
+    State,
+    Rules,
+    Names,
+    Place,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum FolderPreflightStatus {
+    Pass,
+    Warn,
+    Fail,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct FolderPreflightCheck {
+    pub id: String,
+    pub category: FolderPreflightCategory,
+    pub status: FolderPreflightStatus,
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remediation: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct FolderPreflightReport {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_id: Option<String>,
+    pub path: String,
+    pub is_git_repo: bool,
+    pub overall_status: FolderPreflightStatus,
+    pub checks: Vec<FolderPreflightCheck>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct GitInitPreview {
+    pub path: String,
+    pub file_count: u32,
+    pub sample_files: Vec<String>,
+    pub ignored_count: u32,
+    pub proposed_branch: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -619,6 +686,22 @@ pub struct LinkedFolderInput {
     pub is_primary_output: bool,
     pub access: FolderAccessMode,
     pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_target_branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hooks_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_submodule_commits: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ignored_files_to_copy: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_git_repo: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_status: Option<FolderLinkStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm_git_init: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -925,6 +1008,101 @@ mod tests {
         let partial_settings: ProjectSettings = serde_json::from_str(r#"{"tidy_up":true}"#)?;
         assert_eq!(partial_settings.tidy_up, Some(true));
         assert_eq!(partial_settings.rag_strategy, None);
+
+        Ok(())
+    }
+
+    #[test]
+    fn linked_folder_and_preflight_preserve_legacy_json_and_roundtrip()
+    -> Result<(), serde_json::Error> {
+        let legacy_folder: LinkedFolder = serde_json::from_str(
+            r#"{
+                "id": "fld_01LEGACY0000000000000000",
+                "path": "/tmp/repo",
+                "label": "Repo",
+                "is_primary_output": true,
+                "access": "ReadWrite",
+                "is_writable_on_disk": true,
+                "git_branch": "main",
+                "description": "Primary"
+            }"#,
+        )?;
+        assert_eq!(legacy_folder.default_target_branch, None);
+        assert_eq!(legacy_folder.link_status, None);
+
+        let full_folder = LinkedFolder {
+            default_target_branch: Some("main".to_owned()),
+            check_command: Some("cargo test".to_owned()),
+            hooks_enabled: Some(true),
+            allow_submodule_commits: Some(false),
+            ignored_files_to_copy: Some(vec![".env.example".to_owned()]),
+            is_git_repo: Some(true),
+            link_status: Some(FolderLinkStatus::Ready),
+            ..legacy_folder
+        };
+        let encoded = serde_json::to_string(&full_folder)?;
+        assert_eq!(serde_json::from_str::<LinkedFolder>(&encoded)?, full_folder);
+
+        let legacy_input: LinkedFolderInput = serde_json::from_str(
+            r#"{
+                "id": null,
+                "path": "/tmp/repo",
+                "label": "Repo",
+                "is_primary_output": true,
+                "access": "ReadWrite",
+                "description": ""
+            }"#,
+        )?;
+        assert_eq!(legacy_input.confirm_git_init, None);
+
+        let full_input = LinkedFolderInput {
+            default_target_branch: Some("develop".to_owned()),
+            check_command: Some("npm test".to_owned()),
+            hooks_enabled: Some(false),
+            allow_submodule_commits: Some(true),
+            ignored_files_to_copy: Some(vec!["config.local.json".to_owned()]),
+            is_git_repo: Some(false),
+            link_status: Some(FolderLinkStatus::NonGit),
+            confirm_git_init: Some(true),
+            ..legacy_input
+        };
+        let input_json = serde_json::to_string(&full_input)?;
+        assert_eq!(
+            serde_json::from_str::<LinkedFolderInput>(&input_json)?,
+            full_input
+        );
+
+        let report = FolderPreflightReport {
+            folder_id: Some("fld_01TEST".to_owned()),
+            path: "/tmp/repo".to_owned(),
+            is_git_repo: true,
+            overall_status: FolderPreflightStatus::Warn,
+            checks: vec![FolderPreflightCheck {
+                id: "clean_tree".to_owned(),
+                category: FolderPreflightCategory::State,
+                status: FolderPreflightStatus::Warn,
+                summary: "Uncommitted changes present".to_owned(),
+                remediation: Some("Commit or stash changes".to_owned()),
+            }],
+        };
+        let report_json = serde_json::to_string(&report)?;
+        assert_eq!(
+            serde_json::from_str::<FolderPreflightReport>(&report_json)?,
+            report
+        );
+
+        let preview = GitInitPreview {
+            path: "/tmp/new-folder".to_owned(),
+            file_count: 12,
+            sample_files: vec!["README.md".to_owned()],
+            ignored_count: 2,
+            proposed_branch: "main".to_owned(),
+        };
+        let preview_json = serde_json::to_string(&preview)?;
+        assert_eq!(
+            serde_json::from_str::<GitInitPreview>(&preview_json)?,
+            preview
+        );
 
         Ok(())
     }

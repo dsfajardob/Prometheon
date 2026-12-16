@@ -2663,6 +2663,7 @@ async fn workspace_store_isolates_records_opens_lazily_handles_missing_and_leave
             delivery_policy: None,
             commit_author_mode: None,
             disabled_node_ids: None,
+            folder_bindings: None,
         })?),
     )
     .await?;
@@ -2677,6 +2678,8 @@ async fn workspace_store_isolates_records_opens_lazily_handles_missing_and_leave
             acceptance_criteria: None,
             column: BoardColumn::Backlog,
             group_name: None,
+            folder_id: None,
+            group_id: None,
             tags: vec![],
             depends_on_codes: vec![],
             assigned_agent_name: None,

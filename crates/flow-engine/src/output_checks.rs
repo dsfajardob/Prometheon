@@ -512,6 +512,8 @@ mod tests {
                 depends_on_codes: deps.iter().map(|s| (*s).into()).collect(),
                 assigned_agent_name: None,
                 group_name: None,
+                folder_id: None,
+                group_id: None,
                 size: CardSize::M,
             })
             .collect();

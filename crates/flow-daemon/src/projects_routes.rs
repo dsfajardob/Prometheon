@@ -112,6 +112,13 @@ fn default_root_folder(project_id: &ProjectId, root_path: &Path) -> LinkedFolder
         is_writable_on_disk: false,
         git_branch: None,
         description: String::new(),
+        default_target_branch: None,
+        check_command: None,
+        hooks_enabled: None,
+        allow_submodule_commits: None,
+        ignored_files_to_copy: None,
+        is_git_repo: None,
+        link_status: None,
     }
 }
 
@@ -429,6 +436,13 @@ async fn create_project(
                     is_writable_on_disk: inspection.is_writable_on_disk,
                     git_branch: inspection.git_branch,
                     description: String::new(),
+                    default_target_branch: None,
+                    check_command: None,
+                    hooks_enabled: None,
+                    allow_submodule_commits: None,
+                    ignored_files_to_copy: None,
+                    is_git_repo: None,
+                    link_status: None,
                 }],
                 updated_at_utc_ms: now,
             };
@@ -578,6 +592,13 @@ async fn update_project(
                         is_writable_on_disk: inspected.is_writable_on_disk,
                         git_branch: inspected.git_branch,
                         description: input.description,
+                        default_target_branch: None,
+                        check_command: None,
+                        hooks_enabled: None,
+                        allow_submodule_commits: None,
+                        ignored_files_to_copy: None,
+                        is_git_repo: None,
+                        link_status: None,
                     });
                 }
                 Err(err) => errors.push(err),

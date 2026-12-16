@@ -118,6 +118,8 @@ pub fn error_to_http_parts(err: &DaemonError) -> (StatusCode, ApiErrorResponse) 
         DaemonError::Contract(
             ContractError::Io(_)
             | ContractError::Git(_)
+            | ContractError::GitHookRejected { .. }
+            | ContractError::GitSigningBlocked { .. }
             | ContractError::Cas(_)
             | ContractError::Harness(_)
             | ContractError::Database(_)

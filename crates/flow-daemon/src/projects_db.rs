@@ -178,6 +178,13 @@ fn row_to_linked_folder(row: &SqliteRow) -> Result<LinkedFolder, ProjectsDbError
         is_writable_on_disk: access == FolderAccessMode::ReadWrite,
         git_branch,
         description,
+        default_target_branch: None,
+        check_command: None,
+        hooks_enabled: None,
+        allow_submodule_commits: None,
+        ignored_files_to_copy: None,
+        is_git_repo: None,
+        link_status: None,
     })
 }
 
@@ -1264,6 +1271,13 @@ mod tests {
                 is_writable_on_disk: true,
                 git_branch: Some("main".to_owned()),
                 description: String::new(),
+                default_target_branch: None,
+                check_command: None,
+                hooks_enabled: None,
+                allow_submodule_commits: None,
+                ignored_files_to_copy: None,
+                is_git_repo: None,
+                link_status: None,
             }],
             updated_at_utc_ms: 1_500,
         };

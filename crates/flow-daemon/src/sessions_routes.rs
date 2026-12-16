@@ -278,6 +278,7 @@ async fn create_session(
         commit_author_mode: CommitAuthorMode::default(),
         active_turn_id,
         linked_run_id: None,
+        folder_bindings: req.folder_bindings,
         turns,
         cards,
         timeline: Vec::new(),
@@ -641,6 +642,8 @@ async fn create_session_card(
             .group_name
             .map(|g| g.trim().to_owned())
             .filter(|g| !g.is_empty()),
+        folder_id: req.folder_id,
+        group_id: req.group_id,
         tags: req.tags,
         depends_on_codes: req.depends_on_codes,
         assigned_agent_name: req
@@ -1200,6 +1203,8 @@ async fn sync_turn_cards(
             acceptance_criteria: cleaned_acceptance,
             column: BoardColumn::Backlog,
             group_name: cleaned_group,
+            folder_id: draft.folder_id,
+            group_id: draft.group_id,
             tags: draft.tags,
             depends_on_codes: cleaned_deps,
             assigned_agent_name: cleaned_assignee,

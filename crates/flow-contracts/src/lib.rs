@@ -65,13 +65,15 @@ pub use projects_agents::{
     ComposedPromptPart, ComposedSystemPrompt, CopySpecToProjectRequest, CopySpecToProjectResponse,
     CreateAgentProfileRequest, CreateProjectRequest, CreateProjectSpecRequest,
     DEFAULT_CORE_INSTRUCTION, FieldValidationError, FlowRoleSlot, FlowSlotEdge, FlowSlotLoopBack,
-    FlowTemplate, FlowTemplateId, FolderAccessMode, HarnessCommandSpec, InvocationBudgets,
-    LinkedFolder, LinkedFolderInput, OutputContract, OutputKind, PlanQuotaWindow, Project,
-    ProjectFlowBinding, ProjectFlowView, ProjectId, ProjectSettings, ProjectSpecDetail,
-    ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion, PromptPartOrigin, RagStrategyInfo,
-    RunProjectFlowRequest, SlotReadiness, SpecId, ToolPermissions, UpdateAgentProfileRequest,
-    UpdateFlowBindingRequest, UpdateProjectRequest, UpdateProjectSpecRequest,
-    generate_linked_folder_id, generate_prefixed_ulid, generate_spec_version_id, now_utc_ms,
+    FlowTemplate, FlowTemplateId, FolderAccessMode, FolderLinkStatus, FolderPreflightCategory,
+    FolderPreflightCheck, FolderPreflightReport, FolderPreflightStatus, GitInitPreview,
+    HarnessCommandSpec, InvocationBudgets, LinkedFolder, LinkedFolderInput, OutputContract,
+    OutputKind, PlanQuotaWindow, Project, ProjectFlowBinding, ProjectFlowView, ProjectId,
+    ProjectSettings, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion,
+    PromptPartOrigin, RagStrategyInfo, RunProjectFlowRequest, SlotReadiness, SpecId,
+    ToolPermissions, UpdateAgentProfileRequest, UpdateFlowBindingRequest, UpdateProjectRequest,
+    UpdateProjectSpecRequest, generate_linked_folder_id, generate_prefixed_ulid,
+    generate_spec_version_id, now_utc_ms,
 };
 pub use session_runtime::{
     Actor, CheckCommandEvidence, CutRunReason, DeliveryId, DeliveryOutcome, EventFilter,
@@ -81,10 +83,11 @@ pub use session_runtime::{
 };
 pub use sessions_turns::{
     AttentionItem, AttentionKind, BoardColumn, BrowseDirectoryResponse, CardId, CardSize,
-    CheckDirectoryRequest, CheckDirectoryResponse, CommitAuthorMode, CreateDirectoryRequest,
-    CreateSessionCardRequest, CreateSessionRequest, CreateSessionTurnInput, DeliveryPolicy,
-    FsDirectoryEntry, FsShortcut, Session, SessionAssetRecord, SessionCard, SessionId,
-    SessionStatus, SessionTemplateConfigFile, SessionTemplateDocument, SessionTemplateTurnDef,
+    CheckDirectoryRequest, CheckDirectoryResponse, CommitAuthorMode, CopySessionDocsRequest,
+    CopySessionDocsResponse, CreateDirectoryRequest, CreateSessionCardRequest,
+    CreateSessionRequest, CreateSessionTurnInput, DeliveryPolicy, FsDirectoryEntry, FsShortcut,
+    Session, SessionAssetRecord, SessionCard, SessionFolderBinding, SessionId, SessionStatus,
+    SessionTemplateConfigFile, SessionTemplateDocument, SessionTemplateTurnDef,
     SessionTimelineSpan, SessionTurn, StructuredCardDraft, SyncTurnCardsRequest, TimelineSpanKind,
     TurnActivityItem, TurnAgentExecution, TurnConversationItem, TurnId, TurnOutputRecord,
     TurnOutputRequirement, TurnOutputSpec, TurnStatus, UpdateSessionCardRequest,
@@ -100,7 +103,7 @@ pub use traits::{
     HarnessOutcome, HarnessRegistry, HarnessRequest, KeepAwakeGuard, NodeExecutionFailure,
     NodeExecutionRequest, NodeExecutionResult, NodeExecutor, NodeExecutorRegistry, OutputCheck,
     PlatformServices, ProcessTree, RunEventSink, SessionCommandRunner, WorktreeDriver,
-    WorktreeMergeOutcome,
+    WorktreeMergeOutcome, WorktreeOptions,
 };
 pub use trials::{StartTrialRunRequest, TrialRunSummary, TrialRunView};
 pub use versions::{

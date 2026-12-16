@@ -534,6 +534,7 @@ async fn personalized_sessions_turns_cards_and_attention_lifecycle() -> TestResu
         delivery_policy: None,
         commit_author_mode: None,
         disabled_node_ids: None,
+        folder_bindings: None,
     };
     let (bad_status, bad_env): (_, ApiErrorEnvelope) = send_json(
         &daemon,
@@ -597,6 +598,7 @@ async fn personalized_sessions_turns_cards_and_attention_lifecycle() -> TestResu
         delivery_policy: None,
         commit_author_mode: None,
         disabled_node_ids: None,
+        folder_bindings: None,
     };
 
     let (create_status, session): (_, Session) = send_json(
@@ -782,6 +784,8 @@ async fn personalized_sessions_turns_cards_and_attention_lifecycle() -> TestResu
             acceptance_criteria: None,
             column: BoardColumn::Blocked,
             group_name: Some("Platform".to_owned()),
+            folder_id: None,
+            group_id: None,
             tags: vec!["windows".to_owned()],
             depends_on_codes: vec![],
             assigned_agent_name: Some("Coder".to_owned()),
@@ -816,6 +820,8 @@ async fn personalized_sessions_turns_cards_and_attention_lifecycle() -> TestResu
             acceptance_criteria: None,
             column: Some(BoardColumn::Done),
             group_name: None,
+            folder_id: None,
+            group_id: None,
             tags: None,
             depends_on_codes: None,
             assigned_agent_name: None,

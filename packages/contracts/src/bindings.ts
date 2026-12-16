@@ -588,6 +588,17 @@ export type ConversationMode =
 /**  Start a new conversation that begins with the history of this one. */
 { mode: "fork"; conversation_id: string };
 
+export type CopySessionDocsRequest = {
+	folder_id: string,
+	relative_paths?: string[] | null,
+	target_subdir?: string | null,
+};
+
+export type CopySessionDocsResponse = {
+	folder_id: string,
+	written_paths: string[],
+};
+
 export type CopySpecToProjectRequest = {
 	version?: number | null,
 };
@@ -634,6 +645,8 @@ export type CreateSessionCardRequest = {
 	acceptance_criteria?: string | null,
 	column: BoardColumn,
 	group_name?: string | null,
+	folder_id?: string | null,
+	group_id?: string | null,
 	tags: string[],
 	depends_on_codes: string[],
 	assigned_agent_name?: string | null,
@@ -653,6 +666,7 @@ export type CreateSessionRequest = {
 	delivery_policy?: DeliveryPolicy | null,
 	commit_author_mode?: CommitAuthorMode | null,
 	disabled_node_ids?: NodeId[] | null,
+	folder_bindings?: SessionFolderBinding[] | null,
 };
 
 export type CreateSessionTurnInput = {
@@ -1209,6 +1223,28 @@ export type FlowValue = ({ Text: string }) & { Asset?: never; Json?: never; Work
 
 export type FolderAccessMode = "ReadWrite" | "ReadOnly";
 
+export type FolderLinkStatus = "Ready" | "NotFound" | "NotWritable" | "NonGit";
+
+export type FolderPreflightCategory = "Layout" | "State" | "Rules" | "Names" | "Place";
+
+export type FolderPreflightCheck = {
+	id: string,
+	category: FolderPreflightCategory,
+	status: FolderPreflightStatus,
+	summary: string,
+	remediation?: string | null,
+};
+
+export type FolderPreflightReport = {
+	folder_id?: string | null,
+	path: string,
+	is_git_repo: boolean,
+	overall_status: FolderPreflightStatus,
+	checks: FolderPreflightCheck[],
+};
+
+export type FolderPreflightStatus = "Pass" | "Warn" | "Fail";
+
 export type FsDirectoryEntry = {
 	name: string,
 	path: string,
@@ -1258,6 +1294,14 @@ export type GitEvidence = {
 export type GitIdentity = {
 	name: string,
 	email: string,
+};
+
+export type GitInitPreview = {
+	path: string,
+	file_count: number,
+	sample_files: string[],
+	ignored_count: number,
+	proposed_branch: string,
 };
 
 export type GitSnapshot = {
@@ -1663,6 +1707,13 @@ export type LinkedFolder = {
 	is_writable_on_disk: boolean,
 	git_branch?: string | null,
 	description: string,
+	default_target_branch?: string | null,
+	check_command?: string | null,
+	hooks_enabled?: boolean | null,
+	allow_submodule_commits?: boolean | null,
+	ignored_files_to_copy?: string[] | null,
+	is_git_repo?: boolean | null,
+	link_status?: FolderLinkStatus | null,
 };
 
 export type LinkedFolderInput = {
@@ -1672,6 +1723,14 @@ export type LinkedFolderInput = {
 	is_primary_output: boolean,
 	access: FolderAccessMode,
 	description: string,
+	default_target_branch?: string | null,
+	check_command?: string | null,
+	hooks_enabled?: boolean | null,
+	allow_submodule_commits?: boolean | null,
+	ignored_files_to_copy?: string[] | null,
+	is_git_repo?: boolean | null,
+	link_status?: FolderLinkStatus | null,
+	confirm_git_init?: boolean | null,
 };
 
 export type LocalMcpServerConfig = {
@@ -2266,6 +2325,7 @@ export type Session = {
 	commit_author_mode: CommitAuthorMode,
 	active_turn_id?: TurnId | null,
 	linked_run_id?: RunId | null,
+	folder_bindings?: SessionFolderBinding[] | null,
 	turns: SessionTurn[],
 	cards: SessionCard[],
 	timeline: SessionTimelineSpan[],
@@ -2304,6 +2364,8 @@ export type SessionCard = {
 	acceptance_criteria?: string | null,
 	column: BoardColumn,
 	group_name?: string | null,
+	folder_id?: string | null,
+	group_id?: string | null,
 	tags: string[],
 	depends_on_codes: string[],
 	assigned_agent_name?: string | null,
@@ -2411,6 +2473,12 @@ cost_usd?: number | null } |
  *  `changes` replaces any earlier change of the same agent in this session.
  */
 { type: "agent_override_changed"; agent_id: AgentId; changes: AgentOverride; by: Actor };
+
+export type SessionFolderBinding = {
+	folder_id: string,
+	target_branch?: string | null,
+	session_branch?: string | null,
+};
 
 export type SessionId = string;
 
@@ -2564,6 +2632,8 @@ export type StructuredCardDraft = {
 	depends_on_codes?: string[],
 	assigned_agent_name?: string | null,
 	group_name?: string | null,
+	folder_id?: string | null,
+	group_id?: string | null,
 	size?: CardSize,
 };
 
@@ -2737,6 +2807,8 @@ export type UpdateSessionCardRequest = {
 	acceptance_criteria?: string | null,
 	column?: BoardColumn | null,
 	group_name?: string | null,
+	folder_id?: string | null,
+	group_id?: string | null,
 	tags?: string[] | null,
 	depends_on_codes?: string[] | null,
 	assigned_agent_name?: string | null,
