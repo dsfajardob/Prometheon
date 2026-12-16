@@ -30,7 +30,7 @@ import {
   useNavigationStore,
   versionedAgentAvatarUrl,
 } from '@prometheon/domain';
-import { createAgentCardsApiClient, createSpec002ApiClient, createSpec003ApiClient, createTrialsApiClient, createVersionsApiClient, useAgentCardsStore, useProjectStore, type AgentCardsApiClient, type LibraryApiClient, type Spec002ApiClient, type Spec003ApiClient, type TrialsApiClient, type UpdateAgentRequestOptions, type VersionsApiClient } from '@prometheon/domain';
+import { createAgentCardsApiClient, createCustomAgentsApiClient, createSpec002ApiClient, createSpec003ApiClient, createTrialsApiClient, createVersionsApiClient, useAgentCardsStore, useProjectStore, type AgentCardsApiClient, type CustomAgentsApiClient, type LibraryApiClient, type Spec002ApiClient, type Spec003ApiClient, type TrialsApiClient, type UpdateAgentRequestOptions, type VersionsApiClient } from '@prometheon/domain';
 import type {
   HarnessConfigApiClient,
   WorkerApiClient,
@@ -40,6 +40,7 @@ import { resolveApiBaseUrl } from '../origin';
 import { getOfflineBundledAgents } from '../offlineDefinitions';
 import {
   AgentCard,
+  CustomAgentActionsProvider,
   InsideAgentEditor,
   TestAgentDialog,
   createDefaultAgentUiMetadata,
@@ -49,9 +50,17 @@ import type { AgentNamedItem } from '@prometheon/nodes';
 import {
   ActionMenu,
   Button,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
   DropdownMenuItem,
   DropdownMenuSeparator,
   ErrorBanner,
+  FolderPickerModal,
+  Input,
   PageContainer,
   PageHeader,
   SectionHeading,
@@ -60,6 +69,7 @@ import {
   ArrowLeft,
   Check,
   Download,
+  FileCode2,
   LayoutGrid,
   List,
   RefreshCw,
@@ -116,6 +126,7 @@ export interface AgentsTabProps {
   readonly versionsClient?: VersionsApiClient | undefined;
   readonly libraryClient?: LibraryApiClient | undefined;
   readonly agentCardsClient?: AgentCardsApiClient | undefined;
+  readonly customAgentsClient?: CustomAgentsApiClient | undefined;
   readonly onAgentRestored?:
     | ((agentId: AgentId, detail: EntityVersionDetail) => void | Promise<void>)
     | undefined;
@@ -486,7 +497,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     onLoadStarterAgents,
     onOpenHarness,
     harnessClient,
-    workerClient, projectRootPath, trialsClient, spec002Client, spec003Client, versionsClient, libraryClient, agentCardsClient, onAgentRestored, registry,
+    workerClient, projectRootPath, trialsClient, spec002Client, spec003Client, versionsClient, libraryClient, agentCardsClient, customAgentsClient, onAgentRestored, registry,
     hideLibraryPanel = false,
   } = props;
 
@@ -498,6 +509,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
   const resolvedVersionsClient = useMemo<VersionsApiClient>(() => versionsClient ?? createVersionsApiClient(apiBaseUrl), [apiBaseUrl, versionsClient]);
   const resolvedLibraryClient = useMemo<LibraryApiClient>(() => libraryClient ?? createLibraryApiClient({ baseUrl: apiBaseUrl }), [apiBaseUrl, libraryClient]);
   const resolvedAgentCardsClient = useMemo<AgentCardsApiClient>(() => agentCardsClient ?? createAgentCardsApiClient({ baseUrl: apiBaseUrl }), [agentCardsClient, apiBaseUrl]);
+  const resolvedCustomAgentsClient = useMemo<CustomAgentsApiClient>(() => customAgentsClient ?? createCustomAgentsApiClient({ baseUrl: apiBaseUrl }), [apiBaseUrl, customAgentsClient]);
   const cardsByAgentId = useAgentCardsStore((s) => s.cardsByAgentId);
   const loadAgentCards = useAgentCardsStore((s) => s.loadAgentCards);
   const libraryItems = useLibraryStore((s) => s.items);
@@ -529,6 +541,11 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
   const [importFileName, setImportFileName] = useState<string | null>(null);
   const [importErrors, setImportErrors] = useState<readonly string[]>([]);
   const [isImporting, setIsImporting] = useState<boolean>(false);
+  const [isCustomPyModalOpen, setIsCustomPyModalOpen] = useState<boolean>(false);
+  const [customPyPath, setCustomPyPath] = useState<string>('');
+  const [customPyError, setCustomPyError] = useState<string | null>(null);
+  const [importingCustomPy, setImportingCustomPy] = useState<boolean>(false);
+  const [isCustomPyFolderOpen, setIsCustomPyFolderOpen] = useState<boolean>(false);
   const [lastAgentsProp, setLastAgentsProp] =
     useState<readonly AgentProfile[]>(agents);
   const [sessionImportedAgents, setSessionImportedAgents] = useState<
@@ -1127,6 +1144,28 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     onClearErrors?.();
   }
 
+  async function handleImportCustomPySubmit(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault();
+    const trimmed = customPyPath.trim();
+    if (trimmed.length === 0 || importingCustomPy) return;
+    setImportingCustomPy(true);
+    setCustomPyError(null);
+    try {
+      const imported = await resolvedCustomAgentsClient.importCustomAgent({
+        source_path: trimmed,
+        project_id: isProjectContext ? projectId : null,
+      });
+      upsertAgentInRosterStore(imported);
+      setSessionImportedAgents((prev) => upsertAgentProfileInList(prev, imported));
+      setIsCustomPyModalOpen(false);
+      setCustomPyPath('');
+    } catch (err: unknown) {
+      setCustomPyError(extractSubmissionError(err).errorMessage);
+    } finally {
+      setImportingCustomPy(false);
+    }
+  }
+
   function handleOpenImportModal(): void {
     setImportJsonText('');
     setImportFileName(null);
@@ -1719,7 +1758,34 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
             ) : null}
           </div>
 
-          <InsideAgentEditor
+          <CustomAgentActionsProvider
+            value={{
+              onLoadCustomCode: (agentId) =>
+                resolvedCustomAgentsClient.getCustomAgentCode(
+                  agentId,
+                  isProjectContext ? projectId : undefined,
+                ),
+              onEnableCustomAgent: async (agentId, req) => {
+                const updated = await resolvedCustomAgentsClient.enableCustomAgent(
+                  agentId,
+                  req,
+                  isProjectContext ? projectId : undefined,
+                );
+                syncLoadedAgent(updated, true);
+                return updated;
+              },
+              onPrepareCustomAgent: (agentId) =>
+                resolvedCustomAgentsClient.prepareCustomAgent(
+                  agentId,
+                  isProjectContext ? projectId : undefined,
+                ),
+              helperDownloadUrl: resolvedCustomAgentsClient.getFactoryAgentHelperUrl(),
+              onCustomAgentUpdated: (updated): void => {
+                syncLoadedAgent(updated, true);
+              },
+            }}
+          >
+            <InsideAgentEditor
             agent={
               editorState.mode === 'edit'
                 ? editorState.agent
@@ -1763,7 +1829,8 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                   }
                 : undefined
             }
-          />
+            />
+          </CustomAgentActionsProvider>
         </div>
         {versionsDrawerElement}
         {trialDrawerElement}
@@ -1857,6 +1924,19 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
           ) : null}
         </DropdownMenuItem>
       </ActionMenu>
+      <Button
+        variant="secondary"
+        size="sm"
+        testId="agents-import-custom-py-btn"
+        onClick={(): void => {
+          setCustomPyPath('');
+          setCustomPyError(null);
+          setIsCustomPyModalOpen(true);
+        }}
+      >
+        <FileCode2 className="h-3.5 w-3.5" aria-hidden="true" />
+        <span>Import Python agent (.py)</span>
+      </Button>
       <Button
         variant="secondary"
         size="sm"
@@ -2495,6 +2575,55 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
             </form>
           </div>
         </div>
+      ) : null}
+
+      {isCustomPyModalOpen ? (
+        <Dialog open onOpenChange={(open): void => { if (!open && !importingCustomPy) setIsCustomPyModalOpen(false); }}>
+          <DialogContent testId="agent-import-custom-py-modal" className="max-w-lg">
+            <DialogHeader>
+              <DialogTitle>Import Python agent (.py)</DialogTitle>
+              <DialogDescription>
+                Enter the local path to a Python agent file (.py) outside FLOW_DATA_DIR.
+              </DialogDescription>
+            </DialogHeader>
+            <form onSubmit={(e): void => { void handleImportCustomPySubmit(e); }} className="space-y-3 px-5 py-4">
+              <div className="flex items-center gap-2">
+                <Input
+                  testId="agents-import-custom-py-input"
+                  ariaLabel="Python agent file path"
+                  placeholder="/path/to/my_agent.py"
+                  disabled={importingCustomPy}
+                  value={customPyPath}
+                  onChange={(e): void => {
+                    setCustomPyPath(e.currentTarget.value);
+                    if (customPyError !== null) setCustomPyError(null);
+                  }}
+                />
+                <Button type="button" variant="secondary" size="md" disabled={importingCustomPy} onClick={(): void => { setIsCustomPyFolderOpen(true); }}>
+                  Browse
+                </Button>
+              </div>
+              {customPyError !== null ? <ErrorBanner messages={[customPyError]} /> : null}
+              <DialogFooter>
+                <Button type="button" variant="ghost" size="sm" disabled={importingCustomPy} onClick={(): void => { setIsCustomPyModalOpen(false); }}>Cancel</Button>
+                <Button type="submit" variant="primary" size="sm" disabled={importingCustomPy || customPyPath.trim().length === 0} testId="agents-import-custom-py-submit">
+                  {importingCustomPy ? 'Importing...' : 'Import .py'}
+                </Button>
+              </DialogFooter>
+            </form>
+          </DialogContent>
+          <FolderPickerModal
+            isOpen={isCustomPyFolderOpen}
+            title="Select folder containing .py agent"
+            initialPath={defaultWorkspaceRoot ?? undefined}
+            onBrowse={(path, includeHidden) => resolvedSpec003Client.browseDirectory(path, includeHidden)}
+            onSelect={(selectedPath): void => {
+              setCustomPyPath(`${selectedPath.replace(/\/+$/, '')}/agent.py`);
+              setIsCustomPyFolderOpen(false);
+            }}
+            onClose={(): void => { setIsCustomPyFolderOpen(false); }}
+          />
+        </Dialog>
       ) : null}
     </section>
   );

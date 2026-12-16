@@ -28,3 +28,4 @@ export * from './overridesClient';
 export * from './overridesStore';
 export * from './libraryApiClient';
 export * from './libraryStore';
+export * from './customAgentsClient';

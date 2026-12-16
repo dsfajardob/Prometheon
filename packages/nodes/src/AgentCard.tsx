@@ -79,6 +79,8 @@ export interface AgentCardProps {
   readonly onRestoreLibraryItem?:
     | ((agent: AgentProfile, itemId: LibraryItemId) => void)
     | undefined;
+  readonly customCodeStatus?: 'ok' | 'missing' | undefined;
+  readonly fileMissing?: boolean | undefined;
 }
 
 /** Borderless pill: the helper styles carry a border color we deliberately drop. */
@@ -249,6 +251,8 @@ export function AgentCard(props: AgentCardProps): ReactElement {
     onAttachLibraryItem,
     onDetachLibraryItem,
     onRestoreLibraryItem,
+    customCodeStatus,
+    fileMissing = false,
   } = props;
 
   const [failedAvatarSrc, setFailedAvatarSrc] = useState<string | null>(null);
@@ -423,6 +427,46 @@ export function AgentCard(props: AgentCardProps): ReactElement {
       <Badge key="cli-missing" tone="warning" testId="cli-missing-badge">
         <TriangleAlert className="h-3 w-3 shrink-0" aria-hidden="true" />
         <span>Not installed</span>
+      </Badge>,
+    );
+  }
+  if (agent.runtime.runtime_kind === 'custom_program') {
+    const isFileMissing = fileMissing || customCodeStatus === 'missing';
+    const needsReview = !agent.runtime.enabled || !agent.runtime.approved_hash;
+    const frameworkLabel =
+      agent.runtime.recognized_framework !== undefined &&
+      agent.runtime.recognized_framework !== null &&
+      agent.runtime.recognized_framework.trim().length > 0
+        ? agent.runtime.recognized_framework.trim()
+        : 'Python';
+    if (isFileMissing) {
+      capabilityPills.push(
+        <Badge
+          key="custom-file-missing"
+          tone="danger"
+          testId={`agent-custom-file-missing-badge-${agent.id}`}
+        >
+          <span>File missing</span>
+        </Badge>,
+      );
+    } else if (needsReview) {
+      capabilityPills.push(
+        <Badge
+          key="custom-review-required"
+          tone="warning"
+          testId={`agent-custom-review-badge-${agent.id}`}
+        >
+          <span>Review required</span>
+        </Badge>,
+      );
+    }
+    capabilityPills.push(
+      <Badge
+        key="custom-framework"
+        tone="accent"
+        testId={`agent-custom-framework-badge-${agent.id}`}
+      >
+        <span>{frameworkLabel}</span>
       </Badge>,
     );
   }

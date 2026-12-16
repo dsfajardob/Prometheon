@@ -46,13 +46,20 @@ export type { AgentCardProps } from './AgentCard';
 export { ModelControl, formatOverrideLayerLabel } from './ModelControl';
 export type { ModelControlChange, ModelControlProps } from './ModelControl';
 
-export { AGENT_PROMPT_VARIABLES, AgentProfileForm } from './AgentProfileForm';
+export {
+  AGENT_PROMPT_VARIABLES,
+  AgentProfileForm,
+  CustomAgentActionsProvider,
+} from './AgentProfileForm';
 export type {
   AgentFormValues,
   AgentNamedItem,
   AgentProfileFormProps,
   AgentScopeChoice,
+  CustomAgentActionsContextValue,
 } from './AgentProfileForm';
+export { CustomAgentPanel } from './CustomAgentPanel';
+export type { CustomAgentPanelProps } from './CustomAgentPanel';
 export { TestAgentDialog } from './agentForm/TestAgentDialog';
 export type { TestAgentDialogProps, TestAgentWorkspaceOption } from './agentForm/TestAgentDialog';
 

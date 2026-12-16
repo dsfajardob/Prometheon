@@ -1,16 +1,19 @@
-import { useEffect, useState } from 'react';
-import type { FormEvent, ReactElement } from 'react';
+import { createContext, useContext, useEffect, useState } from 'react';
+import type { FormEvent, ReactElement, ReactNode } from 'react';
 import type {
   AgentConfigFileDocument,
   AgentId,
   AgentProfile,
   CreateAgentProfileRequest,
+  CustomAgentCodeResponse,
   EffortId,
+  EnableCustomAgentRequest,
   HarnessCommandReport,
   HarnessId,
   HarnessOverview,
   InvocationPreview,
   InvocationPreviewRequest,
+  PrepareCustomAgentResponse,
   ProjectId,
   RunHarnessCommandRequest,
   UpdateAgentProfileRequest,
@@ -44,6 +47,7 @@ import { PageHeaderSection } from './agentForm/PageHeaderSection';
 import { IdentitySection } from './agentForm/IdentitySection';
 import { ModelSection } from './agentForm/ModelSection';
 import { CustomSourceSection } from './agentForm/CustomSourceSection';
+import { CustomAgentPanel } from './CustomAgentPanel';
 import { RunSection } from './agentForm/RunSection';
 import { PromptsSection } from './agentForm/PromptsSection';
 import { SkillsAndToolsSection } from './agentForm/SkillsAndToolsSection';
@@ -57,7 +61,21 @@ export type {
   AgentScopeChoice,
 } from './agentForm/shared';
 
-export interface AgentProfileFormProps {
+export interface CustomAgentActionsContextValue {
+  readonly onLoadCustomCode?: ((agentId: AgentId) => Promise<CustomAgentCodeResponse>) | undefined;
+  readonly onEnableCustomAgent?: ((agentId: AgentId, req: EnableCustomAgentRequest) => Promise<AgentProfile>) | undefined;
+  readonly onPrepareCustomAgent?: ((agentId: AgentId) => Promise<PrepareCustomAgentResponse>) | undefined;
+  readonly helperDownloadUrl?: string | undefined;
+  readonly onCustomAgentUpdated?: ((agent: AgentProfile) => void) | undefined;
+}
+
+const CustomAgentActionsContext = createContext<CustomAgentActionsContextValue>({});
+
+export function CustomAgentActionsProvider(props: { readonly value: CustomAgentActionsContextValue; readonly children: ReactNode }): ReactElement {
+  return <CustomAgentActionsContext.Provider value={props.value}>{props.children}</CustomAgentActionsContext.Provider>;
+}
+
+export interface AgentProfileFormProps extends CustomAgentActionsContextValue {
   readonly initialAgent?: AgentProfile | null | undefined;
   readonly projectId?: ProjectId | null | undefined;
   readonly harnesses: readonly HarnessOverview[];
@@ -119,10 +137,27 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     availableFallbackModels,
     librarySkills = [],
     mcpServers = [],
+    onLoadCustomCode,
+    onEnableCustomAgent,
+    onPrepareCustomAgent,
+    helperDownloadUrl,
+    onCustomAgentUpdated,
     className,
   } = props;
 
+  const customAgentCtx = useContext(CustomAgentActionsContext);
+  const resolvedOnLoadCustomCode = onLoadCustomCode ?? customAgentCtx.onLoadCustomCode;
+  const resolvedOnEnableCustomAgent =
+    onEnableCustomAgent ?? customAgentCtx.onEnableCustomAgent;
+  const resolvedOnPrepareCustomAgent =
+    onPrepareCustomAgent ?? customAgentCtx.onPrepareCustomAgent;
+  const resolvedHelperDownloadUrl = helperDownloadUrl ?? customAgentCtx.helperDownloadUrl;
+  const resolvedOnCustomAgentUpdated =
+    onCustomAgentUpdated ?? customAgentCtx.onCustomAgentUpdated;
+
   const isEditing = initialAgent !== undefined && initialAgent !== null;
+  const isEditingCustomProgram =
+    isEditing && initialAgent.runtime.runtime_kind === 'custom_program';
   const isPageLayout = layout === 'page';
   const hasProjectContext =
     projectId !== undefined &&
@@ -544,7 +579,44 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
       />
 
       {/* Runtime / Model Section */}
-      {values.agentKind === 'cli_harness' ? (
+      {isEditingCustomProgram ? (
+        <>
+          <CustomAgentPanel
+            agent={initialAgent}
+            framework={values.customRecognizedFramework}
+            disabled={submitting}
+            helperDownloadUrl={resolvedHelperDownloadUrl}
+            onFrameworkChange={(nextFramework): void => {
+              setValues((prev) => ({
+                ...prev,
+                customRecognizedFramework: nextFramework,
+              }));
+            }}
+            onLoadCode={resolvedOnLoadCustomCode}
+            onEnable={resolvedOnEnableCustomAgent}
+            onPrepare={resolvedOnPrepareCustomAgent}
+            onAgentUpdated={(updated): void => {
+              if (updated.runtime.runtime_kind === 'custom_program') {
+                const rt = updated.runtime;
+                setValues((prev) => ({
+                  ...prev,
+                  customEnabled: rt.enabled,
+                  customApprovedHash: rt.approved_hash ?? null,
+                  customRecognizedFramework:
+                    rt.recognized_framework ?? prev.customRecognizedFramework,
+                }));
+              }
+              resolvedOnCustomAgentUpdated?.(updated);
+            }}
+          />
+          <div
+            data-testid="custom-agent-cli-managed-hint"
+            className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
+          >
+            CLI harness, model, prompts, and tool permissions are disabled: Managed by Python AGENT declaration.
+          </div>
+        </>
+      ) : values.agentKind === 'cli_harness' ? (
         <ModelSection
           harnesses={harnesses}
           values={values}
@@ -601,24 +673,28 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
         clearLocalErrors={clearLocalErrors}
       />
 
-      {/* Prompts Section */}
-      <PromptsSection
-        values={values}
-        submitting={submitting}
-        systemPromptError={getFieldError('runtime.system_prompt')}
-        mainPromptError={getFieldError('runtime.main_prompt')}
-        setValues={setValues}
-        clearLocalErrors={clearLocalErrors}
-      />
+      {/* Prompts & Skills/Tools (CLI-only; disabled for Python custom agents) */}
+      <fieldset
+        disabled={isEditingCustomProgram}
+        className={isEditingCustomProgram ? 'space-y-9 opacity-60' : 'space-y-9'}
+      >
+        <PromptsSection
+          values={values}
+          submitting={submitting || isEditingCustomProgram}
+          systemPromptError={getFieldError('runtime.system_prompt')}
+          mainPromptError={getFieldError('runtime.main_prompt')}
+          setValues={setValues}
+          clearLocalErrors={clearLocalErrors}
+        />
 
-      {/* Skills and tools Section */}
-      <SkillsAndToolsSection
-        values={values}
-        submitting={submitting}
-        librarySkills={librarySkills}
-        mcpServers={mcpServers}
-        setValues={setValues}
-      />
+        <SkillsAndToolsSection
+          values={values}
+          submitting={submitting || isEditingCustomProgram}
+          librarySkills={librarySkills}
+          mcpServers={mcpServers}
+          setValues={setValues}
+        />
+      </fieldset>
 
       {/* Output Section */}
       <OutputSection
