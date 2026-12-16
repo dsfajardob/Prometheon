@@ -118,22 +118,42 @@ pub(crate) fn validate_flow_for_write(graph: &FlowGraph) -> Result<(), DaemonErr
     validate_authored_flow(graph).map_err(DaemonError::Validation)
 }
 
-fn render_flow_config_json(graph: &FlowGraph) -> Result<String, DaemonError> {
+fn build_flow_config(graph: &FlowGraph) -> Result<(FlowConfigFile, String), DaemonError> {
     let _ = validate_safe_flow_id(&graph.id).map_err(map_safe_id_err)?;
     ensure_no_secret(graph)?;
     ensure_flow_graph_cli_ids(graph)?;
     let config = TurnRoundFlowEngine.extract_config_file(graph, false)?;
-    Ok(format!("{}\n", serde_json::to_string_pretty(&config)?))
+    let body = format!("{}\n", serde_json::to_string_pretty(&config)?);
+    Ok((config, body))
 }
 
-pub(crate) async fn write_flow_config_file(
+fn render_flow_config_json(graph: &FlowGraph) -> Result<String, DaemonError> {
+    Ok(build_flow_config(graph)?.1)
+}
+
+/// Writes `{data_dir}/flows/{flow_id}.json` first, upserts the SQLite index row (rolling back on
+/// DB failure), and records an immutable version in `{data_dir}/flows/.history/{flow_id}/`.
+pub(crate) async fn persist_flow_file_first_with_history(
+    db: &DaemonDb,
     data_dir: &Path,
     graph: &FlowGraph,
-) -> Result<String, DaemonError> {
-    let body = render_flow_config_json(graph)?;
+    restored_from: Option<u32>,
+) -> Result<u32, DaemonError> {
+    let (config, body) = build_flow_config(graph)?;
     let hash = content_hash(&body);
-    atomic_write_file(&flow_config_path(data_dir, &graph.id), &body).await?;
-    Ok(hash)
+    let path = flow_config_path(data_dir, &graph.id);
+    let previous = tokio::fs::read_to_string(&path).await.ok();
+    atomic_write_file(&path, &body).await?;
+    if let Err(err) = db.upsert_flow_with_hash(graph, &hash).await {
+        rollback_file(&path, previous.as_deref()).await;
+        return Err(err);
+    }
+    let history_dir = crate::definition_history::flow_history_dir(data_dir, &graph.id)
+        .map_err(map_safe_id_err)?;
+    let def_val = serde_json::to_value(&config)?;
+    let stored = crate::definition_history::record_version(&history_dir, def_val, restored_from)
+        .await?;
+    Ok(stored.revision)
 }
 
 /// Writes `{data_dir}/flows/{flow_id}.json` first and then upserts the SQLite index row,
@@ -143,14 +163,9 @@ pub async fn persist_flow_file_first(
     data_dir: &Path,
     graph: &FlowGraph,
 ) -> Result<(), DaemonError> {
-    let path = flow_config_path(data_dir, &graph.id);
-    let previous = tokio::fs::read_to_string(&path).await.ok();
-    let hash = write_flow_config_file(data_dir, graph).await?;
-    if let Err(err) = db.upsert_flow_with_hash(graph, &hash).await {
-        rollback_file(&path, previous.as_deref()).await;
-        return Err(err);
-    }
-    Ok(())
+    persist_flow_file_first_with_history(db, data_dir, graph, None)
+        .await
+        .map(|_| ())
 }
 
 /// Removes `{data_dir}/flows/{flow_id}.json` if present.
@@ -872,6 +887,29 @@ pub fn flow_configs_router() -> Router<AppState> {
             post(duplicate_flow_template),
         )
         .route("/flow-graph-templates/{id}", delete(delete_flow_template))
+}
+
+pub(crate) fn compile_restored_flow_config(
+    flow_id: &FlowId,
+    raw_value: serde_json::Value,
+) -> Result<FlowGraph, DaemonError> {
+    ensure_no_secret(&raw_value)?;
+    let raw_errors = detect_raw_command_nodes_in_json(&raw_value);
+    if !raw_errors.is_empty() {
+        return Err(DaemonError::Validation(raw_errors));
+    }
+    let mut config: FlowConfigFile = serde_json::from_value(raw_value).map_err(|err| {
+        DaemonError::Unprocessable(format!("Invalid stored FlowConfigFile schema: {err}"))
+    })?;
+    config.flow_id = flow_id.clone();
+    config.is_template = false;
+    validate_flow_config_structure(&config, false)?;
+    let mut graph = TurnRoundFlowEngine
+        .compile_config_to_graph(&config)
+        .map_err(|err| DaemonError::Unprocessable(err.to_string()))?;
+    validate_flow_for_write(&graph)?;
+    graph = flow_engine::authored_graph(graph);
+    Ok(graph)
 }
 
 fn validate_and_compile_imported_flow(

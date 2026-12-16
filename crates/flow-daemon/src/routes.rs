@@ -38,11 +38,14 @@ use crate::{
     agent_configs::harness_templates_router,
     avatar::avatar_router,
     db::DaemonDb,
-    definition_history::history_router,
+    definition_history::{
+        check_flow_if_match, etag_header, flow_current_revision, history_router,
+    },
     error::DaemonError,
     event_store::{WorkspaceEventStore, event_matches_filter},
     flow_configs::{
-        delete_flow_handler, flow_configs_router, persist_flow_file_first, validate_flow_for_write,
+        delete_flow_handler, flow_configs_router, persist_flow_file_first_with_history,
+        validate_flow_for_write,
     },
     fs_browse::fs_browse_router,
     lock::DirectoryLock,
@@ -602,10 +605,13 @@ async fn list_flows(State(state): State<AppState>) -> Result<Json<Vec<FlowSummar
 async fn get_flow(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
-) -> Result<Json<FlowGraph>, DaemonError> {
+) -> Result<(HeaderMap, Json<FlowGraph>), DaemonError> {
     let flow_id = FlowId::new(id);
     match state.db.get_flow(&flow_id).await? {
-        Some(graph) => Ok(Json(graph)),
+        Some(graph) => {
+            let rev = flow_current_revision(&state.data_dir, &flow_id);
+            Ok((etag_header(rev), Json(graph)))
+        }
         None => Err(DaemonError::NotFound(format!("flow '{flow_id}' not found"))),
     }
 }
@@ -613,8 +619,9 @@ async fn get_flow(
 async fn put_flow(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
+    headers: HeaderMap,
     Json(mut graph): Json<FlowGraph>,
-) -> Result<Json<FlowGraph>, DaemonError> {
+) -> Result<Response, DaemonError> {
     if id.trim().is_empty() {
         return Err(DaemonError::BadRequest(
             "flow id path parameter must not be empty".to_owned(),
@@ -631,11 +638,15 @@ async fn put_flow(
         graph.id = path_flow_id;
     }
 
+    if let Some(conflict) = check_flow_if_match(&headers, &state.data_dir, &graph.id)? {
+        return Ok(conflict);
+    }
+
     validate_flow_for_write(&graph)?;
     graph = flow_engine::authored_graph(graph);
 
-    persist_flow_file_first(&state.db, &state.data_dir, &graph).await?;
-    Ok(Json(graph))
+    let rev = persist_flow_file_first_with_history(&state.db, &state.data_dir, &graph, None).await?;
+    Ok((etag_header(rev), Json(graph)).into_response())
 }
 
 async fn start_flow_run(

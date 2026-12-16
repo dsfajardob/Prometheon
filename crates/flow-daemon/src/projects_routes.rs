@@ -14,7 +14,8 @@ use std::{
 use axum::{
     Json, Router,
     extract::{Path as AxumPath, Query, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
     routing::{get, post, put},
 };
 use flow_contracts::{
@@ -36,7 +37,11 @@ use serde::Deserialize;
 use crate::{
     agent_configs::{
         build_harness_overviews, delete_agent_config_file_on_disk,
-        persist_global_agent_profile_file_first,
+        persist_global_agent_profile_with_history,
+    },
+    definition_history::{
+        agent_history_dir_for, check_if_match_response, current_revision, etag_header,
+        record_project_agent_version,
     },
     definitions::{agent_runtime_cli_id_errors, ensure_no_secret},
     error::{DaemonError, Spec002ApiError},
@@ -212,7 +217,7 @@ async fn refresh_project_folders_readonly(project: &mut Project) {
     }
 }
 
-fn normalize_runtime_config(runtime: AgentRuntimeConfig) -> AgentRuntimeConfig {
+pub(crate) fn normalize_runtime_config(runtime: AgentRuntimeConfig) -> AgentRuntimeConfig {
     match runtime {
         AgentRuntimeConfig::CliHarness {
             provider,
@@ -1167,7 +1172,7 @@ async fn list_agents(
     Ok(Json(agents))
 }
 
-fn append_agent_security_errors<T: serde::Serialize>(
+pub(crate) fn append_agent_security_errors<T: serde::Serialize>(
     payload: &T,
     runtime: &AgentRuntimeConfig,
     ui_meta: Option<&AgentUiMetadata>,
@@ -1184,7 +1189,7 @@ fn append_agent_security_errors<T: serde::Serialize>(
     }
 }
 
-fn agent_validation_error(errors: Vec<FieldValidationError>) -> Spec002ApiError {
+pub(crate) fn agent_validation_error(errors: Vec<FieldValidationError>) -> Spec002ApiError {
     let detail = if errors.len() == 1 {
         errors[0].message.clone()
     } else {
@@ -1196,7 +1201,7 @@ fn agent_validation_error(errors: Vec<FieldValidationError>) -> Spec002ApiError 
 async fn create_agent(
     State(state): State<AppState>,
     Json(req): Json<CreateAgentProfileRequest>,
-) -> Result<(StatusCode, Json<AgentProfile>), Spec002ApiError> {
+) -> Result<(StatusCode, HeaderMap, Json<AgentProfile>), Spec002ApiError> {
     let target_entry = match &req.project_id {
         Some(project_id) => {
             let Some(entry) = state.db.get_workspace(project_id).await? else {
@@ -1231,8 +1236,11 @@ async fn create_agent(
         return Err(agent_validation_error(validation_errors));
     }
 
-    let target_store = match target_entry {
-        Some(entry) => Some(open_project_store_for_write(&state, &entry.root_path).await?),
+    let target_store = match target_entry.as_ref() {
+        Some(entry) => Some((
+            entry.root_path.clone(),
+            open_project_store_for_write(&state, &entry.root_path).await?,
+        )),
         None => None,
     };
 
@@ -1251,45 +1259,70 @@ async fn create_agent(
         updated_at_utc_ms: now,
     };
 
-    let created = match target_store {
-        Some(store) => store.db().create_agent(&profile).await?,
+    let (created, rev) = match target_store {
+        Some((root_path, store)) => {
+            let saved = store.db().create_agent(&profile).await?;
+            let rev = record_project_agent_version(
+                &root_path,
+                &saved,
+                state.harness_registry.as_ref(),
+                None,
+            )
+            .await?;
+            (saved, rev)
+        }
         None => {
-            persist_global_agent_profile_file_first(
+            persist_global_agent_profile_with_history(
                 &state.db,
                 &state.data_dir,
                 &profile,
                 state.harness_registry.as_ref(),
                 false,
+                None,
             )
             .await?
         }
     };
-    Ok((StatusCode::CREATED, Json(created)))
+    Ok((StatusCode::CREATED, etag_header(rev), Json(created)))
 }
 
 async fn get_agent(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
-) -> Result<Json<AgentProfile>, Spec002ApiError> {
+) -> Result<(HeaderMap, Json<AgentProfile>), Spec002ApiError> {
     let agent_id = AgentId::new(id);
-    let WorkspaceSearch::Found((_, agent)) = find_agent_location(&state, &agent_id, false).await?
+    let WorkspaceSearch::Found((entry_opt, agent)) =
+        find_agent_location(&state, &agent_id, false).await?
     else {
         return Err(Spec002ApiError::not_found(format!(
             "Agent '{agent_id}' not found"
         )));
     };
-    Ok(Json(agent))
+    let rev = agent_history_dir_for(&state.data_dir, entry_opt.as_ref(), &agent.id)
+        .map(|dir| current_revision(&dir))
+        .unwrap_or(0);
+    Ok((etag_header(rev), Json(agent)))
 }
 
 async fn update_agent(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
+    headers: HeaderMap,
     Json(req): Json<UpdateAgentProfileRequest>,
-) -> Result<Json<AgentProfile>, Spec002ApiError> {
+) -> Result<Response, Spec002ApiError> {
     let agent_id = AgentId::new(id);
     let (entry_opt, existing) = find_agent_location(&state, &agent_id, true)
         .await?
         .into_write_result(format!("Agent '{agent_id}' not found"))?;
+    let history_dir = agent_history_dir_for(&state.data_dir, entry_opt.as_ref(), &existing.id)
+        .map_err(|err| Spec002ApiError::internal(err.to_string()))?;
+    if let Some(conflict) = check_if_match_response(
+        &headers,
+        &history_dir,
+        flow_contracts::VersionedEntityKind::Agent,
+    ) {
+        return Ok(conflict);
+    }
     let harnesses = build_harness_overviews(
         state.harness_registry.descriptors(),
         state.detection_cache.get().await,
@@ -1312,8 +1345,11 @@ async fn update_agent(
         return Err(agent_validation_error(validation_errors));
     }
 
-    let store_opt = match entry_opt {
-        Some(entry) => Some(open_project_store_for_write(&state, &entry.root_path).await?),
+    let store_opt = match entry_opt.as_ref() {
+        Some(entry) => Some((
+            entry.root_path.clone(),
+            open_project_store_for_write(&state, &entry.root_path).await?,
+        )),
         None => None,
     };
 
@@ -1343,25 +1379,36 @@ async fn update_agent(
         updated_at_utc_ms: now_utc_ms().max(existing.created_at_utc_ms.saturating_add(1)),
     };
 
-    let saved = match store_opt {
-        Some(store) => store
-            .db()
-            .update_agent(&updated_profile)
-            .await?
-            .ok_or_else(|| Spec002ApiError::not_found(format!("Agent '{agent_id}' not found")))?,
+    let (saved, new_rev) = match store_opt {
+        Some((root_path, store)) => {
+            let saved = store
+                .db()
+                .update_agent(&updated_profile)
+                .await?
+                .ok_or_else(|| Spec002ApiError::not_found(format!("Agent '{agent_id}' not found")))?;
+            let rev = record_project_agent_version(
+                &root_path,
+                &saved,
+                state.harness_registry.as_ref(),
+                None,
+            )
+            .await?;
+            (saved, rev)
+        }
         None => {
-            persist_global_agent_profile_file_first(
+            persist_global_agent_profile_with_history(
                 &state.db,
                 &state.data_dir,
                 &updated_profile,
                 state.harness_registry.as_ref(),
                 true,
+                None,
             )
             .await?
         }
     };
 
-    Ok(Json(saved))
+    Ok((etag_header(new_rev), Json(saved)).into_response())
 }
 
 /// Deletes an agent profile. For global agents, removes `{data_dir}/agents/{id}.json` first and

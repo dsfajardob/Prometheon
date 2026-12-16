@@ -307,15 +307,16 @@ pub(crate) async fn write_agent_config_struct(
     Ok((path, hash))
 }
 
-/// Writes `{data_dir}/agents/{id}.json` first and then creates or updates the SQLite global-agent
-/// index row, rolling back the file on disk if the database write fails.
-pub(crate) async fn persist_global_agent_config_file_first(
+/// Writes `{data_dir}/agents/{id}.json` first, upserts the SQLite global-agent index row
+/// (rolling back on DB error), and records an immutable version in `agents/.history/{id}/`.
+pub(crate) async fn persist_global_agent_config_file_first_with_history(
     db: &DaemonDb,
     data_dir: &Path,
     profile: &AgentProfile,
     config: &AgentConfigFile,
     is_update: bool,
-) -> Result<AgentProfile, Spec002ApiError> {
+    restored_from: Option<u32>,
+) -> Result<(AgentProfile, u32), Spec002ApiError> {
     let path = agent_config_path(data_dir, &profile.id);
     let previous = tokio::fs::read_to_string(&path).await.ok();
     let (_, hash) = write_agent_config_struct(data_dir, config)
@@ -337,24 +338,45 @@ pub(crate) async fn persist_global_agent_config_file_first(
             .await
             .map_err(Spec002ApiError::from)
     };
-    match db_res {
-        Ok(saved) => Ok(saved),
+    let saved = match db_res {
+        Ok(saved) => saved,
         Err(err) => {
             rollback_file(&path, previous.as_deref()).await;
-            Err(err)
+            return Err(err);
         }
-    }
+    };
+    let history_dir = crate::definition_history::global_agent_history_dir(data_dir, &saved.id)
+        .map_err(|err| Spec002ApiError::internal(format!("Failed to resolve agent history path: {err}")))?;
+    let def_val = serde_json::to_value(config)
+        .map_err(|err| Spec002ApiError::internal(format!("Failed to encode agent version: {err}")))?;
+    let stored = crate::definition_history::record_version(&history_dir, def_val, restored_from)
+        .await
+        .map_err(|err| Spec002ApiError::internal(format!("Failed to record agent version: {err}")))?;
+    Ok((saved, stored.revision))
 }
 
-/// Validates `profile`, writes `{data_dir}/agents/{id}.json` first, and persists the global-agent
-/// index row in SQLite.
-pub async fn persist_global_agent_profile_file_first(
+/// Writes `{data_dir}/agents/{id}.json` first and then creates or updates the SQLite global-agent
+/// index row, rolling back the file on disk if the database write fails.
+pub(crate) async fn persist_global_agent_config_file_first(
+    db: &DaemonDb,
+    data_dir: &Path,
+    profile: &AgentProfile,
+    config: &AgentConfigFile,
+    is_update: bool,
+) -> Result<AgentProfile, Spec002ApiError> {
+    persist_global_agent_config_file_first_with_history(db, data_dir, profile, config, is_update, None)
+        .await
+        .map(|(saved, _)| saved)
+}
+
+pub(crate) async fn persist_global_agent_profile_with_history(
     db: &DaemonDb,
     data_dir: &Path,
     profile: &AgentProfile,
     registry: &dyn HarnessRegistry,
     is_update: bool,
-) -> Result<AgentProfile, Spec002ApiError> {
+    restored_from: Option<u32>,
+) -> Result<(AgentProfile, u32), Spec002ApiError> {
     let _ = validate_safe_agent_id(&profile.id).map_err(|err| {
         let msg = err.to_string();
         Spec002ApiError::unprocessable(
@@ -390,7 +412,29 @@ pub async fn persist_global_agent_profile_file_first(
             }],
         ));
     };
-    persist_global_agent_config_file_first(db, data_dir, profile, &config, is_update).await
+    persist_global_agent_config_file_first_with_history(
+        db,
+        data_dir,
+        profile,
+        &config,
+        is_update,
+        restored_from,
+    )
+    .await
+}
+
+/// Validates `profile`, writes `{data_dir}/agents/{id}.json` first, and persists the global-agent
+/// index row in SQLite.
+pub async fn persist_global_agent_profile_file_first(
+    db: &DaemonDb,
+    data_dir: &Path,
+    profile: &AgentProfile,
+    registry: &dyn HarnessRegistry,
+    is_update: bool,
+) -> Result<AgentProfile, Spec002ApiError> {
+    persist_global_agent_profile_with_history(db, data_dir, profile, registry, is_update, None)
+        .await
+        .map(|(saved, _)| saved)
 }
 
 /// Deletes `{data_dir}/agents/{id}.json` if present.
