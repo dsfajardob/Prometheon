@@ -370,6 +370,25 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         })),
     )
     .await?;
+    let (bchat_st, bchat_resp): (_, serde_json::Value) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/builder/chats",
+        Some(json!({
+            "project_id": project.id,
+            "title": "Audit Builder Chat"
+        })),
+    )
+    .await?;
+    assert_eq!(bchat_st, StatusCode::CREATED);
+    let bchat_id = bchat_resp["chat"]["id"]
+        .as_str()
+        .ok_or("missing builder chat id")?
+        .to_owned();
+    let bdraft_id = bchat_resp["draft"]["id"]
+        .as_str()
+        .ok_or("missing builder draft id")?
+        .to_owned();
 
     // Wait for the setup run's background cleanup to finish and close all cached workspace stores
     // before the GET audit, then seed an asset and an expired worktree lease offline so the first
@@ -668,6 +687,31 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             "/api/library/items/{id}",
             "/api/library/items/nonexistent_item".to_owned(),
             StatusCode::NOT_FOUND,
+        ),
+        (
+            "/api/builder/chats",
+            format!("/api/builder/chats?project_id={}", project.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/builder/chats/{id}",
+            format!("/api/builder/chats/{bchat_id}"),
+            StatusCode::OK,
+        ),
+        (
+            "/api/builder/chats/{id}/ws",
+            format!("/api/builder/chats/{bchat_id}/ws"),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/api/builder/drafts/{id}",
+            format!("/api/builder/drafts/{bdraft_id}"),
+            StatusCode::OK,
+        ),
+        (
+            "/api/builder/drafts/{id}/save-preview",
+            format!("/api/builder/drafts/{bdraft_id}/save-preview"),
+            StatusCode::OK,
         ),
     ];
 

@@ -34,10 +34,11 @@ const MIGRATION_0004_WORKSPACE_STORE: &str = include_str!("../migrations/0004_wo
 const MIGRATION_0007_CUSTOM_PROGRAMS: &str = include_str!("../migrations/0007_custom_programs.sql");
 const MIGRATION_0008_SCOPED_OVERRIDES: &str =
     include_str!("../migrations/0008_scoped_overrides.sql");
+const MIGRATION_0009_BUILDER: &str = include_str!("../migrations/0009_builder.sql");
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 4;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 5;
 
 /// Returns the current wall-clock timestamp in Unix epoch milliseconds.
 #[must_use]
@@ -963,6 +964,8 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     sqlx::raw_sql(MIGRATION_0008_SCOPED_OVERRIDES)
         .execute(pool)
         .await?;
+    sqlx::raw_sql(MIGRATION_0009_BUILDER).execute(pool).await?;
+
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {WORKSPACE_SCHEMA_VERSION}"
     )))
@@ -1023,6 +1026,8 @@ async fn migrate_node_runs_primary_key(pool: &SqlitePool) -> Result<(), DaemonEr
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
+    sqlx::raw_sql(MIGRATION_0009_BUILDER).execute(pool).await?;
+
     Ok(())
 }
 

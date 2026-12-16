@@ -31,6 +31,7 @@ export interface InsideAgentEditorProps {
   readonly onCancel: () => void;
   readonly onTestAgent?: ((agent: AgentProfile) => void) | undefined;
   readonly onOpenVersions?: ((agent: AgentProfile) => void) | undefined;
+  readonly onOpenBuilder?: (() => void) | undefined;
   readonly onDelete?: ((agent: AgentProfile) => void) | undefined;
   readonly resolveAvatarUrl?: ((agentId: AgentId, updatedAtUtcMs: number) => string) | undefined;
   readonly onUploadAvatar?: ((agentId: AgentId, file: File) => Promise<AgentProfile | null>) | undefined;
@@ -70,6 +71,7 @@ export function InsideAgentEditor(
     onCancel,
     onTestAgent,
     onOpenVersions,
+    onOpenBuilder,
     onDelete,
     resolveAvatarUrl,
     onUploadAvatar,
@@ -106,6 +108,7 @@ export function InsideAgentEditor(
           onCancel={onCancel}
           onTestAgent={onTestAgent}
           onOpenVersions={onOpenVersions}
+          onOpenBuilder={onOpenBuilder}
           onDelete={onDelete}
           resolveAvatarUrl={resolveAvatarUrl}
           onUploadAvatar={onUploadAvatar}

@@ -1,0 +1,240 @@
+import { create } from 'zustand';
+import type { StoreApi, UseBoundStore } from 'zustand';
+import type {
+  AgentId,
+  BuilderChat,
+  BuilderChatId,
+  BuilderDraft,
+  BuilderDraftId,
+  BuilderDraftSnapshot,
+  BuilderMessage,
+  BuilderSavePreview,
+  BuilderSaveRequest,
+  BuilderSaveResponse,
+  BuilderStepId,
+  BuilderToolCallSummary,
+  ProjectId,
+  TokenUsage,
+} from '@prometheon/contracts';
+import type {
+  BuilderApiClient,
+  BuilderStreamFrame,
+  CreateBuilderChatRequest,
+} from './builderApiClient';
+
+export interface BuilderStoreData {
+  readonly chats: readonly BuilderChat[];
+  readonly activeChatId: BuilderChatId | null;
+  readonly messages: readonly BuilderMessage[];
+  readonly activeDraft: BuilderDraft | null;
+  readonly savePreview: BuilderSavePreview | null;
+  readonly streamingText: string;
+  readonly streamingToolSummaries: readonly BuilderToolCallSummary[];
+  readonly streamingTokens: TokenUsage | null;
+  readonly isStreaming: boolean;
+  readonly loading: boolean;
+  readonly error: string | null;
+  readonly includeArchived: boolean;
+}
+
+export interface SendChatMessageOptions {
+  readonly projectId?: ProjectId | undefined;
+  readonly orchestratorAgentId?: AgentId | undefined;
+}
+
+export interface BuilderStoreState extends BuilderStoreData {
+  readonly loadChats: (client: BuilderApiClient, projectId?: ProjectId, includeArchived?: boolean) => Promise<void>;
+  readonly startChat: (client: BuilderApiClient, req: CreateBuilderChatRequest) => Promise<BuilderChat | null>;
+  readonly selectChat: (client: BuilderApiClient, chatId: BuilderChatId, projectId?: ProjectId) => Promise<void>;
+  readonly renameChat: (client: BuilderApiClient, chatId: BuilderChatId, title: string, projectId?: ProjectId) => Promise<BuilderChat | null>;
+  readonly archiveChat: (client: BuilderApiClient, chatId: BuilderChatId, archived: boolean, projectId?: ProjectId) => Promise<BuilderChat | null>;
+  readonly deleteChat: (client: BuilderApiClient, chatId: BuilderChatId, projectId?: ProjectId) => Promise<boolean>;
+  readonly sendChatMessage: (client: BuilderApiClient, chatId: BuilderChatId, content: string, options?: SendChatMessageOptions) => Promise<BuilderMessage | null>;
+  readonly applyStreamFrame: (frame: BuilderStreamFrame) => void;
+  readonly revertToStep: (client: BuilderApiClient, draftId: BuilderDraftId, stepId: BuilderStepId, projectId?: ProjectId) => Promise<BuilderDraft | null>;
+  readonly syncHandEditedDraft: (client: BuilderApiClient, draftId: BuilderDraftId, snapshot: BuilderDraftSnapshot, projectId?: ProjectId) => Promise<BuilderDraft | null>;
+  readonly loadSavePreview: (client: BuilderApiClient, draftId: BuilderDraftId, projectId?: ProjectId) => Promise<BuilderSavePreview | null>;
+  readonly commitDraftSave: (client: BuilderApiClient, draftId: BuilderDraftId, req: BuilderSaveRequest, projectId?: ProjectId) => Promise<BuilderSaveResponse | null>;
+  readonly dropActiveDraft: (client: BuilderApiClient, draftId: BuilderDraftId, projectId?: ProjectId) => Promise<boolean>;
+  readonly resetBuilderStore: () => void;
+}
+
+const STREAM_RESET: Pick<BuilderStoreData, 'streamingText' | 'streamingToolSummaries' | 'streamingTokens' | 'isStreaming'> = {
+  streamingText: '',
+  streamingToolSummaries: [],
+  streamingTokens: null,
+  isStreaming: false,
+};
+
+function createInitialBuilderData(): BuilderStoreData {
+  return {
+    chats: [],
+    activeChatId: null,
+    messages: [],
+    activeDraft: null,
+    savePreview: null,
+    ...STREAM_RESET,
+    loading: false,
+    error: null,
+    includeArchived: false,
+  };
+}
+
+function formatError(err: unknown): string {
+  return err instanceof Error ? err.message : 'An unexpected error occurred.';
+}
+
+function upsertMessage(messages: readonly BuilderMessage[], msg: BuilderMessage): readonly BuilderMessage[] {
+  const idx = messages.findIndex((m) => m.id === msg.id);
+  return idx === -1 ? [...messages, msg] : messages.map((m, i) => (i === idx ? msg : m));
+}
+
+function upsertChat(chats: readonly BuilderChat[], chat: BuilderChat): readonly BuilderChat[] {
+  return [chat, ...chats.filter((c) => c.id !== chat.id)];
+}
+
+export function reduceBuilderStreamFrame(state: BuilderStoreData, frame: BuilderStreamFrame): BuilderStoreData {
+  switch (frame.type) {
+    case 'text_delta':
+      return { ...state, isStreaming: true, streamingText: `${state.streamingText}${frame.delta}` };
+    case 'tool_summary':
+      return { ...state, isStreaming: true, streamingToolSummaries: [...state.streamingToolSummaries, frame.summary] };
+    case 'token_usage':
+      return { ...state, isStreaming: true, streamingTokens: frame.token_usage };
+    case 'draft_updated':
+      return { ...state, activeDraft: frame.draft, savePreview: null };
+    case 'message_complete':
+      return {
+        ...state,
+        messages: upsertMessage(state.messages, frame.message),
+        ...(frame.draft !== undefined ? { activeDraft: frame.draft, savePreview: null } : {}),
+        ...STREAM_RESET,
+      };
+    case 'error':
+      return { ...state, isStreaming: false, error: frame.message };
+    default:
+      return frame satisfies never;
+  }
+}
+
+export function createBuilderStore(): UseBoundStore<StoreApi<BuilderStoreState>> {
+  return create<BuilderStoreState>((set, get) => {
+    const runTask = async <T>(work: () => Promise<T>, fallback: T, patchStart: Partial<BuilderStoreData> = { loading: true, error: null }): Promise<T> => {
+      set(patchStart);
+      try {
+        return await work();
+      } catch (err: unknown) {
+        set({ loading: false, isStreaming: false, error: formatError(err) });
+        return fallback;
+      }
+    };
+
+    return {
+      ...createInitialBuilderData(),
+
+      loadChats: (client, projectId, includeArchived) => {
+        const resolvedArchived = includeArchived ?? get().includeArchived;
+        return runTask(async () => {
+          const chats = await client.listChats({ ...(projectId !== undefined ? { projectId } : {}), includeArchived: resolvedArchived });
+          set({ chats, loading: false });
+        }, undefined, { loading: true, error: null, includeArchived: resolvedArchived });
+      },
+
+      startChat: (client, req) => runTask(async () => {
+        const res = await client.createChat(req);
+        set({ chats: upsertChat(get().chats, res.chat), activeChatId: res.chat.id, messages: [], activeDraft: res.draft, savePreview: null, ...STREAM_RESET, loading: false });
+        return res.chat;
+      }, null),
+
+      selectChat: (client, chatId, projectId) => runTask(async () => {
+        const detail = await client.getChat(chatId, projectId);
+        const exists = get().chats.some((c) => c.id === detail.chat.id);
+        set({
+          chats: exists ? get().chats.map((c) => (c.id === detail.chat.id ? detail.chat : c)) : [detail.chat, ...get().chats],
+          messages: detail.messages,
+          activeDraft: detail.draft,
+          loading: false,
+        });
+      }, undefined, { loading: true, error: null, activeChatId: chatId, savePreview: null, ...STREAM_RESET }),
+
+      renameChat: (client, chatId, title, projectId) => runTask(async () => {
+        const updated = await client.updateChat(chatId, { title, ...(projectId !== undefined ? { project_id: projectId } : {}) });
+        set({ chats: get().chats.map((c) => (c.id === chatId ? updated : c)) });
+        return updated;
+      }, null, { error: null }),
+
+      archiveChat: (client, chatId, archived, projectId) => runTask(async () => {
+        const updated = await client.updateChat(chatId, { archived, ...(projectId !== undefined ? { project_id: projectId } : {}) });
+        const hideArchived = archived && !get().includeArchived;
+        const clearingActive = hideArchived && get().activeChatId === chatId;
+        set({
+          chats: hideArchived ? get().chats.filter((c) => c.id !== chatId) : get().chats.map((c) => (c.id === chatId ? updated : c)),
+          ...(clearingActive ? { activeChatId: null, messages: [], activeDraft: null, savePreview: null } : {}),
+        });
+        return updated;
+      }, null, { error: null }),
+
+      deleteChat: (client, chatId, projectId) => runTask(async () => {
+        await client.deleteChat(chatId, projectId);
+        const clearingActive = get().activeChatId === chatId;
+        set({
+          chats: get().chats.filter((c) => c.id !== chatId),
+          ...(clearingActive ? { activeChatId: null, messages: [], activeDraft: null, savePreview: null, ...STREAM_RESET } : {}),
+        });
+        return true;
+      }, false, { error: null }),
+
+      sendChatMessage: (client, chatId, content, options) => runTask(async () => {
+        const res = await client.sendMessage(chatId, {
+          content,
+          ...(options?.projectId !== undefined ? { project_id: options.projectId } : {}),
+          ...(options?.orchestratorAgentId !== undefined ? { orchestrator_agent_id: options.orchestratorAgentId } : {}),
+        });
+        const merged = upsertMessage(upsertMessage(get().messages, res.user_message), res.assistant_message);
+        set({ messages: merged, activeDraft: res.draft, savePreview: null, ...STREAM_RESET });
+        return res.assistant_message;
+      }, null, { isStreaming: true, error: null, streamingText: '', streamingToolSummaries: [], streamingTokens: null }),
+
+      applyStreamFrame: (frame): void => { set((state) => reduceBuilderStreamFrame(state, frame)); },
+
+      revertToStep: (client, draftId, stepId, projectId) => runTask(async () => {
+        const draft = await client.revertDraftToStep(draftId, stepId, projectId);
+        set({ activeDraft: draft, savePreview: null, loading: false });
+        return draft;
+      }, null),
+
+      syncHandEditedDraft: (client, draftId, snapshot, projectId) => runTask(async () => {
+        const draft = await client.updateDraftByHand(draftId, snapshot, projectId);
+        set({ activeDraft: draft, savePreview: null, loading: false });
+        return draft;
+      }, null),
+
+      loadSavePreview: (client, draftId, projectId) => runTask(async () => {
+        const preview = await client.getSavePreview(draftId, projectId);
+        set({ savePreview: preview, loading: false });
+        return preview;
+      }, null),
+
+      commitDraftSave: (client, draftId, req, projectId) => runTask(async () => {
+        const res = await client.saveDraft(draftId, req, projectId);
+        set({ savePreview: null, loading: false });
+        return res;
+      }, null),
+
+      dropActiveDraft: (client, draftId, projectId) => runTask(async () => {
+        await client.dropDraft(draftId, projectId);
+        set({
+          activeDraft: null,
+          savePreview: null,
+          chats: get().chats.map((c) => (c.draft_id === draftId ? { ...c, draft_id: null } : c)),
+          loading: false,
+        });
+        return true;
+      }, false),
+
+      resetBuilderStore: (): void => { set(createInitialBuilderData()); },
+    };
+  });
+}
+
+export const useBuilderStore: UseBoundStore<StoreApi<BuilderStoreState>> = createBuilderStore();

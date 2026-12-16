@@ -37,6 +37,7 @@ import {
   Plus,
   Search,
   Settings,
+  Sparkles,
   Trash2,
   Workflow,
   X,
@@ -108,6 +109,12 @@ function getNavPageMeta(page: AppPage): NavPageMeta {
         label: 'Flows',
         testId: 'nav-item-flows',
         icon: <GitBranch className="h-4 w-4 shrink-0" aria-hidden="true" />,
+      };
+    case 'builder':
+      return {
+        label: 'Builder',
+        testId: 'nav-item-builder',
+        icon: <Sparkles className="h-4 w-4 shrink-0" aria-hidden="true" />,
       };
     case 'settings':
       return {

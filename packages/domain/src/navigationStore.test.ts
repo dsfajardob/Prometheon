@@ -32,7 +32,7 @@ describe('useNavigationStore', () => {
     expect(selectActiveProject(state)).toBeUndefined();
   });
 
-  it('switches across all 6 AppPages and toggles sidebar state', () => {
+  it('switches across all 7 AppPages and toggles sidebar state', () => {
     const expectedPages: readonly AppPage[] = [
       'home',
       'dashboard',
@@ -40,6 +40,7 @@ describe('useNavigationStore', () => {
       'agents',
       'library',
       'flows',
+      'builder',
     ];
     expect(APP_PAGES).toEqual(expectedPages);
 

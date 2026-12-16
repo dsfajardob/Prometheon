@@ -9,6 +9,7 @@ export type AppPage =
   | 'agents'
   | 'library'
   | 'flows'
+  | 'builder'
   | 'settings';
 
 export interface ProjectEntry {
@@ -32,6 +33,7 @@ export const APP_PAGES: readonly AppPage[] = [
   'agents',
   'library',
   'flows',
+  'builder',
 ];
 
 export const PROJECTS_STORAGE_KEY: string = 'prometheon.projects.v1';

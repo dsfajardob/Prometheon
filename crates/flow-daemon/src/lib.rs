@@ -10,6 +10,10 @@
 pub mod agent_cards_routes;
 pub mod agent_configs;
 pub mod avatar;
+pub mod builder_db;
+pub mod builder_mcp;
+pub mod builder_routes;
+pub mod builder_runner;
 pub mod code_executor;
 pub mod code_routes;
 pub mod custom_agents_routes;
@@ -47,6 +51,10 @@ use flow_harnesses::{HeadlessHarnessAdapter, HostCliProviderDetector};
 use tokio::{net::TcpListener, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
+pub use builder_mcp::{
+    BuilderRunTicket, BuilderTicketError, BuilderTokenStore, DEFAULT_MAX_TOOL_ROUNDS,
+    DEFAULT_TICKET_TTL,
+};
 pub use code_executor::CodeExecutor;
 pub use db::{DaemonDb, PersistingAssetStore, WorkspaceDb};
 pub use error::{DaemonError, Spec002ApiError};
@@ -216,20 +224,24 @@ async fn start_daemon_inner(
         config.max_concurrency,
         db.clone(),
         Arc::clone(&workspaces),
-        harness_adapter,
+        Arc::clone(&harness_adapter),
         Arc::clone(&harness_registry),
         detection_cache.clone(),
     ));
 
     let state = AppState {
         data_dir: config.data_dir.clone(),
+        listen_addr: addr,
         db,
         workspaces,
         dir_lock,
         run_manager,
+        harness_adapter,
         harness_registry,
         provider_detector,
         detection_cache,
+        builder_tokens: BuilderTokenStore::new(),
+        builder_streams: builder_runner::BuilderStreamHub::default(),
     };
 
     let origin_policy = OriginPolicy::new(addr, &config.allowed_origins);

@@ -11,13 +11,17 @@ use crate::{
     AgentProfile, AgentRuntimeConfig, AgentToolCall, AgentToolName, AgentToolResult,
     AgentUiMetadata, AgentUsageReference, ApiErrorEnvelope, ApiErrorResponse, AssetHandle,
     AssetKind, AttentionItem, AttentionKind, Blake3Hash, BoardColumn, BreakReason,
-    BrowseDirectoryResponse, CancelRunResponse, CardId, CardSize, CardWorktree,
-    CheckCommandEvidence, CheckDirectoryRequest, CheckDirectoryResponse, CodeLanguage,
-    CodeNodeStdinPayload, CodeNodeTestRunRequest, CodeNodeTestRunResponse, CommitAuthorMode,
-    ComposedPromptPart, ComposedSystemPrompt, ConcurrencyConflictPayload, ContextMode,
-    ConversationMode, CopySpecToProjectRequest, CopySpecToProjectResponse,
-    CreateAgentProfileRequest, CreateDirectoryRequest, CreateProjectRequest,
-    CreateProjectSpecRequest, CreateSessionCardRequest, CreateSessionRequest,
+    BrowseDirectoryResponse, BuilderChat, BuilderChatId, BuilderConflictChoice, BuilderDraft,
+    BuilderDraftAgent, BuilderDraftFlow, BuilderDraftId, BuilderDraftSnapshot, BuilderDraftStep,
+    BuilderElementRationale, BuilderMessage, BuilderMessageId, BuilderMessageRole,
+    BuilderPermissionKind, BuilderProposedPermission, BuilderSaveConflict, BuilderSavePreview,
+    BuilderSaveRequest, BuilderSaveResponse, BuilderStepId, BuilderToolCallSummary,
+    CancelRunResponse, CardId, CardSize, CardWorktree, CheckCommandEvidence, CheckDirectoryRequest,
+    CheckDirectoryResponse, CodeLanguage, CodeNodeStdinPayload, CodeNodeTestRunRequest,
+    CodeNodeTestRunResponse, CommitAuthorMode, ComposedPromptPart, ComposedSystemPrompt,
+    ConcurrencyConflictPayload, ContextMode, ConversationMode, CopySpecToProjectRequest,
+    CopySpecToProjectResponse, CreateAgentProfileRequest, CreateDirectoryRequest,
+    CreateProjectRequest, CreateProjectSpecRequest, CreateSessionCardRequest, CreateSessionRequest,
     CreateSessionTurnInput, CutRunReason, DataPredicate, DeliverRequest, DeliveryId,
     DeliveryOutcome, DeliveryPolicy, DeliveryRecord, DiffFileStat, DiffFileStatus, DiffSummary,
     DisabledImpactSeverity, DisabledNodeEffect, DisabledNodeRef, EdgeInteraction, EdgeKind,
@@ -381,6 +385,28 @@ pub fn collect_types() -> Types {
         .register::<TightestPlanHealth>()
         .register::<AgentCardMove>()
         .register::<AgentPerformanceCardPayload>()
+        // BUILDER-01: Declarative Builder contracts
+        .register::<BuilderChatId>()
+        .register::<BuilderDraftId>()
+        .register::<BuilderMessageId>()
+        .register::<BuilderStepId>()
+        .register::<BuilderMessageRole>()
+        .register::<BuilderToolCallSummary>()
+        .register::<BuilderMessage>()
+        .register::<BuilderElementRationale>()
+        .register::<BuilderDraftAgent>()
+        .register::<BuilderDraftFlow>()
+        .register::<BuilderDraftSnapshot>()
+        .register::<BuilderDraftStep>()
+        .register::<BuilderDraft>()
+        .register::<BuilderChat>()
+        .register::<BuilderPermissionKind>()
+        .register::<BuilderProposedPermission>()
+        .register::<BuilderConflictChoice>()
+        .register::<BuilderSaveConflict>()
+        .register::<BuilderSavePreview>()
+        .register::<BuilderSaveRequest>()
+        .register::<BuilderSaveResponse>()
 }
 
 /// Renders the TypeScript contract definitions as a deterministic string.

@@ -90,6 +90,7 @@ export interface AgentProfileFormProps extends CustomAgentActionsContextValue {
   readonly onCancel: () => void;
   readonly onTestAgent?: ((agent: AgentProfile) => void) | undefined;
   readonly onOpenVersions?: ((agent: AgentProfile) => void) | undefined;
+  readonly onOpenBuilder?: (() => void) | undefined;
   readonly onDelete?: ((agent: AgentProfile) => void) | undefined;
   readonly resolveAvatarUrl?: ((agentId: AgentId, updatedAtUtcMs: number) => string) | undefined;
   readonly onUploadAvatar?: ((agentId: AgentId, file: File) => Promise<AgentProfile | null>) | undefined;
@@ -127,6 +128,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     onCancel,
     onTestAgent,
     onOpenVersions,
+    onOpenBuilder,
     onDelete,
     resolveAvatarUrl,
     onUploadAvatar,
@@ -530,12 +532,18 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
           clearLocalErrors={clearLocalErrors}
           onTestAgent={onTestAgent}
           onOpenVersions={onOpenVersions}
+          onOpenBuilder={onOpenBuilder}
           onCancel={onCancel}
           onDelete={onDelete}
         />
-      ) : isEditing && onTestAgent !== undefined ? (
-        <div className="flex justify-end">
-          <Button type="button" variant="secondary" size="sm" disabled={submitting} testId="agent-editor-test-btn" onClick={(): void => { onTestAgent(initialAgent); }}>Test</Button>
+      ) : (isEditing && onTestAgent !== undefined) || onOpenBuilder !== undefined ? (
+        <div className="flex justify-end gap-2">
+          {onOpenBuilder !== undefined ? (
+            <Button type="button" variant="secondary" size="sm" disabled={submitting} testId="agent-editor-ask-builder-btn" onClick={onOpenBuilder}>Ask Builder</Button>
+          ) : null}
+          {isEditing && onTestAgent !== undefined ? (
+            <Button type="button" variant="secondary" size="sm" disabled={submitting} testId="agent-editor-test-btn" onClick={(): void => { onTestAgent(initialAgent); }}>Test</Button>
+          ) : null}
         </div>
       ) : null}
 

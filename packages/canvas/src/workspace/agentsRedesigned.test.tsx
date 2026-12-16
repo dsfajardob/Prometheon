@@ -298,33 +298,27 @@ describe('Redesigned Agents Page & InsideAgentEditor', () => {
     fireEvent.click(screen.getByTestId('agents-open-library-link'));
     expect(onOpenLibrary).toHaveBeenCalledTimes(1);
 
-    // New agent by chat starts from a blank draft for free-form text, and pre-fills when picking a definition template
+    // New agent by chat opens the blocking BuilderModalSheet
     fireEvent.click(screen.getByTestId('new-agent-by-chat-button'));
-    const chatModal = screen.getByTestId('new-agent-by-chat-modal');
-    fireEvent.change(within(chatModal).getByTestId('new-agent-chat-input'), {
-      target: { value: '3D asset artist' },
-    });
-    fireEvent.click(within(chatModal).getByTestId('new-agent-chat-submit'));
+    const builderSheet = screen.getByTestId('builder-modal-sheet');
+    expect(builderSheet.getAttribute('aria-modal')).toBe('true');
+    fireEvent.click(within(builderSheet).getByRole('button', { name: 'Close dialog' }));
+    expect(screen.queryByTestId('builder-modal-sheet')).toBeNull();
 
-    const blankEditor = screen.getByTestId('inside-agent-editor');
+    // + New agent opens InsideAgentEditor and supports picking a role template + Ask Builder callback
+    fireEvent.click(screen.getByTestId('new-agent-button'));
+    const editor = screen.getByTestId('inside-agent-editor');
+    expect(editor).toBeTruthy();
     expect(
-      within(blankEditor)
+      within(editor)
         .getByTestId('agent-category-pill-None')
         .getAttribute('aria-pressed'),
     ).toBe('true');
+    expect(within(editor).getByTestId('agent-editor-ask-builder-btn')).toBeTruthy();
 
-    fireEvent.click(within(blankEditor).getByRole('button', { name: 'Cancel' }));
-    fireEvent.click(screen.getByTestId('new-agent-by-chat-button'));
-    const templateModal = screen.getByTestId('new-agent-by-chat-modal');
-    fireEvent.click(
-      within(templateModal).getByTestId(
-        'new-agent-chat-template-agt_starter_artist',
-      ),
-    );
-    fireEvent.click(within(templateModal).getByTestId('new-agent-chat-submit'));
-
-    const editor = screen.getByTestId('inside-agent-editor');
-    expect(editor).toBeTruthy();
+    fireEvent.click(within(editor).getByTestId('agent-editor-more-actions'));
+    fireEvent.click(screen.getByTestId('agent-editor-builder-btn'));
+    fireEvent.click(within(editor).getByTestId('agent-builder-preset-agt_starter_artist'));
     expect(
       within(editor)
         .getByTestId('agent-category-pill-Artist')
