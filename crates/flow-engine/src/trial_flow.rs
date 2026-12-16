@@ -23,24 +23,14 @@ fn mk_node(id: &str, label: &str, x: f64, kind: NodeKind) -> FlowNode {
 /// Builds a valid authored one-agent [`FlowGraph`] (`Start -> Agent(brief) -> End`) for a trial run.
 #[must_use]
 pub fn trial_flow(agent_id: &AgentId, brief: &str) -> FlowGraph {
-    let ov = AgentOverride {
-        main_prompt: Some(brief.to_owned()),
-        ..AgentOverride::default()
-    };
     let agent_kind = NodeKind::Agent {
         agent_id: Some(agent_id.clone()),
-        overrides: Some(ov),
+        overrides: Some(AgentOverride {
+            main_prompt: Some(brief.to_owned()),
+            ..AgentOverride::default()
+        }),
         output_globs: Vec::new(),
         required_output: None,
-    };
-    let edge = FlowEdge {
-        id: "e_start_trial".to_owned(),
-        source_node: NodeId::from("start"),
-        source_port: PortId::from(ports::START_OUT),
-        target_node: NodeId::from(TRIAL_AGENT_NODE_ID),
-        target_port: PortId::from(ports::HARNESS_IN_FEEDBACK),
-        kind: EdgeKind::Forward,
-        interaction: Some(EdgeInteraction::OutputHandoff),
     };
     FlowGraph {
         id: FlowId::new(format!("trial_{agent_id}")),
@@ -51,7 +41,15 @@ pub fn trial_flow(agent_id: &AgentId, brief: &str) -> FlowGraph {
             mk_node(TRIAL_AGENT_NODE_ID, agent_id.as_str(), 280.0, agent_kind),
             mk_node("end", "End", 560.0, NodeKind::End {}),
         ],
-        edges: vec![edge],
+        edges: vec![FlowEdge {
+            id: "e_start_trial".to_owned(),
+            source_node: NodeId::from("start"),
+            source_port: PortId::from(ports::START_OUT),
+            target_node: NodeId::from(TRIAL_AGENT_NODE_ID),
+            target_port: PortId::from(ports::HARNESS_IN_FEEDBACK),
+            kind: EdgeKind::Forward,
+            interaction: Some(EdgeInteraction::OutputHandoff),
+        }],
         ui_meta: None,
     }
 }

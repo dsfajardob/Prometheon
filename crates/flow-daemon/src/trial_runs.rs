@@ -56,7 +56,6 @@ pub(crate) struct TrialExec {
 
 #[derive(Debug, Default, Deserialize)]
 struct TrialsQuery {
-    #[serde(default)]
     workspace_root: Option<PathBuf>,
 }
 
@@ -69,12 +68,14 @@ pub fn trial_router() -> Router<AppState> {
 
 pub(crate) fn field_err(field: &str, code: &str, msg: impl Into<String>) -> Spec002ApiError {
     let message = msg.into();
-    let f = FieldValidationError {
-        field: field.to_owned(),
-        code: code.to_owned(),
-        message: message.clone(),
-    };
-    Spec002ApiError::unprocessable(message, vec![f])
+    Spec002ApiError::unprocessable(
+        message.clone(),
+        vec![FieldValidationError {
+            field: field.to_owned(),
+            code: code.to_owned(),
+            message,
+        }],
+    )
 }
 
 async fn require_agent(state: &AppState, id: &AgentId) -> Result<(), Spec002ApiError> {
@@ -94,18 +95,15 @@ async fn start_agent_trial(
 ) -> Result<(StatusCode, Json<StartRunResponse>), Spec002ApiError> {
     let agent_id = AgentId::new(id);
     require_agent(&state, &agent_id).await?;
-    if req.brief.trim().is_empty() {
-        return Err(field_err("brief", "required", "Trial brief is required"));
-    }
-    let launch = RunLaunch::Trial {
-        agent_id,
-        workspace_root: req.workspace_root,
-        brief: req.brief,
-    };
-    Ok((
-        StatusCode::ACCEPTED,
-        Json(state.run_manager.start_run(launch).await?),
-    ))
+    let resp = state
+        .run_manager
+        .start_run(RunLaunch::Trial {
+            agent_id,
+            workspace_root: req.workspace_root,
+            brief: req.brief,
+        })
+        .await?;
+    Ok((StatusCode::ACCEPTED, Json(resp)))
 }
 
 async fn get_trial_run(
@@ -113,11 +111,8 @@ async fn get_trial_run(
     AxumPath(raw_id): AxumPath<String>,
 ) -> Result<Json<TrialRunView>, Spec002ApiError> {
     let id = RunId::new(raw_id);
-    state
-        .run_manager
-        .get_trial_run_view(&id)
-        .await?
-        .map(Json)
+    let view = state.run_manager.get_trial_run_view(&id).await?;
+    view.map(Json)
         .ok_or_else(|| Spec002ApiError::not_found(format!("Trial run '{id}' not found")))
 }
 
@@ -251,11 +246,12 @@ pub(crate) async fn start_trial_repo(
 }
 
 fn classify_file(path: &Path) -> (AssetKind, &'static str) {
-    let ext = path
+    match path
         .extension()
         .and_then(OsStr::to_str)
-        .map(str::to_ascii_lowercase);
-    match ext.as_deref() {
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
         Some("png") => (AssetKind::Image, "image/png"),
         Some("jpg" | "jpeg") => (AssetKind::Image, "image/jpeg"),
         Some("webp") => (AssetKind::Image, "image/webp"),
@@ -351,26 +347,23 @@ pub(crate) async fn store_trial_check(
         .await
         .ok()
         .map(|b| b.is_empty());
-    let git = commits
-        .zip(clean)
-        .map(|(commits_after_start, tree_clean)| GitEvidence {
-            commits_after_start,
-            tree_clean,
-        });
-
+    let git = commits.zip(clean).map(|(c, t)| GitEvidence {
+        commits_after_start: c,
+        tree_clean: t,
+    });
     let mut changed = BTreeSet::new();
     for args in [
         &["diff", "--name-only", "-z", trial.base.as_str()][..],
         &["ls-files", "--others", "--exclude-standard", "-z"],
     ] {
         if let Ok(bytes) = run_git(&trial.repo, args).await {
-            for part in bytes.split(|&b| b == 0) {
-                if let Ok(rel) = std::str::from_utf8(part)
-                    && !rel.trim().is_empty()
-                {
-                    changed.insert(rel.to_owned());
-                }
-            }
+            changed.extend(
+                bytes
+                    .split(|&b| b == 0)
+                    .filter_map(|p| std::str::from_utf8(p).ok())
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_owned),
+            );
         }
     }
     let changed_files: Vec<String> = changed.into_iter().collect();
