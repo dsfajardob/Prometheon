@@ -21,6 +21,7 @@ import type {
   HarnessId,
   HarnessOverview,
   HarnessReportSection,
+  InstantiateTemplateResponse,
   InvocationPreview,
   InvocationPreviewRequest,
   LoginState,
@@ -74,6 +75,8 @@ import {
   Spec002ApiError,
 } from './wireHelpers';
 
+export type { InstantiateTemplateResponse } from '@prometheon/contracts';
+
 export interface HarnessConfigApiClient {
   listHarnesses(): Promise<HarnessOverview[]>;
   refreshHarnesses(): Promise<HarnessOverview[]>;
@@ -98,6 +101,10 @@ export interface HarnessConfigApiClient {
   ) => Promise<FlowConfigFileDocument>;
   readonly duplicateFlowTemplate?: (templateId: FlowId) => Promise<FlowGraph>;
   readonly deleteFlowTemplate?: (templateId: FlowId) => Promise<void>;
+  readonly instantiateFlowTemplate?: (
+    templateId: FlowId,
+    options?: { readonly name?: string | undefined },
+  ) => Promise<InstantiateTemplateResponse>;
   readonly importFlowConfig?: (
     config: FlowConfigFile,
     asTemplate?: boolean,
@@ -123,6 +130,10 @@ export interface FullHarnessConfigApiClient extends HarnessConfigApiClient {
   ): Promise<FlowConfigFileDocument>;
   duplicateFlowTemplate(templateId: FlowId): Promise<FlowGraph>;
   deleteFlowTemplate(templateId: FlowId): Promise<void>;
+  instantiateFlowTemplate(
+    templateId: FlowId,
+    options?: { readonly name?: string | undefined },
+  ): Promise<InstantiateTemplateResponse>;
   importFlowConfig(
     config: FlowConfigFile,
     asTemplate?: boolean,
@@ -726,6 +737,26 @@ export function parseFlowConfigFileDocument(
   };
 }
 
+function parseInstantiateTemplateResponse(
+  value: unknown,
+  field: string,
+): InstantiateTemplateResponse {
+  const rec = expectRecord(value, field);
+  return {
+    flow: parseFlowGraph(rec['flow'], `${field}.flow`),
+    created_agents: expectArray(
+      rec['created_agents'],
+      `${field}.created_agents`,
+    ).map((item, idx) =>
+      parseAgentProfile(item, `${field}.created_agents[${String(idx)}]`),
+    ),
+    reused_agent_ids: expectStringArray(
+      rec['reused_agent_ids'],
+      `${field}.reused_agent_ids`,
+    ),
+  };
+}
+
 export function createHarnessConfigApiClient(
   baseUrl: string,
 ): FullHarnessConfigApiClient {
@@ -860,6 +891,27 @@ export function createHarnessConfigApiClient(
       return fetchVoid(
         `${normalizedBase}/api/flow-graph-templates/${encodeURIComponent(templateId)}`,
         { method: 'DELETE' },
+      );
+    },
+
+    instantiateFlowTemplate(
+      templateId: FlowId,
+      options?: { readonly name?: string | undefined },
+    ): Promise<InstantiateTemplateResponse> {
+      const trimmedName = options?.name?.trim();
+      const body =
+        trimmedName !== undefined && trimmedName.length > 0
+          ? { name: trimmedName }
+          : {};
+      return fetchJson(
+        `${normalizedBase}/api/flow-graph-templates/${encodeURIComponent(templateId)}/instantiate`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        },
+        (raw) =>
+          parseInstantiateTemplateResponse(raw, 'InstantiateTemplateResponse'),
       );
     },
 

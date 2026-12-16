@@ -7,6 +7,10 @@
   "is_template": true,
   "template_badge": "5-Step DAG · Card Rounds",
   "engine_class": "TurnRoundFlowEngine",
+  "prerequisites": [
+    "Git repository workspace",
+    "At least one installed CLI harness"
+  ],
   "start_node": {
     "node_id": "node-start",
     "label": "Start",

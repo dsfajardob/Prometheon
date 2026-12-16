@@ -1325,6 +1325,16 @@ export type InstallLibrarySourceRequest = {
 	selected_item_ids: LibraryItemId[],
 };
 
+export type InstantiateTemplateRequest = {
+	name?: string | null,
+};
+
+export type InstantiateTemplateResponse = {
+	flow: FlowGraph,
+	created_agents: AgentProfile[],
+	reused_agent_ids: AgentId[],
+};
+
 export type InvocationBudgets = {
 	timeout_secs: number,
 	max_turns?: number | null,

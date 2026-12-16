@@ -136,7 +136,7 @@ describe('A. Declarative file-based definition loaders, validation & import/expo
 
   it('loads built-in agents, flows, and session templates cleanly from bundled definitions', () => {
     const agents = createStarterAgents(1_700_000_000_000);
-    expect(agents).toHaveLength(15);
+    expect(agents).toHaveLength(17);
     expect(
       agents.slice(0, 6).every((a) => a.ui_meta?.backing_kind === 'CliHarnessClass'),
     ).toBe(true);
@@ -156,8 +156,11 @@ describe('A. Declarative file-based definition loaders, validation & import/expo
     const flowDefs = listBuiltInFlowConfigDefinitions('/tmp/custom-repo');
     expect(flowDefs.map((d) => d.flow_id)).toEqual([
       'tpl_software_factory',
+      'tpl_small_fix',
       'tpl_nano_banana_studio',
+      'tpl_review_my_code',
       'tpl_code_qa_loop',
+      'tpl_research_report',
       'tpl_direct_cli_harness',
       'flw_single_agent',
       'tpl_parallel_fanout',
@@ -630,8 +633,8 @@ describe('A. Declarative file-based definition loaders, validation & import/expo
 
     // 3. Runtime DefinitionRegistry registration & discovery with zero code changes
     const registry = createDefinitionRegistry();
-    expect(registry.listAgents()).toHaveLength(15);
-    expect(registry.listFlowTemplates()).toHaveLength(7);
+    expect(registry.listAgents()).toHaveLength(17);
+    expect(registry.listFlowTemplates()).toHaveLength(10);
     expect(registry.listCreatedFlows()).toHaveLength(0);
     expect(registry.listSessionTemplates()).toHaveLength(3);
 
@@ -640,7 +643,7 @@ describe('A. Declarative file-based definition loaders, validation & import/expo
       1_700_000_000_123,
     );
     expect(regAgent.ok).toBe(true);
-    expect(registry.listAgents()).toHaveLength(16);
+    expect(registry.listAgents()).toHaveLength(18);
     expect(
       registry.listAgents().some((a) => a.id === 'agt_backlog_architect'),
     ).toBe(true);
@@ -665,7 +668,7 @@ describe('A. Declarative file-based definition loaders, validation & import/expo
       { asTemplate: true },
     );
     expect(regTemplate.ok).toBe(true);
-    expect(registry.listFlowTemplates()).toHaveLength(8);
+    expect(registry.listFlowTemplates()).toHaveLength(11);
     expect(
       registry.listFlowTemplates().some((g) => g.id === 'tpl_custom_factory'),
     ).toBe(true);
@@ -730,11 +733,11 @@ describe('A. Declarative file-based definition loaders, validation & import/expo
 
     // Reset restores built-in baseline cleanly
     registry.reset();
-    expect(registry.listAgents()).toHaveLength(15);
-    expect(registry.listFlowTemplates()).toHaveLength(7);
+    expect(registry.listAgents()).toHaveLength(17);
+    expect(registry.listFlowTemplates()).toHaveLength(10);
     expect(registry.listCreatedFlows()).toHaveLength(0);
     expect(registry.listSessionTemplates()).toHaveLength(3);
-    expect(defaultDefinitionRegistry.listAgents()).toHaveLength(15);
+    expect(defaultDefinitionRegistry.listAgents()).toHaveLength(17);
   });
 
   it('exercises HarnessConfigApiClient & Spec003ApiClient import/export and offline fallback', async () => {
@@ -1046,9 +1049,11 @@ describe('C. Conditional Kanban board & structured PM card sync', () => {
     ).toBe(true);
 
     // 4. Linked Software Factory flow_id -> true even with cards: []
+    const codeQaFlow = flows.find((f) => f.id === 'tpl_code_qa_loop')!;
+    const directHarnessFlow = flows.find((f) => f.id === 'tpl_direct_cli_harness')!;
     expect(isFlowCardProducing(flows[0]!, starterAgents)).toBe(true);
-    expect(isFlowCardProducing(flows[2]!, starterAgents)).toBe(false);
-    expect(isFlowCardProducing(flows[3]!, starterAgents)).toBe(false);
+    expect(isFlowCardProducing(codeQaFlow, starterAgents)).toBe(false);
+    expect(isFlowCardProducing(directHarnessFlow, starterAgents)).toBe(false);
     expect(
       isKanbanBoardAvailable({
         session: { ...baseSession, flow_id: 'tpl_software_factory', cards: [] },

@@ -17,27 +17,33 @@ use axum::{
     routing::{delete, get, post},
 };
 use flow_contracts::{
-    AgentId, AgentProfile, FieldValidationError, FlowConfigFile, FlowConfigFileDocument,
-    FlowEngineBackend, FlowGraph, FlowGraphUiMeta, FlowId, FlowNode, FlowRoundDef, FlowTurnDef,
-    FlowValue, HarnessDescriptor, HarnessId, NodeId, NodeKind, NodePosition, ProjectSettingsFile,
-    StepId, ValidateFlowResponse, ValidationError, WorkspacePaths, default_ports_for_kind,
-    generate_prefixed_ulid,
+    AgentConfigFile, AgentId, AgentProfile, AppSettings, FieldValidationError, FlowConfigFile,
+    FlowConfigFileDocument, FlowEngineBackend, FlowGraph, FlowGraphUiMeta, FlowId, FlowNode,
+    FlowRoundDef, FlowTurnDef, FlowValue, HarnessDescriptor, HarnessId, InstantiateTemplateRequest,
+    InstantiateTemplateResponse, NodeId, NodeKind, NodePosition, ProjectSettingsFile, StepId,
+    ValidateFlowResponse, ValidationError, WorkspacePaths, default_ports_for_kind,
+    generate_prefixed_ulid, now_utc_ms,
 };
 use flow_engine::{
-    TurnRoundFlowEngine, ValidationContext, validate_authored_flow, validate_flow_diagnostics,
+    TemplateInstantiateError, TemplateInstantiationInput, TurnRoundFlowEngine, ValidationContext,
+    plan_template_instantiation, validate_authored_flow, validate_flow_diagnostics,
 };
 
 use crate::{
-    agent_configs::preconfigured_flow_template_configs_from,
+    agent_configs::{
+        agent_profile_from_config_file, persist_global_agent_config_file_first,
+        preconfigured_flow_template_configs_from,
+    },
     db::DaemonDb,
     definitions::{
         atomic_write_file, collect_definition_sources, content_hash, definition_sort_key,
         ensure_flow_config_cli_ids, ensure_flow_graph_cli_ids, ensure_no_secret,
-        load_flow_definition_entries_from, rollback_file, scan_json_defs,
-        validate_definition_source, write_legacy_export_file,
+        load_agent_definition_entries_from, load_flow_definition_entries_from, parse_json_defs,
+        rollback_file, scan_json_defs, validate_definition_source, write_legacy_export_file,
     },
     error::{DaemonError, Spec002ApiError},
     routes::AppState,
+    settings::settings_file_path,
     workspace_stores::{WorkspaceLookup, is_blank_or_relative_path},
 };
 
@@ -991,6 +997,10 @@ pub fn flow_configs_router() -> Router<AppState> {
             "/flow-graph-templates/{id}/duplicate",
             post(duplicate_flow_template),
         )
+        .route(
+            "/flow-graph-templates/{id}/instantiate",
+            post(instantiate_flow_template),
+        )
         .route("/flow-graph-templates/{id}", delete(delete_flow_template))
 }
 
@@ -1347,6 +1357,133 @@ async fn duplicate_flow_template(
     Ok((StatusCode::CREATED, Json(duplicated)))
 }
 
+async fn instantiate_flow_template(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    body: Option<Json<InstantiateTemplateRequest>>,
+) -> Result<(StatusCode, Json<InstantiateTemplateResponse>), Spec002ApiError> {
+    let _write_guard = crate::definition_history::lock_definition_writes().await;
+    let template_id = FlowId::new(id);
+    let _ = validate_safe_flow_id(&template_id)
+        .map_err(map_safe_id_err)
+        .map_err(Spec002ApiError::from)?;
+    ensure_flow_templates_seeded(&state.data_dir)
+        .await
+        .map_err(Spec002ApiError::from)?;
+
+    let source_path = flow_template_config_path(&state.data_dir, &template_id);
+    let raw_json = match tokio::fs::read_to_string(&source_path).await {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Err(Spec002ApiError::not_found(format!(
+                "flow template '{template_id}' not found"
+            )));
+        }
+        Err(err) => return Err(DaemonError::Io(err).into()),
+    };
+
+    let raw_val: serde_json::Value = serde_json::from_str(&raw_json)
+        .map_err(DaemonError::from)
+        .map_err(Spec002ApiError::from)?;
+    let raw_errors = detect_raw_command_nodes_in_json(&raw_val);
+    if !raw_errors.is_empty() {
+        return Err(DaemonError::Validation(raw_errors).into());
+    }
+    let template_config: FlowConfigFile = serde_json::from_value(raw_val)
+        .map_err(DaemonError::from)
+        .map_err(Spec002ApiError::from)?;
+    ensure_no_secret(&template_config)?;
+    ensure_flow_config_cli_ids(&template_config).map_err(DaemonError::from)?;
+
+    let custom_name = body.and_then(|Json(req)| req.name);
+    if let Some(ref name) = custom_name {
+        ensure_no_secret(name)?;
+    }
+
+    let default_harness_id = tokio::fs::read_to_string(settings_file_path(&state.data_dir))
+        .await
+        .ok()
+        .and_then(|raw| serde_json::from_str::<AppSettings>(&raw).ok())
+        .and_then(|settings| settings.default_orchestrator_harness);
+
+    let harness_descriptors = state.harness_registry.descriptors();
+    let installed_harnesses: BTreeSet<HarnessId> = state
+        .detection_cache
+        .get()
+        .await
+        .into_iter()
+        .filter(|det| det.installed)
+        .map(|det| det.harness_id)
+        .collect();
+
+    let starter_agents: Vec<AgentConfigFile> = parse_json_defs(
+        load_agent_definition_entries_from(None),
+        |_file_name, cfg: AgentConfigFile| Ok(cfg),
+    )
+    .into_iter()
+    .map(|(_, cfg, _)| cfg)
+    .collect();
+    let existing_agents = state.db.list_agents().await?;
+
+    let ts_ms = now_utc_ms();
+    let plan = plan_template_instantiation(TemplateInstantiationInput {
+        template: &template_config,
+        starter_agents: &starter_agents,
+        existing_agents: &existing_agents,
+        custom_name: custom_name.as_deref(),
+        default_harness_id: default_harness_id.as_ref(),
+        installed_harnesses: &installed_harnesses,
+        harness_descriptors: &harness_descriptors,
+        now_utc_ms: ts_ms,
+    })
+    .map_err(|err| match err {
+        TemplateInstantiateError::NoInstalledHarnesses { .. } => Spec002ApiError::unprocessable(
+            err.to_string(),
+            vec![FieldValidationError {
+                field: "harnesses".to_owned(),
+                code: "no_installed_harnesses".to_owned(),
+                message: err.to_string(),
+            }],
+        ),
+        TemplateInstantiateError::UnknownTemplateAgent { .. }
+        | TemplateInstantiateError::Compile(_) => {
+            Spec002ApiError::unprocessable(err.to_string(), Vec::new())
+        }
+    })?;
+
+    validate_flow_for_write(&plan.flow).map_err(Spec002ApiError::from)?;
+
+    let mut created_profiles = Vec::with_capacity(plan.created_agents.len());
+    for planned in &plan.created_agents {
+        let profile =
+            agent_profile_from_config_file(&planned.config, state.harness_registry.as_ref(), ts_ms)
+                .map_err(|msg| Spec002ApiError::unprocessable(msg, Vec::new()))?;
+        let (saved, _rev) = persist_global_agent_config_file_first(
+            &state.db,
+            &state.data_dir,
+            &profile,
+            &planned.config,
+            false,
+            None,
+        )
+        .await?;
+        created_profiles.push(saved);
+    }
+
+    persist_flow_file_first(&state.db, &state.data_dir, &plan.flow, None)
+        .await
+        .map_err(Spec002ApiError::from)?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(InstantiateTemplateResponse {
+            flow: plan.flow,
+            created_agents: created_profiles,
+            reused_agent_ids: plan.reused_agent_ids,
+        }),
+    ))
+}
+
 async fn delete_flow_template(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
@@ -1388,7 +1525,7 @@ mod tests {
         let tmp = TempDir::new()?;
         ensure_flow_templates_seeded(tmp.path()).await?;
         let templates = list_flow_template_graphs(tmp.path()).await?;
-        assert_eq!(templates.len(), 7);
+        assert_eq!(templates.len(), 10);
         assert!(
             tmp.path()
                 .join(FLOW_TEMPLATES_SUBDIR)
@@ -1405,7 +1542,7 @@ mod tests {
         delete_flow_template_on_disk(tmp.path(), &FlowId::from("tpl_direct_cli_harness")).await?;
         ensure_flow_templates_seeded(tmp.path()).await?;
         let remaining = list_flow_template_graphs(tmp.path()).await?;
-        assert_eq!(remaining.len(), 6);
+        assert_eq!(remaining.len(), 9);
         assert!(
             !remaining
                 .iter()
@@ -1456,7 +1593,7 @@ mod tests {
 
         ensure_flow_templates_seeded(tmp.path()).await?;
         let migrated = list_flow_template_graphs(tmp.path()).await?;
-        assert_eq!(migrated.len(), 6);
+        assert_eq!(migrated.len(), 9);
         assert!(
             !migrated
                 .iter()
