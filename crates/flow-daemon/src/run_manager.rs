@@ -12,18 +12,19 @@ use async_trait::async_trait;
 use flow_contracts::{
     AgentId, AgentInvocation, AgentOverride, AgentProfile, AssetStore, CancelRunResponse,
     ConversationMode, EventPayload, EventStore, FieldValidationError, FlowConfigFile, FlowGraph,
-    FlowId, FlowTemplateId, FlowValue, HarnessAdapter, HarnessRegistry, LibraryItemKind,
-    LibrarySourceKind, LibrarySourceRecord, LogStream, McpServerSpec, NewEvent,
-    NodeExecutionSnapshot, NodeId, NodeKind, NodeRunStatus, OutputContract, OutputKind,
-    OverrideLayer, Project, ProjectFlowBinding, ProjectSettingsFile, QuotaStatus,
-    RunDetailsResponse, RunEvent, RunEventSink, RunId, RunStatus, StartRunResponse, StoredEvent,
-    TokenUsage, TrialRunView, WorkspacePaths, WorktreeDriver, is_safe_relative_path,
+    FlowId, FlowTemplateId, FlowValue, HarnessAdapter, HarnessDescriptor, HarnessId,
+    HarnessRegistry, LibraryItemKind, LibrarySourceKind, LibrarySourceRecord, LogStream,
+    McpServerSpec, NewEvent, NodeExecutionSnapshot, NodeId, NodeKind, NodeRunStatus,
+    OutputContract, OutputKind, OverrideLayer, Project, ProjectFlowBinding, ProjectSettingsFile,
+    QuotaStatus, RunDetailsResponse, RunEvent, RunEventSink, RunId, RunStatus, StartRunResponse,
+    StoredEvent, TokenUsage, TrialRunView, ValidationDiagnostic, ValidationError, WorkspacePaths,
+    WorktreeDriver, is_safe_relative_path,
 };
 use flow_engine::{
     CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, LibraryInjectionItem,
-    assemble_library_injection, bind_flow_config, bind_flow_graph, compose_system_prompt,
-    executors::is_visual_only_kind, library_scan::scan_library_tree, resolve_agent, trial_flow,
-    validate_authored_flow, validate_flow,
+    ValidationContext, assemble_library_injection, bind_flow_config, bind_flow_graph,
+    compose_system_prompt, executors::is_visual_only_kind, library_scan::scan_library_tree,
+    resolve_agent, trial_flow, validate_authored_flow, validate_flow, validate_flow_diagnostics,
 };
 use flow_git_cas::{list_leases_for_run, worktree::probe_git_workspace};
 use flow_harnesses::LOG_COALESCE_INTERVAL_MS;
@@ -38,6 +39,7 @@ use crate::{
     db::{DaemonDb, WorkspaceDb, now_unix_ms},
     error::{DaemonError, Spec002ApiError},
     event_store::WorkspaceEventStore,
+    flow_configs::read_disabled_nodes_for_flow,
     folder_probe::inspect_folder,
     library_db::LibraryConfigStore,
     library_fetch::walk_library_files,
@@ -667,6 +669,10 @@ pub enum StartRunError {
     Daemon(DaemonError),
     Spec002(Spec002ApiError),
     WorkspaceOpen(PathBuf, DaemonError),
+    Diagnostics {
+        validation_errors: Vec<ValidationError>,
+        fields: Vec<FieldValidationError>,
+    },
 }
 
 impl From<DaemonError> for StartRunError {
@@ -686,6 +692,16 @@ impl From<StartRunError> for DaemonError {
         match err {
             StartRunError::Daemon(d) | StartRunError::WorkspaceOpen(_, d) => d,
             StartRunError::Spec002(api) => Self::Unprocessable(api.0.detail),
+            StartRunError::Diagnostics {
+                validation_errors,
+                fields,
+            } => {
+                if !validation_errors.is_empty() && fields.len() == validation_errors.len() {
+                    Self::Validation(validation_errors)
+                } else {
+                    Self::FieldValidation(fields)
+                }
+            }
         }
     }
 }
@@ -696,6 +712,13 @@ impl From<StartRunError> for Spec002ApiError {
             StartRunError::Spec002(api) => api,
             StartRunError::WorkspaceOpen(root, source) => workspace_open_error(&root, source),
             StartRunError::Daemon(d) => Self::from(d),
+            StartRunError::Diagnostics { fields, .. } => {
+                let detail = fields.first().map_or_else(
+                    || "Flow validation failed".to_owned(),
+                    |f| f.message.clone(),
+                );
+                Self::unprocessable(detail, fields)
+            }
         }
     }
 }
@@ -726,6 +749,88 @@ fn root_path_validation_error(code: &str, message: String) -> StartRunError {
             message,
         }],
     ))
+}
+
+fn is_legacy_unauthored_only_code(code: &str) -> bool {
+    matches!(
+        code,
+        "missing_start_node"
+            | "missing_node_turn"
+            | "invalid_verdict_source"
+            | "non_exhaustive_conditional_branches"
+    )
+}
+
+fn diagnostic_to_validation_error(
+    diag: &ValidationDiagnostic,
+    flow: &FlowGraph,
+) -> Option<ValidationError> {
+    match diag.code.as_str() {
+        "agent_not_chosen" => diag
+            .node_id
+            .clone()
+            .map(|node_id| ValidationError::AgentNotChosen { node_id }),
+        "unknown_agent" => diag.node_id.clone().map(|node_id| {
+            let agent_id = flow
+                .nodes
+                .iter()
+                .find(|n| n.id == node_id)
+                .and_then(|n| match &n.kind {
+                    NodeKind::Agent {
+                        agent_id: Some(id), ..
+                    } => Some(id.clone()),
+                    NodeKind::Start {}
+                    | NodeKind::End {}
+                    | NodeKind::Input { .. }
+                    | NodeKind::Agent { agent_id: None, .. }
+                    | NodeKind::Harness { .. }
+                    | NodeKind::LoopController { .. }
+                    | NodeKind::Router { .. } => None,
+                })
+                .unwrap_or_else(|| AgentId::new(""));
+            ValidationError::UnknownAgent { node_id, agent_id }
+        }),
+        "duplicate_node_id" => diag
+            .node_id
+            .clone()
+            .map(|node_id| ValidationError::DuplicateNodeId { node_id }),
+        "duplicate_edge_id" => diag
+            .edge_id
+            .clone()
+            .map(|edge_id| ValidationError::DuplicateEdgeId { edge_id }),
+        "invalid_end_connection" => diag
+            .edge_id
+            .clone()
+            .zip(diag.node_id.clone())
+            .map(|(edge_id, node_id)| ValidationError::InvalidEndConnection { edge_id, node_id }),
+        "unguarded_cycle" => diag
+            .node_id
+            .clone()
+            .map(|node_id| ValidationError::UnguardedCycle {
+                nodes: vec![node_id],
+            }),
+        "raw_command_node" => diag
+            .node_id
+            .clone()
+            .map(|node_id| ValidationError::RawCommandNode { node_id }),
+        _ => None,
+    }
+}
+
+fn diagnostic_to_field_error(diag: ValidationDiagnostic) -> FieldValidationError {
+    let field = diag
+        .node_id
+        .as_ref()
+        .map(|id| format!("nodes.{id}"))
+        .or_else(|| diag.edge_id.as_ref().map(|id| format!("edges.{id}")))
+        .or_else(|| diag.turn_id.as_ref().map(|id| format!("turns.{id}")))
+        .or_else(|| diag.loop_id.as_ref().map(|id| format!("loops.{id}")))
+        .unwrap_or_else(|| "graph".to_owned());
+    FieldValidationError {
+        field,
+        code: diag.code,
+        message: diag.message,
+    }
 }
 
 async fn validate_run_workspace(
@@ -1062,7 +1167,7 @@ impl RunManager {
                 bound
             }
             RunLaunch::Graph {
-                flow,
+                mut flow,
                 workspace_root: _,
             } => {
                 validate_authored_flow(&flow).map_err(DaemonError::Validation)?;
@@ -1072,6 +1177,57 @@ impl RunManager {
                         .iter()
                         .find(|b| b.flow_template_id.as_str() == flow.id.as_str())
                 });
+                if let Some(b) = binding {
+                    for node in &mut flow.nodes {
+                        if let NodeKind::Agent { agent_id, .. } = &mut node.kind
+                            && let Some(assigned_id) = b.slot_assignments.get(node.id.as_str())
+                        {
+                            *agent_id = Some(assigned_id.clone());
+                        }
+                    }
+                }
+                let harnesses: BTreeMap<HarnessId, HarnessDescriptor> = self
+                    .harness_registry
+                    .descriptors()
+                    .into_iter()
+                    .map(|desc| (desc.harness_id.clone(), desc))
+                    .collect();
+                let installed_harnesses: BTreeSet<HarnessId> = detections
+                    .iter()
+                    .filter(|det| det.installed)
+                    .map(|det| det.harness_id.clone())
+                    .collect();
+                let disabled_nodes =
+                    read_disabled_nodes_for_flow(&workspace.settings_file, &flow.id).await;
+                let diag = validate_flow_diagnostics(
+                    &flow,
+                    &ValidationContext {
+                        agents: &agents_btree,
+                        harnesses: &harnesses,
+                        installed_harnesses: &installed_harnesses,
+                        disabled_nodes: &disabled_nodes,
+                    },
+                );
+                let has_ui_meta = flow.ui_meta.is_some();
+                let raw_blocking: Vec<ValidationDiagnostic> = diag
+                    .errors
+                    .into_iter()
+                    .filter(|err| has_ui_meta || !is_legacy_unauthored_only_code(&err.code))
+                    .collect();
+                if !raw_blocking.is_empty() {
+                    let validation_errors: Vec<ValidationError> = raw_blocking
+                        .iter()
+                        .filter_map(|d| diagnostic_to_validation_error(d, &flow))
+                        .collect();
+                    let fields: Vec<FieldValidationError> = raw_blocking
+                        .into_iter()
+                        .map(diagnostic_to_field_error)
+                        .collect();
+                    return Err(StartRunError::Diagnostics {
+                        validation_errors,
+                        fields,
+                    });
+                }
                 bind_flow_graph(
                     flow,
                     &workspace.workspace_root,
