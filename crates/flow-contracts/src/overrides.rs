@@ -7,6 +7,8 @@
 //!
 //! This module holds types only. No logic, no I/O.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
@@ -148,4 +150,8 @@ pub struct ProjectSettingsFile {
     /// `AgentOverride::env_names`), added to each agent's own list. Names only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env_names: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub enabled_plugins: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub plugin_settings: BTreeMap<String, serde_json::Value>,
 }

@@ -15,7 +15,7 @@ use std::path::{Component, Path, PathBuf};
 use serde::Serialize;
 use specta::Type;
 
-use crate::{AgentId, CardId, NodeId, RunId, SessionId};
+use crate::{AgentId, CardId, LibrarySourceId, NodeId, RunId, SessionId};
 
 /// Name of the folder Prometheon owns inside a workspace.
 pub const WORKSPACE_DIR_NAME: &str = ".prometheon";
@@ -214,6 +214,16 @@ impl WorkspacePaths {
                 .join(segment(card_id.as_str())?),
         )
     }
+
+    #[must_use]
+    pub fn library_source_dir(&self, source_id: &LibrarySourceId) -> Option<PathBuf> {
+        Some(self.root.join("library").join(segment(source_id.as_str())?))
+    }
+
+    #[must_use]
+    pub fn plugin_data_dir(&self, plugin_id: &str) -> Option<PathBuf> {
+        Some(self.root.join("plugins").join(segment(plugin_id)?))
+    }
 }
 
 #[cfg(test)]
@@ -233,8 +243,22 @@ mod tests {
                 "/work/shop/.prometheon/agents/agt_1.avatar.png"
             ))
         );
+        assert_eq!(
+            paths.library_source_dir(&LibrarySourceId::new("lsrc_1")),
+            Some(PathBuf::from("/work/shop/.prometheon/library/lsrc_1"))
+        );
+        assert_eq!(
+            paths.plugin_data_dir("graph-rag"),
+            Some(PathBuf::from("/work/shop/.prometheon/plugins/graph-rag"))
+        );
         for bad in ["", "..", "../x", "a/b", "/abs", "."] {
             assert_eq!(paths.run_dir(&RunId::new(bad)), None, "{bad:?}");
+            assert_eq!(
+                paths.library_source_dir(&LibrarySourceId::new(bad)),
+                None,
+                "{bad:?}"
+            );
+            assert_eq!(paths.plugin_data_dir(bad), None, "{bad:?}");
             assert_eq!(
                 paths.agent_avatar_file(&AgentId::new(bad), "png"),
                 None,

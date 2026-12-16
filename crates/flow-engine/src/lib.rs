@@ -13,6 +13,7 @@ pub mod agent_profile_rules;
 pub mod coordinator;
 pub mod executors;
 pub mod flow_engine_class;
+pub mod library_scan;
 pub mod loop_eval;
 pub mod project_rules;
 pub mod validator;
@@ -31,6 +32,7 @@ pub use executors::{
     format_unregistered_executor_errors, validate_registered_executors,
 };
 pub use flow_engine_class::{TurnRoundFlowEngine, default_flow_engine};
+pub use library_scan::*;
 pub use loop_eval::evaluate_loop_break;
 pub use project_rules::{
     CORE_INSTRUCTION_WARN_CHARS, DEFAULT_INSTRUCTION_HEADINGS, FlowBindingEvaluation,
