@@ -371,4 +371,198 @@ describe('Harness screens, shell, default display, and Antigravity usage', () =>
     fireEvent.click(projectPill);
     expect(useNavigationStore.getState().activeHarnessId).toBeNull();
   });
+
+  it('renders bespoke command displays and capability tables for all 5 registered harness screens at 1440x900', async () => {
+    expect(window.innerWidth).toBe(1440);
+    expect(window.innerHeight).toBe(900);
+    const registry = createDefaultPluginRegistry();
+
+    const cases: readonly {
+      readonly harnessId: string;
+      readonly harnessClass: string;
+      readonly displayName: string;
+      readonly binaryName: string;
+      readonly command: string;
+      readonly preview: string;
+      readonly expectedTestId: string;
+      readonly report: HarnessCommandReport;
+    }[] = [
+      {
+        harnessId: 'ClaudeCode',
+        harnessClass: 'ClaudeCodeHarness',
+        displayName: 'Claude Code',
+        binaryName: 'claude',
+        command: '/doctor',
+        preview: 'claude doctor',
+        expectedTestId: 'claudecode-doctor-display',
+        report: {
+          harness_id: 'ClaudeCode', command: '/doctor', invoked: 'claude doctor', exit_code: 0, timed_out: false, executed_at_utc_ms: 1_797_300_000_000,
+          sections: [{ kind: 'facts', title: 'Diagnostics', items: [{ label: 'Auth session', value: 'Active', tone: 'good' }] }],
+          raw: 'Auth session: Active\n',
+        },
+      },
+      {
+        harnessId: 'Codex',
+        harnessClass: 'CodexHarness',
+        displayName: 'Codex',
+        binaryName: 'codex',
+        command: '/diff',
+        preview: 'codex diff',
+        expectedTestId: 'codex-diff-display',
+        report: {
+          harness_id: 'Codex', command: '/diff', invoked: 'codex diff', exit_code: 0, timed_out: false, executed_at_utc_ms: 1_797_300_000_000,
+          sections: [{ kind: 'diff', title: 'Worktree patch', patch: '--- a/src/app.ts\n+++ b/src/app.ts\n+const ok = true;\n-const ok = false;\n' }],
+          raw: 'diff --git a/src/app.ts b/src/app.ts\n',
+        },
+      },
+      {
+        harnessId: 'OpenCode',
+        harnessClass: 'OpenCodeHarness',
+        displayName: 'OpenCode',
+        binaryName: 'opencode',
+        command: '/models',
+        preview: 'opencode models',
+        expectedTestId: 'opencode-models-display',
+        report: {
+          harness_id: 'OpenCode', command: '/models', invoked: 'opencode models', exit_code: 0, timed_out: false, executed_at_utc_ms: 1_797_300_000_000,
+          sections: [{ kind: 'table', title: 'Models', columns: ['ID', 'Context'], rows: [['opencode-default', '128k']] }],
+          raw: 'opencode-default 128k\n',
+        },
+      },
+      {
+        harnessId: 'Antigravity',
+        harnessClass: 'AntigravityHarness',
+        displayName: 'Antigravity',
+        binaryName: 'agy',
+        command: '/nano-banana',
+        preview: 'agy nano-banana',
+        expectedTestId: 'antigravity-nano-banana-display',
+        report: {
+          harness_id: 'Antigravity', command: '/nano-banana', invoked: 'agy nano-banana', exit_code: 0, timed_out: false, executed_at_utc_ms: 1_797_300_000_000,
+          sections: [{ kind: 'text', title: 'Asset Result', body: 'Generated hero-banner.png' }],
+          raw: 'Generated hero-banner.png\n',
+        },
+      },
+      {
+        harnessId: 'Hermes',
+        harnessClass: 'HermesHarness',
+        displayName: 'Hermes',
+        binaryName: 'hermes',
+        command: '/status',
+        preview: 'hermes status',
+        expectedTestId: 'hermes-status-display',
+        report: {
+          harness_id: 'Hermes', command: '/status', invoked: 'hermes status', exit_code: 0, timed_out: false, executed_at_utc_ms: 1_797_300_000_000,
+          sections: [{ kind: 'facts', title: 'Runtime', items: [{ label: 'Binary', value: 'Ready', tone: 'good' }] }],
+          raw: 'Binary: Ready\n',
+        },
+      },
+    ];
+
+    for (const c of cases) {
+      const overview: HarnessOverview = {
+        descriptor: {
+          harness_id: c.harnessId,
+          harness_class: c.harnessClass,
+          display_name: c.displayName,
+          binary_name: c.binaryName,
+          checked_versions: c.harnessId === 'Hermes' ? null : '1.0.0',
+          default_model: 'default-model',
+          capabilities: { ...BASE_CAPS, asset_generation: c.harnessId === 'Antigravity' },
+          commands: [
+            {
+              command: c.command,
+              label: c.command,
+              description: `Run ${c.command}`,
+              cli_args_preview: c.preview,
+              args: [c.command.slice(1)],
+              output_parser: null,
+            },
+          ],
+          models: [{ id: 'default-model', label: 'Default Model', efforts: [] }],
+        },
+        detection: {
+          harness_id: c.harnessId,
+          installed: true,
+          version: c.harnessId === 'Hermes' ? '0.9.0' : '1.0.0',
+          resolved_path: `/usr/local/bin/${c.binaryName}`,
+          login: 'signed_in',
+        },
+      };
+      const runCommand = vi.fn<(cmd: string) => Promise<HarnessCommandReport>>().mockResolvedValue(c.report);
+      const { unmount } = render(
+        <HarnessScreenShell
+          overview={overview}
+          plugin={registry.getHarnessScreen(c.harnessClass)}
+          runCommand={runCommand}
+        />,
+      );
+
+      expect(screen.getByTestId('harness-capabilities-table').tagName).toBe('TABLE');
+      expect(screen.queryByTestId('harness-checked-version-mismatch')).toBeNull();
+
+      await waitFor(() => {
+        expect(screen.getByTestId(`harness-command-run-${c.command}`)).toBeTruthy();
+      });
+      fireEvent.click(screen.getByTestId(`harness-command-run-${c.command}`));
+      await waitFor(() => {
+        expect(screen.getByTestId(c.expectedTestId)).toBeTruthy();
+      });
+      if (c.harnessId === 'Codex') {
+        expect(screen.getByTestId('codex-diff-display-diff-stats').textContent).toContain('+1');
+        expect(screen.getByTestId('codex-diff-display-diff-stats').textContent).toContain('-1');
+      }
+      fireEvent.click(screen.getByTestId(`harness-command-raw-toggle-${c.command}`));
+      expect(screen.getByTestId(`harness-command-raw-${c.command}`).textContent).toBe(c.report.raw);
+      unmount();
+    }
+  });
+
+  it('shows a non-blocking checked-version mismatch notice on version mismatch or daemon notice without disabling Run', async () => {
+    const mismatchOverview: HarnessOverview = {
+      ...makeAntigravityOverview(true),
+      detection: {
+        ...makeAntigravityOverview(true).detection,
+        version: '1.6.0',
+      },
+    };
+    const runCommand = vi.fn<(cmd: string) => Promise<HarnessCommandReport>>().mockResolvedValue(AGY_USAGE_REPORT);
+    const { rerender } = render(
+      <HarnessScreenShell
+        overview={mismatchOverview}
+        plugin={antigravityHarnessScreenPlugin}
+        runCommand={runCommand}
+      />,
+    );
+
+    const notice = screen.getByTestId('harness-checked-version-mismatch');
+    expect(notice.textContent).toContain('1.6.0');
+    expect(notice.textContent).toContain('1.5.31');
+
+    const runBtn = screen.getByTestId('harness-command-run-/usage');
+    expect(runBtn.hasAttribute('disabled')).toBe(false);
+    fireEvent.click(runBtn);
+    await waitFor(() => {
+      expect(screen.getByTestId('antigravity-usage-display')).toBeTruthy();
+    });
+
+    const daemonNoticeOverview: HarnessOverview = {
+      ...makeDefaultOverview(),
+      detection: Object.assign({}, makeDefaultOverview().detection, {
+        checked_version_notice: 'Daemon checked-version notice: CLI 2.1.332 requires review',
+      }),
+    };
+    rerender(
+      <HarnessScreenShell
+        overview={daemonNoticeOverview}
+        plugin={defaultHarnessScreenPlugin}
+        runCommand={runCommand}
+      />,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('harness-checked-version-mismatch').textContent).toContain(
+        'Daemon checked-version notice: CLI 2.1.332 requires review',
+      );
+    });
+  });
 });
