@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent, FormEvent, ReactElement } from 'react';
+import { getOutputContractKind, type LogLineEntry, type PluginRegistry, type RunId, type RunStatus, type StartTrialRunRequest, type TrialRunView } from '@prometheon/contracts';
 import type {
   AgentCategory,
   AgentConfigFileDocument,
@@ -26,15 +27,18 @@ import {
   useNavigationStore,
   versionedAgentAvatarUrl,
 } from '@prometheon/domain';
+import { createSpec003ApiClient, createTrialsApiClient, useProjectStore, type Spec003ApiClient, type TrialsApiClient } from '@prometheon/domain';
 import type {
   HarnessConfigApiClient,
   WorkerApiClient,
 } from '@prometheon/domain';
+import { TrialRunPanel } from '@prometheon/inspectors';
 import { resolveApiBaseUrl } from '../origin';
 import { getOfflineBundledAgents } from '../offlineDefinitions';
 import {
   AgentCard,
   InsideAgentEditor,
+  TestAgentDialog,
   createDefaultAgentUiMetadata,
   getAgentCategoryMeta,
 } from '@prometheon/nodes';
@@ -95,7 +99,13 @@ export interface AgentsTabProps {
   readonly onOpenHarness?: ((harnessId: HarnessId) => void) | undefined;
   readonly harnessClient?: HarnessConfigApiClient | undefined;
   readonly workerClient?: WorkerApiClient | undefined;
+  readonly projectRootPath?: string | null | undefined;
+  readonly trialsClient?: TrialsApiClient | undefined;
+  readonly spec003Client?: Spec003ApiClient | undefined;
+  readonly registry?: PluginRegistry | undefined;
 }
+
+interface ActiveTrialState { readonly runId: RunId; readonly agent: AgentProfile; readonly initialStatus: RunStatus; readonly view: TrialRunView | null; readonly logs: readonly LogLineEntry[]; readonly errorMessage: string | null }
 
 type EditorState =
   | { readonly mode: 'create'; readonly draftAgent?: AgentProfile | undefined }
@@ -458,13 +468,16 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     onLoadStarterAgents,
     onOpenHarness,
     harnessClient,
-    workerClient,
+    workerClient, projectRootPath, trialsClient, spec003Client, registry,
   } = props;
 
-  const resolvedWorkerClient = useMemo<WorkerApiClient>(
-    () => workerClient ?? createWorkerApiClient(resolveApiBaseUrl()),
-    [workerClient],
-  );
+  const apiBaseUrl = resolveApiBaseUrl();
+  const resolvedWorkerClient = useMemo<WorkerApiClient>(() => workerClient ?? createWorkerApiClient(apiBaseUrl), [apiBaseUrl, workerClient]);
+  const resolvedTrialsClient = useMemo<TrialsApiClient>(() => trialsClient ?? createTrialsApiClient(apiBaseUrl), [apiBaseUrl, trialsClient]);
+  const resolvedSpec003Client = useMemo<Spec003ApiClient>(() => spec003Client ?? createSpec003ApiClient(apiBaseUrl), [apiBaseUrl, spec003Client]);
+  const storeProjects = useProjectStore((s) => s.projects);
+  const defaultWorkspaceRoot = projectRootPath ?? (projectId !== null ? storeProjects.find((p) => p.id === projectId)?.root_path : undefined) ?? null;
+  const workspaceOptions = useMemo(() => storeProjects.map((p) => ({ path: p.root_path, label: `${p.name} (${p.root_path})` })), [storeProjects]);
   const resolveAvatarUrl = (id: AgentId, updatedAtUtcMs: number): string =>
     versionedAgentAvatarUrl(resolvedWorkerClient, id, updatedAtUtcMs);
 
@@ -507,6 +520,71 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     readonly client: HarnessConfigApiClient;
     readonly harnesses: readonly HarnessOverview[];
   } | null>(null);
+  const [testingAgent, setTestingAgent] = useState<AgentProfile | null>(null);
+  const [testingSubmitting, setTestingSubmitting] = useState<boolean>(false);
+  const [testingError, setTestingError] = useState<string | null>(null);
+  const [testingFieldErrors, setTestingFieldErrors] = useState<Record<string, string>>({});
+  const [activeTrial, setActiveTrial] = useState<ActiveTrialState | null>(null);
+  const activeTrialRunId = activeTrial?.runId ?? null;
+
+  useEffect(() => {
+    if (activeTrialRunId === null) return undefined;
+    let cancelled = false;
+    let reqSeq = 0;
+    let loadedHash: string | null = null;
+    const refreshTrialView = (): void => {
+      const seq = ++reqSeq;
+      void resolvedTrialsClient.getTrialRun(activeTrialRunId).then((view) => {
+        if (cancelled || seq !== reqSeq) return;
+        setActiveTrial((prev) => (prev?.runId === activeTrialRunId ? { ...prev, view, errorMessage: null } : prev));
+        const node = view.run.nodes.find((n) => n.node_id === 'trial_agent') ?? view.run.nodes.find((n) => n.node_id !== 'start' && n.node_id !== 'end');
+        const hash = node?.log_asset?.hash ?? null;
+        if (hash !== null && hash !== loadedHash && resolvedTrialsClient.fetchAssetText !== undefined) {
+          loadedHash = hash;
+          void resolvedTrialsClient.fetchAssetText(hash).then((raw) => {
+            if (cancelled || raw.length === 0) return;
+            const ts = view.run.summary.finished_at_ms ?? view.run.summary.started_at_ms;
+            const lines: LogLineEntry[] = raw.split('\n').filter((l, i, a) => i < a.length - 1 || l.length > 0).map((text) => ({ stream: 'Stdout', text, timestampUnixMs: ts }));
+            setActiveTrial((prev) => (prev !== null && prev.runId === activeTrialRunId && prev.logs.length === 0 ? { ...prev, logs: lines } : prev));
+          }).catch((): void => undefined);
+        }
+      }).catch((err: unknown): void => {
+        if (cancelled || seq !== reqSeq) return;
+        const { errorMessage: msg } = extractSubmissionError(err);
+        setActiveTrial((prev) => (prev?.runId === activeTrialRunId ? { ...prev, errorMessage: msg } : prev));
+      });
+    };
+    refreshTrialView();
+    const unsub = resolvedTrialsClient.subscribeTrialEvents?.(activeTrialRunId, {
+      onEvent: (ev): void => {
+        if (cancelled) return;
+        if ('NodeLogChunk' in ev && ev.NodeLogChunk !== undefined) {
+          const c = ev.NodeLogChunk;
+          setActiveTrial((prev) => (prev?.runId === activeTrialRunId ? { ...prev, logs: [...prev.logs, { stream: c.stream, text: c.text, timestampUnixMs: c.timestamp_unix_ms }] } : prev));
+          return;
+        }
+        refreshTrialView();
+      },
+    });
+    return (): void => { cancelled = true; unsub?.(); };
+  }, [activeTrialRunId, resolvedTrialsClient]);
+
+  function handleOpenTestAgent(agent: AgentProfile): void {
+    setTestingError(null); setTestingFieldErrors({}); setTestingAgent(agent);
+  }
+  async function handleStartTrial(req: StartTrialRunRequest): Promise<void> {
+    if (testingAgent === null || testingSubmitting) return;
+    const agent = testingAgent;
+    setTestingSubmitting(true); setTestingError(null); setTestingFieldErrors({});
+    try {
+      const started = await resolvedTrialsClient.startAgentTrial(agent.id, req);
+      setTestingAgent(null);
+      setActiveTrial({ runId: started.run_id, agent, initialStatus: started.status, view: null, logs: [], errorMessage: null });
+    } catch (err: unknown) {
+      const extracted = extractSubmissionError(err);
+      setTestingError(extracted.errorMessage); setTestingFieldErrors(extracted.fieldErrors);
+    } finally { setTestingSubmitting(false); }
+  }
 
   if (lastAgentsProp !== agents) {
     setLastAgentsProp(agents);
@@ -1252,16 +1330,37 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
       harnessClient !== undefined &&
       loadedHarnesses === null);
 
+  const trialDrawerElement: ReactElement | null = activeTrial !== null ? (
+    <div className="h-full shrink-0 max-xl:absolute max-xl:inset-y-0 max-xl:right-0 max-xl:z-30">
+      <TrialRunPanel
+        runId={activeTrial.runId} initialStatus={activeTrial.initialStatus} agentName={activeTrial.agent.name}
+        outputKind={getOutputContractKind(activeTrial.agent.output_contract)} trial={activeTrial.view} logs={activeTrial.logs}
+        errorMessage={activeTrial.errorMessage} apiBaseUrl={apiBaseUrl} registry={registry} onClose={(): void => { setActiveTrial(null); }}
+      />
+    </div>
+  ) : null;
+
+  const testAgentDialogElement: ReactElement = (
+    <TestAgentDialog
+      open={testingAgent !== null} agent={testingAgent} defaultWorkspaceRoot={defaultWorkspaceRoot} workspaceOptions={workspaceOptions}
+      submitting={testingSubmitting} errorMessage={testingError} fieldErrors={testingFieldErrors} onSubmit={handleStartTrial}
+      onClose={(): void => { if (!testingSubmitting) setTestingAgent(null); }}
+      onBrowseDirectory={(path, includeHidden) => resolvedSpec003Client.browseDirectory(path, includeHidden)}
+      onCheckDirectory={(path) => resolvedSpec003Client.checkDirectory(path)}
+      onCreateDirectory={(parentPath, name) => resolvedSpec003Client.createDirectory({ parent_path: parentPath, name })}
+    />
+  );
+
   if (editorState !== null) {
     return (
       <section
         data-testid="agents-tab"
         data-scope={isProjectContext ? 'project' : 'global'}
-        className="flex min-h-0 flex-1 flex-col overflow-hidden text-foreground"
+        className="relative flex min-h-0 flex-1 overflow-hidden text-foreground"
       >
         <div
           data-testid="agent-profile-drawer"
-          className="prometheon-sidebar-scroll min-h-0 flex-1 overflow-y-auto"
+          className="prometheon-sidebar-scroll min-h-0 min-w-0 flex-1 overflow-y-auto"
         >
           <div className="mx-auto flex w-full max-w-3xl flex-wrap items-center justify-between gap-3 px-6 pt-6">
             <nav
@@ -1328,6 +1427,9 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
             onPreviewHarnessInvocation={handlePreviewHarnessInvocation}
             onSubmit={handleFormSubmit}
             onCancel={handleCloseEditor}
+            onTestAgent={
+              editorState.mode === 'edit' ? handleOpenTestAgent : undefined
+            }
             onDelete={
               editorState.mode === 'edit'
                 ? (selected): void => {
@@ -1341,6 +1443,8 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
             }
           />
         </div>
+        {trialDrawerElement}
+        {testAgentDialogElement}
       </section>
     );
   }
@@ -1474,7 +1578,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     <section
       data-testid="agents-tab"
       data-scope={isProjectContext ? 'project' : 'global'}
-      className="flex min-h-0 flex-1 overflow-hidden text-foreground"
+      className="relative flex min-h-0 flex-1 overflow-hidden text-foreground"
     >
       <div className="prometheon-sidebar-scroll min-w-0 flex-1 overflow-y-auto">
         <PageContainer width="wide" className="gap-6">
@@ -1733,6 +1837,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                               }
                               onSelect={handleOpenEditEditor}
                               onEdit={handleOpenEditEditor}
+                              onTest={handleOpenTestAgent}
                               onDuplicate={(selected): void => {
                                 void runDuplicateAgent(selected);
                               }}
@@ -1780,6 +1885,9 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
           ) : null}
         </PageContainer>
       </div>
+
+      {trialDrawerElement}
+      {testAgentDialogElement}
 
       {/* Import Declarative Agent JSON Modal */}
       {isImportModalOpen ? (
