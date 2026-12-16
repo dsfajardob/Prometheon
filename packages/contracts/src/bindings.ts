@@ -97,8 +97,10 @@ export type AgentNotRunnableReason = ({ HarnessNotInstalled: {
  *  the project-wide `ProjectSettingsFile::env_names`, which is added to every agent's list.
  */
 export type AgentOverride = {
+	provider?: HarnessId | null,
 	model?: string | null,
 	effort?: EffortId | null,
+	temperature?: number | null,
 	system_prompt?: string | null,
 	/**
 	 *  The agent's task prompt. On a flow node this is what the node asks of its agent in
@@ -106,6 +108,11 @@ export type AgentOverride = {
 	 */
 	main_prompt?: string | null,
 	tools?: ToolPermissions | null,
+	sub_agents?: boolean | null,
+	items_added?: LibraryItemId[] | null,
+	items_removed?: LibraryItemId[] | null,
+	knowledge_enabled?: boolean | null,
+	brain_write?: boolean | null,
 	budgets?: InvocationBudgets | null,
 	fallback_models?: string[] | null,
 	context_mode?: ContextMode | null,
@@ -115,6 +122,7 @@ export type AgentOverride = {
 	 *  user's own environment when the run starts and are never stored.
 	 */
 	env_names?: string[] | null,
+	enabled?: boolean | null,
 };
 
 export type AgentProfile = {
@@ -498,6 +506,18 @@ export type DiffSummary = {
 	deletions: number,
 };
 
+/**  Severity classification for disabling a flow node. */
+export type DisabledImpactSeverity = "no_effect" | "changes_flow" | "breaks_flow";
+
+/**  Graph validation and downstream-impact report for a disabled node. */
+export type DisabledNodeEffect = {
+	node_id: NodeId,
+	severity: DisabledImpactSeverity,
+	summary: string,
+	affected_downstream: NodeId[],
+	validation_errors: string[],
+};
+
 /**  A flow node a project has switched off. */
 export type DisabledNodeRef = {
 	flow_id: FlowId,
@@ -562,6 +582,13 @@ export type ExecutionContext = {
 	quota: QuotaStatus,
 };
 
+/**  Origin and harness-support status for a single resolved agent setting. */
+export type FieldProvenance = {
+	layer: OverrideLayer,
+	supported: boolean,
+	unsupported_reason?: string | null,
+};
+
 export type FieldValidationError = {
 	field: string,
 	code: string,
@@ -586,6 +613,8 @@ export type FlowAgentBindingDef = {
 	position: NodePosition,
 	/**  This node's changes to its agent (the flow-node layer of the scoped overrides). */
 	overrides?: AgentOverride | null,
+	override_patch?: AgentOverride | null,
+	enabled?: boolean | null,
 };
 
 export type FlowConfigFile = {
@@ -706,6 +735,8 @@ export type FlowNodeUiMeta = {
 	consult_agent_names?: string[] | null,
 	input_media_kind?: FlowInputMediaKind | null,
 	loop_member_ids?: NodeId[] | null,
+	override_patch?: AgentOverride | null,
+	enabled?: boolean | null,
 };
 
 export type FlowRoleSlot = {
@@ -1356,7 +1387,7 @@ export type OutputKind = "Any" | "Text" | "Code" | "Data" | "Verdict" | "Asset" 
  *  Where a setting can be changed, from the least to the most specific. A more specific layer
  *  wins.
  */
-export type OverrideLayer = "agent" | "flow_node" | "project" | "session";
+export type OverrideLayer = "agent" | "flow_node" | "project_all_agents" | "project" | "session";
 
 /**  Why a session is not advancing. */
 export type PauseReason = { reason: "user" } | 
@@ -1429,6 +1460,21 @@ export type Project = {
 export type ProjectAgentOverride = {
 	agent_id: AgentId,
 	changes: AgentOverride,
+};
+
+/**  Persisted workspace-scoped agent override row (`__all__` or per-agent). */
+export type ProjectAgentOverrideRow = {
+	scope_key: string,
+	agent_id?: AgentId | null,
+	override_patch: AgentOverride,
+	revision: number,
+	updated_at_utc_ms: number,
+};
+
+/**  Workspace-scoped project overrides payload returned by the daemon API. */
+export type ProjectAgentOverridesResponse = {
+	all_agents?: ProjectAgentOverrideRow | null,
+	agent_overrides: ProjectAgentOverrideRow[],
 };
 
 export type ProjectFlowBinding = {
@@ -1583,6 +1629,30 @@ export type ResolvedAgent = {
 	context_mode: ContextMode,
 	env_names: string[],
 	origins: SettingOrigins,
+};
+
+/**  Effective agent settings across Agent, FlowNode, ProjectAllAgents, Project, and Session layers. */
+export type ResolvedAgentSettings = {
+	agent_id: AgentId,
+	provider: HarnessId,
+	model?: string | null,
+	effort?: EffortId | null,
+	temperature?: number | null,
+	system_prompt: string,
+	main_prompt: string,
+	tools: ToolPermissions,
+	sub_agents: boolean,
+	library_item_ids: LibraryItemId[],
+	knowledge_enabled: boolean,
+	brain_write: boolean,
+	budgets: InvocationBudgets,
+	fallback_models: string[],
+	context_mode: ContextMode,
+	env_names: string[],
+	enabled: boolean,
+	runnable: boolean,
+	not_runnable_reason?: string | null,
+	provenance: { [key in string]: FieldProvenance },
 };
 
 export type RunDetailsResponse = {

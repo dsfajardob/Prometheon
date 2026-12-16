@@ -14,7 +14,7 @@ use specta::Type;
 
 use crate::{
     AgentId, CommitAuthorMode, DeliveryPolicy, EffortId, FlowId, HarnessId, InvocationBudgets,
-    NodeId, OutputContract, ToolPermissions,
+    LibraryItemId, NodeId, OutputContract, ToolPermissions,
 };
 
 /// Where a setting can be changed, from the least to the most specific. A more specific layer
@@ -26,6 +26,7 @@ use crate::{
 pub enum OverrideLayer {
     Agent,
     FlowNode,
+    ProjectAllAgents,
     Project,
     Session,
 }
@@ -42,12 +43,17 @@ pub enum ContextMode {
 /// One layer's changes to an agent. A field left out is inherited from the layer below; a
 /// field that is present replaces the value below it, lists included. The one exception is
 /// the project-wide `ProjectSettingsFile::env_names`, which is added to every agent's list.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
 pub struct AgentOverride {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<HarnessId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<EffortId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub temperature: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_prompt: Option<String>,
     /// The agent's task prompt. On a flow node this is what the node asks of its agent in
@@ -56,6 +62,16 @@ pub struct AgentOverride {
     pub main_prompt: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tools: Option<ToolPermissions>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub_agents: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub items_added: Option<Vec<LibraryItemId>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub items_removed: Option<Vec<LibraryItemId>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub knowledge_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brain_write: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budgets: Option<InvocationBudgets>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -67,6 +83,8 @@ pub struct AgentOverride {
     /// user's own environment when the run starts and are never stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env_names: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
 }
 
 /// The layer each setting of a resolved agent came from. One field per setting an
@@ -109,7 +127,7 @@ pub struct ResolvedAgent {
 }
 
 /// A project's change to one agent.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 pub struct ProjectAgentOverride {
     pub agent_id: AgentId,
     pub changes: AgentOverride,
@@ -126,7 +144,7 @@ pub struct DisabledNodeRef {
 /// changes about the agents and flows it uses, and its own defaults. Every field is optional
 /// and a missing file means no changes. The file does not name its project: the folder it is
 /// in does, so a copied project folder keeps working as a project of its own.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
 pub struct ProjectSettingsFile {
     /// Left out by hand-written files; read as the first version.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -154,4 +172,82 @@ pub struct ProjectSettingsFile {
     pub enabled_plugins: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub plugin_settings: BTreeMap<String, serde_json::Value>,
+}
+
+/// Origin and harness-support status for a single resolved agent setting.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct FieldProvenance {
+    pub layer: OverrideLayer,
+    pub supported: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsupported_reason: Option<String>,
+}
+
+/// Effective agent settings across Agent, FlowNode, ProjectAllAgents, Project, and Session layers.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct ResolvedAgentSettings {
+    pub agent_id: AgentId,
+    pub provider: HarnessId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<EffortId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub temperature: Option<f64>,
+    pub system_prompt: String,
+    pub main_prompt: String,
+    pub tools: ToolPermissions,
+    pub sub_agents: bool,
+    pub library_item_ids: Vec<LibraryItemId>,
+    pub knowledge_enabled: bool,
+    pub brain_write: bool,
+    pub budgets: InvocationBudgets,
+    pub fallback_models: Vec<String>,
+    pub context_mode: ContextMode,
+    pub env_names: Vec<String>,
+    pub enabled: bool,
+    pub runnable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_runnable_reason: Option<String>,
+    pub provenance: BTreeMap<String, FieldProvenance>,
+}
+
+/// Severity classification for disabling a flow node.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum DisabledImpactSeverity {
+    NoEffect,
+    ChangesFlow,
+    BreaksFlow,
+}
+
+/// Graph validation and downstream-impact report for a disabled node.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct DisabledNodeEffect {
+    pub node_id: NodeId,
+    pub severity: DisabledImpactSeverity,
+    pub summary: String,
+    pub affected_downstream: Vec<NodeId>,
+    pub validation_errors: Vec<String>,
+}
+
+/// Persisted workspace-scoped agent override row (`__all__` or per-agent).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct ProjectAgentOverrideRow {
+    pub scope_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<AgentId>,
+    pub override_patch: AgentOverride,
+    pub revision: u32,
+    #[specta(type = specta_typescript::Number)]
+    pub updated_at_utc_ms: i64,
+}
+
+/// Workspace-scoped project overrides payload returned by the daemon API.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+pub struct ProjectAgentOverridesResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub all_agents: Option<ProjectAgentOverrideRow>,
+    pub agent_overrides: Vec<ProjectAgentOverrideRow>,
 }

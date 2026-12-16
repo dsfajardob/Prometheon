@@ -31,10 +31,12 @@ const BUSY_TIMEOUT_SECS: u64 = 5;
 const MIGRATION_0002_PROJECTS_AGENTS: &str = include_str!("../migrations/0002_projects_agents.sql");
 const MIGRATION_0003_SESSIONS_TURNS: &str = include_str!("../migrations/0003_sessions_turns.sql");
 const MIGRATION_0004_WORKSPACE_STORE: &str = include_str!("../migrations/0004_workspace_store.sql");
+const MIGRATION_0008_SCOPED_OVERRIDES: &str =
+    include_str!("../migrations/0008_scoped_overrides.sql");
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 2;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 3;
 
 /// Returns the current wall-clock timestamp in Unix epoch milliseconds.
 #[must_use]
@@ -865,6 +867,10 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     .execute(pool)
     .await?;
 
+    sqlx::raw_sql(MIGRATION_0008_SCOPED_OVERRIDES)
+        .execute(pool)
+        .await?;
+
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {WORKSPACE_SCHEMA_VERSION}"
     )))
@@ -1377,6 +1383,50 @@ mod tests {
             )
             .await?;
         assert_eq!(events.len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn workspace_migration_creates_project_agent_overrides_and_bumps_version()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let ws_tmp = TempDir::new()?;
+        let store_path = WorkspacePaths::of(ws_tmp.path()).store_db;
+        let ws_db = WorkspaceDb::connect(&store_path).await?;
+
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(ws_db.pool())
+            .await?;
+        assert_eq!(version, WORKSPACE_SCHEMA_VERSION);
+        assert_eq!(version, 3);
+
+        let table_present: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'project_agent_overrides'",
+        )
+        .fetch_one(ws_db.pool())
+        .await?;
+        assert_eq!(table_present, 1);
+
+        let index_present: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_project_agent_overrides_agent_id'",
+        )
+        .fetch_one(ws_db.pool())
+        .await?;
+        assert_eq!(index_present, 1);
+
+        // Re-running migrations on an already-migrated DB must stay idempotent.
+        run_workspace_migrations(ws_db.pool()).await?;
+
+        sqlx::query(
+            "INSERT INTO project_agent_overrides (scope_key, agent_id, override_json, revision, updated_at_utc_ms)
+             VALUES ('__all__', NULL, '{}', 1, 1000)",
+        )
+        .execute(ws_db.pool())
+        .await?;
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM project_agent_overrides")
+            .fetch_one(ws_db.pool())
+            .await?;
+        assert_eq!(count, 1);
+
         Ok(())
     }
 }
