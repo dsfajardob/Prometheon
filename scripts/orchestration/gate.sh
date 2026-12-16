@@ -326,6 +326,7 @@ if [ "$mode" = "rust" ]; then
   if command -v sccache >/dev/null 2>&1 && [ -z "${RUSTC_WRAPPER:-}" ]; then
     export RUSTC_WRAPPER="sccache"
   fi
+  cargo fmt --all -- --check > "$tmp.fmt" 2>&1 && echo "== rustfmt ok" || { fail=1; echo "== rustfmt FAILED: run cargo fmt --all and commit (the size budget is measured on formatted code)"; grep -E "^Diff in" "$tmp.fmt" | sed -E "s/ at line [0-9]+:?$//; s/:[0-9]+:?$//" | sort -u | head -12; }
   node scripts/verify-types.mjs > "$tmp.types" 2>&1 && echo "== specta types ok" || { fail=1; echo "== specta types FAILED"; tail -20 "$tmp.types"; }
   cargo clippy --workspace --all-targets -- -D warnings > "$tmp.clippy" 2>&1 && echo "== clippy ok" || { fail=1; echo "== clippy FAILED"; tail -40 "$tmp.clippy"; }
   cargo test --workspace > "$tmp.ct" 2>&1 && echo "== cargo test ok" || { fail=1; echo "== cargo test FAILED"; grep -E "FAILED|failed|panicked|error" "$tmp.ct" | tail -40; }
@@ -335,6 +336,8 @@ elif [ "$mode" = "fast" ] && [ "$run_rust" -eq 1 ]; then
   if command -v sccache >/dev/null 2>&1 && [ -z "${RUSTC_WRAPPER:-}" ]; then
     export RUSTC_WRAPPER="sccache"
   fi
+
+  cargo fmt --all -- --check > "$tmp.fmt" 2>&1 && echo "== rustfmt ok" || { fail=1; echo "== rustfmt FAILED: run cargo fmt --all and commit (the size budget is measured on formatted code)"; grep -E "^Diff in" "$tmp.fmt" | sed -E "s/ at line [0-9]+:?$//; s/:[0-9]+:?$//" | sort -u | head -12; }
 
   if [ "$contracts_touched" -eq 1 ]; then
     node scripts/verify-types.mjs > "$tmp.types" 2>&1 && echo "== specta types ok" || { fail=1; echo "== specta types FAILED"; tail -20 "$tmp.types"; }
