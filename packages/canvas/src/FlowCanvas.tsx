@@ -27,22 +27,7 @@ import type {
   OutputKind,
   PluginRegistry,
 } from '@prometheon/contracts';
-import {
-  LOOP_PACKAGE_MIN_HEIGHT,
-  LOOP_PACKAGE_MIN_WIDTH,
-  deriveEndTerminationTurnId,
-  detectLoopExecutionGroups,
-  formatFlowStepOutputBadge,
-  getLoopParentMap,
-  getNodeCardDimensions,
-  isFlowNodeDisabled,
-  resolveFlowStepOutputSpec,
-  selectNodeRuntime,
-  turnRoundFlowEngine,
-  useAgentRosterStore,
-  useFlowGraphStore,
-  useRunTelemetryStore,
-} from '@prometheon/domain';
+import { LOOP_PACKAGE_MIN_HEIGHT, LOOP_PACKAGE_MIN_WIDTH, deriveEndTerminationTurnId, detectLoopExecutionGroups, formatFlowStepOutputBadge, getLoopParentMap, getNodeCardDimensions, isFlowNodeDisabled, isLoopMemberEligible, projectPipelineLayout, resolveFlowStepOutputSpec, selectNodeRuntime, turnRoundFlowEngine, useAgentRosterStore, useFlowGraphStore, useRunTelemetryStore } from '@prometheon/domain';
 import type {
   ConnectEdgeResult,
   FlowStepOutputSpec,
@@ -50,7 +35,8 @@ import type {
   NodePositionUpdate,
   TurnContainerLayout,
 } from '@prometheon/domain';
-import { LoopPackageContainer, TurnGroupContainer } from '@prometheon/nodes';
+import { LoopPackageContainer, TurnGroupContainer, resolveZoomDetailTier } from '@prometheon/nodes';
+import type { ZoomDetailTier } from '@prometheon/nodes';
 import {
   AlertDialog,
   AlertDialogContent,
@@ -93,6 +79,7 @@ import type {
   OnConnectEnd,
   OnConnectStart,
   OnEdgesChange,
+  OnNodeDrag,
   OnNodesChange,
   ReactFlowInstance,
   Viewport,
@@ -124,6 +111,7 @@ import {
   Undo2,
   X,
 } from 'lucide-react';
+import { FLOW_EDGE_RENDERERS, buildFlowEdgeRenderData } from './flows/FlowEdgeRenderers';
 import { FLOW_PALETTE_MIME_TYPE } from './flows/FlowGraphPaletteSidebar';
 import type { FlowPaletteNodeKind } from './flows/FlowGraphPaletteSidebar';
 import {
@@ -181,6 +169,11 @@ export interface NodeConsultCandidateOption {
 
 export type PrometheonStandardNodeData = {
   readonly flowNode: FlowNode;
+  readonly instanceId?: string | undefined;
+  readonly logicalNodeId?: NodeId | undefined;
+  readonly instanceTurnId?: string | null | undefined;
+  readonly alsoInStepTitles?: readonly string[] | undefined;
+  readonly zoomTier?: ZoomDetailTier | undefined;
   readonly registry: PluginRegistry;
   readonly rosterAgents?: readonly AgentProfile[] | undefined;
   readonly heatMode?: FlowCanvasHeatMode | undefined;
@@ -197,6 +190,7 @@ export type PrometheonStandardNodeData = {
     | undefined;
   readonly showAllDataWires?: boolean | undefined;
   readonly hideTalkLines?: boolean | undefined;
+  readonly isTurnFaded?: boolean | undefined;
   readonly openPopoverKind?: CardPopoverKind | null | undefined;
   readonly onCardPopoverOpenChange?:
     | ((nodeId: NodeId, kind: CardPopoverKind, open: boolean) => void)
@@ -218,12 +212,15 @@ export type PrometheonStandardNodeData = {
 export type PrometheonLoopPackageNodeData = {
   readonly flowNode: FlowNode;
   readonly packagedStepCount: number;
+  readonly isTurnFaded?: boolean | undefined;
   readonly onAddStepInsideLoop: (loopNodeId: NodeId) => void;
 };
 
 export type PrometheonTurnGroupNodeData = {
   readonly layout: TurnContainerLayout;
   readonly active: boolean;
+  readonly isTurnFaded?: boolean | undefined;
+  readonly isDropTarget?: boolean | undefined;
   readonly stepOutputSpec?: FlowStepOutputSpec | undefined;
   readonly conversationBadgeLabel?: string | undefined;
   readonly isOutputPopoverOpen?: boolean | undefined;
@@ -243,10 +240,12 @@ export type PrometheonInputsGroupNodeData = {
   readonly width: number;
   readonly height: number;
   readonly inputCount: number;
+  readonly isTurnFaded?: boolean | undefined;
 };
 
 export type PrometheonVisualLoopRouterNodeData = {
   readonly loopNodeId: NodeId;
+  readonly isTurnFaded?: boolean | undefined;
 };
 
 export type PrometheonNodeData =
@@ -291,6 +290,7 @@ export type PrometheonFlowNode =
 export interface FlowCanvasProps {
   readonly registry: PluginRegistry;
   readonly edgeMode: EdgeKind;
+  readonly mode?: 'edit' | 'live' | undefined;
   readonly edgeInteraction?: EdgeInteraction | undefined;
   readonly activeTurnFilter?: string | null | undefined;
   readonly selectedStepId?: string | null | undefined;
@@ -309,6 +309,10 @@ export interface FlowCanvasProps {
     | undefined;
   /** When provided, the HUD View menu offers a "Hide talk lines" toggle. */
   readonly onToggleHideTalkLines?: (() => void) | undefined;
+  readonly fitViewSignal?: number | undefined;
+  readonly onSelectedNodeIdsChange?:
+    | ((nodeIds: readonly NodeId[]) => void)
+    | undefined;
 }
 
 export interface ToReactFlowEdgeOptions {
@@ -1198,7 +1202,11 @@ const PrometheonCanvasNode: ComponentType<
   props: NodeProps<PrometheonStandardFlowNode>,
 ): ReactElement {
   const { data, selected } = props;
-  const runtime = useRunTelemetryStore(selectNodeRuntime(data.flowNode.id));
+  const resolvedInstanceId = data.instanceId ?? data.flowNode.id;
+  const alsoInTitles = data.alsoInStepTitles ?? [];
+  const runtime = useRunTelemetryStore(
+    selectNodeRuntime(data.logicalNodeId ?? data.flowNode.id),
+  );
   const plugin = data.registry.getNodePlugin(data.flowNode.kind);
   const CardComponent = plugin.CardComponent;
   const heatMode = data.heatMode ?? 'none';
@@ -1305,8 +1313,18 @@ const PrometheonCanvasNode: ComponentType<
       }
       data-same-agent-highlight={isSameAgentHighlighted ? 'true' : 'false'}
       data-disabled={isDisabled ? 'true' : undefined}
+      data-turn-faded={data.isTurnFaded === true ? 'true' : undefined}
+      data-instance-id={resolvedInstanceId}
+      data-zoom-tier={data.zoomTier ?? 'near'}
       className={wrapperClass}
     >
+      {alsoInTitles.length > 0 ? (
+        <div className="pointer-events-none absolute -top-2.5 left-2 z-20 max-w-[172px]">
+          <Badge tone="warning" testId={`node-also-in-badge-${resolvedInstanceId}`} title={`Also active in ${alsoInTitles.join(', ')}`} className="max-w-full truncate px-1.5 py-0 text-[10px]">
+            {`also in ${alsoInTitles.join(', ')}`}
+          </Badge>
+        </div>
+      ) : null}
       {isDisabled ? (
         <div className="pointer-events-none absolute -top-2 right-2 z-20">
           <Badge
@@ -1352,15 +1370,20 @@ const PrometheonLoopPackageNode: ComponentType<
   const runtime = useRunTelemetryStore(selectNodeRuntime(data.flowNode.id));
 
   return (
-    <LoopPackageContainer
-      node={data.flowNode}
-      selected={selected}
-      runtime={runtime}
-      packagedStepCount={data.packagedStepCount}
-      minWidth={LOOP_PACKAGE_MIN_WIDTH}
-      minHeight={LOOP_PACKAGE_MIN_HEIGHT}
-      onAddStepInsideLoop={data.onAddStepInsideLoop}
-    />
+    <div
+      data-turn-faded={data.isTurnFaded === true ? 'true' : undefined}
+      className="h-full w-full"
+    >
+      <LoopPackageContainer
+        node={data.flowNode}
+        selected={selected}
+        runtime={runtime}
+        packagedStepCount={data.packagedStepCount}
+        minWidth={LOOP_PACKAGE_MIN_WIDTH}
+        minHeight={LOOP_PACKAGE_MIN_HEIGHT}
+        onAddStepInsideLoop={data.onAddStepInsideLoop}
+      />
+    </div>
   );
 });
 
@@ -1590,6 +1613,7 @@ const PrometheonTurnGroupNode: ComponentType<
   const {
     layout,
     active,
+    isDropTarget = false,
     stepOutputSpec,
     conversationBadgeLabel,
     isOutputPopoverOpen = false,
@@ -1619,6 +1643,7 @@ const PrometheonTurnGroupNode: ComponentType<
 
   return (
     <div
+      data-turn-faded={data.isTurnFaded === true ? 'true' : undefined}
       className="relative"
       style={{
         width: `${String(layout.width)}px`,
@@ -1642,6 +1667,7 @@ const PrometheonTurnGroupNode: ComponentType<
         consultAgentNames={[]}
         active={active}
         highlighted={isPointedAtInTimeline}
+        isDropTarget={isDropTarget}
         onSelectTurn={onSelectTurn}
         onAddAgentToTurn={onAddAgentToTurn}
         addAgentDisabled={addAgentDisabled}
@@ -1676,6 +1702,7 @@ const PrometheonInputsGroupNode: ComponentType<
   return (
     <div
       data-testid="flow-entry-inputs-container"
+      data-turn-faded={data.isTurnFaded === true ? 'true' : undefined}
       style={{
         width: `${String(width)}px`,
         height: `${String(height)}px`,
@@ -1722,6 +1749,7 @@ const PrometheonVisualLoopRouterNode: ComponentType<
   return (
     <div
       data-testid={`visual-loop-router-${data.loopNodeId}`}
+      data-turn-faded={data.isTurnFaded === true ? 'true' : undefined}
       className="relative flex h-[34px] w-[104px] cursor-pointer items-center justify-center rounded-lg border border-border-strong bg-card px-2.5 py-1 text-[11px] font-medium whitespace-nowrap text-card-foreground shadow-xs transition-colors hover:border-primary/60 hover:bg-accent"
     >
       <Handle
@@ -1789,6 +1817,7 @@ const PrometheonLoopBackEdge: ComponentType<EdgeProps> = memo(
 
 const EDGE_TYPES: EdgeTypes = {
   'prometheon-loop-back': PrometheonLoopBackEdge,
+  ...FLOW_EDGE_RENDERERS,
 };
 
 const NODE_TYPES: NodeTypes = {
@@ -1918,6 +1947,12 @@ export function toReactFlowEdge(
         };
       }
       {
+        const hasCondition =
+          (edge.when !== undefined &&
+            edge.when !== null &&
+            edge.when.trim().length > 0) ||
+          edge.is_default === true ||
+          edge.fan_out === true;
         const stroke = isSelected
           ? 'var(--edge-active)'
           : isInternalLoopEdge
@@ -1925,7 +1960,7 @@ export function toReactFlowEdge(
             : 'var(--edge-default)';
         return {
           id: edge.id,
-          type: 'smoothstep',
+          type: hasCondition ? 'prometheon-conditional' : 'smoothstep',
           source: edge.source_node,
           sourceHandle: edge.source_port,
           target: edge.target_node,
@@ -1948,7 +1983,9 @@ export function toReactFlowEdge(
             width: 15,
             height: 15,
           },
-          data: { edgeKind: 'Forward' },
+          data: hasCondition
+            ? buildFlowEdgeRenderData(edge)
+            : { edgeKind: 'Forward' },
         };
       }
     case 'LoopBack': {
@@ -2235,6 +2272,14 @@ export interface FlowCanvasTopologyInput {
   readonly hideTalkLines: boolean;
   readonly showAllDataWires?: boolean | undefined;
   readonly heatMode: FlowCanvasHeatMode;
+  readonly isReadOnly?: boolean | undefined;
+  readonly zoomTier?: ZoomDetailTier | undefined;
+  readonly dropTargetTurnId?: string | null | undefined;
+  readonly hoveredLogicalNodeId?: NodeId | null | undefined;
+  readonly hoveredAgentId?: AgentId | null | undefined;
+  readonly liveInstancePositions?:
+    | ReadonlyMap<string, NodePosition>
+    | undefined;
   readonly registry: PluginRegistry;
   readonly onAddStepInsideLoop?: ((loopNodeId: NodeId) => void) | undefined;
   readonly onSelectTurn?: ((turnId: string) => void) | undefined;
@@ -3812,6 +3857,12 @@ export function buildFlowCanvasTopology(
     hideTalkLines,
     showAllDataWires = false,
     heatMode,
+    isReadOnly = false,
+    zoomTier = 'near',
+    dropTargetTurnId = null,
+    hoveredLogicalNodeId = null,
+    hoveredAgentId = null,
+    liveInstancePositions,
     registry,
     onAddStepInsideLoop,
     onSelectTurn,
@@ -3923,6 +3974,7 @@ export function buildFlowCanvasTopology(
   const hasTurnFilter =
     activeTurnFilter !== undefined && activeTurnFilter !== null;
   const hasRoundFilter = activeRound !== null;
+  const hasActiveTurnFocus = hasTurnFilter || hasRoundFilter;
   const matchesFocusTurn = (turnId: string | null | undefined): boolean => {
     if (hasTurnFilter) {
       return turnId === activeTurnFilter;
@@ -3954,10 +4006,14 @@ export function buildFlowCanvasTopology(
             selectable: false,
             draggable: false,
             focusable: false,
+            className: hasActiveTurnFocus
+              ? 'opacity-25 transition-opacity'
+              : 'transition-opacity',
             data: {
               width: entryInputsFrame.width,
               height: entryInputsFrame.height,
               inputCount: entryInputsFrame.nodeIds.length,
+              isTurnFaded: hasActiveTurnFocus,
             },
           },
         ]
@@ -3977,18 +4033,20 @@ export function buildFlowCanvasTopology(
         position: livePosition ?? { x: layout.x, y: layout.y },
         zIndex: isOutputPopoverOpen ? 1000 : -1,
         selectable: false,
-        draggable: true,
+        draggable: !isReadOnly,
         dragHandle: '.turn-group-drag-handle',
         focusable: false,
         className: matchesTurn
           ? 'transition-opacity'
-          : 'opacity-35 transition-opacity',
+          : 'opacity-25 transition-opacity',
         data: {
           layout,
           active:
             activeTurnFilter === layout.turn.id ||
             selectedStepId === layout.turn.id ||
             roundTurnSet.has(layout.turn.id),
+          isTurnFaded: !matchesTurn,
+          isDropTarget: dropTargetTurnId === layout.turn.id,
           stepOutputSpec: stepOutputByTurnId.get(layout.turn.id),
           conversationBadgeLabel: conversationBadgeByTurnId.get(layout.turn.id),
           isOutputPopoverOpen,
@@ -4002,6 +4060,11 @@ export function buildFlowCanvasTopology(
       };
     },
   );
+
+  const pipelineProjection = projectPipelineLayout(graph);
+  const turnTitleById = new Map<string, string>((graph.ui_meta?.turns ?? []).map((t) => [t.id, t.title]));
+  const turnContainerById = new Map<string, TurnContainerLayout>(turnContainers.map((c) => [c.turn.id, c]));
+  const secondaryCursorByTurnId = new Map<string, number>();
 
   const loopPackageNodes: PrometheonLoopPackageFlowNode[] = [];
   const topLevelNodes: PrometheonStandardFlowNode[] = [];
@@ -4034,19 +4097,19 @@ export function buildFlowCanvasTopology(
         },
         className: matchesTurn
           ? 'transition-opacity'
-          : 'opacity-35 transition-opacity',
+          : 'opacity-25 transition-opacity',
         zIndex: elevatedLoopId === flowNode.id ? 999 : 0,
         selected: isNodeSelected(flowNode),
         data: {
           flowNode,
           packagedStepCount: loopGroup.memberNodeIds.length,
+          isTurnFaded: !matchesTurn,
           onAddStepInsideLoop: onAddStepInsideLoop ?? noopAddStep,
         },
       });
       continue;
     }
 
-    const matchesTurn = matchesFocusTurn(effectiveTurnByNodeId.get(flowNode.id));
     const flowNodeAgentInfo = describeNodeAgent(flowNode, availableAgents);
     const nodeAgentId = flowNodeAgentInfo.agentId ?? '';
     const nodeAgentNameLower = (
@@ -4055,6 +4118,10 @@ export function buildFlowCanvasTopology(
         : flowNodeAgentInfo.title
     ).toLowerCase();
     const isSameAgentHighlighted =
+      (hoveredLogicalNodeId !== null && hoveredLogicalNodeId === flowNode.id) ||
+      (hoveredAgentId !== null &&
+        hoveredAgentId.length > 0 &&
+        nodeAgentId === hoveredAgentId) ||
       (highlightedAgentId !== null &&
         highlightedAgentId.length > 0 &&
         nodeAgentId === highlightedAgentId) ||
@@ -4082,78 +4149,45 @@ export function buildFlowCanvasTopology(
     const nodeDataFeedCandidates =
       wirelessData.dataFeedCandidatesByInputId.get(flowNode.id);
 
-    const parentGroup = loopParentMap.get(flowNode.id);
-    if (parentGroup !== undefined) {
-      packagedChildNodes.push({
-        id: flowNode.id,
-        type: 'prometheon-node',
-        parentId: parentGroup.loopNodeId,
-        position: {
-          x: flowNode.position.x - parentGroup.bounds.x,
-          y: flowNode.position.y - parentGroup.bounds.y,
-        },
-        className: matchesTurn
-          ? 'transition-opacity'
-          : 'opacity-35 transition-opacity',
-        zIndex: isPopoverOpen ? 1000 : 10,
-        selectable: !isBoundaryAnchor,
-        selected: isNodeSelected(flowNode),
-        data: {
-          flowNode,
-          registry,
-          rosterAgents: availableAgents,
-          heatMode,
-          isSameAgentHighlighted,
-          consultPartners: nodeConsultPartners,
-          consultCandidates: nodeConsultCandidates,
-          wirelessDataInputs: nodeWirelessInputs,
-          dataInputCandidates: nodeDataInputCandidates,
-          dataFeeds: nodeDataFeeds,
-          dataFeedCandidates: nodeDataFeedCandidates,
-          showAllDataWires,
-          hideTalkLines,
-          openPopoverKind: activePopoverKind,
-          onCardPopoverOpenChange,
-          onFocusDataNode,
-          onFocusConsultPartner,
-        },
-      });
-      continue;
+    const projectedInstances = pipelineProjection.instancesByLogicalNodeId.get(flowNode.id) ?? [];
+    const instanceEntries = projectedInstances.length >= 2 ? projectedInstances : [{ instanceId: flowNode.id, logicalNodeId: flowNode.id, turnId: effectiveTurnByNodeId.get(flowNode.id) ?? null, isPrimary: true, siblingTurnIds: [] as readonly string[], taskOverride: null as string | null, relativePosition: { x: 28, y: 54 } }];
+    for (const inst of instanceEntries) {
+      const instanceTurnId = inst.turnId;
+      const matchesTurn = matchesFocusTurn(instanceTurnId);
+      const alsoInStepTitles = inst.siblingTurnIds.map((tid) => turnTitleById.get(tid) ?? tid);
+      const nodeData: PrometheonStandardNodeData = {
+        flowNode: buildInstanceDisplayNode(flowNode, instanceTurnId, inst.isPrimary, inst.taskOverride),
+        instanceId: inst.instanceId, logicalNodeId: flowNode.id, instanceTurnId, alsoInStepTitles, zoomTier,
+        registry, rosterAgents: availableAgents, heatMode, isSameAgentHighlighted,
+        consultPartners: nodeConsultPartners, consultCandidates: nodeConsultCandidates,
+        wirelessDataInputs: nodeWirelessInputs, dataInputCandidates: nodeDataInputCandidates,
+        dataFeeds: nodeDataFeeds, dataFeedCandidates: nodeDataFeedCandidates,
+        showAllDataWires, hideTalkLines, isTurnFaded: !matchesTurn, openPopoverKind: activePopoverKind,
+        onCardPopoverOpenChange, onFocusDataNode, onFocusConsultPartner,
+      };
+      const isSelectedInst = isNodeSelected(flowNode) || selectedNodeIds?.has(inst.instanceId) === true;
+      const parentGroup = inst.isPrimary ? loopParentMap.get(flowNode.id) : undefined;
+      if (parentGroup !== undefined) {
+        packagedChildNodes.push({
+          id: inst.instanceId, type: 'prometheon-node', parentId: parentGroup.loopNodeId,
+          position: { x: flowNode.position.x - parentGroup.bounds.x, y: flowNode.position.y - parentGroup.bounds.y },
+          className: matchesTurn ? 'transition-opacity' : 'opacity-25 transition-opacity',
+          zIndex: isPopoverOpen ? 1000 : 10, selectable: !isBoundaryAnchor, selected: isSelectedInst, data: nodeData,
+        });
+        continue;
+      }
+      const livePos = liveInstancePositions?.get(inst.instanceId);
+      const targetBox = instanceTurnId !== null ? turnContainerById.get(instanceTurnId) : undefined;
+      let topPos: NodePosition = { x: flowNode.position.x, y: flowNode.position.y };
+      if (livePos !== undefined) topPos = livePos;
+      else if (!inst.isPrimary && targetBox !== undefined) {
+        const idx = secondaryCursorByTurnId.get(instanceTurnId ?? '') ?? 0;
+        secondaryCursorByTurnId.set(instanceTurnId ?? '', idx + 1);
+        const hasTaskPos = flowNode.ui_meta?.turn_tasks?.some((t) => t.turn_id === instanceTurnId && t.position != null) === true;
+        topPos = hasTaskPos ? { x: targetBox.x + inst.relativePosition.x, y: targetBox.y + inst.relativePosition.y } : { x: (targetBox.memberNodeIds.length > 0 ? targetBox.x + targetBox.width - 28 : targetBox.x + 28) + idx * 244, y: targetBox.y + 54 };
+      }
+      topLevelNodes.push({ id: inst.instanceId, type: 'prometheon-node', position: topPos, className: matchesTurn ? 'transition-opacity' : 'opacity-25 transition-opacity', zIndex: isPopoverOpen ? 1000 : 5, selectable: !isBoundaryAnchor, selected: isSelectedInst, data: nodeData });
     }
-
-    topLevelNodes.push({
-      id: flowNode.id,
-      type: 'prometheon-node',
-      position: {
-        x: flowNode.position.x,
-        y: flowNode.position.y,
-      },
-      className: matchesTurn
-        ? 'transition-opacity'
-        : 'opacity-35 transition-opacity',
-      zIndex: isPopoverOpen ? 1000 : 5,
-      selectable: !isBoundaryAnchor,
-      selected: isNodeSelected(flowNode),
-      data: {
-        flowNode,
-        registry,
-        rosterAgents: availableAgents,
-        heatMode,
-        isSameAgentHighlighted,
-        consultPartners: nodeConsultPartners,
-        consultCandidates: nodeConsultCandidates,
-        wirelessDataInputs: nodeWirelessInputs,
-        dataInputCandidates: nodeDataInputCandidates,
-        dataFeeds: nodeDataFeeds,
-        dataFeedCandidates: nodeDataFeedCandidates,
-        showAllDataWires,
-        hideTalkLines,
-        openPopoverKind: activePopoverKind,
-        onCardPopoverOpenChange,
-        onFocusDataNode,
-        onFocusConsultPartner,
-      },
-    });
   }
 
   for (const group of loopGroups) {
@@ -4189,10 +4223,11 @@ export function buildFlowCanvasTopology(
       zIndex: 10,
       className: matchesLoopTurn
         ? 'transition-opacity'
-        : 'opacity-35 transition-opacity',
+        : 'opacity-25 transition-opacity',
       style: VISUAL_ROUTER_WRAPPER_STYLE,
       data: {
         loopNodeId: group.loopNodeId,
+        isTurnFaded: !matchesLoopTurn,
       },
     });
   }
@@ -4404,6 +4439,45 @@ export function buildFlowCanvasTopology(
     }
   }
 
+  const resolvedEdges: Edge[] = hasActiveTurnFocus
+    ? rfEdges.map((edge) => {
+        const resolveEndpointTurnId = (rfNodeId: string): string | null => {
+          if (rfNodeId.startsWith(TURN_BG_PREFIX)) {
+            return rfNodeId.slice(TURN_BG_PREFIX.length);
+          }
+          if (rfNodeId === VISUAL_INPUTS_GROUP_ID) {
+            return null;
+          }
+          if (rfNodeId.startsWith(VISUAL_LOOP_ROUTER_PREFIX)) {
+            return (
+              effectiveTurnByNodeId.get(
+                rfNodeId.slice(VISUAL_LOOP_ROUTER_PREFIX.length),
+              ) ?? null
+            );
+          }
+          const parsed = parseProjectedInstanceIdentity(rfNodeId);
+          return parsed.turnId ?? effectiveTurnByNodeId.get(parsed.logicalNodeId) ?? null;
+        };
+        const srcMatches = matchesFocusTurn(resolveEndpointTurnId(edge.source));
+        const tgtMatches = matchesFocusTurn(resolveEndpointTurnId(edge.target));
+        if (srcMatches && tgtMatches) {
+          return edge;
+        }
+        return {
+          ...edge,
+          className: cn(edge.className, 'opacity-25 transition-opacity'),
+          style: {
+            ...(edge.style ?? {}),
+            opacity: 0.25,
+          },
+          data: {
+            ...(edge.data ?? {}),
+            turnFaded: true,
+          },
+        };
+      })
+    : rfEdges;
+
   return {
     rfNodes: [
       ...inputsGroupNodes,
@@ -4412,15 +4486,45 @@ export function buildFlowCanvasTopology(
       ...topLevelNodes,
       ...packagedChildNodes,
     ],
-    rfEdges,
+    rfEdges: resolvedEdges,
     appearancesByAgentId: consultData.appearancesByAgentId,
   };
+}
+
+function parseProjectedInstanceIdentity(rfNodeId: string): { readonly logicalNodeId: NodeId; readonly turnId: string | null } {
+  const idx = rfNodeId.indexOf('::turn::');
+  return idx > 0 ? { logicalNodeId: rfNodeId.slice(0, idx), turnId: rfNodeId.slice(idx + 8) } : { logicalNodeId: rfNodeId, turnId: null };
+}
+
+function getActiveTurnIdsForNode(node: FlowNode, validTurnIds: ReadonlySet<string>): string[] {
+  const seen = new Set<string>();
+  const primary = node.ui_meta?.turn_id?.trim() ?? '';
+  if (primary.length > 0 && validTurnIds.has(primary)) seen.add(primary);
+  for (const task of node.ui_meta?.turn_tasks ?? []) {
+    const tId = task.turn_id.trim();
+    if (tId.length > 0 && validTurnIds.has(tId)) seen.add(tId);
+  }
+  return [...seen];
+}
+
+function findContainingLoopGroup(groups: readonly LoopExecutionGroup[], point: NodePosition, excludeId: NodeId): LoopExecutionGroup | null {
+  return groups.find((g) => g.loopNodeId !== excludeId && point.x >= g.bounds.x && point.x <= g.bounds.x + g.bounds.width && point.y >= g.bounds.y && point.y <= g.bounds.y + g.bounds.height) ?? null;
+}
+
+function buildInstanceDisplayNode(flowNode: FlowNode, turnId: string | null, isPrimary: boolean, taskOverride: string | null): FlowNode {
+  if (isPrimary) return flowNode;
+  const ui_meta = { ...(flowNode.ui_meta ?? {}), turn_id: turnId };
+  if (taskOverride !== null && 'Agent' in flowNode.kind) {
+    return { ...flowNode, kind: { Agent: { ...flowNode.kind.Agent, overrides: { ...(flowNode.kind.Agent.overrides ?? {}), main_prompt: taskOverride } } }, ui_meta };
+  }
+  return { ...flowNode, ui_meta };
 }
 
 function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
   const {
     registry,
     edgeMode,
+    mode = 'edit',
     edgeInteraction,
     activeTurnFilter,
     selectedStepId,
@@ -4435,7 +4539,10 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     onChangeEdgeMode,
     onChangeEdgeInteraction,
     onToggleHideTalkLines,
+    fitViewSignal,
+    onSelectedNodeIdsChange,
   } = props;
+  const isLiveMode = mode === 'live';
 
   const { resolvedTheme } = useTheme();
   const [isViewMenuOpen, setIsViewMenuOpen] = useState<boolean>(false);
@@ -4503,6 +4610,11 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
   const [pendingMultiDeleteIds, setPendingMultiDeleteIds] = useState<
     readonly NodeId[]
   >([]);
+  const [pendingLastInstanceDelete, setPendingLastInstanceDelete] = useState<{ readonly nodeId: NodeId; readonly label: string; readonly isMultiTurn: boolean } | null>(null);
+  const [hoveredNodeTarget, setHoveredNodeTarget] = useState<{ readonly flowId: FlowNode['id']; readonly logicalNodeId: NodeId; readonly agentId: AgentId | null } | null>(null);
+  const [dropTargetTurnState, setDropTargetTurnState] = useState<{ readonly flowId: FlowNode['id']; readonly turnId: string } | null>(null);
+  const [liveInstanceDrag, setLiveInstanceDrag] = useState<{ readonly flowId: FlowNode['id']; readonly positions: ReadonlyMap<string, NodePosition> }>(() => ({ flowId: '', positions: new Map() }));
+  const [selectedInstanceTarget, setSelectedInstanceTarget] = useState<{ readonly flowId: FlowNode['id']; readonly instanceId: string; readonly logicalNodeId: NodeId; readonly turnId: string | null } | null>(null);
   const [heatMode, setHeatMode] = useState<FlowCanvasHeatMode>('none');
   const [focusedConsultTarget, setFocusedConsultTarget] = useState<{
     readonly flowId: FlowNode['id'];
@@ -4583,9 +4695,29 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       liveTurnDrag.flowId === flowId ? liveTurnDrag.positions : new Map(),
     [liveTurnDrag, flowId],
   );
+  const liveInstancePositions = useMemo<ReadonlyMap<string, NodePosition>>(
+    () => (liveInstanceDrag.flowId === flowId ? liveInstanceDrag.positions : new Map()),
+    [liveInstanceDrag, flowId],
+  );
+  const activeDropTargetTurnId = dropTargetTurnState?.flowId === flowId ? dropTargetTurnState.turnId : null;
+  const activeHoveredLogicalNodeId = hoveredNodeTarget?.flowId === flowId ? hoveredNodeTarget.logicalNodeId : null;
+  const activeHoveredAgentId = hoveredNodeTarget?.flowId === flowId ? hoveredNodeTarget.agentId : null;
+  const activeSelectedInstanceTarget = selectedInstanceTarget?.flowId === flowId ? selectedInstanceTarget : null;
+  const zoomTier = resolveZoomDetailTier(zoomPercent / 100);
+
+  const [internalFocusedTurn, setInternalFocusedTurn] = useState<{
+    readonly flowId: string;
+    readonly turnId: string | null;
+  }>({ flowId: '', turnId: null });
+  const effectiveTurnFilter =
+    activeTurnFilter !== undefined
+      ? activeTurnFilter
+      : internalFocusedTurn.flowId === flowId
+        ? internalFocusedTurn.turnId
+        : null;
 
   const canvasContainerRef = useRef<HTMLDivElement | null>(null);
-  const prevTurnFilterRef = useRef<string | null | undefined>(activeTurnFilter);
+  const prevTurnFilterRef = useRef<string | null | undefined>(effectiveTurnFilter);
   const prevRoundFilterRef = useRef<string | null | undefined>(
     activeRoundFilter,
   );
@@ -4612,27 +4744,24 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
   }, [clearConnectCompatibilityDom]);
 
   const deleteSingleWorkingNode = useCallback(
-    (nodeId: NodeId): void => {
-      const target = useFlowGraphStore
-        .getState()
-        .nodes.find((entry) => entry.id === nodeId);
-      if (
-        target === undefined ||
-        'Start' in target.kind ||
-        'End' in target.kind
-      ) {
+    (nodeId: NodeId, instanceTurnId?: string | null): void => {
+      const store = useFlowGraphStore.getState();
+      const target = store.nodes.find((e) => e.id === nodeId);
+      if (target === undefined || 'Start' in target.kind || 'End' in target.kind) return;
+      const validTurnIds = new Set<string>((store.flowUiMeta?.turns ?? []).map((t) => t.id));
+      const activeTurnIds = getActiveTurnIdsForNode(target, validTurnIds);
+      if (activeTurnIds.length >= 2 && instanceTurnId != null && activeTurnIds.includes(instanceTurnId)) {
+        store.moveNodeInstanceToTurn(target.id, null, instanceTurnId);
+        setSelectedInstanceTarget(null); clearMultiSelection();
+        toast.info('Removed instance from step', { action: { label: 'Undo', onClick: (): void => { useFlowGraphStore.getState().undoGraphMutation(); } } });
         return;
       }
-      removeNode(nodeId);
-      clearMultiSelection();
-      toast.info('Node deleted', {
-        action: {
-          label: 'Undo',
-          onClick: (): void => {
-            useFlowGraphStore.getState().undoGraphMutation();
-          },
-        },
-      });
+      if (('Agent' in target.kind || 'Harness' in target.kind) && (activeTurnIds.length >= 1 || (target.ui_meta?.turn_id?.trim() ?? '').length > 0)) {
+        setPendingLastInstanceDelete({ nodeId: target.id, label: target.label, isMultiTurn: (target.ui_meta?.turn_tasks?.length ?? 0) >= 1 });
+        return;
+      }
+      removeNode(nodeId); setSelectedInstanceTarget(null); clearMultiSelection();
+      toast.info('Node deleted', { action: { label: 'Undo', onClick: (): void => { useFlowGraphStore.getState().undoGraphMutation(); } } });
     },
     [removeNode, clearMultiSelection],
   );
@@ -4704,18 +4833,18 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     void rfInstance.fitView({ padding: 0.16, duration: 220 });
   }, [rfInstance, flowId]);
 
-  // Auto-frame viewport when activeTurnFilter changes
+  // Auto-frame viewport when effectiveTurnFilter changes
   useEffect(() => {
     const previous = prevTurnFilterRef.current;
-    prevTurnFilterRef.current = activeTurnFilter;
+    prevTurnFilterRef.current = effectiveTurnFilter;
 
     if (rfInstance === null || typeof rfInstance.fitView !== 'function') {
       return;
     }
 
-    if (activeTurnFilter !== undefined && activeTurnFilter !== null) {
+    if (effectiveTurnFilter !== undefined && effectiveTurnFilter !== null) {
       void rfInstance.fitView({
-        nodes: [{ id: `${TURN_BG_PREFIX}${activeTurnFilter}` }],
+        nodes: [{ id: `${TURN_BG_PREFIX}${effectiveTurnFilter}` }],
         padding: 0.25,
         duration: 240,
       });
@@ -4726,7 +4855,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     ) {
       void rfInstance.fitView({ padding: 0.16, duration: 220 });
     }
-  }, [rfInstance, activeTurnFilter, activeRound]);
+  }, [rfInstance, effectiveTurnFilter, activeRound]);
 
   // Auto-frame viewport when activeRoundFilter changes
   useEffect(() => {
@@ -4755,11 +4884,11 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     } else if (
       previous !== undefined &&
       previous !== null &&
-      (activeTurnFilter === undefined || activeTurnFilter === null)
+      (effectiveTurnFilter === undefined || effectiveTurnFilter === null)
     ) {
       void rfInstance.fitView({ padding: 0.16, duration: 220 });
     }
-  }, [rfInstance, activeRoundFilter, activeRound, activeTurnFilter]);
+  }, [rfInstance, activeRoundFilter, activeRound, effectiveTurnFilter]);
 
   const loopGroups = useMemo<readonly LoopExecutionGroup[]>(
     () => detectLoopExecutionGroups(nodes, edges),
@@ -4821,13 +4950,21 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       setQuickAddState(null);
       if (onSelectStep !== undefined) {
         onSelectStep(selectedStepId === turnId ? null : turnId);
-        return;
       }
       if (onChangeTurnFilter !== undefined) {
-        onChangeTurnFilter(activeTurnFilter === turnId ? null : turnId);
+        onChangeTurnFilter(effectiveTurnFilter === turnId ? null : turnId);
         return;
       }
-      if (rfInstance !== null && typeof rfInstance.fitView === 'function') {
+      setInternalFocusedTurn((prev) => ({
+        flowId,
+        turnId:
+          prev.flowId === flowId && prev.turnId === turnId ? null : turnId,
+      }));
+      if (
+        onSelectStep === undefined &&
+        rfInstance !== null &&
+        typeof rfInstance.fitView === 'function'
+      ) {
         void rfInstance.fitView({
           nodes: [{ id: `${TURN_BG_PREFIX}${turnId}` }],
           padding: 0.25,
@@ -4843,20 +4980,27 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       onSelectStep,
       selectedStepId,
       onChangeTurnFilter,
-      activeTurnFilter,
+      effectiveTurnFilter,
+      flowId,
       rfInstance,
     ],
   );
 
   const handleRenameTurn = useCallback(
     (turnId: string, nextTitle: string): void => {
+      if (isLiveMode) {
+        return;
+      }
       useFlowGraphStore.getState().renameFlowTurn(turnId, nextTitle);
     },
-    [],
+    [isLiveMode],
   );
 
   const handleAddAgentToTurn = useCallback(
     (turnId: string): void => {
+      if (isLiveMode) {
+        return;
+      }
       const storeState = useFlowGraphStore.getState();
       const agent = availableAgents[0];
       if (agent === undefined) {
@@ -4897,7 +5041,13 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       clearMultiSelection();
       setSelectedEdgeId(null);
     },
-    [availableAgents, turnContainers, clearMultiSelection, setSelectedEdgeId],
+    [
+      isLiveMode,
+      availableAgents,
+      turnContainers,
+      clearMultiSelection,
+      setSelectedEdgeId,
+    ],
   );
 
   const selectedFlowNode = useMemo<FlowNode | null>(
@@ -5097,22 +5247,32 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         selectedEdgeId,
         highlightedAgentId,
         highlightedConsultNameLower,
-        openCardPopover,
-        openStepOutputTurnId,
+        openCardPopover: isLiveMode ? null : openCardPopover,
+        openStepOutputTurnId: isLiveMode ? null : openStepOutputTurnId,
         activeEdgeInteraction: edgeInteraction,
-        activeTurnFilter,
+        activeTurnFilter: effectiveTurnFilter,
         selectedStepId,
         activeRound,
         roundTurnSet,
         hideTalkLines,
         heatMode,
+        isReadOnly: isLiveMode,
+        zoomTier,
+        dropTargetTurnId: activeDropTargetTurnId,
+        hoveredLogicalNodeId: activeHoveredLogicalNodeId,
+        hoveredAgentId: activeHoveredAgentId,
+        liveInstancePositions,
         registry,
-        onAddStepInsideLoop: handleAddStepInsideLoop,
+        onAddStepInsideLoop: isLiveMode ? undefined : handleAddStepInsideLoop,
         onSelectTurn: handleSelectTurn,
-        onAddAgentToTurn: handleAddAgentToTurn,
-        onRenameTurn: handleRenameTurn,
-        onStepOutputPopoverOpenChange: handleStepOutputPopoverOpenChange,
-        onCardPopoverOpenChange: handleCardPopoverOpenChange,
+        onAddAgentToTurn: isLiveMode ? undefined : handleAddAgentToTurn,
+        onRenameTurn: isLiveMode ? undefined : handleRenameTurn,
+        onStepOutputPopoverOpenChange: isLiveMode
+          ? undefined
+          : handleStepOutputPopoverOpenChange,
+        onCardPopoverOpenChange: isLiveMode
+          ? undefined
+          : handleCardPopoverOpenChange,
         onFocusDataNode: handleFocusDataNode,
         onFocusConsultPartner: handleFocusConsultPartner,
       }),
@@ -5135,12 +5295,18 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       openCardPopover,
       openStepOutputTurnId,
       edgeInteraction,
-      activeTurnFilter,
+      effectiveTurnFilter,
       selectedStepId,
       activeRound,
       roundTurnSet,
       hideTalkLines,
       heatMode,
+      isLiveMode,
+      zoomTier,
+      activeDropTargetTurnId,
+      activeHoveredLogicalNodeId,
+      activeHoveredAgentId,
+      liveInstancePositions,
       registry,
       handleAddStepInsideLoop,
       handleSelectTurn,
@@ -5152,6 +5318,13 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       handleFocusConsultPartner,
     ],
   );
+
+  useEffect(() => {
+    if (onSelectedNodeIdsChange === undefined) return;
+    const combined = new Set<NodeId>(multiSelectedNodeIds);
+    if (selectedNodeId !== null) combined.add(selectedNodeId);
+    onSelectedNodeIdsChange([...combined]);
+  }, [multiSelectedNodeIds, onSelectedNodeIdsChange, selectedNodeId]);
 
   // The canvas is fully controlled from the flow store, so React Flow's measured node
   // sizes are fed back here. Without them the nodes never carry `measured` and the
@@ -5230,9 +5403,10 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
           ) {
             continue;
           }
+          const parsedIdentity = parseProjectedInstanceIdentity(change.id);
           const targetNode = useFlowGraphStore
             .getState()
-            .nodes.find((entry) => entry.id === change.id);
+            .nodes.find((entry) => entry.id === parsedIdentity.logicalNodeId);
           if (
             targetNode === undefined ||
             'Start' in targetNode.kind ||
@@ -5243,11 +5417,15 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
           if (selectMutations === null) {
             selectMutations = [];
           }
-          selectMutations.push({ id: change.id, selected: change.selected });
+          selectMutations.push({
+            id: parsedIdentity.logicalNodeId,
+            selected: change.selected,
+          });
           continue;
         }
 
         if (
+          isLiveMode ||
           change.type !== 'position' ||
           change.position === undefined ||
           !change.id.startsWith(TURN_BG_PREFIX)
@@ -5314,6 +5492,9 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       }
 
       // Pass 1: move LoopController packages and all packaged members atomically
+      if (isLiveMode) {
+        return;
+      }
       for (const change of changes) {
         if (
           change.type !== 'position' ||
@@ -5347,56 +5528,41 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         }
       }
 
-      // Pass 2: handle packaged child drags, top-level drags, and node removals
+      const removedTargets: Array<{ readonly nodeId: NodeId; readonly turnId: string | null }> = [];
       for (const change of changes) {
         if (change.type === 'position' && change.position !== undefined) {
-          if (
-            change.id.startsWith(TURN_BG_PREFIX) ||
-            change.id.startsWith(VISUAL_PREFIX) ||
-            loopGroupByControllerId.has(change.id)
-          ) {
+          if (change.id.startsWith(TURN_BG_PREFIX) || change.id.startsWith(VISUAL_PREFIX) || loopGroupByControllerId.has(change.id)) continue;
+          const parsed = parseProjectedInstanceIdentity(change.id);
+          if (parsed.turnId !== null) {
+            const instPos = change.position;
+            setLiveInstanceDrag((prev) => {
+              const next = new Map(prev.flowId === flowId ? prev.positions : undefined);
+              if (change.dragging === false) next.delete(change.id);
+              else next.set(change.id, { x: instPos.x, y: instPos.y });
+              return { flowId, positions: next };
+            });
             continue;
           }
           const parentGroup = loopParentMap.get(change.id);
           if (parentGroup !== undefined) {
-            if (movedLoopIds.has(parentGroup.loopNodeId)) {
-              continue;
+            if (!movedLoopIds.has(parentGroup.loopNodeId)) {
+              batchUpdates.set(change.id, { x: parentGroup.bounds.x + change.position.x, y: parentGroup.bounds.y + change.position.y });
             }
-            batchUpdates.set(change.id, {
-              x: parentGroup.bounds.x + change.position.x,
-              y: parentGroup.bounds.y + change.position.y,
-            });
             continue;
           }
-          batchUpdates.set(change.id, {
-            x: change.position.x,
-            y: change.position.y,
-          });
-        } else if (
-          change.type === 'remove' &&
-          !change.id.startsWith(TURN_BG_PREFIX) &&
-          !change.id.startsWith(VISUAL_PREFIX)
-        ) {
-          const target = useFlowGraphStore
-            .getState()
-            .nodes.find((entry) => entry.id === change.id);
-          if (
-            target !== undefined &&
-            !('Start' in target.kind) &&
-            !('End' in target.kind)
-          ) {
-            removedWorkingIds.push(change.id);
+          batchUpdates.set(change.id, { x: change.position.x, y: change.position.y });
+        } else if (change.type === 'remove' && !change.id.startsWith(TURN_BG_PREFIX) && !change.id.startsWith(VISUAL_PREFIX)) {
+          const parsed = parseProjectedInstanceIdentity(change.id);
+          const target = useFlowGraphStore.getState().nodes.find((e) => e.id === parsed.logicalNodeId);
+          if (target !== undefined && !('Start' in target.kind) && !('End' in target.kind)) {
+            removedWorkingIds.push(parsed.logicalNodeId);
+            removedTargets.push({ nodeId: parsed.logicalNodeId, turnId: parsed.turnId ?? (target.ui_meta?.turn_id ?? null) });
           }
         }
       }
-
-      if (removedWorkingIds.length >= 2) {
-        setPendingMultiDeleteIds(removedWorkingIds);
-      } else if (removedWorkingIds.length === 1) {
-        const singleId = removedWorkingIds[0];
-        if (singleId !== undefined) {
-          deleteSingleWorkingNode(singleId);
-        }
+      if (removedWorkingIds.length >= 2) setPendingMultiDeleteIds([...new Set(removedWorkingIds)]);
+      else if (removedTargets.length === 1 && removedTargets[0] !== undefined) {
+        deleteSingleWorkingNode(removedTargets[0].nodeId, removedTargets[0].turnId);
       }
 
       if (batchUpdates.size === 1) {
@@ -5414,6 +5580,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     },
     [
       flowId,
+      isLiveMode,
       turnContainers,
       loopGroupByControllerId,
       loopParentMap,
@@ -5425,6 +5592,9 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
 
   const onEdgesChange = useCallback<OnEdgesChange>(
     (changes) => {
+      if (isLiveMode) {
+        return;
+      }
       for (const change of changes) {
         if (change.type === 'remove') {
           removeEdge(change.id);
@@ -5434,11 +5604,14 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         }
       }
     },
-    [removeEdge, selectedEdgeId, setSelectedEdgeId],
+    [isLiveMode, removeEdge, selectedEdgeId, setSelectedEdgeId],
   );
 
   const handleConnectStart = useCallback<OnConnectStart>(
     (_event, params) => {
+      if (isLiveMode) {
+        return;
+      }
       const originNodeId = params.nodeId;
       const originHandleType = params.handleType;
       const container = canvasContainerRef.current;
@@ -5517,7 +5690,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         );
       }
     },
-    [edgeMode],
+    [edgeMode, isLiveMode],
   );
 
   const handleConnectEnd = useCallback<OnConnectEnd>(() => {
@@ -5527,6 +5700,9 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
   const onConnect = useCallback(
     (connection: Connection): void => {
       clearConnectCompatibilityDom();
+      if (isLiveMode) {
+        return;
+      }
       const result = handleCanvasConnection(
         connection,
         edgeMode,
@@ -5553,7 +5729,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         }
       }
     },
-    [clearConnectCompatibilityDom, edgeMode, edgeInteraction],
+    [clearConnectCompatibilityDom, edgeMode, edgeInteraction, isLiveMode],
   );
 
   const onNodeClick = useCallback(
@@ -5589,7 +5765,14 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         setQuickAddState(null);
         const initialTurnContainer = turnContainers[0];
         if (initialTurnContainer !== undefined) {
-          onChangeTurnFilter?.(initialTurnContainer.turn.id);
+          if (onChangeTurnFilter !== undefined) {
+            onChangeTurnFilter(initialTurnContainer.turn.id);
+          } else {
+            setInternalFocusedTurn({
+              flowId,
+              turnId: initialTurnContainer.turn.id,
+            });
+          }
           if (rfInstance !== null && typeof rfInstance.fitView === 'function') {
             void rfInstance.fitView({
               nodes: [
@@ -5608,44 +5791,26 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         return;
       }
 
-      onSelectStep?.(null);
-      setFlowCheckNotice(null);
-      setFocusedConsultTarget(null);
-      setSelectedEdgeId(null);
-      setQuickAddState(null);
-      setOpenCardPopoverState((prev) =>
-        prev !== null && prev.nodeId !== node.id ? null : prev,
-      );
-
+      const logicalNodeId = node.type === 'prometheon-node' ? (node.data.logicalNodeId ?? node.data.flowNode.id) : node.id;
+      const instanceTurnId = node.type === 'prometheon-node' ? (node.data.instanceTurnId ?? null) : null;
+      onSelectStep?.(null); setFlowCheckNotice(null); setFocusedConsultTarget(null);
+      setSelectedEdgeId(null); setQuickAddState(null);
+      setOpenCardPopoverState((prev) => (prev !== null && prev.nodeId !== logicalNodeId ? null : prev));
+      setSelectedInstanceTarget({ flowId, instanceId: node.id, logicalNodeId, turnId: instanceTurnId });
       if (event.shiftKey || event.metaKey || event.ctrlKey) {
         const previousPrimary = useFlowGraphStore.getState().selectedNodeId;
-        const wasAlreadySelected =
-          multiSelectedNodeIds.has(node.id) || previousPrimary === node.id;
+        const wasAlreadySelected = multiSelectedNodeIds.has(logicalNodeId) || previousPrimary === logicalNodeId;
         const nextSet = new Set<NodeId>(multiSelectedNodeIds);
-        if (previousPrimary !== null) {
-          nextSet.add(previousPrimary);
-        }
-        if (wasAlreadySelected) {
-          nextSet.delete(node.id);
-        } else {
-          nextSet.add(node.id);
-        }
+        if (previousPrimary !== null) nextSet.add(previousPrimary);
+        if (wasAlreadySelected) nextSet.delete(logicalNodeId);
+        else nextSet.add(logicalNodeId);
         setMultiSelection({ flowId, nodeIds: nextSet });
-        if (wasAlreadySelected) {
-          const remaining = [...nextSet];
-          selectNode(
-            previousPrimary === node.id
-              ? (remaining[remaining.length - 1] ?? null)
-              : previousPrimary,
-          );
-        } else {
-          selectNode(node.id);
-        }
+        const remaining = [...nextSet];
+        selectNode(wasAlreadySelected ? (previousPrimary === logicalNodeId ? (remaining[remaining.length - 1] ?? null) : previousPrimary) : logicalNodeId);
         return;
       }
-
       clearMultiSelection();
-      selectNode(node.id);
+      selectNode(logicalNodeId);
     },
     [
       selectNode,
@@ -5686,6 +5851,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
   const onPaneClick = useCallback((): void => {
     onSelectStep?.(null);
     selectNode(null);
+    setSelectedInstanceTarget(null);
     clearMultiSelection();
     setSelectedEdgeId(null);
     setQuickAddState(null);
@@ -5700,77 +5866,123 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     setQuickAddState,
   ]);
 
-  const handleDragOver = useCallback(
-    (event: DragEvent<HTMLDivElement>): void => {
-      event.preventDefault();
-      if (event.dataTransfer !== null) {
-        event.dataTransfer.dropEffect = 'copy';
-      }
-    },
-    [],
-  );
+  const handleNodeMouseEnter = useCallback((_event: ReactMouseEvent, node: PrometheonFlowNode): void => {
+    if (node.type !== 'prometheon-node') return;
+    setHoveredNodeTarget({ flowId, logicalNodeId: node.data.logicalNodeId ?? node.data.flowNode.id, agentId: getFlowNodeAgentId(node.data.flowNode) });
+  }, [flowId]);
 
-  const handleDrop = useCallback(
-    (event: DragEvent<HTMLDivElement>): void => {
-      event.preventDefault();
-      const rawPayload =
-        event.dataTransfer?.getData(FLOW_PALETTE_MIME_TYPE) ?? '';
-      const payload = parseFlowPaletteDropPayload(rawPayload);
-      if (payload === null) {
-        return;
-      }
+  const handleNodeMouseLeave = useCallback((): void => {
+    setHoveredNodeTarget((prev) => (prev !== null ? null : prev));
+  }, []);
 
-      let dropPosition: NodePosition = {
-        x: event.clientX > 0 ? event.clientX : 260,
-        y: event.clientY > 0 ? event.clientY : 220,
-      };
-      if (
-        rfInstance !== null &&
-        typeof rfInstance.screenToFlowPosition === 'function'
-      ) {
-        const converted = rfInstance.screenToFlowPosition({
-          x: event.clientX,
-          y: event.clientY,
-        });
-        if (Number.isFinite(converted.x) && Number.isFinite(converted.y)) {
-          dropPosition = converted;
+  const resolveRfNodeAbsPosition = useCallback((rfNode: PrometheonFlowNode): NodePosition => {
+    const parentGroup = rfNode.parentId !== undefined ? loopGroupByControllerId.get(rfNode.parentId) : undefined;
+    return parentGroup !== undefined ? { x: parentGroup.bounds.x + rfNode.position.x, y: parentGroup.bounds.y + rfNode.position.y } : rfNode.position;
+  }, [loopGroupByControllerId]);
+
+  const updateDropTargetForPoint = useCallback((point: NodePosition): void => {
+    const hitTurnId = findContainingTurnId(turnContainers, point);
+    setDropTargetTurnState((prev) => (hitTurnId === null ? (prev !== null ? null : prev) : prev?.flowId === flowId && prev.turnId === hitTurnId ? prev : { flowId, turnId: hitTurnId }));
+  }, [flowId, turnContainers]);
+
+  const handleNodeDrag = useCallback<OnNodeDrag<PrometheonFlowNode>>((_event, draggedNode): void => {
+    if (isLiveMode) return;
+    if (draggedNode.type !== 'prometheon-node') return;
+    const absPos = resolveRfNodeAbsPosition(draggedNode);
+    updateDropTargetForPoint({ x: absPos.x + 106, y: absPos.y + 42 });
+  }, [isLiveMode, resolveRfNodeAbsPosition, updateDropTargetForPoint]);
+
+  const handleNodeDragStop = useCallback<OnNodeDrag<PrometheonFlowNode>>((_event, draggedNode): void => {
+    setDropTargetTurnState(null);
+    if (isLiveMode) return;
+    if (draggedNode.type !== 'prometheon-node') return;
+    const parsed = parseProjectedInstanceIdentity(draggedNode.id);
+    const logicalNodeId = draggedNode.data.logicalNodeId ?? parsed.logicalNodeId;
+    const sourceTurnId = draggedNode.data.instanceTurnId ?? parsed.turnId ?? (draggedNode.data.flowNode.ui_meta?.turn_id ?? null);
+    setLiveInstanceDrag((prev) => {
+      if (prev.flowId !== flowId || !prev.positions.has(draggedNode.id)) return prev;
+      const next = new Map(prev.positions);
+      next.delete(draggedNode.id);
+      return { flowId, positions: next };
+    });
+    const storeState = useFlowGraphStore.getState();
+    const flowNode = storeState.nodes.find((n) => n.id === logicalNodeId);
+    if (flowNode === undefined || 'Start' in flowNode.kind || 'End' in flowNode.kind) return;
+    const absPos = resolveRfNodeAbsPosition(draggedNode);
+    const center: NodePosition = { x: absPos.x + 106, y: absPos.y + 42 };
+    const oldLoopId = flowNode.ui_meta?.parent_loop_id ?? null;
+    const targetLoop = isLoopMemberEligible(flowNode) ? findContainingLoopGroup(loopGroups, center, logicalNodeId) : null;
+    if (targetLoop !== null) {
+      if (oldLoopId !== targetLoop.loopNodeId) storeState.setNodeLoopMembership(logicalNodeId, targetLoop.loopNodeId);
+      return;
+    }
+    if (oldLoopId !== null) storeState.setNodeLoopMembership(logicalNodeId, null);
+    const targetTurnId = findContainingTurnId(turnContainers, center);
+    const targetBox = targetTurnId !== null ? turnContainers.find((c) => c.turn.id === targetTurnId) : undefined;
+    if (targetTurnId !== sourceTurnId) {
+      const nextPos = parsed.turnId !== null && targetBox !== undefined ? { x: Math.max(28, absPos.x - targetBox.x), y: Math.max(54, absPos.y - targetBox.y) } : absPos;
+      storeState.moveNodeInstanceToTurn(logicalNodeId, targetTurnId, sourceTurnId, nextPos);
+    } else if (parsed.turnId !== null && targetTurnId !== null && targetBox !== undefined) {
+      storeState.moveNodeInstanceToTurn(logicalNodeId, targetTurnId, sourceTurnId, { x: Math.max(28, absPos.x - targetBox.x), y: Math.max(54, absPos.y - targetBox.y) });
+    }
+  }, [flowId, isLiveMode, loopGroups, resolveRfNodeAbsPosition, turnContainers]);
+
+  const handleDragOver = useCallback((event: DragEvent<HTMLDivElement>): void => {
+    if (isLiveMode) return;
+    event.preventDefault();
+    if (event.dataTransfer !== null) event.dataTransfer.dropEffect = 'copy';
+    if (rfInstance !== null && typeof rfInstance.screenToFlowPosition === 'function') {
+      const converted = rfInstance.screenToFlowPosition({ x: event.clientX, y: event.clientY });
+      if (Number.isFinite(converted.x) && Number.isFinite(converted.y)) updateDropTargetForPoint(converted);
+    }
+  }, [isLiveMode, rfInstance, updateDropTargetForPoint]);
+
+  const handleDragLeave = useCallback((): void => { setDropTargetTurnState(null); }, []);
+
+  const handleDrop = useCallback((event: DragEvent<HTMLDivElement>): void => {
+    event.preventDefault();
+    setDropTargetTurnState(null);
+    if (isLiveMode) return;
+    const payload = parseFlowPaletteDropPayload(event.dataTransfer?.getData(FLOW_PALETTE_MIME_TYPE) ?? '');
+    if (payload === null) return;
+    let dropPosition: NodePosition = { x: event.clientX > 0 ? event.clientX : 260, y: event.clientY > 0 ? event.clientY : 220 };
+    if (rfInstance !== null && typeof rfInstance.screenToFlowPosition === 'function') {
+      const converted = rfInstance.screenToFlowPosition({ x: event.clientX, y: event.clientY });
+      if (Number.isFinite(converted.x) && Number.isFinite(converted.y)) dropPosition = converted;
+    }
+    const storeState = useFlowGraphStore.getState();
+    const containingTurnId = findContainingTurnId(turnContainers, dropPosition);
+    const resolvedTurnId = containingTurnId ?? effectiveTurnFilter ?? storeState.flowUiMeta?.turns[0]?.id ?? null;
+
+    if (payload.type === 'agent') {
+      const agent = availableAgents.find((item) => item.id === payload.agentId);
+      if (agent === undefined) return;
+      const existingNode = storeState.nodes.find((n) => getFlowNodeAgentId(n) === agent.id);
+      if (existingNode !== undefined && containingTurnId !== null) {
+        const validTurnSet = new Set<string>((storeState.flowUiMeta?.turns ?? []).map((t) => t.id));
+        const activeTurns = getActiveTurnIdsForNode(existingNode, validTurnSet);
+        if (activeTurns.length === 0) {
+          storeState.moveNodeInstanceToTurn(existingNode.id, containingTurnId, null, dropPosition);
+          storeState.selectNode(existingNode.id);
+          return;
+        }
+        if (!activeTurns.includes(containingTurnId)) {
+          const targetBox = turnContainers.find((c) => c.turn.id === containingTurnId);
+          const existingTasks = existingNode.ui_meta?.turn_tasks ?? [];
+          const seededTasks = existingTasks.length > 0 ? existingTasks.map((t) => ({ ...t })) : activeTurns.map((tId) => ({ turn_id: tId, task_prompt: 'Agent' in existingNode.kind ? (existingNode.kind.Agent.overrides?.main_prompt ?? null) : null, output_kind: null }));
+          const localPos = targetBox !== undefined ? { x: Math.max(28, dropPosition.x - targetBox.x), y: Math.max(54, dropPosition.y - targetBox.y) } : null;
+          storeState.updateNode({ ...existingNode, ui_meta: { ...(existingNode.ui_meta ?? {}), turn_tasks: [...seededTasks, { turn_id: containingTurnId, task_prompt: null, output_kind: null, position: localPos }] } });
+          storeState.selectNode(existingNode.id);
+          return;
         }
       }
-
-      const storeState = useFlowGraphStore.getState();
-      const containingTurnId = findContainingTurnId(
-        turnContainers,
-        dropPosition,
-      );
-      const resolvedTurnId =
-        containingTurnId ??
-        activeTurnFilter ??
-        storeState.flowUiMeta?.turns[0]?.id ??
-        null;
-
-      if (payload.type === 'agent') {
-        const agent = availableAgents.find(
-          (item) => item.id === payload.agentId,
-        );
-        if (agent !== undefined) {
-          storeState.addAgentProfileNode(agent, dropPosition, resolvedTurnId);
-        }
-        return;
-      }
-
-      const createdNode = createPaletteFlowNode({
-        registry,
-        existingNodes: storeState.nodes,
-        kind: payload.kind,
-        position: dropPosition,
-        turnId: resolvedTurnId,
-        roundId: storeState.flowUiMeta?.active_round_id ?? null,
-      });
-      storeState.addNode(createdNode);
-      storeState.selectNode(createdNode.id);
-    },
-    [rfInstance, turnContainers, activeTurnFilter, availableAgents, registry],
-  );
+      storeState.addAgentProfileNode(agent, dropPosition, resolvedTurnId);
+      return;
+    }
+    const createdNode = createPaletteFlowNode({ registry, existingNodes: storeState.nodes, kind: payload.kind, position: dropPosition, turnId: resolvedTurnId, roundId: storeState.flowUiMeta?.active_round_id ?? null });
+    storeState.addNode(createdNode);
+    storeState.selectNode(createdNode.id);
+  }, [rfInstance, turnContainers, effectiveTurnFilter, availableAgents, isLiveMode, registry]);
 
   const handleTidyLayout = useCallback((): void => {
     useFlowGraphStore.getState().autoLayoutGraph();
@@ -5784,6 +5996,15 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       void rfInstance.fitView({ padding: 0.16, duration: 240 });
     }
   }, [rfInstance]);
+
+  const prevFitViewSignalRef = useRef<number>(fitViewSignal ?? 0);
+  useEffect(() => {
+    const nextSignal = fitViewSignal ?? 0;
+    if (nextSignal !== prevFitViewSignalRef.current) {
+      prevFitViewSignalRef.current = nextSignal;
+      if (nextSignal > 0) handleFitView();
+    }
+  }, [fitViewSignal, handleFitView]);
 
   const handleZoomReset = useCallback((): void => {
     if (rfInstance !== null && typeof rfInstance.zoomTo === 'function') {
@@ -5817,6 +6038,9 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
 
   const openQuickAddAt = useCallback(
     (clientX: number, clientY: number, useAllocatedFallback: boolean): void => {
+      if (isLiveMode) {
+        return;
+      }
       const rect = canvasContainerRef.current?.getBoundingClientRect();
       const rawLeft = rect !== undefined ? clientX - rect.left : 16;
       const rawTop = rect !== undefined ? clientY - rect.top : 52;
@@ -5855,7 +6079,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       setQuickAddIndex(0);
       setQuickAddState({ left, top, flowPosition });
     },
-    [rfInstance, setQuickAddState],
+    [isLiveMode, rfInstance, setQuickAddState],
   );
 
   // Focus-guarded power-user keyboard shortcuts
@@ -5886,7 +6110,8 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
           selectedEdgeId !== null ||
           multiSelectedNodeIds.size > 0 ||
           activeConsultTarget !== null ||
-          activeFlowCheckLabel !== null
+          activeFlowCheckLabel !== null ||
+          effectiveTurnFilter !== null
         ) {
           event.preventDefault();
           selectNode(null);
@@ -5894,7 +6119,19 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
           setSelectedEdgeId(null);
           setFocusedConsultTarget(null);
           setFlowCheckNotice(null);
+          onChangeTurnFilter?.(null);
+          setInternalFocusedTurn({ flowId, turnId: null });
         }
+        return;
+      }
+
+      if (hasNoMod && keyLower === 'f') {
+        event.preventDefault();
+        handleFitView();
+        return;
+      }
+
+      if (isLiveMode) {
         return;
       }
 
@@ -5904,12 +6141,6 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       ) {
         event.preventDefault();
         openQuickAddAt(16, 52, true);
-        return;
-      }
-
-      if (hasNoMod && keyLower === 'f') {
-        event.preventDefault();
-        handleFitView();
         return;
       }
 
@@ -5925,6 +6156,12 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       if (hasPrimaryMod && !event.shiftKey && keyLower === 'z') {
         event.preventDefault();
         useFlowGraphStore.getState().undoGraphMutation();
+        return;
+      }
+
+      if (!event.defaultPrevented && ((hasPrimaryMod && event.shiftKey && keyLower === 'z') || (hasPrimaryMod && !event.shiftKey && keyLower === 'y'))) {
+        event.preventDefault();
+        useFlowGraphStore.getState().redoGraphMutation();
         return;
       }
 
@@ -5964,12 +6201,10 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         if (workingTargets.length >= 2) {
           event.preventDefault();
           setPendingMultiDeleteIds(workingTargets);
-        } else if (workingTargets.length === 1) {
+        } else if (workingTargets.length === 1 && workingTargets[0] !== undefined) {
+          event.preventDefault();
           const onlyId = workingTargets[0];
-          if (onlyId !== undefined) {
-            event.preventDefault();
-            deleteSingleWorkingNode(onlyId);
-          }
+          deleteSingleWorkingNode(onlyId, activeSelectedInstanceTarget?.logicalNodeId === onlyId ? activeSelectedInstanceTarget.turnId : null);
         }
       }
     }
@@ -5986,6 +6221,10 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     multiSelectedNodeIds,
     activeConsultTarget,
     activeFlowCheckLabel,
+    effectiveTurnFilter,
+    onChangeTurnFilter,
+    flowId,
+    isLiveMode,
     selectNode,
     clearMultiSelection,
     setSelectedEdgeId,
@@ -5994,10 +6233,14 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     onSave,
     removeEdge,
     deleteSingleWorkingNode,
+    activeSelectedInstanceTarget,
   ]);
 
   const handleCanvasDoubleClick = useCallback(
     (event: ReactMouseEvent<HTMLDivElement>): void => {
+      if (isLiveMode) {
+        return;
+      }
       const target = event.target;
       if (!(target instanceof Element)) {
         return;
@@ -6011,7 +6254,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       }
       openQuickAddAt(event.clientX, event.clientY, false);
     },
-    [openQuickAddAt],
+    [isLiveMode, openQuickAddAt],
   );
 
   const quickAddItems = useMemo<readonly QuickAddItem[]>(() => {
@@ -6048,7 +6291,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
 
   const insertQuickAddItem = useCallback(
     (item: QuickAddItem): void => {
-      if (quickAddState === null) {
+      if (isLiveMode || quickAddState === null) {
         return;
       }
       const storeState = useFlowGraphStore.getState();
@@ -6058,7 +6301,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       );
       const resolvedTurnId =
         containingTurnId ??
-        activeTurnFilter ??
+        effectiveTurnFilter ??
         storeState.flowUiMeta?.turns[0]?.id ??
         null;
 
@@ -6087,9 +6330,10 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       setQuickAddState(null);
     },
     [
+      isLiveMode,
       quickAddState,
       turnContainers,
-      activeTurnFilter,
+      effectiveTurnFilter,
       registry,
       clearMultiSelection,
       setSelectedEdgeId,
@@ -6099,9 +6343,12 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
 
   const handleEmptyOnboardingAdd = useCallback(
     (kind: 'agent' | 'input'): void => {
+      if (isLiveMode) {
+        return;
+      }
       const storeState = useFlowGraphStore.getState();
       const resolvedTurnId =
-        activeTurnFilter ?? storeState.flowUiMeta?.turns[0]?.id ?? null;
+        effectiveTurnFilter ?? storeState.flowUiMeta?.turns[0]?.id ?? null;
       const position = allocateNextPalettePosition(storeState.nodes.length);
 
       if (kind === 'agent' && availableAgents[0] !== undefined) {
@@ -6127,7 +6374,8 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       setSelectedEdgeId(null);
     },
     [
-      activeTurnFilter,
+      isLiveMode,
+      effectiveTurnFilter,
       availableAgents,
       registry,
       clearMultiSelection,
@@ -6160,12 +6408,15 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     <div
       ref={canvasContainerRef}
       data-testid="flow-canvas"
+      data-canvas-mode={isLiveMode ? 'live' : 'edit'}
+      data-focused-turn-id={effectiveTurnFilter ?? ''}
       data-edge-mode={edgeMode}
       data-edge-interaction={edgeInteraction ?? 'OutputHandoff'}
       data-hide-talk-lines={hideTalkLines ? 'true' : 'false'}
       data-heat-mode={heatMode}
       data-visual-end-edge-id={hasVisualEndEdge ? VISUAL_END_EDGE_ID : ''}
       onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
       onDrop={handleDrop}
       onDoubleClick={handleCanvasDoubleClick}
       className="@container/canvas relative h-full w-full bg-canvas text-foreground"
@@ -6173,23 +6424,25 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       {/* Top floating chrome: Quick add on the left, one matte HUD bar on the right */}
       <div className="pointer-events-none absolute inset-x-3 top-3 z-20 flex flex-wrap items-start justify-between gap-2">
         <div className="pointer-events-auto flex items-center gap-1.5">
-          <button
-            type="button"
-            data-testid="flow-canvas-quick-add-trigger"
-            title="Quick add node or agent (/ or ⌘K)"
-            onClick={(): void => {
-              if (quickAddState !== null) {
-                setQuickAddState(null);
-                return;
-              }
-              openQuickAddAt(16, 52, true);
-            }}
-            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-xl border border-border bg-popover/90 px-2.5 text-xs font-medium text-popover-foreground shadow-pop backdrop-blur-md transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-          >
-            <Plus className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
-            <span className="@max-4xl/canvas:sr-only">Quick add</span>
-            <Kbd>/</Kbd>
-          </button>
+          {!isLiveMode ? (
+            <button
+              type="button"
+              data-testid="flow-canvas-quick-add-trigger"
+              title="Quick add node or agent (/ or ⌘K)"
+              onClick={(): void => {
+                if (quickAddState !== null) {
+                  setQuickAddState(null);
+                  return;
+                }
+                openQuickAddAt(16, 52, true);
+              }}
+              className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-xl border border-border bg-popover/90 px-2.5 text-xs font-medium text-popover-foreground shadow-pop backdrop-blur-md transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+            >
+              <Plus className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+              <span className="@max-4xl/canvas:sr-only">Quick add</span>
+              <Kbd>/</Kbd>
+            </button>
+          ) : null}
 
           {activeFlowCheckLabel !== null ? (
             <div
@@ -6204,6 +6457,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                   setFlowCheckNotice(null);
                   setFocusedConsultTarget(null);
                   onChangeTurnFilter?.(null);
+                  setInternalFocusedTurn({ flowId, turnId: null });
                 }}
                 className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-md text-status-success hover:bg-status-success/20"
               >
@@ -6258,7 +6512,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
 
           <span className="mx-0.5 h-4 w-px bg-border" aria-hidden="true" />
 
-          {hasOverlap ? (
+          {!isLiveMode && hasOverlap ? (
             <button
               type="button"
               data-testid="flow-canvas-fix-overlap"
@@ -6270,30 +6524,34 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
             </button>
           ) : null}
 
-          <button
-            type="button"
-            data-testid="flow-canvas-undo"
-            disabled={!canUndo}
-            aria-label="Undo"
-            title="Undo last graph change (⌘Z)"
-            onClick={(): void => {
-              undoGraphMutation();
-            }}
-            className={HUD_ICON_BUTTON_CLASS}
-          >
-            <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
-          </button>
+          {!isLiveMode ? (
+            <>
+              <button
+                type="button"
+                data-testid="flow-canvas-undo"
+                disabled={!canUndo}
+                aria-label="Undo"
+                title="Undo last graph change (⌘Z)"
+                onClick={(): void => {
+                  undoGraphMutation();
+                }}
+                className={HUD_ICON_BUTTON_CLASS}
+              >
+                <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
 
-          <button
-            type="button"
-            data-testid="flow-canvas-auto-layout"
-            title="Auto-tidy graph layout"
-            onClick={handleTidyLayout}
-            className={HUD_BUTTON_CLASS}
-          >
-            <Sparkles className="h-3 w-3" aria-hidden="true" />
-            <span className="@max-4xl/canvas:sr-only">Tidy</span>
-          </button>
+              <button
+                type="button"
+                data-testid="flow-canvas-auto-layout"
+                title="Auto-tidy graph layout"
+                onClick={handleTidyLayout}
+                className={HUD_BUTTON_CLASS}
+              >
+                <Sparkles className="h-3 w-3" aria-hidden="true" />
+                <span className="@max-4xl/canvas:sr-only">Tidy</span>
+              </button>
+            </>
+          ) : null}
 
           <button
             type="button"
@@ -6316,7 +6574,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
             {`${String(zoomPercent)}%`}
           </button>
 
-          {onChangeEdgeMode !== undefined ? (
+          {!isLiveMode && onChangeEdgeMode !== undefined ? (
             <>
               <span className="mx-0.5 h-4 w-px bg-border" aria-hidden="true" />
               <div
@@ -6544,7 +6802,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       </div>
 
       {/* Empty Graph Onboarding Prompt */}
-      {!hasWorkingNodes ? (
+      {!isLiveMode && !hasWorkingNodes ? (
         <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center p-6">
           <div
             data-testid="flow-canvas-empty-onboarding"
@@ -6732,7 +6990,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       ) : null}
 
       {/* Floating Edge Quick-Action Bar */}
-      {selectedEdge !== null ? (
+      {!isLiveMode && selectedEdge !== null ? (
         <div
           data-testid="flow-edge-quick-bar"
           className="absolute bottom-4 left-1/2 z-20 flex -translate-x-1/2 flex-wrap items-center gap-1 rounded-xl border border-border bg-popover/90 p-1 pl-3 text-popover-foreground shadow-pop backdrop-blur-md"
@@ -6845,61 +7103,49 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         </div>
       ) : null}
 
-      {/* Safe Multi-Node Deletion Confirmation AlertDialog */}
+      {/* Safe Multi-Node & Last-Instance Deletion Confirmation AlertDialog */}
       <AlertDialog
-        open={pendingMultiDeleteIds.length >= 2}
-        onOpenChange={(open): void => {
-          if (!open) {
-            setPendingMultiDeleteIds([]);
-          }
-        }}
+        open={pendingMultiDeleteIds.length >= 2 || pendingLastInstanceDelete !== null}
+        onOpenChange={(open): void => { if (!open) { setPendingMultiDeleteIds([]); setPendingLastInstanceDelete(null); } }}
       >
-        <AlertDialogContent testId="flow-multi-delete-confirm">
+        <AlertDialogContent testId={pendingMultiDeleteIds.length >= 2 ? 'flow-multi-delete-confirm' : 'flow-last-instance-delete-confirm'}>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              {`Delete ${String(pendingMultiDeleteIds.length)} selected nodes?`}
+              {pendingMultiDeleteIds.length >= 2
+                ? `Delete ${String(pendingMultiDeleteIds.length)} selected nodes?`
+                : `Remove ${pendingLastInstanceDelete?.label ?? 'agent'} from flow?`}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              This removes the selected nodes and their attached wires from the
-              current flow graph. You can still undo right after deletion.
+              {pendingMultiDeleteIds.length >= 2
+                ? 'This removes the selected nodes and their attached wires from the current flow graph. You can still undo right after deletion.'
+                : pendingLastInstanceDelete?.isMultiTurn
+                  ? 'This is the last active instance of this shared agent. Removing it removes the agent and its attached wires from the flow.'
+                  : 'Removing this step agent removes it and its attached wires from the current flow graph. You can undo right after deletion.'}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <Button
-              variant="secondary"
-              size="sm"
-              testId="flow-multi-delete-cancel"
-              onClick={(): void => {
-                setPendingMultiDeleteIds([]);
-              }}
-            >
-              Cancel
-            </Button>
+            <Button variant="secondary" size="sm" testId={pendingMultiDeleteIds.length >= 2 ? 'flow-multi-delete-cancel' : 'flow-last-instance-delete-cancel'} onClick={(): void => { setPendingMultiDeleteIds([]); setPendingLastInstanceDelete(null); }}>Cancel</Button>
             <Button
               variant="danger"
               size="sm"
-              testId="flow-multi-delete-accept"
+              testId={pendingMultiDeleteIds.length >= 2 ? 'flow-multi-delete-accept' : 'flow-last-instance-delete-accept'}
               onClick={(): void => {
-                const idsToDelete = [...pendingMultiDeleteIds];
-                setPendingMultiDeleteIds([]);
-                clearMultiSelection();
-                const removedCount = removeNodes(idsToDelete);
-                if (removedCount > 0) {
-                  toast.info(
-                    `${String(removedCount)} ${removedCount === 1 ? 'node' : 'nodes'} deleted`,
-                    {
-                      action: {
-                        label: 'Undo',
-                        onClick: (): void => {
-                          useFlowGraphStore.getState().undoGraphMutation();
-                        },
-                      },
-                    },
-                  );
+                if (pendingMultiDeleteIds.length >= 2) {
+                  const ids = [...pendingMultiDeleteIds];
+                  setPendingMultiDeleteIds([]); clearMultiSelection();
+                  const count = removeNodes(ids);
+                  if (count > 0) toast.info(`${String(count)} ${count === 1 ? 'node' : 'nodes'} deleted`, { action: { label: 'Undo', onClick: (): void => { useFlowGraphStore.getState().undoGraphMutation(); } } });
+                  return;
+                }
+                const target = pendingLastInstanceDelete;
+                setPendingLastInstanceDelete(null);
+                if (target !== null) {
+                  removeNode(target.nodeId); setSelectedInstanceTarget(null); clearMultiSelection();
+                  toast.info('Node deleted', { action: { label: 'Undo', onClick: (): void => { useFlowGraphStore.getState().undoGraphMutation(); } } });
                 }
               }}
             >
-              {`Delete ${String(pendingMultiDeleteIds.length)} nodes`}
+              {pendingMultiDeleteIds.length >= 2 ? `Delete ${String(pendingMultiDeleteIds.length)} nodes` : 'Remove agent'}
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -6910,6 +7156,9 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         edges={rfEdges}
         nodeTypes={NODE_TYPES}
         edgeTypes={EDGE_TYPES}
+        nodesDraggable={!isLiveMode}
+        nodesConnectable={!isLiveMode}
+        elementsSelectable={true}
         onInit={handleInitInstance}
         onMove={handleViewportMove}
         onNodesChange={onNodesChange}
@@ -6918,6 +7167,10 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         onConnectEnd={handleConnectEnd}
         onConnect={onConnect}
         onNodeClick={onNodeClick}
+        onNodeMouseEnter={handleNodeMouseEnter}
+        onNodeMouseLeave={handleNodeMouseLeave}
+        onNodeDrag={handleNodeDrag}
+        onNodeDragStop={handleNodeDragStop}
         onEdgeClick={onEdgeClick}
         onPaneClick={onPaneClick}
         zoomOnDoubleClick={false}
@@ -6954,6 +7207,7 @@ export function FlowCanvas(props: FlowCanvasProps): ReactElement {
       <FlowCanvasInner
         registry={props.registry}
         edgeMode={props.edgeMode}
+        mode={props.mode}
         edgeInteraction={props.edgeInteraction}
         activeTurnFilter={props.activeTurnFilter}
         selectedStepId={props.selectedStepId}
@@ -6968,6 +7222,8 @@ export function FlowCanvas(props: FlowCanvasProps): ReactElement {
         onChangeEdgeMode={props.onChangeEdgeMode}
         onChangeEdgeInteraction={props.onChangeEdgeInteraction}
         onToggleHideTalkLines={props.onToggleHideTalkLines}
+        fitViewSignal={props.fitViewSignal}
+        onSelectedNodeIdsChange={props.onSelectedNodeIdsChange}
       />
     </ReactFlowProvider>
   );

@@ -6,11 +6,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CANONICAL_PORTS, describeNodeAgent } from '@prometheon/contracts';
 import type {
   AgentProfile,
+  FlowConfigFile,
   FlowGraph,
   FlowNode,
+  FlowOverviewResponse,
+  FlowSummary,
   NodeAgentState,
   OutputKind,
 } from '@prometheon/contracts';
+import { createFlowApiClient } from './apiClient';
+import { parseAndValidateFlowConfigJson } from './definitionRegistry';
 import { useFlowGraphStore } from './flowGraphStore';
 import {
   autoLayoutFlowGraph,
@@ -1032,5 +1037,372 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
       expect(actual, `${fixtureName}: ${STALE_MESSAGE}`).toEqual(expected);
     }
     expect(fixtureFiles, STALE_MESSAGE).toEqual([...expectedFixtureNames].sort());
+  });
+
+  it('round-trips multi-turn turn_tasks, Router nodes & ports, conditional/fan-out connections, talk_lines, prerequisites, sort_index, and exit_when', () => {
+    const config: FlowConfigFile = {
+      schema_version: 1,
+      flow_id: 'flw_v2_roundtrip',
+      name: 'V2 Round Trip',
+      description: 'Covers routers, talk_lines, turn_tasks, exit_when',
+      is_template: false,
+      template_badge: null,
+      engine_class: 'TurnRoundFlowEngine',
+      start_node: {
+        node_id: 'node-start',
+        label: 'Start',
+        position: { x: 20, y: 120 },
+      },
+      end_node: {
+        node_id: 'node-end',
+        label: 'End',
+        position: { x: 960, y: 120 },
+      },
+      rounds: [],
+      turns: [
+        {
+          id: 'turn_1',
+          order_index: 1,
+          title: 'Draft',
+          description: 'Draft',
+          output_name: 'draft',
+          output_kind: 'Cards',
+          conversation_turns: 2,
+          parallel_fan_out: true,
+        },
+        {
+          id: 'turn_2',
+          order_index: 2,
+          title: 'Review',
+          description: 'Review',
+          output_name: 'verdict',
+          output_kind: 'Verdict',
+          conversation_turns: null,
+          requires: ['turn_1'],
+        },
+      ],
+      inputs: [],
+      agents: [
+        {
+          node_id: 'agent-1',
+          label: 'Lead',
+          agent_id: 'agt_lead',
+          output_kind: 'Verdict',
+          turn_id: 'turn_1',
+          round_id: null,
+          parent_loop_id: 'loop-1',
+          gate_role: null,
+          consult_agent_names: null,
+          output_globs: null,
+          override_patch: { model: 'claude-opus-4-6', enabled: true },
+          enabled: true,
+          turn_tasks: [
+            {
+              turn_id: 'turn_1',
+              task_prompt: 'Draft plan',
+              output_kind: 'Cards',
+              position: { x: 260, y: 120 },
+              parent_loop_id: null,
+            },
+            {
+              turn_id: 'turn_2',
+              task_prompt: 'Approve',
+              output_kind: 'Verdict',
+              position: { x: 260, y: 260 },
+              parent_loop_id: 'loop-1',
+            },
+          ],
+          position: { x: 260, y: 120 },
+        },
+      ],
+      loops: [
+        {
+          node_id: 'loop-1',
+          label: 'Review Loop',
+          turn_id: 'turn_2',
+          round_id: null,
+          member_node_ids: ['agent-1'],
+          policy: {
+            max_iterations: 3,
+            max_duration_ms: null,
+            max_loop_tokens: null,
+            max_run_tokens: null,
+            break_on_quota_warning: false,
+            until_data: [],
+            exit_when: "verdict == 'approved'",
+          },
+          position: { x: 140, y: 120 },
+        },
+      ],
+      routers: [
+        {
+          node_id: 'router-1',
+          label: 'Decision',
+          turn_id: 'turn_2',
+          round_id: null,
+          parent_loop_id: 'loop-1',
+          route_field: 'verdict',
+          routes: [
+            {
+              id: 'approved',
+              label: 'Approved',
+              when: "verdict == 'approved'",
+              is_default: false,
+              target_port: 'pass',
+            },
+            {
+              id: 'fallback',
+              label: 'Fallback',
+              is_default: true,
+            },
+          ],
+          position: { x: 520, y: 120 },
+          enabled: true,
+        },
+      ],
+      connections: [
+        {
+          id: 'c_start',
+          from_node: 'node-start',
+          from_port: CANONICAL_PORTS.START_OUT,
+          to_node: 'loop-1',
+          to_port: CANONICAL_PORTS.LOOP_IN,
+          kind: 'Forward',
+          interaction: 'OutputHandoff',
+        },
+        {
+          id: 'c_loop_agent',
+          from_node: 'loop-1',
+          from_port: CANONICAL_PORTS.LOOP_CONTINUE,
+          to_node: 'agent-1',
+          to_port: CANONICAL_PORTS.HARNESS_IN_FEEDBACK,
+          kind: 'Forward',
+          interaction: 'OutputHandoff',
+          fan_out: true,
+          handoff_mode: 'summary',
+        },
+        {
+          id: 'c_agent_router',
+          from_node: 'agent-1',
+          from_port: CANONICAL_PORTS.HARNESS_OUT_RESULT,
+          to_node: 'router-1',
+          to_port: CANONICAL_PORTS.ROUTER_IN,
+          kind: 'Forward',
+          interaction: 'OutputHandoff',
+          when: 'output.ready == true',
+          is_default: false,
+          fan_out: false,
+          handoff_mode: 'data_only',
+        },
+        {
+          id: 'c_router_loop',
+          from_node: 'router-1',
+          from_port: 'pass',
+          to_node: 'loop-1',
+          to_port: CANONICAL_PORTS.LOOP_FEEDBACK,
+          kind: 'LoopBack',
+          interaction: 'OutputHandoff',
+        },
+      ],
+      talk_lines: [
+        {
+          id: 'talk-1',
+          from_node: 'agent-1',
+          to_node: 'router-1',
+          direction: 'two_way',
+          turn_id: 'turn_1',
+        },
+      ],
+      prerequisites: ['git'],
+      sort_index: 7,
+    };
+
+    const parsedConfig = parseFlowConfigFile(
+      JSON.parse(JSON.stringify(config)) as unknown,
+    );
+    expect(parsedConfig).toEqual(config);
+
+    const validated = parseAndValidateFlowConfigJson(JSON.stringify(config));
+    expect(validated.ok).toBe(true);
+    if (!validated.ok) {
+      return;
+    }
+
+    const routerNode = validated.graph.nodes.find((n) => n.id === 'router-1');
+    expect(routerNode?.inputs.map((p) => p.id)).toEqual([
+      CANONICAL_PORTS.ROUTER_IN,
+    ]);
+    expect(routerNode?.outputs.map((p) => p.id)).toEqual(['pass', 'fallback']);
+
+    const agentNode = validated.graph.nodes.find((n) => n.id === 'agent-1');
+    expect(agentNode?.ui_meta?.turn_tasks).toHaveLength(2);
+    expect(agentNode?.ui_meta?.override_patch?.model).toBe('claude-opus-4-6');
+    expect(validated.graph.ui_meta?.talk_lines).toEqual(config.talk_lines);
+    expect(validated.graph.ui_meta?.prerequisites).toEqual(['git']);
+    expect(validated.graph.ui_meta?.sort_index).toBe(7);
+
+    const extracted = turnRoundFlowEngine.extractConfigFile(validated.graph);
+    expect(extracted).toEqual(config);
+  });
+
+  it('parseAndValidateFlowConfigJson rejects invalid router branches, unknown talk_line nodes, and invalid turn_tasks references', () => {
+    const base = turnRoundFlowEngine.extractConfigFile(
+      createBlankTurnAwareFlow('Validation Check'),
+    );
+    const badRouter = parseAndValidateFlowConfigJson(
+      JSON.stringify({
+        ...base,
+        routers: [
+          {
+            node_id: 'r1',
+            label: 'R1',
+            position: { x: 200, y: 120 },
+            routes: [
+              { id: 'dup', is_default: true },
+              { id: 'dup', is_default: true },
+            ],
+          },
+        ],
+        talk_lines: [
+          {
+            id: 't1',
+            from_node: 'missing-a',
+            to_node: 'node-start',
+            turn_id: 'missing-turn',
+          },
+        ],
+        agents: [
+          {
+            node_id: 'a1',
+            label: 'A1',
+            agent_id: 'agt_starter_backend',
+            turn_id: base.turns[0]!.id,
+            position: { x: 200, y: 200 },
+            turn_tasks: [{ turn_id: 'missing-turn' }],
+          },
+        ],
+        prerequisites: ['   '],
+      }),
+    );
+    expect(badRouter.ok).toBe(false);
+    if (!badRouter.ok) {
+      const joined = badRouter.errors.join('\n');
+      expect(joined).toContain('duplicate route id "dup"');
+      expect(joined).toContain('more than one default branch');
+      expect(joined).toContain('unknown from_node "missing-a"');
+      expect(joined).toContain('unknown turn_id "missing-turn"');
+      expect(joined).toContain('prerequisites[0] must not be empty');
+    }
+  });
+
+  it('FlowApiClient supports createFlow, getFlowOverview, and decodes extended FlowSummary & FlowGraph fields', async () => {
+    const sf = findBuiltInFlowGraphTemplate('tpl_software_factory', '/tmp/repo');
+    const overviewPayload: FlowOverviewResponse = {
+      flow_id: sf.id,
+      name: sf.name,
+      description: sf.description,
+      turns: [
+        {
+          turn_id: 'turn_1_spec',
+          title: '1 Spec',
+          active_node_ids: ['agent-architect'],
+          entry_node_ids: ['agent-architect'],
+          output_name: 'spec',
+          output_kind: 'Text',
+          gate: { kind: 'approve_output', prompt: 'Approve spec?' },
+        },
+      ],
+      active_node_ids: ['agent-architect'],
+      entry_node_ids: ['agent-architect'],
+      input_node_ids: ['input-workspace'],
+      loop_node_ids: ['dev-loop'],
+      router_node_ids: [],
+      talk_lines: [
+        {
+          id: 'talk-sf-1',
+          from_node: 'agent-architect',
+          to_node: 'agent-pm',
+          direction: 'two_way',
+          turn_id: 'turn_1_spec',
+        },
+      ],
+    };
+    const summariesPayload: FlowSummary[] = [
+      {
+        id: 'flw_1',
+        name: 'Flow 1',
+        description: 'Desc',
+        node_count: 3,
+        edge_count: 2,
+        updated_at_ms: 1_700_000_000_000,
+        current_version_id: 'ver_004',
+        session_count: 5,
+        last_run_at_utc_ms: 1_700_000_100_000,
+      },
+    ];
+
+    const requests: { method: string; url: string; body: string | null }[] = [];
+    vi.stubGlobal(
+      'fetch',
+      (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+        const url =
+          typeof input === 'string'
+            ? input
+            : input instanceof URL
+              ? input.href
+              : input.url;
+        const method = init?.method ?? 'GET';
+        const body = typeof init?.body === 'string' ? init.body : null;
+        requests.push({ method, url, body });
+
+        if (url.endsWith('/api/flows') && method === 'POST') {
+          return Promise.resolve(
+            new Response(JSON.stringify(sf), {
+              status: 201,
+              headers: { ETag: '"3"' },
+            }),
+          );
+        }
+        if (url.endsWith(`/api/flows/${sf.id}/overview`) && method === 'GET') {
+          return Promise.resolve(
+            new Response(JSON.stringify(overviewPayload), { status: 200 }),
+          );
+        }
+        if (url.endsWith('/api/flows') && method === 'GET') {
+          return Promise.resolve(
+            new Response(JSON.stringify(summariesPayload), { status: 200 }),
+          );
+        }
+        return Promise.resolve(new Response('Not found', { status: 404 }));
+      },
+    );
+
+    const client = createFlowApiClient('http://127.0.0.1:4321/');
+    try {
+      const created = await client.createFlow({
+        name: 'New Flow',
+        description: 'Created from client',
+      });
+      expect(created.id).toBe(sf.id);
+      expect(client.getFlowRevision?.(sf.id)).toBe(3);
+
+      const overview = await client.getFlowOverview(sf.id);
+      expect(overview).toEqual(overviewPayload);
+
+      const summaries = await client.listFlows();
+      expect(summaries).toEqual(summariesPayload);
+
+      expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual([
+        'POST http://127.0.0.1:4321/api/flows',
+        `GET http://127.0.0.1:4321/api/flows/${sf.id}/overview`,
+        'GET http://127.0.0.1:4321/api/flows',
+      ]);
+      expect(JSON.parse(requests[0]!.body!)).toEqual({
+        name: 'New Flow',
+        description: 'Created from client',
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

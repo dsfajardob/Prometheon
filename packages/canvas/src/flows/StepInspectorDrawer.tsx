@@ -6,6 +6,7 @@ import type {
   DisabledNodeEffect,
   FlowEdge,
   FlowNode,
+  FlowNodeTurnTask,
   FlowTurnDef,
   NodeId,
   OutputKind,
@@ -93,7 +94,10 @@ export function StepInspectorDrawer(
         (node) =>
           !('Start' in node.kind) &&
           !('End' in node.kind) &&
-          node.ui_meta?.turn_id === step.id,
+          (node.ui_meta?.turn_id === step.id ||
+            (node.ui_meta?.turn_tasks ?? []).some(
+              (task) => task.turn_id === step.id,
+            )),
       ),
     [nodes, step.id],
   );
@@ -757,44 +761,68 @@ export function StepInspectorDrawer(
                   : (agentInfo?.subtitle ?? 'No agent chosen');
                 const outKind: OutputKind = agentInfo?.outputKind ?? 'Any';
                 const memberDisabled = isFlowNodeDisabled(member);
+                const turnTasks = member.ui_meta?.turn_tasks ?? [];
+                const activeTask = turnTasks.find((t) => t.turn_id === step.id);
+                const otherStepTitles = turnTasks
+                  .filter((t) => t.turn_id !== step.id)
+                  .map((t) => orderedSteps.find((s) => s.id === t.turn_id)?.title ?? t.turn_id);
+                const updateMemberTurnTask = (patch: Partial<FlowNodeTurnTask>): void => {
+                  const nextTasks: FlowNodeTurnTask[] = activeTask !== undefined
+                    ? turnTasks.map((e) => (e.turn_id === step.id ? { ...e, ...patch } : e))
+                    : [...turnTasks, { turn_id: step.id, task_prompt: null, output_kind: null, ...patch }];
+                  useFlowGraphStore.getState().updateNode({ ...member, ui_meta: { ...(member.ui_meta ?? {}), turn_tasks: nextTasks } });
+                };
                 return (
-                  <div
-                    key={member.id}
-                    className="flex items-center gap-1 rounded-sm pr-1 transition-colors hover:bg-accent"
-                  >
-                    <button
-                      type="button"
-                      data-testid={`step-inspector-member-${member.id}`}
-                      onClick={(): void => {
-                        onSelectNode(member.id);
-                      }}
-                      className={cn(
-                        'flex min-w-0 flex-1 cursor-pointer items-center justify-between gap-2 rounded-sm px-2 py-1.5 text-left',
-                        memberDisabled ? 'opacity-60' : '',
-                      )}
-                    >
-                      <span className="flex min-w-0 items-center gap-2">
-                        <Bot
-                          className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
-                          aria-hidden="true"
-                        />
-                        <span className="min-w-0">
-                          <span className="block truncate font-medium text-foreground">
-                            {memberTitle}
-                          </span>
-                          <span className="block truncate text-[10.5px] text-muted-foreground">
-                            {subtitleText}
+                  <div key={member.id} className="space-y-1 rounded-sm p-1 transition-colors hover:bg-accent/40">
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        data-testid={`step-inspector-member-${member.id}`}
+                        onClick={(): void => { onSelectNode(member.id); }}
+                        className={cn('flex min-w-0 flex-1 cursor-pointer items-center justify-between gap-2 rounded-sm px-2 py-1.5 text-left', memberDisabled ? 'opacity-60' : '')}
+                      >
+                        <span className="flex min-w-0 items-center gap-2">
+                          <Bot className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                          <span className="min-w-0">
+                            <span className="block truncate font-medium text-foreground">{memberTitle}</span>
+                            <span className="block truncate text-[10.5px] text-muted-foreground">
+                              {otherStepTitles.length > 0 ? `${subtitleText} · also in ${otherStepTitles.join(', ')}` : subtitleText}
+                            </span>
                           </span>
                         </span>
-                      </span>
-                      <span className="flex shrink-0 items-center gap-1.5 font-mono text-[10px] text-muted-foreground">
-                        <span>{`→ ${outKind}`}</span>
-                        <ArrowRight className="h-3 w-3" aria-hidden="true" />
-                      </span>
-                    </button>
-                    {!isInputMember
-                      ? renderNodeEnableControls(member, memberTitle)
-                      : null}
+                        <span className="flex shrink-0 items-center gap-1.5 font-mono text-[10px] text-muted-foreground">
+                          <span>{`→ ${activeTask?.output_kind ?? outKind}`}</span>
+                          <ArrowRight className="h-3 w-3" aria-hidden="true" />
+                        </span>
+                      </button>
+                      {!isInputMember ? renderNodeEnableControls(member, memberTitle) : null}
+                    </div>
+                    {!isInputMember && turnTasks.length >= 2 ? (
+                      <div className="space-y-1 px-2 pb-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[10.5px] font-medium text-muted-foreground">Step output</span>
+                          <select
+                            aria-label={`Output type for ${memberTitle} in ${step.title}`}
+                            data-testid={`step-turn-task-output-${member.id}-${step.id}`}
+                            value={activeTask?.output_kind ?? ''}
+                            onChange={(e): void => { updateMemberTurnTask({ output_kind: STEP_OUTPUT_KIND_OPTIONS.find((k) => k === e.currentTarget.value) ?? null }); }}
+                            className="h-6 rounded-sm border border-input bg-field px-1.5 font-mono text-[10.5px] text-foreground focus:border-ring focus:outline-none"
+                          >
+                            <option value="">Default</option>
+                            {STEP_OUTPUT_KIND_OPTIONS.map((kind) => (<option key={kind} value={kind}>{kind}</option>))}
+                          </select>
+                        </div>
+                        <textarea
+                          rows={2}
+                          aria-label={`Task for ${memberTitle} in ${step.title}`}
+                          data-testid={`step-turn-task-prompt-${member.id}-${step.id}`}
+                          value={activeTask?.task_prompt ?? ''}
+                          placeholder={`Task for ${memberTitle} in ${step.title}...`}
+                          onChange={(e): void => { updateMemberTurnTask({ task_prompt: e.currentTarget.value.length > 0 ? e.currentTarget.value : null }); }}
+                          className="w-full resize-none rounded-sm border border-input bg-field px-2 py-1 font-mono text-[10.5px] text-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none"
+                        />
+                      </div>
+                    ) : null}
                   </div>
                 );
               })}

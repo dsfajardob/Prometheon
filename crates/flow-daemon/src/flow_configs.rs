@@ -17,8 +17,9 @@ use axum::{
     routing::{delete, get, post},
 };
 use flow_contracts::{
-    FlowConfigFile, FlowConfigFileDocument, FlowEngineBackend, FlowGraph, FlowId, NodeId,
-    ValidationError, generate_prefixed_ulid,
+    FieldValidationError, FlowConfigFile, FlowConfigFileDocument, FlowEngineBackend, FlowGraph,
+    FlowGraphUiMeta, FlowId, FlowNode, FlowRoundDef, FlowTurnDef, NodeId, NodeKind, NodePosition,
+    StepId, ValidationError, default_ports_for_kind, generate_prefixed_ulid,
 };
 use flow_engine::{TurnRoundFlowEngine, validate_authored_flow};
 
@@ -31,8 +32,9 @@ use crate::{
         load_flow_definition_entries_from, rollback_file, scan_json_defs,
         validate_definition_source, write_legacy_export_file,
     },
-    error::DaemonError,
+    error::{DaemonError, Spec002ApiError},
     routes::AppState,
+    workspace_stores::WorkspaceLookup,
 };
 
 pub const FLOWS_SUBDIR: &str = "flows";
@@ -963,31 +965,207 @@ async fn export_flow_template(
     Ok(Json(doc.config))
 }
 
+/// Parses a `POST /api/flows` JSON payload, accepting either a full [`FlowGraph`] or a
+/// lightweight `{ name, description? }` stub (generating `flw_<12 hex>` when `id` is omitted or
+/// blank and building a default 1-step `Start -> End` graph when `nodes` is omitted).
+pub(crate) fn parse_create_flow_payload(
+    raw_value: serde_json::Value,
+) -> Result<FlowGraph, DaemonError> {
+    ensure_no_secret(&raw_value)?;
+    let obj = raw_value
+        .as_object()
+        .ok_or_else(|| DaemonError::BadRequest("flow payload must be a JSON object".to_owned()))?;
+
+    let flow_id = obj
+        .get("id")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map_or_else(
+            || {
+                FlowId::new(format!(
+                    "flw_{}",
+                    &uuid::Uuid::new_v4().simple().to_string()[..12]
+                ))
+            },
+            FlowId::new,
+        );
+    let _ = validate_safe_flow_id(&flow_id).map_err(map_safe_id_err)?;
+
+    if obj.contains_key("nodes") {
+        let raw_errors = detect_raw_command_nodes_in_json(&raw_value);
+        if !raw_errors.is_empty() {
+            return Err(DaemonError::Validation(raw_errors));
+        }
+        let mut normalized = obj.clone();
+        normalized.insert(
+            "id".to_owned(),
+            serde_json::Value::String(flow_id.as_str().to_owned()),
+        );
+        if !normalized
+            .get("description")
+            .is_some_and(serde_json::Value::is_string)
+        {
+            normalized.insert(
+                "description".to_owned(),
+                serde_json::Value::String(String::new()),
+            );
+        }
+        if !normalized
+            .get("edges")
+            .is_some_and(serde_json::Value::is_array)
+        {
+            normalized.insert("edges".to_owned(), serde_json::Value::Array(Vec::new()));
+        }
+        return serde_json::from_value::<FlowGraph>(serde_json::Value::Object(normalized))
+            .map_err(|err| DaemonError::BadRequest(format!("invalid FlowGraph payload: {err}")));
+    }
+
+    let name = obj
+        .get("name")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| DaemonError::BadRequest("flow name must not be empty".to_owned()))?
+        .to_owned();
+    let description = obj
+        .get("description")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+
+    let ui_meta = match obj.get("ui_meta") {
+        Some(value) if !value.is_null() => {
+            Some(serde_json::from_value::<FlowGraphUiMeta>(value.clone())?)
+        }
+        _ => {
+            let step_id = StepId::from("turn_1");
+            Some(FlowGraphUiMeta {
+                turns: vec![FlowTurnDef {
+                    id: step_id.clone(),
+                    order_index: 1,
+                    title: "Step 1".to_owned(),
+                    description: String::new(),
+                    output_name: None,
+                    output_kind: None,
+                    conversation_turns: None,
+                    gate: None,
+                    requires: None,
+                    app_tools: None,
+                    optional: None,
+                    parallel_fan_out: None,
+                }],
+                is_template: false,
+                template_badge: None,
+                rounds: Some(vec![FlowRoundDef {
+                    id: "round_1".to_owned(),
+                    order_index: 1,
+                    short_label: "R1".to_owned(),
+                    title: "Round 1".to_owned(),
+                    turn_ids: vec![step_id],
+                    auto_advance: true,
+                }]),
+                active_round_id: Some("round_1".to_owned()),
+                engine_class: Some(TurnRoundFlowEngine.class_name().to_owned()),
+                config_file_path: Some(format!("{FLOWS_SUBDIR}/{flow_id}.json")),
+                talk_lines: None,
+                prerequisites: None,
+                sort_index: None,
+            })
+        }
+    };
+
+    let (start_in, start_out) = default_ports_for_kind(&NodeKind::Start {});
+    let (end_in, end_out) = default_ports_for_kind(&NodeKind::End {});
+    Ok(FlowGraph {
+        id: flow_id,
+        name,
+        description,
+        nodes: vec![
+            FlowNode {
+                id: NodeId::from("start"),
+                label: "Start".to_owned(),
+                position: NodePosition { x: 80.0, y: 180.0 },
+                kind: NodeKind::Start {},
+                inputs: start_in,
+                outputs: start_out,
+                ui_meta: None,
+            },
+            FlowNode {
+                id: NodeId::from("end"),
+                label: "End".to_owned(),
+                position: NodePosition { x: 640.0, y: 180.0 },
+                kind: NodeKind::End {},
+                inputs: end_in,
+                outputs: end_out,
+                ui_meta: None,
+            },
+        ],
+        edges: Vec::new(),
+        ui_meta,
+    })
+}
+
 /// Deletes a created flow's `{data_dir}/flows/{id}.json` config file first and then its SQLite
-/// index row. (Shipped definitions are templates rather than rows in `flows`; a deleted shipped
-/// global definition reappears at the next start unless recorded as hidden.)
+/// index row. Refuses with `409 Conflict` if any session in any known workspace references the flow.
+/// (Shipped definitions are templates rather than rows in `flows`; a deleted shipped global
+/// definition reappears at the next start unless recorded as hidden.)
 pub async fn delete_flow_handler(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
-) -> Result<StatusCode, DaemonError> {
+) -> Result<StatusCode, Spec002ApiError> {
     let _write_guard = crate::definition_history::lock_definition_writes().await;
     let flow_id = FlowId::new(id);
     let _ = validate_safe_flow_id(&flow_id).map_err(map_safe_id_err)?;
     let Some(existing) = state.db.get_flow(&flow_id).await? else {
-        return Err(DaemonError::NotFound(format!("flow '{flow_id}' not found")));
+        return Err(DaemonError::NotFound(format!("flow '{flow_id}' not found")).into());
     };
+
+    let mut referencing_sessions = Vec::new();
+    let mut entries = state.db.list_workspaces().await?;
+    entries.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+    for entry in entries {
+        if let WorkspaceLookup::Open(store) = state.workspaces.lookup(&entry.root_path).await? {
+            for (session_id, session_title) in
+                store.db().list_sessions_referencing_flow(&flow_id).await?
+            {
+                referencing_sessions.push(format!("{session_title} ({session_id})"));
+            }
+        }
+    }
+    if !referencing_sessions.is_empty() {
+        let message = format!(
+            "Flow '{}' ({flow_id}) is referenced by session(s) and cannot be deleted: {}",
+            existing.name,
+            referencing_sessions.join(", ")
+        );
+        return Err(Spec002ApiError::conflict(
+            message.clone(),
+            vec![FieldValidationError {
+                field: "id".to_owned(),
+                code: "flow_in_use_by_session".to_owned(),
+                message,
+            }],
+        ));
+    }
+
     crate::definition_trash::trash_flow(
         &state.data_dir,
         &flow_id,
         &existing.name,
         flow_contracts::now_utc_ms(),
     )
-    .await?;
-    let deleted = state.db.delete_flow(&flow_id).await?;
+    .await
+    .map_err(DaemonError::from)?;
+    let deleted = state
+        .db
+        .delete_flow(&flow_id)
+        .await
+        .map_err(DaemonError::from)?;
     if deleted {
         Ok(StatusCode::NO_CONTENT)
     } else {
-        Err(DaemonError::NotFound(format!("flow '{flow_id}' not found")))
+        Err(DaemonError::NotFound(format!("flow '{flow_id}' not found")).into())
     }
 }
 

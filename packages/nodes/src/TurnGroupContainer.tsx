@@ -21,6 +21,8 @@ export interface TurnGroupContainerProps {
   readonly active?: boolean | undefined;
   /** Lit while the matching step is pointed at in the Step DAG timeline. */
   readonly highlighted?: boolean | undefined;
+  /** Lit while dragging a node or palette item over this step container. */
+  readonly isDropTarget?: boolean | undefined;
   readonly onSelectTurn?: ((turnId: string) => void) | undefined;
   readonly onAddAgentToTurn?: ((turnId: string) => void) | undefined;
   readonly addAgentDisabled?: boolean | undefined;
@@ -65,7 +67,14 @@ function getContainerSurfaceClass(
   isCompleted: boolean,
   active: boolean,
   highlighted: boolean,
+  isDropTarget: boolean,
 ): string {
+  if (isDropTarget) {
+    return joinClassNames(
+      toneStyles.surfaceClass,
+      'border-primary bg-primary/8 ring-2 ring-primary/70',
+    );
+  }
   if (highlighted) {
     return joinClassNames(toneStyles.surfaceClass, 'ring-2 ring-primary/55');
   }
@@ -131,6 +140,7 @@ export function TurnGroupContainer(
     consultAgentNames,
     active,
     highlighted,
+    isDropTarget,
     onSelectTurn,
     onAddAgentToTurn,
     addAgentDisabled = false,
@@ -206,6 +216,7 @@ export function TurnGroupContainer(
       data-turn-tone={tone}
       data-turn-active={active === true ? 'true' : 'false'}
       data-turn-highlighted={highlighted === true ? 'true' : 'false'}
+      data-drop-target={isDropTarget === true ? 'true' : 'false'}
       style={{
         width: `${String(width)}px`,
         height: `${String(height)}px`,
@@ -217,6 +228,7 @@ export function TurnGroupContainer(
           isCompleted,
           active === true,
           highlighted === true,
+          isDropTarget === true,
         ),
       )}
     >

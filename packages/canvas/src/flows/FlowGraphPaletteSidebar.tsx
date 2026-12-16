@@ -21,6 +21,7 @@ import {
   Bot,
   Diamond,
   FileInput,
+  GitFork,
   Info,
   Plus,
   Repeat,
@@ -172,6 +173,18 @@ const PALETTE_NODE_OPTIONS: readonly PaletteNodeOption[] = [
     icon: (
       <Repeat
         className="h-3.5 w-3.5 text-status-warning"
+        aria-hidden="true"
+      />
+    ),
+  },
+  {
+    kind: 'Router',
+    label: 'Router',
+    subtitle: 'Branch on conditions',
+    testId: 'palette-add-router',
+    icon: (
+      <GitFork
+        className="h-3.5 w-3.5 text-status-accent"
         aria-hidden="true"
       />
     ),

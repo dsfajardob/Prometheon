@@ -675,6 +675,76 @@ impl WorkspaceDb {
         Ok(row.is_some())
     }
 
+    /// Aggregates read-only per-flow session counts and latest run timestamps (`started_at_ms`
+    /// or `finished_at_ms`) from this workspace store without mutating any state.
+    pub async fn collect_flow_usage(
+        &self,
+    ) -> Result<(BTreeMap<String, u32>, BTreeMap<String, u64>), DaemonError> {
+        let mut session_counts: BTreeMap<String, u32> = BTreeMap::new();
+        let session_rows: Vec<(String,)> = sqlx::query_as("SELECT session_json FROM sessions")
+            .fetch_all(&self.pool)
+            .await?;
+        for (raw,) in session_rows {
+            if let Some((_, _, flow_ids)) = extract_session_flow_ids(&raw) {
+                for fid in flow_ids {
+                    let count = session_counts.entry(fid).or_insert(0);
+                    *count = count.saturating_add(1);
+                }
+            }
+        }
+
+        let mut last_runs: BTreeMap<String, u64> = BTreeMap::new();
+        let run_rows: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT flow_id, MAX(CASE WHEN finished_at_ms IS NOT NULL AND finished_at_ms > started_at_ms THEN finished_at_ms ELSE started_at_ms END) AS last_run_ms
+             FROM runs
+             GROUP BY flow_id",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        for (flow_id, last_run_ms) in run_rows {
+            let ts = i64_to_u64(last_run_ms);
+            last_runs
+                .entry(flow_id)
+                .and_modify(|prev| *prev = (*prev).max(ts))
+                .or_insert(ts);
+        }
+
+        Ok((session_counts, last_runs))
+    }
+
+    /// Lists `(session_id, session_title)` pairs for sessions in this workspace store whose JSON
+    /// references `flow_id` via `flow_id` or `flow_template_id`.
+    pub async fn list_sessions_referencing_flow(
+        &self,
+        flow_id: &FlowId,
+    ) -> Result<Vec<(String, String)>, DaemonError> {
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT id, session_json FROM sessions ORDER BY updated_at_utc_ms DESC, id ASC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut matches = Vec::new();
+        for (row_id, raw) in rows {
+            if let Some((parsed_id, title, flow_ids)) = extract_session_flow_ids(&raw)
+                && flow_ids.contains(flow_id.as_str())
+            {
+                let id = if parsed_id.is_empty() {
+                    row_id
+                } else {
+                    parsed_id
+                };
+                let label = if title.trim().is_empty() {
+                    id.clone()
+                } else {
+                    title
+                };
+                matches.push((id, label));
+            }
+        }
+        Ok(matches)
+    }
+
     pub async fn insert_trial_run(
         &self,
         id: &RunId,
@@ -954,6 +1024,33 @@ async fn migrate_node_runs_primary_key(pool: &SqlitePool) -> Result<(), DaemonEr
         .await?;
     tx.commit().await?;
     Ok(())
+}
+
+#[derive(serde::Deserialize)]
+struct SessionFlowRef {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    flow_id: Option<String>,
+    #[serde(default)]
+    flow_template_id: Option<String>,
+}
+
+fn extract_session_flow_ids(raw: &str) -> Option<(String, String, HashSet<String>)> {
+    let parsed: SessionFlowRef = serde_json::from_str(raw).ok()?;
+    let mut flow_ids = HashSet::new();
+    for candidate in [parsed.flow_id, parsed.flow_template_id]
+        .into_iter()
+        .flatten()
+    {
+        let trimmed = candidate.trim();
+        if !trimmed.is_empty() {
+            flow_ids.insert(trimmed.to_owned());
+        }
+    }
+    Some((parsed.id, parsed.title, flow_ids))
 }
 
 fn row_to_flow_summary(row: &SqliteRow) -> Result<FlowSummary, DaemonError> {
