@@ -833,6 +833,7 @@ mod tests {
             conversation: Vec::new(),
             activity: Vec::new(),
             step_id: None,
+            stopped_by: None,
         }
     }
 
@@ -870,6 +871,7 @@ mod tests {
             sent_back_count: 0,
             total_tokens: 0,
             updated_at_utc_ms: 1_000,
+            stopped_by: None,
         }
     }
 

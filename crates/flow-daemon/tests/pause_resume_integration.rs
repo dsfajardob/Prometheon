@@ -346,12 +346,15 @@ async fn stop_now_cuts_the_run_and_resume_reruns_it() -> TestResult {
     let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(dirs.1.path()).await? else {
         return Err("workspace not open".into());
     };
-    wait(&d, &s.id, |s| {
+    // The session read marks the cut turn as stopped by stop now while it waits to run again.
+    let cut = wait(&d, &s.id, |s| {
         s.turns
             .first()
-            .is_some_and(|t| t.status == TurnStatus::Pending)
+            .is_some_and(|t| t.status == TurnStatus::Pending && t.stopped_by.is_some())
     })
     .await?;
+    let stopped_by: Vec<_> = cut.turns.iter().map(|t| t.stopped_by).collect();
+    assert_eq!(stopped_by, [Some(AttemptEnd::StopNow), None]);
     let cuts = store.db().list_cut_runs(&s.id).await?;
     assert_eq!(
         cuts.iter().map(|c| c.cut_reason).collect::<Vec<_>>(),
@@ -381,7 +384,9 @@ async fn stop_now_cuts_the_run_and_resume_reruns_it() -> TestResult {
     assert!(!states.contains(&CardExecutionState::Running));
     std::fs::remove_file(dirs.2.path().join("slow"))?;
     assert_eq!(control(&d, &s.id, "resume").await?.0, StatusCode::ACCEPTED);
-    wait(&d, &s.id, |s| s.status == SessionStatus::Completed).await?;
+    let done = wait(&d, &s.id, |s| s.status == SessionStatus::Completed).await?;
+    // Once it ran again nothing is marked stopped.
+    assert!(done.turns.iter().all(|t| t.stopped_by.is_none()));
     let log = events(&d, dirs.1.path(), &s.id).await?;
     assert!(log.iter().any(|e| matches!(
         e,

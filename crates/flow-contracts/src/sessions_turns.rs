@@ -260,6 +260,10 @@ pub struct SessionTurn {
     /// The flow step this turn runs, set at launch; a turn without one runs no step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step_id: Option<StepId>,
+    /// How this turn's work stopped part-way, while it waits to run again. Never stored: the
+    /// session read fills it from the turn's checkpoints.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_by: Option<AttemptEnd>,
 }
 
 // ─── 3. BOARD & PLAN CARDS ──────────────────────────────────────────────────
@@ -322,6 +326,10 @@ pub struct SessionCard {
     pub total_tokens: u64,
     #[specta(type = specta_typescript::Number)]
     pub updated_at_utc_ms: i64,
+    /// How this card's work stopped part-way, while it waits to run again. Never stored: the
+    /// session read fills it from the card's checkpoints.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_by: Option<AttemptEnd>,
 }
 
 /// Where one unit of a step's work stands: the whole step for `StepMode::Standard`, one card

@@ -22,19 +22,20 @@ use flow_contracts::session_runtime::{
 };
 use flow_contracts::{
     AgentId, AgentOverride, AgentProfile, AgentRuntimeConfig, AssetHandle, AssetKind, AssetStore,
-    AttentionItem, Blake3Hash, BoardColumn, CardExecutionState, CardId, CopySessionDocsRequest,
-    CopySessionDocsResponse, CreateSessionCardRequest, CreateSessionRequest,
-    CreateSessionTurnInput, EventStore, FieldValidationError, FlowConfigFile, FlowEngineBackend,
-    FlowGraph, FlowId, FlowNodeUiMeta, FlowSettings, FolderAccessMode, FolderLinkStatus,
-    FolderPreflightStatus, HarnessDescriptor, HarnessId, LinkedFolder, LocalServerProbe, NewEvent,
-    NodeId, NodeKind, OutputContract, OutputKind, ProjectId, ProjectSpecDetail, ProjectSpecStatus,
-    ProjectSpecVersion, ReviseSessionSpecRequest, ReviseSessionSpecResponse, Session,
-    SessionAttachment, SessionCard, SessionCheckpoint, SessionEvent, SessionFolderBinding,
-    SessionId, SessionLaunchSnapshot, SessionPreflightReport, SessionPreflightResponse,
-    SessionStatus, SessionTemplateConfigFile, SessionTemplateDocument, SessionTurn, SpecDocument,
-    SyncTurnCardsRequest, TurnConversationItem, TurnId, TurnOutputRecord, TurnStatus,
-    UpdateSessionCardRequest, UpdateSessionRequest, UpdateSessionTurnRequest, WorkspacePaths,
-    generate_prefixed_ulid, is_safe_relative_path, now_utc_ms,
+    AttemptEnd, AttentionItem, Blake3Hash, BoardColumn, CardExecutionState, CardId,
+    CopySessionDocsRequest, CopySessionDocsResponse, CreateSessionCardRequest,
+    CreateSessionRequest, CreateSessionTurnInput, EventStore, FieldValidationError, FlowConfigFile,
+    FlowEngineBackend, FlowGraph, FlowId, FlowNodeUiMeta, FlowSettings, FolderAccessMode,
+    FolderLinkStatus, FolderPreflightStatus, HarnessDescriptor, HarnessId, LinkedFolder,
+    LocalServerProbe, NewEvent, NodeId, NodeKind, OutputContract, OutputKind, ProjectId,
+    ProjectSpecDetail, ProjectSpecStatus, ProjectSpecVersion, ReviseSessionSpecRequest,
+    ReviseSessionSpecResponse, Session, SessionAttachment, SessionCard, SessionCheckpoint,
+    SessionEvent, SessionFolderBinding, SessionId, SessionLaunchSnapshot, SessionPreflightReport,
+    SessionPreflightResponse, SessionStatus, SessionTemplateConfigFile, SessionTemplateDocument,
+    SessionTurn, SpecDocument, SyncTurnCardsRequest, TurnConversationItem, TurnId,
+    TurnOutputRecord, TurnStatus, UpdateSessionCardRequest, UpdateSessionRequest,
+    UpdateSessionTurnRequest, WorkspacePaths, generate_prefixed_ulid, is_safe_relative_path,
+    now_utc_ms,
 };
 use flow_engine::{
     DEFAULT_SPEC_DOC_PATH, LOCAL_MODEL_PREFIX, LimitHold, LimitWhy, PreflightFacts,
@@ -71,6 +72,7 @@ use crate::{
         default_workspace_record, list_agents_for_scope, open_project_store_for_write,
     },
     routes::AppState,
+    session_driver::RUN_GONE,
     sessions_db::{
         apply_turn_status_transition, attach_open_gates, build_session_turn,
         compute_session_status, derive_attention_items, find_next_active_turn_id, gate_closed_by,
@@ -78,7 +80,7 @@ use crate::{
     },
     settings::read_local_model_server_url,
     settings_routes::probe_local_server,
-    workspace_stores::{WorkspaceLookup, WorkspaceSearch, WorkspaceStore},
+    workspace_stores::{ORPHANED_RUN_REASON, WorkspaceLookup, WorkspaceSearch, WorkspaceStore},
 };
 
 const SESSION_TEMPLATES_SUBDIR: &str = "session-templates";
@@ -1440,14 +1442,58 @@ async fn get_session(
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<Session>, Spec002ApiError> {
     let session_id = SessionId::new(id);
-    let WorkspaceSearch::Found((_, session)) =
-        find_session_store(&state, &session_id, false).await?
-    else {
+    let sid = &session_id;
+    let found = (state.workspaces)
+        .search(&state.db, false, |entry, store| async move {
+            let project = Some((&entry.id, entry.name.as_str()));
+            let Some(mut session) = store.db().get_session(sid, project).await? else {
+                return Ok(None);
+            };
+            fill_stopped_by(&mut session, &store.db().list_checkpoints(sid).await?);
+            Ok(Some(session))
+        })
+        .await?;
+    let WorkspaceSearch::Found(session) = found else {
         return Err(Spec002ApiError::not_found(format!(
             "Session '{session_id}' not found"
         )));
     };
     Ok(Json(session))
+}
+
+/// Marks the turns and cards whose work stopped part-way and waits to run again. A unit (turn
+/// or card slot) waits when its latest attempt is pending with no run and the attempt before it
+/// ended by a pause, stop now or a stopped daemon; rows from before `ended_by` tell the last by
+/// their error text. `checkpoints` come oldest attempt first within each unit.
+fn fill_stopped_by(session: &mut Session, checkpoints: &[SessionCheckpoint]) {
+    type Slot<'a> = (&'a TurnId, Option<&'a CardId>);
+    let mut slots: BTreeMap<Slot<'_>, (Option<&SessionCheckpoint>, &SessionCheckpoint)> =
+        BTreeMap::new();
+    for cp in checkpoints {
+        let key = (&cp.turn_id, cp.card_id.as_ref());
+        let before = slots.get(&key).map(|&(_, latest)| latest);
+        slots.insert(key, (before, cp));
+    }
+    for ((turn_id, card_id), (before, latest)) in slots {
+        let asked_again = latest.state == CardExecutionState::Pending && latest.run_id.is_none();
+        let Some(before) =
+            before.filter(|b| asked_again && b.attempt.saturating_add(1) == latest.attempt)
+        else {
+            continue;
+        };
+        let legacy = before.state == CardExecutionState::Failed
+            && (before.error.as_deref())
+                .is_some_and(|e| [RUN_GONE, ORPHANED_RUN_REASON].contains(&e));
+        let Some(end) = before.ended_by.or(legacy.then_some(AttemptEnd::Shutdown)) else {
+            continue;
+        };
+        if let Some(turn) = session.turns.iter_mut().find(|t| &t.id == turn_id) {
+            turn.stopped_by = Some(end);
+        }
+        if let Some(card) = card_id.and_then(|id| session.cards.iter_mut().find(|c| &c.id == id)) {
+            card.stopped_by = Some(end);
+        }
+    }
 }
 
 async fn update_session(
@@ -2149,6 +2195,7 @@ async fn create_session_card(
         sent_back_count: 0,
         total_tokens: 0,
         updated_at_utc_ms: now,
+        stopped_by: None,
     };
 
     session.cards.push(card);
@@ -2741,6 +2788,7 @@ pub(crate) fn apply_card_drafts(
             sent_back_count: 0,
             total_tokens: 0,
             updated_at_utc_ms: now,
+            stopped_by: None,
         });
     }
 

@@ -5,11 +5,10 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type {
   AgentProfile,
-  BoardColumn,
+  AttemptEnd,
   Session,
   SessionStatus,
   TurnId,
-  TurnStatus,
 } from '@prometheon/contracts';
 import {
   createStarterAgents,
@@ -913,21 +912,22 @@ describe('waiting to resume after a pause or restart (RECOVERY-06)', () => {
     vi.unstubAllGlobals();
   });
 
-  // A turn still Running (a card still InProgress) waits only while its session is Paused.
-  it.each<[SessionStatus, TurnStatus, BoardColumn, boolean]>([
-    ['Paused', 'Running', 'InProgress', true],
-    ['Running', 'Running', 'InProgress', false],
-    ['Pausing', 'Running', 'InProgress', false],
-    ['Paused', 'Done', 'Done', false],
-    ['Paused', 'Pending', 'Backlog', false],
-    ['Completed', 'Done', 'Done', false],
-  ])('session %s, turn %s, card %s: waiting %s', async (status, turnStatus, column, waiting) => {
+  // Work the daemon marks stopped_by waits only while its session is Paused; a resume or the
+  // next attempt starting clears the mark, and with it the badge.
+  it.each<[SessionStatus, AttemptEnd | null, boolean]>([
+    ['Paused', 'shutdown', true],
+    ['Paused', 'stop_now', true],
+    ['Paused', 'drained', true],
+    ['Paused', null, false],
+    ['Running', 'stop_now', false],
+    ['Pausing', null, false],
+  ])('session %s, stopped by %s: waiting %s', async (status, stoppedBy, waiting) => {
     vi.stubGlobal('fetch', vi.fn(async (): Promise<Response> => new Response('[]', { status: 200 })));
     const session = makeSession({
       id: 'ses_wait',
       status,
-      turns: [makeTurn({ id: 'trn_wait', session_id: 'ses_wait', title: 'Build', status: turnStatus })],
-      cards: [makeCard({ code: 'W-1', session_id: 'ses_wait', column })],
+      turns: [makeTurn({ id: 'trn_wait', session_id: 'ses_wait', title: 'Build', status: 'Pending', stopped_by: stoppedBy })],
+      cards: [makeCard({ code: 'W-1', session_id: 'ses_wait', column: 'InProgress', stopped_by: stoppedBy })],
     });
     render(<GraphHarness session={session} />);
     const badge = screen.queryByTestId('graph-waiting-trn_wait');
