@@ -33,7 +33,7 @@ import {
 } from './sessionRules';
 import type { ArtifactsApiClient } from './artifactsApiClient';
 import { GateConflictError } from './spec003ApiClient';
-import type { Spec003ApiClient } from './spec003ApiClient';
+import type { SessionControlAction, Spec003ApiClient } from './spec003ApiClient';
 import { Spec002ApiError } from './spec002ApiClient';
 
 interface SessionStoreData {
@@ -138,6 +138,12 @@ export interface SessionStoreState extends SessionStoreData {
     turnId: TurnId,
     client?: Spec003ApiClient,
   ) => Promise<boolean>;
+  /** Pauses, stops now, resumes, cancels or finishes the session; without a daemon it changes here. */
+  readonly controlSession: (
+    sessionId: SessionId,
+    action: SessionControlAction,
+    client?: Spec003ApiClient,
+  ) => Promise<boolean>;
   /**
    * Follows the session's event stream and reloads the session from the daemon on each of its
    * events. Watching the same session again shares the stream; call the returned function to stop.
@@ -202,6 +208,25 @@ function extractErrorMessage(err: unknown): string {
     return err.message;
   }
   return 'An unexpected session error occurred.';
+}
+
+/** What a control does to a session when no daemon runs it: no runs are going, so a pause is at once. */
+function applySessionControlLocally(session: Session, action: SessionControlAction, nowUtcMs: number): Session {
+  switch (action) {
+    case 'pause':
+    case 'stop-now':
+      return { ...session, status: 'Paused', pause_reason: session.pause_reason ?? { reason: 'user' }, paused_at_utc_ms: session.paused_at_utc_ms ?? nowUtcMs, finishing_runs_count: null };
+    case 'resume':
+      return { ...session, status: 'Running', pause_reason: null, paused_at_utc_ms: null, finishing_runs_count: null };
+    case 'cancel':
+      return { ...session, status: 'Cancelled', finishing_runs_count: null };
+    case 'finish':
+      return { ...session, status: 'Completed', finished_by_user_at_utc_ms: nowUtcMs };
+    default: {
+      const unreachable: never = action;
+      return unreachable;
+    }
+  }
 }
 
 function createInitialData(): SessionStoreData {
@@ -1221,6 +1246,30 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
         set({ errorMessage: extractErrorMessage(err) });
         return false;
       }
+    },
+
+    async controlSession(
+      sessionId: SessionId,
+      action: SessionControlAction,
+      client?: Spec003ApiClient,
+    ): Promise<boolean> {
+      const activeClient = client ?? get().client ?? undefined;
+      set({ errorMessage: null });
+      if (activeClient?.controlSession !== undefined) {
+        try {
+          const fresh = await activeClient.controlSession(sessionId, action);
+          set((state) => ({ sessions: upsertSessionInList(state.sessions, fresh) }));
+          return true;
+        } catch (err: unknown) {
+          set({ errorMessage: extractErrorMessage(err) });
+          return false;
+        }
+      }
+      const target = get().sessions.find((s) => s.id === sessionId);
+      if (target === undefined) return false;
+      const next = applySessionControlLocally(target, action, Date.now());
+      set((state) => ({ sessions: upsertSessionInList(state.sessions, next) }));
+      return true;
     },
 
     watchSession(sessionId: SessionId): () => void {

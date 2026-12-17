@@ -355,7 +355,7 @@ function parseTokenUsage(value: unknown, field: string): TokenUsage {
   };
 }
 
-function parseQuotaStatus(value: unknown, field: string): QuotaStatus {
+export function parseQuotaStatus(value: unknown, field: string): QuotaStatus {
   if (value === 'Healthy') {
     return 'Healthy';
   }

@@ -410,11 +410,9 @@ describe('Conditional Kanban Board, Structured Card Sync & Declarative Session T
     const pauseToggle = screen.getByTestId('session-pause-resume-toggle');
     expect(pauseToggle.textContent).toContain('Pause');
     fireEvent.click(pauseToggle);
-    await waitFor(() => {
-      expect(
-        screen.getByTestId('session-pause-resume-toggle').textContent,
-      ).toContain('Resume');
-    });
+    expect(
+      (await screen.findByTestId('session-pause-resume')).textContent,
+    ).toContain('Resume');
 
     // Clicking "Go to card-producing turn" navigates to TurnView with structured cards panel
     fireEvent.click(screen.getByTestId('board-empty-open-planning-turn'));

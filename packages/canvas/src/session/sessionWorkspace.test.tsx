@@ -8,6 +8,7 @@ import {
   waitFor,
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Mock } from 'vitest';
 import { DEFAULT_CORE_INSTRUCTION, SESSION_VIEW_TABS, createPluginRegistry } from '@prometheon/contracts';
 import type { CopySessionDocsRequest, CopySessionDocsResponse, LinkedFolder, Project, ProjectSpecSummary, Session, SessionId, SessionViewPlugin, SessionViewProps, SessionViewTab } from '@prometheon/contracts';
 import { createSpec003ApiClient, createStarterAgents, isKanbanBoardAvailable, useNavigationStore, useProjectStore, useSessionStore } from '@prometheon/domain';
@@ -1105,5 +1106,119 @@ describe('SessionWorkspace & 9 Views', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe('Session-wide pause banner and header controls', () => {
+  const pausedAt = Date.UTC(2026, 11, 17, 14, 5);
+  const turns = [makeTurn({ id: 'trn_p1', session_id: 'ses_pause', title: '1 Spec' })];
+  const localStamp = (ms: number): string => {
+    const d = new Date(ms);
+    return `at ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  };
+
+  /** Stubs only fetch: each control POST answers with the session the daemon would send. */
+  type FetchStub = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+  function stubDaemon(answers: Readonly<Record<string, Response | Session>>): Mock<FetchStub> {
+    const fetchSpy = vi.fn<FetchStub>((input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const answer = answers[url.split('/').pop() ?? ''];
+      if (answer instanceof Response) return Promise.resolve(answer);
+      return Promise.resolve(new Response(JSON.stringify(answer ?? []), { status: answer === undefined ? 200 : 202, headers: { 'Content-Type': 'application/json' } }));
+    });
+    vi.stubGlobal('fetch', fetchSpy);
+    useSessionStore.getState().setClient({ ...createSpec003ApiClient('http://127.0.0.1:4310'), connectSessionEvents: () => () => {} });
+    return fetchSpy;
+  }
+  const sentControls = (fetchSpy: Mock<FetchStub>): string[] =>
+    fetchSpy.mock.calls
+      .map(([input, init]) => `${init?.method ?? 'GET'} ${typeof input === 'string' ? input : ''}`)
+      .filter((call) => call.includes('/sessions/'));
+
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    useSessionStore.getState().reset();
+  });
+
+  it('shows Pausing with its run count in every view, and Stop now asks first with Keep going focused', async () => {
+    const pausing = makeSession({ id: 'ses_pause', status: 'Pausing', finishing_runs_count: 2, turns });
+    const fetchSpy = stubDaemon({ 'stop-now': { ...pausing, status: 'Paused', finishing_runs_count: null, pause_reason: { reason: 'user' }, paused_at_utc_ms: pausedAt } });
+    useSessionStore.getState().setSessions([pausing]);
+    render(<Harness initialSessionId="ses_pause" />);
+
+    const tabs = screen.getByTestId('session-menu-tabs').querySelectorAll('button');
+    // Every view but Board, which shows only when a turn declares a Cards output.
+    expect(tabs.length).toBe(SESSION_VIEW_TABS.filter((tab) => tab !== 'board').length);
+    for (const tab of tabs) {
+      fireEvent.click(tab);
+      expect(screen.getByTestId('session-pause-banner').textContent).toContain('Pausing: 2 runs finishing');
+    }
+    expect(screen.queryByTestId('session-pause-resume-toggle')).toBeNull();
+    fireEvent.click(screen.getByTestId('session-pause-stop-now'));
+    const keep = screen.getByTestId('session-control-confirm-keep');
+    expect(document.activeElement).toBe(keep);
+    expect(keep.textContent).toBe('Keep going');
+    expect(screen.getByTestId('session-control-confirm').textContent).toContain('start again from the beginning when you resume');
+    expect(sentControls(fetchSpy)).toEqual([]);
+    fireEvent.click(screen.getByTestId('session-control-confirm-go'));
+    expect((await screen.findByTestId('session-pause-resume')).textContent).toContain('Resume');
+    expect(sentControls(fetchSpy)).toEqual(['POST http://127.0.0.1:4310/api/sessions/ses_pause/stop-now']);
+    expect(screen.getByTestId('session-pause-banner').textContent).toContain(localStamp(pausedAt));
+  });
+
+  it.each([
+    [{ reason: 'user' } as const, 'because you paused it.'],
+    [{ reason: 'limit', kind: 'token_budget' } as const, 'because it used up its token budget.'],
+    [{ reason: 'failure', message: 'disk full' } as const, 'because something failed: disk full.'],
+  ])('shows Paused since its local time because of %o, keeps the turn line, and Resume posts /resume', async (pause_reason, because) => {
+    const paused = makeSession({ id: 'ses_pause', status: 'Paused', pause_reason, paused_at_utc_ms: pausedAt, turns });
+    const fetchSpy = stubDaemon({ resume: { ...paused, status: 'Running', pause_reason: null, paused_at_utc_ms: null } });
+    useSessionStore.getState().setSessions([paused]);
+    render(<Harness initialSessionId="ses_pause" />);
+
+    const banner = screen.getByTestId('session-pause-banner');
+    expect(banner.textContent).toContain(`Paused since 17 Dec 2026 ${localStamp(pausedAt)}`);
+    expect(banner.textContent).toContain(because);
+    expect(banner.querySelector(`[title="${because}"]`)).not.toBeNull();
+    expect(screen.queryByTestId('session-pause-resume-toggle')).toBeNull();
+    expect(screen.getByTestId('turn-line-node-trn_p1')).toBeDefined();
+    fireEvent.click(screen.getByTestId('session-pause-resume'));
+    await waitFor(() => expect(screen.queryByTestId('session-pause-banner')).toBeNull());
+    expect(sentControls(fetchSpy)).toEqual(['POST http://127.0.0.1:4310/api/sessions/ses_pause/resume']);
+  });
+
+  it('header Pause posts /pause from NeedsYou, and a 409 shows the daemon sentence until the next success', async () => {
+    const waiting = makeSession({ id: 'ses_pause', status: 'NeedsYou', turns });
+    const conflict = new Response(JSON.stringify({ status: 409, detail: 'Only a running session pauses; this one is Paused' }), { status: 409, headers: { 'Content-Type': 'application/json' } });
+    const fetchSpy = stubDaemon({ pause: conflict, finish: { ...waiting, status: 'Completed' } });
+    useSessionStore.getState().setSessions([waiting]);
+    render(<Harness initialSessionId="ses_pause" />);
+
+    fireEvent.click(screen.getByTestId('session-pause-resume-toggle'));
+    expect((await screen.findByTestId('session-control-error')).textContent).toBe('Only a running session pauses; this one is Paused');
+    fireEvent.click(screen.getByTestId('session-controls-trigger'));
+    expect(screen.getByTestId('session-controls-trigger').getAttribute('aria-label')).toBe('Session options');
+    expect(screen.getByTestId('session-control-finish').textContent).toContain('Steps not done yet are skipped.');
+    fireEvent.click(screen.getByTestId('session-control-finish'));
+    expect(screen.getByTestId('session-control-confirm').textContent).toContain('Steps not done yet are skipped and the session ends.');
+    expect(document.activeElement).toBe(screen.getByTestId('session-control-confirm-keep'));
+    fireEvent.click(screen.getByTestId('session-control-confirm-go'));
+    await waitFor(() => expect(screen.queryByTestId('session-control-error')).toBeNull());
+    expect(sentControls(fetchSpy)).toEqual(['POST http://127.0.0.1:4310/api/sessions/ses_pause/pause', 'POST http://127.0.0.1:4310/api/sessions/ses_pause/finish']);
+    expect(screen.queryByTestId('session-pause-resume-toggle')).toBeNull();
+  });
+
+  it('shows no banner for a Paused session that nothing paused (between turns)', () => {
+    useSessionStore.getState().setSessions([makeSession({ id: 'ses_pause', status: 'Paused', pause_reason: null, turns })]);
+    render(<Harness initialSessionId="ses_pause" />);
+    expect(screen.queryByTestId('session-pause-banner')).toBeNull();
+  });
+
+  it.each(['Completed', 'Failed', 'Stopped', 'StoppedAtLimit', 'Cancelled'] as const)('offers no Pause, Finish or Cancel on a %s session', (status) => {
+    useSessionStore.getState().setSessions([makeSession({ id: 'ses_pause', status, turns })]);
+    render(<Harness initialSessionId="ses_pause" />);
+    expect(screen.queryByTestId('session-pause-resume-toggle')).toBeNull();
+    expect(screen.queryByTestId('session-controls-trigger')).toBeNull();
   });
 });

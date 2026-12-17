@@ -338,6 +338,18 @@ pub enum CardExecutionState {
     Skipped,
 }
 
+/// How an attempt that did not finish its work ended, when the unit runs again on its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum AttemptEnd {
+    /// A pause let its running nodes finish and started no new one.
+    Drained,
+    /// Stop now cut it.
+    StopNow,
+    /// The daemon stopped while it ran.
+    Shutdown,
+}
+
 /// One attempt at one unit of a turn's work, kept in the workspace store's
 /// `session_checkpoints` table under (session_id, turn_id, card_id, attempt).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -360,6 +372,9 @@ pub struct SessionCheckpoint {
     /// What the verdict of a reviewing step's passing attempt said: `true` approves.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verdict_approved: Option<bool>,
+    /// Why an attempt that runs again ended: its next attempt takes over its review gates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_by: Option<AttemptEnd>,
     /// The session round the attempt ran in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub round: Option<u32>,
