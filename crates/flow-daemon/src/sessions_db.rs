@@ -12,10 +12,10 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use flow_contracts::{
     AgentProfile, AgentRuntimeConfig, AssetHandle, AttentionItem, AttentionKind, BoardColumn,
-    ContractResult, CreateSessionTurnInput, EventStore, NewEvent, ProjectId, Session, SessionCard,
-    SessionCommand, SessionCommandRunner, SessionEvent, SessionFolderBinding, SessionId,
-    SessionStatus, SessionTurn, SpecId, TokenUsage, TurnActivityItem, TurnAgentExecution, TurnId,
-    TurnStatus, generate_prefixed_ulid,
+    ContractResult, CreateSessionTurnInput, EventStore, NewEvent, ProjectId, ProjectSpecStatus,
+    Session, SessionCard, SessionCommand, SessionCommandRunner, SessionEvent, SessionFolderBinding,
+    SessionId, SessionStatus, SessionTurn, SpecId, TokenUsage, TurnActivityItem,
+    TurnAgentExecution, TurnId, TurnStatus, generate_prefixed_ulid,
 };
 use sqlx::{Row, sqlite::SqliteRow};
 
@@ -23,6 +23,7 @@ use crate::{
     db::{WorkspaceDb, asset_kind_to_str},
     error::DaemonError,
     event_store::WorkspaceEventStore,
+    projects_db::project_spec_status_to_str,
 };
 
 /// Pure serialization of [`SessionStatus`] to its canonical SQLite text representation.
@@ -513,15 +514,17 @@ impl WorkspaceDb {
 
     /// Inserts a new [`Session`] row (and any `session_folders` bindings) into SQLite.
     pub async fn create_session(&self, session: &Session) -> Result<Session, DaemonError> {
-        self.create_launched_session(session, &[]).await
+        self.create_launched_session(session, &[], false).await
     }
 
     /// Inserts a [`Session`] with its folder bindings, launch snapshot and the metadata rows of
-    /// the blobs it was launched with, in one transaction: all of it or nothing.
+    /// the blobs it was launched with, in one transaction: all of it or nothing. With
+    /// `promote_spec`, the session's spec moves from draft to in progress in the same one.
     pub async fn create_launched_session(
         &self,
         session: &Session,
         assets: &[AssetHandle],
+        promote_spec: bool,
     ) -> Result<Session, DaemonError> {
         let session_json = serde_json::to_string(session)?;
         let snapshot_json = session
@@ -578,6 +581,18 @@ impl WorkspaceDb {
             .bind(&binding.folder_id)
             .bind(binding.target_branch.as_deref())
             .bind(binding.session_branch.as_deref())
+            .execute(&mut *tx)
+            .await?;
+        }
+        if promote_spec && let Some(spec_id) = &session.spec_id {
+            sqlx::query(
+                "UPDATE project_specs SET status = ?1, updated_at_utc_ms = ?2
+                 WHERE id = ?3 AND status = ?4",
+            )
+            .bind(project_spec_status_to_str(ProjectSpecStatus::InProgress))
+            .bind(session.created_at_utc_ms)
+            .bind(spec_id.as_str())
+            .bind(project_spec_status_to_str(ProjectSpecStatus::Draft))
             .execute(&mut *tx)
             .await?;
         }

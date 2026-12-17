@@ -138,7 +138,7 @@ pub use prompt_composer::{
 };
 pub use session_engine::launch::{
     PreflightFacts, build_turns_from_flow, compute_launch_defaults, derive_session_title,
-    evaluate_session_preflight, skipped_step_ids,
+    effective_disabled_nodes, evaluate_session_preflight, skipped_step_ids,
 };
 pub use spec_rules::{
     DEFAULT_SPEC_DOC_PATH, SpecRevisionPlan, compute_spec_progress, compute_spec_version_diff,

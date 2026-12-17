@@ -688,6 +688,7 @@ function parseCreateSessionRequest(value: unknown, field: string): CreateSession
   const folders = rec['selected_folder_ids'];
   const named = rec['named_inputs'];
   const overrides = rec['node_overrides'];
+  const disabled = rec['disabled_node_ids'];
   return {
     ...(has('project_id') ? { project_id: expectNullableString(rec['project_id'], `${field}.project_id`) } : {}),
     ...(has('flow_id') ? { flow_id: expectNullableString(rec['flow_id'], `${field}.flow_id`) } : {}),
@@ -706,6 +707,7 @@ function parseCreateSessionRequest(value: unknown, field: string): CreateSession
     ...(overrides !== undefined
       ? { node_overrides: overrides === null ? null : expectArray(overrides, `${field}.node_overrides`).map((o, i) => parseNodeOverride(o, `${field}.node_overrides[${String(i)}]`)) }
       : {}),
+    ...(disabled !== undefined ? { disabled_node_ids: disabled === null ? null : expectStringArray(disabled, `${field}.disabled_node_ids`) } : {}),
   };
 }
 

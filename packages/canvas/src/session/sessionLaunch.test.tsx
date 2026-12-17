@@ -45,12 +45,18 @@ function preflightOf(checks: SessionPreflightCheck[], defaults: Partial<CreateSe
   };
 }
 
-/** Renders the modal against a fake daemon; returns the bodies the modal posted to create a session. */
-function renderLaunch(preflight: SessionPreflightResponse, flow: FlowGraph = flowWith(['input_is_spec', 'user_authored_cards'])): unknown[] {
+/**
+ * Renders the modal against a fake daemon; returns the bodies the modal posted to create a
+ * session. The bodies it posted to the preflight go to `preflights` when given.
+ */
+function renderLaunch(preflight: SessionPreflightResponse, flow: FlowGraph = flowWith(['input_is_spec', 'user_authored_cards']), preflights: unknown[] = []): unknown[] {
   const created: unknown[] = [];
   vi.stubGlobal('fetch', (url: string, init?: RequestInit): Promise<Response> => {
     const body: unknown = typeof init?.body === 'string' ? JSON.parse(init.body) : null;
-    if (url.endsWith('/api/sessions/preflight')) return Promise.resolve(new Response(JSON.stringify(preflight)));
+    if (url.endsWith('/api/sessions/preflight')) {
+      preflights.push(body);
+      return Promise.resolve(new Response(JSON.stringify(preflight)));
+    }
     if (url.endsWith('/api/sessions') && init?.method === 'POST') {
       created.push(body);
       return Promise.resolve(new Response('{"detail":"stop"}', { status: 422 }));
@@ -135,5 +141,23 @@ describe('NewSessionModal flow launch', () => {
       named_inputs: { in_goal: 'typed goal' },
       attachments: [{ name: 'notes.txt', kind: 'Text', path: expect.stringMatching(/^data:text\/plain;base64,/) }],
     });
+  });
+
+  it('keeps files out of the checks, refuses files over the limit and offers files only for a flow launch', async () => {
+    const preflights: unknown[] = [];
+    renderLaunch(preflightOf([], { disabled_node_ids: ['n_writer'] }), undefined, preflights);
+    await screen.findByTestId('new-session-input-in_goal');
+    const attach = screen.getByTestId('new-session-attach');
+    fireEvent.change(attach, { target: { files: [new File([new Uint8Array(10 * 1024 * 1024 + 1)], 'huge.bin')] } });
+    expect(screen.getByTestId('new-session-launch-error').textContent).toContain('huge.bin is larger than 10 MiB');
+    fireEvent.change(attach, { target: { files: [new File(['hi'], 'notes.txt', { type: 'text/plain' })] } });
+    await screen.findByTestId('new-session-attachment');
+    fireEvent.click(screen.getByTestId('new-session-cards-by-user'));
+    await waitFor(() => expect(preflights.length).toBeGreaterThan(1));
+    expect(preflights.every((b) => typeof b === 'object' && b !== null && !('attachments' in b))).toBe(true);
+    fireEvent.click(screen.getByTestId('new-session-change-toggle'));
+    expect(checkbox('new-session-node-n_writer').checked).toBe(false);
+    fireEvent.change(screen.getByTestId('new-session-flow-select'), { target: { value: '' } });
+    expect(screen.queryByTestId('new-session-attach')).toBeNull();
   });
 });
