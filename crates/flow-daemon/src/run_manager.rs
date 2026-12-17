@@ -11,21 +11,22 @@ use std::{
 use async_trait::async_trait;
 use flow_contracts::{
     AgentId, AgentInvocation, AgentOverride, AgentProfile, AgentRuntimeConfig, AssetStore,
-    CancelRunResponse, ComposedPromptPart, ComposedSystemPrompt, ConversationMode, EventPayload,
-    EventStore, FieldValidationError, FlowConfigFile, FlowGraph, FlowId, FlowTemplateId, FlowValue,
-    HarnessAdapter, HarnessCommandLine, HarnessDescriptor, HarnessId, HarnessRegistry,
-    LibraryItemKind, LibrarySourceKind, LibrarySourceRecord, LocalServerProbe, LogStream,
-    McpServerSpec, NewEvent, NodeExecutionSnapshot, NodeId, NodeKind, NodeRunStatus,
+    AttemptEnd, CancelRunResponse, ComposedPromptPart, ComposedSystemPrompt, ConversationMode,
+    EventPayload, EventStore, FieldValidationError, FlowConfigFile, FlowGraph, FlowId,
+    FlowTemplateId, FlowValue, HarnessAdapter, HarnessCommandLine, HarnessDescriptor, HarnessId,
+    HarnessRegistry, LibraryItemKind, LibrarySourceKind, LibrarySourceRecord, LocalServerProbe,
+    LogStream, McpServerSpec, NewEvent, NodeExecutionSnapshot, NodeId, NodeKind, NodeRunStatus,
     OutputContract, OutputKind, OverrideLayer, Project, ProjectFlowBinding, ProjectSettingsFile,
     PromptPartOrigin, QuotaStatus, RunDetailsResponse, RunEvent, RunEventSink, RunId, RunStatus,
     StartRunResponse, StoredEvent, TokenUsage, ToolEndpoint, ToolGrantSet, TrialRunView,
     ValidationDiagnostic, ValidationError, WorkspacePaths, WorktreeDriver, is_safe_relative_path,
-    session_runtime::InvocationKind,
+    session_runtime::{CutRunReason, InvocationKind, SessionGuardLimits},
 };
 use flow_engine::{
     CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, LOCAL_MODEL_PREFIX,
     LibraryInjectionItem, ValidationContext, assemble_library_injection, bind_flow_config,
     bind_flow_graph, compose_system_prompt_with_skills,
+    coordinator::{RunControls, RunEnd},
     executors::{NodeKindKey, is_visual_only_kind},
     find_agents_blocked_by_local_server,
     library_scan::scan_library_tree,
@@ -675,11 +676,33 @@ impl RunEventSink for DaemonEventSink {
 /// Active run handle tracked by [`RunManager`].
 pub struct ActiveRunHandle {
     pub cancel: CancellationToken,
+    /// A session's pause: the run starts no new node and its running nodes finish.
+    pause_drain: CancellationToken,
+    /// Stop now cut it: its unit runs again once the session resumes.
+    stop_now: Arc<AtomicBool>,
+    /// The driver already read how it ended, so nothing is kept once it is removed.
+    end_read: AtomicBool,
+    session_id: Option<flow_contracts::SessionId>,
     done_rx: watch::Receiver<bool>,
     active: Arc<AtomicBool>,
     workspace_root: PathBuf,
     workspace_db: WorkspaceDb,
     worktree_driver: Arc<dyn WorktreeDriver>,
+}
+
+impl ActiveRunHandle {
+    /// Stop now cut it, or a pause drained it without another cancel.
+    fn attempt_end(&self) -> Option<AttemptEnd> {
+        if self.stop_now.load(Ordering::SeqCst) {
+            Some(AttemptEnd::StopNow)
+        } else if self.cancel.is_cancelled() {
+            None
+        } else {
+            self.pause_drain
+                .is_cancelled()
+                .then_some(AttemptEnd::Drained)
+        }
+    }
 }
 
 /// Subscription returned to WebSocket handlers connecting to a run's durable event stream.
@@ -786,6 +809,8 @@ impl From<StartRunError> for Spec002ApiError {
 #[derive(Default)]
 struct RunRegistry {
     handles: HashMap<RunId, ActiveRunHandle>,
+    /// How the session runs that ended by stop now or a pause drain ended, until read.
+    ended: HashMap<RunId, AttemptEnd>,
 }
 
 /// Manages active flow runs, per-workspace store resolution, event replay buffers, 30 Hz
@@ -799,7 +824,7 @@ pub struct RunManager {
     detection_cache: HarnessDetectionCache,
     registry: Arc<RwLock<RunRegistry>>,
     /// The daemon is stopping: runs end because of it, not because their work did.
-    stopping: AtomicBool,
+    stopping: Arc<AtomicBool>,
 }
 
 fn root_path_validation_error(code: &str, message: String) -> StartRunError {
@@ -949,7 +974,7 @@ impl RunManager {
             harness_registry,
             detection_cache,
             registry: Arc::new(RwLock::new(RunRegistry::default())),
-            stopping: AtomicBool::new(false),
+            stopping: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -1448,6 +1473,15 @@ impl RunManager {
             cancel.clone(),
         ));
         sink.set_composed_prompts(composed_prompts.clone()).await;
+        // A session's step run can be cut by stop now: the nodes it cuts are kept to resume.
+        let pause_drain = CancellationToken::new();
+        let controls = session.as_ref().map(|ctx| RunControls {
+            session_id: ctx.session_id.clone(),
+            stop_now: cancel.clone(),
+            pause_drain: pause_drain.clone(),
+            guard_limits: SessionGuardLimits::default(),
+            cut_probe: None,
+        });
         set_system_prompts(&mut planned, &composed_prompts);
         // A session step run's human review nodes wait at a gate the person decides.
         let review_hook = session.as_ref().map(|ctx| {
@@ -1581,6 +1615,10 @@ impl RunManager {
                 run_id.clone(),
                 ActiveRunHandle {
                     cancel: cancel.clone(),
+                    pause_drain,
+                    stop_now: Arc::new(AtomicBool::new(false)),
+                    end_read: AtomicBool::new(false),
+                    session_id: controls.as_ref().map(|c| c.session_id.clone()),
                     done_rx,
                     active: Arc::clone(&active),
                     workspace_root: store.paths().workspace_root.clone(),
@@ -1597,6 +1635,7 @@ impl RunManager {
         };
 
         let registry = Arc::clone(&self.registry);
+        let stopping = Arc::clone(&self.stopping);
 
         tokio::spawn(async move {
             let _done_guard = DoneGuard { done_tx, active };
@@ -1604,9 +1643,39 @@ impl RunManager {
             let flusher_stop = CancellationToken::new();
             let flusher_handle = sink.spawn_coalesce_flusher(flusher_stop.clone());
 
-            let outcome = coordinator
-                .execute_flow(run_id.clone(), exec_workspace, flow, cancel)
-                .await;
+            let outcome = match &controls {
+                None => {
+                    coordinator
+                        .execute_flow(run_id.clone(), exec_workspace, flow, cancel)
+                        .await
+                }
+                Some(controls) => {
+                    let end = coordinator
+                        .execute_session_run(run_id.clone(), exec_workspace, flow, controls)
+                        .await;
+                    match end {
+                        Ok(RunEnd::Finished(report)) => Ok(report),
+                        Ok(RunEnd::Cut { mut cut_runs, .. }) => {
+                            // A stopping daemon cut it, not the person.
+                            if stopping.load(Ordering::SeqCst) {
+                                for cut in &mut cut_runs {
+                                    cut.cut_reason = CutRunReason::Shutdown;
+                                }
+                            }
+                            for cut in &cut_runs {
+                                if let Err(err) = db.save_cut_run(cut).await {
+                                    tracing::warn!(%run_id, error = %err, "a cut run was not kept");
+                                }
+                            }
+                            Err(EngineError::Cancelled)
+                        }
+                        // A pause drained it: the nodes it finished are not kept, so the step
+                        // runs whole again on resume (RECOVERY-03 keeps them).
+                        Ok(RunEnd::Drained { .. }) => Err(EngineError::Cancelled),
+                        Err(err) => Err(err),
+                    }
+                }
+            };
 
             flusher_stop.cancel();
             let _ = flusher_handle.await;
@@ -1699,10 +1768,59 @@ impl RunManager {
 
             sweep_leases_for_run(&db, worktree_driver.as_ref(), &run_id).await;
 
-            registry.write().await.handles.remove(&run_id);
+            let mut reg = registry.write().await;
+            let handle = reg.handles.remove(&run_id);
+            let unread = handle.filter(|h| !h.end_read.load(Ordering::SeqCst));
+            if let Some(end) = unread.and_then(|h| h.attempt_end()) {
+                reg.ended.insert(run_id, end);
+            }
         });
 
         Ok(response)
+    }
+
+    /// The session's step runs still going.
+    pub async fn session_runs(&self, session_id: &flow_contracts::SessionId) -> Vec<RunId> {
+        let reg = self.registry.read().await;
+        let ours = |h: &ActiveRunHandle| h.session_id.as_ref() == Some(session_id);
+        let live = (reg.handles.iter()).filter(|(_, h)| ours(h) && h.active.load(Ordering::SeqCst));
+        live.map(|(id, _)| id.clone()).collect()
+    }
+
+    /// Pauses a session's run: it starts no new node, and the nodes running finish.
+    pub async fn drain_run(&self, run_id: &RunId) {
+        if let Some(h) = self.registry.read().await.handles.get(run_id) {
+            h.pause_drain.cancel();
+        }
+    }
+
+    /// Stop now: cuts a session's run without waiting, marked so its unit runs again.
+    pub async fn stop_run_now(&self, run_id: &RunId) {
+        if let Some(h) = self.registry.read().await.handles.get(run_id) {
+            h.stop_now.store(true, Ordering::SeqCst);
+            h.cancel.cancel();
+        }
+    }
+
+    /// How a session's run that came back cancelled ended when its unit runs again on its
+    /// own: stop now cut it, or a pause drained it. `None` for any other end (a cancel
+    /// through the API, a time or token limit). Read once after the run ended.
+    pub async fn attempt_end(&self, run_id: &RunId) -> Option<AttemptEnd> {
+        let mut reg = self.registry.write().await;
+        match reg.handles.get(run_id) {
+            Some(handle) => {
+                handle.end_read.store(true, Ordering::SeqCst);
+                handle.attempt_end()
+            }
+            None => reg.ended.remove(run_id),
+        }
+    }
+
+    /// Fires an active run's cancel token without waiting; [`Self::cancel_run`] waits.
+    pub async fn signal_cancel(&self, run_id: &RunId) {
+        if let Some(h) = self.registry.read().await.handles.get(run_id) {
+            h.cancel.cancel();
+        }
     }
 
     /// Cancels an active run, waits briefly for process-tree termination & worktree release,

@@ -20,7 +20,9 @@ import type {
   FsShortcut,
   GateConflict,
   GateDecisionRequest,
+  LimitKind,
   OpenGate,
+  PauseReason,
   ProjectId,
   ReviseSessionSpecRequest,
   ReviseSessionSpecResponse,
@@ -56,7 +58,7 @@ import type {
 } from '@prometheon/contracts';
 import { toWebSocketBaseUrl } from './builderApiClient';
 import type { BuilderWebSocketLike } from './builderApiClient';
-import { parseAgentOverride, parseGateKind } from './apiClient';
+import { parseAgentOverride, parseGateKind, parseQuotaStatus } from './apiClient';
 import { parseSessionTemplateDocument } from './definitionRegistry';
 import { parseFlowInputBindingDef } from './harnessApiClient';
 import type { WebSocketConnectionState } from './runTelemetryStore';
@@ -93,6 +95,9 @@ export interface SessionEventHandlers {
 export interface Spec003ApiClientOptions {
   readonly webSocketFactory?: ((url: string) => BuilderWebSocketLike) | undefined;
 }
+
+/** A session-wide control: `POST /api/sessions/{id}/<action>`. */
+export type SessionControlAction = 'pause' | 'stop-now' | 'resume' | 'cancel' | 'finish';
 
 export interface Spec003ApiClient {
   browseDirectory(
@@ -151,6 +156,8 @@ export interface Spec003ApiClient {
   decideGate?: (sessionId: SessionId, gateId: string, req: GateDecisionRequest) => Promise<void>;
   /** Chooses the cards that go on at a select-cards gate; a 409 throws `GateConflictError`. */
   selectGateCards?: (sessionId: SessionId, gateId: string, req: SelectCardsRequest) => Promise<void>;
+  /** Pauses, stops now, resumes, cancels or finishes the session; the daemon answers with it. */
+  controlSession?: (sessionId: SessionId, action: SessionControlAction) => Promise<Session>;
   /** Streams the session's events; after a dropped connection it asks only for what it missed. */
   connectSessionEvents?: (sessionId: SessionId, handlers: SessionEventHandlers) => () => void;
 }
@@ -853,6 +860,27 @@ export function parseSessionPreflightResponse(value: unknown, field: string = 'S
   };
 }
 
+const LIMIT_KINDS: readonly LimitKind[] = ['rounds', 'wall_clock', 'token_budget', 'quota', 'conversation'];
+
+function parsePauseReason(value: unknown, field: string): PauseReason {
+  const rec = expectRecord(value, field);
+  const kind = LIMIT_KINDS.find((k) => k === rec['kind']);
+  switch (rec['reason']) {
+    case 'user':
+    case 'restart':
+      return { reason: rec['reason'] };
+    case 'quota':
+      return { reason: 'quota', status: parseQuotaStatus(rec['status'], `${field}.status`) };
+    case 'failure':
+      return { reason: 'failure', message: expectString(rec['message'], `${field}.message`) };
+    case 'limit':
+      if (kind !== undefined) return { reason: 'limit', kind };
+      throw new Error(`Invalid LimitKind for ${field}.kind`);
+    default:
+      throw new Error(`Invalid PauseReason for ${field}`);
+  }
+}
+
 export function parseSession(
   value: unknown,
   field: string = 'Session',
@@ -899,6 +927,10 @@ export function parseSession(
           ),
         }
       : {}),
+    ...(rec['pause_reason'] !== undefined ? { pause_reason: rec['pause_reason'] === null ? null : parsePauseReason(rec['pause_reason'], `${field}.pause_reason`) } : {}),
+    ...(rec['paused_at_utc_ms'] !== undefined ? { paused_at_utc_ms: expectNullableNumber(rec['paused_at_utc_ms'], `${field}.paused_at_utc_ms`) } : {}),
+    ...(rec['finishing_runs_count'] !== undefined ? { finishing_runs_count: expectNullableNumber(rec['finishing_runs_count'], `${field}.finishing_runs_count`) } : {}),
+    ...(rec['finished_by_user_at_utc_ms'] !== undefined ? { finished_by_user_at_utc_ms: expectNullableNumber(rec['finished_by_user_at_utc_ms'], `${field}.finished_by_user_at_utc_ms`) } : {}),
     turns: expectArray(rec['turns'], `${field}.turns`).map((item, idx) =>
       parseSessionTurn(item, `${field}.turns[${String(idx)}]`),
     ),
@@ -1291,6 +1323,14 @@ export function createSpec003ApiClient(
 
     selectGateCards(sessionId: SessionId, gateId: string, req: SelectCardsRequest): Promise<void> {
       return postGate(`${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/gates/${encodeURIComponent(gateId)}/select-cards`, req);
+    },
+
+    controlSession(sessionId: SessionId, action: SessionControlAction): Promise<Session> {
+      return fetchJson(
+        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/${action}`,
+        { method: 'POST' },
+        (raw) => parseSession(raw, 'Session'),
+      );
     },
 
     connectSessionEvents(sessionId: SessionId, handlers: SessionEventHandlers): () => void {

@@ -1,9 +1,10 @@
 //! Pure session rules: launch planning, step instantiation and preflight, turn state, human
-//! gates and decisions (HC7, zero I/O).
+//! gates and decisions, pause and resume (HC7, zero I/O).
 
 pub mod decide;
 pub mod gates;
 pub mod launch;
+pub mod lifecycle;
 pub mod restore;
 pub mod slice_compiler;
 pub mod state;

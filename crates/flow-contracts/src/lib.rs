@@ -91,9 +91,9 @@ pub use session_runtime::{
     SessionCommand, SessionEvent, StepId, StepMode, StepSkipCondition, StoredEvent,
 };
 pub use sessions_turns::{
-    AttentionItem, AttentionKind, BoardColumn, BrowseDirectoryResponse, CardExecutionState, CardId,
-    CardSize, CardsBy, CheckDirectoryRequest, CheckDirectoryResponse, CommitAuthorMode,
-    CopySessionDocsRequest, CopySessionDocsResponse, CreateDirectoryRequest,
+    AttemptEnd, AttentionItem, AttentionKind, BoardColumn, BrowseDirectoryResponse,
+    CardExecutionState, CardId, CardSize, CardsBy, CheckDirectoryRequest, CheckDirectoryResponse,
+    CommitAuthorMode, CopySessionDocsRequest, CopySessionDocsResponse, CreateDirectoryRequest,
     CreateSessionCardRequest, CreateSessionRequest, CreateSessionTurnInput, DeliveryPolicy,
     FsDirectoryEntry, FsShortcut, ReviseSessionSpecRequest, ReviseSessionSpecResponse, Session,
     SessionAssetRecord, SessionAttachment, SessionCard, SessionCheckpoint, SessionFolderBinding,
