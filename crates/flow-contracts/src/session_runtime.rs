@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::harness::AdapterErrorClass;
+use crate::projects_agents::LoopGuardConfig;
 use crate::{
     AgentConfigFile, AgentId, AgentInvocation, AgentOverride, AssetHandle, AttentionKind,
     Blake3Hash, BoardColumn, CardId, ComposedPromptBundle, FlowId, FlowSettings, FlowValue,
@@ -230,6 +231,52 @@ pub enum LimitKind {
     Quota,
     /// A talk line's conversation has no messages left.
     Conversation,
+}
+
+/// Limits that pause a session before it runs away. A missing field means no limit of
+/// that kind; the loop guard and stall minutes fall back to the agent's and the app's settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SessionGuardLimits {
+    /// Rounds before the session pauses with [`LimitKind::Rounds`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_rounds: Option<NonZeroU32>,
+    /// Wall-clock time before the session pauses with [`LimitKind::WallClock`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub max_duration_ms: Option<u64>,
+    /// Tokens before the session pauses with [`LimitKind::TokenBudget`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub max_tokens: Option<u64>,
+    /// Silent minutes before a run shows a stall warning.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stall_warn_minutes: Option<NonZeroU32>,
+    /// Silent minutes before a run is stopped as stuck.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stall_stop_minutes: Option<NonZeroU32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_guard: Option<LoopGuardConfig>,
+}
+
+/// A CLI run that was ended before it finished, kept in the workspace store's `cut_runs`
+/// table so the work can resume: the CLI conversation to continue and the patch of its
+/// uncommitted changes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct CutRunRecord {
+    pub session_id: SessionId,
+    pub run_id: RunId,
+    pub node_id: NodeId,
+    /// Which attempt of the node was cut, from 1.
+    pub attempt: NonZeroU32,
+    /// The CLI's own session id, to continue its conversation on resume.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli_session_id: Option<String>,
+    /// The asset holding the patch of the run's uncommitted changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch_asset_hash: Option<Blake3Hash>,
+    pub cut_reason: CutRunReason,
+    #[specta(type = specta_typescript::Number)]
+    pub cut_at_utc_ms: i64,
 }
 
 /// Who a question is for.

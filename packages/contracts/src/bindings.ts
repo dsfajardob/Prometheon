@@ -960,6 +960,25 @@ export type CutRunReason = "user_stop" | "pause" | "timeout" | "token_budget" | 
 /**  Its result is no longer wanted (the work was sent back or restarted). */
 "superseded" | "shutdown";
 
+/**
+ *  A CLI run that was ended before it finished, kept in the workspace store's `cut_runs`
+ *  table so the work can resume: the CLI conversation to continue and the patch of its
+ *  uncommitted changes.
+ */
+export type CutRunRecord = {
+	session_id: SessionId,
+	run_id: RunId,
+	node_id: NodeId,
+	/**  Which attempt of the node was cut, from 1. */
+	attempt: number,
+	/**  The CLI's own session id, to continue its conversation on resume. */
+	cli_session_id?: string | null,
+	/**  The asset holding the patch of the run's uncommitted changes. */
+	patch_asset_hash?: Blake3Hash | null,
+	cut_reason: CutRunReason,
+	cut_at_utc_ms: number,
+};
+
 export type DataFieldDef = {
 	name: string,
 	field_type: DataFieldType,
@@ -2985,6 +3004,13 @@ export type Session = {
 	 *  snapshots existed.
 	 */
 	launch_snapshot?: SessionLaunchSnapshot | null,
+	/**  Why the session is `Pausing` or `Paused`; cleared when it resumes. */
+	pause_reason?: PauseReason | null,
+	paused_at_utc_ms?: number | null,
+	/**  CLI runs still finishing while the session is `Pausing`. */
+	finishing_runs_count?: number | null,
+	/**  Limits that pause the session; missing means the defaults of the flow and the app. */
+	guard_limits?: SessionGuardLimits | null,
 	turns: SessionTurn[],
 	cards: SessionCard[],
 	timeline: SessionTimelineSpan[],
@@ -3168,6 +3194,24 @@ export type SessionFolderBinding = {
 	session_branch?: string | null,
 };
 
+/**
+ *  Limits that pause a session before it runs away. A missing field means no limit of
+ *  that kind; the loop guard and stall minutes fall back to the agent's and the app's settings.
+ */
+export type SessionGuardLimits = {
+	/**  Rounds before the session pauses with [`LimitKind::Rounds`]. */
+	max_rounds?: number | null,
+	/**  Wall-clock time before the session pauses with [`LimitKind::WallClock`]. */
+	max_duration_ms?: number | null,
+	/**  Tokens before the session pauses with [`LimitKind::TokenBudget`]. */
+	max_tokens?: number | null,
+	/**  Silent minutes before a run shows a stall warning. */
+	stall_warn_minutes?: number | null,
+	/**  Silent minutes before a run is stopped as stuck. */
+	stall_stop_minutes?: number | null,
+	loop_guard?: LoopGuardConfig | null,
+};
+
 export type SessionId = string;
 
 /**
@@ -3216,11 +3260,15 @@ export type SessionPreflightReport = {
 	checks: SessionPreflightCheck[],
 };
 
-export type SessionStatus = "Running" | "NeedsYou" | "Paused" | "Completed" | "Failed" | 
+export type SessionStatus = "Running" | "NeedsYou" | 
+/**  Pause was asked for; CLI runs already started finish before the session is `Paused`. */
+"Pausing" | "Paused" | "Completed" | "Failed" | 
 /**  The user ended the session at a gate ("Stop here"); it does not go on. */
 "Stopped" | 
 /**  The session ended because a step reached its round limit. */
-"StoppedAtLimit";
+"StoppedAtLimit" | 
+/**  The user cancelled the session; it does not go on. */
+"Cancelled";
 
 export type SessionTemplateConfigFile = {
 	schema_version: number,
