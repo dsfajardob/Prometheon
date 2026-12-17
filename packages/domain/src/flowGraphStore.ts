@@ -18,6 +18,7 @@ import type {
   FlowNode,
   FlowNodeTurnTask,
   FlowRoundDef,
+  FlowTalkLineDef,
   FlowTurnDef,
   HandoffMode,
   NodeId,
@@ -27,6 +28,8 @@ import type {
   PluginRegistry,
   PortId,
   StepId,
+  TalkDirection,
+  TalkLineStepOverride,
   ValidateFlowResponse,
   ValidationDiagnostic,
   ValidationError,
@@ -43,6 +46,7 @@ import {
   LOOP_PACKAGE_HEADER_HEIGHT,
   LOOP_PACKAGE_ROUTER_LANE_WIDTH,
 } from './loopGroups';
+import { extractGraphMetaExtras } from './flowConfigHelpers';
 import { evaluateNodeReplacements } from './nodeReplacement';
 import { createBlankTurnAwareFlow } from './flowTemplatesLibrary';
 import {
@@ -85,6 +89,52 @@ export interface FlowStepPatch {
   readonly output_name?: string | null | undefined;
   readonly output_kind?: OutputKind | null | undefined;
   readonly conversation_turns?: number | null | undefined;
+  readonly conversations_allowed?: boolean | null | undefined;
+}
+
+/** Changes to the talk line between two nodes; a field left out keeps its value. */
+export interface TalkLinePatch {
+  readonly enabled?: boolean | null | undefined;
+  readonly direction?: TalkDirection | null | undefined;
+  readonly max_messages?: number | null | undefined;
+  readonly purpose?: string | null | undefined;
+  readonly step_overrides?: readonly TalkLineStepOverride[] | null | undefined;
+}
+
+/** The talk line joining two nodes, in either direction. */
+export function findTalkLineBetween(
+  talkLines: readonly FlowTalkLineDef[] | null | undefined,
+  a: NodeId,
+  b: NodeId,
+): FlowTalkLineDef | undefined {
+  return (talkLines ?? []).find(
+    (t) => (t.from_node === a && t.to_node === b) || (t.from_node === b && t.to_node === a),
+  );
+}
+
+function normalizeMaxMessages(value: number | null): number | null {
+  return value !== null && Number.isFinite(value) && value >= 1 ? Math.floor(value) : null;
+}
+
+/** Applies a patch to a talk line: blank purpose and non-positive limits become null. */
+export function applyTalkLinePatch(line: FlowTalkLineDef, patch: TalkLinePatch): FlowTalkLineDef {
+  const overrides = patch.step_overrides === undefined
+    ? line.step_overrides
+    : patch.step_overrides === null
+      ? null
+      : patch.step_overrides
+          .map((o) => ({ ...o, max_messages: normalizeMaxMessages(o.max_messages ?? null) }))
+          .filter((o) => (o.enabled ?? null) !== null || o.max_messages !== null);
+  return {
+    ...line,
+    ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
+    ...(patch.direction !== undefined ? { direction: patch.direction } : {}),
+    ...(patch.max_messages !== undefined ? { max_messages: normalizeMaxMessages(patch.max_messages) } : {}),
+    ...(patch.purpose !== undefined
+      ? { purpose: patch.purpose !== null && patch.purpose.trim().length > 0 ? patch.purpose : null }
+      : {}),
+    ...(overrides !== undefined ? { step_overrides: overrides !== null && overrides.length > 0 ? overrides : null } : {}),
+  };
 }
 
 export interface FlowGraphStoreState {
@@ -113,6 +163,7 @@ export interface FlowGraphStoreState {
   readonly renameFlowTurn: (turnId: string, title: string) => void;
   readonly updateFlowStep: (stepId: string, patch: FlowStepPatch) => void;
   readonly removeFlowTurn: (turnId: string) => void;
+  readonly updateTalkLine: (fromNode: NodeId, toNode: NodeId, patch: TalkLinePatch) => void;
   readonly assignNodeToTurn: (nodeId: NodeId, turnId: string | null) => void;
   readonly moveTurnNodes: (turnId: string, dx: number, dy: number) => void;
   readonly autoLayoutGraph: () => void;
@@ -462,6 +513,7 @@ function cloneFlowUiMeta(
     active_round_id: uiMeta.active_round_id ?? null,
     engine_class: uiMeta.engine_class ?? null,
     config_file_path: uiMeta.config_file_path ?? null,
+    ...extractGraphMetaExtras(uiMeta),
   };
 }
 
@@ -810,7 +862,9 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
           nextDescription === existing.description &&
           nextOutputName === (existing.output_name ?? null) &&
           nextOutputKind === (existing.output_kind ?? null) &&
-          nextConversationTurns === (existing.conversation_turns ?? null)
+          nextConversationTurns === (existing.conversation_turns ?? null) &&
+          (patch.conversations_allowed === undefined ||
+            patch.conversations_allowed === (existing.conversations_allowed ?? null))
         ) {
           return state;
         }
@@ -828,9 +882,40 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
                     output_name: nextOutputName,
                     output_kind: nextOutputKind,
                     conversation_turns: nextConversationTurns,
+                    ...(patch.conversations_allowed !== undefined
+                      ? { conversations_allowed: patch.conversations_allowed }
+                      : {}),
                   }
                 : turn,
             ),
+          },
+          isDirty: true,
+          undoStack: [...state.undoStack.slice(-14), snapshot],
+          redoStack: [],
+        };
+      });
+    },
+
+    updateTalkLine(fromNode: NodeId, toNode: NodeId, patch: TalkLinePatch): void {
+      set((state) => {
+        if (state.flowUiMeta === null || fromNode === toNode) {
+          return state;
+        }
+        const lines = state.flowUiMeta.talk_lines ?? [];
+        const existing = findTalkLineBetween(lines, fromNode, toNode);
+        const base: FlowTalkLineDef = existing ?? {
+          id: `talk_${fromNode}_${toNode}`,
+          from_node: fromNode,
+          to_node: toNode,
+        };
+        const next = applyTalkLinePatch(base, patch);
+        const snapshot = buildFlowGraph(state);
+        return {
+          flowUiMeta: {
+            ...state.flowUiMeta,
+            talk_lines: existing !== undefined
+              ? lines.map((line) => (line === existing ? next : line))
+              : [...lines, next],
           },
           isDirty: true,
           undoStack: [...state.undoStack.slice(-14), snapshot],
