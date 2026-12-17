@@ -5,14 +5,18 @@
     clippy::wildcard_enum_match_arm
 )]
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    num::NonZeroU32,
+};
 
 use flow_contracts::{
-    AgentProfile, AgentRuntimeConfig, AssetHandle, AttentionItem, AttentionKind, BoardColumn,
+    AgentProfile, AgentRuntimeConfig, AssetHandle, Blake3Hash, AttentionItem, AttentionKind, BoardColumn,
     CardExecutionState, CardId, CreateSessionTurnInput, GateDecisionRecord, NodeId, OpenGate,
     ProjectId, ProjectSpecStatus, RunId, Session, SessionCard, SessionCheckpoint,
     SessionFolderBinding, SessionId, SessionStatus, SessionTurn, SpecId, TokenUsage,
     TurnActivityItem, TurnAgentExecution, TurnId, TurnStatus, generate_prefixed_ulid, now_utc_ms,
+    session_runtime::CutRunRecord,
 };
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
@@ -59,8 +63,9 @@ pub fn session_status_from_str(raw: &str) -> Result<SessionStatus, DaemonError> 
 }
 
 /// Whether the session is driven (launched from a flow) and its status is one the driver sets
-/// when it ends a session. A later write that recomputes the status keeps it unless the user
-/// explicitly reopens the session; a session run by hand always recomputes.
+/// when it ends a session, or a pause the user asked for (kept until it resumes). A later
+/// write that recomputes the status keeps it unless the user explicitly reopens the session;
+/// a session run by hand always recomputes.
 #[must_use]
 pub const fn keeps_ended_status(session: &Session) -> bool {
     if session.launch_snapshot.is_none() {
@@ -73,10 +78,8 @@ pub const fn keeps_ended_status(session: &Session) -> bool {
         | SessionStatus::Cancelled
         | SessionStatus::BlockedNeedsYou
         | SessionStatus::Failed => true,
-        SessionStatus::Running
-        | SessionStatus::NeedsYou
-        | SessionStatus::Paused
-        | SessionStatus::Pausing => false,
+        SessionStatus::Paused | SessionStatus::Pausing => session.pause_reason.is_some(),
+        SessionStatus::Running | SessionStatus::NeedsYou => false,
     }
 }
 
@@ -488,6 +491,58 @@ impl WorkspaceDb {
     pub async fn save_checkpoint(&self, cp: &SessionCheckpoint) -> Result<(), DaemonError> {
         let mut conn = self.pool().acquire().await?;
         save_checkpoint_on(&mut conn, cp).await
+    }
+
+    /// Keeps a CLI run a stop cut, so the work can resume; keeping it again changes nothing.
+    pub async fn save_cut_run(&self, cut: &CutRunRecord) -> Result<(), DaemonError> {
+        let reason = serde_json::to_value(cut.cut_reason)?;
+        sqlx::query(
+            "INSERT OR IGNORE INTO cut_runs (session_id, run_id, node_id, attempt,
+                cli_session_id, patch_asset_hash, cut_reason, cut_at_utc_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        )
+        .bind(cut.session_id.as_str())
+        .bind(cut.run_id.as_str())
+        .bind(cut.node_id.as_str())
+        .bind(i64::from(cut.attempt.get()))
+        .bind(cut.cli_session_id.as_deref())
+        .bind(cut.patch_asset_hash.as_ref().map(Blake3Hash::as_str))
+        .bind(reason.as_str().unwrap_or_default())
+        .bind(cut.cut_at_utc_ms)
+        .execute(self.pool())
+        .await?;
+        Ok(())
+    }
+
+    /// The cut runs of a session, oldest first.
+    pub async fn list_cut_runs(
+        &self,
+        session_id: &SessionId,
+    ) -> Result<Vec<CutRunRecord>, DaemonError> {
+        let rows = sqlx::query(
+            "SELECT run_id, node_id, attempt, cli_session_id, patch_asset_hash, cut_reason,
+                cut_at_utc_ms FROM cut_runs WHERE session_id = ?1 ORDER BY rowid",
+        )
+        .bind(session_id.as_str())
+        .fetch_all(self.pool())
+        .await?;
+        rows.iter()
+            .map(|row| -> Result<CutRunRecord, DaemonError> {
+                let attempt = u32::try_from(row.try_get::<i64, _>("attempt")?).unwrap_or(1);
+                let reason = serde_json::Value::String(row.try_get("cut_reason")?);
+                let hash: Option<String> = row.try_get("patch_asset_hash")?;
+                Ok(CutRunRecord {
+                    session_id: session_id.clone(),
+                    run_id: RunId::new(row.try_get::<String, _>("run_id")?),
+                    node_id: NodeId::new(row.try_get::<String, _>("node_id")?),
+                    attempt: NonZeroU32::new(attempt).unwrap_or(NonZeroU32::MIN),
+                    cli_session_id: row.try_get("cli_session_id")?,
+                    patch_asset_hash: hash.map(Blake3Hash),
+                    cut_reason: serde_json::from_value(reason)?,
+                    cut_at_utc_ms: row.try_get("cut_at_utc_ms")?,
+                })
+            })
+            .collect()
     }
 
     /// Every checkpoint of a session in the order its attempts started (so oldest attempt

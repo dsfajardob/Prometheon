@@ -19,9 +19,10 @@ use flow_contracts::{
     OutputContract, OutputKind, OverrideLayer, Project, ProjectFlowBinding, ProjectSettingsFile,
     PromptPartOrigin, QuotaStatus, RunDetailsResponse, RunEvent, RunEventSink, RunId, RunStatus,
     StartRunResponse, StoredEvent, TokenUsage, TrialRunView, ValidationDiagnostic, ValidationError,
-    WorkspacePaths, WorktreeDriver, is_safe_relative_path,
+    WorkspacePaths, WorktreeDriver, is_safe_relative_path, session_runtime::SessionGuardLimits,
 };
 use flow_engine::{
+    coordinator::{RunControls, RunEnd},
     CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, LOCAL_MODEL_PREFIX,
     LibraryInjectionItem, ValidationContext, assemble_library_injection, bind_flow_config,
     bind_flow_graph, compose_system_prompt_with_skills,
@@ -1413,6 +1414,14 @@ impl RunManager {
             cancel.clone(),
         ));
         sink.set_composed_prompts(composed_prompts.clone()).await;
+        // A session's step run can be cut by stop now: the nodes it cuts are kept to resume.
+        let controls = session.as_ref().map(|ctx| RunControls {
+            session_id: ctx.session_id.clone(),
+            stop_now: cancel.clone(),
+            pause_drain: CancellationToken::new(),
+            guard_limits: SessionGuardLimits::default(),
+            cut_probe: None,
+        });
         let mut planned = plan_nodes(
             &flow,
             &agents_btree,
@@ -1537,9 +1546,31 @@ impl RunManager {
             let flusher_stop = CancellationToken::new();
             let flusher_handle = sink.spawn_coalesce_flusher(flusher_stop.clone());
 
-            let outcome = coordinator
-                .execute_flow(run_id.clone(), exec_workspace, flow, cancel)
-                .await;
+            let outcome = match &controls {
+                None => {
+                    coordinator
+                        .execute_flow(run_id.clone(), exec_workspace, flow, cancel)
+                        .await
+                }
+                Some(controls) => {
+                    let end = coordinator
+                        .execute_session_run(run_id.clone(), exec_workspace, flow, controls)
+                        .await;
+                    match end {
+                        Ok(RunEnd::Finished(report)) => Ok(report),
+                        Ok(RunEnd::Cut { cut_runs, .. }) => {
+                            for cut in &cut_runs {
+                                if let Err(err) = db.save_cut_run(cut).await {
+                                    tracing::warn!(%run_id, error = %err, "a cut run was not kept");
+                                }
+                            }
+                            Err(EngineError::Cancelled)
+                        }
+                        Ok(RunEnd::Drained { .. }) => Err(EngineError::Cancelled),
+                        Err(err) => Err(err),
+                    }
+                }
+            };
 
             flusher_stop.cancel();
             let _ = flusher_handle.await;

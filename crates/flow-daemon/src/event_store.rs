@@ -36,6 +36,7 @@ pub const fn event_kind_label(payload: &EventPayload) -> &'static str {
         EventPayload::Session(event) => match event {
             SessionEvent::SessionStarted { .. } => "session.session_started",
             SessionEvent::SettingsChanged { .. } => "session.settings_changed",
+            SessionEvent::SessionPausing { .. } => "session.session_pausing",
             SessionEvent::SessionPaused { .. } => "session.session_paused",
             SessionEvent::SessionResumed { .. } => "session.session_resumed",
             SessionEvent::SessionFinished { .. } => "session.session_finished",
