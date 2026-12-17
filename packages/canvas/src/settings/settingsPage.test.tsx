@@ -297,6 +297,17 @@ describe('SettingsPage & RuntimeSection (1440x900)', () => {
     expect(useNavigationStore.getState().activePage).toBe('agents');
   });
 
+  it('fetches nothing and hides the worker-backed sections without a worker client', () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    useNavigationStore.getState().setActivePage('settings');
+    render(<SettingsPage harnesses={HARNESSES} catalogClient={null} />);
+    expect(screen.getByTestId('settings-section-models')).toBeDefined();
+    expect(screen.queryByTestId('settings-section-runtime')).toBeNull();
+    expect(screen.queryByTestId('settings-section-stall-guard')).toBeNull();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    fetchSpy.mockRestore();
+  });
+
   it('routes avatar upload through roster store + workerClient without raw fetch and shows versioned URL on card', async () => {
     const fetchSpy = vi.fn<typeof fetch>();
     vi.stubGlobal('fetch', fetchSpy);

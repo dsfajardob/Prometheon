@@ -67,7 +67,16 @@ impl_cli_harness_backend! {
         }
 
         fn parse_stream_line(&self, line: &str, source: StreamSource) -> Vec<HarnessStreamEvent> {
-            parse_structured_or_text_line(line, source, parse_hermes_json)
+            let events = parse_structured_or_text_line(line, source, parse_hermes_json);
+            // `hermes chat --query=…` prints its answer as plain text: a stdout line that looks
+            // like an error object is part of the answer, never an error event.
+            let error = |e: &HarnessStreamEvent| matches!(e, HarnessStreamEvent::Error { .. });
+            if source == StreamSource::Stdout && events.iter().any(error) {
+                return vec![HarnessStreamEvent::Text {
+                    text: line.to_owned(),
+                }];
+            }
+            events
         }
     }
 }
@@ -179,6 +188,7 @@ mod tests {
 
     use super::HermesHarness;
     use crate::classes::tests::assert_caps_match;
+    use crate::runner::StreamSummary;
 
     #[test]
     fn hermes_capabilities_match_behavior() {
@@ -227,7 +237,7 @@ mod tests {
 
         let err = HermesHarness.parse_stream_line(
             r#"{"type":"result","is_error":true,"error":"failed check"}"#,
-            StreamSource::Stdout,
+            StreamSource::Stderr,
         );
         assert!(
             err.iter()
@@ -247,5 +257,26 @@ mod tests {
                 raw: Some(r#"{"type":"hermes_heartbeat"}"#.to_owned()),
             }]
         );
+    }
+
+    #[test]
+    fn hermes_answer_lines_that_look_like_errors_do_not_fail_an_exit_zero_run() {
+        let answer = [
+            r#"{"status":"ok","error":null}"#,
+            r#"{"type":"error","message":"this is part of the answer"}"#,
+            r#"{"error":"also part of the answer"}"#,
+        ];
+        let mut summary = StreamSummary::default();
+        for line in answer {
+            let events = HermesHarness.parse_stream_line(line, StreamSource::Stdout);
+            assert!(
+                !events
+                    .iter()
+                    .any(|e| matches!(e, HarnessStreamEvent::Error { .. })),
+                "{line}: {events:?}"
+            );
+            summary.fold_events(StreamSource::Stdout, events);
+        }
+        assert_eq!(summary.stream_error, None);
     }
 }

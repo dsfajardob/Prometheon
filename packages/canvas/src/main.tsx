@@ -1,6 +1,7 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
+  createArtifactsApiClient,
   createCatalogApiClient,
   createConversationsApiClient,
   createInvocationsApiClient,
@@ -24,6 +25,7 @@ createRoot(rootElement).render(
   <StrictMode>
     <ConversationsClientContext value={createConversationsApiClient(resolveApiBaseUrl())}>
       <FlowWorkbench
+        artifactsClient={createArtifactsApiClient(resolveApiBaseUrl())}
         catalogClient={createCatalogApiClient(resolveApiBaseUrl())}
         invocationsClient={createInvocationsApiClient(resolveApiBaseUrl())}
         limitsClient={createLimitsApiClient(resolveApiBaseUrl())}

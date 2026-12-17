@@ -29,6 +29,8 @@ export function parseConversationRecord(value: unknown, field: string): Conversa
   const num = (key: string): number => expectNumber(rec[key], `${field}.${key}`);
   const sessionId = expectNullableString(rec['session_id'], `${field}.session_id`);
   const stepId = expectNullableString(rec['step_id'], `${field}.step_id`);
+  const fromAgent = expectNullableString(rec['from_agent_id'], `${field}.from_agent_id`);
+  const toAgent = expectNullableString(rec['to_agent_id'], `${field}.to_agent_id`);
   return {
     id: str('id'),
     run_id: str('run_id'),
@@ -37,6 +39,8 @@ export function parseConversationRecord(value: unknown, field: string): Conversa
     ...(stepId !== null ? { step_id: stepId } : {}),
     from_node: str('from_node'),
     to_node: str('to_node'),
+    ...(fromAgent !== null ? { from_agent_id: fromAgent } : {}),
+    ...(toAgent !== null ? { to_agent_id: toAgent } : {}),
     max_messages: num('max_messages'),
     used: num('used'),
     created_at_utc_ms: num('created_at_utc_ms'),
