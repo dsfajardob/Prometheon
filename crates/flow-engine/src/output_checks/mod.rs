@@ -16,7 +16,7 @@ use flow_contracts::{
 };
 use serde_json::{Value, json};
 
-pub use verdict_data::check_consult_answer;
+pub use verdict_data::{check_consult_answer, verdict_approval};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AnyOutputCheck;

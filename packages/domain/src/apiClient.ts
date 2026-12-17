@@ -1,6 +1,7 @@
 import type {
   AgentNotRunnableReason,
   AgentOverride,
+  AgentToolName,
   ApiErrorResponse,
   AssetHandle,
   AssetKind,
@@ -59,6 +60,8 @@ import type {
   StartRunRequest,
   StartRunResponse,
   StepGateDef,
+  StepMode,
+  StepSkipCondition,
   TalkDirection,
   TalkLineStepOverride,
   TokenUsage, ValidateFlowRequest, ValidateFlowResponse, ValidationDiagnostic, ValidationError, ValidationSeverity, Value,
@@ -1055,7 +1058,38 @@ export function parseFlowTurnDef(value: unknown, field: string): FlowTurnDef {
     ...(rec.conversations_allowed !== undefined
       ? { conversations_allowed: expectNullableBoolean(rec.conversations_allowed, `${field}.conversations_allowed`) }
       : {}),
+    ...(rec.app_tools !== undefined
+      ? { app_tools: rec.app_tools === null ? null : expectStringArray(rec.app_tools, `${field}.app_tools`).map((t) => parseAgentToolName(t, `${field}.app_tools`)) }
+      : {}),
+    ...(rec.skippable_when !== undefined ? { skippable_when: parseStepSkipCondition(rec.skippable_when, `${field}.skippable_when`) } : {}),
+    ...(rec.step_mode !== undefined ? { step_mode: parseStepMode(rec.step_mode, `${field}.step_mode`) } : {}),
+    ...(rec.prerequisite_outputs !== undefined
+      ? { prerequisite_outputs: rec.prerequisite_outputs === null ? null : expectStringArray(rec.prerequisite_outputs, `${field}.prerequisite_outputs`) }
+      : {}),
+    ...(rec.max_parallel_cards !== undefined ? { max_parallel_cards: expectNullableNumber(rec.max_parallel_cards, `${field}.max_parallel_cards`) } : {}),
   };
+}
+
+function parseAgentToolName(value: string, field: string): AgentToolName {
+  switch (value) {
+    case 'ask_agent': case 'ask_user': case 'submit_output': case 'save_artifact':
+    case 'get_artifact': case 'state_get': case 'state_set': case 'open_context':
+      return value;
+    default:
+      throw new Error(`Invalid ${field}: ${value}`);
+  }
+}
+
+function parseStepSkipCondition(value: unknown, field: string): StepSkipCondition | null {
+  const raw = expectNullableString(value, field);
+  if (raw === null || raw === 'input_is_spec' || raw === 'user_authored_cards') return raw;
+  throw new Error(`Invalid ${field}: ${raw}`);
+}
+
+function parseStepMode(value: unknown, field: string): StepMode | null {
+  const raw = expectNullableString(value, field);
+  if (raw === null || raw === 'standard' || raw === 'per_card_loop') return raw;
+  throw new Error(`Invalid ${field}: ${raw}`);
 }
 
 function parseFlowGraphUiMeta(value: unknown, field: string): FlowGraphUiMeta {
@@ -1611,6 +1645,7 @@ export function parseRunEvent(value: unknown): RunEvent {
           'NodeStateChanged.timestamp_unix_ms',
         ),
         error: expectNullableString(payload.error, 'NodeStateChanged.error'),
+        ...(typeof payload.invocation_id === 'string' ? { invocation_id: payload.invocation_id } : {}),
       },
     };
   }
@@ -1717,6 +1752,7 @@ export function parseRunEvent(value: unknown): RunEvent {
         count: expectNumber(payload.count, 'GuardWarning.count'),
         limit: expectNumber(payload.limit, 'GuardWarning.limit'),
         at_utc_ms: expectNumber(payload.at_utc_ms, 'GuardWarning.at_utc_ms'),
+        ...(typeof payload.tool_name === 'string' ? { tool_name: payload.tool_name } : {}),
       },
     };
   }

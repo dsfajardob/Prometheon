@@ -200,7 +200,8 @@ fn deadlock(
             HoldReason::Gate(_) | HoldReason::WaitingDelivery | HoldReason::PlanLimit => {
                 return None;
             }
-            HoldReason::MissingOutputs(_) | HoldReason::RoundLimit => {}
+            // Only the user can add cards to a plan that made none.
+            HoldReason::MissingOutputs(_) | HoldReason::RoundLimit | HoldReason::NoCards => {}
             HoldReason::Failed => {
                 blocked.extend(state.units.iter().filter_map(|((_, card), u)| {
                     (u.round == state.round && u.phase == UnitPhase::Failed)

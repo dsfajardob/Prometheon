@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { FlowNode, ToolCallRecord } from '@prometheon/contracts';
+import type { FlowNode, InvocationRecord, ToolCallRecord } from '@prometheon/contracts';
 import {
   createStarterAgents,
   findBuiltInFlowGraphTemplate,
@@ -269,13 +269,13 @@ describe('@prometheon/canvas LazyInspectorHost node replacement integration (144
     expect(screen.queryByTestId('inspector-delete-node')).toBeNull();
   });
 
-  it('hands the inspector a tool-call loader for the node\'s invocation from the injected client', async () => {
+  it('hands the inspector the node\'s invocation id and loaders from the injected client', async () => {
     const backendNode = findNodeOrThrow(useFlowGraphStore.getState().toFlowGraph().nodes, 'agent-backend-dev');
     useRunTelemetryStore.setState({
       nodesById: {
         'agent-backend-dev': {
           nodeId: 'agent-backend-dev',
-          status: 'Running',
+          status: 'Failed',
           iteration: 1,
           tokenUsage: { input_tokens: 0, output_tokens: 0 },
           quotaStatus: 'Healthy',
@@ -288,6 +288,13 @@ describe('@prometheon/canvas LazyInspectorHost node replacement integration (144
       },
     });
     const listToolCalls = vi.fn((): Promise<readonly ToolCallRecord[]> => Promise.resolve([]));
+    const record: InvocationRecord = {
+      id: 'inv_42', run_id: 'run_1', node_id: 'agent-backend-dev', agent_id: 'a', iteration: 1, is_demo: false,
+      succeeded: false, started_at_utc_ms: 1, duration_ms: 1, input_tokens: 0, output_tokens: 0, incomplete_metrics: false,
+      stuck: { reason: 'silence' },
+      moved: { meant_harness_id: 'H', meant_model: 'm1', harness_id: 'H2', model: 'm2', reason: 'stuck' },
+    };
+    const getInvocation = vi.fn((): Promise<InvocationRecord> => Promise.resolve(record));
     render(
       <LazyInspectorHost
         node={backendNode}
@@ -295,9 +302,15 @@ describe('@prometheon/canvas LazyInspectorHost node replacement integration (144
         apiBaseUrl="http://127.0.0.1:4310"
         onClose={vi.fn<() => void>()}
         onUpdateNode={vi.fn<(updated: FlowNode) => void>()}
-        invocationsClient={{ listToolCalls, blobUrl: (hash): string => `/api/assets/${hash}` }}
+        invocationsClient={{ getInvocation, listToolCalls, blobUrl: (hash): string => `/api/assets/${hash}` }}
       />,
     );
+    // The drawer reads the node's invocation: why it was stopped and where it moved.
+    expect(await screen.findByTestId('inspector-stuck-details')).toBeTruthy();
+    expect(screen.getByTestId('inspector-invocation-move').textContent).toBe('Moved from m1 to m2');
+    expect(getInvocation).toHaveBeenCalledWith('inv_42');
+    // The ended node's record is read once for both the drawer and its badge.
+    expect(getInvocation).toHaveBeenCalledTimes(1);
     fireEvent.click(await screen.findByTestId('inspector-tab-details'));
     await waitFor(() => {
       expect(listToolCalls).toHaveBeenCalledWith('inv_42');

@@ -259,6 +259,7 @@ fn unavailable_reason_on_open(err: &DaemonError) -> Option<String> {
         )
         | DaemonError::Engine(_)
         | DaemonError::Serialization(_)
+        | DaemonError::Conflict { .. }
         | DaemonError::Internal(_) => None,
     }
 }
@@ -732,11 +733,20 @@ impl WorkspaceStores {
             store.close().await;
             return Err(DaemonError::Contract(err));
         }
-        if let Err(err) = store
+        let live = self.active_run_ids();
+        let orphans = store
             .db
-            .fail_orphaned_runs(&self.active_run_ids(), ORPHANED_RUN_REASON)
-            .await
-        {
+            .fail_orphaned_runs(&live, ORPHANED_RUN_REASON)
+            .await;
+        let interrupted = match orphans {
+            Ok(_) => {
+                (store.db)
+                    .fail_interrupted_checkpoints(&live, ORPHANED_RUN_REASON)
+                    .await
+            }
+            Err(err) => Err(err),
+        };
+        if let Err(err) = interrupted {
             store.close().await;
             return Err(err);
         }
@@ -745,6 +755,33 @@ impl WorkspaceStores {
             .await
             .insert(workspace.workspace_root, Arc::clone(&store));
         Ok(store)
+    }
+
+    /// The daemon's start-up step, before it serves a request: every known workspace whose
+    /// store is current is opened for writing once, under its folder lock, to mark the
+    /// session checkpoints a stopped daemon left running (no run is live yet) as failed, with
+    /// their turns. The store is closed again, so stores still open lazily; missing,
+    /// unavailable and outdated stores are left as they are.
+    pub async fn recover_at_boot(&self, daemon_db: &DaemonDb) {
+        let known = match daemon_db.list_workspaces().await {
+            Ok(known) => known,
+            Err(err) => {
+                tracing::warn!(error = %err, "could not list workspaces to recover");
+                return;
+            }
+        };
+        for entry in known {
+            let Ok(WorkspaceLookup::Open(store)) = self.lookup(&entry.root_path).await else {
+                continue;
+            };
+            let paths = store.paths.clone();
+            drop(store);
+            self.evict(&paths.workspace_root).await;
+            if let Err(err) = fail_interrupted_once(&paths).await {
+                let root = paths.workspace_root.display();
+                tracing::warn!(workspace = %root, error = %err, "workspace not recovered");
+            }
+        }
     }
 
     /// Returns snapshots of all currently cached stores whose `store.db` is still present on disk.
@@ -826,6 +863,30 @@ impl WorkspaceStores {
             store.close().await;
         }
     }
+}
+
+/// Opens the store at `paths` for writing under its folder lock, fails its interrupted
+/// session checkpoints, then closes it and frees the lock.
+async fn fail_interrupted_once(paths: &WorkspacePaths) -> Result<(), DaemonError> {
+    let lock_dir = paths.root.clone();
+    let lock = tokio::task::spawn_blocking(move || acquire_dir_lock(&lock_dir))
+        .await
+        .map_err(|err| {
+            DaemonError::Internal(format!("workspace directory lock task failed: {err}"))
+        })??;
+    let swept = match WorkspaceDb::connect(&paths.store_db).await {
+        Ok(db) => {
+            let none = HashSet::new();
+            let swept = db
+                .fail_interrupted_checkpoints(&none, ORPHANED_RUN_REASON)
+                .await;
+            db.pool().close().await;
+            swept
+        }
+        Err(err) => Err(err),
+    };
+    lock.release();
+    swept
 }
 
 #[cfg(test)]

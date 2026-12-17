@@ -826,11 +826,13 @@ mod tests {
                     note: None,
                     consult_targets: Vec::new(),
                     incomplete_metrics: false,
+                    override_audit: None,
                 })
                 .collect(),
             outputs: Vec::new(),
             conversation: Vec::new(),
             activity: Vec::new(),
+            step_id: None,
         }
     }
 
@@ -881,6 +883,9 @@ mod tests {
     ) -> Session {
         Session {
             blocked_by: None,
+            breakpoints: None,
+            step_mode: None,
+            trigger_attribution: None,
             id: SessionId::new(id),
             project_id: Some(ProjectId::new("prj_1")),
             flow_id: Some(FlowId::from("flw_1")),

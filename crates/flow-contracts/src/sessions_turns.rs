@@ -7,7 +7,8 @@ use crate::{
     AgentId, AgentOverride, AssetKind, Blake3Hash, FlowConfigFile, FlowId, FlowInputBindingDef,
     FolderPreflightStatus, GateKind, NodeId, OutputKind, OutputValidationRecord, PauseReason,
     ProjectId, RunId, SpecDocument, SpecId, StepId, TokenUsage, generate_prefixed_ulid,
-    session_runtime::SessionGuardLimits,
+    session_runtime::{BreakpointTarget, RunOverrideAudit, SessionGuardLimits},
+    triggers::TriggerAttribution,
 };
 
 // ─── BRANDED PREFIXED ULID IDENTIFIERS FOR SESSIONS, TURNS & CARDS ──────────
@@ -228,6 +229,9 @@ pub struct TurnAgentExecution {
     pub note: Option<String>,
     pub consult_targets: Vec<String>,
     pub incomplete_metrics: bool,
+    /// Set when a person changed this run at a breakpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub override_audit: Option<RunOverrideAudit>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -253,6 +257,9 @@ pub struct SessionTurn {
     pub outputs: Vec<TurnOutputRecord>,
     pub conversation: Vec<TurnConversationItem>,
     pub activity: Vec<TurnActivityItem>,
+    /// The flow step this turn runs, set at launch; a turn without one runs no step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_id: Option<StepId>,
 }
 
 // ─── 3. BOARD & PLAN CARDS ──────────────────────────────────────────────────
@@ -350,6 +357,12 @@ pub struct SessionCheckpoint {
     /// Why the attempt failed, when it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// What the verdict of a reviewing step's passing attempt said: `true` approves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verdict_approved: Option<bool>,
+    /// The session round the attempt ran in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round: Option<u32>,
     #[specta(type = specta_typescript::Number)]
     pub updated_at_utc_ms: i64,
 }
@@ -366,6 +379,8 @@ pub enum TimelineSpanKind {
     CodeNode,
     GateWait,
     InstructionUpdated,
+    /// Waiting in line for a place to run; not counted as working time.
+    QueueWait,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -380,6 +395,9 @@ pub struct SessionTimelineSpan {
     pub start_utc_ms: i64,
     #[specta(type = specta_typescript::Number)]
     pub end_utc_ms: i64,
+    /// Set when a person changed the run of this span at a breakpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub override_audit: Option<RunOverrideAudit>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -481,6 +499,13 @@ pub struct SessionLaunchSnapshot {
     pub named_inputs: Option<BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node_overrides: Option<Vec<SessionNodeOverride>>,
+    /// Every node that is off for this session: turned off by the flow, the project or the
+    /// launch, less those the session turned back on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disabled_node_ids: Option<Vec<NodeId>>,
+    /// Only the nodes the user turned off in the launch form; the next launch starts from these.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chosen_disabled_node_ids: Option<Vec<NodeId>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachments: Option<Vec<SessionAttachment>>,
     #[specta(type = specta_typescript::Number)]
@@ -565,6 +590,15 @@ pub struct Session {
     /// The cards that keep the session `BlockedNeedsYou`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked_by: Option<Vec<CardId>>,
+    /// Where the session holds before work starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub breakpoints: Option<Vec<BreakpointTarget>>,
+    /// Hold before every node, one node at a time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_mode: Option<bool>,
+    /// The trigger that started the session; missing when a person started it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger_attribution: Option<TriggerAttribution>,
     pub turns: Vec<SessionTurn>,
     pub cards: Vec<SessionCard>,
     pub timeline: Vec<SessionTimelineSpan>,
@@ -587,6 +621,10 @@ pub enum AttentionKind {
     QuotaWarning,
     /// An agent's model is no longer listed by its harness catalog (no session attached).
     ModelRemoved,
+    /// A session holds at a breakpoint before a node runs.
+    BreakpointReached,
+    /// A trigger fired but did not start its session (failed checks or its daily ceiling).
+    BlockedTrigger,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -603,6 +641,9 @@ pub struct AttentionItem {
     pub action_label: String,
     #[specta(type = specta_typescript::Number)]
     pub waiting_since_utc_ms: i64,
+    /// The open gate the item waits on, with the version a decision is sent against.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate: Option<crate::session_runtime::OpenGate>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -875,6 +916,51 @@ mod tests {
         session.guard_limits = Some(serde_json::from_str(r#"{"max_tokens":9000}"#)?);
         let back: Session = serde_json::from_str(&serde_json::to_string(&session)?)?;
         assert_eq!(back, session);
+        Ok(())
+    }
+
+    #[test]
+    fn breakpoints_step_mode_attention_and_override_audit_are_optional()
+    -> Result<(), serde_json::Error> {
+        let mut session: Session = serde_json::from_str(
+            r#"{"id":"ses_1","project_id":null,"project_name":"A","title":"T","brief":"",
+            "status":"Running","yolo_enabled":false,"delivered_round":0,"current_round":1,
+            "delivery_policy":"Manual","commit_author_mode":"KeepAgentName",
+            "active_turn_id":null,"linked_run_id":null,"turns":[],"cards":[],"timeline":[],
+            "assets":[],"created_at_utc_ms":1,"updated_at_utc_ms":2}"#,
+        )?;
+        assert!(session.breakpoints.is_none() && session.step_mode.is_none());
+        let json = serde_json::to_string(&session)?;
+        assert!(!json.contains("breakpoints") && !json.contains("step_mode"));
+        session.breakpoints = Some(vec![BreakpointTarget::Node {
+            node_id: NodeId::new("n1"),
+        }]);
+        session.step_mode = Some(true);
+        let audit =
+            r#"{"overrides":["edited_brief","manual_output"],"by":{"kind":"user"},"at_utc_ms":4}"#;
+        session.timeline.push(serde_json::from_str(&format!(
+            r#"{{"id":"s1","agent_name":"A","turn_id":null,"card_code":null,"kind":"Work",
+            "label":"L","start_utc_ms":1,"end_utc_ms":2,"override_audit":{audit}}}"#
+        ))?);
+        let back: Session = serde_json::from_str(&serde_json::to_string(&session)?)?;
+        assert_eq!(back, session);
+        let execution: TurnAgentExecution = serde_json::from_str(&format!(
+            r#"{{"agent_id":null,"agent_name":"A","agent_role":"R","model_label":"m",
+            "status":"Done","duration_ms":0,"tokens":{{"input_tokens":0,"output_tokens":0}},
+            "cached_tokens":0,"note":null,"consult_targets":[],"incomplete_metrics":false,
+            "override_audit":{audit}}}"#
+        ))?;
+        assert_eq!(
+            execution.override_audit.map(|a| a.overrides),
+            Some(vec![
+                crate::session_runtime::RunOverrideKind::EditedBrief,
+                crate::session_runtime::RunOverrideKind::ManualOutput,
+            ])
+        );
+        assert_eq!(
+            serde_json::from_str::<AttentionKind>(r#""BreakpointReached""#)?,
+            AttentionKind::BreakpointReached
+        );
         Ok(())
     }
 

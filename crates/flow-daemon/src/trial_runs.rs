@@ -261,6 +261,7 @@ async fn start_custom_program_trial(
             error_class: None,
             error_message: None,
             stuck: None,
+            moved: None,
         };
         let mut err_msg: Option<String> = None;
         match outcome {
@@ -528,7 +529,7 @@ pub(crate) fn classify_file(path: &Path) -> (AssetKind, &'static str) {
     }
 }
 
-fn extract_value_and_cards(
+pub(crate) fn extract_value_and_cards(
     kind: OutputKind,
     outputs: &BTreeMap<PortId, FlowValue>,
 ) -> (Option<FlowValue>, Vec<StructuredCardDraft>) {
