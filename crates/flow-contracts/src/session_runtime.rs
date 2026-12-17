@@ -279,6 +279,51 @@ pub struct CutRunRecord {
     pub cut_at_utc_ms: i64,
 }
 
+/// What the app does with sessions a restart interrupted (`AppSettings::after_restart`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum AfterRestartPolicy {
+    /// They wait, paused, until the user continues them.
+    #[default]
+    WaitPaused,
+    /// They continue on their own once the app is back.
+    AutoResume,
+}
+
+/// A session the app found stopped after a restart, as the recovery banner lists it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct StoppedSessionNotice {
+    pub session_id: SessionId,
+    pub title: String,
+    pub pause_reason: PauseReason,
+    #[specta(type = specta_typescript::Number)]
+    pub stopped_at_utc_ms: i64,
+}
+
+/// What the global recovery banner shows after a restart.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct RecoveryBannerSummary {
+    pub sessions: Vec<StoppedSessionNotice>,
+    /// Triggers stay held back until the user continues or dismisses the stopped sessions.
+    pub triggers_suspended: bool,
+}
+
+/// How a cut run's node continues its work ([`CutRunRecord`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum NodeContinuationMode {
+    /// Continue the CLI's own conversation, told what happened meanwhile.
+    ResumeCliSession {
+        cli_session_id: String,
+        recovery_brief: String,
+    },
+    /// Start fresh from the checkpoint and apply the patch of the cut run's changes.
+    ReplayFromPatch {
+        patch_asset_hash: Blake3Hash,
+        base_checkpoint_ref: String,
+    },
+}
+
 /// Who a question is for.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -1017,6 +1062,56 @@ pub struct AgentMessageRecord {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restart_policy_banner_and_continuation_read_their_wire_form() -> Result<(), serde_json::Error>
+    {
+        assert_eq!(
+            AfterRestartPolicy::default(),
+            AfterRestartPolicy::WaitPaused
+        );
+        for (raw, policy) in [
+            (r#""wait_paused""#, AfterRestartPolicy::WaitPaused),
+            (r#""auto_resume""#, AfterRestartPolicy::AutoResume),
+        ] {
+            assert_eq!(serde_json::from_str::<AfterRestartPolicy>(raw)?, policy);
+        }
+        let settings: crate::AppSettings = serde_json::from_str("{}")?;
+        assert_eq!(settings.after_restart, None);
+
+        let banner: RecoveryBannerSummary = serde_json::from_str(
+            r#"{"sessions":[{"session_id":"ses_1","title":"Build","pause_reason":{"reason":"restart"},
+                "stopped_at_utc_ms":9}],"triggers_suspended":true}"#,
+        )?;
+        assert_eq!(
+            (
+                banner.sessions.first().map(|s| &s.pause_reason),
+                banner.triggers_suspended
+            ),
+            (Some(&PauseReason::Restart), true)
+        );
+
+        for (raw, mode) in [
+            (
+                r#"{"mode":"resume_cli_session","cli_session_id":"cli-7","recovery_brief":"The app restarted."}"#,
+                NodeContinuationMode::ResumeCliSession {
+                    cli_session_id: "cli-7".to_owned(),
+                    recovery_brief: "The app restarted.".to_owned(),
+                },
+            ),
+            (
+                r#"{"mode":"replay_from_patch","patch_asset_hash":"abc","base_checkpoint_ref":"refs/flows/r/n/iter_1"}"#,
+                NodeContinuationMode::ReplayFromPatch {
+                    patch_asset_hash: Blake3Hash::new("abc"),
+                    base_checkpoint_ref: "refs/flows/r/n/iter_1".to_owned(),
+                },
+            ),
+        ] {
+            assert_eq!(serde_json::from_str::<NodeContinuationMode>(raw)?, mode);
+            assert_eq!(serde_json::to_string(&mode)?, raw);
+        }
+        Ok(())
+    }
 
     #[test]
     fn open_gate_and_decision_record_round_trip() -> Result<(), serde_json::Error> {
