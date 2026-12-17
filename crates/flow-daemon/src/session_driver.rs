@@ -16,6 +16,7 @@ use flow_contracts::{
     SessionAssetRecord, SessionCard, SessionCheckpoint, SessionEvent, SessionId,
     SessionNodeOverride, SessionStatus, SessionTurn, TokenUsage, TurnId, TurnOutputRecord,
     TurnStatus, generate_prefixed_ulid, now_utc_ms,
+    session_runtime::{GateId, OpenGate},
 };
 use flow_engine::{
     TurnRoundFlowEngine, bypass_disabled_nodes, output_check_for,
@@ -308,6 +309,39 @@ impl Driver {
             }
         }
         state.cards = session.cards.iter().map(engine_card).collect();
+        // Each gate comes back in the round it opened in, with its decisions, before the
+        // checkpoints: a send back's next attempt is already one of them (a pending one).
+        let mut opened_in = BTreeMap::new();
+        let mut round = 0;
+        for event in &log {
+            if let SessionEvent::RoundStarted { round: r } = event {
+                round = *r;
+            } else if let SessionEvent::GateOpened { gate_id, .. } = event {
+                opened_in.insert(gate_id.clone(), round);
+            }
+        }
+        let decisions = db.list_gate_decisions(sid).await?;
+        for (mut gate, _) in db.list_gates(Some(sid)).await? {
+            state.round = opened_in
+                .get(&gate.gate_id)
+                .copied()
+                .unwrap_or(logged.round);
+            gate.version = NonZeroU32::MIN;
+            let gate_id = gate.gate_id.clone();
+            let decided = decisions.iter().filter(|d| d.gate_id == gate_id);
+            let events = decided.map(|d| EngineEvent::GateDecided {
+                gate_id: gate_id.clone(),
+                version: d.version,
+                decision: d.decision.clone(),
+            });
+            for event in std::iter::once(EngineEvent::GateOpened { gate }).chain(events) {
+                match flow_engine::session_engine::state::apply(state.clone(), &event) {
+                    Ok(next) => state = next,
+                    Err(err) => tracing::warn!(session = %sid, ?err, "a stored gate was left out"),
+                }
+            }
+        }
+        state.round = logged.round;
         let mut entry = EntryInputs::new();
         let mut reawait = Vec::new();
         for (seq, mut cp) in (0u64..).zip(db.list_checkpoints(sid).await?) {
@@ -471,21 +505,58 @@ impl Driver {
                 return Ok(false);
             }
             EngineCommand::OpenGate { turn_id, kind } => {
-                // GATE-03 records the gate and answers `GateOpened`; until then the turn waits.
-                let text = format!("Waiting for your decision ({kind:?})");
+                let step = self.step(&turn_id)?;
+                let prompt = step.gate.and_then(|g| g.prompt).unwrap_or_else(|| {
+                    format!("Decide on '{}' before the session goes on", step.title)
+                });
+                let gate = OpenGate {
+                    gate_id: GateId::new(generate_prefixed_ulid("gat")),
+                    session_id: self.sid.clone(),
+                    kind,
+                    version: NonZeroU32::MIN,
+                    prompt: prompt.clone(),
+                    turn_id: Some(turn_id.clone()),
+                    card_id: None,
+                    node_id: None,
+                    opened_at_utc_ms: now_utc_ms(),
+                };
+                self.store.db().open_gate(&gate).await?;
+                let gate_id = gate.gate_id.clone();
+                self.apply(EngineEvent::GateOpened { gate })?;
                 self.edit_turn(&turn_id, |t, now| {
                     if t.status != TurnStatus::WaitingForYou {
                         apply_turn_status_transition(t, TurnStatus::WaitingForYou, now);
-                        t.activity.push(make_turn_activity_item(text.clone(), now));
                     }
+                    t.activity
+                        .push(make_turn_activity_item(prompt.clone(), now));
                 })
                 .await?;
-                return Ok(false);
+                let event = SessionEvent::GateOpened {
+                    gate_id,
+                    kind,
+                    turn_id: Some(turn_id),
+                    card_id: None,
+                    prompt,
+                };
+                self.event(event, None).await?;
             }
             EngineCommand::EndSession { status } => {
                 if !std::mem::replace(&mut self.finished, true) {
                     self.ended = Some(status);
-                    self.edit(settle_running).await?;
+                    // Stopped at a gate: the turn that waited for the decision waits no more.
+                    let stopped = status == SessionStatus::Stopped;
+                    self.edit(|s| {
+                        settle_running(s);
+                        let now = now_utc_ms();
+                        let waiting = s
+                            .turns
+                            .iter_mut()
+                            .filter(|t| stopped && t.status == TurnStatus::WaitingForYou);
+                        waiting.for_each(|t| {
+                            apply_turn_status_transition(t, TurnStatus::Pending, now)
+                        });
+                    })
+                    .await?;
                     self.event(SessionEvent::SessionFinished { status }, None)
                         .await?;
                 }

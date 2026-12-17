@@ -85,9 +85,10 @@ pub use session_runtime::{
     Actor, AgentMessageKind, AgentMessageRecord, CheckCommandEvidence, ConversationRecord,
     ConversationsResponse, CutRunReason, DeliveryId, DeliveryOutcome, EmergencyStopCounts,
     EmergencyStopReport, EventFilter, EventPayload, FindingSeverity, GateDecision,
-    GateDecisionRecord, GateId, GateKind, GitEvidence, LimitKind, NewEvent, OpenGate,
-    OutputCheckContext, OutputCheckResult, OutputEvidence, OutputFinding, PauseReason, QuestionId,
-    QuestionTarget, SessionCommand, SessionEvent, StepId, StepMode, StepSkipCondition, StoredEvent,
+    GateDecisionRecord, GateDecisionRequest, GateId, GateKind, GitEvidence, LimitKind, NewEvent,
+    OpenGate, OutputCheckContext, OutputCheckResult, OutputEvidence, OutputFinding, PauseReason,
+    QuestionId, QuestionTarget, SelectCardsRequest, SessionCommand, SessionEvent, StepId, StepMode,
+    StepSkipCondition, StoredEvent,
 };
 pub use sessions_turns::{
     AttentionItem, AttentionKind, BoardColumn, BrowseDirectoryResponse, CardExecutionState, CardId,

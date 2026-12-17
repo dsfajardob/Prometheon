@@ -64,9 +64,9 @@ use crate::{
     },
     routes::AppState,
     sessions_db::{
-        apply_turn_status_transition, build_session_turn, compute_session_status,
-        derive_attention_items, find_next_active_turn_id, keeps_ended_status,
-        make_turn_activity_item, next_card_code,
+        apply_turn_status_transition, attach_open_gates, build_session_turn,
+        compute_session_status, derive_attention_items, find_next_active_turn_id,
+        keeps_ended_status, make_turn_activity_item, next_card_code,
     },
     settings::read_local_model_server_url,
     settings_routes::probe_local_server,
@@ -128,6 +128,7 @@ pub fn sessions_router() -> Router<AppState> {
         )
         .route("/sessions/{id}/spec/revise", post(revise_session_spec))
         .route("/attention", get(list_attention_items))
+        .merge(crate::gates_routes::gates_router())
 }
 
 /// Recomputes the session's status after a route write. A status the driver set when it
@@ -442,7 +443,7 @@ async fn find_session_store(
         .await
 }
 
-async fn find_session_store_for_write(
+pub(crate) async fn find_session_store_for_write(
     state: &AppState,
     session_id: &SessionId,
 ) -> Result<(Arc<WorkspaceStore>, Session), Spec002ApiError> {
@@ -1748,7 +1749,11 @@ async fn retry_session_turn(
 
 /// Wakes the session's driver after a change to its cards, turns or gates, so a session
 /// waiting on that change goes on.
-async fn wake_driver(state: &AppState, store: &Arc<WorkspaceStore>, session_id: &SessionId) {
+pub(crate) async fn wake_driver(
+    state: &AppState,
+    store: &Arc<WorkspaceStore>,
+    session_id: &SessionId,
+) {
     let runs = Arc::clone(&state.run_manager);
     let drivers = &state.session_drivers;
     drivers
@@ -2951,6 +2956,14 @@ async fn list_attention_items(
 ) -> Result<Json<Vec<AttentionItem>>, Spec002ApiError> {
     let sessions = list_sessions_across_workspaces(&state, None).await?;
     let mut items = derive_attention_items(&sessions);
+    let mut gates = Vec::new();
+    for entry in state.db.list_workspaces().await? {
+        if let WorkspaceLookup::Open(store) = state.workspaces.lookup(&entry.root_path).await? {
+            let open = store.db().list_gates(None).await?.into_iter();
+            gates.extend(open.filter_map(|(gate, is_open)| is_open.then_some(gate)));
+        }
+    }
+    attach_open_gates(&mut items, &sessions, gates);
     // A broken catalog.json must not hide the rest of "Needs you".
     match crate::catalog_routes::removed_model_attention_items(&state).await {
         Ok(removed) => items.extend(removed),

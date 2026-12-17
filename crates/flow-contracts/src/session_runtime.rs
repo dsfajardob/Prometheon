@@ -190,6 +190,21 @@ pub struct GateDecisionRecord {
     pub decided_at_utc_ms: i64,
 }
 
+/// A decision on a gate (`POST /api/sessions/{id}/gates/{gate_id}/decide`), made against the
+/// gate version the user saw: an older version or a gate already decided answers 409.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct GateDecisionRequest {
+    pub expected_version: NonZeroU32,
+    pub decision: GateDecision,
+}
+
+/// The cards chosen at a select-cards gate (`POST /api/sessions/{id}/gates/{gate_id}/select-cards`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SelectCardsRequest {
+    pub expected_version: NonZeroU32,
+    pub card_ids: Vec<CardId>,
+}
+
 /// Where a session holds before work starts: a node of its flow graph, or one card.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "target", rename_all = "snake_case")]

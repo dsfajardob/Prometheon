@@ -477,6 +477,8 @@ export type AttentionItem = {
 	sentence: string,
 	action_label: string,
 	waiting_since_utc_ms: number,
+	/**  The open gate the item waits on, with the version a decision is sent against. */
+	gate?: OpenGate | null,
 };
 
 export type AttentionKind = "HumanReviewGate" | "TurnWaitingForYou" | "BlockedCard" | "FailedTurn" | "AgentQuestion" | "QuotaWarning" | 
@@ -1664,6 +1666,15 @@ export type GateDecisionRecord = {
 	decision: GateDecision,
 	by: Actor,
 	decided_at_utc_ms: number,
+};
+
+/**
+ *  A decision on a gate (`POST /api/sessions/{id}/gates/{gate_id}/decide`), made against the
+ *  gate version the user saw: an older version or a gate already decided answers 409.
+ */
+export type GateDecisionRequest = {
+	expected_version: number,
+	decision: GateDecision,
 };
 
 export type GateId = string;
@@ -3147,6 +3158,12 @@ export type ScratchFile = {
 	/**  Path relative to the run's scratch folder. */
 	relative_path: string,
 	contents: string,
+};
+
+/**  The cards chosen at a select-cards gate (`POST /api/sessions/{id}/gates/{gate_id}/select-cards`). */
+export type SelectCardsRequest = {
+	expected_version: number,
+	card_ids: CardId[],
 };
 
 export type Session = {

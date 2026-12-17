@@ -9,10 +9,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use flow_contracts::{
     AgentProfile, AgentRuntimeConfig, AssetHandle, AttentionItem, AttentionKind, BoardColumn,
-    CardExecutionState, CardId, CreateSessionTurnInput, ProjectId, ProjectSpecStatus, RunId,
-    Session, SessionCard, SessionCheckpoint, SessionFolderBinding, SessionId, SessionStatus,
-    SessionTurn, SpecId, TokenUsage, TurnActivityItem, TurnAgentExecution, TurnId, TurnStatus,
-    generate_prefixed_ulid, now_utc_ms,
+    CardExecutionState, CardId, CreateSessionTurnInput, GateDecisionRecord, NodeId, OpenGate,
+    ProjectId, ProjectSpecStatus, RunId, Session, SessionCard, SessionCheckpoint,
+    SessionFolderBinding, SessionId, SessionStatus, SessionTurn, SpecId, TokenUsage,
+    TurnActivityItem, TurnAgentExecution, TurnId, TurnStatus, generate_prefixed_ulid, now_utc_ms,
 };
 use sqlx::{Row, sqlite::SqliteRow};
 
@@ -328,6 +328,7 @@ pub fn derive_attention_items(sessions: &[Session]) -> Vec<AttentionItem> {
                         waiting_since_utc_ms: turn
                             .started_at_utc_ms
                             .unwrap_or(session.updated_at_utc_ms),
+                        gate: None,
                     });
                 }
                 TurnStatus::Failed => {
@@ -345,6 +346,7 @@ pub fn derive_attention_items(sessions: &[Session]) -> Vec<AttentionItem> {
                         waiting_since_utc_ms: turn
                             .ended_at_utc_ms
                             .unwrap_or(session.updated_at_utc_ms),
+                        gate: None,
                     });
                 }
                 TurnStatus::Pending
@@ -372,6 +374,7 @@ pub fn derive_attention_items(sessions: &[Session]) -> Vec<AttentionItem> {
                         ),
                         action_label: "Review".to_owned(),
                         waiting_since_utc_ms: card.updated_at_utc_ms,
+                        gate: None,
                     });
                 }
                 BoardColumn::Blocked => {
@@ -387,6 +390,7 @@ pub fn derive_attention_items(sessions: &[Session]) -> Vec<AttentionItem> {
                         sentence: format!("Card {} '{}' is blocked", card.code, card.title),
                         action_label: "Inspect".to_owned(),
                         waiting_since_utc_ms: card.updated_at_utc_ms,
+                        gate: None,
                     });
                 }
                 BoardColumn::Backlog
@@ -781,6 +785,160 @@ impl WorkspaceDb {
             .await?;
         tx.commit().await?;
         Ok(result.rows_affected() > 0)
+    }
+
+    /// Records a gate the driver opened; recording it again changes nothing.
+    pub async fn open_gate(&self, gate: &OpenGate) -> Result<(), DaemonError> {
+        sqlx::query(
+            "INSERT OR IGNORE INTO session_gates (gate_id, session_id, kind, version, turn_id,
+                card_id, node_id, gate_json, updated_at_utc_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        )
+        .bind(gate.gate_id.as_str())
+        .bind(gate.session_id.as_str())
+        .bind(
+            serde_json::to_value(gate.kind)?
+                .as_str()
+                .unwrap_or_default(),
+        )
+        .bind(i64::from(gate.version.get()))
+        .bind(gate.turn_id.as_ref().map(TurnId::as_str))
+        .bind(gate.card_id.as_ref().map(CardId::as_str))
+        .bind(gate.node_id.as_ref().map(NodeId::as_str))
+        .bind(serde_json::to_string(gate)?)
+        .bind(gate.opened_at_utc_ms)
+        .execute(self.pool())
+        .await?;
+        Ok(())
+    }
+
+    /// The gates of one session (of every session when `None`), oldest first, each with
+    /// whether it is still open.
+    pub async fn list_gates(
+        &self,
+        session_id: Option<&SessionId>,
+    ) -> Result<Vec<(OpenGate, bool)>, DaemonError> {
+        let rows: Vec<(String, bool)> = sqlx::query_as(
+            "SELECT gate_json, is_open FROM session_gates
+             WHERE ?1 IS NULL OR session_id = ?1 ORDER BY rowid",
+        )
+        .bind(session_id.map(SessionId::as_str))
+        .fetch_all(self.pool())
+        .await?;
+        rows.into_iter()
+            .map(|(raw, open)| Ok((serde_json::from_str(&raw)?, open)))
+            .collect()
+    }
+
+    /// Every decision on the session's gates, oldest first.
+    pub async fn list_gate_decisions(
+        &self,
+        session_id: &SessionId,
+    ) -> Result<Vec<GateDecisionRecord>, DaemonError> {
+        let rows: Vec<(String,)> = sqlx::query_as(
+            "SELECT decision_json FROM session_gate_decisions WHERE session_id = ?1
+             ORDER BY rowid",
+        )
+        .bind(session_id.as_str())
+        .fetch_all(self.pool())
+        .await?;
+        rows.iter()
+            .map(|(raw,)| serde_json::from_str(raw).map_err(DaemonError::from))
+            .collect()
+    }
+
+    /// Closes `gate` with `record` in one transaction: only a gate still open at
+    /// `record.version` closes (its version grows by one) and gets its audit row. A gate that
+    /// changed since, or was already decided, answers [`DaemonError::Conflict`].
+    pub async fn decide_gate(
+        &self,
+        gate: &OpenGate,
+        record: &GateDecisionRecord,
+    ) -> Result<(), DaemonError> {
+        let closed = OpenGate {
+            version: record.version.saturating_add(1),
+            ..gate.clone()
+        };
+        let mut tx = self.pool().begin().await?;
+        let updated = sqlx::query(
+            "UPDATE session_gates SET version = ?1, is_open = 0, gate_json = ?2,
+                updated_at_utc_ms = ?3
+             WHERE gate_id = ?4 AND session_id = ?5 AND is_open = 1 AND version = ?6",
+        )
+        .bind(i64::from(closed.version.get()))
+        .bind(serde_json::to_string(&closed)?)
+        .bind(record.decided_at_utc_ms)
+        .bind(record.gate_id.as_str())
+        .bind(record.session_id.as_str())
+        .bind(i64::from(record.version.get()))
+        .execute(&mut *tx)
+        .await?;
+        if updated.rows_affected() == 0 {
+            return Err(DaemonError::Conflict {
+                message: format!("Gate '{}' was already decided", record.gate_id),
+                current_version: i64::from(gate.version.get()),
+            });
+        }
+        sqlx::query(
+            "INSERT INTO session_gate_decisions (gate_id, session_id, version, decision_json,
+                decided_at_utc_ms) VALUES (?1, ?2, ?3, ?4, ?5)",
+        )
+        .bind(record.gate_id.as_str())
+        .bind(record.session_id.as_str())
+        .bind(i64::from(record.version.get()))
+        .bind(serde_json::to_string(record)?)
+        .bind(record.decided_at_utc_ms)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+}
+
+/// Puts each open gate on the "Needs you" item of the turn it holds, or on an item of its own
+/// when no item shows that turn.
+pub fn attach_open_gates(
+    items: &mut Vec<AttentionItem>,
+    sessions: &[Session],
+    gates: Vec<OpenGate>,
+) {
+    for gate in gates {
+        let Some(session) = sessions.iter().find(|s| s.id == gate.session_id) else {
+            continue;
+        };
+        let held = items.iter().position(|i| {
+            i.session_id == gate.session_id
+                && i.turn_id.is_some()
+                && i.turn_id == gate.turn_id
+                && matches!(
+                    i.kind,
+                    AttentionKind::TurnWaitingForYou | AttentionKind::HumanReviewGate
+                )
+        });
+        let at = held.unwrap_or(items.len());
+        if held.is_none() {
+            items.push(AttentionItem {
+                id: format!("att_gate_{}", gate.gate_id),
+                kind: AttentionKind::HumanReviewGate,
+                session_id: session.id.clone(),
+                session_title: session.title.clone(),
+                project_id: session.project_id.clone(),
+                project_name: session.project_name.clone(),
+                turn_id: gate.turn_id.clone(),
+                card_code: None,
+                sentence: String::new(),
+                action_label: String::new(),
+                waiting_since_utc_ms: gate.opened_at_utc_ms,
+                gate: None,
+            });
+        }
+        let Some(item) = items.get_mut(at) else {
+            continue;
+        };
+        item.kind = AttentionKind::HumanReviewGate;
+        item.sentence = gate.prompt.clone();
+        item.action_label = "Decide".to_owned();
+        item.gate = Some(gate);
     }
 }
 
