@@ -1542,22 +1542,40 @@ export type GateDecision = { decision: "approve" } | { decision: "send_back"; no
 /**  The ids of the chosen items, for `GateKind::SelectItems`. */
 { decision: "select"; item_ids: string[] } | { decision: "stop" };
 
+/**
+ *  One decision on a gate, kept for good in the workspace store's `session_gate_decisions`
+ *  table: rows are never changed or deleted.
+ */
+export type GateDecisionRecord = {
+	gate_id: GateId,
+	session_id: SessionId,
+	/**  The gate version the decision was made against. */
+	version: number,
+	decision: GateDecision,
+	by: Actor,
+	decided_at_utc_ms: number,
+};
+
 export type GateId = string;
 
 /**  A decision a session waits for. Which gates a step opens is declared in the flow. */
 export type GateKind = 
 /**  Approve the output of a step or send it back. */
 "approve_output" | 
-/**  Choose which items of a step's output go on (the cards of a plan). */
+/**  Choose which items of a step's output go on (the cards of a plan): the SelectCards gate. */
 "select_items" | 
-/**  Approve one card's work or send it back. */
+/**  Approve one card's work or send it back: the CardReview gate. */
 "approve_card" | 
-/**  Approve a fix proposed after a failed check. */
+/**  Approve a fix proposed after a failed check: the ApproveFixes gate. */
 "approve_fix" | 
 /**  Confirm putting delivered work into the user's branch. */
 "confirm_delivery" | 
 /**  Decide whether to go on after a limit stopped work. */
-"limit_decision";
+"limit_decision" | 
+/**  Wait for the user before a turn starts (a step marked "wait for me"). */
+"pre_turn_wait_for_me" | 
+/**  A human review node of the flow graph asks the user. */
+"node_human_review";
 
 /**  Arguments of the `get_artifact` tool. */
 export type GetArtifactToolArgs = {
@@ -2383,6 +2401,25 @@ export type NodePosition = {
 
 export type NodeRunStatus = "Pending" | "Running" | "Succeeded" | "Skipped" | "Failed" | "Cancelled" | "RolledBack";
 
+/**
+ *  The authoritative state of one open gate, kept in the workspace store's `session_gates`
+ *  table. `version` starts at 1 and grows by one on every change, so a decision sent against an
+ *  older version is refused.
+ */
+export type OpenGate = {
+	gate_id: GateId,
+	session_id: SessionId,
+	kind: GateKind,
+	version: number,
+	/**  What the user is asked to decide, in one sentence. */
+	prompt: string,
+	turn_id?: TurnId | null,
+	card_id?: CardId | null,
+	/**  The human review node that opened the gate, for `GateKind::NodeHumanReview`. */
+	node_id?: NodeId | null,
+	opened_at_utc_ms: number,
+};
+
 export type OutputCheckContext = {
 	contract: OutputContract,
 	/**  What the agent submitted. `None` when it submitted nothing. */
@@ -3179,7 +3216,11 @@ export type SessionPreflightReport = {
 	checks: SessionPreflightCheck[],
 };
 
-export type SessionStatus = "Running" | "NeedsYou" | "Paused" | "Completed" | "Failed";
+export type SessionStatus = "Running" | "NeedsYou" | "Paused" | "Completed" | "Failed" | 
+/**  The user ended the session at a gate ("Stop here"); it does not go on. */
+"Stopped" | 
+/**  The session ended because a step reached its round limit. */
+"StoppedAtLimit";
 
 export type SessionTemplateConfigFile = {
 	schema_version: number,

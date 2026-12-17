@@ -125,6 +125,10 @@ pub enum SessionStatus {
     Paused,
     Completed,
     Failed,
+    /// The user ended the session at a gate ("Stop here"); it does not go on.
+    Stopped,
+    /// The session ended because a step reached its round limit.
+    StoppedAtLimit,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]

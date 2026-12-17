@@ -199,6 +199,10 @@ function getSessionStatusLightClass(status: SessionStatus): string {
       return 'bg-status-idle';
     case 'Completed':
       return 'bg-status-success';
+    case 'Stopped':
+      return 'bg-status-idle';
+    case 'StoppedAtLimit':
+      return 'bg-status-warning';
     default:
       return status satisfies never;
   }
