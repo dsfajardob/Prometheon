@@ -299,6 +299,8 @@ function sessionPriorityRank(status: SessionStatus): number {
     case 'Paused':
       return 3;
     case 'Completed':
+    case 'Stopped':
+    case 'StoppedAtLimit':
       return 4;
     default: {
       const unreachable: never = status;

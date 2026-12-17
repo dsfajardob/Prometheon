@@ -26,6 +26,8 @@ pub const fn session_status_to_str(status: SessionStatus) -> &'static str {
         SessionStatus::Paused => "Paused",
         SessionStatus::Completed => "Completed",
         SessionStatus::Failed => "Failed",
+        SessionStatus::Stopped => "Stopped",
+        SessionStatus::StoppedAtLimit => "StoppedAtLimit",
     }
 }
 
@@ -37,6 +39,8 @@ pub fn session_status_from_str(raw: &str) -> Result<SessionStatus, DaemonError> 
         "Paused" => Ok(SessionStatus::Paused),
         "Completed" => Ok(SessionStatus::Completed),
         "Failed" => Ok(SessionStatus::Failed),
+        "Stopped" => Ok(SessionStatus::Stopped),
+        "StoppedAtLimit" => Ok(SessionStatus::StoppedAtLimit),
         other => Err(DaemonError::Database(format!(
             "unrecognized SessionStatus in database: '{other}'"
         ))),
