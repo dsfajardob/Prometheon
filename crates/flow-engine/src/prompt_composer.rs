@@ -1,0 +1,453 @@
+//! Pure invocation prompt composer (PROMPT-02): the system prompt layers plus session Library
+//! skills, and a main prompt rendered from the agent's template in one non-recursive pass,
+//! followed by the handoff brief, the card and a runtime footer when the template does not
+//! slot them itself. No I/O.
+
+use std::{
+    collections::{BTreeSet, HashMap},
+    fmt::Write as _,
+};
+
+use flow_contracts::{
+    ComposedPromptBundle, ComposedPromptPart, FlowValue, HandoffMode, OutputContract, Project,
+    PromptPartOrigin, SessionCard,
+};
+
+use crate::project_rules::{
+    compose_system_prompt_with_skills, render_agent_main_prompt, render_template_with_lookup,
+};
+
+/// The card an invocation works on and whether this agent is the first to hold it.
+#[derive(Clone, Copy, Debug)]
+pub struct CardHolder<'a> {
+    pub card: &'a SessionCard,
+    pub first_holder: bool,
+}
+
+/// Everything one agent invocation's prompts are composed from.
+#[derive(Clone, Copy, Debug)]
+pub struct InvocationPromptInput<'a> {
+    pub agent_system_prompt: &'a str,
+    pub agent_name: Option<&'a str>,
+    pub project: &'a Project,
+    /// Skills and rules attached to the agent itself, as `(source, body)`.
+    pub attached_rules: &'a [(&'a str, &'a str)],
+    /// Library skills chosen for the session, as `(name, body)`; left out of trial runs.
+    pub library_skills: &'a [(&'a str, &'a str)],
+    pub is_trial_run: bool,
+    pub main_prompt: &'a str,
+    /// Template values other than `brief` and `card.*`, which the composer fills itself.
+    pub vars: &'a HashMap<&'a str, String>,
+    /// The brief handed to this agent (an upstream brief or the previous card holder's).
+    pub effective_brief: Option<&'a str>,
+    pub card: Option<CardHolder<'a>>,
+    /// Names of the agents this one may consult during the run.
+    pub consultable_peers: &'a [&'a str],
+    pub output_contract: &'a OutputContract,
+}
+
+/// Composes the system and main prompts of one invocation as source-attributed parts.
+///
+/// The main template is rendered once; values substituted into it are never expanded again.
+/// The effective brief is appended when the template has no `{{brief}}` slot, and the card's
+/// fields when it has no `{{card.*}}` slot. A card's first holder gets the card in place of
+/// a brief; later holders get the previous brief plus the card.
+#[must_use]
+pub fn compose_invocation_prompt(input: &InvocationPromptInput<'_>) -> ComposedPromptBundle {
+    let mut system_parts = compose_system_prompt_with_skills(
+        input.agent_system_prompt,
+        input.agent_name,
+        input.project,
+        input.attached_rules,
+    )
+    .parts;
+    if !input.is_trial_run {
+        system_parts.extend(
+            input
+                .library_skills
+                .iter()
+                .filter_map(|&(name, body)| part(PromptPartOrigin::LibrarySkills, name, body)),
+        );
+    }
+
+    let slots = template_slots(input.main_prompt);
+    let first_holder = input.card.is_some_and(|holder| holder.first_holder);
+    let brief = input
+        .effective_brief
+        .map(str::trim)
+        .filter(|brief| !first_holder && !brief.is_empty());
+
+    let mut vars = input.vars.clone();
+    if let Some(holder) = input.card {
+        let card = holder.card;
+        vars.insert("card.code", card.code.clone());
+        vars.insert("card.title", card.title.clone());
+        vars.insert("card.brief", card.brief.clone());
+        vars.insert(
+            "card.acceptance_criteria",
+            card.acceptance_criteria.clone().unwrap_or_default(),
+        );
+    }
+    let brief_value = match (brief, input.card) {
+        (Some(brief), _) => brief.to_owned(),
+        (None, Some(holder)) if first_holder => holder.card.brief.clone(),
+        (None, _) => String::new(),
+    };
+    vars.insert("brief", brief_value);
+
+    let rendered = render_agent_main_prompt(input.main_prompt, &vars);
+    let mut main_parts: Vec<ComposedPromptPart> =
+        part(PromptPartOrigin::MainTemplate, "", &rendered)
+            .into_iter()
+            .collect();
+    if !slots.contains("brief")
+        && let Some(brief) = brief
+    {
+        main_parts.extend(part(PromptPartOrigin::HandoffBrief, "", brief));
+    }
+    if let Some(holder) = input.card
+        && !slots.iter().any(|key| key.starts_with("card."))
+    {
+        main_parts.extend(part(
+            PromptPartOrigin::CardContext,
+            &holder.card.code,
+            &format_card(holder.card),
+        ));
+    }
+    main_parts.extend(part(
+        PromptPartOrigin::RuntimeFooter,
+        "",
+        &render_runtime_footer(input.consultable_peers, input.output_contract),
+    ));
+
+    ComposedPromptBundle {
+        system_parts,
+        main_parts,
+    }
+}
+
+/// The text an edge hands to its target. `Brief` (the default) hands the upstream brief,
+/// falling back to the upstream output when no brief was written; `PassThrough` forwards the
+/// upstream output unchanged. A workspace-only edge hands no text.
+#[must_use]
+pub fn extract_edge_handoff(
+    mode: Option<HandoffMode>,
+    upstream_brief: Option<&str>,
+    upstream_output: &FlowValue,
+) -> Option<String> {
+    let brief = upstream_brief
+        .map(str::trim)
+        .filter(|brief| !brief.is_empty())
+        .map(str::to_owned);
+    match mode.unwrap_or_default() {
+        HandoffMode::Brief | HandoffMode::Summary => brief.or_else(|| output_text(upstream_output)),
+        HandoffMode::PassThrough | HandoffMode::Full | HandoffMode::DataOnly => {
+            output_text(upstream_output)
+        }
+        HandoffMode::WorkspaceOnly => None,
+    }
+}
+
+fn output_text(value: &FlowValue) -> Option<String> {
+    match value {
+        FlowValue::Text(text) => Some(text.clone()),
+        FlowValue::Json(json) => serde_json::to_string_pretty(json).ok(),
+        FlowValue::Asset(_) | FlowValue::Workspace(_) | FlowValue::Skip => None,
+    }
+}
+
+fn part(origin: PromptPartOrigin, source: &str, content: &str) -> Option<ComposedPromptPart> {
+    let content = content.trim();
+    (!content.is_empty()).then(|| ComposedPromptPart {
+        origin,
+        source: (!source.trim().is_empty()).then(|| source.trim().to_owned()),
+        content: content.to_owned(),
+    })
+}
+
+/// The placeholder keys a template uses, read by the same parser that renders it.
+fn template_slots(template: &str) -> BTreeSet<String> {
+    let mut keys = BTreeSet::new();
+    let _ = render_template_with_lookup(template, |key| {
+        keys.insert(key.to_owned());
+        None
+    });
+    keys
+}
+
+fn format_card(card: &SessionCard) -> String {
+    let mut out = format!(
+        "## Card {}: {}\n{}",
+        card.code,
+        card.title.trim(),
+        card.brief.trim()
+    );
+    if let Some(criteria) = card
+        .acceptance_criteria
+        .as_deref()
+        .map(str::trim)
+        .filter(|criteria| !criteria.is_empty())
+    {
+        let _ = write!(out, "\n\nAcceptance criteria:\n{criteria}");
+    }
+    if !card.depends_on_codes.is_empty() {
+        let _ = write!(out, "\n\nDepends on: {}", card.depends_on_codes.join(", "));
+    }
+    out
+}
+
+fn render_runtime_footer(peers: &[&str], contract: &OutputContract) -> String {
+    let mut out = String::from("## How this run works");
+    if !peers.is_empty() {
+        let _ = write!(out, "\n- You can consult: {}.", peers.join(", "));
+    }
+    let _ = write!(out, "\n- Expected output: {}.", describe_contract(contract));
+    out.push_str(
+        "\n- Finish with a short brief for whoever works next: what you did, what is left \
+         and where to look.",
+    );
+    out
+}
+
+fn describe_contract(contract: &OutputContract) -> String {
+    match contract {
+        OutputContract::Any => "anything that answers the task".to_owned(),
+        OutputContract::Text { expected_files } if !expected_files.is_empty() => {
+            format!("text, written to {}", expected_files.join(", "))
+        }
+        OutputContract::Text { .. } => "text".to_owned(),
+        OutputContract::Code {
+            check_command: Some(command),
+        } => format!("code changes that pass `{command}`"),
+        OutputContract::Code {
+            check_command: None,
+        } => "code changes".to_owned(),
+        OutputContract::Data { .. } => "JSON data".to_owned(),
+        OutputContract::Verdict => "a verdict: pass or fail, with the reasons".to_owned(),
+        OutputContract::Asset { accepted_mimes } if !accepted_mimes.is_empty() => {
+            format!("an asset of type {}", accepted_mimes.join(", "))
+        }
+        OutputContract::Asset { .. } => "an asset".to_owned(),
+        OutputContract::Cards { .. } => "cards for the session board".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use flow_contracts::{BoardColumn, CardId, CardSize, ProjectId, SessionId};
+
+    use super::*;
+
+    fn project() -> Project {
+        Project {
+            id: ProjectId::from("prj_01TESTPROJECT00000000000000"),
+            name: "Demo".to_owned(),
+            description: String::new(),
+            root_path: PathBuf::from("/workspace/demo"),
+            asset_output_subdir: ".".to_owned(),
+            linked_folders: Vec::new(),
+            core_instruction: String::new(),
+            created_at_utc_ms: 0,
+            updated_at_utc_ms: 0,
+            available: None,
+            settings: None,
+        }
+    }
+
+    fn card() -> SessionCard {
+        SessionCard {
+            id: CardId::from("crd_A1".to_owned()),
+            session_id: SessionId::from("ses_01TEST"),
+            code: "A1".to_owned(),
+            title: "Login form".to_owned(),
+            brief: "Build the login form.".to_owned(),
+            acceptance_criteria: Some("Submits on Enter.".to_owned()),
+            column: BoardColumn::Backlog,
+            group_name: None,
+            folder_id: None,
+            group_id: None,
+            tags: Vec::new(),
+            depends_on_codes: vec!["A0".to_owned()],
+            assigned_agent_name: None,
+            author_name: "Planner".to_owned(),
+            round: 1,
+            iteration: 1,
+            max_iterations: 3,
+            size: CardSize::M,
+            branch_name: None,
+            commits_count: 0,
+            passed_qa_first_try: false,
+            sent_back_count: 0,
+            total_tokens: 0,
+            updated_at_utc_ms: 0,
+        }
+    }
+
+    fn compose(
+        main_prompt: &str,
+        brief: Option<&str>,
+        card: Option<CardHolder<'_>>,
+        is_trial_run: bool,
+    ) -> ComposedPromptBundle {
+        let project = project();
+        let vars = HashMap::from([("requirement", "R-1 {{brief}}".to_owned())]);
+        compose_invocation_prompt(&InvocationPromptInput {
+            agent_system_prompt: "You build things.",
+            agent_name: Some("Builder"),
+            project: &project,
+            attached_rules: &[],
+            library_skills: &[("tdd", "Write the test first.")],
+            is_trial_run,
+            main_prompt,
+            vars: &vars,
+            effective_brief: brief,
+            card,
+            consultable_peers: &["Reviewer", "Designer"],
+            output_contract: &OutputContract::Code {
+                check_command: Some("cargo test".to_owned()),
+            },
+        })
+    }
+
+    fn main_of(bundle: &ComposedPromptBundle, origin: PromptPartOrigin) -> Option<&str> {
+        bundle
+            .main_parts
+            .iter()
+            .find(|part| part.origin == origin)
+            .map(|part| part.content.as_str())
+    }
+
+    #[test]
+    fn brief_is_slotted_or_appended_and_never_re_expanded() {
+        // (template, brief, rendered main template, appended brief)
+        let cases = [
+            (
+                "Do {{brief}} for {{requirement}}.",
+                Some("ship {{requirement}}"),
+                "Do ship {{requirement}} for R-1 {{brief}}.",
+                None,
+            ),
+            (
+                "Do the work.",
+                Some("ship it"),
+                "Do the work.",
+                Some("ship it"),
+            ),
+            ("Do the work.", None, "Do the work.", None),
+            ("Do {{brief}}.", None, "Do .", None),
+        ];
+        for (template, brief, rendered, appended) in cases {
+            let bundle = compose(template, brief, None, false);
+            assert_eq!(
+                main_of(&bundle, PromptPartOrigin::MainTemplate),
+                Some(rendered)
+            );
+            assert_eq!(main_of(&bundle, PromptPartOrigin::HandoffBrief), appended);
+        }
+    }
+
+    #[test]
+    fn card_holders_get_card_fields_and_later_holders_the_previous_brief() {
+        let card = card();
+        let formatted = "## Card A1: Login form\nBuild the login form.\n\n\
+                         Acceptance criteria:\nSubmits on Enter.\n\nDepends on: A0";
+        // (template, first holder, appended brief, appended card, rendered template)
+        let cases = [
+            ("Work.", true, None, Some(formatted), "Work."),
+            ("Work.", false, Some("prev"), Some(formatted), "Work."),
+            (
+                "Fix {{card.code}}: {{card.title}}.",
+                false,
+                Some("prev"),
+                None,
+                "Fix A1: Login form.",
+            ),
+            (
+                "Do {{brief}}.",
+                true,
+                None,
+                Some(formatted),
+                "Do Build the login form..",
+            ),
+        ];
+        for (template, first_holder, brief, card_part, rendered) in cases {
+            let holder = CardHolder {
+                card: &card,
+                first_holder,
+            };
+            let bundle = compose(template, Some("prev"), Some(holder), false);
+            assert_eq!(main_of(&bundle, PromptPartOrigin::HandoffBrief), brief);
+            assert_eq!(main_of(&bundle, PromptPartOrigin::CardContext), card_part);
+            assert_eq!(
+                main_of(&bundle, PromptPartOrigin::MainTemplate),
+                Some(rendered)
+            );
+        }
+    }
+
+    #[test]
+    fn library_skills_only_in_session_runs_and_footer_lists_peers_contract_and_brief() {
+        for (is_trial_run, has_skill) in [(false, true), (true, false)] {
+            let bundle = compose("Work.", None, None, is_trial_run);
+            let skill = bundle
+                .system_parts
+                .iter()
+                .find(|part| part.origin == PromptPartOrigin::LibrarySkills);
+            assert_eq!(skill.is_some(), has_skill);
+            if let Some(skill) = skill {
+                assert_eq!(skill.source.as_deref(), Some("tdd"));
+                assert_eq!(skill.content, "Write the test first.");
+            }
+            assert_eq!(
+                bundle.system_parts.first().map(|part| part.origin),
+                Some(PromptPartOrigin::AgentSystem)
+            );
+            let footer = main_of(&bundle, PromptPartOrigin::RuntimeFooter).unwrap_or_default();
+            assert!(footer.contains("You can consult: Reviewer, Designer."));
+            assert!(footer.contains("code changes that pass `cargo test`"));
+            assert!(footer.contains("short brief"));
+            assert_eq!(
+                bundle.main_parts.last().map(|part| part.origin),
+                Some(PromptPartOrigin::RuntimeFooter)
+            );
+        }
+    }
+
+    #[test]
+    fn edge_handoff_brief_vs_pass_through() {
+        let text = FlowValue::Text("full output".to_owned());
+        let json = FlowValue::Json(serde_json::json!({ "ok": true }));
+        let cases = [
+            (None, Some("the brief"), &text, Some("the brief")),
+            (Some(HandoffMode::Brief), None, &text, Some("full output")),
+            (
+                Some(HandoffMode::Brief),
+                Some("  "),
+                &text,
+                Some("full output"),
+            ),
+            (
+                Some(HandoffMode::PassThrough),
+                Some("the brief"),
+                &text,
+                Some("full output"),
+            ),
+            (
+                Some(HandoffMode::PassThrough),
+                None,
+                &json,
+                Some("{\n  \"ok\": true\n}"),
+            ),
+            (Some(HandoffMode::WorkspaceOnly), Some("b"), &text, None),
+            (None, None, &FlowValue::Skip, None),
+        ];
+        for (mode, brief, output, expected) in cases {
+            assert_eq!(
+                extract_edge_handoff(mode, brief, output).as_deref(),
+                expected
+            );
+        }
+    }
+}
