@@ -3,14 +3,20 @@
 //! No I/O or clock access: every check judges only [`OutputCheckContext`].
 //! Evidence absent from the context is reported as a finding, never assumed.
 
-use std::collections::BTreeMap;
+mod code;
+mod verdict_data;
 
-use flow_contracts::projects_agents::DataFieldType;
+use std::collections::BTreeMap;
+use std::num::NonZeroU32;
+
+use flow_contracts::projects_agents::{DataFieldType, OutputValidationRecord, SubmittedOutput};
 use flow_contracts::{
     AssetHandle, FindingSeverity, FlowValue, OutputCheck, OutputCheckContext, OutputCheckResult,
-    OutputContract, OutputFinding, OutputKind,
+    OutputContract, OutputEvidence, OutputFinding, OutputKind,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
+
+pub use verdict_data::check_consult_answer;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AnyOutputCheck;
@@ -45,6 +51,92 @@ pub fn output_check_for(kind: OutputKind) -> &'static dyn OutputCheck {
 #[must_use]
 pub fn contract_met(result: &OutputCheckResult) -> bool {
     result.passed()
+}
+
+/// Checks what an agent handed in through `submit_output` (`None` when it called nothing)
+/// against `contract`. Facts only I/O can gather arrive in `evidence`.
+#[must_use]
+pub fn validate_submission(
+    contract: &OutputContract,
+    submitted: Option<&SubmittedOutput>,
+    mut evidence: OutputEvidence,
+    attempt: NonZeroU32,
+) -> OutputValidationRecord {
+    let expected = contract.kind();
+    let delivered = submitted.map(SubmittedOutput::kind);
+    let result = match delivered {
+        Some(kind) if expected != OutputKind::Any && kind != expected => mismatch(expected, kind),
+        Some(_) | None => {
+            let value = submitted.and_then(|s| match s {
+                SubmittedOutput::Text { text } => Some(FlowValue::Text(text.clone())),
+                SubmittedOutput::Code { summary } => Some(FlowValue::Text(summary.clone())),
+                SubmittedOutput::Verdict { passed, reason } => Some(FlowValue::Json(
+                    json!({ "passed": passed, "reason": reason }),
+                )),
+                SubmittedOutput::Data { value } => Some(FlowValue::Json(value.clone())),
+                SubmittedOutput::Cards { cards } => {
+                    evidence.card_drafts.clone_from(cards);
+                    None
+                }
+                SubmittedOutput::Asset { .. } => None,
+            });
+            output_check_for(expected).check(&OutputCheckContext {
+                contract: contract.clone(),
+                value,
+                evidence,
+            })
+        }
+    };
+    OutputValidationRecord {
+        expected_kind: expected,
+        delivered_kind: delivered,
+        passed: result.passed(),
+        errors: result
+            .findings
+            .into_iter()
+            .filter(|f| f.severity == FindingSeverity::Error)
+            .collect(),
+        attempt,
+    }
+}
+
+/// What to do after an output was checked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RepairDecision {
+    Accept,
+    /// Ask the same session once more; `message` tells the agent what failed.
+    Retry {
+        message: String,
+    },
+    /// The one repair attempt failed too: the step ends with `invalid_output`.
+    InvalidOutput {
+        errors: Vec<OutputFinding>,
+    },
+}
+
+/// Allows exactly one same-session repair attempt after a failed first check.
+#[must_use]
+pub fn decide_repair(record: &OutputValidationRecord) -> RepairDecision {
+    if record.passed {
+        return RepairDecision::Accept;
+    }
+    if record.attempt.get() > 1 {
+        return RepairDecision::InvalidOutput {
+            errors: record.errors.clone(),
+        };
+    }
+    let mut message = format!(
+        "Your output does not meet its {:?} contract. Fix this and submit it again:",
+        record.expected_kind
+    );
+    for f in &record.errors {
+        message.push_str("\n- ");
+        message.push_str(&f.message);
+        if let Some(path) = &f.path {
+            message.push_str(&format!(" ({path})"));
+        }
+    }
+    RepairDecision::Retry { message }
 }
 
 fn err(msg: impl Into<String>, path: Option<String>) -> OutputFinding {
@@ -136,33 +228,6 @@ impl OutputCheck for TextOutputCheck {
             } else {
                 findings.push(err("Expected text file is missing from evidence.", path));
             }
-        }
-        OutputCheckResult { findings }
-    }
-}
-
-impl OutputCheck for CodeOutputCheck {
-    fn kind(&self) -> OutputKind {
-        OutputKind::Code
-    }
-
-    fn check(&self, ctx: &OutputCheckContext) -> OutputCheckResult {
-        let OutputContract::Code { check_command: _ } = &ctx.contract else {
-            return mismatch(OutputKind::Code, ctx.contract.kind());
-        };
-        // A legacy `check_command` is ignored: the commits and the clean tree are the contract.
-        let Some(git) = &ctx.evidence.git else {
-            return one("No Git evidence was collected for this output.", None);
-        };
-        let mut findings = Vec::new();
-        if git.commits_after_start == 0 {
-            findings.push(err("The agent made no commit.", None));
-        }
-        if !git.tree_clean {
-            findings.push(err(
-                "Uncommitted changes are left in the working folder.",
-                None,
-            ));
         }
         OutputCheckResult { findings }
     }
@@ -770,5 +835,90 @@ mod tests {
             );
             assert_eq!(contract_met(&res), ok);
         }
+    }
+
+    fn code_ev(
+        commits: u32,
+        clean: bool,
+        exit: Option<i32>,
+        owned: Option<&[&str]>,
+    ) -> OutputEvidence {
+        OutputEvidence {
+            changed_files: vec!["src/a.rs".into()],
+            git: Some(flow_contracts::GitEvidence {
+                commits_after_start: commits,
+                tree_clean: clean,
+            }),
+            check_command: exit.map(|code| CheckCommandEvidence {
+                command: "check".into(),
+                exit_code: Some(code),
+                timed_out: false,
+                output_tail: "boom".into(),
+            }),
+            owned_paths: owned.map(|o| o.iter().map(|s| (*s).into()).collect()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn code_passes_from_git_without_submit_and_enforces_folder_rules() {
+        let code = OutputContract::Code {
+            check_command: None,
+        };
+        let one_try = NonZeroU32::MIN;
+        for (ev, ok) in [
+            (code_ev(1, true, None, None), true),
+            (code_ev(1, true, Some(0), Some(&["src/"])), true),
+            (code_ev(0, true, None, None), false),
+            (code_ev(1, false, None, None), false),
+            (code_ev(1, true, Some(2), None), false),
+            (code_ev(1, true, None, Some(&["docs", "src/a"])), false),
+        ] {
+            let rec = validate_submission(&code, None, ev, one_try);
+            assert_eq!(rec.passed, ok, "{rec:?}");
+            assert_eq!(rec.delivered_kind, None);
+        }
+    }
+
+    #[test]
+    fn submission_mismatch_repair_and_consult_answers() {
+        let text = OutputContract::Text {
+            expected_files: Vec::new(),
+        };
+        let wrong = SubmittedOutput::Verdict {
+            passed: true,
+            reason: "ok".into(),
+        };
+        let first = validate_submission(
+            &text,
+            Some(&wrong),
+            OutputEvidence::default(),
+            NonZeroU32::MIN,
+        );
+        assert!(!first.passed && first.errors.len() == 1);
+        let RepairDecision::Retry { message } = decide_repair(&first) else {
+            panic!("first failure must be retried");
+        };
+        assert!(message.contains(&first.errors[0].message));
+        let second = OutputValidationRecord {
+            attempt: NonZeroU32::MIN.saturating_add(1),
+            ..first.clone()
+        };
+        assert_eq!(
+            decide_repair(&second),
+            RepairDecision::InvalidOutput {
+                errors: first.errors.clone()
+            }
+        );
+        let fine = SubmittedOutput::Text { text: "hi".into() };
+        let ok = validate_submission(
+            &text,
+            Some(&fine),
+            OutputEvidence::default(),
+            NonZeroU32::MIN,
+        );
+        assert_eq!(decide_repair(&ok), RepairDecision::Accept);
+        assert!(contract_met(&check_consult_answer("yes")));
+        assert!(!contract_met(&check_consult_answer("  \n")));
     }
 }

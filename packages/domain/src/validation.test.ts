@@ -268,6 +268,11 @@ describe('flow graph validation', () => {
     ]);
   });
 
+  it('treats node IDs that differ only in case as duplicates', () => {
+    const graph: FlowGraph = { id: 'flow-case', name: 'Case', description: '', nodes: [makeHarnessNode('qa'), makeHarnessNode('QA')], edges: [] };
+    expect(validateFlowGraph(graph)).toEqual([{ DuplicateNodeId: { node_id: 'QA' } }]);
+  });
+
   it('reports duplicate IDs and missing node/port references cleanly', () => {
     const nodeA = makeHarnessNode('dup-node');
     const nodeADup = makeHarnessNode('dup-node');
