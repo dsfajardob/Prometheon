@@ -137,6 +137,10 @@ pub use project_rules::{
 pub use prompt_composer::{
     CardHolder, InvocationPromptInput, compose_invocation_prompt, extract_edge_handoff,
 };
+pub use session_engine::launch::{
+    PreflightFacts, build_turns_from_flow, compute_launch_defaults, derive_session_title,
+    evaluate_session_preflight, skipped_step_ids,
+};
 pub use spec_rules::{
     DEFAULT_SPEC_DOC_PATH, SpecRevisionPlan, compute_spec_progress, compute_spec_version_diff,
     is_manual_card_author, is_replaceable_generated_card, map_spec_documents_for_session,
