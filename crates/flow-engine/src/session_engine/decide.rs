@@ -65,6 +65,10 @@ pub enum EngineCommand {
     EndSession {
         status: SessionStatus,
     },
+    /// YOLO cannot go on by itself: the session is `BlockedNeedsYou` on these cards (sorted).
+    BlockSession {
+        blocked_by: Vec<CardId>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -79,6 +83,10 @@ pub enum HoldReason {
     RoundLimit,
     /// The turn waits for the user's decision on this gate.
     Gate(GateId),
+    /// YOLO starts no new round while delivered work waits for the user.
+    WaitingDelivery,
+    /// YOLO starts no model work while a plan limit holds.
+    PlanLimit,
 }
 
 /// The commands that move the session on from `state`.
@@ -287,7 +295,7 @@ fn hold(turn: Option<&PlannedTurn>, reason: HoldReason) -> EngineCommand {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use flow_contracts::{FlowTurnDef, OutputKind, OutputValidationRecord};
     use serde_json::json;
 
@@ -299,9 +307,9 @@ mod tests {
     };
     use super::*;
 
-    type Res<T> = Result<T, String>;
+    pub(crate) type Res<T> = Result<T, String>;
 
-    fn turn(id: &str, order: u32, extra: serde_json::Value) -> Res<PlannedTurn> {
+    pub(crate) fn turn(id: &str, order: u32, extra: serde_json::Value) -> Res<PlannedTurn> {
         let mut def = json!({ "id": id, "order_index": order, "title": id, "description": "" });
         if let (Some(d), Some(e)) = (def.as_object_mut(), extra.as_object()) {
             d.extend(e.clone());
@@ -313,7 +321,7 @@ mod tests {
         })
     }
 
-    fn card(code: &str, deps: &[&str]) -> EngineEvent {
+    pub(crate) fn card(code: &str, deps: &[&str]) -> EngineEvent {
         EngineEvent::CardAdded {
             card: EngineCard {
                 id: CardId::new(format!("crd_{code}")),
@@ -325,7 +333,7 @@ mod tests {
         }
     }
 
-    fn key(turn: &str, card: Option<&str>, attempt: u32) -> Res<UnitKey> {
+    pub(crate) fn key(turn: &str, card: Option<&str>, attempt: u32) -> Res<UnitKey> {
         Ok(UnitKey {
             turn_id: TurnId::new(format!("trn_{turn}")),
             card_id: card.map(|c| CardId::new(format!("crd_{c}"))),
@@ -347,7 +355,7 @@ mod tests {
         })
     }
 
-    fn run(mut s: SessionState, events: &[EngineEvent]) -> Res<SessionState> {
+    pub(crate) fn run(mut s: SessionState, events: &[EngineEvent]) -> Res<SessionState> {
         for e in events {
             s = apply(s, e).map_err(|e| format!("{e:?}"))?;
         }
@@ -355,7 +363,7 @@ mod tests {
     }
 
     /// Starts, finishes and checks one attempt.
-    fn pass(s: SessionState, k: &UnitKey) -> Res<SessionState> {
+    pub(crate) fn pass(s: SessionState, k: &UnitKey) -> Res<SessionState> {
         let started = EngineEvent::TurnStarted { key: k.clone() };
         let finished = EngineEvent::RunFinished { key: k.clone() };
         run(s, &[started, finished, checked(k, true, 1)?])
@@ -376,7 +384,7 @@ mod tests {
         keys
     }
 
-    fn sess(turns: Vec<PlannedTurn>, cards: &[EngineEvent]) -> Res<SessionState> {
+    pub(crate) fn sess(turns: Vec<PlannedTurn>, cards: &[EngineEvent]) -> Res<SessionState> {
         let s = SessionState::new(turns, NonZeroU32::MIN);
         let s = run(s, cards)?;
         run(s, &[EngineEvent::RoundStarted { round: 1 }])
@@ -565,7 +573,7 @@ mod tests {
         Ok(())
     }
 
-    fn opened(id: &str, turn: &str, kind: GateKind) -> Res<EngineEvent> {
+    pub(crate) fn opened(id: &str, turn: &str, kind: GateKind) -> Res<EngineEvent> {
         let gate = serde_json::from_value(json!({ "gate_id": id, "session_id": "ses_1",
             "kind": kind, "version": 1, "prompt": "?", "turn_id": format!("trn_{turn}"),
             "opened_at_utc_ms": 0 }))
