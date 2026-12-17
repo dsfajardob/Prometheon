@@ -163,6 +163,8 @@ function getAttentionDecision(
       return { decision: 'unblock', label: 'Unblock' };
     case 'QuotaWarning':
     case 'ModelRemoved':
+    case 'BreakpointReached':
+    case 'BlockedTrigger':
       return null;
     default:
       return kind satisfies never;
@@ -181,6 +183,8 @@ function getAttentionDotClass(kind: AttentionKind): string {
     case 'QuotaWarning':
       return 'bg-status-error';
     case 'ModelRemoved':
+    case 'BreakpointReached':
+    case 'BlockedTrigger':
       return 'bg-status-warning';
     default:
       return kind satisfies never;
@@ -190,6 +194,7 @@ function getAttentionDotClass(kind: AttentionKind): string {
 function getSessionStatusLightClass(status: SessionStatus): string {
   switch (status) {
     case 'NeedsYou':
+    case 'BlockedNeedsYou':
       return 'bg-status-warning';
     case 'Running':
       return 'bg-status-success animate-pulse';

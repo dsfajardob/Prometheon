@@ -256,6 +256,7 @@ fn sample_flow(id: &str, name: &str, turn_title: &str) -> FlowGraph {
             handoff_mode: None,
         }],
         ui_meta: Some(FlowGraphUiMeta {
+            default_yolo: None,
             turns: vec![FlowTurnDef {
                 id: StepId::from("step_1"),
                 order_index: 0,

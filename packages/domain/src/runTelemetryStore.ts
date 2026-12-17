@@ -169,6 +169,12 @@ function computeRunEventPatch(
       iteration: payload.iteration,
       error: payload.error ?? null,
       ...(payload.status !== 'Running' ? { guardWarning: null } : {}),
+      // The invocation behind this state; a new run of the node without one drops the old id.
+      ...(payload.invocation_id != null
+        ? { invocationId: payload.invocation_id }
+        : payload.status === 'Running'
+          ? { invocationId: null }
+          : {}),
     };
     return {
       activeRunId: state.activeRunId ?? payload.run_id,
@@ -361,7 +367,8 @@ function computeRunEventPatch(
         // `count: 0`: the warning is over.
         [payload.node_id]: {
           ...prev,
-          invocationId: payload.invocation_id,
+          // A fallback: a node whose states name no invocation learns it from its warning.
+          invocationId: prev.invocationId ?? payload.invocation_id,
           guardWarning: payload.count === 0 ? null : payload,
         },
       },

@@ -4,5 +4,6 @@
 pub mod decide;
 pub mod gates;
 pub mod launch;
+pub mod restore;
 pub mod slice_compiler;
 pub mod state;

@@ -68,9 +68,9 @@ use crate::{
     TurnAgentExecution, TurnConversationItem, TurnId, TurnOutputRecord, TurnOutputRequirement,
     TurnOutputSpec, TurnStatus, UpdateAgentProfileRequest, UpdateFlowBindingRequest,
     UpdateProjectRequest, UpdateProjectSpecRequest, UpdateSessionCardRequest, UpdateSessionRequest,
-    UpdateSessionTurnRequest, UpsertProjectAgentOverridesRequest, UsageScope, ValidateFlowRequest,
-    ValidateFlowResponse, ValidationDiagnostic, ValidationError, ValidationSeverity,
-    VersionDiffEntry, VersionDiffResponse, VersionedEntityKind, WorkspacePaths,
+    UpdateSessionTurnRequest, UpdateSessionYoloRequest, UpsertProjectAgentOverridesRequest,
+    UsageScope, ValidateFlowRequest, ValidateFlowResponse, ValidationDiagnostic, ValidationError,
+    ValidationSeverity, VersionDiffEntry, VersionDiffResponse, VersionedEntityKind, WorkspacePaths,
 };
 
 use crate::AppSettings;
@@ -245,6 +245,7 @@ pub fn collect_types() -> Types {
         .register::<CreateSessionRequest>()
         .register::<UpdateSessionRequest>()
         .register::<UpdateSessionTurnRequest>()
+        .register::<UpdateSessionYoloRequest>()
         .register::<CreateSessionCardRequest>()
         .register::<UpdateSessionCardRequest>()
         // SPEC-004: CLI Harness Classes, Config Files, Personalized Commands & Turn-Aware Flows
@@ -330,6 +331,11 @@ pub fn collect_types() -> Types {
         .register::<crate::session_runtime::NodeContinuationMode>()
         .register::<crate::session_runtime::EmergencyStopCounts>()
         .register::<crate::session_runtime::EmergencyStopReport>()
+        .register::<crate::session_runtime::HeldBreakpointState>()
+        .register::<crate::session_runtime::BreakpointActionRequest>()
+        .register::<crate::session_runtime::RunOverrideAudit>()
+        .register::<crate::triggers::TriggerConfig>()
+        .register::<crate::triggers::TriggerRunRecord>()
         .register::<PauseReason>()
         .register::<CutRunReason>()
         .register::<LimitKind>()
@@ -473,6 +479,7 @@ pub fn collect_types() -> Types {
         .register::<EnableCustomAgentRequest>()
         .register::<PrepareCustomAgentResponse>()
         .register::<InvocationRecord>()
+        .register::<InvocationMove>()
         // SCORE-01: Agent performance card contracts
         .register::<AgentLevelTier>()
         .register::<AgentLevelInfo>()

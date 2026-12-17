@@ -260,6 +260,9 @@ mod tests {
 
     fn card() -> SessionCard {
         SessionCard {
+            auto_approved: None,
+            qa_passed: None,
+            qa_not_passed_flag: None,
             id: CardId::from("crd_A1".to_owned()),
             session_id: SessionId::from("ses_01TEST"),
             code: "A1".to_owned(),

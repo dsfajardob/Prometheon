@@ -7,7 +7,7 @@
 //!
 //! This module holds types only. No logic, no I/O.
 
-use std::{fmt, num::NonZeroU32};
+use std::{collections::BTreeMap, fmt, num::NonZeroU32};
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -190,6 +190,80 @@ pub struct GateDecisionRecord {
     pub decided_at_utc_ms: i64,
 }
 
+/// Where a session holds before work starts: a node of its flow graph, or one card.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "target", rename_all = "snake_case")]
+pub enum BreakpointTarget {
+    Node { node_id: NodeId },
+    Card { card_id: CardId },
+}
+
+/// A node held at a breakpoint before it runs: what it would run with, for the user to read
+/// and edit before deciding with a [`BreakpointActionRequest`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct HeldBreakpointState {
+    pub session_id: SessionId,
+    pub target: BreakpointTarget,
+    /// The node that is held (for a card target, the node that would run the card).
+    pub node_id: NodeId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<TurnId>,
+    pub brief: String,
+    /// The named inputs the node receives, by name.
+    pub named_values: BTreeMap<String, String>,
+    /// The prompt the node would be sent, with the brief and inputs filled in.
+    pub resolved_prompt: String,
+    pub expected_output_kind: OutputKind,
+    /// Whether the user may skip the node with a manual output. False for outputs of kind
+    /// code: they change through commits, never by replacing text.
+    pub can_manual_replace: bool,
+    #[specta(type = specta_typescript::Number)]
+    pub held_at_utc_ms: i64,
+}
+
+/// What the user decides at a held breakpoint. `brief` and `named_values` replace the held
+/// ones when given; the run then carries a [`RunOverrideAudit`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum BreakpointActionRequest {
+    /// Run the node and go on.
+    Run {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        brief: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        named_values: Option<BTreeMap<String, String>>,
+    },
+    /// Run the node and hold again before the next one.
+    Step {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        brief: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        named_values: Option<BTreeMap<String, String>>,
+    },
+    /// Do not run the node; use `output` instead, checked against the node's output contract.
+    SkipWithManualOutput { output: FlowValue },
+    /// Remove the breakpoint and run on.
+    ContinueRemovingBreakpoint,
+}
+
+/// What the user changed about one run at a breakpoint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum RunOverrideKind {
+    EditedBrief,
+    EditedInputs,
+    ManualOutput,
+}
+
+/// The mark left on a run whose brief, inputs or output a person changed at a breakpoint.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct RunOverrideAudit {
+    pub overrides: Vec<RunOverrideKind>,
+    pub by: Actor,
+    #[specta(type = specta_typescript::Number)]
+    pub at_utc_ms: i64,
+}
+
 /// Why a session is not advancing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "reason", rename_all = "snake_case")]
@@ -288,6 +362,58 @@ pub enum AfterRestartPolicy {
     WaitPaused,
     /// They continue on their own once the app is back.
     AutoResume,
+}
+
+/// How many agent invocations may run at once across the whole app (`AppSettings::concurrency`).
+/// A missing field takes its default, so `{}` is a valid value.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ConcurrencySettings {
+    /// Invocations running at once over every session and run. 4 by default.
+    #[serde(default = "default_global_max_workers")]
+    pub global_max_workers: NonZeroU32,
+    /// Invocations running at once on the user's local model server. 1 by default.
+    #[serde(default = "default_local_model_max_workers")]
+    pub local_model_max_workers: NonZeroU32,
+    /// A tighter cap for one CLI harness, by its id. A harness not named here has only the
+    /// global cap.
+    #[serde(default)]
+    pub per_harness_caps: BTreeMap<HarnessId, NonZeroU32>,
+}
+
+fn default_global_max_workers() -> NonZeroU32 {
+    NonZeroU32::new(4).unwrap_or(NonZeroU32::MIN)
+}
+
+fn default_local_model_max_workers() -> NonZeroU32 {
+    NonZeroU32::MIN
+}
+
+impl Default for ConcurrencySettings {
+    fn default() -> Self {
+        Self {
+            global_max_workers: default_global_max_workers(),
+            local_model_max_workers: default_local_model_max_workers(),
+            per_harness_caps: BTreeMap::new(),
+        }
+    }
+}
+
+/// The line an invocation waits in for a place. A judge is let in before ordinary work.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecutionLane {
+    #[default]
+    Normal,
+    Judge,
+}
+
+/// Why an invocation runs without taking a place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum PermitBypassReason {
+    /// An agent asked another agent a question while holding its own place; waiting for a
+    /// second place could block both.
+    Consultation,
 }
 
 /// A session the app found stopped after a restart, as the recovery banner lists it.
@@ -516,6 +642,14 @@ pub enum SessionEvent {
         turn_id: TurnId,
         status: TurnStatus,
     },
+    /// A turn waits and has not finished: for the user, a prerequisite output, cards or a
+    /// gate. `reason` says what it waits for.
+    TurnHeld {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn_id: Option<TurnId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
     /// A turn started running its step's part of the flow graph.
     StepRunStarted {
         turn_id: TurnId,
@@ -665,6 +799,25 @@ pub enum SessionEvent {
         agent_id: AgentId,
         changes: AgentOverride,
         by: Actor,
+    },
+    /// A node waits for a place to run. Sent when it joins the line and whenever its place in
+    /// line changes; `position` 1 is next.
+    NodeQueueUpdated {
+        run_id: RunId,
+        node_id: NodeId,
+        position: NonZeroU32,
+        lane: ExecutionLane,
+    },
+    /// A node got its place (or ran without one, for `bypass`) after waiting `waited_ms`. The
+    /// wait is shown as a queue span and left out of the node's working time.
+    NodeQueueAdmitted {
+        run_id: RunId,
+        node_id: NodeId,
+        lane: ExecutionLane,
+        #[specta(type = specta_typescript::Number)]
+        waited_ms: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bypass: Option<PermitBypassReason>,
     },
 }
 
@@ -972,6 +1125,10 @@ pub struct GuardWarningEvent {
     pub limit: NonZeroU32,
     #[specta(type = specta_typescript::Number)]
     pub at_utc_ms: i64,
+    /// The tool the agent keeps calling (the tools of a cycle, comma-separated); none for
+    /// silence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_name: Option<String>,
 }
 
 /// Why an invocation was stopped as stuck, with the patch it left behind.
@@ -1290,6 +1447,124 @@ mod tests {
                     .any(|word| key.contains(word))
             }));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn concurrency_settings_default_and_key_caps_by_any_harness_id() -> Result<(), serde_json::Error>
+    {
+        let cases = [
+            ("{}", 4, 1, None),
+            (
+                r#"{"global_max_workers":8,"per_harness_caps":{"my-own-cli":2}}"#,
+                8,
+                1,
+                Some(("my-own-cli", 2)),
+            ),
+        ];
+        for (raw, global, local, cap) in cases {
+            let settings: ConcurrencySettings = serde_json::from_str(raw)?;
+            assert_eq!(settings.global_max_workers.get(), global, "{raw}");
+            assert_eq!(settings.local_model_max_workers.get(), local, "{raw}");
+            let got = settings
+                .per_harness_caps
+                .iter()
+                .next()
+                .map(|(id, n)| (id.0.as_str(), n.get()));
+            assert_eq!(got, cap, "{raw}");
+        }
+        assert_eq!(
+            serde_json::from_str::<crate::AppSettings>("{}")?.concurrency_or_default(),
+            ConcurrencySettings::default()
+        );
+        assert!(
+            serde_json::from_str::<ConcurrencySettings>(r#"{"global_max_workers":0}"#).is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn queue_events_and_queue_wait_span_read_their_wire_form() -> Result<(), serde_json::Error> {
+        let cases = [
+            (
+                r#"{"type":"node_queue_updated","run_id":"r","node_id":"n","position":2,"lane":"judge"}"#,
+                SessionEvent::NodeQueueUpdated {
+                    run_id: RunId::from("r"),
+                    node_id: NodeId::from("n"),
+                    position: NonZeroU32::MIN.saturating_add(1),
+                    lane: ExecutionLane::Judge,
+                },
+            ),
+            (
+                r#"{"type":"node_queue_admitted","run_id":"r","node_id":"n","lane":"normal","waited_ms":0,"bypass":"consultation"}"#,
+                SessionEvent::NodeQueueAdmitted {
+                    run_id: RunId::from("r"),
+                    node_id: NodeId::from("n"),
+                    lane: ExecutionLane::Normal,
+                    waited_ms: 0,
+                    bypass: Some(PermitBypassReason::Consultation),
+                },
+            ),
+        ];
+        for (raw, event) in cases {
+            assert_eq!(serde_json::from_str::<SessionEvent>(raw)?, event);
+            assert_eq!(serde_json::to_string(&event)?, raw);
+        }
+        assert_eq!(
+            serde_json::from_str::<crate::TimelineSpanKind>(r#""QueueWait""#)?,
+            crate::TimelineSpanKind::QueueWait
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn breakpoint_actions_and_held_state_read_their_wire_form() -> Result<(), serde_json::Error> {
+        let edited = BTreeMap::from([("spec".to_owned(), "v2".to_owned())]);
+        for (raw, action) in [
+            (
+                r#"{"action":"run"}"#,
+                BreakpointActionRequest::Run {
+                    brief: None,
+                    named_values: None,
+                },
+            ),
+            (
+                r#"{"action":"step","brief":"b","named_values":{"spec":"v2"}}"#,
+                BreakpointActionRequest::Step {
+                    brief: Some("b".to_owned()),
+                    named_values: Some(edited),
+                },
+            ),
+            (
+                r#"{"action":"skip_with_manual_output","output":{"Text":"done"}}"#,
+                BreakpointActionRequest::SkipWithManualOutput {
+                    output: FlowValue::Text("done".to_owned()),
+                },
+            ),
+            (
+                r#"{"action":"continue_removing_breakpoint"}"#,
+                BreakpointActionRequest::ContinueRemovingBreakpoint,
+            ),
+        ] {
+            assert_eq!(
+                serde_json::from_str::<BreakpointActionRequest>(raw)?,
+                action
+            );
+            assert_eq!(serde_json::to_string(&action)?, raw);
+        }
+        let held: HeldBreakpointState = serde_json::from_str(
+            r#"{"session_id":"ses_1","target":{"target":"card","card_id":"crd_1"},
+            "node_id":"n1","brief":"b","named_values":{"spec":"v1"},"resolved_prompt":"p",
+            "expected_output_kind":"Code","can_manual_replace":false,"held_at_utc_ms":3}"#,
+        )?;
+        assert_eq!(
+            held.target,
+            BreakpointTarget::Card {
+                card_id: CardId::new("crd_1")
+            }
+        );
+        assert_eq!(held.expected_output_kind, OutputKind::Code);
+        assert!(!held.can_manual_replace && held.turn_id.is_none());
         Ok(())
     }
 }

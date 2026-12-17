@@ -196,6 +196,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
   const [reviseError, setReviseError] = useState<string | null>(null);
   const [reviseNotice, setReviseNotice] = useState<string | null>(null);
   const [renderClockMs] = useState<number>(() => Date.now());
+  const [retryError, setRetryError] = useState<string | null>(null);
 
   const canReviseSpec = canReviseSpecForTurn(session, turn);
 
@@ -418,10 +419,11 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
             {turn.status === 'Failed' ? (
               <Button
                 variant="primary"
+                testId="turn-retry-button"
                 onClick={() => {
-                  void onUpdateTurn(turn.id, {
-                    status: 'Running',
-                    add_activity: `Retried ${turn.title}`,
+                  setRetryError(null);
+                  void useSessionStore.getState().retryTurn(session.id, turn.id).then((ok) => {
+                    if (!ok) setRetryError(useSessionStore.getState().errorMessage ?? 'The turn could not be retried.');
                   });
                 }}
               >
@@ -431,6 +433,12 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
             ) : null}
           </div>
         </div>
+
+        {retryError !== null ? (
+          <p role="alert" data-testid="turn-retry-error" className="text-xs text-status-error">
+            {retryError}
+          </p>
+        ) : null}
 
         {/* Metadata */}
         {reviseNotice !== null ? (

@@ -163,7 +163,7 @@ struct Watch {
     events: Arc<dyn EventStore>,
     plan: (RunId, NodeId, String, Option<SessionId>),
     started: Instant,
-    last: Option<(StuckReason, u32, NonZeroU32)>,
+    last: Option<(StuckReason, u32, NonZeroU32, Option<String>)>,
 }
 
 impl Watch {
@@ -176,17 +176,21 @@ impl Watch {
     async fn check(&mut self, trace: &mut Trace, cancel: &CancellationToken) {
         match self.tracker.check(self.now()) {
             GuardVerdict::Clear => {
-                if let Some((reason, _, limit)) = self.last.take() {
-                    self.warn(reason, 0, limit).await;
+                if let Some((reason, _, limit, _)) = self.last.take() {
+                    self.warn(reason, 0, limit, None).await;
                 }
             }
             GuardVerdict::Warning {
                 reason,
                 count,
                 limit,
+                tool_name,
             } => {
-                if self.last.replace((reason, count, limit)) != Some((reason, count, limit)) {
-                    self.warn(reason, count, limit).await;
+                let now = (reason, count, limit, tool_name);
+                if self.last.as_ref() != Some(&now) {
+                    let (reason, count, limit, tool_name) = now.clone();
+                    self.last = Some(now);
+                    self.warn(reason, count, limit, tool_name).await;
                 }
             }
             GuardVerdict::Stuck(details) => {
@@ -198,7 +202,13 @@ impl Watch {
         }
     }
 
-    async fn warn(&self, reason: StuckReason, count: u32, limit: NonZeroU32) {
+    async fn warn(
+        &self,
+        reason: StuckReason,
+        count: u32,
+        limit: NonZeroU32,
+        tool_name: Option<String>,
+    ) {
         let (run_id, node_id, invocation_id, session) = self.plan.clone();
         let warning = GuardWarningEvent {
             run_id: run_id.clone(),
@@ -208,6 +218,7 @@ impl Watch {
             count,
             limit,
             at_utc_ms: now_utc_ms(),
+            tool_name,
         };
         let event = NewEvent::run(run_id, session, RunEvent::GuardWarning(warning));
         if let Err(err) = emit(self.events.as_ref(), event).await {
@@ -376,6 +387,7 @@ async fn node_state(
         iteration: plan.iteration,
         timestamp_unix_ms: u64::try_from(now_utc_ms()).unwrap_or(0),
         error,
+        invocation_id: Some(plan.invocation_id.clone()),
     };
     let session = plan.session_id.clone();
     emit(events, NewEvent::run(plan.run_id.clone(), session, event)).await

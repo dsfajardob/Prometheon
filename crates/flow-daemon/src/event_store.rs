@@ -42,6 +42,7 @@ pub const fn event_kind_label(payload: &EventPayload) -> &'static str {
             SessionEvent::RoundStarted { .. } => "session.round_started",
             SessionEvent::TurnStarted { .. } => "session.turn_started",
             SessionEvent::TurnFinished { .. } => "session.turn_finished",
+            SessionEvent::TurnHeld { .. } => "session.turn_held",
             SessionEvent::StepRunStarted { .. } => "session.step_run_started",
             SessionEvent::StepRunFinished { .. } => "session.step_run_finished",
             SessionEvent::RunCut { .. } => "session.run_cut",
@@ -64,6 +65,8 @@ pub const fn event_kind_label(payload: &EventPayload) -> &'static str {
             SessionEvent::UsageRecorded { .. } => "session.usage_recorded",
             SessionEvent::ConversationRecorded { .. } => "session.conversation_recorded",
             SessionEvent::AgentOverrideChanged { .. } => "session.agent_override_changed",
+            SessionEvent::NodeQueueUpdated { .. } => "session.node_queue_updated",
+            SessionEvent::NodeQueueAdmitted { .. } => "session.node_queue_admitted",
         },
     }
 }

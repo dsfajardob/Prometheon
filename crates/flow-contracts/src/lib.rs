@@ -22,6 +22,7 @@ pub mod settings;
 pub mod tools;
 pub mod traits;
 pub mod trials;
+pub mod triggers;
 pub mod versions;
 pub mod workspace;
 
@@ -101,7 +102,7 @@ pub use sessions_turns::{
     StructuredCardDraft, SyncTurnCardsRequest, TimelineSpanKind, TurnActivityItem,
     TurnAgentExecution, TurnConversationItem, TurnId, TurnOutputRecord, TurnOutputRequirement,
     TurnOutputSpec, TurnStatus, UpdateSessionCardRequest, UpdateSessionRequest,
-    UpdateSessionTurnRequest, YoloConfig,
+    UpdateSessionTurnRequest, UpdateSessionYoloRequest, YoloConfig,
 };
 pub use settings::AppSettings;
 pub use tools::{
@@ -118,6 +119,10 @@ pub use traits::{
     WorktreeMergeOutcome, WorktreeOptions,
 };
 pub use trials::{StartTrialRunRequest, TrialRunSummary, TrialRunView};
+pub use triggers::{
+    FILE_WATCH_STABLE_SECONDS, TriggerAttribution, TriggerConfig, TriggerId, TriggerKind,
+    TriggerOverlapPolicy, TriggerRunOutcome, TriggerRunRecord, TriggerSchedule, Weekday,
+};
 pub use versions::{
     ConcurrencyConflictPayload, EntityVersionDetail, EntityVersionSummary, MAX_KEPT_VERSIONS,
     RecentlyDeletedItem, VersionDiffEntry, VersionDiffResponse, VersionedEntityKind,
@@ -696,7 +701,7 @@ pub struct FlowTurnDef {
     /// Named step outputs (`output_name`) that must exist before this step starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prerequisite_outputs: Option<Vec<String>>,
-    /// The most cards a `PerCardLoop` step runs at once. `None` means one at a time.
+    /// The most cards a `PerCardLoop` step runs at once. `None` means two at a time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_parallel_cards: Option<NonZeroU32>,
 }
@@ -736,6 +741,9 @@ pub struct FlowGraphUiMeta {
     pub prerequisites: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sort_index: Option<u32>,
+    /// What YOLO does by default for sessions of this flow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_yolo: Option<YoloConfig>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -1263,6 +1271,10 @@ pub enum RunEvent {
         #[specta(type = specta_typescript::Number)]
         timestamp_unix_ms: u64,
         error: Option<String>,
+        /// The work invocation behind this state, when one runs the node (its record is
+        /// `GET /api/invocations/{id}` once it ends). Absent for the coordinator's own changes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        invocation_id: Option<String>,
     },
     NodeTelemetry {
         run_id: RunId,
