@@ -305,9 +305,9 @@ async fn start_daemon_inner(
         session_drivers: session_driver::SessionDrivers::default(),
     };
 
-    // Only the restart policy starts the stopped sessions again before the person does.
-    let resuming = state.clone();
-    tokio::spawn(async move { recovery::auto_resume_at_boot(&resuming).await });
+    // Only the restart policy starts the stopped sessions again before the person does; their
+    // stores open for writing before the first request reads them.
+    recovery::auto_resume_at_boot(&state).await;
 
     let origin_policy = OriginPolicy::new(addr, &config.allowed_origins);
     let router = build_router(state.clone(), config.static_dir.as_deref(), origin_policy);
