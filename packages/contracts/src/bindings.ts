@@ -3286,6 +3286,11 @@ export type SessionLaunchSnapshot = {
 	selected_folder_ids?: string[] | null,
 	named_inputs?: { [key in string]: string } | null,
 	node_overrides?: SessionNodeOverride[] | null,
+	/**
+	 *  Every node that is off for this session: turned off for the launch, by the project
+	 *  or by the flow's settings, less those the session turned back on.
+	 */
+	disabled_node_ids?: NodeId[] | null,
 	attachments?: SessionAttachment[] | null,
 	launched_at_utc_ms: number,
 };

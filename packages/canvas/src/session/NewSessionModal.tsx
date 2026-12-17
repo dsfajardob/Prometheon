@@ -129,6 +129,17 @@ function attachmentKind(mime: string): AssetKind {
   return mime.startsWith('text/') ? 'Text' : 'Binary';
 }
 
+/** The daemon's limits on the files of one launch. */
+const MAX_ATTACHMENTS = 10;
+const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+
+/** Why these files cannot be added to the `held` ones, or null when they can. */
+function attachmentLimitError(held: number, files: readonly File[]): string | null {
+  if (held + files.length > MAX_ATTACHMENTS) return `At most ${String(MAX_ATTACHMENTS)} files can be attached.`;
+  const big = files.find((f) => f.size > MAX_ATTACHMENT_BYTES);
+  return big !== undefined ? `${big.name} is larger than 10 MiB.` : null;
+}
+
 /** Reads a file as a base64 data URL, the form the daemon stores attachments from. */
 function readAttachment(file: File): Promise<SessionAttachment> {
   return new Promise((resolve, reject) => {
@@ -621,7 +632,7 @@ function NewSessionModalBody(
 
     return {
       ...(flowLaunch ? { ...launchChoices, selected_folder_ids: [...checkedFolderIds] } : {}),
-      ...(attachments.length > 0 ? { attachments: [...attachments] } : {}),
+      ...(flowLaunch && attachments.length > 0 ? { attachments: [...attachments] } : {}),
       project_id: project.id,
       flow_id: selectedFlowId,
       project_name: project.name,
@@ -652,8 +663,10 @@ function NewSessionModalBody(
 
   // Checks run again whenever a launch choice changes; typed text does not re-run them.
   useEffect(() => {
-    const req = launchReqRef.current;
-    if (preflightKey.length === 0 || req === null) return undefined;
+    const current = launchReqRef.current;
+    if (preflightKey.length === 0 || current === null) return undefined;
+    // Checks never need the files themselves.
+    const { attachments: _files, ...req } = current;
     let cancelled = false;
     const seedKey = `${req.project_id ?? ''}:${req.flow_id ?? ''}`;
     void useSessionStore.getState().preflightSession(req, spec003Client).then((res) => {
@@ -670,6 +683,7 @@ function NewSessionModalBody(
         max_rounds: d.max_rounds ?? null,
         named_inputs: d.named_inputs ?? null,
         node_overrides: d.node_overrides ?? null,
+        disabled_node_ids: d.disabled_node_ids ?? null,
         yolo: d.yolo ?? null,
       }));
       if (d.delivery_policy != null && !userToggledYoloRef.current) setYoloEnabled(d.yolo_enabled);
@@ -860,6 +874,7 @@ function NewSessionModalBody(
                 )}
               </div>
 
+              {flowLaunch ? (
               <div className="flex flex-wrap items-center gap-1.5">
                 <label className="inline-flex cursor-pointer items-center gap-1 text-[11px] text-muted-foreground transition-colors hover:text-foreground">
                   <Paperclip className="size-3" aria-hidden="true" />
@@ -872,6 +887,9 @@ function NewSessionModalBody(
                     onChange={(e) => {
                       const files = Array.from(e.target.files ?? []);
                       e.target.value = '';
+                      const refused = attachmentLimitError(attachments.length, files);
+                      setLaunchError(refused);
+                      if (refused !== null) return;
                       void Promise.all(files.map(readAttachment))
                         .then((added) => setAttachments((prev) => [...prev, ...added]))
                         .catch(() => undefined);
@@ -887,6 +905,7 @@ function NewSessionModalBody(
                   </span>
                 ))}
               </div>
+              ) : null}
 
               <label className="block">
                 <span className={LABEL_CLASS}>Flow</span>

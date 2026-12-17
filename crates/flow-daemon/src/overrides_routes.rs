@@ -180,19 +180,7 @@ fn validate_override_update(
     ensure_no_secret(&upd.override_patch)?;
 
     let prefix = format!("updates[{idx}].override_patch");
-    let mut errors = agent_cli_id_errors(
-        &prefix,
-        &prefix,
-        upd.override_patch.model.as_deref(),
-        upd.override_patch.effort.as_ref().map(EffortId::as_str),
-        upd.override_patch.fallback_models.as_deref().unwrap_or(&[]),
-    );
-    let typed = upd.override_patch.fallbacks.as_ref();
-    let typed = typed.map_or(&[][..], |f| f.entries());
-    errors.extend(typed_fallback_id_errors(&prefix, typed));
-    if let Some(env_names) = upd.override_patch.env_names.as_deref() {
-        errors.extend(validate_env_names(env_names));
-    }
+    let errors = agent_override_option_errors(&prefix, &upd.override_patch);
     if let Some(first) = errors.first() {
         return Err(Spec002ApiError::unprocessable(
             first.message.clone(),
@@ -200,6 +188,27 @@ fn validate_override_update(
         ));
     }
     Ok(())
+}
+
+/// The CLI-option checks of an agent change: a model, effort or fallback id that could be
+/// read as an option, and environment variable names. Fields are named under `prefix`.
+pub(crate) fn agent_override_option_errors(
+    prefix: &str,
+    patch: &AgentOverride,
+) -> Vec<FieldValidationError> {
+    let mut errors = agent_cli_id_errors(
+        prefix,
+        prefix,
+        patch.model.as_deref(),
+        patch.effort.as_ref().map(EffortId::as_str),
+        patch.fallback_models.as_deref().unwrap_or(&[]),
+    );
+    let typed = patch.fallbacks.as_ref().map_or(&[][..], |f| f.entries());
+    errors.extend(typed_fallback_id_errors(prefix, typed));
+    if let Some(env_names) = patch.env_names.as_deref() {
+        errors.extend(validate_env_names(env_names));
+    }
+    errors
 }
 
 fn extract_flow_node_override(node: &FlowNode) -> Option<AgentOverride> {
