@@ -14,8 +14,9 @@ use flow_contracts::{
 
 use super::{TICKET_VAR, URL_VAR, base_wiring, path_helper::post_mcp, tool_wire_name};
 
-/// The MCP server name the CLI sees, and the prefix of the tools it lists.
-pub const MCP_SERVER_NAME: &str = "prometheon-tools";
+/// The MCP server name the CLI sees, and the prefix of the tools it lists (`mcp__prometheon__*`
+/// in CLIs that name MCP tools that way).
+pub const MCP_SERVER_NAME: &str = "prometheon";
 
 /// Wires a run through a per-run MCP server, for harnesses whose capabilities say `mcp`.
 #[derive(Clone, Debug, PartialEq, Eq)]

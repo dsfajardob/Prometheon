@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 use flow_contracts::{
     AgentInvocation, CliHarnessBackend, ConversationMode, HarnessCapabilities, HarnessCommandLine,
     HarnessCommandOutput, HarnessCommandSpec, HarnessId, HarnessReportSection, HarnessStreamEvent,
-    LoginState, ReportFact, ReportTone, StreamSource, ToolPermissions, UsageScope,
-    WORKSPACE_DIR_NAME,
+    LoginState, McpServerSpec, ReportFact, ReportTone, ScratchFile, StreamSource, ToolPermissions,
+    UsageScope, WORKSPACE_DIR_NAME,
 };
 use serde_json::{Map, Value};
 
@@ -21,6 +21,13 @@ const PI_THINKING_LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high"
 const PI_READ_TOOLS: [&str; 4] = ["read", "grep", "find", "ls"];
 const PI_EDIT_TOOLS: [&str; 2] = ["edit", "write"];
 const PI_SHELL_TOOLS: [&str; 1] = ["bash"];
+
+/// The extension that registers a run's MCP servers with Pi (`--extension`), before generation.
+const PI_MCP_EXTENSION: &str = include_str!("../assets/pi_mcp.ts");
+/// The spot in [`PI_MCP_EXTENSION`] that generation replaces with the run's servers.
+const PI_MCP_SERVERS_SLOT: &str = "[] /* __PROMETHEON_MCP_SERVERS__ */";
+/// File name of the generated extension in the run's scratch folder.
+pub const PI_MCP_EXTENSION_FILE: &str = "pi_mcp.ts";
 
 /// Output parser of the command that runs `pi --list-models`.
 const MODELS_PARSER: &str = "models";
@@ -81,6 +88,7 @@ impl_cli_harness_backend! {
                 session_fork: true,
                 cost_reporting: true,
                 permission_rules: true,
+                mcp: true,
                 ..HarnessCapabilities::default()
             }
         }
@@ -98,15 +106,41 @@ impl_cli_harness_backend! {
             args.push("--session-dir".to_owned());
             args.push(pi_session_dir(&invocation.scratch_dir).to_string_lossy().into_owned());
             let (allowed, denied) = pi_tool_lists(&invocation.permissions);
-            if !allowed.is_empty() {
+            // An `mcp__` entry in `--tools` keeps only the MCP tools it names, so the user's own
+            // MCP servers stay out of a run that has servers of its own.
+            let tools: Vec<String> = allowed
+                .iter()
+                .map(|tool| (*tool).to_owned())
+                .chain(invocation.mcp_servers.iter().map(|s| pi_mcp_tool_pattern(&s.name)))
+                .collect();
+            if !tools.is_empty() {
                 args.push("--tools".to_owned());
-                args.push(allowed.join(","));
+                args.push(tools.join(","));
             }
             if !denied.is_empty() {
                 args.push("--exclude-tools".to_owned());
                 args.push(denied.join(","));
             }
-            args.push("--no-skills".to_owned());
+            let mut scratch_files = Vec::new();
+            if invocation.mcp_servers.is_empty() {
+                // No server of the run's own: the user's MCP servers are off as well.
+                args.push("--no-mcp".to_owned());
+            } else {
+                scratch_files.push(pi_mcp_extension(&invocation.mcp_servers));
+                args.push("--extension".to_owned());
+                args.push(
+                    invocation
+                        .scratch_dir
+                        .join(PI_MCP_EXTENSION_FILE)
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+            }
+            // The user's extensions stay on; their skills, prompt templates and context files
+            // (AGENTS.md, CLAUDE.md) stay out of the run.
+            args.extend(
+                ["--no-skills", "--no-prompt-templates", "--no-context-files"].map(str::to_owned),
+            );
             if let Some(conversation) = resolve_resume_id(invocation, true) {
                 let (session_id, folder_key) = split_conversation_id(conversation);
                 let forked = invocation.fork_session == Some(true)
@@ -129,6 +163,7 @@ impl_cli_harness_backend! {
                         .clone()
                         .unwrap_or_else(|| invocation.prompt.clone()),
                 ),
+                scratch_files,
                 ..HarnessCommandLine::default()
             }
         }
@@ -195,6 +230,33 @@ fn pi_session_dir(scratch_dir: &Path) -> PathBuf {
             || scratch_dir.join("pi-sessions"),
             |root| root.join("harness-sessions").join("pi"),
         )
+}
+
+/// Pure. The bundled Pi extension with the run's MCP servers written in, to stage in the run's
+/// scratch folder. It holds server commands and environment variable names, never their values.
+#[must_use]
+pub fn pi_mcp_extension(servers: &[McpServerSpec]) -> ScratchFile {
+    let servers = serde_json::to_string(servers).unwrap_or_else(|_| "[]".to_owned());
+    ScratchFile {
+        relative_path: PI_MCP_EXTENSION_FILE.to_owned(),
+        contents: PI_MCP_EXTENSION.replacen(PI_MCP_SERVERS_SLOT, &servers, 1),
+    }
+}
+
+/// The `--tools` pattern of every tool of one MCP server: Pi names them `mcp__<server>__<tool>`
+/// with each character other than a letter, a digit or `_` replaced by `_`.
+fn pi_mcp_tool_pattern(server: &str) -> String {
+    let name: String = server
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("mcp__{name}__*")
 }
 
 /// Allowed and denied built-in tools. Only built-in names are denied, so MCP tools stay.
