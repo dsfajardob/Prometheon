@@ -71,6 +71,64 @@ fn tool_result(reply: ToolReply) -> Value {
     })
 }
 
+/// The `tools/list` entry of a tool: its name, one sentence and the JSON schema of its arguments.
+fn tool_def(tool: AgentToolName) -> Value {
+    let string = json!({ "type": "string" });
+    let (description, properties, required) = match tool {
+        AgentToolName::SubmitOutput => (
+            "Hand in this step's output once, in the shape its kind calls for.",
+            json!({
+                "output": {
+                    "type": "object",
+                    "description": "kind text: {text}; cards: {cards}; code: {summary}; verdict: {passed, reason}; data: {value}; asset: {paths}.",
+                    "properties": {
+                        "kind": { "type": "string", "enum": ["text", "cards", "code", "verdict", "data", "asset"] },
+                        "text": string, "summary": string, "reason": string,
+                        "passed": { "type": "boolean" },
+                        "cards": { "type": "array", "items": { "type": "object" } },
+                        "value": {},
+                        "paths": { "type": "array", "items": string }
+                    },
+                    "required": ["kind"]
+                },
+                "decisions": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": { "summary": string, "rationale": string },
+                        "required": ["summary"]
+                    }
+                }
+            }),
+            json!(["output"]),
+        ),
+        AgentToolName::SaveArtifact => (
+            "Write a text file at a path relative to the workspace and record it as an artifact.",
+            json!({
+                "path": string,
+                "text": string,
+                "type": { "type": "string", "enum": ["document", "plan", "brief", "code_diff", "test_report", "review", "log_bundle", "image", "structured_output", "attachment"] }
+            }),
+            json!(["path", "text"]),
+        ),
+        AgentToolName::GetArtifact => (
+            "Read a text file (up to 1 MiB) at a path relative to the workspace.",
+            json!({ "path": string }),
+            json!(["path"]),
+        ),
+        AgentToolName::AskAgent
+        | AgentToolName::AskUser
+        | AgentToolName::StateGet
+        | AgentToolName::StateSet
+        | AgentToolName::OpenContext => ("Not served by this daemon yet.", json!({}), json!([])),
+    };
+    json!({
+        "name": tool_to_str(tool),
+        "description": description,
+        "inputSchema": { "type": "object", "properties": properties, "required": required }
+    })
+}
+
 async fn mcp_post(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
     let unauthorized = || {
         status_error(
@@ -110,10 +168,7 @@ async fn mcp_post(State(state): State<AppState>, headers: HeaderMap, body: Bytes
             let tools: Vec<Value> = SERVED_TOOLS
                 .iter()
                 .filter(|tool| ctx.grants.tools.contains(tool))
-                .map(|tool| {
-                    let name = tool_to_str(*tool);
-                    json!({ "name": name, "description": name, "inputSchema": { "type": "object" } })
-                })
+                .map(|tool| tool_def(*tool))
                 .collect();
             rpc_ok(id, json!({ "tools": tools }))
         }

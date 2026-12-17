@@ -94,7 +94,11 @@ pub enum AgentToolResult {
     Pending {
         question_id: QuestionId,
     },
-    Accepted,
+    Accepted {
+        /// Set when the acceptance is provisional, saying which check is still to come.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+    },
     ArtifactSaved {
         hash: Blake3Hash,
     },
@@ -188,8 +192,9 @@ pub struct ToolGrantSet {
     /// Agents of the flow this run may consult with `ask_agent`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ask_agents: Vec<AgentId>,
-    /// Folders, relative to the workspace, where `save_artifact` may write. A path that leaves
-    /// them (or the workspace) is refused.
+    /// Folders, relative to the workspace, where `save_artifact` may write (`.`, `./docs` and
+    /// `docs/` are normalised). A path that leaves them (or the workspace) is refused. Empty:
+    /// anywhere in the workspace except `.prometheon/`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub writable_paths: Vec<String>,
 }
