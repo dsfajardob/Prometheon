@@ -114,7 +114,7 @@ export function RuntimeSection(props: RuntimeSectionProps): ReactElement {
       ...(loaded.legacy_code_check_command !== undefined ? { legacy_code_check_command: loaded.legacy_code_check_command } : {}),
     };
     try {
-      const saved = await workerClient.putSettings(payload);
+      const saved = await workerClient.patchSettings(payload);
       setLoaded(saved);
       setDraft(toDraft(saved));
       setSavedNotice(true);

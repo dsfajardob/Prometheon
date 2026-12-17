@@ -404,6 +404,7 @@ pub fn collect_types() -> Types {
         .register::<ReviseSessionSpecRequest>()
         .register::<ReviseSessionSpecResponse>()
         .register::<AppSettings>()
+        .register::<crate::LocalServerProbe>()
         // FTR-VERSIONS: Edit history & recovery
         .register::<VersionedEntityKind>()
         .register::<EntityVersionSummary>()

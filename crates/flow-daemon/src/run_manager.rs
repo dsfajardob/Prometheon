@@ -10,27 +10,28 @@ use std::{
 
 use async_trait::async_trait;
 use flow_contracts::{
-    AgentId, AgentInvocation, AgentOverride, AgentProfile, AssetStore, CancelRunResponse,
-    ComposedPromptPart, ComposedSystemPrompt, ConversationMode, EventPayload, EventStore,
-    FieldValidationError, FlowConfigFile, FlowGraph, FlowId, FlowTemplateId, FlowValue,
-    HarnessAdapter, HarnessDescriptor, HarnessId, HarnessRegistry, LibraryItemKind,
-    LibrarySourceKind, LibrarySourceRecord, LogStream, McpServerSpec, NewEvent,
-    NodeExecutionSnapshot, NodeId, NodeKind, NodeRunStatus, OutputContract, OutputKind,
-    OverrideLayer, Project, ProjectFlowBinding, ProjectSettingsFile, PromptPartOrigin, QuotaStatus,
-    RunDetailsResponse, RunEvent, RunEventSink, RunId, RunStatus, StartRunResponse, StoredEvent,
-    TokenUsage, TrialRunView, ValidationDiagnostic, ValidationError, WorkspacePaths,
-    WorktreeDriver, is_safe_relative_path,
+    AgentId, AgentInvocation, AgentOverride, AgentProfile, AgentRuntimeConfig, AssetStore,
+    CancelRunResponse, ComposedPromptPart, ComposedSystemPrompt, ConversationMode, EventPayload,
+    EventStore, FieldValidationError, FlowConfigFile, FlowGraph, FlowId, FlowTemplateId, FlowValue,
+    HarnessAdapter, HarnessCommandLine, HarnessDescriptor, HarnessId, HarnessRegistry,
+    LibraryItemKind, LibrarySourceKind, LibrarySourceRecord, LocalServerProbe, LogStream,
+    McpServerSpec, NewEvent, NodeExecutionSnapshot, NodeId, NodeKind, NodeRunStatus,
+    OutputContract, OutputKind, OverrideLayer, Project, ProjectFlowBinding, ProjectSettingsFile,
+    PromptPartOrigin, QuotaStatus, RunDetailsResponse, RunEvent, RunEventSink, RunId, RunStatus,
+    StartRunResponse, StoredEvent, TokenUsage, TrialRunView, ValidationDiagnostic, ValidationError,
+    WorkspacePaths, WorktreeDriver, is_safe_relative_path,
 };
 use flow_engine::{
-    CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, LibraryInjectionItem,
-    ValidationContext, assemble_library_injection, bind_flow_config, bind_flow_graph,
-    compose_system_prompt_with_skills,
+    CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, LOCAL_MODEL_PREFIX,
+    LibraryInjectionItem, ValidationContext, assemble_library_injection, bind_flow_config,
+    bind_flow_graph, compose_system_prompt_with_skills,
     executors::{NodeKindKey, is_visual_only_kind},
+    find_agents_blocked_by_local_server,
     library_scan::scan_library_tree,
     resolve_agent, trial_flow, validate_authored_flow, validate_flow, validate_flow_diagnostics,
 };
 use flow_git_cas::{list_leases_for_run, worktree::probe_git_workspace};
-use flow_harnesses::LOG_COALESCE_INTERVAL_MS;
+use flow_harnesses::{LOG_COALESCE_INTERVAL_MS, runner::LOCAL_MODEL_SERVER_URL_VAR};
 use tokio::{
     sync::{Mutex, RwLock, broadcast, watch},
     time::{Instant, MissedTickBehavior},
@@ -52,6 +53,7 @@ use crate::{
         build_project_from_parts, default_workspace_record, refresh_project_folders_live,
     },
     routes::HarnessDetectionCache,
+    settings::read_local_model_server_url,
     trial_runs::{field_err, map_trial_bind_errors, start_trial_repo, store_trial_check},
     workspace_stores::{
         WorkspaceLookup, WorkspaceStore, WorkspaceStores, is_blank_or_relative_path,
@@ -1344,6 +1346,18 @@ impl RunManager {
             )
             .await
         };
+        if let Some(dir) = data_dir {
+            apply_local_model_server(
+                &mut flow,
+                &workspace,
+                dir,
+                &run_id,
+                &agents_btree,
+                &node_overrides,
+                self.harness_registry.as_ref(),
+            )
+            .await?;
+        }
         let (store, run_guard) = self
             .workspaces
             .open_for_run(&workspace.workspace_root, run_id.clone())
@@ -1891,6 +1905,97 @@ fn compose_agent_and_skills_without_project(
         .collect::<Vec<_>>()
         .join("\n\n");
     Some(ComposedSystemPrompt { parts, rendered })
+}
+
+/// Points every agent on a `local/<id>` model at the local model server of the app settings:
+/// its harness class writes its own per-run config, and the address (never a key) marks the
+/// run, so a failure is checked against that address before it can read as a quota.
+///
+/// # Errors
+/// A field error naming each agent on a `local/<id>` model when no address is saved.
+async fn apply_local_model_server(
+    flow: &mut FlowGraph,
+    workspace: &WorkspacePaths,
+    data_dir: &Path,
+    run_id: &RunId,
+    agents: &BTreeMap<AgentId, AgentProfile>,
+    node_overrides: &BTreeMap<NodeId, AgentOverride>,
+    harness_registry: &dyn HarnessRegistry,
+) -> Result<(), StartRunError> {
+    let url = read_local_model_server_url(data_dir).await;
+    for node in &mut flow.nodes {
+        let NodeKind::Harness {
+            agent_id: Some(aid),
+            harness_id: Some(hid),
+            env,
+            scratch_files,
+            ..
+        } = &mut node.kind
+        else {
+            continue;
+        };
+        let (Some(profile), Some(harness)) = (agents.get(aid), harness_registry.get(hid)) else {
+            continue;
+        };
+        let layers: Vec<_> = node_overrides
+            .get(&node.id)
+            .map(|ov| (OverrideLayer::FlowNode, ov))
+            .into_iter()
+            .collect();
+        let resolved = resolve_agent(profile, &layers);
+        let Some(model_id) = resolved
+            .model
+            .as_deref()
+            .and_then(|m| m.strip_prefix(LOCAL_MODEL_PREFIX))
+        else {
+            continue;
+        };
+        let Some(url) = url.as_deref() else {
+            let mut effective = profile.clone();
+            if let AgentRuntimeConfig::CliHarness { model, .. } = &mut effective.runtime {
+                *model = resolved.model.clone().unwrap_or_default();
+            }
+            let fields = find_agents_blocked_by_local_server(
+                &[effective],
+                &LocalServerProbe::NotConfigured,
+            )
+            .into_iter()
+            .map(|_| FieldValidationError {
+                field: format!("nodes.{}", node.id),
+                code: "local_server_not_configured".to_owned(),
+                message: format!(
+                    "{} uses a local model, but no local model server address is saved in Settings.",
+                    profile.name
+                ),
+            })
+            .collect::<Vec<_>>();
+            if fields.is_empty() {
+                continue;
+            }
+            return Err(StartRunError::Diagnostics {
+                validation_errors: Vec::new(),
+                fields,
+            });
+        };
+        if !harness.harness_capabilities().local_model_server {
+            continue;
+        }
+        let Some(scratch_dir) = workspace.run_scratch_dir(run_id, &node.id) else {
+            continue;
+        };
+        let mut cmd = HarnessCommandLine {
+            env: env.take().unwrap_or_default(),
+            scratch_files: scratch_files.take().unwrap_or_default(),
+            ..HarnessCommandLine::default()
+        };
+        harness.attach_local_model_server(&mut cmd, &scratch_dir, url, model_id);
+        cmd.env
+            .set
+            .insert(LOCAL_MODEL_SERVER_URL_VAR.to_owned(), url.to_owned());
+        *env = Some(cmd.env);
+        *scratch_files = (!cmd.scratch_files.is_empty()).then_some(cmd.scratch_files);
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]

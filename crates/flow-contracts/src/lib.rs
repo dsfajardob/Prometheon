@@ -32,7 +32,8 @@ use std::{collections::BTreeMap, fmt, num::NonZeroU32, path::PathBuf};
 pub use agent_cards::*;
 pub use builder::*;
 pub use catalog::{
-    EffortId, HarnessCommandDef, HarnessDefinitionFile, HarnessModelDef, ModelPrice,
+    EffortId, HarnessCommandDef, HarnessDefinitionFile, HarnessModelDef, LocalServerProbe,
+    ModelPrice,
 };
 pub use delivery::{
     CardWorktree, DeliverRequest, DeliveryRecord, DiffFileStat, DiffFileStatus, DiffSummary,
