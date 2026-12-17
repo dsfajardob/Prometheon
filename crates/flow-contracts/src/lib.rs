@@ -241,6 +241,65 @@ pub struct AssetHandle {
     pub producer_node: NodeId,
 }
 
+/// The ten kinds of artifact an agent can leave in a session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ArtifactType {
+    Document,
+    Plan,
+    Brief,
+    CodeDiff,
+    TestReport,
+    Review,
+    LogBundle,
+    Image,
+    StructuredOutput,
+    Attachment,
+}
+
+/// Provenance of one artifact file kept under `<workspace>/.prometheon/`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ArtifactRecord {
+    pub id: String,
+    pub session_id: SessionId,
+    pub turn_id: TurnId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_id: Option<CardId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invocation_id: Option<String>,
+    pub producer: String,
+    pub iteration: u32,
+    pub name: String,
+    pub relative_path: String,
+    #[serde(rename = "type")]
+    pub artifact_type: ArtifactType,
+    pub mime: String,
+    pub blake3_hash: Blake3Hash,
+    #[specta(type = specta_typescript::Number)]
+    pub size_bytes: u64,
+    #[specta(type = specta_typescript::Number)]
+    pub created_at_utc_ms: i64,
+}
+
+/// Query for listing artifacts; at least one field must be set.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ArtifactFilter {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<SessionId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<TurnId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_id: Option<CardId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invocation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "type")]
+    pub artifact_type: Option<ArtifactType>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct GitSnapshot {
     pub repo_root: PathBuf,
