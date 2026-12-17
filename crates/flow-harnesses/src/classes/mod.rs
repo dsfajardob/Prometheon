@@ -1021,14 +1021,9 @@ mod tests {
             );
 
             let expected_unknown = unknown_in_fixture.unwrap_or_else(|| {
-                // Hermes prints its answer as plain text: only its stderr carries events.
-                let probe_source = if label == "HermesHarness" {
-                    StreamSource::Stderr
-                } else {
-                    StreamSource::Stdout
-                };
-                let probe = backend.parse_stream_line(r#"{"type":"unmapped_probe"}"#, probe_source);
-                summary.fold_events(probe_source, probe);
+                let probe =
+                    backend.parse_stream_line(r#"{"type":"unmapped_probe"}"#, StreamSource::Stdout);
+                summary.fold_events(StreamSource::Stdout, probe);
                 "unmapped_probe"
             });
             summary.fold_events(
