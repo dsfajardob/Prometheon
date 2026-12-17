@@ -22,6 +22,8 @@ pub mod provider_detect;
 pub mod registry;
 #[forbid(unsafe_code)]
 pub mod runner;
+#[forbid(unsafe_code)]
+pub mod tool_transport;
 
 pub use classes::{
     AntigravityHarness, ClaudeCodeHarness, CodexHarness, HermesHarness, OpenCodeHarness, PiHarness,
