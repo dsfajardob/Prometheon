@@ -179,6 +179,43 @@ pub struct RunCheckpoint {
     pub continuations: BTreeMap<NodeId, NodeContinuationMode>,
 }
 
+/// Whether a node an earlier run left behind counts as finished.
+fn finished_snapshot(snap: &NodeExecutionSnapshot) -> bool {
+    match snap.status {
+        NodeRunStatus::Succeeded | NodeRunStatus::Skipped => true,
+        NodeRunStatus::Pending
+        | NodeRunStatus::Running
+        | NodeRunStatus::Failed
+        | NodeRunStatus::Cancelled
+        | NodeRunStatus::RolledBack => false,
+    }
+}
+
+/// The continuations a resumed run hands on. A node inside a loop the earlier run had not
+/// finished reruns with that loop from round 1, so it starts fresh: work cut in a later round
+/// was made against that round's base and never carries over to round 1.
+fn carried_continuations(
+    topology: &GraphTopology,
+    checkpoint: &RunCheckpoint,
+) -> BTreeMap<NodeId, NodeContinuationMode> {
+    let loop_finished =
+        |loop_id: &NodeId| (checkpoint.completed.get(loop_id)).is_some_and(finished_snapshot);
+    let mut carried = BTreeMap::new();
+    for (node_id, mode) in &checkpoint.continuations {
+        let reruns_with_loop = (topology.loop_body_nodes.iter())
+            .any(|(loop_id, body)| body.contains(node_id) && !loop_finished(loop_id));
+        if reruns_with_loop {
+            tracing::info!(
+                node = %node_id,
+                "the node reruns with its loop from round 1, so its cut work starts afresh"
+            );
+            continue;
+        }
+        carried.insert(node_id.clone(), mode.clone());
+    }
+    carried
+}
+
 const TASK_PENDING: u8 = 0;
 const TASK_STARTED: u8 = 1;
 const TASK_HELD: u8 = 2;
@@ -386,7 +423,7 @@ impl FlowCoordinator {
         let mut continuations = BTreeMap::new();
         if let Some(checkpoint) = checkpoint {
             scheduler.seed_completed(&topology, &checkpoint.completed);
-            continuations.clone_from(&checkpoint.continuations);
+            continuations = carried_continuations(&topology, checkpoint);
         }
         let mut total_tokens = TokenUsage::default();
         let gates = self
@@ -1613,14 +1650,7 @@ impl SchedulerState {
         topology: &GraphTopology,
         completed: &BTreeMap<NodeId, NodeExecutionSnapshot>,
     ) {
-        let finished = |snap: &NodeExecutionSnapshot| match snap.status {
-            NodeRunStatus::Succeeded | NodeRunStatus::Skipped => true,
-            NodeRunStatus::Pending
-            | NodeRunStatus::Running
-            | NodeRunStatus::Failed
-            | NodeRunStatus::Cancelled
-            | NodeRunStatus::RolledBack => false,
-        };
+        let finished = finished_snapshot;
         let done: BTreeSet<&NodeId> = completed
             .iter()
             .filter(|(id, snap)| topology.nodes.contains_key(*id) && finished(snap))

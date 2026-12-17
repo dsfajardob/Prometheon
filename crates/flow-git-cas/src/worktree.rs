@@ -762,17 +762,6 @@ impl GitWorktreeDriver {
         Ok((!patch.iter().all(u8::is_ascii_whitespace)).then_some(patch))
     }
 
-    /// Points the hidden ref `hidden_ref` at `commit` in the repository of `worktree`, so a
-    /// later patch has its base kept.
-    ///
-    /// # Errors
-    /// Fails on a ref that is not hidden, an option-like `commit`, or when Git fails.
-    pub async fn pin_ref(worktree: &Path, hidden_ref: &str, commit: &str) -> ContractResult<()> {
-        validate_hidden_ref(hidden_ref)?;
-        run_git(worktree, ["update-ref", hidden_ref, plain_rev(commit)?]).await?;
-        Ok(())
-    }
-
     /// Applies the patch file `patch` at the top of the checkout `dir` is in (never from a
     /// subfolder, where Git would skip every path outside it), whole or not at all.
     ///
@@ -1561,10 +1550,10 @@ mod tests {
     use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
     use tempfile::TempDir;
 
-    /// A patch against a pinned base keeps the commits made on top of it, and applied from a
+    /// A patch against a start commit keeps the commits made on top of it, and applied from a
     /// subfolder of another checkout it still writes the paths outside that subfolder.
     #[tokio::test]
-    async fn a_pinned_base_patch_keeps_commits_and_applies_outside_the_subfolder()
+    async fn a_start_commit_patch_keeps_commits_and_applies_outside_the_subfolder()
     -> Result<(), Box<dyn std::error::Error>> {
         let tmp = TempDir::new()?;
         let (repo, other) = (tmp.path().join("repo"), tmp.path().join("other"));
@@ -1581,8 +1570,7 @@ mod tests {
         let commit = [&commit[..], &["commit", "-qm"]].concat();
         run_git(&repo, [&commit[..], &["init", "--allow-empty"]].concat()).await?;
         let base = run_git_stdout_trimmed(&repo, ["rev-parse", "HEAD"]).await?;
-        let pin = "refs/flows/run_1/n/cut_base_1";
-        GitWorktreeDriver::pin_ref(&repo, pin, &base).await?;
+        let pin = base.as_str();
         let wt = other.to_string_lossy().into_owned();
         run_git(
             &repo,

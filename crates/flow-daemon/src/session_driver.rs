@@ -11,11 +11,12 @@ use std::{
 use flow_contracts::{
     Actor, ArtifactFilter, AssetKind, CardExecutionState as Cp, CardId, EventFilter, EventPayload,
     EventStore, FindingSeverity, FlowEngineBackend, FlowGateRole, FlowGraph, FlowTurnDef,
-    FlowValue, GateKind, NewEvent, NodeId, NodeKind, OutputCheckContext, OutputContract,
-    OutputEvidence, OutputFinding, OutputKind, OutputValidationRecord, RunDetailsResponse, RunId,
-    RunStatus, Session, SessionAssetRecord, SessionCard, SessionCheckpoint, SessionEvent,
-    SessionId, SessionNodeOverride, SessionStatus, SessionTurn, StepGateDef, TokenUsage, TurnId,
-    TurnOutputRecord, TurnStatus, generate_prefixed_ulid, now_utc_ms,
+    FlowValue, GateKind, NewEvent, NodeId, NodeKind, NodeRunStatus, OutputCheckContext,
+    OutputContract, OutputEvidence, OutputFinding, OutputKind, OutputValidationRecord,
+    RunDetailsResponse, RunId, RunStatus, Session, SessionAssetRecord, SessionCard,
+    SessionCheckpoint, SessionEvent, SessionId, SessionNodeOverride, SessionStatus, SessionTurn,
+    StepGateDef, TokenUsage, TurnId, TurnOutputRecord, TurnStatus, generate_prefixed_ulid,
+    now_utc_ms,
     session_runtime::{GateDecision, GateId, OpenGate},
 };
 use flow_engine::{
@@ -1200,7 +1201,20 @@ impl Driver {
             });
         }
         if ok.is_none() {
-            let reason = result.as_ref().err().cloned();
+            // A failed run still ends `Ok`: its first failed node says why, in its own words.
+            let failed_node = |d: &RunDetailsResponse| {
+                let failed = d.nodes.iter().find(|n| n.status == NodeRunStatus::Failed);
+                failed.and_then(|n| n.error.clone())
+            };
+            let reason = result
+                .as_ref()
+                .map_or_else(|e| Some(e.clone()), failed_node);
+            if let Some(text) = &reason {
+                self.edit_turn(&key.turn_id, |t, now| {
+                    t.activity.push(make_turn_activity_item(text.clone(), now))
+                })
+                .await?;
+            }
             let message = reason.unwrap_or_else(|| "The step's run did not succeed".to_owned());
             found.findings = vec![OutputFinding {
                 severity: FindingSeverity::Error,

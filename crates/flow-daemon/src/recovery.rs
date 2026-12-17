@@ -8,9 +8,8 @@ use std::{num::NonZeroU32, path::Path, sync::Arc};
 use async_trait::async_trait;
 use flow_contracts::{
     Actor, AgentInvocation, AssetKind, AssetStore, CardExecutionState, ContractError,
-    ConversationMode, EventStore, FlowValue, HarnessId, HarnessRegistry, NewEvent, NodeId,
-    NodeRunStatus, PortId, RunId, SessionEvent, SessionId, SessionStatus, WorkspacePaths,
-    now_utc_ms,
+    ConversationMode, EventStore, FlowValue, HarnessId, HarnessRegistry, NewEvent, NodeRunStatus,
+    PortId, RunId, SessionEvent, SessionId, SessionStatus, WorkspacePaths, now_utc_ms,
     session_runtime::{AfterRestartPolicy, NodeContinuationMode, PauseReason},
 };
 use flow_engine::{
@@ -35,11 +34,6 @@ use crate::{
     workspace_stores::{WorkspaceLookup, WorkspaceStore, WorkspaceStores},
 };
 
-/// The hidden ref pinning the commit a cut attempt started from: its patch is taken against it.
-fn cut_base_ref(run: &RunId, node: &NodeId, attempt: u32) -> String {
-    format!("refs/flows/{run}/{node}/cut_base_{}", attempt.max(1))
-}
-
 /// Reads what a cut node leaves to resume from: the CLI session of its latest work invocation
 /// and the patch of its work since the attempt started (its own commits included), kept in the
 /// workspace's CAS.
@@ -52,14 +46,14 @@ impl CutRunProbe for CasCutProbe {
     async fn cut_details(&self, node: &CutNode) -> CutDetails {
         let db = self.store.db();
         let cli_session_id = (db.latest_work_session(&node.run_id, &node.node_id).await).ok();
-        let base = cut_base_ref(&node.run_id, &node.node_id, node.iteration);
-        let patch = match (&node.worktree, &node.start_commit) {
-            (Some(dir), Some(sha)) => match GitWorktreeDriver::pin_ref(dir, &base, sha).await {
-                Ok(()) => GitWorktreeDriver::patch_since(dir, &base).await.ok(),
-                Err(_) => GitWorktreeDriver::patch_since(dir, "HEAD").await.ok(),
-            },
-            (Some(dir), None) => GitWorktreeDriver::patch_since(dir, "HEAD").await.ok(),
-            (None, _) => None,
+        // Taken against the commit the attempt started from, so its own commits are kept; that
+        // commit stays reachable through the run's refs, so no ref is pinned for it.
+        let patch = match &node.worktree {
+            Some(dir) => {
+                let base = node.start_commit.as_deref().unwrap_or("HEAD");
+                GitWorktreeDriver::patch_since(dir, base).await.ok()
+            }
+            None => None,
         };
         let mut patch_asset_hash = None;
         if let Some(bytes) = patch.flatten().filter(|b| !b.is_empty()) {
@@ -122,8 +116,8 @@ pub async fn run_checkpoint(
         let caps = backend
             .map(|b| b.harness_capabilities())
             .unwrap_or_default();
-        let base = cut_base_ref(from, &cut.node_id, cut.attempt.get());
-        if let Some(mode) = plan_cut_run_continuation(&cuts, &cut.node_id, &caps, &base) {
+        // The replay starts from what `from` finished, seeded into the new run.
+        if let Some(mode) = plan_cut_run_continuation(&cuts, &cut.node_id, &caps, from.as_str()) {
             checkpoint.continuations.insert(cut.node_id.clone(), mode);
         }
     }
