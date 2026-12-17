@@ -95,7 +95,11 @@ fn all_harnesses_emit_tool_permission_flags_without_breaking_baseline()
         ),
         ("Codex", "workspace-write", "read-only"),
         ("Antigravity", "read,edit,shell,web", "read,web"),
-        ("Pi", "read,edit,bash,web", "read,web"),
+        (
+            "Pi",
+            "read,grep,find,ls,edit,write,bash",
+            "read,grep,find,ls",
+        ),
         ("OpenCode", "read,edit,bash,web", "read,web"),
         ("Hermes", "read,edit,shell,web", "read,web"),
     ] {
