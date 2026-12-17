@@ -10,8 +10,8 @@
 //! handed in.
 
 use flow_contracts::{
-    AgentMessageRecord, ConversationRecord, ConversationsResponse, NodeId, RunId, StepId,
-    projects_agents::SubmitOutputPayload,
+    AgentMessageRecord, CardId, ConversationRecord, ConversationsResponse, NodeId, RunId, StepId,
+    TurnId, projects_agents::SubmitOutputPayload,
 };
 
 use crate::{WorkspaceDb, error::DaemonError};
@@ -32,8 +32,9 @@ impl WorkspaceDb {
     ) -> Result<Option<u32>, DaemonError> {
         sqlx::query(
             "INSERT OR IGNORE INTO conversations (id, run_id, session_id, talk_line_id, step_id,
-                from_node, to_node, max_messages, used, created_at_utc_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9)",
+                from_node, to_node, from_agent_id, to_agent_id, max_messages, used,
+                created_at_utc_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 0, ?11)",
         )
         .bind(&record.id)
         .bind(record.run_id.as_str())
@@ -42,6 +43,8 @@ impl WorkspaceDb {
         .bind(record.step_id.as_ref().map(StepId::as_str))
         .bind(record.from_node.as_str())
         .bind(record.to_node.as_str())
+        .bind(record.from_agent_id.as_ref().map(|a| a.0.as_str()))
+        .bind(record.to_agent_id.as_ref().map(|a| a.0.as_str()))
         .bind(i64::from(record.max_messages))
         .bind(record.created_at_utc_ms)
         .execute(self.pool())
@@ -65,12 +68,19 @@ impl WorkspaceDb {
         Ok(())
     }
 
-    pub async fn insert_agent_message(&self, m: &AgentMessageRecord) -> Result<(), DaemonError> {
+    /// Records one message with the turn and card of the asking invocation, so a turn lists its
+    /// conversations while they run.
+    pub async fn insert_agent_message(
+        &self,
+        m: &AgentMessageRecord,
+        turn_id: Option<&TurnId>,
+        card_id: Option<&CardId>,
+    ) -> Result<(), DaemonError> {
         let kind = serde_json::to_value(m.kind)?;
         sqlx::query(
             "INSERT INTO agent_messages (id, conversation_id, thread_id, sender, recipient, kind,
-                content, invocation_id, created_at_utc_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                content, invocation_id, created_at_utc_ms, turn_id, card_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         )
         .bind(&m.id)
         .bind(&m.conversation_id)
@@ -81,6 +91,8 @@ impl WorkspaceDb {
         .bind(&m.content)
         .bind(m.invocation_id.as_deref())
         .bind(m.created_at_utc_ms)
+        .bind(turn_id.map(|t| t.0.as_str()))
+        .bind(card_id.map(|c| c.0.as_str()))
         .execute(self.pool())
         .await?;
         Ok(())
@@ -124,8 +136,8 @@ impl WorkspaceDb {
         Ok(id)
     }
 
-    /// The session's conversations and their messages; with a turn or card, only those that
-    /// an invocation of that turn or card took part in. Adds to `out`.
+    /// The session's conversations and their messages; with a turn or card, only those with a
+    /// message written in that turn or card. Adds to `out`.
     pub async fn list_conversations(
         &self,
         session_id: &str,
@@ -136,13 +148,13 @@ impl WorkspaceDb {
         let found: Vec<String> = sqlx::query_scalar(
             "SELECT json_object('id', id, 'run_id', run_id, 'session_id', session_id,
                 'talk_line_id', talk_line_id, 'step_id', step_id, 'from_node', from_node,
-                'to_node', to_node, 'max_messages', max_messages, 'used', used,
+                'to_node', to_node, 'from_agent_id', from_agent_id, 'to_agent_id', to_agent_id,
+                'max_messages', max_messages, 'used', used,
                 'created_at_utc_ms', created_at_utc_ms)
              FROM conversations c WHERE c.session_id = ?1
                AND (?2 IS NULL AND ?3 IS NULL OR EXISTS (
-                   SELECT 1 FROM agent_messages m JOIN invocations i ON i.id = m.invocation_id
-                   WHERE m.conversation_id = c.id
-                     AND (?2 IS NULL OR i.turn_id = ?2) AND (?3 IS NULL OR i.card_id = ?3)))
+                   SELECT 1 FROM agent_messages m WHERE m.conversation_id = c.id
+                     AND (?2 IS NULL OR m.turn_id = ?2) AND (?3 IS NULL OR m.card_id = ?3)))
              ORDER BY c.created_at_utc_ms, c.id",
         )
         .bind(session_id)

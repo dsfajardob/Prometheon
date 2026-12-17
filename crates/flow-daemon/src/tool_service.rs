@@ -24,9 +24,9 @@ use std::{
 
 use flow_contracts::{
     AgentToolName, AgentToolResult, ArtifactRecord, ArtifactType, AskAgentToolArgs, AssetKind,
-    AssetStore, Blake3Hash, GetArtifactToolArgs, NodeId, OutputContract, OutputEvidence, RunId,
-    RunTicket, SaveArtifactToolArgs, SessionId, SubmitOutputToolArgs, ToolCallRecord, ToolGrantSet,
-    TurnId, WORKSPACE_DIR_NAME, is_safe_relative_path, now_utc_ms,
+    AssetStore, Blake3Hash, CardId, GetArtifactToolArgs, NodeId, OutputContract, OutputEvidence,
+    RunId, RunTicket, SaveArtifactToolArgs, SessionId, SubmitOutputToolArgs, ToolCallRecord,
+    ToolGrantSet, TurnId, WORKSPACE_DIR_NAME, is_safe_relative_path, now_utc_ms,
     projects_agents::SubmitOutputPayload,
 };
 use flow_engine::{
@@ -61,6 +61,7 @@ pub struct ToolContext {
     pub node_id: NodeId,
     pub session_id: Option<SessionId>,
     pub turn_id: Option<TurnId>,
+    pub card_id: Option<CardId>,
     /// The invocation's workspace: every path a tool reads or writes stays inside it.
     pub workspace_root: PathBuf,
     pub grants: ToolGrantSet,

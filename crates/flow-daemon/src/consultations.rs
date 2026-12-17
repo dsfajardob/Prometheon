@@ -21,7 +21,7 @@ use std::{
 };
 
 use flow_contracts::{
-    AgentInvocation, AgentMessageKind as Kind, AgentMessageRecord, AskAgentToolArgs,
+    AgentId, AgentInvocation, AgentMessageKind as Kind, AgentMessageRecord, AskAgentToolArgs,
     ComposedPromptBundle, ConversationMode, ConversationRecord, EventStore, LimitKind, NewEvent,
     NodeId, RunId, ToolGrantSet,
     harness::AdapterErrorClass as Class,
@@ -49,6 +49,8 @@ const LAST_MESSAGE_NOTE: &str = " This is the last message of this conversation:
 pub struct ConsultScope {
     /// The agents asking, outermost first; the last one is the invocation's own node.
     pub chain: Vec<NodeId>,
+    /// The agent of the invocation's own node, recorded on its conversations.
+    pub asker_agent_id: AgentId,
     /// The talk lines its node may use in its step.
     pub lines: Vec<ResolvedTalkLine>,
     pub max_consults: Option<u32>,
@@ -162,6 +164,8 @@ impl ConsultationService {
             step_id: permit.step_id,
             from_node: ctx.node_id.clone(),
             to_node: target.clone(),
+            from_agent_id: Some(scope.asker_agent_id.clone()),
+            to_agent_id: Some(peer.snapshot.agent_id.clone()),
             max_messages: line.max_messages,
             used: 0,
             created_at_utc_ms: now_utc_ms(),
@@ -221,8 +225,11 @@ async fn consult(
         }
     };
     let (ask, inv) = (&args.question, &ctx.invocation_id);
+    let (turn, card) = (ctx.turn_id.as_ref(), ctx.card_id.as_ref());
     let question = message((asker, target), Kind::Question, ask, inv);
-    db.insert_agent_message(&question).await.map_err(fail)?;
+    db.insert_agent_message(&question, turn, card)
+        .await
+        .map_err(fail)?;
 
     let snapshot = &peer.snapshot;
     let caps = (scope.runner.harnesses.get(&snapshot.provider))
@@ -270,7 +277,7 @@ async fn consult(
         iteration: 1,
         session_id: ctx.session_id.clone(),
         turn_id: ctx.turn_id.clone(),
-        card_id: None,
+        card_id: ctx.card_id.clone(),
         parent_invocation_id: Some(ctx.invocation_id.clone()),
         conversation_id: Some(conversation.id.clone()),
         agent_snapshot: snapshot.clone(),
@@ -321,7 +328,8 @@ async fn consult(
     let answer = message((target, asker), Kind::Answer, &text, &invocation_id);
     // The answer was given: from here on the message is spent even if recording fails.
     let keep = |err: crate::DaemonError| (false, internal(err));
-    db.insert_agent_message(&answer).await.map_err(keep)?;
+    let recorded = db.insert_agent_message(&answer, turn, card).await;
+    recorded.map_err(keep)?;
     if let (true, Some(session_id)) = (last, &ctx.session_id) {
         let event = SessionEvent::LimitReached {
             kind: LimitKind::Conversation,

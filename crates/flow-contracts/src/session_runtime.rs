@@ -820,6 +820,12 @@ pub struct ConversationRecord {
     pub step_id: Option<StepId>,
     pub from_node: NodeId,
     pub to_node: NodeId,
+    /// The agent of `from_node` when the conversation started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_agent_id: Option<AgentId>,
+    /// The agent of `to_node` when the conversation started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_agent_id: Option<AgentId>,
     pub max_messages: u32,
     pub used: u32,
     #[specta(type = specta_typescript::Number)]

@@ -60,6 +60,7 @@ fn context(
         node_id: NodeId::new("node_1"),
         session_id: Some(SessionId("ses_1".into())),
         turn_id: Some(TurnId("turn_1".into())),
+        card_id: None,
         workspace_root: f.ws.path().to_path_buf(),
         grants: ToolGrantSet {
             tools,

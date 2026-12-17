@@ -233,6 +233,7 @@ fn asker(
         inv,
         ConsultScope {
             chain: chain.iter().map(|c| NodeId::new(*c)).collect(),
+            asker_agent_id: AgentId(format!("agt_{me}")),
             lines,
             max_consults: None,
             peers,
@@ -246,6 +247,7 @@ fn asker(
         node_id: NodeId::new(me),
         session_id: Some(SessionId("ses_1".into())),
         turn_id: Some(TurnId("turn_1".into())),
+        card_id: None,
         workspace_root: fx.ws.clone(),
         grants: ToolGrantSet {
             tools: vec![AgentToolName::AskAgent],
@@ -397,6 +399,38 @@ async fn depth_and_cycle_guards_refuse_before_any_message() -> TestResult {
         assert!(!answered && reason.contains(refusal), "{inv}: {reason}");
     }
     assert_eq!(used(&fx).await?, 0);
+    Ok(())
+}
+
+/// Waits until `n` consults are running.
+async fn running(fx: &Fx, n: usize) -> TestResult {
+    let started = async {
+        while fx.fake.running.load(Ordering::SeqCst) < n {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    Ok(tokio::time::timeout(DEADLINE, started).await?)
+}
+
+#[tokio::test]
+async fn a_running_consult_is_listed_by_turn_with_both_agents() -> TestResult {
+    let fx = fixture(Mode::Hang).await?;
+    let cancel = CancellationToken::new();
+    let (_g, t) = asker(&fx, "inv_a", &["a"], vec![line("b", 3)], &cancel)?;
+    let pending = tokio::spawn(caller(&fx, &t, "b"));
+    running(&fx, 1).await?;
+    let mut listed = ConversationsResponse::default();
+    let db = fx.store.db();
+    db.list_conversations("ses_1", Some("turn_1"), None, &mut listed)
+        .await?;
+    let [conversation] = listed.conversations.as_slice() else {
+        return Err(format!("one conversation: {listed:?}").into());
+    };
+    assert_eq!(conversation.from_agent_id, Some(AgentId("agt_a".into())));
+    assert_eq!(conversation.to_agent_id, Some(AgentId("agt_b".into())));
+    assert_eq!(listed.messages.len(), 1, "the question, before its answer");
+    cancel.cancel();
+    tokio::time::timeout(DEADLINE, pending).await??;
     Ok(())
 }
 
