@@ -24,6 +24,7 @@ pub mod flow_overview;
 pub mod flow_portability;
 pub mod flow_validation;
 pub mod folder_rules;
+pub mod invocation_rules;
 pub mod library_inject;
 pub mod library_scan;
 pub mod loop_eval;
