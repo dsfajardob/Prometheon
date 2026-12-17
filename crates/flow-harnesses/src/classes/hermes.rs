@@ -9,7 +9,9 @@ use super::{
     ev_unknown_event, finalize_result_events, impl_cli_harness_backend,
     parse_structured_or_text_line, push_optional_flags,
 };
-use crate::parser::{error_events, first_non_empty_str, parse_generic_json_events};
+use crate::parser::{
+    error_events, first_non_empty_str, parse_generic_json_events, parse_non_json_stream_line,
+};
 
 /// Concrete `CliHarnessBackend` implementation for Hermes (`hermes`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -67,7 +69,21 @@ impl_cli_harness_backend! {
         }
 
         fn parse_stream_line(&self, line: &str, source: StreamSource) -> Vec<HarnessStreamEvent> {
-            parse_structured_or_text_line(line, source, parse_hermes_json)
+            // `hermes chat --query=…` prints its answer as plain text: a JSON-looking answer line
+            // is part of the answer, never an event. Only stderr carries structured lines.
+            match source {
+                StreamSource::Stdout => {
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        Vec::new()
+                    } else {
+                        parse_non_json_stream_line(line, trimmed, source)
+                    }
+                }
+                StreamSource::Stderr => {
+                    parse_structured_or_text_line(line, source, parse_hermes_json)
+                }
+            }
         }
     }
 }
@@ -179,6 +195,7 @@ mod tests {
 
     use super::HermesHarness;
     use crate::classes::tests::assert_caps_match;
+    use crate::runner::StreamSummary;
 
     #[test]
     fn hermes_capabilities_match_behavior() {
@@ -190,10 +207,10 @@ mod tests {
     }
 
     #[test]
-    fn hermes_stream_parser_handles_start_usage_unknown_and_terminal_exclusivity() {
+    fn hermes_stderr_parser_handles_start_usage_unknown_and_errors() {
         let start = HermesHarness.parse_stream_line(
             r#"{"type":"session_start","session_id":"ses_hermes_1","model":"hermes-default"}"#,
-            StreamSource::Stdout,
+            StreamSource::Stderr,
         );
         assert!(start.contains(&HarnessStreamEvent::SessionStarted {
             session_id: "ses_hermes_1".to_owned(),
@@ -202,7 +219,7 @@ mod tests {
 
         let ok = HermesHarness.parse_stream_line(
             r#"{"type":"result","result":"verified","usage":{"input_tokens":80,"cache_write_tokens":20,"cache_read_tokens":15,"output_tokens":30}}"#,
-            StreamSource::Stdout,
+            StreamSource::Stderr,
         );
         assert!(ok.contains(&HarnessStreamEvent::Usage {
             usage: TokenUsage {
@@ -217,29 +234,21 @@ mod tests {
             cost_usd: None,
         }));
         assert!(
-            ok.iter()
-                .any(|e| matches!(e, HarnessStreamEvent::Final { text, .. } if text == "verified"))
-        );
-        assert!(
             !ok.iter()
                 .any(|e| matches!(e, HarnessStreamEvent::Error { .. }))
         );
 
         let err = HermesHarness.parse_stream_line(
             r#"{"type":"result","is_error":true,"error":"failed check"}"#,
-            StreamSource::Stdout,
+            StreamSource::Stderr,
         );
         assert!(
             err.iter()
                 .any(|e| matches!(e, HarnessStreamEvent::Error { .. }))
         );
-        assert!(
-            !err.iter()
-                .any(|e| matches!(e, HarnessStreamEvent::Final { .. }))
-        );
 
         let unknown =
-            HermesHarness.parse_stream_line(r#"{"type":"hermes_heartbeat"}"#, StreamSource::Stdout);
+            HermesHarness.parse_stream_line(r#"{"type":"hermes_heartbeat"}"#, StreamSource::Stderr);
         assert_eq!(
             unknown,
             vec![HarnessStreamEvent::UnknownEvent {
@@ -247,5 +256,27 @@ mod tests {
                 raw: Some(r#"{"type":"hermes_heartbeat"}"#.to_owned()),
             }]
         );
+    }
+
+    #[test]
+    fn hermes_json_looking_answer_lines_are_answer_text_and_do_not_fail_an_exit_zero_run() {
+        let answer = [
+            r#"{"status":"ok","error":null}"#,
+            r#"{"type":"error","message":"this is part of the answer"}"#,
+            "done",
+        ];
+        let mut summary = StreamSummary::default();
+        for line in answer {
+            let events = HermesHarness.parse_stream_line(line, StreamSource::Stdout);
+            assert_eq!(
+                events,
+                vec![HarnessStreamEvent::Text {
+                    text: line.to_owned()
+                }]
+            );
+            summary.fold_events(StreamSource::Stdout, events);
+        }
+        assert_eq!(summary.stream_error, None);
+        assert_eq!(summary.text, answer.join("\n"));
     }
 }

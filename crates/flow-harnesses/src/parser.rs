@@ -161,7 +161,7 @@ pub fn parse_generic_json_events(
                 return usage_event.into_iter().collect();
             }
             let mut events: Vec<HarnessStreamEvent> = usage_event.into_iter().collect();
-            if map.contains_key("error") {
+            if map.get("error").is_some_and(|v| !v.is_null()) {
                 events.extend(error_events(map, raw_trimmed));
             } else if source == StreamSource::Stdout {
                 events.push(HarnessStreamEvent::Result {
@@ -443,6 +443,20 @@ mod tests {
     use crate::classes::{AntigravityHarness, ClaudeCodeHarness, CodexHarness, OpenCodeHarness};
     use flow_contracts::CliHarnessBackend;
     use serde_json::json;
+
+    #[test]
+    fn a_null_error_key_is_no_error() {
+        let ok = parse_generic_stream_line(r#"{"status":"ok","error":null}"#, StreamSource::Stdout);
+        assert!(
+            !ok.iter()
+                .any(|e| matches!(e, HarnessStreamEvent::Error { .. }))
+        );
+        let err = parse_generic_stream_line(r#"{"error":"boom"}"#, StreamSource::Stdout);
+        assert!(
+            err.iter()
+                .any(|e| matches!(e, HarnessStreamEvent::Error { .. }))
+        );
+    }
 
     #[test]
     fn parses_usage_envelopes_for_claude_openai_and_generic() {
