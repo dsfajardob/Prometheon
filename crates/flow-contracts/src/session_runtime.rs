@@ -524,6 +524,8 @@ pub enum NodeContinuationMode {
     /// Start fresh from the checkpoint and apply the patch of the cut run's changes.
     ReplayFromPatch {
         patch_asset_hash: Blake3Hash,
+        /// Which checkpoint the fresh start comes from: the id of the cut run, whose finished
+        /// nodes seed the new run. The patch is taken against the cut attempt's start commit.
         base_checkpoint_ref: String,
     },
 }
