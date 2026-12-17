@@ -87,7 +87,7 @@ describe('NewSessionModal flow launch', () => {
   it('starts from the prior session of this project and flow, with named inputs and toggles from the flow', async () => {
     renderLaunch(preflightOf([], {
       delivery_policy: 'Manual', yolo_enabled: true, cards_by: 'user', input_is_spec: true, max_rounds: 3,
-      named_inputs: { in_goal: 'prior goal' }, yolo: { auto_resolve_gates: ['approve_card'] },
+      named_inputs: { in_goal: 'prior goal' },
     }));
     await waitFor(() => expect(checkbox('new-session-cards-by-user').checked).toBe(true));
     expect(checkbox('new-session-input-is-spec').checked).toBe(true);

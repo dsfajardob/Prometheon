@@ -602,8 +602,13 @@ function NewSessionModalBody(
   };
   const offNodes = flowLaunch ? agentNodes.filter(isNodeOff) : [];
 
-  // The switches shown and launched: the chosen ones, else the project's; none while YOLO is off.
-  const yoloSwitches: YoloConfig = yoloEnabled ? choices.yolo ?? chosenProject?.settings?.yolo ?? {} : {};
+  // The switches shown and launched: the chosen ones, else the project's, else the flow's
+  // default; none while YOLO is off.
+  const knownYolo = choices.yolo ?? chosenProject?.settings?.yolo ?? selectedFlow?.ui_meta?.default_yolo ?? null;
+  const yoloSwitches: YoloConfig = yoloEnabled ? knownYolo ?? {} : {};
+  // A legacy "YOLO on" whose switches are not known here yet: the daemon puts the flow's
+  // defaults in force.
+  const yoloFlowDefaults = yoloEnabled && knownYolo === null;
 
   const buildRequest = (project: Project): CreateSessionRequest => {
     const trimmedTitle = title.trim();
@@ -652,7 +657,7 @@ function NewSessionModalBody(
       title: trimmedTitle,
       brief: briefSourceMode === 'spec' && selectedSpec !== undefined ? brief.trim() || selectedSpec.title || trimmedTitle : brief.trim().length > 0 ? brief : trimmedTitle,
       // YOLO is on exactly while one of the switches shown is; they go with every launch.
-      yolo_enabled: isYoloOn(yoloSwitches),
+      yolo_enabled: yoloFlowDefaults || isYoloOn(yoloSwitches),
       ...(isYoloOn(yoloSwitches) ? { yolo: yoloSwitches } : {}),
       turns: turnInputs,
       ...(briefSourceMode === 'spec' && selectedSpec !== undefined ? { spec_id: selectedSpec.id, spec_version: selectedSpecVersion ?? selectedSpec.current_version, skip_spec_turn: skipSpecTurn } : {}),
@@ -1428,6 +1433,7 @@ function NewSessionModalBody(
                 testId="new-session-yolo"
                 openUp
                 value={yoloSwitches}
+                flowDefaults={yoloFlowDefaults}
                 onToggle={(kind, on) => {
                   const next = withYoloSwitch(yoloSwitches, kind, on);
                   userToggledYoloRef.current = true;

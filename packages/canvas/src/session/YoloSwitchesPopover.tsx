@@ -22,11 +22,13 @@ export interface YoloSwitchesPopoverProps {
   readonly testId: string;
   /** Opens above the trigger (at the foot of a dialog) and from its left edge. */
   readonly openUp?: boolean | undefined;
+  /** YOLO is on with the flow's default switches, not known here yet. */
+  readonly flowDefaults?: boolean | undefined;
 }
 
 export function YoloSwitchesPopover(props: YoloSwitchesPopoverProps): ReactElement {
-  const { value, onToggle, error, testId, openUp = false } = props;
-  const enabled = isYoloOn(value);
+  const { value, onToggle, error, testId, openUp = false, flowDefaults = false } = props;
+  const enabled = flowDefaults || isYoloOn(value);
   const gates = value.auto_resolve_gates ?? [];
   return (
     <Popover>
@@ -37,7 +39,7 @@ export function YoloSwitchesPopover(props: YoloSwitchesPopoverProps): ReactEleme
         className={enabled ? 'bg-status-warning/14 text-status-warning hover:bg-status-warning/20 hover:text-status-warning' : undefined}
       >
         <Zap className="size-3.5" />
-        {enabled ? 'YOLO on' : 'YOLO off'}
+        {flowDefaults ? 'YOLO on · flow defaults' : enabled ? 'YOLO on' : 'YOLO off'}
       </PopoverTrigger>
       <PopoverContent align={openUp ? 'start' : 'end'} testId={`${testId}-popover`} className={openUp ? 'top-auto! bottom-full! mt-0! mb-1.5 w-[20rem] p-3' : 'w-[20rem] p-3'}>
         <div className="flex flex-col gap-2.5">

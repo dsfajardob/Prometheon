@@ -129,9 +129,38 @@ describe('session YOLO controls', () => {
     fireEvent.click(screen.getByTestId('session-yolo-toggle-switch-approve_output'));
     const alert = await screen.findByTestId('session-yolo-toggle-error');
     expect(alert.getAttribute('role')).toBe('alert');
-    expect(alert.textContent).toContain('will apply shortly');
+    expect(alert.textContent).toContain('YOLO did not change. Try again.');
     await waitFor(() => { expect(calls).toContain('GET http://daemon.test/api/sessions/ses_busy'); });
     expect(screen.getByTestId<HTMLInputElement>('session-yolo-toggle-switch-approve_output').checked).toBe(false);
+  });
+
+  it('sends a switch clicked while the busy session is read again, keeping the failure shown until then', async () => {
+    const session = makeSession({ id: 'ses_reload', status: 'Running' });
+    const bodies: YoloConfig[] = [];
+    const reads: (() => void)[] = [];
+    vi.stubGlobal('fetch', vi.fn((_url: string, init?: RequestInit): Promise<Response> => {
+      if (init?.method !== 'PATCH') {
+        return new Promise((resolve) => { reads.push(() => { resolve(new Response(JSON.stringify(session), { status: 200 })); }); });
+      }
+      const yolo = patchedYolo(init);
+      bodies.push(yolo);
+      if (bodies.length === 1) return Promise.resolve(new Response(JSON.stringify({ error: 'conflict', detail: 'busy' }), { status: 409 }));
+      return Promise.resolve(answered(session, yolo));
+    }));
+    useSessionStore.getState().setClient(createSpec003ApiClient('http://daemon.test'));
+    renderWorkspace(session);
+    fireEvent.click(screen.getByTestId('session-yolo-toggle'));
+    fireEvent.click(screen.getByTestId('session-yolo-toggle-switch-approve_output'));
+    await waitFor(() => { expect(reads).toHaveLength(1); });
+    // Clicked while the session is read again: the failure stays until this change is sent.
+    fireEvent.click(screen.getByTestId('session-yolo-toggle-switch-approve_card'));
+    expect(screen.getByTestId('session-yolo-toggle-error').textContent).toContain('Try again');
+    expect(bodies).toHaveLength(1);
+    reads[0]?.();
+    await waitFor(() => { expect(bodies).toHaveLength(2); });
+    expect(bodies[1]?.auto_resolve_gates).toEqual(['approve_card']);
+    await waitFor(() => { expect(screen.queryByTestId('session-yolo-toggle-error')).toBeNull(); });
+    expect(useSessionStore.getState().sessions[0]?.yolo?.auto_resolve_gates).toEqual(['approve_card']);
   });
 
   it('lists the cards YOLO approved under Review later and opens their detail', () => {

@@ -504,9 +504,8 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       on: boolean,
       client?: Spec003ApiClient,
     ): Promise<void> {
-      const { [sessionId]: _gone, ...errors } = get().yoloErrors;
+      // The last failure stays shown until a change is sent.
       set((state) => ({
-        yoloErrors: errors,
         yoloFlips: { ...state.yoloFlips, [sessionId]: [...(state.yoloFlips[sessionId] ?? []), { kind, on }] },
       }));
       // The send already running picks this flip up when its answer arrives.
@@ -527,14 +526,19 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
             const updated = activeClient?.updateSessionYolo !== undefined
               ? await activeClient.updateSessionYolo(sessionId, { yolo })
               : { ...target, yolo_enabled: isYoloOn(yolo), yolo: isYoloOn(yolo) ? yolo : null, updated_at_utc_ms: Date.now() };
-            set((state) => ({
-              sessions: upsertSessionInList(state.sessions, updated),
-              yoloFlips: { ...state.yoloFlips, [sessionId]: (state.yoloFlips[sessionId] ?? []).slice(pending.length) },
-            }));
+            set((state) => {
+              const { [sessionId]: _sent, ...yoloErrors } = state.yoloErrors;
+              return {
+                sessions: upsertSessionInList(state.sessions, updated),
+                yoloFlips: { ...state.yoloFlips, [sessionId]: (state.yoloFlips[sessionId] ?? []).slice(pending.length) },
+                yoloErrors,
+              };
+            });
           } catch (err: unknown) {
             const busy = err instanceof Spec002ApiError && err.status === 409;
+            // Nothing was applied: the daemon answers only once the switches are in force.
             const reason = busy
-              ? 'The session was busy, so this change will apply shortly.'
+              ? 'The session was busy, so YOLO did not change. Try again.'
               : `YOLO did not change: ${extractErrorMessage(err)}`;
             set((state) => ({
               yoloFlips: { ...state.yoloFlips, [sessionId]: [] },
@@ -544,7 +548,8 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
               const fresh = await activeClient.getSession(sessionId).catch(() => null);
               if (fresh !== null) set((state) => ({ sessions: upsertSessionInList(state.sessions, fresh) }));
             }
-            break;
+            // The queue goes on: a switch clicked meanwhile is sent now, on top of the session
+            // as it is.
           }
         }
       } finally {
