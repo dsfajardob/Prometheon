@@ -9,15 +9,16 @@ use std::{
 };
 
 use flow_contracts::{
-    Actor, CardExecutionState as Cp, EventFilter, EventPayload, EventStore, FindingSeverity,
-    FlowEngineBackend, FlowGraph, FlowTurnDef, FlowValue, NewEvent, NodeId, NodeKind,
-    OutputCheckContext, OutputContract, OutputEvidence, OutputFinding, OutputKind,
-    OutputValidationRecord, RunDetailsResponse, RunId, RunStatus, Session, SessionCard,
-    SessionCheckpoint, SessionEvent, SessionId, SessionNodeOverride, SessionStatus, SessionTurn,
-    TurnId, TurnOutputRecord, TurnStatus, generate_prefixed_ulid, now_utc_ms,
+    Actor, ArtifactFilter, AssetKind, CardExecutionState as Cp, EventFilter, EventPayload,
+    EventStore, FindingSeverity, FlowEngineBackend, FlowGraph, FlowTurnDef, FlowValue, NewEvent,
+    NodeId, NodeKind, OutputCheckContext, OutputContract, OutputEvidence, OutputFinding,
+    OutputKind, OutputValidationRecord, RunDetailsResponse, RunId, RunStatus, Session,
+    SessionAssetRecord, SessionCard, SessionCheckpoint, SessionEvent, SessionId,
+    SessionNodeOverride, SessionStatus, SessionTurn, TokenUsage, TurnId, TurnOutputRecord,
+    TurnStatus, generate_prefixed_ulid, now_utc_ms,
 };
 use flow_engine::{
-    TurnRoundFlowEngine, output_check_for,
+    TurnRoundFlowEngine, bypass_disabled_nodes, output_check_for,
     session_engine::{
         decide::{EngineCommand, HoldReason, decide},
         slice_compiler::{EntryInputs, compile_turn_slice},
@@ -27,6 +28,7 @@ use flow_engine::{
 use tokio::{sync::oneshot, task::JoinSet};
 
 use crate::{
+    agent_executor::SessionRunContext,
     error::DaemonError,
     run_manager::{RunLaunch, RunManager},
     sessions_db::{apply_turn_status_transition, compute_session_status, make_turn_activity_item},
@@ -135,7 +137,15 @@ impl Driver {
         let Some(snap) = session.launch_snapshot else {
             return Ok(None);
         };
-        let mut graph = TurnRoundFlowEngine.compile_config_to_graph(&snap.flow)?;
+        let overrides = snap.node_overrides.unwrap_or_default();
+        // Nodes the flow or the session's overrides disable never run: their downstream is
+        // handed what they would have been handed.
+        let off = overrides
+            .iter()
+            .filter(|o| o.changes.enabled == Some(false));
+        let off: BTreeSet<NodeId> = off.map(|o| o.node_id.clone()).collect();
+        let compiled = TurnRoundFlowEngine.compile_config_to_graph(&snap.flow)?;
+        let mut graph = bypass_disabled_nodes(&compiled, &off);
         // Launch values of text inputs, keyed by the Input node's id.
         let named = snap.named_inputs.unwrap_or_default();
         for node in &mut graph.nodes {
@@ -150,17 +160,22 @@ impl Driver {
         steps.sort_by_key(|s| s.order_index);
         let mut turns = session.turns.clone();
         turns.sort_by_key(|t| t.order_index);
-        let planned = turns
+        let (planned, skipped): (Vec<_>, Vec<_>) = turns
             .iter()
             .zip(steps)
-            .filter(|(t, _)| t.status != TurnStatus::Skipped);
-        let planned = planned.map(|(t, step)| PlannedTurn {
+            .partition(|(t, _)| t.status != TurnStatus::Skipped);
+        let planned = planned.into_iter().map(|(t, step)| PlannedTurn {
             turn_id: t.id.clone(),
             step,
         });
         let flow_rounds = snap.flow.settings.as_ref().and_then(|s| s.max_rounds);
         let max_rounds = snap.max_rounds.or(flow_rounds).unwrap_or(NonZeroU32::MIN);
         let mut state = SessionState::new(planned.collect(), max_rounds);
+        // A skipped step's output counts as delivered (absent but satisfied): it never blocks a
+        // later step that requires it.
+        state
+            .outputs
+            .extend(skipped.into_iter().filter_map(|(_, s)| s.output_name));
         let filter = EventFilter {
             session_id: Some(sid.clone()),
             run_id: None,
@@ -216,7 +231,7 @@ impl Driver {
             runs: Arc::clone(runs),
             sid: sid.clone(),
             graph,
-            overrides: snap.node_overrides.unwrap_or_default(),
+            overrides,
             state,
             entry,
             running: JoinSet::new(),
@@ -253,7 +268,7 @@ impl Driver {
                     apply_turn_status_transition(t, TurnStatus::Running, now)
                 })
                 .await?;
-                self.start_run(key).await?;
+                self.start_run(key, None).await?;
             }
             // The driver checks an output as soon as its run ends (`finish_run`).
             EngineCommand::CheckOutput { .. } => return Ok(false),
@@ -266,7 +281,7 @@ impl Driver {
                     t.activity.push(make_turn_activity_item(text, now))
                 })
                 .await?;
-                self.start_run(key).await?;
+                self.start_run(key, Some(message)).await?;
             }
             EngineCommand::CompleteTurn { turn_id } => {
                 self.apply(EngineEvent::TurnCompleted {
@@ -333,10 +348,23 @@ impl Driver {
         Ok(true)
     }
 
-    /// Compiles the unit's step slice and starts it as a run; a slice that does not compile or
-    /// start ends the attempt at once with the reason.
-    async fn start_run(&mut self, key: UnitKey) -> Result<(), DaemonError> {
+    /// Compiles the unit's step slice and starts it as a run with the session's brief, the
+    /// unit's card and any repair asked for; a slice that does not compile or start ends the
+    /// attempt at once with the reason.
+    async fn start_run(&mut self, key: UnitKey, repair: Option<String>) -> Result<(), DaemonError> {
         let step = self.step(&key.turn_id)?;
+        let session = self.store.db().get_session(&self.sid, None).await?;
+        let (brief, cards) = session.map(|s| (s.brief, s.cards)).unwrap_or_default();
+        let card = cards
+            .into_iter()
+            .find(|c| Some(&c.id) == key.card_id.as_ref());
+        let context = SessionRunContext {
+            session_id: self.sid.clone(),
+            turn_id: key.turn_id.clone(),
+            brief,
+            card,
+            repair,
+        };
         let started = match compile_turn_slice(&self.graph, &step, &self.overrides, &self.entry) {
             Ok(mut slice) => {
                 // The slice is checked as a flow of its own: only its step, earlier ones done.
@@ -348,6 +376,7 @@ impl Driver {
                 let launch = RunLaunch::Graph {
                     flow: slice.graph,
                     workspace_root: root,
+                    session: Some(context),
                 };
                 self.runs
                     .start_run(launch)
@@ -401,6 +430,7 @@ impl Driver {
             };
             self.event(event, Some(run_id)).await?;
             keep_outputs(&mut self.entry, details);
+            self.record_usage_and_assets(&key, details).await?;
         }
         let ok = result
             .as_ref()
@@ -498,6 +528,93 @@ impl Driver {
                 asset_hash: None,
                 created_at_utc_ms: now,
             });
+        })
+        .await
+    }
+
+    /// Adds what the run's nodes of this step spent to the turn and to each of its agents, and
+    /// the files they produced (asset outputs and the turn's artifacts) to the session's assets.
+    async fn record_usage_and_assets(
+        &self,
+        key: &UnitKey,
+        details: &RunDetailsResponse,
+    ) -> Result<(), DaemonError> {
+        let step = self.step(&key.turn_id)?;
+        let agent_of = |id: &NodeId| {
+            let node = self.graph.nodes.iter().find(|n| &n.id == id);
+            node.filter(|n| n.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref()) == Some(&step.id))
+                .map(|n| match &n.kind {
+                    NodeKind::Agent { agent_id, .. } => agent_id.clone(),
+                    NodeKind::Start {}
+                    | NodeKind::End {}
+                    | NodeKind::Input { .. }
+                    | NodeKind::Code { .. }
+                    | NodeKind::Harness { .. }
+                    | NodeKind::LoopController { .. }
+                    | NodeKind::Router { .. } => None,
+                })
+        };
+        let spent: Vec<_> = (details.nodes.iter())
+            .filter_map(|n| Some((agent_of(&n.node_id)?, n.token_usage)))
+            .collect();
+        let now = now_utc_ms();
+        let mut assets: Vec<SessionAssetRecord> = (details.nodes.iter())
+            .filter(|n| agent_of(&n.node_id).is_some())
+            .flat_map(|n| n.outputs.values())
+            .filter_map(|v| match v {
+                FlowValue::Asset(h) => Some(SessionAssetRecord {
+                    id: h.hash.to_string(),
+                    filename: h.filename.clone(),
+                    kind: h.kind,
+                    mime: h.mime.clone(),
+                    size_bytes: h.size_bytes,
+                    turn_id: Some(key.turn_id.clone()),
+                    producer_agent: h.producer_node.to_string(),
+                    blake3_hash: Some(h.hash.clone()),
+                    preview_url_or_path: None,
+                    created_at_utc_ms: now,
+                }),
+                FlowValue::Text(_)
+                | FlowValue::Json(_)
+                | FlowValue::Workspace(_)
+                | FlowValue::Skip => None,
+            })
+            .collect();
+        let filter = ArtifactFilter {
+            session_id: Some(self.sid.clone()),
+            turn_id: Some(key.turn_id.clone()),
+            ..ArtifactFilter::default()
+        };
+        let artifacts = self.store.db().list_artifacts(&filter).await?;
+        assets.extend(artifacts.into_iter().map(|a| SessionAssetRecord {
+            id: a.id,
+            filename: a.name,
+            kind: asset_kind(&a.mime),
+            mime: a.mime,
+            size_bytes: a.size_bytes,
+            turn_id: Some(a.turn_id),
+            producer_agent: a.producer,
+            blake3_hash: Some(a.blake3_hash).filter(|h| !h.as_str().is_empty()),
+            preview_url_or_path: Some(a.relative_path),
+            created_at_utc_ms: a.created_at_utc_ms,
+        }));
+        let turn_id = &key.turn_id;
+        self.edit(|s| {
+            for asset in assets {
+                if !s.assets.iter().any(|a| a.id == asset.id) {
+                    s.assets.push(asset);
+                }
+            }
+            let Some(turn) = s.turns.iter_mut().find(|t| &t.id == turn_id) else {
+                return;
+            };
+            for (agent_id, used) in spent {
+                add_tokens(&mut turn.tokens, used);
+                let agent = turn.agents.iter_mut().find(|a| a.agent_id == agent_id);
+                if let Some(agent) = agent.filter(|_| agent_id.is_some()) {
+                    add_tokens(&mut agent.tokens, used);
+                }
+            }
         })
         .await
     }
@@ -639,6 +756,20 @@ fn engine_card(card: &SessionCard) -> EngineCard {
         depends_on_codes,
         column: card.column,
         selected: true,
+    }
+}
+
+fn add_tokens(total: &mut TokenUsage, used: TokenUsage) {
+    total.input_tokens = total.input_tokens.saturating_add(used.input_tokens);
+    total.output_tokens = total.output_tokens.saturating_add(used.output_tokens);
+}
+
+fn asset_kind(mime: &str) -> AssetKind {
+    match mime.split('/').next() {
+        Some("text") => AssetKind::Text,
+        Some("image") => AssetKind::Image,
+        Some("video") => AssetKind::Video,
+        _ => AssetKind::Binary,
     }
 }
 

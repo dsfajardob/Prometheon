@@ -9,7 +9,11 @@
 //! that breaks its contract fails the turn, a retry opens the next attempt, and cards wait for
 //! the cards they depend on.
 
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use async_trait::async_trait;
 use axum::{
@@ -32,12 +36,15 @@ use tower::ServiceExt;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-struct FakeHermes;
+/// Detects Hermes at the given fake CLI (the shared fixture when `None`).
+struct FakeHermes(Option<PathBuf>);
 
 #[async_trait]
 impl CliProviderDetector for FakeHermes {
     async fn detect(&self) -> Vec<HarnessDetection> {
-        let bin = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/fake-harness");
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/fake-harness");
+        let bin = self.0.clone().unwrap_or(fixture);
         vec![HarnessDetection {
             harness_id: HarnessId::new("Hermes"),
             installed: true,
@@ -101,12 +108,21 @@ fn flow(id: &str, steps: &[(&str, &str, Value)]) -> TestResult<Value> {
 }
 
 async fn boot(data: &Path, ws: &Path, flows: Vec<Value>) -> TestResult<(RunningDaemon, Value)> {
+    boot_with(data, ws, flows, None).await
+}
+
+async fn boot_with(
+    data: &Path,
+    ws: &Path,
+    flows: Vec<Value>,
+    cli: Option<PathBuf>,
+) -> TestResult<(RunningDaemon, Value)> {
     let config = DaemonConfig {
         data_dir: data.to_path_buf(),
         port: 0,
         ..DaemonConfig::default()
     };
-    let d = start_daemon_with_detector(config, Arc::new(FakeHermes)).await?;
+    let d = start_daemon_with_detector(config, Arc::new(FakeHermes(cli))).await?;
     for (id, prompt) in [("agt_ok", "Go"), ("agt_slow", "#fake sleep_ms=1500\nGo")] {
         let agent: AgentProfile = serde_json::from_value(json!({
             "id": id, "project_id": null, "name": id, "role": "worker", "avatar_cas_hash": null,
@@ -133,7 +149,20 @@ async fn boot(data: &Path, ws: &Path, flows: Vec<Value>) -> TestResult<(RunningD
 }
 
 async fn launch(d: &RunningDaemon, project: &Value, flow_id: &str) -> TestResult<Session> {
-    let req = json!({"project_id": project, "flow_id": flow_id, "title": flow_id, "brief": "Goal", "yolo_enabled": false, "turns": []});
+    launch_with(d, project, flow_id, json!({})).await
+}
+
+/// Launches `flow_id` with the request fields of `extra` laid over the plain request.
+async fn launch_with(
+    d: &RunningDaemon,
+    project: &Value,
+    flow_id: &str,
+    extra: Value,
+) -> TestResult<Session> {
+    let mut req = json!({"project_id": project, "flow_id": flow_id, "title": flow_id, "brief": "Goal", "yolo_enabled": false, "turns": []});
+    for (k, v) in extra.as_object().into_iter().flatten() {
+        req[k] = v.clone();
+    }
     let (st, body) = send(d, Method::POST, "/api/sessions", req).await?;
     assert_eq!(st, StatusCode::CREATED, "{body}");
     Ok(serde_json::from_value(body)?)
@@ -347,6 +376,127 @@ async fn a_card_waits_for_the_card_it_depends_on() -> TestResult {
         moved.is_some() && moved < last_run,
         "C-2 starts only after C-1 is done"
     );
+    d.shutdown().await;
+    Ok(())
+}
+
+/// The text every node of the session's step runs printed, one entry per run.
+async fn run_texts(
+    d: &RunningDaemon,
+    ws: &Path,
+    s: &Session,
+) -> TestResult<Vec<(Vec<String>, String)>> {
+    let (events, _) = log_and_checkpoints(d, ws, s).await?;
+    let mut out = Vec::new();
+    for e in events {
+        let SessionEvent::StepRunStarted { run_id, .. } = e else {
+            continue;
+        };
+        let (st, body) = send(d, Method::GET, &format!("/api/runs/{run_id}"), Value::Null).await?;
+        assert_eq!(st, StatusCode::OK, "{body}");
+        let nodes = body["nodes"].as_array().cloned().unwrap_or_default();
+        let ran: Vec<String> = (nodes.iter())
+            .filter(|n| n["status"] != "Pending" && n["status"] != "Skipped")
+            .filter_map(|n| n["node_id"].as_str().map(str::to_owned))
+            .collect();
+        out.push((ran, body["nodes"].to_string()));
+    }
+    Ok(out)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn brief_card_repair_and_project_instruction_reach_the_prompt() -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+    let (data, ws, bin) = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    // A CLI that prints every argument it gets: its system prompt and its prompt.
+    let cli = bin.path().join("hermes-echo");
+    std::fs::write(
+        &cli,
+        "#!/bin/sh\nsleep 1\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done\n",
+    )?;
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
+    let flows = vec![flow(
+        "flw_ctx",
+        &[
+            ("plan", "agt_ok", json!({})),
+            (
+                "build",
+                "agt_ok",
+                json!({"step_mode": "per_card_loop", "output_kind": "Data"}),
+            ),
+        ],
+    )?];
+    let (d, project) = boot_with(data.path(), ws.path(), flows, Some(cli)).await?;
+    let patch = json!({"name": null, "description": null, "asset_output_subdir": null, "linked_folders": null,
+        "core_instruction": "## Rules\nPROJECT_RULE_7"});
+    let uri = format!("/api/projects/{}", project.as_str().unwrap_or_default());
+    let (st, body) = send(&d, Method::PATCH, &uri, patch).await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let s = launch_with(&d, &project, "flw_ctx", json!({"brief": "SESSION_BRIEF_7"})).await?;
+    let card = json!({"code": "C-1", "title": "CARD_TITLE_7", "brief": "CARD_BRIEF_7", "column": "Backlog", "group_name": null, "tags": [], "depends_on_codes": [], "assigned_agent_name": null});
+    let (st, body) = send(
+        &d,
+        Method::POST,
+        &format!("/api/sessions/{}/cards", s.id),
+        card,
+    )
+    .await?;
+    assert!(st.is_success(), "{body}");
+    wait_turns(&d, &s, &[TurnStatus::Done, TurnStatus::Failed]).await?;
+    let runs = run_texts(&d, ws.path(), &s).await?;
+    assert_eq!(runs.len(), 3, "plan, build and its repair");
+    for (_, text) in &runs {
+        assert!(text.contains("SESSION_BRIEF_7"), "brief missing: {text}");
+        assert!(
+            text.contains("PROJECT_RULE_7"),
+            "instruction missing: {text}"
+        );
+    }
+    let card_runs = &runs[1..];
+    assert!(
+        card_runs
+            .iter()
+            .all(|(_, t)| t.contains("CARD_TITLE_7") && t.contains("CARD_BRIEF_7"))
+    );
+    assert!(!runs[1].1.contains("Fix your last output"));
+    assert!(
+        runs[2].1.contains("Fix your last output"),
+        "repair missing: {}",
+        runs[2].1
+    );
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_disabled_node_does_not_run_and_hands_its_input_on() -> TestResult {
+    let (data, ws) = (TempDir::new()?, TempDir::new()?);
+    let config: FlowConfigFile = serde_json::from_value(json!({
+        "schema_version": 1, "flow_id": "flw_off", "name": "flw_off", "description": "", "is_template": false,
+        "engine_class": "TurnRoundFlowEngine",
+        "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
+        "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
+        "turns": [{"id": "s1", "order_index": 1, "title": "s1", "description": "", "output_kind": "Any"}],
+        "inputs": [], "loops": [],
+        "agents": [
+            {"node_id": "n_a", "label": "n_a", "agent_id": "agt_ok", "turn_id": "s1", "position": {"x": 1, "y": 0}},
+            {"node_id": "n_b", "label": "n_b", "agent_id": "agt_ok", "turn_id": "s1", "position": {"x": 2, "y": 0}},
+        ],
+        "connections": [
+            {"id": "e_a", "from_node": "start", "from_port": "out", "to_node": "n_a", "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"},
+            {"id": "e_b", "from_node": "n_a", "from_port": "text", "to_node": "n_b", "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"},
+        ],
+    }))?;
+    let graph = serde_json::to_value(TurnRoundFlowEngine.compile_config_to_graph(&config)?)?;
+    let (d, project) = boot(data.path(), ws.path(), vec![graph]).await?;
+    let off = json!({"node_overrides": [{"node_id": "n_a", "changes": {"enabled": false}}]});
+    let s = launch_with(&d, &project, "flw_off", off).await?;
+    wait_turns(&d, &s, &[TurnStatus::Done]).await?;
+    let runs = run_texts(&d, ws.path(), &s).await?;
+    let ran: Vec<&String> = runs.iter().flat_map(|(ran, _)| ran).collect();
+    assert!(ran.iter().any(|n| n.as_str() == "n_b"), "{ran:?}");
+    assert!(!ran.iter().any(|n| n.as_str() == "n_a"), "{ran:?}");
     d.shutdown().await;
     Ok(())
 }
