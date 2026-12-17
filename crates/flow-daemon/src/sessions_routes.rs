@@ -1755,6 +1755,7 @@ async fn retry_session_turn(
             output_validation: Vec::new(),
             error: None,
             verdict_approved: None,
+            ended_by: None,
             updated_at_utc_ms: now,
             ..cp
         })
@@ -1982,9 +1983,8 @@ async fn control_session(state: &AppState, sid: SessionId, control: SessionContr
     for run_id in &live {
         match control {
             SessionControl::Pause => state.run_manager.drain_run(run_id).await,
-            SessionControl::StopNow | SessionControl::Cancel => {
-                state.run_manager.signal_cancel(run_id).await;
-            }
+            SessionControl::StopNow => state.run_manager.stop_run_now(run_id).await,
+            SessionControl::Cancel => state.run_manager.signal_cancel(run_id).await,
             SessionControl::Resume | SessionControl::Finish => {}
         }
     }

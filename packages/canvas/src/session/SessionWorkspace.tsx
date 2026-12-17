@@ -739,7 +739,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
           {sessionEnded ? null : (
             <SessionControlsMenu
               busy={controlBusy}
-              onFinish={() => { runControl('finish'); }}
+              onFinish={() => { setConfirmControl('finish'); }}
               onCancel={() => { setConfirmControl('cancel'); }}
             />
           )}

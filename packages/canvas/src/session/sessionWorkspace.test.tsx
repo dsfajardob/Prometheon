@@ -1171,7 +1171,6 @@ describe('Session-wide pause banner and header controls', () => {
     [{ reason: 'user' } as const, 'because you paused it.'],
     [{ reason: 'limit', kind: 'token_budget' } as const, 'because it used up its token budget.'],
     [{ reason: 'failure', message: 'disk full' } as const, 'because something failed: disk full.'],
-    [null, 'because the app restarted.'],
   ])('shows Paused since its local time because of %o, keeps the turn line, and Resume posts /resume', async (pause_reason, because) => {
     const paused = makeSession({ id: 'ses_pause', status: 'Paused', pause_reason, paused_at_utc_ms: pausedAt, turns });
     const fetchSpy = stubDaemon({ resume: { ...paused, status: 'Running', pause_reason: null, paused_at_utc_ms: null } });
@@ -1202,9 +1201,18 @@ describe('Session-wide pause banner and header controls', () => {
     expect(screen.getByTestId('session-controls-trigger').getAttribute('aria-label')).toBe('Session options');
     expect(screen.getByTestId('session-control-finish').textContent).toContain('Steps not done yet are skipped.');
     fireEvent.click(screen.getByTestId('session-control-finish'));
+    expect(screen.getByTestId('session-control-confirm').textContent).toContain('Steps not done yet are skipped and the session ends.');
+    expect(document.activeElement).toBe(screen.getByTestId('session-control-confirm-keep'));
+    fireEvent.click(screen.getByTestId('session-control-confirm-go'));
     await waitFor(() => expect(screen.queryByTestId('session-control-error')).toBeNull());
     expect(sentControls(fetchSpy)).toEqual(['POST http://127.0.0.1:4310/api/sessions/ses_pause/pause', 'POST http://127.0.0.1:4310/api/sessions/ses_pause/finish']);
     expect(screen.queryByTestId('session-pause-resume-toggle')).toBeNull();
+  });
+
+  it('shows no banner for a Paused session that nothing paused (between turns)', () => {
+    useSessionStore.getState().setSessions([makeSession({ id: 'ses_pause', status: 'Paused', pause_reason: null, turns })]);
+    render(<Harness initialSessionId="ses_pause" />);
+    expect(screen.queryByTestId('session-pause-banner')).toBeNull();
   });
 
   it.each(['Completed', 'Failed', 'Stopped', 'StoppedAtLimit', 'Cancelled'] as const)('offers no Pause, Finish or Cancel on a %s session', (status) => {

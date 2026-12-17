@@ -465,6 +465,15 @@ export type AssetHandle = {
 
 export type AssetKind = "Text" | "Code" | "Image" | "Video" | "Model3d" | "Log" | "Binary";
 
+/**  How an attempt that did not finish its work ended, when the unit runs again on its own. */
+export type AttemptEnd = 
+/**  A pause let its running nodes finish and started no new one. */
+"drained" | 
+/**  Stop now cut it. */
+"stop_now" | 
+/**  The daemon stopped while it ran. */
+"shutdown";
+
 export type AttentionItem = {
 	id: string,
 	kind: AttentionKind,
@@ -3325,6 +3334,8 @@ export type SessionCheckpoint = {
 	error?: string | null,
 	/**  What the verdict of a reviewing step's passing attempt said: `true` approves. */
 	verdict_approved?: boolean | null,
+	/**  Why an attempt that runs again ended: its next attempt takes over its review gates. */
+	ended_by?: AttemptEnd | null,
 	/**  The session round the attempt ran in. */
 	round?: number | null,
 	updated_at_utc_ms: number,

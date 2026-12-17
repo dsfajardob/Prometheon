@@ -877,3 +877,82 @@ async fn a_pause_keeps_an_open_review_gate_and_a_decision_made_while_paused_coun
     d.shutdown().await;
     Ok(())
 }
+
+/// Stop now on a run held only at a review gate (no started node), then a resume: through
+/// the routes, or with the run marked cut while the session goes on (the resume came before
+/// the driver recorded the cut). The next attempt takes the same gate over: nobody is asked
+/// again and the turn never fails.
+async fn stop_now_then_resume_at_a_review_gate(through_routes: bool) -> TestResult {
+    let dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let review = || json!({"node": {"gate_role": "HumanReview"}});
+    let steps = [
+        ("build", "agt_ok", json!({})),
+        ("review", "agt_ok", review()),
+    ];
+    let (d, s) = launch(&dirs, &steps, 1).await?;
+    let ws = dirs.1.path();
+    let first = wait_gate(&d, &s.id, None).await?;
+    if through_routes {
+        let (stop, resume) = (
+            format!("/api/sessions/{}/stop-now", s.id),
+            format!("/api/sessions/{}/resume", s.id),
+        );
+        assert_eq!(
+            send(&d, Method::POST, &stop, json!({})).await?.0,
+            StatusCode::ACCEPTED
+        );
+        assert_eq!(
+            send(&d, Method::POST, &resume, json!({})).await?.0,
+            StatusCode::ACCEPTED
+        );
+    } else {
+        let turn = &s.turns.get(1).ok_or("no turn")?.id;
+        let cps = checkpoints(&d, ws, &s.id).await?;
+        let run_id = (cps.iter().find(|c| &c.turn_id == turn))
+            .and_then(|c| c.run_id.clone())
+            .ok_or("no run")?;
+        d.state().run_manager.stop_run_now(&run_id).await;
+        // The wake a resume gives the driver.
+        let store = d.state().workspaces.open(ws).await?;
+        let runs = Arc::clone(&d.state().run_manager);
+        (d.state().session_drivers)
+            .ensure(store, runs, s.id.clone())
+            .await;
+    }
+    let fail = CardExecutionState::Failed;
+    let mut next = Vec::new();
+    for _ in 0..300 {
+        next = turn_attempts(&d, ws, &s, 1).await?;
+        if next == [(1, fail), (2, CardExecutionState::Running)] {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(next, [(1, fail), (2, CardExecutionState::Running)]);
+    let open = open_gates(&d, ws, &s.id, 1).await?;
+    assert_eq!(json!(open[0].gate_id), first["gate_id"]);
+    assert_eq!(
+        post_gate(&d, &s.id, &first, "decide", approve()).await?,
+        StatusCode::ACCEPTED
+    );
+    wait_status(&d, &s.id, SessionStatus::Completed).await?;
+    let done = CardExecutionState::Succeeded;
+    assert_eq!(turn_attempts(&d, ws, &s, 1).await?, [(1, fail), (2, done)]);
+    let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(ws).await? else {
+        return Err("workspace not open".into());
+    };
+    let gates = store.db().list_gates(Some(&s.id)).await?;
+    assert_eq!(gates.len(), 1, "asked once");
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn stop_now_then_resume_at_a_review_gate_takes_the_gate_over() -> TestResult {
+    stop_now_then_resume_at_a_review_gate(true).await
+}
+
+#[tokio::test]
+async fn a_stop_now_cut_recorded_after_the_resume_takes_the_gate_over() -> TestResult {
+    stop_now_then_resume_at_a_review_gate(false).await
+}

@@ -9,13 +9,14 @@ use std::{
 };
 
 use flow_contracts::{
-    Actor, ArtifactFilter, AssetKind, CardExecutionState as Cp, CardId, EventFilter, EventPayload,
-    EventStore, FindingSeverity, FlowEngineBackend, FlowGateRole, FlowGraph, FlowTurnDef,
-    FlowValue, GateKind, NewEvent, NodeId, NodeKind, OutputCheckContext, OutputContract,
-    OutputEvidence, OutputFinding, OutputKind, OutputValidationRecord, RunDetailsResponse, RunId,
-    RunStatus, Session, SessionAssetRecord, SessionCard, SessionCheckpoint, SessionEvent,
-    SessionId, SessionNodeOverride, SessionStatus, SessionTurn, StepGateDef, TokenUsage, TurnId,
-    TurnOutputRecord, TurnStatus, generate_prefixed_ulid, now_utc_ms,
+    Actor, ArtifactFilter, AssetKind, AttemptEnd, CardExecutionState as Cp, CardId, EventFilter,
+    EventPayload, EventStore, FindingSeverity, FlowEngineBackend, FlowGateRole, FlowGraph,
+    FlowTurnDef, FlowValue, GateKind, NewEvent, NodeId, NodeKind, OutputCheckContext,
+    OutputContract, OutputEvidence, OutputFinding, OutputKind, OutputValidationRecord,
+    RunDetailsResponse, RunId, RunStatus, Session, SessionAssetRecord, SessionCard,
+    SessionCheckpoint, SessionEvent, SessionId, SessionNodeOverride, SessionStatus, SessionTurn,
+    StepGateDef, TokenUsage, TurnId, TurnOutputRecord, TurnStatus, generate_prefixed_ulid,
+    now_utc_ms,
     session_runtime::{GateDecision, GateId, OpenGate},
 };
 use flow_engine::{
@@ -258,7 +259,8 @@ impl Driver {
                     .is_some_and(|u| !matches!(u.phase, UnitPhase::Succeeded | UnitPhase::Failed));
                 if open && self.sync().await? == Some(Halt::Paused) {
                     let text = "Paused before its output was checked";
-                    self.requeue(&key, text, true, TurnStatus::Pending).await?;
+                    let end = Some(AttemptEnd::Drained);
+                    self.requeue(&key, text, end, TurnStatus::Pending).await?;
                 }
                 // Sent back at a review node: the feeding steps and this unit run again (their
                 // next attempts wait while the session is paused).
@@ -269,11 +271,12 @@ impl Driver {
         }
     }
 
-    /// A run that came back cancelled while the session is paused or has ended, or with cut
-    /// records of its own (stop now, then a resume before it was recorded), was cut, not
-    /// failed: its cut nodes are logged and, unless the session ended, the unit runs again as
-    /// its next attempt (once the session resumes). `None` when the run was not cut; else
-    /// whether it runs again.
+    /// A run that came back cancelled while the session has ended or is finishing, or that
+    /// stop now cut or a pause drained, was cut, not failed: its cut nodes are logged and, when
+    /// stop now or a pause ended it, the unit runs again as its next attempt (once the session
+    /// resumes) and takes over the review gates the run waited at. A run cancelled any other
+    /// way (through the API, by a time or token limit) fails with its reason; the person may
+    /// retry it. `None` when the run was not cut; else whether it runs again.
     async fn cut(
         &mut self,
         key: &UnitKey,
@@ -285,14 +288,14 @@ impl Driver {
             return Ok(None);
         };
         let run_id = self.run_ids.get(key).cloned();
-        let cuts = self.store.db().list_cut_runs(&self.sid).await?;
-        let cuts: Vec<_> = (cuts.into_iter())
-            .filter(|c| Some(&c.run_id) == run_id.as_ref())
-            .collect();
-        let halt = match self.halt(&session) {
-            Some(halt) => halt,
-            None if !cuts.is_empty() => Halt::Paused,
-            None => return Ok(None),
+        let end = match &run_id {
+            Some(run_id) => self.runs.attempt_end(run_id).await,
+            None => None,
+        };
+        let halt = match (self.halt(&session), end) {
+            (Some(Halt::Paused) | None, None) => return Ok(None),
+            (Some(halt), _) => halt,
+            (None, Some(_)) => Halt::Paused,
         };
         let again = halt == Halt::Paused;
         let finished = halt == Halt::Finishing;
@@ -300,14 +303,20 @@ impl Driver {
         if let Some(run_id) = &run_id {
             self.live.remove(run_id);
         }
-        let text = match (again, cuts.is_empty()) {
-            (true, false) => STOP_NOW_CUT,
-            (true, true) => PAUSE_DRAINED,
+        let text = match (again, end) {
+            (true, Some(AttemptEnd::StopNow)) => STOP_NOW_CUT,
+            (true, _) => PAUSE_DRAINED,
             // A pause drained it, then the user finished the session.
-            (false, true) if finished => "Stopped by the pause before the session was finished",
+            (false, Some(AttemptEnd::Drained)) if finished => {
+                "Stopped by the pause before the session was finished"
+            }
             (false, _) => "Cut: the session ended before it finished",
         };
-        for cut in cuts {
+        let cuts = self.store.db().list_cut_runs(&self.sid).await?;
+        for cut in cuts
+            .into_iter()
+            .filter(|c| Some(&c.run_id) == run_id.as_ref())
+        {
             let event = SessionEvent::RunCut {
                 run_id: cut.run_id.clone(),
                 node_id: Some(cut.node_id),
@@ -320,26 +329,28 @@ impl Driver {
             Halt::Ended => TurnStatus::Skipped,
             Halt::Paused | Halt::Finishing => TurnStatus::Pending,
         };
-        self.requeue(key, text, again, to).await?;
+        // Its next attempt starts once the driver rebuilds (the resume wakes it, also when it
+        // came before this cut was recorded) and takes the run's review gates over.
+        self.requeue(key, text, end.filter(|_| again), to).await?;
         Ok(Some(again))
     }
 
-    /// Ends the unit's attempt as cut and, `again`, asks for its next one, which starts once
-    /// the session resumes; its running turn moves to `to`.
+    /// Ends the unit's attempt as cut and, when `ended_by` says it runs again, asks for its
+    /// next one, which starts once the session resumes; its running turn moves to `to`.
     async fn requeue(
         &mut self,
         key: &UnitKey,
         text: &str,
-        again: bool,
+        ended_by: Option<AttemptEnd>,
         to: TurnStatus,
     ) -> Result<(), DaemonError> {
-        self.checkpoint(key, Cp::Failed, Some(text.to_owned()))
-            .await?;
+        let error = Some(text.to_owned());
+        self.save_attempt(key, Cp::Failed, error, ended_by).await?;
         let next = UnitKey {
             attempt: key.attempt.saturating_add(1),
             ..key.clone()
         };
-        if again {
+        if ended_by.is_some() {
             self.checkpoint(&next, Cp::Pending, None).await?;
         }
         self.edit_turn(&key.turn_id, |t, now| {
@@ -551,6 +562,7 @@ impl Driver {
             output_validation: Vec::new(),
             error: None,
             verdict_approved: None,
+            ended_by: None,
             round: Some(unit.round),
             updated_at_utc_ms: now_utc_ms(),
         };
@@ -780,6 +792,7 @@ impl Driver {
                     Some(_) | None => {
                         cp.state = Cp::Failed;
                         cp.error = Some(RUN_GONE.to_owned());
+                        cp.ended_by = Some(AttemptEnd::Shutdown);
                         cp.updated_at_utc_ms = now_utc_ms();
                         db.save_checkpoint(&cp).await?;
                     }
@@ -835,9 +848,10 @@ impl Driver {
             } else {
                 cp
             };
-            let gone = (interrupted.error.as_deref()).is_some_and(|e| {
-                [RUN_GONE, ORPHANED_RUN_REASON, PAUSE_DRAINED, STOP_NOW_CUT].contains(&e)
-            });
+            // Rows written before `ended_by` say it with the error text of a stopped daemon.
+            let legacy = (interrupted.error.as_deref())
+                .is_some_and(|e| [RUN_GONE, ORPHANED_RUN_REASON].contains(&e));
+            let gone = interrupted.ended_by.is_some() || legacy;
             let Some(run_id) = interrupted.run_id.filter(|_| {
                 interrupted.state == Cp::Failed
                     && gone
@@ -1619,6 +1633,16 @@ impl Driver {
         state: Cp,
         error: Option<String>,
     ) -> Result<(), DaemonError> {
+        self.save_attempt(key, state, error, None).await
+    }
+
+    async fn save_attempt(
+        &self,
+        key: &UnitKey,
+        state: Cp,
+        error: Option<String>,
+        ended_by: Option<AttemptEnd>,
+    ) -> Result<(), DaemonError> {
         self.store
             .db()
             .save_checkpoint(&SessionCheckpoint {
@@ -1631,6 +1655,7 @@ impl Driver {
                 output_validation: self.records.get(key).cloned().unwrap_or_default(),
                 error,
                 verdict_approved: self.state.verdicts.get(key).copied(),
+                ended_by,
                 round: (self
                     .state
                     .units
