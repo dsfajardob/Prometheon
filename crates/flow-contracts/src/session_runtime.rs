@@ -7,7 +7,7 @@
 //!
 //! This module holds types only. No logic, no I/O.
 
-use std::fmt;
+use std::{fmt, num::NonZeroU32};
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -732,6 +732,24 @@ pub struct InvocationResult {
     pub output_validation: Vec<OutputValidationRecord>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub usage: Vec<InvocationModelUsage>,
+    /// The harness the agent was meant to run on, when a fallback ran instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meant_harness_id: Option<HarnessId>,
+    /// The model the agent was meant to run with, when a fallback ran instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meant_model: Option<String>,
+    /// Why the work moved to a fallback: the failure class of the attempt before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved_reason: Option<AdapterErrorClass>,
+    /// Which try of the node's work this was, from 1. Missing means the first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<NonZeroU32>,
+    /// The run was cut before the CLI reported all of its usage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_incomplete: Option<bool>,
+    /// The artifact holding the patch a cut run left behind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut_patch_artifact_id: Option<String>,
 }
 
 /// What one message of a talk-line conversation is.
@@ -791,6 +809,26 @@ pub struct AgentMessageRecord {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invocation_result_carries_fallback_provenance() -> Result<(), serde_json::Error> {
+        let moved: InvocationResult = serde_json::from_str(
+            r#"{"invocation_id":"inv_3","started_at_utc_ms":1,"duration_ms":2,
+                "meant_harness_id":"ClaudeCode","meant_model":"m1","moved_reason":"rate_limit",
+                "attempt":2,"usage_incomplete":true,"cut_patch_artifact_id":"art_1"}"#,
+        )?;
+        assert_eq!(moved.meant_harness_id, Some(HarnessId::new("ClaudeCode")));
+        assert_eq!(moved.meant_model.as_deref(), Some("m1"));
+        assert_eq!(moved.moved_reason, Some(AdapterErrorClass::RateLimit));
+        assert_eq!(moved.attempt.map(NonZeroU32::get), Some(2));
+        assert_eq!(moved.usage_incomplete, Some(true));
+        assert_eq!(moved.cut_patch_artifact_id.as_deref(), Some("art_1"));
+        let again: InvocationResult = serde_json::from_str(&serde_json::to_string(&moved)?)?;
+        assert_eq!(again, moved);
+        let zero = r#"{"invocation_id":"i","started_at_utc_ms":1,"duration_ms":2,"attempt":0}"#;
+        assert!(serde_json::from_str::<InvocationResult>(zero).is_err());
+        Ok(())
+    }
 
     #[test]
     fn invocation_result_reads_a_minimal_and_a_failed_record() -> Result<(), serde_json::Error> {

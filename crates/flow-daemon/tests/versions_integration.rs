@@ -440,6 +440,7 @@ async fn agent_and_flow_edit_twice_then_restore_v1_as_v4() -> TestResult {
             stop_on_repeat: false,
             fallback_models: Vec::new(),
             fallback_when_judging: false,
+            fallbacks: None,
             quota_windows: Vec::new(),
             backing_kind: None,
             harness_class: None,

@@ -478,6 +478,7 @@ async fn user_created_agent_writes_and_updates_and_deletes_config_file_without_m
         stop_on_repeat: true,
         fallback_models: vec!["claude-opus-4-6".to_owned()],
         fallback_when_judging: false,
+        fallbacks: None,
         quota_windows: vec![],
         backing_kind: None,
         harness_class: None,

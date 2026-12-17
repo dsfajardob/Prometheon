@@ -367,6 +367,7 @@ async fn agent_ui_metadata_round_trips_through_create_list_get_and_update() -> T
         stop_on_repeat: true,
         fallback_models: vec!["claude-haiku-5-5".to_owned()],
         fallback_when_judging: false,
+        fallbacks: None,
         quota_windows: vec![PlanQuotaWindow {
             label: "5h window".to_owned(),
             used_percent: 42,
@@ -440,6 +441,7 @@ async fn agent_ui_metadata_round_trips_through_create_list_get_and_update() -> T
         stop_on_repeat: true,
         fallback_models: vec!["claude-opus-4-6".to_owned()],
         fallback_when_judging: true,
+        fallbacks: None,
         quota_windows: vec![],
         backing_kind: None,
         harness_class: None,
