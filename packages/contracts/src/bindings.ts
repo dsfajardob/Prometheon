@@ -338,7 +338,9 @@ export type AttentionItem = {
 	waiting_since_utc_ms: number,
 };
 
-export type AttentionKind = "HumanReviewGate" | "TurnWaitingForYou" | "BlockedCard" | "FailedTurn" | "AgentQuestion" | "QuotaWarning";
+export type AttentionKind = "HumanReviewGate" | "TurnWaitingForYou" | "BlockedCard" | "FailedTurn" | "AgentQuestion" | "QuotaWarning" | 
+/**  An agent's model is no longer listed by its harness catalog (no session attached). */
+"ModelRemoved";
 
 export type Blake3Hash = string;
 

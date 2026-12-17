@@ -410,6 +410,8 @@ pub enum AttentionKind {
     FailedTurn,
     AgentQuestion,
     QuotaWarning,
+    /// An agent's model is no longer listed by its harness catalog (no session attached).
+    ModelRemoved,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
