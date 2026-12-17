@@ -582,12 +582,18 @@ function NewSessionModalBody(
   const flowSteps = selectedFlow?.ui_meta?.turns ?? [];
   const agentNodes = (selectedFlow?.nodes ?? []).filter((n) => 'Agent' in n.kind);
   const projectOffIds = new Set<string>(chosenProject?.settings?.disabled_node_ids ?? []);
+  // The daemon's own set (flow < project < session) arrives as `node_turned_off` checks; it also
+  // covers offs this form cannot see. The session's own switch always wins.
+  const reportOffIds = new Set<string>((preflight?.report.checks ?? []).filter((c) => c.id.startsWith('node_turned_off')).flatMap((c) => (c.node_id != null ? [c.node_id] : [])));
   const isNodeOff = (node: FlowNode): boolean => {
     const override = choices.node_overrides?.find((o) => o.node_id === node.id)?.changes.enabled;
+    if (override === true) return false;
     return (
-      choices.disabled_node_ids?.includes(node.id) === true ||
       override === false ||
-      (override !== true && (isFlowNodeDisabled(node) || projectOffIds.has(node.id)))
+      choices.disabled_node_ids?.includes(node.id) === true ||
+      isFlowNodeDisabled(node) ||
+      projectOffIds.has(node.id) ||
+      reportOffIds.has(node.id)
     );
   };
   const offNodes = flowLaunch ? agentNodes.filter(isNodeOff) : [];

@@ -15,6 +15,29 @@ const SAFE_INLINE_MIMES: [&str; 6] = [
     "image/webp",
 ];
 
+/// Passive file types: they never run script when opened from the daemon's origin.
+const PASSIVE_MIMES: [&str; 9] = [
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/webp",
+    "application/pdf",
+    "text/plain",
+    "text/markdown",
+    "text/csv",
+    "application/json",
+];
+
+/// The allow-listed passive MIME type `mime` names (parameters and case ignored), if any.
+/// Anything else, HTML and SVG included, is stored and served as a download.
+#[must_use]
+pub fn passive_mime(mime: &str) -> Option<&'static str> {
+    let essence = mime.split(';').next().unwrap_or_default().trim();
+    PASSIVE_MIMES
+        .into_iter()
+        .find(|passive| passive.eq_ignore_ascii_case(essence))
+}
+
 /// True only for MIME types the UI may render inline (never HTML or SVG).
 /// Parameters such as `; charset=utf-8` and letter case are ignored.
 #[must_use]
@@ -90,6 +113,18 @@ mod tests {
         ];
         for (mime, expected) in cases {
             assert_eq!(is_safe_inline_mime(mime), expected, "{mime}");
+        }
+        let passive = [
+            ("IMAGE/GIF", Some("image/gif")),
+            ("application/pdf", Some("application/pdf")),
+            ("text/csv; charset=utf-8", Some("text/csv")),
+            ("text/html", None),
+            ("image/svg+xml", None),
+            ("application/xhtml+xml", None),
+            ("x/unknown", None),
+        ];
+        for (mime, expected) in passive {
+            assert_eq!(passive_mime(mime), expected, "{mime}");
         }
     }
 

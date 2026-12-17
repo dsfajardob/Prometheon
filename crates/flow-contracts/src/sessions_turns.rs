@@ -469,10 +469,13 @@ pub struct SessionLaunchSnapshot {
     pub named_inputs: Option<BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node_overrides: Option<Vec<SessionNodeOverride>>,
-    /// Every node that is off for this session: turned off for the launch, by the project
-    /// or by the flow's settings, less those the session turned back on.
+    /// Every node that is off for this session: turned off by the flow, the project or the
+    /// launch, less those the session turned back on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disabled_node_ids: Option<Vec<NodeId>>,
+    /// Only the nodes the user turned off in the launch form; the next launch starts from these.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chosen_disabled_node_ids: Option<Vec<NodeId>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachments: Option<Vec<SessionAttachment>>,
     #[specta(type = specta_typescript::Number)]

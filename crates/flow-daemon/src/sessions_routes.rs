@@ -38,9 +38,9 @@ use flow_engine::{
     DEFAULT_SPEC_DOC_PATH, LOCAL_MODEL_PREFIX, LimitHold, LimitWhy, PreflightFacts,
     TurnRoundFlowEngine, ValidationContext, build_turns_from_flow, compute_launch_defaults,
     derive_session_title, effective_disabled_nodes, evaluate_session_preflight, flow_outputs_code,
-    map_spec_documents_for_session, normalize_spec_doc_path, plan_spec_revision, skipped_step_ids,
-    validate_card_folder_scope, validate_folderless_session, validate_linked_card_groups,
-    validate_local_server_url, validate_spec_documents,
+    map_spec_documents_for_session, normalize_spec_doc_path, passive_mime, plan_spec_revision,
+    skipped_step_ids, validate_card_folder_scope, validate_folderless_session,
+    validate_linked_card_groups, validate_local_server_url, validate_spec_documents,
 };
 use serde::Deserialize;
 use tokio::io::AsyncWriteExt;
@@ -733,11 +733,11 @@ async fn check_flow_launch(
     let settings_file = WorkspacePaths::of(root).settings_file;
     let node_ids: BTreeSet<NodeId> = graph.nodes.iter().map(|n| n.id.clone()).collect();
     let elsewhere = read_disabled_nodes_for_flow(&settings_file, flow_id).await;
-    let disabled: BTreeSet<NodeId> =
-        effective_disabled_nodes(req, project_disabled.iter().cloned().chain(elsewhere))
-            .into_iter()
-            .filter(|n| node_ids.contains(n))
-            .collect();
+    let disabled = effective_disabled_nodes(
+        &mut graph,
+        req,
+        project_disabled.iter().cloned().chain(elsewhere),
+    );
     let harnesses: BTreeMap<HarnessId, HarnessDescriptor> = state
         .harness_registry
         .descriptors()
@@ -827,16 +827,11 @@ fn decode_base64(raw: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// The `type/subtype` of a `data:<mime>;base64,` prefix, when it is one.
-fn data_url_mime(raw: &str) -> Option<&str> {
+/// The MIME type of a `data:<mime>;base64,` prefix when it is an allow-listed passive type;
+/// anything else (HTML, SVG, unknown) is stored as a download.
+fn data_url_mime(raw: &str) -> Option<&'static str> {
     let mime = raw.strip_prefix("data:")?.split_once(";base64,")?.0;
-    let (kind, sub) = mime.split_once('/')?;
-    let token = |t: &str| {
-        !t.is_empty()
-            && t.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b))
-    };
-    (token(kind) && token(sub)).then_some(mime)
+    passive_mime(mime)
 }
 
 /// The launch's files, decoded and checked; nothing is written. A file is named by a plain
@@ -1243,7 +1238,8 @@ async fn create_session(
         None => None,
     };
     let mut flow_returns_code = false;
-    if let (Some(flow_id), Some(flow_graph)) = (req.flow_id.as_ref(), flow_graph.as_ref()) {
+    if let (Some(flow_id), Some(base_graph)) = (req.flow_id.as_ref(), flow_graph.as_ref()) {
+        let mut launch_graph = base_graph.clone();
         let agents_by_id: BTreeMap<AgentId, AgentProfile> = agents_vec
             .iter()
             .map(|agent| (agent.id.clone(), agent.clone()))
@@ -1258,10 +1254,14 @@ async fn create_session(
                 .unwrap_or_default();
             let flow_disabled =
                 read_disabled_nodes_for_flow(&store.paths().settings_file, flow_id).await;
-            effective_disabled_nodes(&req, project_disabled.into_iter().chain(flow_disabled))
+            effective_disabled_nodes(
+                &mut launch_graph,
+                &req,
+                project_disabled.into_iter().chain(flow_disabled),
+            )
         };
 
-        flow_returns_code = flow_outputs_code(flow_graph, &agents_by_id, &disabled_nodes);
+        flow_returns_code = flow_outputs_code(&launch_graph, &agents_by_id, &disabled_nodes);
     }
 
     let resolved_bindings = resolve_and_validate_session_folders(
@@ -1313,6 +1313,7 @@ async fn create_session(
         named_inputs: req.named_inputs.clone(),
         node_overrides: req.node_overrides.clone(),
         disabled_node_ids: Some(l.disabled.iter().cloned().collect()),
+        chosen_disabled_node_ids: req.disabled_node_ids.clone(),
         attachments: None,
         launched_at_utc_ms: now,
     });

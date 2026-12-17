@@ -329,3 +329,87 @@ async fn launch_takes_files_over_two_megabytes_and_freezes_the_nodes_turned_off(
     d.shutdown().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn launch_honours_flow_offs_and_serves_active_files_as_downloads() -> TestResult {
+    let (data, ws) = (TempDir::new()?, TempDir::new()?);
+    let (d, project) = boot(data.path(), ws.path()).await?;
+    let mut graph = launch_flow()?;
+    for node in graph.nodes.iter_mut().filter(|n| n.id == NodeId::new("a1")) {
+        node.ui_meta.get_or_insert_with(Default::default).enabled = Some(false);
+    }
+    let (st, body) = send(
+        &d,
+        Method::PUT,
+        "/api/flows/flw_launch",
+        serde_json::to_value(graph)?,
+    )
+    .await?;
+    assert!(st.is_success(), "{body}");
+    let base = json!({"project_id": project.id, "flow_id": "flw_launch", "title": "T", "brief": "b", "yolo_enabled": false,
+        "turns": [], "input_is_spec": true});
+
+    // The flow file turns a1 off: left out of its turn, frozen, but not seeded as the user's choice.
+    let mut req = base.clone();
+    req["attachments"] = json!([{"name": "page.html", "path": "data:text/html;base64,PHNjcmlwdD4=", "kind": "Text"}]);
+    let (st, body) = send(&d, Method::POST, "/api/sessions", req).await?;
+    assert_eq!(st, StatusCode::CREATED, "{body}");
+    let session: Session = serde_json::from_value(body)?;
+    assert!(session.turns[0].agents.is_empty(), "a1 is off in the flow");
+    let snap = session.launch_snapshot.ok_or("no snapshot")?;
+    assert_eq!(snap.disabled_node_ids, Some(vec![NodeId::new("a1")]));
+    assert_eq!(snap.chosen_disabled_node_ids, None);
+    let page = snap
+        .attachments
+        .iter()
+        .flatten()
+        .find(|a| a.name == "page.html");
+    let hash = page
+        .and_then(|a| a.hash.clone())
+        .ok_or("no html attachment")?;
+    let get = Request::builder()
+        .uri(format!("/api/assets/{hash}"))
+        .header(header::HOST, d.addr().to_string())
+        .body(Body::empty())?;
+    let resp = d.router().oneshot(get).await?;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let h = resp.headers();
+    let value = |name: header::HeaderName| {
+        h.get(name)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_owned()
+    };
+    assert_eq!(value(header::CONTENT_TYPE), "application/octet-stream");
+    assert_eq!(value(header::X_CONTENT_TYPE_OPTIONS), "nosniff");
+    assert_eq!(value(header::CONTENT_SECURITY_POLICY), "sandbox");
+    assert_eq!(value(header::CONTENT_DISPOSITION), "attachment");
+
+    let (_, body) = send(&d, Method::POST, "/api/sessions/preflight", base.clone()).await?;
+    let resp: SessionPreflightResponse = serde_json::from_value(body)?;
+    assert_eq!(resp.defaults.disabled_node_ids, None);
+    let off: Vec<_> = resp
+        .report
+        .checks
+        .iter()
+        .filter(|c| c.id.starts_with("node_turned_off"))
+        .filter_map(|c| c.node_id.clone())
+        .collect();
+    assert_eq!(
+        off,
+        [NodeId::new("a1")],
+        "the modal sees the flow's off node"
+    );
+
+    // The session turns a1 back on through its node changes.
+    let mut req = base;
+    req["node_overrides"] = json!([{"node_id": "a1", "changes": {"enabled": true}}]);
+    let (st, body) = send(&d, Method::POST, "/api/sessions", req).await?;
+    assert_eq!(st, StatusCode::CREATED, "{body}");
+    let session: Session = serde_json::from_value(body)?;
+    assert_eq!(session.turns[0].agents.len(), 1, "a1 is back on");
+    let snap = session.launch_snapshot.ok_or("no snapshot")?;
+    assert_eq!(snap.disabled_node_ids, Some(vec![]));
+    d.shutdown().await;
+    Ok(())
+}

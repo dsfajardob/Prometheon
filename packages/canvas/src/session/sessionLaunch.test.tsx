@@ -143,6 +143,19 @@ describe('NewSessionModal flow launch', () => {
     });
   });
 
+  it('shows a node the daemon reports off as off, and lets the session turn it back on', async () => {
+    const created = renderLaunch(preflightOf([{ id: 'node_turned_off:n_writer', status: 'Warn', summary: 'Writer is off', node_id: 'n_writer' }]));
+    await screen.findByTestId('new-session-input-in_goal');
+    fireEvent.click(screen.getByTestId('new-session-change-toggle'));
+    await waitFor(() => expect(checkbox('new-session-node-n_writer').checked).toBe(false));
+    fireEvent.click(checkbox('new-session-node-n_writer'));
+    expect(checkbox('new-session-node-n_writer').checked).toBe(true);
+    fireEvent.click(checkbox('new-session-node-n_off'));
+    fireEvent.click(screen.getByTestId('new-session-submit'));
+    await waitFor(() => expect(created).toHaveLength(1));
+    expect(created[0]).toMatchObject({ node_overrides: [{ node_id: 'n_writer', changes: { enabled: true } }, { node_id: 'n_off', changes: { enabled: true } }] });
+  });
+
   it('keeps files out of the checks, refuses files over the limit and offers files only for a flow launch', async () => {
     const preflights: unknown[] = [];
     renderLaunch(preflightOf([], { disabled_node_ids: ['n_writer'] }), undefined, preflights);
