@@ -896,6 +896,7 @@ mod tests {
             skip_spec_turn: None,
             skip_optional_steps: None,
             folder_bindings: None,
+            launch_snapshot: None,
             turns,
             cards,
             timeline: Vec::new(),
@@ -1218,6 +1219,7 @@ mod tests {
                         optional: Some(true),
                         parallel_fan_out: None,
                         conversations_allowed: None,
+                        skippable_when: None,
                     },
                     FlowTurnDef {
                         id: StepId::new("step_2"),
@@ -1233,6 +1235,7 @@ mod tests {
                         optional: None,
                         parallel_fan_out: None,
                         conversations_allowed: None,
+                        skippable_when: None,
                     },
                 ],
                 ..Default::default()

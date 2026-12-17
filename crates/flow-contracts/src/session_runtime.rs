@@ -94,6 +94,17 @@ pub enum Actor {
     System,
 }
 
+/// When a flow step is left out at launch (`FlowTurnDef::skippable_when`). The step is
+/// skipped only when the launch choice it names holds; otherwise it runs as declared.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum StepSkipCondition {
+    /// The session starts from a finished spec (`CreateSessionRequest::input_is_spec`).
+    InputIsSpec,
+    /// The user writes the cards (`CreateSessionRequest::cards_by` is `CardsBy::User`).
+    UserAuthoredCards,
+}
+
 /// A decision a session waits for. Which gates a step opens is declared in the flow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]

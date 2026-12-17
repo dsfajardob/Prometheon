@@ -942,6 +942,7 @@ mod tests {
                     optional: None,
                     parallel_fan_out: None,
                     conversations_allowed: None,
+                    skippable_when: None,
                 }],
                 is_template: true,
                 template_badge: Some("Loop".to_owned()),
@@ -1092,6 +1093,7 @@ mod tests {
                 optional: None,
                 parallel_fan_out: None,
                 conversations_allowed: None,
+                skippable_when: None,
             }],
             inputs: Vec::new(),
             agents: vec![FlowAgentBindingDef {
@@ -1306,6 +1308,7 @@ mod tests {
                     optional: None,
                     parallel_fan_out: Some(true),
                     conversations_allowed: None,
+                    skippable_when: None,
                 },
                 FlowTurnDef {
                     id: StepId::from("turn_2"),
@@ -1321,6 +1324,7 @@ mod tests {
                     optional: None,
                     parallel_fan_out: None,
                     conversations_allowed: None,
+                    skippable_when: None,
                 },
             ],
             inputs: Vec::new(),

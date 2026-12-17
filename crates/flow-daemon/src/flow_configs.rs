@@ -1393,6 +1393,7 @@ pub(crate) fn parse_create_flow_payload(
                     optional: None,
                     parallel_fan_out: None,
                     conversations_allowed: None,
+                    skippable_when: None,
                 }],
                 is_template: false,
                 template_badge: None,

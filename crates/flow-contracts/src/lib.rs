@@ -85,20 +85,21 @@ pub use session_runtime::{
     ConversationsResponse, CutRunReason, DeliveryId, DeliveryOutcome, EventFilter, EventPayload,
     FindingSeverity, GateDecision, GateId, GateKind, GitEvidence, LimitKind, NewEvent,
     OutputCheckContext, OutputCheckResult, OutputEvidence, OutputFinding, PauseReason, QuestionId,
-    QuestionTarget, SessionCommand, SessionEvent, StepId, StoredEvent,
+    QuestionTarget, SessionCommand, SessionEvent, StepId, StepSkipCondition, StoredEvent,
 };
 pub use sessions_turns::{
-    AttentionItem, AttentionKind, BoardColumn, BrowseDirectoryResponse, CardId, CardSize,
+    AttentionItem, AttentionKind, BoardColumn, BrowseDirectoryResponse, CardId, CardSize, CardsBy,
     CheckDirectoryRequest, CheckDirectoryResponse, CommitAuthorMode, CopySessionDocsRequest,
     CopySessionDocsResponse, CreateDirectoryRequest, CreateSessionCardRequest,
     CreateSessionRequest, CreateSessionTurnInput, DeliveryPolicy, FsDirectoryEntry, FsShortcut,
-    ReviseSessionSpecRequest, ReviseSessionSpecResponse, Session, SessionAssetRecord, SessionCard,
-    SessionFolderBinding, SessionId, SessionStatus, SessionTemplateConfigFile,
-    SessionTemplateDocument, SessionTemplateTurnDef, SessionTimelineSpan, SessionTurn,
-    StructuredCardDraft, SyncTurnCardsRequest, TimelineSpanKind, TurnActivityItem,
-    TurnAgentExecution, TurnConversationItem, TurnId, TurnOutputRecord, TurnOutputRequirement,
-    TurnOutputSpec, TurnStatus, UpdateSessionCardRequest, UpdateSessionRequest,
-    UpdateSessionTurnRequest,
+    ReviseSessionSpecRequest, ReviseSessionSpecResponse, Session, SessionAssetRecord,
+    SessionAttachment, SessionCard, SessionFolderBinding, SessionId, SessionLaunchSnapshot,
+    SessionNodeOverride, SessionPreflightCheck, SessionPreflightReport, SessionStatus,
+    SessionTemplateConfigFile, SessionTemplateDocument, SessionTemplateTurnDef,
+    SessionTimelineSpan, SessionTurn, StructuredCardDraft, SyncTurnCardsRequest, TimelineSpanKind,
+    TurnActivityItem, TurnAgentExecution, TurnConversationItem, TurnId, TurnOutputRecord,
+    TurnOutputRequirement, TurnOutputSpec, TurnStatus, UpdateSessionCardRequest,
+    UpdateSessionRequest, UpdateSessionTurnRequest, YoloConfig,
 };
 pub use settings::AppSettings;
 pub use tools::{
@@ -684,6 +685,9 @@ pub struct FlowTurnDef {
     /// Whether this step's agents may consult each other along talk lines. `None` means yes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversations_allowed: Option<bool>,
+    /// The launch choice that leaves this step out. `None` means the step always runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skippable_when: Option<StepSkipCondition>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1642,6 +1646,7 @@ mod tests {
                     optional: Some(false),
                     parallel_fan_out: Some(true),
                     conversations_allowed: None,
+                    skippable_when: None,
                 },
                 FlowTurnDef {
                     id: StepId::from("turn_build"),
@@ -1657,6 +1662,7 @@ mod tests {
                     optional: Some(true),
                     parallel_fan_out: None,
                     conversations_allowed: None,
+                    skippable_when: None,
                 },
             ],
             inputs: Vec::new(),
