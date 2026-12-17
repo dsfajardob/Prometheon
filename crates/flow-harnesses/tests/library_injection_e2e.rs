@@ -95,7 +95,11 @@ fn all_harnesses_emit_tool_permission_flags_without_breaking_baseline()
         ),
         ("Codex", "workspace-write", "read-only"),
         ("Antigravity", "read,edit,shell,web", "read,web"),
-        ("Pi", "read,edit,bash,web", "read,web"),
+        (
+            "Pi",
+            "read,grep,find,ls,edit,write,bash",
+            "read,grep,find,ls",
+        ),
         ("OpenCode", "read,edit,bash,web", "read,web"),
         ("Hermes", "read,edit,shell,web", "read,web"),
     ] {
@@ -198,6 +202,7 @@ async fn e2e_stages_mcp_and_skills_strictly_in_scratch_dir_keeping_workdir_clean
         resume_session_id: None,
         fork_session: None,
         stdin_prompt: None,
+        workspace_root: None,
     });
     cmd.program = fake_cli.to_string_lossy().into_owned();
     cmd.scratch_files.push(ScratchFile {
@@ -330,6 +335,7 @@ async fn e2e_stages_mcp_and_skills_strictly_in_scratch_dir_keeping_workdir_clean
         resume_session_id: None,
         fork_session: None,
         stdin_prompt: None,
+        workspace_root: None,
     });
     assert!(
         codex_cmd
@@ -361,6 +367,7 @@ async fn e2e_stages_mcp_and_skills_strictly_in_scratch_dir_keeping_workdir_clean
         resume_session_id: None,
         fork_session: None,
         stdin_prompt: None,
+        workspace_root: None,
     });
     assert!(consult_cmd.scratch_files.is_empty());
     assert!(!consult_cmd.args.iter().any(|a| a == "--mcp-config"));

@@ -38,7 +38,9 @@ fn mcp_config(plan: &flow_harnesses::tool_transport::ToolRunPlan) -> Option<&str
     plan.command_line
         .scratch_files
         .iter()
-        .find(|file| file.relative_path.ends_with("mcp.json"))
+        .find(|file| {
+            file.relative_path.ends_with("mcp.json") || file.relative_path.ends_with("_mcp.ts")
+        })
         .map(|file| file.contents.as_str())
 }
 

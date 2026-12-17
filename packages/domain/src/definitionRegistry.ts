@@ -300,11 +300,11 @@ export function parseAndValidateAgentConfigJson(
   if (config.role.trim().length === 0) {
     errors.push('Agent role must not be empty.');
   }
-  if (config.model.trim().length === 0) {
+  const harnessDef = defaultDefinitionRegistry.getHarness(config.provider);
+  // An empty model means the CLI's own default, for a harness that ships no model list.
+  if (config.model.trim().length === 0 && (harnessDef?.models.length ?? 1) > 0) {
     errors.push('Agent model must not be empty.');
   }
-
-  const harnessDef = defaultDefinitionRegistry.getHarness(config.provider);
   if (harnessDef === undefined) {
     const known = defaultDefinitionRegistry
       .listHarnesses()

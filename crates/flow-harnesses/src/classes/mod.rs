@@ -201,6 +201,7 @@ pub fn preview_invocation(
         resume_session_id: None,
         fork_session: None,
         stdin_prompt: None,
+        workspace_root: None,
     }
 }
 
@@ -591,14 +592,34 @@ mod tests {
                 prompt: "Audit module.",
                 expected_full_args: &[
                     "--print",
+                    "--mode",
+                    "json",
                     "--model",
                     "model-d",
+                    "--append-system-prompt",
+                    "Be concise.",
                     "--thinking",
                     "low",
-                    "--system-prompt",
-                    "Be concise.",
+                    "--no-session",
+                    "--exclude-tools",
+                    "read,grep,find,ls,edit,write,bash",
+                    "--no-mcp",
+                    "--no-skills",
+                    "--no-prompt-templates",
+                    "--no-context-files",
                 ],
-                expected_minimal_args: &["--print"],
+                expected_minimal_args: &[
+                    "--print",
+                    "--mode",
+                    "json",
+                    "--no-session",
+                    "--exclude-tools",
+                    "read,grep,find,ls,edit,write,bash",
+                    "--no-mcp",
+                    "--no-skills",
+                    "--no-prompt-templates",
+                    "--no-context-files",
+                ],
                 expected_stdin: Some("Audit module."),
                 expected_env_keys: &[],
                 expected_scratch_paths: &[],
@@ -952,11 +973,11 @@ mod tests {
             ),
             (
                 Arc::new(PiHarness),
-                "pi.txt",
-                None,
-                "Inspecting module boundaries (took 429ms).\nPi audit complete.",
-                (0, 0),
-                None,
+                "pi.jsonl",
+                Some("ses_pi_rec_01@1f92008dc8753ba3"),
+                "Pi audit complete.",
+                (150, 45),
+                Some((Some(50), None)),
                 None,
             ),
             (
@@ -1067,7 +1088,12 @@ mod tests {
         stream_fixture: &str,
         command_fixtures: &[(&str, &str)],
     ) {
-        let base = preview_invocation(None, None, String::new(), "task".to_owned());
+        // A workspace is known, as in a flow run, so classes that keep sessions only there can
+        // show that they resume.
+        let base = AgentInvocation {
+            workspace_root: Some("/ws".into()),
+            ..preview_invocation(None, None, String::new(), "task".to_owned())
+        };
         let cmd = h.build_invocation(&base);
         let sys = h.build_invocation(&preview_invocation(
             None,
