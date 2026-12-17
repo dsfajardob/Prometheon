@@ -411,6 +411,12 @@ describe('StepInspectorDrawer handoff and context selectors', () => {
     const edge = useFlowGraphStore.getState().edges.find((e) => e.id === 'e-builder-reviewer');
     expect(edge?.handoff_mode).toBe('pass_through');
     expect(screen.getByTestId('step-inspector-handoff-node:agent-builder-pass_through').getAttribute('aria-pressed')).toBe('true');
+    if (edge !== undefined) {
+      useFlowGraphStore.getState().updateEdgeModeAndInteraction(edge.id, edge.kind);
+    }
+    expect(
+      useFlowGraphStore.getState().edges.find((e) => e.id === 'e-builder-reviewer')?.handoff_mode,
+    ).toBe('pass_through');
 
     fireEvent.click(screen.getByTestId('step-inspector-context-agent-reviewer-resume'));
     const reviewer = useFlowGraphStore.getState().nodes.find((n) => n.id === 'agent-reviewer');

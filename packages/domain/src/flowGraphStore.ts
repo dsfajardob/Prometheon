@@ -2306,25 +2306,22 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
             ? undefined
             : (existingEdge.interaction ?? undefined);
 
+      // Rebuild from the fields that survive a kind change; handoff_mode is kept.
+      const baseEdge: FlowEdge = {
+        id: existingEdge.id,
+        source_node: existingEdge.source_node,
+        source_port: existingEdge.source_port,
+        target_node: existingEdge.target_node,
+        target_port: existingEdge.target_port,
+        kind,
+        ...(existingEdge.handoff_mode != null
+          ? { handoff_mode: existingEdge.handoff_mode }
+          : {}),
+      };
       const updatedEdge: FlowEdge =
         resolvedInteraction !== undefined
-          ? {
-              id: existingEdge.id,
-              source_node: existingEdge.source_node,
-              source_port: existingEdge.source_port,
-              target_node: existingEdge.target_node,
-              target_port: existingEdge.target_port,
-              kind,
-              interaction: resolvedInteraction,
-            }
-          : {
-              id: existingEdge.id,
-              source_node: existingEdge.source_node,
-              source_port: existingEdge.source_port,
-              target_node: existingEdge.target_node,
-              target_port: existingEdge.target_port,
-              kind,
-            };
+          ? { ...baseEdge, interaction: resolvedInteraction }
+          : baseEdge;
 
       const currentGraph = buildFlowGraph(state);
       const beforeErrorKeys = new Set<string>(
