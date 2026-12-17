@@ -318,6 +318,8 @@ pub enum PauseReason {
     User,
     /// The app restarted; sessions wait until the user continues them.
     Restart,
+    /// The person stopped everything at once; sessions wait until they continue them.
+    EmergencyStop,
     Quota {
         status: QuotaStatus,
     },
@@ -520,6 +522,9 @@ pub struct EmergencyStopReport {
     /// The workspace this copy of the report belongs to; absent on the app-wide answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_root: Option<String>,
+    /// The parts of the app still stopping when the answer was due, by name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unfinished_hooks: Option<Vec<String>>,
 }
 
 /// How a cut run's node continues its work ([`CutRunRecord`]).
@@ -1504,6 +1509,7 @@ mod tests {
                     elapsed_ms: 420,
                     stopped_at_utc_ms: 9,
                     workspace_root,
+                    unfinished_hooks: None,
                 }
             );
             let wire = serde_json::to_value(&report)?;

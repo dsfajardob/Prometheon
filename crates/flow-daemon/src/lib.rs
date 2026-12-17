@@ -28,6 +28,7 @@ pub mod db;
 pub mod definition_history;
 pub mod definition_trash;
 pub mod definitions;
+pub mod emergency_stop;
 pub mod error;
 pub mod event_store;
 pub mod flow_configs;
@@ -161,6 +162,9 @@ impl RunningDaemon {
     /// lists them on the recovery banner, stops the HTTP/WS listener, awaits server task exit,
     /// closes the SQLite connection pool, and releases the data-directory lock.
     pub async fn shutdown(self) {
+        self.state.emergency_stop.clear();
+        let origin_file = self.state.data_dir.join(emergency_stop::ORIGIN_FILE_NAME);
+        let _ = tokio::fs::remove_file(origin_file).await;
         self.state.run_manager.cancel_all_active().await;
         recovery::pause_sessions_for_shutdown(&self.state.workspaces).await;
         self.state.limit_holds.shutdown();
@@ -303,7 +307,12 @@ async fn start_daemon_inner(
         tool_service,
         limit_holds,
         session_drivers: session_driver::SessionDrivers::default(),
+        emergency_stop: Arc::default(),
     };
+    let sessions_hook = emergency_stop::SessionsStopHook {
+        state: state.clone(),
+    };
+    state.emergency_stop.register(Arc::new(sessions_hook));
 
     // Only the restart policy starts the stopped sessions again before the person does; their
     // stores open for writing before the first request reads them.
@@ -321,6 +330,10 @@ async fn start_daemon_inner(
             })
             .await
     });
+
+    // `flow-daemon stop` finds this daemon at the address it writes in its own data folder.
+    let origin_file = config.data_dir.join(emergency_stop::ORIGIN_FILE_NAME);
+    tokio::fs::write(&origin_file, format!("http://{addr}\n")).await?;
 
     tracing::info!(
         origin = %format!("http://{addr}"),

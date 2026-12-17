@@ -7,8 +7,8 @@
 
 use std::{path::PathBuf, process::ExitCode};
 
-use clap::Parser;
-use flow_daemon::{DaemonConfig, start_daemon};
+use clap::{Parser, Subcommand};
+use flow_daemon::{DaemonConfig, emergency_stop::request_stop, start_daemon};
 use tracing_subscriber::{EnvFilter, fmt, layer::SubscriberExt, util::SubscriberInitExt};
 
 #[derive(Debug, Parser)]
@@ -18,8 +18,16 @@ use tracing_subscriber::{EnvFilter, fmt, layer::SubscriberExt, util::SubscriberI
     about = "Host-native orchestration daemon for Prometheon flows (HTTP/WS + SQLite WAL)"
 )]
 struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+
     /// Isolated data directory for state.db, CAS blobs, worktrees, and run scratch/logs.
-    #[arg(long, env = "FLOW_DATA_DIR", default_value = ".flow-data")]
+    #[arg(
+        long,
+        env = "FLOW_DATA_DIR",
+        default_value = ".flow-data",
+        global = true
+    )]
     data_dir: PathBuf,
 
     /// Local bind host address.
@@ -47,6 +55,13 @@ struct Cli {
     allowed_origins: Vec<String>,
 }
 
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Stop everything the daemon running over --data-dir has going: sessions pause and
+    /// triggers are held back.
+    Stop,
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
@@ -59,6 +74,18 @@ async fn main() -> ExitCode {
         .init();
 
     let cli = Cli::parse();
+    if let Some(Command::Stop) = cli.command {
+        return match request_stop(&cli.data_dir).await {
+            Ok(report) => {
+                println!("{report}");
+                ExitCode::SUCCESS
+            }
+            Err(reason) => {
+                eprintln!("{reason}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let config = DaemonConfig {
         data_dir: cli.data_dir,
         host: cli.host,

@@ -31,6 +31,8 @@ function describePauseReason(reason: PauseReason): string {
       return 'you paused it';
     case 'restart':
       return 'the app restarted';
+    case 'emergency_stop':
+      return 'you stopped everything';
     case 'quota':
       return 'a CLI reached its usage quota';
     case 'limit':

@@ -1870,6 +1870,24 @@ pub(crate) async fn open_gates_state(
 /// them); then the driver is woken. Answers 202, or
 /// 409 when the session's status does not allow it; asking again changes nothing.
 async fn control_session(state: &AppState, sid: SessionId, control: SessionControl) -> Controlled {
+    control_session_as(state, sid, control, PauseReason::User).await
+}
+
+/// The person's stop now, paused with `reason` (the emergency stop's own).
+pub(crate) async fn stop_session_now_as(
+    state: &AppState,
+    sid: SessionId,
+    reason: PauseReason,
+) -> Controlled {
+    control_session_as(state, sid, SessionControl::StopNow, reason).await
+}
+
+async fn control_session_as(
+    state: &AppState,
+    sid: SessionId,
+    control: SessionControl,
+    reason: PauseReason,
+) -> Controlled {
     let (store, _) = find_session_store_for_write(state, &sid).await?;
     let db = store.db();
     let lock = state.session_drivers.control(&sid);
@@ -1879,7 +1897,6 @@ async fn control_session(state: &AppState, sid: SessionId, control: SessionContr
     // (Pausing, then Paused once every run is recorded) and the turns a finish leaves going.
     let driven = state.session_drivers.driving(&sid);
     let gates = open_gates_state(db, &sid).await?;
-    let reason = PauseReason::User;
     let request = match control {
         SessionControl::Pause => Some(LifecycleRequest::Pause {
             reason: reason.clone(),
