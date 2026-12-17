@@ -77,10 +77,10 @@ impl SessionDrivers {
             loop {
                 // A stopping daemon starts nothing: what is going is left interrupted for the
                 // next boot, and a wake that came meanwhile never rebuilds or starts a run.
-                if !runs.stopping() {
-                    if let Err(err) = drive(&store, &runs, &sid, &mut ready).await {
-                        tracing::warn!(session = %sid, error = %err, "session driver stopped");
-                    }
+                if !runs.stopping()
+                    && let Err(err) = drive(&store, &runs, &sid, &mut ready).await
+                {
+                    tracing::warn!(session = %sid, error = %err, "session driver stopped");
                 }
                 ready.take().map(|tx| tx.send(()));
                 let mut active = drivers.lock();
