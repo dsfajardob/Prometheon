@@ -79,10 +79,20 @@ fn attachment_filename(name: &str) -> String {
     }
 }
 
+/// `?download=1` forces `Content-Disposition: attachment`, so a cross-origin Download link
+/// saves the file instead of opening it in the app's window.
+#[derive(Debug, Default, serde::Deserialize)]
+struct ContentQuery {
+    #[serde(default)]
+    download: Option<String>,
+}
+
 async fn artifact_content(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
+    Query(query): Query<ContentQuery>,
 ) -> Result<Response, Spec002ApiError> {
+    let force_download = query.download.as_deref() == Some("1");
     for store in open_workspace_stores(&state).await? {
         let Some(StoredArtifact {
             record,
@@ -103,7 +113,7 @@ async fn artifact_content(
         };
         let content_type = HeaderValue::from_str(&record.mime)
             .unwrap_or(HeaderValue::from_static("application/octet-stream"));
-        let disposition = if is_safe_inline_mime(&record.mime) {
+        let disposition = if !force_download && is_safe_inline_mime(&record.mime) {
             "inline".to_owned()
         } else {
             format!(

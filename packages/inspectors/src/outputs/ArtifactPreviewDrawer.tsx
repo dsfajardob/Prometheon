@@ -141,7 +141,7 @@ export function ArtifactPreviewDrawer(props: ArtifactPreviewDrawerProps): ReactE
             maxWidth={880}
             headerActions={
               <a
-                href={contentUrl(open.id)}
+                href={`${contentUrl(open.id)}?download=1`}
                 download={open.name}
                 data-testid={`artifact-download-${open.id}`}
                 className="inline-flex h-7 items-center rounded-md bg-secondary px-2.5 text-xs font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
