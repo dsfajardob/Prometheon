@@ -1321,6 +1321,8 @@ async fn create_session(
     });
     let mut session = Session {
         blocked_by: None,
+        breakpoints: None,
+        step_mode: None,
         id: session_id.clone(),
         project_id: Some(project_id.clone()),
         flow_id: req.flow_id.clone(),

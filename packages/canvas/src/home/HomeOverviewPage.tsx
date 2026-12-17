@@ -163,6 +163,7 @@ function getAttentionDecision(
       return { decision: 'unblock', label: 'Unblock' };
     case 'QuotaWarning':
     case 'ModelRemoved':
+    case 'BreakpointReached':
       return null;
     default:
       return kind satisfies never;
@@ -181,6 +182,7 @@ function getAttentionDotClass(kind: AttentionKind): string {
     case 'QuotaWarning':
       return 'bg-status-error';
     case 'ModelRemoved':
+    case 'BreakpointReached':
       return 'bg-status-warning';
     default:
       return kind satisfies never;

@@ -77,6 +77,7 @@ fn turn_agent(
         note: None,
         consult_targets: Vec::new(),
         incomplete_metrics: false,
+        override_audit: None,
     }
 }
 

@@ -140,6 +140,7 @@ pub fn build_session_turn(
                 note: None,
                 consult_targets: Vec::new(),
                 incomplete_metrics: false,
+                override_audit: None,
             }
         })
         .collect();
@@ -805,6 +806,8 @@ mod tests {
 
         let session = Session {
             blocked_by: None,
+            breakpoints: None,
+            step_mode: None,
             id: sid.clone(),
             project_id: None,
             flow_id: Some(flow_contracts::FlowId::from("tpl_software_factory")),
