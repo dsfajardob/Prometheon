@@ -226,7 +226,7 @@ async fn put_settings(
 }
 
 /// Changes only the keys the body names; a key set to `null` is removed.
-async fn patch_settings(
+pub(crate) async fn patch_settings(
     State(state): State<AppState>,
     Json(raw): Json<Value>,
 ) -> Result<Json<AppSettings>, Spec002ApiError> {

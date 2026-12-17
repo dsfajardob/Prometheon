@@ -606,14 +606,13 @@ pub struct AgentExecutor {
 impl AgentExecutor {
     #[must_use]
     pub fn new(
-        bridge: Arc<InvocationBridge>,
+        adapter: Arc<dyn HarnessAdapter>,
         worktree_driver: Arc<LeaseTrackingWorktreeDriver>,
         asset_store: Arc<dyn AssetStore>,
         event_sink: Arc<dyn RunEventSink>,
         workspace: (bool, Option<String>, BTreeMap<NodeId, String>),
     ) -> Self {
         let (is_git, git_head, output_subdirs) = workspace;
-        let adapter = bridge as Arc<dyn HarnessAdapter>;
         let inner = EngineAgentExecutor::new(worktree_driver, asset_store, adapter, event_sink)
             .with_workspace_config(is_git, git_head, output_subdirs);
         Self { inner }

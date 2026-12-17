@@ -20,6 +20,7 @@ pub mod builder_runner;
 pub mod catalog_routes;
 pub mod code_executor;
 pub mod code_routes;
+pub mod concurrency_pool;
 pub mod consultations;
 pub mod conversations_db;
 pub mod conversations_routes;
@@ -267,8 +268,11 @@ async fn start_daemon_inner(
             .join(flow_harnesses::tool_transport::HELPER_NAME),
         data_dir: Some(config.data_dir.clone()),
     };
+    let concurrency = Arc::new(concurrency_pool::GlobalConcurrencyPool::new(
+        concurrency_pool::load_concurrency_settings(&config.data_dir).await,
+    ));
     let run_manager = Arc::new(RunManager::new(
-        config.max_concurrency,
+        Arc::clone(&concurrency),
         db.clone(),
         Arc::clone(&workspaces),
         invocation_runner,
@@ -295,6 +299,7 @@ async fn start_daemon_inner(
         tool_service,
         limit_holds,
         session_drivers: session_driver::SessionDrivers::default(),
+        concurrency,
     };
 
     let origin_policy = OriginPolicy::new(addr, &config.allowed_origins);

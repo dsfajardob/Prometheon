@@ -13,9 +13,17 @@ use flow_contracts::{
     RunStatus, TokenUsage, ValidationError, WorkspacePaths, WorktreeDriver, default_ports_for_kind,
     ports, traits::NodeExecutionFailure,
 };
+use flow_contracts::{
+    ContractResult, HarnessId, HarnessOutcome, HarnessRequest, RawLogChunk, SessionId,
+    session_runtime::{ExecutionLane, PermitBypassReason},
+    traits::{ExecutionPermitPool, ExecutionPermitRequest},
+};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use tokio::{sync::Semaphore, task::JoinSet};
+use tokio::{
+    sync::{Semaphore, mpsc},
+    task::JoinSet,
+};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -35,6 +43,8 @@ const fn default_true() -> bool {
 /// Runtime configuration for [`FlowCoordinator`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CoordinatorConfig {
+    /// Branches of one run working at once (1 runs a plain folder's nodes one after another).
+    /// The daemon-wide caps on agent processes are the [`PermitGatedHarness`]'s pool.
     pub max_concurrency: usize,
     #[serde(default = "default_true")]
     pub workspace_is_git: bool,
@@ -95,6 +105,56 @@ pub struct NoopEventSink;
 #[async_trait]
 impl RunEventSink for NoopEventSink {
     async fn emit(&self, _event: RunEvent) {}
+}
+
+/// What the permit pool is told about one agent node of a run (FTR-QUEUE).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NodePermitFacts {
+    pub lane: ExecutionLane,
+    /// It runs on the user's local model server, so the local cap applies as well.
+    pub local_model: bool,
+}
+
+/// A run's [`HarnessAdapter`] behind the daemon-wide [`ExecutionPermitPool`]: an agent takes
+/// its place right before its process starts and gives it back when the process ends. The wait
+/// in line comes before the inner adapter runs, so it never counts as the node's working time.
+///
+/// A node held anywhere else (a breakpoint, a human gate, a session hold) holds no place, as
+/// long as the hold happens before [`HarnessAdapter::execute`] is called, never inside it.
+pub struct PermitGatedHarness {
+    pub inner: Arc<dyn HarnessAdapter>,
+    pub pool: Arc<dyn ExecutionPermitPool>,
+    pub session_id: Option<SessionId>,
+    /// Set for a run that never waits in line (a trial the user is watching).
+    pub bypass: Option<PermitBypassReason>,
+    pub nodes: BTreeMap<NodeId, NodePermitFacts>,
+}
+
+#[async_trait]
+impl HarnessAdapter for PermitGatedHarness {
+    async fn execute(
+        &self,
+        req: HarnessRequest,
+        log_tx: mpsc::Sender<RawLogChunk>,
+        cancel: CancellationToken,
+    ) -> ContractResult<HarnessOutcome> {
+        let facts = self.nodes.get(&req.node_id).copied().unwrap_or_default();
+        let ask = ExecutionPermitRequest {
+            run_id: req.run_id.clone(),
+            node_id: req.node_id.clone(),
+            session_id: self.session_id.clone(),
+            harness_id: req.harness_id.clone().unwrap_or_else(|| HarnessId::new("")),
+            local_model: facts.local_model,
+            lane: facts.lane,
+            bypass: self.bypass,
+        };
+        let _permit = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(ContractError::Cancelled),
+            permit = self.pool.acquire(ask) => permit?,
+        };
+        self.inner.execute(req, log_tx, cancel).await
+    }
 }
 
 /// Actor-driven async execution engine for validated directed flow graphs with
@@ -187,7 +247,8 @@ impl FlowCoordinator {
             })
             .await;
 
-        let semaphore = Arc::new(Semaphore::new(self.config.max_concurrency.max(1)));
+        let branches = self.config.max_concurrency.clamp(1, Semaphore::MAX_PERMITS);
+        let semaphore = Arc::new(Semaphore::new(branches));
         let run_cancel = CancellationToken::new();
         let mut join_set: JoinSet<ExecutorTaskResult> = JoinSet::new();
 
