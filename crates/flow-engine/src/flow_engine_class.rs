@@ -198,6 +198,7 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
                         overrides: overrides.clone(),
                         override_patch: ui_meta.and_then(|meta| meta.override_patch.clone()),
                         enabled: ui_meta.and_then(|meta| meta.enabled),
+                        owned_paths: ui_meta.and_then(|meta| meta.owned_paths.clone()),
                         turn_tasks: ui_meta.and_then(|meta| meta.turn_tasks.clone()),
                     });
                 }
@@ -440,6 +441,7 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
                     override_patch: agent.override_patch.clone(),
                     enabled: agent.enabled,
                     turn_tasks: agent.turn_tasks.clone(),
+                    owned_paths: agent.owned_paths.clone(),
                     ..Default::default()
                 }),
             });
@@ -939,6 +941,7 @@ mod tests {
                     app_tools: None,
                     optional: None,
                     parallel_fan_out: None,
+                    conversations_allowed: None,
                 }],
                 is_template: true,
                 template_badge: Some("Loop".to_owned()),
@@ -1088,6 +1091,7 @@ mod tests {
                 app_tools: None,
                 optional: None,
                 parallel_fan_out: None,
+                conversations_allowed: None,
             }],
             inputs: Vec::new(),
             agents: vec![FlowAgentBindingDef {
@@ -1106,6 +1110,7 @@ mod tests {
                 override_patch: None,
                 enabled: None,
                 turn_tasks: None,
+                owned_paths: None,
             }],
             loops: Vec::new(),
             routers: None,
@@ -1300,6 +1305,7 @@ mod tests {
                     app_tools: None,
                     optional: None,
                     parallel_fan_out: Some(true),
+                    conversations_allowed: None,
                 },
                 FlowTurnDef {
                     id: StepId::from("turn_2"),
@@ -1314,6 +1320,7 @@ mod tests {
                     app_tools: None,
                     optional: None,
                     parallel_fan_out: None,
+                    conversations_allowed: None,
                 },
             ],
             inputs: Vec::new(),
@@ -1348,6 +1355,7 @@ mod tests {
                         parent_loop_id: Some(NodeId::from("loop-1")),
                     },
                 ]),
+                owned_paths: Some(vec!["src/api".to_owned()]),
             }],
             loops: vec![FlowLoopBindingDef {
                 node_id: NodeId::from("loop-1"),
@@ -1452,6 +1460,10 @@ mod tests {
                 to_node: NodeId::from("router-1"),
                 direction: Some(TalkDirection::TwoWay),
                 turn_id: Some(StepId::from("turn_1")),
+                enabled: None,
+                max_messages: None,
+                purpose: None,
+                step_overrides: None,
             }]),
             prerequisites: Some(vec!["git".to_owned()]),
             settings: None,

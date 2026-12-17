@@ -873,8 +873,18 @@ export function parseHandoffMode(value: unknown, field: string): HandoffMode {
   throw new Error(`Invalid HandoffMode for ${field}`);
 }
 
+const TALK_DIRECTIONS = {
+  one_way: true,
+  two_way: true,
+  reverse: true,
+} as const satisfies Record<TalkDirection, true>;
+
+function isTalkDirection(value: string): value is TalkDirection {
+  return Object.hasOwn(TALK_DIRECTIONS, value);
+}
+
 export function parseTalkDirection(value: unknown, field: string): TalkDirection {
-  if (value === 'one_way' || value === 'two_way') return value;
+  if (typeof value === 'string' && isTalkDirection(value)) return value;
   throw new Error(`Invalid TalkDirection for ${field}`);
 }
 

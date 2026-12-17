@@ -425,6 +425,7 @@ async fn put_agent_overrides_sparse_merges_syncs_settings_and_resolves_provenanc
                 app_tools: None,
                 optional: None,
                 parallel_fan_out: None,
+                conversations_allowed: None,
             }],
             ..FlowGraphUiMeta::default()
         }),
@@ -685,6 +686,7 @@ async fn post_disabled_effects_and_flow_override_roundtrip() -> TestResult {
                     app_tools: None,
                     optional: None,
                     parallel_fan_out: None,
+                    conversations_allowed: None,
                 },
                 FlowTurnDef {
                     id: StepId::from("step_write"),
@@ -699,6 +701,7 @@ async fn post_disabled_effects_and_flow_override_roundtrip() -> TestResult {
                     app_tools: None,
                     optional: None,
                     parallel_fan_out: None,
+                    conversations_allowed: None,
                 },
                 FlowTurnDef {
                     id: StepId::from("step_final"),
@@ -713,6 +716,7 @@ async fn post_disabled_effects_and_flow_override_roundtrip() -> TestResult {
                     app_tools: None,
                     optional: None,
                     parallel_fan_out: None,
+                    conversations_allowed: None,
                 },
             ],
             ..FlowGraphUiMeta::default()

@@ -62,15 +62,15 @@ use crate::{
     SpecDiffLine, SpecDiffLineKind, SpecDocument, SpecDocumentDiff, SpecId,
     SpecLinkedSessionSummary, SpecProgressReport, SpecVersionDiff, StartRunRequest,
     StartRunResponse, StartTrialRunRequest, StepGateDef, StepId, StoredEvent, StreamSource,
-    StructuredCardDraft, SyncTurnCardsRequest, TakeBackOutcome, TalkDirection, TightestPlanHealth,
-    TimelineSpanKind, TokenUsage, ToolCaller, ToolEndpoint, ToolPermissions, TrialRunSummary,
-    TrialRunView, TurnActivityItem, TurnAgentExecution, TurnConversationItem, TurnId,
-    TurnOutputRecord, TurnOutputRequirement, TurnOutputSpec, TurnStatus, UpdateAgentProfileRequest,
-    UpdateFlowBindingRequest, UpdateProjectRequest, UpdateProjectSpecRequest,
-    UpdateSessionCardRequest, UpdateSessionRequest, UpdateSessionTurnRequest,
-    UpsertProjectAgentOverridesRequest, UsageScope, ValidateFlowRequest, ValidateFlowResponse,
-    ValidationDiagnostic, ValidationError, ValidationSeverity, VersionDiffEntry,
-    VersionDiffResponse, VersionedEntityKind, WorkspacePaths,
+    StructuredCardDraft, SyncTurnCardsRequest, TakeBackOutcome, TalkDirection,
+    TalkLineStepOverride, TightestPlanHealth, TimelineSpanKind, TokenUsage, ToolCaller,
+    ToolEndpoint, ToolPermissions, TrialRunSummary, TrialRunView, TurnActivityItem,
+    TurnAgentExecution, TurnConversationItem, TurnId, TurnOutputRecord, TurnOutputRequirement,
+    TurnOutputSpec, TurnStatus, UpdateAgentProfileRequest, UpdateFlowBindingRequest,
+    UpdateProjectRequest, UpdateProjectSpecRequest, UpdateSessionCardRequest, UpdateSessionRequest,
+    UpdateSessionTurnRequest, UpsertProjectAgentOverridesRequest, UsageScope, ValidateFlowRequest,
+    ValidateFlowResponse, ValidationDiagnostic, ValidationError, ValidationSeverity,
+    VersionDiffEntry, VersionDiffResponse, VersionedEntityKind, WorkspacePaths,
 };
 
 use crate::AppSettings;
@@ -273,6 +273,7 @@ pub fn collect_types() -> Types {
         .register::<FlowRouterBindingDef>()
         .register::<FlowNodeTurnTask>()
         .register::<FlowTalkLineDef>()
+        .register::<TalkLineStepOverride>()
         .register::<FlowOverviewTurnSummary>()
         .register::<FlowOverviewResponse>()
         .register::<OverrideLayer>()
@@ -340,6 +341,14 @@ pub fn collect_types() -> Types {
         .register::<crate::AskAgentToolArgs>()
         .register::<crate::SaveArtifactToolArgs>()
         .register::<crate::GetArtifactToolArgs>()
+        .register::<crate::harness::AdapterErrorClass>()
+        .register::<crate::session_runtime::InvocationKind>()
+        .register::<crate::session_runtime::InvocationPlan>()
+        .register::<crate::session_runtime::InvocationModelUsage>()
+        .register::<crate::session_runtime::InvocationResult>()
+        .register::<crate::session_runtime::AgentMessageKind>()
+        .register::<crate::session_runtime::ConversationRecord>()
+        .register::<crate::session_runtime::AgentMessageRecord>()
         .register::<InvocationPreviewRequest>()
         .register::<InvocationPreview>()
         .register::<RunHarnessCommandRequest>()
