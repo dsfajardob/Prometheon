@@ -6,12 +6,11 @@
 )]
 #![cfg(unix)]
 
-//! A flow node with a tool grant reaches the agent tool service like any invocation: the tool
-//! MCP server in its CLI's MCP config when the CLI takes MCP, the helper on `PATH` otherwise,
-//! and neither without a grant. Fake CLIs only.
+//! A session step's node on a talk line reaches the agent tool service like any invocation: the
+//! tool MCP server in its CLI's MCP config when the CLI takes MCP, the helper on `PATH`
+//! otherwise, and neither without a line or when its budget allows no consult. Fake CLIs only.
 
 use std::{
-    collections::BTreeMap,
     num::NonZeroU32,
     path::{Path, PathBuf},
     sync::Arc,
@@ -23,13 +22,14 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    AgentId, AgentProfile, AgentRuntimeConfig, AgentToolName, CreateAgentProfileRequest, EdgeKind,
-    FlowEdge, FlowGraph, FlowId, FlowNode, HarnessId, InvocationBudgets, NodeId, NodeKind,
-    NodePosition, OutputContract, OutputKind, PortId, RunDetailsResponse, RunStatus, ToolGrantSet,
-    ToolPermissions, default_ports_for_kind, ports,
+    AgentId, AgentProfile, AgentRuntimeConfig, CreateAgentProfileRequest, EdgeKind, FlowEdge,
+    FlowGraph, FlowGraphUiMeta, FlowId, FlowNode, FlowTalkLineDef, HarnessId, InvocationBudgets,
+    NodeId, NodeKind, NodePosition, OutputContract, OutputKind, PortId, RunDetailsResponse,
+    RunStatus, SessionId, TalkDirection, ToolPermissions, TurnId, default_ports_for_kind, ports,
 };
 use flow_daemon::{
-    DaemonConfig, RunningDaemon, run_manager::RunLaunch, start_daemon_with_detector,
+    DaemonConfig, RunningDaemon, agent_executor::SessionRunContext, run_manager::RunLaunch,
+    start_daemon_with_detector,
 };
 use flow_harnesses::HostCliProviderDetector;
 use serde::de::DeserializeOwned;
@@ -102,10 +102,15 @@ async fn send_json<T: DeserializeOwned>(
     Ok((status, parsed))
 }
 
-async fn create_agent(daemon: &RunningDaemon, provider: &str, model: &str) -> TestResult<AgentId> {
+async fn create_agent(
+    daemon: &RunningDaemon,
+    provider: &str,
+    model: &str,
+    max_consults: Option<u32>,
+) -> TestResult<AgentId> {
     let request = CreateAgentProfileRequest {
         project_id: None,
-        name: format!("{provider} worker"),
+        name: format!("{provider} worker {max_consults:?}"),
         role: "Worker".to_owned(),
         avatar_cas_hash: None,
         runtime: AgentRuntimeConfig::CliHarness {
@@ -126,7 +131,7 @@ async fn create_agent(daemon: &RunningDaemon, provider: &str, model: &str) -> Te
         budgets: InvocationBudgets {
             timeout_secs: NonZeroU32::MIN.saturating_add(29),
             max_turns: None,
-            max_consults: None,
+            max_consults,
         },
         ui_meta: None,
         loop_guard: None,
@@ -194,9 +199,22 @@ fn flow_of(agents: &[(&str, &AgentId)]) -> FlowGraph {
     }
 }
 
+fn talk_line(from: &str, to: &str, direction: TalkDirection) -> FlowTalkLineDef {
+    FlowTalkLineDef {
+        id: format!("tl_{from}_{to}"),
+        from_node: NodeId::from(from),
+        to_node: NodeId::from(to),
+        direction: Some(direction),
+        turn_id: None,
+        enabled: None,
+        max_messages: None,
+        purpose: None,
+        step_overrides: None,
+    }
+}
+
 #[tokio::test]
-async fn granted_flow_nodes_get_the_tool_server_or_the_path_helper_and_others_neither() -> TestResult
-{
+async fn talk_line_nodes_get_the_tool_server_or_the_path_helper_and_others_neither() -> TestResult {
     let tmp = TempDir::new()?;
     let (data_dir, bin_dir, rec_dir, workspace) = (
         tmp.path().join("data"),
@@ -225,28 +243,53 @@ async fn granted_flow_nodes_get_the_tool_server_or_the_path_helper_and_others_ne
         detector,
     )
     .await?;
-    let claude = create_agent(&daemon, "ClaudeCode", "claude-sonnet-4-6").await?;
-    let codex = create_agent(&daemon, "Codex", "gpt-5.4").await?;
-    let flow = flow_of(&[
+    let project = serde_json::json!({ "name": "Tools", "description": "", "root_path": workspace });
+    let (status, _): (StatusCode, serde_json::Value) =
+        send_json(&daemon, Method::POST, "/api/projects", Some(project)).await?;
+    assert_eq!(status, StatusCode::CREATED);
+    let claude = create_agent(&daemon, "ClaudeCode", "claude-sonnet-4-6", None).await?;
+    let codex = create_agent(&daemon, "Codex", "gpt-5.4", None).await?;
+    let muted = create_agent(&daemon, "ClaudeCode", "claude-sonnet-4-6", Some(0)).await?;
+    let lone = create_agent(&daemon, "ClaudeCode", "claude-sonnet-4-6", Some(3)).await?;
+    let mut flow = flow_of(&[
         ("mcp_node", &claude),
         ("path_node", &codex),
-        ("plain_node", &claude),
+        ("muted_node", &muted),
+        ("plain_node", &lone),
     ]);
-    let grant = ToolGrantSet {
-        tools: vec![AgentToolName::GetArtifact],
-        ..ToolGrantSet::default()
+    // One step holds every agent; the flow's talk lines are the only source of the grants.
+    let step = serde_json::json!({ "id": "stp_build", "order_index": 0, "title": "Build", "description": "" });
+    for n in flow
+        .nodes
+        .iter_mut()
+        .filter(|n| n.id.as_str().ends_with("_node"))
+    {
+        n.ui_meta = Some(serde_json::from_value(
+            serde_json::json!({ "turn_id": "stp_build" }),
+        )?);
+    }
+    flow.ui_meta = Some(FlowGraphUiMeta {
+        turns: vec![serde_json::from_value(step)?],
+        talk_lines: Some(vec![
+            talk_line("mcp_node", "path_node", TalkDirection::TwoWay),
+            talk_line("muted_node", "mcp_node", TalkDirection::OneWay),
+        ]),
+        ..FlowGraphUiMeta::default()
+    });
+    let session = SessionRunContext {
+        session_id: SessionId::new("ses_tools"),
+        turn_id: TurnId::new("trn_tools"),
+        brief: "Build the thing.".to_owned(),
+        card: None,
+        repair: None,
     };
-    let tool_grants = BTreeMap::from([
-        (NodeId::from("mcp_node"), grant.clone()),
-        (NodeId::from("path_node"), grant),
-    ]);
     let started = daemon
         .state()
         .run_manager
         .start_run(RunLaunch::Graph {
             flow,
             workspace_root: Some(workspace),
-            tool_grants,
+            session: Some(session),
         })
         .await
         .map_err(|err| format!("start_run: {err:?}"))?;
@@ -266,11 +309,7 @@ async fn granted_flow_nodes_get_the_tool_server_or_the_path_helper_and_others_ne
     }
 
     let record = |id: &str| std::fs::read_to_string(rec_dir.join(format!("{id}.rec")));
-    let (mcp, path, plain) = (
-        record("mcp_node")?,
-        record("path_node")?,
-        record("plain_node")?,
-    );
+    let (mcp, path) = (record("mcp_node")?, record("path_node")?);
 
     // The CLI that takes MCP: the tool server in its MCP config, the ticket in its env only.
     assert!(mcp.contains("ARG --mcp-config"), "{mcp}");
@@ -305,13 +344,15 @@ async fn granted_flow_nodes_get_the_tool_server_or_the_path_helper_and_others_ne
     assert!(path.contains("TICKET set"), "{path}");
     assert!(!path.contains("--mcp-config"), "{path}");
 
-    // No grant: no ticket, no tool server, no helper.
-    assert!(plain.contains("TICKET unset"), "{plain}");
-    assert!(!plain.contains("--mcp-config"), "{plain}");
-    assert!(
-        !plain.contains(&format!("PATH {}", helper_dir.display())),
-        "{plain}"
-    );
+    // No talk line, or a line whose asker may not consult (every tool removed): no ticket, no
+    // tool server, no helper.
+    for id in ["plain_node", "muted_node"] {
+        let rec = record(id)?;
+        assert!(rec.contains("TICKET unset"), "{id}: {rec}");
+        assert!(!rec.contains("--mcp-config"), "{id}: {rec}");
+        let helper_first = format!("PATH {}", helper_dir.display());
+        assert!(!rec.contains(&helper_first), "{id}: {rec}");
+    }
 
     daemon.shutdown().await;
     Ok(())
