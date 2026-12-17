@@ -7,8 +7,12 @@ use std::{
     num::NonZeroU32,
 };
 
-use flow_contracts::{BoardColumn, CardId, FlowTurnDef, OutputValidationRecord, StepMode, TurnId};
+use flow_contracts::{
+    BoardColumn, CardId, FlowTurnDef, OutputValidationRecord, StepMode, TurnId,
+    session_runtime::{GateDecision, GateId, OpenGate},
+};
 
+use super::gates::{EngineGate, GateConflictError, apply_gate_decision};
 use crate::output_checks::{RepairDecision, decide_repair};
 
 /// One attempt at one unit of a turn's work: the checkpoint key without its session.
@@ -86,6 +90,10 @@ pub struct SessionState {
     pub cards: Vec<EngineCard>,
     /// The latest attempt of each unit.
     pub units: BTreeMap<(TurnId, Option<CardId>), Unit>,
+    /// Every gate the session opened, oldest first.
+    pub gates: Vec<EngineGate>,
+    /// The user chose "Stop here" at a gate.
+    pub stopped: bool,
 }
 
 /// Something that happened, as the engine needs to know it.
@@ -119,6 +127,16 @@ pub enum EngineEvent {
     TurnRetried {
         turn_id: TurnId,
     },
+    /// The driver opened a gate the engine asked for; its version is 1.
+    GateOpened {
+        gate: OpenGate,
+    },
+    /// The user (or an automatic rule) decided a gate, against its `version`.
+    GateDecided {
+        gate_id: GateId,
+        version: NonZeroU32,
+        decision: GateDecision,
+    },
 }
 
 /// Why an event does not fit the state.
@@ -140,6 +158,9 @@ pub enum ApplyError {
     UnexpectedUnit(UnitKey),
     /// Some unit of the turn has no passing output check.
     OutputNotChecked(TurnId),
+    UnknownGate(GateId),
+    /// The decision does not fit the gate: stale, repeated or of the wrong kind.
+    Gate(GateConflictError),
 }
 
 impl SessionState {
@@ -155,6 +176,8 @@ impl SessionState {
             outputs: BTreeSet::new(),
             cards: Vec::new(),
             units: BTreeMap::new(),
+            gates: Vec::new(),
+            stopped: false,
         }
     }
 
@@ -309,6 +332,24 @@ pub fn apply(mut state: SessionState, event: &EngineEvent) -> Result<SessionStat
                 unit.phase = UnitPhase::Retry;
             }
         }
+        EngineEvent::GateOpened { gate } => {
+            if let Some(turn_id) = &gate.turn_id {
+                state
+                    .turn(turn_id)
+                    .ok_or_else(|| ApplyError::UnknownTurn(turn_id.clone()))?;
+            }
+            let round = state.round;
+            state.gates.push(EngineGate {
+                gate: gate.clone(),
+                round,
+                decision: None,
+            });
+        }
+        EngineEvent::GateDecided {
+            gate_id,
+            version,
+            decision,
+        } => apply_gate_decision(&mut state, gate_id, *version, decision)?,
     }
     Ok(state)
 }
