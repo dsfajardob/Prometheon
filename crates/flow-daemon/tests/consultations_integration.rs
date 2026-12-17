@@ -221,6 +221,7 @@ fn asker(
     chain: &[&str],
     lines: Vec<ResolvedTalkLine>,
     cancel: &CancellationToken,
+    max_consults: Option<u32>,
 ) -> TestResult<(ScopeGuard, RunTicket)> {
     let mut peers = BTreeMap::new();
     for l in &lines {
@@ -235,7 +236,7 @@ fn asker(
             chain: chain.iter().map(|c| NodeId::new(*c)).collect(),
             asker_agent_id: AgentId(format!("agt_{me}")),
             lines,
-            max_consults: None,
+            max_consults,
             peers,
             runner: fx.runner.clone(),
             cancel: cancel.clone(),
@@ -303,8 +304,8 @@ const DEADLINE: Duration = Duration::from_secs(20);
 async fn mutual_consults_run_concurrently_and_are_recorded() -> TestResult {
     let fx = fixture(Mode::Meet(Arc::new(Barrier::new(2)))).await?;
     let cancel = CancellationToken::new();
-    let (_ga, ta) = asker(&fx, "inv_a", &["a"], vec![line("b", 4)], &cancel)?;
-    let (_gb, tb) = asker(&fx, "inv_b", &["b"], vec![line("a", 4)], &cancel)?;
+    let (_ga, ta) = asker(&fx, "inv_a", &["a"], vec![line("b", 4)], &cancel, None)?;
+    let (_gb, tb) = asker(&fx, "inv_b", &["b"], vec![line("a", 4)], &cancel, None)?;
     // Each consult waits for the other one: both must run at the same time.
     let both = async { tokio::join!(caller(&fx, &ta, "b"), caller(&fx, &tb, "agt_a")) };
     let (a, b) = tokio::time::timeout(DEADLINE, both).await?;
@@ -328,7 +329,7 @@ async fn mutual_consults_run_concurrently_and_are_recorded() -> TestResult {
 async fn fifth_consult_is_refused_at_once_and_cancel_refunds() -> TestResult {
     let fx = fixture(Mode::Hang).await?;
     let cancel = CancellationToken::new();
-    let (_g, t) = asker(&fx, "inv_a", &["a"], vec![line("b", 6)], &cancel)?;
+    let (_g, t) = asker(&fx, "inv_a", &["a"], vec![line("b", 6)], &cancel, None)?;
     let running: Vec<_> = (0..4).map(|_| tokio::spawn(caller(&fx, &t, "b"))).collect();
     let started = async {
         while fx.fake.running.load(Ordering::SeqCst) < 4 {
@@ -357,7 +358,7 @@ async fn fifth_consult_is_refused_at_once_and_cancel_refunds() -> TestResult {
 async fn last_slot_goes_to_one_asker_and_limit_is_emitted_once() -> TestResult {
     let fx = fixture(Mode::Answer).await?;
     let cancel = CancellationToken::new();
-    let (_g, t) = asker(&fx, "inv_a", &["a"], vec![line("b", 1)], &cancel)?;
+    let (_g, t) = asker(&fx, "inv_a", &["a"], vec![line("b", 1)], &cancel, None)?;
     let race = async { tokio::join!(caller(&fx, &t, "b"), caller(&fx, &t, "b")) };
     let (x, y) = tokio::time::timeout(DEADLINE, race).await?;
     assert!(x.0 != y.0, "exactly one answer: {x:?} {y:?}");
@@ -391,7 +392,7 @@ async fn depth_and_cycle_guards_refuse_before_any_message() -> TestResult {
         ("inv_none", &[], "b", "No one can be consulted"),
     ];
     for (inv, chain, target, refusal) in cases {
-        let (guard, t) = asker(&fx, inv, chain, vec![line("b", 3)], &cancel)?;
+        let (guard, t) = asker(&fx, inv, chain, vec![line("b", 3)], &cancel, None)?;
         if chain.is_empty() {
             drop(guard);
         }
@@ -399,6 +400,21 @@ async fn depth_and_cycle_guards_refuse_before_any_message() -> TestResult {
         assert!(!answered && reason.contains(refusal), "{inv}: {reason}");
     }
     assert_eq!(used(&fx).await?, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn parallel_asks_never_pass_max_consults() -> TestResult {
+    let fx = fixture(Mode::Answer).await?;
+    let cancel = CancellationToken::new();
+    let (_g, t) = asker(&fx, "inv_a", &["a"], vec![line("b", 6)], &cancel, Some(1))?;
+    let race = async { tokio::join!(caller(&fx, &t, "b"), caller(&fx, &t, "b")) };
+    let (x, y) = tokio::time::timeout(DEADLINE, race).await?;
+    assert!(x.0 != y.0, "exactly one consult runs: {x:?} {y:?}");
+    let refused = if x.0 { y } else { x };
+    assert!(refused.1.contains("all 1 consultations"), "{refused:?}");
+    assert_eq!(fx.fake.running.load(Ordering::SeqCst), 1);
+    assert_eq!(used(&fx).await?, 1);
     Ok(())
 }
 
@@ -416,7 +432,7 @@ async fn running(fx: &Fx, n: usize) -> TestResult {
 async fn a_running_consult_is_listed_by_turn_with_both_agents() -> TestResult {
     let fx = fixture(Mode::Hang).await?;
     let cancel = CancellationToken::new();
-    let (_g, t) = asker(&fx, "inv_a", &["a"], vec![line("b", 3)], &cancel)?;
+    let (_g, t) = asker(&fx, "inv_a", &["a"], vec![line("b", 3)], &cancel, None)?;
     let pending = tokio::spawn(caller(&fx, &t, "b"));
     running(&fx, 1).await?;
     let mut listed = ConversationsResponse::default();
@@ -431,6 +447,27 @@ async fn a_running_consult_is_listed_by_turn_with_both_agents() -> TestResult {
     assert_eq!(listed.messages.len(), 1, "the question, before its answer");
     cancel.cancel();
     tokio::time::timeout(DEADLINE, pending).await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_dropped_request_still_refunds_its_cancelled_question() -> TestResult {
+    let fx = fixture(Mode::Hang).await?;
+    let cancel = CancellationToken::new();
+    let (_g, t) = asker(&fx, "inv_a", &["a"], vec![line("b", 3)], &cancel, None)?;
+    let pending = tokio::spawn(caller(&fx, &t, "b"));
+    running(&fx, 1).await?;
+    assert_eq!(used(&fx).await?, 1);
+    // The asker's connection goes away: the tool request future is dropped.
+    pending.abort();
+    let _ = pending.await;
+    cancel.cancel();
+    let refunded = async {
+        while used(&fx).await.unwrap_or(1) != 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(DEADLINE, refunded).await?;
     Ok(())
 }
 
