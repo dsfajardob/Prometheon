@@ -210,6 +210,7 @@ pub fn send_back_checkpoints(
             output_validation: Vec::new(),
             error: None,
             verdict_approved: None,
+            ended_by: None,
             updated_at_utc_ms: now,
             ..cp.clone()
         })
@@ -233,6 +234,7 @@ mod tests {
             output_validation: Vec::new(),
             error: None,
             verdict_approved: None,
+            ended_by: None,
             round: Some(round),
             updated_at_utc_ms: 1,
         }

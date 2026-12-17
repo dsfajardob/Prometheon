@@ -1159,6 +1159,7 @@ describe('Session-wide pause banner and header controls', () => {
     const keep = screen.getByTestId('session-control-confirm-keep');
     expect(document.activeElement).toBe(keep);
     expect(keep.textContent).toBe('Keep going');
+    expect(screen.getByTestId('session-control-confirm').textContent).toContain('start again from the beginning when you resume');
     expect(sentControls(fetchSpy)).toEqual([]);
     fireEvent.click(screen.getByTestId('session-control-confirm-go'));
     expect((await screen.findByTestId('session-pause-resume')).textContent).toContain('Resume');
@@ -1196,19 +1197,28 @@ describe('Session-wide pause banner and header controls', () => {
 
     fireEvent.click(screen.getByTestId('session-pause-resume-toggle'));
     expect((await screen.findByTestId('session-control-error')).textContent).toBe('Only a running session pauses; this one is Paused');
-    fireEvent.click(screen.getByTestId('session-delivery-trigger'));
+    fireEvent.click(screen.getByTestId('session-controls-trigger'));
+    expect(screen.getByTestId('session-controls-trigger').getAttribute('aria-label')).toBe('Session options');
     expect(screen.getByTestId('session-control-finish').textContent).toContain('Steps not done yet are skipped.');
     fireEvent.click(screen.getByTestId('session-control-finish'));
+    expect(screen.getByTestId('session-control-confirm').textContent).toContain('Steps not done yet are skipped and the session ends.');
+    expect(document.activeElement).toBe(screen.getByTestId('session-control-confirm-keep'));
+    fireEvent.click(screen.getByTestId('session-control-confirm-go'));
     await waitFor(() => expect(screen.queryByTestId('session-control-error')).toBeNull());
     expect(sentControls(fetchSpy)).toEqual(['POST http://127.0.0.1:4310/api/sessions/ses_pause/pause', 'POST http://127.0.0.1:4310/api/sessions/ses_pause/finish']);
     expect(screen.queryByTestId('session-pause-resume-toggle')).toBeNull();
   });
 
+  it('shows no banner for a Paused session that nothing paused (between turns)', () => {
+    useSessionStore.getState().setSessions([makeSession({ id: 'ses_pause', status: 'Paused', pause_reason: null, turns })]);
+    render(<Harness initialSessionId="ses_pause" />);
+    expect(screen.queryByTestId('session-pause-banner')).toBeNull();
+  });
+
   it.each(['Completed', 'Failed', 'Stopped', 'StoppedAtLimit', 'Cancelled'] as const)('offers no Pause, Finish or Cancel on a %s session', (status) => {
     useSessionStore.getState().setSessions([makeSession({ id: 'ses_pause', status, turns })]);
     render(<Harness initialSessionId="ses_pause" />);
-    fireEvent.click(screen.getByTestId('session-delivery-trigger'));
     expect(screen.queryByTestId('session-pause-resume-toggle')).toBeNull();
-    expect(screen.queryByTestId('session-controls-menu')).toBeNull();
+    expect(screen.queryByTestId('session-controls-trigger')).toBeNull();
   });
 });

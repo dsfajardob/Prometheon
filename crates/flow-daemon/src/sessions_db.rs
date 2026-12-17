@@ -11,8 +11,8 @@ use std::{
 };
 
 use flow_contracts::{
-    AgentProfile, AgentRuntimeConfig, AssetHandle, AttentionItem, AttentionKind, Blake3Hash,
-    BoardColumn, CardExecutionState, CardId, CreateSessionTurnInput, EventStore,
+    AgentProfile, AgentRuntimeConfig, AssetHandle, AttemptEnd, AttentionItem, AttentionKind,
+    Blake3Hash, BoardColumn, CardExecutionState, CardId, CreateSessionTurnInput, EventStore,
     GateDecisionRecord, GateId, NewEvent, NodeId, OpenGate, ProjectId, ProjectSpecStatus, RunId,
     Session, SessionCard, SessionCheckpoint, SessionEvent, SessionFolderBinding, SessionId,
     SessionStatus, SessionTurn, SpecId, TokenUsage, TurnActivityItem, TurnAgentExecution, TurnId,
@@ -844,6 +844,7 @@ impl WorkspaceDb {
             for mut cp in interrupted {
                 cp.state = CardExecutionState::Failed;
                 cp.error = Some(reason.to_owned());
+                cp.ended_by = Some(AttemptEnd::Shutdown);
                 cp.updated_at_utc_ms = now;
                 self.save_checkpoint(&cp).await?;
                 if paused {
@@ -854,6 +855,7 @@ impl WorkspaceDb {
                         output_validation: Vec::new(),
                         error: None,
                         verdict_approved: None,
+                        ended_by: None,
                         ..cp.clone()
                     })
                     .await?;

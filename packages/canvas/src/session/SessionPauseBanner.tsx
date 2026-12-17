@@ -15,7 +15,7 @@ import { Pause, Play } from 'lucide-react';
 import { formatLocalDateTimeStamp } from './sessionFormatters';
 
 /** The controls that cut work, so they ask first. */
-export type ConfirmedSessionControl = 'stop-now' | 'cancel';
+export type ConfirmedSessionControl = 'stop-now' | 'cancel' | 'finish';
 
 const LIMIT_TEXT: Readonly<Record<LimitKind, string>> = {
   rounds: 'it reached its round limit',
@@ -25,9 +25,8 @@ const LIMIT_TEXT: Readonly<Record<LimitKind, string>> = {
   conversation: 'a conversation ran out of messages',
 };
 
-function describePauseReason(reason: PauseReason | null | undefined): string {
-  switch (reason?.reason) {
-    case undefined:
+function describePauseReason(reason: PauseReason): string {
+  switch (reason.reason) {
     case 'user':
       return 'you paused it';
     case 'restart':
@@ -55,9 +54,11 @@ export interface SessionPauseBannerProps {
 /** Session-wide notice above every view while the session is pausing or paused. */
 export function SessionPauseBanner(props: SessionPauseBannerProps): ReactElement | null {
   const { session, busy, onStopNow, onResume } = props;
-  if (session.status !== 'Pausing' && session.status !== 'Paused') return null;
+  const reason = session.pause_reason;
+  // A Paused status with no reason is only a session waiting between turns: nothing paused it.
+  if (session.status !== 'Pausing' && (session.status !== 'Paused' || reason == null)) return null;
   const runs = session.finishing_runs_count ?? 0;
-  const because = `because ${describePauseReason(session.pause_reason)}.`;
+  const because = reason == null ? '' : `because ${describePauseReason(reason)}.`;
   return (
     <Alert testId="session-pause-banner" className="mx-4 mt-1">
       <div className="flex items-center justify-between gap-3">
@@ -95,7 +96,7 @@ export function SessionPauseBanner(props: SessionPauseBannerProps): ReactElement
 const CONFIRM_TEXT: Readonly<Record<ConfirmedSessionControl, { readonly title: string; readonly body: string; readonly keep: string; readonly go: string }>> = {
   'stop-now': {
     title: 'Stop the runs now?',
-    body: 'The runs still going are cut. Their work is kept, and Resume starts them again.',
+    body: 'The runs still going stop now. They start again from the beginning when you resume.',
     keep: 'Keep going',
     go: 'Stop now',
   },
@@ -104,6 +105,12 @@ const CONFIRM_TEXT: Readonly<Record<ConfirmedSessionControl, { readonly title: s
     body: 'The runs still going are cut and the session ends. You cannot resume it.',
     keep: 'Keep going',
     go: 'Cancel session',
+  },
+  finish: {
+    title: 'Finish this session?',
+    body: 'Steps not done yet are skipped and the session ends.',
+    keep: 'Keep going',
+    go: 'Finish session',
   },
 };
 
