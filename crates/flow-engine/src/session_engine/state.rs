@@ -7,7 +7,9 @@ use std::{
     num::NonZeroU32,
 };
 
-use flow_contracts::{BoardColumn, CardId, FlowTurnDef, OutputValidationRecord, StepMode, TurnId};
+use flow_contracts::{
+    BoardColumn, CardId, FlowTurnDef, OutputKind, OutputValidationRecord, StepMode, TurnId,
+};
 
 use crate::output_checks::{RepairDecision, decide_repair};
 
@@ -59,6 +61,13 @@ impl PlannedTurn {
     pub fn per_card(&self) -> bool {
         self.step.step_mode == Some(StepMode::PerCardLoop)
     }
+
+    /// Whether the step hands in a verdict: its pass is an approval only when the verdict
+    /// says so.
+    #[must_use]
+    pub fn reviews(&self) -> bool {
+        self.step.output_kind == Some(OutputKind::Verdict)
+    }
 }
 
 /// What the engine knows of one board card.
@@ -86,6 +95,8 @@ pub struct SessionState {
     pub cards: Vec<EngineCard>,
     /// The latest attempt of each unit.
     pub units: BTreeMap<(TurnId, Option<CardId>), Unit>,
+    /// What the verdict of a reviewing attempt said: `true` approves.
+    pub verdicts: BTreeMap<UnitKey, bool>,
 }
 
 /// Something that happened, as the engine needs to know it.
@@ -118,6 +129,11 @@ pub enum EngineEvent {
     /// The user asked to run the failed units of a turn again.
     TurnRetried {
         turn_id: TurnId,
+    },
+    /// A reviewing attempt that passed its output check gave this verdict.
+    VerdictGiven {
+        key: UnitKey,
+        approved: bool,
     },
 }
 
@@ -155,6 +171,7 @@ impl SessionState {
             outputs: BTreeSet::new(),
             cards: Vec::new(),
             units: BTreeMap::new(),
+            verdicts: BTreeMap::new(),
         }
     }
 
@@ -192,6 +209,93 @@ impl SessionState {
             .is_some_and(|u| u.phase == UnitPhase::Succeeded)
     }
 
+    /// Whether the unit passed and, for a reviewing turn, its verdict approved it. Passing
+    /// the output check alone is no approval.
+    #[must_use]
+    pub fn approved(&self, turn: &PlannedTurn, card_id: Option<&CardId>) -> bool {
+        self.current_unit(&turn.turn_id, card_id).is_some_and(|u| {
+            let key = UnitKey {
+                turn_id: turn.turn_id.clone(),
+                card_id: card_id.cloned(),
+                attempt: u.attempt,
+            };
+            u.phase == UnitPhase::Succeeded
+                && (!turn.reviews() || self.verdicts.get(&key) == Some(&true))
+        })
+    }
+
+    /// The steps that run once over all cards after the first per-card step and review them.
+    pub fn whole_reviews(&self) -> impl Iterator<Item = &PlannedTurn> {
+        let first = self.turns.iter().position(PlannedTurn::per_card);
+        let after = first.map_or(self.turns.len(), |p| p.saturating_add(1));
+        let later = self.turns.iter().skip(after);
+        later.filter(|t| !t.per_card() && t.reviews())
+    }
+
+    /// Whether every step that covers the card approved it this round: it may go to `Done`.
+    #[must_use]
+    pub fn card_approved(&self, card_id: &CardId) -> bool {
+        let mut per_card = self.turns.iter().filter(|t| t.per_card()).peekable();
+        per_card.peek().is_some()
+            && per_card.all(|t| self.approved(t, Some(card_id)))
+            && self.whole_reviews().all(|t| self.approved(t, None))
+    }
+
+    /// Whether a per-card step before `turn` passed the card this round without approving it:
+    /// the card goes back and waits for the next round.
+    #[must_use]
+    pub fn sent_back(&self, card_id: &CardId, before: u32) -> bool {
+        let earlier = self
+            .turns
+            .iter()
+            .filter(|t| t.per_card() && t.step.order_index < before);
+        earlier
+            .filter(|t| self.succeeded(&t.turn_id, Some(card_id)))
+            .any(|t| !self.approved(t, Some(card_id)))
+    }
+
+    /// Whether the card can still reach `Done` this round. A dependency cycle counts as
+    /// possible, so it shows as blocked rather than as waiting for the next round.
+    fn can_finish(&self, card: &EngineCard, depth: usize) -> bool {
+        if card.column == BoardColumn::Done || self.card_approved(&card.id) {
+            return true;
+        }
+        let Some(depth) = depth.checked_sub(1) else {
+            return true;
+        };
+        card.selected
+            && self.whole_reviews().next().is_none()
+            && !self.sent_back(&card.id, u32::MAX)
+            && card.depends_on_codes.iter().all(|code| {
+                self.code_done(code)
+                    || self
+                        .cards
+                        .iter()
+                        .any(|d| &d.code == code && self.can_finish(d, depth))
+            })
+    }
+
+    /// Whether the card waits for a dependency that cannot reach `Done` this round.
+    #[must_use]
+    pub fn deferred(&self, card: &EngineCard) -> bool {
+        let depth = self.cards.len();
+        card.depends_on_codes.iter().any(|code| {
+            !self.code_done(code)
+                && self.cards.iter().any(|d| &d.code == code)
+                && self
+                    .cards
+                    .iter()
+                    .filter(|d| &d.code == code)
+                    .all(|d| !self.can_finish(d, depth))
+        })
+    }
+
+    /// Whether the user picked any card for the per-card steps.
+    #[must_use]
+    pub fn has_cards(&self) -> bool {
+        self.cards.iter().any(|c| c.selected)
+    }
+
     /// Whether a card with this code is on the board and `Done`.
     #[must_use]
     pub fn code_done(&self, code: &str) -> bool {
@@ -207,12 +311,18 @@ impl SessionState {
             .filter(|c| c.selected && c.column != BoardColumn::Done)
     }
 
-    /// Whether every unit of `turn` passed its output check this round.
+    /// Whether every unit of `turn` passed its output check this round. A per-card turn
+    /// needs cards, and leaves out the cards that go back or wait for the next round.
     #[must_use]
     pub fn turn_done(&self, turn: &PlannedTurn) -> bool {
         if turn.per_card() {
-            self.open_cards()
-                .all(|c| self.succeeded(&turn.turn_id, Some(&c.id)))
+            let order = turn.step.order_index;
+            self.has_cards()
+                && self.open_cards().all(|c| {
+                    self.succeeded(&turn.turn_id, Some(&c.id))
+                        || self.sent_back(&c.id, order)
+                        || self.deferred(c)
+                })
         } else {
             self.succeeded(&turn.turn_id, None)
         }
@@ -308,6 +418,12 @@ pub fn apply(mut state: SessionState, event: &EngineEvent) -> Result<SessionStat
             for (_, unit) in failed {
                 unit.phase = UnitPhase::Retry;
             }
+        }
+        EngineEvent::VerdictGiven { key, approved } => {
+            if unit_mut(&mut state, key)?.phase != UnitPhase::Succeeded {
+                return Err(ApplyError::UnexpectedUnit(key.clone()));
+            }
+            state.verdicts.insert(key.clone(), *approved);
         }
     }
     Ok(state)

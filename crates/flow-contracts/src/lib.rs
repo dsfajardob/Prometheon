@@ -696,7 +696,7 @@ pub struct FlowTurnDef {
     /// Named step outputs (`output_name`) that must exist before this step starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prerequisite_outputs: Option<Vec<String>>,
-    /// The most cards a `PerCardLoop` step runs at once. `None` means one at a time.
+    /// The most cards a `PerCardLoop` step runs at once. `None` means two at a time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_parallel_cards: Option<NonZeroU32>,
 }
