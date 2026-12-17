@@ -1,14 +1,20 @@
 use flow_contracts::{
-    AgentInvocation, CliHarnessBackend, HarnessCapabilities, HarnessCommandLine, HarnessId,
-    HarnessStreamEvent, StreamSource, UsageScope,
+    AgentInvocation, CliHarnessBackend, ConversationMode, EnvChanges, HarnessCapabilities,
+    HarnessCommandLine, HarnessCommandOutput, HarnessId, HarnessStreamEvent, LoginState,
+    StreamSource, UsageScope,
 };
 use serde_json::{Map, Value};
 
 use super::{
-    build_mcp_json_scratch_file, impl_cli_harness_backend, parse_structured_or_text_line,
-    push_optional_flags,
+    build_mcp_json_scratch_file, build_usage_event, ev_session_started, ev_unknown_event,
+    finalize_result_events, impl_cli_harness_backend, parse_structured_or_text_line,
+    push_optional_flags, resolve_resume_id,
 };
-use crate::parser::{map_usage_fields, parse_generic_json_events, result_events};
+use crate::parser::{
+    detect_quota_in_text, first_non_empty_str, parse_generic_json_events, value_summary,
+};
+
+const CLAUDE_MCP_TOOL_TIMEOUT_MS: &str = "300000";
 
 /// Concrete `CliHarnessBackend` implementation for Claude Code (`claude`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -45,7 +51,15 @@ impl_cli_harness_backend! {
             HarnessCapabilities {
                 structured_stream: true,
                 system_prompt: true,
+                resume: true,
+                fork: true,
                 mcp: true,
+                reasoning: true,
+                session_resume: true,
+                session_fork: true,
+                cost_reporting: true,
+                web_tools: true,
+                permission_rules: true,
                 ..HarnessCapabilities::default()
             }
         }
@@ -54,33 +68,53 @@ impl_cli_harness_backend! {
             let mut args = vec![
                 "--print".to_owned(),
                 "--output-format".to_owned(),
-                "json".to_owned(),
+                "stream-json".to_owned(),
+                "--verbose".to_owned(),
+                "--setting-sources".to_owned(),
+                String::new(),
+                "--strict-mcp-config".to_owned(),
+                "--disable-slash-commands".to_owned(),
+                "--permission-mode".to_owned(),
+                "bypassPermissions".to_owned(),
             ];
             push_optional_flags(
                 &mut args,
                 invocation,
                 Some("--effort"),
-                Some("--append-system-prompt"),
+                Some("--system-prompt"),
             );
+
             let p = &invocation.permissions;
-            if p.read || p.edit || p.shell || p.web {
-                let mut tools = Vec::new();
-                if p.read {
-                    tools.extend(["Read", "Glob", "Grep"]);
-                }
-                if p.edit {
-                    tools.extend(["Edit", "Write"]);
-                }
-                if p.shell {
-                    tools.push("Bash");
-                }
-                if p.web {
-                    tools.extend(["WebFetch", "WebSearch"]);
-                }
-                args.push("--allowedTools".to_owned());
-                args.push(tools.join(","));
+            let mut tools = Vec::new();
+            if p.read {
+                tools.extend(["Read", "Glob", "Grep"]);
             }
+            if p.edit {
+                tools.extend(["Edit", "Write"]);
+            }
+            if p.shell {
+                tools.push("Bash");
+            }
+            if p.web {
+                tools.extend(["WebFetch", "WebSearch"]);
+            }
+            args.push("--tools".to_owned());
+            args.push(tools.join(","));
+
+            let is_fork = invocation.fork_session == Some(true)
+                || matches!(invocation.conversation, ConversationMode::Fork { .. });
+            if let Some(session_id) = resolve_resume_id(invocation, true) {
+                args.push("--resume".to_owned());
+                args.push(session_id.to_owned());
+                if is_fork {
+                    args.push("--fork-session".to_owned());
+                }
+            } else if invocation.fork_session == Some(true) {
+                args.push("--fork-session".to_owned());
+            }
+
             let mut scratch_files = Vec::new();
+            let mut env = EnvChanges::default();
             if !invocation.mcp_servers.is_empty() {
                 scratch_files.push(build_mcp_json_scratch_file(&invocation.mcp_servers));
                 args.push("--mcp-config".to_owned());
@@ -91,21 +125,200 @@ impl_cli_harness_backend! {
                         .to_string_lossy()
                         .into_owned(),
                 );
+                env.set.insert(
+                    "MCP_TOOL_TIMEOUT".to_owned(),
+                    CLAUDE_MCP_TOOL_TIMEOUT_MS.to_owned(),
+                );
             }
-            args.push("--".to_owned());
-            args.push(invocation.prompt.clone());
+
+            let stdin = Some(
+                invocation
+                    .stdin_prompt
+                    .clone()
+                    .unwrap_or_else(|| invocation.prompt.clone()),
+            );
 
             HarnessCommandLine {
                 program: self.binary_name().to_owned(),
                 args,
+                env,
                 scratch_files,
-                ..HarnessCommandLine::default()
+                stdin,
             }
         }
 
         fn parse_stream_line(&self, line: &str, source: StreamSource) -> Vec<HarnessStreamEvent> {
             parse_structured_or_text_line(line, source, parse_claude_json)
         }
+
+        fn login_probe(&self) -> Option<HarnessCommandLine> {
+            Some(HarnessCommandLine {
+                program: self.binary_name().to_owned(),
+                args: vec!["auth".to_owned(), "status".to_owned()],
+                ..HarnessCommandLine::default()
+            })
+        }
+
+        /// Reads `loggedIn` only: the account details next to it are never kept.
+        fn parse_login_probe(&self, output: &HarnessCommandOutput) -> LoginState {
+            let logged_in = serde_json::from_str::<Value>(&output.stdout)
+                .ok()
+                .and_then(|value| value.get("loggedIn").and_then(Value::as_bool));
+            match logged_in {
+                Some(true) => LoginState::SignedIn,
+                Some(false) => LoginState::SignedOut,
+                None => LoginState::Unknown,
+            }
+        }
+    }
+}
+
+fn claude_usage_from_obj(
+    u: &Map<String, Value>,
+    scope: UsageScope,
+    model: Option<String>,
+    cost_usd: Option<f64>,
+) -> Option<HarnessStreamEvent> {
+    build_usage_event(
+        u.get("input_tokens").and_then(Value::as_u64),
+        u.get("output_tokens").and_then(Value::as_u64),
+        u.get("cache_creation_input_tokens").and_then(Value::as_u64),
+        u.get("cache_read_input_tokens").and_then(Value::as_u64),
+        None,
+        cost_usd,
+        model,
+        scope,
+    )
+}
+
+fn parse_claude_assistant(map: &Map<String, Value>) -> Vec<HarnessStreamEvent> {
+    let Some(msg) = map.get("message").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    let model = first_non_empty_str(msg, &["model"]).map(str::to_owned);
+    let mut events = Vec::new();
+    if let Some(items) = msg.get("content").and_then(Value::as_array) {
+        for item in items.iter().filter_map(Value::as_object) {
+            match item.get("type").and_then(Value::as_str) {
+                Some("text") => {
+                    if let Some(text) = first_non_empty_str(item, &["text"]) {
+                        events.push(HarnessStreamEvent::Text {
+                            text: text.to_owned(),
+                        });
+                    }
+                }
+                Some("thinking") => {
+                    if let Some(text) = first_non_empty_str(item, &["thinking", "text"]) {
+                        events.push(HarnessStreamEvent::Reasoning {
+                            text: text.to_owned(),
+                        });
+                    }
+                }
+                Some("tool_use") => {
+                    let name = first_non_empty_str(item, &["name"])
+                        .unwrap_or("tool")
+                        .to_owned();
+                    let call_id = first_non_empty_str(item, &["id"]).map(str::to_owned);
+                    let summary = value_summary(item.get("input"));
+                    events.push(HarnessStreamEvent::ToolCall {
+                        name,
+                        summary,
+                        call_id,
+                    });
+                }
+                Some(_) | None => {}
+            }
+        }
+    }
+    if let Some(usage) = msg
+        .get("usage")
+        .and_then(Value::as_object)
+        .and_then(|u| claude_usage_from_obj(u, UsageScope::Delta, model, None))
+    {
+        events.push(usage);
+    }
+    events
+}
+
+fn parse_claude_user(map: &Map<String, Value>) -> Vec<HarnessStreamEvent> {
+    let Some(items) = map
+        .get("message")
+        .and_then(Value::as_object)
+        .and_then(|msg| msg.get("content"))
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(Value::as_object)
+        .filter(|item| item.get("type").and_then(Value::as_str) == Some("tool_result"))
+        .map(|item| {
+            let ok = item.get("is_error").and_then(Value::as_bool) != Some(true);
+            let name = first_non_empty_str(item, &["tool_name", "name"])
+                .unwrap_or("tool")
+                .to_owned();
+            let call_id = first_non_empty_str(item, &["tool_use_id", "id"]).map(str::to_owned);
+            let summary = value_summary(item.get("content"));
+            HarnessStreamEvent::ToolResult {
+                name,
+                ok,
+                summary,
+                call_id,
+            }
+        })
+        .collect()
+}
+
+fn parse_claude_stream_event(map: &Map<String, Value>) -> Vec<HarnessStreamEvent> {
+    let Some(ev) = map.get("event").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    match ev.get("type").and_then(Value::as_str) {
+        Some("content_block_delta") => {
+            let Some(delta) = ev.get("delta").and_then(Value::as_object) else {
+                return Vec::new();
+            };
+            match delta.get("type").and_then(Value::as_str) {
+                Some("text_delta") => delta
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .map(|text| {
+                        vec![HarnessStreamEvent::TextDelta {
+                            text: text.to_owned(),
+                        }]
+                    })
+                    .unwrap_or_default(),
+                Some("thinking_delta") => delta
+                    .get("thinking")
+                    .and_then(Value::as_str)
+                    .map(|text| {
+                        vec![HarnessStreamEvent::ReasoningDelta {
+                            text: text.to_owned(),
+                        }]
+                    })
+                    .unwrap_or_default(),
+                Some(_) | None => Vec::new(),
+            }
+        }
+        Some("message_start") => ev
+            .get("message")
+            .and_then(Value::as_object)
+            .and_then(|msg| {
+                let model = first_non_empty_str(msg, &["model"]).map(str::to_owned);
+                msg.get("usage")
+                    .and_then(Value::as_object)
+                    .and_then(|u| claude_usage_from_obj(u, UsageScope::Delta, model, None))
+            })
+            .into_iter()
+            .collect(),
+        Some("message_delta") => ev
+            .get("usage")
+            .and_then(Value::as_object)
+            .and_then(|u| claude_usage_from_obj(u, UsageScope::Delta, None, None))
+            .into_iter()
+            .collect(),
+        Some(_) | None => Vec::new(),
     }
 }
 
@@ -115,36 +328,74 @@ fn parse_claude_json(
     source: StreamSource,
 ) -> Vec<HarnessStreamEvent> {
     match map.get("type").and_then(Value::as_str) {
+        Some("system") => {
+            let session_id = first_non_empty_str(map, &["session_id"]);
+            if map.get("subtype").and_then(Value::as_str) == Some("init") || session_id.is_some() {
+                ev_session_started(session_id, first_non_empty_str(map, &["model"]))
+            } else {
+                vec![HarnessStreamEvent::LogLine {
+                    line: trimmed.to_owned(),
+                    source: Some(source),
+                }]
+            }
+        }
+        Some("assistant") => parse_claude_assistant(map),
+        Some("user") => parse_claude_user(map),
+        Some("stream_event") => parse_claude_stream_event(map),
+        Some("rate_limit_event") => {
+            let info = map
+                .get("rate_limit_info")
+                .and_then(Value::as_object)
+                .unwrap_or(map);
+            let kind = first_non_empty_str(info, &["rateLimitType", "status", "kind"])
+                .unwrap_or("rate_limit")
+                .to_owned();
+            let message = first_non_empty_str(info, &["message", "status"]).map(str::to_owned);
+            let reset_unix_ms = info
+                .get("resetsAt")
+                .and_then(Value::as_u64)
+                .map(|secs| secs.saturating_mul(1000))
+                .or_else(|| info.get("reset_unix_ms").and_then(Value::as_u64));
+            let mut events = vec![HarnessStreamEvent::LimitHit {
+                kind,
+                message: message.clone(),
+                reset_unix_ms,
+            }];
+            if let Some(status) = message.as_deref().and_then(detect_quota_in_text) {
+                events.push(HarnessStreamEvent::Quota { status });
+            }
+            events
+        }
         Some("result") => {
             let cost_usd = map.get("total_cost_usd").and_then(Value::as_f64);
-            let usage_event = map.get("usage").and_then(Value::as_object).and_then(|u| {
-                let cache_write = u
-                    .get("cache_creation_input_tokens")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
-                let mut ev = map_usage_fields(
-                    u,
-                    UsageScope::Total,
-                    ("input_tokens", "output_tokens"),
-                    u.get("cache_read_input_tokens").and_then(Value::as_u64),
-                    None,
-                    cost_usd,
-                )?;
-                if let HarnessStreamEvent::Usage { ref mut usage, .. } = ev {
-                    usage.input_tokens = usage.input_tokens.saturating_add(cache_write);
-                }
-                Some(ev)
-            });
-            result_events(map, trimmed, source, usage_event)
+            let model = first_non_empty_str(map, &["model"]).map(str::to_owned);
+            let usage_event = map
+                .get("usage")
+                .and_then(Value::as_object)
+                .and_then(|u| claude_usage_from_obj(u, UsageScope::Total, model, cost_usd));
+            let is_error = map.get("is_error").and_then(Value::as_bool) == Some(true)
+                || map
+                    .get("subtype")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| s.starts_with("error"));
+            finalize_result_events(map, trimmed, source, usage_event, is_error)
         }
-        Some(_) | None => parse_generic_json_events(map, trimmed, source),
+        Some("usage" | "quota" | "error") | None => parse_generic_json_events(map, trimmed, source),
+        Some(other) => ev_unknown_event(other, trimmed),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
+    use flow_contracts::{
+        AgentInvocation, CliHarnessBackend, ConversationMode, HarnessStreamEvent, McpServerSpec,
+        StreamSource, TokenUsage, ToolPermissions, UsageScope,
+    };
+
     use super::ClaudeCodeHarness;
-    use crate::classes::tests::assert_caps_match;
+    use crate::classes::{preview_invocation, tests::assert_caps_match};
 
     #[test]
     fn claude_capabilities_match_behavior() {
@@ -152,6 +403,172 @@ mod tests {
             &ClaudeCodeHarness,
             include_str!("../../../../tests/fixtures/streams/claude.jsonl"),
             &[],
+        );
+    }
+
+    #[test]
+    fn claude_invocation_emits_isolation_tools_resume_fork_mcp_timeout_and_stdin() {
+        let mut inv = preview_invocation(
+            Some("claude-sonnet-4-6".to_owned()),
+            None,
+            "Be strict.".to_owned(),
+            "Run task".to_owned(),
+        );
+        inv.permissions = ToolPermissions {
+            read: true,
+            edit: false,
+            shell: true,
+            web: false,
+            library_item_ids: Vec::new(),
+        };
+        inv.scratch_dir = PathBuf::from("/tmp/scratch");
+        inv.mcp_servers = vec![McpServerSpec {
+            name: "rag".to_owned(),
+            command: "node".to_owned(),
+            args: vec!["srv.mjs".to_owned()],
+            env_names: Vec::new(),
+        }];
+        inv.resume_session_id = Some("ses_abc".to_owned());
+        inv.fork_session = Some(true);
+        inv.stdin_prompt = Some("Piped override".to_owned());
+
+        let cmd = ClaudeCodeHarness.build_invocation(&inv);
+        assert!(cmd.args.windows(2).any(|w| w == ["--setting-sources", ""]));
+        assert!(cmd.args.iter().any(|a| a == "--strict-mcp-config"));
+        assert!(cmd.args.iter().any(|a| a == "--disable-slash-commands"));
+        assert!(
+            cmd.args
+                .windows(2)
+                .any(|w| w == ["--permission-mode", "bypassPermissions"])
+        );
+        assert!(
+            cmd.args
+                .windows(2)
+                .any(|w| w == ["--output-format", "stream-json"])
+        );
+        assert!(cmd.args.iter().any(|a| a == "--verbose"));
+        assert!(cmd.args.iter().any(|a| a == "--print"));
+        assert!(
+            cmd.args
+                .windows(2)
+                .any(|w| w == ["--system-prompt", "Be strict."])
+        );
+        assert!(
+            cmd.args
+                .windows(2)
+                .any(|w| w == ["--tools", "Read,Glob,Grep,Bash"])
+        );
+        assert!(cmd.args.windows(2).any(|w| w == ["--resume", "ses_abc"]));
+        assert!(cmd.args.iter().any(|a| a == "--fork-session"));
+        assert!(
+            cmd.args
+                .windows(2)
+                .any(|w| w == ["--mcp-config", "/tmp/scratch/mcp.json"])
+        );
+        assert!(cmd.env.set.contains_key("MCP_TOOL_TIMEOUT"));
+        assert_eq!(cmd.stdin.as_deref(), Some("Piped override"));
+
+        let no_tools = ClaudeCodeHarness.build_invocation(&AgentInvocation {
+            permissions: ToolPermissions {
+                read: false,
+                edit: false,
+                shell: false,
+                web: false,
+                library_item_ids: Vec::new(),
+            },
+            conversation: ConversationMode::Resume {
+                conversation_id: "conv_1".to_owned(),
+            },
+            resume_session_id: None,
+            fork_session: None,
+            stdin_prompt: None,
+            mcp_servers: Vec::new(),
+            ..inv
+        });
+        assert!(no_tools.args.windows(2).any(|w| w == ["--tools", ""]));
+        assert!(
+            no_tools
+                .args
+                .windows(2)
+                .any(|w| w == ["--resume", "conv_1"])
+        );
+        assert!(!no_tools.args.iter().any(|a| a == "--fork-session"));
+        assert!(!no_tools.env.set.contains_key("MCP_TOOL_TIMEOUT"));
+        assert_eq!(no_tools.stdin.as_deref(), Some("Run task"));
+    }
+
+    #[test]
+    fn claude_stream_parser_handles_init_usage_unknown_and_terminal_exclusivity() {
+        let init_evs = ClaudeCodeHarness.parse_stream_line(
+            r#"{"type":"system","subtype":"init","session_id":"ses_1","model":"claude-opus-4-6"}"#,
+            StreamSource::Stdout,
+        );
+        assert!(init_evs.contains(&HarnessStreamEvent::SessionStarted {
+            session_id: "ses_1".to_owned(),
+            model: Some("claude-opus-4-6".to_owned()),
+        }));
+
+        let delta_evs = ClaudeCodeHarness.parse_stream_line(
+            r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"hi"}}}"#,
+            StreamSource::Stdout,
+        );
+        assert_eq!(
+            delta_evs,
+            vec![HarnessStreamEvent::TextDelta {
+                text: "hi".to_owned()
+            }]
+        );
+
+        let result_evs = ClaudeCodeHarness.parse_stream_line(
+            r#"{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"ses_1","total_cost_usd":0.02,"usage":{"input_tokens":100,"cache_creation_input_tokens":30,"cache_read_input_tokens":50,"output_tokens":20}}"#,
+            StreamSource::Stdout,
+        );
+        assert!(result_evs.contains(&HarnessStreamEvent::Usage {
+            usage: TokenUsage {
+                input_tokens: 130,
+                output_tokens: 20,
+            },
+            scope: UsageScope::Total,
+            model: None,
+            cache_write_tokens: Some(30),
+            cached_input_tokens: Some(50),
+            reasoning_tokens: None,
+            cost_usd: Some(0.02),
+        }));
+        assert!(
+            result_evs
+                .iter()
+                .any(|e| matches!(e, HarnessStreamEvent::Final { text, .. } if text == "done"))
+        );
+        assert!(
+            !result_evs
+                .iter()
+                .any(|e| matches!(e, HarnessStreamEvent::Error { .. }))
+        );
+
+        let err_evs = ClaudeCodeHarness.parse_stream_line(
+            r#"{"type":"result","subtype":"error_during_execution","is_error":true,"result":"boom"}"#,
+            StreamSource::Stdout,
+        );
+        assert!(
+            err_evs
+                .iter()
+                .any(|e| matches!(e, HarnessStreamEvent::Error { message } if message == "boom"))
+        );
+        assert!(
+            !err_evs
+                .iter()
+                .any(|e| matches!(e, HarnessStreamEvent::Final { .. }))
+        );
+
+        let unknown_evs = ClaudeCodeHarness
+            .parse_stream_line(r#"{"type":"future_claude_ev","x":1}"#, StreamSource::Stdout);
+        assert_eq!(
+            unknown_evs,
+            vec![HarnessStreamEvent::UnknownEvent {
+                kind: "future_claude_ev".to_owned(),
+                raw: Some(r#"{"type":"future_claude_ev","x":1}"#.to_owned()),
+            }]
         );
     }
 }

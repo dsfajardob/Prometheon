@@ -13,7 +13,13 @@ import type {
   RunEvent,
   StoredEvent,
 } from '@prometheon/contracts';
-import { createFlowApiClient, FlowApiError, parseRunEvent } from './apiClient';
+import {
+  createFlowApiClient,
+  FlowApiError,
+  parseHandoffMode,
+  parseRunEvent,
+  parseTalkDirection,
+} from './apiClient';
 import { createSpec003ApiClient } from './spec003ApiClient';
 import { makeSession } from './testing';
 import { useFlowGraphStore } from './flowGraphStore';
@@ -366,6 +372,14 @@ describe('FlowApiClient', () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
+  });
+
+  it('parses the brief and pass_through handoff modes', () => {
+    expect(parseHandoffMode('brief', 'edge.handoff_mode')).toBe('brief');
+    expect(parseHandoffMode('pass_through', 'edge.handoff_mode')).toBe('pass_through');
+    expect(parseTalkDirection('reverse', 'talk_line.direction')).toBe('reverse');
+    expect(() => parseTalkDirection('sideways', 'talk_line.direction')).toThrow();
+    expect(() => parseHandoffMode('verbatim', 'edge.handoff_mode')).toThrow('Invalid HandoffMode');
   });
 
   it('throws typed FlowApiError with validationErrors on 422 saveFlow response', async () => {

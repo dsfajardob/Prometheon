@@ -1085,6 +1085,7 @@ async fn test_run_endpoint_parses_stdout_captures_stderr_and_enforces_timeout() 
                 app_tools: None,
                 optional: None,
                 parallel_fan_out: None,
+                conversations_allowed: None,
             }],
             is_template: false,
             template_badge: None,
@@ -1318,6 +1319,7 @@ async fn review_code_endpoint_unquarantines_imported_flow_and_records_history() 
             app_tools: None,
             optional: None,
             parallel_fan_out: None,
+            conversations_allowed: None,
         }],
         inputs: vec![FlowInputBindingDef {
             node_id: NodeId::from("input_ws"),

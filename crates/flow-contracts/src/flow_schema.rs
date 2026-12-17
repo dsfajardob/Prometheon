@@ -47,22 +47,50 @@ pub struct FlowSettings {
 /// Alias for `FlowSettings` in flow schema definitions.
 pub type FlowSettingsDef = FlowSettings;
 
-/// How context and workspace state are handed off across an edge.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+/// How context and workspace state are handed off across an edge. An edge without a mode
+/// hands off a brief (`Brief`); `PassThrough` forwards the upstream output unchanged.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum HandoffMode {
+    #[default]
+    Brief,
+    PassThrough,
     Full,
     Summary,
     WorkspaceOnly,
     DataOnly,
 }
 
-/// Whether a talk-line connection between two agents is one-way or two-way.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+/// Who may ask whom along a talk line. Files may also write `forward` for `one_way` and `both`
+/// for `two_way`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum TalkDirection {
+    /// `from_node` asks `to_node`.
     OneWay,
+    /// Either side asks the other.
     TwoWay,
+    /// `to_node` asks `from_node`.
+    Reverse,
+}
+
+impl<'de> Deserialize<'de> for TalkDirection {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        enum Written {
+            #[serde(alias = "forward")]
+            OneWay,
+            #[serde(alias = "both")]
+            TwoWay,
+            Reverse,
+        }
+        Ok(match Written::deserialize(deserializer)? {
+            Written::OneWay => Self::OneWay,
+            Written::TwoWay => Self::TwoWay,
+            Written::Reverse => Self::Reverse,
+        })
+    }
 }
 
 /// A single branch rule evaluated by a `Router` node.
@@ -112,7 +140,7 @@ pub struct FlowNodeTurnTask {
     pub parent_loop_id: Option<NodeId>,
 }
 
-/// Declarative talk-line connection between two nodes.
+/// Declarative talk-line connection between two nodes: who may consult whom, and how often.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct FlowTalkLineDef {
     pub id: String,
@@ -122,6 +150,28 @@ pub struct FlowTalkLineDef {
     pub direction: Option<TalkDirection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<StepId>,
+    /// `None` means enabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// Messages the conversation may hold before it closes; `None` means the engine default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_messages: Option<NonZeroU32>,
+    /// What the agents talk about, shown to both sides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<String>,
+    /// Changes to this line in single steps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_overrides: Option<Vec<TalkLineStepOverride>>,
+}
+
+/// A talk line's settings in one step. A field left `None` keeps the line's own value.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct TalkLineStepOverride {
+    pub turn_id: StepId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_messages: Option<NonZeroU32>,
 }
 
 /// Per-turn summary returned inside `FlowOverviewResponse`.

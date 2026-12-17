@@ -369,7 +369,7 @@ async fn e2e_stages_mcp_and_skills_strictly_in_scratch_dir_keeping_workdir_clean
         consult_cmd
             .args
             .windows(2)
-            .any(|w| w == ["--allowedTools", "Read,Glob,Grep,WebFetch,WebSearch"])
+            .any(|w| w == ["--tools", "Read,Glob,Grep,WebFetch,WebSearch"])
     );
 
     Ok(())

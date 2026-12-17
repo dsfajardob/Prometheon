@@ -1,16 +1,16 @@
 use flow_contracts::{
-    AgentInvocation, CliHarnessBackend, HarnessCapabilities, HarnessCommandLine, HarnessId,
-    HarnessStreamEvent, StreamSource, UsageScope,
+    AgentInvocation, CliHarnessBackend, HarnessCapabilities, HarnessCommandLine,
+    HarnessCommandOutput, HarnessId, HarnessStreamEvent, LoginState, StreamSource, UsageScope,
 };
 use serde_json::{Map, Value};
 
 use super::{
-    build_mcp_json_scratch_file, combine_system_and_task, ev_conversation, ev_reasoning, ev_text,
-    impl_cli_harness_backend, parse_structured_or_text_line, trimmed_effort, trimmed_model,
+    build_mcp_json_scratch_file, build_usage_event, combine_system_and_task, ev_reasoning,
+    ev_session_started, ev_text, ev_unknown_event, finalize_result_events,
+    impl_cli_harness_backend, parse_structured_or_text_line, resolve_resume_id, trimmed_effort,
+    trimmed_model,
 };
-use crate::parser::{
-    error_events, first_non_empty_str, map_usage_fields, parse_generic_json_events, value_summary,
-};
+use crate::parser::{error_events, first_non_empty_str, parse_generic_json_events, value_summary};
 
 /// Concrete `CliHarnessBackend` implementation for Codex (`codex`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -50,12 +50,24 @@ impl_cli_harness_backend! {
                 structured_stream: true,
                 reasoning_stream: true,
                 mcp: true,
+                resume: true,
+                reasoning: true,
+                session_resume: true,
+                permission_rules: true,
                 ..HarnessCapabilities::default()
             }
         }
 
         fn build_invocation(&self, invocation: &AgentInvocation) -> HarnessCommandLine {
-            let mut args = vec!["exec".to_owned(), "--json".to_owned()];
+            let mut args = vec!["exec".to_owned()];
+            let resume_id = resolve_resume_id(invocation, false);
+            if let Some(session_id) = resume_id {
+                args.push("resume".to_owned());
+                args.push("--json".to_owned());
+                args.push(session_id.to_owned());
+            } else {
+                args.push("--json".to_owned());
+            }
             if let Some(model) = trimmed_model(invocation) {
                 args.push("--model".to_owned());
                 args.push(model.to_owned());
@@ -66,12 +78,19 @@ impl_cli_harness_backend! {
             }
             let p = &invocation.permissions;
             if p.read || p.edit || p.shell || p.web {
-                args.push("--sandbox".to_owned());
-                args.push(if p.edit || p.shell {
-                    "workspace-write".to_owned()
+                let mode = if p.edit || p.shell {
+                    "workspace-write"
                 } else {
-                    "read-only".to_owned()
-                });
+                    "read-only"
+                };
+                // `codex exec resume` has no `--sandbox`; a config override works on both.
+                if resume_id.is_some() {
+                    args.push("-c".to_owned());
+                    args.push(format!("sandbox_mode=\"{mode}\""));
+                } else {
+                    args.push("--sandbox".to_owned());
+                    args.push(mode.to_owned());
+                }
             }
             let mut scratch_files = Vec::new();
             if !invocation.mcp_servers.is_empty() {
@@ -98,7 +117,59 @@ impl_cli_harness_backend! {
         fn parse_stream_line(&self, line: &str, source: StreamSource) -> Vec<HarnessStreamEvent> {
             parse_structured_or_text_line(line, source, parse_codex_json)
         }
+
+        fn login_probe(&self) -> Option<HarnessCommandLine> {
+            Some(HarnessCommandLine {
+                program: self.binary_name().to_owned(),
+                args: vec!["login".to_owned(), "status".to_owned()],
+                ..HarnessCommandLine::default()
+            })
+        }
+
+        /// `codex login status` exits 0 when signed in and prints `Not logged in` otherwise.
+        fn parse_login_probe(&self, output: &HarnessCommandOutput) -> LoginState {
+            let text = format!("{}\n{}", output.stdout, output.stderr).to_ascii_lowercase();
+            match output.exit_code {
+                Some(0) if !output.timed_out => LoginState::SignedIn,
+                Some(_) if text.contains("not logged in") => LoginState::SignedOut,
+                Some(_) | None => LoginState::Unknown,
+            }
+        }
     }
+}
+
+fn codex_usage_from_obj(
+    u: &Map<String, Value>,
+    model: Option<String>,
+) -> Option<HarnessStreamEvent> {
+    let cached = u.get("cached_input_tokens").and_then(Value::as_u64);
+    let cache_write = u
+        .get("cache_creation_input_tokens")
+        .or_else(|| u.get("cache_write_tokens"))
+        .and_then(Value::as_u64);
+    let fresh_input = u
+        .get("input_tokens")
+        .and_then(Value::as_u64)
+        .map(|raw| raw.saturating_sub(cached.unwrap_or(0)));
+    let reasoning = u
+        .get("reasoning_tokens")
+        .and_then(Value::as_u64)
+        .or_else(|| {
+            u.get("output_tokens_details")
+                .and_then(Value::as_object)
+                .and_then(|d| d.get("reasoning_tokens"))
+                .and_then(Value::as_u64)
+        });
+    build_usage_event(
+        fresh_input,
+        u.get("output_tokens").and_then(Value::as_u64),
+        cache_write,
+        cached,
+        reasoning,
+        u.get("cost_usd").and_then(Value::as_f64),
+        model,
+        UsageScope::Delta,
+    )
 }
 
 fn parse_codex_json(
@@ -107,34 +178,47 @@ fn parse_codex_json(
     source: StreamSource,
 ) -> Vec<HarnessStreamEvent> {
     match map.get("type").and_then(Value::as_str) {
-        Some("thread.started") => {
-            ev_conversation(first_non_empty_str(map, &["thread_id", "session_id"]))
-        }
+        Some("thread.started") => ev_session_started(
+            first_non_empty_str(map, &["thread_id", "session_id"]),
+            first_non_empty_str(map, &["model"]),
+        ),
         Some("turn.started" | "item.updated") => Vec::new(),
         Some("item.started") => parse_codex_item(map, trimmed, false),
         Some("item.completed") => parse_codex_item(map, trimmed, true),
-        Some("turn.completed") => map
-            .get("usage")
-            .and_then(Value::as_object)
-            .and_then(|u| {
-                let cached = u.get("cached_input_tokens").and_then(Value::as_u64);
-                let mut ev = map_usage_fields(
-                    u,
-                    UsageScope::Delta,
-                    ("input_tokens", "output_tokens"),
-                    cached,
-                    None,
-                    None,
-                )?;
-                if let HarnessStreamEvent::Usage { ref mut usage, .. } = ev {
-                    usage.input_tokens = usage.input_tokens.saturating_sub(cached.unwrap_or(0));
-                }
-                Some(ev)
-            })
-            .into_iter()
-            .collect(),
-        Some("turn.failed") => error_events(map, trimmed),
-        Some(_) | None => parse_generic_json_events(map, trimmed, source),
+        Some("turn.completed") => {
+            let model = first_non_empty_str(map, &["model"]).map(str::to_owned);
+            let mut events: Vec<HarnessStreamEvent> = map
+                .get("usage")
+                .and_then(Value::as_object)
+                .and_then(|u| codex_usage_from_obj(u, model))
+                .into_iter()
+                .collect();
+            let is_error = map.get("status").and_then(Value::as_str) == Some("failed")
+                || map.get("is_error").and_then(Value::as_bool) == Some(true);
+            if is_error {
+                events.extend(error_events(map, trimmed));
+            } else if source == StreamSource::Stdout {
+                events.push(HarnessStreamEvent::Final {
+                    text: first_non_empty_str(map, &["result", "text"])
+                        .unwrap_or_default()
+                        .to_owned(),
+                    json: Some(Value::Object(map.clone())),
+                });
+            }
+            events
+        }
+        Some("turn.failed" | "error") => error_events(map, trimmed),
+        Some("result") => {
+            let model = first_non_empty_str(map, &["model"]).map(str::to_owned);
+            let usage = map
+                .get("usage")
+                .and_then(Value::as_object)
+                .and_then(|u| codex_usage_from_obj(u, model));
+            let is_error = map.get("is_error").and_then(Value::as_bool) == Some(true);
+            finalize_result_events(map, trimmed, source, usage, is_error)
+        }
+        Some("usage" | "quota") | None => parse_generic_json_events(map, trimmed, source),
+        Some(other) => ev_unknown_event(other, trimmed),
     }
 }
 
@@ -186,8 +270,8 @@ fn parse_codex_item(
             }
         }
         Some("error") if completed => error_events(item, trimmed),
-        Some(other) => vec![HarnessStreamEvent::Unknown {
-            kind: format!(
+        Some(other) => ev_unknown_event(
+            &format!(
                 "{}:{other}",
                 if completed {
                     "item.completed"
@@ -195,15 +279,21 @@ fn parse_codex_item(
                     "item.started"
                 }
             ),
-        }],
+            trimmed,
+        ),
         None => Vec::new(),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use flow_contracts::{
+        AgentInvocation, CliHarnessBackend, ConversationMode, HarnessStreamEvent, StreamSource,
+        TokenUsage, UsageScope,
+    };
+
     use super::CodexHarness;
-    use crate::classes::tests::assert_caps_match;
+    use crate::classes::{preview_invocation, tests::assert_caps_match};
 
     #[test]
     fn codex_capabilities_match_behavior() {
@@ -211,6 +301,127 @@ mod tests {
             &CodexHarness,
             include_str!("../../../../tests/fixtures/streams/codex.jsonl"),
             &[],
+        );
+    }
+
+    #[test]
+    fn codex_invocation_supports_exec_json_and_exec_resume() {
+        let base = preview_invocation(None, None, String::new(), "Fix bug".to_owned());
+        let fresh = CodexHarness.build_invocation(&base);
+        assert_eq!(fresh.args, vec!["exec", "--json", "--", "Fix bug"]);
+
+        let via_field = CodexHarness.build_invocation(&AgentInvocation {
+            resume_session_id: Some("thr_123".to_owned()),
+            ..base.clone()
+        });
+        assert_eq!(
+            via_field.args,
+            vec!["exec", "resume", "--json", "thr_123", "--", "Fix bug"]
+        );
+
+        let via_mode = CodexHarness.build_invocation(&AgentInvocation {
+            conversation: ConversationMode::Resume {
+                conversation_id: "thr_456".to_owned(),
+            },
+            ..base.clone()
+        });
+        assert_eq!(
+            via_mode.args,
+            vec!["exec", "resume", "--json", "thr_456", "--", "Fix bug"]
+        );
+
+        let mut with_tools = base;
+        with_tools.permissions.read = true;
+        with_tools.permissions.edit = true;
+        let fresh_tools = CodexHarness.build_invocation(&with_tools);
+        assert_eq!(
+            fresh_tools.args,
+            vec![
+                "exec",
+                "--json",
+                "--sandbox",
+                "workspace-write",
+                "--",
+                "Fix bug"
+            ]
+        );
+        with_tools.resume_session_id = Some("thr_789".to_owned());
+        let resumed_tools = CodexHarness.build_invocation(&with_tools);
+        assert_eq!(
+            resumed_tools.args,
+            vec![
+                "exec",
+                "resume",
+                "--json",
+                "thr_789",
+                "-c",
+                "sandbox_mode=\"workspace-write\"",
+                "--",
+                "Fix bug"
+            ]
+        );
+    }
+
+    #[test]
+    fn codex_stream_parser_handles_start_usage_unknown_and_terminal_exclusivity() {
+        let start = CodexHarness.parse_stream_line(
+            r#"{"type":"thread.started","thread_id":"thr_1","model":"gpt-5.4"}"#,
+            StreamSource::Stdout,
+        );
+        assert!(start.contains(&HarnessStreamEvent::SessionStarted {
+            session_id: "thr_1".to_owned(),
+            model: Some("gpt-5.4".to_owned()),
+        }));
+
+        let done = CodexHarness.parse_stream_line(
+            r#"{"type":"turn.completed","usage":{"input_tokens":320,"cached_input_tokens":120,"cache_creation_input_tokens":15,"output_tokens":90}}"#,
+            StreamSource::Stdout,
+        );
+        assert!(done.contains(&HarnessStreamEvent::Usage {
+            usage: TokenUsage {
+                input_tokens: 215,
+                output_tokens: 90,
+            },
+            scope: UsageScope::Delta,
+            model: None,
+            cache_write_tokens: Some(15),
+            cached_input_tokens: Some(120),
+            reasoning_tokens: None,
+            cost_usd: None,
+        }));
+        assert!(
+            done.iter()
+                .any(|e| matches!(e, HarnessStreamEvent::Final { .. }))
+        );
+        assert!(
+            !done
+                .iter()
+                .any(|e| matches!(e, HarnessStreamEvent::Error { .. }))
+        );
+
+        let failed = CodexHarness.parse_stream_line(
+            r#"{"type":"turn.failed","error":{"message":"sandbox denied"}}"#,
+            StreamSource::Stdout,
+        );
+        assert!(
+            failed
+                .iter()
+                .any(|e| matches!(e, HarnessStreamEvent::Error { .. }))
+        );
+        assert!(
+            !failed
+                .iter()
+                .any(|e| matches!(e, HarnessStreamEvent::Final { .. }))
+        );
+
+        let unknown =
+            CodexHarness.parse_stream_line(r#"{"type":"codex.ping"}"#, StreamSource::Stdout);
+        assert_eq!(
+            unknown,
+            vec![HarnessStreamEvent::UnknownEvent {
+                kind: "codex.ping".to_owned(),
+                raw: Some(r#"{"type":"codex.ping"}"#.to_owned()),
+            }]
         );
     }
 }

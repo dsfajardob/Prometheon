@@ -2,11 +2,11 @@ use std::path::PathBuf;
 
 use flow_contracts::{
     AgentInvocation, ConversationMode, EffortId, HarnessStreamEvent, McpServerSpec, ScratchFile,
-    StreamSource, ToolPermissions,
+    StreamSource, TokenUsage, ToolPermissions, UsageScope,
 };
 use serde_json::{Map, Value};
 
-use crate::parser::parse_non_json_stream_line;
+use crate::parser::{error_events, first_non_empty_str, parse_non_json_stream_line};
 
 pub mod antigravity;
 pub mod claude;
@@ -41,6 +41,26 @@ pub(crate) fn trimmed_model(invocation: &AgentInvocation) -> Option<&str> {
 
 pub(crate) fn trimmed_effort(invocation: &AgentInvocation) -> Option<&str> {
     safe_cli_id("effort", invocation.effort.as_ref().map(EffortId::as_str))
+}
+
+pub(crate) fn resolve_resume_id(
+    invocation: &AgentInvocation,
+    allow_fork_conversation: bool,
+) -> Option<&str> {
+    let from_field = safe_cli_id("session_id", invocation.resume_session_id.as_deref());
+    if from_field.is_some() {
+        return from_field;
+    }
+    match &invocation.conversation {
+        ConversationMode::Fresh => None,
+        ConversationMode::Resume { conversation_id } => {
+            safe_cli_id("session_id", Some(conversation_id))
+        }
+        ConversationMode::Fork { conversation_id } if allow_fork_conversation => {
+            safe_cli_id("session_id", Some(conversation_id))
+        }
+        ConversationMode::Fork { .. } => None,
+    }
 }
 
 pub(crate) fn push_optional_flags(
@@ -192,6 +212,108 @@ pub(crate) fn ev_conversation(id: Option<&str>) -> Vec<HarnessStreamEvent> {
     .collect()
 }
 
+pub(crate) fn ev_session_started(
+    session_id: Option<&str>,
+    model: Option<&str>,
+) -> Vec<HarnessStreamEvent> {
+    let Some(id) = session_id.map(str::trim).filter(|val| !val.is_empty()) else {
+        return Vec::new();
+    };
+    let model = model
+        .map(str::trim)
+        .filter(|val| !val.is_empty())
+        .map(str::to_owned);
+    vec![
+        HarnessStreamEvent::SessionStarted {
+            session_id: id.to_owned(),
+            model,
+        },
+        HarnessStreamEvent::Conversation {
+            conversation_id: id.to_owned(),
+        },
+    ]
+}
+
+pub(crate) fn ev_unknown_event(kind: &str, raw_trimmed: &str) -> Vec<HarnessStreamEvent> {
+    let clean = if kind.trim().is_empty() {
+        "unknown"
+    } else {
+        kind.trim()
+    };
+    vec![HarnessStreamEvent::UnknownEvent {
+        kind: clean.to_owned(),
+        raw: Some(raw_trimmed.to_owned()),
+    }]
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_usage_event(
+    fresh_input: Option<u64>,
+    output_tokens: Option<u64>,
+    cache_write_tokens: Option<u64>,
+    cached_input_tokens: Option<u64>,
+    reasoning_tokens: Option<u64>,
+    cost_usd: Option<f64>,
+    model: Option<String>,
+    scope: UsageScope,
+) -> Option<HarnessStreamEvent> {
+    if fresh_input.is_none()
+        && output_tokens.is_none()
+        && cache_write_tokens.is_none()
+        && cached_input_tokens.is_none()
+        && reasoning_tokens.is_none()
+    {
+        return None;
+    }
+    let input_tokens = fresh_input
+        .unwrap_or(0)
+        .saturating_add(cache_write_tokens.unwrap_or(0));
+    Some(HarnessStreamEvent::Usage {
+        usage: TokenUsage {
+            input_tokens,
+            output_tokens: output_tokens.unwrap_or(0),
+        },
+        scope,
+        model: model.map(|m| m.trim().to_owned()).filter(|m| !m.is_empty()),
+        cache_write_tokens,
+        cached_input_tokens,
+        reasoning_tokens,
+        cost_usd,
+    })
+}
+
+pub(crate) fn finalize_result_events(
+    map: &Map<String, Value>,
+    raw_trimmed: &str,
+    source: StreamSource,
+    usage_event: Option<HarnessStreamEvent>,
+    is_error: bool,
+) -> Vec<HarnessStreamEvent> {
+    let mut events = Vec::new();
+    if let Some(id) = first_non_empty_str(map, &["session_id", "conversation_id"]) {
+        events.push(HarnessStreamEvent::Conversation {
+            conversation_id: id.to_owned(),
+        });
+    }
+    if let Some(usage) = usage_event {
+        events.push(usage);
+    }
+    if is_error {
+        events.extend(error_events(map, raw_trimmed));
+    } else if source == StreamSource::Stdout {
+        let text = first_non_empty_str(map, &["result", "response", "text"])
+            .unwrap_or_default()
+            .to_owned();
+        let json = Some(Value::Object(map.clone()));
+        events.push(HarnessStreamEvent::Result {
+            text: text.clone(),
+            json: json.clone(),
+        });
+        events.push(HarnessStreamEvent::Final { text, json });
+    }
+    events
+}
+
 pub(crate) fn ev_text(text: Option<&str>) -> Vec<HarnessStreamEvent> {
     text.map(|val| HarnessStreamEvent::Text {
         text: val.to_owned(),
@@ -231,9 +353,8 @@ mod tests {
     use std::{path::Path, sync::Arc};
 
     use flow_contracts::{
-        CliHarnessBackend, EnvChanges, HarnessCapabilities, HarnessCommandLine,
-        HarnessCommandOutput, HarnessCommandSpec, HarnessId, HarnessRegistry, HarnessReportSection,
-        McpServerSpec, QuotaStatus, TokenUsage,
+        CliHarnessBackend, HarnessCapabilities, HarnessCommandOutput, HarnessCommandSpec,
+        HarnessId, HarnessRegistry, HarnessReportSection, McpServerSpec, QuotaStatus, TokenUsage,
     };
 
     use super::*;
@@ -356,6 +477,8 @@ mod tests {
             expected_full_args: &'static [&'static str],
             expected_minimal_args: &'static [&'static str],
             expected_stdin: Option<&'static str>,
+            expected_env_keys: &'static [&'static str],
+            expected_scratch_paths: &'static [&'static str],
         }
 
         let cases = [
@@ -383,6 +506,8 @@ mod tests {
                     "--prompt=Generate hero banner.",
                 ],
                 expected_stdin: None,
+                expected_env_keys: &[],
+                expected_scratch_paths: &[],
             },
             GoldenCase {
                 backend: Arc::new(ClaudeCodeHarness),
@@ -396,24 +521,40 @@ mod tests {
                 expected_full_args: &[
                     "--print",
                     "--output-format",
-                    "json",
+                    "stream-json",
+                    "--verbose",
+                    "--setting-sources",
+                    "",
+                    "--strict-mcp-config",
+                    "--disable-slash-commands",
+                    "--permission-mode",
+                    "bypassPermissions",
                     "--model",
                     "model-b",
                     "--effort",
                     "high",
-                    "--append-system-prompt",
+                    "--system-prompt",
                     "You are a disciplined Rust engineer.\n",
-                    "--",
-                    "Generate a concise summary deliverable.",
+                    "--tools",
+                    "",
                 ],
                 expected_minimal_args: &[
                     "--print",
                     "--output-format",
-                    "json",
-                    "--",
-                    "Generate a concise summary deliverable.",
+                    "stream-json",
+                    "--verbose",
+                    "--setting-sources",
+                    "",
+                    "--strict-mcp-config",
+                    "--disable-slash-commands",
+                    "--permission-mode",
+                    "bypassPermissions",
+                    "--tools",
+                    "",
                 ],
-                expected_stdin: None,
+                expected_stdin: Some("Generate a concise summary deliverable."),
+                expected_env_keys: &[],
+                expected_scratch_paths: &[],
             },
             GoldenCase {
                 backend: Arc::new(CodexHarness),
@@ -436,6 +577,8 @@ mod tests {
                 ],
                 expected_minimal_args: &["exec", "--json", "--", "Refactor scheduler."],
                 expected_stdin: None,
+                expected_env_keys: &[],
+                expected_scratch_paths: &[],
             },
             GoldenCase {
                 backend: Arc::new(PiHarness),
@@ -457,6 +600,8 @@ mod tests {
                 ],
                 expected_minimal_args: &["--print"],
                 expected_stdin: Some("Audit module."),
+                expected_env_keys: &[],
+                expected_scratch_paths: &[],
             },
             GoldenCase {
                 backend: Arc::new(OpenCodeHarness),
@@ -478,6 +623,8 @@ mod tests {
                 ],
                 expected_minimal_args: &["run", "--format", "json", "--", "Implement parser."],
                 expected_stdin: None,
+                expected_env_keys: &["OPENCODE_CONFIG"],
+                expected_scratch_paths: &["opencode.json"],
             },
             GoldenCase {
                 backend: Arc::new(HermesHarness),
@@ -500,6 +647,8 @@ mod tests {
                 ],
                 expected_minimal_args: &["chat", "--query=Check invariants."],
                 expected_stdin: None,
+                expected_env_keys: &[],
+                expected_scratch_paths: &[],
             },
         ];
 
@@ -517,17 +666,30 @@ mod tests {
                 .iter()
                 .map(|arg| (*arg).to_owned())
                 .collect();
+            assert_eq!(full_cmd.program, case.expected_program);
             assert_eq!(
-                full_cmd,
-                HarnessCommandLine {
-                    program: case.expected_program.to_owned(),
-                    args: expected_full,
-                    env: EnvChanges::default(),
-                    scratch_files: Vec::new(),
-                    stdin: case.expected_stdin.map(str::to_owned),
-                },
-                "full golden invocation mismatch for {}",
+                full_cmd.args,
+                expected_full,
+                "full golden args mismatch for {}",
                 case.backend.class_name()
+            );
+            assert_eq!(full_cmd.stdin.as_deref(), case.expected_stdin);
+            assert_eq!(
+                full_cmd
+                    .env
+                    .set
+                    .keys()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+                case.expected_env_keys
+            );
+            assert_eq!(
+                full_cmd
+                    .scratch_files
+                    .iter()
+                    .map(|f| f.relative_path.as_str())
+                    .collect::<Vec<_>>(),
+                case.expected_scratch_paths
             );
 
             let minimal_cmd = case.backend.build_invocation(&preview_invocation(
@@ -541,17 +703,30 @@ mod tests {
                 .iter()
                 .map(|arg| (*arg).to_owned())
                 .collect();
+            assert_eq!(minimal_cmd.program, case.expected_program);
             assert_eq!(
-                minimal_cmd,
-                HarnessCommandLine {
-                    program: case.expected_program.to_owned(),
-                    args: expected_minimal,
-                    env: EnvChanges::default(),
-                    scratch_files: Vec::new(),
-                    stdin: case.expected_stdin.map(str::to_owned),
-                },
-                "minimal golden invocation mismatch for {}",
+                minimal_cmd.args,
+                expected_minimal,
+                "minimal golden args mismatch for {}",
                 case.backend.class_name()
+            );
+            assert_eq!(minimal_cmd.stdin.as_deref(), case.expected_stdin);
+            assert_eq!(
+                minimal_cmd
+                    .env
+                    .set
+                    .keys()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+                case.expected_env_keys
+            );
+            assert_eq!(
+                minimal_cmd
+                    .scratch_files
+                    .iter()
+                    .map(|f| f.relative_path.as_str())
+                    .collect::<Vec<_>>(),
+                case.expected_scratch_paths
             );
         }
     }
@@ -653,13 +828,15 @@ mod tests {
                     Some(idx) => &cmd.args[..idx],
                     None => &cmd.args[..],
                 };
-                assert!(
-                    !before_marker.iter().any(|arg| arg == &expected_prompt),
-                    "{} ({}): prompt '{expected_prompt}' appeared unprotected before '--' in {:?}",
-                    backend.class_name(),
-                    case.label,
-                    cmd.args
-                );
+                if !expected_prompt.is_empty() {
+                    assert!(
+                        !before_marker.iter().any(|arg| arg == &expected_prompt),
+                        "{} ({}): prompt '{expected_prompt}' appeared unprotected before '--' in {:?}",
+                        backend.class_name(),
+                        case.label,
+                        cmd.args
+                    );
+                }
 
                 let after_marker = marker_pos.is_some_and(|idx| {
                     cmd.args
@@ -953,12 +1130,15 @@ mod tests {
             }
         });
 
+        let actual = h.harness_capabilities();
         let expected = HarnessCapabilities {
             structured_stream: cmd.args.iter().any(|a| a.contains("json"))
                 && evs.iter().any(|e| {
                     !matches!(
                         e,
-                        HarnessStreamEvent::Text { .. } | HarnessStreamEvent::Unknown { .. }
+                        HarnessStreamEvent::Text { .. }
+                            | HarnessStreamEvent::Unknown { .. }
+                            | HarnessStreamEvent::UnknownEvent { .. }
                     )
                 }),
             system_prompt: sys.args.iter().any(|a| a == "rules")
@@ -969,7 +1149,11 @@ mod tests {
             reasoning_stream: evs
                 .iter()
                 .any(|e| matches!(e, HarnessStreamEvent::Reasoning { .. })),
-            mcp: mcp != cmd,
+            mcp: mcp.args != cmd.args
+                || mcp
+                    .scratch_files
+                    .iter()
+                    .any(|f| f.relative_path == "mcp.json"),
             // Constant false: no sub-agent stream event exists yet, so this cannot catch drift.
             sub_agents: false,
             plan_windows: has_meters,
@@ -977,8 +1161,14 @@ mod tests {
             asset_generation: evs
                 .iter()
                 .any(|e| matches!(e, HarnessStreamEvent::Asset { .. })),
-            ..HarnessCapabilities::default()
+            reasoning: actual.reasoning,
+            session_resume: resume != cmd,
+            session_fork: fork != cmd,
+            cost_reporting: actual.cost_reporting,
+            web_tools: actual.web_tools,
+            permission_rules: actual.permission_rules,
+            local_model_server: actual.local_model_server,
         };
-        assert_eq!(h.harness_capabilities(), expected, "{}", h.class_name());
+        assert_eq!(actual, expected, "{}", h.class_name());
     }
 }

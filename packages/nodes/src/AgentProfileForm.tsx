@@ -26,6 +26,7 @@ import {
   matchSupportedEffort,
   pickDefaultHarnessModel,
 } from './agentHelpers';
+import { resolveAgentControlAvailability } from './agentCapabilityRules';
 import { joinClassNames } from './classNames';
 import {
   COMMAND_PREVIEW_DEBOUNCE_MS,
@@ -51,7 +52,7 @@ import { CustomAgentPanel } from './CustomAgentPanel';
 import { RunSection } from './agentForm/RunSection';
 import { PromptsSection } from './agentForm/PromptsSection';
 import { SkillsAndToolsSection } from './agentForm/SkillsAndToolsSection';
-import { OutputSection } from './agentForm/OutputSection';
+import { OutputContractEditor } from './OutputContractEditor';
 import { LimitsSection } from './agentForm/LimitsSection';
 
 export { AGENT_PROMPT_VARIABLES } from './agentForm/helpers';
@@ -325,8 +326,8 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
         )
       : null;
 
-  const effortNotSupportedByCatalog =
-    catalogSupportedEfforts !== null && catalogSupportedEfforts.length === 0;
+  const controls = resolveAgentControlAvailability(harnesses, values.provider !== '' ? values.provider : null, effectiveModel);
+  const effortNotSupportedByCatalog = !controls.effort;
 
   const customModelEfforts = getAvailableEffortsForProvider(
     harnesses,
@@ -385,9 +386,6 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
   const modelError = getFieldError('runtime.model');
   const effortError = getFieldError('runtime.effort');
   const sourcePathError = getFieldError('runtime.source_path');
-  const expectedFilesError = getFieldError('output_contract.expected_files');
-  const checkCommandError = getFieldError('output_contract.check_command');
-  const acceptedMimesError = getFieldError('output_contract.accepted_mimes');
   const timeoutError = getFieldError('budgets.timeout_secs');
   const maxTurnsError = getFieldError('budgets.max_turns');
   const maxConsultsError = getFieldError('budgets.max_consults');
@@ -679,6 +677,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
         getFieldError={getFieldError}
         setValues={setValues}
         clearLocalErrors={clearLocalErrors}
+        resumeSupported={values.agentKind !== 'cli_harness' || controls.resume}
       />
 
       {/* Prompts & Skills/Tools (CLI-only; disabled for Python custom agents) */}
@@ -700,20 +699,33 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
           submitting={submitting || isEditingCustomProgram}
           librarySkills={librarySkills}
           mcpServers={mcpServers}
+          mcpSupported={values.agentKind !== 'cli_harness' || controls.mcp}
           setValues={setValues}
         />
       </fieldset>
 
       {/* Output Section */}
-      <OutputSection
-        values={values}
-        submitting={submitting}
-        expectedFilesError={expectedFilesError}
-        checkCommandError={checkCommandError}
-        acceptedMimesError={acceptedMimesError}
+      <OutputContractEditor
+        outputKind={values.outputKind}
+        expectedFilesText={values.expectedFilesText}
+        checkCommand={values.checkCommand}
+        acceptedMimesText={values.acceptedMimesText}
+        dataFields={values.dataFields}
+        disabled={submitting}
         getFieldError={getFieldError}
-        setValues={setValues}
         clearLocalErrors={clearLocalErrors}
+        onOutputKindChange={(nextKind): void => {
+          setValues((prev) => ({ ...prev, outputKind: nextKind }));
+        }}
+        onExpectedFilesTextChange={(nextText): void => {
+          setValues((prev) => ({ ...prev, expectedFilesText: nextText }));
+        }}
+        onAcceptedMimesTextChange={(nextMimes): void => {
+          setValues((prev) => ({ ...prev, acceptedMimesText: nextMimes }));
+        }}
+        onDataFieldsChange={(nextFields): void => {
+          setValues((prev) => ({ ...prev, dataFields: nextFields }));
+        }}
       />
 
       {/* Limits & Loop guard Section */}

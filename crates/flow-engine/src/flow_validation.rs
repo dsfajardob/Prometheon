@@ -915,6 +915,7 @@ mod tests {
             app_tools: None,
             optional: None,
             parallel_fan_out: None,
+            conversations_allowed: None,
         }
     }
 
@@ -1147,6 +1148,10 @@ mod tests {
                     to_node: NodeId::from("qa"),
                     direction: None,
                     turn_id: Some(StepId::from("t2")),
+                    enabled: None,
+                    max_messages: None,
+                    purpose: None,
+                    step_overrides: None,
                 }]),
                 ..Default::default()
             }),
@@ -1418,6 +1423,10 @@ mod tests {
                     to_node: NodeId::from("dev"),
                     direction: None,
                     turn_id: Some(StepId::from("t2")),
+                    enabled: None,
+                    max_messages: None,
+                    purpose: None,
+                    step_overrides: None,
                 },
                 FlowTalkLineDef {
                     id: "t_bad".to_owned(),
@@ -1425,6 +1434,10 @@ mod tests {
                     to_node: NodeId::from("loop1"),
                     direction: None,
                     turn_id: Some(StepId::from("t2")),
+                    enabled: None,
+                    max_messages: None,
+                    purpose: None,
+                    step_overrides: None,
                 },
             ]);
         }
@@ -1657,6 +1670,10 @@ mod tests {
                 to_node: NodeId::from("qa"),
                 direction: None,
                 turn_id: Some(StepId::from("t1")),
+                enabled: None,
+                max_messages: None,
+                purpose: None,
+                step_overrides: None,
             }]);
         }
         let res_bad = validate_flow_diagnostics(&g_ok, &env.ctx());

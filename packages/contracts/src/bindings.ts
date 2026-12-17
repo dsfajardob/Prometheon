@@ -6,6 +6,32 @@ export type Actor = { kind: "user" } | { kind: "agent"; agent_id: AgentId } |
 /**  The engine itself: a rule of the flow, an automatic approval, a timer. */
 { kind: "system" };
 
+/**
+ *  Why an invocation failed, in terms every harness and runtime shares. The runner maps each
+ *  adapter failure to exactly one class and stores it with the invocation.
+ */
+export type AdapterErrorClass = 
+/**  The invocation ran past its time budget. */
+"timeout" | 
+/**  The provider refused for rate or quota reasons. */
+"rate_limit" | 
+/**  The requested model is unknown to the CLI or provider. */
+"model_not_found" | 
+/**  A local model server (an OpenAI-compatible endpoint on this machine) did not answer. */
+"local_server_unreachable" | 
+/**  The tool (MCP) server given to the CLI did not answer. */
+"tool_server_unreachable" | 
+/**  The output still broke its contract after the repair attempt. */
+"invalid_output" | 
+/**  The user or the run cancelled the invocation. */
+"cancelled" | 
+/**  The harness cannot do what the invocation asked of it. */
+"provider_not_supported" | 
+/**  The process stopped producing output while still alive. */
+"stuck" | 
+/**  Anything else: a bug or an unexpected failure of Prometheon itself. */
+"internal_error";
+
 export type AgentBackingKind = 
 /**  Direct raw CLI harness class instance (`agy`, `claude`, `codex`, `pi`, `opencode`). */
 "CliHarnessClass" | 
@@ -125,6 +151,25 @@ export type AgentLevelTier = {
 	title: string,
 	min_runs: number,
 	max_runs?: number | null,
+};
+
+/**  What one message of a talk-line conversation is. */
+export type AgentMessageKind = "question" | "answer";
+
+/**  One message of a conversation. A question and its answer share a `conv_…` thread id. */
+export type AgentMessageRecord = {
+	id: string,
+	/**  The `talk_…` conversation. */
+	conversation_id: string,
+	/**  `conv_…` */
+	thread_id: string,
+	sender: NodeId,
+	recipient: NodeId,
+	kind: AgentMessageKind,
+	content: string,
+	/**  The invocation that wrote it. */
+	invocation_id?: string | null,
+	created_at_utc_ms: number,
 };
 
 export type AgentNotRunnableReason = ({ HarnessNotInstalled: {
@@ -313,6 +358,44 @@ export type AppSettings = {
 	legacy_code_check_command?: string | null,
 };
 
+/**  Query for listing artifacts; at least one field must be set. */
+export type ArtifactFilter = {
+	session_id?: SessionId | null,
+	turn_id?: TurnId | null,
+	card_id?: CardId | null,
+	chat_id?: string | null,
+	invocation_id?: string | null,
+	type?: ArtifactType | null,
+};
+
+/**  Provenance of one artifact file kept under `<workspace>/.prometheon/`. */
+export type ArtifactRecord = {
+	id: string,
+	session_id: SessionId,
+	turn_id: TurnId,
+	card_id?: CardId | null,
+	chat_id?: string | null,
+	invocation_id?: string | null,
+	producer: string,
+	iteration: number,
+	name: string,
+	relative_path: string,
+	type: ArtifactType,
+	mime: string,
+	blake3_hash: Blake3Hash,
+	size_bytes: number,
+	created_at_utc_ms: number,
+};
+
+/**  The ten kinds of artifact an agent can leave in a session. */
+export type ArtifactType = "document" | "plan" | "brief" | "code_diff" | "test_report" | "review" | "log_bundle" | "image" | "structured_output" | "attachment";
+
+/**  Arguments of the `ask_agent` tool. */
+export type AskAgentToolArgs = {
+	agent_id: AgentId,
+	question: string,
+};
+
 export type AssetHandle = {
 	hash: Blake3Hash,
 	kind: AssetKind,
@@ -338,7 +421,9 @@ export type AttentionItem = {
 	waiting_since_utc_ms: number,
 };
 
-export type AttentionKind = "HumanReviewGate" | "TurnWaitingForYou" | "BlockedCard" | "FailedTurn" | "AgentQuestion" | "QuotaWarning";
+export type AttentionKind = "HumanReviewGate" | "TurnWaitingForYou" | "BlockedCard" | "FailedTurn" | "AgentQuestion" | "QuotaWarning" | 
+/**  An agent's model is no longer listed by its harness catalog (no session attached). */
+"ModelRemoved";
 
 export type Blake3Hash = string;
 
@@ -503,6 +588,52 @@ export type CardWorktree = {
 	branch: string,
 };
 
+/**  One added or removed model entry recorded in a [`CatalogRefreshDiff`]. */
+export type CatalogDiffModelEntry = {
+	harness_id?: HarnessId | null,
+	model: HarnessModelDef,
+	provenance?: CatalogEntryProvenance | null,
+};
+
+/**  Where a model entry in the merged harness catalog originated. */
+export type CatalogEntryProvenance = "shipped" | "cli" | "user";
+
+/**  Persisted CLI-refreshed snapshot and user overrides for a single harness. */
+export type CatalogHarnessEntry = {
+	harness_id: HarnessId,
+	cli_models?: HarnessModelDef[],
+	user_overrides?: HarnessModelDef[],
+	removed_model_ids?: string[],
+	default_model?: string | null,
+	refreshed_at_utc_ms?: number | null,
+	/**  Never stored: `PUT /api/catalog` refuses it (sign-in state comes from `GET /api/harnesses`). */
+	login_status?: LoginProbeStatus | null,
+	/**  Never stored: `PUT /api/catalog` refuses it. */
+	cli_version?: string | null,
+};
+
+/**  One modified model entry recorded in a [`CatalogRefreshDiff`]. */
+export type CatalogModelChange = {
+	harness_id?: HarnessId | null,
+	before: HarnessModelDef,
+	after: HarnessModelDef,
+};
+
+/**  One model entry in an effective merged harness catalog, tagged with its provenance. */
+export type CatalogModelEntry = {
+	model: HarnessModelDef,
+	provenance: CatalogEntryProvenance,
+	removed?: boolean | null,
+};
+
+/**  Classification of catalog changes produced by a CLI model refresh. */
+export type CatalogRefreshDiff = {
+	harness_id?: HarnessId | null,
+	added: CatalogDiffModelEntry[],
+	changed: CatalogModelChange[],
+	removed: CatalogDiffModelEntry[],
+};
+
 /**  What a folder's check command did. Gathered by the daemon, judged by the pure check. */
 export type CheckCommandEvidence = {
 	command: string,
@@ -561,6 +692,12 @@ export type CodeNodeTestRunResponse = {
 
 export type CommitAuthorMode = "KeepAgentName" | "UseGitConfig";
 
+/**  The system and main prompts of one invocation, each kept as source-attributed parts. */
+export type ComposedPromptBundle = {
+	system_parts: ComposedPromptPart[],
+	main_parts: ComposedPromptPart[],
+};
+
 export type ComposedPromptPart = {
 	origin: PromptPartOrigin,
 	source?: string | null,
@@ -591,6 +728,24 @@ export type ConversationMode =
 { mode: "resume"; conversation_id: string } | 
 /**  Start a new conversation that begins with the history of this one. */
 { mode: "fork"; conversation_id: string };
+
+/**
+ *  The messages two nodes exchanged along one talk line in a run. It has no closed state of
+ *  its own: it is closed once `used` reaches `max_messages`.
+ */
+export type ConversationRecord = {
+	/**  `talk_…` */
+	id: string,
+	run_id: RunId,
+	session_id?: SessionId | null,
+	talk_line_id: string,
+	step_id?: StepId | null,
+	from_node: NodeId,
+	to_node: NodeId,
+	max_messages: number,
+	used: number,
+	created_at_utc_ms: number,
+};
 
 export type CopySessionDocsRequest = {
 	folder_id: string,
@@ -927,6 +1082,8 @@ export type FlowAgentBindingDef = {
 	override_patch?: AgentOverride | null,
 	enabled?: boolean | null,
 	turn_tasks?: FlowNodeTurnTask[] | null,
+	/**  See `FlowNodeUiMeta::owned_paths`. */
+	owned_paths?: string[] | null,
 };
 
 export type FlowCodeBindingDef = {
@@ -992,6 +1149,7 @@ export type FlowConnectionDef = {
 	when?: string | null,
 	is_default?: boolean | null,
 	fan_out?: boolean | null,
+	/**  How the upstream output reaches the target; `None` means `HandoffMode::Brief`. */
 	handoff_mode?: HandoffMode | null,
 };
 
@@ -1006,6 +1164,7 @@ export type FlowEdge = {
 	when?: string | null,
 	is_default?: boolean | null,
 	fan_out?: boolean | null,
+	/**  How the upstream output reaches the target; `None` means `HandoffMode::Brief`. */
 	handoff_mode?: HandoffMode | null,
 };
 
@@ -1092,6 +1251,11 @@ export type FlowNodeUiMeta = {
 	override_patch?: AgentOverride | null,
 	enabled?: boolean | null,
 	turn_tasks?: FlowNodeTurnTask[] | null,
+	/**
+	 *  Files or folders the node may change, relative to its working folder (`.` is all of
+	 *  it). Feeds `OutputEvidence::owned_paths`; `None` means no limit.
+	 */
+	owned_paths?: string[] | null,
 };
 
 /**  High-level flow overview response summarizing turns, nodes, and talk lines. */
@@ -1191,13 +1355,21 @@ export type FlowSummary = {
 	last_run_at_utc_ms?: number | null,
 };
 
-/**  Declarative talk-line connection between two nodes. */
+/**  Declarative talk-line connection between two nodes: who may consult whom, and how often. */
 export type FlowTalkLineDef = {
 	id: string,
 	from_node: NodeId,
 	to_node: NodeId,
 	direction?: TalkDirection | null,
 	turn_id?: StepId | null,
+	/**  `None` means enabled. */
+	enabled?: boolean | null,
+	/**  Messages the conversation may hold before it closes; `None` means the engine default. */
+	max_messages?: number | null,
+	/**  What the agents talk about, shown to both sides. */
+	purpose?: string | null,
+	/**  Changes to this line in single steps. */
+	step_overrides?: TalkLineStepOverride[] | null,
 };
 
 export type FlowTemplate = {
@@ -1227,6 +1399,8 @@ export type FlowTurnDef = {
 	app_tools?: AgentToolName[] | null,
 	optional?: boolean | null,
 	parallel_fan_out?: boolean | null,
+	/**  Whether this step's agents may consult each other along talk lines. `None` means yes. */
+	conversations_allowed?: boolean | null,
 };
 
 export type FlowValue = ({ Text: string }) & { Asset?: never; Json?: never; Workspace?: never } | ({ Json: Value }) & { Asset?: never; Text?: never; Workspace?: never } | ({ Asset: AssetHandle }) & { Json?: never; Text?: never; Workspace?: never } | ({ Workspace: GitSnapshot }) & { Asset?: never; Json?: never; Text?: never } | "Skip";
@@ -1289,6 +1463,12 @@ export type GateKind =
 /**  Decide whether to go on after a limit stopped work. */
 "limit_decision";
 
+/**  Arguments of the `get_artifact` tool. */
+export type GetArtifactToolArgs = {
+	/**  Path relative to the workspace. */
+	path: string,
+};
+
 /**  What Git shows about the folder an agent worked in, after its run. */
 export type GitEvidence = {
 	/**  Commits made after the run started. */
@@ -1321,8 +1501,11 @@ export type GitSnapshot = {
 	diff_asset?: AssetHandle | null,
 };
 
-/**  How context and workspace state are handed off across an edge. */
-export type HandoffMode = "full" | "summary" | "workspace_only" | "data_only";
+/**
+ *  How context and workspace state are handed off across an edge. An edge without a mode
+ *  hands off a brief (`Brief`); `PassThrough` forwards the upstream output unchanged.
+ */
+export type HandoffMode = "brief" | "pass_through" | "full" | "summary" | "workspace_only" | "data_only";
 
 /**
  *  What a harness class can do. Declared by the class in code, because each flag promises that
@@ -1651,6 +1834,53 @@ export type InvocationBudgets = {
 	max_consults?: number | null,
 };
 
+/**
+ *  Whether an invocation does the node's work or answers another agent's `ask_agent` question.
+ *  A consult is read-only and counts against its parent's consult cap.
+ */
+export type InvocationKind = "work" | "consult";
+
+/**  Tokens and cost one model spent in an invocation, summed over its usage reports. */
+export type InvocationModelUsage = {
+	model: string,
+	usage: TokenUsage,
+	cached_input_tokens: number,
+	cache_write_tokens: number,
+	reasoning_tokens: number,
+	cost_usd?: number | null,
+};
+
+/**
+ *  Everything the invocation runner needs to run one agent once. Built before the run starts and
+ *  kept with its record, so the trace shows exactly what the agent was given.
+ */
+export type InvocationPlan = {
+	invocation_id: string,
+	kind: InvocationKind,
+	run_id: RunId,
+	node_id: NodeId,
+	agent_id: AgentId,
+	/**  Round of the node's loop, from 1. */
+	iteration: number,
+	session_id?: SessionId | null,
+	turn_id?: TurnId | null,
+	card_id?: CardId | null,
+	/**  The work invocation that asked, for a consult. */
+	parent_invocation_id?: string | null,
+	/**  The talk-line conversation this invocation belongs to. */
+	conversation_id?: string | null,
+	/**  The agent as resolved when the invocation was planned. */
+	agent_snapshot: AgentConfigFile,
+	prompt: ComposedPromptBundle,
+	invocation: AgentInvocation,
+	budgets: InvocationBudgets,
+	grants: ToolGrantSet,
+	/**  The output kind the agent must submit; `None` when the step asks for no output. */
+	expected_output?: OutputKind | null,
+	/**  Git commit the agent's folder was at when it started, to read its changes from. */
+	start_ref?: string | null,
+};
+
 /**  The command line a harness class builds for a previewed invocation. */
 export type InvocationPreview = {
 	program: string,
@@ -1682,6 +1912,23 @@ export type InvocationRecord = {
 	reasoning_text?: string | null,
 	reported_tool_calls?: CustomAgentReportedToolCall[],
 	custom_kpis?: CustomAgentKpi[],
+};
+
+/**  How one invocation ended. `error_class` is `None` exactly when it succeeded. */
+export type InvocationResult = {
+	invocation_id: string,
+	error_class?: AdapterErrorClass | null,
+	error_message?: string | null,
+	started_at_utc_ms: number,
+	first_output_at_utc_ms?: number | null,
+	duration_ms: number,
+	/**  The session id the CLI reported, to resume or fork the conversation later. */
+	cli_session_id?: string | null,
+	final_text?: string | null,
+	reasoning_text?: string | null,
+	/**  One record per output attempt (the first and, after a failure, the repair). */
+	output_validation?: OutputValidationRecord[],
+	usage?: InvocationModelUsage[],
 };
 
 export type LibraryCliSupport = {
@@ -1805,6 +2052,9 @@ export type LocalMcpServerConfig = {
 
 export type LogStream = "Stdout" | "Stderr" | "System";
 
+/**  Authentication state reported by probing a local CLI harness. */
+export type LoginProbeStatus = "logged_in" | "logged_out" | "unknown";
+
 /**  Result of a harness's sign-in probe. */
 export type LoginState = "signed_in" | "signed_out" | 
 /**  The harness has no probe, or its answer could not be read. */
@@ -1845,6 +2095,28 @@ export type MergeCardRequest = {
 export type MergeOutcome = { outcome: "merged"; commit: string } | 
 /**  Nothing was merged; the session branch is unchanged. */
 { outcome: "conflict"; files: string[] } | { outcome: "nothing_to_merge" };
+
+/**  One harness's effective catalog as the daemon's catalog rules compute it. */
+export type MergedHarnessCatalog = {
+	/**  Shipped, CLI and user models merged by id, removed ones marked. */
+	entries: CatalogModelEntry[],
+	/**
+	 *  Replacements to suggest for a model that is no longer listed: the default model first,
+	 *  then the other active models in catalog order.
+	 */
+	suggestions: string[],
+};
+
+/**  Persistent catalog override & CLI snapshot store (`{FLOW_DATA_DIR}/catalog.json`). */
+export type ModelCatalogOverridesFile = {
+	schema_version: number,
+	harnesses?: { [key in HarnessId]: CatalogHarnessEntry },
+	/**
+	 *  Set by the daemon on `GET`/`PUT /api/catalog` responses: the merged catalog of every
+	 *  registered harness. Never stored; `PUT` drops it before writing.
+	 */
+	merged?: { [key in HarnessId]: MergedHarnessCatalog } | null,
+};
 
 /**
  *  What a model costs, in US dollars per million tokens. Used for estimates only: the app
@@ -1924,7 +2196,15 @@ export type OutputCheckResult = {
 	findings: OutputFinding[],
 };
 
-export type OutputContract = { kind: "any" } | { kind: "text"; expected_files: string[] } | { kind: "code"; check_command?: string | null } | { kind: "data"; json_schema?: Value | null; fields?: DataFieldDef[] | null } | { kind: "verdict" } | { kind: "asset"; accepted_mimes: string[] } | { kind: "cards"; placeholder_note?: string | null };
+export type OutputContract = { kind: "any" } | { kind: "text"; expected_files: string[] } | { kind: "code"; 
+/**
+ *  Deprecated: the check command belongs to the linked folder
+ *  ([`LinkedFolder::check_command`]). Kept only so older agent files still load; new
+ *  contracts leave it empty and no check reads it.
+ */
+check_command?: string | null } | { kind: "data"; json_schema?: Value | null; 
+/**  The typed fields the submitted data must carry. Missing in files written before v2. */
+fields?: DataFieldDef[] | null } | { kind: "verdict" } | { kind: "asset"; accepted_mimes: string[] } | { kind: "cards"; placeholder_note?: string | null };
 
 /**
  *  Facts about a submitted output that only I/O can gather. The daemon collects them; the
@@ -1938,6 +2218,11 @@ export type OutputEvidence = {
 	card_drafts: StructuredCardDraft[],
 	/**  Missing when the folder is not a Git repository or nothing was collected. */
 	git?: GitEvidence | null,
+	/**
+	 *  Files or folders the agent may change, relative to its working folder. `None` means
+	 *  no limit; every changed file must fall under one of them otherwise.
+	 */
+	owned_paths?: string[] | null,
 };
 
 /**  One thing an output check found. */
@@ -1948,6 +2233,19 @@ export type OutputFinding = {
 };
 
 export type OutputKind = "Any" | "Text" | "Code" | "Data" | "Verdict" | "Asset" | "Cards";
+
+/**
+ *  The result of checking one submitted output against its contract. A failed first attempt
+ *  gets one repair attempt, which is recorded again with `attempt` 2.
+ */
+export type OutputValidationRecord = {
+	expected_kind: OutputKind,
+	/**  `None` when the agent submitted nothing. */
+	delivered_kind?: OutputKind | null,
+	passed: boolean,
+	errors: OutputFinding[],
+	attempt: number,
+};
 
 /**
  *  Where a setting can be changed, from the least to the most specific. A more specific layer
@@ -2171,7 +2469,7 @@ export type PrometheonPluginManifest = {
 	inspector_trace?: PluginInspectorTraceDef | null,
 };
 
-export type PromptPartOrigin = "AgentSystem" | "ProjectInstruction" | "ProjectFolders" | "SkillsAndRules";
+export type PromptPartOrigin = "AgentSystem" | "ProjectInstruction" | "ProjectFolders" | "SkillsAndRules" | "LibrarySkills" | "PinnedContext" | "MainTemplate" | "HandoffBrief" | "CardContext" | "RuntimeFooter";
 
 export type QuestionId = string;
 
@@ -2199,6 +2497,24 @@ export type RecentlyDeletedItem = {
 	id: string,
 	name: string,
 	deleted_at_utc_ms: number,
+};
+
+/**
+ *  A decision an agent made while working, handed in with its output so the session can show
+ *  why the output looks the way it does.
+ */
+export type RecordedDecision = {
+	summary: string,
+	rationale?: string | null,
+};
+
+/**  Advisory warning emitted when an agent references a model missing from its harness catalog. */
+export type RemovedModelWarning = {
+	agent_id: string,
+	agent_name: string,
+	harness_id: HarnessId,
+	missing_model: string,
+	suggested_replacements: string[],
 };
 
 /**  One labelled value of a command report (`Version` / `2.1.0`). */
@@ -2379,6 +2695,14 @@ export type RunSummary = {
 export type SampledMetric = {
 	value: number,
 	sample_count: number,
+};
+
+/**  Arguments of the `save_artifact` tool: the agent names the file it writes and its text. */
+export type SaveArtifactToolArgs = {
+	/**  Path relative to the workspace. */
+	path: string,
+	text: string,
+	type?: ArtifactType | null,
 };
 
 /**
@@ -2786,6 +3110,22 @@ export type StructuredCardDraft = {
 	size?: CardSize,
 };
 
+/**  What an agent hands in through the `submit_output` tool. */
+export type SubmitOutputPayload = {
+	output: SubmittedOutput,
+	decisions?: RecordedDecision[] | null,
+};
+
+/**  Arguments of the `submit_output` tool as they arrive on `/mcp`. */
+export type SubmitOutputToolArgs = SubmitOutputPayload;
+
+/**  The output itself, in the shape its kind calls for. */
+export type SubmittedOutput = { kind: "text"; text: string } | { kind: "cards"; cards: StructuredCardDraft[] } | 
+/**  The code itself is in the working folder; the check reads it there. */
+{ kind: "code"; summary: string } | { kind: "verdict"; passed: boolean; reason: string } | { kind: "data"; value: Value } | 
+/**  Files the agent made, relative to its working folder. */
+{ kind: "asset"; paths: string[] };
+
 export type SyncTurnCardsRequest = {
 	author_name: string,
 	cards: StructuredCardDraft[],
@@ -2798,8 +3138,24 @@ export type TakeBackOutcome = { outcome: "taken_back" } |
 /**  Nothing was changed, for the stated reason (uncommitted work in the target). */
 { outcome: "refused"; reason: string };
 
-/**  Whether a talk-line connection between two agents is one-way or two-way. */
-export type TalkDirection = "one_way" | "two_way";
+/**
+ *  Who may ask whom along a talk line. Files may also write `forward` for `one_way` and `both`
+ *  for `two_way`.
+ */
+export type TalkDirection = 
+/**  `from_node` asks `to_node`. */
+"one_way" | 
+/**  Either side asks the other. */
+"two_way" | 
+/**  `to_node` asks `from_node`. */
+"reverse";
+
+/**  A talk line's settings in one step. A field left `None` keeps the line's own value. */
+export type TalkLineStepOverride = {
+	turn_id: StepId,
+	enabled?: boolean | null,
+	max_messages?: number | null,
+};
 
 /**  Tightest active quota window reported by the backing CLI provider, or `reported: false` when absent. */
 export type TightestPlanHealth = {
@@ -2817,6 +3173,24 @@ export type TokenUsage = {
 	output_tokens: number,
 };
 
+/**
+ *  One logged tool call of an invocation, kept in the workspace store (`tool_calls`). A result
+ *  too long for the preview is kept whole in the CAS under `result_blob_hash`.
+ */
+export type ToolCallRecord = {
+	id: string,
+	invocation_id: string,
+	/**  Order of the call within its invocation, from 1. */
+	seq: number,
+	tool: AgentToolName,
+	args_json: string,
+	result_preview: string,
+	result_blob_hash?: Blake3Hash | null,
+	is_error: boolean,
+	started_at_utc_ms: number,
+	duration_ms: number,
+};
+
 /**  The run a ticket stands for, and what that run may call. */
 export type ToolCaller = {
 	run_id: RunId,
@@ -2830,6 +3204,21 @@ export type ToolCaller = {
 /**  Where a run's helper process reaches the tool service: the daemon's own local address. */
 export type ToolEndpoint = {
 	base_url: string,
+};
+
+/**
+ *  What one run may do through the tool service. The daemon builds it from the flow when it
+ *  issues the run's ticket and checks every call against it.
+ */
+export type ToolGrantSet = {
+	tools: AgentToolName[],
+	/**  Agents of the flow this run may consult with `ask_agent`. */
+	ask_agents?: AgentId[],
+	/**
+	 *  Folders, relative to the workspace, where `save_artifact` may write. A path that leaves
+	 *  them (or the workspace) is refused.
+	 */
+	writable_paths?: string[],
 };
 
 export type ToolPermissions = {

@@ -518,12 +518,13 @@ describe('Harness screens, shell, default display, and Antigravity usage', () =>
     }
   });
 
-  it('shows a non-blocking checked-version mismatch notice on version mismatch or daemon notice without disabling Run', async () => {
+  it('shows the daemon checked-version notice without disabling Run', async () => {
     const mismatchOverview: HarnessOverview = {
       ...makeAntigravityOverview(true),
       detection: {
         ...makeAntigravityOverview(true).detection,
         version: '1.6.0',
+        checked_version_notice: 'agy 1.6.0 was not checked (checked with 1.5.31).',
       },
     };
     const runCommand = vi.fn<(cmd: string) => Promise<HarnessCommandReport>>().mockResolvedValue(AGY_USAGE_REPORT);
@@ -548,9 +549,10 @@ describe('Harness screens, shell, default display, and Antigravity usage', () =>
 
     const daemonNoticeOverview: HarnessOverview = {
       ...makeDefaultOverview(),
-      detection: Object.assign({}, makeDefaultOverview().detection, {
+      detection: {
+        ...makeDefaultOverview().detection,
         checked_version_notice: 'Daemon checked-version notice: CLI 2.1.332 requires review',
-      }),
+      },
     };
     rerender(
       <HarnessScreenShell

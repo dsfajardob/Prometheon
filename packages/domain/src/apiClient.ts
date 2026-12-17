@@ -855,13 +855,36 @@ export function parseNullableFlowGateRole(
   }
 }
 
+const HANDOFF_MODES = {
+  brief: true,
+  pass_through: true,
+  full: true,
+  summary: true,
+  workspace_only: true,
+  data_only: true,
+} as const satisfies Record<HandoffMode, true>;
+
+function isHandoffMode(value: string): value is HandoffMode {
+  return Object.hasOwn(HANDOFF_MODES, value);
+}
+
 export function parseHandoffMode(value: unknown, field: string): HandoffMode {
-  if (value === 'full' || value === 'summary' || value === 'workspace_only' || value === 'data_only') return value;
+  if (typeof value === 'string' && isHandoffMode(value)) return value;
   throw new Error(`Invalid HandoffMode for ${field}`);
 }
 
+const TALK_DIRECTIONS = {
+  one_way: true,
+  two_way: true,
+  reverse: true,
+} as const satisfies Record<TalkDirection, true>;
+
+function isTalkDirection(value: string): value is TalkDirection {
+  return Object.hasOwn(TALK_DIRECTIONS, value);
+}
+
 export function parseTalkDirection(value: unknown, field: string): TalkDirection {
-  if (value === 'one_way' || value === 'two_way') return value;
+  if (typeof value === 'string' && isTalkDirection(value)) return value;
   throw new Error(`Invalid TalkDirection for ${field}`);
 }
 

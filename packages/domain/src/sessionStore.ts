@@ -27,6 +27,7 @@ import {
   computeAttentionItems,
   recomputeSessionStatus,
 } from './sessionRules';
+import type { ArtifactsApiClient } from './artifactsApiClient';
 import type { Spec003ApiClient } from './spec003ApiClient';
 import { Spec002ApiError } from './spec002ApiClient';
 
@@ -35,6 +36,7 @@ interface SessionStoreData {
   readonly loading: boolean;
   readonly errorMessage: string | null;
   readonly client: Spec003ApiClient | null;
+  readonly artifactsClient: ArtifactsApiClient | null;
 }
 
 export type AttentionResolutionDecision =
@@ -45,6 +47,7 @@ export type AttentionResolutionDecision =
 
 export interface SessionStoreState extends SessionStoreData {
   readonly setClient: (client: Spec003ApiClient | null) => void;
+  readonly setArtifactsClient: (client: ArtifactsApiClient | null) => void;
   readonly loadSessions: (
     client?: Spec003ApiClient,
     projectId?: ProjectId,
@@ -140,6 +143,7 @@ function createInitialData(): SessionStoreData {
     loading: false,
     errorMessage: null,
     client: null,
+    artifactsClient: null,
   };
 }
 
@@ -325,6 +329,10 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
 
     setClient(client: Spec003ApiClient | null): void {
       set({ client });
+    },
+
+    setArtifactsClient(artifactsClient: ArtifactsApiClient | null): void {
+      set({ artifactsClient });
     },
 
     async loadSessions(
@@ -1117,6 +1125,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
           return;
         }
         case 'QuotaWarning':
+        case 'ModelRemoved':
           return;
         default: {
           const unreachable: never = item.kind;

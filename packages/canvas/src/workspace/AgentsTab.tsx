@@ -54,6 +54,7 @@ import {
 import { TrialRunPanel } from '@prometheon/inspectors';
 import { BuilderModalSheet } from '../builder';
 import { resolveApiBaseUrl } from '../origin';
+import { RemovedModelWarnings } from '../settings/ModelsCatalogSettings';
 import { createDefaultPluginRegistry } from '../registry';
 import { getOfflineBundledAgents } from '../offlineDefinitions';
 import {
@@ -101,6 +102,7 @@ import { CompactLibraryPanel } from '../library/CompactLibraryPanel';
 import { RecentlyDeletedDrawer } from '../versions/RecentlyDeletedDrawer';
 import { VersionRecoveryOverlay, type ConflictState, type UndoActionState } from '../versions/UndoBanner';
 import { VersionHistoryDrawer } from '../versions/VersionHistoryDrawer';
+import { ProviderVersionNotices } from './ProviderVersionNotices';
 
 export type AgentScopeFilter = 'all' | 'global' | 'project';
 export type AgentViewMode = 'cards' | 'list';
@@ -163,6 +165,7 @@ interface ProviderStripEntry {
   readonly displayName: string;
   readonly installed: boolean;
   readonly version: string | null;
+  readonly versionNotice: string | null;
 }
 
 const SCOPE_FILTER_OPTIONS: readonly {
@@ -209,7 +212,13 @@ function buildProviderStripEntries(
       entry.detection.version.trim().length > 0
         ? entry.detection.version.trim()
         : null,
+    versionNotice: nonEmptyOrNull(entry.detection.checked_version_notice),
   }));
+}
+
+function nonEmptyOrNull(text: string | null | undefined): string | null {
+  const trimmed = text?.trim() ?? '';
+  return trimmed.length > 0 ? trimmed : null;
 }
 
 /** `cli 2.1.0` -> `2.1.0`: the pill already names the CLI. */
@@ -2033,6 +2042,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                 />
               </Button>
             </div>
+            <ProviderVersionNotices entries={providerStrip} />
 
             {/* Category filter chips */}
             <div
@@ -2085,6 +2095,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
             onDismiss={handleDismissRosterError}
             testId="agents-error-banner"
           />
+          <RemovedModelWarnings agents={visibleAgents} />
 
           <div
             className={
