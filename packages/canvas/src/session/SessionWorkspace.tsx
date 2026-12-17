@@ -34,7 +34,7 @@ import type {
   SpecId,
   TurnId,
 } from '@prometheon/contracts';
-import { useFlowGraphStore, useNavigationStore, useProjectStore, useSessionStore } from '@prometheon/domain';
+import { sessionYoloSwitches, useFlowGraphStore, useNavigationStore, useProjectStore, useSessionStore, withYoloFlips } from '@prometheon/domain';
 import type { Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
 import { getOfflineBundledFlows } from '../offlineDefinitions';
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, FIELD_CLASS, Popover, PopoverContent, PopoverTrigger, Skeleton } from '@prometheon/ui';
@@ -51,11 +51,11 @@ import {
   Play,
   Plus,
   Undo2,
-  Zap,
 } from 'lucide-react';
 import { createDefaultPluginRegistry } from '../registry';
 import { PersonalizedTurnDialog } from './PersonalizedTurnDialog';
 import { SessionTurnLine } from './SessionTurnLine';
+import { BlockedBanner, ReviewLater, YoloSwitchesPopover } from './YoloSwitchesPopover';
 
 export interface SessionWorkspaceProps {
   readonly session: Session;
@@ -338,11 +338,10 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
       .updateSession(session.id, { title: trimmed });
   };
 
-  const handleToggleYolo = (): void => {
-    void useSessionStore
-      .getState()
-      .updateSession(session.id, { yolo_enabled: !session.yolo_enabled });
-  };
+  // What the daemon confirmed, plus the flips still on their way.
+  const yoloFlips = useSessionStore((s) => s.yoloFlips[session.id]);
+  const yoloError = useSessionStore((s) => s.yoloErrors[session.id]);
+  const yoloSwitches = withYoloFlips(sessionYoloSwitches(session), yoloFlips ?? []);
 
   const handleDeliverNow = (): void => {
     const nextRound = Math.max(
@@ -529,7 +528,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
                   className="tabular-nums text-status-warning"
                   title="Turns and cards waiting for your review"
                 >
-                  Review later: {String(waitingItemsCount)}
+                  Needs you: {String(waitingItemsCount)}
                 </span>
               </>
             ) : null}
@@ -551,22 +550,13 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
-          <Button
-            variant="ghost"
-            size="sm"
+          <ReviewLater cards={session.cards} />
+          <YoloSwitchesPopover
             testId="session-yolo-toggle"
-            ariaPressed={session.yolo_enabled}
-            title="YOLO: run turns without stopping for approval"
-            onClick={handleToggleYolo}
-            className={
-              session.yolo_enabled
-                ? 'bg-status-warning/14 text-status-warning hover:bg-status-warning/20 hover:text-status-warning'
-                : undefined
-            }
-          >
-            <Zap />
-            {session.yolo_enabled ? 'YOLO on' : 'YOLO off'}
-          </Button>
+            value={yoloSwitches}
+            error={yoloError}
+            onToggle={(kind, on) => { void useSessionStore.getState().flipSessionYolo(session.id, kind, on); }}
+          />
 
           <Popover>
             <PopoverTrigger
@@ -739,6 +729,10 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
           </div>
           <Button type="button" variant="ghost" size="sm" testId="session-spec-stale-open" onClick={handleOpenLinkedSpec} className="h-6 shrink-0 text-xs text-status-warning hover:bg-status-warning/15 hover:text-status-warning">View in Specs</Button>
         </div>
+      ) : null}
+
+      {session.status === 'BlockedNeedsYou' ? (
+        <BlockedBanner cards={session.cards} blockedBy={session.blocked_by ?? []} onOpenBoard={visibleViewIds.includes('board') ? () => { handleOpenView('board'); } : undefined} />
       ) : null}
 
       {/* Row 2: Turn line */}

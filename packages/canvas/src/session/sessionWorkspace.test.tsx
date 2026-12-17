@@ -266,6 +266,7 @@ describe('SessionWorkspace & 9 Views', () => {
     render(<Harness initialSessionId="ses_01JCALC_ROUND3" />);
 
     fireEvent.click(screen.getByTestId('session-yolo-toggle'));
+    fireEvent.click(screen.getByTestId('session-yolo-toggle-switch-approve_output'));
     await waitFor(() => {
       expect(
         screen.getByTestId('session-yolo-toggle').textContent,
@@ -392,6 +393,7 @@ describe('SessionWorkspace & 9 Views', () => {
     });
     fireEvent.click(screen.getByTestId('new-session-add-turn'));
     fireEvent.click(screen.getByTestId('new-session-yolo'));
+    fireEvent.click(screen.getByTestId('new-session-yolo-switch-approve_card'));
     fireEvent.click(screen.getByTestId('new-session-submit'));
 
     await waitFor(() => {
