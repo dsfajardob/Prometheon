@@ -58,11 +58,15 @@ pub fn session_status_from_str(raw: &str) -> Result<SessionStatus, DaemonError> 
     }
 }
 
-/// Whether the status is one the session driver sets when it ends a session. A later write
-/// that recomputes the status keeps it unless the user explicitly reopens the session.
+/// Whether the session is driven (launched from a flow) and its status is one the driver sets
+/// when it ends a session. A later write that recomputes the status keeps it unless the user
+/// explicitly reopens the session; a session run by hand always recomputes.
 #[must_use]
-pub const fn is_terminal_status(status: SessionStatus) -> bool {
-    match status {
+pub const fn keeps_ended_status(session: &Session) -> bool {
+    if session.launch_snapshot.is_none() {
+        return false;
+    }
+    match session.status {
         SessionStatus::Completed
         | SessionStatus::StoppedAtLimit
         | SessionStatus::Stopped
@@ -754,7 +758,7 @@ impl WorkspaceDb {
                 let text = format!("Interrupted: {reason}");
                 turn.activity.push(make_turn_activity_item(text, now));
             }
-            if !is_terminal_status(session.status) {
+            if !keeps_ended_status(&session) {
                 session.status = compute_session_status(&session.turns, &session.cards);
             }
             session.updated_at_utc_ms = now;

@@ -65,7 +65,7 @@ use crate::{
     routes::AppState,
     sessions_db::{
         apply_turn_status_transition, build_session_turn, compute_session_status,
-        derive_attention_items, find_next_active_turn_id, is_terminal_status,
+        derive_attention_items, find_next_active_turn_id, keeps_ended_status,
         make_turn_activity_item, next_card_code,
     },
     settings::read_local_model_server_url,
@@ -133,7 +133,7 @@ pub fn sessions_router() -> Router<AppState> {
 /// Recomputes the session's status after a route write. A status the driver set when it
 /// ended the session is kept unless the write changed a turn's status (the user reopens).
 fn recompute_status_preserving_explicit_pause(session: &mut Session, turn_status_changed: bool) {
-    if !turn_status_changed && is_terminal_status(session.status) {
+    if !turn_status_changed && keeps_ended_status(session) {
         return;
     }
     let computed = compute_session_status(&session.turns, &session.cards);
