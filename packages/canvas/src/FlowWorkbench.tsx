@@ -54,6 +54,7 @@ import type {
   Spec003ApiClient,
   VersionsApiClient,
   WebSocketConnectionState,
+  WorkerApiClient,
 } from '@prometheon/domain';
 import { ThemeProvider, Toaster, TooltipProvider } from '@prometheon/ui';
 import { AppSidebar } from './AppSidebar';
@@ -73,6 +74,8 @@ export interface FlowWorkbenchProps {
   readonly versionsClient?: VersionsApiClient | undefined;
   /** The model catalog client, injected by `main.tsx`. Without one the catalog is never fetched. */
   readonly catalogClient?: CatalogApiClient | null | undefined;
+  /** The settings client, injected by `main.tsx`. Without one the local model server is never checked at start. */
+  readonly workerClient?: WorkerApiClient | null | undefined;
   readonly artifactsClient?: ArtifactsApiClient | undefined;
   /** Reads invocations' tool calls, injected by `main.tsx`. Without one nothing is fetched. */
   readonly invocationsClient?: InvocationsApiClient | null | undefined;
@@ -131,6 +134,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     harnessClient,
     versionsClient,
     catalogClient,
+    workerClient,
     artifactsClient,
     invocationsClient,
     registry,
@@ -1214,6 +1218,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
                 spec003Client={resolvedSpec003Client}
                 harnessClient={resolvedHarnessClient}
                 catalogClient={catalogClient}
+                workerClient={workerClient ?? undefined}
                 registry={resolvedRegistry}
                 onOpenFlows={handleOpenFlows}
                 onOpenWatch={handleOpenWatch}

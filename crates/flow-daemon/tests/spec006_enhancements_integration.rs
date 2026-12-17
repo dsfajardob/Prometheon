@@ -366,6 +366,7 @@ fn make_custom_agent_config(agent_id: &str, name: &str) -> AgentConfigFile {
         },
         fallback_models: vec![],
         fallback_when_judging: false,
+        fallbacks: None,
         capabilities: vec!["structured-cards".to_owned()],
         budgets: InvocationBudgets {
             timeout_secs: nz(300),

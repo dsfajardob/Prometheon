@@ -45,6 +45,7 @@ pub mod secret_scan;
 pub mod sessions_db;
 pub mod sessions_routes;
 pub mod settings;
+pub mod settings_routes;
 pub mod tool_service;
 pub mod trial_runs;
 pub mod workspace_stores;

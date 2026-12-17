@@ -23,7 +23,10 @@ use flow_contracts::{
     StartTrialRunRequest, StructuredCardDraft, TokenUsage, TrialRunSummary, TrialRunView,
     ValidationError, WorkspacePaths, is_safe_relative_path, now_utc_ms, ports,
 };
-use flow_engine::{TRIAL_AGENT_NODE_ID, custom_program::parse_custom_program_stdout, trial_flow};
+use flow_engine::{
+    LOCAL_MODEL_PREFIX, TRIAL_AGENT_NODE_ID, custom_program::parse_custom_program_stdout,
+    trial_flow,
+};
 use flow_harnesses::{
     CustomInvocationKind, CustomProgramPaths, CustomProgramRequest, CustomProgramRunner,
     CustomProgramStdinPayload,
@@ -40,6 +43,7 @@ use crate::{
     projects_routes::find_agent_location,
     routes::AppState,
     run_manager::{RunLaunch, StartRunError},
+    settings::read_local_model_server_url,
     workspace_stores::{
         WorkspaceLookup, WorkspaceSearch, WorkspaceUnavailable, validate_workspace_dir,
     },
@@ -160,6 +164,20 @@ async fn start_custom_program_trial(
             .unwrap_or(agent.budgets.timeout_secs.get())
             .max(1),
     ));
+    // A program on a `local/<id>` model gets the id as the server lists it and the server's
+    // address from the app settings; never a key.
+    let mut model = decl.model_hint.or(model_hint);
+    let local_id = model
+        .as_deref()
+        .and_then(|m| m.strip_prefix(LOCAL_MODEL_PREFIX))
+        .map(str::to_owned);
+    let local_model_server_url = match local_id {
+        Some(id) => {
+            model = Some(id);
+            read_local_model_server_url(&state.data_dir).await
+        }
+        None => None,
+    };
     let runner =
         uv_bin_from_env().map_or_else(CustomProgramRunner::new, CustomProgramRunner::with_uv_bin);
     let program_req = CustomProgramRequest {
@@ -180,7 +198,8 @@ async fn start_custom_program_trial(
                 working_dir: trial_exec.repo.clone(),
                 scratch_dir,
             },
-            model: decl.model_hint.or(model_hint),
+            model,
+            local_model_server_url,
             brain_write: agent.ui_meta.as_ref().is_some_and(|m| m.brain_write),
         },
     };

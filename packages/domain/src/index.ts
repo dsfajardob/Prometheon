@@ -36,3 +36,4 @@ export * from './builderApiClient';
 export * from './builderStore';
 export * from './catalogApiClient';
 export * from './catalogStore';
+export * from './settingsStore';

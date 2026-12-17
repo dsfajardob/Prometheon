@@ -368,6 +368,8 @@ pub fn collect_types() -> Types {
         .register::<InvocationPreview>()
         .register::<RunHarnessCommandRequest>()
         .register::<AgentConfigFile>()
+        .register::<crate::FallbackEntry>()
+        .register::<crate::FallbackList>()
         .register::<AgentConfigFileDocument>()
         .register::<EdgeInteraction>()
         .register::<FlowInputMediaKind>()
@@ -402,6 +404,7 @@ pub fn collect_types() -> Types {
         .register::<ReviseSessionSpecRequest>()
         .register::<ReviseSessionSpecResponse>()
         .register::<AppSettings>()
+        .register::<crate::LocalServerProbe>()
         // FTR-VERSIONS: Edit history & recovery
         .register::<VersionedEntityKind>()
         .register::<EntityVersionSummary>()
