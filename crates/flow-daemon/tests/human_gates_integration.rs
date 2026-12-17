@@ -8,9 +8,10 @@
 
 //! Human gates over fake CLIs: a decision is taken once against the gate's version (409 on a
 //! repeat, a stale version or the wrong kind), select-cards runs only the chosen cards up to
-//! the round limit, and Stop here ends the session Stopped.
+//! the round limit, Stop here ends the session Stopped, a send back reruns the turn once (also
+//! across a restart) and a gate whose turn is deleted closes.
 
-use std::{os::unix::fs::PermissionsExt, path::Path, sync::Arc, time::Duration};
+use std::{num::NonZeroU32, os::unix::fs::PermissionsExt, path::Path, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use axum::{
@@ -18,12 +19,14 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    AgentProfile, CliProviderDetector, FlowConfigFile, FlowEngineBackend, HarnessDetection,
-    HarnessId, LoginState, Session, SessionCheckpoint, SessionId, SessionStatus,
+    AgentProfile, CardExecutionState, CliProviderDetector, FlowConfigFile, FlowEngineBackend,
+    GateDecision, GateId, HarnessDetection, HarnessId, LoginState, Session, SessionCheckpoint,
+    SessionId, SessionStatus,
 };
 use flow_daemon::{
     DaemonConfig, RunningDaemon, WorkspaceLookup,
-    agent_configs::persist_global_agent_profile_file_first, start_daemon_with_detector,
+    agent_configs::persist_global_agent_profile_file_first, gates_routes::decide_in_store,
+    start_daemon_with_detector,
 };
 use flow_engine::TurnRoundFlowEngine;
 use serde_json::{Value, json};
@@ -71,6 +74,17 @@ async fn send(
     ))
 }
 
+/// Starts a daemon on the data folder of `dirs` with the fake Hermes of `dirs`.
+async fn boot(dirs: &(TempDir, TempDir, TempDir)) -> TestResult<RunningDaemon> {
+    let config = DaemonConfig {
+        data_dir: dirs.0.path().to_path_buf(),
+        port: 0,
+        ..DaemonConfig::default()
+    };
+    let cli = dirs.2.path().join("hermes");
+    Ok(start_daemon_with_detector(config, Arc::new(FakeHermes(cli))).await?)
+}
+
 /// Boots a daemon whose Hermes prints two cards, a rejecting verdict or `done`, with a flow of
 /// `steps` (`[id, agent, extra step fields]`), and launches it.
 async fn launch(
@@ -86,12 +100,7 @@ async fn launch(
     std::fs::write(&cli, script)?;
     std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
     let (data, ws) = (dirs.0.path(), dirs.1.path());
-    let config = DaemonConfig {
-        data_dir: data.to_path_buf(),
-        port: 0,
-        ..DaemonConfig::default()
-    };
-    let d = start_daemon_with_detector(config, Arc::new(FakeHermes(cli))).await?;
+    let d = boot(dirs).await?;
     for (id, prompt) in [
         ("agt_ok", "Go"),
         ("agt_cards", "MAKE_CARDS"),
@@ -195,9 +204,31 @@ async fn post_gate(
     action: &str,
     body: Value,
 ) -> TestResult<StatusCode> {
+    Ok(post_gate_body(d, sid, gate, action, body).await?.0)
+}
+
+async fn post_gate_body(
+    d: &RunningDaemon,
+    sid: &SessionId,
+    gate: &Value,
+    action: &str,
+    body: Value,
+) -> TestResult<(StatusCode, Value)> {
     let gate_id = gate["gate_id"].as_str().unwrap_or_default();
     let uri = format!("/api/sessions/{sid}/gates/{gate_id}/{action}");
-    Ok(send(d, Method::POST, &uri, body).await?.0)
+    send(d, Method::POST, &uri, body).await
+}
+
+/// The attempts of the first turn, with the round each ran in, in the order they started.
+async fn attempts(
+    d: &RunningDaemon,
+    ws: &Path,
+    s: &Session,
+) -> TestResult<Vec<(u32, Option<u32>, CardExecutionState)>> {
+    let cps = checkpoints(d, ws, &s.id).await?;
+    let turn = &s.turns.first().ok_or("no turn")?.id;
+    let ran = cps.iter().filter(|c| &c.turn_id == turn);
+    Ok(ran.map(|c| (c.attempt.get(), c.round, c.state)).collect())
 }
 
 #[tokio::test]
@@ -233,6 +264,11 @@ async fn select_cards_runs_only_the_chosen_card_until_the_round_limit() -> TestR
         .ok_or("no K-1")?
         .id
         .clone();
+    let none = json!({"expected_version": 1, "card_ids": []});
+    assert_eq!(
+        post_gate(&d, &s.id, &gate, "select-cards", none).await?,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
     let pick = json!({"expected_version": 1, "card_ids": [k1]});
     assert_eq!(
         post_gate(&d, &s.id, &gate, "select-cards", pick.clone()).await?,
@@ -321,6 +357,113 @@ async fn an_approval_is_taken_once_and_stop_here_ends_the_session() -> TestResul
         return Err("workspace not open".into());
     };
     assert_eq!(store.db().list_gate_decisions(&s.id).await?.len(), 2);
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_sent_back_output_reruns_its_turn_once_even_across_a_restart() -> TestResult {
+    let dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let steps = [(
+        "ship",
+        "agt_ok",
+        json!({"gate": {"kind": "approve_output"}}),
+    )];
+    let (d, s) = launch(&dirs, &steps, 1).await?;
+    let ws = dirs.1.path();
+    let first = wait_gate(&d, &s.id, None).await?;
+    let back =
+        json!({"expected_version": 1, "decision": {"decision": "send_back", "note": "Again"}});
+    assert_eq!(
+        post_gate(&d, &s.id, &first, "decide", back.clone()).await?,
+        StatusCode::ACCEPTED
+    );
+    let (st, body) = post_gate_body(&d, &s.id, &first, "decide", back).await?;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert_eq!(
+        body,
+        json!({"error": "This gate is already decided or no longer waits for you",
+            "reason": "closed", "current_version": 2})
+    );
+    let second = wait_gate(&d, &s.id, Some(&first["gate_id"])).await?;
+    assert_eq!(second["version"], json!(1));
+    let done = CardExecutionState::Succeeded;
+    let ran = [(1, Some(1), done), (2, Some(1), done)];
+    assert_eq!(attempts(&d, ws, &s).await?, ran);
+    let stale = json!({"expected_version": 2, "decision": {"decision": "approve"}});
+    let (st, body) = post_gate_body(&d, &s.id, &second, "decide", stale).await?;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert_eq!(
+        (&body["reason"], &body["current_version"]),
+        (&json!("stale"), &json!(1))
+    );
+    d.shutdown().await;
+
+    // The second send back is recorded while no driver runs, as if the daemon stopped right
+    // after the decision; the restarted daemon's first pass still reruns the turn once.
+    let d = boot(&dirs).await?;
+    let store = d.state().workspaces.open(ws).await?;
+    let session = store
+        .db()
+        .get_session(&s.id, None)
+        .await?
+        .ok_or("no session")?;
+    let gate_id = GateId::new(second["gate_id"].as_str().unwrap_or_default());
+    let note = "Once more".to_owned();
+    let decision = GateDecision::SendBack { note };
+    decide_in_store(store.db(), &session, gate_id, NonZeroU32::MIN, decision)
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    let runs = Arc::clone(&d.state().run_manager);
+    d.state()
+        .session_drivers
+        .ensure(Arc::clone(&store), runs, s.id.clone())
+        .await;
+    let third = wait_gate(&d, &s.id, Some(&second["gate_id"])).await?;
+    let ran = [(1, Some(1), done), (2, Some(1), done), (3, Some(1), done)];
+    assert_eq!(attempts(&d, ws, &s).await?, ran);
+    let approve = json!({"expected_version": 1, "decision": {"decision": "approve"}});
+    assert_eq!(
+        post_gate(&d, &s.id, &third, "decide", approve).await?,
+        StatusCode::ACCEPTED
+    );
+    wait_status(&d, &s.id, SessionStatus::Completed).await?;
+    assert_eq!(attempts(&d, ws, &s).await?.len(), 3);
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_gate_closes_when_its_turn_is_deleted() -> TestResult {
+    let dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let wait = json!({"gate": {"kind": "pre_turn_wait_for_me"}});
+    let steps = [("build", "agt_ok", wait), ("ship", "agt_ok", json!({}))];
+    let (d, s) = launch(&dirs, &steps, 1).await?;
+    let gate = wait_gate(&d, &s.id, None).await?;
+    let turn = &s.turns.first().ok_or("no turn")?.id;
+    let uri = format!("/api/sessions/{}/turns/{turn}", s.id);
+    assert_eq!(
+        send(&d, Method::DELETE, &uri, Value::Null).await?.0,
+        StatusCode::OK
+    );
+    let (_, items) = send(&d, Method::GET, "/api/attention", Value::Null).await?;
+    let listed = items.as_array().into_iter().flatten();
+    assert!(
+        !listed
+            .into_iter()
+            .any(|i| i["gate"]["gate_id"] == gate["gate_id"]),
+        "{items}"
+    );
+    let approve = json!({"expected_version": 1, "decision": {"decision": "approve"}});
+    let (st, body) = post_gate_body(&d, &s.id, &gate, "decide", approve).await?;
+    assert_eq!(
+        (st, &body["reason"]),
+        (StatusCode::CONFLICT, &json!("closed"))
+    );
+    let empty = json!({"expected_version": 1, "card_ids": []});
+    let (st, _) = post_gate_body(&d, &s.id, &gate, "select-cards", empty).await?;
+    assert_eq!(st, StatusCode::CONFLICT);
+    wait_status(&d, &s.id, SessionStatus::Completed).await?;
     d.shutdown().await;
     Ok(())
 }

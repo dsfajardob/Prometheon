@@ -321,7 +321,9 @@ impl Driver {
             }
         }
         let decisions = db.list_gate_decisions(sid).await?;
-        for (mut gate, _) in db.list_gates(Some(sid)).await? {
+        // A gate closed because its turn or session went away is not one the engine waits on.
+        let gates = db.list_gates(Some(sid)).await?.into_iter();
+        for (mut gate, _) in gates.filter(|(g, _)| g.closed_note.is_none()) {
             state.round = opened_in
                 .get(&gate.gate_id)
                 .copied()
@@ -519,6 +521,7 @@ impl Driver {
                     card_id: None,
                     node_id: None,
                     opened_at_utc_ms: now_utc_ms(),
+                    closed_note: None,
                 };
                 self.store.db().open_gate(&gate).await?;
                 let gate_id = gate.gate_id.clone();

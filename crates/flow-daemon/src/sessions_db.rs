@@ -14,7 +14,7 @@ use flow_contracts::{
     SessionFolderBinding, SessionId, SessionStatus, SessionTurn, SpecId, TokenUsage,
     TurnActivityItem, TurnAgentExecution, TurnId, TurnStatus, generate_prefixed_ulid, now_utc_ms,
 };
-use sqlx::{Row, sqlite::SqliteRow};
+use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
 use crate::{
     db::{WorkspaceDb, asset_kind_to_str},
@@ -77,6 +77,35 @@ pub const fn keeps_ended_status(session: &Session) -> bool {
         | SessionStatus::NeedsYou
         | SessionStatus::Paused
         | SessionStatus::Pausing => false,
+    }
+}
+
+/// Why `gate` no longer waits for a decision although its row is open: its session ended or
+/// its turn was deleted. `None` while it still holds the session.
+#[must_use]
+pub fn gate_closed_by(session: &Session, gate: &OpenGate) -> Option<&'static str> {
+    let ended = match session.status {
+        SessionStatus::Completed
+        | SessionStatus::Stopped
+        | SessionStatus::StoppedAtLimit
+        | SessionStatus::Cancelled
+        | SessionStatus::Failed => true,
+        SessionStatus::Running
+        | SessionStatus::NeedsYou
+        | SessionStatus::BlockedNeedsYou
+        | SessionStatus::Paused
+        | SessionStatus::Pausing => false,
+    };
+    let turn_gone = gate
+        .turn_id
+        .as_ref()
+        .is_some_and(|id| !session.turns.iter().any(|t| &t.id == id));
+    if ended {
+        Some("Closed: the session ended")
+    } else if turn_gone {
+        Some("Closed: its turn was deleted")
+    } else {
+        None
     }
 }
 
@@ -457,24 +486,8 @@ impl WorkspaceDb {
     /// Writes one attempt's checkpoint, replacing the row of the same key. A whole-step
     /// checkpoint is keyed with an empty `card_id`, never NULL.
     pub async fn save_checkpoint(&self, cp: &SessionCheckpoint) -> Result<(), DaemonError> {
-        let state = serde_json::to_value(cp.state)?;
-        sqlx::query(
-            "INSERT INTO session_checkpoints (session_id, turn_id, card_id, attempt, state,
-                checkpoint_json, updated_at_utc_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-             ON CONFLICT(session_id, turn_id, card_id, attempt) DO UPDATE SET
-                state = excluded.state, checkpoint_json = excluded.checkpoint_json,
-                updated_at_utc_ms = excluded.updated_at_utc_ms",
-        )
-        .bind(cp.session_id.as_str())
-        .bind(cp.turn_id.as_str())
-        .bind(cp.card_id.as_ref().map_or("", CardId::as_str))
-        .bind(i64::from(cp.attempt.get()))
-        .bind(state.as_str().unwrap_or_default())
-        .bind(serde_json::to_string(cp)?)
-        .bind(cp.updated_at_utc_ms)
-        .execute(self.pool())
-        .await?;
-        Ok(())
+        let mut conn = self.pool().acquire().await?;
+        save_checkpoint_on(&mut conn, cp).await
     }
 
     /// Every checkpoint of a session in the order its attempts started (so oldest attempt
@@ -683,6 +696,7 @@ impl WorkspaceDb {
             .max(read_version.saturating_add(1));
         let session_json = serde_json::to_string(&session)?;
 
+        let mut tx = self.pool().begin().await?;
         let result = sqlx::query(
             "UPDATE sessions
              SET status = ?1,
@@ -699,10 +713,11 @@ impl WorkspaceDb {
         .bind(session.updated_at_utc_ms)
         .bind(session.id.as_str())
         .bind(read_version)
-        .execute(self.pool())
+        .execute(&mut *tx)
         .await?;
 
         if result.rows_affected() == 0 {
+            drop(tx);
             let current: Option<i64> =
                 sqlx::query_scalar("SELECT updated_at_utc_ms FROM sessions WHERE id = ?1")
                     .bind(session.id.as_str())
@@ -719,7 +734,8 @@ impl WorkspaceDb {
                 }),
             };
         }
-
+        close_stale_gates(&mut tx, &session).await?;
+        tx.commit().await?;
         Ok(Some(session))
     }
 
@@ -847,14 +863,16 @@ impl WorkspaceDb {
             .collect()
     }
 
-    /// Closes `gate` with `record` in one transaction: only a gate still open at
-    /// `record.version` closes (its version grows by one) and gets its audit row. A gate that
-    /// changed since, or was already decided, answers [`DaemonError::Conflict`].
+    /// Closes `gate` with `record` in one transaction, with its audit row and the `pending`
+    /// checkpoints a send back starts: only a gate still open at `record.version` closes (its
+    /// version grows by one). When another write came first nothing is written and the gate is
+    /// answered as it now stands, with whether it is open.
     pub async fn decide_gate(
         &self,
         gate: &OpenGate,
         record: &GateDecisionRecord,
-    ) -> Result<(), DaemonError> {
+        pending: &[SessionCheckpoint],
+    ) -> Result<Option<(OpenGate, bool)>, DaemonError> {
         let closed = OpenGate {
             version: record.version.saturating_add(1),
             ..gate.clone()
@@ -874,10 +892,15 @@ impl WorkspaceDb {
         .execute(&mut *tx)
         .await?;
         if updated.rows_affected() == 0 {
-            return Err(DaemonError::Conflict {
-                message: format!("Gate '{}' was already decided", record.gate_id),
-                current_version: i64::from(gate.version.get()),
-            });
+            let now: Option<(String, bool)> =
+                sqlx::query_as("SELECT gate_json, is_open FROM session_gates WHERE gate_id = ?1")
+                    .bind(record.gate_id.as_str())
+                    .fetch_optional(&mut *tx)
+                    .await?;
+            let (raw, open) = now.ok_or_else(|| {
+                DaemonError::NotFound(format!("Gate '{}' not found", record.gate_id))
+            })?;
+            return Ok(Some((serde_json::from_str(&raw)?, open)));
         }
         sqlx::query(
             "INSERT INTO session_gate_decisions (gate_id, session_id, version, decision_json,
@@ -890,9 +913,74 @@ impl WorkspaceDb {
         .bind(record.decided_at_utc_ms)
         .execute(&mut *tx)
         .await?;
+        for cp in pending {
+            save_checkpoint_on(&mut tx, cp).await?;
+        }
         tx.commit().await?;
-        Ok(())
+        Ok(None)
     }
+}
+
+/// Closes the open gates of `session` that no longer hold it (its turn was deleted or the
+/// session ended), each with a note of why, so "Needs you" drops them and a decision on one
+/// answers 409.
+async fn close_stale_gates(
+    conn: &mut SqliteConnection,
+    session: &Session,
+) -> Result<(), DaemonError> {
+    let rows: Vec<(String,)> =
+        sqlx::query_as("SELECT gate_json FROM session_gates WHERE session_id = ?1 AND is_open = 1")
+            .bind(session.id.as_str())
+            .fetch_all(&mut *conn)
+            .await?;
+    for (raw,) in rows {
+        let gate: OpenGate = serde_json::from_str(&raw)?;
+        let Some(note) = gate_closed_by(session, &gate) else {
+            continue;
+        };
+        let closed = OpenGate {
+            version: gate.version.saturating_add(1),
+            closed_note: Some(note.to_owned()),
+            ..gate
+        };
+        sqlx::query(
+            "UPDATE session_gates SET version = ?1, is_open = 0, gate_json = ?2,
+                updated_at_utc_ms = ?3 WHERE gate_id = ?4 AND is_open = 1",
+        )
+        .bind(i64::from(closed.version.get()))
+        .bind(serde_json::to_string(&closed)?)
+        .bind(session.updated_at_utc_ms)
+        .bind(closed.gate_id.as_str())
+        .execute(&mut *conn)
+        .await?;
+    }
+    Ok(())
+}
+
+/// Writes one checkpoint (its attempt row replaced) on `conn`, inside a caller's transaction or
+/// on its own.
+async fn save_checkpoint_on(
+    conn: &mut SqliteConnection,
+    cp: &SessionCheckpoint,
+) -> Result<(), DaemonError> {
+    let state = serde_json::to_value(cp.state)?;
+    sqlx::query(
+        "INSERT INTO session_checkpoints (session_id, turn_id, card_id, attempt, state,
+            checkpoint_json, updated_at_utc_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT(session_id, turn_id, card_id, attempt) DO UPDATE SET
+            state = excluded.state, checkpoint_json = excluded.checkpoint_json,
+            updated_at_utc_ms = excluded.updated_at_utc_ms",
+    )
+    .bind(cp.session_id.as_str())
+    .bind(cp.turn_id.as_str())
+    .bind(cp.card_id.as_ref().map_or("", CardId::as_str))
+    .bind(i64::from(cp.attempt.get()))
+    .bind(state.as_str().unwrap_or_default())
+    .bind(serde_json::to_string(cp)?)
+    .bind(cp.updated_at_utc_ms)
+    .execute(conn)
+    .await?;
+    Ok(())
 }
 
 /// Puts each open gate on the "Needs you" item of the turn it holds, or on an item of its own
@@ -903,7 +991,8 @@ pub fn attach_open_gates(
     gates: Vec<OpenGate>,
 ) {
     for gate in gates {
-        let Some(session) = sessions.iter().find(|s| s.id == gate.session_id) else {
+        let session = sessions.iter().find(|s| s.id == gate.session_id);
+        let Some(session) = session.filter(|s| gate_closed_by(s, &gate).is_none()) else {
             continue;
         };
         let held = items.iter().position(|i| {

@@ -4,10 +4,10 @@
 //!
 //! [`EngineEvent::GateOpened`]: super::state::EngineEvent::GateOpened
 
-use std::num::NonZeroU32;
+use std::{collections::BTreeMap, num::NonZeroU32};
 
 use flow_contracts::{
-    GateKind, TurnId,
+    CardExecutionState, CardId, GateKind, SessionCheckpoint, TurnId,
     session_runtime::{GateDecision, GateId, OpenGate},
 };
 
@@ -134,5 +134,106 @@ pub fn gate_step(state: &SessionState, turn_id: &TurnId, kind: GateKind) -> Gate
             _,
             Some(GateDecision::Approve | GateDecision::Select { .. } | GateDecision::Stop),
         )) => GateStep::Passed,
+    }
+}
+
+/// The next attempts a send back of `gate` starts: one `Pending` checkpoint after each unit of
+/// its turn whose latest attempt passed in `round`, the way a retry asks for one, so a
+/// restarted driver still runs it. A gate whose turn has not run yet ("wait for me") or whose
+/// kind is never sent back starts none.
+#[must_use]
+pub fn send_back_checkpoints(
+    gate: &OpenGate,
+    checkpoints: &[SessionCheckpoint],
+    round: u32,
+    now: i64,
+) -> Vec<SessionCheckpoint> {
+    let sends_back = match gate.kind {
+        GateKind::ApproveOutput
+        | GateKind::ApproveCard
+        | GateKind::ApproveFix
+        | GateKind::NodeHumanReview => true,
+        GateKind::SelectItems
+        | GateKind::ConfirmDelivery
+        | GateKind::LimitDecision
+        | GateKind::PreTurnWaitForMe => false,
+    };
+    let Some(turn_id) = gate.turn_id.as_ref().filter(|_| sends_back) else {
+        return Vec::new();
+    };
+    let mut latest: BTreeMap<Option<&CardId>, &SessionCheckpoint> = BTreeMap::new();
+    for cp in checkpoints.iter().filter(|cp| &cp.turn_id == turn_id) {
+        latest.insert(cp.card_id.as_ref(), cp);
+    }
+    latest
+        .into_values()
+        .filter(|cp| cp.state == CardExecutionState::Succeeded && cp.round == Some(round))
+        .map(|cp| SessionCheckpoint {
+            attempt: cp.attempt.saturating_add(1),
+            state: CardExecutionState::Pending,
+            run_id: None,
+            output_validation: Vec::new(),
+            error: None,
+            verdict_approved: None,
+            updated_at_utc_ms: now,
+            ..cp.clone()
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use flow_contracts::SessionId;
+
+    use super::*;
+
+    fn cp(card: &str, attempt: u32, state: CardExecutionState, round: u32) -> SessionCheckpoint {
+        SessionCheckpoint {
+            session_id: SessionId::new("ses_1"),
+            turn_id: TurnId::new("trn_1"),
+            card_id: Some(CardId::new(card)),
+            attempt: NonZeroU32::new(attempt).unwrap_or(NonZeroU32::MIN),
+            state,
+            run_id: None,
+            output_validation: Vec::new(),
+            error: None,
+            verdict_approved: None,
+            round: Some(round),
+            updated_at_utc_ms: 1,
+        }
+    }
+
+    #[test]
+    fn a_send_back_reruns_only_this_rounds_passed_units_of_the_turn() {
+        let mut gate = OpenGate {
+            gate_id: GateId::new("gat_1"),
+            session_id: SessionId::new("ses_1"),
+            kind: GateKind::ApproveOutput,
+            version: NonZeroU32::MIN,
+            prompt: String::new(),
+            turn_id: Some(TurnId::new("trn_1")),
+            card_id: None,
+            node_id: None,
+            opened_at_utc_ms: 1,
+            closed_note: None,
+        };
+        let cps = [
+            cp("crd_old", 1, CardExecutionState::Succeeded, 1),
+            cp("crd_a", 1, CardExecutionState::Failed, 2),
+            cp("crd_a", 2, CardExecutionState::Succeeded, 2),
+            cp("crd_b", 1, CardExecutionState::Failed, 2),
+        ];
+        let next = send_back_checkpoints(&gate, &cps, 2, 9);
+        let picked: Vec<_> = next
+            .iter()
+            .map(|c| (c.card_id.clone(), c.attempt.get()))
+            .collect();
+        assert_eq!(picked, [(Some(CardId::new("crd_a")), 3)]);
+        assert_eq!(
+            next.first().map(|c| (c.state, c.round)),
+            Some((CardExecutionState::Pending, Some(2)))
+        );
+        gate.kind = GateKind::PreTurnWaitForMe;
+        assert!(send_back_checkpoints(&gate, &cps, 2, 9).is_empty());
     }
 }

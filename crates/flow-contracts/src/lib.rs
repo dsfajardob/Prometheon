@@ -84,11 +84,11 @@ pub use projects_agents::{
 pub use session_runtime::{
     Actor, AgentMessageKind, AgentMessageRecord, CheckCommandEvidence, ConversationRecord,
     ConversationsResponse, CutRunReason, DeliveryId, DeliveryOutcome, EmergencyStopCounts,
-    EmergencyStopReport, EventFilter, EventPayload, FindingSeverity, GateDecision,
-    GateDecisionRecord, GateDecisionRequest, GateId, GateKind, GitEvidence, LimitKind, NewEvent,
-    OpenGate, OutputCheckContext, OutputCheckResult, OutputEvidence, OutputFinding, PauseReason,
-    QuestionId, QuestionTarget, SelectCardsRequest, SessionCommand, SessionEvent, StepId, StepMode,
-    StepSkipCondition, StoredEvent,
+    EmergencyStopReport, EventFilter, EventPayload, FindingSeverity, GateConflict,
+    GateConflictReason, GateDecision, GateDecisionRecord, GateDecisionRequest, GateId, GateKind,
+    GitEvidence, LimitKind, NewEvent, OpenGate, OutputCheckContext, OutputCheckResult,
+    OutputEvidence, OutputFinding, PauseReason, QuestionId, QuestionTarget, SelectCardsRequest,
+    SessionCommand, SessionEvent, StepId, StepMode, StepSkipCondition, StoredEvent,
 };
 pub use sessions_turns::{
     AttentionItem, AttentionKind, BoardColumn, BrowseDirectoryResponse, CardExecutionState, CardId,
