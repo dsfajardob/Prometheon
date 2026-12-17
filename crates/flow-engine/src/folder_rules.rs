@@ -563,6 +563,9 @@ mod tests {
         depends_on: &[&str],
     ) -> SessionCard {
         SessionCard {
+            auto_approved: None,
+            qa_passed: None,
+            qa_not_passed_flag: None,
             id: CardId::from(format!("crd_{code}")),
             session_id: flow_contracts::SessionId::from("ses_01TEST"),
             code: code.to_owned(),

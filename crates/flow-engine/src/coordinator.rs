@@ -559,7 +559,11 @@ impl FlowCoordinator {
         // Guaranteed worktree cleanup on completion, failure, or cancellation.
         self.lease_tracker.release_run(&run_id).await;
 
-        if cancelled || (draining && fatal_error.is_none()) {
+        // A pause that held nothing back (every node had run) lets the run finish. A loop
+        // controller stays Running between rounds, so a Running node is held back too.
+        let held = (scheduler.snapshots.values())
+            .any(|s| matches!(s.status, NodeRunStatus::Pending | NodeRunStatus::Running));
+        if cancelled || (draining && fatal_error.is_none() && (held || limit.is_some())) {
             self.event_sink
                 .emit(RunEvent::RunStateChanged {
                     run_id: run_id.clone(),
@@ -674,6 +678,7 @@ impl FlowCoordinator {
                 iteration,
                 timestamp_unix_ms: now_unix_ms(),
                 error: None,
+                invocation_id: None,
             })
             .await;
     }
@@ -726,6 +731,7 @@ impl FlowCoordinator {
                                 iteration,
                                 timestamp_unix_ms: now_unix_ms(),
                                 error: None,
+                                invocation_id: None,
                             })
                             .await;
                     }
@@ -975,6 +981,7 @@ impl FlowCoordinator {
                 iteration,
                 timestamp_unix_ms: now_unix_ms(),
                 error: None,
+                invocation_id: None,
             })
             .await;
 
@@ -1002,6 +1009,7 @@ impl FlowCoordinator {
                 iteration,
                 timestamp_unix_ms: now_unix_ms(),
                 error: Some(err_msg.clone()),
+                invocation_id: None,
             })
             .await;
 
@@ -1069,6 +1077,7 @@ impl FlowCoordinator {
                             iteration: step.iteration,
                             timestamp_unix_ms: now_unix_ms(),
                             error: None,
+                            invocation_id: None,
                         })
                         .await;
 
@@ -1127,6 +1136,7 @@ impl FlowCoordinator {
                 iteration: step.iteration,
                 timestamp_unix_ms: now_unix_ms(),
                 error: None,
+                invocation_id: None,
             })
             .await;
 
@@ -1197,6 +1207,7 @@ async fn run_executor_task(params: ExecutorSpawnParams) -> ExecutorTaskResult {
                     iteration,
                     timestamp_unix_ms: now_unix_ms(),
                     error: None,
+                    invocation_id: None,
                 })
                 .await;
             return ExecutorTaskResult {
@@ -1233,6 +1244,7 @@ async fn run_executor_task(params: ExecutorSpawnParams) -> ExecutorTaskResult {
             iteration,
             timestamp_unix_ms: now_unix_ms(),
             error: None,
+            invocation_id: None,
         })
         .await;
 
@@ -1253,6 +1265,7 @@ async fn run_executor_task(params: ExecutorSpawnParams) -> ExecutorTaskResult {
                     iteration,
                     timestamp_unix_ms: now_unix_ms(),
                     error: None,
+                    invocation_id: None,
                 })
                 .await;
             ExecutorTaskResult {

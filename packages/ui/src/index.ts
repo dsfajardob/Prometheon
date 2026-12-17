@@ -254,3 +254,4 @@ export type {
   ThemeToggleProps,
   UseThemeResult,
 } from './theme';
+export { useInvocationRecord } from './useInvocationRecord';

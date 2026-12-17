@@ -394,10 +394,23 @@ async fn completion_repair_and_exhaustion_are_recorded() -> TestResult {
             .event_store()
             .replay(&EventFilter::default(), 0, 100)
             .await?;
-        let last_state = events.iter().rev().find_map(|e| match &e.payload {
-            EventPayload::Run(RunEvent::NodeStateChanged { status, .. }) => Some(*status),
-            EventPayload::Run(_) | EventPayload::Session(_) => None,
-        });
+        // Each state names the invocation, so the UI reads this invocation's record.
+        let states: Vec<(NodeRunStatus, Option<&str>)> = events
+            .iter()
+            .filter_map(|e| match &e.payload {
+                EventPayload::Run(RunEvent::NodeStateChanged {
+                    status,
+                    invocation_id,
+                    ..
+                }) => Some((*status, invocation_id.as_deref())),
+                EventPayload::Run(_) | EventPayload::Session(_) => None,
+            })
+            .collect();
+        assert!(
+            states.iter().all(|(_, id)| *id == Some("inv_1")),
+            "{states:?}"
+        );
+        let last_state = states.last().map(|(status, _)| *status);
         let expected = if class.is_none() {
             NodeRunStatus::Succeeded
         } else {
@@ -528,6 +541,7 @@ async fn flow_nodes_are_not_cut_by_the_agents_session_budgets() -> TestResult {
     let node = PlannedNode {
         snapshot,
         prompt: ComposedPromptBundle::default(),
+        grants: ToolGrantSet::default(),
     };
     let nodes = BTreeMap::from([(NodeId::new("node_1"), node)]);
     let bridge = InvocationBridge::new(fx.runner.clone(), Arc::clone(&fx.store), nodes);

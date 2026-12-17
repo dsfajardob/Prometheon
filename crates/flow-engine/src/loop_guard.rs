@@ -112,11 +112,13 @@ pub enum GuardSignal<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GuardVerdict {
     Clear,
-    /// Counting toward a limit: repeats seen so far, or silent minutes.
+    /// Counting toward a limit: repeats seen so far, or silent minutes. `tool_name` names the
+    /// repeating tool (the tools of a cycle, comma-separated); none for silence.
     Warning {
         reason: StuckReason,
         count: u32,
         limit: NonZeroU32,
+        tool_name: Option<String>,
     },
     Stuck(StuckDetails),
 }
@@ -293,10 +295,15 @@ impl LoopGuardTracker {
                 previous_patch_artifact_ids: Vec::new(),
             })
         } else if count >= 2 && count + WARN_BEFORE_LIMIT >= limit.get() {
+            // Sorted: the window of a cycle rotates with each call, its name must not.
+            let mut names: Vec<&str> = calls.iter().map(|call| call.name.as_str()).collect();
+            names.sort_unstable();
+            names.dedup();
             GuardVerdict::Warning {
                 reason: StuckReason::RepeatedCalls,
                 count,
                 limit,
+                tool_name: Some(names.join(", ")),
             }
         } else {
             GuardVerdict::Clear
@@ -323,6 +330,7 @@ impl LoopGuardTracker {
                 reason: StuckReason::Silence,
                 count: minutes,
                 limit,
+                tool_name: None,
             }
         } else {
             GuardVerdict::Clear
@@ -410,6 +418,24 @@ mod tests {
     }
 
     #[test]
+    fn a_cycle_keeps_one_tool_name_as_its_window_rotates() {
+        let name = |calls: &[Call]| match run(
+            &mut LoopGuardTracker::new(settings(&[], false), 0),
+            calls,
+        ) {
+            GuardVerdict::Warning { tool_name, .. } => tool_name,
+            GuardVerdict::Clear | GuardVerdict::Stuck(_) => None,
+        };
+        let mut calls = cycle(2, 4);
+        let even = name(&calls);
+        calls.push(("read", "a.rs", "x"));
+        assert_eq!(
+            (even, name(&calls)),
+            (Some("grep, read".to_owned()), Some("grep, read".to_owned()))
+        );
+    }
+
+    #[test]
     fn repeats_and_cycles_trip_with_early_warnings() {
         let same = |n| vec![("read", "a.rs", "x"); n];
         let cases: Vec<(Vec<Call>, GuardVerdict)> = vec![
@@ -420,6 +446,7 @@ mod tests {
                     reason: StuckReason::RepeatedCalls,
                     count: 4,
                     limit: flow_contracts::projects_agents::DEFAULT_LOOP_GUARD_REPEAT_THRESHOLD,
+                    tool_name: Some("read".to_owned()),
                 },
             ),
             (
@@ -428,6 +455,7 @@ mod tests {
                     reason: StuckReason::RepeatedCalls,
                     count: 4,
                     limit: DEFAULT_CYCLE_REPEAT_THRESHOLD,
+                    tool_name: Some("grep, read".to_owned()),
                 },
             ),
         ];
@@ -514,6 +542,7 @@ mod tests {
             reason: StuckReason::Silence,
             count,
             limit: AppSettings::default().stall_stop_minutes_or_default(),
+            tool_name: None,
         };
         assert_eq!(t.check(4 * MIN), GuardVerdict::Clear);
         assert_eq!(t.check(5 * MIN), silence(5));

@@ -3834,6 +3834,10 @@ async fn ac_spec02_multidoc_import_diff_progress_and_folder_copy() -> TestResult
     let sid = SessionId::generate();
     let card_id = CardId::generate();
     let mut session = Session {
+        blocked_by: None,
+        breakpoints: None,
+        step_mode: None,
+        trigger_attribution: None,
         id: sid.clone(),
         project_id: Some(project.id.clone()),
         flow_id: None,
@@ -3857,9 +3861,13 @@ async fn ac_spec02_multidoc_import_diff_progress_and_folder_copy() -> TestResult
         pause_reason: None,
         paused_at_utc_ms: None,
         finishing_runs_count: None,
+        finished_by_user_at_utc_ms: None,
         guard_limits: None,
         turns: Vec::new(),
         cards: vec![SessionCard {
+            auto_approved: None,
+            qa_passed: None,
+            qa_not_passed_flag: None,
             id: card_id,
             session_id: sid.clone(),
             code: "C-1".to_owned(),
@@ -3913,7 +3921,7 @@ async fn ac_spec02_multidoc_import_diff_progress_and_folder_copy() -> TestResult
     session.status = SessionStatus::Completed;
     session.cards[0].column = BoardColumn::Done;
     session.updated_at_utc_ms = 2000;
-    store.db().update_session(&session).await?;
+    store.db().update_session(&session, 1000).await?;
 
     let (prog2_st, prog2): (StatusCode, SpecProgressReport) = send_json(
         &daemon,

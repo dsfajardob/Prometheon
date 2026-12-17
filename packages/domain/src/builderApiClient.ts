@@ -203,7 +203,7 @@ function withQuery(path: string, params: Record<string, string | boolean | undef
   return s.length > 0 ? `${path}?${s}` : path;
 }
 
-function toWebSocketBaseUrl(normalizedBaseUrl: string): string {
+export function toWebSocketBaseUrl(normalizedBaseUrl: string): string {
   if (normalizedBaseUrl.startsWith('https://')) return `wss://${normalizedBaseUrl.slice(8)}`;
   if (normalizedBaseUrl.startsWith('http://')) return `ws://${normalizedBaseUrl.slice(7)}`;
   if (normalizedBaseUrl.startsWith('ws://') || normalizedBaseUrl.startsWith('wss://')) return normalizedBaseUrl;

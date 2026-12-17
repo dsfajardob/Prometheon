@@ -3,6 +3,7 @@ import type { CSSProperties, ComponentType, ReactElement } from 'react';
 import type {
   AgentProfile,
   ConversationRecord,
+  OpenGate,
   Session,
   SessionTurn,
   SessionViewProps,
@@ -51,7 +52,6 @@ import {
   CheckCircle2,
   Clock,
   Cpu,
-  Diamond,
   List as ListIcon,
   Maximize2,
   MessageCircle,
@@ -103,10 +103,6 @@ export type GraphTerminalNodeData = {
   readonly terminalKind: 'start' | 'end';
 };
 
-export type GraphGateNodeData = {
-  readonly label: string;
-};
-
 export type GraphTurnNodeData = {
   readonly turn: SessionTurn;
   readonly dimmed: boolean;
@@ -114,6 +110,8 @@ export type GraphTurnNodeData = {
   readonly heatMode: HeatMode;
   readonly heatRatio: number;
   readonly showTalkLines: boolean;
+  /** An open gate of the daemon waits on this turn. */
+  readonly needsYou: boolean;
   readonly selectedAgentKey: string | null;
   readonly globalSelectedAgentKey?: string | null | undefined;
   readonly globalSelectedAgentName?: string | null | undefined;
@@ -131,12 +129,10 @@ export type GraphTerminalFlowNode = Node<
   GraphTerminalNodeData,
   'graph-terminal'
 >;
-export type GraphGateFlowNode = Node<GraphGateNodeData, 'graph-gate'>;
 export type GraphTurnFlowNode = Node<GraphTurnNodeData, 'graph-turn'>;
 
 export type SessionGraphFlowNode =
   | GraphTerminalFlowNode
-  | GraphGateFlowNode
   | GraphTurnFlowNode;
 
 export interface GraphTopology {
@@ -374,36 +370,6 @@ const GraphTerminalNode: ComponentType<NodeProps<GraphTerminalFlowNode>> =
       </div>
     );
   });
-
-const GraphGateNode: ComponentType<NodeProps<GraphGateFlowNode>> = memo(
-  function GraphGateNodeInner(
-    props: NodeProps<GraphGateFlowNode>,
-  ): ReactElement {
-    const { data } = props;
-    return (
-      <div className="relative flex w-16 flex-col items-center">
-        <Handle
-          type="target"
-          position={Position.Left}
-          id="in"
-          className="!h-2 !w-2 !border-port-border !bg-port-bg"
-        />
-        <div className="prometheon-node-card flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-card text-muted-foreground shadow-card">
-          <Diamond className="h-3.5 w-3.5" />
-        </div>
-        <span className="mt-1 whitespace-nowrap text-center text-[10px] text-muted-foreground">
-          {data.label}
-        </span>
-        <Handle
-          type="source"
-          position={Position.Right}
-          id="out"
-          className="!h-2 !w-2 !border-port-border !bg-port-bg"
-        />
-      </div>
-    );
-  },
-);
 
 function getTurnHeatBorder(
   turn: SessionTurn,
@@ -851,13 +817,17 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
           {totalTokens > 0 ? ` · ${formatTokensCompact(totalTokens)} tok` : ''}
         </div>
 
-        {turn.human_gate ? (
-          <div className="mt-2.5 flex items-center justify-between gap-2 rounded-md bg-secondary/70 px-2.5 py-2 text-[11px] text-secondary-foreground">
+        {turn.human_gate || data.needsYou ? (
+          <div data-testid={`graph-gate-${turn.id}`} className="mt-2.5 flex items-center justify-between gap-2 rounded-md bg-secondary/70 px-2.5 py-2 text-[11px] text-secondary-foreground">
             <div className="flex items-center gap-2">
               <User className="h-3.5 w-3.5 text-status-warning" />
-              <span>You &middot; auto</span>
+              <span>{data.needsYou ? 'Needs you' : 'Waits for you'}</span>
             </div>
-            {renderAgentStatusIndicator(turn.status)}
+            {data.needsYou ? (
+              <span aria-hidden="true" className="size-2 rounded-full bg-status-warning" />
+            ) : (
+              renderAgentStatusIndicator(turn.status)
+            )}
           </div>
         ) : hasLoop ? (
           <div className="mt-2.5 rounded-lg border border-dashed border-border-strong bg-muted/50 p-2.5">
@@ -951,7 +921,6 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
 
 const GRAPH_NODE_TYPES: NodeTypes = {
   'graph-terminal': GraphTerminalNode,
-  'graph-gate': GraphGateNode,
   'graph-turn': GraphTurnNode,
 };
 
@@ -991,6 +960,8 @@ export function buildSessionGraphTopology(params: {
   readonly agents?: readonly AgentProfile[] | undefined;
   /** Conversations of the selected turn, shown as counters on its talk-line chips. */
   readonly selectedTurnConversations?: readonly ConversationRecord[] | undefined;
+  /** The open gates of the daemon; a turn one waits on shows "Needs you". */
+  readonly gates?: readonly OpenGate[] | null | undefined;
   readonly onInspect: (turnId: TurnId) => void;
   readonly onInspectAgent: (turnId: TurnId, agentKey: string) => void;
   readonly onJumpToConsultTarget?:
@@ -1006,6 +977,7 @@ export function buildSessionGraphTopology(params: {
     showTalkLines,
     agents,
     selectedTurnConversations,
+    gates,
     onInspect,
     onInspectAgent,
     onJumpToConsultTarget,
@@ -1095,8 +1067,8 @@ export function buildSessionGraphTopology(params: {
       filterMode === 'ALL' ||
       ('turnId' in filterMode && filterMode.turnId === turn.id) ||
       ('round' in filterMode && filterMode.round === turn.round);
-    const highlighted =
-      selectedTurnId === turn.id || (filterMode !== 'ALL' && matchesFilter);
+    // Only the selected turn's slice is highlighted; filters dim, they never highlight.
+    const highlighted = selectedTurnId === turn.id;
 
     const turnTokens = turn.tokens.input_tokens + turn.tokens.output_tokens;
     const heatRatio =
@@ -1130,6 +1102,7 @@ export function buildSessionGraphTopology(params: {
         heatMode,
         heatRatio,
         showTalkLines,
+        needsYou: (gates ?? []).some((g) => g.session_id === session.id && g.turn_id === turn.id),
         selectedAgentKey: activeAgentKeyForTurn,
         globalSelectedAgentKey,
         globalSelectedAgentName,
@@ -1143,64 +1116,21 @@ export function buildSessionGraphTopology(params: {
       },
     });
 
-    if (idx > 0 && idx % 2 === 0) {
-      const gateId = `graph-gate-${String(idx)}`;
-      nodes.push({
-        id: gateId,
-        type: 'graph-gate',
-        position: { x: x - 107, y: y + 72 },
-        draggable: true,
-        selectable: false,
-        style: TRANSPARENT_NODE_STYLE,
-        data: { label: 'select · auto' },
-      });
-      edges.push({
-        id: `edge-${prevSourceId}-${gateId}`,
-        type: 'smoothstep',
-        source: prevSourceId,
-        sourceHandle: 'out',
-        target: gateId,
-        targetHandle: 'in',
-        style: { stroke: 'var(--edge-default)', strokeWidth: 1.75 },
-        markerEnd: {
-          type: MarkerType.ArrowClosed,
-          color: 'var(--edge-internal)',
-          width: 14,
-          height: 14,
-        },
-      });
-      edges.push({
-        id: `edge-${gateId}-${turnNodeId}`,
-        type: 'smoothstep',
-        source: gateId,
-        sourceHandle: 'out',
-        target: turnNodeId,
-        targetHandle: 'in',
-        style: { stroke: 'var(--edge-default)', strokeWidth: 1.75 },
-        markerEnd: {
-          type: MarkerType.ArrowClosed,
-          color: 'var(--edge-internal)',
-          width: 14,
-          height: 14,
-        },
-      });
-    } else {
-      edges.push({
-        id: `edge-${prevSourceId}-${turnNodeId}`,
-        type: 'smoothstep',
-        source: prevSourceId,
-        sourceHandle: 'out',
-        target: turnNodeId,
-        targetHandle: 'in',
-        style: { stroke: 'var(--edge-default)', strokeWidth: 1.75 },
-        markerEnd: {
-          type: MarkerType.ArrowClosed,
-          color: 'var(--edge-internal)',
-          width: 14,
-          height: 14,
-        },
-      });
-    }
+    edges.push({
+      id: `edge-${prevSourceId}-${turnNodeId}`,
+      type: 'smoothstep',
+      source: prevSourceId,
+      sourceHandle: 'out',
+      target: turnNodeId,
+      targetHandle: 'in',
+      style: { stroke: 'var(--edge-default)', strokeWidth: 1.75 },
+      markerEnd: {
+        type: MarkerType.ArrowClosed,
+        color: 'var(--edge-internal)',
+        width: 14,
+        height: 14,
+      },
+    });
 
     if (
       showTalkLines &&
@@ -1321,7 +1251,18 @@ export function buildSessionGraphTopology(params: {
     },
   });
 
-  return { nodes, edges };
+  // The graph stays the same for every selection: the selected turn's slice (its node and the
+  // flow edges into and out of it) is only drawn in the active edge colour.
+  const sliceNodeId = selectedTurnId === null ? null : `graph-turn-${selectedTurnId}`;
+  const styledEdges = edges.map((edge) =>
+    sliceNodeId === null ||
+    edge.id.startsWith('talk-') ||
+    (edge.source !== sliceNodeId && edge.target !== sliceNodeId)
+      ? edge
+      : { ...edge, style: { ...edge.style, stroke: 'var(--edge-active)', strokeWidth: 2.25 } },
+  );
+
+  return { nodes, edges: styledEdges };
 }
 
 function SessionGraphCanvasInner(props: {
@@ -1793,6 +1734,10 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
 
   const storeAgents = useAgentRosterStore((state) => state.agents);
   const sessionClient = useSessionStore((state) => state.client);
+  const gates = useSessionStore((state) => state.gates);
+  useEffect(() => {
+    void useSessionStore.getState().loadGates();
+  }, []);
   const resolvedAgents = useMemo<readonly AgentProfile[]>(() => {
     const primary = agentsProp ?? storeAgents;
     const offline = getOfflineBundledAgents(sessionClient);
@@ -1814,12 +1759,14 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
         showTalkLines,
         agents: resolvedAgents,
         selectedTurnConversations,
+        gates,
         onInspect: handleInspectTurn,
         onInspectAgent: handleInspectAgent,
         onJumpToConsultTarget: handleJumpToConsultTarget,
       }),
     [
       selectedTurnConversations,
+      gates,
       session,
       filterMode,
       selectedTurnId,

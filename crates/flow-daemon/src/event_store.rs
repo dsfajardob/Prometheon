@@ -36,12 +36,14 @@ pub const fn event_kind_label(payload: &EventPayload) -> &'static str {
         EventPayload::Session(event) => match event {
             SessionEvent::SessionStarted { .. } => "session.session_started",
             SessionEvent::SettingsChanged { .. } => "session.settings_changed",
+            SessionEvent::SessionPausing { .. } => "session.session_pausing",
             SessionEvent::SessionPaused { .. } => "session.session_paused",
             SessionEvent::SessionResumed { .. } => "session.session_resumed",
             SessionEvent::SessionFinished { .. } => "session.session_finished",
             SessionEvent::RoundStarted { .. } => "session.round_started",
             SessionEvent::TurnStarted { .. } => "session.turn_started",
             SessionEvent::TurnFinished { .. } => "session.turn_finished",
+            SessionEvent::TurnHeld { .. } => "session.turn_held",
             SessionEvent::StepRunStarted { .. } => "session.step_run_started",
             SessionEvent::StepRunFinished { .. } => "session.step_run_finished",
             SessionEvent::RunCut { .. } => "session.run_cut",
@@ -64,6 +66,8 @@ pub const fn event_kind_label(payload: &EventPayload) -> &'static str {
             SessionEvent::UsageRecorded { .. } => "session.usage_recorded",
             SessionEvent::ConversationRecorded { .. } => "session.conversation_recorded",
             SessionEvent::AgentOverrideChanged { .. } => "session.agent_override_changed",
+            SessionEvent::NodeQueueUpdated { .. } => "session.node_queue_updated",
+            SessionEvent::NodeQueueAdmitted { .. } => "session.node_queue_admitted",
         },
     }
 }

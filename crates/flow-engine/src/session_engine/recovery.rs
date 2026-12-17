@@ -95,7 +95,9 @@ pub fn plan_startup_reconciliation(
     for (session_id, lifecycle) in sessions {
         match lifecycle.status {
             SessionStatus::Running | SessionStatus::Pausing => {}
+            // A blocked session waits for the person like NeedsYou: nothing of it was running.
             SessionStatus::NeedsYou
+            | SessionStatus::BlockedNeedsYou
             | SessionStatus::Paused
             | SessionStatus::Completed
             | SessionStatus::Failed

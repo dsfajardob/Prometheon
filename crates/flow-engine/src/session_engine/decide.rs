@@ -4,7 +4,10 @@
 //!
 //! Turns run in `order_index` order. A run of consecutive per-card turns overlaps: a card
 //! goes on to the next per-card turn as soon as it passed the one before, while other cards
-//! are still in that one.
+//! are still in that one. A card is `Done` only once every step that reviews it approved
+//! it; a card sent back, or waiting on one, runs again in the next round. A whole-step review
+//! that rejects ends the round; one that approves releases its cards, and the cards waiting on
+//! them go through the per-card steps (and that review) again in the same round.
 
 use std::num::NonZeroU32;
 
@@ -79,6 +82,8 @@ pub enum HoldReason {
     RoundLimit,
     /// The turn waits for the user's decision on this gate.
     Gate(GateId),
+    /// A per-card turn has no cards to work on yet.
+    NoCards,
 }
 
 /// The commands that move the session on from `state`.
@@ -114,14 +119,7 @@ pub fn decide(state: &SessionState) -> Vec<EngineCommand> {
             UnitPhase::Running | UnitPhase::Succeeded | UnitPhase::Failed | UnitPhase::Retry => {}
         }
     }
-    let per_card: Vec<&PlannedTurn> = state.turns.iter().filter(|t| t.per_card()).collect();
-    let finished_round = |id: &CardId| {
-        !per_card.is_empty()
-            && per_card
-                .iter()
-                .all(|t| state.succeeded(&t.turn_id, Some(id)))
-    };
-    for card in state.open_cards().filter(|c| finished_round(&c.id)) {
+    for card in state.open_cards().filter(|c| state.card_approved(&c.id)) {
         out.push(EngineCommand::MoveCard {
             card_id: card.id.clone(),
             to: BoardColumn::Done,
@@ -140,12 +138,33 @@ pub fn decide(state: &SessionState) -> Vec<EngineCommand> {
             }));
             continue;
         }
+        if state.is_whole_review(turn) && state.rejected(turn) {
+            out.push(round_over(state));
+            continue;
+        }
+        if state.is_whole_review(turn) && state.approved(turn, None) {
+            reenter(state, turn, &mut out);
+            continue;
+        }
         let missing = state.missing_outputs(turn);
         if !missing.is_empty() {
             out.push(hold(Some(turn), HoldReason::MissingOutputs(missing)));
             continue;
         }
-        if let Some(wait) = before.and_then(|kind| gate_command(state, turn, kind)) {
+        if turn.per_card() && !state.has_cards() {
+            out.push(hold(Some(turn), HoldReason::NoCards));
+            continue;
+        }
+        // A turn already started this round never waits mid-turn: "wait for me" ticked on a
+        // running turn applies from the next round.
+        let started = state
+            .units
+            .iter()
+            .any(|((t, _), u)| t == &turn.turn_id && u.round == state.round);
+        if let Some(wait) = before
+            .filter(|_| !started)
+            .and_then(|kind| gate_command(state, turn, kind))
+        {
             out.push(wait);
             continue;
         }
@@ -153,21 +172,7 @@ pub fn decide(state: &SessionState) -> Vec<EngineCommand> {
         dispatch(state, turn, previous, &mut out);
     }
     if open.is_empty() {
-        let left = state.open_cards().any(|c| !finished_round(&c.id));
-        out.push(
-            match (
-                per_card.is_empty() || !left,
-                state.round < state.max_rounds.get(),
-            ) {
-                (true, _) => EngineCommand::FinishSession,
-                (false, true) => EngineCommand::StartRound {
-                    round: state.round.saturating_add(1),
-                },
-                (false, false) => EngineCommand::EndSession {
-                    status: SessionStatus::StoppedAtLimit,
-                },
-            },
-        );
+        out.push(round_over(state));
     }
     let active = state.units.values().any(|u| {
         u.round == state.round && matches!(u.phase, UnitPhase::Running | UnitPhase::Retry)
@@ -176,6 +181,54 @@ pub fn decide(state: &SessionState) -> Vec<EngineCommand> {
         out.push(stalled(state, turn));
     }
     out
+}
+
+/// The round has nothing left to run: the session finishes when no card is left, else the
+/// next round starts, or the session stops at its round limit.
+fn round_over(state: &SessionState) -> EngineCommand {
+    let per_card = state.turns.iter().any(PlannedTurn::per_card);
+    let left = state.open_cards().any(|c| !state.card_approved(&c.id));
+    match (!per_card || !left, state.round < state.max_rounds.get()) {
+        (true, _) => EngineCommand::FinishSession,
+        (false, true) => EngineCommand::StartRound {
+            round: state.round.saturating_add(1),
+        },
+        (false, false) => EngineCommand::EndSession {
+            status: SessionStatus::StoppedAtLimit,
+        },
+    }
+}
+
+/// After a whole review approved: the cards it released let the cards that wait on them
+/// through the per-card line; once the line is idle the review looks at what passed since.
+/// Each card enters the line once a round, so this ends within the number of cards.
+fn reenter(state: &SessionState, review: &PlannedTurn, out: &mut Vec<EngineCommand>) {
+    let line = state.card_line();
+    let before = out.len();
+    for (pos, turn) in line.iter().enumerate() {
+        let previous = pos.checked_sub(1).and_then(|p| line.get(p)).copied();
+        dispatch(state, turn, previous, out);
+    }
+    let busy = state.units.iter().any(|((t, _), u)| {
+        u.round == state.round
+            && line.iter().any(|l| &l.turn_id == t)
+            && !matches!(u.phase, UnitPhase::Succeeded | UnitPhase::Failed)
+    });
+    let uncovered = state
+        .open_cards()
+        .any(|c| state.passed(&c.id) && !state.covered(review, &c.id));
+    if out.len() == before && !busy && uncovered {
+        let attempt = state.current_unit(&review.turn_id, None).map(|u| u.attempt);
+        out.push(EngineCommand::StartTurn {
+            key: UnitKey {
+                turn_id: review.turn_id.clone(),
+                card_id: None,
+                attempt: attempt.map_or(NonZeroU32::MIN, |a| a.saturating_add(1)),
+            },
+            step_id: review.step.id.clone(),
+            round: state.round,
+        });
+    }
 }
 
 /// The first turn not completed this round, followed by the per-card turns that run in an
@@ -193,7 +246,7 @@ fn open_turns(state: &SessionState) -> Vec<&PlannedTurn> {
 }
 
 /// Starts the units of `turn` that may run now: the whole step once, or each selected card
-/// whose dependencies are `Done` (and that passed `previous`, the per-card turn before it),
+/// whose dependencies are `Done` (and that `previous`, the per-card turn before it, approved),
 /// up to the step's `max_parallel_cards` at once.
 fn dispatch(
     state: &SessionState,
@@ -223,7 +276,7 @@ fn dispatch(
         state
             .open_cards()
             .filter(|c| c.depends_on_codes.iter().all(|code| state.code_done(code)))
-            .filter(|c| previous.is_none_or(|p| state.succeeded(&p.turn_id, Some(&c.id))))
+            .filter(|c| previous.is_none_or(|p| state.approved(p, Some(&c.id))))
             .map(|c| Some(c.id.clone()))
             .collect()
     } else {
@@ -253,11 +306,13 @@ fn dispatch(
 
 /// Why nothing runs and nothing can start in `turn`.
 fn stalled(state: &SessionState, turn: &PlannedTurn) -> EngineCommand {
-    let failed = state.units.iter().any(|((t, _), u)| {
-        t == &turn.turn_id && u.round == state.round && u.phase == UnitPhase::Failed
-    });
-    if failed {
-        return hold(Some(turn), HoldReason::Failed);
+    // A failed unit holds its own turn, also one the per-card line runs again for a review.
+    let failed = state
+        .units
+        .iter()
+        .find(|((_, _), u)| u.round == state.round && u.phase == UnitPhase::Failed);
+    if let Some(failed) = failed.and_then(|((t, _), _)| state.turn(t)) {
+        return hold(Some(failed), HoldReason::Failed);
     }
     let blocked = state
         .open_cards()
@@ -527,6 +582,82 @@ mod tests {
     }
 
     #[test]
+    fn a_per_card_turn_without_cards_holds_until_cards_exist() -> Res<()> {
+        let plan = vec![
+            turn(
+                "impl",
+                1,
+                json!({ "step_mode": "per_card_loop", "output_name": "code" }),
+            )?,
+            turn("ship", 2, json!({ "prerequisite_outputs": ["code"] }))?,
+        ];
+        let s = sess(plan, &[])?;
+        let impl_turn = s.turns.first().cloned().ok_or("impl")?;
+        assert_eq!(decide(&s), [hold(Some(&impl_turn), HoldReason::NoCards)]);
+        let done = EngineEvent::TurnCompleted {
+            turn_id: impl_turn.turn_id.clone(),
+        };
+        assert!(apply(s.clone(), &done).is_err());
+        let s = run(s, &[card("C1", &[])])?;
+        assert_eq!(
+            started(&decide(&s)),
+            [("trn_impl".into(), Some("crd_C1".into()), 1)]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn only_an_approving_verdict_moves_a_card_to_done() -> Res<()> {
+        let per_card = json!({ "step_mode": "per_card_loop", "output_kind": "Verdict" });
+        let whole = json!({ "output_kind": "Verdict" });
+        let c1 = CardId::new("crd_C1");
+        let to_done = EngineCommand::MoveCard {
+            card_id: c1.clone(),
+            to: BoardColumn::Done,
+        };
+        for (review, verdict) in [
+            (&per_card, None),
+            (&per_card, Some(false)),
+            (&per_card, Some(true)),
+            (&whole, None),
+            (&whole, Some(false)),
+            (&whole, Some(true)),
+        ] {
+            let plan = vec![
+                turn("impl", 1, json!({ "step_mode": "per_card_loop" }))?,
+                turn("qa", 2, review.clone())?,
+            ];
+            let cards = [card("C1", &[]), card("C2", &["C1"])];
+            let s = pass(sess(plan, &cards)?, &key("impl", Some("C1"), 1)?)?;
+            assert!(!decide(&s).contains(&to_done), "passing is no approval");
+            let qa_card = (review == &per_card).then_some("C1");
+            let s = if qa_card.is_some() {
+                s
+            } else {
+                // C2 waits on C1, which the later review holds: it goes to the next round.
+                let impl_done = EngineEvent::TurnCompleted {
+                    turn_id: TurnId::new("trn_impl"),
+                };
+                assert!(decide(&s).contains(&EngineCommand::CompleteTurn {
+                    turn_id: TurnId::new("trn_impl")
+                }));
+                run(s, &[impl_done])?
+            };
+            let k = key("qa", qa_card, 1)?;
+            let mut s = pass(s, &k)?;
+            if let Some(approved) = verdict {
+                s = run(s, &[EngineEvent::VerdictGiven { key: k, approved }])?;
+            }
+            let cmds = decide(&s);
+            let case = format!("{review} {verdict:?}");
+            assert_eq!(cmds.contains(&to_done), verdict == Some(true), "{case}");
+            let c2 = started(&cmds).into_iter().filter_map(|(_, c, _)| c);
+            assert!(c2.filter(|c| c == "crd_C2").count() == 0, "{case}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn retry_increments_attempt_and_never_reuses_a_finished_key() -> Res<()> {
         let s = sess(vec![turn("build", 1, json!({}))?], &[])?;
         let k1 = key("build", None, 1)?;
@@ -706,6 +837,49 @@ mod tests {
     }
 
     #[test]
+    fn wait_for_me_ticked_on_a_running_turn_waits_from_the_next_round() -> Res<()> {
+        let plan = |gated: bool| -> Res<Vec<PlannedTurn>> {
+            let extra = json!({ "step_mode": "per_card_loop", "max_parallel_cards": 1 });
+            let mut impl_turn = turn("impl", 1, extra)?;
+            impl_turn.step.gate = gated.then_some(flow_contracts::StepGateDef {
+                kind: GateKind::PreTurnWaitForMe,
+                prompt: None,
+            });
+            Ok(vec![impl_turn])
+        };
+        let s = sess(plan(false)?, &[card("C1", &[]), card("C2", &[])])?;
+        let s = run(
+            s,
+            &[EngineEvent::TurnStarted {
+                key: key("impl", Some("C1"), 1)?,
+            }],
+        )?;
+        // The rebuild after the tick plans the turn with its gate: C2 still starts, no gate.
+        let mut ticked = SessionState::new(plan(true)?, s.max_rounds);
+        ticked.round = s.round;
+        ticked.cards = s.cards.clone();
+        ticked.units = s.units.clone();
+        let ticked = pass(ticked, &key("impl", Some("C2"), 1)?)?;
+        let cmds = decide(&ticked);
+        assert!(
+            !cmds
+                .iter()
+                .any(|c| matches!(c, EngineCommand::OpenGate { .. })),
+            "{cmds:?}"
+        );
+        // In the next round the gate opens before the turn starts.
+        let mut next = ticked;
+        next.units.clear();
+        next.round = next.round.saturating_add(1);
+        let open = EngineCommand::OpenGate {
+            turn_id: TurnId::new("trn_impl"),
+            kind: GateKind::PreTurnWaitForMe,
+        };
+        assert_eq!(decide(&next), [open]);
+        Ok(())
+    }
+
+    #[test]
     fn round_limit_stops_at_limit_or_completes() -> Res<()> {
         let end = |status| Some(EngineCommand::EndSession { status });
         for (max_rounds, late_card, want) in [
@@ -735,6 +909,106 @@ mod tests {
                 "max {max_rounds}, late {late_card}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_whole_review_rejection_ends_the_round_and_an_approval_releases_dependents() -> Res<()> {
+        let plan = |rounds: u32| -> Res<SessionState> {
+            let turns = vec![
+                turn("impl", 1, json!({ "step_mode": "per_card_loop" }))?,
+                turn("qa", 2, json!({ "output_kind": "Verdict" }))?,
+                turn("ship", 3, json!({}))?,
+            ];
+            let s = SessionState::new(turns, NonZeroU32::new(rounds).ok_or("rounds")?);
+            let s = run(s, &[card("C1", &[]), card("C2", &["C1"])])?;
+            let s = run(s, &[EngineEvent::RoundStarted { round: 1 }])?;
+            let s = pass(s, &key("impl", Some("C1"), 1)?)?;
+            let impl_done = EngineEvent::TurnCompleted {
+                turn_id: TurnId::new("trn_impl"),
+            };
+            run(s, &[impl_done])
+        };
+        let review = |s: SessionState, attempt: u32, approved: bool| -> Res<SessionState> {
+            let k = key("qa", None, attempt)?;
+            let s = pass(s, &k)?;
+            run(s, &[EngineEvent::VerdictGiven { key: k, approved }])
+        };
+        // A rejection never completes the review: ship waits, the round ends.
+        let next = EngineCommand::StartRound { round: 2 };
+        let limit = EngineCommand::EndSession {
+            status: SessionStatus::StoppedAtLimit,
+        };
+        for (rounds, want) in [(1, limit), (2, next)] {
+            let s = review(plan(rounds)?, 1, false)?;
+            assert_eq!(decide(&s), [want], "{rounds} rounds");
+        }
+        // An approval releases C1; C2 then runs impl and the review again in the same round.
+        let s = review(plan(1)?, 1, true)?;
+        let moved = |code: &str| EngineCommand::MoveCard {
+            card_id: CardId::new(format!("crd_{code}")),
+            to: BoardColumn::Done,
+        };
+        assert_eq!(decide(&s), [moved("C1")]);
+        let to_done = |code: &str| EngineEvent::CardMoved {
+            card_id: CardId::new(format!("crd_{code}")),
+            to: BoardColumn::Done,
+        };
+        let s = run(s, &[to_done("C1")])?;
+        let impl_c2 = ("trn_impl".into(), Some("crd_C2".into()), 1);
+        assert_eq!(started(&decide(&s)), [impl_c2]);
+        let s = pass(s, &key("impl", Some("C2"), 1)?)?;
+        assert_eq!(started(&decide(&s)), [("trn_qa".into(), None, 2)]);
+        let s = review(s, 2, true)?;
+        assert_eq!(decide(&s), [moved("C2")]);
+        let s = run(s, &[to_done("C2")])?;
+        let qa_done = EngineCommand::CompleteTurn {
+            turn_id: TurnId::new("trn_qa"),
+        };
+        assert_eq!(decide(&s), [qa_done]);
+        Ok(())
+    }
+
+    #[test]
+    fn an_unreadable_verdict_is_repaired_once_and_never_a_rejection() -> Res<()> {
+        use super::super::state::read_verdict;
+        use flow_contracts::FlowValue;
+        let text = |t: &str| FlowValue::Text(t.to_owned());
+        assert_eq!(read_verdict(Some(&text("approved"))), Ok(true));
+        assert_eq!(read_verdict(Some(&text("rejected"))), Ok(false));
+        let finding = read_verdict(Some(&text("Looks fine to me"))).err();
+        let finding = finding.ok_or("an unreadable verdict was read")?;
+        let s = sess(
+            vec![turn("qa", 1, json!({ "output_kind": "Verdict" }))?],
+            &[],
+        )?;
+        let k = key("qa", None, 1)?;
+        let s = run(s, &[EngineEvent::TurnStarted { key: k.clone() }])?;
+        let s = run(s, &[EngineEvent::RunFinished { key: k.clone() }])?;
+        let unreadable = |check: u32| -> Res<EngineEvent> {
+            let record = OutputValidationRecord {
+                expected_kind: OutputKind::Verdict,
+                delivered_kind: Some(OutputKind::Verdict),
+                passed: false,
+                errors: vec![finding.clone()],
+                attempt: NonZeroU32::new(check).ok_or("check 0")?,
+            };
+            Ok(EngineEvent::OutputChecked {
+                key: k.clone(),
+                record,
+            })
+        };
+        let s = run(s, &[unreadable(1)?])?;
+        assert!(matches!(
+            decide(&s).as_slice(),
+            [EngineCommand::RepairOutput { .. }]
+        ));
+        assert!(s.verdicts.is_empty(), "no verdict was given");
+        let s = run(
+            s,
+            &[EngineEvent::RunFinished { key: k.clone() }, unreadable(2)?],
+        )?;
+        assert_eq!(decide(&s), [hold(s.turn(&k.turn_id), HoldReason::Failed)]);
         Ok(())
     }
 }
