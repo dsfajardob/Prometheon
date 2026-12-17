@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::harness::AdapterErrorClass;
+use crate::projects_agents::LoopGuardConfig;
 use crate::{
     AgentConfigFile, AgentId, AgentInvocation, AgentOverride, AssetHandle, AttentionKind,
     Blake3Hash, BoardColumn, CardId, ComposedPromptBundle, FlowId, FlowSettings, FlowValue,
@@ -230,6 +231,128 @@ pub enum LimitKind {
     Quota,
     /// A talk line's conversation has no messages left.
     Conversation,
+}
+
+/// Limits that pause a session before it runs away. A missing field means no limit of
+/// that kind; the loop guard and stall minutes fall back to the agent's and the app's settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SessionGuardLimits {
+    /// Rounds before the session pauses with [`LimitKind::Rounds`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_rounds: Option<NonZeroU32>,
+    /// Wall-clock time before the session pauses with [`LimitKind::WallClock`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub max_duration_ms: Option<u64>,
+    /// Tokens before the session pauses with [`LimitKind::TokenBudget`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub max_tokens: Option<u64>,
+    /// Silent minutes before a run shows a stall warning.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stall_warn_minutes: Option<NonZeroU32>,
+    /// Silent minutes before a run is stopped as stuck.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stall_stop_minutes: Option<NonZeroU32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_guard: Option<LoopGuardConfig>,
+}
+
+/// A CLI run that was ended before it finished, kept in the workspace store's `cut_runs`
+/// table so the work can resume: the CLI conversation to continue and the patch of its
+/// uncommitted changes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct CutRunRecord {
+    pub session_id: SessionId,
+    pub run_id: RunId,
+    pub node_id: NodeId,
+    /// Which attempt of the node was cut, from 1.
+    pub attempt: NonZeroU32,
+    /// The CLI's own session id, to continue its conversation on resume.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli_session_id: Option<String>,
+    /// The asset holding the patch of the run's uncommitted changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch_asset_hash: Option<Blake3Hash>,
+    pub cut_reason: CutRunReason,
+    #[specta(type = specta_typescript::Number)]
+    pub cut_at_utc_ms: i64,
+}
+
+/// What the app does with sessions a restart interrupted (`AppSettings::after_restart`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum AfterRestartPolicy {
+    /// They wait, paused, until the user continues them.
+    #[default]
+    WaitPaused,
+    /// They continue on their own once the app is back.
+    AutoResume,
+}
+
+/// A session the app found stopped after a restart, as the recovery banner lists it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct StoppedSessionNotice {
+    pub session_id: SessionId,
+    pub title: String,
+    pub pause_reason: PauseReason,
+    #[specta(type = specta_typescript::Number)]
+    pub stopped_at_utc_ms: i64,
+}
+
+/// What the global recovery banner shows after a restart.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct RecoveryBannerSummary {
+    pub sessions: Vec<StoppedSessionNotice>,
+    /// Triggers stay held back until the user continues or dismisses the stopped sessions.
+    pub triggers_suspended: bool,
+}
+
+/// What one part of the app ended when the emergency stop reached it
+/// (`EmergencyStopHook::stop_within`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct EmergencyStopCounts {
+    /// Sessions it paused.
+    pub stopped_session_ids: Vec<SessionId>,
+    /// CLI runs it cut; each is kept as a [`CutRunRecord`] so the work can resume.
+    pub cut_run_count: u32,
+    /// Triggers it held back.
+    pub triggers_suspended: u32,
+}
+
+/// The answer to an emergency stop: everything halted, paused and held back. The app-wide
+/// answer spans workspaces; the copy kept in one workspace's store names that workspace and
+/// lists only its sessions.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct EmergencyStopReport {
+    pub stopped_session_ids: Vec<SessionId>,
+    pub cut_run_count: u32,
+    /// Triggers stay held back until the user turns them on again.
+    pub triggers_suspended: bool,
+    /// How long the stop took, from the request to the last part answering.
+    #[specta(type = specta_typescript::Number)]
+    pub elapsed_ms: u64,
+    #[specta(type = specta_typescript::Number)]
+    pub stopped_at_utc_ms: i64,
+    /// The workspace this copy of the report belongs to; absent on the app-wide answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_root: Option<String>,
+}
+
+/// How a cut run's node continues its work ([`CutRunRecord`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum NodeContinuationMode {
+    /// Continue the CLI's own conversation, told what happened meanwhile.
+    ResumeCliSession {
+        cli_session_id: String,
+        recovery_brief: String,
+    },
+    /// Start fresh from the checkpoint and apply the patch of the cut run's changes.
+    ReplayFromPatch {
+        patch_asset_hash: Blake3Hash,
+        base_checkpoint_ref: String,
+    },
 }
 
 /// Who a question is for.
@@ -972,6 +1095,56 @@ mod tests {
     use super::*;
 
     #[test]
+    fn restart_policy_banner_and_continuation_read_their_wire_form() -> Result<(), serde_json::Error>
+    {
+        assert_eq!(
+            AfterRestartPolicy::default(),
+            AfterRestartPolicy::WaitPaused
+        );
+        for (raw, policy) in [
+            (r#""wait_paused""#, AfterRestartPolicy::WaitPaused),
+            (r#""auto_resume""#, AfterRestartPolicy::AutoResume),
+        ] {
+            assert_eq!(serde_json::from_str::<AfterRestartPolicy>(raw)?, policy);
+        }
+        let settings: crate::AppSettings = serde_json::from_str("{}")?;
+        assert_eq!(settings.after_restart, None);
+
+        let banner: RecoveryBannerSummary = serde_json::from_str(
+            r#"{"sessions":[{"session_id":"ses_1","title":"Build","pause_reason":{"reason":"restart"},
+                "stopped_at_utc_ms":9}],"triggers_suspended":true}"#,
+        )?;
+        assert_eq!(
+            (
+                banner.sessions.first().map(|s| &s.pause_reason),
+                banner.triggers_suspended
+            ),
+            (Some(&PauseReason::Restart), true)
+        );
+
+        for (raw, mode) in [
+            (
+                r#"{"mode":"resume_cli_session","cli_session_id":"cli-7","recovery_brief":"The app restarted."}"#,
+                NodeContinuationMode::ResumeCliSession {
+                    cli_session_id: "cli-7".to_owned(),
+                    recovery_brief: "The app restarted.".to_owned(),
+                },
+            ),
+            (
+                r#"{"mode":"replay_from_patch","patch_asset_hash":"abc","base_checkpoint_ref":"refs/flows/r/n/iter_1"}"#,
+                NodeContinuationMode::ReplayFromPatch {
+                    patch_asset_hash: Blake3Hash::new("abc"),
+                    base_checkpoint_ref: "refs/flows/r/n/iter_1".to_owned(),
+                },
+            ),
+        ] {
+            assert_eq!(serde_json::from_str::<NodeContinuationMode>(raw)?, mode);
+            assert_eq!(serde_json::to_string(&mode)?, raw);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn open_gate_and_decision_record_round_trip() -> Result<(), serde_json::Error> {
         let gate: OpenGate = serde_json::from_str(
             r#"{"gate_id":"gat_1","session_id":"ses_1","kind":"node_human_review","version":3,
@@ -1076,6 +1249,47 @@ mod tests {
         assert_eq!(failed.usage.first().map(|u| u.usage.total()), Some(7));
         let again: InvocationResult = serde_json::from_str(&serde_json::to_string(&failed)?)?;
         assert_eq!(again, failed);
+        Ok(())
+    }
+
+    #[test]
+    fn emergency_stop_report_reads_its_wire_form_without_secrets() -> Result<(), serde_json::Error>
+    {
+        for (raw, workspace_root) in [
+            (
+                r#"{"stopped_session_ids":["ses_1"],"cut_run_count":1,"triggers_suspended":true,
+                    "elapsed_ms":420,"stopped_at_utc_ms":9}"#,
+                None,
+            ),
+            (
+                r#"{"stopped_session_ids":["ses_1"],"cut_run_count":1,"triggers_suspended":true,
+                    "elapsed_ms":420,"stopped_at_utc_ms":9,"workspace_root":"/w"}"#,
+                Some("/w".to_owned()),
+            ),
+        ] {
+            let report: EmergencyStopReport = serde_json::from_str(raw)?;
+            assert_eq!(
+                report,
+                EmergencyStopReport {
+                    stopped_session_ids: vec![SessionId::from("ses_1")],
+                    cut_run_count: 1,
+                    triggers_suspended: true,
+                    elapsed_ms: 420,
+                    stopped_at_utc_ms: 9,
+                    workspace_root,
+                }
+            );
+            let wire = serde_json::to_value(&report)?;
+            let keys: Vec<&str> = wire
+                .as_object()
+                .map(|fields| fields.keys().map(String::as_str).collect())
+                .unwrap_or_default();
+            assert!(keys.iter().all(|key| {
+                !["key", "token", "secret", "credential", "password"]
+                    .iter()
+                    .any(|word| key.contains(word))
+            }));
+        }
         Ok(())
     }
 }

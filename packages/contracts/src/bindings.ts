@@ -32,6 +32,13 @@ export type AdapterErrorClass =
 /**  Anything else: a bug or an unexpected failure of Prometheon itself. */
 "internal_error";
 
+/**  What the app does with sessions a restart interrupted (`AppSettings::after_restart`). */
+export type AfterRestartPolicy = 
+/**  They wait, paused, until the user continues them. */
+"wait_paused" | 
+/**  They continue on their own once the app is back. */
+"auto_resume";
+
 export type AgentBackingKind = 
 /**  Direct raw CLI harness class instance (`agy`, `claude`, `codex`, `pi`, `opencode`). */
 "CliHarnessClass" | 
@@ -393,6 +400,11 @@ export type AppSettings = {
 	 *  [`DEFAULT_STALL_STOP_MINUTES`] when missing.
 	 */
 	stall_stop_minutes?: number | null,
+	/**
+	 *  What happens to sessions a restart interrupted. [`AfterRestartPolicy::WaitPaused`] when
+	 *  missing.
+	 */
+	after_restart?: AfterRestartPolicy | null,
 };
 
 /**  Query for listing artifacts; at least one field must be set. */
@@ -960,6 +972,25 @@ export type CutRunReason = "user_stop" | "pause" | "timeout" | "token_budget" | 
 /**  Its result is no longer wanted (the work was sent back or restarted). */
 "superseded" | "shutdown";
 
+/**
+ *  A CLI run that was ended before it finished, kept in the workspace store's `cut_runs`
+ *  table so the work can resume: the CLI conversation to continue and the patch of its
+ *  uncommitted changes.
+ */
+export type CutRunRecord = {
+	session_id: SessionId,
+	run_id: RunId,
+	node_id: NodeId,
+	/**  Which attempt of the node was cut, from 1. */
+	attempt: number,
+	/**  The CLI's own session id, to continue its conversation on resume. */
+	cli_session_id?: string | null,
+	/**  The asset holding the patch of the run's uncommitted changes. */
+	patch_asset_hash?: Blake3Hash | null,
+	cut_reason: CutRunReason,
+	cut_at_utc_ms: number,
+};
+
 export type DataFieldDef = {
 	name: string,
 	field_type: DataFieldType,
@@ -1064,6 +1095,36 @@ export type EdgeKind = "Forward" | "LoopBack";
  *  definition file, and the harness class passes the id to its CLI.
  */
 export type EffortId = string;
+
+/**
+ *  What one part of the app ended when the emergency stop reached it
+ *  (`EmergencyStopHook::stop_within`).
+ */
+export type EmergencyStopCounts = {
+	/**  Sessions it paused. */
+	stopped_session_ids: SessionId[],
+	/**  CLI runs it cut; each is kept as a [`CutRunRecord`] so the work can resume. */
+	cut_run_count: number,
+	/**  Triggers it held back. */
+	triggers_suspended: number,
+};
+
+/**
+ *  The answer to an emergency stop: everything halted, paused and held back. The app-wide
+ *  answer spans workspaces; the copy kept in one workspace's store names that workspace and
+ *  lists only its sessions.
+ */
+export type EmergencyStopReport = {
+	stopped_session_ids: SessionId[],
+	cut_run_count: number,
+	/**  Triggers stay held back until the user turns them on again. */
+	triggers_suspended: boolean,
+	/**  How long the stop took, from the request to the last part answering. */
+	elapsed_ms: number,
+	stopped_at_utc_ms: number,
+	/**  The workspace this copy of the report belongs to; absent on the app-wide answer. */
+	workspace_root?: string | null,
+};
 
 export type EnableCustomAgentRequest = {
 	approved_hash: string,
@@ -2346,6 +2407,13 @@ export type ModelPrice = {
 	cached_input?: number | null,
 };
 
+/**  How a cut run's node continues its work ([`CutRunRecord`]). */
+export type NodeContinuationMode = 
+/**  Continue the CLI's own conversation, told what happened meanwhile. */
+{ mode: "resume_cli_session"; cli_session_id: string; recovery_brief: string } | 
+/**  Start fresh from the checkpoint and apply the patch of the cut run's changes. */
+{ mode: "replay_from_patch"; patch_asset_hash: Blake3Hash; base_checkpoint_ref: string };
+
 export type NodeExecutionSnapshot = {
 	node_id: NodeId,
 	status: NodeRunStatus,
@@ -2744,6 +2812,13 @@ export type RecordedDecision = {
 	rationale?: string | null,
 };
 
+/**  What the global recovery banner shows after a restart. */
+export type RecoveryBannerSummary = {
+	sessions: StoppedSessionNotice[],
+	/**  Triggers stay held back until the user continues or dismisses the stopped sessions. */
+	triggers_suspended: boolean,
+};
+
 /**  Advisory warning emitted when an agent references a model missing from its harness catalog. */
 export type RemovedModelWarning = {
 	agent_id: string,
@@ -2985,6 +3060,13 @@ export type Session = {
 	 *  snapshots existed.
 	 */
 	launch_snapshot?: SessionLaunchSnapshot | null,
+	/**  Why the session is `Pausing` or `Paused`; cleared when it resumes. */
+	pause_reason?: PauseReason | null,
+	paused_at_utc_ms?: number | null,
+	/**  CLI runs still finishing while the session is `Pausing`. */
+	finishing_runs_count?: number | null,
+	/**  Limits that pause the session; missing means the defaults of the flow and the app. */
+	guard_limits?: SessionGuardLimits | null,
 	turns: SessionTurn[],
 	cards: SessionCard[],
 	timeline: SessionTimelineSpan[],
@@ -3168,6 +3250,24 @@ export type SessionFolderBinding = {
 	session_branch?: string | null,
 };
 
+/**
+ *  Limits that pause a session before it runs away. A missing field means no limit of
+ *  that kind; the loop guard and stall minutes fall back to the agent's and the app's settings.
+ */
+export type SessionGuardLimits = {
+	/**  Rounds before the session pauses with [`LimitKind::Rounds`]. */
+	max_rounds?: number | null,
+	/**  Wall-clock time before the session pauses with [`LimitKind::WallClock`]. */
+	max_duration_ms?: number | null,
+	/**  Tokens before the session pauses with [`LimitKind::TokenBudget`]. */
+	max_tokens?: number | null,
+	/**  Silent minutes before a run shows a stall warning. */
+	stall_warn_minutes?: number | null,
+	/**  Silent minutes before a run is stopped as stuck. */
+	stall_stop_minutes?: number | null,
+	loop_guard?: LoopGuardConfig | null,
+};
+
 export type SessionId = string;
 
 /**
@@ -3216,11 +3316,15 @@ export type SessionPreflightReport = {
 	checks: SessionPreflightCheck[],
 };
 
-export type SessionStatus = "Running" | "NeedsYou" | "Paused" | "Completed" | "Failed" | 
+export type SessionStatus = "Running" | "NeedsYou" | 
+/**  Pause was asked for; CLI runs already started finish before the session is `Paused`. */
+"Pausing" | "Paused" | "Completed" | "Failed" | 
 /**  The user ended the session at a gate ("Stop here"); it does not go on. */
 "Stopped" | 
 /**  The session ended because a step reached its round limit. */
-"StoppedAtLimit";
+"StoppedAtLimit" | 
+/**  The user cancelled the session; it does not go on. */
+"Cancelled";
 
 export type SessionTemplateConfigFile = {
 	schema_version: number,
@@ -3424,6 +3528,14 @@ export type StepSkipCondition =
 "input_is_spec" | 
 /**  The user writes the cards (`CreateSessionRequest::cards_by` is `CardsBy::User`). */
 "user_authored_cards";
+
+/**  A session the app found stopped after a restart, as the recovery banner lists it. */
+export type StoppedSessionNotice = {
+	session_id: SessionId,
+	title: string,
+	pause_reason: PauseReason,
+	stopped_at_utc_ms: number,
+};
 
 /**
  *  An event as stored and as sent to clients. `seq` grows by one per workspace store, so a

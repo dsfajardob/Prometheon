@@ -5,8 +5,9 @@ use specta::Type;
 
 use crate::{
     AgentId, AgentOverride, AssetKind, Blake3Hash, FlowConfigFile, FlowId, FolderPreflightStatus,
-    GateKind, NodeId, OutputKind, OutputValidationRecord, ProjectId, RunId, SpecDocument, SpecId,
-    StepId, TokenUsage, generate_prefixed_ulid,
+    GateKind, NodeId, OutputKind, OutputValidationRecord, PauseReason, ProjectId, RunId,
+    SpecDocument, SpecId, StepId, TokenUsage, generate_prefixed_ulid,
+    session_runtime::SessionGuardLimits,
 };
 
 // ─── BRANDED PREFIXED ULID IDENTIFIERS FOR SESSIONS, TURNS & CARDS ──────────
@@ -122,6 +123,8 @@ pub struct CheckDirectoryResponse {
 pub enum SessionStatus {
     Running,
     NeedsYou,
+    /// Pause was asked for; CLI runs already started finish before the session is `Paused`.
+    Pausing,
     Paused,
     Completed,
     Failed,
@@ -129,6 +132,8 @@ pub enum SessionStatus {
     Stopped,
     /// The session ended because a step reached its round limit.
     StoppedAtLimit,
+    /// The user cancelled the session; it does not go on.
+    Cancelled,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -524,6 +529,18 @@ pub struct Session {
     /// snapshots existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_snapshot: Option<SessionLaunchSnapshot>,
+    /// Why the session is `Pausing` or `Paused`; cleared when it resumes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pause_reason: Option<PauseReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub paused_at_utc_ms: Option<i64>,
+    /// CLI runs still finishing while the session is `Pausing`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finishing_runs_count: Option<u32>,
+    /// Limits that pause the session; missing means the defaults of the flow and the app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guard_limits: Option<SessionGuardLimits>,
     pub turns: Vec<SessionTurn>,
     pub cards: Vec<SessionCard>,
     pub timeline: Vec<SessionTimelineSpan>,
@@ -795,6 +812,41 @@ pub struct ReviseSessionSpecResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_pause_fields_are_optional_and_round_trip() -> Result<(), serde_json::Error> {
+        let legacy = r#"{"id":"ses_1","project_id":null,"project_name":"A","title":"T",
+            "brief":"","status":"Paused","yolo_enabled":false,"delivered_round":0,
+            "current_round":1,"delivery_policy":"Manual","commit_author_mode":"KeepAgentName",
+            "active_turn_id":null,"linked_run_id":null,"turns":[],"cards":[],"timeline":[],
+            "assets":[],"created_at_utc_ms":1,"updated_at_utc_ms":2}"#;
+        let mut session: Session = serde_json::from_str(legacy)?;
+        assert_eq!(
+            (session.pause_reason.clone(), session.paused_at_utc_ms),
+            (None, None)
+        );
+        assert_eq!(
+            (session.finishing_runs_count, session.guard_limits),
+            (None, None)
+        );
+        assert!(!serde_json::to_string(&session)?.contains("pause_reason"));
+        // (status, its wire name): the states a pause and a cancel go through.
+        for (status, wire) in [
+            (SessionStatus::Pausing, "\"Pausing\""),
+            (SessionStatus::Cancelled, "\"Cancelled\""),
+        ] {
+            assert_eq!(serde_json::to_string(&status)?, wire);
+            assert_eq!(serde_json::from_str::<SessionStatus>(wire)?, status);
+        }
+        session.status = SessionStatus::Pausing;
+        session.pause_reason = Some(PauseReason::User);
+        session.paused_at_utc_ms = Some(5);
+        session.finishing_runs_count = Some(2);
+        session.guard_limits = Some(serde_json::from_str(r#"{"max_tokens":9000}"#)?);
+        let back: Session = serde_json::from_str(&serde_json::to_string(&session)?)?;
+        assert_eq!(back, session);
+        Ok(())
+    }
 
     #[test]
     fn create_session_request_preserves_legacy_json_and_roundtrips_new_fields()
