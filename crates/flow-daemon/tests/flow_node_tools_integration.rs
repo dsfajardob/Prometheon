@@ -6,9 +6,10 @@
 )]
 #![cfg(unix)]
 
-//! A session step's node on a talk line reaches the agent tool service like any invocation: the
-//! tool MCP server in its CLI's MCP config when the CLI takes MCP, the helper on `PATH`
-//! otherwise, and neither without a line or when its budget allows no consult. Fake CLIs only.
+//! A node on a talk line reaches the agent tool service like any invocation, in a session step
+//! and in a plain flow run alike: the tool MCP server in its CLI's MCP config when the CLI takes
+//! MCP, the helper on `PATH` otherwise, and neither without a line, when its budget allows no
+//! consult, or in a trial run. Fake CLIs only.
 
 use std::{
     num::NonZeroU32,
@@ -24,8 +25,9 @@ use axum::{
 use flow_contracts::{
     AgentId, AgentProfile, AgentRuntimeConfig, CreateAgentProfileRequest, EdgeKind, FlowEdge,
     FlowGraph, FlowGraphUiMeta, FlowId, FlowNode, FlowTalkLineDef, HarnessId, InvocationBudgets,
-    NodeId, NodeKind, NodePosition, OutputContract, OutputKind, PortId, RunDetailsResponse,
-    RunStatus, SessionId, TalkDirection, ToolPermissions, TurnId, default_ports_for_kind, ports,
+    InvocationRecord, NodeId, NodeKind, NodePosition, OutputContract, OutputKind, PortId,
+    PromptPartOrigin, RunDetailsResponse, RunId, RunStatus, SessionId, TalkDirection,
+    ToolPermissions, TurnId, default_ports_for_kind, ports,
 };
 use flow_daemon::{
     DaemonConfig, RunningDaemon, agent_executor::SessionRunContext, run_manager::RunLaunch,
@@ -63,6 +65,10 @@ if [ -n "$FLOW_NODE_ID" ]; then
       prev="$a"
     done
   }} > "$rec"
+fi
+if [ -n "$FLOW_NODE_ID" ]; then
+  cat > "$rec.stdin"
+  exec node '{fixture}' --provider '{binary}' "$@" < "$rec.stdin"
 fi
 exec node '{fixture}' --provider '{binary}' "$@"
 "#
@@ -107,6 +113,7 @@ async fn create_agent(
     provider: &str,
     model: &str,
     max_consults: Option<u32>,
+    library_item_ids: Vec<String>,
 ) -> TestResult<AgentId> {
     let request = CreateAgentProfileRequest {
         project_id: None,
@@ -124,7 +131,7 @@ async fn create_agent(
                 edit: true,
                 shell: false,
                 web: false,
-                library_item_ids: Vec::new(),
+                library_item_ids,
             },
         },
         output_contract: OutputContract::Any,
@@ -213,14 +220,23 @@ fn talk_line(from: &str, to: &str, direction: TalkDirection) -> FlowTalkLineDef 
     }
 }
 
-#[tokio::test]
-async fn talk_line_nodes_get_the_tool_server_or_the_path_helper_and_others_neither() -> TestResult {
+/// A daemon whose `claude` and `codex` are recording shims, with a project on `workspace`.
+struct Fixture {
+    _tmp: TempDir,
+    daemon: RunningDaemon,
+    rec_dir: PathBuf,
+    workspace: PathBuf,
+    library: PathBuf,
+}
+
+async fn fixture() -> TestResult<Fixture> {
     let tmp = TempDir::new()?;
-    let (data_dir, bin_dir, rec_dir, workspace) = (
+    let (data_dir, bin_dir, rec_dir, workspace, library) = (
         tmp.path().join("data"),
         tmp.path().join("bin"),
         tmp.path().join("rec"),
         tmp.path().join("ws"),
+        tmp.path().join("lib"),
     );
     for dir in [&bin_dir, &rec_dir, &workspace] {
         std::fs::create_dir_all(dir)?;
@@ -247,17 +263,72 @@ async fn talk_line_nodes_get_the_tool_server_or_the_path_helper_and_others_neith
     let (status, _): (StatusCode, serde_json::Value) =
         send_json(&daemon, Method::POST, "/api/projects", Some(project)).await?;
     assert_eq!(status, StatusCode::CREATED);
-    let claude = create_agent(&daemon, "ClaudeCode", "claude-sonnet-4-6", None).await?;
-    let codex = create_agent(&daemon, "Codex", "gpt-5.4", None).await?;
-    let muted = create_agent(&daemon, "ClaudeCode", "claude-sonnet-4-6", Some(0)).await?;
-    let lone = create_agent(&daemon, "ClaudeCode", "claude-sonnet-4-6", Some(3)).await?;
-    let mut flow = flow_of(&[
-        ("mcp_node", &claude),
-        ("path_node", &codex),
-        ("muted_node", &muted),
-        ("plain_node", &lone),
-    ]);
-    // One step holds every agent; the flow's talk lines are the only source of the grants.
+    Ok(Fixture {
+        _tmp: tmp,
+        daemon,
+        rec_dir,
+        workspace,
+        library,
+    })
+}
+
+/// Installs one library skill whose body is `body` and returns its item id.
+async fn install_skill(fx: &Fixture, body: &str) -> TestResult<String> {
+    let dir = fx.library.join("skills/pure");
+    std::fs::create_dir_all(&dir)?;
+    let skill = format!("---\nname: pure\ndescription: Pure code\n---\n{body}\n");
+    std::fs::write(dir.join("SKILL.md"), skill)?;
+    let location = fx.library.to_string_lossy().into_owned();
+    let body = serde_json::json!({ "location": location });
+    let (status, preview): (StatusCode, serde_json::Value) =
+        send_json(&fx.daemon, Method::POST, "/api/library/sources", Some(body)).await?;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    let item = (preview["items"].as_array().into_iter().flatten())
+        .find(|i| i["kind"] == "skill" || i["kind"] == "Skill")
+        .ok_or_else(|| format!("no skill scanned: {preview}"))?;
+    let (id, source) = (item["id"].as_str(), item["source_id"].as_str());
+    let (id, source) = (id.ok_or("no id")?, source.ok_or("no source id")?);
+    let install = serde_json::json!({ "location": location, "selected_item_ids": [id] });
+    let uri = format!("/api/library/sources/{source}/install");
+    let (status, _): (StatusCode, serde_json::Value) =
+        send_json(&fx.daemon, Method::POST, &uri, Some(install)).await?;
+    assert_eq!(status, StatusCode::OK);
+    Ok(id.to_owned())
+}
+
+async fn wait_for_success(daemon: &RunningDaemon, run_id: &RunId) -> TestResult {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let uri = format!("/api/runs/{run_id}");
+        let (_, details): (StatusCode, RunDetailsResponse) =
+            send_json(daemon, Method::GET, &uri, None).await?;
+        let status = details.summary.status;
+        if matches!(status, RunStatus::Queued | RunStatus::Running) && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            continue;
+        }
+        assert_eq!(status, RunStatus::Succeeded, "{details:?}");
+        return Ok(());
+    }
+}
+
+/// The main prompt parts recorded with the run's invocation of `node`.
+async fn main_parts(
+    daemon: &RunningDaemon,
+    run_id: &RunId,
+    node: &str,
+) -> TestResult<Vec<flow_contracts::ComposedPromptPart>> {
+    let uri = format!("/api/runs/{run_id}/invocations");
+    let (_, records): (StatusCode, Vec<InvocationRecord>) =
+        send_json(daemon, Method::GET, &uri, None).await?;
+    let record = (records.into_iter())
+        .find(|r| r.node_id.as_str() == node)
+        .ok_or_else(|| format!("no invocation of {node}"))?;
+    Ok(record.prompt.map(|p| p.main_parts).unwrap_or_default())
+}
+
+/// Every agent node in one step, so the flow's talk lines are the only source of the grants.
+fn in_one_step(flow: &mut FlowGraph, lines: Vec<FlowTalkLineDef>) -> TestResult {
     let step = serde_json::json!({ "id": "stp_build", "order_index": 0, "title": "Build", "description": "" });
     for n in flow
         .nodes
@@ -270,12 +341,80 @@ async fn talk_line_nodes_get_the_tool_server_or_the_path_helper_and_others_neith
     }
     flow.ui_meta = Some(FlowGraphUiMeta {
         turns: vec![serde_json::from_value(step)?],
-        talk_lines: Some(vec![
-            talk_line("mcp_node", "path_node", TalkDirection::TwoWay),
-            talk_line("muted_node", "mcp_node", TalkDirection::OneWay),
-        ]),
+        talk_lines: Some(lines),
         ..FlowGraphUiMeta::default()
     });
+    Ok(())
+}
+
+fn assert_no_tools(id: &str, rec: &str, helper_dir: &Path) {
+    assert!(rec.contains("TICKET unset"), "{id}: {rec}");
+    assert!(!rec.contains("--mcp-config"), "{id}: {rec}");
+    let helper_first = format!("PATH {}", helper_dir.display());
+    assert!(!rec.contains(&helper_first), "{id}: {rec}");
+}
+
+/// The tool server's command in the MCP config the node's CLI was pointed at.
+fn tool_server_command(rec: &str) -> TestResult<String> {
+    assert!(rec.contains("ARG --mcp-config"), "{rec}");
+    assert!(rec.contains("TICKET set"), "{rec}");
+    assert!(
+        !rec.contains("LEAK"),
+        "the ticket reached the MCP config file"
+    );
+    let config = rec
+        .split("MCP-BEGIN")
+        .nth(1)
+        .and_then(|rest| rest.split("MCP-END").next())
+        .ok_or("no MCP config recorded")?;
+    let config: serde_json::Value = serde_json::from_str(config.trim())?;
+    let server = &config["mcpServers"]["prometheon"];
+    assert_eq!(server["args"], serde_json::json!(["mcp"]));
+    assert_eq!(
+        server["env"]["PROMETHEON_RUN_TICKET"],
+        "${PROMETHEON_RUN_TICKET}"
+    );
+    let command = server["command"].as_str().unwrap_or_default().to_owned();
+    assert!(command.ends_with("prometheon-tool"), "{config}");
+    Ok(command)
+}
+
+#[tokio::test]
+async fn talk_line_nodes_get_the_tool_server_or_the_path_helper_and_others_neither() -> TestResult {
+    let fx = fixture().await?;
+    let daemon = &fx.daemon;
+    let skill = install_skill(&fx, "Prefer pure functions.").await?;
+    let claude = create_agent(daemon, "ClaudeCode", "claude-sonnet-4-6", None, Vec::new()).await?;
+    let codex = create_agent(daemon, "Codex", "gpt-5.4", None, vec![skill]).await?;
+    let muted = create_agent(
+        daemon,
+        "ClaudeCode",
+        "claude-sonnet-4-6",
+        Some(0),
+        Vec::new(),
+    )
+    .await?;
+    let lone = create_agent(
+        daemon,
+        "ClaudeCode",
+        "claude-sonnet-4-6",
+        Some(3),
+        Vec::new(),
+    )
+    .await?;
+    let mut flow = flow_of(&[
+        ("mcp_node", &claude),
+        ("path_node", &codex),
+        ("muted_node", &muted),
+        ("plain_node", &lone),
+    ]);
+    in_one_step(
+        &mut flow,
+        vec![
+            talk_line("mcp_node", "path_node", TalkDirection::TwoWay),
+            talk_line("muted_node", "mcp_node", TalkDirection::OneWay),
+        ],
+    )?;
     let session = SessionRunContext {
         session_id: SessionId::new("ses_tools"),
         turn_id: TurnId::new("trn_tools"),
@@ -288,53 +427,22 @@ async fn talk_line_nodes_get_the_tool_server_or_the_path_helper_and_others_neith
         .run_manager
         .start_run(RunLaunch::Graph {
             flow,
-            workspace_root: Some(workspace),
+            workspace_root: Some(fx.workspace.clone()),
             session: Some(session),
         })
         .await
         .map_err(|err| format!("start_run: {err:?}"))?;
-
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        let uri = format!("/api/runs/{}", started.run_id);
-        let (_, details): (StatusCode, RunDetailsResponse) =
-            send_json(&daemon, Method::GET, &uri, None).await?;
-        let status = details.summary.status;
-        if matches!(status, RunStatus::Queued | RunStatus::Running) && Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            continue;
-        }
-        assert_eq!(status, RunStatus::Succeeded, "{details:?}");
-        break;
-    }
+    wait_for_success(daemon, &started.run_id).await?;
+    let rec_dir = &fx.rec_dir;
 
     let record = |id: &str| std::fs::read_to_string(rec_dir.join(format!("{id}.rec")));
     let (mcp, path) = (record("mcp_node")?, record("path_node")?);
 
     // The CLI that takes MCP: the tool server in its MCP config, the ticket in its env only.
-    assert!(mcp.contains("ARG --mcp-config"), "{mcp}");
-    assert!(mcp.contains("TICKET set"), "{mcp}");
-    let config = mcp
-        .split("MCP-BEGIN")
-        .nth(1)
-        .and_then(|rest| rest.split("MCP-END").next())
-        .ok_or("no MCP config recorded")?;
-    let config: serde_json::Value = serde_json::from_str(config.trim())?;
-    let server = &config["mcpServers"]["prometheon"];
-    let command = server["command"].as_str().unwrap_or_default();
-    assert!(command.ends_with("prometheon-tool"), "{config}");
-    assert_eq!(server["args"], serde_json::json!(["mcp"]));
-    assert_eq!(
-        server["env"]["PROMETHEON_RUN_TICKET"],
-        "${PROMETHEON_RUN_TICKET}"
-    );
-    assert!(
-        !mcp.contains("LEAK"),
-        "the ticket reached the MCP config file"
-    );
+    let command = tool_server_command(&mcp)?;
 
     // The CLI without MCP: the helper's folder first on PATH, the ticket in its env.
-    let helper_dir = Path::new(command).parent().ok_or("helper has no folder")?;
+    let helper_dir = Path::new(&command).parent().ok_or("helper has no folder")?;
     let path_line = path
         .lines()
         .find(|l| l.starts_with("PATH "))
@@ -347,13 +455,92 @@ async fn talk_line_nodes_get_the_tool_server_or_the_path_helper_and_others_neith
     // No talk line, or a line whose asker may not consult (every tool removed): no ticket, no
     // tool server, no helper.
     for id in ["plain_node", "muted_node"] {
-        let rec = record(id)?;
-        assert!(rec.contains("TICKET unset"), "{id}: {rec}");
-        assert!(!rec.contains("--mcp-config"), "{id}: {rec}");
-        let helper_first = format!("PATH {}", helper_dir.display());
-        assert!(!rec.contains(&helper_first), "{id}: {rec}");
+        assert_no_tools(id, &record(id)?, helper_dir);
     }
 
-    daemon.shutdown().await;
+    // The recorded prompt keeps the skill text put in front of the task for a CLI without a
+    // system prompt, and a node that may not consult is told of no peer.
+    let codex_parts = main_parts(daemon, &started.run_id, "path_node").await?;
+    let template = codex_parts
+        .iter()
+        .find(|p| p.origin == PromptPartOrigin::MainTemplate)
+        .ok_or("no main template part")?;
+    assert!(
+        template.content.contains("Prefer pure functions."),
+        "{codex_parts:?}"
+    );
+    let muted_parts = main_parts(daemon, &started.run_id, "muted_node").await?;
+    assert!(
+        !muted_parts.iter().any(|p| p.content.contains("ask_agent")),
+        "{muted_parts:?}"
+    );
+
+    fx.daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_plain_flow_run_grants_talk_lines_and_a_trial_run_does_not() -> TestResult {
+    let fx = fixture().await?;
+    let daemon = &fx.daemon;
+    let claude = create_agent(daemon, "ClaudeCode", "claude-sonnet-4-6", None, Vec::new()).await?;
+    let codex = create_agent(daemon, "Codex", "gpt-5.4", None, Vec::new()).await?;
+    let mut flow = flow_of(&[("mcp_node", &claude), ("path_node", &codex)]);
+    let line = talk_line("mcp_node", "path_node", TalkDirection::OneWay);
+    in_one_step(&mut flow, vec![line])?;
+    let started = daemon
+        .state()
+        .run_manager
+        .start_run(RunLaunch::Graph {
+            flow,
+            workspace_root: Some(fx.workspace.clone()),
+            session: None,
+        })
+        .await
+        .map_err(|err| format!("start_run: {err:?}"))?;
+    wait_for_success(daemon, &started.run_id).await?;
+
+    // No session: the asker still gets the tool server and its prompt names the peer.
+    let record = |id: &str| std::fs::read_to_string(fx.rec_dir.join(format!("{id}.rec")));
+    let command = tool_server_command(&record("mcp_node")?)?;
+    let parts = main_parts(daemon, &started.run_id, "mcp_node").await?;
+    let peers = parts
+        .iter()
+        .find(|p| p.source.as_deref() == Some("peers"))
+        .ok_or_else(|| format!("no peers part: {parts:?}"))?;
+    assert_eq!(peers.origin, PromptPartOrigin::RuntimeFooter);
+    assert!(peers.content.contains(codex.as_str()), "{peers:?}");
+    let stdin = std::fs::read_to_string(fx.rec_dir.join("mcp_node.rec.stdin"))?;
+    assert!(stdin.contains("ask_agent"), "{stdin}");
+    assert!(stdin.contains(codex.as_str()), "{stdin}");
+    // A one-way line: its peer asks no one.
+    let helper_dir = Path::new(&command).parent().ok_or("helper has no folder")?;
+    assert_no_tools("path_node", &record("path_node")?, helper_dir);
+
+    // A trial run of the same agent: no grant, no tool server, no ticket.
+    for entry in std::fs::read_dir(&fx.rec_dir)? {
+        std::fs::remove_file(entry?.path())?;
+    }
+    let trial = daemon
+        .state()
+        .run_manager
+        .start_run(RunLaunch::Trial {
+            agent_id: claude,
+            workspace_root: fx.workspace.clone(),
+            brief: "Try it.".to_owned(),
+        })
+        .await
+        .map_err(|err| format!("trial: {err:?}"))?;
+    wait_for_success(daemon, &trial.run_id).await?;
+    let recs: Vec<PathBuf> = (std::fs::read_dir(&fx.rec_dir)?)
+        .filter_map(|e| Some(e.ok()?.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "rec"))
+        .collect();
+    assert_eq!(recs.len(), 1, "{recs:?}");
+    for rec in &recs {
+        assert_no_tools("trial", &std::fs::read_to_string(rec)?, helper_dir);
+    }
+
+    fx.daemon.shutdown().await;
     Ok(())
 }

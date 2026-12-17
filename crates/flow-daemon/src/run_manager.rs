@@ -46,7 +46,8 @@ use crate::{
     agent_configs::build_harness_overviews,
     agent_executor::{
         AgentExecutor, InvocationBridge, PlannedNode, SessionRunContext, apply_session_context,
-        grant_talk_lines, plan_nodes, set_system_prompts, talk_lines,
+        apply_talk_roster, grant_talk_lines, plan_nodes, refresh_main_parts, set_system_prompts,
+        talk_lines,
     },
     code_executor::CodeExecutor,
     db::{DaemonDb, WorkspaceDb, now_unix_ms},
@@ -1372,13 +1373,14 @@ impl RunManager {
             &node_overrides,
             self.harness_registry.as_ref(),
         );
-        // A session step's talk lines, granted before the command lines are built.
+        // Talk lines grant their tools before the command lines are built; a trial run has none.
         let project = project_ctx.as_ref().map(|(project, _)| project);
-        let talk = match session.as_ref().zip(project) {
-            Some(_) => talk_lines(&flow, &planned),
-            None => BTreeMap::new(),
+        let mut talk = if is_trial {
+            BTreeMap::new()
+        } else {
+            talk_lines(&flow, &planned)
         };
-        grant_talk_lines(&mut planned, &talk);
+        grant_talk_lines(&mut planned, &mut talk);
         let composed_prompts = if is_trial {
             BTreeMap::new()
         } else {
@@ -1399,6 +1401,7 @@ impl RunManager {
             )
             .await
         };
+        refresh_main_parts(&flow, &mut planned);
         if let Some(dir) = data_dir {
             apply_local_model_server(
                 &mut flow,
@@ -1436,12 +1439,23 @@ impl RunManager {
         ));
         sink.set_composed_prompts(composed_prompts.clone()).await;
         set_system_prompts(&mut planned, &composed_prompts);
-        let session = session.zip(project).map(|(ctx, project)| {
-            apply_session_context(&mut flow, &mut planned, &ctx, project, talk)
-        });
+        let session = match session.zip(project) {
+            Some((ctx, project)) => Some(apply_session_context(
+                &mut flow,
+                &mut planned,
+                &ctx,
+                project,
+                &talk,
+            )),
+            None => {
+                apply_talk_roster(&mut flow, &mut planned, &talk);
+                None
+            }
+        };
         let bridge = Arc::new(
             InvocationBridge::new(self.invocation_runner.clone(), Arc::clone(&store), planned)
-                .with_session(session),
+                .with_session(session)
+                .with_talk(talk),
         );
         let agent_workspace = (
             is_git_workspace,
