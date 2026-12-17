@@ -191,6 +191,16 @@ async fn artifacts_are_filtered_sandboxed_and_offloaded_above_64_kb() -> TestRes
         assert_eq!(headers[header::CONTENT_DISPOSITION], disposition, "{id}");
         assert_eq!(body, body_want, "{id}");
     }
+    // `?download=1` forces an attachment even for an inline-safe type, keeping the sandbox.
+    let (st, headers, body) = get(&daemon, "/api/artifacts/art_md/content?download=1").await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        headers[header::CONTENT_DISPOSITION],
+        "attachment; filename=\"a.md\""
+    );
+    assert_eq!(headers[header::CONTENT_SECURITY_POLICY], "sandbox");
+    assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+    assert_eq!(body, b"# Hi".to_vec());
     let (st, _, _) = get(&daemon, "/api/artifacts/art_none/content").await?;
     assert_eq!(st, StatusCode::NOT_FOUND);
 

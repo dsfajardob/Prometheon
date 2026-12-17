@@ -45,7 +45,7 @@ describe('artifact viewers at 1440x900', () => {
 
     fireEvent.click(screen.getByTestId('artifact-row-h1'));
     expect(screen.getByTestId('artifact-download-fallback')).toBeDefined();
-    expect(screen.getByTestId('artifact-download-h1').getAttribute('href')).toBe('/api/artifacts/h1/content');
+    expect(screen.getByTestId('artifact-download-h1').getAttribute('href')).toBe('/api/artifacts/h1/content?download=1');
     expect(loadText).toHaveBeenCalledTimes(1);
   });
 });

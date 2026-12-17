@@ -16,9 +16,8 @@ import {
   ScrollText,
 } from 'lucide-react';
 import { FIELD_CLASS, SectionHeading } from '@prometheon/ui';
-import { createArtifactsApiClient } from '@prometheon/domain';
+import { useSessionStore } from '@prometheon/domain';
 import { ArtifactPreviewDrawer } from '@prometheon/inspectors';
-import { resolveApiBaseUrl } from '../origin';
 import { formatAssetKindLabel, formatByteSize } from './sessionFormatters';
 
 type AssetGroupMode = 'flow' | 'turn' | 'agent';
@@ -65,14 +64,21 @@ export function AssetsView(props: SessionViewProps): ReactElement {
   const { session } = props;
   const [groupMode, setGroupMode] = useState<AssetGroupMode>('flow');
   const [kindFilter, setKindFilter] = useState<'ALL' | AssetKind>('ALL');
-  const artifactsClient = useMemo(() => createArtifactsApiClient(resolveApiBaseUrl()), []);
-  const [artifacts, setArtifacts] = useState<readonly ArtifactRecord[]>([]);
+  const artifactsClient = useSessionStore((state) => state.artifactsClient);
+  // Keyed by session so a switch shows an empty list until that session's own rows arrive.
+  const [loaded, setLoaded] = useState<{ readonly sessionId: string; readonly list: readonly ArtifactRecord[] } | null>(null);
+  const artifacts: readonly ArtifactRecord[] =
+    artifactsClient !== null && loaded !== null && loaded.sessionId === session.id ? loaded.list : [];
 
   useEffect(() => {
+    if (artifactsClient === null) {
+      return undefined;
+    }
     let cancelled = false;
-    artifactsClient.listArtifacts({ session_id: session.id }).then(
-      (list) => { if (!cancelled) setArtifacts(list); },
-      () => { if (!cancelled) setArtifacts([]); },
+    const sessionId = session.id;
+    artifactsClient.listArtifacts({ session_id: sessionId }).then(
+      (list) => { if (!cancelled) setLoaded({ sessionId, list }); },
+      () => { if (!cancelled) setLoaded({ sessionId, list: [] }); },
     );
     return (): void => { cancelled = true; };
   }, [artifactsClient, session.id]);
@@ -172,11 +178,13 @@ export function AssetsView(props: SessionViewProps): ReactElement {
         </select>
       </div>
 
-      <ArtifactPreviewDrawer
-        artifacts={artifacts}
-        contentUrl={artifactsClient.contentUrl}
-        loadText={artifactsClient.loadText}
-      />
+      {artifactsClient !== null ? (
+        <ArtifactPreviewDrawer
+          artifacts={artifacts}
+          contentUrl={artifactsClient.contentUrl}
+          loadText={artifactsClient.loadText}
+        />
+      ) : null}
 
       {filteredAssets.length === 0 && artifacts.length === 0 ? (
         <div

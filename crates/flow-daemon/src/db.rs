@@ -48,7 +48,7 @@ const MIGRATION_EPC005_TOOL_CALLS: &str = include_str!("../migrations/epc005_too
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 10;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 11;
 
 /// Returns the current wall-clock timestamp in Unix epoch milliseconds.
 #[must_use]
