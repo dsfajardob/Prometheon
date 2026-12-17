@@ -26,6 +26,7 @@ import {
   mapApiErrorsToFields,
   parseAndValidateAgentConfigJson,
   useAgentRosterStore,
+  useCatalogStore,
   useLibraryStore,
   useNavigationStore,
   versionedAgentAvatarUrl,
@@ -454,6 +455,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     workerClient, projectRootPath, trialsClient, spec002Client, spec003Client, versionsClient, libraryClient, agentCardsClient, customAgentsClient, builderClient, onAgentRestored, registry,
     hideLibraryPanel = false,
   } = props;
+  const savedCatalog = useCatalogStore((state) => state.saved);
 
   const apiBaseUrl = resolveApiBaseUrl();
   const resolvedWorkerClient = useMemo<WorkerApiClient>(() => workerClient ?? createWorkerApiClient(apiBaseUrl), [apiBaseUrl, workerClient]);
@@ -1728,6 +1730,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
             serverErrors={editorServerErrors}
             submitting={submittingForm}
             configDocument={resolvedConfigDocument}
+            catalog={savedCatalog}
             librarySkills={librarySkillNamedItems}
             mcpServers={mcpServerNamedItems}
             resolveAvatarUrl={resolveAvatarUrl}

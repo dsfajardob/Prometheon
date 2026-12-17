@@ -28,6 +28,7 @@ import { ArrowLeftRight, Play, Terminal, User } from 'lucide-react';
 import { getOutputKindBadgeStyle } from './agentHelpers';
 import { joinClassNames } from './classNames';
 import { ModelControl } from './ModelControl';
+import { NodeFallbackBadge } from './NodeFallbackBadge';
 import {
   NodeCardShell,
   isNodeCardDisabled,
@@ -582,6 +583,10 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
         ) : null}
 
         <GuardWarningBadge runtime={runtime} nodeId={node.id} />
+        <NodeFallbackBadge
+          agent={rosterAgents?.find((a) => a.id === described.agentId)}
+          testId={`agent-node-fallback-badge-${node.id}`}
+        />
 
         <div className="sr-only">
           <span data-testid="agent-node-output-kind">

@@ -547,6 +547,8 @@ pub struct AppState {
     pub builder_streams: BuilderStreamHub,
     /// In-memory run tickets and the agent tool dispatcher behind `POST /mcp`.
     pub tool_service: crate::tool_service::AgentToolService,
+    /// CLI limit holds, their probes and the invocations waiting for them.
+    pub limit_holds: crate::limit_holds::LimitHoldScheduler,
 }
 
 #[derive(Serialize)]
@@ -598,6 +600,7 @@ pub fn build_router(
         .merge(crate::mcp_routes::tool_calls_router())
         .merge(crate::invocations_routes::invocations_router())
         .merge(crate::conversations_routes::conversations_router())
+        .merge(crate::limits_routes::limits_router())
         .fallback(api_not_found)
         .with_state(state.clone());
 

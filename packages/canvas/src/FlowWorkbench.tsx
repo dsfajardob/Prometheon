@@ -38,6 +38,7 @@ import {
   selectActiveProjectRecord,
   turnRoundFlowEngine,
   useAgentRosterStore,
+  useCatalogStore,
   useFlowGraphStore,
   useNavigationStore,
   useProjectStore,
@@ -48,6 +49,7 @@ import type {
   CatalogApiClient,
   ArtifactsApiClient,
   InvocationsApiClient,
+  LimitsApiClient,
   FlowApiClient,
   HarnessConfigApiClient,
   Spec002ApiClient,
@@ -56,7 +58,9 @@ import type {
   WebSocketConnectionState,
   WorkerApiClient,
 } from '@prometheon/domain';
+import { LimitHoldsProvider } from '@prometheon/nodes';
 import { ThemeProvider, Toaster, TooltipProvider } from '@prometheon/ui';
+import { LimitHoldStrip } from './components/LimitHoldStrip';
 import { AppSidebar } from './AppSidebar';
 import { DedicatedFlowGraphView, FlowsOverviewPage } from './flows';
 import { resolveApiBaseUrl } from './origin';
@@ -79,6 +83,8 @@ export interface FlowWorkbenchProps {
   readonly artifactsClient?: ArtifactsApiClient | undefined;
   /** Reads invocations' tool calls, injected by `main.tsx`. Without one nothing is fetched. */
   readonly invocationsClient?: InvocationsApiClient | null | undefined;
+  /** Held CLIs (`/api/limits`), injected by `main.tsx`. Without one no hold is shown. */
+  readonly limitsClient?: LimitsApiClient | null | undefined;
   readonly registry?: PluginRegistry;
   readonly renderSessionWorkspace?:
     | ((session: Session) => ReactElement)
@@ -137,6 +143,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     workerClient,
     artifactsClient,
     invocationsClient,
+    limitsClient,
     registry,
     renderSessionWorkspace,
     onOpenNewSessionModal,
@@ -198,6 +205,9 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   );
   const workspaceProjects = useProjectStore((state) => state.projects);
   const rosterAgents = useAgentRosterStore((state) => state.agents);
+  const rosterHarnesses = useAgentRosterStore((state) => state.harnesses);
+  const limitHolds = useRunTelemetryStore((state) => state.limitHolds);
+  const savedCatalog = useCatalogStore((state) => state.saved);
 
   const flowId = useFlowGraphStore((state) => state.flowId);
   const flowName = useFlowGraphStore((state) => state.name);
@@ -1126,6 +1136,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   return (
     <ThemeProvider>
       <TooltipProvider>
+        <LimitHoldsProvider holds={limitHolds}>
         <div
           data-testid="flow-workbench"
           className="flex h-screen w-screen overflow-hidden bg-background text-foreground"
@@ -1144,6 +1155,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
           />
 
           <div className="prometheon-ambient flex min-w-0 flex-1 flex-col overflow-hidden">
+            <LimitHoldStrip client={limitsClient} harnesses={rosterHarnesses} agents={rosterAgents} catalog={savedCatalog} />
             {activePage === 'flows' ? (
               flowsSubView === 'directory' ? (
                 <FlowsOverviewPage
@@ -1263,6 +1275,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
           />
           <Toaster />
         </div>
+        </LimitHoldsProvider>
       </TooltipProvider>
     </ThemeProvider>
   );

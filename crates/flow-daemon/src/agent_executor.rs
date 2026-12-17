@@ -209,6 +209,19 @@ impl HarnessAdapter for InvocationBridge {
         let outcome = prepared.outcome.lock().ok().and_then(|mut o| o.take());
         match (result.error_class, outcome) {
             (Some(Class::Cancelled), _) => Err(ContractError::Cancelled),
+            // Its CLI is held for its quota: nothing ran, and the engine takes the quota break
+            // (and its rollback) as for a quota signal from the CLI itself.
+            (Some(Class::RateLimit), None) => Ok(HarnessOutcome {
+                exit_code: 1,
+                token_usage: TokenUsage::default(),
+                quota_status: QuotaStatus::Exhausted {
+                    provider: snapshot.provider.to_string(),
+                    reset_unix_ms: None,
+                },
+                stdout_json: None,
+                stdout_text: result.error_message.unwrap_or_default(),
+                captured_files: Vec::new(),
+            }),
             (Some(Class::Timeout), _) | (_, None) => Err(ContractError::Harness(
                 result
                     .error_message

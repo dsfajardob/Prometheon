@@ -8,10 +8,10 @@
 //! Cut runs in the invocation runner over scripted fake adapters and temporary Git repos: never
 //! a real CLI. A quota cut moves work to a fallback keeping a patch, resets only managed folders,
 //! lets a judge wait, resumes or restarts a held run, retries a consult once, and starts nothing
-//! on a held CLI.
+//! on a held CLI (a flow node gets the quota break), and skips a fallback whose CLI is missing.
 
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     path::{Path, PathBuf},
     process::Command,
     sync::{Arc, Mutex},
@@ -25,7 +25,9 @@ use flow_contracts::{
     *,
 };
 use flow_daemon::{
-    AgentToolService, InvocationRequest, InvocationRunner, WorkspaceStore, WorkspaceStores,
+    AgentToolService, HarnessDetectionCache, InvocationRequest, InvocationRunner, WorkspaceStore,
+    WorkspaceStores,
+    agent_executor::{InvocationBridge, PlannedNode},
 };
 use serde_json::json;
 use tempfile::TempDir;
@@ -208,6 +210,8 @@ async fn fixture(steps: &[Step], resume: bool) -> TestResult<Fx> {
         },
         helper: PathBuf::from("/nonexistent/prometheon-tool"),
         data_dir: None,
+        holds: None,
+        detection: None,
     };
     Ok(Fx {
         start: git(&ws, &["rev-parse", "HEAD"])?,
@@ -402,5 +406,82 @@ async fn consult_retries_once_and_a_held_cli_starts_nothing() -> TestResult {
     assert!(seen(&fx).is_empty(), "nothing may start on a held CLI");
     assert_eq!(result.error_class, Some(Class::RateLimit));
     assert!(result.error_message.unwrap_or_default().contains("held"));
+    Ok(())
+}
+
+/// Detects `alt` as not installed and `alt2` as signed in.
+struct AltMissing;
+
+#[async_trait]
+impl CliProviderDetector for AltMissing {
+    async fn detect(&self) -> Vec<HarnessDetection> {
+        let found = |id: &str, installed| HarnessDetection {
+            harness_id: HarnessId::new(id),
+            installed,
+            version: None,
+            resolved_path: None,
+            login: LoginState::SignedIn,
+            checked_versions: None,
+            checked_version_notice: None,
+        };
+        vec![
+            found("fake", true),
+            found("alt", false),
+            found("alt2", true),
+        ]
+    }
+}
+
+#[tokio::test]
+async fn a_fallback_whose_cli_is_not_installed_is_skipped() -> TestResult {
+    let mut fx = fixture(&[Step::Quota, Step::Ok], false).await?;
+    let cache = HarnessDetectionCache::spawn_warmup(Arc::new(AltMissing), CancellationToken::new());
+    fx.runner.detection = Some(cache);
+    let result = run(&fx, plan(&fx, InvocationKind::Work, &fx.ws, false)?, true).await;
+    assert_eq!(result.error_class, None, "{:?}", result.error_message);
+    assert_eq!(harnesses(&fx), ["fake", "alt2"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_held_cli_gives_a_flow_node_the_quota_break() -> TestResult {
+    let fx = fixture(&[Step::Ok], false).await?;
+    sqlx::query(
+        "INSERT INTO limit_events (id, harness_id, why, next_try_at_utc_ms, created_at_utc_ms,
+         updated_at_utc_ms) VALUES ('lim_1', 'fake', 'quota', 0, 0, 0)",
+    )
+    .execute(fx.store.db().pool())
+    .await?;
+    let snapshot = plan(&fx, InvocationKind::Work, &fx.managed, false)?.agent_snapshot;
+    let node = PlannedNode {
+        snapshot,
+        prompt: ComposedPromptBundle::default(),
+    };
+    let nodes = BTreeMap::from([(NodeId::new("node_1"), node)]);
+    let bridge = InvocationBridge::new(fx.runner.clone(), Arc::clone(&fx.store), nodes);
+    let req = HarnessRequest {
+        run_id: RunId::new("run_1"),
+        node_id: NodeId::new("node_1"),
+        iteration: 1,
+        harness_id: Some(HarnessId::new("fake")),
+        command_line: HarnessCommandLine::default(),
+        output_globs: Vec::new(),
+        workdir: fx.managed.clone(),
+        scratch_dir: fx.ws.join(".prometheon"),
+        log_file: fx.ws.join(".prometheon").join("node.log"),
+        inputs: BTreeMap::new(),
+        tool_access: None,
+    };
+    let (log_tx, _log_rx) = mpsc::channel(16);
+    let outcome = bridge
+        .execute(req, log_tx, CancellationToken::new())
+        .await?;
+    assert!(seen(&fx).is_empty(), "nothing may start on a held CLI");
+    assert_ne!(outcome.exit_code, 0);
+    assert!(
+        matches!(outcome.quota_status, QuotaStatus::Exhausted { .. }),
+        "{:?}",
+        outcome.quota_status
+    );
     Ok(())
 }

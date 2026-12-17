@@ -12,7 +12,9 @@ import type {
   HarnessId,
   HarnessOverview,
   InvocationPreview,
+  FallbackEntry,
   InvocationPreviewRequest,
+  ModelCatalogOverridesFile,
   PrepareCustomAgentResponse,
   ProjectId,
   RunHarnessCommandRequest,
@@ -54,6 +56,8 @@ import { PromptsSection } from './agentForm/PromptsSection';
 import { SkillsAndToolsSection } from './agentForm/SkillsAndToolsSection';
 import { OutputContractEditor } from './OutputContractEditor';
 import { LimitsSection } from './agentForm/LimitsSection';
+import { FallbackModelsPicker, LOCAL_MODEL_PREFIX } from './FallbackModelsPicker';
+import { findHold, limitReasonLabel, useLimitHolds } from './NodeFallbackBadge';
 
 export { AGENT_PROMPT_VARIABLES } from './agentForm/helpers';
 export type {
@@ -76,8 +80,7 @@ export function CustomAgentActionsProvider(props: { readonly value: CustomAgentA
   return <CustomAgentActionsContext.Provider value={props.value}>{props.children}</CustomAgentActionsContext.Provider>;
 }
 
-/** The model id prefix that points an agent at the user's local model server (`local/<id>`). */
-export const LOCAL_MODEL_PREFIX = 'local/';
+export { LOCAL_MODEL_PREFIX };
 
 /** The chat models the user's local model server listed, as the app shell last probed them. */
 const LocalChatModelsContext = createContext<readonly string[]>([]);
@@ -208,7 +211,8 @@ export interface AgentProfileFormProps extends CustomAgentActionsContextValue {
       ) => Promise<InvocationPreview>)
     | undefined;
   readonly configDocument?: AgentConfigFileDocument | null | undefined;
-  readonly availableFallbackModels?: readonly string[] | undefined;
+  /** The daemon's merged model catalog: the typed fallback picker proposes its models. */
+  readonly catalog?: ModelCatalogOverridesFile | null | undefined;
   readonly librarySkills?: readonly AgentNamedItem[] | undefined;
   readonly mcpServers?: readonly AgentNamedItem[] | undefined;
   readonly className?: string | undefined;
@@ -236,7 +240,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     onExecuteHarnessCommand,
     onPreviewHarnessInvocation,
     configDocument,
-    availableFallbackModels,
+    catalog,
     librarySkills = [],
     mcpServers = [],
     onLoadCustomCode,
@@ -283,8 +287,9 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
 
   // Rich editor UI state
   const [uploadingAvatar, setUploadingAvatar] = useState<boolean>(false);
-  const [isAddingFallback, setIsAddingFallback] = useState<boolean>(false);
-  const [customFallbackInput, setCustomFallbackInput] = useState<string>('');
+  const [fallbacks, setFallbacks] = useState<readonly FallbackEntry[]>(() => initialAgent?.ui_meta?.fallbacks ?? []);
+  const [heldTestNotice, setHeldTestNotice] = useState<string | null>(null);
+  const limitHolds = useLimitHolds();
   const [isPromptLabOpen, setIsPromptLabOpen] = useState<boolean>(false);
   const [isBuilderOpen, setIsBuilderOpen] = useState<boolean>(false);
   const [isConfigJsonOpen, setIsConfigJsonOpen] = useState<boolean>(false);
@@ -330,7 +335,8 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     setLocalModelHint(initialLocalModelHint(initialAgent));
     setLoopGuard(initialLoopGuard(initialAgent));
     setUploadingAvatar(false);
-    setIsAddingFallback(false);
+    setFallbacks(initialAgent?.ui_meta?.fallbacks ?? []);
+    setHeldTestNotice(null);
     setIsPromptLabOpen(false);
     setIsBuilderOpen(false);
     setIsConfigJsonOpen(false);
@@ -484,9 +490,13 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
       initialAgent?.ui_meta,
     );
     const hadLocalHint = initialLocalModelHint(initialAgent) !== '';
-    const withHint = payload.runtime.runtime_kind === 'custom_program' && (localModelHint !== '' || hadLocalHint)
-      ? { ...payload, runtime: { ...payload.runtime, model_hint: localModelHint !== '' ? localModelHint : null } }
+    const keepsFallbacks = fallbacks.length > 0 || (initialAgent?.ui_meta?.fallbacks ?? null) !== null;
+    const withFallbacks = keepsFallbacks && payload.ui_meta !== undefined && payload.ui_meta !== null
+      ? { ...payload, ui_meta: { ...payload.ui_meta, fallbacks: [...fallbacks] } }
       : payload;
+    const withHint = withFallbacks.runtime.runtime_kind === 'custom_program' && (localModelHint !== '' || hadLocalHint)
+      ? { ...withFallbacks, runtime: { ...withFallbacks.runtime, model_hint: localModelHint !== '' ? localModelHint : null } }
+      : withFallbacks;
     // A switched-off guard keeps its last valid threshold.
     const keptThreshold = repeatThreshold ?? initialAgent?.loop_guard?.repeat_threshold ?? DEFAULT_LOOP_GUARD_REPEAT_THRESHOLD;
     const maybePromise = onSubmit({ ...withHint, loop_guard: { enabled: loopGuard.enabled, repeat_threshold: keptThreshold } });
@@ -621,6 +631,16 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     }
   }
 
+  // Testing on a held CLI would only hit its limit again: warn instead of starting.
+  const heldProviderHold = activeProvider !== null ? findHold(limitHolds, activeProvider) : undefined;
+  const guardedOnTestAgent: ((agent: AgentProfile) => void) | undefined =
+    onTestAgent === undefined || heldProviderHold === undefined
+      ? onTestAgent
+      : (): void => {
+          const name = harnesses.find((h) => h.descriptor.harness_id === heldProviderHold.harness_id)?.descriptor.display_name ?? heldProviderHold.harness_id;
+          setHeldTestNotice(`${name} is on hold (${limitReasonLabel(heldProviderHold.why)}). The test was not started; try it when the CLI is back.`);
+        };
+
   return (
     <form
       noValidate
@@ -643,7 +663,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
           setIsPromptLabOpen={setIsPromptLabOpen}
           setIsBuilderOpen={setIsBuilderOpen}
           clearLocalErrors={clearLocalErrors}
-          onTestAgent={onTestAgent}
+          onTestAgent={guardedOnTestAgent}
           onOpenVersions={onOpenVersions}
           onOpenBuilder={onOpenBuilder}
           onCancel={onCancel}
@@ -654,10 +674,14 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
           {onOpenBuilder !== undefined ? (
             <Button type="button" variant="secondary" size="sm" disabled={submitting} testId="agent-editor-ask-builder-btn" onClick={onOpenBuilder}>Ask Builder</Button>
           ) : null}
-          {isEditing && onTestAgent !== undefined ? (
-            <Button type="button" variant="secondary" size="sm" disabled={submitting} testId="agent-editor-test-btn" onClick={(): void => { onTestAgent(initialAgent); }}>Test</Button>
+          {isEditing && guardedOnTestAgent !== undefined ? (
+            <Button type="button" variant="secondary" size="sm" disabled={submitting} testId="agent-editor-test-btn" onClick={(): void => { guardedOnTestAgent(initialAgent); }}>Test</Button>
           ) : null}
         </div>
+      ) : null}
+
+      {heldTestNotice !== null ? (
+        <p data-testid="agent-test-held-warning" role="status" className="text-xs text-status-warning">{heldTestNotice}</p>
       ) : null}
 
       {unmatchedServerErrors.length > 0 ? (
@@ -752,10 +776,20 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
           providerError={providerError}
           modelError={modelError}
           effortError={effortError}
-          availableFallbackModels={availableFallbackModels}
           configDocument={configDocument}
-          isAddingFallback={isAddingFallback}
-          customFallbackInput={customFallbackInput}
+          fallbackSlot={
+            <FallbackModelsPicker
+              harnesses={harnesses}
+              catalog={catalog}
+              primary={activeProvider !== null ? { harnessId: activeProvider, model: effectiveModel.trim() } : null}
+              needs={{ shell: values.tools.shell, mcp: mcpServers.some((m) => values.tools.library_item_ids.includes(m.id)) }}
+              value={fallbacks}
+              whenJudging={values.fallbackWhenJudging}
+              disabled={submitting}
+              onChange={setFallbacks}
+              onWhenJudgingChange={(next): void => { setValues((prev) => ({ ...prev, fallbackWhenJudging: next })); }}
+            />
+          }
           isCommandPreviewOpen={isCommandPreviewOpen}
           isConfigJsonOpen={isConfigJsonOpen}
           commandPreviewState={commandPreviewState}
@@ -765,8 +799,6 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
           harnessCommandOutput={harnessCommandOutput}
           harnessCommandError={harnessCommandError}
           setValues={setValues}
-          setIsAddingFallback={setIsAddingFallback}
-          setCustomFallbackInput={setCustomFallbackInput}
           setIsCommandPreviewOpen={setIsCommandPreviewOpen}
           setIsConfigJsonOpen={setIsConfigJsonOpen}
           setCommandPreviewState={setCommandPreviewState}

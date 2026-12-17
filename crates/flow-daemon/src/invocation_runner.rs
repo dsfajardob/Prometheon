@@ -21,8 +21,11 @@ use std::{
 
 use flow_contracts::catalog::LoginProbeStatus;
 use flow_contracts::{
-    harness::AdapterErrorClass as Class, projects_agents::SubmitOutputPayload, session_runtime::*,
-    traits::ToolAccess, *,
+    harness::{AdapterErrorClass as Class, HarnessDetection, LoginState},
+    projects_agents::SubmitOutputPayload,
+    session_runtime::*,
+    traits::ToolAccess,
+    *,
 };
 use flow_engine::{
     fallback::{
@@ -45,7 +48,8 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    AgentToolService, ToolContext, WorkspaceStore,
+    AgentToolService, HarnessDetectionCache, ToolContext, WorkspaceStore,
+    limit_holds::{LimitHoldScheduler, Resume},
     output_probe::{OutputProbeAdapter, OutputProbeRequest},
     settings::settings_file_path,
     trial_runs::classify_file,
@@ -83,6 +87,11 @@ pub struct InvocationRunner {
     pub helper: PathBuf,
     /// The app's data folder, read for the stall thresholds; `None` uses the defaults.
     pub data_dir: Option<PathBuf>,
+    /// Records limit hits and lets held work wait for its CLI; `None`: held work fails at once.
+    pub holds: Option<LimitHoldScheduler>,
+    /// The daemon's detected CLIs: a fallback that is not installed or is signed out is never
+    /// chosen. `None`: every registered harness counts as installed, its sign-in unknown.
+    pub detection: Option<HarnessDetectionCache>,
 }
 
 type Failure = (Class, String);
@@ -101,6 +110,8 @@ struct Trace {
     records: Vec<OutputValidationRecord>,
     /// Why the guard stopped this attempt.
     stuck: Option<StuckDetails>,
+    /// When the last attempt's CLI said its quota comes back, if it said.
+    reset_at: Option<i64>,
 }
 
 /// What the guard makes of one stream event.
@@ -360,7 +371,8 @@ impl InvocationRunner {
     pub async fn run(&self, store: &WorkspaceStore, req: InvocationRequest) -> InvocationResult {
         let mut req = req;
         let events: &dyn EventStore = store.db().event_store().as_ref();
-        let (started_at, clock) = (now_utc_ms(), Instant::now());
+        let (started_at, mut clock) = (now_utc_ms(), Instant::now());
+        let mut tried_at = started_at;
         let started = node_state(events, &req, NodeRunStatus::Running, None).await;
         let contract = output_contract(&req.plan);
         let (mut trace, mut output) = (Trace::default(), None);
@@ -376,6 +388,7 @@ impl InvocationRunner {
         loop {
             if execution.is_ok() {
                 let (c, out) = (contract.as_ref(), &mut output);
+                tried_at = now_utc_ms();
                 execution = self.attempts(store, &req, c, &mut trace, out, clock).await;
             }
             let Err((class, _)) = &execution else { break };
@@ -385,11 +398,53 @@ impl InvocationRunner {
                 moves.patch = cut_back(store, &req.plan).await.or(moves.patch.take());
                 retry_with_hint(&mut req.plan.invocation, trace.stuck.as_ref());
             } else {
+                let (cut_on, agent) =
+                    (req.plan.agent_snapshot.provider.clone(), &req.plan.agent_id);
+                let why = limit_why_for(class).filter(|_| req.publish_node_events);
+                if let (Some(holds), Some(why), false) = (&self.holds, why, moves.starting) {
+                    let reset = trace.reset_at.take();
+                    holds
+                        .record_hit(store, agent, &cut_on, why, tried_at, reset)
+                        .await;
+                }
+                if let (None, Some(cache)) = (&moves.detected, &self.detection) {
+                    moves.detected = Some(cache.get().await);
+                }
                 let next = self.next_target(&req, &mut moves, class);
-                if next.is_some() || stuck {
+                if next.is_none() && stuck {
                     moves.patch = cut_back(store, &req.plan).await.or(moves.patch.take());
                 }
-                let Some((to, entry)) = next else { break };
+                let Some((to, entry)) = next else {
+                    let work = why.is_some() && req.plan.kind == InvocationKind::Work;
+                    let Some(holds) = self.holds.as_ref().filter(|_| work) else {
+                        break;
+                    };
+                    let (id, waited) = (&req.plan.invocation_id, Instant::now());
+                    let resume = holds.wait(store, id, agent, &cut_on, &req.cancel).await;
+                    match resume {
+                        None => {
+                            let msg = "Cancelled while waiting for its CLI.".to_owned();
+                            execution = Err((Class::Cancelled, msg));
+                            break;
+                        }
+                        Some(Resume::Primary) => {}
+                        Some(Resume::Switch(entry)) => {
+                            moves.reason = Some(class);
+                            moves.count = moves.count.saturating_add(1);
+                            trace.session_id = None;
+                            self.switch_to(&mut req.plan, entry);
+                        }
+                    }
+                    clock += waited.elapsed();
+                    moves.patch = cut_back(store, &req.plan).await.or(moves.patch.take());
+                    (execution, output) = (Ok(()), None);
+                    trace.records.clear();
+                    continue;
+                };
+                if let (Some(holds), Some(_)) = (&self.holds, why) {
+                    holds.note_moved(&cut_on, &req.plan.agent_id);
+                }
+                moves.patch = cut_back(store, &req.plan).await.or(moves.patch.take());
                 (moves.reason, moves.current) = (Some(class), to);
                 moves.count = moves.count.saturating_add(1);
                 self.switch_to(&mut req.plan, entry);
@@ -500,10 +555,22 @@ impl InvocationRunner {
         Ok(())
     }
 
-    /// What the fallback rules know about one harness. Detection is not cached here, so a
-    /// registered harness counts as installed and its sign-in as unknown.
-    fn facts(&self, id: &HarnessId, held: &[(HarnessId, LimitWhy)]) -> FallbackHarnessFacts {
+    /// What the fallback rules know about one harness. Without `detected`, a registered harness
+    /// counts as installed and its sign-in as unknown.
+    fn facts(
+        &self,
+        id: &HarnessId,
+        held: &[(HarnessId, LimitWhy)],
+        detected: Option<&[HarnessDetection]>,
+    ) -> FallbackHarnessFacts {
         let backend = self.harnesses.get(id);
+        let found = detected.map(|all| all.iter().find(|d| &d.harness_id == id));
+        let login = match found.flatten().map(|d| d.login) {
+            Some(LoginState::SignedIn) => LoginProbeStatus::LoggedIn,
+            Some(LoginState::SignedOut) => LoginProbeStatus::LoggedOut,
+            Some(LoginState::Unknown) | None => LoginProbeStatus::Unknown,
+        };
+        let installed = found.is_none_or(|d| d.is_some_and(|d| d.installed));
         FallbackHarnessFacts {
             harness_id: id.clone(),
             capabilities: (backend.as_ref())
@@ -512,8 +579,8 @@ impl InvocationRunner {
             models: (self.harnesses.descriptor(id))
                 .map(|d| d.models)
                 .unwrap_or_default(),
-            installed: backend.is_some(),
-            login: LoginProbeStatus::Unknown,
+            installed: installed && backend.is_some(),
+            login,
             held: held.iter().find(|(h, _)| h == id).map(|(_, why)| *why),
         }
     }
@@ -553,7 +620,10 @@ impl InvocationRunner {
         }
         let ids =
             std::iter::once(&moves.meant.harness_id).chain(fallbacks.iter().map(|e| &e.harness_id));
-        let facts: Vec<_> = ids.map(|id| self.facts(id, &moves.held)).collect();
+        let detected = moves.detected.as_deref();
+        let facts: Vec<_> = ids
+            .map(|id| self.facts(id, &moves.held, detected))
+            .collect();
         let ctx = FallbackContext {
             primary_harness: &moves.meant.harness_id,
             fallbacks,
@@ -731,6 +801,13 @@ impl InvocationRunner {
         };
         let submitted = ticket.and_then(|ticket| self.tools.revoke(&ticket));
         *trace = consumer.await.unwrap_or_default();
+        trace.reset_at = match &executed {
+            Ok(HarnessOutcome {
+                quota_status: QuotaStatus::Exhausted { reset_unix_ms, .. },
+                ..
+            }) => reset_unix_ms.and_then(|r| i64::try_from(r).ok()),
+            Ok(_) | Err(_) => None,
+        };
         if timed_out {
             let msg = format!("Ran past its {}s time budget.", budgets.timeout_secs);
             Err((Class::Timeout, msg))
@@ -836,6 +913,8 @@ struct Moves {
     count: usize,
     reason: Option<Class>,
     patch: Option<String>,
+    /// The daemon's detected CLIs, read once when a move is first weighed.
+    detected: Option<Vec<HarnessDetection>>,
 }
 
 impl Moves {
@@ -869,6 +948,7 @@ impl Moves {
             count: 0,
             reason: None,
             patch: None,
+            detected: None,
         }
     }
 

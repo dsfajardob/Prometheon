@@ -71,6 +71,10 @@ export type {
   CustomAgentActionsContextValue,
 } from './AgentProfileForm';
 export { CustomAgentPanel } from './CustomAgentPanel';
+export { FallbackModelsPicker, proposeFallbackCandidates, MAX_FALLBACKS } from './FallbackModelsPicker';
+export type { FallbackCandidate, FallbackModelsPickerProps, FallbackNeeds, FallbackTier } from './FallbackModelsPicker';
+export { LimitHoldsProvider, NodeFallbackBadge, describeNodeFallback, findHold, limitReasonLabel, useLimitHolds } from './NodeFallbackBadge';
+export type { NodeFallbackState } from './NodeFallbackBadge';
 export type { CustomAgentPanelProps } from './CustomAgentPanel';
 export { TestAgentDialog } from './agentForm/TestAgentDialog';
 export type { TestAgentDialogProps, TestAgentWorkspaceOption } from './agentForm/TestAgentDialog';

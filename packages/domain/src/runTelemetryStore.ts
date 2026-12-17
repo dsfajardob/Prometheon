@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import type { StoreApi, UseBoundStore } from 'zustand';
 import type {
   BreakReason,
+  LimitHoldSummary,
   LogLineEntry,
   NodeId,
   NodeRuntimeState,
@@ -53,6 +54,9 @@ export interface RunTelemetryStoreState {
   readonly applyRunEvent: (event: RunEvent, seq?: number) => void;
   readonly hydrateRunDetails: (details: RunDetailsResponse) => void;
   readonly reset: () => void;
+  /** CLIs held on a limit, as `GET /api/limits` last answered. Not cleared by `reset`: holds outlive runs. */
+  readonly limitHolds: readonly LimitHoldSummary[];
+  readonly setLimitHolds: (holds: readonly LimitHoldSummary[]) => void;
 }
 
 const ZERO_TOKENS: TokenUsage = {
@@ -364,6 +368,11 @@ export const useRunTelemetryStore: UseBoundStore<
   StoreApi<RunTelemetryStoreState>
 > = create<RunTelemetryStoreState>((set) => ({
   ...createInitialData(),
+  limitHolds: [],
+
+  setLimitHolds(holds: readonly LimitHoldSummary[]): void {
+    set({ limitHolds: holds });
+  },
 
   beginRun(runId: RunId): void {
     set({

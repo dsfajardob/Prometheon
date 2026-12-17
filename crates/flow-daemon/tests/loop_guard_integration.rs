@@ -251,6 +251,8 @@ async fn run(steps: &[Step], judge: bool) -> TestResult<(Fx, InvocationResult)> 
         },
         helper: PathBuf::from("/nonexistent/prometheon-tool"),
         data_dir: Some(data),
+        holds: None,
+        detection: None,
     };
     let agent: AgentConfigFile = serde_json::from_value(json!({
         "schema_version": 1, "agent_id": "agt_test", "name": "Test", "role": "Tester",

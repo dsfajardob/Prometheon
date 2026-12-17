@@ -12,9 +12,11 @@ use std::{
 };
 
 use flow_contracts::{
-    AgentRuntimeConfig, AgentUiMetadata, EffortId, FieldValidationError, FlowConfigFile, FlowGraph,
-    HarnessDefinitionFile, HarnessRegistry, NodeKind,
+    AgentRuntimeConfig, AgentUiMetadata, EffortId, FallbackEntry, FieldValidationError,
+    FlowConfigFile, FlowGraph, HarnessDefinitionFile, HarnessRegistry, NodeKind,
+    catalog::LoginProbeStatus,
 };
+use flow_engine::fallback::{FallbackHarnessFacts, FallbackNeeds, validate_fallback_entries};
 use flow_harnesses::DefaultHarnessRegistry;
 use serde::de::DeserializeOwned;
 use tokio::io::AsyncWriteExt;
@@ -766,6 +768,91 @@ pub fn agent_cli_id_errors(
     errors
 }
 
+fn under(prefix: &str, rest: &str) -> String {
+    if prefix.is_empty() {
+        rest.to_owned()
+    } else {
+        format!("{prefix}.{rest}")
+    }
+}
+
+/// Refuses a typed fallback's flag-like or whitespace model or effort id (D-058), naming the
+/// field under `prefix` (`ui_meta.fallbacks[0].model`).
+#[must_use]
+pub fn typed_fallback_id_errors(
+    prefix: &str,
+    entries: &[FallbackEntry],
+) -> Vec<FieldValidationError> {
+    let mut errors = Vec::new();
+    for (idx, entry) in entries.iter().enumerate() {
+        let effort = entry.effort.as_ref().map(EffortId::as_str);
+        for (name, raw) in [("model", Some(entry.model.as_str())), ("effort", effort)] {
+            let field = under(prefix, &format!("fallbacks[{idx}].{name}"));
+            if let Some(Err(message)) = raw.map(|raw| validate_cli_flag_safe_id(&field, raw)) {
+                let code = "invalid_cli_id".to_owned();
+                errors.push(FieldValidationError {
+                    field,
+                    code,
+                    message,
+                });
+            }
+        }
+    }
+    errors
+}
+
+/// Refuses a typed fallback on an unknown harness, or on one that cannot give the agent the
+/// shell it runs, naming the field under `prefix` (`ui_meta.fallbacks[0]`).
+#[must_use]
+pub fn typed_fallback_harness_errors(
+    prefix: &str,
+    entries: &[FallbackEntry],
+    shell: bool,
+    registry: &dyn HarnessRegistry,
+) -> Vec<FieldValidationError> {
+    let facts: Vec<_> = (entries.iter())
+        .filter_map(|e| {
+            let backend = registry.get(&e.harness_id)?;
+            Some(FallbackHarnessFacts {
+                harness_id: e.harness_id.clone(),
+                capabilities: backend.harness_capabilities(),
+                models: (registry.descriptor(&e.harness_id))
+                    .map(|d| d.models)
+                    .unwrap_or_default(),
+                installed: true,
+                login: LoginProbeStatus::Unknown,
+                held: None,
+            })
+        })
+        .collect();
+    let needs = FallbackNeeds {
+        shell,
+        ..FallbackNeeds::default()
+    };
+    let refused = validate_fallback_entries(entries, needs, &facts).err();
+    let refused = refused.into_iter().flatten().map(|mut e| {
+        e.field = under(prefix, &e.field);
+        e
+    });
+    refused.collect()
+}
+
+/// [`typed_fallback_harness_errors`] for an agent profile's `ui_meta.fallbacks`.
+#[must_use]
+pub fn profile_fallback_harness_errors(
+    runtime: &AgentRuntimeConfig,
+    ui_meta: Option<&AgentUiMetadata>,
+    registry: &dyn HarnessRegistry,
+) -> Vec<FieldValidationError> {
+    let shell = match runtime {
+        AgentRuntimeConfig::CliHarness { tools, .. } => tools.shell,
+        AgentRuntimeConfig::CustomProgram { .. } => false,
+    };
+    let typed = ui_meta.and_then(|m| m.fallbacks.as_ref());
+    let typed = typed.map_or(&[][..], |f| f.entries());
+    typed_fallback_harness_errors("ui_meta", typed, shell, registry)
+}
+
 /// Validates CLI IDs on an [`AgentRuntimeConfig`] + optional [`AgentUiMetadata`] (D-058).
 #[must_use]
 pub fn agent_runtime_cli_id_errors(
@@ -780,7 +867,11 @@ pub fn agent_runtime_cli_id_errors(
         AgentRuntimeConfig::CustomProgram { .. } => (None, None),
     };
     let fallbacks = ui_meta.map_or(&[][..], |m| m.fallback_models.as_slice());
-    agent_cli_id_errors("runtime", "ui_meta", model, effort, fallbacks)
+    let mut errors = agent_cli_id_errors("runtime", "ui_meta", model, effort, fallbacks);
+    let typed = ui_meta.and_then(|m| m.fallbacks.as_ref());
+    let typed = typed.map_or(&[][..], |f| f.entries());
+    errors.extend(typed_fallback_id_errors("ui_meta", typed));
+    errors
 }
 
 /// Validates every agent node override's model/effort/fallback IDs in a [`FlowConfigFile`] (D-058).

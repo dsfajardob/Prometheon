@@ -1,0 +1,514 @@
+#![forbid(unsafe_code)]
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::wildcard_enum_match_arm
+)]
+
+//! CLI limit holds, kept as `limit_events` rows in the workspace stores (HC8) and rebuilt at
+//! start. One probe per held CLI at its next try; a pass clears the hold and wakes its waiters.
+
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::Duration,
+};
+
+use async_trait::async_trait;
+use flow_contracts::{
+    session_runtime::{LimitHoldReason, LimitHoldSummary, LimitWaitingInvocation},
+    traits::{HarnessOutcome, HarnessRequest},
+    *,
+};
+use flow_engine::fallback::{LimitHit, LimitHold, LimitWhy, merge_concurrent_limit_hit};
+use sqlx::SqlitePool;
+use tokio::{
+    sync::{mpsc, oneshot},
+    task::AbortHandle,
+};
+use tokio_util::sync::CancellationToken;
+
+use crate::{DaemonDb, WorkspaceLookup, WorkspaceStore, WorkspaceStores};
+
+/// How long one probe may run.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(120);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProbeResult {
+    Clear,
+    Held { reset_at_utc_ms: Option<i64> },
+}
+
+/// Tries a held CLI once. Swappable, so tests probe scripted fakes and never a real CLI.
+#[async_trait]
+pub trait LimitProbe: Send + Sync {
+    async fn probe(&self, harness_id: &HarnessId, paths: &WorkspacePaths) -> ProbeResult;
+}
+
+/// The daemon's probe: one tiny run of the CLI through the adapter, in a throwaway run folder.
+pub struct AdapterProbe {
+    pub harnesses: Arc<dyn HarnessRegistry>,
+    pub adapter: Arc<dyn HarnessAdapter>,
+}
+
+#[async_trait]
+impl LimitProbe for AdapterProbe {
+    async fn probe(&self, harness_id: &HarnessId, paths: &WorkspacePaths) -> ProbeResult {
+        let reset_at_utc_ms = None;
+        let held = ProbeResult::Held { reset_at_utc_ms };
+        let run_id = RunId::new(format!("limit_probe_{}", uuid::Uuid::new_v4().simple()));
+        let (Some(backend), Some(dir)) = (self.harnesses.get(harness_id), paths.run_dir(&run_id))
+        else {
+            return held;
+        };
+        if tokio::fs::create_dir_all(&dir).await.is_err() {
+            return held;
+        }
+        let invocation = AgentInvocation {
+            model: None,
+            effort: None,
+            system_prompt: String::new(),
+            prompt: "Reply with OK.".to_owned(),
+            conversation: ConversationMode::Fresh,
+            // Read-only, so every CLI gets its read-only or sandbox flag.
+            permissions: ToolPermissions {
+                read: true,
+                edit: false,
+                shell: false,
+                web: false,
+                library_item_ids: Vec::new(),
+            },
+            working_dir: dir.clone(),
+            extra_dirs: Vec::new(),
+            mcp_servers: Vec::new(),
+            scratch_dir: dir.clone(),
+            resume_session_id: None,
+            fork_session: None,
+            stdin_prompt: None,
+            workspace_root: Some(paths.workspace_root.clone()),
+        };
+        let req = HarnessRequest {
+            run_id,
+            node_id: NodeId::new(harness_id.as_str()),
+            iteration: 1,
+            harness_id: Some(harness_id.clone()),
+            command_line: backend.build_invocation(&invocation),
+            output_globs: Vec::new(),
+            workdir: dir.clone(),
+            scratch_dir: dir.clone(),
+            log_file: dir.join("probe.log"),
+            inputs: BTreeMap::new(),
+            tool_access: None,
+        };
+        // The log is not read: the adapter writes it to the run folder and ignores a closed channel.
+        let (log_tx, _) = mpsc::channel(1);
+        let cancel = CancellationToken::new();
+        let exec = self.adapter.execute(req, log_tx, cancel.clone());
+        let outcome = tokio::time::timeout(PROBE_TIMEOUT, exec).await;
+        cancel.cancel();
+        if let Err(err) = tokio::fs::remove_dir_all(&dir).await {
+            tracing::debug!(error = %err, "probe folder not removed");
+        }
+        match outcome {
+            Ok(Ok(HarnessOutcome { exit_code: 0, .. })) => ProbeResult::Clear,
+            Ok(Ok(HarnessOutcome {
+                quota_status: QuotaStatus::Exhausted { reset_unix_ms, .. },
+                ..
+            })) => ProbeResult::Held {
+                reset_at_utc_ms: reset_unix_ms.and_then(|r| i64::try_from(r).ok()),
+            },
+            Ok(Ok(_) | Err(_)) | Err(_) => held,
+        }
+    }
+}
+
+/// What a waiting invocation does next: go on where it is (its CLI is clear), or move to the
+/// model the user picked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Resume {
+    Primary,
+    Switch(FallbackEntry),
+}
+
+struct Waiter {
+    harness_id: HarnessId,
+    agent_id: AgentId,
+    tx: oneshot::Sender<Resume>,
+}
+
+#[derive(Default)]
+struct State {
+    timers: HashMap<HarnessId, (i64, AbortHandle)>,
+    probing: HashSet<HarnessId>,
+    waiters: HashMap<String, Waiter>,
+    affected: Agents,
+    moved: Agents,
+}
+
+type Agents = HashMap<HarnessId, Vec<AgentId>>;
+
+struct HoldRow {
+    id: String,
+    root: PathBuf,
+    hold: LimitHold,
+}
+
+const WHYS: [(LimitWhy, &str, LimitHoldReason); 3] = [
+    (LimitWhy::Quota, "quota", LimitHoldReason::Quota),
+    (LimitWhy::Outage, "outage", LimitHoldReason::Outage),
+    (
+        LimitWhy::LoginGone,
+        "login_gone",
+        LimitHoldReason::LoginGone,
+    ),
+];
+
+fn why_row(why: LimitWhy) -> (LimitWhy, &'static str, LimitHoldReason) {
+    WHYS.into_iter().find(|w| w.0 == why).unwrap_or(WHYS[0])
+}
+
+type RawRow = (String, String, String, Option<i64>, i64, i64, i64);
+
+async fn read_rows(
+    pool: &SqlitePool,
+    root: &Path,
+    harness: Option<&HarnessId>,
+) -> Result<Vec<HoldRow>, sqlx::Error> {
+    let rows: Vec<RawRow> = sqlx::query_as(
+        "SELECT id, harness_id, why, reset_at_utc_ms, next_try_at_utc_ms, tries,
+            updated_at_utc_ms FROM limit_events
+         WHERE active = 1 AND (?1 IS NULL OR harness_id = ?1) ORDER BY next_try_at_utc_ms",
+    )
+    .bind(harness.map(HarnessId::as_str))
+    .fetch_all(pool)
+    .await?;
+    let rows = rows
+        .into_iter()
+        .map(|(id, h, why, reset, next, tries, at)| {
+            let hold = LimitHold {
+                harness_id: HarnessId::new(h),
+                why: WHYS.into_iter().find(|w| w.1 == why).unwrap_or(WHYS[0]).0,
+                reset_at_utc_ms: reset,
+                next_try_at_utc_ms: next,
+                tries: u32::try_from(tries).unwrap_or(0),
+                updated_at_utc_ms: at,
+            };
+            HoldRow {
+                id,
+                root: root.to_path_buf(),
+                hold,
+            }
+        });
+    Ok(rows.collect())
+}
+
+/// Writes `hold` over the row `id`, or as a new active row.
+async fn save(pool: &SqlitePool, id: Option<&str>, hold: &LimitHold) -> Result<(), sqlx::Error> {
+    let new_id = || format!("lim_{}", uuid::Uuid::new_v4().simple());
+    sqlx::query(
+        "INSERT INTO limit_events (id, harness_id, why, reset_at_utc_ms, next_try_at_utc_ms,
+            tries, active, created_at_utc_ms, updated_at_utc_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?7)
+         ON CONFLICT(id) DO UPDATE SET why = excluded.why,
+            reset_at_utc_ms = excluded.reset_at_utc_ms,
+            next_try_at_utc_ms = excluded.next_try_at_utc_ms, tries = excluded.tries,
+            updated_at_utc_ms = excluded.updated_at_utc_ms",
+    )
+    .bind(id.map_or_else(new_id, str::to_owned))
+    .bind(hold.harness_id.as_str())
+    .bind(why_row(hold.why).1)
+    .bind(hold.reset_at_utc_ms)
+    .bind(hold.next_try_at_utc_ms)
+    .bind(i64::from(hold.tries))
+    .bind(hold.updated_at_utc_ms)
+    .execute(pool)
+    .await
+    .map(drop)
+}
+
+/// Keeps the CLI holds, one pending probe per held CLI, and the invocations waiting for them.
+#[derive(Clone)]
+pub struct LimitHoldScheduler {
+    db: DaemonDb,
+    workspaces: Arc<WorkspaceStores>,
+    probe: Arc<dyn LimitProbe>,
+    state: Arc<Mutex<State>>,
+    write_gate: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl LimitHoldScheduler {
+    pub fn new(db: DaemonDb, workspaces: Arc<WorkspaceStores>, probe: Arc<dyn LimitProbe>) -> Self {
+        let (state, write_gate) = (Arc::default(), Arc::default());
+        Self {
+            db,
+            workspaces,
+            probe,
+            state,
+            write_gate,
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The active holds of every known workspace, read-only, optionally of one CLI.
+    async fn rows(&self, harness: Option<&HarnessId>) -> Vec<HoldRow> {
+        let entries = self.db.list_workspaces().await.unwrap_or_default();
+        let mut out = Vec::new();
+        for entry in entries {
+            let lookup = self.workspaces.lookup(&entry.root_path).await;
+            let Ok(WorkspaceLookup::Open(store)) = lookup else {
+                continue;
+            };
+            let root = &store.paths().workspace_root;
+            out.extend(
+                read_rows(store.db().pool(), root, harness)
+                    .await
+                    .unwrap_or_default(),
+            );
+        }
+        out
+    }
+
+    /// Rebuilds the probe timers from the holds kept in the workspace stores (daemon start).
+    pub async fn reload(&self) {
+        for row in self.rows(None).await {
+            self.schedule(&row.hold.harness_id, row.hold.next_try_at_utc_ms);
+        }
+        // Reading cached the stores read-only: a daemon that just started keeps none open.
+        for entry in self.db.list_workspaces().await.unwrap_or_default() {
+            self.workspaces.evict(&entry.root_path).await;
+        }
+    }
+
+    /// Stops every pending probe (daemon shutdown).
+    pub fn shutdown(&self) {
+        self.lock()
+            .timers
+            .drain()
+            .for_each(|(_, (_, timer))| timer.abort());
+    }
+
+    /// Keeps one probe of `harness` pending, at `at` unless an earlier one is already set.
+    fn schedule(&self, harness: &HarnessId, at: i64) {
+        let mut state = self.lock();
+        let pending = state.timers.get(harness);
+        if pending.is_some_and(|(t, timer)| *t <= at && !timer.is_finished()) {
+            return;
+        }
+        let (me, id) = (self.clone(), harness.clone());
+        let delay = u64::try_from(at.saturating_sub(now_utc_ms())).unwrap_or(0);
+        let task = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+            me.lock().timers.remove(&id);
+            drop(me.spawn_probe(&id));
+        });
+        let handle = (at, task.abort_handle());
+        if let Some((_, old)) = state.timers.insert(harness.clone(), handle) {
+            old.abort();
+        }
+    }
+
+    /// Records a limit hit now by an attempt started then (concurrent hits count once). The hold
+    /// is tried again a minute after `reset_at_utc_ms` when the CLI said it, else on backoff.
+    pub async fn record_hit(
+        &self,
+        store: &WorkspaceStore,
+        agent_id: &AgentId,
+        harness: &HarnessId,
+        why: LimitWhy,
+        started_at_utc_ms: i64,
+        reset_at_utc_ms: Option<i64>,
+    ) {
+        let (harness_id, at_utc_ms) = (harness.clone(), now_utc_ms());
+        let hit = LimitHit {
+            harness_id,
+            why,
+            reset_at_utc_ms,
+            started_at_utc_ms,
+            at_utc_ms,
+        };
+        self.note(|s| &mut s.affected, &hit.harness_id, agent_id);
+        let gate = self.write_gate.lock().await;
+        let (pool, root) = (store.db().pool(), &store.paths().workspace_root);
+        let existing = read_rows(pool, root, Some(&hit.harness_id)).await;
+        let existing = existing.unwrap_or_default().into_iter().next();
+        let merged = merge_concurrent_limit_hit(existing.as_ref().map(|r| &r.hold), &hit);
+        let id = existing.as_ref().map(|r| r.id.as_str());
+        let saved = save(pool, id, &merged)
+            .await
+            .map(|()| merged.next_try_at_utc_ms);
+        drop(gate);
+        match saved {
+            Ok(at) => self.schedule(&hit.harness_id, at),
+            Err(err) => tracing::warn!(error = %err, "limit hold not recorded"),
+        }
+    }
+
+    pub fn note_moved(&self, harness: &HarnessId, agent_id: &AgentId) {
+        self.note(|s| &mut s.moved, harness, agent_id);
+    }
+
+    fn note(&self, set: fn(&mut State) -> &mut Agents, harness: &HarnessId, agent_id: &AgentId) {
+        let mut state = self.lock();
+        let agents = set(&mut state).entry(harness.clone()).or_default();
+        if !agents.contains(agent_id) {
+            agents.push(agent_id.clone());
+        }
+    }
+
+    /// Probes `harness` now, unless a probe of it is already running.
+    pub async fn try_now(&self, harness: &HarnessId) {
+        if let Some((_, timer)) = self.lock().timers.remove(harness) {
+            timer.abort();
+        }
+        if let Err(err) = self.spawn_probe(harness).await {
+            tracing::warn!(error = %err, "limit probe did not finish");
+        }
+    }
+
+    /// Runs the probe in its own task, so a dropped request or an aborted timer cannot cut it
+    /// halfway and leave its CLI marked as probing.
+    fn spawn_probe(&self, harness: &HarnessId) -> tokio::task::JoinHandle<()> {
+        let (me, id) = (self.clone(), harness.clone());
+        tokio::spawn(async move { me.probe_now(&id).await })
+    }
+
+    /// The one probe of a held CLI: clears its holds and wakes its waiters, or backs them off.
+    async fn probe_now(&self, harness: &HarnessId) {
+        if !self.lock().probing.insert(harness.clone()) {
+            return;
+        }
+        let rows = self.rows(Some(harness)).await;
+        let result = match rows.first() {
+            Some(row) => {
+                let paths = WorkspacePaths::of(&row.root);
+                self.probe.probe(harness, &paths).await
+            }
+            None => ProbeResult::Clear,
+        };
+        let now = now_utc_ms();
+        let mut next: Option<i64> = None;
+        let gate = self.write_gate.lock().await;
+        for row in &rows {
+            let Ok(store) = self.workspaces.open(&row.root).await else {
+                continue;
+            };
+            let pool = store.db().pool();
+            let written = match result {
+                ProbeResult::Clear => sqlx::query(
+                    "UPDATE limit_events SET active = 0, updated_at_utc_ms = ?2 WHERE id = ?1",
+                )
+                .bind(&row.id)
+                .bind(now)
+                .execute(pool)
+                .await
+                .map(drop),
+                ProbeResult::Held { reset_at_utc_ms } => {
+                    let hit = LimitHit {
+                        harness_id: harness.clone(),
+                        why: row.hold.why,
+                        reset_at_utc_ms,
+                        started_at_utc_ms: now,
+                        at_utc_ms: now,
+                    };
+                    let merged = merge_concurrent_limit_hit(Some(&row.hold), &hit);
+                    let at = merged.next_try_at_utc_ms;
+                    next = Some(next.map_or(at, |n| n.min(at)));
+                    save(pool, Some(&row.id), &merged).await
+                }
+            };
+            if let Err(err) = written {
+                tracing::warn!(error = %err, "limit hold not updated");
+            }
+        }
+        drop(gate);
+        self.lock().probing.remove(harness);
+        match (result, next) {
+            (ProbeResult::Clear, _) => self.clear(harness),
+            (ProbeResult::Held { .. }, Some(at)) => self.schedule(harness, at),
+            (ProbeResult::Held { .. }, None) => {}
+        }
+    }
+
+    fn clear(&self, harness: &HarnessId) {
+        let mut state = self.lock();
+        state.affected.remove(harness);
+        state.moved.remove(harness);
+        for (_, waiter) in state.waiters.extract_if(|_, w| &w.harness_id == harness) {
+            drop(waiter.tx.send(Resume::Primary));
+        }
+    }
+
+    /// Waits until `harness` is clear or the user moves the invocation; `None` once cancelled.
+    pub async fn wait(
+        &self,
+        store: &WorkspaceStore,
+        invocation_id: &str,
+        agent_id: &AgentId,
+        harness: &HarnessId,
+        cancel: &CancellationToken,
+    ) -> Option<Resume> {
+        let (tx, rx) = oneshot::channel();
+        let (harness_id, agent_id) = (harness.clone(), agent_id.clone());
+        let waiter = Waiter {
+            harness_id,
+            agent_id,
+            tx,
+        };
+        self.lock().waiters.insert(invocation_id.to_owned(), waiter);
+        let (pool, root) = (store.db().pool(), &store.paths().workspace_root);
+        let held = read_rows(pool, root, Some(harness)).await;
+        if held.is_ok_and(|rows| rows.is_empty()) {
+            self.lock().waiters.remove(invocation_id);
+            return Some(Resume::Primary);
+        }
+        tokio::select! {
+            resume = rx => resume.ok(),
+            () = cancel.cancelled() => {
+                self.lock().waiters.remove(invocation_id);
+                None
+            }
+        }
+    }
+
+    /// Moves a waiting invocation to `entry`; `false` when it is not waiting.
+    pub fn switch_model(&self, invocation_id: &str, entry: FallbackEntry) -> bool {
+        let Some(w) = self.lock().waiters.remove(invocation_id) else {
+            return false;
+        };
+        self.note_moved(&w.harness_id, &w.agent_id);
+        w.tx.send(Resume::Switch(entry)).is_ok()
+    }
+
+    /// Every active hold of every known workspace with what it stopped, read-only.
+    pub async fn list(&self) -> Vec<LimitHoldSummary> {
+        let rows = self.rows(None).await;
+        let (state, now) = (self.lock(), now_utc_ms());
+        let summary = |row: HoldRow| {
+            let (h, hold) = (&row.hold.harness_id, &row.hold);
+            let waiting = (state.waiters.iter())
+                .filter(|(_, w)| &w.harness_id == h)
+                .map(|(id, w)| LimitWaitingInvocation {
+                    invocation_id: id.clone(),
+                    agent_id: w.agent_id.clone(),
+                })
+                .collect();
+            LimitHoldSummary {
+                harness_id: h.clone(),
+                workspace_root: row.root.to_string_lossy().into_owned(),
+                why: why_row(hold.why).2,
+                reset_at_utc_ms: hold.reset_at_utc_ms,
+                next_try_at_utc_ms: hold.next_try_at_utc_ms,
+                retry_in_ms: hold.next_try_at_utc_ms.saturating_sub(now).max(0),
+                tries: hold.tries,
+                affected_agents: state.affected.get(h).cloned().unwrap_or_default(),
+                moved_agents: state.moved.get(h).cloned().unwrap_or_default(),
+                waiting,
+            }
+        };
+        rows.into_iter().map(summary).collect()
+    }
+}
