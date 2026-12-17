@@ -281,7 +281,7 @@ export function LazyInspectorHost(
           agent={resolvedRosterAgents.find((a) => a.id === describeNodeAgent(node, resolvedRosterAgents).agentId)}
           testId="inspector-fallback-badge"
           invocationId={runtime?.invocationId ?? null}
-          refreshKey={runtime?.status}
+          status={runtime?.status}
         />
         <div
           role="tablist"

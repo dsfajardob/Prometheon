@@ -387,6 +387,7 @@ async fn node_state(
         iteration: plan.iteration,
         timestamp_unix_ms: u64::try_from(now_utc_ms()).unwrap_or(0),
         error,
+        invocation_id: Some(plan.invocation_id.clone()),
     };
     let session = plan.session_id.clone();
     emit(events, NewEvent::run(plan.run_id.clone(), session, event)).await

@@ -295,12 +295,10 @@ impl LoopGuardTracker {
                 previous_patch_artifact_ids: Vec::new(),
             })
         } else if count >= 2 && count + WARN_BEFORE_LIMIT >= limit.get() {
-            let mut names: Vec<&str> = Vec::new();
-            for call in &calls {
-                if !names.contains(&call.name.as_str()) {
-                    names.push(&call.name);
-                }
-            }
+            // Sorted: the window of a cycle rotates with each call, its name must not.
+            let mut names: Vec<&str> = calls.iter().map(|call| call.name.as_str()).collect();
+            names.sort_unstable();
+            names.dedup();
             GuardVerdict::Warning {
                 reason: StuckReason::RepeatedCalls,
                 count,
@@ -420,6 +418,24 @@ mod tests {
     }
 
     #[test]
+    fn a_cycle_keeps_one_tool_name_as_its_window_rotates() {
+        let name = |calls: &[Call]| match run(
+            &mut LoopGuardTracker::new(settings(&[], false), 0),
+            calls,
+        ) {
+            GuardVerdict::Warning { tool_name, .. } => tool_name,
+            GuardVerdict::Clear | GuardVerdict::Stuck(_) => None,
+        };
+        let mut calls = cycle(2, 4);
+        let even = name(&calls);
+        calls.push(("read", "a.rs", "x"));
+        assert_eq!(
+            (even, name(&calls)),
+            (Some("grep, read".to_owned()), Some("grep, read".to_owned()))
+        );
+    }
+
+    #[test]
     fn repeats_and_cycles_trip_with_early_warnings() {
         let same = |n| vec![("read", "a.rs", "x"); n];
         let cases: Vec<(Vec<Call>, GuardVerdict)> = vec![
@@ -439,7 +455,7 @@ mod tests {
                     reason: StuckReason::RepeatedCalls,
                     count: 4,
                     limit: DEFAULT_CYCLE_REPEAT_THRESHOLD,
-                    tool_name: Some("read, grep".to_owned()),
+                    tool_name: Some("grep, read".to_owned()),
                 },
             ),
         ];

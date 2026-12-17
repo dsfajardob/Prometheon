@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { AgentProfile, FallbackEntry, HarnessModelDef, HarnessOverview, InvocationMove, InvocationRecord, LimitHoldSummary, ModelPrice } from '@prometheon/contracts';
+import type { ReactElement } from 'react';
+import type { AgentProfile, FallbackEntry, HarnessModelDef, HarnessOverview, InvocationMove, InvocationRecord, LimitHoldSummary, ModelPrice, NodeRunStatus } from '@prometheon/contracts';
 import { useRunTelemetryStore } from '@prometheon/domain';
 import type { LimitsApiClient } from '@prometheon/domain';
 import { AgentProfileForm, FallbackModelsPicker, LimitHoldsProvider, NodeFallbackBadge, describeNodeFallback } from '@prometheon/nodes';
@@ -132,11 +133,32 @@ describe('LimitHoldStrip and typed fallbacks (1440x900)', () => {
     const loadInvocation = vi.fn((): Promise<InvocationRecord> => Promise.resolve(record));
     render(
       <LimitHoldsProvider holds={[HOLD]} loadInvocation={loadInvocation}>
-        <NodeFallbackBadge agent={AGENTS[0]} testId="badge" invocationId="inv-1" refreshKey="Success" />
+        <NodeFallbackBadge agent={AGENTS[0]} testId="badge" invocationId="inv-1" status="Succeeded" />
       </LimitHoldsProvider>,
     );
     await waitFor(() => { expect(screen.getByTestId('badge').textContent).toBe('On free-m · out of quota'); });
     expect(loadInvocation).toHaveBeenCalledWith('inv-1');
     expect(screen.getByTestId('badge').getAttribute('title')).toContain('meant for held-m');
+  });
+
+  it('reads a move once the node ends, once for all its views, and names an outage move', async () => {
+    const moved: InvocationMove = { meant_harness_id: 'Held', meant_model: 'held-m', harness_id: 'Alt', model: 'free-m', reason: 'local_server_unreachable' };
+    const record: InvocationRecord = {
+      id: 'inv-2', run_id: 'run-1', node_id: 'n1', agent_id: 'a1', iteration: 1, is_demo: false, succeeded: true,
+      started_at_utc_ms: 1, duration_ms: 1, input_tokens: 0, output_tokens: 0, incomplete_metrics: false, moved,
+    };
+    const loadInvocation = vi.fn((): Promise<InvocationRecord> => Promise.resolve(record));
+    const view = (status: NodeRunStatus): ReactElement => (
+      <LimitHoldsProvider holds={[]} loadInvocation={loadInvocation}>
+        <NodeFallbackBadge agent={AGENTS[0]} testId="card" invocationId="inv-2" status={status} />
+        <NodeFallbackBadge agent={AGENTS[0]} testId="inspector" invocationId="inv-2" status={status} />
+      </LimitHoldsProvider>
+    );
+    const { rerender } = render(view('Running'));
+    expect(loadInvocation).not.toHaveBeenCalled();
+    rerender(view('Succeeded'));
+    await waitFor(() => { expect(screen.getByTestId('card').textContent).toBe('On free-m · CLI outage'); });
+    expect(screen.getByTestId('inspector').textContent).toBe('On free-m · CLI outage');
+    expect(loadInvocation).toHaveBeenCalledTimes(1);
   });
 });

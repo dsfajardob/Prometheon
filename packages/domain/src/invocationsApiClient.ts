@@ -42,15 +42,16 @@ export function parseToolCallRecord(value: unknown, field: string): ToolCallReco
   };
 }
 
-const ERROR_CLASSES: readonly AdapterErrorClass[] = [
-  'timeout', 'rate_limit', 'model_not_found', 'local_server_unreachable', 'tool_server_unreachable',
-  'invalid_output', 'cancelled', 'provider_not_supported', 'stuck', 'internal_error',
-];
+/** Every class, checked complete by the compiler. */
+const ERROR_CLASSES: Readonly<Record<AdapterErrorClass, true>> = {
+  timeout: true, rate_limit: true, model_not_found: true, local_server_unreachable: true,
+  tool_server_unreachable: true, invalid_output: true, cancelled: true, provider_not_supported: true,
+  stuck: true, internal_error: true,
+};
 
-function parseErrorClass(value: unknown, field: string): AdapterErrorClass {
-  const found = ERROR_CLASSES.find((c) => c === value);
-  if (found === undefined) throw new Error(`${field} must be an error class`);
-  return found;
+/** A class this client does not know yet (a newer daemon) is not an error: it reads as none. */
+function parseErrorClass(value: unknown): AdapterErrorClass | null {
+  return Object.keys(ERROR_CLASSES).find((c): c is AdapterErrorClass => c === value) ?? null;
 }
 
 function parseStuck(value: unknown, field: string): StuckDetails {
@@ -59,6 +60,7 @@ function parseStuck(value: unknown, field: string): StuckDetails {
   if (reason !== 'repeated_calls' && reason !== 'silence') throw new Error(`${field}.reason is invalid`);
   const calls = rec['repeated_calls'] == null ? [] : expectArray(rec['repeated_calls'], `${field}.repeated_calls`);
   const patch = rec['patch_artifact_id'];
+  const previous = rec['previous_patch_artifact_ids'];
   return {
     reason,
     repeated_calls: calls.map((item, i) => {
@@ -70,6 +72,10 @@ function parseStuck(value: unknown, field: string): StuckDetails {
       };
     }),
     ...(patch != null ? { patch_artifact_id: expectString(patch, `${field}.patch_artifact_id`) } : {}),
+    ...(previous != null ? {
+      previous_patch_artifact_ids: expectArray(previous, `${field}.previous_patch_artifact_ids`)
+        .map((id, i) => expectString(id, `${field}.previous_patch_artifact_ids[${String(i)}]`)),
+    } : {}),
   };
 }
 
@@ -81,8 +87,13 @@ function parseMove(value: unknown, field: string): InvocationMove {
     meant_model: str('meant_model'),
     harness_id: str('harness_id'),
     model: str('model'),
-    reason: parseErrorClass(rec['reason'], `${field}.reason`),
+    // An unknown reason still shows the move, without a reason.
+    reason: parseErrorClass(rec['reason']) ?? 'internal_error',
   };
+}
+
+function withErrorClass(errorClass: AdapterErrorClass | null): { error_class?: AdapterErrorClass } {
+  return errorClass !== null ? { error_class: errorClass } : {};
 }
 
 /** The parts of an invocation record the node badge and inspector show; lists stay out. */
@@ -99,7 +110,7 @@ export function parseInvocationRecord(value: unknown, field = 'invocation'): Inv
     input_tokens: num('input_tokens'), output_tokens: num('output_tokens'),
     incomplete_metrics: flag('incomplete_metrics'),
     ...(cost != null ? { cost_usd: expectNumber(cost, `${field}.cost_usd`) } : {}),
-    ...(errorClass != null ? { error_class: parseErrorClass(errorClass, `${field}.error_class`) } : {}),
+    ...withErrorClass(parseErrorClass(errorClass)),
     ...(message != null ? { error_message: expectString(message, `${field}.error_message`) } : {}),
     ...(stuck != null ? { stuck: parseStuck(stuck, `${field}.stuck`) } : {}),
     ...(moved != null ? { moved: parseMove(moved, `${field}.moved`) } : {}),

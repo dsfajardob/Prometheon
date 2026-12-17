@@ -411,7 +411,7 @@ export function NodeInspectorDrawer(
   const loadedInvocation = useInvocationRecord(
     givenInvocation != null ? null : invocationId ?? runtime?.invocationId ?? null,
     loadInvocation ?? null,
-    runtime?.status ?? '',
+    runtime?.status,
   );
   const invocation = givenInvocation ?? loadedInvocation;
   const resolvedAgentCard = agentCard ?? agentCardPayload ?? null;

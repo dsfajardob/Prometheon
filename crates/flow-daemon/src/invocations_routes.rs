@@ -128,6 +128,7 @@ fn read_move(
     let reason: Option<String> = row.try_get("moved_reason")?;
     let meant_harness: Option<String> = row.try_get("meant_harness_id")?;
     let meant_model: Option<String> = row.try_get("meant_model")?;
+    // A snapshot that does not parse names no target, so it reads as no move.
     let snapshot: serde_json::Value = parse_json(row.try_get("agent_snapshot_json")?);
     let text = |key: &str| snapshot.get(key).and_then(serde_json::Value::as_str);
     let reason = reason.and_then(|c| serde_json::from_value(serde_json::Value::String(c)).ok());

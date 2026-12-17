@@ -3049,6 +3049,11 @@ export type RunEvent = ({ RunStateChanged: {
 	iteration: number,
 	timestamp_unix_ms: number,
 	error?: string | null,
+	/**
+	 *  The work invocation behind this state, when one runs the node (its record is
+	 *  `GET /api/invocations/{id}` once it ends). Absent for the coordinator's own changes.
+	 */
+	invocation_id?: string | null,
 } }) & { GuardWarning?: never; LoopBreakTriggered?: never; NodeLogChunk?: never; NodeLogSealed?: never; NodeOutputProduced?: never; NodeTelemetry?: never; RunStateChanged?: never } | ({ NodeTelemetry: {
 	run_id: RunId,
 	node_id: NodeId,

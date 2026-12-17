@@ -1611,6 +1611,7 @@ export function parseRunEvent(value: unknown): RunEvent {
           'NodeStateChanged.timestamp_unix_ms',
         ),
         error: expectNullableString(payload.error, 'NodeStateChanged.error'),
+        ...(typeof payload.invocation_id === 'string' ? { invocation_id: payload.invocation_id } : {}),
       },
     };
   }

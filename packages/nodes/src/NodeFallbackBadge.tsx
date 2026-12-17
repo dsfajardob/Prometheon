@@ -1,7 +1,7 @@
 import { createContext, useContext } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 import type {
-  AgentProfile, HarnessId, InvocationMove, InvocationRecord, LimitHoldReason, LimitHoldSummary,
+  AgentProfile, HarnessId, InvocationMove, InvocationRecord, LimitHoldReason, LimitHoldSummary, NodeRunStatus,
 } from '@prometheon/contracts';
 import { Badge, useInvocationRecord } from '@prometheon/ui';
 
@@ -42,6 +42,12 @@ export function findHold(holds: readonly LimitHoldSummary[], harnessId: HarnessI
   return holds.find((h) => h.harness_id === harnessId);
 }
 
+/** Why an invocation moved, as the engine's `limit_why_for` maps its error class. */
+function moveReason(reason: InvocationMove['reason']): LimitHoldReason | null {
+  if (reason === 'rate_limit') return 'quota';
+  return reason === 'local_server_unreachable' ? 'outage' : null;
+}
+
 export interface NodeFallbackState {
   /** The model the run moved to, as its invocation recorded it; `null` when not known yet. */
   readonly model: string | null;
@@ -61,7 +67,7 @@ export function describeNodeFallback(
 ): NodeFallbackState | null {
   const movedBy = agent === undefined ? undefined : holds.find((h) => h.moved_agents.includes(agent.id));
   if (move !== null) {
-    const why = movedBy?.why ?? (move.reason === 'rate_limit' ? 'quota' : null);
+    const why = movedBy?.why ?? moveReason(move.reason);
     return { model: move.model.length > 0 ? move.model : move.harness_id, moved: true, why };
   }
   if (agent === undefined) return null;
@@ -75,11 +81,11 @@ export function NodeFallbackBadge(props: {
   readonly testId: string;
   /** The node's latest invocation; its stored record names the model it moved to. */
   readonly invocationId?: string | null | undefined;
-  /** Reads the record again when it changes (the node's status). */
-  readonly refreshKey?: string | undefined;
+  /** The node's status: the record is read once it ends, and again at each later status. */
+  readonly status?: NodeRunStatus | undefined;
 }): ReactElement | null {
   const { holds, loadInvocation } = useContext(LimitHoldsContext);
-  const record = useInvocationRecord(props.invocationId ?? null, loadInvocation, props.refreshKey ?? '');
+  const record = useInvocationRecord(props.invocationId ?? null, loadInvocation, props.status);
   const state = describeNodeFallback(props.agent, holds, record?.moved ?? null);
   if (state === null) return null;
   const why = state.why !== null ? ` · ${limitReasonLabel(state.why)}` : '';

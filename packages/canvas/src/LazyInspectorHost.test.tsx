@@ -275,7 +275,7 @@ describe('@prometheon/canvas LazyInspectorHost node replacement integration (144
       nodesById: {
         'agent-backend-dev': {
           nodeId: 'agent-backend-dev',
-          status: 'Running',
+          status: 'Failed',
           iteration: 1,
           tokenUsage: { input_tokens: 0, output_tokens: 0 },
           quotaStatus: 'Healthy',
@@ -309,6 +309,8 @@ describe('@prometheon/canvas LazyInspectorHost node replacement integration (144
     expect(await screen.findByTestId('inspector-stuck-details')).toBeTruthy();
     expect(screen.getByTestId('inspector-invocation-move').textContent).toBe('Moved from m1 to m2');
     expect(getInvocation).toHaveBeenCalledWith('inv_42');
+    // The ended node's record is read once for both the drawer and its badge.
+    expect(getInvocation).toHaveBeenCalledTimes(1);
     fireEvent.click(await screen.findByTestId('inspector-tab-details'));
     await waitFor(() => {
       expect(listToolCalls).toHaveBeenCalledWith('inv_42');

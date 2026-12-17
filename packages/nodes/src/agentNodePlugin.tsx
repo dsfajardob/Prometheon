@@ -589,7 +589,7 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
           agent={rosterAgents?.find((a) => a.id === described.agentId)}
           testId={`agent-node-fallback-badge-${node.id}`}
           invocationId={runtime?.invocationId ?? null}
-          refreshKey={runtime?.status}
+          status={runtime?.status}
         />
 
         <div className="sr-only">
