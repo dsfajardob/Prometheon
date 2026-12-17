@@ -6,19 +6,27 @@ import {
 } from '@prometheon/contracts';
 import type {
   AgentProfile,
+  AssetKind,
+  CardsBy,
   CommitAuthorMode,
   CreateSessionRequest,
   CreateSessionTurnInput,
   DeliveryPolicy,
+  DisabledImpactSeverity,
+  DisabledNodeEffect,
   FlowGraph,
   FlowId,
+  FlowNode,
+  FolderPreflightStatus,
   LinkedFolder,
   OutputKind,
   Project,
   ProjectId,
   ProjectSpecSummary,
   Session,
+  SessionAttachment,
   SessionFolderBinding,
+  SessionPreflightResponse,
   SessionTemplateConfigFile,
   SessionTemplateDocument,
   SpecId,
@@ -27,13 +35,17 @@ import type {
 import {
   computeSessionTemplateHasCardsContract,
   flowOutputsCode,
+  isFlowNodeDisabled,
   parseAndValidateSessionTemplateJson,
   useProjectStore,
   useSessionStore,
 } from '@prometheon/domain';
 import type { Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
-import { AlertTriangle, Check, ChevronDown, FileUp, Folder, Kanban, Plus, Trash2, X, Zap } from 'lucide-react';
+import { AlertTriangle, Check, ChevronDown, FileUp, Folder, Kanban, Paperclip, Plus, Trash2, X, Zap } from 'lucide-react';
 import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
   Button,
   Command,
   CommandEmpty,
@@ -52,6 +64,8 @@ import {
   getOfflineBundledSessionTemplates,
 } from '../offlineDefinitions';
 import { RemovedModelWarnings } from '../settings/ModelsCatalogSettings';
+import { DisableImpactConfirmModal } from '../flows/DisableImpactConfirmModal';
+import { extractInputFields, formatLaunchSummary, setNodeEnabled } from './launchFormHelpers';
 
 export interface NewSessionModalProps {
   readonly isOpen: boolean;
@@ -99,6 +113,35 @@ interface EditableTurnDraft {
 const CUSTOM_PRESET_ID = 'custom';
 
 const LABEL_CLASS = 'text-xs font-medium text-muted-foreground';
+
+/** The launch choices a flow launch adds to the request; title, brief and turns are unused. */
+const EMPTY_CHOICES: CreateSessionRequest = { title: '', brief: '', yolo_enabled: false, turns: [] };
+
+const IMPACT_BY_STATUS: Record<FolderPreflightStatus, DisabledImpactSeverity> = {
+  Fail: 'breaks_flow',
+  Warn: 'changes_flow',
+  Pass: 'no_effect',
+};
+
+function attachmentKind(mime: string): AssetKind {
+  if (mime.startsWith('image/')) return 'Image';
+  if (mime.startsWith('video/')) return 'Video';
+  return mime.startsWith('text/') ? 'Text' : 'Binary';
+}
+
+/** Reads a file as a base64 data URL, the form the daemon stores attachments from. */
+function readAttachment(file: File): Promise<SessionAttachment> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = (): void => {
+      resolve({ name: file.name, path: typeof reader.result === 'string' ? reader.result : '', kind: attachmentKind(file.type) });
+    };
+    reader.onerror = (): void => {
+      reject(reader.error ?? new Error(`Could not read ${file.name}`));
+    };
+    reader.readAsDataURL(file);
+  });
+}
 
 function buildCustomBlankTurnDraft(): EditableTurnDraft {
   return {
@@ -273,10 +316,18 @@ function NewSessionModalBody(
   const [localBranchesByFolderId, setLocalBranchesByFolderId] = useState<Readonly<Record<string, readonly string[]>>>({});
   const [openBranchFolderId, setOpenBranchFolderId] = useState<string | null>(null);
   const seededProjectIdRef = useRef<string>(initialMatchedProject?.id ?? '');
+  const [flowLaunch, setFlowLaunch] = useState<boolean>(false);
+  const [choices, setChoices] = useState<CreateSessionRequest>(EMPTY_CHOICES);
+  const [attachments, setAttachments] = useState<readonly SessionAttachment[]>([]);
+  const [preflight, setPreflight] = useState<SessionPreflightResponse | null>(null);
+  const [showChange, setShowChange] = useState<boolean>(false);
+  const [impactOpen, setImpactOpen] = useState<boolean>(false);
+  const [launchError, setLaunchError] = useState<string | null>(null);
+  const seededLaunchRef = useRef<string>('');
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape' && !submitting) {
+      if (event.key === 'Escape' && !submitting && !impactOpen) {
         event.preventDefault();
         onClose();
       }
@@ -285,7 +336,7 @@ function NewSessionModalBody(
     return (): void => {
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [onClose, submitting]);
+  }, [onClose, submitting, impactOpen]);
 
   useEffect(() => {
     if (
@@ -514,16 +565,25 @@ function NewSessionModalBody(
     return null;
   }, [chosenProject, checkedFolderIds, selectedFlowProducesCode]);
 
-  const handleSubmit = async (
-    event: FormEvent<HTMLFormElement>,
-  ): Promise<void> => {
-    event.preventDefault();
-    const trimmedTitle = title.trim();
-    if (trimmedTitle.length === 0 || chosenProject === undefined || submitting || folderScopeError !== null || (briefSourceMode === 'spec' && selectedSpec === undefined)) {
-      return;
-    }
+  const selectedTemplateDoc =
+    templates.find((doc) => doc.template_id === selectedTemplateId) ?? null;
+  const selectedFlow = selectedFlowId !== null ? resolvedFlows.find((f) => f.id === selectedFlowId) : undefined;
+  const flowSteps = selectedFlow?.ui_meta?.turns ?? [];
+  const agentNodes = (selectedFlow?.nodes ?? []).filter((n) => 'Agent' in n.kind);
+  const projectOffIds = new Set<string>(chosenProject?.settings?.disabled_node_ids ?? []);
+  const isNodeOff = (node: FlowNode): boolean => {
+    const override = choices.node_overrides?.find((o) => o.node_id === node.id)?.changes.enabled;
+    return (
+      choices.disabled_node_ids?.includes(node.id) === true ||
+      override === false ||
+      (override !== true && (isFlowNodeDisabled(node) || projectOffIds.has(node.id)))
+    );
+  };
+  const offNodes = flowLaunch ? agentNodes.filter(isNodeOff) : [];
 
-    const turnInputs: CreateSessionTurnInput[] = turns
+  const buildRequest = (project: Project): CreateSessionRequest => {
+    const trimmedTitle = title.trim();
+    const turnInputs: CreateSessionTurnInput[] = flowLaunch ? [] : turns
       .filter((t) => t.title.trim().length > 0)
       .map((t) => ({
         title: t.title.trim(),
@@ -543,31 +603,34 @@ function NewSessionModalBody(
       }));
 
     const resolvedDeliveryPolicy: DeliveryPolicy | null =
-      chosenProject.settings?.delivery_policy ??
+      project.settings?.delivery_policy ??
       selectedTemplateDoc?.config.delivery_policy ??
       null;
     const resolvedCommitAuthorMode: CommitAuthorMode | null =
-      chosenProject.settings?.commit_author_mode ??
+      project.settings?.commit_author_mode ??
       selectedTemplateDoc?.config.commit_author_mode ??
       null;
 
-    const folderBindings: SessionFolderBinding[] = chosenProject.linked_folders
+    const folderBindings: SessionFolderBinding[] = project.linked_folders
       .filter((f) => checkedFolderIds.has(f.id))
       .map((f) => {
         const branch = (targetBranchByFolderId[f.id] ?? '').trim();
         return { folder_id: f.id, target_branch: branch.length > 0 ? branch : null, session_branch: null };
       });
+    const { title: _title, brief: _brief, yolo_enabled: _yolo, turns: _turns, ...launchChoices } = choices;
 
-    const req: CreateSessionRequest = {
-      project_id: chosenProject.id,
+    return {
+      ...(flowLaunch ? { ...launchChoices, selected_folder_ids: [...checkedFolderIds] } : {}),
+      ...(attachments.length > 0 ? { attachments: [...attachments] } : {}),
+      project_id: project.id,
       flow_id: selectedFlowId,
-      project_name: chosenProject.name,
+      project_name: project.name,
       title: trimmedTitle,
-      brief: briefSourceMode === 'spec' && selectedSpec !== undefined ? brief.trim() || selectedSpec.title || trimmedTitle : brief.trim() || trimmedTitle,
+      brief: briefSourceMode === 'spec' && selectedSpec !== undefined ? brief.trim() || selectedSpec.title || trimmedTitle : brief.trim().length > 0 ? brief : trimmedTitle,
       yolo_enabled: yoloEnabled,
       turns: turnInputs,
       ...(briefSourceMode === 'spec' && selectedSpec !== undefined ? { spec_id: selectedSpec.id, spec_version: selectedSpecVersion ?? selectedSpec.current_version, skip_spec_turn: skipSpecTurn } : {}),
-      ...(chosenProject.linked_folders.length > 0 || folderBindings.length > 0
+      ...(project.linked_folders.length > 0 || folderBindings.length > 0
         ? { folder_bindings: folderBindings }
         : {}),
       ...(resolvedDeliveryPolicy !== null
@@ -577,21 +640,91 @@ function NewSessionModalBody(
         ? { commit_author_mode: resolvedCommitAuthorMode }
         : {}),
     };
+  };
 
+  const launchReq = flowLaunch && chosenProject !== undefined && selectedFlowId !== null ? buildRequest(chosenProject) : null;
+  const preflightKey = launchReq === null ? '' : JSON.stringify({ ...launchReq, title: '', brief: '', named_inputs: null, attachments: null });
+
+  const launchReqRef = useRef<CreateSessionRequest | null>(launchReq);
+  useEffect(() => {
+    launchReqRef.current = launchReq;
+  });
+
+  // Checks run again whenever a launch choice changes; typed text does not re-run them.
+  useEffect(() => {
+    const req = launchReqRef.current;
+    if (preflightKey.length === 0 || req === null) return undefined;
+    let cancelled = false;
+    const seedKey = `${req.project_id ?? ''}:${req.flow_id ?? ''}`;
+    void useSessionStore.getState().preflightSession(req, spec003Client).then((res) => {
+      if (cancelled || res === null) return;
+      setPreflight(res);
+      if (seededLaunchRef.current === seedKey) return;
+      seededLaunchRef.current = seedKey;
+      // The choices of the latest session of this project and flow are the starting point.
+      const d = res.defaults;
+      setChoices((c) => ({
+        ...c,
+        input_is_spec: d.input_is_spec ?? null,
+        cards_by: d.cards_by ?? null,
+        max_rounds: d.max_rounds ?? null,
+        named_inputs: d.named_inputs ?? null,
+        node_overrides: d.node_overrides ?? null,
+        yolo: d.yolo ?? null,
+      }));
+      if (d.delivery_policy != null && !userToggledYoloRef.current) setYoloEnabled(d.yolo_enabled);
+      if (d.selected_folder_ids != null) setCheckedFolderIds(new Set(d.selected_folder_ids));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [preflightKey, spec003Client]);
+
+  const inputFields = extractInputFields(preflight?.inputs ?? [], choices.named_inputs).filter((f) => f.mediaKind !== 'Workspace');
+  const hasSpecStep = flowSteps.some((s) => s.skippable_when === 'input_is_spec');
+  const hasCardsStep = flowSteps.some((s) => s.skippable_when === 'user_authored_cards' || s.output_kind === 'Cards');
+  const launchSummary = launchReq !== null ? formatLaunchSummary(launchReq, preflight?.report ?? null, new Map(flowSteps.map((s) => [s.id, s.title]))) : [];
+  const impactEffects: DisabledNodeEffect[] = offNodes.map((node) => {
+    const found = preflight?.report.checks.find((c) => c.node_id === node.id && c.id.startsWith('node_turned_off'));
+    return {
+      node_id: node.id,
+      severity: found !== undefined ? IMPACT_BY_STATUS[found.status] : 'changes_flow',
+      summary: found?.summary ?? `${node.label} is off for this session.`,
+      affected_downstream: [],
+      validation_errors: [],
+    };
+  });
+  const cannotStart = submitting || !hasChosenProject || title.trim().length === 0 || folderScopeError !== null || (briefSourceMode === 'spec' && selectedSpec === undefined) || (launchReq !== null && preflight?.report.can_launch === false);
+
+  const launch = async (req: CreateSessionRequest): Promise<void> => {
     setSubmitting(true);
+    setLaunchError(null);
     try {
-      const created = await useSessionStore
-        .getState()
-        .createSession(req, spec003Client);
+      const created = await useSessionStore.getState().createSession(req, spec003Client);
       onCreated(created);
       onClose();
+    } catch (err: unknown) {
+      setLaunchError(err instanceof Error && err.message.length > 0 ? err.message : 'The session could not start.');
     } finally {
       setSubmitting(false);
     }
   };
 
-  const selectedTemplateDoc =
-    templates.find((doc) => doc.template_id === selectedTemplateId) ?? null;
+  const handleSubmit = (event: FormEvent<HTMLFormElement>): void => {
+    event.preventDefault();
+    if (cannotStart || chosenProject === undefined) return;
+    if (offNodes.length > 0) {
+      setImpactOpen(true);
+      return;
+    }
+    void launch(buildRequest(chosenProject));
+  };
+
+  const resetLaunch = (): void => {
+    setChoices(EMPTY_CHOICES);
+    setPreflight(null);
+    seededLaunchRef.current = '';
+  };
 
   return (
     <div
@@ -633,9 +766,7 @@ function NewSessionModalBody(
         </div>
 
         <form
-          onSubmit={(event) => {
-            void handleSubmit(event);
-          }}
+          onSubmit={handleSubmit}
           className="flex min-h-0 flex-1 flex-col"
         >
           <div className="flex-1 space-y-6 overflow-y-auto px-5 py-5">
@@ -651,6 +782,7 @@ function NewSessionModalBody(
                       setProjectId(nextId);
                       setSelectedSpecId('');
                       setSelectedSpecVersion(null);
+                      resetLaunch();
                       const matched = projects.find(
                         (p) => p.id === nextId && p.available !== false,
                       );
@@ -727,8 +859,130 @@ function NewSessionModalBody(
                   </div>
                 )}
               </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <label className="inline-flex cursor-pointer items-center gap-1 text-[11px] text-muted-foreground transition-colors hover:text-foreground">
+                  <Paperclip className="size-3" aria-hidden="true" />
+                  Attach files
+                  <input
+                    type="file"
+                    multiple
+                    data-testid="new-session-attach"
+                    className="sr-only"
+                    onChange={(e) => {
+                      const files = Array.from(e.target.files ?? []);
+                      e.target.value = '';
+                      void Promise.all(files.map(readAttachment))
+                        .then((added) => setAttachments((prev) => [...prev, ...added]))
+                        .catch(() => undefined);
+                    }}
+                  />
+                </label>
+                {attachments.map((a, idx) => (
+                  <span key={`${a.name}-${String(idx)}`} data-testid="new-session-attachment" className="inline-flex items-center gap-1 rounded-sm bg-secondary py-0.5 pr-1 pl-2 text-[11px] text-secondary-foreground">
+                    {a.name}
+                    <button type="button" aria-label={`Remove ${a.name}`} onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))} className="inline-flex cursor-pointer items-center text-muted-foreground transition-colors hover:text-foreground">
+                      <X className="size-2.5" aria-hidden="true" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+
+              <label className="block">
+                <span className={LABEL_CLASS}>Flow</span>
+                <select
+                  data-testid="new-session-flow-select"
+                  value={flowLaunch && selectedFlowId !== null ? selectedFlowId : ''}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    userPickedTemplateRef.current = true;
+                    setFlowLaunch(nextId.length > 0);
+                    setSelectedFlowId(nextId.length > 0 ? nextId : (selectedTemplateDoc?.config.flow_id ?? null));
+                    resetLaunch();
+                  }}
+                  className={`${FIELD_CLASS} mt-1 w-full`}
+                >
+                  <option value="">Turns from a template</option>
+                  {resolvedFlows.map((f) => (
+                    <option key={f.id} value={f.id}>{f.name}</option>
+                  ))}
+                </select>
+              </label>
             </div>
 
+            {flowLaunch ? (
+              <section className="space-y-3" data-testid="new-session-flow-launch">
+                {inputFields.map((field) => (
+                  <label key={field.nodeId} className="block">
+                    <span className={LABEL_CLASS}>{field.name}</span>
+                    <textarea
+                      rows={2}
+                      data-testid={`new-session-input-${field.nodeId}`}
+                      value={field.value}
+                      onChange={(e) => {
+                        const value = e.target.value;
+                        setChoices((c) => ({ ...c, named_inputs: { ...(c.named_inputs ?? {}), [field.nodeId]: value } }));
+                      }}
+                      className={`${FIELD_CLASS} mt-1 h-auto w-full py-2`}
+                    />
+                  </label>
+                ))}
+                {hasSpecStep || hasCardsStep ? (
+                  <div className="flex flex-wrap gap-4 text-xs text-foreground">
+                    {hasSpecStep ? (
+                      <label className="inline-flex cursor-pointer items-center gap-2">
+                        <input type="checkbox" data-testid="new-session-input-is-spec" checked={choices.input_is_spec === true} onChange={(e) => { const on = e.target.checked; setChoices((c) => ({ ...c, input_is_spec: on })); }} className="size-3.5 accent-primary" />
+                        My brief is a finished spec
+                      </label>
+                    ) : null}
+                    {hasCardsStep ? (
+                      <label className="inline-flex cursor-pointer items-center gap-2">
+                        <input type="checkbox" data-testid="new-session-cards-by-user" checked={choices.cards_by === 'user'} onChange={(e) => { const by: CardsBy = e.target.checked ? 'user' : 'agents'; setChoices((c) => ({ ...c, cards_by: by })); }} className="size-3.5 accent-primary" />
+                        I write the cards
+                      </label>
+                    ) : null}
+                  </div>
+                ) : null}
+                {(preflight?.report.checks ?? []).filter((c) => c.status !== 'Pass').map((c) => (
+                  <Alert key={c.id} variant={c.status === 'Fail' ? 'destructive' : 'warning'} testId={`new-session-preflight-${c.id}`}>
+                    <AlertTitle>{c.summary}</AlertTitle>
+                    {c.remediation != null ? <AlertDescription>{c.remediation}</AlertDescription> : null}
+                  </Alert>
+                ))}
+                <div className="flex items-start justify-between gap-3">
+                  <p data-testid="new-session-launch-summary" className="text-xs text-muted-foreground">{launchSummary.join(' ')}</p>
+                  <Button variant="ghost" size="sm" testId="new-session-change-toggle" ariaPressed={showChange} onClick={() => setShowChange((prev) => !prev)}>
+                    Change
+                    <ChevronDown />
+                  </Button>
+                </div>
+                {showChange ? (
+                  <div data-testid="new-session-change-panel" className="space-y-2 border-t border-border pt-3">
+                    <label className="flex items-center gap-2">
+                      <span className={LABEL_CLASS}>Stop after rounds</span>
+                      <input
+                        type="number"
+                        min={1}
+                        data-testid="new-session-max-rounds"
+                        value={choices.max_rounds ?? ''}
+                        placeholder="Flow limit"
+                        onChange={(e) => {
+                          const n = Number.parseInt(e.target.value, 10);
+                          setChoices((c) => ({ ...c, max_rounds: Number.isFinite(n) && n > 0 ? n : null }));
+                        }}
+                        className={`${FIELD_CLASS} w-24 tabular-nums`}
+                      />
+                    </label>
+                    {agentNodes.map((node) => (
+                      <label key={node.id} className="flex cursor-pointer items-center gap-2 text-xs text-foreground">
+                        <input type="checkbox" data-testid={`new-session-node-${node.id}`} checked={!isNodeOff(node)} onChange={(e) => { const on = e.target.checked; setChoices((c) => setNodeEnabled(c, node.id, on)); }} className="size-3.5 accent-primary" />
+                        {node.label}
+                      </label>
+                    ))}
+                  </div>
+                ) : null}
+              </section>
+            ) : (
             <section className="space-y-2">
               <SectionHeading
                 title="Template"
@@ -837,6 +1091,7 @@ function NewSessionModalBody(
                 </div>
               ) : null}
             </section>
+            )}
 
             <section className="space-y-2" data-testid="new-session-folder-scope">
               <SectionHeading title="Linked folders" count={chosenProject?.linked_folders.length ?? 0} />
@@ -908,6 +1163,7 @@ function NewSessionModalBody(
               ) : null}
             </section>
 
+            {!flowLaunch ? (
             <section className="space-y-1">
               <SectionHeading
                 title="Turns"
@@ -1123,6 +1379,12 @@ function NewSessionModalBody(
                 ))}
               </div>
             </section>
+            ) : null}
+            {launchError !== null ? (
+              <Alert variant="destructive" testId="new-session-launch-error">
+                <AlertDescription>{launchError}</AlertDescription>
+              </Alert>
+            ) : null}
           </div>
 
           <div className="flex items-center justify-between gap-2 border-t border-border px-5 py-3">
@@ -1185,7 +1447,7 @@ function NewSessionModalBody(
                 type="submit"
                 variant="primary"
                 testId="new-session-submit"
-                disabled={submitting || !hasChosenProject || title.trim().length === 0 || folderScopeError !== null || (briefSourceMode === 'spec' && selectedSpec === undefined)}
+                disabled={cannotStart}
               >
                 Start session
               </Button>
@@ -1193,6 +1455,18 @@ function NewSessionModalBody(
           </div>
         </form>
       </div>
+      <DisableImpactConfirmModal
+        open={impactOpen}
+        mode="start_run"
+        targetLabel={selectedFlow?.name}
+        effects={impactEffects}
+        loading={submitting}
+        onConfirm={() => {
+          setImpactOpen(false);
+          if (chosenProject !== undefined) void launch(buildRequest(chosenProject));
+        }}
+        onCancel={() => setImpactOpen(false)}
+      />
     </div>
   );
 }

@@ -11,7 +11,7 @@ import type {
 /** One entry input of the flow, as a field of the launch form. */
 export interface LaunchInputField {
   readonly nodeId: NodeId;
-  /** The input's name: the key of its value in `named_inputs`. */
+  /** The input's name, as the flow labels it. Its value is keyed by `nodeId` in `named_inputs`. */
   readonly name: string;
   readonly mediaKind: FlowInputMediaKind;
   readonly value: string;
@@ -29,7 +29,7 @@ export function extractInputFields(
       nodeId: input.node_id,
       name: input.label,
       mediaKind: input.media_kind,
-      value: namedInputs?.[input.label] ?? declared,
+      value: namedInputs?.[input.node_id] ?? declared,
     };
   });
 }

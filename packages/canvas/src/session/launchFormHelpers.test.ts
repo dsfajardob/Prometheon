@@ -57,8 +57,8 @@ describe('launch form helpers', () => {
     const inputs = [input('in-1', 'goal', { Text: 'flow text' }), input('in-2', 'notes', 'Skip')];
     const cases: ReadonlyArray<[CreateSessionRequest['named_inputs'], readonly string[]]> = [
       [undefined, ['flow text', '']],
-      [{ notes: 'prior notes' }, ['flow text', 'prior notes']],
-      [{ goal: 'new goal' }, ['new goal', '']],
+      [{ 'in-2': 'prior notes' }, ['flow text', 'prior notes']],
+      [{ 'in-1': 'new goal', goal: 'by label' }, ['new goal', '']],
     ];
     for (const [named, values] of cases) {
       const fields = extractInputFields(inputs, named);
