@@ -129,6 +129,10 @@ function parseSessionStatus(value: unknown, field: string): SessionStatus {
     case 'Paused':
     case 'Completed':
     case 'Failed':
+    case 'Stopped':
+    case 'StoppedAtLimit':
+    case 'Pausing':
+    case 'Cancelled':
       return value;
     default:
       throw new Error(`Invalid SessionStatus for ${field}`);

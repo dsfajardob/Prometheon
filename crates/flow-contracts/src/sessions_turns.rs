@@ -5,8 +5,9 @@ use specta::Type;
 
 use crate::{
     AgentId, AgentOverride, AssetKind, Blake3Hash, FlowConfigFile, FlowId, FlowInputBindingDef,
-    FolderPreflightStatus, GateKind, NodeId, OutputKind, ProjectId, RunId, SpecDocument, SpecId,
-    StepId, TokenUsage, generate_prefixed_ulid,
+    FolderPreflightStatus, GateKind, NodeId, OutputKind, OutputValidationRecord, PauseReason,
+    ProjectId, RunId, SpecDocument, SpecId, StepId, TokenUsage, generate_prefixed_ulid,
+    session_runtime::SessionGuardLimits,
 };
 
 // ─── BRANDED PREFIXED ULID IDENTIFIERS FOR SESSIONS, TURNS & CARDS ──────────
@@ -122,9 +123,17 @@ pub struct CheckDirectoryResponse {
 pub enum SessionStatus {
     Running,
     NeedsYou,
+    /// Pause was asked for; CLI runs already started finish before the session is `Paused`.
+    Pausing,
     Paused,
     Completed,
     Failed,
+    /// The user ended the session at a gate ("Stop here"); it does not go on.
+    Stopped,
+    /// The session ended because a step reached its round limit.
+    StoppedAtLimit,
+    /// The user cancelled the session; it does not go on.
+    Cancelled,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -292,6 +301,43 @@ pub struct SessionCard {
     pub sent_back_count: u32,
     #[specta(type = specta_typescript::Number)]
     pub total_tokens: u64,
+    #[specta(type = specta_typescript::Number)]
+    pub updated_at_utc_ms: i64,
+}
+
+/// Where one unit of a step's work stands: the whole step for `StepMode::Standard`, one card
+/// for `StepMode::PerCardLoop`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum CardExecutionState {
+    Pending,
+    Running,
+    /// The output is in and passed its checks.
+    Succeeded,
+    /// The attempt ended without a passing output; a retry is the next attempt.
+    Failed,
+    Skipped,
+}
+
+/// One attempt at one unit of a turn's work, kept in the workspace store's
+/// `session_checkpoints` table under (session_id, turn_id, card_id, attempt).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SessionCheckpoint {
+    pub session_id: SessionId,
+    pub turn_id: TurnId,
+    /// `None` when the step runs once over its whole input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_id: Option<CardId>,
+    pub attempt: NonZeroU32,
+    pub state: CardExecutionState,
+    /// The run that carries out this attempt, once it has started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<RunId>,
+    /// The checks of the outputs this attempt handed in.
+    pub output_validation: Vec<OutputValidationRecord>,
+    /// Why the attempt failed, when it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
     #[specta(type = specta_typescript::Number)]
     pub updated_at_utc_ms: i64,
 }
@@ -492,6 +538,18 @@ pub struct Session {
     /// snapshots existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_snapshot: Option<SessionLaunchSnapshot>,
+    /// Why the session is `Pausing` or `Paused`; cleared when it resumes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pause_reason: Option<PauseReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub paused_at_utc_ms: Option<i64>,
+    /// CLI runs still finishing while the session is `Pausing`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finishing_runs_count: Option<u32>,
+    /// Limits that pause the session; missing means the defaults of the flow and the app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guard_limits: Option<SessionGuardLimits>,
     pub turns: Vec<SessionTurn>,
     pub cards: Vec<SessionCard>,
     pub timeline: Vec<SessionTimelineSpan>,
@@ -765,6 +823,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn session_pause_fields_are_optional_and_round_trip() -> Result<(), serde_json::Error> {
+        let legacy = r#"{"id":"ses_1","project_id":null,"project_name":"A","title":"T",
+            "brief":"","status":"Paused","yolo_enabled":false,"delivered_round":0,
+            "current_round":1,"delivery_policy":"Manual","commit_author_mode":"KeepAgentName",
+            "active_turn_id":null,"linked_run_id":null,"turns":[],"cards":[],"timeline":[],
+            "assets":[],"created_at_utc_ms":1,"updated_at_utc_ms":2}"#;
+        let mut session: Session = serde_json::from_str(legacy)?;
+        assert_eq!(
+            (session.pause_reason.clone(), session.paused_at_utc_ms),
+            (None, None)
+        );
+        assert_eq!(
+            (session.finishing_runs_count, session.guard_limits),
+            (None, None)
+        );
+        assert!(!serde_json::to_string(&session)?.contains("pause_reason"));
+        // (status, its wire name): the states a pause and a cancel go through.
+        for (status, wire) in [
+            (SessionStatus::Pausing, "\"Pausing\""),
+            (SessionStatus::Cancelled, "\"Cancelled\""),
+        ] {
+            assert_eq!(serde_json::to_string(&status)?, wire);
+            assert_eq!(serde_json::from_str::<SessionStatus>(wire)?, status);
+        }
+        session.status = SessionStatus::Pausing;
+        session.pause_reason = Some(PauseReason::User);
+        session.paused_at_utc_ms = Some(5);
+        session.finishing_runs_count = Some(2);
+        session.guard_limits = Some(serde_json::from_str(r#"{"max_tokens":9000}"#)?);
+        let back: Session = serde_json::from_str(&serde_json::to_string(&session)?)?;
+        assert_eq!(back, session);
+        Ok(())
+    }
+
+    #[test]
     fn create_session_request_preserves_legacy_json_and_roundtrips_new_fields()
     -> Result<(), serde_json::Error> {
         let legacy: CreateSessionRequest = serde_json::from_str(
@@ -850,6 +943,84 @@ mod tests {
             assert_eq!(step.skippable_when, expected, "{extra}");
             let json = serde_json::to_string(&step)?;
             assert_eq!(json.contains("skippable_when"), expected.is_some());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn flow_step_mode_fields_and_edge_condition_are_optional() -> Result<(), serde_json::Error> {
+        let base = r#""id":"build","order_index":1,"title":"Build","description":"""#;
+        for (extra, mode, prerequisites, max_cards) in [
+            ("", None, None, None),
+            (
+                r#","step_mode":"per_card_loop","prerequisite_outputs":["cards"],"max_parallel_cards":3"#,
+                Some(crate::StepMode::PerCardLoop),
+                Some(vec!["cards".to_owned()]),
+                NonZeroU32::new(3),
+            ),
+            (
+                r#","step_mode":"standard""#,
+                Some(crate::StepMode::Standard),
+                None,
+                None,
+            ),
+        ] {
+            let step: crate::FlowTurnDef = serde_json::from_str(&format!("{{{base}{extra}}}"))?;
+            assert_eq!(step.step_mode, mode, "{extra}");
+            assert_eq!(step.prerequisite_outputs, prerequisites, "{extra}");
+            assert_eq!(step.max_parallel_cards, max_cards, "{extra}");
+            let json = serde_json::to_string(&step)?;
+            assert_eq!(serde_json::from_str::<crate::FlowTurnDef>(&json)?, step);
+            assert_eq!(json.contains("step_mode"), mode.is_some());
+        }
+        assert!(
+            serde_json::from_str::<crate::FlowTurnDef>(&format!(
+                r#"{{{base},"max_parallel_cards":0}}"#
+            ))
+            .is_err()
+        );
+        let edge_base = r#""id":"e1","source_node":"a","source_port":"out","target_node":"b","target_port":"in","kind":"Forward""#;
+        for (extra, when) in [
+            ("", None),
+            (r#","when":"verdict == 'pass'""#, Some("verdict == 'pass'")),
+        ] {
+            let edge: crate::FlowEdge = serde_json::from_str(&format!("{{{edge_base}{extra}}}"))?;
+            assert_eq!(edge.when.as_deref(), when, "{extra}");
+            let json = serde_json::to_string(&edge)?;
+            assert_eq!(serde_json::from_str::<crate::FlowEdge>(&json)?, edge);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn session_checkpoint_roundtrips_per_card_and_whole_step() -> Result<(), serde_json::Error> {
+        let whole_step: SessionCheckpoint = serde_json::from_str(
+            r#"{"session_id":"ses_1","turn_id":"trn_1","attempt":1,"state":"running",
+                "output_validation":[],"updated_at_utc_ms":7}"#,
+        )?;
+        assert_eq!(whole_step.card_id, None);
+        assert_eq!(whole_step.state, CardExecutionState::Running);
+        let per_card = SessionCheckpoint {
+            card_id: Some(CardId::new("crd_1")),
+            attempt: NonZeroU32::MIN.saturating_add(1),
+            state: CardExecutionState::Failed,
+            run_id: Some(RunId::from("run_1")),
+            error: Some("checks failed".to_owned()),
+            output_validation: vec![OutputValidationRecord {
+                expected_kind: OutputKind::Code,
+                delivered_kind: None,
+                passed: false,
+                errors: Vec::new(),
+                attempt: NonZeroU32::MIN,
+            }],
+            ..whole_step.clone()
+        };
+        for checkpoint in [whole_step, per_card] {
+            let json = serde_json::to_string(&checkpoint)?;
+            assert_eq!(
+                serde_json::from_str::<SessionCheckpoint>(&json)?,
+                checkpoint
+            );
         }
         Ok(())
     }

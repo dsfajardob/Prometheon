@@ -32,6 +32,13 @@ export type AdapterErrorClass =
 /**  Anything else: a bug or an unexpected failure of Prometheon itself. */
 "internal_error";
 
+/**  What the app does with sessions a restart interrupted (`AppSettings::after_restart`). */
+export type AfterRestartPolicy = 
+/**  They wait, paused, until the user continues them. */
+"wait_paused" | 
+/**  They continue on their own once the app is back. */
+"auto_resume";
+
 export type AgentBackingKind = 
 /**  Direct raw CLI harness class instance (`agy`, `claude`, `codex`, `pi`, `opencode`). */
 "CliHarnessClass" | 
@@ -393,6 +400,11 @@ export type AppSettings = {
 	 *  [`DEFAULT_STALL_STOP_MINUTES`] when missing.
 	 */
 	stall_stop_minutes?: number | null,
+	/**
+	 *  What happens to sessions a restart interrupted. [`AfterRestartPolicy::WaitPaused`] when
+	 *  missing.
+	 */
+	after_restart?: AfterRestartPolicy | null,
 };
 
 /**  Query for listing artifacts; at least one field must be set. */
@@ -616,6 +628,16 @@ export type CancelRunResponse = {
 	run_id: RunId,
 	cancelled: boolean,
 };
+
+/**
+ *  Where one unit of a step's work stands: the whole step for `StepMode::Standard`, one card
+ *  for `StepMode::PerCardLoop`.
+ */
+export type CardExecutionState = "pending" | "running" | 
+/**  The output is in and passed its checks. */
+"succeeded" | 
+/**  The attempt ended without a passing output; a retry is the next attempt. */
+"failed" | "skipped";
 
 export type CardId = string;
 
@@ -950,6 +972,25 @@ export type CutRunReason = "user_stop" | "pause" | "timeout" | "token_budget" | 
 /**  Its result is no longer wanted (the work was sent back or restarted). */
 "superseded" | "shutdown";
 
+/**
+ *  A CLI run that was ended before it finished, kept in the workspace store's `cut_runs`
+ *  table so the work can resume: the CLI conversation to continue and the patch of its
+ *  uncommitted changes.
+ */
+export type CutRunRecord = {
+	session_id: SessionId,
+	run_id: RunId,
+	node_id: NodeId,
+	/**  Which attempt of the node was cut, from 1. */
+	attempt: number,
+	/**  The CLI's own session id, to continue its conversation on resume. */
+	cli_session_id?: string | null,
+	/**  The asset holding the patch of the run's uncommitted changes. */
+	patch_asset_hash?: Blake3Hash | null,
+	cut_reason: CutRunReason,
+	cut_at_utc_ms: number,
+};
+
 export type DataFieldDef = {
 	name: string,
 	field_type: DataFieldType,
@@ -1054,6 +1095,36 @@ export type EdgeKind = "Forward" | "LoopBack";
  *  definition file, and the harness class passes the id to its CLI.
  */
 export type EffortId = string;
+
+/**
+ *  What one part of the app ended when the emergency stop reached it
+ *  (`EmergencyStopHook::stop_within`).
+ */
+export type EmergencyStopCounts = {
+	/**  Sessions it paused. */
+	stopped_session_ids: SessionId[],
+	/**  CLI runs it cut; each is kept as a [`CutRunRecord`] so the work can resume. */
+	cut_run_count: number,
+	/**  Triggers it held back. */
+	triggers_suspended: number,
+};
+
+/**
+ *  The answer to an emergency stop: everything halted, paused and held back. The app-wide
+ *  answer spans workspaces; the copy kept in one workspace's store names that workspace and
+ *  lists only its sessions.
+ */
+export type EmergencyStopReport = {
+	stopped_session_ids: SessionId[],
+	cut_run_count: number,
+	/**  Triggers stay held back until the user turns them on again. */
+	triggers_suspended: boolean,
+	/**  How long the stop took, from the request to the last part answering. */
+	elapsed_ms: number,
+	stopped_at_utc_ms: number,
+	/**  The workspace this copy of the report belongs to; absent on the app-wide answer. */
+	workspace_root?: string | null,
+};
 
 export type EnableCustomAgentRequest = {
 	approved_hash: string,
@@ -1481,6 +1552,12 @@ export type FlowTurnDef = {
 	conversations_allowed?: boolean | null,
 	/**  The launch choice that leaves this step out. `None` means the step always runs. */
 	skippable_when?: StepSkipCondition | null,
+	/**  Whether the step runs once or once per card. `None` means `StepMode::Standard`. */
+	step_mode?: StepMode | null,
+	/**  Named step outputs (`output_name`) that must exist before this step starts. */
+	prerequisite_outputs?: string[] | null,
+	/**  The most cards a `PerCardLoop` step runs at once. `None` means one at a time. */
+	max_parallel_cards?: number | null,
 };
 
 export type FlowValue = ({ Text: string }) & { Asset?: never; Json?: never; Workspace?: never } | ({ Json: Value }) & { Asset?: never; Text?: never; Workspace?: never } | ({ Asset: AssetHandle }) & { Json?: never; Text?: never; Workspace?: never } | ({ Workspace: GitSnapshot }) & { Asset?: never; Json?: never; Text?: never } | "Skip";
@@ -1526,22 +1603,40 @@ export type GateDecision = { decision: "approve" } | { decision: "send_back"; no
 /**  The ids of the chosen items, for `GateKind::SelectItems`. */
 { decision: "select"; item_ids: string[] } | { decision: "stop" };
 
+/**
+ *  One decision on a gate, kept for good in the workspace store's `session_gate_decisions`
+ *  table: rows are never changed or deleted.
+ */
+export type GateDecisionRecord = {
+	gate_id: GateId,
+	session_id: SessionId,
+	/**  The gate version the decision was made against. */
+	version: number,
+	decision: GateDecision,
+	by: Actor,
+	decided_at_utc_ms: number,
+};
+
 export type GateId = string;
 
 /**  A decision a session waits for. Which gates a step opens is declared in the flow. */
 export type GateKind = 
 /**  Approve the output of a step or send it back. */
 "approve_output" | 
-/**  Choose which items of a step's output go on (the cards of a plan). */
+/**  Choose which items of a step's output go on (the cards of a plan): the SelectCards gate. */
 "select_items" | 
-/**  Approve one card's work or send it back. */
+/**  Approve one card's work or send it back: the CardReview gate. */
 "approve_card" | 
-/**  Approve a fix proposed after a failed check. */
+/**  Approve a fix proposed after a failed check: the ApproveFixes gate. */
 "approve_fix" | 
 /**  Confirm putting delivered work into the user's branch. */
 "confirm_delivery" | 
 /**  Decide whether to go on after a limit stopped work. */
-"limit_decision";
+"limit_decision" | 
+/**  Wait for the user before a turn starts (a step marked "wait for me"). */
+"pre_turn_wait_for_me" | 
+/**  A human review node of the flow graph asks the user. */
+"node_human_review";
 
 /**  Arguments of the `get_artifact` tool. */
 export type GetArtifactToolArgs = {
@@ -2312,6 +2407,13 @@ export type ModelPrice = {
 	cached_input?: number | null,
 };
 
+/**  How a cut run's node continues its work ([`CutRunRecord`]). */
+export type NodeContinuationMode = 
+/**  Continue the CLI's own conversation, told what happened meanwhile. */
+{ mode: "resume_cli_session"; cli_session_id: string; recovery_brief: string } | 
+/**  Start fresh from the checkpoint and apply the patch of the cut run's changes. */
+{ mode: "replay_from_patch"; patch_asset_hash: Blake3Hash; base_checkpoint_ref: string };
+
 export type NodeExecutionSnapshot = {
 	node_id: NodeId,
 	status: NodeRunStatus,
@@ -2366,6 +2468,25 @@ export type NodePosition = {
 };
 
 export type NodeRunStatus = "Pending" | "Running" | "Succeeded" | "Skipped" | "Failed" | "Cancelled" | "RolledBack";
+
+/**
+ *  The authoritative state of one open gate, kept in the workspace store's `session_gates`
+ *  table. `version` starts at 1 and grows by one on every change, so a decision sent against an
+ *  older version is refused.
+ */
+export type OpenGate = {
+	gate_id: GateId,
+	session_id: SessionId,
+	kind: GateKind,
+	version: number,
+	/**  What the user is asked to decide, in one sentence. */
+	prompt: string,
+	turn_id?: TurnId | null,
+	card_id?: CardId | null,
+	/**  The human review node that opened the gate, for `GateKind::NodeHumanReview`. */
+	node_id?: NodeId | null,
+	opened_at_utc_ms: number,
+};
 
 export type OutputCheckContext = {
 	contract: OutputContract,
@@ -2691,6 +2812,13 @@ export type RecordedDecision = {
 	rationale?: string | null,
 };
 
+/**  What the global recovery banner shows after a restart. */
+export type RecoveryBannerSummary = {
+	sessions: StoppedSessionNotice[],
+	/**  Triggers stay held back until the user continues or dismisses the stopped sessions. */
+	triggers_suspended: boolean,
+};
+
 /**  Advisory warning emitted when an agent references a model missing from its harness catalog. */
 export type RemovedModelWarning = {
 	agent_id: string,
@@ -2932,6 +3060,13 @@ export type Session = {
 	 *  snapshots existed.
 	 */
 	launch_snapshot?: SessionLaunchSnapshot | null,
+	/**  Why the session is `Pausing` or `Paused`; cleared when it resumes. */
+	pause_reason?: PauseReason | null,
+	paused_at_utc_ms?: number | null,
+	/**  CLI runs still finishing while the session is `Pausing`. */
+	finishing_runs_count?: number | null,
+	/**  Limits that pause the session; missing means the defaults of the flow and the app. */
+	guard_limits?: SessionGuardLimits | null,
 	turns: SessionTurn[],
 	cards: SessionCard[],
 	timeline: SessionTimelineSpan[],
@@ -2994,6 +3129,26 @@ export type SessionCard = {
 	passed_qa_first_try: boolean,
 	sent_back_count: number,
 	total_tokens: number,
+	updated_at_utc_ms: number,
+};
+
+/**
+ *  One attempt at one unit of a turn's work, kept in the workspace store's
+ *  `session_checkpoints` table under (session_id, turn_id, card_id, attempt).
+ */
+export type SessionCheckpoint = {
+	session_id: SessionId,
+	turn_id: TurnId,
+	/**  `None` when the step runs once over its whole input. */
+	card_id?: CardId | null,
+	attempt: number,
+	state: CardExecutionState,
+	/**  The run that carries out this attempt, once it has started. */
+	run_id?: RunId | null,
+	/**  The checks of the outputs this attempt handed in. */
+	output_validation: OutputValidationRecord[],
+	/**  Why the attempt failed, when it did. */
+	error?: string | null,
 	updated_at_utc_ms: number,
 };
 
@@ -3095,6 +3250,24 @@ export type SessionFolderBinding = {
 	session_branch?: string | null,
 };
 
+/**
+ *  Limits that pause a session before it runs away. A missing field means no limit of
+ *  that kind; the loop guard and stall minutes fall back to the agent's and the app's settings.
+ */
+export type SessionGuardLimits = {
+	/**  Rounds before the session pauses with [`LimitKind::Rounds`]. */
+	max_rounds?: number | null,
+	/**  Wall-clock time before the session pauses with [`LimitKind::WallClock`]. */
+	max_duration_ms?: number | null,
+	/**  Tokens before the session pauses with [`LimitKind::TokenBudget`]. */
+	max_tokens?: number | null,
+	/**  Silent minutes before a run shows a stall warning. */
+	stall_warn_minutes?: number | null,
+	/**  Silent minutes before a run is stopped as stuck. */
+	stall_stop_minutes?: number | null,
+	loop_guard?: LoopGuardConfig | null,
+};
+
 export type SessionId = string;
 
 /**
@@ -3153,7 +3326,15 @@ export type SessionPreflightResponse = {
 	inputs: FlowInputBindingDef[],
 };
 
-export type SessionStatus = "Running" | "NeedsYou" | "Paused" | "Completed" | "Failed";
+export type SessionStatus = "Running" | "NeedsYou" | 
+/**  Pause was asked for; CLI runs already started finish before the session is `Paused`. */
+"Pausing" | "Paused" | "Completed" | "Failed" | 
+/**  The user ended the session at a gate ("Stop here"); it does not go on. */
+"Stopped" | 
+/**  The session ended because a step reached its round limit. */
+"StoppedAtLimit" | 
+/**  The user cancelled the session; it does not go on. */
+"Cancelled";
 
 export type SessionTemplateConfigFile = {
 	schema_version: number,
@@ -3338,6 +3519,16 @@ export type StepGateDef = {
 /**  A step of a flow, as named in the flow definition (`FlowTurnDef::id`). */
 export type StepId = string;
 
+/**  How a flow step runs (`FlowTurnDef::step_mode`). `None` on the step means `Standard`. */
+export type StepMode = 
+/**  The step runs once over its whole input. */
+"standard" | 
+/**
+ *  The step runs once per card of its input, in waves of at most
+ *  `FlowTurnDef::max_parallel_cards` cards.
+ */
+"per_card_loop";
+
 /**
  *  When a flow step is left out at launch (`FlowTurnDef::skippable_when`). The step is
  *  skipped only when the launch choice it names holds; otherwise it runs as declared.
@@ -3347,6 +3538,14 @@ export type StepSkipCondition =
 "input_is_spec" | 
 /**  The user writes the cards (`CreateSessionRequest::cards_by` is `CardsBy::User`). */
 "user_authored_cards";
+
+/**  A session the app found stopped after a restart, as the recovery banner lists it. */
+export type StoppedSessionNotice = {
+	session_id: SessionId,
+	title: string,
+	pause_reason: PauseReason,
+	stopped_at_utc_ms: number,
+};
 
 /**
  *  An event as stored and as sent to clients. `seq` grows by one per workspace store, so a

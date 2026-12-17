@@ -82,24 +82,26 @@ pub use projects_agents::{
 };
 pub use session_runtime::{
     Actor, AgentMessageKind, AgentMessageRecord, CheckCommandEvidence, ConversationRecord,
-    ConversationsResponse, CutRunReason, DeliveryId, DeliveryOutcome, EventFilter, EventPayload,
-    FindingSeverity, GateDecision, GateId, GateKind, GitEvidence, LimitKind, NewEvent,
+    ConversationsResponse, CutRunReason, DeliveryId, DeliveryOutcome, EmergencyStopCounts,
+    EmergencyStopReport, EventFilter, EventPayload, FindingSeverity, GateDecision,
+    GateDecisionRecord, GateId, GateKind, GitEvidence, LimitKind, NewEvent, OpenGate,
     OutputCheckContext, OutputCheckResult, OutputEvidence, OutputFinding, PauseReason, QuestionId,
-    QuestionTarget, SessionCommand, SessionEvent, StepId, StepSkipCondition, StoredEvent,
+    QuestionTarget, SessionCommand, SessionEvent, StepId, StepMode, StepSkipCondition, StoredEvent,
 };
 pub use sessions_turns::{
-    AttentionItem, AttentionKind, BoardColumn, BrowseDirectoryResponse, CardId, CardSize, CardsBy,
-    CheckDirectoryRequest, CheckDirectoryResponse, CommitAuthorMode, CopySessionDocsRequest,
-    CopySessionDocsResponse, CreateDirectoryRequest, CreateSessionCardRequest,
-    CreateSessionRequest, CreateSessionTurnInput, DeliveryPolicy, FsDirectoryEntry, FsShortcut,
-    ReviseSessionSpecRequest, ReviseSessionSpecResponse, Session, SessionAssetRecord,
-    SessionAttachment, SessionCard, SessionFolderBinding, SessionId, SessionLaunchSnapshot,
-    SessionNodeOverride, SessionPreflightCheck, SessionPreflightReport, SessionPreflightResponse,
-    SessionStatus, SessionTemplateConfigFile, SessionTemplateDocument, SessionTemplateTurnDef,
-    SessionTimelineSpan, SessionTurn, StructuredCardDraft, SyncTurnCardsRequest, TimelineSpanKind,
-    TurnActivityItem, TurnAgentExecution, TurnConversationItem, TurnId, TurnOutputRecord,
-    TurnOutputRequirement, TurnOutputSpec, TurnStatus, UpdateSessionCardRequest,
-    UpdateSessionRequest, UpdateSessionTurnRequest, YoloConfig,
+    AttentionItem, AttentionKind, BoardColumn, BrowseDirectoryResponse, CardExecutionState, CardId,
+    CardSize, CardsBy, CheckDirectoryRequest, CheckDirectoryResponse, CommitAuthorMode,
+    CopySessionDocsRequest, CopySessionDocsResponse, CreateDirectoryRequest,
+    CreateSessionCardRequest, CreateSessionRequest, CreateSessionTurnInput, DeliveryPolicy,
+    FsDirectoryEntry, FsShortcut, ReviseSessionSpecRequest, ReviseSessionSpecResponse, Session,
+    SessionAssetRecord, SessionAttachment, SessionCard, SessionCheckpoint, SessionFolderBinding,
+    SessionId, SessionLaunchSnapshot, SessionNodeOverride, SessionPreflightCheck,
+    SessionPreflightReport, SessionPreflightResponse, SessionStatus, SessionTemplateConfigFile,
+    SessionTemplateDocument, SessionTemplateTurnDef, SessionTimelineSpan, SessionTurn,
+    StructuredCardDraft, SyncTurnCardsRequest, TimelineSpanKind, TurnActivityItem,
+    TurnAgentExecution, TurnConversationItem, TurnId, TurnOutputRecord, TurnOutputRequirement,
+    TurnOutputSpec, TurnStatus, UpdateSessionCardRequest, UpdateSessionRequest,
+    UpdateSessionTurnRequest, YoloConfig,
 };
 pub use settings::AppSettings;
 pub use tools::{
@@ -688,6 +690,15 @@ pub struct FlowTurnDef {
     /// The launch choice that leaves this step out. `None` means the step always runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skippable_when: Option<StepSkipCondition>,
+    /// Whether the step runs once or once per card. `None` means `StepMode::Standard`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_mode: Option<StepMode>,
+    /// Named step outputs (`output_name`) that must exist before this step starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prerequisite_outputs: Option<Vec<String>>,
+    /// The most cards a `PerCardLoop` step runs at once. `None` means one at a time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_parallel_cards: Option<NonZeroU32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1647,6 +1658,9 @@ mod tests {
                     parallel_fan_out: Some(true),
                     conversations_allowed: None,
                     skippable_when: None,
+                    step_mode: None,
+                    prerequisite_outputs: None,
+                    max_parallel_cards: None,
                 },
                 FlowTurnDef {
                     id: StepId::from("turn_build"),
@@ -1663,6 +1677,9 @@ mod tests {
                     parallel_fan_out: None,
                     conversations_allowed: None,
                     skippable_when: None,
+                    step_mode: None,
+                    prerequisite_outputs: None,
+                    max_parallel_cards: None,
                 },
             ],
             inputs: Vec::new(),

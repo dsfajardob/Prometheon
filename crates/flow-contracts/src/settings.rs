@@ -9,7 +9,7 @@ use std::{num::NonZeroU32, path::PathBuf};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use crate::HarnessId;
+use crate::{HarnessId, session_runtime::AfterRestartPolicy};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct AppSettings {
@@ -41,6 +41,10 @@ pub struct AppSettings {
     /// [`DEFAULT_STALL_STOP_MINUTES`] when missing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stall_stop_minutes: Option<NonZeroU32>,
+    /// What happens to sessions a restart interrupted. [`AfterRestartPolicy::WaitPaused`] when
+    /// missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_restart: Option<AfterRestartPolicy>,
 }
 
 /// Silent minutes before a stall warning when the settings do not say.

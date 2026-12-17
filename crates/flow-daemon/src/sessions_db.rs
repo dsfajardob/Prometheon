@@ -34,6 +34,10 @@ pub const fn session_status_to_str(status: SessionStatus) -> &'static str {
         SessionStatus::Paused => "Paused",
         SessionStatus::Completed => "Completed",
         SessionStatus::Failed => "Failed",
+        SessionStatus::Stopped => "Stopped",
+        SessionStatus::StoppedAtLimit => "StoppedAtLimit",
+        SessionStatus::Pausing => "Pausing",
+        SessionStatus::Cancelled => "Cancelled",
     }
 }
 
@@ -45,6 +49,10 @@ pub fn session_status_from_str(raw: &str) -> Result<SessionStatus, DaemonError> 
         "Paused" => Ok(SessionStatus::Paused),
         "Completed" => Ok(SessionStatus::Completed),
         "Failed" => Ok(SessionStatus::Failed),
+        "Stopped" => Ok(SessionStatus::Stopped),
+        "StoppedAtLimit" => Ok(SessionStatus::StoppedAtLimit),
+        "Pausing" => Ok(SessionStatus::Pausing),
+        "Cancelled" => Ok(SessionStatus::Cancelled),
         other => Err(DaemonError::Database(format!(
             "unrecognized SessionStatus in database: '{other}'"
         ))),
@@ -806,6 +814,10 @@ mod tests {
             created_at_utc_ms: 1_000,
             updated_at_utc_ms: 2_000,
             launch_snapshot: None,
+            pause_reason: None,
+            paused_at_utc_ms: None,
+            finishing_runs_count: None,
+            guard_limits: None,
         };
 
         db.create_session(&session).await?;

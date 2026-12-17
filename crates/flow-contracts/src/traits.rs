@@ -2,6 +2,7 @@ use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
     sync::Arc,
+    time::Instant,
 };
 
 use async_trait::async_trait;
@@ -12,13 +13,14 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     AgentInvocation, AgentToolCall, AgentToolName, AgentToolResult, AssetHandle, AssetKind,
     Blake3Hash, CardId, CardWorktree, DeliverRequest, DeliveryOutcome, DeliveryRecord, DiffSummary,
-    EffortId, EnvChanges, EventFilter, FlowConfigFile, FlowGraph, FlowNode, FlowValue, GitIdentity,
-    GitSnapshot, HarnessCapabilities, HarnessCommandLine, HarnessCommandOutput, HarnessCommandSpec,
-    HarnessDescriptor, HarnessDetection, HarnessId, HarnessReportSection, HarnessStreamEvent,
-    LoginState, MergeCardRequest, MergeOutcome, NewEvent, NodeId, NodeKind, OutputCheckContext,
-    OutputCheckResult, OutputKind, PortId, QuotaStatus, RawLogChunk, RunEvent, RunId, RunTicket,
-    SessionBranch, SessionCommand, SessionId, StoredEvent, StreamSource, TakeBackOutcome,
-    TokenUsage, ToolCaller, ToolEndpoint, ToolWiring, WorkspacePaths,
+    EffortId, EmergencyStopCounts, EnvChanges, EventFilter, FlowConfigFile, FlowGraph, FlowNode,
+    FlowValue, GitIdentity, GitSnapshot, HarnessCapabilities, HarnessCommandLine,
+    HarnessCommandOutput, HarnessCommandSpec, HarnessDescriptor, HarnessDetection, HarnessId,
+    HarnessReportSection, HarnessStreamEvent, LoginState, MergeCardRequest, MergeOutcome, NewEvent,
+    NodeId, NodeKind, OutputCheckContext, OutputCheckResult, OutputKind, PortId, QuotaStatus,
+    RawLogChunk, RunEvent, RunId, RunTicket, SessionBranch, SessionCommand, SessionId, StoredEvent,
+    StreamSource, TakeBackOutcome, TokenUsage, ToolCaller, ToolEndpoint, ToolWiring,
+    WorkspacePaths,
 };
 
 #[derive(Debug, Error)]
@@ -608,6 +610,15 @@ pub trait HarnessRegistry: Send + Sync {
     }
 }
 
+/// One part of the app the emergency stop must halt (sessions, runs, triggers, and whatever
+/// comes later). Each part registers its own hook, so the stop names none of them.
+#[async_trait]
+pub trait EmergencyStopHook: Send + Sync {
+    /// Ends everything this part has running and holds back what would start more, answering
+    /// before `deadline` with what it ended.
+    async fn stop_within(&self, deadline: Instant) -> ContractResult<EmergencyStopCounts>;
+}
+
 /// Pure-code flow engine interface separating flow compilation/execution functionality
 /// (concrete engine classes and pure methods) from declarative `FlowConfigFile` definitions.
 pub trait FlowEngineBackend: Send + Sync {
@@ -709,6 +720,42 @@ mod tests {
             sign_err,
             NodeExecutionFailure::Contract(ContractError::GitSigningBlocked { .. })
         ));
+        Ok(())
+    }
+
+    struct CountingHook(EmergencyStopCounts);
+
+    #[async_trait]
+    impl EmergencyStopHook for CountingHook {
+        async fn stop_within(&self, deadline: Instant) -> ContractResult<EmergencyStopCounts> {
+            if Instant::now() > deadline {
+                return Err(ContractError::Other("deadline passed".to_owned()));
+            }
+            Ok(self.0.clone())
+        }
+    }
+
+    #[tokio::test]
+    async fn emergency_stop_hooks_answer_their_counts_before_the_deadline() -> ContractResult<()> {
+        let sessions = EmergencyStopCounts {
+            stopped_session_ids: vec![SessionId::from("ses_1")],
+            cut_run_count: 2,
+            triggers_suspended: 0,
+        };
+        let triggers = EmergencyStopCounts {
+            triggers_suspended: 3,
+            ..EmergencyStopCounts::default()
+        };
+        let hooks: Vec<Box<dyn EmergencyStopHook>> = vec![
+            Box::new(CountingHook(sessions.clone())),
+            Box::new(CountingHook(triggers.clone())),
+        ];
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        let mut answers = Vec::new();
+        for hook in &hooks {
+            answers.push(hook.stop_within(deadline).await?);
+        }
+        assert_eq!(answers, vec![sessions, triggers]);
         Ok(())
     }
 }

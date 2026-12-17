@@ -36,16 +36,16 @@ use crate::{
     FlowRoundDef, FlowRouterBindingDef, FlowSettings, FlowSlotEdge, FlowSlotLoopBack, FlowSummary,
     FlowTalkLineDef, FlowTemplate, FlowTemplateId, FlowTurnDef, FlowValue, FolderAccessMode,
     FolderLinkStatus, FolderPreflightCategory, FolderPreflightCheck, FolderPreflightReport,
-    FolderPreflightStatus, FsDirectoryEntry, FsShortcut, GateDecision, GateId, GateKind,
-    GitIdentity, GitInitPreview, GitSnapshot, HandoffMode, HarnessCapabilities, HarnessCommandDef,
-    HarnessCommandLine, HarnessCommandOutput, HarnessCommandReport, HarnessCommandSpec,
-    HarnessDefinitionFile, HarnessDescriptor, HarnessDetection, HarnessId, HarnessModelDef,
-    HarnessOverview, HarnessReportSection, HarnessStreamEvent, ImportFlowResponse,
+    FolderPreflightStatus, FsDirectoryEntry, FsShortcut, GateDecision, GateDecisionRecord, GateId,
+    GateKind, GitIdentity, GitInitPreview, GitSnapshot, HandoffMode, HarnessCapabilities,
+    HarnessCommandDef, HarnessCommandLine, HarnessCommandOutput, HarnessCommandReport,
+    HarnessCommandSpec, HarnessDefinitionFile, HarnessDescriptor, HarnessDetection, HarnessId,
+    HarnessModelDef, HarnessOverview, HarnessReportSection, HarnessStreamEvent, ImportFlowResponse,
     ImportProjectSpecRequest, ImportQuarantineReport, InstantiateTemplateRequest,
     InstantiateTemplateResponse, InvocationBudgets, InvocationPreview, InvocationPreviewRequest,
     LimitKind, LinkedFolder, LinkedFolderInput, LogStream, LoginState, LoopPolicy, McpServerSpec,
     MergeCardRequest, MergeOutcome, ModelPrice, NodeExecutionSnapshot, NodeId, NodeKind,
-    NodePosition, NodeRunStatus, OutputCheckContext, OutputCheckResult, OutputContract,
+    NodePosition, NodeRunStatus, OpenGate, OutputCheckContext, OutputCheckResult, OutputContract,
     OutputEvidence, OutputFinding, OutputKind, OverrideLayer, PauseReason, PlanQuotaWindow,
     PortDataType, PortDirection, PortId, PortSpec, PredictDisabledEffectsRequest, Project,
     ProjectAgentOverride, ProjectAgentOverrideRow, ProjectAgentOverrideUpdate,
@@ -237,6 +237,8 @@ pub fn collect_types() -> Types {
         .register::<Session>()
         .register::<SessionPreflightReport>()
         .register::<crate::SessionPreflightResponse>()
+        .register::<crate::CardExecutionState>()
+        .register::<crate::SessionCheckpoint>()
         .register::<AttentionKind>()
         .register::<AttentionItem>()
         .register::<CreateSessionTurnInput>()
@@ -318,6 +320,16 @@ pub fn collect_types() -> Types {
         .register::<Actor>()
         .register::<GateKind>()
         .register::<GateDecision>()
+        .register::<OpenGate>()
+        .register::<GateDecisionRecord>()
+        .register::<crate::session_runtime::SessionGuardLimits>()
+        .register::<crate::session_runtime::CutRunRecord>()
+        .register::<crate::session_runtime::AfterRestartPolicy>()
+        .register::<crate::session_runtime::StoppedSessionNotice>()
+        .register::<crate::session_runtime::RecoveryBannerSummary>()
+        .register::<crate::session_runtime::NodeContinuationMode>()
+        .register::<crate::session_runtime::EmergencyStopCounts>()
+        .register::<crate::session_runtime::EmergencyStopReport>()
         .register::<PauseReason>()
         .register::<CutRunReason>()
         .register::<LimitKind>()
