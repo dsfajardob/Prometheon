@@ -12,7 +12,7 @@ import {
   Button,
 } from '@prometheon/ui';
 import { Pause, Play } from 'lucide-react';
-import { formatDateTimeStamp } from './sessionFormatters';
+import { formatLocalDateTimeStamp } from './sessionFormatters';
 
 /** The controls that cut work, so they ask first. */
 export type ConfirmedSessionControl = 'stop-now' | 'cancel';
@@ -57,22 +57,23 @@ export function SessionPauseBanner(props: SessionPauseBannerProps): ReactElement
   const { session, busy, onStopNow, onResume } = props;
   if (session.status !== 'Pausing' && session.status !== 'Paused') return null;
   const runs = session.finishing_runs_count ?? 0;
+  const because = `because ${describePauseReason(session.pause_reason)}.`;
   return (
     <Alert testId="session-pause-banner" className="mx-4 mt-1">
       <div className="flex items-center justify-between gap-3">
-        <AlertDescription className="flex items-center gap-2">
+        <AlertDescription className="flex min-w-0 items-center gap-2">
           <Pause className="size-3.5 shrink-0 text-status-idle" aria-hidden="true" />
           {session.status === 'Pausing' ? (
             <span>
               <span className="font-medium">Pausing: </span>
-              <span className="tabular-nums">{`${String(runs)} ${runs === 1 ? 'run' : 'runs'}`}</span>
-              {' finish, then the session waits for you.'}
+              <span className="tabular-nums">{`${String(runs)} ${runs === 1 ? 'run' : 'runs'} finishing`}</span>
+              {', then the session waits for you.'}
             </span>
           ) : (
-            <span>
+            <span className="truncate" title={because}>
               <span className="font-medium">Paused since </span>
-              <span className="tabular-nums">{formatDateTimeStamp(session.paused_at_utc_ms)}</span>
-              {` because ${describePauseReason(session.pause_reason)}.`}
+              <span className="tabular-nums">{formatLocalDateTimeStamp(session.paused_at_utc_ms)}</span>
+              {` ${because}`}
             </span>
           )}
         </AlertDescription>
@@ -95,7 +96,7 @@ const CONFIRM_TEXT: Readonly<Record<ConfirmedSessionControl, { readonly title: s
   'stop-now': {
     title: 'Stop the runs now?',
     body: 'The runs still going are cut. Their work is kept, and Resume starts them again.',
-    keep: 'Cancel',
+    keep: 'Keep going',
     go: 'Stop now',
   },
   cancel: {
@@ -125,7 +126,7 @@ export function SessionControlConfirm(props: SessionControlConfirmProps): ReactE
         </AlertDialogHeader>
         <AlertDialogFooter>
           <Button variant="ghost" size="sm" autoFocus testId="session-control-confirm-keep" onClick={onClose}>
-            {text?.keep ?? 'Cancel'}
+            {text?.keep ?? 'Keep going'}
           </Button>
           <Button variant="destructive" size="sm" testId="session-control-confirm-go" onClick={(): void => { if (action !== null) onConfirm(action); }}>
             {text?.go ?? ''}
