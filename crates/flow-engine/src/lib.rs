@@ -15,6 +15,7 @@ pub mod artifact_rules;
 pub mod builder_draft;
 pub mod catalog_rules;
 pub mod code_output;
+pub mod conditions;
 pub mod consultations;
 pub mod coordinator;
 pub mod custom_program;
@@ -37,6 +38,7 @@ pub mod output_checks;
 pub mod overrides;
 pub mod project_rules;
 pub mod prompt_composer;
+pub mod session_engine;
 pub mod spec_rules;
 pub mod template_instantiate;
 pub mod trial_flow;
@@ -135,6 +137,10 @@ pub use project_rules::{
 pub use prompt_composer::{
     CardHolder, InvocationPromptInput, compose_invocation_prompt, extract_edge_handoff,
 };
+pub use session_engine::launch::{
+    PreflightFacts, build_turns_from_flow, compute_launch_defaults, derive_session_title,
+    evaluate_session_preflight, skipped_step_ids,
+};
 pub use spec_rules::{
     DEFAULT_SPEC_DOC_PATH, SpecRevisionPlan, compute_spec_progress, compute_spec_version_diff,
     is_manual_card_author, is_replaceable_generated_card, map_spec_documents_for_session,
@@ -145,4 +151,4 @@ pub use template_instantiate::{
     TemplateInstantiationInput, plan_template_instantiation,
 };
 pub use trial_flow::{TRIAL_AGENT_NODE_ID, trial_flow};
-pub use validator::{validate_authored_flow, validate_flow};
+pub use validator::{validate_authored_flow, validate_conditions, validate_flow};

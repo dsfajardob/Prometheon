@@ -39,6 +39,7 @@ import {
   expectRecord,
   expectString,
   expectStringArray,
+  isRecord,
   parseHarnessModelDef,
   parseNullableOutputKind,
 } from './wireHelpers';
@@ -538,6 +539,8 @@ export function parseAndValidateFlowConfigJson(
     if (prereq.trim().length === 0) errors.push(`prerequisites[${String(idx)}] must not be empty.`);
   }
 
+  errors.push(...validateStepTransitionFields(parsed));
+
   for (const conn of config.connections) {
     if (
       conn.from_node === config.end_node.node_id ||
@@ -563,6 +566,126 @@ export function parseAndValidateFlowConfigJson(
   }
 
   return { ok: true, config, graph };
+}
+
+// Step transition fields. These rules match `scripts/sync-definitions.mjs` and the
+// whitelist of `crates/flow-engine/src/conditions.rs`.
+const STEP_SKIP_CONDITIONS: ReadonlySet<unknown> = new Set(['input_is_spec', 'user_authored_cards']);
+const STEP_MODES: ReadonlySet<unknown> = new Set(['standard', 'per_card_loop']);
+const MAX_CONDITION_LEN = 512;
+const CONDITION_WORDS: ReadonlySet<string> = new Set([
+  'output', 'card', 'tag', 'iteration', 'context', 'verdict', 'true', 'false', 'null',
+]);
+const CONDITION_KEYWORDS: ReadonlySet<string> = new Set(['and', 'or', 'not', 'in', 'contains']);
+const CONDITION_OPERATORS: ReadonlySet<string> = new Set(['==', '!=', '<', '<=', '>', '>=', '&&', '||', '!']);
+
+/** Names the first word or operator of a step condition that is not on the whitelist. */
+export function findConditionProblem(raw: string): string | null {
+  const text = raw.trim();
+  const chars = Array.from(text); // code points, as Rust `chars()`
+  if (chars.length > MAX_CONDITION_LEN) {
+    return `is ${String(chars.length)} characters long; at most ${String(MAX_CONDITION_LEN)}`;
+  }
+  const isDigit = (c: string | undefined): boolean => c !== undefined && c >= '0' && c <= '9';
+  const isWord = (c: string | undefined): boolean => c !== undefined && /[A-Za-z0-9_-]/.test(c);
+  let i = 0;
+  let afterOperand = false;
+  let afterDot = false;
+  while (i < chars.length) {
+    const start = i;
+    const ch = chars[i] ?? '';
+    i += 1;
+    if (/\s/.test(ch)) continue;
+    if (ch === '"' || ch === "'") {
+      while (i < chars.length) {
+        const c = chars[i];
+        i += c === '\\' ? 2 : 1;
+        if (c === ch) break;
+      }
+      afterOperand = true;
+    } else if (isDigit(ch) || (ch === '-' && !afterOperand && isDigit(chars[i]))) {
+      while (isDigit(chars[i]) || chars[i] === '.') i += 1;
+      afterOperand = true;
+      afterDot = false;
+    } else if (/[A-Za-z_]/.test(ch)) {
+      while (isWord(chars[i])) i += 1;
+      const word = chars.slice(start, i).join('');
+      const isOperand = afterDot || CONDITION_WORDS.has(word);
+      if (!isOperand && !CONDITION_KEYWORDS.has(word)) {
+        return afterOperand ? `uses unknown operator '${word}'` : `uses unknown name '${word}'`;
+      }
+      afterOperand = isOperand;
+      afterDot = false;
+    } else if ('=!<>&|'.includes(ch)) {
+      while ('=!<>&|'.includes(chars[i] ?? 'x')) i += 1;
+      const op = chars.slice(start, i).join('');
+      if (!CONDITION_OPERATORS.has(op)) return `uses unknown operator '${op}'`;
+      afterOperand = false;
+    } else if (ch === '.') {
+      afterDot = true;
+    } else if (ch === ')' || ch === ']') {
+      afterOperand = true;
+    } else if (ch === '(' || ch === '[' || ch === ',') {
+      afterOperand = false;
+    } else {
+      return `uses unknown operator '${ch}'`;
+    }
+  }
+  return null;
+}
+
+/**
+ * Checks the optional step fields `skippable_when`, `step_mode`, `prerequisite_outputs` and
+ * `max_parallel_cards`, and the edge field `when`, on a raw flow definition.
+ */
+export function validateStepTransitionFields(raw: unknown): string[] {
+  const errors: string[] = [];
+  const flow = isRecord(raw) ? raw : {};
+  const turns = (Array.isArray(flow['turns']) ? flow['turns'] : []).filter(isRecord);
+  for (const turn of turns) {
+    const id = String(turn['id']);
+    const skip = turn['skippable_when'];
+    if (skip !== undefined && skip !== null && !STEP_SKIP_CONDITIONS.has(skip)) {
+      errors.push(`Turn "${id}" skippable_when must be input_is_spec or user_authored_cards.`);
+    }
+    const mode = turn['step_mode'];
+    if (mode !== undefined && mode !== null && !STEP_MODES.has(mode)) {
+      errors.push(`Turn "${id}" step_mode must be standard or per_card_loop.`);
+    }
+    const maxCards = turn['max_parallel_cards'];
+    if (
+      maxCards !== undefined &&
+      maxCards !== null &&
+      (typeof maxCards !== 'number' || !Number.isInteger(maxCards) || maxCards < 1 || maxCards > 0xffff_ffff)
+    ) {
+      errors.push(`Turn "${id}" max_parallel_cards must be an integer >= 1.`);
+    }
+    const prerequisites = turn['prerequisite_outputs'];
+    if (prerequisites === undefined || prerequisites === null) continue;
+    if (!Array.isArray(prerequisites)) {
+      errors.push(`Turn "${id}" prerequisite_outputs must be an array of output names.`);
+      continue;
+    }
+    const upstream = new Set(
+      turns
+        .filter((other) => Number(other['order_index']) < Number(turn['order_index']))
+        .map((other) => other['output_name']),
+    );
+    for (const name of prerequisites) {
+      if (typeof name !== 'string' || !upstream.has(name)) {
+        errors.push(`Turn "${id}" prerequisite_outputs names "${String(name)}", which no earlier step outputs.`);
+      }
+    }
+  }
+  for (const conn of (Array.isArray(flow['connections']) ? flow['connections'] : []).filter(isRecord)) {
+    const when = conn['when'];
+    if (when === undefined || when === null) continue;
+    const problem = typeof when === 'string' ? findConditionProblem(when) : 'must be a string';
+    if (problem !== null) {
+      errors.push(`Connection "${String(conn['id'])}" condition ${problem}.`);
+    }
+  }
+  return errors;
 }
 
 function parseDeliveryPolicy(value: unknown, field: string): DeliveryPolicy {

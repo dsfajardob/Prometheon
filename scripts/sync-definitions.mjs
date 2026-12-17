@@ -123,6 +123,102 @@ function hasValidPosition(node) {
   );
 }
 
+// Step transition fields. These rules match `DefinitionRegistry` (packages/domain) and the
+// whitelist of `crates/flow-engine/src/conditions.rs`.
+const STEP_SKIP_CONDITIONS = new Set(['input_is_spec', 'user_authored_cards']);
+const STEP_MODES = new Set(['standard', 'per_card_loop']);
+const MAX_CONDITION_LEN = 512;
+const CONDITION_WORDS = new Set(['output', 'card', 'tag', 'iteration', 'context', 'verdict', 'true', 'false', 'null']);
+const CONDITION_KEYWORDS = new Set(['and', 'or', 'not', 'in', 'contains']);
+const CONDITION_OPERATORS = new Set(['==', '!=', '<', '<=', '>', '>=', '&&', '||', '!']);
+
+function findConditionProblem(raw) {
+  const chars = Array.from(raw.trim());
+  if (chars.length > MAX_CONDITION_LEN) {
+    return `is ${String(chars.length)} characters long; at most ${String(MAX_CONDITION_LEN)}`;
+  }
+  const isDigit = (c) => c !== undefined && c >= '0' && c <= '9';
+  let i = 0;
+  let afterOperand = false;
+  let afterDot = false;
+  while (i < chars.length) {
+    const start = i;
+    const ch = chars[i];
+    i += 1;
+    if (/\s/.test(ch)) continue;
+    if (ch === '"' || ch === "'") {
+      while (i < chars.length) {
+        const c = chars[i];
+        i += c === '\\' ? 2 : 1;
+        if (c === ch) break;
+      }
+      afterOperand = true;
+    } else if (isDigit(ch) || (ch === '-' && !afterOperand && isDigit(chars[i]))) {
+      while (isDigit(chars[i]) || chars[i] === '.') i += 1;
+      afterOperand = true;
+      afterDot = false;
+    } else if (/[A-Za-z_]/.test(ch)) {
+      while (chars[i] !== undefined && /[A-Za-z0-9_-]/.test(chars[i])) i += 1;
+      const word = chars.slice(start, i).join('');
+      const isOperand = afterDot || CONDITION_WORDS.has(word);
+      if (!isOperand && !CONDITION_KEYWORDS.has(word)) {
+        return afterOperand ? `uses unknown operator '${word}'` : `uses unknown name '${word}'`;
+      }
+      afterOperand = isOperand;
+      afterDot = false;
+    } else if ('=!<>&|'.includes(ch)) {
+      while ('=!<>&|'.includes(chars[i] ?? 'x')) i += 1;
+      const op = chars.slice(start, i).join('');
+      if (!CONDITION_OPERATORS.has(op)) return `uses unknown operator '${op}'`;
+      afterOperand = false;
+    } else if (ch === '.') {
+      afterDot = true;
+    } else if (ch === ')' || ch === ']') {
+      afterOperand = true;
+    } else if (ch === '(' || ch === '[' || ch === ',') {
+      afterOperand = false;
+    } else {
+      return `uses unknown operator '${ch}'`;
+    }
+  }
+  return null;
+}
+
+function validateStepTransitionFields(fileName, turns, connections, errors) {
+  const steps = turns.filter(isNonNullObject);
+  for (const turn of steps) {
+    const id = String(turn.id);
+    if (turn.skippable_when != null && !STEP_SKIP_CONDITIONS.has(turn.skippable_when)) {
+      errors.push(`${fileName}: turn '${id}' skippable_when must be input_is_spec or user_authored_cards`);
+    }
+    if (turn.step_mode != null && !STEP_MODES.has(turn.step_mode)) {
+      errors.push(`${fileName}: turn '${id}' step_mode must be standard or per_card_loop`);
+    }
+    const maxCards = turn.max_parallel_cards;
+    if (maxCards != null && (!Number.isInteger(maxCards) || maxCards < 1 || maxCards > MAX_U32)) {
+      errors.push(`${fileName}: turn '${id}' max_parallel_cards must be an integer >= 1`);
+    }
+    if (turn.prerequisite_outputs == null) continue;
+    if (!Array.isArray(turn.prerequisite_outputs)) {
+      errors.push(`${fileName}: turn '${id}' prerequisite_outputs must be an array of output names`);
+      continue;
+    }
+    const upstream = new Set(
+      steps.filter((other) => Number(other.order_index) < Number(turn.order_index)).map((other) => other.output_name),
+    );
+    for (const name of turn.prerequisite_outputs) {
+      if (typeof name !== 'string' || !upstream.has(name)) {
+        errors.push(`${fileName}: turn '${id}' prerequisite_outputs names '${String(name)}', which no earlier step outputs`);
+      }
+    }
+  }
+  for (const conn of connections.filter(isNonNullObject)) {
+    if (conn.when == null) continue;
+    const problem = typeof conn.when === 'string' ? findConditionProblem(conn.when) : 'must be a string';
+    if (problem !== null) errors.push(`${fileName}: connection '${String(conn.id)}' condition ${problem}`);
+  }
+}
+
 function validateFlows(flowEntries, knownAgentIds, errors) {
   const knownFlowById = new Map();
 
@@ -329,6 +425,8 @@ function validateFlows(flowEntries, knownAgentIds, errors) {
         }
       }
     }
+
+    validateStepTransitionFields(fileName, turns, connections, errors);
 
     const endNodeId = endNode && typeof endNode.node_id === 'string' ? endNode.node_id : null;
     for (const conn of connections) {
