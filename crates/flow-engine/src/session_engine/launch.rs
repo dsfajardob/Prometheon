@@ -564,7 +564,8 @@ mod tests {
     #[test]
     fn effective_disabled_nodes_joins_every_source_less_nodes_turned_back_on() {
         let ids = |list: &[&str]| list.iter().map(|n| NodeId::new(*n)).collect::<Vec<_>>();
-        let cases: [(&[&str], &[&str], &[&str], &[&str]); 3] = [
+        type Ids<'a> = &'a [&'a str];
+        let cases: [(Ids, Ids, Ids, Ids); 3] = [
             (&["a1"], &["a2"], &[], &["a1", "a2"]),
             (&[], &["a2", "a3"], &["a2"], &["a3"]),
             (&["a1"], &[], &["a1"], &[]),
