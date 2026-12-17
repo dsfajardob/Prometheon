@@ -1096,6 +1096,36 @@ export type EdgeKind = "Forward" | "LoopBack";
  */
 export type EffortId = string;
 
+/**
+ *  What one part of the app ended when the emergency stop reached it
+ *  (`EmergencyStopHook::stop_within`).
+ */
+export type EmergencyStopCounts = {
+	/**  Sessions it paused. */
+	stopped_session_ids: SessionId[],
+	/**  CLI runs it cut; each is kept as a [`CutRunRecord`] so the work can resume. */
+	cut_run_count: number,
+	/**  Triggers it held back. */
+	triggers_suspended: number,
+};
+
+/**
+ *  The answer to an emergency stop: everything halted, paused and held back. The app-wide
+ *  answer spans workspaces; the copy kept in one workspace's store names that workspace and
+ *  lists only its sessions.
+ */
+export type EmergencyStopReport = {
+	stopped_session_ids: SessionId[],
+	cut_run_count: number,
+	/**  Triggers stay held back until the user turns them on again. */
+	triggers_suspended: boolean,
+	/**  How long the stop took, from the request to the last part answering. */
+	elapsed_ms: number,
+	stopped_at_utc_ms: number,
+	/**  The workspace this copy of the report belongs to; absent on the app-wide answer. */
+	workspace_root?: string | null,
+};
+
 export type EnableCustomAgentRequest = {
 	approved_hash: string,
 	enabled: boolean,
@@ -3284,6 +3314,16 @@ export type SessionPreflightReport = {
 	can_launch: boolean,
 	skipped_step_ids: StepId[],
 	checks: SessionPreflightCheck[],
+};
+
+/**
+ *  The answer to `POST /api/sessions/preflight`: the checks, the choices of the latest prior
+ *  session of this project and flow, and the flow's entry inputs to fill in.
+ */
+export type SessionPreflightResponse = {
+	report: SessionPreflightReport,
+	defaults: CreateSessionRequest,
+	inputs: FlowInputBindingDef[],
 };
 
 export type SessionStatus = "Running" | "NeedsYou" | 

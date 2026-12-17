@@ -36,7 +36,8 @@
       "description": "Architect and PM co-author docs/spec.md over a 4-turn conversation",
       "output_name": "spec",
       "output_kind": "Text",
-      "conversation_turns": 4
+      "conversation_turns": 4,
+      "skippable_when": "input_is_spec"
     },
     {
       "id": "turn_2_plan",
@@ -45,7 +46,8 @@
       "description": "PM translates the spec into dependency-ordered Kanban cards",
       "output_name": "cards",
       "output_kind": "Cards",
-      "conversation_turns": null
+      "conversation_turns": null,
+      "skippable_when": "user_authored_cards"
     },
     {
       "id": "turn_3_impl",
@@ -54,7 +56,9 @@
       "description": "Each loop round implements ready parallelizable cards and verifies with QA",
       "output_name": "implementation",
       "output_kind": "Code",
-      "conversation_turns": null
+      "conversation_turns": null,
+      "step_mode": "per_card_loop",
+      "max_parallel_cards": 2
     },
     {
       "id": "turn_4_assets",
@@ -63,7 +67,10 @@
       "description": "Human review gate inspecting verified card diffs and UI quality",
       "output_name": "review_verdict",
       "output_kind": "Verdict",
-      "conversation_turns": null
+      "conversation_turns": null,
+      "prerequisite_outputs": [
+        "implementation"
+      ]
     },
     {
       "id": "turn_5_ship",

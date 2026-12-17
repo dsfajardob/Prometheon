@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::conditions::{ConditionError, parse_condition};
 use flow_contracts::{
     EdgeKind, FlowGraph, FlowNode, NodeId, NodeKind, PortDirection, ValidationError,
     is_safe_relative_path,
@@ -234,6 +235,43 @@ pub fn validate_authored_flow(graph: &FlowGraph) -> Result<(), Vec<ValidationErr
     }
 }
 
+/// Checks every condition of the graph (edge `when`, router route `when`, loop `exit_when`)
+/// against the whitelisted grammar of [`crate::conditions`], naming where each refusal sits
+/// (an edge id or a node id). A blank condition means "always" and passes.
+pub fn validate_conditions(graph: &FlowGraph) -> Result<(), Vec<(String, ConditionError)>> {
+    let mut found: Vec<(String, &str)> = Vec::new();
+    for edge in &graph.edges {
+        found.extend(edge.when.as_deref().map(|w| (edge.id.clone(), w)));
+    }
+    for node in &graph.nodes {
+        let conditions: Vec<&str> = match &node.kind {
+            NodeKind::Router { routes, .. } => {
+                routes.iter().filter_map(|r| r.when.as_deref()).collect()
+            }
+            NodeKind::LoopController { policy } => {
+                policy.exit_when.as_deref().into_iter().collect()
+            }
+            NodeKind::Start {}
+            | NodeKind::End {}
+            | NodeKind::Input { .. }
+            | NodeKind::Agent { .. }
+            | NodeKind::Code { .. }
+            | NodeKind::Harness { .. } => Vec::new(),
+        };
+        found.extend(conditions.into_iter().map(|w| (node.id.to_string(), w)));
+    }
+    let errors: Vec<_> = found
+        .into_iter()
+        .filter(|(_, raw)| !raw.trim().is_empty())
+        .filter_map(|(at, raw)| parse_condition(raw).err().map(|e| (at, e)))
+        .collect();
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::{num::NonZeroU32, path::PathBuf};
@@ -326,6 +364,41 @@ mod tests {
             fan_out: None,
             handoff_mode: None,
         }
+    }
+
+    #[test]
+    fn validate_conditions_rejects_unknown_identifiers_and_operators() {
+        let mut ok = edge("e_ok", "a", "text", "b", "prompt", EdgeKind::Forward);
+        ok.when = Some("verdict == 'approved' && iteration < 3".to_owned());
+        let mut blank = edge("e_blank", "a", "text", "b", "prompt", EdgeKind::Forward);
+        blank.when = Some("  ".to_owned());
+        let graph = make_graph(
+            vec![make_harness_node("a"), make_harness_node("b")],
+            vec![ok.clone(), blank.clone()],
+        );
+        assert_eq!(validate_conditions(&graph), Ok(()));
+        let mut unknown = edge("e_bad", "a", "text", "b", "prompt", EdgeKind::Forward);
+        unknown.when = Some("env.HOME == 'x'".to_owned());
+        let mut loop_node = make_loop_node("lp");
+        if let NodeKind::LoopController { policy } = &mut loop_node.kind {
+            policy.exit_when = Some("tag ~= 'x'".to_owned());
+        }
+        let graph = make_graph(vec![make_harness_node("a"), loop_node], vec![ok, unknown]);
+        assert_eq!(
+            validate_conditions(&graph),
+            Err(vec![
+                (
+                    "e_bad".to_owned(),
+                    ConditionError::UnknownIdentifier {
+                        name: "env".to_owned()
+                    }
+                ),
+                (
+                    "lp".to_owned(),
+                    ConditionError::UnknownOperator { op: "~".to_owned() }
+                ),
+            ])
+        );
     }
 
     #[test]

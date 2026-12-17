@@ -308,6 +308,37 @@ pub struct RecoveryBannerSummary {
     pub triggers_suspended: bool,
 }
 
+/// What one part of the app ended when the emergency stop reached it
+/// (`EmergencyStopHook::stop_within`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct EmergencyStopCounts {
+    /// Sessions it paused.
+    pub stopped_session_ids: Vec<SessionId>,
+    /// CLI runs it cut; each is kept as a [`CutRunRecord`] so the work can resume.
+    pub cut_run_count: u32,
+    /// Triggers it held back.
+    pub triggers_suspended: u32,
+}
+
+/// The answer to an emergency stop: everything halted, paused and held back. The app-wide
+/// answer spans workspaces; the copy kept in one workspace's store names that workspace and
+/// lists only its sessions.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct EmergencyStopReport {
+    pub stopped_session_ids: Vec<SessionId>,
+    pub cut_run_count: u32,
+    /// Triggers stay held back until the user turns them on again.
+    pub triggers_suspended: bool,
+    /// How long the stop took, from the request to the last part answering.
+    #[specta(type = specta_typescript::Number)]
+    pub elapsed_ms: u64,
+    #[specta(type = specta_typescript::Number)]
+    pub stopped_at_utc_ms: i64,
+    /// The workspace this copy of the report belongs to; absent on the app-wide answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_root: Option<String>,
+}
+
 /// How a cut run's node continues its work ([`CutRunRecord`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "mode", rename_all = "snake_case")]
@@ -1218,6 +1249,47 @@ mod tests {
         assert_eq!(failed.usage.first().map(|u| u.usage.total()), Some(7));
         let again: InvocationResult = serde_json::from_str(&serde_json::to_string(&failed)?)?;
         assert_eq!(again, failed);
+        Ok(())
+    }
+
+    #[test]
+    fn emergency_stop_report_reads_its_wire_form_without_secrets() -> Result<(), serde_json::Error>
+    {
+        for (raw, workspace_root) in [
+            (
+                r#"{"stopped_session_ids":["ses_1"],"cut_run_count":1,"triggers_suspended":true,
+                    "elapsed_ms":420,"stopped_at_utc_ms":9}"#,
+                None,
+            ),
+            (
+                r#"{"stopped_session_ids":["ses_1"],"cut_run_count":1,"triggers_suspended":true,
+                    "elapsed_ms":420,"stopped_at_utc_ms":9,"workspace_root":"/w"}"#,
+                Some("/w".to_owned()),
+            ),
+        ] {
+            let report: EmergencyStopReport = serde_json::from_str(raw)?;
+            assert_eq!(
+                report,
+                EmergencyStopReport {
+                    stopped_session_ids: vec![SessionId::from("ses_1")],
+                    cut_run_count: 1,
+                    triggers_suspended: true,
+                    elapsed_ms: 420,
+                    stopped_at_utc_ms: 9,
+                    workspace_root,
+                }
+            );
+            let wire = serde_json::to_value(&report)?;
+            let keys: Vec<&str> = wire
+                .as_object()
+                .map(|fields| fields.keys().map(String::as_str).collect())
+                .unwrap_or_default();
+            assert!(keys.iter().all(|key| {
+                !["key", "token", "secret", "credential", "password"]
+                    .iter()
+                    .any(|word| key.contains(word))
+            }));
+        }
         Ok(())
     }
 }
