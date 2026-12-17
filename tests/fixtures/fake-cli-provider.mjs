@@ -212,6 +212,11 @@ function parseArgs(argv) {
       case '--allowedTools':
       case '--allowed-tools':
       case '--resume':
+      case '--mode':
+      case '--session-dir':
+      case '--exclude-tools':
+      case '--session':
+      case '--fork':
       case '--mcp-config': {
         takeValue();
         break;
