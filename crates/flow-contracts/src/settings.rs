@@ -33,4 +33,67 @@ pub struct AppSettings {
     /// `http(s)://host:port/v1`). An address only: no key is stored for it, ever.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_model_server_url: Option<String>,
+    /// Minutes an invocation may stay silent before its node shows a stall warning.
+    /// [`DEFAULT_STALL_WARN_MINUTES`] when missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stall_warn_minutes: Option<NonZeroU32>,
+    /// Minutes an invocation may stay silent before it is stopped as stuck.
+    /// [`DEFAULT_STALL_STOP_MINUTES`] when missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stall_stop_minutes: Option<NonZeroU32>,
+}
+
+/// Silent minutes before a stall warning when the settings do not say.
+pub const DEFAULT_STALL_WARN_MINUTES: NonZeroU32 = match NonZeroU32::new(5) {
+    Some(n) => n,
+    None => NonZeroU32::MIN,
+};
+/// Silent minutes before a stuck stop when the settings do not say.
+pub const DEFAULT_STALL_STOP_MINUTES: NonZeroU32 = match NonZeroU32::new(15) {
+    Some(n) => n,
+    None => NonZeroU32::MIN,
+};
+
+impl AppSettings {
+    /// The stall warning threshold in force, with the default applied.
+    #[must_use]
+    pub fn stall_warn_minutes_or_default(&self) -> NonZeroU32 {
+        self.stall_warn_minutes
+            .unwrap_or(DEFAULT_STALL_WARN_MINUTES)
+    }
+
+    /// The stuck stop threshold in force, with the default applied.
+    #[must_use]
+    pub fn stall_stop_minutes_or_default(&self) -> NonZeroU32 {
+        self.stall_stop_minutes
+            .unwrap_or(DEFAULT_STALL_STOP_MINUTES)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stall_minutes_default_to_five_and_fifteen() -> Result<(), serde_json::Error> {
+        let cases = [
+            ("{}", 5, 15),
+            (r#"{"stall_warn_minutes":2,"stall_stop_minutes":30}"#, 2, 30),
+        ];
+        for (raw, warn, stop) in cases {
+            let settings: AppSettings = serde_json::from_str(raw)?;
+            assert_eq!(
+                settings.stall_warn_minutes_or_default().get(),
+                warn,
+                "{raw}"
+            );
+            assert_eq!(
+                settings.stall_stop_minutes_or_default().get(),
+                stop,
+                "{raw}"
+            );
+        }
+        assert!(serde_json::from_str::<AppSettings>(r#"{"stall_stop_minutes":0}"#).is_err());
+        Ok(())
+    }
 }

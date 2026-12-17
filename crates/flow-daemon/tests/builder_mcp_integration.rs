@@ -172,6 +172,7 @@ fn sample_draft_agent(id: &str, name: &str) -> AgentConfigFile {
         declaration_hash: None,
         declared_inputs: None,
         declared_outputs: None,
+        loop_guard: None,
     }
 }
 
