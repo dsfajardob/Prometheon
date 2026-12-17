@@ -8,6 +8,7 @@ import type {
   FlowNode,
   FlowNodeTurnTask,
   FlowTurnDef,
+  HandoffMode,
   NodeId,
   OutputKind,
 } from '@prometheon/contracts';
@@ -19,7 +20,7 @@ import {
   useFlowGraphStore,
 } from '@prometheon/domain';
 import type { OverridesApiClient } from '@prometheon/domain';
-import { Badge, Button, DrawerShell, cn } from '@prometheon/ui';
+import { Badge, Button, DrawerShell, ToggleGroup, ToggleGroupItem, cn } from '@prometheon/ui';
 import {
   ArrowDownRight,
   ArrowRight,
@@ -65,6 +66,8 @@ interface UpstreamDataSourceRow {
   readonly isStepOutput: boolean;
   readonly targetStepId: string | null;
   readonly targetNodeId: NodeId;
+  readonly edgeIds: string[];
+  readonly handoffMode: HandoffMode;
 }
 
 export function StepInspectorDrawer(
@@ -197,6 +200,9 @@ export function StepInspectorDrawer(
       ) {
         continue;
       }
+      // Matches the prompt composer: older `full` / `data_only` edges pass the output through.
+      const handoffMode: HandoffMode =
+        edge.handoff_mode === 'pass_through' || edge.handoff_mode === 'full' || edge.handoff_mode === 'data_only' ? 'pass_through' : 'brief';
       const sourceStepId = sourceNode.ui_meta?.turn_id ?? null;
       if (
         sourceStepId !== null &&
@@ -207,6 +213,7 @@ export function StepInspectorDrawer(
         if (upstreamStep !== undefined) {
           const dedupeKey = `step:${upstreamStep.id}`;
           if (seenKeys.has(dedupeKey)) {
+            rows.find((row) => row.key === dedupeKey)?.edgeIds.push(edge.id);
             continue;
           }
           seenKeys.add(dedupeKey);
@@ -223,6 +230,8 @@ export function StepInspectorDrawer(
             isStepOutput: true,
             targetStepId: upstreamStep.id,
             targetNodeId: sourceNode.id,
+            edgeIds: [edge.id],
+            handoffMode,
           });
           continue;
         }
@@ -230,6 +239,7 @@ export function StepInspectorDrawer(
 
       const dedupeKey = `node:${sourceNode.id}`;
       if (seenKeys.has(dedupeKey)) {
+        rows.find((row) => row.key === dedupeKey)?.edgeIds.push(edge.id);
         continue;
       }
       seenKeys.add(dedupeKey);
@@ -248,6 +258,8 @@ export function StepInspectorDrawer(
         isStepOutput: false,
         targetStepId: null,
         targetNodeId: sourceNode.id,
+        edgeIds: [edge.id],
+        handoffMode,
       });
     }
 
@@ -484,39 +496,52 @@ export function StepInspectorDrawer(
             ) : (
               <div className="space-y-0.5 rounded-md bg-muted/50 p-1">
                 {upstreamSources.map((src) => (
-                  <button
-                    key={src.key}
-                    type="button"
-                    data-testid={`step-inspector-upstream-${src.key}`}
-                    onClick={(): void => {
-                      if (src.targetStepId !== null) {
-                        onSelectStep(src.targetStepId);
-                      } else {
-                        onSelectNode(src.targetNodeId);
-                      }
-                    }}
-                    className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-sm px-2 py-1.5 text-left transition-colors hover:bg-accent"
-                  >
-                    <span className="flex min-w-0 items-center gap-2">
-                      {src.isStepOutput ? (
-                        <ArrowDownRight
-                          className="h-3.5 w-3.5 shrink-0 text-status-running"
-                          aria-hidden="true"
-                        />
-                      ) : (
-                        <FileInput
-                          className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
-                          aria-hidden="true"
-                        />
-                      )}
-                      <span className="min-w-0 truncate font-mono text-[11px] font-medium text-foreground">
-                        {`${src.label} · ${src.kindLabel}`}
+                  <div key={src.key} className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      data-testid={`step-inspector-upstream-${src.key}`}
+                      onClick={(): void => {
+                        if (src.targetStepId !== null) {
+                          onSelectStep(src.targetStepId);
+                        } else {
+                          onSelectNode(src.targetNodeId);
+                        }
+                      }}
+                      className="flex min-w-0 flex-1 cursor-pointer items-center justify-between gap-2 rounded-sm px-2 py-1.5 text-left transition-colors hover:bg-accent"
+                    >
+                      <span className="flex min-w-0 items-center gap-2">
+                        {src.isStepOutput ? (
+                          <ArrowDownRight
+                            className="h-3.5 w-3.5 shrink-0 text-status-running"
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <FileInput
+                            className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
+                            aria-hidden="true"
+                          />
+                        )}
+                        <span className="min-w-0 truncate font-mono text-[11px] font-medium text-foreground">
+                          {`${src.label} · ${src.kindLabel}`}
+                        </span>
                       </span>
-                    </span>
-                    <span className="shrink-0 text-[10.5px] text-muted-foreground">
-                      {src.provenanceLabel}
-                    </span>
-                  </button>
+                      <span className="shrink-0 text-[10.5px] text-muted-foreground">
+                        {src.provenanceLabel}
+                      </span>
+                    </button>
+                    <ToggleGroup
+                      size="xs"
+                      value={src.handoffMode}
+                      ariaLabel={`How ${src.label} is handed over`}
+                      testId={`step-inspector-handoff-${src.key}`}
+                      onValueChange={(next): void => {
+                        useFlowGraphStore.getState().setEdgesHandoffMode(src.edgeIds, next === 'pass_through' ? 'pass_through' : 'brief');
+                      }}
+                    >
+                      <ToggleGroupItem value="brief" title="The next agent gets a brief of this output" testId={`step-inspector-handoff-${src.key}-brief`}>Brief</ToggleGroupItem>
+                      <ToggleGroupItem value="pass_through" title="The output is passed on unchanged" testId={`step-inspector-handoff-${src.key}-pass_through`}>Pass through</ToggleGroupItem>
+                    </ToggleGroup>
+                  </div>
                 ))}
               </div>
             )}
@@ -797,6 +822,23 @@ export function StepInspectorDrawer(
                       </button>
                       {!isInputMember ? renderNodeEnableControls(member, memberTitle) : null}
                     </div>
+                    {!isInputMember ? (
+                      <div className="flex items-center justify-between gap-2 px-2 pb-1">
+                        <span className="text-[10.5px] font-medium text-muted-foreground">Context</span>
+                        <ToggleGroup
+                          size="xs"
+                          value={member.ui_meta?.override_patch?.context_mode ?? rosterAgents.find((a) => a.id === agentInfo?.agentId)?.ui_meta?.context_mode ?? 'fresh'}
+                          ariaLabel={`Context for ${memberTitle}`}
+                          testId={`step-inspector-context-${member.id}`}
+                          onValueChange={(next): void => {
+                            useFlowGraphStore.getState().updateNode({ ...member, ui_meta: { ...(member.ui_meta ?? {}), override_patch: { ...(member.ui_meta?.override_patch ?? {}), context_mode: next === 'resume' ? 'resume' : 'fresh' } } });
+                          }}
+                        >
+                          <ToggleGroupItem value="fresh" title="Start a clean conversation each time" testId={`step-inspector-context-${member.id}-fresh`}>Fresh</ToggleGroupItem>
+                          <ToggleGroupItem value="resume" title="Pick up the earlier conversation" testId={`step-inspector-context-${member.id}-resume`}>Resume</ToggleGroupItem>
+                        </ToggleGroup>
+                      </div>
+                    ) : null}
                     {!isInputMember && turnTasks.length >= 2 ? (
                       <div className="space-y-1 px-2 pb-1">
                         <div className="flex items-center justify-between gap-2">

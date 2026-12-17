@@ -962,17 +962,18 @@ describe('output renderer plugins', () => {
 
     fireEvent.click(screen.getByTestId('inspector-tab-details'));
 
-    const panel = screen.getByTestId('inspector-composed-prompt-panel');
-    expect(screen.getByTestId('inspector-composed-prompt-origin-0').textContent).toBe('Agent system');
-    expect(screen.getByTestId('inspector-composed-prompt-source-0').textContent).toBe('Architect');
-    expect(screen.getByTestId('inspector-composed-prompt-origin-1').textContent).toBe('Project instruction');
-    expect(screen.getByTestId('inspector-composed-prompt-source-1').textContent).toBe('Prometheon');
-    expect(screen.getByTestId('inspector-composed-prompt-origin-2').textContent).toBe('Project folders');
-    expect(screen.getByTestId('inspector-composed-prompt-source-2').textContent).toBe('2 linked folders');
-    expect(screen.getByTestId('inspector-composed-prompt-origin-3').textContent).toBe('Skills & rules');
-    expect(screen.getByTestId('inspector-composed-prompt-source-3').textContent).toBe('rust-style');
-    expect(screen.getByTestId('inspector-composed-prompt-origin-4').textContent).toBe('Skills & rules');
-    expect(screen.queryByTestId('inspector-composed-prompt-source-4')).toBeNull();
+    const panel = screen.getByTestId('inspector-prompt-sources-panel');
+    expect(screen.getByTestId('prompt-sources-system-0-origin').textContent).toBe('Agent system');
+    expect(screen.getByTestId('prompt-sources-system-0-source').textContent).toBe('Architect');
+    expect(screen.getByTestId('prompt-sources-system-1-origin').textContent).toBe('Project instruction');
+    expect(screen.getByTestId('prompt-sources-system-1-source').textContent).toBe('Prometheon');
+    expect(screen.getByTestId('prompt-sources-system-2-origin').textContent).toBe('Project folders');
+    expect(screen.getByTestId('prompt-sources-system-2-source').textContent).toBe('2 linked folders');
+    expect(screen.getByTestId('prompt-sources-system-3-origin').textContent).toBe('Skills & rules');
+    expect(screen.getByTestId('prompt-sources-system-3-source').textContent).toBe('rust-style');
+    expect(screen.getByTestId('prompt-sources-system-4-origin').textContent).toBe('Skills & rules');
+    expect(screen.queryByTestId('prompt-sources-system-4-source')).toBeNull();
+    expect(screen.queryByTestId('prompt-sources-main')).toBeNull();
     expect(panel.textContent).toContain('Prefer pure functions.');
 
     // Verify zero DESIGN.md token violations in rendered markup
@@ -1002,9 +1003,9 @@ describe('output renderer plugins', () => {
         onClose={(): void => undefined}
       />,
     );
-    expect(screen.getByTestId('inspector-composed-prompt-origin-0').textContent).toBe('Agent system');
-    expect(screen.getByTestId('inspector-composed-prompt-origin-3').textContent).toBe('Skills & rules');
-    expect(screen.getByTestId('inspector-composed-prompt-source-3').textContent).toBe('rust-style');
+    expect(screen.getByTestId('prompt-sources-system-0-origin').textContent).toBe('Agent system');
+    expect(screen.getByTestId('prompt-sources-system-3-origin').textContent).toBe('Skills & rules');
+    expect(screen.getByTestId('prompt-sources-system-3-source').textContent).toBe('rust-style');
     unmount();
   });
 });
