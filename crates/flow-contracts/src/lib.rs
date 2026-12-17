@@ -62,21 +62,21 @@ pub use overrides::{
 pub use projects_agents::{
     AgentBackingKind, AgentCategory, AgentConfigFile, AgentConfigFileDocument, AgentId,
     AgentProfile, AgentRuntimeConfig, AgentUiMetadata, AgentUsageReference, ApiErrorEnvelope,
-    ComposedPromptPart, ComposedSystemPrompt, CopySpecToProjectRequest, CopySpecToProjectResponse,
-    CreateAgentProfileRequest, CreateProjectRequest, CreateProjectSpecRequest,
-    DEFAULT_CORE_INSTRUCTION, FieldValidationError, FlowRoleSlot, FlowSlotEdge, FlowSlotLoopBack,
-    FlowTemplate, FlowTemplateId, FolderAccessMode, FolderLinkStatus, FolderPreflightCategory,
-    FolderPreflightCheck, FolderPreflightReport, FolderPreflightStatus, GitInitPreview,
-    HarnessCommandSpec, ImportProjectSpecRequest, InvocationBudgets, LinkedFolder,
-    LinkedFolderInput, OutputContract, OutputKind, OutputValidationRecord, PlanQuotaWindow,
-    Project, ProjectFlowBinding, ProjectFlowView, ProjectId, ProjectSettings, ProjectSpecDetail,
-    ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion, PromptPartOrigin, RagStrategyInfo,
-    RecordedDecision, RunProjectFlowRequest, SlotReadiness, SpecCardColumnCounts, SpecDiffLine,
-    SpecDiffLineKind, SpecDocument, SpecDocumentDiff, SpecId, SpecLinkedSessionSummary,
-    SpecProgressReport, SpecVersionDiff, SubmitOutputPayload, SubmittedOutput, ToolPermissions,
-    UpdateAgentProfileRequest, UpdateFlowBindingRequest, UpdateProjectRequest,
-    UpdateProjectSpecRequest, generate_linked_folder_id, generate_prefixed_ulid,
-    generate_spec_version_id, now_utc_ms,
+    ComposedPromptBundle, ComposedPromptPart, ComposedSystemPrompt, CopySpecToProjectRequest,
+    CopySpecToProjectResponse, CreateAgentProfileRequest, CreateProjectRequest,
+    CreateProjectSpecRequest, DEFAULT_CORE_INSTRUCTION, FieldValidationError, FlowRoleSlot,
+    FlowSlotEdge, FlowSlotLoopBack, FlowTemplate, FlowTemplateId, FolderAccessMode,
+    FolderLinkStatus, FolderPreflightCategory, FolderPreflightCheck, FolderPreflightReport,
+    FolderPreflightStatus, GitInitPreview, HarnessCommandSpec, ImportProjectSpecRequest,
+    InvocationBudgets, LinkedFolder, LinkedFolderInput, OutputContract, OutputKind,
+    OutputValidationRecord, PlanQuotaWindow, Project, ProjectFlowBinding, ProjectFlowView,
+    ProjectId, ProjectSettings, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary,
+    ProjectSpecVersion, PromptPartOrigin, RagStrategyInfo, RecordedDecision, RunProjectFlowRequest,
+    SlotReadiness, SpecCardColumnCounts, SpecDiffLine, SpecDiffLineKind, SpecDocument,
+    SpecDocumentDiff, SpecId, SpecLinkedSessionSummary, SpecProgressReport, SpecVersionDiff,
+    SubmitOutputPayload, SubmittedOutput, ToolPermissions, UpdateAgentProfileRequest,
+    UpdateFlowBindingRequest, UpdateProjectRequest, UpdateProjectSpecRequest,
+    generate_linked_folder_id, generate_prefixed_ulid, generate_spec_version_id, now_utc_ms,
 };
 pub use session_runtime::{
     Actor, CheckCommandEvidence, CutRunReason, DeliveryId, DeliveryOutcome, EventFilter,
@@ -800,6 +800,7 @@ pub struct FlowConnectionDef {
     pub is_default: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fan_out: Option<bool>,
+    /// How the upstream output reaches the target; `None` means `HandoffMode::Brief`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handoff_mode: Option<HandoffMode>,
 }
@@ -920,6 +921,7 @@ pub struct FlowEdge {
     pub is_default: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fan_out: Option<bool>,
+    /// How the upstream output reaches the target; `None` means `HandoffMode::Brief`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handoff_mode: Option<HandoffMode>,
 }

@@ -855,8 +855,21 @@ export function parseNullableFlowGateRole(
   }
 }
 
+const HANDOFF_MODES = {
+  brief: true,
+  pass_through: true,
+  full: true,
+  summary: true,
+  workspace_only: true,
+  data_only: true,
+} as const satisfies Record<HandoffMode, true>;
+
+function isHandoffMode(value: string): value is HandoffMode {
+  return Object.hasOwn(HANDOFF_MODES, value);
+}
+
 export function parseHandoffMode(value: unknown, field: string): HandoffMode {
-  if (value === 'full' || value === 'summary' || value === 'workspace_only' || value === 'data_only') return value;
+  if (typeof value === 'string' && isHandoffMode(value)) return value;
   throw new Error(`Invalid HandoffMode for ${field}`);
 }
 

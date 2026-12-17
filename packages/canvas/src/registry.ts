@@ -13,11 +13,43 @@ import { STARTER_NODE_PLUGINS } from '@prometheon/nodes';
 import { defaultHarnessScreenModule } from './harness/DefaultHarnessScreen';
 import { STARTER_SESSION_VIEW_PLUGINS } from './session/sessionViews';
 
+export const claudeCodeHarnessScreenPlugin: HarnessScreenPlugin = {
+  harnessClass: 'ClaudeCodeHarness',
+  load: (): Promise<HarnessScreenModule> =>
+    import('./harness/ClaudeCodeScreen').then(
+      (mod) => mod.claudeCodeHarnessScreenModule,
+    ),
+};
+
+export const codexHarnessScreenPlugin: HarnessScreenPlugin = {
+  harnessClass: 'CodexHarness',
+  load: (): Promise<HarnessScreenModule> =>
+    import('./harness/CodexScreen').then(
+      (mod) => mod.codexHarnessScreenModule,
+    ),
+};
+
+export const openCodeHarnessScreenPlugin: HarnessScreenPlugin = {
+  harnessClass: 'OpenCodeHarness',
+  load: (): Promise<HarnessScreenModule> =>
+    import('./harness/OpenCodeScreen').then(
+      (mod) => mod.openCodeHarnessScreenModule,
+    ),
+};
+
 export const antigravityHarnessScreenPlugin: HarnessScreenPlugin = {
   harnessClass: 'AntigravityHarness',
   load: (): Promise<HarnessScreenModule> =>
     import('./harness/AntigravityScreen').then(
       (mod) => mod.antigravityHarnessScreenModule,
+    ),
+};
+
+export const hermesHarnessScreenPlugin: HarnessScreenPlugin = {
+  harnessClass: 'HermesHarness',
+  load: (): Promise<HarnessScreenModule> =>
+    import('./harness/HermesScreen').then(
+      (mod) => mod.hermesHarnessScreenModule,
     ),
 };
 
@@ -28,7 +60,11 @@ export const defaultHarnessScreenPlugin: HarnessScreenPlugin = {
 };
 
 export const STARTER_HARNESS_SCREEN_PLUGINS: readonly HarnessScreenPlugin[] = [
+  claudeCodeHarnessScreenPlugin,
+  codexHarnessScreenPlugin,
+  openCodeHarnessScreenPlugin,
   antigravityHarnessScreenPlugin,
+  hermesHarnessScreenPlugin,
 ];
 
 export function createDefaultPluginRegistry(): PluginRegistry {

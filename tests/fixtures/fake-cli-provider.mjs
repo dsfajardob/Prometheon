@@ -71,6 +71,9 @@ function parseArgs(argv) {
     streamFixture: string | null;
     unknownEvents: string[];
     isPrintMode: boolean;
+    outputFormat: string | null;
+    verbose: boolean;
+    mcpFail: string | null;
   }} */
   const opts = {
     provider: process.env.FAKE_CLI_PROVIDER || inferProviderFromArgv1() || 'claude',
@@ -96,6 +99,9 @@ function parseArgs(argv) {
       ? process.env.FAKE_CLI_UNKNOWN_EVENTS.split(',').filter(Boolean)
       : [],
     isPrintMode: false,
+    outputFormat: null,
+    verbose: false,
+    mcpFail: process.env.FAKE_CLI_MCP_FAIL ?? null,
   };
 
   let i = 0;
@@ -191,9 +197,28 @@ function parseArgs(argv) {
         opts.prompt = takeValue();
         break;
       }
-      case '--output-format':
-      case '--format': {
+      case '--output-format': {
+        opts.outputFormat = takeValue();
+        break;
+      }
+      case '--verbose': {
+        opts.verbose = true;
+        break;
+      }
+      case '--format':
+      case '--setting-sources':
+      case '--permission-mode':
+      case '--tools':
+      case '--allowedTools':
+      case '--allowed-tools':
+      case '--resume':
+      case '--mcp-config': {
         takeValue();
+        break;
+      }
+      case '--strict-mcp-config':
+      case '--disable-slash-commands':
+      case '--fork-session': {
         break;
       }
       case '--deliverable': {
@@ -225,6 +250,10 @@ function parseArgs(argv) {
         if (kind) {
           opts.unknownEvents.push(kind);
         }
+        break;
+      }
+      case '--mcp-fail': {
+        opts.mcpFail = takeValue();
         break;
       }
       case '--stream-fixture': {
@@ -272,6 +301,16 @@ async function main() {
     await sleep(opts.sleepMs);
   }
 
+  // Claude Code refuses this combination; mirror it so a builder dropping
+  // `--verbose` fails the tests instead of every real run.
+  if (opts.isPrintMode && opts.outputFormat === 'stream-json' && !opts.verbose) {
+    process.stderr.write(
+      'Error: When using --print, --output-format=stream-json requires --verbose\n',
+    );
+    process.exitCode = 1;
+    return;
+  }
+
   if (opts.showVersion) {
     if (opts.exitCode !== null && opts.exitCode !== 0) {
       process.stderr.write(`${opts.provider}: fake version probe failure\n`);
@@ -317,6 +356,19 @@ async function main() {
     if (piped.length > 0) {
       opts.prompt = piped;
     }
+  }
+
+  if (opts.mcpFail) {
+    // Report the named MCP server as failed (Claude's init shape), then hang like a CLI that
+    // keeps going without its tools, so only a fast-failing runner finishes quickly.
+    process.stdout.write(
+      `${JSON.stringify({
+        type: 'system',
+        subtype: 'init',
+        mcp_servers: [{ name: opts.mcpFail, status: 'failed' }],
+      })}\n`,
+    );
+    await sleep(30_000);
   }
 
   if (opts.quotaExhausted) {

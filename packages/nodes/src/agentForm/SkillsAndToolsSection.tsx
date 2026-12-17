@@ -9,13 +9,15 @@ export interface SkillsAndToolsSectionProps {
   readonly submitting: boolean;
   readonly librarySkills: readonly AgentNamedItem[];
   readonly mcpServers: readonly AgentNamedItem[];
+  /** False when the selected CLI does not take MCP servers. */
+  readonly mcpSupported?: boolean | undefined;
   readonly setValues: Dispatch<SetStateAction<AgentFormValues>>;
 }
 
 export function SkillsAndToolsSection(
   props: SkillsAndToolsSectionProps,
 ): ReactElement {
-  const { values, submitting, librarySkills, mcpServers, setValues } = props;
+  const { values, submitting, librarySkills, mcpServers, mcpSupported = true, setValues } = props;
 
   function handleToolToggle(
     toolKey: 'read' | 'edit' | 'shell' | 'web',
@@ -188,9 +190,11 @@ export function SkillsAndToolsSection(
       </div>
 
       {/* MCP servers */}
-      <div className="space-y-1.5">
+      <div data-testid="agent-mcp-servers" aria-disabled={!mcpSupported} className={mcpSupported ? 'space-y-1.5' : 'space-y-1.5 opacity-50'}>
         <p className="text-xs font-medium text-foreground">MCP servers</p>
-        {mcpServers.length > 0 ? (
+        {!mcpSupported ? (
+          <p className="text-xs text-muted-foreground">This CLI does not take MCP servers.</p>
+        ) : mcpServers.length > 0 ? (
           <div className="flex flex-wrap gap-1.5">
             {mcpServers.map((server) => (
               <Badge key={server.id} tone="neutral">

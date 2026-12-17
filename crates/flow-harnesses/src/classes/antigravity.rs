@@ -6,12 +6,11 @@ use flow_contracts::{
 use serde_json::{Map, Value};
 
 use super::{
-    collect_tool_permission_labels, combine_system_and_task, ev_conversation,
+    build_usage_event, collect_tool_permission_labels, combine_system_and_task, ev_conversation,
+    ev_reasoning, ev_session_started, ev_text, ev_unknown_event, finalize_result_events,
     impl_cli_harness_backend, parse_structured_or_text_line, push_optional_flags,
 };
-use crate::parser::{
-    error_events, first_non_empty_str, map_usage_fields, parse_generic_json_events,
-};
+use crate::parser::{error_events, first_non_empty_str, parse_generic_json_events};
 
 /// Concrete `CliHarnessBackend` implementation for Antigravity (`agy`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -242,29 +241,97 @@ fn parse_rfc3339_utc_ms(raw: &str) -> Option<i64> {
     total_secs.checked_mul(1_000)?.checked_add(frac_ms)
 }
 
+fn antigravity_usage_from_obj(
+    u: &Map<String, Value>,
+    model: Option<String>,
+) -> Option<HarnessStreamEvent> {
+    let cache_write = u
+        .get("cache_write_tokens")
+        .or_else(|| u.get("cache_creation_input_tokens"))
+        .and_then(Value::as_u64);
+    let cache_read = u
+        .get("cache_read_tokens")
+        .or_else(|| u.get("cached_input_tokens"))
+        .and_then(Value::as_u64);
+    let reasoning = u
+        .get("thinking_tokens")
+        .or_else(|| u.get("reasoning_tokens"))
+        .and_then(Value::as_u64);
+    build_usage_event(
+        u.get("input_tokens").and_then(Value::as_u64),
+        u.get("output_tokens").and_then(Value::as_u64),
+        cache_write,
+        cache_read,
+        reasoning,
+        u.get("cost_usd").and_then(Value::as_f64),
+        model,
+        UsageScope::Total,
+    )
+}
+
 fn parse_antigravity_json(
     map: &Map<String, Value>,
     trimmed: &str,
     source: StreamSource,
 ) -> Vec<HarnessStreamEvent> {
-    if map.contains_key("type")
-        || (!map.contains_key("status")
-            && !map.contains_key("response")
-            && !map.contains_key("conversation_id"))
+    if let Some(kind) = map.get("type").and_then(Value::as_str) {
+        return match kind {
+            "init" | "session_start" | "session.started" | "system" => {
+                if let Some(id) = first_non_empty_str(map, &["session_id", "conversation_id"]) {
+                    ev_session_started(Some(id), first_non_empty_str(map, &["model"]))
+                } else if kind == "system" {
+                    vec![HarnessStreamEvent::LogLine {
+                        line: trimmed.to_owned(),
+                        source: Some(source),
+                    }]
+                } else {
+                    ev_unknown_event(kind, trimmed)
+                }
+            }
+            "text" => ev_text(first_non_empty_str(map, &["text", "response"])),
+            "reasoning" | "thinking" => {
+                ev_reasoning(first_non_empty_str(map, &["text", "thinking"]))
+            }
+            "result" => {
+                let model = first_non_empty_str(map, &["model"]).map(str::to_owned);
+                let usage = map
+                    .get("usage")
+                    .and_then(Value::as_object)
+                    .and_then(|u| antigravity_usage_from_obj(u, model));
+                let is_error = map.get("is_error").and_then(Value::as_bool) == Some(true)
+                    || map
+                        .get("status")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| s == "FAILED");
+                finalize_result_events(map, trimmed, source, usage, is_error)
+            }
+            "usage" | "quota" | "error" => parse_generic_json_events(map, trimmed, source),
+            other => ev_unknown_event(other, trimmed),
+        };
+    }
+
+    if !map.contains_key("status")
+        && !map.contains_key("response")
+        && !map.contains_key("conversation_id")
     {
         return parse_generic_json_events(map, trimmed, source);
     }
 
+    if map
+        .get("status")
+        .and_then(Value::as_str)
+        .is_some_and(|status| matches!(status, "STARTED" | "INIT"))
+    {
+        return ev_session_started(
+            first_non_empty_str(map, &["conversation_id", "session_id"]),
+            first_non_empty_str(map, &["model"]),
+        );
+    }
+
     let mut events = ev_conversation(first_non_empty_str(map, &["conversation_id"]));
+    let model = first_non_empty_str(map, &["model"]).map(str::to_owned);
     if let Some(u) = map.get("usage").and_then(Value::as_object) {
-        events.extend(map_usage_fields(
-            u,
-            UsageScope::Total,
-            ("input_tokens", "output_tokens"),
-            u.get("cache_read_tokens").and_then(Value::as_u64),
-            u.get("thinking_tokens").and_then(Value::as_u64),
-            None,
-        ));
+        events.extend(antigravity_usage_from_obj(u, model));
     }
 
     if map
@@ -279,16 +346,22 @@ fn parse_antigravity_json(
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned();
+        let json = Some(Value::Object(map.clone()));
         events.push(HarnessStreamEvent::Result {
-            text,
-            json: Some(Value::Object(map.clone())),
+            text: text.clone(),
+            json: json.clone(),
         });
+        events.push(HarnessStreamEvent::Final { text, json });
     }
     events
 }
 
 #[cfg(test)]
 mod tests {
+    use flow_contracts::{
+        CliHarnessBackend, HarnessStreamEvent, StreamSource, TokenUsage, UsageScope,
+    };
+
     use super::AntigravityHarness;
     use crate::classes::tests::assert_caps_match;
 
@@ -301,6 +374,66 @@ mod tests {
                 "usage",
                 include_str!("../../../../tests/fixtures/command-output/agy-usage.txt"),
             )],
+        );
+    }
+
+    #[test]
+    fn antigravity_stream_parser_handles_start_usage_unknown_and_terminal_exclusivity() {
+        let init = AntigravityHarness.parse_stream_line(
+            r#"{"type":"session_start","session_id":"ses_agy_1","model":"gemini-4-carbon"}"#,
+            StreamSource::Stdout,
+        );
+        assert!(init.contains(&HarnessStreamEvent::SessionStarted {
+            session_id: "ses_agy_1".to_owned(),
+            model: Some("gemini-4-carbon".to_owned()),
+        }));
+
+        let ok = AntigravityHarness.parse_stream_line(
+            r#"{"conversation_id":"ses_agy_1","status":"SUCCESS","response":"ok","usage":{"input_tokens":100,"cache_write_tokens":25,"cache_read_tokens":40,"output_tokens":50,"thinking_tokens":10}}"#,
+            StreamSource::Stdout,
+        );
+        assert!(ok.contains(&HarnessStreamEvent::Usage {
+            usage: TokenUsage {
+                input_tokens: 125,
+                output_tokens: 50,
+            },
+            scope: UsageScope::Total,
+            model: None,
+            cache_write_tokens: Some(25),
+            cached_input_tokens: Some(40),
+            reasoning_tokens: Some(10),
+            cost_usd: None,
+        }));
+        assert!(
+            ok.iter()
+                .any(|e| matches!(e, HarnessStreamEvent::Final { text, .. } if text == "ok"))
+        );
+        assert!(
+            !ok.iter()
+                .any(|e| matches!(e, HarnessStreamEvent::Error { .. }))
+        );
+
+        let err = AntigravityHarness.parse_stream_line(
+            r#"{"conversation_id":"ses_agy_1","status":"FAILED","response":"crashed"}"#,
+            StreamSource::Stdout,
+        );
+        assert!(
+            err.iter()
+                .any(|e| matches!(e, HarnessStreamEvent::Error { .. }))
+        );
+        assert!(
+            !err.iter()
+                .any(|e| matches!(e, HarnessStreamEvent::Final { .. }))
+        );
+
+        let unknown = AntigravityHarness
+            .parse_stream_line(r#"{"type":"agy_custom_ping"}"#, StreamSource::Stdout);
+        assert_eq!(
+            unknown,
+            vec![HarnessStreamEvent::UnknownEvent {
+                kind: "agy_custom_ping".to_owned(),
+                raw: Some(r#"{"type":"agy_custom_ping"}"#.to_owned()),
+            }]
         );
     }
 }

@@ -360,6 +360,98 @@ async fn probe_binary_version(
     }
 }
 
+/// Pure comparison of a detected CLI version with the versions its harness class was checked
+/// with (`checked_versions` of the descriptor: comma-separated entries, each a bare version
+/// that matches by prefix or space-separated `>=`/`>`/`<=`/`<`/`=` bounds that must all hold).
+/// Fills `checked_versions` and, for an installed CLI that matches none, a notice. The notice
+/// never blocks a run.
+#[must_use]
+pub fn with_checked_version_notice(
+    descriptor: &HarnessDescriptor,
+    mut detection: HarnessDetection,
+) -> HarnessDetection {
+    let checked: Vec<String> = descriptor
+        .checked_versions
+        .as_deref()
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let name = &descriptor.display_name;
+    let detected = detection.version.as_deref().and_then(parse_version);
+    detection.checked_version_notice = match (detection.installed, &detected) {
+        (false, _) => None,
+        (true, _) if checked.is_empty() => Some(format!(
+            "{name} has not been checked with any version yet, so its flags are unconfirmed. Runs still start."
+        )),
+        (true, None) => Some(format!(
+            "Could not read the {name} version; this app was checked with {}. Runs still start.",
+            checked.join(", ")
+        )),
+        (true, Some(version)) if checked.iter().any(|entry| version_matches(version, entry)) => {
+            None
+        }
+        (true, Some(_)) => Some(format!(
+            "{name} {} has not been checked with this app (checked: {}). Runs still start, but flags or output may differ.",
+            detection.version.as_deref().unwrap_or_default(),
+            checked.join(", ")
+        )),
+    };
+    detection.checked_versions = (!checked.is_empty()).then_some(checked);
+    detection
+}
+
+/// The first dotted number in `text` (`claude 2.1.0-fake` gives `[2, 1, 0]`).
+fn parse_version(text: &str) -> Option<Vec<u64>> {
+    let start = text.find(|ch: char| ch.is_ascii_digit())?;
+    let digits: String = text
+        .get(start..)?
+        .chars()
+        .take_while(|ch| ch.is_ascii_digit() || *ch == '.')
+        .collect();
+    digits
+        .split('.')
+        .filter(|part| !part.is_empty())
+        .map(|part| part.parse().ok())
+        .collect()
+}
+
+fn compare_versions(left: &[u64], right: &[u64]) -> std::cmp::Ordering {
+    let len = left.len().max(right.len());
+    (0..len)
+        .map(|index| {
+            let lhs = left.get(index).copied().unwrap_or(0);
+            let rhs = right.get(index).copied().unwrap_or(0);
+            lhs.cmp(&rhs)
+        })
+        .find(|ordering| ordering.is_ne())
+        .unwrap_or(std::cmp::Ordering::Equal)
+}
+
+fn version_matches(version: &[u64], entry: &str) -> bool {
+    entry.split_whitespace().all(|bound| {
+        let operator_len = bound
+            .find(|ch: char| ch.is_ascii_digit())
+            .unwrap_or(bound.len());
+        let (operator, rest) = bound.split_at(operator_len);
+        let Some(target) = parse_version(rest) else {
+            return false;
+        };
+        let ordering = compare_versions(version, &target);
+        match operator {
+            ">=" => ordering.is_ge(),
+            ">" => ordering.is_gt(),
+            "<=" => ordering.is_le(),
+            "<" => ordering.is_lt(),
+            "=" => ordering.is_eq(),
+            "" => version.get(..target.len()) == Some(target.as_slice()),
+            _ => false,
+        }
+    })
+}
+
 /// Pure extractor that returns the first non-empty trimmed line from `stdout`,
 /// falling back to `stderr` when `stdout` contains no non-empty lines.
 #[must_use]

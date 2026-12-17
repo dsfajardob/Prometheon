@@ -992,6 +992,12 @@ pub enum PromptPartOrigin {
     ProjectInstruction,
     ProjectFolders,
     SkillsAndRules,
+    LibrarySkills,
+    PinnedContext,
+    MainTemplate,
+    HandoffBrief,
+    CardContext,
+    RuntimeFooter,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1006,6 +1012,13 @@ pub struct ComposedPromptPart {
 pub struct ComposedSystemPrompt {
     pub parts: Vec<ComposedPromptPart>,
     pub rendered: String,
+}
+
+/// The system and main prompts of one invocation, each kept as source-attributed parts.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ComposedPromptBundle {
+    pub system_parts: Vec<ComposedPromptPart>,
+    pub main_parts: Vec<ComposedPromptPart>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1346,6 +1359,43 @@ mod tests {
             preview
         );
 
+        Ok(())
+    }
+
+    #[test]
+    fn prompt_handoff_and_context_contracts_round_trip() -> Result<(), serde_json::Error> {
+        use crate::HandoffMode;
+
+        assert_eq!(HandoffMode::default(), HandoffMode::Brief);
+        for (mode, wire) in [
+            (HandoffMode::Brief, "\"brief\""),
+            (HandoffMode::PassThrough, "\"pass_through\""),
+        ] {
+            assert_eq!(serde_json::to_string(&mode)?, wire);
+        }
+
+        let origins = [
+            PromptPartOrigin::AgentSystem,
+            PromptPartOrigin::ProjectInstruction,
+            PromptPartOrigin::ProjectFolders,
+            PromptPartOrigin::LibrarySkills,
+            PromptPartOrigin::PinnedContext,
+            PromptPartOrigin::MainTemplate,
+            PromptPartOrigin::HandoffBrief,
+            PromptPartOrigin::CardContext,
+            PromptPartOrigin::RuntimeFooter,
+        ];
+        let part = |origin| ComposedPromptPart {
+            origin,
+            source: None,
+            content: "x".to_owned(),
+        };
+        let bundle = ComposedPromptBundle {
+            system_parts: origins[..4].iter().copied().map(part).collect(),
+            main_parts: origins[4..].iter().copied().map(part).collect(),
+        };
+        let back: ComposedPromptBundle = serde_json::from_str(&serde_json::to_string(&bundle)?)?;
+        assert_eq!(back, bundle);
         Ok(())
     }
 }
