@@ -68,9 +68,9 @@ use crate::{
     TurnAgentExecution, TurnConversationItem, TurnId, TurnOutputRecord, TurnOutputRequirement,
     TurnOutputSpec, TurnStatus, UpdateAgentProfileRequest, UpdateFlowBindingRequest,
     UpdateProjectRequest, UpdateProjectSpecRequest, UpdateSessionCardRequest, UpdateSessionRequest,
-    UpdateSessionTurnRequest, UpsertProjectAgentOverridesRequest, UsageScope, ValidateFlowRequest,
-    ValidateFlowResponse, ValidationDiagnostic, ValidationError, ValidationSeverity,
-    VersionDiffEntry, VersionDiffResponse, VersionedEntityKind, WorkspacePaths,
+    UpdateSessionTurnRequest, UpdateSessionYoloRequest, UpsertProjectAgentOverridesRequest,
+    UsageScope, ValidateFlowRequest, ValidateFlowResponse, ValidationDiagnostic, ValidationError,
+    ValidationSeverity, VersionDiffEntry, VersionDiffResponse, VersionedEntityKind, WorkspacePaths,
 };
 
 use crate::AppSettings;
@@ -244,6 +244,7 @@ pub fn collect_types() -> Types {
         .register::<CreateSessionRequest>()
         .register::<UpdateSessionRequest>()
         .register::<UpdateSessionTurnRequest>()
+        .register::<UpdateSessionYoloRequest>()
         .register::<CreateSessionCardRequest>()
         .register::<UpdateSessionCardRequest>()
         // SPEC-004: CLI Harness Classes, Config Files, Personalized Commands & Turn-Aware Flows

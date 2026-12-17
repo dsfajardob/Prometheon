@@ -746,6 +746,7 @@ async fn create_session(
     };
 
     let mut session = Session {
+        blocked_by: None,
         id: session_id.clone(),
         project_id: Some(project_id),
         flow_id: req.flow_id,
@@ -1163,6 +1164,9 @@ async fn create_session_card(
 
     let now = now_utc_ms();
     let card = SessionCard {
+        auto_approved: None,
+        qa_passed: None,
+        qa_not_passed_flag: None,
         id: CardId::generate(),
         session_id: session_id.clone(),
         code,
@@ -1796,6 +1800,9 @@ async fn sync_turn_cards(
         synced_summaries.push(format!("{code}: {trimmed_title}"));
 
         session.cards.push(SessionCard {
+            auto_approved: None,
+            qa_passed: None,
+            qa_not_passed_flag: None,
             id: CardId::generate(),
             session_id: session_id.clone(),
             code,

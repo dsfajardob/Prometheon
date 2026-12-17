@@ -30,6 +30,7 @@ pub const fn session_status_to_str(status: SessionStatus) -> &'static str {
         SessionStatus::StoppedAtLimit => "StoppedAtLimit",
         SessionStatus::Pausing => "Pausing",
         SessionStatus::Cancelled => "Cancelled",
+        SessionStatus::BlockedNeedsYou => "BlockedNeedsYou",
     }
 }
 
@@ -45,6 +46,7 @@ pub fn session_status_from_str(raw: &str) -> Result<SessionStatus, DaemonError> 
         "StoppedAtLimit" => Ok(SessionStatus::StoppedAtLimit),
         "Pausing" => Ok(SessionStatus::Pausing),
         "Cancelled" => Ok(SessionStatus::Cancelled),
+        "BlockedNeedsYou" => Ok(SessionStatus::BlockedNeedsYou),
         other => Err(DaemonError::Database(format!(
             "unrecognized SessionStatus in database: '{other}'"
         ))),
@@ -624,6 +626,9 @@ mod tests {
 
     fn sample_card(session_id: &SessionId, code: &str, column: BoardColumn) -> SessionCard {
         SessionCard {
+            auto_approved: None,
+            qa_passed: None,
+            qa_not_passed_flag: None,
             id: CardId::generate(),
             session_id: session_id.clone(),
             code: code.to_owned(),
@@ -703,6 +708,7 @@ mod tests {
         card.acceptance_criteria = Some("Passes clippy and all unit tests".to_owned());
 
         let session = Session {
+            blocked_by: None,
             id: sid.clone(),
             project_id: None,
             flow_id: Some(flow_contracts::FlowId::from("tpl_software_factory")),

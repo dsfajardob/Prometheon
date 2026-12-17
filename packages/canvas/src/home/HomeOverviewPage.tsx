@@ -190,6 +190,7 @@ function getAttentionDotClass(kind: AttentionKind): string {
 function getSessionStatusLightClass(status: SessionStatus): string {
   switch (status) {
     case 'NeedsYou':
+    case 'BlockedNeedsYou':
       return 'bg-status-warning';
     case 'Running':
       return 'bg-status-success animate-pulse';

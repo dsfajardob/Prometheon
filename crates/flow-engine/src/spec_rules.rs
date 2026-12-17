@@ -841,6 +841,9 @@ mod tests {
         author_name: &str,
     ) -> SessionCard {
         SessionCard {
+            auto_approved: None,
+            qa_passed: None,
+            qa_not_passed_flag: None,
             id: CardId::new(id),
             session_id: session_id.clone(),
             code: id.to_owned(),
@@ -877,6 +880,7 @@ mod tests {
         updated_at_utc_ms: i64,
     ) -> Session {
         Session {
+            blocked_by: None,
             id: SessionId::new(id),
             project_id: Some(ProjectId::new("prj_1")),
             flow_id: Some(FlowId::from("flw_1")),

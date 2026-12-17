@@ -140,6 +140,7 @@ function getSessionStatusDotClass(status: SessionStatus): string {
     case 'Running':
       return 'bg-status-success';
     case 'NeedsYou':
+    case 'BlockedNeedsYou':
     case 'StoppedAtLimit':
       return 'bg-status-warning';
     case 'Paused':

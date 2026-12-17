@@ -291,6 +291,7 @@ export function computeAttentionItems(
 function sessionPriorityRank(status: SessionStatus): number {
   switch (status) {
     case 'NeedsYou':
+    case 'BlockedNeedsYou':
       return 0;
     case 'Running':
       return 1;
@@ -462,11 +463,12 @@ export function computeLast30DaysOverview(
     } else if (
       session.status === 'Running' ||
       session.status === 'NeedsYou' ||
+      session.status === 'BlockedNeedsYou' ||
       session.status === 'Paused'
     ) {
       activeSessions += 1;
     }
-    if (session.status === 'NeedsYou') {
+    if (session.status === 'NeedsYou' || session.status === 'BlockedNeedsYou') {
       needsYouCount += 1;
     }
 
