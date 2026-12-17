@@ -1271,6 +1271,10 @@ pub enum RunEvent {
         #[specta(type = specta_typescript::Number)]
         timestamp_unix_ms: u64,
         error: Option<String>,
+        /// The work invocation behind this state, when one runs the node (its record is
+        /// `GET /api/invocations/{id}` once it ends). Absent for the coordinator's own changes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        invocation_id: Option<String>,
     },
     NodeTelemetry {
         run_id: RunId,

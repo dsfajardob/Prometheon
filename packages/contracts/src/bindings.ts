@@ -1738,6 +1738,11 @@ export type GuardWarningEvent = {
 	count: number,
 	limit: number,
 	at_utc_ms: number,
+	/**
+	 *  The tool the agent keeps calling (the tools of a cycle, comma-separated); none for
+	 *  silence.
+	 */
+	tool_name?: string | null,
 };
 
 /**
@@ -2128,6 +2133,17 @@ export type InvocationModelUsage = {
 	cost_usd?: number | null,
 };
 
+/**  A fallback move of one invocation: what it was meant to run on and what it ran on. */
+export type InvocationMove = {
+	meant_harness_id: HarnessId,
+	meant_model: string,
+	/**  The harness and model it ran on in the end. */
+	harness_id: HarnessId,
+	model: string,
+	/**  The failure class of the attempt before the move. */
+	reason: AdapterErrorClass,
+};
+
 /**
  *  Everything the invocation runner needs to run one agent once. Built before the run starts and
  *  kept with its record, so the trace shows exactly what the agent was given.
@@ -2200,6 +2216,8 @@ export type InvocationRecord = {
 	error_message?: string | null,
 	/**  Why the guard stopped it, when it was stopped as stuck. */
 	stuck?: StuckDetails | null,
+	/**  Where a fallback moved it, when one did. */
+	moved?: InvocationMove | null,
 };
 
 /**  How one invocation ended. `error_class` is `None` exactly when it succeeded. */
@@ -3031,6 +3049,11 @@ export type RunEvent = ({ RunStateChanged: {
 	iteration: number,
 	timestamp_unix_ms: number,
 	error?: string | null,
+	/**
+	 *  The work invocation behind this state, when one runs the node (its record is
+	 *  `GET /api/invocations/{id}` once it ends). Absent for the coordinator's own changes.
+	 */
+	invocation_id?: string | null,
 } }) & { GuardWarning?: never; LoopBreakTriggered?: never; NodeLogChunk?: never; NodeLogSealed?: never; NodeOutputProduced?: never; NodeTelemetry?: never; RunStateChanged?: never } | ({ NodeTelemetry: {
 	run_id: RunId,
 	node_id: NodeId,

@@ -505,6 +505,7 @@ impl DaemonEventSink {
                 iteration,
                 timestamp_unix_ms: _,
                 error,
+                invocation_id: _,
             } => {
                 let snapshot = {
                     let mut proj = self.projection.lock().await;

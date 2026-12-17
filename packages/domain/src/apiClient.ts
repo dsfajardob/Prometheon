@@ -1611,6 +1611,7 @@ export function parseRunEvent(value: unknown): RunEvent {
           'NodeStateChanged.timestamp_unix_ms',
         ),
         error: expectNullableString(payload.error, 'NodeStateChanged.error'),
+        ...(typeof payload.invocation_id === 'string' ? { invocation_id: payload.invocation_id } : {}),
       },
     };
   }
@@ -1717,6 +1718,7 @@ export function parseRunEvent(value: unknown): RunEvent {
         count: expectNumber(payload.count, 'GuardWarning.count'),
         limit: expectNumber(payload.limit, 'GuardWarning.limit'),
         at_utc_ms: expectNumber(payload.at_utc_ms, 'GuardWarning.at_utc_ms'),
+        ...(typeof payload.tool_name === 'string' ? { tool_name: payload.tool_name } : {}),
       },
     };
   }

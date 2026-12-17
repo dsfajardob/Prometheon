@@ -261,6 +261,7 @@ async fn start_custom_program_trial(
             error_class: None,
             error_message: None,
             stuck: None,
+            moved: None,
         };
         let mut err_msg: Option<String> = None;
         match outcome {

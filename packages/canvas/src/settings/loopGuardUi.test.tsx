@@ -44,6 +44,7 @@ describe('Loop and stall guard UI (1440x900, DESIGN.md tokens)', () => {
     for (const [event, text] of [
       [warning('repeated_calls', 4, 6), 'Repeated the same call 4 times'],
       [warning('repeated_calls', 5, 6), 'Repeated the same call 5 times'],
+      [{ GuardWarning: { run_id: 'run_1', node_id: node.id, invocation_id: 'inv_1', reason: 'repeated_calls', count: 4, limit: 6, at_utc_ms: 1, tool_name: 'read_file' } }, 'Repeating read_file'],
       [warning('silence', 5, 15), 'Quiet for 5 minutes'],
     ] as const) {
       apply(event);
