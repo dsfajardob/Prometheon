@@ -45,6 +45,9 @@ pub struct InvocationRequest {
     pub owned_paths: Option<Vec<String>>,
     /// The linked folder's check command.
     pub check_command: Option<String>,
+    /// Whether the runner publishes the node's state and sealed log itself (sessions and
+    /// consults). A flow run's coordinator owns its nodes' events, so its bridge passes `false`.
+    pub publish_node_events: bool,
     pub cancel: CancellationToken,
 }
 
@@ -176,21 +179,24 @@ fn classify_error(err: &ContractError) -> Class {
     }
 }
 
-async fn emit(events: &dyn EventStore, event: NewEvent) {
-    if let Err(err) = events.append(event).await {
-        tracing::warn!(error = %err, "invocation event not stored");
-    }
+async fn emit(events: &dyn EventStore, event: NewEvent) -> Result<(), String> {
+    let stored = events.append(event).await;
+    stored
+        .map(drop)
+        .map_err(|err| format!("An event could not be stored: {err}"))
 }
 
-/// The node's state, for work invocations only: a consult runs for another node's question.
+/// The node's state, for published work invocations only: a consult runs for another node's
+/// question, and a flow node's state is the coordinator's.
 async fn node_state(
     events: &dyn EventStore,
-    plan: &InvocationPlan,
+    req: &InvocationRequest,
     status: NodeRunStatus,
     error: Option<String>,
-) {
-    if plan.kind == InvocationKind::Consult {
-        return;
+) -> Result<(), String> {
+    let plan = &req.plan;
+    if plan.kind == InvocationKind::Consult || !req.publish_node_events {
+        return Ok(());
     }
     let event = RunEvent::NodeStateChanged {
         run_id: plan.run_id.clone(),
@@ -201,7 +207,7 @@ async fn node_state(
         error,
     };
     let session = plan.session_id.clone();
-    emit(events, NewEvent::run(plan.run_id.clone(), session, event)).await;
+    emit(events, NewEvent::run(plan.run_id.clone(), session, event)).await
 }
 
 impl InvocationRunner {
@@ -210,11 +216,12 @@ impl InvocationRunner {
         let plan = &req.plan;
         let events: &dyn EventStore = store.db().event_store().as_ref();
         let (started_at, clock) = (now_utc_ms(), Instant::now());
-        node_state(events, plan, NodeRunStatus::Running, None).await;
+        let started = node_state(events, &req, NodeRunStatus::Running, None).await;
         let contract = output_contract(plan);
         let (mut trace, mut repair) = (Trace::default(), None);
-        let mut execution: Result<(), Failure> = Ok(());
-        for attempt in [NonZeroU32::MIN, NonZeroU32::MIN.saturating_add(1)] {
+        let mut execution = started.map_err(|msg| (Class::InternalError, msg));
+        let attempts = execution.is_ok().then_some([1, 2]).into_iter().flatten();
+        for attempt in attempts.filter_map(NonZeroU32::new) {
             let (c, fix) = (contract.as_ref(), repair.take());
             let submitted = match self.attempt(store, &req, c, fix, &mut trace, clock).await {
                 Ok(submitted) => submitted,
@@ -251,7 +258,7 @@ impl InvocationRunner {
             outcome.error_class(),
             Some(Class::Timeout | Class::Cancelled)
         );
-        let result = InvocationResult {
+        let mut result = InvocationResult {
             invocation_id: plan.invocation_id.clone(),
             error_class: outcome.error_class(),
             error_message,
@@ -271,13 +278,20 @@ impl InvocationRunner {
             cut_patch_artifact_id: None,
             stuck: None,
         };
-        persist(store, events, plan, contract.as_ref(), &result, &trace.raw).await;
+        let mut stored = persist(store, events, &req, contract.as_ref(), &result, &trace.raw).await;
         let status = match result.error_class {
             None => NodeRunStatus::Succeeded,
             Some(Class::Cancelled) => NodeRunStatus::Cancelled,
             Some(_) => NodeRunStatus::Failed,
         };
-        node_state(events, plan, status, result.error_message.clone()).await;
+        if stored.is_ok() {
+            stored = node_state(events, &req, status, result.error_message.clone()).await;
+        }
+        if let Err(message) = stored {
+            // A lost event fails the invocation, as a lost event fails a flow run.
+            result.error_class = Some(Class::InternalError);
+            result.error_message = Some(message);
+        }
         result
     }
 
@@ -334,8 +348,9 @@ impl InvocationRunner {
             grants: run.grants.clone(),
             output_contract: contract.cloned().unwrap_or(OutputContract::Any),
         };
+        // A ticket only when the run has a tool it could call with it.
         let ttl = remaining.saturating_add(TICKET_GRACE);
-        let ticket = self.tools.issue(ctx, ttl);
+        let ticket = (!run.grants.tools.is_empty()).then(|| self.tools.issue(ctx, ttl));
         let logs = store.paths().run_logs_dir(&plan.run_id);
         let hex = blake3::hash(plan.invocation_id.as_bytes()).to_hex();
         let log_name = format!("{}.{}.log", &hex[..16], trace.records.len() + 1);
@@ -365,9 +380,9 @@ impl InvocationRunner {
                 .unwrap_or_else(|| invocation.scratch_dir.clone())
                 .join(log_name),
             inputs: BTreeMap::new(),
-            tool_access: Some(ToolAccess {
+            tool_access: ticket.clone().map(|ticket| ToolAccess {
                 wiring: run.wiring,
-                ticket: ticket.clone(),
+                ticket,
             }),
         };
         let exec = self.adapter.execute(harness_req, log_tx, cancel.clone());
@@ -381,7 +396,7 @@ impl InvocationRunner {
                 exec.await
             }
         };
-        let submitted = self.tools.revoke(&ticket);
+        let submitted = ticket.and_then(|ticket| self.tools.revoke(&ticket));
         *trace = consumer.await.unwrap_or_default();
         if timed_out {
             let msg = format!("Ran past its {}s time budget.", budgets.timeout_secs);
@@ -449,16 +464,19 @@ async fn final_check(
 }
 
 /// Keeps the raw log (CAS), the row and usage, a passed text output's files as artifacts, events.
+/// The raw log and the sealed log event only when the runner publishes the node's events: a
+/// flow node's log is the coordinator's. A lost event is returned as the error.
 async fn persist(
     store: &WorkspaceStore,
     events: &dyn EventStore,
-    plan: &InvocationPlan,
+    req: &InvocationRequest,
     contract: Option<&OutputContract>,
     result: &InvocationResult,
     raw_log: &[u8],
-) {
+) -> Result<(), String> {
+    let plan = &req.plan;
     let (run_id, node_id, session) = (&plan.run_id, &plan.node_id, &plan.session_id);
-    if !raw_log.is_empty() {
+    if req.publish_node_events && !raw_log.is_empty() {
         let name = format!("{}.log", plan.invocation_id);
         let assets = store.asset_store();
         let put = assets.put_bytes(raw_log, &name, AssetKind::Log, "text/plain", node_id);
@@ -470,7 +488,7 @@ async fn persist(
                     log_asset,
                 };
                 let new = NewEvent::run(run_id.clone(), session.clone(), event);
-                emit(events, new).await;
+                emit(events, new).await?;
             }
             Err(err) => tracing::warn!(error = %err, "invocation log not stored"),
         }
@@ -478,7 +496,9 @@ async fn persist(
     if let Err(err) = store.db().record_invocation(plan, result).await {
         tracing::warn!(invocation_id = %plan.invocation_id, error = %err, "invocation not recorded");
     }
-    let Some(session_id) = session else { return };
+    let Some(session_id) = session else {
+        return Ok(());
+    };
     if let (Some(turn_id), Some(OutputContract::Text { expected_files }), None) =
         (&plan.turn_id, contract, result.error_class)
     {
@@ -523,6 +543,7 @@ async fn persist(
             cost_usd: u.cost_usd,
         };
         let new = NewEvent::session(session_id.clone(), Some(run_id.clone()), event);
-        emit(events, new).await;
+        emit(events, new).await?;
     }
+    Ok(())
 }

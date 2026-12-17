@@ -8,7 +8,7 @@
 //! The invocation runner over scripted fake adapters: never a real CLI, never a real server.
 
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     path::PathBuf,
     sync::{Arc, Mutex},
     time::Duration,
@@ -23,6 +23,7 @@ use flow_contracts::{
 };
 use flow_daemon::{
     AgentToolService, InvocationRequest, InvocationRunner, WorkspaceStore, WorkspaceStores,
+    agent_executor::{InvocationBridge, PlannedNode},
 };
 use serde_json::json;
 use tempfile::TempDir;
@@ -97,6 +98,8 @@ enum Step {
     Idle,
     /// Runs until it is cancelled.
     Hang,
+    /// Calls 13 tools, one more than a shipped agent's 12 turns.
+    Busy,
 }
 
 struct Scripted {
@@ -149,6 +152,20 @@ impl HarnessAdapter for Scripted {
                     let tool = AgentToolName::SubmitOutput;
                     let called = self.tools.call(&self.stores, t.expose(), tool, args).await;
                     called.map_err(|_| ContractError::Other("tool call failed".into()))?;
+                }
+            }
+            Some(Step::Busy) => {
+                for n in 0..13 {
+                    let call = json!({ "type": "tool_call", "name": "Edit", "summary": format!("call {n}") });
+                    let (node_id, stream) = (req.node_id.clone(), LogStream::Stdout);
+                    let bytes = format!("{call}\n").into_bytes();
+                    let chunk = RawLogChunk {
+                        node_id,
+                        stream,
+                        bytes,
+                        timestamp_unix_ms: 0,
+                    };
+                    let _ = log_tx.send(chunk).await;
                 }
             }
             Some(Step::Idle) | None => {}
@@ -275,6 +292,7 @@ async fn run(fx: &Fx, plan: InvocationPlan, cancel: CancellationToken) -> Invoca
         plan,
         owned_paths: None,
         check_command: None,
+        publish_node_events: true,
         cancel,
     };
     fx.runner.run(&fx.store, req).await
@@ -473,5 +491,61 @@ async fn consults_are_capped_and_read_only() -> TestResult {
         grants,
         [vec![submit, get], vec![submit, ask, get], vec![get]]
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn flow_nodes_are_not_cut_by_the_agents_session_budgets() -> TestResult {
+    let shipped = json!({ "timeout_secs": 300, "max_turns": 12, "max_consults": null });
+    // A session invocation of the agent stops at its 12 turns...
+    let fx = fixture(&[Step::Busy]).await?;
+    let session = plan(&fx, "inv_s", InvocationKind::Work, shipped.clone())?;
+    let result = run(&fx, session, CancellationToken::new()).await;
+    assert_eq!(result.error_class, Some(AdapterErrorClass::Timeout));
+
+    // ...while a flow node of the same agent runs its 13 tool calls to the end.
+    let fx = fixture(&[Step::Busy]).await?;
+    let snapshot = plan(&fx, "unused", InvocationKind::Work, shipped)?.agent_snapshot;
+    let node = PlannedNode {
+        snapshot,
+        prompt: ComposedPromptBundle::default(),
+    };
+    let nodes = BTreeMap::from([(NodeId::new("node_1"), node)]);
+    let bridge = InvocationBridge::new(fx.runner.clone(), Arc::clone(&fx.store), nodes);
+    let (log_tx, mut log_rx) = mpsc::channel(256);
+    let drain = tokio::spawn(async move { while log_rx.recv().await.is_some() {} });
+    let req = HarnessRequest {
+        run_id: RunId::new("run_1"),
+        node_id: NodeId::new("node_1"),
+        iteration: 1,
+        harness_id: Some(HarnessId::new("fake")),
+        command_line: HarnessCommandLine::default(),
+        output_globs: Vec::new(),
+        workdir: fx.ws.clone(),
+        scratch_dir: fx.scratch.clone(),
+        log_file: fx.scratch.join("node.log"),
+        inputs: BTreeMap::new(),
+        tool_access: None,
+    };
+    let outcome = bridge
+        .execute(req, log_tx, CancellationToken::new())
+        .await?;
+    drain.await?;
+    assert_eq!(outcome.exit_code, 0);
+    let pool = fx.store.db().pool();
+    let succeeded: i64 = sqlx::query_scalar("SELECT succeeded FROM invocations")
+        .fetch_one(pool)
+        .await?;
+    assert_eq!(succeeded, 1);
+    // No tool ticket without grants, and the node's events and log are the coordinator's.
+    assert_eq!(seen(&fx), [(Vec::new(), Vec::new())]);
+    let events = (fx.store.db().event_store())
+        .replay(&EventFilter::default(), 0, 100)
+        .await?;
+    assert!(events.is_empty(), "{events:?}");
+    let logs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM assets")
+        .fetch_one(pool)
+        .await?;
+    assert_eq!(logs, 0);
     Ok(())
 }

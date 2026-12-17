@@ -32,6 +32,7 @@ pub mod folder_probe;
 pub mod fs_browse;
 pub mod invocation_runner;
 pub mod invocations_db;
+pub mod invocations_routes;
 pub mod library_db;
 pub mod library_fetch;
 pub mod library_routes;

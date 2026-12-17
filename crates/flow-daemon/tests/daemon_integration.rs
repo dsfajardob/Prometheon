@@ -4917,6 +4917,20 @@ async fn work_flows_along_workspace_edges_merges_fan_in_detects_conflicts_and_pu
     )
     .await?;
     assert!(details3.result_branches.is_none());
+    // The join fails before its CLI starts and still shows Running, then Failed.
+    let join_states: Vec<NodeRunStatus> = ev3
+        .iter()
+        .filter_map(|e| {
+            let RunEvent::NodeStateChanged {
+                node_id, status, ..
+            } = e
+            else {
+                return None;
+            };
+            (node_id.as_str() == "conf_join").then_some(*status)
+        })
+        .collect();
+    assert_eq!(join_states, [NodeRunStatus::Running, NodeRunStatus::Failed]);
     let join_err = find_node(&details3, "conf_join")?
         .error
         .as_deref()
@@ -6033,6 +6047,20 @@ async fn agent_nodes_run_through_the_invocation_runner_and_their_records_are_rea
         });
         let sealed = count(|e| matches!(e, RunEvent::NodeLogSealed { .. }));
         assert_eq!((running, done, sealed), (1, 1, 1), "events of {node}");
+        // The node's last log lines are stored before its final state and its sealed log.
+        let position = |want: &dyn Fn(&RunEvent) -> bool| events.iter().rposition(want);
+        let last_chunk = position(
+            &|e| matches!(e, RunEvent::NodeLogChunk { node_id, .. } if node_id.as_str() == node),
+        );
+        let state = position(&|e| {
+            matches!(e, RunEvent::NodeStateChanged { node_id, status: NodeRunStatus::Succeeded, .. }
+                if node_id.as_str() == node)
+        });
+        let seal = position(
+            &|e| matches!(e, RunEvent::NodeLogSealed { node_id, .. } if node_id.as_str() == node),
+        );
+        assert!(last_chunk.is_some(), "{node} streamed its log");
+        assert!(last_chunk < state && last_chunk < seal, "order of {node}");
     }
 
     let uri = format!("/api/runs/{}/invocations", started.run_id);
@@ -6078,6 +6106,9 @@ async fn agent_nodes_run_through_the_invocation_runner_and_their_records_are_rea
     let missing: (StatusCode, serde_json::Value) =
         send_json(&daemon, Method::GET, "/api/invocations/inv_nope", None).await?;
     assert_eq!(missing.0, StatusCode::NOT_FOUND);
+    let unknown_run: (StatusCode, serde_json::Value) =
+        send_json(&daemon, Method::GET, "/api/runs/run_nope/invocations", None).await?;
+    assert_eq!(unknown_run.0, StatusCode::NOT_FOUND);
 
     daemon.shutdown().await;
     Ok(())
