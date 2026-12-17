@@ -665,6 +665,39 @@ impl<'de> Deserialize<'de> for FallbackList {
     }
 }
 
+/// Repeated calls in a row, without progress, after which the loop guard stops an agent.
+pub const DEFAULT_LOOP_GUARD_REPEAT_THRESHOLD: NonZeroU32 = match NonZeroU32::new(6) {
+    Some(n) => n,
+    None => NonZeroU32::MIN,
+};
+
+fn loop_guard_enabled_default() -> bool {
+    true
+}
+
+fn loop_guard_repeat_threshold_default() -> NonZeroU32 {
+    DEFAULT_LOOP_GUARD_REPEAT_THRESHOLD
+}
+
+/// How an agent's loop guard watches for the same tool calls repeated without progress.
+/// Missing fields take their defaults: on, after [`DEFAULT_LOOP_GUARD_REPEAT_THRESHOLD`] repeats.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct LoopGuardConfig {
+    #[serde(default = "loop_guard_enabled_default")]
+    pub enabled: bool,
+    #[serde(default = "loop_guard_repeat_threshold_default")]
+    pub repeat_threshold: NonZeroU32,
+}
+
+impl Default for LoopGuardConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            repeat_threshold: DEFAULT_LOOP_GUARD_REPEAT_THRESHOLD,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct AgentConfigFile {
     pub schema_version: u32,
@@ -734,6 +767,9 @@ pub struct AgentConfigFile {
     pub declared_inputs: Option<Vec<CustomAgentContractInput>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub declared_outputs: Option<Vec<CustomAgentContractOutput>>,
+    /// The agent's loop guard. [`LoopGuardConfig::default`] when missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_guard: Option<LoopGuardConfig>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -792,6 +828,9 @@ pub struct AgentProfile {
     pub budgets: InvocationBudgets,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ui_meta: Option<AgentUiMetadata>,
+    /// The agent's loop guard. [`LoopGuardConfig::default`] when missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_guard: Option<LoopGuardConfig>,
     #[specta(type = specta_typescript::Number)]
     pub created_at_utc_ms: i64,
     #[specta(type = specta_typescript::Number)]
@@ -1116,6 +1155,39 @@ mod tests {
         }
         let one: FallbackEntry = serde_json::from_str(r#"{"harness_id":"Codex","model":"m"}"#)?;
         assert_eq!(one.effort, None);
+        Ok(())
+    }
+
+    #[test]
+    fn loop_guard_defaults_to_on_after_six_repeats() -> Result<(), Box<dyn std::error::Error>> {
+        let shipped = include_str!("../../../definitions/agents/agt_cli_claude.json");
+        let cfg: AgentConfigFile = serde_json::from_str(shipped)?;
+        assert_eq!(cfg.loop_guard, None);
+        let cases = [
+            ("{}", true, 6),
+            (r#"{"enabled":false}"#, false, 6),
+            (r#"{"repeat_threshold":3}"#, true, 3),
+        ];
+        for (raw, enabled, threshold) in cases {
+            let guard: LoopGuardConfig = serde_json::from_str(raw)?;
+            assert_eq!(
+                (guard.enabled, guard.repeat_threshold.get()),
+                (enabled, threshold)
+            );
+        }
+        assert_eq!(
+            LoopGuardConfig::default(),
+            serde_json::from_str::<LoopGuardConfig>("{}")?
+        );
+        assert!(serde_json::from_str::<LoopGuardConfig>(r#"{"repeat_threshold":0}"#).is_err());
+        let mut value = serde_json::to_value(&cfg)?;
+        value["loop_guard"] = serde_json::json!({"enabled": false, "repeat_threshold": 4});
+        let back: AgentConfigFile = serde_json::from_value(value)?;
+        let expected = LoopGuardConfig {
+            enabled: false,
+            repeat_threshold: NonZeroU32::new(4).ok_or("zero")?,
+        };
+        assert_eq!(back.loop_guard, Some(expected));
         Ok(())
     }
 

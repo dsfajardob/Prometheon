@@ -203,6 +203,7 @@ fn build_cloned_agent(
         }),
         created_at_utc_ms: ts_ms,
         updated_at_utc_ms: ts_ms,
+        loop_guard: None,
     };
 
     PlannedAgentCreation { config, profile }
@@ -452,6 +453,7 @@ mod tests {
             declaration_hash: None,
             declared_inputs: None,
             declared_outputs: None,
+            loop_guard: None,
         }
     }
 
@@ -609,6 +611,7 @@ mod tests {
             ui_meta: None,
             created_at_utc_ms: 1,
             updated_at_utc_ms: 1,
+            loop_guard: None,
         };
         let descriptors = sample_descriptors();
         let installed = BTreeSet::from([HarnessId::new("Codex")]);

@@ -392,6 +392,7 @@ fn make_custom_agent_config(agent_id: &str, name: &str) -> AgentConfigFile {
         declaration_hash: None,
         declared_inputs: None,
         declared_outputs: None,
+        loop_guard: None,
     }
 }
 
