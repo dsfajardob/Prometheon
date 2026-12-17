@@ -20,6 +20,7 @@ import type {
   NodeRuntimeState,
   OutputKind,
   QuotaStatus,
+  ToolCallRecord,
 } from '@prometheon/contracts';
 import {
   AgentPerformanceCardPreview,
@@ -37,6 +38,7 @@ import {
 import type { UiQuotaKind } from '@prometheon/ui';
 import {
   AssetAndDiffPanel,
+  buildAssetUrl,
   extractAssetHandles,
   extractWorkspaceSnapshots,
 } from './AssetAndDiffPanel';
@@ -46,6 +48,7 @@ import { CustomMetricsSection } from './CustomMetricsSection';
 import type { PluginTraceEntry } from './CustomMetricsSection';
 import { countAgentTurnsInGraph } from './agentTurns';
 import { PromptSourcesPanel, isComposedPromptPart } from './PromptSourcesPanel';
+import { ToolCallsPanel } from './ToolCallsPanel';
 
 export interface NodeInspectorDrawerProps extends InspectorPanelProps {
   readonly invocation?: InvocationRecord | null | undefined;
@@ -55,6 +58,8 @@ export interface NodeInspectorDrawerProps extends InspectorPanelProps {
   readonly nodeSnapshot?: NodeExecutionSnapshot | null | undefined;
   /** Both prompts of the latest invocation; without it the run's composed system prompt is shown. */
   readonly promptBundle?: ComposedPromptBundle | null | undefined;
+  /** Reads the invocation's logged tool calls; injected by the canvas, null fetches nothing. */
+  readonly loadToolCalls?: ((invocationId: string) => Promise<readonly ToolCallRecord[]>) | null | undefined;
 }
 
 type InspectorTab = 'logs' | 'assets' | 'details';
@@ -373,6 +378,7 @@ export function NodeInspectorDrawer(
     agentCardPayload,
     nodeSnapshot,
     promptBundle,
+    loadToolCalls,
   } = props;
   const resolvedAgentCard = agentCard ?? agentCardPayload ?? null;
   const composedPrompt = resolveComposedPrompt(runtime, nodeSnapshot);
@@ -615,6 +621,14 @@ export function NodeInspectorDrawer(
             >
               {renderNodeKindMetadata(node, rosterAgents)}
             </Panel>
+
+            {isAgentNode ? (
+              <ToolCallsPanel
+                invocationId={invocation?.id ?? null}
+                loadToolCalls={loadToolCalls ?? null}
+                blobUrl={(hash): string => buildAssetUrl(apiBaseUrl, hash)}
+              />
+            ) : null}
 
             {promptSources !== null ? <PromptSourcesPanel bundle={promptSources} mainRecorded={promptBundle != null} /> : null}
 
