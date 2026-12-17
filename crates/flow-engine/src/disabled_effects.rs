@@ -9,7 +9,7 @@ use flow_contracts::{
 
 use crate::validator::validate_flow;
 
-fn is_disabled(node: &FlowNode) -> bool {
+pub(crate) fn is_disabled(node: &FlowNode) -> bool {
     let ui = node.ui_meta.as_ref();
     ui.and_then(|m| m.enabled) == Some(false)
         || ui

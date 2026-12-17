@@ -52,7 +52,8 @@ pub use agent_score::{
     compute_agent_performance_record, compute_tightest_plan_health,
 };
 pub use artifact_rules::{
-    ARTIFACT_DB_MAX_BYTES, is_safe_inline_mime, truncate_for_db_utf8, validate_artifact_filter,
+    ARTIFACT_DB_MAX_BYTES, is_safe_inline_mime, passive_mime, truncate_for_db_utf8,
+    validate_artifact_filter,
 };
 pub use builder_draft::{
     BuilderAtomicSavePlan, BuilderDraftError, BuilderDraftPatch, BuilderPreviewContext,
