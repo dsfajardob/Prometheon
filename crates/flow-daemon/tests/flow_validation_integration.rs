@@ -251,6 +251,7 @@ fn turn_meta(turn_id: &str) -> FlowGraphUiMeta {
             app_tools: None,
             optional: None,
             parallel_fan_out: None,
+            conversations_allowed: None,
         }],
         rounds: Some(vec![FlowRoundDef {
             id: "round_1".to_owned(),

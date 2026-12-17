@@ -43,11 +43,14 @@ const MIGRATION_EPC003_SPEC_DOCUMENTS: &str =
     include_str!("../migrations/epc003_spec_documents.sql");
 const MIGRATION_EPC003_NODE_COMPOSED_PROMPT: &str =
     include_str!("../migrations/epc003_node_composed_prompt.sql");
+const MIGRATION_0010_ARTIFACTS: &str = include_str!("../migrations/0010_artifacts.sql");
 const MIGRATION_EPC005_TOOL_CALLS: &str = include_str!("../migrations/epc005_tool_calls.sql");
+const MIGRATION_0012_INVOCATIONS: &str = include_str!("../migrations/0012_invocations.sql");
+const MIGRATION_0013_CONVERSATIONS: &str = include_str!("../migrations/0013_conversations.sql");
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 9;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 12;
 
 /// Returns the current wall-clock timestamp in Unix epoch milliseconds.
 #[must_use]
@@ -1078,7 +1081,10 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     apply_additive_migration(pool, MIGRATION_EPC003_FOLDER_LINKS).await?;
     apply_additive_migration(pool, MIGRATION_EPC003_SPEC_DOCUMENTS).await?;
     apply_additive_migration(pool, MIGRATION_EPC003_NODE_COMPOSED_PROMPT).await?;
+    apply_additive_migration(pool, MIGRATION_0010_ARTIFACTS).await?;
     apply_additive_migration(pool, MIGRATION_EPC005_TOOL_CALLS).await?;
+    apply_additive_migration(pool, MIGRATION_0012_INVOCATIONS).await?;
+    apply_additive_migration(pool, MIGRATION_0013_CONVERSATIONS).await?;
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {WORKSPACE_SCHEMA_VERSION}"
@@ -1824,6 +1830,155 @@ mod tests {
                 "duration_ms",
             ]
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn invocation_trace_columns_and_usage_live_in_the_workspace_store()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let data_tmp = TempDir::new()?;
+        let ws_tmp = TempDir::new()?;
+        let db = DaemonDb::connect(data_tmp.path()).await?;
+        let ws_db = WorkspaceDb::connect(&WorkspacePaths::of(ws_tmp.path()).store_db).await?;
+        run_workspace_migrations(ws_db.pool()).await?;
+        run_workspace_migrations(ws_db.pool()).await?;
+
+        let in_state_db: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'invocation_usage'",
+        )
+        .fetch_one(db.pool())
+        .await?;
+        assert_eq!(
+            in_state_db, 0,
+            "HC8: invocation records belong only in WorkspaceDb"
+        );
+
+        let tables = [
+            (
+                "invocations",
+                &[
+                    "session_id",
+                    "turn_id",
+                    "card_id",
+                    "node_id",
+                    "parent_invocation_id",
+                    "conversation_id",
+                    "agent_snapshot_json",
+                    "prompt_parts_json",
+                    "first_output_at_utc_ms",
+                    "cli_session_id",
+                    "reasoning_text",
+                    "start_ref",
+                    "output_validation_json",
+                    "error_class",
+                ][..],
+            ),
+            (
+                "invocation_usage",
+                &[
+                    "invocation_id",
+                    "model",
+                    "input_tokens",
+                    "output_tokens",
+                    "cached_input_tokens",
+                    "cache_write_tokens",
+                    "reasoning_tokens",
+                    "cost_usd",
+                ][..],
+            ),
+        ];
+        for (table, expected) in tables {
+            let columns: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info(?1)")
+                .bind(table)
+                .fetch_all(ws_db.pool())
+                .await?;
+            for col in expected {
+                assert!(columns.iter().any(|c| c == col), "missing {table}.{col}");
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn conversations_and_agent_messages_live_in_the_workspace_store()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let data_tmp = TempDir::new()?;
+        let ws_tmp = TempDir::new()?;
+        let db = DaemonDb::connect(data_tmp.path()).await?;
+        let ws_db = WorkspaceDb::connect(&WorkspacePaths::of(ws_tmp.path()).store_db).await?;
+        run_workspace_migrations(ws_db.pool()).await?;
+        run_workspace_migrations(ws_db.pool()).await?;
+
+        let in_state_db: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'
+             AND name IN ('conversations', 'agent_messages')",
+        )
+        .fetch_one(db.pool())
+        .await?;
+        assert_eq!(
+            in_state_db, 0,
+            "HC8: consultation transcripts belong only in WorkspaceDb"
+        );
+
+        let tables: [(&str, &[&str]); 2] = [
+            (
+                "conversations",
+                &[
+                    "id",
+                    "run_id",
+                    "talk_line_id",
+                    "step_id",
+                    "from_node",
+                    "to_node",
+                    "max_messages",
+                    "used",
+                ],
+            ),
+            (
+                "agent_messages",
+                &[
+                    "id",
+                    "conversation_id",
+                    "thread_id",
+                    "sender",
+                    "recipient",
+                    "kind",
+                    "content",
+                    "invocation_id",
+                ],
+            ),
+        ];
+        for (table, expected) in tables {
+            let columns: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info(?1)")
+                .bind(table)
+                .fetch_all(ws_db.pool())
+                .await?;
+            for col in expected {
+                assert!(columns.iter().any(|c| c == col), "missing {table}.{col}");
+            }
+            assert!(
+                !columns.iter().any(|c| c == "closed_at"),
+                "{table} has no closed_at"
+            );
+        }
+
+        sqlx::query(
+            "INSERT INTO conversations (id, run_id, talk_line_id, from_node, to_node,
+             max_messages, used, created_at_utc_ms) VALUES ('talk_1', 'r', 't', 'a', 'b', 2, 2, 0)",
+        )
+        .execute(ws_db.pool())
+        .await?;
+        let over = sqlx::query("UPDATE conversations SET used = used + 1 WHERE id = 'talk_1'")
+            .execute(ws_db.pool())
+            .await;
+        assert!(over.is_err(), "used may never pass max_messages");
+        sqlx::query(
+            "INSERT INTO agent_messages (id, conversation_id, thread_id, sender, recipient, kind,
+             content, invocation_id, created_at_utc_ms)
+             VALUES ('m1', 'talk_1', 'conv_1', 'a', 'b', 'question', 'Is it ready?', 'inv_1', 0)",
+        )
+        .execute(ws_db.pool())
+        .await?;
         Ok(())
     }
 }
