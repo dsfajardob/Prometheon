@@ -1568,6 +1568,7 @@ export type GitSnapshot = {
 /**
  *  A guard counting toward its limit on a running invocation, shown live on its node before it
  *  trips. `count` is repeats seen so far, or silent minutes; the guard trips at `limit`.
+ *  `count: 0` says the warning is over: the agent made progress again.
  */
 export type GuardWarningEvent = {
 	run_id: RunId,
@@ -1624,6 +1625,11 @@ export type HarnessCapabilities = {
 	permission_rules?: boolean,
 	/**  Supports connecting to or hosting a local model server. */
 	local_model_server?: boolean,
+	/**
+	 *  Its stream reports a tool call when the call starts, before it finishes, so a silent
+	 *  stretch outside any call means the CLI is idle. Without it, silence only warns.
+	 */
+	live_tool_events?: boolean,
 };
 
 /**
@@ -1739,6 +1745,11 @@ export type HarnessDefinitionFile = {
 	default_model?: string | null,
 	/**  Position in lists. Files without it follow, ordered by id. */
 	sort_index?: number | null,
+	/**
+	 *  The CLI's own tools that wait on or poll something (a pattern may start or end with
+	 *  `*`), never counted as repeats by the loop guard.
+	 */
+	polling_tools?: string[],
 };
 
 /**
@@ -1759,6 +1770,11 @@ export type HarnessDescriptor = {
 	install_hint?: string | null,
 	/**  CLI version range this harness class was checked with, as free text (`>=2.1 <3`). */
 	checked_versions?: string | null,
+	/**
+	 *  The CLI's own tools that wait on or poll something, never counted as repeats by the
+	 *  loop guard. From the definition file.
+	 */
+	polling_tools?: string[],
 };
 
 /**  What the daemon found on this computer for one harness. */
@@ -3276,6 +3292,8 @@ export type StuckDetails = {
 	repeated_calls?: RepeatedToolCall[],
 	/**  The artifact holding the agent's changes when it was stopped. */
 	patch_artifact_id?: string | null,
+	/**  Patches of earlier stopped tries of the same invocation, oldest first. */
+	previous_patch_artifact_ids?: string[],
 };
 
 /**  What made the guard step in: the same tool calls repeated without progress, or silence. */
