@@ -617,6 +617,16 @@ export type CancelRunResponse = {
 	cancelled: boolean,
 };
 
+/**
+ *  Where one unit of a step's work stands: the whole step for `StepMode::Standard`, one card
+ *  for `StepMode::PerCardLoop`.
+ */
+export type CardExecutionState = "pending" | "running" | 
+/**  The output is in and passed its checks. */
+"succeeded" | 
+/**  The attempt ended without a passing output; a retry is the next attempt. */
+"failed" | "skipped";
+
 export type CardId = string;
 
 export type CardSize = "S" | "M" | "L";
@@ -1481,6 +1491,12 @@ export type FlowTurnDef = {
 	conversations_allowed?: boolean | null,
 	/**  The launch choice that leaves this step out. `None` means the step always runs. */
 	skippable_when?: StepSkipCondition | null,
+	/**  Whether the step runs once or once per card. `None` means `StepMode::Standard`. */
+	step_mode?: StepMode | null,
+	/**  Named step outputs (`output_name`) that must exist before this step starts. */
+	prerequisite_outputs?: string[] | null,
+	/**  The most cards a `PerCardLoop` step runs at once. `None` means one at a time. */
+	max_parallel_cards?: number | null,
 };
 
 export type FlowValue = ({ Text: string }) & { Asset?: never; Json?: never; Workspace?: never } | ({ Json: Value }) & { Asset?: never; Text?: never; Workspace?: never } | ({ Asset: AssetHandle }) & { Json?: never; Text?: never; Workspace?: never } | ({ Workspace: GitSnapshot }) & { Asset?: never; Json?: never; Text?: never } | "Skip";
@@ -2998,6 +3014,26 @@ export type SessionCard = {
 };
 
 /**
+ *  One attempt at one unit of a turn's work, kept in the workspace store's
+ *  `session_checkpoints` table under (session_id, turn_id, card_id, attempt).
+ */
+export type SessionCheckpoint = {
+	session_id: SessionId,
+	turn_id: TurnId,
+	/**  `None` when the step runs once over its whole input. */
+	card_id?: CardId | null,
+	attempt: number,
+	state: CardExecutionState,
+	/**  The run that carries out this attempt, once it has started. */
+	run_id?: RunId | null,
+	/**  The checks of the outputs this attempt handed in. */
+	output_validation: OutputValidationRecord[],
+	/**  Why the attempt failed, when it did. */
+	error?: string | null,
+	updated_at_utc_ms: number,
+};
+
+/**
  *  What the session engine wants done next. The engine only decides; the driver
  *  ([`crate::SessionCommandRunner`]) does it, and what it did comes back as events.
  * 
@@ -3327,6 +3363,16 @@ export type StepGateDef = {
 
 /**  A step of a flow, as named in the flow definition (`FlowTurnDef::id`). */
 export type StepId = string;
+
+/**  How a flow step runs (`FlowTurnDef::step_mode`). `None` on the step means `Standard`. */
+export type StepMode = 
+/**  The step runs once over its whole input. */
+"standard" | 
+/**
+ *  The step runs once per card of its input, in waves of at most
+ *  `FlowTurnDef::max_parallel_cards` cards.
+ */
+"per_card_loop";
 
 /**
  *  When a flow step is left out at launch (`FlowTurnDef::skippable_when`). The step is

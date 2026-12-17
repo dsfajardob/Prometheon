@@ -236,6 +236,8 @@ pub fn collect_types() -> Types {
         .register::<CopySessionDocsResponse>()
         .register::<Session>()
         .register::<SessionPreflightReport>()
+        .register::<crate::CardExecutionState>()
+        .register::<crate::SessionCheckpoint>()
         .register::<AttentionKind>()
         .register::<AttentionItem>()
         .register::<CreateSessionTurnInput>()

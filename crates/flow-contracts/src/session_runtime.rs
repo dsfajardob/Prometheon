@@ -105,6 +105,18 @@ pub enum StepSkipCondition {
     UserAuthoredCards,
 }
 
+/// How a flow step runs (`FlowTurnDef::step_mode`). `None` on the step means `Standard`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum StepMode {
+    /// The step runs once over its whole input.
+    #[default]
+    Standard,
+    /// The step runs once per card of its input, in waves of at most
+    /// `FlowTurnDef::max_parallel_cards` cards.
+    PerCardLoop,
+}
+
 /// A decision a session waits for. Which gates a step opens is declared in the flow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
