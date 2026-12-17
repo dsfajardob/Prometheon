@@ -520,7 +520,7 @@ impl InvocationRunner {
 
     /// The target the work moves to after `class` cut it, or `None` when it stays (it was no
     /// limit, a judge waits, nothing usable is left, or the moves are spent). A run stuck again
-    /// leaves its CLI as an outage would; a judge never moves for it. A flow node runs its own
+    /// moves without holding its CLI; a judge never moves for it. A flow node runs its own
     /// prepared command line through the bridge, so it never moves here.
     fn next_target(
         &self,
@@ -533,18 +533,12 @@ impl InvocationRunner {
             .fallbacks
             .as_ref()
             .map_or(&[][..], FallbackList::entries);
-        let output_kind = (plan.expected_output).unwrap_or_else(|| snap.output_contract.kind());
-        let stuck = class == Class::Stuck;
-        if stuck && output_kind == OutputKind::Verdict {
-            return None;
-        }
         let signal = if std::mem::take(&mut moves.starting) {
             FallbackSignal::Starting {
                 window_input_pct: None,
             }
-        } else if stuck {
-            moves.held.push((snap.provider.clone(), LimitWhy::Outage));
-            FallbackSignal::Failed(Class::LocalServerUnreachable)
+        } else if class == Class::Stuck {
+            FallbackSignal::Stuck
         } else {
             let why = limit_why_for(class)?;
             moves.held.push((snap.provider.clone(), why));
@@ -564,7 +558,7 @@ impl InvocationRunner {
             primary_harness: &moves.meant.harness_id,
             fallbacks,
             current: moves.current,
-            output_kind,
+            output_kind: (plan.expected_output).unwrap_or_else(|| snap.output_contract.kind()),
             fallback_when_judging: snap.fallback_when_judging,
             needs: FallbackNeeds {
                 shell: plan.invocation.permissions.shell,

@@ -20,7 +20,9 @@ use std::{
 use async_trait::async_trait;
 use flow_contracts::{
     harness::AdapterErrorClass as Class,
-    session_runtime::{InvocationKind, InvocationPlan, InvocationResult, StuckReason},
+    session_runtime::{
+        InvocationKind, InvocationPlan, InvocationResult, StuckDetails, StuckReason,
+    },
     traits::{HarnessOutcome, HarnessRequest},
     *,
 };
@@ -182,6 +184,27 @@ struct Fx {
     start: String,
     store: Arc<WorkspaceStore>,
     adapter: Arc<Scripted>,
+    runner: InvocationRunner,
+    plan: InvocationPlan,
+}
+
+impl Fx {
+    /// Runs the plan again as a new invocation whose CLI succeeds.
+    async fn again(&self) -> InvocationResult {
+        if let Ok(mut steps) = self.adapter.steps.lock() {
+            *steps = VecDeque::from([Step::Ok]);
+        }
+        let mut plan = self.plan.clone();
+        plan.invocation_id = "inv_2".into();
+        let req = InvocationRequest {
+            plan,
+            owned_paths: None,
+            check_command: None,
+            publish_node_events: true,
+            cancel: CancellationToken::new(),
+        };
+        self.runner.run(&self.store, req).await
+    }
 }
 
 /// Runs `steps` in a managed worktree, the stall stop at 2 minutes, and returns the result.
@@ -274,7 +297,7 @@ async fn run(steps: &[Step], judge: bool) -> TestResult<(Fx, InvocationResult)> 
         start_ref: Some(start.clone()),
     };
     let req = InvocationRequest {
-        plan,
+        plan: plan.clone(),
         owned_paths: None,
         check_command: None,
         publish_node_events: true,
@@ -287,6 +310,8 @@ async fn run(steps: &[Step], judge: bool) -> TestResult<(Fx, InvocationResult)> 
         start,
         store,
         adapter,
+        runner,
+        plan,
     };
     Ok((fx, result))
 }
@@ -356,8 +381,21 @@ async fn stuck_twice_moves_to_a_fallback_unless_judging_and_silence_stops() -> T
         assert_eq!(harnesses, ran);
         assert_eq!(result.error_class, stuck.map(|_| Class::Stuck));
         assert_eq!(result.stuck.as_ref().map(|s| s.reason), stuck);
+        let (moved, stored): (Option<String>, Option<String>) =
+            sqlx::query_as("SELECT moved_reason, stuck_json FROM invocations WHERE id = 'inv_1'")
+                .fetch_one(fx.store.db().pool())
+                .await?;
+        let stored: Option<StuckDetails> = stored.map(|s| serde_json::from_str(&s)).transpose()?;
+        assert_eq!(stored, result.stuck, "the record keeps its stuck details");
         if stuck.is_none() {
             assert_eq!(result.moved_reason, Some(Class::Stuck));
+            assert_eq!(moved.as_deref(), Some("stuck"));
+            let holds: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM limit_events")
+                .fetch_one(fx.store.db().pool())
+                .await?;
+            assert_eq!(holds, 0, "a stuck move holds no CLI");
+            assert_eq!(fx.again().await.error_class, None);
+            assert_eq!(seen(&fx).last().map(|s| s.0.as_str()), Some("fake"));
         } else {
             assert_eq!(result.usage_incomplete, Some(true));
         }
