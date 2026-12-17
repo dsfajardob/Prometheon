@@ -26,7 +26,6 @@ export function SettingsGeneralPanel(props: SettingsGeneralPanelProps): ReactEle
 
   useEffect((): (() => void) => {
     let cancelled = false;
-    setLoaded(false);
     client.getGeneralSettings?.()
       .then((s): void => { if (!cancelled) setPolicy(s.after_restart_policy); })
       .catch((): void => { if (!cancelled) setError('The settings could not be read.'); })
