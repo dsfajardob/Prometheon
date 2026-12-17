@@ -46,6 +46,8 @@ const FLOW_NODE_TIMEOUT: NonZeroU32 = match NonZeroU32::new(24 * 60 * 60) {
 pub struct PlannedNode {
     pub snapshot: AgentConfigFile,
     pub prompt: ComposedPromptBundle,
+    /// The agent tools its runs may call; empty: no ticket, no tool server, no helper.
+    pub grants: ToolGrantSet,
 }
 
 fn parts(origin: PromptPartOrigin, content: &str) -> Vec<ComposedPromptPart> {
@@ -107,7 +109,15 @@ pub fn plan_nodes(
             system_parts,
             main_parts: parts(PromptPartOrigin::MainTemplate, prompt_template),
         };
-        planned.insert(node.id.clone(), PlannedNode { snapshot, prompt });
+        let grants = ToolGrantSet::default();
+        planned.insert(
+            node.id.clone(),
+            PlannedNode {
+                snapshot,
+                prompt,
+                grants,
+            },
+        );
     }
     planned
 }
@@ -184,7 +194,7 @@ impl HarnessAdapter for InvocationBridge {
                 timeout_secs: FLOW_NODE_TIMEOUT,
                 ..snapshot.budgets.clone()
             },
-            grants: ToolGrantSet::default(),
+            grants: node.grants.clone(),
             expected_output: None,
             start_ref: None,
         };
@@ -246,10 +256,14 @@ struct PreparedRun {
 impl HarnessAdapter for PreparedRun {
     async fn execute(
         &self,
-        _runner_request: HarnessRequest,
+        runner_request: HarnessRequest,
         log_tx: mpsc::Sender<RawLogChunk>,
         cancel: CancellationToken,
     ) -> ContractResult<HarnessOutcome> {
+        // The runner's ticket (issued only with grants) reaches the node's own command line,
+        // whose tool MCP server, when its CLI takes MCP, was wired in at run start.
+        let mut request = self.request.clone();
+        request.tool_access = runner_request.tool_access;
         let (tx, mut rx) = mpsc::channel::<RawLogChunk>(256);
         let live = self.live_log.clone();
         let tee = tokio::spawn(async move {
@@ -258,7 +272,7 @@ impl HarnessAdapter for PreparedRun {
                 let _ = log_tx.send(chunk).await;
             }
         });
-        let executed = self.inner.execute(self.request.clone(), tx, cancel).await;
+        let executed = self.inner.execute(request, tx, cancel).await;
         let _ = tee.await;
         if let (Ok(outcome), Ok(mut slot)) = (&executed, self.outcome.lock()) {
             *slot = Some(outcome.clone());

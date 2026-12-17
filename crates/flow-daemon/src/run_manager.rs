@@ -18,8 +18,9 @@ use flow_contracts::{
     McpServerSpec, NewEvent, NodeExecutionSnapshot, NodeId, NodeKind, NodeRunStatus,
     OutputContract, OutputKind, OverrideLayer, Project, ProjectFlowBinding, ProjectSettingsFile,
     PromptPartOrigin, QuotaStatus, RunDetailsResponse, RunEvent, RunEventSink, RunId, RunStatus,
-    StartRunResponse, StoredEvent, TokenUsage, TrialRunView, ValidationDiagnostic, ValidationError,
-    WorkspacePaths, WorktreeDriver, is_safe_relative_path,
+    StartRunResponse, StoredEvent, TokenUsage, ToolEndpoint, ToolGrantSet, TrialRunView,
+    ValidationDiagnostic, ValidationError, WorkspacePaths, WorktreeDriver, is_safe_relative_path,
+    session_runtime::InvocationKind,
 };
 use flow_engine::{
     CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, LOCAL_MODEL_PREFIX,
@@ -31,7 +32,9 @@ use flow_engine::{
     resolve_agent, trial_flow, validate_authored_flow, validate_flow, validate_flow_diagnostics,
 };
 use flow_git_cas::{list_leases_for_run, worktree::probe_git_workspace};
-use flow_harnesses::{LOG_COALESCE_INTERVAL_MS, runner::LOCAL_MODEL_SERVER_URL_VAR};
+use flow_harnesses::{
+    LOG_COALESCE_INTERVAL_MS, runner::LOCAL_MODEL_SERVER_URL_VAR, tool_transport::plan_tool_run,
+};
 use tokio::{
     sync::{Mutex, RwLock, broadcast, watch},
     time::{Instant, MissedTickBehavior},
@@ -680,6 +683,9 @@ pub enum RunLaunch {
     Graph {
         flow: FlowGraph,
         workspace_root: Option<PathBuf>,
+        /// The agent tools each node's runs may call (a ticket, and the tool server for a CLI
+        /// that takes MCP). A node not listed gets none.
+        tool_grants: BTreeMap<NodeId, ToolGrantSet>,
     },
     Config {
         config: FlowConfigFile,
@@ -1068,6 +1074,7 @@ impl RunManager {
             RunLaunch::Graph {
                 flow,
                 workspace_root,
+                ..
             } => {
                 let ws_inputs: BTreeSet<&Path> = flow
                     .nodes
@@ -1149,6 +1156,7 @@ impl RunManager {
         };
 
         let mut trial_meta = None;
+        let mut tool_grants = BTreeMap::new();
         let mut flow = match launch {
             RunLaunch::Config {
                 config,
@@ -1200,7 +1208,9 @@ impl RunManager {
             RunLaunch::Graph {
                 mut flow,
                 workspace_root: _,
+                tool_grants: granted,
             } => {
+                tool_grants = granted;
                 validate_authored_flow(&flow).map_err(DaemonError::Validation)?;
                 let project = project_ctx.as_ref().map(|(proj, _)| proj);
                 let binding = project_ctx.as_ref().and_then(|(_, bindings)| {
@@ -1346,6 +1356,11 @@ impl RunManager {
                 &node_overrides,
                 project_ctx.as_ref().map(|(proj, _)| proj),
                 self.harness_registry.as_ref(),
+                NodeToolWiring {
+                    grants: &tool_grants,
+                    endpoint: &self.invocation_runner.endpoint,
+                    helper: &self.invocation_runner.helper,
+                },
             )
             .await
         };
@@ -1384,13 +1399,18 @@ impl RunManager {
             cancel.clone(),
         ));
         sink.set_composed_prompts(composed_prompts.clone()).await;
-        let planned = plan_nodes(
+        let mut planned = plan_nodes(
             &flow,
             &agents_btree,
             &node_overrides,
             &composed_prompts,
             self.harness_registry.as_ref(),
         );
+        for (node_id, grants) in tool_grants {
+            if let Some(node) = planned.get_mut(&node_id) {
+                node.grants = grants;
+            }
+        }
         let bridge = Arc::new(InvocationBridge::new(
             self.invocation_runner.clone(),
             Arc::clone(&store),
@@ -2028,6 +2048,21 @@ async fn apply_local_model_server(
     Ok(())
 }
 
+/// What a run's nodes need to reach the agent tool service: each node's grant, and the
+/// daemon's endpoint and helper program.
+struct NodeToolWiring<'a> {
+    grants: &'a BTreeMap<NodeId, ToolGrantSet>,
+    endpoint: &'a ToolEndpoint,
+    helper: &'a Path,
+}
+
+impl NodeToolWiring<'_> {
+    /// The node's grant, when it grants a tool.
+    fn granted(&self, node_id: &NodeId) -> Option<&ToolGrantSet> {
+        self.grants.get(node_id).filter(|g| !g.tools.is_empty())
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn apply_workspace_library_injection(
     flow: &mut FlowGraph,
@@ -2038,6 +2073,7 @@ async fn apply_workspace_library_injection(
     node_overrides: &BTreeMap<NodeId, AgentOverride>,
     project: Option<&Project>,
     harness_registry: &dyn HarnessRegistry,
+    tools: NodeToolWiring<'_>,
 ) -> BTreeMap<NodeId, ComposedSystemPrompt> {
     let ps: ProjectSettingsFile = tokio::fs::read_to_string(&workspace.settings_file)
         .await
@@ -2055,7 +2091,8 @@ async fn apply_workspace_library_injection(
         )
     };
     let has_refs = flow.nodes.iter().any(|n| matches!(&n.kind, NodeKind::Harness { agent_id: Some(aid), .. } if agents.get(aid).is_some_and(|p| !res_agent(p, &n.id).tools.library_item_ids.is_empty())));
-    if !has_refs && ps.enabled_plugins.is_empty() && project.is_none() {
+    let any_granted = flow.nodes.iter().any(|n| tools.granted(&n.id).is_some());
+    if !has_refs && ps.enabled_plugins.is_empty() && project.is_none() && !any_granted {
         return BTreeMap::new();
     }
 
@@ -2176,7 +2213,8 @@ async fn apply_workspace_library_injection(
             composed_prompts_out.insert(node.id.clone(), composed);
         }
 
-        if attached.is_empty() && run_project.is_none() {
+        let granted = tools.granted(&node.id);
+        if attached.is_empty() && run_project.is_none() && granted.is_none() {
             continue;
         }
 
@@ -2213,7 +2251,7 @@ async fn apply_workspace_library_injection(
             }
             s
         };
-        let cmd = harness.build_invocation(&AgentInvocation {
+        let invocation = AgentInvocation {
             model: resolved.model.clone(),
             effort: resolved.effort.clone(),
             system_prompt: sys,
@@ -2230,7 +2268,25 @@ async fn apply_workspace_library_injection(
             fork_session: None,
             stdin_prompt: None,
             workspace_root: Some(workspace.workspace_root.clone()),
-        });
+        };
+        // A granted node reaches the tool service the way every invocation does: the tool MCP
+        // server beside its library ones when its CLI takes MCP (else the runner's PATH helper).
+        let cmd = match granted {
+            Some(grants) => {
+                let (endpoint, helper) = (tools.endpoint, tools.helper);
+                let kind = InvocationKind::Work;
+                plan_tool_run(
+                    harness.as_ref(),
+                    kind,
+                    &invocation,
+                    grants,
+                    endpoint,
+                    helper,
+                )
+                .command_line
+            }
+            None => harness.build_invocation(&invocation),
+        };
         *args_template = cmd.args;
         *stdin = cmd.stdin;
         let mut menv = cmd.env;

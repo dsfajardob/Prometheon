@@ -886,6 +886,7 @@ async fn start_flow_run(
         .start_run(RunLaunch::Graph {
             flow,
             workspace_root,
+            tool_grants: BTreeMap::new(),
         })
         .await
     {
