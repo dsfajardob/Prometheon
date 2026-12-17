@@ -603,6 +603,7 @@ pub fn build_router(
         .merge(crate::invocations_routes::invocations_router())
         .merge(crate::conversations_routes::conversations_router())
         .merge(crate::limits_routes::limits_router())
+        .merge(crate::session_ws_routes::session_ws_router())
         .fallback(api_not_found)
         .with_state(state.clone());
 
@@ -938,9 +939,17 @@ async fn cancel_run(
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize)]
-struct RunEventsQuery {
+pub(crate) struct RunEventsQuery {
     #[serde(default)]
-    since_seq: u64,
+    pub(crate) since_seq: u64,
+}
+
+/// What one event socket streams: the stored events matching `filter`, closing cleanly after
+/// the first event `is_terminal` accepts. `label` names the stream in logs.
+pub(crate) struct EventScope {
+    pub(crate) filter: EventFilter,
+    pub(crate) label: String,
+    pub(crate) is_terminal: fn(&StoredEvent) -> bool,
 }
 
 const REPLAY_PAGE_LIMIT: u32 = 512;
@@ -956,21 +965,33 @@ async fn ws_run_events(
         return Err(DaemonError::NotFound(format!("run '{run_id}' not found")));
     };
 
-    Ok(ws
-        .on_upgrade(move |socket| stream_run_events(socket, run_id, query.since_seq, subscription)))
+    let scope = EventScope {
+        label: format!("run {run_id}"),
+        filter: EventFilter {
+            session_id: None,
+            run_id: Some(run_id),
+        },
+        is_terminal: is_terminal_stored_run_event,
+    };
+    Ok(ws.on_upgrade(move |socket| {
+        stream_stored_events(socket, scope, query.since_seq, subscription)
+    }))
 }
 
-async fn stream_run_events(
+/// Replays the stored events of `scope` after `since_seq`, then streams live ones from the
+/// subscription (taken before the replay watermark is read) without repeating a `seq`.
+pub(crate) async fn stream_stored_events(
     socket: WebSocket,
-    run_id: RunId,
+    scope: EventScope,
     since_seq: u64,
     mut subscription: RunSubscription,
 ) {
     let (mut ws_tx, mut ws_rx) = socket.split();
-    let filter = EventFilter {
-        session_id: None,
-        run_id: Some(run_id.clone()),
-    };
+    let EventScope {
+        filter,
+        label,
+        is_terminal,
+    } = scope;
     let mut last_sent_seq = since_seq;
 
     // `None` aborts without a normal close; `Some(drain_tail)` closes cleanly with code 1000
@@ -983,7 +1004,7 @@ async fn stream_run_events(
         let watermark = match subscription.event_store.last_seq().await {
             Ok(seq) => seq,
             Err(err) => {
-                tracing::warn!(%run_id, error = %err, "failed to read event store watermark");
+                tracing::warn!(scope = %label, error = %err, "failed to read event store watermark");
                 break 'stream None;
             }
         };
@@ -994,6 +1015,7 @@ async fn stream_run_events(
             &filter,
             &mut last_sent_seq,
             Some(watermark),
+            is_terminal,
         )
         .await
         {
@@ -1009,7 +1031,7 @@ async fn stream_run_events(
                     Some(Ok(Message::Close(_))) | None => break 'stream None,
                     Some(Ok(Message::Text(_) | Message::Binary(_) | Message::Ping(_) | Message::Pong(_))) => {}
                     Some(Err(err)) => {
-                        tracing::debug!(%run_id, error = %err, "websocket client read error");
+                        tracing::debug!(scope = %label, error = %err, "websocket client read error");
                         break 'stream None;
                     }
                 },
@@ -1019,16 +1041,16 @@ async fn stream_run_events(
                             continue;
                         }
                         last_sent_seq = stored.seq;
-                        if !send_stored_event_frame(&mut ws_tx, &run_id, &stored).await {
+                        if !send_stored_event_frame(&mut ws_tx, &stored).await {
                             break 'stream None;
                         }
-                        if is_terminal_stored_run_event(&stored) {
+                        if is_terminal(&stored) {
                             break 'stream Some(false);
                         }
                     }
                     Err(RecvError::Lagged(skipped)) => {
-                        tracing::warn!(%run_id, skipped, "websocket subscriber lagged; catching up from store");
-                        match drain_stored_events(&mut ws_tx, &subscription.event_store, &filter, &mut last_sent_seq, None).await {
+                        tracing::warn!(scope = %label, skipped, "websocket subscriber lagged; catching up from store");
+                        match drain_stored_events(&mut ws_tx, &subscription.event_store, &filter, &mut last_sent_seq, None, is_terminal).await {
                             None => break 'stream None,
                             Some(true) => break 'stream Some(false),
                             Some(false) => {}
@@ -1054,6 +1076,7 @@ async fn stream_run_events(
             &filter,
             &mut last_sent_seq,
             None,
+            is_terminal,
         )
         .await
         .is_some(),
@@ -1076,13 +1099,14 @@ async fn drain_stored_events<S>(
     filter: &EventFilter,
     last_sent_seq: &mut u64,
     max_seq: Option<u64>,
+    is_terminal: fn(&StoredEvent) -> bool,
 ) -> Option<bool>
 where
     S: SinkExt<Message, Error = axum::Error> + Unpin,
 {
-    let Some(run_id) = filter.run_id.as_ref() else {
+    if filter.run_id.is_none() && filter.session_id.is_none() {
         return Some(false);
-    };
+    }
 
     loop {
         if max_seq.is_some_and(|cap| *last_sent_seq >= cap) {
@@ -1094,7 +1118,7 @@ where
         {
             Ok(events) => events,
             Err(err) => {
-                tracing::warn!(%run_id, error = %err, "failed to replay stored run events");
+                tracing::warn!(scope = ?filter, error = %err, "failed to replay stored events");
                 return None;
             }
         };
@@ -1107,10 +1131,10 @@ where
                 return Some(false);
             }
             *last_sent_seq = stored.seq;
-            if !send_stored_event_frame(ws_tx, run_id, &stored).await {
+            if !send_stored_event_frame(ws_tx, &stored).await {
                 return None;
             }
-            if is_terminal_stored_run_event(&stored) {
+            if is_terminal(&stored) {
                 return Some(true);
             }
         }
@@ -1120,14 +1144,14 @@ where
     }
 }
 
-async fn send_stored_event_frame<S>(ws_tx: &mut S, run_id: &RunId, event: &StoredEvent) -> bool
+async fn send_stored_event_frame<S>(ws_tx: &mut S, event: &StoredEvent) -> bool
 where
     S: SinkExt<Message, Error = axum::Error> + Unpin,
 {
     match serde_json::to_string(event) {
         Ok(json) => ws_tx.send(Message::Text(json.into())).await.is_ok(),
         Err(err) => {
-            tracing::error!(%run_id, error = %err, "failed to serialize StoredEvent for websocket");
+            tracing::error!(seq = event.seq, error = %err, "failed to serialize StoredEvent for websocket");
             false
         }
     }

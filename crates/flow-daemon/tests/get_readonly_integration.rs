@@ -690,6 +690,11 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::NOT_FOUND,
         ),
         (
+            "/api/sessions/{id}/ws",
+            format!("/api/sessions/{}/ws", session.id),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
             "/api/artifacts",
             format!("/api/artifacts?session_id={}", session.id),
             StatusCode::OK,
