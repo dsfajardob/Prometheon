@@ -231,13 +231,15 @@ impl AgentToolService {
             AgentToolName::GetArtifact => get_artifact(&ctx, args).await,
             AgentToolName::AskAgent => match parse::<AskAgentToolArgs>(args) {
                 Ok(args) => match self.consultations.ask(&store, &ctx, args).await {
-                    Ok(answer) => {
-                        let (text, thread) = (answer.text, Some(answer.thread_id));
-                        let answer = AgentToolResult::Answer {
-                            text,
-                            conversation_id: thread,
-                        };
-                        reply(&answer, false)
+                    Ok((text, thread)) => {
+                        let conversation_id = Some(thread);
+                        reply(
+                            &AgentToolResult::Answer {
+                                text,
+                                conversation_id,
+                            },
+                            false,
+                        )
                     }
                     Err(reason) => refused(reason),
                 },

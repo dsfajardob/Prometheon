@@ -10,65 +10,19 @@
 //! handed in.
 
 use flow_contracts::{
-    AgentMessageKind, AgentMessageRecord, ConversationRecord, ConversationsResponse, NodeId, RunId,
-    SessionId, StepId, projects_agents::SubmitOutputPayload,
+    AgentMessageRecord, ConversationRecord, ConversationsResponse, NodeId, RunId, StepId,
+    projects_agents::SubmitOutputPayload,
 };
-use sqlx::{Row, sqlite::SqliteRow};
 
 use crate::{WorkspaceDb, error::DaemonError};
 
-fn count(value: i64) -> u32 {
-    u32::try_from(value).unwrap_or(0)
-}
-
-fn conversation(row: &SqliteRow) -> Result<ConversationRecord, sqlx::Error> {
-    Ok(ConversationRecord {
-        id: row.try_get("id")?,
-        run_id: RunId::new(row.try_get::<String, _>("run_id")?),
-        session_id: row
-            .try_get::<Option<String>, _>("session_id")?
-            .map(SessionId),
-        talk_line_id: row.try_get("talk_line_id")?,
-        step_id: row
-            .try_get::<Option<String>, _>("step_id")?
-            .map(StepId::from),
-        from_node: NodeId::new(row.try_get::<String, _>("from_node")?),
-        to_node: NodeId::new(row.try_get::<String, _>("to_node")?),
-        max_messages: count(row.try_get("max_messages")?),
-        used: count(row.try_get("used")?),
-        created_at_utc_ms: row.try_get("created_at_utc_ms")?,
-    })
-}
-
-fn message(row: &SqliteRow) -> Result<AgentMessageRecord, sqlx::Error> {
-    let kind: String = row.try_get("kind")?;
-    Ok(AgentMessageRecord {
-        id: row.try_get("id")?,
-        conversation_id: row.try_get("conversation_id")?,
-        thread_id: row.try_get("thread_id")?,
-        sender: NodeId::new(row.try_get::<String, _>("sender")?),
-        recipient: NodeId::new(row.try_get::<String, _>("recipient")?),
-        kind: if kind == "answer" {
-            AgentMessageKind::Answer
-        } else {
-            AgentMessageKind::Question
-        },
-        content: row.try_get("content")?,
-        invocation_id: row.try_get("invocation_id")?,
-        created_at_utc_ms: row.try_get("created_at_utc_ms")?,
-    })
+/// Reads rows that SQLite already shaped as the wire type's JSON.
+fn rows<T: serde::de::DeserializeOwned>(json: Vec<String>) -> Result<Vec<T>, DaemonError> {
+    let parsed = json.iter().map(|j| serde_json::from_str(j));
+    Ok(parsed.collect::<Result<_, _>>()?)
 }
 
 impl WorkspaceDb {
-    /// Messages the conversation `id` already holds (0 before its first message).
-    pub async fn conversation_used(&self, id: &str) -> Result<u32, DaemonError> {
-        let used: Option<i64> = sqlx::query_scalar("SELECT used FROM conversations WHERE id = ?1")
-            .bind(id)
-            .fetch_optional(self.pool())
-            .await?;
-        Ok(used.map_or(0, count))
-    }
-
     /// Creates the conversation on its first message and takes one message of its budget in a
     /// single statement, so two askers never both get the last one. Returns how many messages
     /// it holds now, or `None` when none was left.
@@ -99,7 +53,7 @@ impl WorkspaceDb {
         .bind(&record.id)
         .fetch_optional(self.pool())
         .await?;
-        Ok(used.map(count))
+        Ok(used.map(|n| u32::try_from(n).unwrap_or(0)))
     }
 
     /// Gives back a message reserved for a question that got no answer.
@@ -112,10 +66,7 @@ impl WorkspaceDb {
     }
 
     pub async fn insert_agent_message(&self, m: &AgentMessageRecord) -> Result<(), DaemonError> {
-        let kind = match m.kind {
-            AgentMessageKind::Question => "question",
-            AgentMessageKind::Answer => "answer",
-        };
+        let kind = serde_json::to_value(m.kind)?;
         sqlx::query(
             "INSERT INTO agent_messages (id, conversation_id, thread_id, sender, recipient, kind,
                 content, invocation_id, created_at_utc_ms)
@@ -126,7 +77,7 @@ impl WorkspaceDb {
         .bind(&m.thread_id)
         .bind(m.sender.as_str())
         .bind(m.recipient.as_str())
-        .bind(kind)
+        .bind(kind.as_str())
         .bind(&m.content)
         .bind(m.invocation_id.as_deref())
         .bind(m.created_at_utc_ms)
@@ -142,18 +93,17 @@ impl WorkspaceDb {
         conversation_id: &str,
         thread_id: &str,
     ) -> Result<Option<Option<String>>, DaemonError> {
-        let row = sqlx::query(
-            "SELECT (SELECT i.cli_session_id FROM agent_messages a
-                     JOIN invocations i ON i.id = a.invocation_id
-                     WHERE a.thread_id = m.thread_id AND a.kind = 'answer'
-                     ORDER BY a.created_at_utc_ms DESC LIMIT 1) AS cli_session_id
-             FROM agent_messages m WHERE m.conversation_id = ?1 AND m.thread_id = ?2 LIMIT 1",
+        let session = sqlx::query_scalar(
+            "SELECT i.cli_session_id FROM agent_messages m
+             LEFT JOIN invocations i ON i.id = m.invocation_id AND m.kind = 'answer'
+             WHERE m.conversation_id = ?1 AND m.thread_id = ?2
+             ORDER BY i.cli_session_id IS NULL, m.created_at_utc_ms DESC LIMIT 1",
         )
         .bind(conversation_id)
         .bind(thread_id)
         .fetch_optional(self.pool())
         .await?;
-        Ok(row.map(|r| r.try_get("cli_session_id")).transpose()?)
+        Ok(session)
     }
 
     /// The CLI session of the node's latest work invocation in the run, to fork a consult from.
@@ -183,8 +133,12 @@ impl WorkspaceDb {
         card_id: Option<&str>,
         out: &mut ConversationsResponse,
     ) -> Result<(), DaemonError> {
-        let rows = sqlx::query(
-            "SELECT * FROM conversations c WHERE c.session_id = ?1
+        let found: Vec<String> = sqlx::query_scalar(
+            "SELECT json_object('id', id, 'run_id', run_id, 'session_id', session_id,
+                'talk_line_id', talk_line_id, 'step_id', step_id, 'from_node', from_node,
+                'to_node', to_node, 'max_messages', max_messages, 'used', used,
+                'created_at_utc_ms', created_at_utc_ms)
+             FROM conversations c WHERE c.session_id = ?1
                AND (?2 IS NULL AND ?3 IS NULL OR EXISTS (
                    SELECT 1 FROM agent_messages m JOIN invocations i ON i.id = m.invocation_id
                    WHERE m.conversation_id = c.id
@@ -196,18 +150,18 @@ impl WorkspaceDb {
         .bind(card_id)
         .fetch_all(self.pool())
         .await?;
-        for row in &rows {
-            let conversation = conversation(row)?;
-            let messages = sqlx::query(
-                "SELECT * FROM agent_messages WHERE conversation_id = ?1
-                 ORDER BY created_at_utc_ms, rowid",
+        for conversation in rows::<ConversationRecord>(found)? {
+            let messages: Vec<String> = sqlx::query_scalar(
+                "SELECT json_object('id', id, 'conversation_id', conversation_id,
+                    'thread_id', thread_id, 'sender', sender, 'recipient', recipient, 'kind', kind,
+                    'content', content, 'invocation_id', invocation_id,
+                    'created_at_utc_ms', created_at_utc_ms)
+                 FROM agent_messages WHERE conversation_id = ?1 ORDER BY created_at_utc_ms, rowid",
             )
             .bind(&conversation.id)
             .fetch_all(self.pool())
             .await?;
-            for m in &messages {
-                out.messages.push(message(m)?);
-            }
+            out.messages.extend(rows::<AgentMessageRecord>(messages)?);
             out.conversations.push(conversation);
         }
         Ok(())
