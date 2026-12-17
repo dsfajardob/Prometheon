@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod gate;
 pub mod input;
 pub mod loop_controller;
 pub mod router;
@@ -20,6 +21,7 @@ use flow_contracts::{
 use tokio::sync::Mutex;
 
 pub use agent::AgentExecutor;
+pub use gate::{FlowGateRequest, GateExecutor, GateHook, RunGates, wait_for_me_steps};
 pub use input::InputExecutor;
 pub use loop_controller::LoopControllerExecutor;
 pub use router::RouterExecutor;

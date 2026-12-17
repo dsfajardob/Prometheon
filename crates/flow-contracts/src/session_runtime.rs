@@ -174,6 +174,38 @@ pub struct OpenGate {
     pub node_id: Option<NodeId>,
     #[specta(type = specta_typescript::Number)]
     pub opened_at_utc_ms: i64,
+    /// Why the gate closed without a decision (its turn was deleted or its session ended).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed_note: Option<String>,
+    /// The step run that waits at a review node's gate; the run that replaces an interrupted
+    /// one takes its gate over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<RunId>,
+    /// `Some(false)` when the gate cannot send back: no step of the session feeds the review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sends_back: Option<bool>,
+}
+
+/// Why a gate decision answers 409.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum GateConflictReason {
+    /// The gate changed since the user saw it.
+    Stale,
+    /// The gate was already decided, or closed because its turn or session is gone.
+    Closed,
+    /// The decision does not fit the gate (a selection on a gate that chooses no cards).
+    WrongKind,
+    /// A turn change that would pass the turn's open gate (decide the gate first).
+    GateOpen,
+}
+
+/// The body of a 409 on a gate decision: the plain reason and the version the gate is at now.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct GateConflict {
+    pub error: String,
+    pub reason: GateConflictReason,
+    pub current_version: NonZeroU32,
 }
 
 /// One decision on a gate, kept for good in the workspace store's `session_gate_decisions`
@@ -188,6 +220,21 @@ pub struct GateDecisionRecord {
     pub by: Actor,
     #[specta(type = specta_typescript::Number)]
     pub decided_at_utc_ms: i64,
+}
+
+/// A decision on a gate (`POST /api/sessions/{id}/gates/{gate_id}/decide`), made against the
+/// gate version the user saw: an older version or a gate already decided answers 409.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct GateDecisionRequest {
+    pub expected_version: NonZeroU32,
+    pub decision: GateDecision,
+}
+
+/// The cards chosen at a select-cards gate (`POST /api/sessions/{id}/gates/{gate_id}/select-cards`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SelectCardsRequest {
+    pub expected_version: NonZeroU32,
+    pub card_ids: Vec<CardId>,
 }
 
 /// Where a session holds before work starts: a node of its flow graph, or one card.
@@ -692,6 +739,11 @@ pub enum SessionEvent {
         gate_id: GateId,
         decision: GateDecision,
         by: Actor,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn_id: Option<TurnId>,
+        /// The gate version the decision was made against.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        version: Option<NonZeroU32>,
     },
     CardCreated {
         card_id: CardId,

@@ -20,7 +20,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     executors::{
-        DefaultNodeExecutorRegistry, LeaseTrackingWorktreeDriver,
+        DefaultNodeExecutorRegistry, GateHook, LeaseTrackingWorktreeDriver, RunGates,
         format_unregistered_executor_errors, is_visual_only_kind, loop_policy,
         validate_registered_executors,
     },
@@ -107,6 +107,7 @@ pub struct FlowCoordinator {
     lease_tracker: Arc<LeaseTrackingWorktreeDriver>,
     event_sink: Arc<dyn RunEventSink>,
     executor_registry: Arc<dyn NodeExecutorRegistry>,
+    gate_hook: Option<Arc<dyn GateHook>>,
 }
 
 impl FlowCoordinator {
@@ -144,7 +145,15 @@ impl FlowCoordinator {
             lease_tracker,
             event_sink: services.event_sink,
             executor_registry: Arc::new(registry),
+            gate_hook: None,
         }
+    }
+
+    /// Makes human review nodes and "wait for me" steps wait for `hook`'s decision.
+    #[must_use]
+    pub fn with_gate_hook(mut self, hook: Arc<dyn GateHook>) -> Self {
+        self.gate_hook = Some(hook);
+        self
     }
 
     /// Validates structural graph rules and verifies that every executable node kind has a
@@ -177,6 +186,10 @@ impl FlowCoordinator {
         let topology = GraphTopology::from_graph(&graph);
         let mut scheduler = SchedulerState::new(&topology);
         let mut total_tokens = TokenUsage::default();
+        let gates = self
+            .gate_hook
+            .as_ref()
+            .map(|hook| RunGates::new(Arc::clone(hook), &graph));
 
         self.event_sink
             .emit(RunEvent::RunStateChanged {
@@ -214,6 +227,7 @@ impl FlowCoordinator {
                         &semaphore,
                         &run_cancel,
                         &mut join_set,
+                        gates.as_ref(),
                     )
                     .await
                 {
@@ -366,6 +380,7 @@ impl FlowCoordinator {
         semaphore: &Arc<Semaphore>,
         run_cancel: &CancellationToken,
         join_set: &mut JoinSet<ExecutorTaskResult>,
+        gates: Option<&RunGates>,
     ) -> Result<(), EngineError> {
         loop {
             if run_cancel.is_cancelled() {
@@ -431,6 +446,10 @@ impl FlowCoordinator {
                             return Err(EngineError::Execution(
                                 "missing executor after validation".to_owned(),
                             ));
+                        };
+                        let executor = match gates {
+                            Some(gates) => gates.wrap(node, executor),
+                            None => executor,
                         };
 
                         let req = NodeExecutionRequest::new(
@@ -3999,6 +4018,7 @@ mod tests {
             lease_tracker,
             event_sink: Arc::clone(&sink) as Arc<dyn RunEventSink>,
             executor_registry: Arc::new(registry),
+            gate_hook: None,
         };
 
         let policy = LoopPolicy {
@@ -4111,6 +4131,7 @@ mod tests {
             lease_tracker: Arc::new(LeaseTrackingWorktreeDriver::new(worktrees)),
             event_sink: Arc::clone(&sink) as Arc<dyn RunEventSink>,
             executor_registry: Arc::new(registry),
+            gate_hook: None,
         };
 
         let graph = FlowGraph {
