@@ -1692,6 +1692,13 @@ impl RunManager {
         }
     }
 
+    /// Fires an active run's cancel token without waiting; [`Self::cancel_run`] waits.
+    pub async fn signal_cancel(&self, run_id: &RunId) {
+        if let Some(h) = self.registry.read().await.handles.get(run_id) {
+            h.cancel.cancel();
+        }
+    }
+
     /// Cancels an active run, waits briefly for process-tree termination & worktree release,
     /// and sweeps any lingering worktree leases for `run_id`.
     pub async fn cancel_run(&self, run_id: &RunId) -> Result<CancelRunResponse, DaemonError> {

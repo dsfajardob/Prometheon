@@ -118,6 +118,17 @@ async fn launch(
     secs: u32,
     layout: &[(&str, &str)],
 ) -> TestResult<(RunningDaemon, Session)> {
+    launch_with(dirs, secs, layout, None).await
+}
+
+/// [`launch`], and with `rounds` every node runs inside one loop of that many rounds that
+/// makes up the first step.
+async fn launch_with(
+    dirs: &Dirs,
+    secs: u32,
+    layout: &[(&str, &str)],
+    rounds: Option<u32>,
+) -> TestResult<(RunningDaemon, Session)> {
     let (data, ws) = (dirs.0.path(), dirs.1.path());
     std::fs::write(dirs.2.path().join("slow"), "")?;
     let d = start(dirs, secs).await?;
@@ -136,22 +147,35 @@ async fn launch(
             .await
             .map_err(|e| format!("{e:?}"))?;
     }
-    let (mut turns, mut agents, mut links, mut from) =
-        (vec![], vec![], vec![], ("start".to_owned(), "out"));
+    let (mut turns, mut agents, mut links, mut loops) = (vec![], vec![], vec![], vec![]);
+    let mut from = ("start".to_owned(), "out", "prompt");
+    if let (Some(rounds), Some(&(step, _))) = (rounds, layout.first()) {
+        let members: Vec<_> = layout.iter().map(|&(_, node)| node).collect();
+        loops.push(json!({"node_id": "rounds", "label": "rounds", "turn_id": step, "member_node_ids": members,
+            "policy": {"max_iterations": rounds, "max_duration_ms": null, "max_loop_tokens": null,
+                "max_run_tokens": null, "break_on_quota_warning": false, "until_data": []},
+            "position": {"x": 0, "y": 1}}));
+        links.push(json!({"id": "e_rounds", "from_node": "start", "from_port": "out", "to_node": "rounds", "to_port": "in", "kind": "Forward", "interaction": "OutputHandoff"}));
+        from = ("rounds".to_owned(), "continue", "feedback");
+    }
+    let parent = rounds.map(|_| "rounds");
     for (i, &(step, node)) in layout.iter().enumerate() {
         if !turns.iter().any(|t: &Value| t["id"] == step) {
             turns.push(json!({"id": step, "order_index": i + 1, "title": step, "description": "", "output_kind": "Any"}));
         }
-        agents.push(json!({"node_id": node, "label": node, "agent_id": format!("agt_{node}"), "turn_id": step, "position": {"x": i, "y": 0}}));
-        links.push(json!({"id": format!("e_{node}"), "from_node": from.0, "from_port": from.1, "to_node": node, "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"}));
-        from = (node.to_owned(), "text");
+        agents.push(json!({"node_id": node, "label": node, "agent_id": format!("agt_{node}"), "turn_id": step, "parent_loop_id": parent, "position": {"x": i, "y": 0}}));
+        links.push(json!({"id": format!("e_{node}"), "from_node": from.0, "from_port": from.1, "to_node": node, "to_port": from.2, "kind": "Forward", "interaction": "OutputHandoff"}));
+        from = (node.to_owned(), "text", "prompt");
+    }
+    if rounds.is_some() {
+        links.push(json!({"id": "e_back", "from_node": from.0, "from_port": "result", "to_node": "rounds", "to_port": "feedback", "kind": "LoopBack", "interaction": "OutputHandoff"}));
     }
     let flow: FlowConfigFile = serde_json::from_value(json!({
         "schema_version": 1, "flow_id": "flw_pause", "name": "pause", "description": "", "is_template": false,
         "engine_class": "TurnRoundFlowEngine",
         "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
         "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
-        "turns": turns, "inputs": [], "loops": [], "agents": agents, "connections": links,
+        "turns": turns, "inputs": [], "loops": loops, "agents": agents, "connections": links,
     }))?;
     let graph = serde_json::to_value(TurnRoundFlowEngine.compile_config_to_graph(&flow)?)?;
     post_json(&d, "/api/flows", graph).await?;
@@ -264,7 +288,12 @@ async fn pause_drains_the_running_step_and_resume_runs_the_next() -> TestResult 
     assert_eq!(paused.pause_reason, Some(PauseReason::User));
     std::fs::remove_file(dirs.2.path().join("slow"))?;
     assert_eq!(control(&d, &s.id, "resume").await?.0, StatusCode::ACCEPTED);
-    wait(&d, &s.id, |s| s.status == SessionStatus::Completed).await?;
+    let done = wait(&d, &s.id, |s| s.status == SessionStatus::Completed).await?;
+    // Paused once and then completed on its own: not finished by the user.
+    assert_eq!(
+        (done.finished_by_user_at_utc_ms, done.finishing_runs_count),
+        (None, None)
+    );
     let log = events(&d, dirs.1.path(), &s.id).await?;
     assert!(log.contains(&SessionEvent::SessionPausing {
         reason: PauseReason::User,
@@ -358,25 +387,31 @@ async fn stop_now_cuts_the_run_and_resume_reruns_it() -> TestResult {
 
 #[tokio::test]
 async fn cancel_and_finish_end_the_session_and_it_never_resumes() -> TestResult {
-    // (action, CLI seconds, status it ends in, how its turns end): cancel cuts the running
-    // step; finish lets it finish (Done, nothing cut) and skips the next one.
+    // (action, CLI seconds, steps, status it ends in, how its turns end, CLI calls): cancel
+    // cuts the running step; finish lets it run to its end (both of its nodes, Done, nothing
+    // cut) and skips the next one.
+    let two_nodes: &[(&str, &str)] = &[("one", "n_a"), ("one", "n_b"), ("two", "n_c")];
     let cases = [
         (
             "cancel",
             30,
+            TWO_STEPS,
             SessionStatus::Cancelled,
             [TurnStatus::Pending, TurnStatus::Pending],
+            1,
         ),
         (
             "finish",
             2,
+            two_nodes,
             SessionStatus::Completed,
             [TurnStatus::Done, TurnStatus::Skipped],
+            2,
         ),
     ];
-    for (action, secs, ended, turns) in cases {
+    for (action, secs, layout, ended, turns, ran) in cases {
         let dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
-        let (d, s) = launch(&dirs, secs, TWO_STEPS).await?;
+        let (d, s) = launch(&dirs, secs, layout).await?;
         wait_run(&d, &dirs, &s.id).await?;
         assert_eq!(
             control(&d, &s.id, action).await?,
@@ -386,6 +421,14 @@ async fn cancel_and_finish_end_the_session_and_it_never_resumes() -> TestResult 
         let statuses = |s: &Session| s.turns.iter().map(|t| t.status).collect::<Vec<_>>();
         let after = wait(&d, &s.id, |s| s.status == ended && statuses(s) == turns).await?;
         assert_eq!(statuses(&after), turns, "{action}");
+        assert_eq!(calls(&dirs), ran, "{action}");
+        let by_user = after.finished_by_user_at_utc_ms.is_some();
+        assert_eq!(by_user, action == "finish", "{action}");
+        let activity = after.turns.iter().flat_map(|t| &t.activity);
+        let cut_logged = activity
+            .map(|a| format!("{a:?}"))
+            .any(|a| a.contains("Cut"));
+        assert_eq!(cut_logged, action == "cancel", "{action}");
         let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(dirs.1.path()).await? else {
             return Err("workspace not open".into());
         };
@@ -426,6 +469,30 @@ async fn pause_inside_a_step_starts_not_its_next_node_until_resumed() -> TestRes
     wait(&d, &s.id, |s| s.status == SessionStatus::Completed).await?;
     // The step ran whole again (its drained nodes are not kept): both nodes ran.
     assert_eq!(calls(&dirs), 3);
+    Ok(())
+}
+
+#[tokio::test]
+async fn pause_in_a_round_of_a_closing_loop_leaves_the_step_open_until_resumed() -> TestResult {
+    let dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let (d, s) = launch_with(&dirs, 2, &[("one", "n_body")], Some(3)).await?;
+    wait_run(&d, &dirs, &s.id).await?;
+    assert_eq!(
+        control(&d, &s.id, "pause").await?,
+        (StatusCode::ACCEPTED, Some(SessionStatus::Pausing))
+    );
+    let paused = wait(&d, &s.id, |s| s.status == SessionStatus::Paused).await?;
+    // Round 1 finished, rounds 2 and 3 are held back: the step is not done.
+    assert_eq!(calls(&dirs), 1);
+    let statuses: Vec<_> = paused.turns.iter().map(|t| t.status).collect();
+    assert_eq!(statuses, [TurnStatus::Pending]);
+    std::fs::remove_file(dirs.2.path().join("slow"))?;
+    assert_eq!(control(&d, &s.id, "resume").await?.0, StatusCode::ACCEPTED);
+    let done = wait(&d, &s.id, |s| s.status == SessionStatus::Completed).await?;
+    // The step ran again whole, all three rounds.
+    assert_eq!(calls(&dirs), 4);
+    let statuses: Vec<_> = done.turns.iter().map(|t| t.status).collect();
+    assert_eq!(statuses, [TurnStatus::Done]);
     Ok(())
 }
 

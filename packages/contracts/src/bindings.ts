@@ -3214,6 +3214,8 @@ export type Session = {
 	paused_at_utc_ms?: number | null,
 	/**  CLI runs still finishing while the session is `Pausing`. */
 	finishing_runs_count?: number | null,
+	/**  When the user finished the session; the only sign that they did. */
+	finished_by_user_at_utc_ms?: number | null,
 	/**  Limits that pause the session; missing means the defaults of the flow and the app. */
 	guard_limits?: SessionGuardLimits | null,
 	/**  The cards that keep the session `BlockedNeedsYou`. */

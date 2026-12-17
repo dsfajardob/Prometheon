@@ -3861,6 +3861,7 @@ async fn ac_spec02_multidoc_import_diff_progress_and_folder_copy() -> TestResult
         pause_reason: None,
         paused_at_utc_ms: None,
         finishing_runs_count: None,
+        finished_by_user_at_utc_ms: None,
         guard_limits: None,
         turns: Vec::new(),
         cards: vec![SessionCard {

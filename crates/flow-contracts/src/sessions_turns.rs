@@ -584,6 +584,10 @@ pub struct Session {
     /// CLI runs still finishing while the session is `Pausing`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finishing_runs_count: Option<u32>,
+    /// When the user finished the session; the only sign that they did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub finished_by_user_at_utc_ms: Option<i64>,
     /// Limits that pause the session; missing means the defaults of the flow and the app.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guard_limits: Option<SessionGuardLimits>,

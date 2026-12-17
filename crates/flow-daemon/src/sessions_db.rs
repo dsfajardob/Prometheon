@@ -62,11 +62,10 @@ pub fn session_status_from_str(raw: &str) -> Result<SessionStatus, DaemonError> 
     }
 }
 
-/// Whether the user finished the session: it is completed with the count of the runs it let
-/// finish first (0 once they did).
+/// Whether the user finished the session: it is completed and carries when they did.
 #[must_use]
 pub fn finished_by_user(session: &Session) -> bool {
-    session.status == SessionStatus::Completed && session.finishing_runs_count.is_some()
+    session.status == SessionStatus::Completed && session.finished_by_user_at_utc_ms.is_some()
 }
 
 /// Whether the session is driven (launched from a flow) and its status is one the driver sets
@@ -1295,6 +1294,7 @@ mod tests {
             pause_reason: None,
             paused_at_utc_ms: None,
             finishing_runs_count: None,
+            finished_by_user_at_utc_ms: None,
             guard_limits: None,
         };
 

@@ -299,7 +299,8 @@ impl Driver {
             let next = transition(&current, &LifecycleRequest::RunDrained, &self.state)
                 .map_err(|err| DaemonError::Internal(format!("{err:?}")))?;
             s.status = next.status;
-            s.finishing_runs_count = Some(next.finishing_runs);
+            s.finishing_runs_count =
+                (next.status == SessionStatus::Pausing).then_some(next.finishing_runs);
             paused = next
                 .pause_reason
                 .filter(|_| next.status == SessionStatus::Paused);
@@ -323,7 +324,7 @@ impl Driver {
             if !finished_by_user(s) {
                 return Ok(false);
             }
-            let (now, settled) = (now_utc_ms(), s.finishing_runs_count == Some(0));
+            let now = now_utc_ms();
             let open = |t: &&mut SessionTurn| {
                 planned.contains(&t.id)
                     && !matches!(t.status, TurnStatus::Done | TurnStatus::Skipped)
@@ -335,8 +336,7 @@ impl Driver {
                 turn.activity.push(make_turn_activity_item(text, now));
                 skipped = true;
             }
-            s.finishing_runs_count = Some(0);
-            Ok(skipped || !settled)
+            Ok(skipped)
         })
         .await
     }
