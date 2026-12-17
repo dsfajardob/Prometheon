@@ -629,6 +629,93 @@ impl GitWorktreeDriver {
     fn opts_key(p: &Path) -> PathBuf {
         std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
     }
+
+    /// The commit `HEAD` points at in `worktree`.
+    ///
+    /// # Errors
+    /// Fails when `worktree` is not a Git checkout or has no commit.
+    pub async fn head_rev(worktree: &Path) -> ContractResult<String> {
+        run_git_stdout_trimmed(worktree, ["rev-parse", "--verify", "HEAD^{commit}"]).await
+    }
+
+    /// How many commits `HEAD` has that `start_ref` does not.
+    ///
+    /// # Errors
+    /// Fails on an option-like or unknown `start_ref`, or when Git fails.
+    pub async fn commits_since(worktree: &Path, start_ref: &str) -> ContractResult<u32> {
+        let range = format!("{}..HEAD", plain_rev(start_ref)?);
+        let count =
+            run_git_stdout_trimmed(worktree, ["rev-list", "--count", range.as_str()]).await?;
+        count
+            .parse()
+            .map_err(|err| ContractError::Git(format!("bad rev-list count '{count}': {err}")))
+    }
+
+    /// `true` when at least one commit was made on top of `start_ref`.
+    ///
+    /// # Errors
+    /// See [`Self::commits_since`].
+    pub async fn has_new_commit_since(worktree: &Path, start_ref: &str) -> ContractResult<bool> {
+        Ok(Self::commits_since(worktree, start_ref).await? > 0)
+    }
+
+    /// `true` when no tracked change and no untracked, non-ignored file is left in `worktree`.
+    ///
+    /// # Errors
+    /// Fails when `worktree` is not a Git checkout.
+    pub async fn is_clean_worktree(worktree: &Path) -> ContractResult<bool> {
+        let out = run_git(worktree, ["status", "--porcelain", "--untracked-files=all"]).await?;
+        Ok(out.stdout.iter().all(u8::is_ascii_whitespace))
+    }
+
+    /// Paths (relative to the checkout root, sorted) that differ from `start_ref`: committed,
+    /// staged or unstaged changes, plus untracked files that are not ignored.
+    ///
+    /// # Errors
+    /// Fails on an option-like or unknown `start_ref`, or when Git fails.
+    pub async fn changed_files_since(
+        worktree: &Path,
+        start_ref: &str,
+    ) -> ContractResult<Vec<String>> {
+        let rev = plain_rev(start_ref)?;
+        let diff = run_git(
+            worktree,
+            ["diff", "--name-only", "--no-renames", "-z", rev, "--"],
+        )
+        .await?;
+        let untracked = run_git(
+            worktree,
+            [
+                "ls-files",
+                "--others",
+                "--exclude-standard",
+                "--full-name",
+                "-z",
+            ],
+        )
+        .await?;
+        let mut files: Vec<String> = diff
+            .stdout
+            .split(|b| *b == 0)
+            .chain(untracked.stdout.split(|b| *b == 0))
+            .filter(|p| !p.is_empty())
+            .map(|p| String::from_utf8_lossy(p).into_owned())
+            .collect();
+        files.sort();
+        files.dedup();
+        Ok(files)
+    }
+}
+
+/// Refuses a revision Git could read as an option.
+fn plain_rev(rev: &str) -> ContractResult<&str> {
+    let rev = rev.trim();
+    if rev.is_empty() || rev.starts_with('-') || rev.contains(char::is_whitespace) {
+        return Err(ContractError::InvalidInput(format!(
+            "'{rev}' is not a Git revision"
+        )));
+    }
+    Ok(rev)
 }
 
 fn normalize_ignored_paths(paths: &[String]) -> ContractResult<Vec<String>> {
