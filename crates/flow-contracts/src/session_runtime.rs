@@ -659,6 +659,12 @@ pub enum SessionEvent {
         settings: FlowSettings,
         by: Actor,
     },
+    /// Pause was asked for while CLI runs were going: no new run starts and these
+    /// `finishing_runs_count` runs finish first, then `SessionPaused` follows.
+    SessionPausing {
+        reason: PauseReason,
+        finishing_runs_count: u32,
+    },
     SessionPaused {
         reason: PauseReason,
     },

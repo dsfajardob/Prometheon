@@ -909,6 +909,7 @@ mod tests {
             pause_reason: None,
             paused_at_utc_ms: None,
             finishing_runs_count: None,
+            finished_by_user_at_utc_ms: None,
             guard_limits: None,
             turns,
             cards,
