@@ -1,6 +1,6 @@
 use flow_contracts::{
-    AgentInvocation, CliHarnessBackend, HarnessCapabilities, HarnessCommandLine, HarnessId,
-    HarnessStreamEvent, StreamSource, UsageScope,
+    AgentInvocation, CliHarnessBackend, HarnessCapabilities, HarnessCommandLine,
+    HarnessCommandOutput, HarnessId, HarnessStreamEvent, LoginState, StreamSource, UsageScope,
 };
 use serde_json::{Map, Value};
 
@@ -116,6 +116,24 @@ impl_cli_harness_backend! {
 
         fn parse_stream_line(&self, line: &str, source: StreamSource) -> Vec<HarnessStreamEvent> {
             parse_structured_or_text_line(line, source, parse_codex_json)
+        }
+
+        fn login_probe(&self) -> Option<HarnessCommandLine> {
+            Some(HarnessCommandLine {
+                program: self.binary_name().to_owned(),
+                args: vec!["login".to_owned(), "status".to_owned()],
+                ..HarnessCommandLine::default()
+            })
+        }
+
+        /// `codex login status` exits 0 when signed in and prints `Not logged in` otherwise.
+        fn parse_login_probe(&self, output: &HarnessCommandOutput) -> LoginState {
+            let text = format!("{}\n{}", output.stdout, output.stderr).to_ascii_lowercase();
+            match output.exit_code {
+                Some(0) if !output.timed_out => LoginState::SignedIn,
+                Some(_) if text.contains("not logged in") => LoginState::SignedOut,
+                Some(_) | None => LoginState::Unknown,
+            }
         }
     }
 }

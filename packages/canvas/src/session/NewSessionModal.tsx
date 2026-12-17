@@ -51,6 +51,7 @@ import {
   getOfflineBundledFlows,
   getOfflineBundledSessionTemplates,
 } from '../offlineDefinitions';
+import { RemovedModelWarnings } from '../settings/ModelsCatalogSettings';
 
 export interface NewSessionModalProps {
   readonly isOpen: boolean;
@@ -923,6 +924,7 @@ function NewSessionModalBody(
                   </Button>
                 }
               />
+              <RemovedModelWarnings agents={agents.filter((a) => turns.some((t) => t.agentNames.includes(a.name)))} />
 
               <div>
                 {turns.map((turn, idx) => (
