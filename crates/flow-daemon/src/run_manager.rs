@@ -670,6 +670,9 @@ impl RunEventSink for DaemonEventSink {
 /// Active run handle tracked by [`RunManager`].
 pub struct ActiveRunHandle {
     pub cancel: CancellationToken,
+    /// A session's pause: the run starts no new node and its running nodes finish.
+    pause_drain: CancellationToken,
+    session_id: Option<flow_contracts::SessionId>,
     done_rx: watch::Receiver<bool>,
     active: Arc<AtomicBool>,
     workspace_root: PathBuf,
@@ -1415,10 +1418,11 @@ impl RunManager {
         ));
         sink.set_composed_prompts(composed_prompts.clone()).await;
         // A session's step run can be cut by stop now: the nodes it cuts are kept to resume.
+        let pause_drain = CancellationToken::new();
         let controls = session.as_ref().map(|ctx| RunControls {
             session_id: ctx.session_id.clone(),
             stop_now: cancel.clone(),
-            pause_drain: CancellationToken::new(),
+            pause_drain: pause_drain.clone(),
             guard_limits: SessionGuardLimits::default(),
             cut_probe: None,
         });
@@ -1523,6 +1527,8 @@ impl RunManager {
                 run_id.clone(),
                 ActiveRunHandle {
                     cancel: cancel.clone(),
+                    pause_drain,
+                    session_id: controls.as_ref().map(|c| c.session_id.clone()),
                     done_rx,
                     active: Arc::clone(&active),
                     workspace_root: store.paths().workspace_root.clone(),
@@ -1566,6 +1572,8 @@ impl RunManager {
                             }
                             Err(EngineError::Cancelled)
                         }
+                        // A pause drained it: the nodes it finished are not kept, so the step
+                        // runs whole again on resume (RECOVERY-03 keeps them).
                         Ok(RunEnd::Drained { .. }) => Err(EngineError::Cancelled),
                         Err(err) => Err(err),
                     }
@@ -1667,6 +1675,21 @@ impl RunManager {
         });
 
         Ok(response)
+    }
+
+    /// The session's step runs still going.
+    pub async fn session_runs(&self, session_id: &flow_contracts::SessionId) -> Vec<RunId> {
+        let reg = self.registry.read().await;
+        let ours = |h: &ActiveRunHandle| h.session_id.as_ref() == Some(session_id);
+        let live = (reg.handles.iter()).filter(|(_, h)| ours(h) && h.active.load(Ordering::SeqCst));
+        live.map(|(id, _)| id.clone()).collect()
+    }
+
+    /// Pauses a session's run: it starts no new node, and the nodes running finish.
+    pub async fn drain_run(&self, run_id: &RunId) {
+        if let Some(h) = self.registry.read().await.handles.get(run_id) {
+            h.pause_drain.cancel();
+        }
     }
 
     /// Cancels an active run, waits briefly for process-tree termination & worktree release,

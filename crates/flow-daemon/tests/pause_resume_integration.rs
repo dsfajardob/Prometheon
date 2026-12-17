@@ -7,8 +7,9 @@
 #![cfg(unix)]
 
 //! Pause, stop now, resume, cancel and finish over a slow fake CLI: pause lets the running
-//! step finish and starts no next step, stop now cuts the run into a resumable record, resume
-//! continues cleanly, and an ended session refuses to resume (409).
+//! node finish and starts no next node or step, stop now cuts the run (its process group is
+//! gone) into a resumable record, finish lets the running step finish, a session left pausing
+//! by a restart is paused and resumes, and an ended session refuses to resume (409).
 
 use std::{os::unix::fs::PermissionsExt, path::Path, sync::Arc, time::Duration};
 
@@ -19,12 +20,12 @@ use axum::{
 };
 use flow_contracts::{
     AgentProfile, CardExecutionState, CliProviderDetector, EventFilter, EventPayload, EventStore,
-    FlowConfigFile, FlowEngineBackend, HarnessDetection, HarnessId, LoginState, Session,
-    SessionEvent, SessionId, SessionStatus, TurnStatus,
+    FlowConfigFile, FlowEngineBackend, HarnessDetection, HarnessId, LoginState, RunId, Session,
+    SessionEvent, SessionId, SessionStatus, TurnStatus, WorkspacePaths,
     session_runtime::{CutRunReason, PauseReason},
 };
 use flow_daemon::{
-    DaemonConfig, RunningDaemon, WorkspaceLookup,
+    DaemonConfig, RunningDaemon, WorkspaceDb, WorkspaceLookup,
     agent_configs::persist_global_agent_profile_file_first, start_daemon_with_detector,
 };
 use flow_engine::TurnRoundFlowEngine;
@@ -81,47 +82,69 @@ async fn post_json(d: &RunningDaemon, uri: &str, body: Value) -> TestResult<Valu
     Ok(serde_json::from_slice(&bytes)?)
 }
 
-/// Launches a two-step flow (`one`, then `two`) whose fake CLI sleeps while `<cli dir>/slow`
-/// exists.
-async fn launch(
-    dirs: &(TempDir, TempDir, TempDir),
-    secs: u32,
-) -> TestResult<(RunningDaemon, Session)> {
-    let (data, ws, bin) = (dirs.0.path(), dirs.1.path(), dirs.2.path());
+type Dirs = (TempDir, TempDir, TempDir);
+
+/// Each step and its agent nodes, chained in this order.
+const TWO_STEPS: &[(&str, &str)] = &[("one", "n_one"), ("two", "n_two")];
+
+/// How many times the fake CLI ran.
+fn calls(dirs: &Dirs) -> usize {
+    let log = std::fs::read_to_string(dirs.2.path().join("calls")).unwrap_or_default();
+    log.lines().count()
+}
+
+/// Starts a daemon over `dirs` whose fake CLI counts its calls and, while `<cli dir>/slow`
+/// exists, sleeps in a child process whose pid it writes to `<cli dir>/pid`.
+async fn start(dirs: &Dirs, secs: u32) -> TestResult<RunningDaemon> {
+    let bin = dirs.2.path();
     let cli = bin.join("hermes");
-    let flag = bin.join("slow");
-    std::fs::write(&flag, "")?;
     let script = format!(
-        "#!/bin/sh\n[ -f '{}' ] && sleep {secs}\necho done\n",
-        flag.display()
+        "#!/bin/sh\necho x >> '{b}/calls'\nif [ -f '{b}/slow' ]; then sleep {secs} & echo $! > '{b}/pid'; wait; fi\necho done\n",
+        b = bin.display()
     );
     std::fs::write(&cli, script)?;
     std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
     let config = DaemonConfig {
-        data_dir: data.to_path_buf(),
+        data_dir: dirs.0.path().to_path_buf(),
         port: 0,
         ..DaemonConfig::default()
     };
-    let d = start_daemon_with_detector(config, Arc::new(FakeHermes(cli))).await?;
-    let agent: AgentProfile = serde_json::from_value(json!({
-        "id": "agt_ok", "project_id": null, "name": "agt_ok", "role": "worker", "avatar_cas_hash": null,
-        "runtime": {"runtime_kind": "cli_harness", "provider": "Hermes", "model": "hermes-default", "effort": null,
-            "system_prompt": "", "main_prompt": "Go", "tools": {"read": true, "edit": true, "shell": true, "web": false, "library_item_ids": []}},
-        "output_contract": {"kind": "any"}, "budgets": {"timeout_secs": 60, "max_turns": null, "max_consults": null},
-        "created_at_utc_ms": 1, "updated_at_utc_ms": 1,
-    }))?;
-    let registry = d.state().harness_registry.as_ref();
-    persist_global_agent_profile_file_first(&d.state().db, data, &agent, registry, false, None)
-        .await
-        .map_err(|e| format!("{e:?}"))?;
+    Ok(start_daemon_with_detector(config, Arc::new(FakeHermes(cli))).await?)
+}
+
+/// Launches a flow of `layout` whose fake CLI is slow until `<cli dir>/slow` goes away.
+async fn launch(
+    dirs: &Dirs,
+    secs: u32,
+    layout: &[(&str, &str)],
+) -> TestResult<(RunningDaemon, Session)> {
+    let (data, ws) = (dirs.0.path(), dirs.1.path());
+    std::fs::write(dirs.2.path().join("slow"), "")?;
+    let d = start(dirs, secs).await?;
+    // One agent per node: a step names each of its agents once.
+    for &(_, node) in layout {
+        let id = format!("agt_{node}");
+        let agent: AgentProfile = serde_json::from_value(json!({
+            "id": id, "project_id": null, "name": id, "role": "worker", "avatar_cas_hash": null,
+            "runtime": {"runtime_kind": "cli_harness", "provider": "Hermes", "model": "hermes-default", "effort": null,
+                "system_prompt": "", "main_prompt": "Go", "tools": {"read": true, "edit": true, "shell": true, "web": false, "library_item_ids": []}},
+            "output_contract": {"kind": "any"}, "budgets": {"timeout_secs": 60, "max_turns": null, "max_consults": null},
+            "created_at_utc_ms": 1, "updated_at_utc_ms": 1,
+        }))?;
+        let registry = d.state().harness_registry.as_ref();
+        persist_global_agent_profile_file_first(&d.state().db, data, &agent, registry, false, None)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+    }
     let (mut turns, mut agents, mut links, mut from) =
         (vec![], vec![], vec![], ("start".to_owned(), "out"));
-    for (i, step) in ["one", "two"].into_iter().enumerate() {
-        turns.push(json!({"id": step, "order_index": i + 1, "title": step, "description": "", "output_kind": "Any"}));
-        let node = format!("n_{step}");
-        agents.push(json!({"node_id": node, "label": node, "agent_id": "agt_ok", "turn_id": step, "position": {"x": i, "y": 0}}));
-        links.push(json!({"id": format!("e_{step}"), "from_node": from.0, "from_port": from.1, "to_node": node, "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"}));
-        from = (node, "text");
+    for (i, &(step, node)) in layout.iter().enumerate() {
+        if !turns.iter().any(|t: &Value| t["id"] == step) {
+            turns.push(json!({"id": step, "order_index": i + 1, "title": step, "description": "", "output_kind": "Any"}));
+        }
+        agents.push(json!({"node_id": node, "label": node, "agent_id": format!("agt_{node}"), "turn_id": step, "position": {"x": i, "y": 0}}));
+        links.push(json!({"id": format!("e_{node}"), "from_node": from.0, "from_port": from.1, "to_node": node, "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"}));
+        from = (node.to_owned(), "text");
     }
     let flow: FlowConfigFile = serde_json::from_value(json!({
         "schema_version": 1, "flow_id": "flw_pause", "name": "pause", "description": "", "is_template": false,
@@ -195,9 +218,9 @@ async fn events(d: &RunningDaemon, ws: &Path, sid: &SessionId) -> TestResult<Vec
         .collect())
 }
 
-/// Waits until the first step's CLI run is going.
-async fn wait_run(d: &RunningDaemon, ws: &Path, sid: &SessionId) -> TestResult {
-    let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(ws).await? else {
+/// Waits until the first step's CLI is running (sleeping).
+async fn wait_run(d: &RunningDaemon, dirs: &Dirs, sid: &SessionId) -> TestResult {
+    let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(dirs.1.path()).await? else {
         return Err("workspace not open".into());
     };
     for _ in 0..300 {
@@ -206,18 +229,30 @@ async fn wait_run(d: &RunningDaemon, ws: &Path, sid: &SessionId) -> TestResult {
             .iter()
             .any(|c| c.state == CardExecutionState::Running && c.run_id.is_some())
         {
-            return Ok(());
+            return slept_pid(dirs).await.map(drop);
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     Err("no run started".into())
 }
 
+/// The pid of the child the slow fake CLI sleeps in.
+async fn slept_pid(dirs: &Dirs) -> TestResult<String> {
+    for _ in 0..100 {
+        let pid = std::fs::read_to_string(dirs.2.path().join("pid")).unwrap_or_default();
+        if !pid.trim().is_empty() {
+            return Ok(pid.trim().to_owned());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    Err("the fake CLI never slept".into())
+}
+
 #[tokio::test]
 async fn pause_drains_the_running_step_and_resume_runs_the_next() -> TestResult {
     let dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
-    let (d, s) = launch(&dirs, 2).await?;
-    wait_run(&d, dirs.1.path(), &s.id).await?;
+    let (d, s) = launch(&dirs, 2, TWO_STEPS).await?;
+    wait_run(&d, &dirs, &s.id).await?;
     assert_eq!(
         control(&d, &s.id, "pause").await?,
         (StatusCode::ACCEPTED, Some(SessionStatus::Pausing))
@@ -250,12 +285,27 @@ async fn pause_drains_the_running_step_and_resume_runs_the_next() -> TestResult 
 #[tokio::test]
 async fn stop_now_cuts_the_run_and_resume_reruns_it() -> TestResult {
     let dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
-    let (d, s) = launch(&dirs, 30).await?;
-    wait_run(&d, dirs.1.path(), &s.id).await?;
+    let (d, s) = launch(&dirs, 30, TWO_STEPS).await?;
+    wait_run(&d, &dirs, &s.id).await?;
+    let pid = slept_pid(&dirs).await?;
     assert_eq!(
         control(&d, &s.id, "stop-now").await?,
         (StatusCode::ACCEPTED, Some(SessionStatus::Paused))
     );
+    // The CLI's whole process group is gone, the sleeping child included.
+    let mut gone = false;
+    for _ in 0..100 {
+        let alive = std::process::Command::new("kill")
+            .args(["-0", &pid])
+            .stderr(std::process::Stdio::null())
+            .status()?;
+        if !alive.success() {
+            gone = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(gone, "the CLI's child {pid} outlived stop now");
     let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(dirs.1.path()).await? else {
         return Err("workspace not open".into());
     };
@@ -280,6 +330,18 @@ async fn stop_now_cuts_the_run_and_resume_reruns_it() -> TestResult {
             (2, CardExecutionState::Pending)
         ]
     );
+    // A driver pass over the paused session starts no run.
+    let before = calls(&dirs);
+    let runs = Arc::clone(&d.state().run_manager);
+    (d.state().session_drivers)
+        .ensure(Arc::clone(&store), runs, s.id.clone())
+        .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(calls(&dirs), before);
+    let states: Vec<_> = (store.db().list_checkpoints(&s.id).await?.into_iter())
+        .map(|c| c.state)
+        .collect();
+    assert!(!states.contains(&CardExecutionState::Running));
     std::fs::remove_file(dirs.2.path().join("slow"))?;
     assert_eq!(control(&d, &s.id, "resume").await?.0, StatusCode::ACCEPTED);
     wait(&d, &s.id, |s| s.status == SessionStatus::Completed).await?;
@@ -296,27 +358,39 @@ async fn stop_now_cuts_the_run_and_resume_reruns_it() -> TestResult {
 
 #[tokio::test]
 async fn cancel_and_finish_end_the_session_and_it_never_resumes() -> TestResult {
-    // (action, status it ends in, how its turns end)
+    // (action, CLI seconds, status it ends in, how its turns end): cancel cuts the running
+    // step; finish lets it finish (Done, nothing cut) and skips the next one.
     let cases = [
-        ("cancel", SessionStatus::Cancelled, TurnStatus::Pending),
-        ("finish", SessionStatus::Completed, TurnStatus::Skipped),
+        (
+            "cancel",
+            30,
+            SessionStatus::Cancelled,
+            [TurnStatus::Pending, TurnStatus::Pending],
+        ),
+        (
+            "finish",
+            2,
+            SessionStatus::Completed,
+            [TurnStatus::Done, TurnStatus::Skipped],
+        ),
     ];
-    for (action, ended, turn) in cases {
+    for (action, secs, ended, turns) in cases {
         let dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
-        let (d, s) = launch(&dirs, 30).await?;
-        wait_run(&d, dirs.1.path(), &s.id).await?;
+        let (d, s) = launch(&dirs, secs, TWO_STEPS).await?;
+        wait_run(&d, &dirs, &s.id).await?;
         assert_eq!(
             control(&d, &s.id, action).await?,
             (StatusCode::ACCEPTED, Some(ended)),
             "{action}"
         );
-        let settled = |s: &Session| s.turns.first().is_some_and(|t| t.status == turn);
-        let after = wait(&d, &s.id, |s| s.status == ended && settled(s)).await?;
-        assert_eq!(
-            after.turns.first().map(|t| t.status),
-            Some(turn),
-            "{action}"
-        );
+        let statuses = |s: &Session| s.turns.iter().map(|t| t.status).collect::<Vec<_>>();
+        let after = wait(&d, &s.id, |s| s.status == ended && statuses(s) == turns).await?;
+        assert_eq!(statuses(&after), turns, "{action}");
+        let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(dirs.1.path()).await? else {
+            return Err("workspace not open".into());
+        };
+        let cut = store.db().list_cut_runs(&s.id).await?;
+        assert_eq!(cut.is_empty(), action == "finish", "{action}");
         for again in ["resume", "pause", "stop-now"] {
             assert_eq!(
                 control(&d, &s.id, again).await?.0,
@@ -330,5 +404,68 @@ async fn cancel_and_finish_end_the_session_and_it_never_resumes() -> TestResult 
             "{action}"
         );
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn pause_inside_a_step_starts_not_its_next_node_until_resumed() -> TestResult {
+    let dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let (d, s) = launch(&dirs, 2, &[("one", "n_a"), ("one", "n_b")]).await?;
+    wait_run(&d, &dirs, &s.id).await?;
+    assert_eq!(
+        control(&d, &s.id, "pause").await?,
+        (StatusCode::ACCEPTED, Some(SessionStatus::Pausing))
+    );
+    let paused = wait(&d, &s.id, |s| s.status == SessionStatus::Paused).await?;
+    // The first node finished; the second never started and the step waits for resume.
+    assert_eq!(calls(&dirs), 1);
+    let statuses: Vec<_> = paused.turns.iter().map(|t| t.status).collect();
+    assert_eq!(statuses, [TurnStatus::Pending]);
+    std::fs::remove_file(dirs.2.path().join("slow"))?;
+    assert_eq!(control(&d, &s.id, "resume").await?.0, StatusCode::ACCEPTED);
+    wait(&d, &s.id, |s| s.status == SessionStatus::Completed).await?;
+    // The step ran whole again (its drained nodes are not kept): both nodes ran.
+    assert_eq!(calls(&dirs), 3);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_session_left_pausing_by_a_restart_is_paused_and_resumes() -> TestResult {
+    let dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let (d, s) = launch(&dirs, 30, TWO_STEPS).await?;
+    wait_run(&d, &dirs, &s.id).await?;
+    assert_eq!(
+        control(&d, &s.id, "pause").await?,
+        (StatusCode::ACCEPTED, Some(SessionStatus::Pausing))
+    );
+    d.shutdown().await;
+    // What a daemon that died while pausing leaves: pausing, its run still marked running.
+    let db = WorkspaceDb::connect(&WorkspacePaths::of(dirs.1.path()).store_db).await?;
+    let mut session = db.get_session(&s.id, None).await?.ok_or("no session")?;
+    let read = session.updated_at_utc_ms;
+    session.status = SessionStatus::Pausing;
+    session.finishing_runs_count = Some(1);
+    if let Some(turn) = session.turns.first_mut() {
+        turn.status = TurnStatus::Running;
+    }
+    db.update_session(&session, read).await?;
+    let mut cp = (db.list_checkpoints(&s.id).await?.into_iter().next()).ok_or("no checkpoint")?;
+    sqlx::query("DELETE FROM session_checkpoints")
+        .execute(db.pool())
+        .await?;
+    (cp.state, cp.run_id) = (CardExecutionState::Running, Some(RunId::new("run_gone")));
+    db.save_checkpoint(&cp).await?;
+    db.pool().close().await;
+    std::fs::remove_file(dirs.2.path().join("slow"))?;
+    let d = start(&dirs, 30).await?;
+    assert_eq!(
+        control(&d, &s.id, "resume").await?,
+        (StatusCode::ACCEPTED, Some(SessionStatus::Running))
+    );
+    wait(&d, &s.id, |s| s.status == SessionStatus::Completed).await?;
+    let log = events(&d, dirs.1.path(), &s.id).await?;
+    assert!(log.contains(&SessionEvent::SessionPaused {
+        reason: PauseReason::User
+    }));
     Ok(())
 }

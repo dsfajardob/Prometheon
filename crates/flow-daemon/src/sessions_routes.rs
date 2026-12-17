@@ -26,7 +26,7 @@ use flow_contracts::{
     FlowGraph, FlowId, FlowNodeUiMeta, FlowSettings, FolderAccessMode, FolderLinkStatus,
     FolderPreflightStatus, HarnessDescriptor, HarnessId, LinkedFolder, LocalServerProbe, NewEvent,
     NodeId, NodeKind, OutputContract, OutputKind, ProjectId, ProjectSpecDetail, ProjectSpecStatus,
-    ProjectSpecVersion, ReviseSessionSpecRequest, ReviseSessionSpecResponse, RunId, Session,
+    ProjectSpecVersion, ReviseSessionSpecRequest, ReviseSessionSpecResponse, Session,
     SessionAttachment, SessionCard, SessionCheckpoint, SessionEvent, SessionFolderBinding,
     SessionId, SessionLaunchSnapshot, SessionPreflightReport, SessionPreflightResponse,
     SessionStatus, SessionTemplateConfigFile, SessionTemplateDocument, SessionTurn, SpecDocument,
@@ -1819,17 +1819,17 @@ async fn finish_session(
 }
 
 /// Pause (the runs going finish first), stop now (they are cut, kept to resume), resume,
-/// cancel or finish (the turns not done are skipped). The pure lifecycle says which status
-/// follows; it is written with its event, then a stop cancels the runs going (the driver
-/// records them as cut) and the driver is woken. Answers 202, or 409 when the session's
-/// status does not allow it; asking again for what already holds changes nothing.
+/// cancel (cut) or finish (the runs going finish, then the turns not done are skipped). The
+/// pure lifecycle says which status follows; it is written with its event under the lock a
+/// driver starts runs under, so the runs counted are all there are. Then the runs going are
+/// drained or cancelled (the driver records them) and the driver is woken. Answers 202, or
+/// 409 when the session's status does not allow it; asking again changes nothing.
 async fn control_session(state: &AppState, sid: SessionId, control: SessionControl) -> Controlled {
     let (store, _) = find_session_store_for_write(state, &sid).await?;
     let db = store.db();
-    let live: BTreeSet<RunId> = (db.list_checkpoints(&sid).await?.into_iter())
-        .filter(|cp| cp.state == CardExecutionState::Running)
-        .filter_map(|cp| cp.run_id)
-        .collect();
+    let lock = state.session_drivers.control(&sid);
+    let held = lock.lock().await;
+    let live = state.run_manager.session_runs(&sid).await;
     // Resume reads only which gates are still open; it leaves them as they are.
     let mut gates = SessionState::new(Vec::new(), std::num::NonZeroU32::MIN);
     for (gate, _) in db.list_gates(Some(&sid)).await?.into_iter().filter(|g| g.1) {
@@ -1889,9 +1889,13 @@ async fn control_session(state: &AppState, sid: SessionId, control: SessionContr
         }
         let now = now_utc_ms();
         if control == SessionControl::Finish {
-            let open = session.turns.iter_mut();
-            for turn in open.filter(|t| !matches!(t.status, TurnStatus::Done | TurnStatus::Skipped))
-            {
+            // A turn whose run is going finishes first; the driver skips it if it is not done.
+            let open = session.turns.iter_mut().filter(|t| match t.status {
+                TurnStatus::Done | TurnStatus::Skipped => false,
+                TurnStatus::Running => live.is_empty(),
+                TurnStatus::Pending | TurnStatus::WaitingForYou | TurnStatus::Failed => true,
+            });
+            for turn in open {
                 apply_turn_status_transition(turn, TurnStatus::Skipped, now);
                 let text = "Skipped: the session was finished".to_owned();
                 turn.activity.push(make_turn_activity_item(text, now));
@@ -1899,8 +1903,12 @@ async fn control_session(state: &AppState, sid: SessionId, control: SessionContr
         }
         let paused_at = session.paused_at_utc_ms.unwrap_or(now);
         session.paused_at_utc_ms = next.pause_reason.as_ref().map(|_| paused_at);
-        session.finishing_runs_count =
-            (next.status == SessionStatus::Pausing).then_some(next.finishing_runs);
+        let finishing = u32::try_from(live.len()).unwrap_or(u32::MAX);
+        session.finishing_runs_count = if control == SessionControl::Finish {
+            Some(finishing)
+        } else {
+            (next.status == SessionStatus::Pausing).then_some(next.finishing_runs)
+        };
         session.status = next.status;
         session.pause_reason.clone_from(&next.pause_reason);
         session.updated_at_utc_ms = now;
@@ -1935,13 +1943,16 @@ async fn control_session(state: &AppState, sid: SessionId, control: SessionContr
         .append(NewEvent::session(sid.clone(), None, event))
         .await
         .map_err(DaemonError::from)?;
-    // Stop now, cancel and finish do not wait for the runs going: they are cut.
-    if matches!(
-        control,
-        SessionControl::StopNow | SessionControl::Cancel | SessionControl::Finish
-    ) {
-        for run_id in &live {
-            let _ = state.run_manager.cancel_run(run_id).await;
+    drop(held);
+    for run_id in &live {
+        match control {
+            SessionControl::Pause | SessionControl::Finish => {
+                state.run_manager.drain_run(run_id).await
+            }
+            SessionControl::StopNow | SessionControl::Cancel => {
+                let _ = state.run_manager.cancel_run(run_id).await;
+            }
+            SessionControl::Resume => {}
         }
     }
     wake_driver(state, &store, &sid).await;

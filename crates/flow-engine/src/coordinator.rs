@@ -511,7 +511,9 @@ impl FlowCoordinator {
         // Guaranteed worktree cleanup on completion, failure, or cancellation.
         self.lease_tracker.release_run(&run_id).await;
 
-        if cancelled || (draining && fatal_error.is_none()) {
+        // A pause that held nothing back (every node had run) lets the run finish.
+        let held = (scheduler.snapshots.values()).any(|s| s.status == NodeRunStatus::Pending);
+        if cancelled || (draining && fatal_error.is_none() && (held || limit.is_some())) {
             self.event_sink
                 .emit(RunEvent::RunStateChanged {
                     run_id: run_id.clone(),

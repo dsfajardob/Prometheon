@@ -12,11 +12,11 @@ use std::{
 
 use flow_contracts::{
     AgentProfile, AgentRuntimeConfig, AssetHandle, AttentionItem, AttentionKind, Blake3Hash,
-    BoardColumn, CardExecutionState, CardId, CreateSessionTurnInput, GateDecisionRecord, NodeId,
-    OpenGate, ProjectId, ProjectSpecStatus, RunId, Session, SessionCard, SessionCheckpoint,
-    SessionFolderBinding, SessionId, SessionStatus, SessionTurn, SpecId, TokenUsage,
-    TurnActivityItem, TurnAgentExecution, TurnId, TurnStatus, generate_prefixed_ulid, now_utc_ms,
-    session_runtime::CutRunRecord,
+    BoardColumn, CardExecutionState, CardId, CreateSessionTurnInput, EventStore,
+    GateDecisionRecord, NewEvent, NodeId, OpenGate, ProjectId, ProjectSpecStatus, RunId, Session,
+    SessionCard, SessionCheckpoint, SessionEvent, SessionFolderBinding, SessionId, SessionStatus,
+    SessionTurn, SpecId, TokenUsage, TurnActivityItem, TurnAgentExecution, TurnId, TurnStatus,
+    generate_prefixed_ulid, now_utc_ms, session_runtime::CutRunRecord,
 };
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
@@ -60,6 +60,13 @@ pub fn session_status_from_str(raw: &str) -> Result<SessionStatus, DaemonError> 
             "unrecognized SessionStatus in database: '{other}'"
         ))),
     }
+}
+
+/// Whether the user finished the session: it is completed with the count of the runs it let
+/// finish first (0 once they did).
+#[must_use]
+pub fn finished_by_user(session: &Session) -> bool {
+    session.status == SessionStatus::Completed && session.finishing_runs_count.is_some()
 }
 
 /// Whether the session is driven (launched from a flow) and its status is one the driver sets
@@ -796,7 +803,8 @@ impl WorkspaceDb {
 
     /// Marks every checkpoint left `running` whose run is not in `live` as failed with
     /// `reason`, and its turn, if still running, as failed: a stopped daemon's work is
-    /// interrupted and waits for a retry.
+    /// interrupted and waits for a retry. In a paused session the unit runs again on resume
+    /// instead, and a session left pausing is paused.
     pub async fn fail_interrupted_checkpoints(
         &self,
         live: &HashSet<RunId>,
@@ -807,37 +815,76 @@ impl WorkspaceDb {
         )
         .fetch_all(self.pool())
         .await?;
-        let mut turns: BTreeMap<SessionId, BTreeSet<TurnId>> = BTreeMap::new();
         let now = now_utc_ms();
+        let mut cps: BTreeMap<SessionId, Vec<SessionCheckpoint>> = BTreeMap::new();
+        let mut live_sessions = BTreeSet::new();
         for (raw,) in rows {
-            let mut cp: SessionCheckpoint = serde_json::from_str(&raw)?;
+            let cp: SessionCheckpoint = serde_json::from_str(&raw)?;
             if cp.run_id.as_ref().is_some_and(|id| live.contains(id)) {
-                continue;
+                live_sessions.insert(cp.session_id);
+            } else {
+                cps.entry(cp.session_id.clone()).or_default().push(cp);
             }
-            cp.state = CardExecutionState::Failed;
-            cp.error = Some(reason.to_owned());
-            cp.updated_at_utc_ms = now;
-            self.save_checkpoint(&cp).await?;
-            let session_turns = turns.entry(cp.session_id).or_default();
-            session_turns.insert(cp.turn_id);
         }
-        for (sid, failed) in turns {
+        // A session left pausing has no run left to wait for: it is paused.
+        let pausing: Vec<(String,)> =
+            sqlx::query_as("SELECT id FROM sessions WHERE status = 'Pausing'")
+                .fetch_all(self.pool())
+                .await?;
+        for (id,) in pausing {
+            cps.entry(SessionId::new(id)).or_default();
+        }
+        for (sid, interrupted) in cps {
             let Some(mut session) = self.get_session(&sid, None).await? else {
                 continue;
             };
             let read = session.updated_at_utc_ms;
+            // A paused session runs the unit again on resume; a finished one skips its turn.
+            let paused = session.pause_reason.is_some();
+            let mut failed = BTreeSet::new();
+            for mut cp in interrupted {
+                cp.state = CardExecutionState::Failed;
+                cp.error = Some(reason.to_owned());
+                cp.updated_at_utc_ms = now;
+                self.save_checkpoint(&cp).await?;
+                if paused {
+                    self.save_checkpoint(&SessionCheckpoint {
+                        attempt: cp.attempt.saturating_add(1),
+                        state: CardExecutionState::Pending,
+                        run_id: None,
+                        output_validation: Vec::new(),
+                        error: None,
+                        verdict_approved: None,
+                        ..cp.clone()
+                    })
+                    .await?;
+                }
+                failed.insert(cp.turn_id);
+            }
+            let to = match (paused, finished_by_user(&session)) {
+                (true, _) => TurnStatus::Pending,
+                (false, true) => TurnStatus::Skipped,
+                (false, false) => TurnStatus::Failed,
+            };
             let running =
                 |t: &&mut SessionTurn| failed.contains(&t.id) && t.status == TurnStatus::Running;
             for turn in session.turns.iter_mut().filter(running) {
-                apply_turn_status_transition(turn, TurnStatus::Failed, now);
+                apply_turn_status_transition(turn, to, now);
                 let text = format!("Interrupted: {reason}");
                 turn.activity.push(make_turn_activity_item(text, now));
             }
-            if !keeps_ended_status(&session) {
+            let settle = session.status == SessionStatus::Pausing && !live_sessions.contains(&sid);
+            if settle {
+                (session.status, session.finishing_runs_count) = (SessionStatus::Paused, None);
+            } else if !keeps_ended_status(&session) {
                 session.status = compute_session_status(&session.turns, &session.cards);
             }
             session.updated_at_utc_ms = now;
             self.update_session(&session, read).await?;
+            if let Some(reason) = session.pause_reason.filter(|_| settle) {
+                let event = NewEvent::session(sid, None, SessionEvent::SessionPaused { reason });
+                (self.event_store().append(event).await).map_err(DaemonError::from)?;
+            }
         }
         Ok(())
     }

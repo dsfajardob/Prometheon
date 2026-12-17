@@ -36,7 +36,10 @@ use crate::{
     agent_executor::SessionRunContext,
     error::DaemonError,
     run_manager::{RunLaunch, RunManager},
-    sessions_db::{apply_turn_status_transition, compute_session_status, make_turn_activity_item},
+    sessions_db::{
+        apply_turn_status_transition, compute_session_status, finished_by_user,
+        make_turn_activity_item,
+    },
     sessions_routes::{apply_card_drafts, load_probed_project_folders},
     trial_runs::extract_value_and_cards,
     workspace_stores::WorkspaceStore,
@@ -49,6 +52,7 @@ type RunResult = Result<RunDetailsResponse, String>;
 #[derive(Clone, Default)]
 pub struct SessionDrivers {
     active: Arc<Mutex<HashMap<SessionId, bool>>>,
+    controls: Arc<Mutex<HashMap<SessionId, Arc<tokio::sync::Mutex<()>>>>>,
 }
 
 impl SessionDrivers {
@@ -67,6 +71,7 @@ impl SessionDrivers {
         }
         let (ready_tx, ready_rx) = oneshot::channel();
         let drivers = self.clone();
+        let control = self.control(&sid);
         tokio::spawn(async move {
             // A driver that panics or is dropped frees its slot, so the next wake starts anew.
             let mut slot = Slot {
@@ -75,7 +80,7 @@ impl SessionDrivers {
             };
             let mut ready = Some(ready_tx);
             loop {
-                if let Err(err) = drive(&store, &runs, &sid, &mut ready).await {
+                if let Err(err) = drive(&store, &runs, &sid, &control, &mut ready).await {
                     tracing::warn!(session = %sid, error = %err, "session driver stopped");
                 }
                 ready.take().map(|tx| tx.send(()));
@@ -89,6 +94,13 @@ impl SessionDrivers {
             }
         });
         let _ = ready_rx.await;
+    }
+
+    /// The lock under which a route records a pause or an end and a driver starts a run: no
+    /// run starts after either, and a stop misses none.
+    pub fn control(&self, sid: &SessionId) -> Arc<tokio::sync::Mutex<()>> {
+        let mut controls = self.controls.lock().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(controls.entry(sid.clone()).or_default())
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, bool>> {
@@ -129,8 +141,18 @@ struct Driver {
     ended: Option<SessionStatus>,
     /// The unit whose finished run is being recorded.
     finishing: Option<UnitKey>,
-    /// The user ended the session while its runs were going: nothing more starts.
-    cut_off: bool,
+    control: Arc<tokio::sync::Mutex<()>>,
+}
+
+/// Why a session starts nothing more.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Halt {
+    /// The runs going finish and are recorded; their units run again on resume.
+    Paused,
+    /// Finished by the user: the runs going finish, then the turns not done are skipped.
+    Finishing,
+    /// Cancelled or stopped: nothing more is recorded.
+    Ended,
 }
 
 /// One pass over a session: runs until nothing can start and no run is left to wait for.
@@ -138,9 +160,10 @@ async fn drive(
     store: &Arc<WorkspaceStore>,
     runs: &Arc<RunManager>,
     sid: &SessionId,
+    control: &Arc<tokio::sync::Mutex<()>>,
     ready: &mut Option<oneshot::Sender<()>>,
 ) -> Result<(), DaemonError> {
-    let Some(mut d) = Driver::rebuild(store, runs, sid).await? else {
+    let Some(mut d) = Driver::rebuild(store, runs, sid, control).await? else {
         return Ok(());
     };
     let passed = d.pass(ready).await;
@@ -157,7 +180,12 @@ impl Driver {
             // A paused or ended session starts nothing: the runs going finish (or were cut),
             // and a paused one still records what they finished.
             let halt = self.sync().await?;
-            let allowed = |c: &EngineCommand| halt.is_none() || (halt == Some(true) && settles(c));
+            let allowed = |c: &EngineCommand| match halt {
+                None => true,
+                Some(Halt::Paused) => settles(c),
+                Some(Halt::Finishing) => settles(c) && !matches!(c, EngineCommand::Hold { .. }),
+                Some(Halt::Ended) => false,
+            };
             let mut progressed = false;
             for command in decide(&self.state).into_iter().filter(allowed) {
                 progressed |= self.exec(command).await?;
@@ -168,7 +196,8 @@ impl Driver {
             ready.take().map(|tx| tx.send(()));
             let Some(joined) = self.running.join_next().await else {
                 // A pause asked for while no run was left to wait for pauses now.
-                return self.drained().await;
+                self.drained().await?;
+                return self.wrap_up().await;
             };
             let (key, result) = joined.map_err(|err| DaemonError::Internal(err.to_string()))?;
             self.finishing = Some(key.clone());
@@ -179,7 +208,7 @@ impl Driver {
                 let unit = self.state.current_unit(&key.turn_id, key.card_id.as_ref());
                 let open = unit
                     .is_some_and(|u| !matches!(u.phase, UnitPhase::Succeeded | UnitPhase::Failed));
-                if open && self.sync().await? == Some(true) {
+                if open && self.sync().await? == Some(Halt::Paused) {
                     self.requeue(&key, "Paused before its output was checked", true)
                         .await?;
                 }
@@ -199,29 +228,27 @@ impl Driver {
         let Some(session) = session.filter(|_| cancelled) else {
             return Ok(false);
         };
-        let paused = session.pause_reason.is_some();
-        let ended = [
-            SessionStatus::Cancelled,
-            SessionStatus::Completed,
-            SessionStatus::Stopped,
-        ];
-        if !paused && !ended.contains(&session.status) {
+        let Some(halt) = self.halt(&session) else {
             return Ok(false);
-        }
-        if !paused {
-            self.ended.get_or_insert(session.status);
-            (self.finished, self.cut_off) = (true, true);
-        }
+        };
+        let paused = halt == Halt::Paused;
         self.repairing.remove(key);
         let run_id = self.run_ids.get(key).cloned();
         if let Some(run_id) = &run_id {
             self.live.remove(run_id);
         }
         let cuts = self.store.db().list_cut_runs(&self.sid).await?;
-        for cut in cuts
-            .into_iter()
+        let cuts: Vec<_> = (cuts.into_iter())
             .filter(|c| Some(&c.run_id) == run_id.as_ref())
-        {
+            .collect();
+        let text = match (paused, cuts.is_empty()) {
+            (true, false) => "Cut by stop now; it runs again when the session resumes",
+            (true, true) => {
+                "Paused before the step finished; it runs again when the session resumes"
+            }
+            (false, _) => "Cut: the session ended before it finished",
+        };
+        for cut in cuts {
             let event = SessionEvent::RunCut {
                 run_id: cut.run_id.clone(),
                 node_id: Some(cut.node_id),
@@ -229,17 +256,7 @@ impl Driver {
             };
             self.event(event, Some(cut.run_id)).await?;
         }
-        if paused {
-            self.requeue(
-                key,
-                "Cut by stop now; it runs again when the session resumes",
-                true,
-            )
-            .await?;
-        } else {
-            self.requeue(key, "Cut: the session ended before it finished", false)
-                .await?;
-        }
+        self.requeue(key, text, paused).await?;
         Ok(true)
     }
 
@@ -298,6 +315,32 @@ impl Driver {
         }
     }
 
+    /// Once the last run of a session the user finished is recorded, its turns not done are
+    /// skipped.
+    async fn wrap_up(&mut self) -> Result<(), DaemonError> {
+        let planned: BTreeSet<_> = self.state.turns.iter().map(|t| t.turn_id.clone()).collect();
+        self.try_edit(|s| {
+            if !finished_by_user(s) {
+                return Ok(false);
+            }
+            let (now, settled) = (now_utc_ms(), s.finishing_runs_count == Some(0));
+            let open = |t: &&mut SessionTurn| {
+                planned.contains(&t.id)
+                    && !matches!(t.status, TurnStatus::Done | TurnStatus::Skipped)
+            };
+            let mut skipped = false;
+            for turn in s.turns.iter_mut().filter(open) {
+                apply_turn_status_transition(turn, TurnStatus::Skipped, now);
+                let text = "Skipped: the session was finished".to_owned();
+                turn.activity.push(make_turn_activity_item(text, now));
+                skipped = true;
+            }
+            s.finishing_runs_count = Some(0);
+            Ok(skipped || !settled)
+        })
+        .await
+    }
+
     /// Ends a failed pass without leaving runs going: cancels the live ones, waits for every
     /// unit, records each (and `finishing`, the one being recorded) as failed and fails their
     /// turns, so each shows Retry (best effort; a rebuild fails what is left `running`).
@@ -337,6 +380,7 @@ impl Driver {
         store: &Arc<WorkspaceStore>,
         runs: &Arc<RunManager>,
         sid: &SessionId,
+        control: &Arc<tokio::sync::Mutex<()>>,
     ) -> Result<Option<Self>, DaemonError> {
         let db = store.db();
         let Some(session) = db.get_session(sid, None).await? else {
@@ -524,7 +568,7 @@ impl Driver {
             finished: logged.ended.is_some(),
             ended: logged.ended.filter(|s| *s != SessionStatus::Completed),
             finishing: None,
-            cut_off: false,
+            control: Arc::clone(control),
         };
         for (key, run_id, records) in reawait {
             driver.records.insert(key.clone(), records);
@@ -559,6 +603,9 @@ impl Driver {
                 step_id,
                 round,
             } => {
+                let Some(_starting) = self.may_start().await? else {
+                    return Ok(false);
+                };
                 self.apply(EngineEvent::TurnStarted { key: key.clone() })?;
                 let turn_id = key.turn_id.clone();
                 let event = SessionEvent::TurnStarted {
@@ -576,6 +623,9 @@ impl Driver {
             // The driver checks an output as soon as its run ends (`finish_run`).
             EngineCommand::CheckOutput { .. } => return Ok(false),
             EngineCommand::RepairOutput { key, message } => {
+                let Some(_starting) = self.may_start().await? else {
+                    return Ok(false);
+                };
                 if !self.repairing.insert(key.clone()) {
                     return Ok(false);
                 }
@@ -1153,10 +1203,39 @@ impl Driver {
         self.event(event, None).await
     }
 
+    /// Holds the session's control lock while the session goes on, so a run started under it
+    /// is one the routes see; `None` when it is halted.
+    async fn may_start(&mut self) -> Result<Option<tokio::sync::OwnedMutexGuard<()>>, DaemonError> {
+        let guard = Arc::clone(&self.control).lock_owned().await;
+        let session = self.store.db().get_session(&self.sid, None).await?;
+        let halt = session.and_then(|s| self.halt(&s));
+        Ok(halt.is_none().then_some(guard))
+    }
+
+    /// Why the session starts nothing more; an end the user asked for holds from here on.
+    fn halt(&mut self, session: &Session) -> Option<Halt> {
+        let halt = if session.pause_reason.is_some() {
+            Halt::Paused
+        } else if finished_by_user(session) {
+            Halt::Finishing
+        } else if matches!(
+            session.status,
+            SessionStatus::Cancelled | SessionStatus::Stopped
+        ) {
+            Halt::Ended
+        } else {
+            return None;
+        };
+        if halt != Halt::Paused {
+            self.finished = true;
+            self.ended.get_or_insert(session.status);
+        }
+        Some(halt)
+    }
+
     /// Cards put on the board since the driver last looked join the engine state. Answers
-    /// whether the session is halted: `Some(true)` paused, `Some(false)` ended by the user,
-    /// `None` when it goes on.
-    async fn sync(&mut self) -> Result<Option<bool>, DaemonError> {
+    /// why the session is halted, `None` when it goes on.
+    async fn sync(&mut self) -> Result<Option<Halt>, DaemonError> {
         let Some(session) = self.store.db().get_session(&self.sid, None).await? else {
             return Ok(None);
         };
@@ -1167,18 +1246,7 @@ impl Driver {
                 })?;
             }
         }
-        // Finished by the user: a turn the engine planned was skipped and the session is done.
-        let finished = session.status == SessionStatus::Completed
-            && (session.turns.iter())
-                .any(|t| t.status == TurnStatus::Skipped && self.state.turn(&t.id).is_some());
-        let ended = [SessionStatus::Cancelled, SessionStatus::Stopped];
-        if session.pause_reason.is_some() {
-            Ok(Some(true))
-        } else if self.cut_off || finished || ended.contains(&session.status) {
-            Ok(Some(false))
-        } else {
-            Ok(None)
-        }
+        Ok(self.halt(&session))
     }
 
     fn step(&self, turn_id: &TurnId) -> Result<FlowTurnDef, DaemonError> {
@@ -1252,7 +1320,9 @@ impl Driver {
             }
             let computed = compute_session_status(&session.turns, &session.cards);
             // A pause or a cancel the user asked for holds until they resume.
-            let held = session.pause_reason.is_some() || session.status == SessionStatus::Cancelled;
+            let held = session.pause_reason.is_some()
+                || session.status == SessionStatus::Cancelled
+                || finished_by_user(&session);
             session.status = match self.ended {
                 Some(ended) => ended,
                 None if held => session.status,
