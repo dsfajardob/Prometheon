@@ -106,11 +106,13 @@ import {
   Plus,
   Repeat,
   Search,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   Undo2,
   X,
 } from 'lucide-react';
+import { TalkLineSettingsPopover } from './flows/TalkLineSettingsPopover';
 import { FLOW_EDGE_RENDERERS, buildFlowEdgeRenderData } from './flows/FlowEdgeRenderers';
 import { FLOW_PALETTE_MIME_TYPE } from './flows/FlowGraphPaletteSidebar';
 import type { FlowPaletteNodeKind } from './flows/FlowGraphPaletteSidebar';
@@ -952,23 +954,26 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
 
   const inFlowCandidates = candidates.filter((item) => item.inFlow);
   const rosterCandidates = candidates.filter((item) => !item.inFlow);
+  const [settingsPeerId, setSettingsPeerId] = useState<NodeId | null>(null);
 
-  const isOptionSelected = (option: NodeConsultCandidateOption): boolean => {
+  const findPartner = (option: NodeConsultCandidateOption): NodeConsultPartnerEntry | undefined => {
     const lower = option.agentName.trim().toLowerCase();
-    return partners.some(
+    return partners.find(
       (partner) =>
         partner.key === option.key ||
         partner.agentName.trim().toLowerCase() === lower,
     );
   };
+  const isOptionSelected = (option: NodeConsultCandidateOption): boolean => findPartner(option) !== undefined;
 
   const renderCandidateRow = (
     option: NodeConsultCandidateOption,
   ): ReactElement => {
     const checked = isOptionSelected(option);
+    const peerNodeId = option.inFlow ? (findPartner(option)?.targetNodeIds.find((id) => id !== nodeId) ?? null) : null;
     return (
+      <div key={option.key} className="flex items-center gap-0.5">
       <button
-        key={option.key}
         type="button"
         role="checkbox"
         aria-checked={checked}
@@ -1017,6 +1022,21 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
           </span>
         )}
       </button>
+      {peerNodeId !== null ? (
+        <button
+          type="button"
+          aria-label={`Talk line settings with ${option.agentName}`}
+          data-testid={`node-can-talk-settings-${nodeId}-${option.slug}`}
+          onClick={(event): void => {
+            event.stopPropagation();
+            setSettingsPeerId(peerNodeId);
+          }}
+          className="shrink-0 cursor-pointer rounded p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+        >
+          <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
+        </button>
+      ) : null}
+      </div>
     );
   };
 
@@ -1093,6 +1113,7 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
       <Popover
         open={isOpen}
         onOpenChange={(nextOpen): void => {
+          if (!nextOpen) setSettingsPeerId(null);
           onOpenChange?.(nodeId, 'consult', nextOpen);
         }}
         className="shrink-0"
@@ -1132,8 +1153,11 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
         <PopoverContent
           align={partners.length === 0 ? 'start' : 'end'}
           testId={`node-can-talk-popover-${nodeId}`}
-          className="z-50 w-60 rounded-xl p-2"
+          className={cn('z-50 rounded-xl p-2', settingsPeerId !== null ? 'w-72' : 'w-60')}
         >
+          {settingsPeerId !== null ? (
+            <TalkLineSettingsPopover fromNodeId={nodeId} toNodeId={settingsPeerId} onBack={(): void => { setSettingsPeerId(null); }} />
+          ) : (<>
           <div className="flex items-center justify-between gap-2 border-b border-border px-1.5 pb-1.5">
             <div className="min-w-0">
               <div className="flex items-center gap-1 text-[11px] font-semibold text-popover-foreground">
@@ -1190,6 +1214,7 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
               </>
             )}
           </div>
+          </>)}
         </PopoverContent>
       </Popover>
     </div>

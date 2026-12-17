@@ -218,7 +218,7 @@ impl InvocationRunner {
         let (started_at, clock) = (now_utc_ms(), Instant::now());
         let started = node_state(events, &req, NodeRunStatus::Running, None).await;
         let contract = output_contract(plan);
-        let (mut trace, mut repair) = (Trace::default(), None);
+        let (mut trace, mut repair, mut output) = (Trace::default(), None, None);
         let mut execution = started.map_err(|msg| (Class::InternalError, msg));
         let attempts = execution.is_ok().then_some([1, 2]).into_iter().flatten();
         for attempt in attempts.filter_map(NonZeroU32::new) {
@@ -230,6 +230,7 @@ impl InvocationRunner {
                     break;
                 }
             };
+            output = submitted.clone().or(output);
             let Some(contract) = &contract else { break };
             let record = final_check(&req, contract, submitted.as_ref(), attempt).await;
             let decision = decide_repair(&record);
@@ -279,6 +280,14 @@ impl InvocationRunner {
             stuck: None,
         };
         let mut stored = persist(store, events, &req, contract.as_ref(), &result, &trace.raw).await;
+        if let Some(payload) = &output
+            && let Err(err) = store
+                .db()
+                .record_invocation_output(&plan.invocation_id, payload)
+                .await
+        {
+            tracing::warn!(invocation_id = %plan.invocation_id, error = %err, "output not recorded");
+        }
         let status = match result.error_class {
             None => NodeRunStatus::Succeeded,
             Some(Class::Cancelled) => NodeRunStatus::Cancelled,
@@ -344,6 +353,7 @@ impl InvocationRunner {
             node_id: plan.node_id.clone(),
             session_id: plan.session_id.clone(),
             turn_id: plan.turn_id.clone(),
+            card_id: plan.card_id.clone(),
             workspace_root: store.paths().workspace_root.clone(),
             grants: run.grants.clone(),
             output_contract: contract.cloned().unwrap_or(OutputContract::Any),

@@ -2,12 +2,14 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   createCatalogApiClient,
+  createConversationsApiClient,
   createInvocationsApiClient,
   createWorkerApiClient,
 } from '@prometheon/domain';
 import { syncThemeFromStorage } from '@prometheon/ui';
 import { FlowWorkbench } from './FlowWorkbench';
 import { resolveApiBaseUrl } from './origin';
+import { ConversationsClientContext } from './session/ConversationThreadsPanel';
 import './styles.css';
 
 syncThemeFromStorage();
@@ -19,10 +21,12 @@ if (rootElement === null) {
 
 createRoot(rootElement).render(
   <StrictMode>
-    <FlowWorkbench
-      catalogClient={createCatalogApiClient(resolveApiBaseUrl())}
-      invocationsClient={createInvocationsApiClient(resolveApiBaseUrl())}
-      workerClient={createWorkerApiClient(resolveApiBaseUrl())}
-    />
+    <ConversationsClientContext value={createConversationsApiClient(resolveApiBaseUrl())}>
+      <FlowWorkbench
+        catalogClient={createCatalogApiClient(resolveApiBaseUrl())}
+        invocationsClient={createInvocationsApiClient(resolveApiBaseUrl())}
+        workerClient={createWorkerApiClient(resolveApiBaseUrl())}
+      />
+    </ConversationsClientContext>
   </StrictMode>,
 );

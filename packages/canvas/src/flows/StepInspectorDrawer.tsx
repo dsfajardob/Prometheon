@@ -20,7 +20,7 @@ import {
   useFlowGraphStore,
 } from '@prometheon/domain';
 import type { OverridesApiClient } from '@prometheon/domain';
-import { Badge, Button, DrawerShell, ToggleGroup, ToggleGroupItem, cn } from '@prometheon/ui';
+import { Badge, Button, DrawerShell, Input, ToggleGroup, ToggleGroupItem, cn } from '@prometheon/ui';
 import {
   ArrowDownRight,
   ArrowRight,
@@ -623,6 +623,18 @@ export function StepInspectorDrawer(
           <h3 className="text-sm font-semibold tracking-tight text-foreground">
             Execution inside step
           </h3>
+          <label className="flex cursor-pointer items-center gap-2 text-xs text-foreground">
+            <input
+              type="checkbox"
+              checked={step.conversations_allowed ?? true}
+              data-testid="step-inspector-conversations-allowed"
+              onChange={(event): void => {
+                useFlowGraphStore.getState().updateFlowStep(step.id, { conversations_allowed: event.currentTarget.checked ? null : false });
+              }}
+              className="size-3.5 accent-primary"
+            />
+            <span>Conversations allowed</span>
+          </label>
 
           {loopNodes.length > 0 ? (
             <div className="space-y-0.5 rounded-md bg-muted/50 p-1">
@@ -837,6 +849,23 @@ export function StepInspectorDrawer(
                           <ToggleGroupItem value="fresh" title="Start a clean conversation each time" testId={`step-inspector-context-${member.id}-fresh`}>Fresh</ToggleGroupItem>
                           <ToggleGroupItem value="resume" title="Pick up the earlier conversation" testId={`step-inspector-context-${member.id}-resume`}>Resume</ToggleGroupItem>
                         </ToggleGroup>
+                      </div>
+                    ) : null}
+                    {!isInputMember ? (
+                      <div className="flex items-center justify-between gap-2 px-2 pb-1">
+                        <span className="shrink-0 text-[10.5px] font-medium text-muted-foreground">May change</span>
+                        <Input
+                          key={(member.ui_meta?.owned_paths ?? []).join(',')}
+                          defaultValue={(member.ui_meta?.owned_paths ?? []).join(', ')}
+                          placeholder="Any file (e.g. src/, docs/)"
+                          ariaLabel={`Paths ${memberTitle} may change`}
+                          testId={`step-inspector-owned-paths-${member.id}`}
+                          onBlur={(e): void => {
+                            const paths = e.currentTarget.value.split(',').map((p) => p.trim()).filter((p) => p.length > 0);
+                            useFlowGraphStore.getState().updateNode({ ...member, ui_meta: { ...(member.ui_meta ?? {}), owned_paths: paths.length > 0 ? paths : null } });
+                          }}
+                          className="h-6 max-w-48 font-mono text-[10.5px]"
+                        />
                       </div>
                     ) : null}
                     {!isInputMember && turnTasks.length >= 2 ? (

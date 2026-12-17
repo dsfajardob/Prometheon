@@ -90,6 +90,12 @@ export function cloneTalkLines(talks: readonly FlowTalkLineDef[] | null | undefi
     to_node: talk.to_node,
     ...(talk.direction !== undefined ? { direction: talk.direction } : {}),
     ...(talk.turn_id !== undefined ? { turn_id: talk.turn_id } : {}),
+    ...(talk.enabled !== undefined ? { enabled: talk.enabled } : {}),
+    ...(talk.max_messages !== undefined ? { max_messages: talk.max_messages } : {}),
+    ...(talk.purpose !== undefined ? { purpose: talk.purpose } : {}),
+    ...(talk.step_overrides !== undefined
+      ? { step_overrides: talk.step_overrides !== null ? talk.step_overrides.map((o) => ({ ...o })) : null }
+      : {}),
   }));
 }
 
@@ -117,6 +123,7 @@ export function cloneTurnDef(turn: FlowTurnDef): FlowTurnDef {
     ...(turn.app_tools !== undefined ? { app_tools: turn.app_tools !== null ? [...turn.app_tools] : null } : {}),
     ...(turn.optional !== undefined ? { optional: turn.optional } : {}),
     ...(turn.parallel_fan_out !== undefined ? { parallel_fan_out: turn.parallel_fan_out } : {}),
+    ...(turn.conversations_allowed !== undefined ? { conversations_allowed: turn.conversations_allowed } : {}),
   };
 }
 
@@ -140,6 +147,9 @@ export function extractAgentBindingDef(node: FlowNode): FlowAgentBindingDef {
     ...(clonedOverridePatch !== null ? { override_patch: clonedOverridePatch } : {}),
     ...(node.ui_meta?.enabled !== undefined ? { enabled: node.ui_meta.enabled } : {}),
     ...(node.ui_meta?.turn_tasks !== undefined ? { turn_tasks: cloneTurnTasks(node.ui_meta.turn_tasks) } : {}),
+    ...(node.ui_meta?.owned_paths !== undefined
+      ? { owned_paths: node.ui_meta.owned_paths !== null ? [...node.ui_meta.owned_paths] : null }
+      : {}),
     position: { ...node.position },
   };
 }
@@ -172,6 +182,9 @@ export function compileAgentBindingToNode(agentDef: FlowAgentBindingDef, emptyUi
       ...(clonedOverridePatch !== null ? { override_patch: clonedOverridePatch } : {}),
       ...(agentDef.enabled !== undefined ? { enabled: agentDef.enabled } : {}),
       ...(agentDef.turn_tasks !== undefined ? { turn_tasks: cloneTurnTasks(agentDef.turn_tasks) } : {}),
+      ...(agentDef.owned_paths !== undefined
+        ? { owned_paths: agentDef.owned_paths !== null ? [...agentDef.owned_paths] : null }
+        : {}),
     },
   };
 }
