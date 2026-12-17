@@ -7,7 +7,6 @@ import {
 
 export interface WorkerApiClient {
   getSettings(): Promise<AppSettings>;
-  putSettings(settings: AppSettings): Promise<AppSettings>;
   /** Changes only the keys given; a key set to `null` is removed. */
   patchSettings(patch: AppSettings): Promise<AppSettings>;
   /** Asks the local model server for its models: the given address, or the saved one without it. */
@@ -66,12 +65,6 @@ export function createWorkerApiClient(baseUrl: string): WorkerApiClient {
   const avatarPath = (id: AgentId): string => `${base}/api/agents/${encodeURIComponent(id)}/avatar`;
   return {
     getSettings: () => fetchJson(`${base}/api/settings`, { method: 'GET' }, (raw) => parseAppSettings(raw, 'settings')),
-    putSettings: (settings) =>
-      fetchJson(
-        `${base}/api/settings`,
-        { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(settings) },
-        (raw) => parseAppSettings(raw, 'settings'),
-      ),
     patchSettings: (patch) =>
       fetchJson(
         `${base}/api/settings`,

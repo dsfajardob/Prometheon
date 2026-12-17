@@ -22,6 +22,10 @@ pub enum LocalServerUrlError {
     EmbeddedCredentials,
     #[error("The local model server address must not contain a query or a fragment.")]
     QueryOrFragment,
+    #[error(
+        "The local model server address must not contain spaces, control or non-ASCII characters."
+    )]
+    InvalidCharacter,
 }
 
 impl LocalServerUrlError {
@@ -33,6 +37,7 @@ impl LocalServerUrlError {
             Self::MissingHost => "missing_host",
             Self::EmbeddedCredentials => "embedded_credentials",
             Self::QueryOrFragment => "query_or_fragment",
+            Self::InvalidCharacter => "invalid_character",
         }
     }
 }
@@ -43,6 +48,13 @@ impl LocalServerUrlError {
 /// When the address is not plain `http(s)://host[:port][/path]`.
 pub fn validate_local_server_url(raw: &str) -> Result<String, LocalServerUrlError> {
     let url = raw.trim();
+    // The address goes verbatim into a raw HTTP request line and OpenCode's `baseURL`.
+    if url
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || !c.is_ascii())
+    {
+        return Err(LocalServerUrlError::InvalidCharacter);
+    }
     let lower = url.to_ascii_lowercase();
     let scheme_len = if lower.starts_with("http://") {
         "http://".len()
@@ -65,7 +77,7 @@ pub fn validate_local_server_url(raw: &str) -> Result<String, LocalServerUrlErro
     let host = authority
         .rsplit_once(':')
         .map_or(authority, |(host, _)| host);
-    if host.is_empty() || authority.contains(char::is_whitespace) {
+    if host.is_empty() {
         return Err(LocalServerUrlError::MissingHost);
     }
     Ok(format!(
@@ -150,7 +162,7 @@ mod tests {
 
     #[test]
     fn validates_local_server_urls() {
-        let cases: [(&str, Result<&str, LocalServerUrlError>); 8] = [
+        let cases: [(&str, Result<&str, LocalServerUrlError>); 11] = [
             ("http://127.0.0.1:1234/v1/", Ok("http://127.0.0.1:1234/v1")),
             (" HTTPS://models.lan/v1 ", Ok("HTTPS://models.lan/v1")),
             ("http://localhost:11434", Ok("http://localhost:11434")),
@@ -168,6 +180,18 @@ mod tests {
                 Err(LocalServerUrlError::QueryOrFragment),
             ),
             ("http://", Err(LocalServerUrlError::MissingHost)),
+            (
+                "http://127.0.0.1:1234/v1\r\nX-Injected: 1",
+                Err(LocalServerUrlError::InvalidCharacter),
+            ),
+            (
+                "http://localhost/my models",
+                Err(LocalServerUrlError::InvalidCharacter),
+            ),
+            (
+                "http://localhost/v1/mod\u{e8}les",
+                Err(LocalServerUrlError::InvalidCharacter),
+            ),
         ];
         for (raw, expected) in cases {
             assert_eq!(

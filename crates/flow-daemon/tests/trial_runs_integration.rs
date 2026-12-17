@@ -405,6 +405,17 @@ async fn validation_errors_404_422_and_non_trial_run_404() -> TestResult {
         .db
         .create_agent_with_hash(&uninstalled, "seed")
         .await?;
+    let mut local = ready.clone();
+    local.id = AgentId::from("agt_local_model");
+    local.name = "LocalTrial".to_owned();
+    if let AgentRuntimeConfig::CliHarness { ref mut model, .. } = local.runtime {
+        "local/qwen3-coder".clone_into(model);
+    }
+    daemon
+        .state()
+        .db
+        .create_agent_with_hash(&local, "seed")
+        .await?;
 
     let missing_ws = ws_tmp.path().join("missing-dir");
     for (aid, body, exp_status, exp_code) in [
@@ -437,6 +448,12 @@ async fn validation_errors_404_422_and_non_trial_run_404() -> TestResult {
             json!({ "workspace_root": ws_tmp.path(), "brief": "hi" }),
             StatusCode::UNPROCESSABLE_ENTITY,
             Some("provider_not_installed"),
+        ),
+        (
+            local.id.as_str(),
+            json!({ "workspace_root": ws_tmp.path(), "brief": "hi" }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some("local_server_not_configured"),
         ),
     ] {
         let (st, err): (_, ApiErrorEnvelope) = send_json(
