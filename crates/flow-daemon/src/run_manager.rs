@@ -2199,6 +2199,7 @@ async fn apply_workspace_library_injection(
             resume_session_id: None,
             fork_session: None,
             stdin_prompt: None,
+            workspace_root: Some(workspace.workspace_root.clone()),
         });
         *args_template = cmd.args;
         *stdin = cmd.stdin;

@@ -201,6 +201,7 @@ pub fn preview_invocation(
         resume_session_id: None,
         fork_session: None,
         stdin_prompt: None,
+        workspace_root: None,
     }
 }
 
@@ -599,8 +600,7 @@ mod tests {
                     "Be concise.",
                     "--thinking",
                     "low",
-                    "--session-dir",
-                    "pi-sessions",
+                    "--no-session",
                     "--exclude-tools",
                     "read,grep,find,ls,edit,write,bash",
                     "--no-mcp",
@@ -612,8 +612,7 @@ mod tests {
                     "--print",
                     "--mode",
                     "json",
-                    "--session-dir",
-                    "pi-sessions",
+                    "--no-session",
                     "--exclude-tools",
                     "read,grep,find,ls,edit,write,bash",
                     "--no-mcp",
@@ -1089,7 +1088,12 @@ mod tests {
         stream_fixture: &str,
         command_fixtures: &[(&str, &str)],
     ) {
-        let base = preview_invocation(None, None, String::new(), "task".to_owned());
+        // A workspace is known, as in a flow run, so classes that keep sessions only there can
+        // show that they resume.
+        let base = AgentInvocation {
+            workspace_root: Some("/ws".into()),
+            ..preview_invocation(None, None, String::new(), "task".to_owned())
+        };
         let cmd = h.build_invocation(&base);
         let sys = h.build_invocation(&preview_invocation(
             None,

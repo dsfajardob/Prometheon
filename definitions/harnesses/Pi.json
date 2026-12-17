@@ -4,16 +4,23 @@
   "harness_class": "PiHarness",
   "display_name": "Pi",
   "binary_name": "pi",
-  "install_hint": "npm install -g @mariozechner/pi-coding-agent",
-  "checked_versions": ">=0.65 <1.0",
-  "default_model": "pi-default",
+  "install_hint": "npm install -g @earendil-works/pi-coding-agent",
+  "checked_versions": "1.8.0",
   "sort_index": 40,
   "commands": [
     {
       "command": "/login",
       "label": "Auth & Billing Status",
-      "description": "Check Pi authentication and factual billing mode",
-      "args": ["auth", "check", "--json"]
+      "description": "Check whether Pi is signed in to a provider and how it bills",
+      "args": ["auth", "check", "--json", "--no-refresh"],
+      "output_parser": "auth"
+    },
+    {
+      "command": "/models",
+      "label": "Models",
+      "description": "List the models Pi can use, as provider/id",
+      "args": ["--list-models"],
+      "output_parser": "models"
     },
     {
       "command": "/status",
@@ -41,17 +48,5 @@
       "description": "Inspect Pi conversation branching tree"
     }
   ],
-  "models": [
-    {
-      "id": "pi-default",
-      "label": "Pi Default",
-      "efforts": ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
-      "default_effort": "medium"
-    },
-    {
-      "id": "pi-fast",
-      "label": "Pi Fast",
-      "efforts": []
-    }
-  ]
+  "models": []
 }

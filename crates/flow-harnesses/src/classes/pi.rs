@@ -1,10 +1,10 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use flow_contracts::{
     AgentInvocation, CliHarnessBackend, ConversationMode, HarnessCapabilities, HarnessCommandLine,
     HarnessCommandOutput, HarnessCommandSpec, HarnessId, HarnessReportSection, HarnessStreamEvent,
-    LoginState, McpServerSpec, ReportFact, ReportTone, ScratchFile, StreamSource, ToolPermissions,
-    UsageScope, WORKSPACE_DIR_NAME,
+    McpServerSpec, ReportFact, ReportTone, ScratchFile, StreamSource, ToolPermissions, UsageScope,
+    WorkspacePaths,
 };
 use serde_json::{Map, Value};
 
@@ -16,6 +16,8 @@ use crate::parser::{detect_quota_in_text, first_non_empty_str, parse_generic_jso
 
 /// The thinking levels `pi --help` documents for `--thinking`.
 const PI_THINKING_LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+const PI_HARNESS_ID: &str = "Pi";
 
 /// Pi's built-in tools, grouped by the permission that grants them.
 const PI_READ_TOOLS: [&str; 4] = ["read", "grep", "find", "ls"];
@@ -45,13 +47,22 @@ pub enum PiBillingMode {
 }
 
 /// Concrete `CliHarnessBackend` implementation for Pi (`pi`).
+///
+/// Sign-in: `pi auth check` answers only for one provider or model, so there is no sign-in
+/// probe (detection reports Unknown), and `/login` runs only when its arguments name a
+/// `--provider` or `--model`.
+///
+/// shortcut: when a run has MCP servers of its own, the user's `mcp.json` servers still connect
+/// (their tools stay hidden through `--tools mcp__<server>__*`). Pi 1.8.0 has no flag that turns
+/// off only the file-configured servers (`--no-mcp` also drops the ones the run's extension
+/// registers), and a `mcp.json` server with the same name as the run's takes precedence over it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PiHarness;
 
 impl_cli_harness_backend! {
     impl CliHarnessBackend for PiHarness {
         fn harness_id(&self) -> HarnessId {
-            HarnessId::new("Pi")
+            HarnessId::new(PI_HARNESS_ID)
         }
 
         fn class_name(&self) -> &'static str {
@@ -87,7 +98,6 @@ impl_cli_harness_backend! {
                 session_resume: true,
                 session_fork: true,
                 cost_reporting: true,
-                permission_rules: true,
                 mcp: true,
                 ..HarnessCapabilities::default()
             }
@@ -103,8 +113,18 @@ impl_cli_harness_backend! {
                 args.push("--thinking".to_owned());
                 args.push(level.to_owned());
             }
-            args.push("--session-dir".to_owned());
-            args.push(pi_session_dir(&invocation.scratch_dir).to_string_lossy().into_owned());
+            // Sessions are kept only inside a known workspace; without one each run is fresh.
+            let session_dir = invocation
+                .workspace_root
+                .as_deref()
+                .and_then(|root| WorkspacePaths::of(root).harness_sessions_dir(PI_HARNESS_ID));
+            match &session_dir {
+                Some(dir) => {
+                    args.push("--session-dir".to_owned());
+                    args.push(dir.to_string_lossy().into_owned());
+                }
+                None => args.push("--no-session".to_owned()),
+            }
             let (allowed, denied) = pi_tool_lists(&invocation.permissions);
             // An `mcp__` entry in `--tools` keeps only the MCP tools it names, so the user's own
             // MCP servers stay out of a run that has servers of its own.
@@ -141,7 +161,9 @@ impl_cli_harness_backend! {
             args.extend(
                 ["--no-skills", "--no-prompt-templates", "--no-context-files"].map(str::to_owned),
             );
-            if let Some(conversation) = resolve_resume_id(invocation, true) {
+            if session_dir.is_some()
+                && let Some(conversation) = resolve_resume_id(invocation, true)
+            {
                 let (session_id, folder_key) = split_conversation_id(conversation);
                 let forked = invocation.fork_session == Some(true)
                     || matches!(invocation.conversation, ConversationMode::Fork { .. })
@@ -193,43 +215,28 @@ impl_cli_harness_backend! {
             }
         }
 
-        fn login_probe(&self) -> Option<HarnessCommandLine> {
-            // `--no-refresh`: the probe reads the stored state and never renews a credential.
-            let args = ["auth", "check", "--json", "--no-refresh"];
+        fn command_invocation(
+            &self,
+            spec: &HarnessCommandSpec,
+            extra_args: &[String],
+        ) -> Option<HarnessCommandLine> {
+            let args: Vec<String> = spec.args.as_ref()?.iter().chain(extra_args).cloned().collect();
+            // `pi auth check` fails without a provider or model: nothing runs until one is named.
+            let names_target = args.iter().any(|arg| {
+                ["--provider", "--model"]
+                    .iter()
+                    .any(|flag| arg == flag || arg.starts_with(&format!("{flag}=")))
+            });
+            if spec.output_parser.as_deref() == Some(AUTH_PARSER) && !names_target {
+                return None;
+            }
             Some(HarnessCommandLine {
                 program: self.binary_name().to_owned(),
-                args: args.map(str::to_owned).to_vec(),
+                args,
                 ..HarnessCommandLine::default()
             })
         }
-
-        fn parse_login_probe(&self, output: &HarnessCommandOutput) -> LoginState {
-            if output.timed_out {
-                return LoginState::Unknown;
-            }
-            match pi_auth_status(&output.stdout).as_deref() {
-                Some("ready") => LoginState::SignedIn,
-                Some("not_ready" | "invalid") => LoginState::SignedOut,
-                Some(_) | None => LoginState::Unknown,
-            }
-        }
     }
-}
-
-/// Where Pi keeps its sessions: inside the workspace's `.prometheon` folder that holds the run's
-/// scratch folder, so a later run of any folder of the workspace finds them. Falls back to the
-/// scratch folder itself when it lies outside a workspace.
-fn pi_session_dir(scratch_dir: &Path) -> PathBuf {
-    scratch_dir
-        .ancestors()
-        .find(|dir| {
-            dir.file_name()
-                .is_some_and(|name| name == WORKSPACE_DIR_NAME)
-        })
-        .map_or_else(
-            || scratch_dir.join("pi-sessions"),
-            |root| root.join("harness-sessions").join("pi"),
-        )
 }
 
 /// Pure. The bundled Pi extension with the run's MCP servers written in, to stage in the run's
@@ -351,9 +358,10 @@ fn parse_pi_json(
         // `agent_end` can be followed by an automatic retry or compaction; only `agent_settled`
         // says the run is over.
         Some("agent_settled") if source == StreamSource::Stdout => {
+            // No JSON: the run's answer is the last `Result`, and a failure stays a failure.
             vec![HarnessStreamEvent::Final {
                 text: String::new(),
-                json: Some(Value::Object(map.clone())),
+                json: None,
             }]
         }
         Some(
@@ -406,7 +414,8 @@ fn pi_assistant_message_end(
     .into_iter()
     .collect();
     match message.get("stopReason").and_then(Value::as_str) {
-        Some(reason @ ("error" | "aborted")) => {
+        // `length` is a failure too, as Pi's own text mode treats it.
+        Some(reason @ ("error" | "aborted" | "length")) => {
             let text = first_non_empty_str(message, &["errorMessage"])
                 .map_or_else(|| format!("pi stopped: {reason}"), str::to_owned);
             events.extend(
@@ -431,15 +440,23 @@ fn pi_assistant_message_end(
     events
 }
 
-/// One model id per row as `--model` takes it (`provider/id`), from `pi --list-models`.
+/// One model id per row as `--model` takes it (`provider/id`), from `pi --list-models`. Only
+/// rows after the `provider model` header count, so a notice such as "No models available" is
+/// never taken for a model.
 fn parse_pi_model_list(stdout: &str) -> Vec<HarnessReportSection> {
     let rows: Vec<Vec<String>> = stdout
         .lines()
+        .skip_while(|line| {
+            !line
+                .split_whitespace()
+                .next()
+                .is_some_and(|first| first.eq_ignore_ascii_case("provider"))
+        })
+        .skip(1)
         .filter_map(|line| {
             let mut cols = line.split_whitespace();
             let (provider, model) = (cols.next()?, cols.next()?);
-            (!provider.eq_ignore_ascii_case("provider"))
-                .then(|| vec![format!("{provider}/{model}")])
+            Some(vec![format!("{provider}/{model}")])
         })
         .collect();
     if rows.is_empty() {
@@ -452,70 +469,36 @@ fn parse_pi_model_list(stdout: &str) -> Vec<HarnessReportSection> {
     }]
 }
 
-/// The objects of a `pi auth check --json` answer that describe a provider: the answer itself,
-/// the entries of an array answer, or those under `providers`. Credential fields are never read.
-fn pi_auth_entries(stdout: &str) -> Vec<Map<String, Value>> {
-    let Ok(value) = serde_json::from_str::<Value>(stdout) else {
-        return Vec::new();
-    };
-    let nested = match value.get("providers") {
-        Some(Value::Array(items)) => items.clone(),
-        Some(Value::Object(by_name)) => by_name.values().cloned().collect(),
-        Some(_) | None => Vec::new(),
-    };
-    let top = match value {
-        Value::Array(items) => items,
-        other @ Value::Object(_) => vec![other],
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => Vec::new(),
-    };
-    top.into_iter()
-        .chain(nested)
-        .filter_map(|item| match item {
-            Value::Object(map) => Some(map),
-            Value::Null
-            | Value::Bool(_)
-            | Value::Number(_)
-            | Value::String(_)
-            | Value::Array(_) => None,
-        })
-        .collect()
-}
-
-/// `ready` when any provider is ready, else the first status reported.
-fn pi_auth_status(stdout: &str) -> Option<String> {
-    let statuses: Vec<String> = pi_auth_entries(stdout)
-        .iter()
-        .filter_map(|entry| first_non_empty_str(entry, &["status"]).map(str::to_ascii_lowercase))
-        .collect();
-    statuses
-        .iter()
-        .find(|status| *status == "ready")
-        .or_else(|| statuses.first())
-        .cloned()
+/// The answer of `pi auth check --json`: one object `{status, provider, reason?, authType?}`.
+/// Only `status` and `authType` are read; credential fields are never looked at.
+fn pi_auth_answer(stdout: &str) -> Option<Map<String, Value>> {
+    match serde_json::from_str::<Value>(stdout.trim()).ok()? {
+        Value::Object(map) => Some(map),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) => {
+            None
+        }
+    }
 }
 
 /// Pure. `oauth` means the user's plan pays, `api_key` means tokens are billed.
 #[must_use]
 pub fn pi_billing_mode(stdout: &str) -> PiBillingMode {
-    let kinds = pi_auth_entries(stdout).into_iter().filter_map(|entry| {
-        first_non_empty_str(
-            &entry,
-            &["type", "authType", "auth_type", "credentialType", "source"],
-        )
-        .map(str::to_ascii_lowercase)
-    });
-    for kind in kinds {
-        match kind.as_str() {
-            "oauth" => return PiBillingMode::Plan,
-            "api_key" | "apikey" | "api-key" => return PiBillingMode::Billed,
-            _ => {}
-        }
+    match pi_auth_answer(stdout)
+        .as_ref()
+        .and_then(|answer| first_non_empty_str(answer, &["authType"]))
+    {
+        Some("oauth") => PiBillingMode::Plan,
+        Some("api_key") => PiBillingMode::Billed,
+        Some(_) | None => PiBillingMode::Unknown,
     }
-    PiBillingMode::Unknown
 }
 
 fn pi_auth_report(output: &HarnessCommandOutput) -> Vec<HarnessReportSection> {
-    let (signed_in, tone) = match pi_auth_status(&output.stdout).as_deref() {
+    let answer = pi_auth_answer(&output.stdout);
+    let status = answer
+        .as_ref()
+        .and_then(|answer| first_non_empty_str(answer, &["status"]));
+    let (signed_in, tone) = match status {
         Some("ready") => ("Yes", ReportTone::Good),
         Some("not_ready" | "invalid") => ("No", ReportTone::Warning),
         Some(_) | None => return Vec::new(),
@@ -544,30 +527,32 @@ fn pi_auth_report(output: &HarnessCommandOutput) -> Vec<HarnessReportSection> {
 
 #[cfg(test)]
 mod tests {
-    use std::{path::Path, process::Stdio, time::Duration};
+    use std::{collections::BTreeMap, path::Path, process::Stdio, time::Duration};
 
     use flow_contracts::{
-        AgentInvocation, CliHarnessBackend, ConversationMode, EffortId, HarnessCommandOutput,
-        HarnessCommandSpec, HarnessReportSection, HarnessStreamEvent, LoginState, StreamSource,
+        AgentInvocation, CliHarnessBackend, ConversationMode, EffortId, HarnessAdapter,
+        HarnessCommandOutput, HarnessCommandSpec, HarnessId, HarnessOutcome, HarnessReportSection,
+        HarnessRequest, HarnessStreamEvent, NodeId, RawLogChunk, ReportFact, RunId, StreamSource,
         TokenUsage, ToolPermissions,
     };
-    use tokio::io::AsyncWriteExt;
+    use tokio::{io::AsyncWriteExt, sync::mpsc};
+    use tokio_util::sync::CancellationToken;
 
     use super::{PiBillingMode, PiHarness, pi_billing_mode};
     use crate::{
         classes::{preview_invocation, tests::assert_caps_match},
-        runner::StreamSummary,
+        runner::{HeadlessHarnessAdapter, StreamSummary},
     };
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-    fn spec(parser: &str) -> HarnessCommandSpec {
+    fn spec(parser: &str, args: Option<&[&str]>) -> HarnessCommandSpec {
         HarnessCommandSpec {
             command: format!("/{parser}"),
             label: String::new(),
             description: String::new(),
             cli_args_preview: String::new(),
-            args: None,
+            args: args.map(|items| items.iter().map(|s| (*s).to_owned()).collect()),
             output_parser: Some(parser.to_owned()),
         }
     }
@@ -580,6 +565,10 @@ mod tests {
         }
     }
 
+    fn fake_pi_script() -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/fake-pi.mjs")
+    }
+
     #[test]
     fn pi_capabilities_match_behavior() {
         assert_caps_match(
@@ -587,7 +576,10 @@ mod tests {
             include_str!("../../../../tests/fixtures/streams/pi.jsonl"),
             &[
                 ("models", "provider model\nanthropic claude-x\n"),
-                ("auth", r#"{"status":"ready","type":"oauth"}"#),
+                (
+                    "auth",
+                    r#"{"status":"ready","provider":"x","authType":"oauth"}"#,
+                ),
             ],
         );
     }
@@ -600,7 +592,7 @@ mod tests {
             "- rules".to_owned(),
             "task".to_owned(),
         );
-        inv.scratch_dir = "/ws/.prometheon/runs/r1/scratch/n1".into();
+        inv.workspace_root = Some("/ws".into());
         inv.permissions = ToolPermissions {
             read: true,
             edit: false,
@@ -615,7 +607,7 @@ mod tests {
             "--model anthropic/claude-x",
             "--append-system-prompt - rules",
             "--thinking max",
-            "--session-dir /ws/.prometheon/harness-sessions/pi",
+            "--session-dir /ws/.prometheon/harness-sessions/Pi",
             "--tools read,grep,find,ls,bash",
             "--exclude-tools edit,write",
             "--no-skills",
@@ -624,54 +616,88 @@ mod tests {
         }
         assert_eq!(cmd.stdin.as_deref(), Some("task"));
         inv.effort = Some(EffortId::new("ultra"));
+        inv.model = None;
+        let args = PiHarness.build_invocation(&inv).args;
+        assert!(!args.contains(&"--thinking".to_owned()));
         assert!(
-            !PiHarness
-                .build_invocation(&inv)
-                .args
-                .contains(&"--thinking".to_owned())
+            !args.contains(&"--model".to_owned()),
+            "no model: Pi's own default"
         );
     }
 
     #[test]
-    fn pi_probes_read_login_billing_and_models_without_credentials() {
-        for (stdout, login, billing) in [
-            (
-                r#"{"status":"ready","type":"oauth"}"#,
-                LoginState::SignedIn,
-                PiBillingMode::Plan,
-            ),
-            (
-                r#"[{"status":"ready","type":"api_key"}]"#,
-                LoginState::SignedIn,
-                PiBillingMode::Billed,
-            ),
-            (
-                r#"{"providers":{"x":{"status":"not_ready"}}}"#,
-                LoginState::SignedOut,
-                PiBillingMode::Unknown,
-            ),
-            ("not json", LoginState::Unknown, PiBillingMode::Unknown),
-        ] {
-            assert_eq!(
-                PiHarness.parse_login_probe(&output(0, stdout)),
-                login,
-                "{stdout}"
-            );
-            assert_eq!(pi_billing_mode(stdout), billing, "{stdout}");
+    fn pi_without_a_workspace_keeps_no_session_and_never_resumes() {
+        let mut inv = preview_invocation(None, None, String::new(), "task".to_owned());
+        inv.conversation = ConversationMode::Resume {
+            conversation_id: "ses-1@abc".to_owned(),
+        };
+        let args = PiHarness.build_invocation(&inv).args;
+        assert!(args.contains(&"--no-session".to_owned()));
+        for absent in ["--session-dir", "--session", "--fork"] {
+            assert!(!args.contains(&absent.to_owned()), "{absent} in {args:?}");
         }
-        let probe = PiHarness.login_probe().map(|c| c.args.join(" "));
-        assert_eq!(probe.as_deref(), Some("auth check --json --no-refresh"));
-        let models = PiHarness.parse_command_output(
-            &spec("models"),
+    }
+
+    #[test]
+    fn pi_auth_and_models_parsers_read_pi_1_8_output_without_credentials() {
+        assert_eq!(PiHarness.login_probe(), None, "no provider known: Unknown");
+        let login = spec("auth", Some(&["auth", "check", "--json", "--no-refresh"]));
+        assert_eq!(PiHarness.command_invocation(&login, &[]), None);
+        let named = PiHarness.command_invocation(&login, &["--provider=anthropic".to_owned()]);
+        assert!(named.is_some_and(|c| c.args.contains(&"--no-refresh".to_owned())));
+
+        let fact = |label: &str, value: &str| (label.to_owned(), value.to_owned());
+        for (stdout, code, expected) in [
+            (
+                r#"{"status":"ready","provider":"anthropic","authType":"oauth"}"#,
+                0,
+                vec![fact("Signed in", "Yes"), fact("Billing", "Plan")],
+            ),
+            (
+                r#"{"status":"ready","provider":"openai","authType":"api_key"}"#,
+                0,
+                vec![
+                    fact("Signed in", "Yes"),
+                    fact("Billing", "Billed per token"),
+                ],
+            ),
+            (
+                r#"{"status":"not_ready","provider":"x","reason":"credentials_not_configured"}"#,
+                1,
+                vec![fact("Signed in", "No"), fact("Billing", "Unknown")],
+            ),
+            ("Auth checks require --provider", 1, Vec::new()),
+        ] {
+            let got: Vec<(String, String)> = PiHarness
+                .parse_command_output(&login, &output(code, stdout))
+                .into_iter()
+                .flat_map(|section| match section {
+                    HarnessReportSection::Facts { items, .. } => items,
+                    HarnessReportSection::Table { .. }
+                    | HarnessReportSection::Meters { .. }
+                    | HarnessReportSection::Diff { .. }
+                    | HarnessReportSection::Text { .. } => Vec::new(),
+                })
+                .map(|ReportFact { label, value, .. }| (label, value))
+                .collect();
+            assert_eq!(got, expected, "{stdout}");
+        }
+        assert_eq!(pi_billing_mode("[]"), PiBillingMode::Unknown);
+
+        let models = spec("models", Some(&["--list-models"]));
+        let table = PiHarness.parse_command_output(
+            &models,
             &output(
                 0,
                 "provider  model    context\nanthropic claude-x 200K\nopenai gpt-y 128K\n",
             ),
         );
         assert!(
-            matches!(models.as_slice(), [HarnessReportSection::Table { rows, .. }]
+            matches!(table.as_slice(), [HarnessReportSection::Table { rows, .. }]
             if rows == &[vec!["anthropic/claude-x".to_owned()], vec!["openai/gpt-y".to_owned()]])
         );
+        let none = output(0, "No models available. Run pi auth login <provider>.\n");
+        assert!(PiHarness.parse_command_output(&models, &none).is_empty());
     }
 
     /// Runs the fake Pi with the command line the class builds and parses what it prints.
@@ -679,9 +705,8 @@ mod tests {
         inv: &AgentInvocation,
     ) -> Result<(Option<i32>, Vec<HarnessStreamEvent>), Box<dyn std::error::Error>> {
         let cmd = PiHarness.build_invocation(inv);
-        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/fake-pi.mjs");
         let mut child = tokio::process::Command::new("node")
-            .arg(script)
+            .arg(fake_pi_script())
             .args(&cmd.args)
             .current_dir(&inv.working_dir)
             .stdin(Stdio::piped())
@@ -702,26 +727,70 @@ mod tests {
         Ok((out.status.code(), events))
     }
 
-    fn conversation_of(events: &[HarnessStreamEvent]) -> Option<String> {
-        events.iter().find_map(|e| {
-            if let HarnessStreamEvent::Conversation { conversation_id } = e {
-                Some(conversation_id.clone())
-            } else {
-                None
-            }
-        })
+    /// Runs the fake Pi through the real adapter, as a flow node does.
+    async fn execute_fake(prompt: &str) -> Result<HarnessOutcome, Box<dyn std::error::Error>> {
+        let tmp = tempfile::TempDir::new()?;
+        let (workdir, scratch_dir) = (tmp.path().join("work"), tmp.path().join("scratch"));
+        std::fs::create_dir_all(&workdir)?;
+        std::fs::create_dir_all(&scratch_dir)?;
+        let mut inv = preview_invocation(None, None, String::new(), prompt.to_owned());
+        inv.workspace_root = Some(tmp.path().to_path_buf());
+        let mut command_line = PiHarness.build_invocation(&inv);
+        command_line
+            .args
+            .insert(0, fake_pi_script().to_string_lossy().into_owned());
+        command_line.program = "node".to_owned();
+        let req = HarnessRequest {
+            run_id: RunId::from("run-pi"),
+            node_id: NodeId::from("pi-node"),
+            iteration: 1,
+            harness_id: Some(HarnessId::new("Pi")),
+            command_line,
+            output_globs: Vec::new(),
+            workdir,
+            scratch_dir,
+            log_file: tmp.path().join("pi.log"),
+            inputs: BTreeMap::new(),
+            tool_access: None,
+        };
+        let (log_tx, mut log_rx) = mpsc::channel::<RawLogChunk>(64);
+        let drain = tokio::spawn(async move { while log_rx.recv().await.is_some() {} });
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(15),
+            HeadlessHarnessAdapter::default().execute(req, log_tx, CancellationToken::new()),
+        )
+        .await??;
+        drain.await?;
+        Ok(outcome)
     }
 
     #[tokio::test]
-    async fn fake_pi_streams_tokens_settles_fails_on_stop_reason_and_resumes_or_forks() -> TestResult
-    {
+    async fn an_exit_0_pi_run_fails_on_an_error_or_length_stop_and_passes_after_a_retry()
+    -> TestResult {
+        let failed = execute_fake("please fail").await?;
+        assert_eq!(failed.exit_code, 1);
+        assert_eq!(failed.stdout_json, None);
+        assert!(failed.stdout_text.contains("provider overloaded"));
+
+        let cut = execute_fake("stop on length").await?;
+        assert_eq!(cut.exit_code, 1);
+        assert!(cut.stdout_text.contains("length"));
+
+        let retried = execute_fake("retry once").await?;
+        assert_eq!(retried.exit_code, 0);
+        assert_eq!(retried.stdout_text, "Recovered.");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn fake_pi_streams_tokens_settles_and_resumes_or_forks() -> TestResult {
         let tmp = tempfile::TempDir::new()?;
         let ws = tmp.path().canonicalize()?;
         let (a, b) = (ws.join("a"), ws.join("b"));
         std::fs::create_dir_all(&a)?;
         std::fs::create_dir_all(&b)?;
         let mut inv = preview_invocation(None, None, String::new(), "work".to_owned());
-        inv.scratch_dir = ws.join(".prometheon/runs/r1/scratch/n1");
+        inv.workspace_root = Some(ws.clone());
         inv.working_dir = a.clone();
 
         let (code, events) = run_fake(&inv).await?;
@@ -737,20 +806,17 @@ mod tests {
             }
         );
         assert_eq!(summary.text, "Done.");
-        let last_final = events
+        assert_eq!(summary.result_json, None, "agent_settled carries no JSON");
+        let finals: Vec<usize> = events
             .iter()
-            .rposition(|e| matches!(e, HarnessStreamEvent::Final { .. }));
+            .enumerate()
+            .filter(|(_, e)| matches!(e, HarnessStreamEvent::Final { .. }))
+            .map(|(at, _)| at)
+            .collect();
         assert_eq!(
-            last_final,
-            Some(events.len() - 1),
+            finals,
+            vec![events.len() - 1],
             "Final only at agent_settled"
-        );
-        assert_eq!(
-            events
-                .iter()
-                .filter(|e| matches!(e, HarnessStreamEvent::Final { .. }))
-                .count(),
-            1
         );
         assert!(
             events
@@ -775,13 +841,23 @@ mod tests {
         );
         let (code, moved) = run_fake(&inv).await?;
         assert_eq!(code, Some(0), "moved folder forks");
-        assert_ne!(conversation_of(&moved), Some(conversation));
+        assert_ne!(conversation_of(&moved), Some(conversation.clone()));
 
-        inv.conversation = ConversationMode::Fresh;
-        inv.prompt = "please fail".to_owned();
-        let (code, failed) = run_fake(&inv).await?;
-        assert_eq!(code, Some(0));
-        assert!(failed.iter().any(|e| matches!(e, HarnessStreamEvent::Error { message } if message == "provider overloaded")));
+        // Without a workspace (the flow builder's temporary folders) every turn starts fresh.
+        inv.workspace_root = None;
+        let (code, fresh) = run_fake(&inv).await?;
+        assert_eq!(code, Some(0), "no session folder: no resume, no failure");
+        assert_ne!(conversation_of(&fresh), Some(conversation));
         Ok(())
+    }
+
+    fn conversation_of(events: &[HarnessStreamEvent]) -> Option<String> {
+        events.iter().find_map(|e| {
+            if let HarnessStreamEvent::Conversation { conversation_id } = e {
+                Some(conversation_id.clone())
+            } else {
+                None
+            }
+        })
     }
 }

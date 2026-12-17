@@ -324,6 +324,7 @@ async fn single_agent_invocation_against_fake_cli_writes_deliverable_and_reports
         resume_session_id: None,
         fork_session: None,
         stdin_prompt: None,
+        workspace_root: None,
     };
 
     let mut command_line = ClaudeCodeHarness.build_invocation(&invocation);
@@ -658,6 +659,7 @@ async fn runner_pipes_stdin_prompt_and_fast_fails_when_a_tool_server_does_not_at
             resume_session_id: None,
             fork_session: None,
             stdin_prompt: Some("Piped stdin prompt".to_owned()),
+            workspace_root: None,
         };
         let mut command_line = ClaudeCodeHarness.build_invocation(&invocation);
         command_line.program = claude_bin.to_string_lossy().into_owned();
