@@ -866,6 +866,7 @@ export function computeSessionUsage(session: Session): SessionUsageSummary {
         break;
       case 'GateWait':
       case 'InstructionUpdated':
+      case 'QueueWait':
         break;
       default: {
         const unreachable: never = span.kind;
