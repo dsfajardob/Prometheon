@@ -81,11 +81,14 @@ function findForwardCycles(
 export function validateFlowGraph(graph: FlowGraph): ValidationError[] {
   const errors: ValidationError[] = [];
   const nodeMap = new Map<NodeId, FlowNode>();
+  const foldedIds = new Set<string>();
 
   for (const node of graph.nodes) {
-    if (nodeMap.has(node.id)) {
+    const folded = node.id.toLowerCase();
+    if (foldedIds.has(folded)) {
       errors.push({ DuplicateNodeId: { node_id: node.id } });
     } else {
+      foldedIds.add(folded);
       nodeMap.set(node.id, node);
     }
   }

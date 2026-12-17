@@ -9,11 +9,14 @@
 
 pub mod agent_cards_routes;
 pub mod agent_configs;
+pub mod artifacts_db;
+pub mod artifacts_routes;
 pub mod avatar;
 pub mod builder_db;
 pub mod builder_mcp;
 pub mod builder_routes;
 pub mod builder_runner;
+pub mod catalog_routes;
 pub mod code_executor;
 pub mod code_routes;
 pub mod custom_agents_routes;
@@ -30,6 +33,7 @@ pub mod library_db;
 pub mod library_fetch;
 pub mod library_routes;
 pub mod lock;
+pub mod output_probe;
 pub mod overrides_db;
 pub mod overrides_routes;
 pub mod projects_db;

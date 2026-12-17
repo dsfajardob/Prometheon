@@ -577,6 +577,7 @@ pub fn build_router(
         .merge(sessions_router())
         .merge(settings_router())
         .merge(local_models_router())
+        .merge(crate::catalog_routes::catalog_router())
         .merge(avatar_router())
         .merge(trial_router())
         .merge(custom_agents_router())
@@ -586,6 +587,7 @@ pub fn build_router(
         .merge(crate::library_routes::library_router())
         .merge(builder_mcp_router())
         .merge(builder_router())
+        .merge(crate::artifacts_routes::artifacts_router())
         .fallback(api_not_found)
         .with_state(state);
 

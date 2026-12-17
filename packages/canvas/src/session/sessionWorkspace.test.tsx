@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_CORE_INSTRUCTION, SESSION_VIEW_TABS, createPluginRegistry } from '@prometheon/contracts';
 import type { CopySessionDocsRequest, CopySessionDocsResponse, LinkedFolder, Project, ProjectSpecSummary, Session, SessionId, SessionViewPlugin, SessionViewProps, SessionViewTab } from '@prometheon/contracts';
 import { createSpec003ApiClient, createStarterAgents, isKanbanBoardAvailable, useNavigationStore, useProjectStore, useSessionStore } from '@prometheon/domain';
-import type { Spec003ApiClient } from '@prometheon/domain';
+import type { ArtifactsApiClient, Spec003ApiClient } from '@prometheon/domain';
 import { makeCard, makeExec, makeSession, makeTurn } from '@prometheon/domain/testing';
 import { STARTER_INSPECTOR_PLUGINS } from '@prometheon/inspectors';
 import { STARTER_NODE_PLUGINS } from '@prometheon/nodes';
@@ -481,6 +481,22 @@ describe('SessionWorkspace & 9 Views', () => {
     );
     expect(await screen.findByText('sober-shell-concept.png')).toBeDefined();
     expect(screen.getByText('viewport-gizmo.glb')).toBeDefined();
+    // No artifacts client in the store: the view asks no daemon and shows no Artifacts section.
+    expect(screen.queryByTestId('artifacts-section')).toBeNull();
+  });
+
+  it('lists artifacts through the artifacts client of the session store', async () => {
+    const listArtifacts = vi.fn<ArtifactsApiClient['listArtifacts']>().mockResolvedValue([{
+      id: 'art_1', session_id: 'ses_01JPERSONALIZED_TURNS', turn_id: 'trn_1', producer: 'Writer', iteration: 1,
+      name: 'plan.md', relative_path: 'docs/plan.md', type: 'plan', mime: 'text/markdown',
+      blake3_hash: 'h', size_bytes: 4, created_at_utc_ms: 1_765_000_000_000,
+    }]);
+    useSessionStore.getState().setArtifactsClient({
+      listArtifacts, contentUrl: (id) => `/a/${id}`, loadText: () => Promise.resolve('# Plan'),
+    });
+    render(<Harness initialSessionId="ses_01JPERSONALIZED_TURNS" initialTab="assets" />);
+    expect(await screen.findByTestId('artifact-row-art_1')).toBeDefined();
+    expect(listArtifacts).toHaveBeenCalledWith({ session_id: 'ses_01JPERSONALIZED_TURNS' });
   });
 
   it('renders an em dash for valid outputs in UsageView when an agent has no measured turns', () => {

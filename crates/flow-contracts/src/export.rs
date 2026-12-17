@@ -9,25 +9,26 @@ use crate::{
     AgentConfigFileDocument, AgentId, AgentInvocation, AgentLevelInfo, AgentLevelTier,
     AgentNotRunnableReason, AgentOverride, AgentPerformanceCardPayload, AgentPerformanceRecord,
     AgentProfile, AgentRuntimeConfig, AgentToolCall, AgentToolName, AgentToolResult,
-    AgentUiMetadata, AgentUsageReference, ApiErrorEnvelope, ApiErrorResponse, AssetHandle,
-    AssetKind, AttentionItem, AttentionKind, Blake3Hash, BoardColumn, BreakReason,
-    BrowseDirectoryResponse, BuilderChat, BuilderChatId, BuilderConflictChoice, BuilderDraft,
-    BuilderDraftAgent, BuilderDraftFlow, BuilderDraftId, BuilderDraftSnapshot, BuilderDraftStep,
-    BuilderElementRationale, BuilderMessage, BuilderMessageId, BuilderMessageRole,
-    BuilderPermissionKind, BuilderProposedPermission, BuilderSaveConflict, BuilderSavePreview,
-    BuilderSaveRequest, BuilderSaveResponse, BuilderStepId, BuilderToolCallSummary,
-    CancelRunResponse, CardId, CardSize, CardWorktree, CheckCommandEvidence, CheckDirectoryRequest,
-    CheckDirectoryResponse, CodeLanguage, CodeNodeStdinPayload, CodeNodeTestRunRequest,
-    CodeNodeTestRunResponse, CommitAuthorMode, ComposedPromptBundle, ComposedPromptPart,
-    ComposedSystemPrompt, ConcurrencyConflictPayload, ContextMode, ConversationMode,
-    CopySessionDocsRequest, CopySessionDocsResponse, CopySpecToProjectRequest,
-    CopySpecToProjectResponse, CreateAgentProfileRequest, CreateDirectoryRequest,
-    CreateProjectRequest, CreateProjectSpecRequest, CreateSessionCardRequest, CreateSessionRequest,
-    CreateSessionTurnInput, CutRunReason, DataPredicate, DeliverRequest, DeliveryId,
-    DeliveryOutcome, DeliveryPolicy, DeliveryRecord, DiffFileStat, DiffFileStatus, DiffSummary,
-    DisabledImpactSeverity, DisabledNodeEffect, DisabledNodeRef, EdgeInteraction, EdgeKind,
-    EffortId, EntityVersionDetail, EntityVersionSummary, EnvChanges, EventFilter, EventPayload,
-    ExecutionContext, ExportSecretWarning, FieldProvenance, FieldValidationError, FindingSeverity,
+    AgentUiMetadata, AgentUsageReference, ApiErrorEnvelope, ApiErrorResponse, ArtifactFilter,
+    ArtifactRecord, ArtifactType, AssetHandle, AssetKind, AttentionItem, AttentionKind, Blake3Hash,
+    BoardColumn, BreakReason, BrowseDirectoryResponse, BuilderChat, BuilderChatId,
+    BuilderConflictChoice, BuilderDraft, BuilderDraftAgent, BuilderDraftFlow, BuilderDraftId,
+    BuilderDraftSnapshot, BuilderDraftStep, BuilderElementRationale, BuilderMessage,
+    BuilderMessageId, BuilderMessageRole, BuilderPermissionKind, BuilderProposedPermission,
+    BuilderSaveConflict, BuilderSavePreview, BuilderSaveRequest, BuilderSaveResponse,
+    BuilderStepId, BuilderToolCallSummary, CancelRunResponse, CardId, CardSize, CardWorktree,
+    CheckCommandEvidence, CheckDirectoryRequest, CheckDirectoryResponse, CodeLanguage,
+    CodeNodeStdinPayload, CodeNodeTestRunRequest, CodeNodeTestRunResponse, CommitAuthorMode,
+    ComposedPromptBundle, ComposedPromptPart, ComposedSystemPrompt, ConcurrencyConflictPayload,
+    ContextMode, ConversationMode, CopySessionDocsRequest, CopySessionDocsResponse,
+    CopySpecToProjectRequest, CopySpecToProjectResponse, CreateAgentProfileRequest,
+    CreateDirectoryRequest, CreateProjectRequest, CreateProjectSpecRequest,
+    CreateSessionCardRequest, CreateSessionRequest, CreateSessionTurnInput, CutRunReason,
+    DataPredicate, DeliverRequest, DeliveryId, DeliveryOutcome, DeliveryPolicy, DeliveryRecord,
+    DiffFileStat, DiffFileStatus, DiffSummary, DisabledImpactSeverity, DisabledNodeEffect,
+    DisabledNodeRef, EdgeInteraction, EdgeKind, EffortId, EntityVersionDetail,
+    EntityVersionSummary, EnvChanges, EventFilter, EventPayload, ExecutionContext,
+    ExportSecretWarning, FieldProvenance, FieldValidationError, FindingSeverity,
     FlowAgentBindingDef, FlowCodeBindingDef, FlowConfigFile, FlowConfigFileDocument,
     FlowConnectionDef, FlowEdge, FlowEndpointNodeDef, FlowGateRole, FlowGraph, FlowGraphUiMeta,
     FlowId, FlowInputBindingDef, FlowInputMediaKind, FlowLoopBindingDef, FlowNode,
@@ -61,21 +62,29 @@ use crate::{
     SpecDiffLine, SpecDiffLineKind, SpecDocument, SpecDocumentDiff, SpecId,
     SpecLinkedSessionSummary, SpecProgressReport, SpecVersionDiff, StartRunRequest,
     StartRunResponse, StartTrialRunRequest, StepGateDef, StepId, StoredEvent, StreamSource,
-    StructuredCardDraft, SyncTurnCardsRequest, TakeBackOutcome, TalkDirection, TightestPlanHealth,
-    TimelineSpanKind, TokenUsage, ToolCaller, ToolEndpoint, ToolPermissions, TrialRunSummary,
-    TrialRunView, TurnActivityItem, TurnAgentExecution, TurnConversationItem, TurnId,
-    TurnOutputRecord, TurnOutputRequirement, TurnOutputSpec, TurnStatus, UpdateAgentProfileRequest,
-    UpdateFlowBindingRequest, UpdateProjectRequest, UpdateProjectSpecRequest,
-    UpdateSessionCardRequest, UpdateSessionRequest, UpdateSessionTurnRequest,
-    UpsertProjectAgentOverridesRequest, UsageScope, ValidateFlowRequest, ValidateFlowResponse,
-    ValidationDiagnostic, ValidationError, ValidationSeverity, VersionDiffEntry,
-    VersionDiffResponse, VersionedEntityKind, WorkspacePaths,
+    StructuredCardDraft, SyncTurnCardsRequest, TakeBackOutcome, TalkDirection,
+    TalkLineStepOverride, TightestPlanHealth, TimelineSpanKind, TokenUsage, ToolCaller,
+    ToolEndpoint, ToolPermissions, TrialRunSummary, TrialRunView, TurnActivityItem,
+    TurnAgentExecution, TurnConversationItem, TurnId, TurnOutputRecord, TurnOutputRequirement,
+    TurnOutputSpec, TurnStatus, UpdateAgentProfileRequest, UpdateFlowBindingRequest,
+    UpdateProjectRequest, UpdateProjectSpecRequest, UpdateSessionCardRequest, UpdateSessionRequest,
+    UpdateSessionTurnRequest, UpsertProjectAgentOverridesRequest, UsageScope, ValidateFlowRequest,
+    ValidateFlowResponse, ValidationDiagnostic, ValidationError, ValidationSeverity,
+    VersionDiffEntry, VersionDiffResponse, VersionedEntityKind, WorkspacePaths,
 };
 
 use crate::AppSettings;
+use crate::catalog::{
+    CatalogDiffModelEntry, CatalogEntryProvenance, CatalogHarnessEntry, CatalogModelChange,
+    CatalogModelEntry, CatalogRefreshDiff, LoginProbeStatus, MergedHarnessCatalog,
+    ModelCatalogOverridesFile, RemovedModelWarning,
+};
 use crate::invocations::*;
 use crate::library::*;
-use crate::projects_agents::{DataFieldDef, DataFieldType};
+use crate::projects_agents::{
+    DataFieldDef, DataFieldType, OutputValidationRecord, RecordedDecision, SubmitOutputPayload,
+    SubmittedOutput,
+};
 
 #[must_use]
 pub fn collect_types() -> Types {
@@ -89,6 +98,9 @@ pub fn collect_types() -> Types {
         .register::<EdgeKind>()
         .register::<AssetKind>()
         .register::<AssetHandle>()
+        .register::<ArtifactType>()
+        .register::<ArtifactRecord>()
+        .register::<ArtifactFilter>()
         .register::<GitSnapshot>()
         .register::<TokenUsage>()
         .register::<QuotaStatus>()
@@ -152,6 +164,10 @@ pub fn collect_types() -> Types {
         .register::<DataFieldType>()
         .register::<DataFieldDef>()
         .register::<OutputContract>()
+        .register::<RecordedDecision>()
+        .register::<SubmittedOutput>()
+        .register::<SubmitOutputPayload>()
+        .register::<OutputValidationRecord>()
         .register::<InvocationBudgets>()
         .register::<AgentRuntimeConfig>()
         .register::<AgentProfile>()
@@ -254,6 +270,16 @@ pub fn collect_types() -> Types {
         .register::<HarnessCommandDef>()
         .register::<HarnessModelDef>()
         .register::<HarnessDefinitionFile>()
+        .register::<CatalogEntryProvenance>()
+        .register::<LoginProbeStatus>()
+        .register::<CatalogModelEntry>()
+        .register::<CatalogHarnessEntry>()
+        .register::<MergedHarnessCatalog>()
+        .register::<ModelCatalogOverridesFile>()
+        .register::<CatalogDiffModelEntry>()
+        .register::<CatalogModelChange>()
+        .register::<CatalogRefreshDiff>()
+        .register::<RemovedModelWarning>()
         .register::<StepGateDef>()
         .register::<FlowSettings>()
         .register::<HandoffMode>()
@@ -262,6 +288,7 @@ pub fn collect_types() -> Types {
         .register::<FlowRouterBindingDef>()
         .register::<FlowNodeTurnTask>()
         .register::<FlowTalkLineDef>()
+        .register::<TalkLineStepOverride>()
         .register::<FlowOverviewTurnSummary>()
         .register::<FlowOverviewResponse>()
         .register::<OverrideLayer>()
@@ -323,6 +350,20 @@ pub fn collect_types() -> Types {
         .register::<AgentToolResult>()
         .register::<ToolCaller>()
         .register::<ToolEndpoint>()
+        .register::<crate::ToolGrantSet>()
+        .register::<crate::ToolCallRecord>()
+        .register::<crate::SubmitOutputToolArgs>()
+        .register::<crate::AskAgentToolArgs>()
+        .register::<crate::SaveArtifactToolArgs>()
+        .register::<crate::GetArtifactToolArgs>()
+        .register::<crate::harness::AdapterErrorClass>()
+        .register::<crate::session_runtime::InvocationKind>()
+        .register::<crate::session_runtime::InvocationPlan>()
+        .register::<crate::session_runtime::InvocationModelUsage>()
+        .register::<crate::session_runtime::InvocationResult>()
+        .register::<crate::session_runtime::AgentMessageKind>()
+        .register::<crate::session_runtime::ConversationRecord>()
+        .register::<crate::session_runtime::AgentMessageRecord>()
         .register::<InvocationPreviewRequest>()
         .register::<InvocationPreview>()
         .register::<RunHarnessCommandRequest>()

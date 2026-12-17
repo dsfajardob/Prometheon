@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
   AgentId,
@@ -38,6 +38,7 @@ import {
   formatBreakReason,
   selectActiveProjectRecord,
   useAgentRosterStore,
+  useCatalogStore,
   useNavigationStore,
   useProjectStore,
   useRunTelemetryStore,
@@ -47,6 +48,7 @@ import { getOfflineBundledAgents } from '../offlineDefinitions';
 import type {
   AppPage,
   AttentionResolutionDecision,
+  CatalogApiClient,
   FlowApiClient,
   HarnessConfigApiClient,
   LibraryApiClient,
@@ -89,6 +91,8 @@ export interface WorkspacePagesProps {
   readonly harnessClient?: HarnessConfigApiClient | undefined;
   readonly workerClient?: WorkerApiClient | undefined;
   readonly libraryClient?: LibraryApiClient | undefined;
+  /** The model catalog, loaded once so removed-model warnings can show on every page. */
+  readonly catalogClient?: CatalogApiClient | null | undefined;
   readonly registry: PluginRegistry;
   readonly onOpenFlows: () => void;
   readonly onOpenWatch: () => void;
@@ -1027,7 +1031,12 @@ export function WorkspacePages(props: WorkspacePagesProps): ReactElement {
     onCreateDirectory,
     renderSessionWorkspace,
     onOpenNewSessionModal,
+    catalogClient,
   } = props;
+
+  useEffect((): void => {
+    if (catalogClient !== undefined && catalogClient !== null) useCatalogStore.getState().ensureLoaded(catalogClient);
+  }, [catalogClient]);
 
   switch (activePage) {
     case 'home':
@@ -1090,6 +1099,7 @@ export function WorkspacePages(props: WorkspacePagesProps): ReactElement {
       return (
         <SettingsPage
           workerClient={workerClient}
+          catalogClient={catalogClient}
           onBrowseDirectory={onBrowseDirectory}
           onCheckDirectory={onCheckDirectory}
           onCreateDirectory={onCreateDirectory}

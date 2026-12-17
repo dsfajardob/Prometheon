@@ -11,7 +11,9 @@
 pub mod agent_binding;
 pub mod agent_profile_rules;
 pub mod agent_score;
+pub mod artifact_rules;
 pub mod builder_draft;
+pub mod catalog_rules;
 pub mod code_output;
 pub mod coordinator;
 pub mod custom_program;
@@ -44,12 +46,21 @@ pub use agent_score::{
     AgentRunSample, MIN_RUNS_FOR_STATS, agent_level_scale_tiers, compute_agent_level,
     compute_agent_performance_record, compute_tightest_plan_health,
 };
+pub use artifact_rules::{
+    ARTIFACT_DB_MAX_BYTES, is_safe_inline_mime, truncate_for_db_utf8, validate_artifact_filter,
+};
 pub use builder_draft::{
     BuilderAtomicSavePlan, BuilderDraftError, BuilderDraftPatch, BuilderPreviewContext,
     BuilderSavedAgentPayload, BuilderSavedFlowPayload, BuilderValidationContext,
     ExistingTargetMeta, apply_draft_patches, apply_snapshot_patches, build_atomic_save_plan,
     compute_draft_preview, draft_agent_to_provisional_profile, revert_before_message,
     undo_draft_to_step, validate_builder_draft,
+};
+pub use catalog_rules::{
+    AgentModelRef, HarnessCatalogView, active_catalog_models, compute_catalog_refresh_diff,
+    compute_harness_catalog_refresh_diff, find_agent_configs_with_removed_models,
+    find_agent_profiles_with_removed_models, find_agents_with_removed_models, merge_catalog_layers,
+    merge_harness_catalog,
 };
 pub use code_output::{ParsedCodeOutput, parse_code_output};
 pub use coordinator::{

@@ -17,10 +17,10 @@ export const textOutputRendererPlugin: OutputRendererPlugin = lazyRenderer('Text
   import('./PlainOutputRenderer').then((mod) => ({ default: mod.TextOutputRenderer })),
 );
 export const dataOutputRendererPlugin: OutputRendererPlugin = lazyRenderer('Data', () =>
-  import('./PlainOutputRenderer').then((mod) => ({ default: mod.DataOutputRenderer })),
+  import('./DataOutputRenderer'),
 );
 export const verdictOutputRendererPlugin: OutputRendererPlugin = lazyRenderer('Verdict', () =>
-  import('./PlainOutputRenderer').then((mod) => ({ default: mod.VerdictOutputRenderer })),
+  import('./VerdictOutputRenderer'),
 );
 export const defaultOutputRendererPlugin: OutputRendererPlugin = lazyRenderer('Any', () =>
   import('./PlainOutputRenderer'),

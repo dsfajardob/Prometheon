@@ -9,6 +9,10 @@ import type {
 } from '@prometheon/contracts';
 import { Badge, Button, ErrorBanner, Panel } from '@prometheon/ui';
 import type { BadgeTone } from '@prometheon/ui';
+import { UnifiedDiffViewer } from './outputs/UnifiedDiffViewer';
+
+export { summarizeUnifiedDiff } from './outputs/UnifiedDiffViewer';
+export type { DiffStatSummary } from './outputs/UnifiedDiffViewer';
 
 export interface AssetAndDiffPanelProps {
   readonly runtime: NodeRuntimeState | undefined;
@@ -25,12 +29,6 @@ export interface AssetHandleEntry {
   readonly handle: AssetHandle;
 }
 
-export interface DiffStatSummary {
-  readonly filesChanged: number;
-  readonly insertions: number;
-  readonly deletions: number;
-}
-
 type AssetFetchState =
   | { readonly kind: 'idle' }
   | { readonly kind: 'loading' }
@@ -38,7 +36,6 @@ type AssetFetchState =
   | { readonly kind: 'error'; readonly message: string };
 
 const MAX_INLINE_PREVIEW_CHARS = 65_536;
-const MAX_DIFF_PREVIEW_LINES = 400;
 
 export function extractWorkspaceSnapshots(
   runtime: NodeRuntimeState | undefined,
@@ -113,51 +110,6 @@ export function formatBytes(bytes: number): string {
   return `${formatted} ${unit}`;
 }
 
-export function summarizeUnifiedDiff(patchText: string): DiffStatSummary {
-  const lines = patchText.split(/\r?\n/);
-  let gitHeaders = 0;
-  let fileHeaders = 0;
-  let insertions = 0;
-  let deletions = 0;
-
-  for (const line of lines) {
-    if (line.startsWith('diff --git ')) {
-      gitHeaders += 1;
-    } else if (line.startsWith('+++ ')) {
-      fileHeaders += 1;
-    } else if (line.startsWith('+') && !line.startsWith('+++')) {
-      insertions += 1;
-    } else if (line.startsWith('-') && !line.startsWith('---')) {
-      deletions += 1;
-    }
-  }
-
-  const filesChanged = gitHeaders > 0 ? gitHeaders : fileHeaders;
-  if (filesChanged > 0 || insertions > 0 || deletions > 0) {
-    return { filesChanged, insertions, deletions };
-  }
-
-  // Fallback for git --stat summary lines when raw unified hunks are omitted.
-  const filesMatch = /(\d+)\s+files?\s+changed/.exec(patchText);
-  const insertionsMatch = /(\d+)\s+insertions?\(\+\)/.exec(patchText);
-  const deletionsMatch = /(\d+)\s+deletions?\(-\)/.exec(patchText);
-
-  return {
-    filesChanged:
-      filesMatch !== null && filesMatch[1] !== undefined
-        ? Number.parseInt(filesMatch[1], 10)
-        : 0,
-    insertions:
-      insertionsMatch !== null && insertionsMatch[1] !== undefined
-        ? Number.parseInt(insertionsMatch[1], 10)
-        : 0,
-    deletions:
-      deletionsMatch !== null && deletionsMatch[1] !== undefined
-        ? Number.parseInt(deletionsMatch[1], 10)
-        : 0,
-  };
-}
-
 export function buildAssetUrl(apiBaseUrl: string, hash: Blake3Hash): string {
   const trimmedBase = apiBaseUrl.replace(/\/+$/, '');
   return `${trimmedBase}/api/assets/${encodeURIComponent(hash)}`;
@@ -206,25 +158,6 @@ function isTextPreviewableAsset(kind: AssetKind, mime: string): boolean {
     default:
       return kind satisfies never;
   }
-}
-
-function getDiffLineClass(line: string): string {
-  if (line.startsWith('diff --git ') || line.startsWith('index ')) {
-    return 'font-semibold text-foreground';
-  }
-  if (line.startsWith('@@')) {
-    return 'bg-status-running/12 text-status-running';
-  }
-  if (line.startsWith('+++') || line.startsWith('---')) {
-    return 'text-muted-foreground';
-  }
-  if (line.startsWith('+')) {
-    return 'bg-status-success/12 text-status-success';
-  }
-  if (line.startsWith('-')) {
-    return 'bg-status-error/12 text-status-error';
-  }
-  return 'text-card-foreground';
 }
 
 interface WorkspaceSnapshotCardProps {
@@ -323,70 +256,14 @@ function WorkspaceSnapshotCard(
             messages={[fetchState.message]}
           />
         );
-      case 'loaded': {
-        const trimmed = fetchState.content.trim();
-        if (trimmed.length === 0) {
-          return (
-            <p className="text-xs text-muted-foreground">
-              No diff changes recorded in this snapshot.
-            </p>
-          );
-        }
-        const summary = summarizeUnifiedDiff(fetchState.content);
-        const allLines = fetchState.content.split(/\r?\n/);
-        const truncated = allLines.length > MAX_DIFF_PREVIEW_LINES;
-        const previewLines = truncated
-          ? allLines.slice(0, MAX_DIFF_PREVIEW_LINES)
-          : allLines;
-
+      case 'loaded':
         return (
-          <div className="space-y-2">
-            <div
-              data-testid={`diff-stat-${portId}`}
-              className="flex flex-wrap items-center gap-2 font-mono text-[11px] tabular-nums"
-            >
-              <Badge tone="neutral" className="tabular-nums">
-                {`${String(summary.filesChanged)} ${summary.filesChanged === 1 ? 'file' : 'files'}`}
-              </Badge>
-              <Badge tone="success" className="tabular-nums">
-                {`+${String(summary.insertions)}`}
-              </Badge>
-              <Badge tone="danger" className="tabular-nums">
-                {`-${String(summary.deletions)}`}
-              </Badge>
-              {diffUrl !== null ? (
-                <a
-                  href={diffUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="ml-auto text-primary underline decoration-primary/40 underline-offset-2 hover:opacity-85"
-                >
-                  Open patch
-                </a>
-              ) : null}
-            </div>
-            <pre
-              data-testid={`diff-preview-${portId}`}
-              className="max-h-64 overflow-auto rounded-md bg-muted p-2 font-mono text-[11px] leading-5"
-            >
-              {previewLines.map((line, index) => (
-                <div
-                  key={`${portId}-line-${String(index)}`}
-                  className={getDiffLineClass(line)}
-                >
-                  {line.length > 0 ? line : ' '}
-                </div>
-              ))}
-            </pre>
-            {truncated ? (
-              <p className="text-[11px] tabular-nums text-muted-foreground">
-                Showing first {String(MAX_DIFF_PREVIEW_LINES)} of{' '}
-                {String(allLines.length)} lines.
-              </p>
-            ) : null}
-          </div>
+          <UnifiedDiffViewer
+            patch={fetchState.content}
+            testIdSuffix={portId}
+            openUrl={diffUrl}
+          />
         );
-      }
       default:
         return fetchState satisfies never;
     }
