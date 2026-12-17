@@ -1123,3 +1123,17 @@ export function createStarterAgents(
 ): readonly AgentProfile[] {
   return loadBuiltInStarterAgents(nowUtcMs);
 }
+
+/**
+ * Whether a turn or card of the session stopped part-way and waits to resume: the session is
+ * `Paused` (for any reason, a restart included) while the turn is still `Running` or the card
+ * still `InProgress`. Derived from live state only, so it clears by itself once the session
+ * resumes or the work finishes.
+ */
+export function isWaitingToResume(
+  session: Pick<Session, 'status'>,
+  work: Pick<SessionTurn, 'status'> | Pick<SessionCard, 'column'>,
+): boolean {
+  if (session.status !== 'Paused') return false;
+  return 'column' in work ? work.column === 'InProgress' : work.status === 'Running';
+}
