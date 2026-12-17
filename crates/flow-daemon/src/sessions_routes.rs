@@ -2218,7 +2218,9 @@ async fn list_attention_items(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<AttentionItem>>, Spec002ApiError> {
     let sessions = list_sessions_across_workspaces(&state, None).await?;
-    Ok(Json(derive_attention_items(&sessions)))
+    let mut items = derive_attention_items(&sessions);
+    items.extend(crate::catalog_routes::removed_model_attention_items(&state).await?);
+    Ok(Json(items))
 }
 
 // ─── COPY SESSION DOCS TO PROJECT FOLDER ────────────────────────────────────

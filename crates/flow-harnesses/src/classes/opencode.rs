@@ -1,6 +1,7 @@
 use flow_contracts::{
     AgentInvocation, CliHarnessBackend, EnvChanges, HarnessCapabilities, HarnessCommandLine,
-    HarnessId, HarnessStreamEvent, ScratchFile, StreamSource, UsageScope,
+    HarnessCommandOutput, HarnessId, HarnessStreamEvent, LoginState, ScratchFile, StreamSource,
+    UsageScope,
 };
 use serde_json::{Map, Value, json};
 
@@ -113,6 +114,37 @@ impl_cli_harness_backend! {
 
         fn parse_stream_line(&self, line: &str, source: StreamSource) -> Vec<HarnessStreamEvent> {
             parse_structured_or_text_line(line, source, parse_opencode_json)
+        }
+
+        fn login_probe(&self) -> Option<HarnessCommandLine> {
+            let args = ["auth", "list", "--standalone", "--format", "json"];
+            Some(HarnessCommandLine {
+                program: self.binary_name().to_owned(),
+                args: args.map(str::to_owned).to_vec(),
+                ..HarnessCommandLine::default()
+            })
+        }
+
+        /// Presence only: signed in when any provider lists a connection. No id, label or
+        /// method of a connection is read.
+        fn parse_login_probe(&self, output: &HarnessCommandOutput) -> LoginState {
+            if output.exit_code != Some(0) {
+                return LoginState::Unknown;
+            }
+            let Ok(Value::Array(providers)) = serde_json::from_str::<Value>(&output.stdout) else {
+                return LoginState::Unknown;
+            };
+            let connected = providers.iter().any(|provider| {
+                provider
+                    .get("connections")
+                    .and_then(Value::as_array)
+                    .is_some_and(|connections| !connections.is_empty())
+            });
+            if connected {
+                LoginState::SignedIn
+            } else {
+                LoginState::SignedOut
+            }
         }
     }
 }

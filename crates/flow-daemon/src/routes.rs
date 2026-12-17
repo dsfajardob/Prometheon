@@ -575,6 +575,7 @@ pub fn build_router(
         .merge(fs_browse_router())
         .merge(sessions_router())
         .merge(settings_router())
+        .merge(crate::catalog_routes::catalog_router())
         .merge(avatar_router())
         .merge(trial_router())
         .merge(custom_agents_router())

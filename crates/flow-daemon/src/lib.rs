@@ -14,6 +14,7 @@ pub mod builder_db;
 pub mod builder_mcp;
 pub mod builder_routes;
 pub mod builder_runner;
+pub mod catalog_routes;
 pub mod code_executor;
 pub mod code_routes;
 pub mod custom_agents_routes;
