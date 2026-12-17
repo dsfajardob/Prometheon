@@ -705,6 +705,16 @@ async fn agent_loop_guard_is_saved_on_create_and_kept_on_update_without_it() -> 
         repeat_threshold: NonZeroU32::new(threshold).unwrap_or(NonZeroU32::MIN),
     };
     let mut req = sample_agent_req(None, "Guarded", None);
+    req.loop_guard = Some(guard(true, 2));
+    let (st, refused): (_, Value) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/agents",
+        Some(serde_json::to_value(&req)?),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+    assert_eq!(refused["fields"][0]["field"], "loop_guard.repeat_threshold");
     req.loop_guard = Some(guard(false, 3));
     let (st, created): (_, AgentProfile) = send_json(
         &daemon,

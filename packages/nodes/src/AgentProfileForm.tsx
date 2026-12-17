@@ -111,6 +111,8 @@ function initialLocalModelHint(agent: AgentProfile | null | undefined): string {
 // ── Loop guard ──────────────────────────────────────────────────────────────────────────
 /** The daemon's repeat threshold when an agent sets none (`DEFAULT_LOOP_GUARD_REPEAT_THRESHOLD`). */
 const DEFAULT_LOOP_GUARD_REPEAT_THRESHOLD = 6;
+/** The daemon's smallest accepted threshold (`MIN_LOOP_GUARD_REPEAT_THRESHOLD`). */
+const MIN_LOOP_GUARD_REPEAT_THRESHOLD = 3;
 
 interface LoopGuardDraft {
   readonly enabled: boolean;
@@ -126,7 +128,7 @@ function initialLoopGuard(agent: AgentProfile | null | undefined): LoopGuardDraf
 
 function parseRepeatThreshold(text: string): number | null {
   const value = Number(text.trim());
-  return Number.isInteger(value) && value >= 2 ? value : null;
+  return Number.isInteger(value) && value >= MIN_LOOP_GUARD_REPEAT_THRESHOLD ? value : null;
 }
 
 function LoopGuardFields(props: {
@@ -161,7 +163,7 @@ function LoopGuardFields(props: {
             id="agent-loop-guard-threshold"
             data-testid="agent-loop-guard-threshold"
             type="number"
-            min={2}
+            min={MIN_LOOP_GUARD_REPEAT_THRESHOLD}
             step={1}
             inputMode="numeric"
             disabled={submitting}
@@ -474,7 +476,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
 
     const repeatThreshold = parseRepeatThreshold(loopGuard.threshold);
     if (loopGuard.enabled && repeatThreshold === null) {
-      validationErrors['loop_guard.repeat_threshold'] = 'Enter a whole number of 2 or more.';
+      validationErrors['loop_guard.repeat_threshold'] = `Enter a whole number of ${String(MIN_LOOP_GUARD_REPEAT_THRESHOLD)} or more.`;
     }
     if (Object.keys(validationErrors).length > 0) {
       setLocalErrors(validationErrors);

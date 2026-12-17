@@ -23,7 +23,7 @@ use flow_contracts::{
     HarnessDetection, HarnessId, HarnessOverview, HarnessRegistry, InvocationPreview,
     InvocationPreviewRequest, LoginState, RunHarnessCommandRequest, ToolPermissions, now_utc_ms,
 };
-use flow_engine::TurnRoundFlowEngine;
+use flow_engine::{TurnRoundFlowEngine, agent_profile_rules::loop_guard_errors};
 use flow_harnesses::{
     DEFAULT_COMMAND_TIMEOUT, RunHarnessCommandError, known_harness_ids, preview_invocation,
     provider_detect::with_checked_version_notice, run_harness_command,
@@ -342,6 +342,7 @@ pub fn agent_profile_from_config_file(
     )
     .into_iter()
     .chain(typed_fallback_id_errors("", typed))
+    .chain(loop_guard_errors(cfg.loop_guard.as_ref()))
     .chain(typed_fallback_harness_errors(
         "",
         typed,
@@ -446,6 +447,7 @@ fn render_agent_config_json(config: &AgentConfigFile) -> std::io::Result<String>
     )
     .into_iter()
     .chain(typed_fallback_id_errors("", typed))
+    .chain(loop_guard_errors(config.loop_guard.as_ref()))
     .next()
     {
         return Err(invalid(err.message));

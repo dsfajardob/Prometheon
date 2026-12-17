@@ -1955,6 +1955,9 @@ pub(crate) async fn save_agent(
         profile.ui_meta.as_ref(),
         state.harness_registry.as_ref(),
     ));
+    errors.extend(flow_engine::agent_profile_rules::loop_guard_errors(
+        profile.loop_guard.as_ref(),
+    ));
     if !errors.is_empty() {
         return Err(agent_validation_error(errors));
     }
