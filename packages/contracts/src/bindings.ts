@@ -313,6 +313,38 @@ export type AppSettings = {
 	legacy_code_check_command?: string | null,
 };
 
+/**  Query for listing artifacts; at least one field must be set. */
+export type ArtifactFilter = {
+	session_id?: SessionId | null,
+	turn_id?: TurnId | null,
+	card_id?: CardId | null,
+	chat_id?: string | null,
+	invocation_id?: string | null,
+	type?: ArtifactType | null,
+};
+
+/**  Provenance of one artifact file kept under `<workspace>/.prometheon/`. */
+export type ArtifactRecord = {
+	id: string,
+	session_id: SessionId,
+	turn_id: TurnId,
+	card_id?: CardId | null,
+	chat_id?: string | null,
+	invocation_id?: string | null,
+	producer: string,
+	iteration: number,
+	name: string,
+	relative_path: string,
+	type: ArtifactType,
+	mime: string,
+	blake3_hash: Blake3Hash,
+	size_bytes: number,
+	created_at_utc_ms: number,
+};
+
+/**  The ten kinds of artifact an agent can leave in a session. */
+export type ArtifactType = "document" | "plan" | "brief" | "code_diff" | "test_report" | "review" | "log_bundle" | "image" | "structured_output" | "attachment";
+
 export type AssetHandle = {
 	hash: Blake3Hash,
 	kind: AssetKind,
