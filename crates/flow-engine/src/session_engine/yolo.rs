@@ -45,6 +45,8 @@ pub struct YoloContext {
     pub waiting_delivery: bool,
     /// A plan limit holds: no new round and no model work starts.
     pub plan_limit_hold: bool,
+    /// Gates the store closed with no decision (their turn or session went away): left alone.
+    pub gone: BTreeSet<GateId>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -69,7 +71,7 @@ pub fn auto_decide(mut state: SessionState, ctx: &YoloContext) -> Result<AutoOut
     let open: Vec<OpenGate> = state
         .gates
         .iter()
-        .filter(|g| g.decision.is_none())
+        .filter(|g| g.decision.is_none() && !ctx.gone.contains(&g.gate.gate_id))
         .map(|g| g.gate.clone())
         .collect();
     for gate in open {

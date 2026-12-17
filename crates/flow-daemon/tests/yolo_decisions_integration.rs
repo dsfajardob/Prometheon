@@ -9,8 +9,9 @@
 //! YOLO over a fake CLI: the preflight offers the flow's switches, switching YOLO on at an
 //! open card review decides it as the system when QA passed, a card that failed QA holds the
 //! session `BlockedNeedsYou` (its sibling unflagged and Done) until the user decides or YOLO
-//! is turned off, a decision YOLO loses to the user's is taken over, and an active plan limit
-//! hold keeps YOLO from starting model work until it clears.
+//! is turned off, a decision YOLO loses to the user's is taken over, a gate whose turn was
+//! deleted is left while the other runs go on, and an active plan limit hold keeps YOLO from
+//! starting model work until it clears.
 
 use std::{os::unix::fs::PermissionsExt, sync::Arc, time::Duration};
 
@@ -27,7 +28,7 @@ use flow_contracts::{
 use flow_daemon::{
     DaemonConfig, RunningDaemon, WorkspaceLookup,
     agent_configs::persist_global_agent_profile_file_first,
-    gates_routes::{decide_in_store, decide_or_take_winner},
+    gates_routes::{Taken, decide_in_store, decide_or_take_winner},
     start_daemon_with_detector,
 };
 use flow_engine::TurnRoundFlowEngine;
@@ -96,10 +97,28 @@ async fn wait_for(
 /// A daemon whose fake Hermes plans two cards and builds each, with a flow (YOLO switch
 /// `approve_card` by default) of a plan step and a per-card build whose cards are reviewed.
 async fn boot(dirs: &(TempDir, TempDir, TempDir)) -> TestResult<(RunningDaemon, Value)> {
+    boot_with(dirs, false).await
+}
+
+/// [`boot`]; with `waiting_check`, the first build takes 3 s and the second 8 s, the build is
+/// not reviewed and a per-card "check" step after it waits for the user before it starts.
+async fn boot_with(
+    dirs: &(TempDir, TempDir, TempDir),
+    waiting_check: bool,
+) -> TestResult<(RunningDaemon, Value)> {
     let cli = dirs.2.path().join("hermes");
     let cards = r#"[{"code":"K-1","title":"One","brief":"First"},{"code":"K-2","title":"Two","brief":"Second"}]"#;
+    let first = dirs.2.path().join("first");
+    let work = if waiting_check {
+        format!(
+            "mkdir '{}' 2>/dev/null && sleep 3 || sleep 8; ",
+            first.display()
+        )
+    } else {
+        String::new()
+    };
     let script = format!(
-        "#!/bin/sh\ncase \"$*\" in *MAKE_CARDS*) printf '%s\\n' '{cards}' ;; *) echo done ;; esac\n"
+        "#!/bin/sh\ncase \"$*\" in *MAKE_CARDS*) printf '%s\\n' '{cards}' ;; *) {work}echo done ;; esac\n"
     );
     std::fs::write(&cli, script)?;
     std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
@@ -130,7 +149,7 @@ async fn boot(dirs: &(TempDir, TempDir, TempDir)) -> TestResult<(RunningDaemon, 
         .map_err(|e| format!("{e:?}"))?;
     }
     let link = |id: &str, from: &str, port: &str, to: &str| json!({"id": id, "from_node": from, "from_port": port, "to_node": to, "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"});
-    let flow: FlowConfigFile = serde_json::from_value(json!({
+    let mut flow = json!({
         "schema_version": 1, "flow_id": "flw_yolo", "name": "yolo", "description": "", "is_template": false,
         "engine_class": "TurnRoundFlowEngine",
         "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
@@ -144,7 +163,18 @@ async fn boot(dirs: &(TempDir, TempDir, TempDir)) -> TestResult<(RunningDaemon, 
             {"node_id": "n_build", "label": "n_build", "agent_id": "agt_ok", "turn_id": "build", "position": {"x": 2, "y": 0}}],
         "connections": [link("e1", "start", "out", "n_plan"), link("e2", "n_plan", "text", "n_build")],
         "inputs": [], "loops": [],
-    }))?;
+    });
+    if waiting_check {
+        flow["turns"][1]["gate"] = Value::Null;
+        let check = json!({"id": "check", "order_index": 3, "title": "check", "description": "",
+            "output_kind": "Any", "step_mode": "per_card_loop", "gate": {"kind": "pre_turn_wait_for_me"}});
+        let node = json!({"node_id": "n_check", "label": "n_check", "agent_id": "agt_ok", "turn_id": "check", "position": {"x": 3, "y": 0}});
+        (flow["turns"].as_array_mut().ok_or("turns")?).push(check);
+        (flow["agents"].as_array_mut().ok_or("agents")?).push(node);
+        let edge = link("e3", "n_build", "text", "n_check");
+        (flow["connections"].as_array_mut().ok_or("connections")?).push(edge);
+    }
+    let flow: FlowConfigFile = serde_json::from_value(flow)?;
     let mut graph = serde_json::to_value(TurnRoundFlowEngine.compile_config_to_graph(&flow)?)?;
     graph["ui_meta"]["default_yolo"] = json!({"auto_resolve_gates": ["approve_card"]});
     send(&d, Method::POST, "/api/flows", graph).await?;
@@ -259,9 +289,11 @@ async fn live_yolo_approves_passed_cards_and_blocks_on_failed_qa_until_the_user_
             decide_in_store(db, &free, id.clone(), one, approve.clone())
                 .await
                 .map_err(|_| "the user's decision was refused")?;
-            let (won, ours) =
-                decide_or_take_winner(db, &free, id, one, approve, Actor::System).await?;
-            assert_eq!((won.by, ours), (Actor::User, false));
+            let taken = decide_or_take_winner(db, &free, id, one, approve, Actor::System).await?;
+            let Taken::TookWinner(won) = taken else {
+                return Err(format!("YOLO did not take the user's decision: {taken:?}").into());
+            };
+            assert_eq!(won.by, Actor::User);
             // The old PATCH that turns YOLO on wakes the driver, which goes on to the end.
             let uri = format!("/api/sessions/{}", s.id);
             send(&d, Method::PATCH, &uri, json!({"yolo_enabled": true})).await?;
@@ -324,6 +356,54 @@ async fn an_active_plan_limit_keeps_yolo_from_starting_model_work_until_it_clear
     let plan_done =
         |s: &Session| (s.turns.iter()).any(|t| t.title == "plan" && t.status == TurnStatus::Done);
     wait_for(&d, &s, plan_done).await?;
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn yolo_leaves_a_gate_whose_turn_was_deleted_and_the_other_runs_go_on() -> TestResult {
+    let dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let (d, project) = boot_with(&dirs, true).await?;
+    let req = json!({"project_id": project, "flow_id": "flw_yolo", "title": "y", "brief": "Goal",
+        "yolo_enabled": false, "turns": [], "max_rounds": 1});
+    let s: Session = serde_json::from_value(send(&d, Method::POST, "/api/sessions", req).await?)?;
+    // "check" waits for the user while both builds run.
+    let check_waits = |s: &Session| {
+        (s.turns.iter()).any(|t| t.title == "check" && t.status == TurnStatus::WaitingForYou)
+    };
+    let s = wait_for(&d, &s, check_waits).await?;
+    let check = (s.turns.iter()).find(|t| t.title == "check");
+    let uri = format!(
+        "/api/sessions/{}/turns/{}",
+        s.id,
+        check.ok_or("no check")?.id
+    );
+    // The driver may write the session meanwhile (a 409): try again.
+    let mut deleted = Err("the turn was never deleted".into());
+    for _ in 0..10 {
+        deleted = send(&d, Method::DELETE, &uri, Value::Null).await;
+        if deleted.is_ok() {
+            break;
+        }
+    }
+    deleted?;
+    // YOLO on with the switch of that gate while the builds still run: the first build ends,
+    // YOLO finds the gate gone and leaves it; the second build goes on to the end.
+    let on = json!({"yolo": {"auto_resolve_gates": ["pre_turn_wait_for_me"]}});
+    send(
+        &d,
+        Method::PATCH,
+        &format!("/api/sessions/{}/yolo", s.id),
+        on,
+    )
+    .await?;
+    let done = wait_for(&d, &s, |s| s.status == SessionStatus::Completed).await?;
+    assert!((done.turns.iter()).all(|t| t.status == TurnStatus::Done));
+    assert!((done.cards.iter()).all(|c| c.column == BoardColumn::Done));
+    let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(dirs.1.path()).await? else {
+        return Err("workspace not open".into());
+    };
+    assert!(store.db().list_gate_decisions(&s.id).await?.is_empty());
     d.shutdown().await;
     Ok(())
 }

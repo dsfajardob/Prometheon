@@ -37,7 +37,7 @@ use tokio::{sync::oneshot, task::JoinSet};
 use crate::{
     agent_executor::SessionRunContext,
     error::DaemonError,
-    gates_routes::decide_or_take_winner,
+    gates_routes::{Taken, decide_or_take_winner},
     limit_holds::active_holds,
     run_manager::{RunLaunch, RunManager},
     sessions_db::{apply_turn_status_transition, compute_session_status, make_turn_activity_item},
@@ -186,6 +186,9 @@ struct Driver {
     harness_of: Option<BTreeMap<AgentId, HarnessId>>,
     /// YOLO held model work on a plan limit in this pass.
     limit_held: bool,
+    /// Gates the store closed with no decision while this pass saw them open: YOLO leaves
+    /// them; the next rebuild drops them.
+    gone: BTreeSet<GateId>,
 }
 
 /// One pass over a session: runs until nothing can start and no run is left to wait for;
@@ -257,7 +260,11 @@ impl Driver {
             }
         }
         let commands = match self.settings.clone().filter(|_| session.yolo_enabled) {
-            None => decide(&self.state),
+            None => {
+                // YOLO off: a plan limit it saw earlier parks nothing.
+                self.limit_held = false;
+                decide(&self.state)
+            }
             Some(settings) => self.yolo(&session, &settings).await?,
         };
         // Unblocked (decided by the user, or YOLO turned off): the session shows it again.
@@ -290,6 +297,7 @@ impl Driver {
                 .collect(),
             plan_limit_hold: self.plan_limit_held().await?,
             waiting_delivery: false,
+            gone: self.gone.clone(),
         };
         self.limit_held = ctx.plan_limit_hold;
         'again: loop {
@@ -310,14 +318,21 @@ impl Driver {
                 let (id, decision) = (gate_id.clone(), decision.clone());
                 let by = Actor::System;
                 let recorded = decide_or_take_winner(db, session, id, *version, decision, by);
-                let (record, ours) = recorded.await?;
-                if !ours {
-                    self.apply(EngineEvent::GateDecided {
-                        gate_id: record.gate_id,
-                        version: record.version,
-                        decision: record.decision,
-                    })?;
-                    continue 'again;
+                match recorded.await? {
+                    Taken::Decided(_) => {}
+                    Taken::TookWinner(record) => {
+                        self.apply(EngineEvent::GateDecided {
+                            gate_id: record.gate_id,
+                            version: record.version,
+                            decision: record.decision,
+                        })?;
+                        continue 'again;
+                    }
+                    Taken::GateGone => {
+                        self.gone.insert(gate_id.clone());
+                        ctx.gone.insert(gate_id.clone());
+                        continue 'again;
+                    }
                 }
                 self.apply(event)?;
                 let approved: Vec<CardId> = (reviewed.unwrap_or_default().into_iter())
@@ -621,6 +636,7 @@ impl Driver {
             blocked: None,
             harness_of: None,
             limit_held: false,
+            gone: BTreeSet::new(),
         };
         for (key, run_id, records) in reawait {
             driver.records.insert(key.clone(), records);

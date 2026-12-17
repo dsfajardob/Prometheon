@@ -1573,7 +1573,11 @@ async fn update_session_yolo(
         .await
         .map_err(DaemonError::from)?;
     // Then the flag, read again when a driver wrote the session meanwhile.
-    let mut saved = None;
+    let mut saved = Err(Spec002ApiError::conflict(
+        "The session kept changing while YOLO was switched; the new switches apply from its \
+         next pass, try again to update the YOLO flag",
+        Vec::new(),
+    ));
     for _ in 0..3 {
         let read = session.updated_at_utc_ms;
         session.yolo_enabled = enabled;
@@ -1581,20 +1585,18 @@ async fn update_session_yolo(
         match store.db().update_session(&session, read).await {
             Err(DaemonError::Conflict { .. }) => {}
             written => {
-                saved = written?;
+                let missing = || Spec002ApiError::not_found(format!("Session '{session_id}'"));
+                saved = written?.ok_or_else(missing);
                 break;
             }
         }
         let again = store.db().get_session(&session_id, None).await?;
         session = again.ok_or_else(|| DaemonError::NotFound(session_id.to_string()))?;
     }
-    let Some(saved) = saved else {
-        return Err(Spec002ApiError::not_found(format!(
-            "Session '{session_id}' not found or kept changing"
-        )));
-    };
+    // The log already holds the new switches: the driver follows them even when the flag
+    // could not be written.
     wake_driver(&state, &store, &session_id).await;
-    Ok(Json(saved))
+    saved.map(Json)
 }
 
 async fn delete_session(
