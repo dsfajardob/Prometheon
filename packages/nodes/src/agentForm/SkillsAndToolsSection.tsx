@@ -1,5 +1,4 @@
 import type { Dispatch, ReactElement, SetStateAction } from 'react';
-import type { AgentToolName } from '@prometheon/contracts';
 import { Badge } from '@prometheon/ui';
 import { TriangleAlert } from 'lucide-react';
 import { joinClassNames } from '../classNames';
@@ -12,15 +11,13 @@ export interface SkillsAndToolsSectionProps {
   readonly mcpServers: readonly AgentNamedItem[];
   /** False when the selected CLI does not take MCP servers. */
   readonly mcpSupported?: boolean | undefined;
-  /** Run tools the tool service granted the latest run; undefined when no run is known. */
-  readonly runtimeGrants?: readonly AgentToolName[] | undefined;
   readonly setValues: Dispatch<SetStateAction<AgentFormValues>>;
 }
 
 export function SkillsAndToolsSection(
   props: SkillsAndToolsSectionProps,
 ): ReactElement {
-  const { values, submitting, librarySkills, mcpServers, mcpSupported = true, runtimeGrants, setValues } = props;
+  const { values, submitting, librarySkills, mcpServers, mcpSupported = true, setValues } = props;
 
   function handleToolToggle(
     toolKey: 'read' | 'edit' | 'shell' | 'web',
@@ -164,18 +161,6 @@ export function SkillsAndToolsSection(
           </div>
         ) : null}
 
-        {runtimeGrants !== undefined ? (
-          <div data-testid="agent-runtime-grants" className="flex flex-wrap items-center gap-1.5 pt-1 text-xs">
-            <span className="text-muted-foreground">Granted on its last run</span>
-            {runtimeGrants.length > 0 ? (
-              runtimeGrants.map((tool) => (
-                <Badge key={tool} tone="neutral" className="font-mono">{tool}</Badge>
-              ))
-            ) : (
-              <span className="text-muted-foreground">no run tools</span>
-            )}
-          </div>
-        ) : null}
       </fieldset>
 
       {/* MCP servers */}

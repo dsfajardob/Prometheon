@@ -2,7 +2,6 @@ import { createContext, useContext, useEffect, useState } from 'react';
 import type { FormEvent, ReactElement, ReactNode } from 'react';
 import type {
   AgentConfigFileDocument,
-  AgentToolName,
   AgentId,
   AgentProfile,
   CreateAgentProfileRequest,
@@ -113,8 +112,6 @@ export interface AgentProfileFormProps extends CustomAgentActionsContextValue {
   readonly availableFallbackModels?: readonly string[] | undefined;
   readonly librarySkills?: readonly AgentNamedItem[] | undefined;
   readonly mcpServers?: readonly AgentNamedItem[] | undefined;
-  /** Run tools the tool service granted this agent's latest run; shown under Permissions. */
-  readonly runtimeGrants?: readonly AgentToolName[] | undefined;
   readonly className?: string | undefined;
 }
 
@@ -143,7 +140,6 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     availableFallbackModels,
     librarySkills = [],
     mcpServers = [],
-    runtimeGrants,
     onLoadCustomCode,
     onEnableCustomAgent,
     onPrepareCustomAgent,
@@ -703,7 +699,6 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
           submitting={submitting || isEditingCustomProgram}
           librarySkills={librarySkills}
           mcpServers={mcpServers}
-          runtimeGrants={runtimeGrants}
           mcpSupported={values.agentKind !== 'cli_harness' || controls.mcp}
           setValues={setValues}
         />
