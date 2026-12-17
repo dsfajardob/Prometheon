@@ -85,9 +85,10 @@ pub use custom_program::{
 };
 pub use disabled_effects::predict_disabled_node_effects;
 pub use executors::{
-    AgentExecutor, DefaultNodeExecutorRegistry, InputExecutor, LeaseTrackingWorktreeDriver,
-    LoopControllerExecutor, NodeKindKey, RouterExecutor, StartExecutor, UnregisteredNodeKindError,
-    format_unregistered_executor_errors, validate_registered_executors,
+    AgentExecutor, DefaultNodeExecutorRegistry, FlowGateRequest, GateExecutor, GateHook,
+    InputExecutor, LeaseTrackingWorktreeDriver, LoopControllerExecutor, NodeKindKey,
+    RouterExecutor, RunGates, StartExecutor, UnregisteredNodeKindError,
+    format_unregistered_executor_errors, validate_registered_executors, wait_for_me_steps,
 };
 pub use expr::{Expr, eval_expr, eval_when, parse_expr};
 pub use fallback::{
@@ -137,6 +138,7 @@ pub use project_rules::{
 pub use prompt_composer::{
     CardHolder, InvocationPromptInput, compose_invocation_prompt, extract_edge_handoff,
 };
+pub use session_engine::gates::{GateConflictError, evaluate_gate_decision};
 pub use session_engine::launch::{
     PreflightFacts, build_turns_from_flow, compute_launch_defaults, derive_session_title,
     evaluate_session_preflight, skipped_step_ids,
