@@ -34,6 +34,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     AgentToolService, ToolContext, WorkspaceStore,
+    limit_holds::{LimitHoldScheduler, Resume},
     output_probe::{OutputProbeAdapter, OutputProbeRequest},
     trial_runs::classify_file,
 };
@@ -66,6 +67,8 @@ pub struct InvocationRunner {
     pub tools: AgentToolService,
     pub endpoint: ToolEndpoint,
     pub helper: PathBuf,
+    /// Records limit hits and lets held work wait for its CLI; `None`: held work fails at once.
+    pub holds: Option<LimitHoldScheduler>,
 }
 
 type Failure = (Class, String);
@@ -223,7 +226,8 @@ impl InvocationRunner {
     pub async fn run(&self, store: &WorkspaceStore, req: InvocationRequest) -> InvocationResult {
         let mut req = req;
         let events: &dyn EventStore = store.db().event_store().as_ref();
-        let (started_at, clock) = (now_utc_ms(), Instant::now());
+        let (started_at, mut clock) = (now_utc_ms(), Instant::now());
+        let mut tried_at = started_at;
         let started = node_state(events, &req, NodeRunStatus::Running, None).await;
         let contract = output_contract(&req.plan);
         let (mut trace, mut output) = (Trace::default(), None);
@@ -238,13 +242,37 @@ impl InvocationRunner {
         loop {
             if execution.is_ok() {
                 let (c, out) = (contract.as_ref(), &mut output);
+                tried_at = now_utc_ms();
                 execution = self.attempts(store, &req, c, &mut trace, out, clock).await;
             }
             let Err((class, _)) = &execution else { break };
             let class = *class;
+            let (cut_on, agent) = (req.plan.agent_snapshot.provider.clone(), &req.plan.agent_id);
+            let why = limit_why_for(class).filter(|_| req.publish_node_events);
+            if let (Some(holds), Some(why), false) = (&self.holds, why, moves.starting) {
+                holds.record_hit(store, agent, &cut_on, why, tried_at).await;
+            }
             let Some((to, entry)) = self.next_target(&req, &mut moves, class) else {
-                break;
+                let work = why.is_some() && req.plan.kind == InvocationKind::Work;
+                let Some(holds) = self.holds.as_ref().filter(|_| work) else {
+                    break;
+                };
+                let (id, waited) = (&req.plan.invocation_id, Instant::now());
+                let resume = holds.wait(store, id, agent, &cut_on, &req.cancel).await;
+                match resume {
+                    None => break,
+                    Some(Resume::Primary) => {}
+                    Some(Resume::Switch(entry)) => self.switch_to(&mut req.plan, entry),
+                }
+                clock += waited.elapsed();
+                moves.patch = cut_back(store, &req.plan).await.or(moves.patch.take());
+                (execution, output) = (Ok(()), None);
+                trace.records.clear();
+                continue;
             };
+            if let Some(holds) = &self.holds {
+                holds.note_moved(&cut_on, &req.plan.agent_id);
+            }
             moves.patch = cut_back(store, &req.plan).await.or(moves.patch.take());
             (moves.reason, moves.current) = (Some(class), to);
             moves.count = moves.count.saturating_add(1);

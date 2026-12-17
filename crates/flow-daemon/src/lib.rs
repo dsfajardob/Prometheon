@@ -39,6 +39,8 @@ pub mod invocations_routes;
 pub mod library_db;
 pub mod library_fetch;
 pub mod library_routes;
+pub mod limit_holds;
+pub mod limits_routes;
 pub mod lock;
 pub mod mcp_routes;
 pub mod output_probe;
@@ -153,6 +155,7 @@ impl RunningDaemon {
     /// closes the SQLite connection pool, and releases the data-directory lock.
     pub async fn shutdown(self) {
         self.state.run_manager.cancel_all_active().await;
+        self.state.limit_holds.shutdown();
         self.shutdown_token.cancel();
 
         match self.server_handle.await {
@@ -241,7 +244,15 @@ async fn start_daemon_inner(
     let helper_dir = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(PathBuf::from));
+    let probe = limit_holds::AdapterProbe {
+        harnesses: Arc::clone(&harness_registry),
+        adapter: Arc::clone(&harness_adapter),
+    };
+    let limit_holds =
+        limit_holds::LimitHoldScheduler::new(db.clone(), Arc::clone(&workspaces), Arc::new(probe));
+    limit_holds.reload().await;
     let invocation_runner = InvocationRunner {
+        holds: Some(limit_holds.clone()),
         harnesses: Arc::clone(&harness_registry),
         adapter: Arc::clone(&harness_adapter),
         tools: tool_service.clone(),
@@ -275,6 +286,7 @@ async fn start_daemon_inner(
         builder_tokens: BuilderTokenStore::new(),
         builder_streams: builder_runner::BuilderStreamHub::default(),
         tool_service,
+        limit_holds,
     };
 
     let origin_policy = OriginPolicy::new(addr, &config.allowed_origins);

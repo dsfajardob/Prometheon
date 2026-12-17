@@ -2101,9 +2101,32 @@ export type LibraryUpdateDiff = {
 
 export type LibraryWarningKind = "RunsLocalProcess" | "ContainsScripts" | "UnsupportedHooks" | "UnsupportedForeignAdapter";
 
+/**  Why a CLI is held and takes no work for now. */
+export type LimitHoldReason = "quota" | "outage" | "login_gone";
+
+/**  A held CLI in one workspace (`GET /api/limits`): its next try and the agents it stopped. */
+export type LimitHoldSummary = {
+	harness_id: HarnessId,
+	workspace_root: string,
+	why: LimitHoldReason,
+	reset_at_utc_ms?: number | null,
+	next_try_at_utc_ms: number,
+	/**  Milliseconds until the next try when the list was read; 0 when it is due. */
+	retry_in_ms: number,
+	tries: number,
+	affected_agents: AgentId[],
+	moved_agents: AgentId[],
+	waiting: LimitWaitingInvocation[],
+};
+
 export type LimitKind = "rounds" | "wall_clock" | "token_budget" | "quota" | 
 /**  A talk line's conversation has no messages left. */
 "conversation";
+
+export type LimitWaitingInvocation = {
+	invocation_id: string,
+	agent_id: AgentId,
+};
 
 export type LinkedFolder = {
 	id: string,
