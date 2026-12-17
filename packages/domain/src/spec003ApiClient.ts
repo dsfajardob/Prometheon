@@ -117,6 +117,7 @@ function parseSessionStatus(value: unknown, field: string): SessionStatus {
   switch (value) {
     case 'Running':
     case 'NeedsYou':
+    case 'BlockedNeedsYou':
     case 'Paused':
     case 'Completed':
     case 'Failed':

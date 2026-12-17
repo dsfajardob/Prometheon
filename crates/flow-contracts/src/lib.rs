@@ -101,7 +101,7 @@ pub use sessions_turns::{
     SyncTurnCardsRequest, TimelineSpanKind, TurnActivityItem, TurnAgentExecution,
     TurnConversationItem, TurnId, TurnOutputRecord, TurnOutputRequirement, TurnOutputSpec,
     TurnStatus, UpdateSessionCardRequest, UpdateSessionRequest, UpdateSessionTurnRequest,
-    YoloConfig,
+    UpdateSessionYoloRequest, YoloConfig,
 };
 pub use settings::AppSettings;
 pub use tools::{
@@ -736,6 +736,9 @@ pub struct FlowGraphUiMeta {
     pub prerequisites: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sort_index: Option<u32>,
+    /// What YOLO does by default for sessions of this flow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_yolo: Option<YoloConfig>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]

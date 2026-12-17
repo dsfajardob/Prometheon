@@ -1345,6 +1345,8 @@ export type FlowGraphUiMeta = {
 	talk_lines?: FlowTalkLineDef[] | null,
 	prerequisites?: string[] | null,
 	sort_index?: number | null,
+	/**  What YOLO does by default for sessions of this flow. */
+	default_yolo?: YoloConfig | null,
 };
 
 export type FlowId = string;
@@ -3067,6 +3069,8 @@ export type Session = {
 	finishing_runs_count?: number | null,
 	/**  Limits that pause the session; missing means the defaults of the flow and the app. */
 	guard_limits?: SessionGuardLimits | null,
+	/**  The cards that keep the session `BlockedNeedsYou`. */
+	blocked_by?: CardId[] | null,
 	turns: SessionTurn[],
 	cards: SessionCard[],
 	timeline: SessionTimelineSpan[],
@@ -3128,6 +3132,12 @@ export type SessionCard = {
 	commits_count: number,
 	passed_qa_first_try: boolean,
 	sent_back_count: number,
+	/**  The card's gate was approved by YOLO, not by the user. */
+	auto_approved?: boolean | null,
+	/**  The latest QA verdict on the card passed. */
+	qa_passed?: boolean | null,
+	/**  The card failed QA and is held for the user instead of being approved by YOLO. */
+	qa_not_passed_flag?: boolean | null,
 	total_tokens: number,
 	updated_at_utc_ms: number,
 };
@@ -3324,7 +3334,12 @@ export type SessionStatus = "Running" | "NeedsYou" |
 /**  The session ended because a step reached its round limit. */
 "StoppedAtLimit" | 
 /**  The user cancelled the session; it does not go on. */
-"Cancelled";
+"Cancelled" | 
+/**
+ *  YOLO could not go on by itself (for example cards held after failing QA); the user
+ *  must decide. `Session::blocked_by` names the cards.
+ */
+"BlockedNeedsYou";
 
 export type SessionTemplateConfigFile = {
 	schema_version: number,
@@ -3854,6 +3869,11 @@ export type UpdateSessionTurnRequest = {
 	add_output?: TurnOutputRecord | null,
 	add_conversation?: TurnConversationItem | null,
 	add_activity?: string | null,
+};
+
+/**  Changes what YOLO does for a running session; `yolo` replaces the earlier switches in full. */
+export type UpdateSessionYoloRequest = {
+	yolo: YoloConfig,
 };
 
 /**  Request payload for `PUT /api/projects/{id}/agent-overrides`. */
