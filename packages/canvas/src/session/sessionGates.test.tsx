@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { OpenGate, Session, SessionCard, SessionTurn } from '@prometheon/contracts';
 import { computeAttentionItems, createSpec003ApiClient, useSessionStore } from '@prometheon/domain';
+import { HomeOverviewPage } from '../home/HomeOverviewPage';
 import { BoardView } from './BoardView';
 import { PersonalizedTurnDialog } from './PersonalizedTurnDialog';
 import { buildSessionGraphTopology } from './SessionGraphView';
@@ -34,6 +35,7 @@ function gate(kind: OpenGate['kind'], version: number): OpenGate {
 }
 
 let openGates: OpenGate[] = [];
+let attentionFails = false;
 let decideReply: { status: number; body: unknown } = { status: 202, body: {} };
 const posts: { url: string; body: unknown }[] = [];
 const patches: string[] = [];
@@ -44,11 +46,13 @@ function json(body: unknown, status = 200): Response {
 
 beforeEach(() => {
   openGates = [];
+  attentionFails = false;
   decideReply = { status: 202, body: {} };
   posts.length = 0;
   patches.length = 0;
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit): Promise<Response> => {
     if (url.endsWith('/api/attention')) {
+      if (attentionFails) return json({ error: 'A workspace store is locked' }, 500);
       return json(openGates.map((g) => ({
         id: `attn-${g.gate_id}`, kind: 'HumanReviewGate', session_id: g.session_id, session_title: 'Gates', project_name: 'demo',
         turn_id: g.turn_id, card_code: null, sentence: g.prompt, action_label: 'Approve', waiting_since_utc_ms: 1, gate: g,
@@ -97,6 +101,7 @@ describe('human gates in the session views', () => {
     expect(screen.queryByTestId('turn-gate-send-back')).toBeNull();
     fireEvent.click(screen.getByTestId('turn-gate-stop'));
     expect(posts).toHaveLength(0);
+    expect(document.activeElement).toBe(await screen.findByTestId('turn-gate-stop-cancel'));
     fireEvent.click(await screen.findByTestId('turn-gate-stop-accept'));
     await waitFor(() => { expect(posts).toHaveLength(1); });
     expect(posts[0]).toEqual({
@@ -148,6 +153,48 @@ describe('human gates in the session views', () => {
       url: 'http://daemon/api/sessions/ses_g/gates/gate_1/decide',
       body: { expected_version: 1, decision: { decision: 'approve' } },
     }]);
+  });
+
+  it('Home never decides a select-cards gate it finds on the re-read: it opens the Board', async () => {
+    const onOpenSession = vi.fn();
+    render(
+      <HomeOverviewPage
+        sessions={[SESSION]} agents={[]} projects={[]} onOpenSession={onOpenSession}
+        onResolveAttention={(id, decision) => useSessionStore.getState().resolveAttentionItem(id, decision)}
+        onOpenProject={vi.fn()} onCreateProject={vi.fn().mockResolvedValue(null)} onDeleteProject={vi.fn().mockResolvedValue(true)}
+      />,
+    );
+    await waitFor(() => { expect(useSessionStore.getState().gates).toEqual([]); });
+    openGates = [gate('select_items', 1)];
+    const [item] = computeAttentionItems([SESSION]);
+    fireEvent.click(screen.getByTestId(`attention-resolve-${item?.id ?? ''}`));
+    await waitFor(() => { expect(onOpenSession).toHaveBeenCalledWith('ses_g', 'board'); });
+    expect(posts).toEqual([]);
+    expect(patches).toEqual([]);
+    expect(screen.queryByTestId(`attention-resolve-${item?.id ?? ''}`)).toBeNull();
+  });
+
+  it('a failed gate read says so with Try again, and the last good list keeps the turn usable', async () => {
+    attentionFails = true;
+    render(<TurnView {...VIEW_PROPS} />);
+    expect((await screen.findByTestId('turn-gates-read-failed')).textContent).toContain('Could not read decisions');
+    expect(screen.queryByText('Approve & Continue')).toBeNull();
+    attentionFails = false;
+    fireEvent.click(screen.getByTestId('turn-gates-retry'));
+    await waitFor(() => { expect(screen.queryByTestId('turn-gates-read-failed')).toBeNull(); });
+    expect(screen.getByText('Approve & Continue')).toBeDefined();
+    attentionFails = true;
+    expect(await useSessionStore.getState().loadGates()).toBe(false);
+    expect(await screen.findByTestId('turn-gates-read-failed')).toBeDefined();
+    expect(screen.getByText('Approve & Continue')).toBeDefined();
+  });
+
+  it('unticking Wait for me while it is open says the open wait stays until decided', () => {
+    useSessionStore.setState({ gates: [gate('pre_turn_wait_for_me', 1)] });
+    render(<PersonalizedTurnDialog isOpen mode="edit" initialTurn={TURN} defaultRound={1} agents={[]} onClose={() => {}} onCreateTurn={() => {}} />);
+    expect(screen.queryByTestId('turn-dialog-open-wait')).toBeNull();
+    fireEvent.click(screen.getByTestId('turn-dialog-wait-for-me'));
+    expect(screen.getByTestId('turn-dialog-open-wait').textContent).toContain('until you decide it');
   });
 
   it('a refused decision shows on the banner, and a select-cards gate leads to the Board', async () => {

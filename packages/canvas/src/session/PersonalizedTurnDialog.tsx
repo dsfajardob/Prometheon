@@ -14,6 +14,7 @@ import type {
 } from '@prometheon/contracts';
 import { X } from 'lucide-react';
 import { Button, FIELD_CLASS } from '@prometheon/ui';
+import { useSessionStore } from '@prometheon/domain';
 
 const LABEL_CLASS = 'text-xs font-medium text-muted-foreground';
 
@@ -87,6 +88,10 @@ function PersonalizedTurnDialogBody(
   );
   const [humanGate, setHumanGate] = useState<boolean>(
     isEditing ? initialTurn.human_gate : false,
+  );
+  const editedTurnId = isEditing ? initialTurn.id : null;
+  const waitIsOpen = useSessionStore((state) =>
+    editedTurnId !== null && (state.gates ?? []).some((g) => g.turn_id === editedTurnId && g.kind === 'pre_turn_wait_for_me'),
   );
   const [loopLabel, setLoopLabel] = useState<string>(
     isEditing ? (initialTurn.loop_label ?? '') : '',
@@ -391,6 +396,11 @@ function PersonalizedTurnDialogBody(
               continue, from the turn or Home &rarr; Needs you
             </span>
           </label>
+          {waitIsOpen && !humanGate ? (
+            <p role="status" data-testid="turn-dialog-open-wait" className="text-xs text-muted-foreground">
+              The wait already open stays in Needs you until you decide it.
+            </p>
+          ) : null}
 
           {!isEditing ? (
             <div className="space-y-2">

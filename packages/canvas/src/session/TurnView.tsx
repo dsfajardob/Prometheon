@@ -199,6 +199,8 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
   const [renderClockMs] = useState<number>(() => Date.now());
   const [retryError, setRetryError] = useState<string | null>(null);
   const gatesRead = useSessionStore((state) => state.gates !== null);
+  const gatesReadFailed = useSessionStore((state) => state.gatesReadFailed);
+  const [rereading, setRereading] = useState<boolean>(false);
   const gate = useSessionStore((state) => state.gates?.find((g) => g.session_id === session.id && g.turn_id === turn.id && (g.card_id ?? null) === null) ?? null);
   const gateNotice = useSessionStore((state) => state.gateNotice);
   useEffect(() => {
@@ -412,7 +414,8 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
               </Button>
             ) : null}
 
-            {/* Until the open gates are read, a gate may be open: the turn is never marked done past it. */}
+            {/* Until the open gates are read once, a gate may be open: the turn is never marked done
+                past it. After that the last good list decides, even when a later read fails. */}
             {turn.status === 'WaitingForYou' && gatesRead && gate === null ? (
               <Button
                 variant="primary"
@@ -443,6 +446,23 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
           </div>
         </div>
 
+        {gatesReadFailed && gate === null && turn.status === 'WaitingForYou' ? (
+          <p role="status" data-testid="turn-gates-read-failed" className="flex items-center gap-2 text-xs text-muted-foreground">
+            Could not read decisions.
+            <Button
+              variant="ghost"
+              size="sm"
+              testId="turn-gates-retry"
+              disabled={rereading}
+              onClick={() => {
+                setRereading(true);
+                void useSessionStore.getState().loadGates().finally(() => { setRereading(false); });
+              }}
+            >
+              Try again
+            </Button>
+          </p>
+        ) : null}
         {gate !== null ? <TurnGateBanner key={`${gate.gate_id}:${String(gate.version)}`} gate={gate} onOpenBoard={onOpenBoard} /> : null}
         {gate !== null && gateNotice?.gateId === gate.gate_id ? (
           <p role="status" data-testid="gate-notice" className="text-xs text-muted-foreground">{gateNotice.text}</p>

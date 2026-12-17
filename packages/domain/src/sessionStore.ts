@@ -44,6 +44,8 @@ interface SessionStoreData {
   readonly artifactsClient: ArtifactsApiClient | null;
   /** The open gates the daemon reported with its attention items; null until first read. */
   readonly gates: readonly OpenGate[] | null;
+  /** True when the last read of the open gates failed; `gates` still holds the last good list. */
+  readonly gatesReadFailed: boolean;
   /** One calm line about a gate whose decision was refused because the gate moved on. */
   readonly gateNotice: GateNotice | null;
 }
@@ -210,6 +212,7 @@ function createInitialData(): SessionStoreData {
     client: null,
     artifactsClient: null,
     gates: null,
+    gatesReadFailed: false,
     gateNotice: null,
   };
 }
@@ -1078,6 +1081,8 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
         }
         gate = findGateForAttention(item, get().gates ?? [], get().sessions);
       }
+      // Cards are chosen on the Board: an approve here would let every card go on unchosen.
+      if (gate?.kind === 'select_items') return;
       if (gate !== null && (decision === 'approve' || decision === 'continue')) {
         await get().decideGate(gate, { decision: 'approve' }, client);
         return;
@@ -1283,11 +1288,13 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
         // A notice about a gate that is no longer open has nothing left to explain.
         set((state) => ({
           gates,
+          gatesReadFailed: false,
           gateNotice: state.gateNotice !== null && gates.some((g) => g.gate_id === state.gateNotice?.gateId) ? state.gateNotice : null,
         }));
         return true;
       } catch {
         // A failed read keeps the gates shown; a decision on a moved gate answers 409 and reloads.
+        set({ gatesReadFailed: true });
         return false;
       }
     },

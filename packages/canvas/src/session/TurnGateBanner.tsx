@@ -92,7 +92,7 @@ export function TurnGateBanner(props: TurnGateBannerProps): ReactElement {
             <AlertDialogDescription>It will not go on after this turn.</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <Button variant="secondary" size="sm" onClick={() => { setConfirmStop(false); }}>Cancel</Button>
+            <Button variant="secondary" size="sm" autoFocus testId="turn-gate-stop-cancel" onClick={() => { setConfirmStop(false); }}>Cancel</Button>
             <Button
               variant="danger"
               size="sm"

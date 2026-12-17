@@ -443,6 +443,10 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
     setResolvingAttentionId(item.id);
     try {
       await onResolveAttention(item.id, decision);
+      // The read may have found a select-cards gate, which is never decided here: its cards are
+      // chosen on the Board.
+      const found = findGateForAttention(item, useSessionStore.getState().gates ?? [], sessions);
+      if (found?.kind === 'select_items') onOpenSession(item.session_id, 'board');
     } finally {
       setResolvingAttentionId((current) =>
         current === item.id ? null : current,
