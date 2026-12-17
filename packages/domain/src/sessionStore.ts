@@ -9,6 +9,7 @@ import type {
   GateDecision,
   OpenGate,
   ProjectId,
+  RecoveryBannerSummary,
   ReviseSessionSpecRequest,
   ReviseSessionSpecResponse,
   Session,
@@ -48,7 +49,12 @@ interface SessionStoreData {
   readonly gatesReadFailed: boolean;
   /** One calm line about a gate whose decision was refused because the gate moved on. */
   readonly gateNotice: GateNotice | null;
+  /** The sessions a restart stopped and that still wait; null until read from the daemon. */
+  readonly recoveryBanner: RecoveryBannerSummary | null;
 }
+
+/** The part of the daemon client the recovery strip needs. */
+export type RecoveryClient = Pick<Spec003ApiClient, 'getRecoveryBanner' | 'resumeAllStopped' | 'dismissRecoveryBanner'>;
 
 export interface GateNotice {
   readonly gateId: string;
@@ -163,6 +169,11 @@ export interface SessionStoreState extends SessionStoreData {
   readonly decideGate: (gate: OpenGate, decision: GateDecision, client?: Spec003ApiClient) => Promise<boolean>;
   /** Drops the gate notice; the view that showed it calls this when it goes away. */
   readonly clearGateNotice: () => void;
+  /**
+   * Reads, resumes all of, or dismisses the sessions a restart stopped. Answers the daemon's
+   * refusal in its own words, or null; the caller shows it, the session error stays untouched.
+   */
+  readonly recoveryAction: (action: 'load' | 'resume-all' | 'dismiss', client?: RecoveryClient) => Promise<string | null>;
   readonly clearError: () => void;
   readonly reset: () => void;
 }
@@ -239,6 +250,7 @@ function createInitialData(): SessionStoreData {
     gates: null,
     gatesReadFailed: false,
     gateNotice: null,
+    recoveryBanner: null,
   };
 }
 
@@ -1258,7 +1270,13 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       if (activeClient?.controlSession !== undefined) {
         try {
           const fresh = await activeClient.controlSession(sessionId, action);
-          set((state) => ({ sessions: upsertSessionInList(state.sessions, fresh) }));
+          set((state) => ({
+            sessions: upsertSessionInList(state.sessions, fresh),
+            // A session the person resumed, cancelled or finished no longer waits after the restart.
+            recoveryBanner: state.recoveryBanner === null || action === 'pause' || action === 'stop-now'
+              ? state.recoveryBanner
+              : { ...state.recoveryBanner, sessions: state.recoveryBanner.sessions.filter((n) => n.session_id !== sessionId) },
+          }));
           return true;
         } catch (err: unknown) {
           set({ errorMessage: extractErrorMessage(err) });
@@ -1386,6 +1404,20 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
 
     clearGateNotice(): void {
       set({ gateNotice: null });
+    },
+
+    async recoveryAction(action: 'load' | 'resume-all' | 'dismiss', client?: RecoveryClient): Promise<string | null> {
+      const c = client ?? get().client ?? undefined;
+      const call = action === 'load' ? c?.getRecoveryBanner : action === 'resume-all' ? c?.resumeAllStopped : c?.dismissRecoveryBanner;
+      if (call === undefined) return null;
+      try {
+        set({ recoveryBanner: await call() });
+      } catch (err: unknown) {
+        return extractErrorMessage(err);
+      }
+      // Resumed sessions changed status: the lists everywhere show them again.
+      if (action === 'resume-all') await get().loadSessions();
+      return null;
     },
 
     clearError(): void {
