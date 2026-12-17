@@ -139,7 +139,7 @@ pub use project_rules::{
 pub use prompt_composer::{
     CardHolder, InvocationPromptInput, compose_invocation_prompt, extract_edge_handoff,
 };
-pub use session_engine::gates::{GateConflictError, evaluate_gate_decision};
+pub use session_engine::gates::{GateConflictError, evaluate_gate_decision, send_back_checkpoints};
 pub use session_engine::launch::{
     PreflightFacts, build_turns_from_flow, compute_launch_defaults, derive_session_title,
     effective_disabled_nodes, evaluate_session_preflight, skipped_step_ids,

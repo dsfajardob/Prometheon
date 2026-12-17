@@ -477,6 +477,8 @@ export type AttentionItem = {
 	sentence: string,
 	action_label: string,
 	waiting_since_utc_ms: number,
+	/**  The open gate the item waits on, with the version a decision is sent against. */
+	gate?: OpenGate | null,
 };
 
 export type AttentionKind = "HumanReviewGate" | "TurnWaitingForYou" | "BlockedCard" | "FailedTurn" | "AgentQuestion" | "QuotaWarning" | 
@@ -1648,6 +1650,22 @@ export type FsShortcut = {
 	path: string,
 };
 
+/**  The body of a 409 on a gate decision: the plain reason and the version the gate is at now. */
+export type GateConflict = {
+	error: string,
+	reason: GateConflictReason,
+	current_version: number,
+};
+
+/**  Why a gate decision answers 409. */
+export type GateConflictReason = 
+/**  The gate changed since the user saw it. */
+"stale" | 
+/**  The gate was already decided, or closed because its turn or session is gone. */
+"closed" | 
+/**  The decision does not fit the gate (a selection on a gate that chooses no cards). */
+"wrong_kind";
+
 export type GateDecision = { decision: "approve" } | { decision: "send_back"; note: string } | 
 /**  The ids of the chosen items, for `GateKind::SelectItems`. */
 { decision: "select"; item_ids: string[] } | { decision: "stop" };
@@ -1664,6 +1682,15 @@ export type GateDecisionRecord = {
 	decision: GateDecision,
 	by: Actor,
 	decided_at_utc_ms: number,
+};
+
+/**
+ *  A decision on a gate (`POST /api/sessions/{id}/gates/{gate_id}/decide`), made against the
+ *  gate version the user saw: an older version or a gate already decided answers 409.
+ */
+export type GateDecisionRequest = {
+	expected_version: number,
+	decision: GateDecision,
 };
 
 export type GateId = string;
@@ -2577,6 +2604,8 @@ export type OpenGate = {
 	/**  The human review node that opened the gate, for `GateKind::NodeHumanReview`. */
 	node_id?: NodeId | null,
 	opened_at_utc_ms: number,
+	/**  Why the gate closed without a decision (its turn was deleted or its session ended). */
+	closed_note?: string | null,
 };
 
 export type OutputCheckContext = {
@@ -3149,6 +3178,12 @@ export type ScratchFile = {
 	contents: string,
 };
 
+/**  The cards chosen at a select-cards gate (`POST /api/sessions/{id}/gates/{gate_id}/select-cards`). */
+export type SelectCardsRequest = {
+	expected_version: number,
+	card_ids: CardId[],
+};
+
 export type Session = {
 	id: SessionId,
 	project_id?: ProjectId | null,
@@ -3349,7 +3384,9 @@ settings: FlowSettings } |
 /**  A turn started running its step's part of the flow graph. */
 { type: "step_run_started"; turn_id: TurnId; run_id: RunId } | { type: "step_run_finished"; turn_id: TurnId; run_id: RunId; status: RunStatus } | { type: "run_cut"; run_id: RunId; node_id?: NodeId | null; reason: CutRunReason } | { type: "output_submitted"; turn_id: TurnId; node_id: NodeId; output_name: string; kind: OutputKind; value: FlowValue } | { type: "output_checked"; turn_id: TurnId; node_id: NodeId; result: OutputCheckResult } | { type: "gate_opened"; gate_id: GateId; kind: GateKind; turn_id?: TurnId | null; card_id?: CardId | null; 
 /**  What the user is asked to decide, in one sentence. */
-prompt: string } | { type: "gate_resolved"; gate_id: GateId; decision: GateDecision; by: Actor } | { type: "card_created"; card_id: CardId; turn_id: TurnId; 
+prompt: string } | { type: "gate_resolved"; gate_id: GateId; decision: GateDecision; by: Actor; turn_id?: TurnId | null; 
+/**  The gate version the decision was made against. */
+version?: number | null } | { type: "card_created"; card_id: CardId; turn_id: TurnId; 
 /**  The code the card was given (`C-7`). */
 code: string; draft: StructuredCardDraft } | { type: "card_moved"; card_id: CardId; from: BoardColumn; to: BoardColumn; by: Actor } | { type: "card_run_started"; card_id: CardId; run_id: RunId; agent_id: AgentId } | { type: "card_run_finished"; card_id: CardId; run_id: RunId; status: RunStatus } | 
 /**  A card's work was merged into the session branch, or could not be. */

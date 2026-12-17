@@ -354,6 +354,7 @@ pub(crate) async fn removed_model_attention_items(
                     .get(&warning.harness_id)
                     .and_then(|entry| entry.refreshed_at_utc_ms)
                     .unwrap_or(0),
+                gate: None,
             }
         })
         .collect();

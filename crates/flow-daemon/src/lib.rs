@@ -33,6 +33,7 @@ pub mod event_store;
 pub mod flow_configs;
 pub mod folder_probe;
 pub mod fs_browse;
+pub mod gates_routes;
 pub mod invocation_runner;
 pub mod invocations_db;
 pub mod invocations_routes;
