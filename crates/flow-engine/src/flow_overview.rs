@@ -163,6 +163,10 @@ pub fn build_flow_overview(graph: &FlowGraph) -> FlowOverviewResponse {
             to_node: edge.target_node.clone(),
             direction: Some(TalkDirection::OneWay),
             turn_id,
+            enabled: None,
+            max_messages: None,
+            purpose: None,
+            step_overrides: None,
         });
     }
 
@@ -362,6 +366,7 @@ mod tests {
                         app_tools: None,
                         optional: None,
                         parallel_fan_out: None,
+                        conversations_allowed: None,
                     },
                     FlowTurnDef {
                         id: StepId::from("turn_1"),
@@ -376,6 +381,7 @@ mod tests {
                         app_tools: None,
                         optional: None,
                         parallel_fan_out: None,
+                        conversations_allowed: None,
                     },
                 ],
                 talk_lines: Some(vec![FlowTalkLineDef {
@@ -384,6 +390,10 @@ mod tests {
                     to_node: NodeId::from("router_1"),
                     direction: Some(TalkDirection::TwoWay),
                     turn_id: Some(StepId::from("turn_1")),
+                    enabled: None,
+                    max_messages: None,
+                    purpose: None,
+                    step_overrides: None,
                 }]),
                 ..Default::default()
             }),

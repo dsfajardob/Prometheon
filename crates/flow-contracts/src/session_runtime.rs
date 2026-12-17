@@ -734,6 +734,60 @@ pub struct InvocationResult {
     pub usage: Vec<InvocationModelUsage>,
 }
 
+/// What one message of a talk-line conversation is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentMessageKind {
+    Question,
+    Answer,
+}
+
+/// The messages two nodes exchanged along one talk line in a run. It has no closed state of
+/// its own: it is closed once `used` reaches `max_messages`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ConversationRecord {
+    /// `talk_…`
+    pub id: String,
+    pub run_id: RunId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<SessionId>,
+    pub talk_line_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_id: Option<StepId>,
+    pub from_node: NodeId,
+    pub to_node: NodeId,
+    pub max_messages: u32,
+    pub used: u32,
+    #[specta(type = specta_typescript::Number)]
+    pub created_at_utc_ms: i64,
+}
+
+impl ConversationRecord {
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        self.used >= self.max_messages
+    }
+}
+
+/// One message of a conversation. A question and its answer share a `conv_…` thread id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct AgentMessageRecord {
+    pub id: String,
+    /// The `talk_…` conversation.
+    pub conversation_id: String,
+    /// `conv_…`
+    pub thread_id: String,
+    pub sender: NodeId,
+    pub recipient: NodeId,
+    pub kind: AgentMessageKind,
+    pub content: String,
+    /// The invocation that wrote it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invocation_id: Option<String>,
+    #[specta(type = specta_typescript::Number)]
+    pub created_at_utc_ms: i64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
