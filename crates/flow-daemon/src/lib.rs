@@ -9,6 +9,7 @@
 
 pub mod agent_cards_routes;
 pub mod agent_configs;
+pub mod agent_executor;
 pub mod artifacts_db;
 pub mod artifacts_routes;
 pub mod avatar;
@@ -29,6 +30,9 @@ pub mod event_store;
 pub mod flow_configs;
 pub mod folder_probe;
 pub mod fs_browse;
+pub mod invocation_runner;
+pub mod invocations_db;
+pub mod invocations_routes;
 pub mod library_db;
 pub mod library_fetch;
 pub mod library_routes;
@@ -70,6 +74,7 @@ pub use folder_probe::{
     FolderInspection, atomic_write_spec_to_project, detect_git_branch, inspect_folder,
     inspect_folder_for_field, probe_existing_folder_status,
 };
+pub use invocation_runner::{InvocationRequest, InvocationRunner};
 pub use lock::{
     DirLockError, DirectoryLock, LOCK_FILE_NAME, LOCK_OWNER_FILE_NAME, LockOwner, acquire_dir_lock,
 };
@@ -228,11 +233,26 @@ async fn start_daemon_inner(
     let detection_cache =
         HarnessDetectionCache::spawn_warmup(Arc::clone(&provider_detector), shutdown_token.clone());
 
+    let tool_service = tool_service::AgentToolService::default();
+    let helper_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(PathBuf::from));
+    let invocation_runner = InvocationRunner {
+        harnesses: Arc::clone(&harness_registry),
+        adapter: Arc::clone(&harness_adapter),
+        tools: tool_service.clone(),
+        endpoint: flow_contracts::ToolEndpoint {
+            base_url: format!("http://{addr}"),
+        },
+        helper: helper_dir
+            .unwrap_or_default()
+            .join(flow_harnesses::tool_transport::HELPER_NAME),
+    };
     let run_manager = Arc::new(RunManager::new(
         config.max_concurrency,
         db.clone(),
         Arc::clone(&workspaces),
-        Arc::clone(&harness_adapter),
+        invocation_runner,
         Arc::clone(&harness_registry),
         detection_cache.clone(),
     ));
@@ -250,7 +270,7 @@ async fn start_daemon_inner(
         detection_cache,
         builder_tokens: BuilderTokenStore::new(),
         builder_streams: builder_runner::BuilderStreamHub::default(),
-        tool_service: tool_service::AgentToolService::default(),
+        tool_service,
     };
 
     let origin_policy = OriginPolicy::new(addr, &config.allowed_origins);

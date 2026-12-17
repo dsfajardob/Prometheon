@@ -1974,6 +1974,14 @@ export type InvocationRecord = {
 	reasoning_text?: string | null,
 	reported_tool_calls?: CustomAgentReportedToolCall[],
 	custom_kpis?: CustomAgentKpi[],
+	/**  The prompts the agent was given, as source-attributed parts. */
+	prompt?: ComposedPromptBundle | null,
+	/**  One output check per attempt. */
+	output_validation?: OutputValidationRecord[],
+	/**  Tokens and cost per model. */
+	usage?: InvocationModelUsage[],
+	error_class?: AdapterErrorClass | null,
+	error_message?: string | null,
 };
 
 /**  How one invocation ended. `error_class` is `None` exactly when it succeeded. */

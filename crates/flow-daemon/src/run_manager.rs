@@ -39,7 +39,9 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
+    InvocationRunner,
     agent_configs::build_harness_overviews,
+    agent_executor::{AgentExecutor, InvocationBridge, plan_nodes},
     code_executor::CodeExecutor,
     db::{DaemonDb, WorkspaceDb, now_unix_ms},
     error::{DaemonError, Spec002ApiError},
@@ -761,7 +763,7 @@ pub struct RunManager {
     max_concurrency: usize,
     daemon_db: DaemonDb,
     workspaces: Arc<WorkspaceStores>,
-    harness_adapter: Arc<dyn HarnessAdapter>,
+    invocation_runner: InvocationRunner,
     harness_registry: Arc<dyn HarnessRegistry>,
     detection_cache: HarnessDetectionCache,
     registry: Arc<RwLock<RunRegistry>>,
@@ -902,7 +904,7 @@ impl RunManager {
         max_concurrency: usize,
         daemon_db: DaemonDb,
         workspaces: Arc<WorkspaceStores>,
-        harness_adapter: Arc<dyn HarnessAdapter>,
+        invocation_runner: InvocationRunner,
         harness_registry: Arc<dyn HarnessRegistry>,
         detection_cache: HarnessDetectionCache,
     ) -> Self {
@@ -910,7 +912,7 @@ impl RunManager {
             max_concurrency: max_concurrency.max(1),
             daemon_db,
             workspaces,
-            harness_adapter,
+            invocation_runner,
             harness_registry,
             detection_cache,
             registry: Arc::new(RwLock::new(RunRegistry::default())),
@@ -1381,6 +1383,23 @@ impl RunManager {
             cancel.clone(),
         ));
         sink.set_composed_prompts(composed_prompts.clone()).await;
+        let planned = plan_nodes(
+            &flow,
+            &agents_btree,
+            &node_overrides,
+            &composed_prompts,
+            self.harness_registry.as_ref(),
+        );
+        let bridge = Arc::new(InvocationBridge::new(
+            self.invocation_runner.clone(),
+            Arc::clone(&store),
+            planned,
+        ));
+        let agent_workspace = (
+            is_git_workspace,
+            workspace_git_head.clone(),
+            node_output_subdirs.clone(),
+        );
 
         let coordinator = FlowCoordinator::with_custom_executors(
             CoordinatorConfig {
@@ -1396,10 +1415,20 @@ impl RunManager {
             CoordinatorServices {
                 worktree_driver: Arc::clone(&worktree_driver),
                 asset_store: Arc::clone(&asset_store) as Arc<dyn AssetStore>,
-                harness_adapter: Arc::clone(&self.harness_adapter),
+                harness_adapter: Arc::clone(&bridge) as Arc<dyn HarnessAdapter>,
                 event_sink: Arc::clone(&sink) as Arc<dyn RunEventSink>,
             },
             |registry, lease_tracker| {
+                registry.register(
+                    NodeKindKey::Agent,
+                    Arc::new(AgentExecutor::new(
+                        bridge,
+                        Arc::clone(&lease_tracker),
+                        Arc::clone(&asset_store) as Arc<dyn AssetStore>,
+                        Arc::clone(&sink) as Arc<dyn RunEventSink>,
+                        agent_workspace,
+                    )),
+                );
                 registry.register(
                     NodeKindKey::Code,
                     Arc::new(CodeExecutor::new(
