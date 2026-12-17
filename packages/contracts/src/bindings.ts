@@ -32,6 +32,13 @@ export type AdapterErrorClass =
 /**  Anything else: a bug or an unexpected failure of Prometheon itself. */
 "internal_error";
 
+/**  What the app does with sessions a restart interrupted (`AppSettings::after_restart`). */
+export type AfterRestartPolicy = 
+/**  They wait, paused, until the user continues them. */
+"wait_paused" | 
+/**  They continue on their own once the app is back. */
+"auto_resume";
+
 export type AgentBackingKind = 
 /**  Direct raw CLI harness class instance (`agy`, `claude`, `codex`, `pi`, `opencode`). */
 "CliHarnessClass" | 
@@ -393,6 +400,11 @@ export type AppSettings = {
 	 *  [`DEFAULT_STALL_STOP_MINUTES`] when missing.
 	 */
 	stall_stop_minutes?: number | null,
+	/**
+	 *  What happens to sessions a restart interrupted. [`AfterRestartPolicy::WaitPaused`] when
+	 *  missing.
+	 */
+	after_restart?: AfterRestartPolicy | null,
 };
 
 /**  Query for listing artifacts; at least one field must be set. */
@@ -2365,6 +2377,13 @@ export type ModelPrice = {
 	cached_input?: number | null,
 };
 
+/**  How a cut run's node continues its work ([`CutRunRecord`]). */
+export type NodeContinuationMode = 
+/**  Continue the CLI's own conversation, told what happened meanwhile. */
+{ mode: "resume_cli_session"; cli_session_id: string; recovery_brief: string } | 
+/**  Start fresh from the checkpoint and apply the patch of the cut run's changes. */
+{ mode: "replay_from_patch"; patch_asset_hash: Blake3Hash; base_checkpoint_ref: string };
+
 export type NodeExecutionSnapshot = {
 	node_id: NodeId,
 	status: NodeRunStatus,
@@ -2761,6 +2780,13 @@ export type RecentlyDeletedItem = {
 export type RecordedDecision = {
 	summary: string,
 	rationale?: string | null,
+};
+
+/**  What the global recovery banner shows after a restart. */
+export type RecoveryBannerSummary = {
+	sessions: StoppedSessionNotice[],
+	/**  Triggers stay held back until the user continues or dismisses the stopped sessions. */
+	triggers_suspended: boolean,
 };
 
 /**  Advisory warning emitted when an agent references a model missing from its harness catalog. */
@@ -3472,6 +3498,14 @@ export type StepSkipCondition =
 "input_is_spec" | 
 /**  The user writes the cards (`CreateSessionRequest::cards_by` is `CardsBy::User`). */
 "user_authored_cards";
+
+/**  A session the app found stopped after a restart, as the recovery banner lists it. */
+export type StoppedSessionNotice = {
+	session_id: SessionId,
+	title: string,
+	pause_reason: PauseReason,
+	stopped_at_utc_ms: number,
+};
 
 /**
  *  An event as stored and as sent to clients. `seq` grows by one per workspace store, so a

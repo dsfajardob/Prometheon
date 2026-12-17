@@ -63,10 +63,12 @@ const MIGRATION_EPC004_SESSION_CHECKPOINTS: &str =
 const MIGRATION_EPC004_SESSION_GATES: &str = include_str!("../migrations/epc004_session_gates.sql");
 const MIGRATION_EPC004_PAUSE_CUT_RUNS: &str =
     include_str!("../migrations/epc004_pause_cut_runs.sql");
+const MIGRATION_EPC004_RECOVERY_SETTINGS: &str =
+    include_str!("../migrations/epc004_recovery_settings.sql");
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 22;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 23;
 
 /// Returns the current wall-clock timestamp in Unix epoch milliseconds.
 #[must_use]
@@ -1114,6 +1116,7 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
         .execute(pool)
         .await?;
     apply_additive_migration(pool, MIGRATION_EPC004_PAUSE_CUT_RUNS).await?;
+    apply_additive_migration(pool, MIGRATION_EPC004_RECOVERY_SETTINGS).await?;
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {WORKSPACE_SCHEMA_VERSION}"
@@ -2064,6 +2067,40 @@ mod tests {
                 "pause".to_owned()
             )
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn recovery_notices_keep_one_notice_per_session() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let ws_tmp = TempDir::new()?;
+        let ws_db = WorkspaceDb::connect(&WorkspacePaths::of(ws_tmp.path()).store_db).await?;
+        let pool = ws_db.pool();
+        // (statement, expected to succeed): one notice per session, a 0/1 triggers flag.
+        for (sql, ok) in [
+            (
+                r#"INSERT INTO recovery_notices VALUES ('ses_1', '{"reason":"restart"}', 9, 1, NULL)"#,
+                true,
+            ),
+            (
+                r#"INSERT INTO recovery_notices VALUES ('ses_1', '{"reason":"user"}', 10, 0, NULL)"#,
+                false,
+            ),
+            (
+                r#"INSERT INTO recovery_notices VALUES ('ses_2', '{"reason":"restart"}', 10, 2, NULL)"#,
+                false,
+            ),
+        ] {
+            assert_eq!(sqlx::query(sql).execute(pool).await.is_ok(), ok, "{sql}");
+        }
+        run_workspace_migrations(pool).await?;
+        let row: (String, i64, i64) = sqlx::query_as(
+            "SELECT pause_reason_json, stopped_at_utc_ms, triggers_suspended
+             FROM recovery_notices WHERE resolved_at_utc_ms IS NULL",
+        )
+        .fetch_one(pool)
+        .await?;
+        assert_eq!(row, (r#"{"reason":"restart"}"#.to_owned(), 9, 1));
         Ok(())
     }
 
