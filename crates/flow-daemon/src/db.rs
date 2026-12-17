@@ -1292,6 +1292,7 @@ fn timeline_span_kind_to_str(kind: TimelineSpanKind) -> &'static str {
         TimelineSpanKind::CodeNode => "CodeNode",
         TimelineSpanKind::GateWait => "GateWait",
         TimelineSpanKind::InstructionUpdated => "InstructionUpdated",
+        TimelineSpanKind::QueueWait => "QueueWait",
     }
 }
 

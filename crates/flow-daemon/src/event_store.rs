@@ -64,6 +64,8 @@ pub const fn event_kind_label(payload: &EventPayload) -> &'static str {
             SessionEvent::UsageRecorded { .. } => "session.usage_recorded",
             SessionEvent::ConversationRecorded { .. } => "session.conversation_recorded",
             SessionEvent::AgentOverrideChanged { .. } => "session.agent_override_changed",
+            SessionEvent::NodeQueueUpdated { .. } => "session.node_queue_updated",
+            SessionEvent::NodeQueueAdmitted { .. } => "session.node_queue_admitted",
         },
     }
 }

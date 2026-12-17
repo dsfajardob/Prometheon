@@ -405,6 +405,8 @@ export type AppSettings = {
 	 *  missing.
 	 */
 	after_restart?: AfterRestartPolicy | null,
+	/**  How many agent invocations run at once. [`ConcurrencySettings::default`] when missing. */
+	concurrency?: ConcurrencySettings | null,
 };
 
 /**  Query for listing artifacts; at least one field must be set. */
@@ -779,6 +781,22 @@ export type ConcurrencyConflictPayload = {
 	/**  One plain sentence saying what the other save changed. */
 	summary: string,
 	changes: VersionDiffEntry[],
+};
+
+/**
+ *  How many agent invocations may run at once across the whole app (`AppSettings::concurrency`).
+ *  A missing field takes its default, so `{}` is a valid value.
+ */
+export type ConcurrencySettings = {
+	/**  Invocations running at once over every session and run. 4 by default. */
+	global_max_workers?: number,
+	/**  Invocations running at once on the user's local model server. 1 by default. */
+	local_model_max_workers?: number,
+	/**
+	 *  A tighter cap for one CLI harness, by its id. A harness not named here has only the
+	 *  global cap.
+	 */
+	per_harness_caps?: { [key in HarnessId]: number },
 };
 
 /**  Whether an agent picks up its earlier conversation or starts clean each time it runs. */
@@ -1177,6 +1195,9 @@ export type ExecutionContext = {
 	run_tokens: TokenUsage,
 	quota: QuotaStatus,
 };
+
+/**  The line an invocation waits in for a place. A judge is let in before ordinary work. */
+export type ExecutionLane = "normal" | "judge";
 
 export type ExportSecretWarning = {
 	location: string,
@@ -2564,6 +2585,14 @@ export type PauseReason = { reason: "user" } |
 /**  The app restarted; sessions wait until the user continues them. */
 { reason: "restart" } | { reason: "quota"; status: QuotaStatus } | { reason: "limit"; kind: LimitKind } | { reason: "failure"; message: string };
 
+/**  Why an invocation runs without taking a place. */
+export type PermitBypassReason = 
+/**
+ *  An agent asked another agent a question while holding its own place; waiting for a
+ *  second place could block both.
+ */
+"consultation";
+
 export type PlanQuotaWindow = {
 	label: string,
 	used_percent: number,
@@ -3252,7 +3281,17 @@ cost_usd?: number | null } |
  *  The user changed one agent for this session only (the session layer of the overrides).
  *  `changes` replaces any earlier change of the same agent in this session.
  */
-{ type: "agent_override_changed"; agent_id: AgentId; changes: AgentOverride; by: Actor };
+{ type: "agent_override_changed"; agent_id: AgentId; changes: AgentOverride; by: Actor } | 
+/**
+ *  A node waits for a place to run. Sent when it joins the line and whenever its place in
+ *  line changes; `position` 1 is next.
+ */
+{ type: "node_queue_updated"; run_id: RunId; node_id: NodeId; position: number; lane: ExecutionLane } | 
+/**
+ *  A node got its place (or ran without one, for `bypass`) after waiting `waited_ms`. The
+ *  wait is shown as a queue span and left out of the node's working time.
+ */
+{ type: "node_queue_admitted"; run_id: RunId; node_id: NodeId; lane: ExecutionLane; waited_ms: number; bypass?: PermitBypassReason | null };
 
 export type SessionFolderBinding = {
 	folder_id: string,
@@ -3655,7 +3694,9 @@ export type TightestPlanHealth = {
 	resets_at_label?: string | null,
 };
 
-export type TimelineSpanKind = "Work" | "QuestionAnswer" | "Retry" | "FallbackModel" | "Stuck" | "CodeNode" | "GateWait" | "InstructionUpdated";
+export type TimelineSpanKind = "Work" | "QuestionAnswer" | "Retry" | "FallbackModel" | "Stuck" | "CodeNode" | "GateWait" | "InstructionUpdated" | 
+/**  Waiting in line for a place to run; not counted as working time. */
+"QueueWait";
 
 export type TokenUsage = {
 	input_tokens: number,
