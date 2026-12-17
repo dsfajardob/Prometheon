@@ -14,7 +14,7 @@ git -C "$wt" merge -q --no-ff "task/$task" -m "Merge task/$task into $feature
 
 $body
 
-Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>"
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 tip="$(git -C "$wt" log --oneline -1 | cut -c1-60)"
 git -C "$ROOT" worktree remove --force "$wt"
 git -C "$ROOT" branch -q -D "task/$task"
