@@ -1,4 +1,4 @@
-import type { Dispatch, ReactElement, SetStateAction } from 'react';
+import type { Dispatch, ReactElement, ReactNode, SetStateAction } from 'react';
 import { FieldErrorText } from '@prometheon/ui';
 import { joinClassNames } from '../classNames';
 import { INPUT_BASE_CLASS } from './shared';
@@ -12,6 +12,8 @@ export interface LimitsSectionProps {
   readonly maxConsultsError: string | undefined;
   readonly setValues: Dispatch<SetStateAction<AgentFormValues>>;
   readonly clearLocalErrors: (fields: readonly string[]) => void;
+  /** The loop guard fields, owned by the form. */
+  readonly children?: ReactNode;
 }
 
 export function LimitsSection(props: LimitsSectionProps): ReactElement {
@@ -23,6 +25,7 @@ export function LimitsSection(props: LimitsSectionProps): ReactElement {
     maxConsultsError,
     setValues,
     clearLocalErrors,
+    children,
   } = props;
 
   return (
@@ -157,36 +160,7 @@ export function LimitsSection(props: LimitsSectionProps): ReactElement {
         </div>
       </div>
 
-      {/* Loop guard */}
-      <div className="space-y-1.5 pt-1">
-        <p className="text-xs font-medium text-foreground">Loop guard</p>
-        <label
-          htmlFor="agent-stop-on-repeat"
-          className="flex cursor-pointer items-start gap-2.5 text-xs"
-        >
-          <input
-            id="agent-stop-on-repeat"
-            data-testid="agent-stop-on-repeat"
-            type="checkbox"
-            disabled={submitting}
-            checked={values.stopOnRepeat}
-            onChange={(event): void => {
-              const checked = event.currentTarget.checked;
-              setValues((prev) => ({ ...prev, stopOnRepeat: checked }));
-            }}
-            className="mt-0.5 h-3.5 w-3.5 accent-primary"
-          />
-          <span className="leading-relaxed">
-            <span className="font-medium text-foreground underline decoration-dotted underline-offset-4">
-              Stop it when it repeats itself
-            </span>{' '}
-            <span className="text-muted-foreground">
-              The same calls with the same results, and nothing written,
-              answered or delivered between
-            </span>
-          </span>
-        </label>
-      </div>
+      {children}
     </fieldset>
   );
 }

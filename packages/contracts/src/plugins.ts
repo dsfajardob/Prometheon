@@ -8,6 +8,7 @@ import type {
   FlowGraph,
   FlowNode,
   FlowValue,
+  GuardWarningEvent,
   HarnessCommandReport,
   HarnessCommandSpec,
   HarnessDescriptor,
@@ -55,6 +56,8 @@ export interface NodeRuntimeState {
   readonly error: string | null;
   /** The node's latest invocation, once the run's events carry it. */
   readonly invocationId?: string | null | undefined;
+  /** The loop or stall guard counting toward its limit on the running node, before it trips. */
+  readonly guardWarning?: GuardWarningEvent | null | undefined;
 }
 
 export interface LogLineEntry {

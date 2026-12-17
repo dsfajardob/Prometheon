@@ -18,7 +18,7 @@ import type {
   RunHarnessCommandRequest,
   UpdateAgentProfileRequest,
 } from '@prometheon/contracts';
-import { Button, ErrorBanner, NativeSelect } from '@prometheon/ui';
+import { Button, ErrorBanner, FieldErrorText, NativeSelect } from '@prometheon/ui';
 import {
   getAvailableEffortsForProvider,
   getCatalogModelsForProvider,
@@ -39,7 +39,7 @@ import {
   validateFormValues,
 } from './agentForm/helpers';
 import type { CommandPreviewState } from './agentForm/helpers';
-import { DrawerFooterActions, ScopeSection } from './agentForm/shared';
+import { DrawerFooterActions, INPUT_BASE_CLASS, ScopeSection } from './agentForm/shared';
 import type {
   AgentFormValues,
   AgentNamedItem,
@@ -103,6 +103,76 @@ export function withLocalModels(harnesses: readonly HarnessOverview[], models: r
 function initialLocalModelHint(agent: AgentProfile | null | undefined): string {
   const hint = agent?.runtime.runtime_kind === 'custom_program' ? (agent.runtime.model_hint ?? '') : '';
   return hint.startsWith(LOCAL_MODEL_PREFIX) ? hint : '';
+}
+
+// ── Loop guard ──────────────────────────────────────────────────────────────────────────
+/** The daemon's repeat threshold when an agent sets none (`DEFAULT_LOOP_GUARD_REPEAT_THRESHOLD`). */
+const DEFAULT_LOOP_GUARD_REPEAT_THRESHOLD = 6;
+
+interface LoopGuardDraft {
+  readonly enabled: boolean;
+  readonly threshold: string;
+}
+
+function initialLoopGuard(agent: AgentProfile | null | undefined): LoopGuardDraft {
+  return {
+    enabled: agent?.loop_guard?.enabled ?? true,
+    threshold: String(agent?.loop_guard?.repeat_threshold ?? DEFAULT_LOOP_GUARD_REPEAT_THRESHOLD),
+  };
+}
+
+function parseRepeatThreshold(text: string): number | null {
+  const value = Number(text.trim());
+  return Number.isInteger(value) && value >= 2 ? value : null;
+}
+
+function LoopGuardFields(props: {
+  readonly draft: LoopGuardDraft;
+  readonly error: string | undefined;
+  readonly submitting: boolean;
+  readonly onChange: (next: LoopGuardDraft) => void;
+}): ReactElement {
+  const { draft, error, submitting, onChange } = props;
+  return (
+    <div className="space-y-1.5 pt-1">
+      <p className="text-xs font-medium text-foreground">Loop guard</p>
+      <label htmlFor="agent-loop-guard-enabled" className="flex cursor-pointer items-start gap-2.5 text-xs">
+        <input
+          id="agent-loop-guard-enabled"
+          data-testid="agent-loop-guard-enabled"
+          type="checkbox"
+          disabled={submitting}
+          checked={draft.enabled}
+          onChange={(event): void => { onChange({ ...draft, enabled: event.currentTarget.checked }); }}
+          className="mt-0.5 h-3.5 w-3.5 accent-primary"
+        />
+        <span className="leading-relaxed">
+          <span className="font-medium text-foreground">Stop it when it repeats itself</span>{' '}
+          <span className="text-muted-foreground">The same calls with nothing written, answered or delivered between</span>
+        </span>
+      </label>
+      {draft.enabled ? (
+        <div className="flex items-center gap-2 pl-6 text-xs text-muted-foreground">
+          <label htmlFor="agent-loop-guard-threshold">After</label>
+          <input
+            id="agent-loop-guard-threshold"
+            data-testid="agent-loop-guard-threshold"
+            type="number"
+            min={2}
+            step={1}
+            inputMode="numeric"
+            disabled={submitting}
+            value={draft.threshold}
+            aria-invalid={error !== undefined}
+            onChange={(event): void => { onChange({ ...draft, threshold: event.currentTarget.value }); }}
+            className={joinClassNames(INPUT_BASE_CLASS, 'w-20 tabular-nums', error !== undefined ? 'border-status-error/70' : 'border-input hover:border-border-strong')}
+          />
+          <span>repeats</span>
+        </div>
+      ) : null}
+      <FieldErrorText id="agent-loop-guard-threshold-error" message={error} />
+    </div>
+  );
 }
 
 export interface AgentProfileFormProps extends CustomAgentActionsContextValue {
@@ -209,6 +279,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
   );
   const [localErrors, setLocalErrors] = useState<Record<string, string>>({});
   const [localModelHint, setLocalModelHint] = useState<string>(() => initialLocalModelHint(initialAgent));
+  const [loopGuard, setLoopGuard] = useState<LoopGuardDraft>(() => initialLoopGuard(initialAgent));
 
   // Rich editor UI state
   const [uploadingAvatar, setUploadingAvatar] = useState<boolean>(false);
@@ -257,6 +328,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     setValues(createInitialFormValues(initialAgent, projectId, harnesses));
     setLocalErrors({});
     setLocalModelHint(initialLocalModelHint(initialAgent));
+    setLoopGuard(initialLoopGuard(initialAgent));
     setUploadingAvatar(false);
     setIsAddingFallback(false);
     setIsPromptLabOpen(false);
@@ -394,6 +466,10 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
       isEditing ? initialAgent.id : undefined,
     );
 
+    const repeatThreshold = parseRepeatThreshold(loopGuard.threshold);
+    if (loopGuard.enabled && repeatThreshold === null) {
+      validationErrors['loop_guard.repeat_threshold'] = 'Enter a whole number of 2 or more.';
+    }
     if (Object.keys(validationErrors).length > 0) {
       setLocalErrors(validationErrors);
       return;
@@ -408,11 +484,12 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
       initialAgent?.ui_meta,
     );
     const hadLocalHint = initialLocalModelHint(initialAgent) !== '';
-    const maybePromise = onSubmit(
-      payload.runtime.runtime_kind === 'custom_program' && (localModelHint !== '' || hadLocalHint)
-        ? { ...payload, runtime: { ...payload.runtime, model_hint: localModelHint !== '' ? localModelHint : null } }
-        : payload,
-    );
+    const withHint = payload.runtime.runtime_kind === 'custom_program' && (localModelHint !== '' || hadLocalHint)
+      ? { ...payload, runtime: { ...payload.runtime, model_hint: localModelHint !== '' ? localModelHint : null } }
+      : payload;
+    // A switched-off guard keeps its last valid threshold.
+    const keptThreshold = repeatThreshold ?? initialAgent?.loop_guard?.repeat_threshold ?? DEFAULT_LOOP_GUARD_REPEAT_THRESHOLD;
+    const maybePromise = onSubmit({ ...withHint, loop_guard: { enabled: loopGuard.enabled, repeat_threshold: keptThreshold } });
     if (maybePromise !== undefined) {
       void maybePromise;
     }
@@ -788,7 +865,17 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
         maxConsultsError={maxConsultsError}
         setValues={setValues}
         clearLocalErrors={clearLocalErrors}
-      />
+      >
+        <LoopGuardFields
+          draft={loopGuard}
+          error={getFieldError('loop_guard.repeat_threshold')}
+          submitting={submitting}
+          onChange={(next): void => {
+            setLoopGuard(next);
+            clearLocalErrors(['loop_guard.repeat_threshold']);
+          }}
+        />
+      </LimitsSection>
 
       {/* Form Footer Actions (in drawer layout; page layout puts Save/Cancel in Top Action Bar) */}
       {!isPageLayout ? (
