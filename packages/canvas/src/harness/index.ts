@@ -8,3 +8,10 @@ export { ClaudeCodeScreen, claudeCodeHarnessScreenModule } from './ClaudeCodeScr
 export { CodexScreen, codexHarnessScreenModule } from './CodexScreen';
 export { HermesScreen, hermesHarnessScreenModule } from './HermesScreen';
 export { OpenCodeScreen, openCodeHarnessScreenModule } from './OpenCodeScreen';
+export {
+  PI_COMMAND_DISPLAYS,
+  PiScreen,
+  derivePiBillingMode,
+  piHarnessScreenModule,
+} from './PiScreen';
+export type { PiBillingMode } from './PiScreen';

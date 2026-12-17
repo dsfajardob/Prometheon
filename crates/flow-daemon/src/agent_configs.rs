@@ -149,6 +149,7 @@ pub fn export_agent_config_file(
             .map(|meta| meta.fallback_models.clone())
             .unwrap_or_default(),
         fallback_when_judging: ui_meta.is_some_and(|meta| meta.fallback_when_judging),
+        fallbacks: ui_meta.and_then(|meta| meta.fallbacks.clone()),
         capabilities,
         budgets: profile.budgets.clone(),
         icon_glyph: ui_meta.and_then(|meta| meta.icon_glyph.clone()),
@@ -170,6 +171,7 @@ pub fn export_agent_config_file(
         declaration_hash: None,
         declared_inputs: None,
         declared_outputs: None,
+        loop_guard: profile.loop_guard,
     })
 }
 
@@ -217,6 +219,7 @@ pub fn export_custom_program_config_file(profile: &AgentProfile) -> Option<Agent
         },
         fallback_models: Vec::new(),
         fallback_when_judging: false,
+        fallbacks: None,
         capabilities: Vec::new(),
         budgets: profile.budgets.clone(),
         icon_glyph: ui.and_then(|m| m.icon_glyph.clone()),
@@ -240,6 +243,7 @@ pub fn export_custom_program_config_file(profile: &AgentProfile) -> Option<Agent
         declaration_hash: declaration_hash.clone(),
         declared_inputs: declared_inputs.clone(),
         declared_outputs: declared_outputs.clone(),
+        loop_guard: profile.loop_guard,
     })
 }
 
@@ -323,6 +327,7 @@ pub fn agent_profile_from_config_file(
             }),
             created_at_utc_ms: ts_ms,
             updated_at_utc_ms: ts_ms,
+            loop_guard: cfg.loop_guard,
         });
     }
 
@@ -338,11 +343,6 @@ pub fn agent_profile_from_config_file(
     {
         return Err(err.message);
     }
-    let trimmed_model = cfg.model.trim();
-    if trimmed_model.is_empty() {
-        return Err("agent config 'model' must not be empty".to_owned());
-    }
-
     let Some(backend) = registry.get(&cfg.provider) else {
         let known = known_harness_ids(registry);
         return Err(format!(
@@ -351,6 +351,13 @@ pub fn agent_profile_from_config_file(
             known.join(", ")
         ));
     };
+    // An empty model means the CLI's own default, for a harness that ships no model list.
+    let ships_models = registry
+        .descriptor(&cfg.provider)
+        .is_none_or(|desc| !desc.models.is_empty());
+    if cfg.model.trim().is_empty() && ships_models {
+        return Err("agent config 'model' must not be empty".to_owned());
+    }
 
     let expected_harness_class = backend.class_name();
     if cfg.harness_class != expected_harness_class {
@@ -382,7 +389,7 @@ pub fn agent_profile_from_config_file(
         avatar_cas_hash: None,
         runtime: AgentRuntimeConfig::CliHarness {
             provider: cfg.provider.clone(),
-            model: trimmed_model.to_owned(),
+            model: cfg.model.trim().to_owned(),
             effort: cfg.effort.clone(),
             system_prompt: cfg.system_prompt.clone(),
             main_prompt: cfg.main_prompt.clone(),
@@ -399,6 +406,7 @@ pub fn agent_profile_from_config_file(
             stop_on_repeat: backing_kind == AgentBackingKind::ConfigFile,
             fallback_models: cfg.fallback_models.clone(),
             fallback_when_judging: cfg.fallback_when_judging,
+            fallbacks: cfg.fallbacks.clone(),
             quota_windows: Vec::new(),
             backing_kind: Some(backing_kind),
             harness_class: Some(expected_harness_class.to_owned()),
@@ -411,6 +419,7 @@ pub fn agent_profile_from_config_file(
         }),
         created_at_utc_ms: ts_ms,
         updated_at_utc_ms: ts_ms,
+        loop_guard: cfg.loop_guard,
     })
 }
 

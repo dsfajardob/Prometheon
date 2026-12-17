@@ -1,6 +1,6 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { FlowNode } from '@prometheon/contracts';
+import type { FlowNode, ToolCallRecord } from '@prometheon/contracts';
 import {
   createStarterAgents,
   findBuiltInFlowGraphTemplate,
@@ -267,5 +267,40 @@ describe('@prometheon/canvas LazyInspectorHost node replacement integration (144
 
     expect(screen.queryByTestId('inspector-host-tab-replace')).toBeNull();
     expect(screen.queryByTestId('inspector-delete-node')).toBeNull();
+  });
+
+  it('hands the inspector a tool-call loader for the node\'s invocation from the injected client', async () => {
+    const backendNode = findNodeOrThrow(useFlowGraphStore.getState().toFlowGraph().nodes, 'agent-backend-dev');
+    useRunTelemetryStore.setState({
+      nodesById: {
+        'agent-backend-dev': {
+          nodeId: 'agent-backend-dev',
+          status: 'Running',
+          iteration: 1,
+          tokenUsage: { input_tokens: 0, output_tokens: 0 },
+          quotaStatus: 'Healthy',
+          breakReason: null,
+          outputs: {},
+          logAsset: null,
+          error: null,
+          invocationId: 'inv_42',
+        },
+      },
+    });
+    const listToolCalls = vi.fn((): Promise<readonly ToolCallRecord[]> => Promise.resolve([]));
+    render(
+      <LazyInspectorHost
+        node={backendNode}
+        registry={createDefaultPluginRegistry()}
+        apiBaseUrl="http://127.0.0.1:4310"
+        onClose={vi.fn<() => void>()}
+        onUpdateNode={vi.fn<(updated: FlowNode) => void>()}
+        invocationsClient={{ listToolCalls, blobUrl: (hash): string => `/api/assets/${hash}` }}
+      />,
+    );
+    fireEvent.click(await screen.findByTestId('inspector-tab-details'));
+    await waitFor(() => {
+      expect(listToolCalls).toHaveBeenCalledWith('inv_42');
+    });
   });
 });

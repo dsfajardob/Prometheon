@@ -39,6 +39,57 @@ pub(crate) const PIPE_DRAIN_TIMEOUT: Duration = Duration::from_millis(250);
 
 const READ_BUFFER_BYTES: usize = 4096;
 
+/// Set on a run that uses the user's local model server, to its address (never a key). A failed
+/// run that carries it is checked against that address before its output is read as a quota.
+pub const LOCAL_MODEL_SERVER_URL_VAR: &str = "PROMETHEON_LOCAL_MODEL_SERVER_URL";
+
+/// How long a connection to the local model server may take before it counts as not answering.
+pub const LOCAL_SERVER_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Pure. Splits an `http(s)://host[:port][/path]` address into `host:port` (the scheme's port
+/// when none is given), the path (`""` or `/v1`, never a trailing `/`), and whether it is `https`.
+#[must_use]
+pub fn split_local_server_url(url: &str) -> Option<(String, String, bool)> {
+    let (rest, https) = if let Some(rest) = url.strip_prefix("http://") {
+        (rest, false)
+    } else {
+        (url.strip_prefix("https://")?, true)
+    };
+    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+    if authority.is_empty() {
+        return None;
+    }
+    let has_port = authority
+        .rsplit_once(':')
+        .is_some_and(|(_, port)| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()));
+    let host_port = if has_port {
+        authority.to_owned()
+    } else {
+        format!("{authority}:{}", if https { 443 } else { 80 })
+    };
+    let path = path.trim_end_matches('/');
+    let path = if path.is_empty() {
+        String::new()
+    } else {
+        format!("/{path}")
+    };
+    Some((host_port, path, https))
+}
+
+/// Whether something accepts a connection at the local model server's address, within
+/// [`LOCAL_SERVER_CONNECT_TIMEOUT`]. Starts and stops nothing.
+pub async fn local_server_answers(url: &str) -> bool {
+    let Some((host_port, _, _)) = split_local_server_url(url) else {
+        return false;
+    };
+    tokio::time::timeout(
+        LOCAL_SERVER_CONNECT_TIMEOUT,
+        tokio::net::TcpStream::connect(host_port),
+    )
+    .await
+    .is_ok_and(|res| res.is_ok())
+}
+
 /// Raw lines kept per invocation as samples of stream events the harness class did not map.
 const UNKNOWN_EVENT_SAMPLE_LIMIT: usize = 3;
 const UNKNOWN_EVENT_SAMPLE_CHARS: usize = 160;
@@ -105,6 +156,10 @@ pub enum HarnessError {
     InvalidPathPrepend(String),
     #[error("tool_server_unreachable: {0}")]
     ToolServerUnreachable(String),
+    /// The run used the user's local model server and nothing answers at its address: the user
+    /// has to start it or fix the address. Never a quota, nothing was used up.
+    #[error("local_server_unreachable: the local model server does not answer at {0}")]
+    LocalServerUnreachable(String),
 }
 
 impl From<HarnessError> for ContractError {
@@ -117,7 +172,8 @@ impl From<HarnessError> for ContractError {
             | HarnessError::InvalidPathPrepend(_) => Self::InvalidInput(value.to_string()),
             HarnessError::Spawn { .. }
             | HarnessError::ProcessGuard(_)
-            | HarnessError::ToolServerUnreachable(_) => Self::Harness(value.to_string()),
+            | HarnessError::ToolServerUnreachable(_)
+            | HarnessError::LocalServerUnreachable(_) => Self::Harness(value.to_string()),
         }
     }
 }
@@ -183,12 +239,16 @@ pub struct StreamSummary {
     pub unknown_event_samples: Vec<String>,
     /// Why a per-run MCP tool server did not attach, when the CLI reported it.
     pub tool_server_failure: Option<String>,
+    /// The last error the CLI reported on stdout that no later answer replaced. A run that
+    /// exits 0 with one left over failed all the same.
+    pub stream_error: Option<String>,
     has_text_line: bool,
 }
 
 impl StreamSummary {
     pub fn fold_events(&mut self, source: StreamSource, events: Vec<HarnessStreamEvent>) {
         for event in events {
+            let is_result = matches!(event, HarnessStreamEvent::Result { .. });
             match event {
                 HarnessStreamEvent::Text { text } => {
                     if self.has_text_line {
@@ -213,9 +273,19 @@ impl StreamSummary {
                     let current = std::mem::take(&mut self.quota_status);
                     self.quota_status = merge_quota_status(current, status);
                 }
+                HarnessStreamEvent::Error { message } => {
+                    if source == StreamSource::Stdout {
+                        self.stream_error = Some(message);
+                    }
+                }
                 HarnessStreamEvent::Result { text, json }
                 | HarnessStreamEvent::Final { text, json } => {
                     if source == StreamSource::Stdout {
+                        // An answer after an error means the CLI retried and succeeded. A bare
+                        // end-of-run marker (no text, no JSON) is no answer.
+                        if is_result || !text.is_empty() || json.is_some() {
+                            self.stream_error = None;
+                        }
                         if let Some(val) = json {
                             self.result_json = Some(val);
                         }
@@ -240,8 +310,7 @@ impl StreamSummary {
                 | HarnessStreamEvent::Asset { .. }
                 | HarnessStreamEvent::LimitHit { .. }
                 | HarnessStreamEvent::Conversation { .. }
-                | HarnessStreamEvent::SessionStarted { .. }
-                | HarnessStreamEvent::Error { .. } => {}
+                | HarnessStreamEvent::SessionStarted { .. } => {}
             }
         }
     }
@@ -843,15 +912,44 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
             write_system_line(&shared_log_file, &log_tx, &req.node_id, &report).await;
         }
 
-        let captured_files = collect_output_globs(&req.workdir, &req.output_globs)?;
         let exit_code = exit_status.and_then(|status| status.code()).unwrap_or(-1);
+        if let Some(url) = req.command_line.env.set.get(LOCAL_MODEL_SERVER_URL_VAR)
+            && exit_code != 0
+            && !local_server_answers(url).await
+        {
+            let err = HarnessError::LocalServerUnreachable(url.clone());
+            write_system_line(
+                &shared_log_file,
+                &log_tx,
+                &req.node_id,
+                &format!("[harness] {err}"),
+            )
+            .await;
+            return Err(err.into());
+        }
+        let captured_files = collect_output_globs(&req.workdir, &req.output_globs)?;
+
+        // Some CLIs exit 0 after a failed answer: the error left on the stream decides.
+        let (exit_code, stdout_json, stdout_text) = match summary.stream_error {
+            Some(message) if exit_code == 0 => {
+                let line = format!("[harness] the CLI reported an error and exited 0: {message}");
+                write_system_line(&shared_log_file, &log_tx, &req.node_id, &line).await;
+                let text = if summary.text.trim().is_empty() {
+                    message
+                } else {
+                    format!("{}\n{message}", summary.text)
+                };
+                (1, None, text)
+            }
+            Some(_) | None => (exit_code, summary.result_json, summary.text),
+        };
 
         Ok(HarnessOutcome {
             exit_code,
             token_usage: summary.token_usage,
             quota_status: summary.quota_status,
-            stdout_json: summary.result_json,
-            stdout_text: summary.text,
+            stdout_json,
+            stdout_text,
             captured_files,
         })
     }

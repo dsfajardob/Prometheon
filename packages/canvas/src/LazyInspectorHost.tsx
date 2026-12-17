@@ -28,6 +28,7 @@ import {
   useRunTelemetryStore,
   useSessionStore,
 } from '@prometheon/domain';
+import type { InvocationsApiClient } from '@prometheon/domain';
 import { getOfflineBundledAgents } from './offlineDefinitions';
 import {
   NodeReplacementPanel,
@@ -57,6 +58,8 @@ export interface LazyInspectorHostProps {
   readonly onReplaceNode?:
     | ((replacementNode: FlowNode, remappedEdges: readonly FlowEdge[]) => void)
     | undefined;
+  /** Reads an invocation's logged tool calls; null in tests, which then fetch nothing. */
+  readonly invocationsClient?: InvocationsApiClient | null | undefined;
 }
 
 type InspectorHostMode = 'inspect' | 'config' | 'replace';
@@ -117,6 +120,7 @@ export function LazyInspectorHost(
     graph,
     rosterAgents,
     onReplaceNode,
+    invocationsClient,
   } = props;
 
   // Subscribes exclusively to the selected node's runtime snapshot and logs.
@@ -468,6 +472,7 @@ export function LazyInspectorHost(
               rosterAgents: resolvedRosterAgents,
               registry,
               onReplaceNode: resolvedOnReplaceNode,
+              loadToolCalls: invocationsClient?.listToolCalls ?? null,
             })}
           </Suspense>
         ) : (

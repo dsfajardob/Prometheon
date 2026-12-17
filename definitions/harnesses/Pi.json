@@ -4,24 +4,38 @@
   "harness_class": "PiHarness",
   "display_name": "Pi",
   "binary_name": "pi",
+  "install_hint": "npm install -g @earendil-works/pi-coding-agent",
   "checked_versions": "1.8.0",
-  "default_model": "pi-default",
   "sort_index": 40,
   "commands": [
     {
+      "command": "/login",
+      "label": "Auth & Billing Status",
+      "description": "Check whether Pi is signed in to a provider and how it bills",
+      "args": ["auth", "check", "--json", "--no-refresh"],
+      "output_parser": "auth"
+    },
+    {
+      "command": "/models",
+      "label": "Models",
+      "description": "List the models Pi can use, as provider/id",
+      "args": ["--list-models"],
+      "output_parser": "models"
+    },
+    {
       "command": "/status",
       "label": "Pi Session Status",
-      "description": "Inspect active Pi minimal-agent session and model"
+      "description": "Inspect active Pi minimal-agent session, model, and billing mode"
     },
     {
       "command": "/usage",
       "label": "Usage & Tokens",
-      "description": "Show Pi token usage and quota state"
+      "description": "Show Pi token usage and billing status"
     },
     {
       "command": "/model",
       "label": "Select Model",
-      "description": "Inspect or switch the active Pi model configuration"
+      "description": "Inspect or switch the active Pi model and thinking level"
     },
     {
       "command": "/session",
@@ -34,16 +48,5 @@
       "description": "Inspect Pi conversation branching tree"
     }
   ],
-  "models": [
-    {
-      "id": "pi-default",
-      "label": "Pi Default",
-      "efforts": ["low", "medium", "high"]
-    },
-    {
-      "id": "pi-fast",
-      "label": "Pi Fast",
-      "efforts": []
-    }
-  ]
+  "models": []
 }

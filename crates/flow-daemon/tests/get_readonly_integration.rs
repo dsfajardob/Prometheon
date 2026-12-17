@@ -662,6 +662,7 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         ("/api/settings", "/api/settings".to_owned(), StatusCode::OK),
+        ("/api/catalog", "/api/catalog".to_owned(), StatusCode::OK),
         (
             "/api/fs/browse",
             format!("/api/fs/browse?path={browse_q}"),
@@ -681,6 +682,31 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         (
             "/api/sessions/{id}",
             format!("/api/sessions/{}", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/artifacts",
+            format!("/api/artifacts?session_id={}", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/artifacts/{id}/content",
+            "/api/artifacts/art_missing/content".to_owned(),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "/api/invocations/{id}",
+            "/api/invocations/inv_missing".to_owned(),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "/api/runs/{id}/invocations",
+            format!("/api/runs/{}/invocations", started.run_id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/invocations/{id}/tool-calls",
+            "/api/invocations/inv_missing/tool-calls".to_owned(),
             StatusCode::OK,
         ),
         (

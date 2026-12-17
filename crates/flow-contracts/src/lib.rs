@@ -32,7 +32,8 @@ use std::{collections::BTreeMap, fmt, num::NonZeroU32, path::PathBuf};
 pub use agent_cards::*;
 pub use builder::*;
 pub use catalog::{
-    EffortId, HarnessCommandDef, HarnessDefinitionFile, HarnessModelDef, ModelPrice,
+    EffortId, HarnessCommandDef, HarnessDefinitionFile, HarnessModelDef, LocalServerProbe,
+    ModelPrice,
 };
 pub use delivery::{
     CardWorktree, DeliverRequest, DeliveryRecord, DiffFileStat, DiffFileStatus, DiffSummary,
@@ -64,19 +65,20 @@ pub use projects_agents::{
     AgentProfile, AgentRuntimeConfig, AgentUiMetadata, AgentUsageReference, ApiErrorEnvelope,
     ComposedPromptBundle, ComposedPromptPart, ComposedSystemPrompt, CopySpecToProjectRequest,
     CopySpecToProjectResponse, CreateAgentProfileRequest, CreateProjectRequest,
-    CreateProjectSpecRequest, DEFAULT_CORE_INSTRUCTION, FieldValidationError, FlowRoleSlot,
-    FlowSlotEdge, FlowSlotLoopBack, FlowTemplate, FlowTemplateId, FolderAccessMode,
-    FolderLinkStatus, FolderPreflightCategory, FolderPreflightCheck, FolderPreflightReport,
-    FolderPreflightStatus, GitInitPreview, HarnessCommandSpec, ImportProjectSpecRequest,
-    InvocationBudgets, LinkedFolder, LinkedFolderInput, OutputContract, OutputKind,
-    OutputValidationRecord, PlanQuotaWindow, Project, ProjectFlowBinding, ProjectFlowView,
-    ProjectId, ProjectSettings, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary,
-    ProjectSpecVersion, PromptPartOrigin, RagStrategyInfo, RecordedDecision, RunProjectFlowRequest,
-    SlotReadiness, SpecCardColumnCounts, SpecDiffLine, SpecDiffLineKind, SpecDocument,
-    SpecDocumentDiff, SpecId, SpecLinkedSessionSummary, SpecProgressReport, SpecVersionDiff,
-    SubmitOutputPayload, SubmittedOutput, ToolPermissions, UpdateAgentProfileRequest,
-    UpdateFlowBindingRequest, UpdateProjectRequest, UpdateProjectSpecRequest,
-    generate_linked_folder_id, generate_prefixed_ulid, generate_spec_version_id, now_utc_ms,
+    CreateProjectSpecRequest, DEFAULT_CORE_INSTRUCTION, FallbackEntry, FallbackList,
+    FieldValidationError, FlowRoleSlot, FlowSlotEdge, FlowSlotLoopBack, FlowTemplate,
+    FlowTemplateId, FolderAccessMode, FolderLinkStatus, FolderPreflightCategory,
+    FolderPreflightCheck, FolderPreflightReport, FolderPreflightStatus, GitInitPreview,
+    HarnessCommandSpec, ImportProjectSpecRequest, InvocationBudgets, LinkedFolder,
+    LinkedFolderInput, MAX_FALLBACKS, OutputContract, OutputKind, OutputValidationRecord,
+    PlanQuotaWindow, Project, ProjectFlowBinding, ProjectFlowView, ProjectId, ProjectSettings,
+    ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion, PromptPartOrigin,
+    RagStrategyInfo, RecordedDecision, RunProjectFlowRequest, SlotReadiness, SpecCardColumnCounts,
+    SpecDiffLine, SpecDiffLineKind, SpecDocument, SpecDocumentDiff, SpecId,
+    SpecLinkedSessionSummary, SpecProgressReport, SpecVersionDiff, SubmitOutputPayload,
+    SubmittedOutput, ToolPermissions, UpdateAgentProfileRequest, UpdateFlowBindingRequest,
+    UpdateProjectRequest, UpdateProjectSpecRequest, generate_linked_folder_id,
+    generate_prefixed_ulid, generate_spec_version_id, now_utc_ms,
 };
 pub use session_runtime::{
     Actor, AgentMessageKind, AgentMessageRecord, CheckCommandEvidence, ConversationRecord,

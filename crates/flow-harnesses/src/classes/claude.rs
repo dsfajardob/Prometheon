@@ -1,6 +1,7 @@
 use flow_contracts::{
     AgentInvocation, CliHarnessBackend, ConversationMode, EnvChanges, HarnessCapabilities,
-    HarnessCommandLine, HarnessId, HarnessStreamEvent, StreamSource, UsageScope,
+    HarnessCommandLine, HarnessCommandOutput, HarnessId, HarnessStreamEvent, LoginState,
+    StreamSource, UsageScope,
 };
 use serde_json::{Map, Value};
 
@@ -148,6 +149,26 @@ impl_cli_harness_backend! {
 
         fn parse_stream_line(&self, line: &str, source: StreamSource) -> Vec<HarnessStreamEvent> {
             parse_structured_or_text_line(line, source, parse_claude_json)
+        }
+
+        fn login_probe(&self) -> Option<HarnessCommandLine> {
+            Some(HarnessCommandLine {
+                program: self.binary_name().to_owned(),
+                args: vec!["auth".to_owned(), "status".to_owned()],
+                ..HarnessCommandLine::default()
+            })
+        }
+
+        /// Reads `loggedIn` only: the account details next to it are never kept.
+        fn parse_login_probe(&self, output: &HarnessCommandOutput) -> LoginState {
+            let logged_in = serde_json::from_str::<Value>(&output.stdout)
+                .ok()
+                .and_then(|value| value.get("loggedIn").and_then(Value::as_bool));
+            match logged_in {
+                Some(true) => LoginState::SignedIn,
+                Some(false) => LoginState::SignedOut,
+                None => LoginState::Unknown,
+            }
         }
     }
 }
@@ -461,6 +482,7 @@ mod tests {
             resume_session_id: None,
             fork_session: None,
             stdin_prompt: None,
+            workspace_root: None,
             mcp_servers: Vec::new(),
             ..inv
         });

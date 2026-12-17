@@ -12,7 +12,7 @@ import {
   useAgentRosterStore,
   useNavigationStore,
 } from '@prometheon/domain';
-import type { WorkerApiClient } from '@prometheon/domain';
+import type { CatalogApiClient, WorkerApiClient } from '@prometheon/domain';
 import { AppSidebar } from '../AppSidebar';
 import { AgentsTab } from '../workspace/AgentsTab';
 import { SettingsPage } from './SettingsPage';
@@ -76,6 +76,12 @@ const HARNESSES: readonly HarnessOverview[] = [
   },
 ];
 
+const CATALOG_CLIENT: CatalogApiClient = {
+  getCatalog: () => Promise.resolve({ schema_version: 1, harnesses: {} }),
+  putCatalog: (file) => Promise.resolve(file),
+  refreshCatalog: () => Promise.resolve([]),
+};
+
 describe('SettingsPage & RuntimeSection (1440x900)', () => {
   beforeEach(() => {
     Object.defineProperty(window, 'innerWidth', { writable: true, value: 1440 });
@@ -97,7 +103,7 @@ describe('SettingsPage & RuntimeSection (1440x900)', () => {
       default_max_parallel_cards: 2,
       legacy_code_check_command: 'cargo test',
     };
-    const putSettings = vi
+    const patchSettings = vi
       .fn<(settings: AppSettings) => Promise<AppSettings>>()
       .mockResolvedValueOnce({
         default_orchestrator_harness: 'Codex',
@@ -117,7 +123,8 @@ describe('SettingsPage & RuntimeSection (1440x900)', () => {
 
     const workerClient: WorkerApiClient = {
       getSettings: vi.fn<() => Promise<AppSettings>>().mockResolvedValue(initialSettings),
-      putSettings,
+      patchSettings,
+      checkLocalModels: vi.fn(),
       uploadAgentAvatar: vi.fn(),
       deleteAgentAvatar: vi.fn(),
       agentAvatarUrl: (id) => `http://127.0.0.1:4321/api/agents/${id}/avatar`,
@@ -148,6 +155,7 @@ describe('SettingsPage & RuntimeSection (1440x900)', () => {
             <SettingsPage
               harnesses={HARNESSES}
               workerClient={workerClient}
+              catalogClient={CATALOG_CLIENT}
               onBrowseDirectory={onBrowseDirectory}
             />
           ) : (
@@ -189,7 +197,7 @@ describe('SettingsPage & RuntimeSection (1440x900)', () => {
     });
     expect(screen.queryByText('cargo test')).toBeNull();
     // Focus moves to first field when the page loads.
-    expect(document.activeElement?.id).toBe('settings-default-orchestrator');
+    await waitFor(() => { expect(document.activeElement?.id).toBe('settings-default-orchestrator'); });
     // Discard changes is hidden when nothing changed.
     expect(screen.queryByTestId('runtime-settings-discard')).toBeNull();
 
@@ -220,9 +228,9 @@ describe('SettingsPage & RuntimeSection (1440x900)', () => {
     fireEvent.click(screen.getByTestId('runtime-settings-save'));
 
     await waitFor(() => {
-      expect(putSettings).toHaveBeenCalledTimes(1);
+      expect(patchSettings).toHaveBeenCalledTimes(1);
     });
-    expect(putSettings.mock.calls[0]?.[0]).toEqual({
+    expect(patchSettings.mock.calls[0]?.[0]).toEqual({
       default_orchestrator_harness: 'Codex',
       workspace_root: '/Users/dev/repos',
       default_max_parallel_cards: 4,
@@ -239,27 +247,28 @@ describe('SettingsPage & RuntimeSection (1440x900)', () => {
     const getSettings = vi
       .fn<() => Promise<AppSettings>>()
       .mockRejectedValueOnce(new Error('Daemon offline'))
-      .mockResolvedValueOnce({
+      .mockResolvedValue({
         default_orchestrator_harness: 'ClaudeCode',
         workspace_root: '/Users/dev/work',
         default_max_parallel_cards: 2,
       });
-    const putSettings = vi.fn<(settings: AppSettings) => Promise<AppSettings>>();
+    const patchSettings = vi.fn<(settings: AppSettings) => Promise<AppSettings>>();
     const workerClient: WorkerApiClient = {
       getSettings,
-      putSettings,
+      patchSettings,
+      checkLocalModels: vi.fn(),
       uploadAgentAvatar: vi.fn(),
       deleteAgentAvatar: vi.fn(),
       agentAvatarUrl: (id) => `http://127.0.0.1:4321/api/agents/${id}/avatar`,
     };
 
     useNavigationStore.getState().setActivePage('settings');
-    render(<SettingsPage harnesses={HARNESSES} workerClient={workerClient} />);
+    render(<SettingsPage harnesses={HARNESSES} workerClient={workerClient} catalogClient={CATALOG_CLIENT} />);
 
     expect(await screen.findByText('Daemon offline')).toBeDefined();
     expect(screen.getByTestId('runtime-settings-save').hasAttribute('disabled')).toBe(true);
     fireEvent.submit(screen.getByTestId('runtime-settings-form'));
-    expect(putSettings).not.toHaveBeenCalled();
+    expect(patchSettings).not.toHaveBeenCalled();
 
     // Retry succeeds and unlocks Save.
     fireEvent.click(screen.getByTestId('runtime-settings-retry'));
@@ -333,7 +342,8 @@ describe('SettingsPage & RuntimeSection (1440x900)', () => {
     const uploadAgentAvatar = vi.fn<WorkerApiClient['uploadAgentAvatar']>().mockResolvedValue(updatedAgent);
     const workerClient: WorkerApiClient = {
       getSettings: vi.fn<() => Promise<AppSettings>>().mockResolvedValue({}),
-      putSettings: vi.fn(),
+      patchSettings: vi.fn(),
+      checkLocalModels: vi.fn(),
       uploadAgentAvatar,
       deleteAgentAvatar: vi.fn(),
       agentAvatarUrl: (id) => `http://127.0.0.1:4321/api/agents/${id}/avatar`,

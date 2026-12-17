@@ -780,6 +780,7 @@ mod tests {
             }),
             created_at_utc_ms: 1_000,
             updated_at_utc_ms: 1_000,
+            loop_guard: None,
         }
     }
 

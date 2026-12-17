@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
   AgentId,
@@ -36,8 +36,11 @@ import {
   computeSessionUsage,
   describeSessionStand,
   formatBreakReason,
+  localChatModels,
   selectActiveProjectRecord,
   useAgentRosterStore,
+  useCatalogStore,
+  useLocalModelsStore,
   useNavigationStore,
   useProjectStore,
   useRunTelemetryStore,
@@ -47,6 +50,7 @@ import { getOfflineBundledAgents } from '../offlineDefinitions';
 import type {
   AppPage,
   AttentionResolutionDecision,
+  CatalogApiClient,
   FlowApiClient,
   HarnessConfigApiClient,
   LibraryApiClient,
@@ -78,6 +82,7 @@ import { HomeOverviewPage } from '../home';
 import { LibraryPage } from '../library/LibraryPage';
 import { SettingsPage } from '../settings/SettingsPage';
 import { AgentsTab, ProjectWorkspaceView } from '../workspace';
+import { LocalChatModelsProvider } from '@prometheon/nodes';
 
 export interface WorkspacePagesProps {
   readonly activePage: Exclude<AppPage, 'flows'>;
@@ -89,6 +94,8 @@ export interface WorkspacePagesProps {
   readonly harnessClient?: HarnessConfigApiClient | undefined;
   readonly workerClient?: WorkerApiClient | undefined;
   readonly libraryClient?: LibraryApiClient | undefined;
+  /** The model catalog, loaded once so removed-model warnings can show on every page. */
+  readonly catalogClient?: CatalogApiClient | null | undefined;
   readonly registry: PluginRegistry;
   readonly onOpenFlows: () => void;
   readonly onOpenWatch: () => void;
@@ -1009,7 +1016,21 @@ function AgentsPage(props: {
   );
 }
 
+/** Offers the local server's chat models to every agent form; checks the saved address once when a client is injected. */
 export function WorkspacePages(props: WorkspacePagesProps): ReactElement {
+  const { workerClient } = props;
+  const probe = useLocalModelsStore((s) => s.probe);
+  useEffect((): void => {
+    if (workerClient !== undefined && useLocalModelsStore.getState().probe === null) void useLocalModelsStore.getState().check(workerClient);
+  }, [workerClient]);
+  return (
+    <LocalChatModelsProvider models={localChatModels(probe)}>
+      <WorkspacePageSwitch {...props} />
+    </LocalChatModelsProvider>
+  );
+}
+
+function WorkspacePageSwitch(props: WorkspacePagesProps): ReactElement {
   const {
     activePage,
     apiClient,
@@ -1027,7 +1048,12 @@ export function WorkspacePages(props: WorkspacePagesProps): ReactElement {
     onCreateDirectory,
     renderSessionWorkspace,
     onOpenNewSessionModal,
+    catalogClient,
   } = props;
+
+  useEffect((): void => {
+    if (catalogClient !== undefined && catalogClient !== null) useCatalogStore.getState().ensureLoaded(catalogClient);
+  }, [catalogClient]);
 
   switch (activePage) {
     case 'home':
@@ -1090,6 +1116,7 @@ export function WorkspacePages(props: WorkspacePagesProps): ReactElement {
       return (
         <SettingsPage
           workerClient={workerClient}
+          catalogClient={catalogClient}
           onBrowseDirectory={onBrowseDirectory}
           onCheckDirectory={onCheckDirectory}
           onCreateDirectory={onCreateDirectory}

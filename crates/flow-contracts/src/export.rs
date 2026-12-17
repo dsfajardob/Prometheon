@@ -74,6 +74,11 @@ use crate::{
 };
 
 use crate::AppSettings;
+use crate::catalog::{
+    CatalogDiffModelEntry, CatalogEntryProvenance, CatalogHarnessEntry, CatalogModelChange,
+    CatalogModelEntry, CatalogRefreshDiff, LoginProbeStatus, MergedHarnessCatalog,
+    ModelCatalogOverridesFile, RemovedModelWarning,
+};
 use crate::invocations::*;
 use crate::library::*;
 use crate::projects_agents::{
@@ -265,6 +270,16 @@ pub fn collect_types() -> Types {
         .register::<HarnessCommandDef>()
         .register::<HarnessModelDef>()
         .register::<HarnessDefinitionFile>()
+        .register::<CatalogEntryProvenance>()
+        .register::<LoginProbeStatus>()
+        .register::<CatalogModelEntry>()
+        .register::<CatalogHarnessEntry>()
+        .register::<MergedHarnessCatalog>()
+        .register::<ModelCatalogOverridesFile>()
+        .register::<CatalogDiffModelEntry>()
+        .register::<CatalogModelChange>()
+        .register::<CatalogRefreshDiff>()
+        .register::<RemovedModelWarning>()
         .register::<StepGateDef>()
         .register::<FlowSettings>()
         .register::<HandoffMode>()
@@ -346,6 +361,11 @@ pub fn collect_types() -> Types {
         .register::<crate::session_runtime::InvocationPlan>()
         .register::<crate::session_runtime::InvocationModelUsage>()
         .register::<crate::session_runtime::InvocationResult>()
+        .register::<crate::session_runtime::StuckReason>()
+        .register::<crate::session_runtime::RepeatedToolCall>()
+        .register::<crate::session_runtime::GuardWarningEvent>()
+        .register::<crate::session_runtime::StuckDetails>()
+        .register::<crate::projects_agents::LoopGuardConfig>()
         .register::<crate::session_runtime::AgentMessageKind>()
         .register::<crate::session_runtime::ConversationRecord>()
         .register::<crate::session_runtime::AgentMessageRecord>()
@@ -353,6 +373,8 @@ pub fn collect_types() -> Types {
         .register::<InvocationPreview>()
         .register::<RunHarnessCommandRequest>()
         .register::<AgentConfigFile>()
+        .register::<crate::FallbackEntry>()
+        .register::<crate::FallbackList>()
         .register::<AgentConfigFileDocument>()
         .register::<EdgeInteraction>()
         .register::<FlowInputMediaKind>()
@@ -387,6 +409,7 @@ pub fn collect_types() -> Types {
         .register::<ReviseSessionSpecRequest>()
         .register::<ReviseSessionSpecResponse>()
         .register::<AppSettings>()
+        .register::<crate::LocalServerProbe>()
         // FTR-VERSIONS: Edit history & recovery
         .register::<VersionedEntityKind>()
         .register::<EntityVersionSummary>()

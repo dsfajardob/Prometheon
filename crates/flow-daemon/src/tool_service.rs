@@ -1,0 +1,554 @@
+#![forbid(unsafe_code)]
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::wildcard_enum_match_arm
+)]
+
+//! The agent tool service: answers the tool calls a running CLI makes on `POST /mcp`.
+//!
+//! A run proves who it is with a [`RunTicket`] issued here. Tickets live only in this process's
+//! memory, keyed by their BLAKE3 digest (whose equality is constant time), and vanish when the
+//! run revokes them, when they expire or when the daemon exits. They are never written to
+//! SQLite, a file or a log (HC2). Every call that passes the grant check is logged in the
+//! workspace store's `tool_calls` table; a result above 64 KB keeps a prefix in the row and its
+//! full bytes in the workspace CAS (HC8).
+
+use std::{
+    collections::HashMap,
+    num::NonZeroU32,
+    path::{Component, Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::{Duration, Instant},
+};
+
+use flow_contracts::{
+    AgentToolName, AgentToolResult, ArtifactRecord, ArtifactType, AssetKind, AssetStore,
+    Blake3Hash, GetArtifactToolArgs, NodeId, OutputContract, OutputEvidence, RunId, RunTicket,
+    SaveArtifactToolArgs, SessionId, SubmitOutputToolArgs, ToolCallRecord, ToolGrantSet, TurnId,
+    WORKSPACE_DIR_NAME, is_safe_relative_path, now_utc_ms, projects_agents::SubmitOutputPayload,
+};
+use flow_engine::{
+    artifact_rules::{ARTIFACT_DB_MAX_BYTES, truncate_for_db_utf8},
+    output_checks::validate_submission,
+};
+use flow_git_cas::FsAssetStore;
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::Value;
+use sqlx::Row;
+
+use crate::{
+    WorkspaceDb,
+    error::DaemonError,
+    workspace_stores::{WorkspaceStore, WorkspaceStores},
+};
+
+/// The tools this service answers. A granted tool outside this list is refused as a tool error.
+pub const SERVED_TOOLS: [AgentToolName; 3] = [
+    AgentToolName::SubmitOutput,
+    AgentToolName::SaveArtifact,
+    AgentToolName::GetArtifact,
+];
+
+/// Everything the service knows about the invocation a ticket stands for.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToolContext {
+    pub invocation_id: String,
+    pub run_id: RunId,
+    pub node_id: NodeId,
+    pub session_id: Option<SessionId>,
+    pub turn_id: Option<TurnId>,
+    /// The invocation's workspace: every path a tool reads or writes stays inside it.
+    pub workspace_root: PathBuf,
+    pub grants: ToolGrantSet,
+    /// What `submit_output` is checked against.
+    pub output_contract: OutputContract,
+}
+
+struct TicketEntry {
+    ctx: Arc<ToolContext>,
+    expires_at: Instant,
+    submit_attempts: u32,
+    submitted: Option<SubmitOutputPayload>,
+}
+
+/// Why a call was not answered at all (as opposed to a tool error the agent reads).
+#[derive(Debug)]
+pub enum ToolCallError {
+    /// No ticket, an unknown ticket or an expired one (401).
+    Unauthorized,
+    /// The ticket's grants do not include the tool (403).
+    Forbidden(AgentToolName),
+    Internal(DaemonError),
+}
+
+/// A tool's answer: the payload the agent reads, and whether it reports a failure.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToolReply {
+    pub payload: Value,
+    pub is_error: bool,
+}
+
+fn reply(payload: &impl Serialize, is_error: bool) -> ToolReply {
+    let payload = serde_json::to_value(payload).unwrap_or(Value::Null);
+    ToolReply { payload, is_error }
+}
+
+fn refused(reason: impl Into<String>) -> ToolReply {
+    reply(
+        &AgentToolResult::Refused {
+            reason: reason.into(),
+        },
+        true,
+    )
+}
+
+fn parse<T: DeserializeOwned>(args: Value) -> Result<T, ToolReply> {
+    serde_json::from_value(args).map_err(|err| refused(format!("Invalid arguments: {err}")))
+}
+
+/// The most bytes of a call's arguments the log keeps.
+pub const LOGGED_ARGS_MAX_BYTES: usize = 4 * 1024;
+/// The largest file `get_artifact` reads.
+pub const GET_ARTIFACT_MAX_BYTES: u64 = 1024 * 1024;
+
+/// What the log keeps of a JSON object: a file body under `body_key` becomes its size and hash
+/// (the file itself is in the workspace), and the whole is cut to [`LOGGED_ARGS_MAX_BYTES`].
+fn log_text(value: &Value, body_key: &str) -> String {
+    let mut logged = value.clone();
+    if let Some(field) = logged.get_mut(body_key)
+        && let Value::String(body) = field
+    {
+        let hash = blake3::hash(body.as_bytes()).to_hex().to_string();
+        *field = serde_json::json!({ "bytes": body.len(), "blake3": hash });
+    }
+    let mut text = serde_json::to_string(&logged).unwrap_or_default();
+    text.truncate(text.floor_char_boundary(LOGGED_ARGS_MAX_BYTES));
+    text
+}
+
+/// True for `.env` and `.env.*` files, which hold credentials and are never read for an agent.
+fn is_env_file(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| {
+        let name = name.to_string_lossy().to_ascii_lowercase();
+        name == ".env" || name.starts_with(".env.")
+    })
+}
+
+/// The tool's wire name (`save_artifact`, ...).
+#[must_use]
+pub fn tool_to_str(tool: AgentToolName) -> String {
+    match serde_json::to_value(tool) {
+        Ok(Value::String(s)) => s,
+        Ok(_) | Err(_) => String::new(),
+    }
+}
+
+/// In-memory ticket store and dispatcher for agent tool calls.
+#[derive(Clone, Default)]
+pub struct AgentToolService {
+    tickets: Arc<Mutex<HashMap<blake3::Hash, TicketEntry>>>,
+}
+
+fn digest(raw: &str) -> blake3::Hash {
+    blake3::hash(raw.as_bytes())
+}
+
+impl AgentToolService {
+    fn lock(&self) -> MutexGuard<'_, HashMap<blake3::Hash, TicketEntry>> {
+        self.tickets.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Issues a fresh ticket (244 bits from the OS CSPRNG) for `ctx`, valid for `ttl`.
+    pub fn issue(&self, ctx: ToolContext, ttl: Duration) -> RunTicket {
+        let (a, b) = (uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
+        let ticket = RunTicket::new(format!("ptk_{a}{b}"));
+        let now = Instant::now();
+        let mut tickets = self.lock();
+        tickets.retain(|_, entry| entry.expires_at > now);
+        tickets.insert(
+            digest(ticket.expose()),
+            TicketEntry {
+                ctx: Arc::new(ctx),
+                expires_at: now + ttl,
+                submit_attempts: 0,
+                submitted: None,
+            },
+        );
+        ticket
+    }
+
+    /// Drops the ticket (the run's process exited) and returns the output it last handed in
+    /// through an accepted `submit_output`.
+    pub fn revoke(&self, ticket: &RunTicket) -> Option<SubmitOutputPayload> {
+        self.lock()
+            .remove(&digest(ticket.expose()))
+            .and_then(|entry| entry.submitted)
+    }
+
+    /// The context of a live ticket; an expired ticket is dropped and answers `None`.
+    #[must_use]
+    pub fn context(&self, raw_ticket: &str) -> Option<Arc<ToolContext>> {
+        let key = digest(raw_ticket);
+        let mut tickets = self.lock();
+        let live = tickets.get(&key)?.expires_at > Instant::now();
+        if !live {
+            tickets.remove(&key);
+            return None;
+        }
+        tickets.get(&key).map(|entry| Arc::clone(&entry.ctx))
+    }
+
+    /// Runs one tool call for the ticket's invocation and logs it in the workspace store.
+    pub async fn call(
+        &self,
+        workspaces: &WorkspaceStores,
+        raw_ticket: &str,
+        tool: AgentToolName,
+        args: Value,
+    ) -> Result<ToolReply, ToolCallError> {
+        let ctx = self
+            .context(raw_ticket)
+            .ok_or(ToolCallError::Unauthorized)?;
+        if !ctx.grants.tools.contains(&tool) {
+            return Err(ToolCallError::Forbidden(tool));
+        }
+        let store = workspaces
+            .open(&ctx.workspace_root)
+            .await
+            .map_err(ToolCallError::Internal)?;
+        let started_at = now_utc_ms();
+        let clock = Instant::now();
+        let args_json = log_text(&args, "text");
+        let reply = match tool {
+            AgentToolName::SubmitOutput => self.submit_output(raw_ticket, &ctx, args),
+            AgentToolName::SaveArtifact => save_artifact(&store, &ctx, args).await,
+            AgentToolName::GetArtifact => get_artifact(&ctx, args).await,
+            AgentToolName::AskAgent
+            | AgentToolName::AskUser
+            | AgentToolName::StateGet
+            | AgentToolName::StateSet
+            | AgentToolName::OpenContext => refused("This tool is not served by this daemon yet."),
+        };
+        let result_text = if tool == AgentToolName::GetArtifact {
+            log_text(&reply.payload, "text")
+        } else {
+            serde_json::to_string(&reply.payload).unwrap_or_default()
+        };
+        let duration_ms = u64::try_from(clock.elapsed().as_millis()).unwrap_or(u64::MAX);
+        store
+            .db()
+            .insert_tool_call(
+                &store.paths().assets,
+                &ctx,
+                tool,
+                &args_json,
+                &result_text,
+                reply.is_error,
+                started_at,
+                duration_ms,
+            )
+            .await
+            .map_err(ToolCallError::Internal)?;
+        Ok(reply)
+    }
+
+    fn submit_output(&self, raw_ticket: &str, ctx: &ToolContext, args: Value) -> ToolReply {
+        let args: SubmitOutputToolArgs = match parse(args) {
+            Ok(args) => args,
+            Err(reply) => return reply,
+        };
+        let mut tickets = self.lock();
+        let Some(entry) = tickets.get_mut(&digest(raw_ticket)) else {
+            return refused("The ticket was revoked.");
+        };
+        entry.submit_attempts = entry.submit_attempts.saturating_add(1);
+        // Code and asset outputs are checked against the Git and file evidence the run collects,
+        // which exists only when the run ends (INVOKE-03): accept them provisionally until then.
+        let deferred = match &ctx.output_contract {
+            OutputContract::Code { .. } | OutputContract::Asset { .. } => true,
+            OutputContract::Any
+            | OutputContract::Text { .. }
+            | OutputContract::Data { .. }
+            | OutputContract::Verdict
+            | OutputContract::Cards { .. } => false,
+        };
+        if deferred {
+            entry.submitted = Some(args.payload);
+            let note = "Accepted provisionally: this output is checked against the run's Git \
+                and file evidence when the run ends."
+                .to_owned();
+            return reply(&AgentToolResult::Accepted { note: Some(note) }, false);
+        }
+        let attempt = NonZeroU32::new(entry.submit_attempts).unwrap_or(NonZeroU32::MIN);
+        let record = validate_submission(
+            &ctx.output_contract,
+            Some(&args.payload.output),
+            OutputEvidence::default(),
+            attempt,
+        );
+        if record.passed {
+            entry.submitted = Some(args.payload);
+            return reply(&AgentToolResult::Accepted { note: None }, false);
+        }
+        reply(&record, true)
+    }
+}
+
+/// The plain segments of a safe relative path (`.`, `./docs`, `docs/` normalise alike); an
+/// empty result names the whole workspace.
+fn normal_segments(rel: &str) -> PathBuf {
+    Path::new(rel.trim())
+        .components()
+        .filter(|c| matches!(c, Component::Normal(_)))
+        .collect()
+}
+
+/// The folder a `writable_paths` entry grants: `.` is the whole workspace; an unsafe entry
+/// grants nothing.
+fn grant_prefix(grant: &str) -> Option<PathBuf> {
+    let grant = grant.trim();
+    if matches!(grant, "." | "./" | ".\\") {
+        return Some(PathBuf::new());
+    }
+    is_safe_relative_path(grant).then(|| normal_segments(grant))
+}
+
+/// True when the path's first segment names the store folder, however it is spelled on a
+/// case-insensitive (macOS) or trailing-dot-stripping (Windows) file system.
+fn is_store_dir(path: &Path) -> bool {
+    path.components().next().is_some_and(|c| {
+        c.as_os_str()
+            .to_string_lossy()
+            .trim_end_matches(['.', ' '])
+            .eq_ignore_ascii_case(WORKSPACE_DIR_NAME)
+    })
+}
+
+/// Resolves `rel` inside `root`, refusing absolute paths, `..`, segments ending in a dot or a
+/// space, a final segment that is a symlink, anything whose real location is the `.prometheon`
+/// store or outside the workspace, and paths outside `writable` (when it is not empty).
+async fn resolve_in_workspace(
+    root: &Path,
+    rel: &str,
+    writable: &[String],
+) -> Result<PathBuf, String> {
+    let refused_path =
+        || format!("Path '{rel}' leaves the workspace or the folders granted to it.");
+    if !is_safe_relative_path(rel) {
+        return Err(refused_path());
+    }
+    let rel_path = normal_segments(rel);
+    let odd_segment = rel_path
+        .components()
+        .any(|c| c.as_os_str().to_string_lossy().ends_with(['.', ' ']));
+    if rel_path.as_os_str().is_empty() || odd_segment || is_store_dir(&rel_path) {
+        return Err(refused_path());
+    }
+    let root = tokio::fs::canonicalize(root)
+        .await
+        .map_err(|err| format!("Workspace is unavailable: {err}"))?;
+    let target = root.join(&rel_path);
+    if tokio::fs::symlink_metadata(&target)
+        .await
+        .is_ok_and(|meta| meta.file_type().is_symlink())
+    {
+        return Err(refused_path());
+    }
+    // The real location: the deepest existing entry, canonicalised, plus the rest of the path.
+    let mut probe = target.as_path();
+    while tokio::fs::symlink_metadata(probe).await.is_err() {
+        probe = probe.parent().ok_or_else(refused_path)?;
+    }
+    let real = tokio::fs::canonicalize(probe)
+        .await
+        .map_err(|_| refused_path())?
+        .join(target.strip_prefix(probe).map_err(|_| refused_path())?);
+    let inside = real.strip_prefix(&root).map_err(|_| refused_path())?;
+    let granted = writable.is_empty()
+        || writable
+            .iter()
+            .map(String::as_str)
+            .filter_map(grant_prefix)
+            .any(|prefix| inside.starts_with(prefix));
+    if is_store_dir(inside) || !granted {
+        return Err(refused_path());
+    }
+    Ok(target)
+}
+
+async fn save_artifact(store: &WorkspaceStore, ctx: &ToolContext, args: Value) -> ToolReply {
+    let args: SaveArtifactToolArgs = match parse(args) {
+        Ok(args) => args,
+        Err(reply) => return reply,
+    };
+    let target =
+        match resolve_in_workspace(&ctx.workspace_root, &args.path, &ctx.grants.writable_paths)
+            .await
+        {
+            Ok(target) => target,
+            Err(reason) => return refused(reason),
+        };
+    if let Some(parent) = target.parent()
+        && let Err(err) = tokio::fs::create_dir_all(parent).await
+    {
+        return refused(format!("Could not create the folder: {err}"));
+    }
+    if let Err(err) = tokio::fs::write(&target, args.text.as_bytes()).await {
+        return refused(format!("Could not write the file: {err}"));
+    }
+    let hash = Blake3Hash::new(blake3::hash(args.text.as_bytes()).to_hex().to_string());
+    if let (Some(session_id), Some(turn_id)) = (&ctx.session_id, &ctx.turn_id) {
+        let record = ArtifactRecord {
+            id: format!("art_{}", uuid::Uuid::new_v4().simple()),
+            session_id: session_id.clone(),
+            turn_id: turn_id.clone(),
+            card_id: None,
+            chat_id: None,
+            invocation_id: Some(ctx.invocation_id.clone()),
+            producer: ctx.node_id.as_str().to_owned(),
+            iteration: 0,
+            name: target
+                .file_name()
+                .map_or_else(|| args.path.clone(), |n| n.to_string_lossy().into_owned()),
+            relative_path: args.path.trim().to_owned(),
+            artifact_type: args.artifact_type.unwrap_or(ArtifactType::Document),
+            mime: "text/plain".to_owned(),
+            blake3_hash: hash.clone(),
+            size_bytes: 0,
+            created_at_utc_ms: now_utc_ms(),
+        };
+        if let Err(err) = store
+            .db()
+            .store_text_with_64k_offload(&store.paths().assets, record, &args.text)
+            .await
+        {
+            return refused(format!("The file was written but not recorded: {err}"));
+        }
+    }
+    reply(&AgentToolResult::ArtifactSaved { hash }, false)
+}
+
+async fn get_artifact(ctx: &ToolContext, args: Value) -> ToolReply {
+    let args: GetArtifactToolArgs = match parse(args) {
+        Ok(args) => args,
+        Err(reply) => return reply,
+    };
+    let target = match resolve_in_workspace(&ctx.workspace_root, &args.path, &[]).await {
+        Ok(target) => target,
+        Err(reason) => return refused(reason),
+    };
+    if is_env_file(&target) {
+        return refused(format!(
+            "'{}' may hold credentials and is never read.",
+            args.path
+        ));
+    }
+    match tokio::fs::metadata(&target).await {
+        Ok(meta) if meta.len() > GET_ARTIFACT_MAX_BYTES => {
+            return refused(format!(
+                "'{}' is {} bytes; get_artifact reads files up to {GET_ARTIFACT_MAX_BYTES} bytes.",
+                args.path,
+                meta.len()
+            ));
+        }
+        Ok(_) | Err(_) => {}
+    }
+    match tokio::fs::read_to_string(&target).await {
+        Ok(text) => {
+            let (name, mime) = (args.path.trim().to_owned(), "text/plain".to_owned());
+            reply(&AgentToolResult::Artifact { name, mime, text }, false)
+        }
+        Err(err) => refused(format!("Could not read '{}': {err}", args.path)),
+    }
+}
+
+impl WorkspaceDb {
+    /// Logs one tool call as the next `seq` of its invocation. A result above 64 KB keeps a
+    /// UTF-8-safe prefix in the row and its full bytes in the CAS at `assets_dir`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn insert_tool_call(
+        &self,
+        assets_dir: &Path,
+        ctx: &ToolContext,
+        tool: AgentToolName,
+        args_json: &str,
+        result_text: &str,
+        is_error: bool,
+        started_at_utc_ms: i64,
+        duration_ms: u64,
+    ) -> Result<(), DaemonError> {
+        let blob_hash = if result_text.len() > ARTIFACT_DB_MAX_BYTES {
+            let handle = FsAssetStore::new(assets_dir)
+                .put_bytes(
+                    result_text.as_bytes(),
+                    "tool-result.json",
+                    AssetKind::Text,
+                    "application/json",
+                    &ctx.node_id,
+                )
+                .await
+                .map_err(DaemonError::Contract)?;
+            Some(handle.hash)
+        } else {
+            None
+        };
+        sqlx::query(
+            "INSERT INTO tool_calls (id, invocation_id, seq, tool, args_json, result_preview,
+                result_blob_hash, is_error, started_at_utc_ms, duration_ms)
+             VALUES (?1, ?2,
+                (SELECT COALESCE(MAX(seq), 0) + 1 FROM tool_calls WHERE invocation_id = ?2),
+                ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        )
+        .bind(format!("tc_{}", uuid::Uuid::new_v4().simple()))
+        .bind(&ctx.invocation_id)
+        .bind(tool_to_str(tool))
+        .bind(args_json)
+        .bind(truncate_for_db_utf8(result_text))
+        .bind(blob_hash.as_ref().map(Blake3Hash::as_str))
+        .bind(i64::from(is_error))
+        .bind(started_at_utc_ms)
+        .bind(i64::try_from(duration_ms).unwrap_or(i64::MAX))
+        .execute(self.pool())
+        .await?;
+        Ok(())
+    }
+
+    /// The logged tool calls of one invocation, in call order.
+    pub async fn list_tool_calls(
+        &self,
+        invocation_id: &str,
+    ) -> Result<Vec<ToolCallRecord>, DaemonError> {
+        let rows = sqlx::query(
+            "SELECT id, invocation_id, seq, tool, args_json, result_preview, result_blob_hash,
+                is_error, started_at_utc_ms, duration_ms
+             FROM tool_calls WHERE invocation_id = ?1 ORDER BY seq ASC",
+        )
+        .bind(invocation_id)
+        .fetch_all(self.pool())
+        .await?;
+        rows.iter()
+            .map(|row| {
+                let tool: String = row.try_get("tool")?;
+                let seq: i64 = row.try_get("seq")?;
+                let is_error: i64 = row.try_get("is_error")?;
+                let duration_ms: i64 = row.try_get("duration_ms")?;
+                Ok(ToolCallRecord {
+                    id: row.try_get("id")?,
+                    invocation_id: row.try_get("invocation_id")?,
+                    seq: u32::try_from(seq).unwrap_or(0),
+                    tool: serde_json::from_value(Value::String(tool))
+                        .map_err(|err| DaemonError::Database(format!("bad tool name: {err}")))?,
+                    args_json: row.try_get("args_json")?,
+                    result_preview: row.try_get("result_preview")?,
+                    result_blob_hash: row
+                        .try_get::<Option<String>, _>("result_blob_hash")?
+                        .map(Blake3Hash::new),
+                    is_error: is_error != 0,
+                    started_at_utc_ms: row.try_get("started_at_utc_ms")?,
+                    duration_ms: u64::try_from(duration_ms).unwrap_or(0),
+                })
+            })
+            .collect()
+    }
+}

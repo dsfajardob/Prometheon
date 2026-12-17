@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::{
-    AgentId, CommitAuthorMode, DeliveryPolicy, EffortId, FlowId, HarnessId, InvocationBudgets,
-    LibraryItemId, NodeId, OutputContract, ToolPermissions,
+    AgentId, CommitAuthorMode, DeliveryPolicy, EffortId, FallbackList, FlowId, HarnessId,
+    InvocationBudgets, LibraryItemId, NodeId, OutputContract, ToolPermissions,
 };
 
 /// Where a setting can be changed, from the least to the most specific. A more specific layer
@@ -76,6 +76,12 @@ pub struct AgentOverride {
     pub budgets: Option<InvocationBudgets>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback_models: Option<Vec<String>>,
+    /// Typed fallbacks, replacing the layer below's list (at most three).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallbacks: Option<FallbackList>,
+    /// Whether the agent may move to a fallback while it judges (gates are held by default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_when_judging: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_mode: Option<ContextMode>,
     /// Names of environment variables the agent's process keeps even when the app's
