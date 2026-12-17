@@ -1,0 +1,138 @@
+import type { ReactElement } from 'react';
+import type { LimitKind, PauseReason, Session } from '@prometheon/contracts';
+import {
+  Alert,
+  AlertDescription,
+  AlertDialog,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  Button,
+} from '@prometheon/ui';
+import { Pause, Play } from 'lucide-react';
+import { formatLocalDateTimeStamp } from './sessionFormatters';
+
+/** The controls that cut work, so they ask first. */
+export type ConfirmedSessionControl = 'stop-now' | 'cancel';
+
+const LIMIT_TEXT: Readonly<Record<LimitKind, string>> = {
+  rounds: 'it reached its round limit',
+  wall_clock: 'it reached its time limit',
+  token_budget: 'it used up its token budget',
+  quota: 'a CLI reached its usage quota',
+  conversation: 'a conversation ran out of messages',
+};
+
+function describePauseReason(reason: PauseReason | null | undefined): string {
+  switch (reason?.reason) {
+    case undefined:
+    case 'user':
+      return 'you paused it';
+    case 'restart':
+      return 'the app restarted';
+    case 'quota':
+      return 'a CLI reached its usage quota';
+    case 'limit':
+      return LIMIT_TEXT[reason.kind];
+    case 'failure':
+      return `something failed: ${reason.message}`;
+    default: {
+      const unreachable: never = reason;
+      return unreachable;
+    }
+  }
+}
+
+export interface SessionPauseBannerProps {
+  readonly session: Session;
+  readonly busy: boolean;
+  readonly onStopNow: () => void;
+  readonly onResume: () => void;
+}
+
+/** Session-wide notice above every view while the session is pausing or paused. */
+export function SessionPauseBanner(props: SessionPauseBannerProps): ReactElement | null {
+  const { session, busy, onStopNow, onResume } = props;
+  if (session.status !== 'Pausing' && session.status !== 'Paused') return null;
+  const runs = session.finishing_runs_count ?? 0;
+  const because = `because ${describePauseReason(session.pause_reason)}.`;
+  return (
+    <Alert testId="session-pause-banner" className="mx-4 mt-1">
+      <div className="flex items-center justify-between gap-3">
+        <AlertDescription className="flex min-w-0 items-center gap-2">
+          <Pause className="size-3.5 shrink-0 text-status-idle" aria-hidden="true" />
+          {session.status === 'Pausing' ? (
+            <span>
+              <span className="font-medium">Pausing: </span>
+              <span className="tabular-nums">{`${String(runs)} ${runs === 1 ? 'run' : 'runs'} finishing`}</span>
+              {', then the session waits for you.'}
+            </span>
+          ) : (
+            <span className="truncate" title={because}>
+              <span className="font-medium">Paused since </span>
+              <span className="tabular-nums">{formatLocalDateTimeStamp(session.paused_at_utc_ms)}</span>
+              {` ${because}`}
+            </span>
+          )}
+        </AlertDescription>
+        {session.status === 'Pausing' ? (
+          <Button variant="ghost" size="sm" testId="session-pause-stop-now" disabled={busy} onClick={onStopNow}>
+            Stop now
+          </Button>
+        ) : (
+          <Button variant="primary" size="sm" testId="session-pause-resume" disabled={busy} onClick={onResume}>
+            <Play />
+            Resume
+          </Button>
+        )}
+      </div>
+    </Alert>
+  );
+}
+
+const CONFIRM_TEXT: Readonly<Record<ConfirmedSessionControl, { readonly title: string; readonly body: string; readonly keep: string; readonly go: string }>> = {
+  'stop-now': {
+    title: 'Stop the runs now?',
+    body: 'The runs still going are cut. Their work is kept, and Resume starts them again.',
+    keep: 'Keep going',
+    go: 'Stop now',
+  },
+  cancel: {
+    title: 'Cancel this session?',
+    body: 'The runs still going are cut and the session ends. You cannot resume it.',
+    keep: 'Keep going',
+    go: 'Cancel session',
+  },
+};
+
+export interface SessionControlConfirmProps {
+  readonly action: ConfirmedSessionControl | null;
+  readonly onConfirm: (action: ConfirmedSessionControl) => void;
+  readonly onClose: () => void;
+}
+
+/** Asks before a control that cuts work; the safe choice has the focus. */
+export function SessionControlConfirm(props: SessionControlConfirmProps): ReactElement {
+  const { action, onConfirm, onClose } = props;
+  const text = action === null ? null : CONFIRM_TEXT[action];
+  return (
+    <AlertDialog open={action !== null} onOpenChange={(open): void => { if (!open) onClose(); }}>
+      <AlertDialogContent testId="session-control-confirm">
+        <AlertDialogHeader>
+          <AlertDialogTitle>{text?.title ?? ''}</AlertDialogTitle>
+          <AlertDialogDescription>{text?.body ?? ''}</AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <Button variant="ghost" size="sm" autoFocus testId="session-control-confirm-keep" onClick={onClose}>
+            {text?.keep ?? 'Keep going'}
+          </Button>
+          <Button variant="destructive" size="sm" testId="session-control-confirm-go" onClick={(): void => { if (action !== null) onConfirm(action); }}>
+            {text?.go ?? ''}
+          </Button>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  );
+}
