@@ -1598,7 +1598,7 @@ export type FlowTurnDef = {
 	step_mode?: StepMode | null,
 	/**  Named step outputs (`output_name`) that must exist before this step starts. */
 	prerequisite_outputs?: string[] | null,
-	/**  The most cards a `PerCardLoop` step runs at once. `None` means one at a time. */
+	/**  The most cards a `PerCardLoop` step runs at once. `None` means two at a time. */
 	max_parallel_cards?: number | null,
 };
 

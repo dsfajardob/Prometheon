@@ -123,7 +123,7 @@ pub use loop_guard::{
 };
 pub use output_checks::{
     AnyOutputCheck, AssetOutputCheck, CardsOutputCheck, CodeOutputCheck, DataOutputCheck,
-    TextOutputCheck, VerdictOutputCheck, contract_met, output_check_for,
+    TextOutputCheck, VerdictOutputCheck, contract_met, output_check_for, verdict_approval,
 };
 pub use overrides::resolve_agent_settings;
 pub use project_rules::{

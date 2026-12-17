@@ -12,6 +12,7 @@ use flow_contracts::{
 
 use crate::{
     conditions::ConditionError,
+    session_engine::decide::DEFAULT_MAX_PARALLEL_CARDS,
     validator::{validate_conditions, validate_flow},
 };
 
@@ -22,7 +23,7 @@ pub struct TurnSlice {
     /// The Step's nodes with overrides applied, the flow's Start anchor and its entry inputs.
     pub graph: FlowGraph,
     pub step_mode: StepMode,
-    /// How many cards of a `PerCardLoop` step run at once (1 when the step leaves it out).
+    /// How many cards of a `PerCardLoop` step run at once ([`DEFAULT_MAX_PARALLEL_CARDS`] when the step leaves it out).
     pub max_parallel_cards: NonZeroU32,
 }
 
@@ -148,7 +149,9 @@ pub fn compile_turn_slice(
         step_id: step.id.clone(),
         graph: slice,
         step_mode: step.step_mode.unwrap_or_default(),
-        max_parallel_cards: step.max_parallel_cards.unwrap_or(NonZeroU32::MIN),
+        max_parallel_cards: (step.max_parallel_cards)
+            .or(NonZeroU32::new(DEFAULT_MAX_PARALLEL_CARDS))
+            .unwrap_or(NonZeroU32::MIN),
     })
 }
 
