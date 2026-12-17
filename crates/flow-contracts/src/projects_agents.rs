@@ -619,6 +619,52 @@ pub struct HarnessCommandSpec {
     pub output_parser: Option<String>,
 }
 
+/// Most fallbacks an agent, a profile or an override may list.
+pub const MAX_FALLBACKS: usize = 3;
+
+/// One model an agent may move to when its own harness hits a quota or an outage.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct FallbackEntry {
+    pub harness_id: HarnessId,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<EffortId>,
+}
+
+/// An agent's fallbacks in the order they are tried: at most [`MAX_FALLBACKS`], empty by
+/// default. A longer list is refused when it is read.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Type)]
+#[serde(transparent)]
+pub struct FallbackList(Vec<FallbackEntry>);
+
+impl FallbackList {
+    /// # Errors
+    /// When `entries` holds more than [`MAX_FALLBACKS`] items.
+    pub fn new(entries: Vec<FallbackEntry>) -> Result<Self, String> {
+        if entries.len() > MAX_FALLBACKS {
+            return Err(format!(
+                "at most {MAX_FALLBACKS} fallbacks are allowed, got {}",
+                entries.len()
+            ));
+        }
+        Ok(Self(entries))
+    }
+
+    #[must_use]
+    pub fn entries(&self) -> &[FallbackEntry] {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for FallbackList {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        Self::new(Vec::deserialize(deserializer)?).map_err(serde::de::Error::custom)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct AgentConfigFile {
     pub schema_version: u32,
@@ -639,6 +685,9 @@ pub struct AgentConfigFile {
     pub tools: ToolPermissions,
     pub fallback_models: Vec<String>,
     pub fallback_when_judging: bool,
+    /// Typed fallbacks tried in order on a quota or outage cut run. Empty when missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallbacks: Option<FallbackList>,
     pub capabilities: Vec<String>,
     pub budgets: InvocationBudgets,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -709,6 +758,9 @@ pub struct AgentUiMetadata {
     pub stop_on_repeat: bool,
     pub fallback_models: Vec<String>,
     pub fallback_when_judging: bool,
+    /// Typed fallbacks tried in order on a quota or outage cut run. Empty when missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallbacks: Option<FallbackList>,
     pub quota_windows: Vec<PlanQuotaWindow>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backing_kind: Option<AgentBackingKind>,
@@ -1034,6 +1086,38 @@ pub struct AgentUsageReference {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fallbacks_default_empty_and_cap_at_three() -> Result<(), Box<dyn std::error::Error>> {
+        let shipped = include_str!("../../../definitions/agents/agt_cli_claude.json");
+        let cfg: AgentConfigFile = serde_json::from_str(shipped)?;
+        assert_eq!(cfg.fallbacks.unwrap_or_default().entries(), &[]);
+        let entry = r#"{"harness_id":"Codex","model":"m","effort":"high"}"#;
+        let list = |n: usize| format!("[{}]", vec![entry; n].join(","));
+        for (n, ok) in [(0, true), (3, true), (4, false)] {
+            let parsed = serde_json::from_str::<FallbackList>(&list(n));
+            assert_eq!(parsed.is_ok(), ok, "{n} fallbacks");
+            let ov = format!(
+                r#"{{"fallbacks":{},"fallback_when_judging":true}}"#,
+                list(n)
+            );
+            let ov = serde_json::from_str::<crate::AgentOverride>(&ov);
+            assert_eq!(ov.is_ok(), ok, "override with {n} fallbacks");
+            if let (Ok(list), Ok(ov)) = (parsed, ov) {
+                assert_eq!(list.entries().len(), n);
+                assert_eq!(ov.fallback_when_judging, Some(true));
+                let meta = AgentUiMetadata {
+                    fallbacks: Some(list.clone()),
+                    ..Default::default()
+                };
+                let back: AgentUiMetadata = serde_json::from_str(&serde_json::to_string(&meta)?)?;
+                assert_eq!(back.fallbacks, Some(list));
+            }
+        }
+        let one: FallbackEntry = serde_json::from_str(r#"{"harness_id":"Codex","model":"m"}"#)?;
+        assert_eq!(one.effort, None);
+        Ok(())
+    }
 
     #[test]
     fn prefixed_ulid_has_expected_prefix_and_length() {
