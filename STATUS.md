@@ -27,12 +27,5 @@ Checkout: `epic/EPC-005-worker-runtime`. Opus orchestrator + Opus sub-agents (`t
 - **EPC-005 Worker runtime: in progress** (26/46 tasks done; 3 features merged, 2 in fix rounds; Opus only).
 - Remaining epic stack: `EPC-004 009 007 008 012 011 013 006 018 016 015 010 014 017 019 020 021 022`.
 
-## Quota ledger (Antigravity, Gemini models)
-| When | Weekly / 5 h left | Note |
-|---|---|---|
-| 12-16 00:22 | 23% / 99% | Continuous build started under updated 90% 5h / 95% weekly policy. |
-| 12-16 01:28 | 16% / 76% | Switched subagents to `flash` tier (~9x cheaper per task). |
-| 12-16 03:12 | 13% / 65% | Closed `EPC-001` (`354/354` Vitest + full Rust suite green). |
-| 12-16 05:58 | 9% / 96% | Closed `EPC-002` (28 tasks; `407/407` Vitest + full Rust suite green; 5h reset). |
-| 12-16 07:28 | 6% / 84% | Closed `EPC-003` (20 tasks; `430/430` Vitest + full Rust suite green). |
-| 12-16 07:55 | 5% / 80% | Landed `PROVIDER-01/02/04`, `CATALOG-01`, `OUTPUT-04`, `PI-03`. Hit 95% weekly cap (`5%` left); waiting for reset (`2026-12-19 20:32 -05`). |
+## Quota ledger
+Antigravity is no longer used (ended 2026-12-16 at 5% weekly). Claude usage cannot be read from the shell: Opus sub-agents run at most 3 in parallel, one task each, short replies.
