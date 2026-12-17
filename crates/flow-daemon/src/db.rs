@@ -43,10 +43,11 @@ const MIGRATION_EPC003_SPEC_DOCUMENTS: &str =
     include_str!("../migrations/epc003_spec_documents.sql");
 const MIGRATION_EPC003_NODE_COMPOSED_PROMPT: &str =
     include_str!("../migrations/epc003_node_composed_prompt.sql");
+const MIGRATION_0010_ARTIFACTS: &str = include_str!("../migrations/0010_artifacts.sql");
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 9;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 10;
 
 /// Returns the current wall-clock timestamp in Unix epoch milliseconds.
 #[must_use]
@@ -1077,6 +1078,7 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     apply_additive_migration(pool, MIGRATION_EPC003_FOLDER_LINKS).await?;
     apply_additive_migration(pool, MIGRATION_EPC003_SPEC_DOCUMENTS).await?;
     apply_additive_migration(pool, MIGRATION_EPC003_NODE_COMPOSED_PROMPT).await?;
+    apply_additive_migration(pool, MIGRATION_0010_ARTIFACTS).await?;
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {WORKSPACE_SCHEMA_VERSION}"

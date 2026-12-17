@@ -584,6 +584,7 @@ pub fn build_router(
         .merge(crate::library_routes::library_router())
         .merge(builder_mcp_router())
         .merge(builder_router())
+        .merge(crate::artifacts_routes::artifacts_router())
         .fallback(api_not_found)
         .with_state(state);
 
