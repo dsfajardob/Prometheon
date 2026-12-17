@@ -224,6 +224,17 @@ impl WorkspacePaths {
     pub fn plugin_data_dir(&self, plugin_id: &str) -> Option<PathBuf> {
         Some(self.root.join("plugins").join(segment(plugin_id)?))
     }
+
+    /// `harness-sessions/<harness_id>`: where a CLI keeps the sessions of its runs in this
+    /// workspace, so a later run can resume them. `None` when the id is not a plain path segment.
+    #[must_use]
+    pub fn harness_sessions_dir(&self, harness_id: &str) -> Option<PathBuf> {
+        Some(
+            self.root
+                .join("harness-sessions")
+                .join(segment(harness_id)?),
+        )
+    }
 }
 
 #[cfg(test)]
@@ -274,6 +285,18 @@ mod tests {
                 None,
                 "{bad:?}"
             );
+        }
+    }
+
+    #[test]
+    fn harness_sessions_stay_inside_the_workspace_folder() {
+        let paths = WorkspacePaths::of(Path::new("/work/shop"));
+        assert_eq!(
+            paths.harness_sessions_dir("Pi"),
+            Some(PathBuf::from("/work/shop/.prometheon/harness-sessions/Pi"))
+        );
+        for bad in ["", "..", "../x", "a/b", "/abs", "."] {
+            assert_eq!(paths.harness_sessions_dir(bad), None, "{bad:?}");
         }
     }
 

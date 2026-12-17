@@ -16,6 +16,7 @@ import {
   defaultHarnessScreenPlugin,
   hermesHarnessScreenPlugin,
   openCodeHarnessScreenPlugin,
+  piHarnessScreenPlugin,
 } from './registry';
 
 describe('createDefaultPluginRegistry output renderers', () => {
@@ -41,7 +42,7 @@ describe('createDefaultPluginRegistry output renderers', () => {
     }
   });
 
-  it('returns dedicated screen plugins for all 5 registered harnesses and default fallback for others', () => {
+  it('returns dedicated screen plugins for all 6 registered harnesses and default fallback for others', () => {
     const registry = createDefaultPluginRegistry();
 
     expect(registry.getHarnessScreen('ClaudeCodeHarness')).toBe(
@@ -59,7 +60,10 @@ describe('createDefaultPluginRegistry output renderers', () => {
     expect(registry.getHarnessScreen('HermesHarness')).toBe(
       hermesHarnessScreenPlugin,
     );
-    for (const other of ['PiHarness', 'CustomHarness']) {
+    expect(registry.getHarnessScreen('PiHarness')).toBe(
+      piHarnessScreenPlugin,
+    );
+    for (const other of ['CustomHarness']) {
       expect(registry.getHarnessScreen(other)).toBe(defaultHarnessScreenPlugin);
     }
   });

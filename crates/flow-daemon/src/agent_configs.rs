@@ -343,11 +343,6 @@ pub fn agent_profile_from_config_file(
     {
         return Err(err.message);
     }
-    let trimmed_model = cfg.model.trim();
-    if trimmed_model.is_empty() {
-        return Err("agent config 'model' must not be empty".to_owned());
-    }
-
     let Some(backend) = registry.get(&cfg.provider) else {
         let known = known_harness_ids(registry);
         return Err(format!(
@@ -356,6 +351,13 @@ pub fn agent_profile_from_config_file(
             known.join(", ")
         ));
     };
+    // An empty model means the CLI's own default, for a harness that ships no model list.
+    let ships_models = registry
+        .descriptor(&cfg.provider)
+        .is_none_or(|desc| !desc.models.is_empty());
+    if cfg.model.trim().is_empty() && ships_models {
+        return Err("agent config 'model' must not be empty".to_owned());
+    }
 
     let expected_harness_class = backend.class_name();
     if cfg.harness_class != expected_harness_class {
@@ -387,7 +389,7 @@ pub fn agent_profile_from_config_file(
         avatar_cas_hash: None,
         runtime: AgentRuntimeConfig::CliHarness {
             provider: cfg.provider.clone(),
-            model: trimmed_model.to_owned(),
+            model: cfg.model.trim().to_owned(),
             effort: cfg.effort.clone(),
             system_prompt: cfg.system_prompt.clone(),
             main_prompt: cfg.main_prompt.clone(),

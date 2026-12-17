@@ -482,6 +482,7 @@ mod tests {
             resume_session_id: None,
             fork_session: None,
             stdin_prompt: None,
+            workspace_root: None,
             mcp_servers: Vec::new(),
             ..inv
         });

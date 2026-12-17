@@ -167,6 +167,11 @@ pub struct AgentInvocation {
     pub fork_session: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stdin_prompt: Option<String>,
+    /// The workspace the run belongs to, when known. A harness that keeps its own session
+    /// records puts them inside it, at a folder from `WorkspacePaths`; without it they are kept
+    /// nowhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_root: Option<PathBuf>,
 }
 
 /// Changes to the environment a subprocess inherits from the user. The values are run facts
@@ -597,7 +602,12 @@ mod tests {
         for raw in manifests {
             let def: HarnessDefinitionFile = serde_json::from_str(raw)?;
             assert!(!def.harness_class.is_empty());
-            assert!(!def.models.is_empty());
+            // A harness may ship no models (the CLI's own default), but never a default that
+            // is not listed.
+            assert!(
+                def.default_model
+                    .is_none_or(|id| def.models.iter().any(|model| model.id == id))
+            );
         }
 
         let empty_caps: HarnessCapabilities = serde_json::from_str("{}")?;
