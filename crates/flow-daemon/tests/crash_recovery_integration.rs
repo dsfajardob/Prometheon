@@ -557,6 +557,17 @@ async fn general_settings_read_and_persist_the_restart_policy() -> TestResult {
         "wait_paused",
         "{bad}"
     );
+    assert!(bad.get("after_restart_policy").is_none(), "refused: {bad}");
+    // A secret someone put in the file by hand is refused, never written again.
+    let planted = r#"{"note": "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789"}"#;
+    std::fs::write(&settings, planted)?;
+    let body = json!({"after_restart_policy": "auto_resume"});
+    let refused = call(&d, Method::PATCH, uri, body).await?;
+    assert!(
+        refused.to_string().contains("forbidden_secret"),
+        "{refused}"
+    );
+    assert_eq!(std::fs::read_to_string(&settings)?, planted);
     d.shutdown().await;
     Ok(())
 }

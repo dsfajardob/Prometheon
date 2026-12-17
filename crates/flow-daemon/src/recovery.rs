@@ -557,6 +557,10 @@ async fn patch_general_settings(
     };
     let policy = serde_json::to_value(general.after_restart_policy).map_err(|e| internal(&e))?;
     settings.insert("after_restart".to_owned(), policy);
+    // The keys kept from the existing file are written again: a secret someone put there by
+    // hand must not be stored a second time by the app (hard constraint 2).
+    let settings = Value::Object(settings);
+    crate::secret_scan::ensure_no_secret(&settings)?;
     let pretty = serde_json::to_string_pretty(&settings).map_err(|e| internal(&e))?;
     (atomic_write_file(&path, &format!("{pretty}\n")).await).map_err(|e| internal(&e))?;
     Ok(Json(general))
