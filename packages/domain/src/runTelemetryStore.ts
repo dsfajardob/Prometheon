@@ -334,6 +334,10 @@ function computeRunEventPatch(
     };
   }
 
+  if ('GuardWarning' in event) {
+    return null;
+  }
+
   return event satisfies never;
 }
 

@@ -9,7 +9,7 @@
 //! per invocation with its trace, and its tokens per model in `invocation_usage`.
 
 use flow_contracts::{
-    TokenUsage,
+    HarnessId, TokenUsage,
     session_runtime::{InvocationPlan, InvocationResult},
 };
 use serde::Serialize;
@@ -62,9 +62,10 @@ impl WorkspaceDb {
                 incomplete_metrics, reasoning_text, kind, session_id, turn_id, card_id,
                 parent_invocation_id, conversation_id, agent_snapshot_json, prompt_parts_json,
                 first_output_at_utc_ms, cli_session_id, start_ref, output_validation_json,
-                error_class, error_message)
+                error_class, error_message, meant_harness_id, meant_model, moved_reason,
+                cut_patch_artifact_id, stuck_json)
              VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)",
+                ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32)",
         )
         .bind(&plan.invocation_id)
         .bind(plan.run_id.as_str())
@@ -93,6 +94,11 @@ impl WorkspaceDb {
         .bind(json(&result.output_validation))
         .bind(result.error_class.as_ref().and_then(wire_name))
         .bind(result.error_message.as_deref())
+        .bind(result.meant_harness_id.as_ref().map(HarnessId::as_str))
+        .bind(result.meant_model.as_deref())
+        .bind(result.moved_reason.as_ref().and_then(wire_name))
+        .bind(result.cut_patch_artifact_id.as_deref())
+        .bind(result.stuck.as_ref().map(json))
         .execute(&mut *tx)
         .await?;
         for u in &result.usage {

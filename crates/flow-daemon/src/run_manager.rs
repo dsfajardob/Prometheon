@@ -84,7 +84,8 @@ pub const fn is_terminal_run_event(event: &RunEvent) -> bool {
         | RunEvent::NodeLogChunk { .. }
         | RunEvent::NodeOutputProduced { .. }
         | RunEvent::LoopBreakTriggered { .. }
-        | RunEvent::NodeLogSealed { .. } => false,
+        | RunEvent::NodeLogSealed { .. }
+        | RunEvent::GuardWarning(_) => false,
     }
 }
 
@@ -595,7 +596,7 @@ impl DaemonEventSink {
                     tracing::warn!(%run_id, %node_id, error = %err, "failed to persist sealed log asset");
                 }
             }
-            RunEvent::NodeLogChunk { .. } => {}
+            RunEvent::NodeLogChunk { .. } | RunEvent::GuardWarning(_) => {}
         }
     }
 }

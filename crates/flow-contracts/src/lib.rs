@@ -1283,6 +1283,8 @@ pub enum RunEvent {
         node_id: NodeId,
         log_asset: AssetHandle,
     },
+    /// A loop or stall guard counting toward its limit on a running node, before it trips.
+    GuardWarning(session_runtime::GuardWarningEvent),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

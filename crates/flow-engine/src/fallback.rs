@@ -70,6 +70,9 @@ pub enum FallbackSignal {
     LoginGone,
     /// The output failed its check.
     CheckFailed,
+    /// The loop guard stopped the attempt twice. It moves only this invocation and holds no
+    /// CLI; a judge never moves for it.
+    Stuck,
     /// The work is about to start. `window_input_pct` is the share of the CLI's plan window
     /// already used, given only when the optional pre-start check is on.
     Starting { window_input_pct: Option<u8> },
@@ -96,7 +99,8 @@ pub enum FallbackAction {
     Switch {
         to: FallbackChoice,
         billed: bool,
-        why: LimitWhy,
+        /// The limit that moved it; `None` for a stuck run, which holds nothing.
+        why: Option<LimitWhy>,
     },
     /// Wait until the CLI's limit clears.
     Hold { why: LimitWhy },
@@ -240,8 +244,9 @@ fn harness_of<'a>(ctx: &FallbackContext<'a>, choice: FallbackChoice) -> Option<&
 }
 
 /// Decides whether the work moves to another target, waits for its CLI, or goes on. Only a
-/// limit (quota, outage, sign-in gone, or a nearly used plan window before start) moves work.
-/// A judge (`Verdict` output) waits unless `fallback_when_judging`. Candidates are the primary
+/// limit (quota, outage, sign-in gone, or a nearly used plan window before start) or a run stuck
+/// twice moves work. A judge (`Verdict` output) waits unless `fallback_when_judging`, and never
+/// moves when stuck. Candidates are the primary
 /// then the fallbacks in order, skipping the current harness and any harness that is missing,
 /// signed out, held or unable to give what the work needs.
 #[must_use]
@@ -250,7 +255,7 @@ pub fn decide_fallback_action(ctx: &FallbackContext<'_>, signal: FallbackSignal)
     let why = match signal {
         FallbackSignal::Failed(class) => limit_why_for(class),
         FallbackSignal::LoginGone => Some(LimitWhy::LoginGone),
-        FallbackSignal::CheckFailed => None,
+        FallbackSignal::CheckFailed | FallbackSignal::Stuck => None,
         FallbackSignal::Starting { window_input_pct } => current_harness
             .and_then(|id| facts_for(ctx.harnesses, id))
             .and_then(|f| f.held)
@@ -260,10 +265,15 @@ pub fn decide_fallback_action(ctx: &FallbackContext<'_>, signal: FallbackSignal)
                     .then_some(LimitWhy::Quota)
             }),
     };
-    let Some(why) = why else {
+    let stuck = signal == FallbackSignal::Stuck;
+    let judge = ctx.output_kind == OutputKind::Verdict;
+    if (why.is_none() && !stuck) || (stuck && judge) {
         return FallbackAction::Continue;
-    };
-    if ctx.output_kind == OutputKind::Verdict && !ctx.fallback_when_judging {
+    }
+    if let Some(why) = why
+        && judge
+        && !ctx.fallback_when_judging
+    {
         return FallbackAction::Hold { why };
     }
     let candidates = std::iter::once(FallbackChoice::Primary)
@@ -292,7 +302,7 @@ pub fn decide_fallback_action(ctx: &FallbackContext<'_>, signal: FallbackSignal)
             return FallbackAction::Switch { to, billed, why };
         }
     }
-    FallbackAction::Hold { why }
+    why.map_or(FallbackAction::Continue, |why| FallbackAction::Hold { why })
 }
 
 /// When a held CLI is tried next: a minute after its reported reset when that is still ahead,
@@ -466,7 +476,7 @@ mod tests {
         let to_z = FallbackAction::Switch {
             to: FallbackChoice::Entry(2),
             billed: true,
-            why: LimitWhy::Quota,
+            why: Some(LimitWhy::Quota),
         };
         let code = ctx(OutputKind::Code, false, &hs);
         let cases = [
@@ -492,6 +502,14 @@ mod tests {
                 FallbackAction::Continue,
             ),
             (FallbackSignal::CheckFailed, FallbackAction::Continue),
+            (
+                FallbackSignal::Stuck,
+                FallbackAction::Switch {
+                    to: FallbackChoice::Entry(2),
+                    billed: true,
+                    why: None,
+                },
+            ),
         ];
         for (signal, want) in cases {
             assert_eq!(decide_fallback_action(&code, signal), want, "{signal:?}");
@@ -505,6 +523,10 @@ mod tests {
             hold
         );
         let judge_moves = ctx(OutputKind::Verdict, true, &hs);
+        assert_eq!(
+            decide_fallback_action(&judge_moves, FallbackSignal::Stuck),
+            FallbackAction::Continue
+        );
         assert!(matches!(
             decide_fallback_action(&judge_moves, FallbackSignal::LoginGone),
             FallbackAction::Switch { .. }
@@ -554,7 +576,7 @@ mod tests {
             FallbackAction::Switch {
                 to: FallbackChoice::Entry(0),
                 billed: false,
-                why: LimitWhy::Quota
+                why: Some(LimitWhy::Quota)
             }
         );
         hs[0].held = None;

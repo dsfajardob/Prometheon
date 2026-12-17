@@ -31,6 +31,7 @@ pub const fn event_kind_label(payload: &EventPayload) -> &'static str {
             RunEvent::NodeOutputProduced { .. } => "run.node_output_produced",
             RunEvent::LoopBreakTriggered { .. } => "run.loop_break_triggered",
             RunEvent::NodeLogSealed { .. } => "run.node_log_sealed",
+            RunEvent::GuardWarning(_) => "run.guard_warning",
         },
         EventPayload::Session(event) => match event {
             SessionEvent::SessionStarted { .. } => "session.session_started",
