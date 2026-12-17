@@ -511,10 +511,6 @@ pub struct FlowNodeUiMeta {
     pub enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_tasks: Option<Vec<FlowNodeTurnTask>>,
-    /// Whether this node's agent resumes its earlier conversation or starts fresh; `None`
-    /// inherits the agent's own setting.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub context_mode: Option<ContextMode>,
 }
 
 fn deserialize_opt_step_id_list<'de, D>(deserializer: D) -> Result<Option<Vec<StepId>>, D::Error>

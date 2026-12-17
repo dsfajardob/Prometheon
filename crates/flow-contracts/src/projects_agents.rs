@@ -1227,7 +1227,7 @@ mod tests {
 
     #[test]
     fn prompt_handoff_and_context_contracts_round_trip() -> Result<(), serde_json::Error> {
-        use crate::{FlowNodeUiMeta, HandoffMode};
+        use crate::HandoffMode;
 
         assert_eq!(HandoffMode::default(), HandoffMode::Brief);
         for (mode, wire) in [
@@ -1236,11 +1236,6 @@ mod tests {
         ] {
             assert_eq!(serde_json::to_string(&mode)?, wire);
         }
-
-        let old: FlowNodeUiMeta = serde_json::from_str("{}")?;
-        assert_eq!(old.context_mode, None);
-        let meta: FlowNodeUiMeta = serde_json::from_str(r#"{"context_mode":"resume"}"#)?;
-        assert_eq!(meta.context_mode, Some(ContextMode::Resume));
 
         let origins = [
             PromptPartOrigin::AgentSystem,

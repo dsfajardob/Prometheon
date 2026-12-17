@@ -89,15 +89,17 @@ function renderSection(title: string, key: 'system' | 'main', parts: readonly Co
 
 export interface PromptSourcesPanelProps {
   readonly bundle: ComposedPromptBundle;
+  /** False when only the system prompt was recorded; the main section is then left out. */
+  readonly mainRecorded?: boolean;
 }
 
 /** The system and main prompts of one invocation, grouped by the source each segment came from. */
-export function PromptSourcesPanel({ bundle }: PromptSourcesPanelProps): ReactElement {
+export function PromptSourcesPanel({ bundle, mainRecorded = true }: PromptSourcesPanelProps): ReactElement {
   return (
     <Panel title="Prompt sources" testId="inspector-prompt-sources-panel">
       <div className="space-y-4">
         {renderSection('System prompt', 'system', bundle.system_parts)}
-        {renderSection('Main prompt', 'main', bundle.main_parts)}
+        {mainRecorded ? renderSection('Main prompt', 'main', bundle.main_parts) : null}
       </div>
     </Panel>
   );

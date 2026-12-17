@@ -614,7 +614,7 @@ export function NodeInspectorDrawer(
               {renderNodeKindMetadata(node, rosterAgents)}
             </Panel>
 
-            {promptSources !== null ? <PromptSourcesPanel bundle={promptSources} /> : null}
+            {promptSources !== null ? <PromptSourcesPanel bundle={promptSources} mainRecorded={promptBundle != null} /> : null}
 
             {isAgentNode && onUpdateNode !== undefined && (node.ui_meta?.turn_tasks?.length ?? 0) > 0 ? (
               <Panel title="Per-Step Tasks & Outputs" testId="inspector-turn-tasks-panel">

@@ -1100,11 +1100,6 @@ export type FlowNodeUiMeta = {
 	override_patch?: AgentOverride | null,
 	enabled?: boolean | null,
 	turn_tasks?: FlowNodeTurnTask[] | null,
-	/**
-	 *  Whether this node's agent resumes its earlier conversation or starts fresh; `None`
-	 *  inherits the agent's own setting.
-	 */
-	context_mode?: ContextMode | null,
 };
 
 /**  High-level flow overview response summarizing turns, nodes, and talk lines. */

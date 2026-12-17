@@ -420,7 +420,7 @@ describe('StepInspectorDrawer handoff and context selectors', () => {
 
     fireEvent.click(screen.getByTestId('step-inspector-context-agent-reviewer-resume'));
     const reviewer = useFlowGraphStore.getState().nodes.find((n) => n.id === 'agent-reviewer');
-    expect(reviewer?.ui_meta?.context_mode).toBe('resume');
+    expect(reviewer?.ui_meta?.override_patch?.context_mode).toBe('resume');
     expect(reviewer?.ui_meta?.turn_id).toBe(step.id);
   });
 });
