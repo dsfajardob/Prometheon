@@ -48,6 +48,7 @@ import type {
   UpdateSessionCardRequest,
   UpdateSessionRequest,
   UpdateSessionTurnRequest,
+  UpdateSessionYoloRequest,
   YoloConfig,
 } from '@prometheon/contracts';
 import { toWebSocketBaseUrl } from './builderApiClient';
@@ -107,6 +108,8 @@ export interface Spec003ApiClient {
     sessionId: SessionId,
     req: UpdateSessionRequest,
   ): Promise<Session>;
+  /** Replaces the session's YOLO switches live (`PATCH /api/sessions/{id}/yolo`). */
+  updateSessionYolo?: (sessionId: SessionId, req: UpdateSessionYoloRequest) => Promise<Session>;
   deleteSession(sessionId: SessionId): Promise<void>;
   addSessionTurn(
     sessionId: SessionId,
@@ -640,6 +643,9 @@ function parseSessionCard(value: unknown, field: string): SessionCard {
       rec['sent_back_count'],
       `${field}.sent_back_count`,
     ),
+    ...(rec['auto_approved'] !== undefined ? { auto_approved: parseNullableBoolean(rec['auto_approved'], `${field}.auto_approved`) } : {}),
+    ...(rec['qa_passed'] !== undefined ? { qa_passed: parseNullableBoolean(rec['qa_passed'], `${field}.qa_passed`) } : {}),
+    ...(rec['qa_not_passed_flag'] !== undefined ? { qa_not_passed_flag: parseNullableBoolean(rec['qa_not_passed_flag'], `${field}.qa_not_passed_flag`) } : {}),
     total_tokens: expectNumber(rec['total_tokens'], `${field}.total_tokens`),
     updated_at_utc_ms: expectNumber(
       rec['updated_at_utc_ms'],
@@ -890,6 +896,7 @@ export function parseSession(
           ),
         }
       : {}),
+    ...(rec['blocked_by'] !== undefined ? { blocked_by: rec['blocked_by'] === null ? null : expectStringArray(rec['blocked_by'], `${field}.blocked_by`) } : {}),
     turns: expectArray(rec['turns'], `${field}.turns`).map((item, idx) =>
       parseSessionTurn(item, `${field}.turns[${String(idx)}]`),
     ),
@@ -1050,6 +1057,14 @@ export function createSpec003ApiClient(
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(req),
         },
+        (raw) => parseSession(raw, 'Session'),
+      );
+    },
+
+    updateSessionYolo(sessionId: SessionId, req: UpdateSessionYoloRequest): Promise<Session> {
+      return fetchJson(
+        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/yolo`,
+        { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(req) },
         (raw) => parseSession(raw, 'Session'),
       );
     },

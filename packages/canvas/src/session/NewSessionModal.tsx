@@ -41,7 +41,7 @@ import {
   useSessionStore,
 } from '@prometheon/domain';
 import type { Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
-import { AlertTriangle, Check, ChevronDown, FileUp, Folder, Kanban, Paperclip, Plus, Trash2, X, Zap } from 'lucide-react';
+import { AlertTriangle, Check, ChevronDown, FileUp, Folder, Kanban, Paperclip, Plus, Trash2, X } from 'lucide-react';
 import {
   Alert,
   AlertDescription,
@@ -66,6 +66,7 @@ import {
 import { RemovedModelWarnings } from '../settings/ModelsCatalogSettings';
 import { DisableImpactConfirmModal } from '../flows/DisableImpactConfirmModal';
 import { extractInputFields, formatLaunchSummary, setNodeEnabled } from './launchFormHelpers';
+import { YoloSwitchesPopover, isYoloOn } from './YoloSwitchesPopover';
 
 export interface NewSessionModalProps {
   readonly isOpen: boolean;
@@ -1414,25 +1415,17 @@ function NewSessionModalBody(
 
           <div className="flex items-center justify-between gap-2 border-t border-border px-5 py-3">
             <div className="flex items-center gap-3">
-              <Button
-                variant="ghost"
-                size="sm"
+              <YoloSwitchesPopover
                 testId="new-session-yolo"
-                ariaPressed={yoloEnabled}
-                title="YOLO: run turns without stopping for approval"
-                onClick={() => {
+                openUp
+                enabled={yoloEnabled}
+                value={choices.yolo ?? {}}
+                onChange={(next) => {
                   userToggledYoloRef.current = true;
-                  setYoloEnabled((prev) => !prev);
+                  setChoices((c) => ({ ...c, yolo: next }));
+                  setYoloEnabled(isYoloOn(next));
                 }}
-                className={
-                  yoloEnabled
-                    ? 'bg-status-warning/14 text-status-warning hover:bg-status-warning/20 hover:text-status-warning'
-                    : undefined
-                }
-              >
-                <Zap />
-                {yoloEnabled ? 'YOLO on' : 'YOLO off'}
-              </Button>
+              />
               {chosenProject?.settings?.delivery_policy != null ||
               chosenProject?.settings?.commit_author_mode != null ? (
                 <span
