@@ -33,6 +33,7 @@ use flow_engine::{
     output_checks::validate_submission,
 };
 use flow_git_cas::FsAssetStore;
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use sqlx::Row;
 
@@ -88,22 +89,30 @@ pub struct ToolReply {
     pub is_error: bool,
 }
 
-impl ToolReply {
-    fn ok(result: &AgentToolResult) -> Self {
-        Self {
-            payload: serde_json::to_value(result).unwrap_or(Value::Null),
-            is_error: false,
-        }
-    }
+fn reply(payload: &impl Serialize, is_error: bool) -> ToolReply {
+    let payload = serde_json::to_value(payload).unwrap_or(Value::Null);
+    ToolReply { payload, is_error }
+}
 
-    fn refused(reason: impl Into<String>) -> Self {
-        let refused = AgentToolResult::Refused {
+fn refused(reason: impl Into<String>) -> ToolReply {
+    reply(
+        &AgentToolResult::Refused {
             reason: reason.into(),
-        };
-        Self {
-            payload: serde_json::to_value(&refused).unwrap_or(Value::Null),
-            is_error: true,
-        }
+        },
+        true,
+    )
+}
+
+fn parse<T: DeserializeOwned>(args: Value) -> Result<T, ToolReply> {
+    serde_json::from_value(args).map_err(|err| refused(format!("Invalid arguments: {err}")))
+}
+
+/// The tool's wire name (`save_artifact`, ...).
+#[must_use]
+pub fn tool_to_str(tool: AgentToolName) -> String {
+    match serde_json::to_value(tool) {
+        Ok(Value::String(s)) => s,
+        Ok(_) | Err(_) => String::new(),
     }
 }
 
@@ -118,11 +127,6 @@ fn digest(raw: &str) -> blake3::Hash {
 }
 
 impl AgentToolService {
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     fn lock(&self) -> MutexGuard<'_, HashMap<blake3::Hash, TicketEntry>> {
         self.tickets.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -196,9 +200,7 @@ impl AgentToolService {
             | AgentToolName::AskUser
             | AgentToolName::StateGet
             | AgentToolName::StateSet
-            | AgentToolName::OpenContext => {
-                ToolReply::refused("This tool is not served by this daemon yet.")
-            }
+            | AgentToolName::OpenContext => refused("This tool is not served by this daemon yet."),
         };
         let result_text = serde_json::to_string(&reply.payload).unwrap_or_default();
         let duration_ms = u64::try_from(clock.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -220,15 +222,13 @@ impl AgentToolService {
     }
 
     fn submit_output(&self, raw_ticket: &str, ctx: &ToolContext, args: Value) -> ToolReply {
-        let args: SubmitOutputToolArgs = match serde_json::from_value(args) {
+        let args: SubmitOutputToolArgs = match parse(args) {
             Ok(args) => args,
-            Err(err) => {
-                return ToolReply::refused(format!("Invalid submit_output arguments: {err}"));
-            }
+            Err(reply) => return reply,
         };
         let mut tickets = self.lock();
         let Some(entry) = tickets.get_mut(&digest(raw_ticket)) else {
-            return ToolReply::refused("The ticket was revoked.");
+            return refused("The ticket was revoked.");
         };
         entry.submit_attempts = entry.submit_attempts.saturating_add(1);
         let attempt = NonZeroU32::new(entry.submit_attempts).unwrap_or(NonZeroU32::MIN);
@@ -240,12 +240,9 @@ impl AgentToolService {
         );
         if record.passed {
             entry.submitted = Some(args.payload);
-            return ToolReply::ok(&AgentToolResult::Accepted);
+            return reply(&AgentToolResult::Accepted, false);
         }
-        ToolReply {
-            payload: serde_json::to_value(&record).unwrap_or(Value::Null),
-            is_error: true,
-        }
+        reply(&record, true)
     }
 }
 
@@ -256,26 +253,22 @@ async fn resolve_in_workspace(
     rel: &str,
     writable: &[String],
 ) -> Result<PathBuf, String> {
-    let refused = || format!("Path '{rel}' leaves the workspace or the folders granted to it.");
+    let refused_path =
+        || format!("Path '{rel}' leaves the workspace or the folders granted to it.");
     if !is_safe_relative_path(rel) {
-        return Err(refused());
+        return Err(refused_path());
     }
-    let rel_path = Path::new(rel.trim());
-    let first = rel_path.components().find_map(|c| match c {
-        Component::Normal(name) => Some(name),
-        Component::CurDir | Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-            None
-        }
-    });
-    if first.is_some_and(|name| name == WORKSPACE_DIR_NAME) {
-        return Err(refused());
-    }
-    if !writable.is_empty()
-        && !writable
+    // A safe path holds only `.` and plain segments; drop the `.` so prefixes compare.
+    let rel_path: PathBuf = Path::new(rel.trim())
+        .components()
+        .filter(|c| matches!(c, Component::Normal(_)))
+        .collect();
+    let granted = writable.is_empty()
+        || writable
             .iter()
-            .any(|w| is_safe_relative_path(w) && rel_path.starts_with(w.trim()))
-    {
-        return Err(refused());
+            .any(|w| is_safe_relative_path(w) && rel_path.starts_with(w.trim()));
+    if !granted || rel_path.starts_with(WORKSPACE_DIR_NAME) {
+        return Err(refused_path());
     }
     let root = tokio::fs::canonicalize(root)
         .await
@@ -287,36 +280,36 @@ async fn resolve_in_workspace(
         if tokio::fs::symlink_metadata(probe).await.is_ok() {
             let real = tokio::fs::canonicalize(probe)
                 .await
-                .map_err(|_| refused())?;
+                .map_err(|_| refused_path())?;
             return if real.starts_with(&root) {
                 Ok(target)
             } else {
-                Err(refused())
+                Err(refused_path())
             };
         }
-        probe = probe.parent().ok_or_else(refused)?;
+        probe = probe.parent().ok_or_else(refused_path)?;
     }
 }
 
 async fn save_artifact(store: &WorkspaceStore, ctx: &ToolContext, args: Value) -> ToolReply {
-    let args: SaveArtifactToolArgs = match serde_json::from_value(args) {
+    let args: SaveArtifactToolArgs = match parse(args) {
         Ok(args) => args,
-        Err(err) => return ToolReply::refused(format!("Invalid save_artifact arguments: {err}")),
+        Err(reply) => return reply,
     };
     let target =
         match resolve_in_workspace(&ctx.workspace_root, &args.path, &ctx.grants.writable_paths)
             .await
         {
             Ok(target) => target,
-            Err(reason) => return ToolReply::refused(reason),
+            Err(reason) => return refused(reason),
         };
     if let Some(parent) = target.parent()
         && let Err(err) = tokio::fs::create_dir_all(parent).await
     {
-        return ToolReply::refused(format!("Could not create the folder: {err}"));
+        return refused(format!("Could not create the folder: {err}"));
     }
     if let Err(err) = tokio::fs::write(&target, args.text.as_bytes()).await {
-        return ToolReply::refused(format!("Could not write the file: {err}"));
+        return refused(format!("Could not write the file: {err}"));
     }
     let hash = Blake3Hash::new(blake3::hash(args.text.as_bytes()).to_hex().to_string());
     if let (Some(session_id), Some(turn_id)) = (&ctx.session_id, &ctx.turn_id) {
@@ -344,35 +337,27 @@ async fn save_artifact(store: &WorkspaceStore, ctx: &ToolContext, args: Value) -
             .store_text_with_64k_offload(&store.paths().assets, record, &args.text)
             .await
         {
-            return ToolReply::refused(format!("The file was written but not recorded: {err}"));
+            return refused(format!("The file was written but not recorded: {err}"));
         }
     }
-    ToolReply::ok(&AgentToolResult::ArtifactSaved { hash })
+    reply(&AgentToolResult::ArtifactSaved { hash }, false)
 }
 
 async fn get_artifact(ctx: &ToolContext, args: Value) -> ToolReply {
-    let args: GetArtifactToolArgs = match serde_json::from_value(args) {
+    let args: GetArtifactToolArgs = match parse(args) {
         Ok(args) => args,
-        Err(err) => return ToolReply::refused(format!("Invalid get_artifact arguments: {err}")),
+        Err(reply) => return reply,
     };
     let target = match resolve_in_workspace(&ctx.workspace_root, &args.path, &[]).await {
         Ok(target) => target,
-        Err(reason) => return ToolReply::refused(reason),
+        Err(reason) => return refused(reason),
     };
     match tokio::fs::read_to_string(&target).await {
-        Ok(text) => ToolReply::ok(&AgentToolResult::Artifact {
-            name: args.path.trim().to_owned(),
-            mime: "text/plain".to_owned(),
-            text,
-        }),
-        Err(err) => ToolReply::refused(format!("Could not read '{}': {err}", args.path)),
-    }
-}
-
-fn tool_to_str(tool: AgentToolName) -> String {
-    match serde_json::to_value(tool) {
-        Ok(Value::String(s)) => s,
-        Ok(_) | Err(_) => String::new(),
+        Ok(text) => {
+            let (name, mime) = (args.path.trim().to_owned(), "text/plain".to_owned());
+            reply(&AgentToolResult::Artifact { name, mime, text }, false)
+        }
+        Err(err) => refused(format!("Could not read '{}': {err}", args.path)),
     }
 }
 

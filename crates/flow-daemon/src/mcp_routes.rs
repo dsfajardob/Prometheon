@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use crate::{
     error::{DaemonError, Spec002ApiError},
     routes::AppState,
-    tool_service::{SERVED_TOOLS, ToolCallError, ToolReply},
+    tool_service::{SERVED_TOOLS, ToolCallError, ToolReply, tool_to_str},
     workspace_stores::WorkspaceLookup,
 };
 
@@ -60,13 +60,6 @@ fn rpc_ok(id: Value, result: Value) -> Response {
 fn rpc_err(id: Value, code: i64, message: impl Into<String>) -> Response {
     let error = json!({ "code": code, "message": message.into() });
     Json(json!({ "jsonrpc": "2.0", "id": id, "error": error })).into_response()
-}
-
-fn tool_name(tool: AgentToolName) -> String {
-    serde_json::to_value(tool)
-        .ok()
-        .and_then(|v| v.as_str().map(str::to_owned))
-        .unwrap_or_default()
 }
 
 fn tool_result(reply: ToolReply) -> Value {
@@ -118,7 +111,7 @@ async fn mcp_post(State(state): State<AppState>, headers: HeaderMap, body: Bytes
                 .iter()
                 .filter(|tool| ctx.grants.tools.contains(tool))
                 .map(|tool| {
-                    let name = tool_name(*tool);
+                    let name = tool_to_str(*tool);
                     json!({ "name": name, "description": name, "inputSchema": { "type": "object" } })
                 })
                 .collect();

@@ -248,7 +248,7 @@ async fn start_daemon_inner(
         detection_cache,
         builder_tokens: BuilderTokenStore::new(),
         builder_streams: builder_runner::BuilderStreamHub::default(),
-        tool_service: tool_service::AgentToolService::new(),
+        tool_service: tool_service::AgentToolService::default(),
     };
 
     let origin_policy = OriginPolicy::new(addr, &config.allowed_origins);
