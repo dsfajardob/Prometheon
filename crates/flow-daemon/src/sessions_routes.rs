@@ -17,7 +17,7 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     routing::{get, patch, post},
 };
-use flow_contracts::session_runtime::{LimitHoldReason, LimitHoldSummary};
+use flow_contracts::session_runtime::{Actor, LimitHoldReason, LimitHoldSummary};
 use flow_contracts::{
     AgentId, AgentOverride, AgentProfile, AgentRuntimeConfig, AssetHandle, AssetKind, AssetStore,
     AttentionItem, Blake3Hash, BoardColumn, CardExecutionState, CardId, CopySessionDocsRequest,
@@ -31,16 +31,18 @@ use flow_contracts::{
     SessionId, SessionLaunchSnapshot, SessionPreflightReport, SessionPreflightResponse,
     SessionTemplateConfigFile, SessionTemplateDocument, SessionTurn, SpecDocument,
     SyncTurnCardsRequest, TurnConversationItem, TurnId, TurnOutputRecord, TurnStatus,
-    UpdateSessionCardRequest, UpdateSessionRequest, UpdateSessionTurnRequest, WorkspacePaths,
-    generate_prefixed_ulid, is_safe_relative_path, now_utc_ms,
+    UpdateSessionCardRequest, UpdateSessionRequest, UpdateSessionTurnRequest,
+    UpdateSessionYoloRequest, WorkspacePaths, YoloConfig, generate_prefixed_ulid,
+    is_safe_relative_path, now_utc_ms,
 };
 use flow_engine::{
     DEFAULT_SPEC_DOC_PATH, LOCAL_MODEL_PREFIX, LimitHold, LimitWhy, PreflightFacts,
     TurnRoundFlowEngine, ValidationContext, build_turns_from_flow, compute_launch_defaults,
     derive_session_title, effective_disabled_nodes, evaluate_session_preflight, flow_outputs_code,
     map_spec_documents_for_session, normalize_spec_doc_path, passive_mime, plan_spec_revision,
-    skipped_step_ids, validate_card_folder_scope, validate_folderless_session,
-    validate_linked_card_groups, validate_local_server_url, validate_spec_documents,
+    session_engine::yolo::resolve_yolo_config, skipped_step_ids, validate_card_folder_scope,
+    validate_folderless_session, validate_linked_card_groups, validate_local_server_url,
+    validate_spec_documents,
 };
 use serde::Deserialize;
 use tokio::io::AsyncWriteExt;
@@ -102,6 +104,7 @@ pub fn sessions_router() -> Router<AppState> {
                 .patch(update_session)
                 .delete(delete_session),
         )
+        .route("/sessions/{id}/yolo", patch(update_session_yolo))
         .route("/sessions/{id}/turns", post(create_session_turn))
         .route(
             "/sessions/{id}/turns/{turn_id}",
@@ -1055,6 +1058,8 @@ async fn preflight_session(
             "Flow '{flow_id}' not found"
         )));
     };
+    let project_yolo =
+        (record.as_ref().and_then(|r| r.settings.as_ref())).and_then(|s| s.yolo.clone());
     let folders = record.map_or_else(
         || default_workspace_record(&entry.root_path, now_utc_ms(), project_id).linked_folders,
         |r| r.linked_folders,
@@ -1065,14 +1070,29 @@ async fn preflight_session(
         .filter(|f| f.link_status != Some(FolderLinkStatus::NotFound))
         .map(|f| f.id)
         .collect();
+    let mut defaults = compute_launch_defaults(
+        &prior,
+        Some(project_id),
+        flow_id,
+        &existing,
+        &launch.node_ids,
+    );
+    // The switches in force: the last launch's choice, else the project's, else the flow's
+    // default (its graph's, then its settings'). `yolo_defaults` sets none.
+    let graph = state.db.get_flow(flow_id).await?;
+    let graph_yolo = graph.and_then(|g| g.ui_meta).and_then(|m| m.default_yolo);
+    let settings_yolo = launch.flow.settings.as_ref().map(|f| YoloConfig {
+        auto_resolve_gates: f.auto_resolve_gates.clone(),
+        auto_answer_questions: f.auto_answer_questions,
+    });
+    let flow = resolve_yolo_config(None, graph_yolo.as_ref(), settings_yolo.as_ref());
+    defaults.yolo = Some(resolve_yolo_config(
+        defaults.yolo.as_ref(),
+        project_yolo.as_ref(),
+        Some(&flow),
+    ));
     Ok(Json(SessionPreflightResponse {
-        defaults: compute_launch_defaults(
-            &prior,
-            Some(project_id),
-            flow_id,
-            &existing,
-            &launch.node_ids,
-        ),
+        defaults,
         inputs: launch.flow.inputs,
         report: launch.report,
     }))
@@ -1485,6 +1505,9 @@ async fn update_session(
     if let Some(status) = req.status {
         session.status = status;
     }
+    let yolo_changed = req
+        .yolo_enabled
+        .is_some_and(|on| on != session.yolo_enabled);
     if let Some(yolo_enabled) = req.yolo_enabled {
         session.yolo_enabled = yolo_enabled;
     }
@@ -1511,7 +1534,69 @@ async fn update_session(
             "Session '{session_id}' not found"
         )));
     };
+    if yolo_changed {
+        wake_driver(&state, &store, &session_id).await;
+    }
     Ok(Json(saved))
+}
+
+/// Replaces the YOLO switches of a session in force from its next pass on (decisions already
+/// made stay) and logs the settings now in force as `SettingsChanged`.
+async fn update_session_yolo(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<UpdateSessionYoloRequest>,
+) -> Result<Json<Session>, Spec002ApiError> {
+    let session_id = SessionId::new(id);
+    let (store, mut session) = find_session_store_for_write(&state, &session_id).await?;
+    let events = Arc::clone(store.db().event_store());
+    let latest = events.latest_settings(&session_id).await;
+    let mut settings = latest.map_err(DaemonError::from)?.unwrap_or(FlowSettings {
+        delivery_policy: Some(session.delivery_policy),
+        commit_author_mode: Some(session.commit_author_mode),
+        ..FlowSettings::default()
+    });
+    let gates = req.yolo.auto_resolve_gates.unwrap_or_default();
+    let answer = req.yolo.auto_answer_questions.unwrap_or(false);
+    // YOLO is on exactly while one of its switches is.
+    let enabled = !gates.is_empty() || answer;
+    settings.auto_resolve_gates = Some(gates);
+    settings.auto_answer_questions = Some(answer);
+    // The log first: a pass that finds YOLO on already reads these switches, and one that
+    // still finds it on after it is turned off decides with none.
+    let changed = SessionEvent::SettingsChanged {
+        settings,
+        by: Actor::User,
+    };
+    events
+        .append(NewEvent::session(session_id.clone(), None, changed))
+        .await
+        .map_err(DaemonError::from)?;
+    // Then the flag, read again when a driver wrote the session meanwhile.
+    let mut saved = Err(Spec002ApiError::conflict(
+        "The session kept changing while YOLO was switched; the new switches apply from its \
+         next pass, try again to update the YOLO flag",
+        Vec::new(),
+    ));
+    for _ in 0..3 {
+        let read = session.updated_at_utc_ms;
+        session.yolo_enabled = enabled;
+        session.updated_at_utc_ms = now_utc_ms();
+        match store.db().update_session(&session, read).await {
+            Err(DaemonError::Conflict { .. }) => {}
+            written => {
+                let missing = || Spec002ApiError::not_found(format!("Session '{session_id}'"));
+                saved = written?.ok_or_else(missing);
+                break;
+            }
+        }
+        let again = store.db().get_session(&session_id, None).await?;
+        session = again.ok_or_else(|| DaemonError::NotFound(session_id.to_string()))?;
+    }
+    // The log already holds the new switches: the driver follows them even when the flag
+    // could not be written.
+    wake_driver(&state, &store, &session_id).await;
+    saved.map(Json)
 }
 
 async fn delete_session(

@@ -280,6 +280,22 @@ async fn start_daemon_inner(
     // Before any request: what a stopped daemon left running is failed (no run is live yet).
     workspaces.recover_at_boot(&db).await;
 
+    // A plan limit hold that clears wakes the sessions YOLO parked on it.
+    let session_drivers = session_driver::SessionDrivers::default();
+    let (mut cleared, drivers) = (limit_holds.cleared(), session_drivers.clone());
+    let stop = shutdown_token.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                changed = cleared.changed() => match changed {
+                    Ok(()) => drivers.wake_parked(),
+                    Err(_) => break,
+                },
+                () = stop.cancelled() => break,
+            }
+        }
+    });
+
     let state = AppState {
         data_dir: config.data_dir.clone(),
         listen_addr: addr,
@@ -295,7 +311,7 @@ async fn start_daemon_inner(
         builder_streams: builder_runner::BuilderStreamHub::default(),
         tool_service,
         limit_holds,
-        session_drivers: session_driver::SessionDrivers::default(),
+        session_drivers,
     };
 
     let origin_policy = OriginPolicy::new(addr, &config.allowed_origins);

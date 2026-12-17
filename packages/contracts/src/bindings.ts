@@ -2817,7 +2817,13 @@ export type ProjectSettings = {
 	rag_strategy?: string | null,
 	git_name?: string | null,
 	git_email?: string | null,
+	/**
+	 *  Legacy on/off seed of a session's YOLO toggle; its switches come from `yolo`, else the
+	 *  flow's defaults.
+	 */
 	yolo_defaults?: boolean | null,
+	/**  The project's YOLO switches, between the last launch's and the flow's defaults. */
+	yolo?: YoloConfig | null,
 	delivery_policy?: DeliveryPolicy | null,
 	commit_author_mode?: CommitAuthorMode | null,
 	card_commits?: boolean | null,

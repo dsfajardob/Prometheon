@@ -101,19 +101,36 @@ async fn record_decision(
     Ok((StatusCode::ACCEPTED, Json(record)))
 }
 
-/// Checks a decision on a gate of `session` and records it in the session's store: the gate
-/// closes with its audit row and, for a send back, the next attempts of the turn's passed
-/// units, all in one transaction; then `GateResolved` is logged. The driver is not woken.
+/// Checks a decision of the user on a gate of `session` and records it in the session's
+/// store ([`decide_in_store_as`]). The driver is not woken.
 ///
 /// # Errors
-/// 404 for an unknown gate, 409 ([`GateConflict`]) for a stale version, a closed gate or the
-/// wrong kind of decision, 422 for an empty selection or a card not on the board.
+/// As [`decide_in_store_as`].
 pub async fn decide_in_store(
     db: &WorkspaceDb,
     session: &Session,
     gate_id: GateId,
     version: NonZeroU32,
     decision: GateDecision,
+) -> Result<GateDecisionRecord, GateRouteError> {
+    decide_in_store_as(db, session, gate_id, version, decision, Actor::User).await
+}
+
+/// Checks a decision on a gate of `session` and records it as made `by` in the session's
+/// store: the gate closes with its audit row and, for a send back, the next attempts of the
+/// turn's passed units, all in one transaction; then `GateResolved` is logged. YOLO
+/// (`Actor::System`) may select no card when the Backlog is empty.
+///
+/// # Errors
+/// 404 for an unknown gate, 409 ([`GateConflict`]) for a stale version, a closed gate or the
+/// wrong kind of decision, 422 for an empty selection or a card not on the board.
+pub async fn decide_in_store_as(
+    db: &WorkspaceDb,
+    session: &Session,
+    gate_id: GateId,
+    version: NonZeroU32,
+    decision: GateDecision,
+    by: Actor,
 ) -> Result<GateDecisionRecord, GateRouteError> {
     let gates = db.list_gates(Some(&session.id)).await?;
     let Some((gate, open)) = gates.into_iter().find(|(g, _)| g.gate_id == gate_id) else {
@@ -125,7 +142,7 @@ pub async fn decide_in_store(
         let unknown = item_ids
             .iter()
             .find(|id| !session.cards.iter().any(|c| &c.id.0 == *id));
-        let refused = match (item_ids.is_empty(), unknown) {
+        let refused = match (item_ids.is_empty() && by == Actor::User, unknown) {
             (true, _) => Some("Choose at least one card, or stop the session".to_owned()),
             (false, Some(id)) => Some(format!("Card '{id}' is not on the board")),
             (false, None) => None,
@@ -139,7 +156,7 @@ pub async fn decide_in_store(
         session_id: session.id.clone(),
         version,
         decision: decision.clone(),
-        by: Actor::User,
+        by: by.clone(),
         decided_at_utc_ms: now_utc_ms(),
     };
     let pending = match &decision {
@@ -160,7 +177,7 @@ pub async fn decide_in_store(
     let event = SessionEvent::GateResolved {
         gate_id,
         decision,
-        by: Actor::User,
+        by,
         turn_id: gate.turn_id,
         version: Some(version),
     };
@@ -169,6 +186,46 @@ pub async fn decide_in_store(
         .await
         .map_err(DaemonError::from)?;
     Ok(record)
+}
+
+/// How a decision of the system on a gate ended ([`decide_or_take_winner`]).
+#[derive(Debug)]
+pub enum Taken {
+    /// Ours was recorded.
+    Decided(GateDecisionRecord),
+    /// Someone decided first: this decision won, for the caller to go on with.
+    TookWinner(GateDecisionRecord),
+    /// The gate closed with no decision (its turn was deleted or its session ended): nothing
+    /// to decide any more.
+    GateGone,
+}
+
+/// Records a decision of `by` ([`decide_in_store_as`]); on a 409, the decision that won or,
+/// with none on record, that the gate is gone.
+///
+/// # Errors
+/// Any other refusal.
+pub async fn decide_or_take_winner(
+    db: &WorkspaceDb,
+    session: &Session,
+    gate_id: GateId,
+    version: NonZeroU32,
+    decision: GateDecision,
+    by: Actor,
+) -> Result<Taken, DaemonError> {
+    match decide_in_store_as(db, session, gate_id.clone(), version, decision, by).await {
+        Ok(record) => return Ok(Taken::Decided(record)),
+        Err(GateRouteError::Conflict(_)) => {}
+        Err(GateRouteError::Api(err)) => {
+            return Err(DaemonError::Internal(format!(
+                "Gate '{gate_id}' refused the decision: {}",
+                err.0.detail
+            )));
+        }
+    }
+    let decisions = db.list_gate_decisions(&session.id).await?;
+    let won = decisions.into_iter().rev().find(|d| d.gate_id == gate_id);
+    Ok(won.map_or(Taken::GateGone, Taken::TookWinner))
 }
 
 /// Whether `decision` may close `gate`, answered as a 409 body when it may not.
