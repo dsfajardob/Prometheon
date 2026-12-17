@@ -75,71 +75,6 @@ function isRunnableCommand(spec: HarnessCommandSpec): boolean {
   return spec.args !== undefined && spec.args !== null;
 }
 
-function parseSemverParts(raw: string): readonly [number, number, number, number] | null {
-  const cleaned = raw.trim().replace(/^v/i, '').split(/[-+\s]/, 1)[0] ?? '';
-  const match = /^(\d+)(?:\.(\d+))?(?:\.(\d+))?$/.exec(cleaned);
-  if (match === null) return null;
-  const parts = [Number(match[1]), match[2] !== undefined ? Number(match[2]) : 0, match[3] !== undefined ? Number(match[3]) : 0];
-  const specificity = match[3] !== undefined ? 3 : match[2] !== undefined ? 2 : 1;
-  return [parts[0] ?? 0, parts[1] ?? 0, parts[2] ?? 0, specificity];
-}
-
-function compareSemver(a: readonly [number, number, number, number], b: readonly [number, number, number, number]): number {
-  if (a[0] !== b[0]) return a[0] - b[0];
-  if (a[1] !== b[1]) return a[1] - b[1];
-  return a[2] - b[2];
-}
-
-function matchesVersionToken(version: string, token: string): boolean {
-  const opMatch = /^(>=|<=|>|<|=|\^|~)?(.+)$/.exec(token.trim());
-  if (opMatch === null) return false;
-  const op = opMatch[1] ?? '';
-  const targetRaw = (opMatch[2] ?? '').trim();
-  const actual = parseSemverParts(version);
-  const target = parseSemverParts(targetRaw);
-  if (actual === null || target === null) {
-    return op === '' && version.trim().replace(/^v/i, '') === targetRaw.replace(/^v/i, '');
-  }
-  const cmp = compareSemver(actual, target);
-  if (op === '>=') return cmp >= 0;
-  if (op === '<=') return cmp <= 0;
-  if (op === '>') return cmp > 0;
-  if (op === '<') return cmp < 0;
-  if (op === '^') return actual[0] === target[0] && cmp >= 0;
-  if (op === '~') return actual[0] === target[0] && actual[1] === target[1] && cmp >= 0;
-  if (target[3] === 1) return actual[0] === target[0];
-  if (target[3] === 2) return actual[0] === target[0] && actual[1] === target[1];
-  return cmp === 0;
-}
-
-export function isVersionInCheckedRange(version: string, checkedVersions: string): boolean {
-  const v = version.trim();
-  const spec = checkedVersions.trim();
-  if (v.length === 0 || spec.length === 0) return true;
-  const clauses = spec.split(/,|\|\|/).map((c) => c.trim()).filter((c) => c.length > 0);
-  if (clauses.length === 0) return true;
-  return clauses.some((clause) => clause.split(/\s+/).every((tok) => matchesVersionToken(v, tok)));
-}
-
-export function resolveCheckedVersionNotice(
-  detection: HarnessDetection,
-  checkedVersions: string | null | undefined,
-  binaryName: string,
-): { readonly reason: 'mismatch' | 'daemon'; readonly message: string } | null {
-  const daemonNotice: unknown = Reflect.get(detection, 'checked_version_notice');
-  if (typeof daemonNotice === 'string' && daemonNotice.trim().length > 0) {
-    return { reason: 'daemon', message: daemonNotice.trim() };
-  }
-  const version = detection.version?.trim() ?? '';
-  const checked = checkedVersions?.trim() ?? '';
-  if (!detection.installed || version.length === 0 || checked.length === 0) return null;
-  if (isVersionInCheckedRange(version, checked)) return null;
-  return {
-    reason: 'mismatch',
-    message: `Detected ${binaryName} ${version} is outside checked versions (${checked}). Command output and behavior may differ.`,
-  };
-}
-
 export interface CommandDisplayOptions {
   readonly testId: string;
   readonly badgeLabel: string;
@@ -282,7 +217,8 @@ export function HarnessScreenShell(props: HarnessScreenShellProps): ReactElement
   const resolvedPath = detection.resolved_path?.trim() ?? '';
   const checked = descriptor.checked_versions?.trim() ?? '';
   const installHint = descriptor.install_hint?.trim() ?? '';
-  const versionNotice = resolveCheckedVersionNotice(detection, descriptor.checked_versions, descriptor.binary_name);
+  // Computed by the daemon (`with_checked_version_notice`); the UI only displays it.
+  const versionNotice = detection.checked_version_notice?.trim() ?? '';
   const ScreenComponent = activeModule?.Screen ?? null;
 
   const runnableCommands = descriptor.commands.filter(isRunnableCommand);
@@ -351,23 +287,10 @@ export function HarnessScreenShell(props: HarnessScreenShellProps): ReactElement
           }
         />
 
-        {versionNotice !== null ? (
+        {versionNotice.length > 0 ? (
           <Alert variant="warning" testId="harness-checked-version-mismatch">
             <AlertTitle>Checked CLI version mismatch</AlertTitle>
-            <AlertDescription>
-              {versionNotice.reason === 'daemon' ? (
-                versionNotice.message
-              ) : (
-                <>
-                  {'Detected '}
-                  <span className="font-mono">{descriptor.binary_name}</span>{' '}
-                  <span className="font-mono tabular-nums">{version}</span>
-                  {' is outside checked versions ('}
-                  <span className="font-mono tabular-nums">{checked}</span>
-                  {'). Command output and behavior may differ.'}
-                </>
-              )}
-            </AlertDescription>
+            <AlertDescription>{versionNotice}</AlertDescription>
           </Alert>
         ) : null}
 

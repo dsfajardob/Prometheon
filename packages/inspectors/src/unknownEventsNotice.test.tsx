@@ -3,8 +3,8 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { LogLineEntry } from '@prometheon/contracts';
 import { UnknownEventsNotice, summarizeUnknownEvents } from './UnknownEventsNotice';
 
-function line(text: string): LogLineEntry {
-  return { stream: 'System', text, timestampUnixMs: 0 };
+function line(text: string, stream: LogLineEntry['stream'] = 'System'): LogLineEntry {
+  return { stream, text, timestampUnixMs: 0 };
 }
 
 describe('PROVIDER-05 unknown-event warning (1440x900)', () => {
@@ -12,9 +12,10 @@ describe('PROVIDER-05 unknown-event warning (1440x900)', () => {
 
   it.each([
     [[line('plain output')], null],
+    [[line('[harness] 9 unknown stream event(s): fake=9', 'Stdout')], null],
     [
-      [line('[harness] 2 unknown stream event(s): ping=1, rate=1; samples: {"type":"ping"} | {"type":"rate"}')],
-      { count: 2, kinds: [['ping', 1], ['rate', 1]], samples: ['{"type":"ping"}', '{"type":"rate"}'] },
+      [line('[harness] 2 unknown stream event(s): ping=1, rate=1; samples: {"t":"a | b"} | {"type":"rate"}')],
+      { count: 2, kinds: [['ping', 1], ['rate', 1]], samples: ['{"t":"a | b"} | {"type":"rate"}'] },
     ],
     [
       [line('[harness] 1 unknown stream event(s): ping=1'), line('[harness] 3 unknown stream event(s): ping=3')],

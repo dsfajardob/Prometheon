@@ -1,6 +1,6 @@
 export { HarnessesPage } from './HarnessesPage';
 export type { HarnessesPageProps } from './HarnessesPage';
-export { HarnessScreenShell, createCommandDisplay, extractDaemonError, isVersionInCheckedRange, resolveCheckedVersionNotice } from './HarnessScreenShell';
+export { HarnessScreenShell, createCommandDisplay, extractDaemonError } from './HarnessScreenShell';
 export type { CommandDisplayOptions, HarnessScreenShellProps } from './HarnessScreenShell';
 export { DefaultHarnessCommandDisplay, DefaultHarnessScreen, defaultHarnessScreenModule } from './DefaultHarnessScreen';
 export { AntigravityScreen, antigravityHarnessScreenModule } from './AntigravityScreen';
