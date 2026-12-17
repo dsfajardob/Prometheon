@@ -266,21 +266,11 @@ async fn steps_progress_in_order_and_prerequisites_hold() -> TestResult {
     assert_eq!(turn.outputs.first().map(|o| o.label.as_str()), Some("spec"));
     assert!(!turn.agents.is_empty());
 
-    let pre = launch(&d, &project, "flw_pre").await?;
-    let held = wait_turns(&d, &pre, &[TurnStatus::WaitingForYou]).await?;
-    assert!(
-        held.turns[0]
-            .activity
-            .iter()
-            .any(|a| a.text.contains("missing"))
-    );
-    let (events, cps) = log_and_checkpoints(&d, ws.path(), &pre).await?;
-    assert!(
-        cps.is_empty()
-            && !events
-                .iter()
-                .any(|e| matches!(e, SessionEvent::StepRunStarted { .. }))
-    );
+    // A prerequisite no earlier step outputs is refused at launch.
+    let req = json!({"project_id": project, "flow_id": "flw_pre", "title": "pre", "brief": "Goal", "yolo_enabled": false, "turns": []});
+    let (st, body) = send(&d, Method::POST, "/api/sessions", req).await?;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.to_string().contains("missing"), "{body}");
     d.shutdown().await;
     Ok(())
 }

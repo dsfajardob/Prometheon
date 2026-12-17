@@ -135,11 +135,18 @@ pub fn compile_turn_slice(
         };
         *overrides = Some(layer_override(overrides.as_ref(), &ov.changes));
     }
-    let slice = FlowGraph {
+    let mut slice = FlowGraph {
         nodes,
         edges,
         ..graph.clone()
     };
+    // The slice is a flow of its own: only its step, whose earlier steps are done.
+    if let Some(meta) = slice.ui_meta.as_mut() {
+        meta.turns.retain(|t| t.id == step.id);
+        for t in &mut meta.turns {
+            (t.requires, t.prerequisite_outputs) = (None, None);
+        }
+    }
     if let Err(mut errors) = validate_conditions(&slice) {
         let (at, error) = errors.remove(0);
         return Err(SliceError::InvalidCondition { at, error });
