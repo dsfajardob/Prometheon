@@ -549,6 +549,8 @@ pub struct AppState {
     pub tool_service: crate::tool_service::AgentToolService,
     /// CLI limit holds, their probes and the invocations waiting for them.
     pub limit_holds: crate::limit_holds::LimitHoldScheduler,
+    /// One driver task per active session.
+    pub session_drivers: crate::session_driver::SessionDrivers,
 }
 
 #[derive(Serialize)]

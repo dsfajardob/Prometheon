@@ -7,22 +7,17 @@
 
 use std::collections::{HashMap, HashSet};
 
-use std::sync::Arc;
-
-use async_trait::async_trait;
 use flow_contracts::{
     AgentProfile, AgentRuntimeConfig, AssetHandle, AttentionItem, AttentionKind, BoardColumn,
-    ContractResult, CreateSessionTurnInput, EventStore, NewEvent, ProjectId, Session, SessionCard,
-    SessionCommand, SessionCommandRunner, SessionEvent, SessionFolderBinding, SessionId,
-    SessionStatus, SessionTurn, SpecId, TokenUsage, TurnActivityItem, TurnAgentExecution, TurnId,
-    TurnStatus, generate_prefixed_ulid,
+    CardId, CreateSessionTurnInput, ProjectId, Session, SessionCard, SessionCheckpoint,
+    SessionFolderBinding, SessionId, SessionStatus, SessionTurn, SpecId, TokenUsage,
+    TurnActivityItem, TurnAgentExecution, TurnId, TurnStatus, generate_prefixed_ulid,
 };
 use sqlx::{Row, sqlite::SqliteRow};
 
 use crate::{
     db::{WorkspaceDb, asset_kind_to_str},
     error::DaemonError,
-    event_store::WorkspaceEventStore,
 };
 
 /// Pure serialization of [`SessionStatus`] to its canonical SQLite text representation.
@@ -419,6 +414,46 @@ fn apply_session_folder_bindings(
 }
 
 impl WorkspaceDb {
+    /// Writes one attempt's checkpoint, replacing the row of the same key. A whole-step
+    /// checkpoint is keyed with an empty `card_id`, never NULL.
+    pub async fn save_checkpoint(&self, cp: &SessionCheckpoint) -> Result<(), DaemonError> {
+        let state = serde_json::to_value(cp.state)?;
+        sqlx::query(
+            "INSERT INTO session_checkpoints (session_id, turn_id, card_id, attempt, state,
+                checkpoint_json, updated_at_utc_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(session_id, turn_id, card_id, attempt) DO UPDATE SET
+                state = excluded.state, checkpoint_json = excluded.checkpoint_json,
+                updated_at_utc_ms = excluded.updated_at_utc_ms",
+        )
+        .bind(cp.session_id.as_str())
+        .bind(cp.turn_id.as_str())
+        .bind(cp.card_id.as_ref().map_or("", CardId::as_str))
+        .bind(i64::from(cp.attempt.get()))
+        .bind(state.as_str().unwrap_or_default())
+        .bind(serde_json::to_string(cp)?)
+        .bind(cp.updated_at_utc_ms)
+        .execute(self.pool())
+        .await?;
+        Ok(())
+    }
+
+    /// Every checkpoint of a session, oldest attempt first within each unit.
+    pub async fn list_checkpoints(
+        &self,
+        session_id: &SessionId,
+    ) -> Result<Vec<SessionCheckpoint>, DaemonError> {
+        let rows: Vec<(String,)> = sqlx::query_as(
+            "SELECT checkpoint_json FROM session_checkpoints WHERE session_id = ?1
+             ORDER BY turn_id, card_id, attempt",
+        )
+        .bind(session_id.as_str())
+        .fetch_all(self.pool())
+        .await?;
+        rows.iter()
+            .map(|(raw,)| serde_json::from_str(raw).map_err(DaemonError::from))
+            .collect()
+    }
+
     /// Lists all persisted sessions in this workspace store ordered by `updated_at_utc_ms DESC`.
     pub async fn list_sessions(
         &self,
@@ -621,37 +656,6 @@ impl WorkspaceDb {
             .await?;
         tx.commit().await?;
         Ok(result.rows_affected() > 0)
-    }
-}
-
-/// The session driver as far as it is built: it records what it starts in the workspace's
-/// event log. Commands it cannot carry out yet are left to the parts of the driver that own
-/// them and are only traced.
-pub struct WorkspaceSessionRunner {
-    pub events: Arc<WorkspaceEventStore>,
-}
-
-#[async_trait]
-impl SessionCommandRunner for WorkspaceSessionRunner {
-    async fn run(&self, session_id: &SessionId, command: SessionCommand) -> ContractResult<()> {
-        if let SessionCommand::StartStepRun {
-            turn_id,
-            step_id,
-            round,
-        } = command
-        {
-            let event = SessionEvent::TurnStarted {
-                turn_id,
-                step_id,
-                round,
-            };
-            self.events
-                .append(NewEvent::session(session_id.clone(), None, event))
-                .await?;
-        } else {
-            tracing::debug!(session = %session_id, ?command, "session command not driven yet");
-        }
-        Ok(())
     }
 }
 

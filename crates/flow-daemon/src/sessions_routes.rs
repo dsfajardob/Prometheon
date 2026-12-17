@@ -20,19 +20,19 @@ use axum::{
 use flow_contracts::session_runtime::{LimitHoldReason, LimitHoldSummary};
 use flow_contracts::{
     AgentId, AgentOverride, AgentProfile, AssetHandle, AssetKind, AssetStore, AttentionItem,
-    Blake3Hash, BoardColumn, CardId, CopySessionDocsRequest, CopySessionDocsResponse,
-    CreateSessionCardRequest, CreateSessionRequest, CreateSessionTurnInput, EventStore,
-    FieldValidationError, FlowConfigFile, FlowEngineBackend, FlowGraph, FlowId, FlowNodeUiMeta,
-    FlowSettings, FolderAccessMode, FolderLinkStatus, FolderPreflightStatus, HarnessDescriptor,
-    HarnessId, LinkedFolder, LocalServerProbe, NewEvent, NodeId, NodeKind, OutputContract,
-    OutputKind, ProjectId, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecVersion,
-    ReviseSessionSpecRequest, ReviseSessionSpecResponse, Session, SessionAttachment, SessionCard,
-    SessionCommand, SessionCommandRunner, SessionEvent, SessionFolderBinding, SessionId,
-    SessionLaunchSnapshot, SessionPreflightReport, SessionPreflightResponse,
-    SessionTemplateConfigFile, SessionTemplateDocument, SpecDocument, SyncTurnCardsRequest,
-    TurnConversationItem, TurnId, TurnOutputRecord, TurnStatus, UpdateSessionCardRequest,
-    UpdateSessionRequest, UpdateSessionTurnRequest, WorkspacePaths, generate_prefixed_ulid,
-    is_safe_relative_path, now_utc_ms,
+    Blake3Hash, BoardColumn, CardExecutionState, CardId, CopySessionDocsRequest,
+    CopySessionDocsResponse, CreateSessionCardRequest, CreateSessionRequest,
+    CreateSessionTurnInput, EventStore, FieldValidationError, FlowConfigFile, FlowEngineBackend,
+    FlowGraph, FlowId, FlowNodeUiMeta, FlowSettings, FolderAccessMode, FolderLinkStatus,
+    FolderPreflightStatus, HarnessDescriptor, HarnessId, LinkedFolder, LocalServerProbe, NewEvent,
+    NodeId, NodeKind, OutputContract, OutputKind, ProjectId, ProjectSpecDetail, ProjectSpecStatus,
+    ProjectSpecVersion, ReviseSessionSpecRequest, ReviseSessionSpecResponse, Session,
+    SessionAttachment, SessionCard, SessionCheckpoint, SessionEvent, SessionFolderBinding,
+    SessionId, SessionLaunchSnapshot, SessionPreflightReport, SessionPreflightResponse,
+    SessionTemplateConfigFile, SessionTemplateDocument, SessionTurn, SpecDocument,
+    SyncTurnCardsRequest, TurnConversationItem, TurnId, TurnOutputRecord, TurnStatus,
+    UpdateSessionCardRequest, UpdateSessionRequest, UpdateSessionTurnRequest, WorkspacePaths,
+    generate_prefixed_ulid, is_safe_relative_path, now_utc_ms,
 };
 use flow_engine::{
     DEFAULT_SPEC_DOC_PATH, LimitHold, LimitWhy, PreflightFacts, TurnRoundFlowEngine,
@@ -62,9 +62,8 @@ use crate::{
     },
     routes::AppState,
     sessions_db::{
-        WorkspaceSessionRunner, apply_turn_status_transition, build_session_turn,
-        compute_session_status, derive_attention_items, find_next_active_turn_id,
-        make_turn_activity_item, next_card_code,
+        apply_turn_status_transition, build_session_turn, compute_session_status,
+        derive_attention_items, find_next_active_turn_id, make_turn_activity_item, next_card_code,
     },
     settings::read_local_model_server_url,
     settings_routes::probe_local_server,
@@ -99,7 +98,13 @@ pub fn sessions_router() -> Router<AppState> {
         .route("/sessions/{id}/turns", post(create_session_turn))
         .route(
             "/sessions/{id}/turns/{turn_id}",
-            patch(update_session_turn).delete(delete_session_turn),
+            get(get_session_turn)
+                .patch(update_session_turn)
+                .delete(delete_session_turn),
+        )
+        .route(
+            "/sessions/{id}/turns/{turn_id}/retry",
+            post(retry_session_turn),
         )
         .route(
             "/sessions/{id}/turns/{turn_id}/sync-cards",
@@ -913,11 +918,12 @@ async fn store_launch_blobs(
     Ok(blobs)
 }
 
-/// Records that the session started, with the settings in force, and asks the session
-/// driver to start its first step that is not skipped. Failures are traced: the session is
+/// Records that the session started, with the settings in force, and starts the session's
+/// driver, which runs its steps in order. Failures are traced: the session is
 /// already stored, and the log shows how far it got.
 async fn start_launched_session(
-    store: &WorkspaceStore,
+    state: &AppState,
+    store: &Arc<WorkspaceStore>,
     session: &Session,
     flow: &FlowConfigFile,
     req: &CreateSessionRequest,
@@ -958,27 +964,11 @@ async fn start_launched_session(
         tracing::warn!(session = %session.id, error = %err, "could not record the session start");
         return;
     }
-    let mut steps: Vec<_> = flow.turns.iter().collect();
-    steps.sort_by_key(|step| step.order_index);
-    let first = session
-        .turns
-        .iter()
-        .zip(steps)
-        .find(|(turn, _)| turn.status == TurnStatus::Pending);
-    let Some((turn, step)) = first else {
-        return;
-    };
-    let runner = WorkspaceSessionRunner {
-        events: Arc::clone(events),
-    };
-    let command = SessionCommand::StartStepRun {
-        turn_id: turn.id.clone(),
-        step_id: step.id.clone(),
-        round: turn.round,
-    };
-    if let Err(err) = runner.run(&session.id, command).await {
-        tracing::warn!(session = %session.id, error = %err, "could not start the first step");
-    }
+    let drivers = &state.session_drivers;
+    let runs = Arc::clone(&state.run_manager);
+    drivers
+        .ensure(Arc::clone(store), runs, session.id.clone())
+        .await;
 }
 
 async fn preflight_session(
@@ -1342,7 +1332,7 @@ async fn create_session(
         }
     };
     if let (Some(l), Some(blobs)) = (&launch, blobs) {
-        start_launched_session(&store, &created, &l.flow, &req, blobs).await;
+        start_launched_session(&state, &store, &created, &l.flow, &req, blobs).await;
     }
     Ok((StatusCode::CREATED, Json(created)))
 }
@@ -1589,6 +1579,79 @@ async fn update_session_turn(
         )));
     };
     Ok(Json(saved))
+}
+
+/// The turn as the store has it: its outputs, agents' work, conversation and activity.
+async fn get_session_turn(
+    State(state): State<AppState>,
+    AxumPath((id, turn_id_raw)): AxumPath<(String, String)>,
+) -> Result<Json<SessionTurn>, Spec002ApiError> {
+    let session_id = SessionId::new(id);
+    let turn_id = TurnId::new(turn_id_raw);
+    let WorkspaceSearch::Found((_, session)) =
+        find_session_store(&state, &session_id, false).await?
+    else {
+        return Err(Spec002ApiError::not_found(format!(
+            "Session '{session_id}' not found"
+        )));
+    };
+    let turn = session.turns.into_iter().find(|t| t.id == turn_id);
+    turn.map(Json)
+        .ok_or_else(|| Spec002ApiError::not_found(format!("Turn '{turn_id}' not found")))
+}
+
+/// Opens the next attempt of every failed unit of the turn and wakes the session driver.
+/// Answers 202 with the new attempts' checkpoints; the work shows up in the event stream.
+async fn retry_session_turn(
+    State(state): State<AppState>,
+    AxumPath((id, turn_id_raw)): AxumPath<(String, String)>,
+) -> Result<(StatusCode, Json<Vec<SessionCheckpoint>>), Spec002ApiError> {
+    let session_id = SessionId::new(id);
+    let turn_id = TurnId::new(turn_id_raw);
+    let (store, mut session) = find_session_store_for_write(&state, &session_id).await?;
+    let now = now_utc_ms();
+    let Some(turn) = session.turns.iter_mut().find(|t| t.id == turn_id) else {
+        return Err(Spec002ApiError::not_found(format!(
+            "Turn '{turn_id}' not found"
+        )));
+    };
+    let mut latest: BTreeMap<Option<CardId>, SessionCheckpoint> = BTreeMap::new();
+    for cp in store.db().list_checkpoints(&session_id).await? {
+        if cp.turn_id == turn_id {
+            latest.insert(cp.card_id.clone(), cp);
+        }
+    }
+    let retries: Vec<SessionCheckpoint> = latest
+        .into_values()
+        .filter(|cp| cp.state == CardExecutionState::Failed)
+        .map(|cp| SessionCheckpoint {
+            attempt: cp.attempt.saturating_add(1),
+            state: CardExecutionState::Pending,
+            run_id: None,
+            output_validation: Vec::new(),
+            error: None,
+            updated_at_utc_ms: now,
+            ..cp
+        })
+        .collect();
+    if retries.is_empty() {
+        return Err(Spec002ApiError::conflict(
+            "The turn has no failed attempt to retry",
+            Vec::new(),
+        ));
+    }
+    for cp in &retries {
+        store.db().save_checkpoint(cp).await?;
+    }
+    apply_turn_status_transition(turn, TurnStatus::Pending, now);
+    turn.activity
+        .push(make_turn_activity_item("Retry asked for".to_owned(), now));
+    session.status = compute_session_status(&session.turns, &session.cards);
+    session.updated_at_utc_ms = now;
+    store.db().update_session(&session).await?;
+    let runs = Arc::clone(&state.run_manager);
+    state.session_drivers.ensure(store, runs, session_id).await;
+    Ok((StatusCode::ACCEPTED, Json(retries)))
 }
 
 async fn delete_session_turn(
