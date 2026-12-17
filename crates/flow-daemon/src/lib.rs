@@ -162,8 +162,6 @@ impl RunningDaemon {
     /// lists them on the recovery banner, stops the HTTP/WS listener, awaits server task exit,
     /// closes the SQLite connection pool, and releases the data-directory lock.
     pub async fn shutdown(self) {
-        let origin_file = self.state.data_dir.join(emergency_stop::ORIGIN_FILE_NAME);
-        let _ = tokio::fs::remove_file(origin_file).await;
         self.state.run_manager.cancel_all_active().await;
         recovery::pause_sessions_for_shutdown(&self.state.workspaces).await;
         self.state.limit_holds.shutdown();
@@ -313,6 +311,11 @@ async fn start_daemon_inner(
             state: state.clone(),
         })
     });
+    state.emergency_stop.register(|state| {
+        Arc::new(emergency_stop::RunsStopHook {
+            state: state.clone(),
+        })
+    });
 
     // Only the restart policy starts the stopped sessions again before the person does; their
     // stores open for writing before the first request reads them.
@@ -323,6 +326,11 @@ async fn start_daemon_inner(
     let server_shutdown = shutdown_token.clone();
     let serve_router = router.clone();
 
+    // `flow-daemon stop` finds this daemon at the address it records in its lock owner file,
+    // before the server accepts a request.
+    if let Err(err) = emergency_stop::record_origin(&config.data_dir, addr).await {
+        tracing::warn!(error = %err, "daemon address not recorded for `flow-daemon stop`");
+    }
     let server_handle = tokio::spawn(async move {
         axum::serve(listener, serve_router)
             .with_graceful_shutdown(async move {
@@ -330,10 +338,6 @@ async fn start_daemon_inner(
             })
             .await
     });
-
-    // `flow-daemon stop` finds this daemon at the address it writes in its own data folder.
-    let origin_file = config.data_dir.join(emergency_stop::ORIGIN_FILE_NAME);
-    tokio::fs::write(&origin_file, format!("http://{addr}\n")).await?;
 
     tracing::info!(
         origin = %format!("http://{addr}"),

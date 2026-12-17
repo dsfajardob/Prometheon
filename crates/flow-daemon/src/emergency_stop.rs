@@ -4,6 +4,7 @@
 //! stop now and wait, paused, on the recovery banner.
 
 use std::{
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     path::Path,
     sync::{
         Arc, Mutex, PoisonError,
@@ -15,26 +16,31 @@ use std::{
 use async_trait::async_trait;
 use axum::{Json, Router, extract::State, routing::post};
 use flow_contracts::{
-    ContractError, ContractResult, EmergencyStopCounts, Session, SessionId, SessionStatus,
-    now_utc_ms,
+    ContractError, ContractResult, EmergencyStopCounts, SessionId, SessionStatus, now_utc_ms,
     session_runtime::{EmergencyStopReport, PauseReason, RecoveryBannerSummary},
     traits::EmergencyStopHook,
 };
+use flow_harnesses::is_process_alive;
 use futures_util::future::join_all;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use serde::Deserialize;
+use serde_json::{Map, Value};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    time::timeout,
+};
 
 use crate::{
-    error::Spec002ApiError, recovery, routes::AppState, sessions_routes::stop_session_now_as,
-    workspace_stores::WorkspaceStore,
+    error::Spec002ApiError, lock::LOCK_OWNER_FILE_NAME, recovery, routes::AppState,
+    sessions_routes::stop_session_now_as, workspace_stores::WorkspaceStore,
 };
 
 /// How long the stop may take before it answers; a part still stopping then is named in the
 /// answer and keeps stopping.
 pub const STOP_DEADLINE: Duration = Duration::from_millis(5000);
 
-/// The file in the data folder where a running daemon writes its own address, for
-/// `flow-daemon stop`. Removed at a clean shutdown.
-pub const ORIGIN_FILE_NAME: &str = ".daemon.origin";
+/// How long `flow-daemon stop` waits to connect and to send; the answer may take the stop's
+/// deadline on top.
+const CLI_STEP: Duration = Duration::from_secs(2);
 
 /// Makes a part's hook over the app's state when a stop begins, so no hook kept in the state
 /// keeps that state alive.
@@ -118,9 +124,9 @@ impl EmergencyStopCoordinator {
     }
 }
 
-/// Every session advancing in an open workspace: its runs are cut by stop now (each CLI's
-/// process group ends and the cut work runs again on resume), and it waits paused on the
-/// recovery banner. A pause the person or a limit asked for keeps its own reason.
+/// Every session with work going in an open workspace: its runs are cut by stop now (each
+/// CLI's process group ends and the cut work runs again on resume), and it waits paused on the
+/// recovery banner. A pause already under way keeps its own reason.
 pub struct SessionsStopHook {
     pub state: AppState,
 }
@@ -139,8 +145,14 @@ impl EmergencyStopHook for SessionsStopHook {
             }
             let sessions = (store.db().list_sessions(None).await)
                 .map_err(|err| ContractError::Other(err.to_string()))?;
-            for session in sessions.into_iter().filter(advancing) {
-                stops.push(self.stop_one(Arc::clone(&store), session));
+            for session in sessions {
+                let runs = self.state.run_manager.session_runs(&session.id).await.len();
+                let driven = self.state.session_drivers.driving(&session.id);
+                let reason = session.pause_reason.as_ref();
+                if stops_session(session.status, reason, runs > 0, driven) {
+                    let runs = u32::try_from(runs).unwrap_or(u32::MAX);
+                    stops.push(self.stop_one(Arc::clone(&store), session.id, runs));
+                }
             }
         }
         let mut counts = EmergencyStopCounts::default();
@@ -156,40 +168,67 @@ impl SessionsStopHook {
     async fn stop_one(
         &self,
         store: Arc<WorkspaceStore>,
-        session: Session,
+        sid: SessionId,
+        runs: u32,
     ) -> Option<(SessionId, u32)> {
-        let sid = session.id;
-        let reason = match (session.status, session.pause_reason) {
-            (SessionStatus::Pausing, Some(theirs)) => theirs,
-            _ => PauseReason::EmergencyStop,
-        };
-        let runs = self.state.run_manager.session_runs(&sid).await.len();
+        let reason = PauseReason::EmergencyStop;
         let stopped = stop_session_now_as(&self.state, sid.clone(), reason.clone()).await;
-        if let Err(err) = stopped {
-            tracing::warn!(session = %sid, error = %err.0.detail, "session not stopped");
-            return None;
-        }
-        if reason == PauseReason::EmergencyStop
+        let session = match stopped {
+            Ok((_, Json(session))) => session,
+            Err(err) => {
+                tracing::warn!(session = %sid, error = %err.0.detail, "session not stopped");
+                return None;
+            }
+        };
+        if session.pause_reason == Some(reason.clone())
             && let Err(err) = recovery::record_notice(store.db(), &sid, &reason, now_utc_ms()).await
         {
             tracing::warn!(session = %sid, error = %err, "stopped session not listed");
         }
-        Some((sid, u32::try_from(runs).unwrap_or(u32::MAX)))
+        Some((sid, runs))
     }
 }
 
-const fn advancing(session: &Session) -> bool {
-    match session.status {
-        SessionStatus::Running
-        | SessionStatus::NeedsYou
-        | SessionStatus::BlockedNeedsYou
-        | SessionStatus::Pausing => true,
-        SessionStatus::Paused
-        | SessionStatus::Completed
+/// Whether the emergency stop pauses a session: one running or pausing, or one with a run
+/// going or a live driver (a session between turns included). A session waiting on the person
+/// with nothing running starts nothing until they act and keeps its status; a pause someone
+/// made stays as it is.
+const fn stops_session(
+    status: SessionStatus,
+    paused_for: Option<&PauseReason>,
+    has_runs: bool,
+    driven: bool,
+) -> bool {
+    match status {
+        SessionStatus::Running | SessionStatus::Pausing => true,
+        SessionStatus::NeedsYou | SessionStatus::BlockedNeedsYou => has_runs,
+        SessionStatus::Paused => paused_for.is_none() && (has_runs || driven),
+        SessionStatus::Completed
         | SessionStatus::Failed
         | SessionStatus::Stopped
         | SessionStatus::StoppedAtLimit
         | SessionStatus::Cancelled => false,
+    }
+}
+
+/// The runs that belong to no session (plain flow runs and trial runs): each is cancelled and
+/// ends Cancelled.
+// TODO(STOP): Builder chat CLIs and limit-hold probe CLIs have no reachable cancel handle yet.
+pub struct RunsStopHook {
+    pub state: AppState,
+}
+
+#[async_trait]
+impl EmergencyStopHook for RunsStopHook {
+    fn name(&self) -> &'static str {
+        "runs"
+    }
+
+    async fn stop_within(&self, _deadline: Instant) -> ContractResult<EmergencyStopCounts> {
+        let runs = &self.state.run_manager;
+        let ids = runs.runs_outside_sessions().await;
+        join_all(ids.iter().map(|id| runs.cancel_run(id))).await;
+        Ok(EmergencyStopCounts::default())
     }
 }
 
@@ -211,33 +250,62 @@ async fn resume_triggers(
     Ok(Json(recovery::banner(&state).await))
 }
 
-/// `flow-daemon stop`: asks the daemon running over `data_dir` to stop everything, at the
-/// address it wrote there, and answers with its report.
+/// Adds the address the daemon answers at to the data folder's lock owner file, written whole
+/// (a temporary file renamed over it), for `flow-daemon stop`. An unspecified bind address is
+/// recorded as loopback.
 ///
 /// # Errors
-/// No daemon runs over `data_dir`, or it did not accept the stop: the reason in plain words.
-pub async fn request_stop(data_dir: &Path) -> Result<String, String> {
-    let not_running = || {
-        format!(
-            "No Prometheon daemon is running for '{}'",
-            data_dir.display()
-        )
+/// The owner file cannot be read or written.
+pub async fn record_origin(data_dir: &Path, addr: SocketAddr) -> std::io::Result<()> {
+    let ip = match addr.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V6(ip) if ip.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
+        ip @ (IpAddr::V4(_) | IpAddr::V6(_)) => ip,
     };
-    let origin = tokio::fs::read_to_string(data_dir.join(ORIGIN_FILE_NAME))
-        .await
-        .map_err(|_| not_running())?;
-    let origin = origin.trim();
-    let authority = origin.strip_prefix("http://").ok_or_else(not_running)?;
-    let mut stream =
-        (tokio::net::TcpStream::connect(authority).await).map_err(|_| not_running())?;
+    let path = data_dir.join(LOCK_OWNER_FILE_NAME);
+    let raw = tokio::fs::read_to_string(&path).await?;
+    let mut owner: Map<String, Value> = serde_json::from_str(&raw)?;
+    let origin = format!("http://{}", SocketAddr::new(ip, addr.port()));
+    owner.insert("origin".to_owned(), Value::String(origin));
+    let tmp = data_dir.join(format!("{LOCK_OWNER_FILE_NAME}.tmp"));
+    tokio::fs::write(&tmp, serde_json::to_vec(&owner)?).await?;
+    tokio::fs::rename(&tmp, &path).await
+}
+
+/// The live daemon holding a data folder, as its lock owner file names it.
+#[derive(Deserialize)]
+struct OwnerAddress {
+    pid: u32,
+    origin: Option<String>,
+}
+
+/// `flow-daemon stop`: asks the daemon running over `data_dir` to stop everything, at the
+/// address it recorded there, and answers with its report.
+///
+/// # Errors
+/// No live daemon answers for `data_dir` in time, or it did not accept the stop: the reason in
+/// plain words.
+pub async fn request_stop(data_dir: &Path) -> Result<String, String> {
+    let silent = || format!("No Prometheon daemon answers for '{}'", data_dir.display());
+    let raw = tokio::fs::read_to_string(data_dir.join(LOCK_OWNER_FILE_NAME)).await;
+    let owner: OwnerAddress = (raw.ok())
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .ok_or_else(silent)?;
+    let origin = (owner.origin)
+        .filter(|_| is_process_alive(owner.pid))
+        .ok_or_else(silent)?;
+    let authority = origin.strip_prefix("http://").ok_or_else(silent)?;
+    let connect = timeout(CLI_STEP, tokio::net::TcpStream::connect(authority)).await;
+    let mut stream = connect.ok().and_then(Result::ok).ok_or_else(silent)?;
     let request = format!(
         "POST /api/emergency-stop HTTP/1.1\r\nHost: {authority}\r\nOrigin: {origin}\r\n\
          Content-Length: 0\r\nConnection: close\r\n\r\n"
     );
-    let failed = |err: std::io::Error| format!("The stop did not reach the daemon: {err}");
-    stream.write_all(request.as_bytes()).await.map_err(failed)?;
+    let sent = timeout(CLI_STEP, stream.write_all(request.as_bytes())).await;
+    sent.ok().and_then(Result::ok).ok_or_else(silent)?;
     let mut answer = String::new();
-    stream.read_to_string(&mut answer).await.map_err(failed)?;
+    let read = timeout(STOP_DEADLINE + CLI_STEP, stream.read_to_string(&mut answer)).await;
+    read.ok().and_then(Result::ok).ok_or_else(silent)?;
     let (head, body) = answer
         .split_once("\r\n\r\n")
         .unwrap_or((answer.as_str(), ""));
@@ -248,5 +316,29 @@ pub async fn request_stop(data_dir: &Path) -> Result<String, String> {
             "The daemon refused the stop: {}",
             head.lines().next().unwrap_or("")
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stops_sessions_with_work_going_and_leaves_those_waiting_on_the_person() {
+        use SessionStatus::{BlockedNeedsYou, NeedsYou, Paused, Pausing, Running};
+        let user = Some(&PauseReason::User);
+        for (status, paused_for, has_runs, driven, stops) in [
+            (Running, None, false, false, true),
+            (Pausing, user, true, true, true),
+            (Paused, None, false, true, true),
+            (Paused, None, false, false, false),
+            (Paused, user, true, true, false),
+            (NeedsYou, None, false, true, false),
+            (BlockedNeedsYou, None, false, true, false),
+            (NeedsYou, None, true, true, true),
+        ] {
+            let got = stops_session(status, paused_for, has_runs, driven);
+            assert_eq!(got, stops, "{status:?} {paused_for:?} {has_runs} {driven}");
+        }
     }
 }

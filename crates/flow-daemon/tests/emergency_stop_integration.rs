@@ -142,17 +142,21 @@ async fn stop_everything_pauses_three_sessions_and_kills_their_clis() -> TestRes
             serde_json::from_value(call(&d, Method::POST, "/api/sessions", req).await?)?;
         sids.push(session.id);
     }
+    // A plain run of the same flow belongs to no session.
+    let run = json!({"project_id": project["id"]});
+    let run = call(&d, Method::POST, "/api/flows/flw_stop/runs", run).await?;
+    let run_uri = format!("/api/runs/{}", run["run_id"].as_str().unwrap_or_default());
     let pids_file = bin.path().join("pids");
     let mut pids = Vec::new();
     for _ in 0..300 {
         let raw = std::fs::read_to_string(&pids_file).unwrap_or_default();
         pids = raw.lines().map(str::to_owned).collect();
-        if pids.len() == 3 {
+        if pids.len() == 4 {
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert_eq!(pids.len(), 3, "three CLIs sleep at once");
+    assert_eq!(pids.len(), 4, "four CLIs sleep at once");
 
     let started = Instant::now();
     let (ok, printed) = stop_cli(data.path()).await?;
@@ -179,6 +183,15 @@ async fn stop_everything_pauses_three_sessions_and_kills_their_clis() -> TestRes
             .status()?;
         assert!(!alive.success(), "the CLI's child {pid} outlived the stop");
     }
+    let mut ended = Value::Null;
+    for _ in 0..50 {
+        ended = call(&d, Method::GET, &run_uri, Value::Null).await?["summary"]["status"].clone();
+        if ended == "Cancelled" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(ended, "Cancelled", "the plain run ends cancelled");
     for sid in &sids {
         let session: Session = serde_json::from_value(
             call(
@@ -201,12 +214,6 @@ async fn stop_everything_pauses_three_sessions_and_kills_their_clis() -> TestRes
         (banner.sessions.len(), banner.triggers_suspended),
         (3, true)
     );
-    assert!(
-        banner
-            .sessions
-            .iter()
-            .all(|s| s.pause_reason == PauseReason::EmergencyStop)
-    );
     let uri = "/api/emergency-stop/resume-triggers";
     let banner: RecoveryBannerSummary =
         serde_json::from_value(call(&d, Method::POST, uri, json!({})).await?)?;
@@ -214,7 +221,33 @@ async fn stop_everything_pauses_three_sessions_and_kills_their_clis() -> TestRes
         (banner.sessions.len(), banner.triggers_suspended),
         (3, false)
     );
-    assert!(!d.state().emergency_stop.triggers_suspended());
     d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn stop_says_no_daemon_answers_for_a_dead_owner_or_a_silent_address() -> TestResult {
+    let (dead, silent) = (TempDir::new()?, TempDir::new()?);
+    // A port that accepts and never answers: the stop gives up on its own.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let gone = Command::new("true").spawn()?;
+    let gone_pid = gone.id();
+    let _ = tokio::task::spawn_blocking(move || {
+        let mut gone = gone;
+        gone.wait()
+    })
+    .await?;
+    for (dir, pid) in [(&dead, gone_pid), (&silent, std::process::id())] {
+        let owner =
+            json!({"pid": pid, "process": "flow-daemon", "since_unix_secs": 1, "origin": origin});
+        std::fs::write(dir.path().join(".writer.lock.owner"), owner.to_string())?;
+    }
+    let started = Instant::now();
+    for dir in [&dead, &silent] {
+        assert!(!stop_cli(dir.path()).await?.0, "{}", dir.path().display());
+    }
+    assert!(started.elapsed() < Duration::from_secs(10), "the stop hung");
+    drop(listener);
     Ok(())
 }

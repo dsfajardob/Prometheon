@@ -1873,7 +1873,8 @@ async fn control_session(state: &AppState, sid: SessionId, control: SessionContr
     control_session_as(state, sid, control, PauseReason::User).await
 }
 
-/// The person's stop now, paused with `reason` (the emergency stop's own).
+/// The person's stop now, paused with `reason` (the emergency stop's own). A pause already
+/// under way keeps its own reason, read under the lock.
 pub(crate) async fn stop_session_now_as(
     state: &AppState,
     sid: SessionId,
@@ -1923,6 +1924,18 @@ async fn control_session_as(
             status: session.status,
             pause_reason: session.pause_reason.clone(),
             finishing_runs: session.finishing_runs_count.unwrap_or(0),
+        };
+        let request = match (&request, current.status, &current.pause_reason) {
+            (
+                Some(LifecycleRequest::StopNow {
+                    reason: PauseReason::EmergencyStop,
+                }),
+                SessionStatus::Pausing,
+                Some(theirs),
+            ) => Some(LifecycleRequest::StopNow {
+                reason: theirs.clone(),
+            }),
+            _ => request.clone(),
         };
         let next = match &request {
             Some(request) => transition(&current, request, &gates),
@@ -1997,7 +2010,9 @@ async fn control_session_as(
                 finishing_runs_count: next.finishing_runs,
             }
         }
-        SessionControl::Pause | SessionControl::StopNow => SessionEvent::SessionPaused { reason },
+        SessionControl::Pause | SessionControl::StopNow => SessionEvent::SessionPaused {
+            reason: next.pause_reason.clone().unwrap_or(reason),
+        },
         SessionControl::Resume => SessionEvent::SessionResumed { by: Actor::User },
         SessionControl::Cancel | SessionControl::Finish => SessionEvent::SessionFinished {
             status: next.status,
