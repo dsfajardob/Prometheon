@@ -451,6 +451,10 @@ impl InvocationRunner {
                         Some(Resume::Switch(entry)) => {
                             moves.reason = Some(class);
                             moves.count = moves.count.saturating_add(1);
+                            let fallbacks = (req.plan.agent_snapshot.fallbacks.as_ref())
+                                .map_or(&[][..], FallbackList::entries);
+                            moves.current =
+                                choice_of(&moves.meant, fallbacks, &entry).unwrap_or(moves.current);
                             trace.session_id = None;
                             self.switch_to(&mut req.plan, entry);
                         }
@@ -927,6 +931,21 @@ fn retry_with_hint(inv: &mut AgentInvocation, stuck: Option<&StuckDetails>) {
     (inv.resume_session_id, inv.fork_session) = (None, None);
 }
 
+/// Which target a picked entry is, by its CLI: the one the work was meant for, or one of its
+/// fallbacks. `None` for a CLI outside both.
+fn choice_of(
+    meant: &FallbackEntry,
+    fallbacks: &[FallbackEntry],
+    entry: &FallbackEntry,
+) -> Option<FallbackChoice> {
+    if entry.harness_id == meant.harness_id {
+        return Some(FallbackChoice::Primary);
+    }
+    (fallbacks.iter())
+        .position(|f| f.harness_id == entry.harness_id)
+        .map(FallbackChoice::Entry)
+}
+
 /// Where the work runs across moves: the target it was meant for, the CLIs held or cut so far,
 /// and what the last move recorded.
 struct Moves {
@@ -1217,6 +1236,25 @@ mod tests {
             }
         }
         t.check(0)
+    }
+
+    #[test]
+    fn a_model_picked_while_waiting_becomes_the_current_target() {
+        let entry = |harness: &str| FallbackEntry {
+            harness_id: HarnessId::new(harness),
+            model: "m".to_owned(),
+            effort: None,
+        };
+        let (meant, fallbacks) = (entry("A"), [entry("B"), entry("C")]);
+        assert_eq!(
+            choice_of(&meant, &fallbacks, &entry("C")),
+            Some(FallbackChoice::Entry(1))
+        );
+        assert_eq!(
+            choice_of(&meant, &fallbacks, &entry("A")),
+            Some(FallbackChoice::Primary)
+        );
+        assert_eq!(choice_of(&meant, &fallbacks, &entry("D")), None);
     }
 
     #[test]
