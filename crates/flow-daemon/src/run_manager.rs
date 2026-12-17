@@ -18,8 +18,9 @@ use flow_contracts::{
     McpServerSpec, NewEvent, NodeExecutionSnapshot, NodeId, NodeKind, NodeRunStatus,
     OutputContract, OutputKind, OverrideLayer, Project, ProjectFlowBinding, ProjectSettingsFile,
     PromptPartOrigin, QuotaStatus, RunDetailsResponse, RunEvent, RunEventSink, RunId, RunStatus,
-    StartRunResponse, StoredEvent, TokenUsage, TrialRunView, ValidationDiagnostic, ValidationError,
-    WorkspacePaths, WorktreeDriver, is_safe_relative_path, session_runtime::SessionGuardLimits,
+    StartRunResponse, StoredEvent, TokenUsage, ToolEndpoint, ToolGrantSet, TrialRunView,
+    ValidationDiagnostic, ValidationError, WorkspacePaths, WorktreeDriver, is_safe_relative_path,
+    session_runtime::{InvocationKind, SessionGuardLimits},
 };
 use flow_engine::{
     CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, LOCAL_MODEL_PREFIX,
@@ -32,7 +33,9 @@ use flow_engine::{
     resolve_agent, trial_flow, validate_authored_flow, validate_flow, validate_flow_diagnostics,
 };
 use flow_git_cas::{list_leases_for_run, worktree::probe_git_workspace};
-use flow_harnesses::{LOG_COALESCE_INTERVAL_MS, runner::LOCAL_MODEL_SERVER_URL_VAR};
+use flow_harnesses::{
+    LOG_COALESCE_INTERVAL_MS, runner::LOCAL_MODEL_SERVER_URL_VAR, tool_transport::plan_tool_run,
+};
 use tokio::{
     sync::{Mutex, RwLock, broadcast, watch},
     time::{Instant, MissedTickBehavior},
@@ -43,7 +46,9 @@ use crate::{
     InvocationRunner,
     agent_configs::build_harness_overviews,
     agent_executor::{
-        AgentExecutor, InvocationBridge, SessionRunContext, apply_session_context, plan_nodes,
+        AgentExecutor, InvocationBridge, PlannedNode, SessionRunContext, apply_session_context,
+        apply_talk_roster, grant_talk_lines, plan_nodes, refresh_main_parts, set_system_prompts,
+        talk_lines,
     },
     code_executor::CodeExecutor,
     db::{DaemonDb, WorkspaceDb, now_unix_ms},
@@ -53,6 +58,7 @@ use crate::{
     folder_probe::inspect_folder,
     library_db::LibraryConfigStore,
     library_fetch::walk_library_files,
+    node_review_gates::NodeReviewHook,
     projects_db::ProjectsDbError,
     projects_routes::{
         build_project_from_parts, default_workspace_record, refresh_project_folders_live,
@@ -796,6 +802,8 @@ pub struct RunManager {
     harness_registry: Arc<dyn HarnessRegistry>,
     detection_cache: HarnessDetectionCache,
     registry: Arc<RwLock<RunRegistry>>,
+    /// The daemon is stopping: runs end because of it, not because their work did.
+    stopping: AtomicBool,
 }
 
 fn root_path_validation_error(code: &str, message: String) -> StartRunError {
@@ -945,7 +953,14 @@ impl RunManager {
             harness_registry,
             detection_cache,
             registry: Arc::new(RwLock::new(RunRegistry::default())),
+            stopping: AtomicBool::new(false),
         }
+    }
+
+    /// Whether the daemon is stopping (`cancel_all_active` was called).
+    #[must_use]
+    pub fn stopping(&self) -> bool {
+        self.stopping.load(Ordering::SeqCst)
     }
 
     async fn find_store_with_run(
@@ -1366,6 +1381,20 @@ impl RunManager {
         validate_flow(&flow).map_err(DaemonError::Validation)?;
 
         let run_id = RunId::new(uuid::Uuid::new_v4().to_string());
+        let mut planned = plan_nodes(
+            &flow,
+            &agents_btree,
+            &node_overrides,
+            self.harness_registry.as_ref(),
+        );
+        // Talk lines grant their tools before the command lines are built; a trial run has none.
+        let project = project_ctx.as_ref().map(|(project, _)| project);
+        let mut talk = if is_trial {
+            BTreeMap::new()
+        } else {
+            talk_lines(&flow, &planned)
+        };
+        grant_talk_lines(&mut planned, &mut talk);
         let composed_prompts = if is_trial {
             BTreeMap::new()
         } else {
@@ -1378,9 +1407,15 @@ impl RunManager {
                 &node_overrides,
                 project_ctx.as_ref().map(|(proj, _)| proj),
                 self.harness_registry.as_ref(),
+                NodeToolWiring {
+                    planned: &planned,
+                    endpoint: &self.invocation_runner.endpoint,
+                    helper: &self.invocation_runner.helper,
+                },
             )
             .await
         };
+        refresh_main_parts(&flow, &mut planned);
         if let Some(dir) = data_dir {
             apply_local_model_server(
                 &mut flow,
@@ -1426,20 +1461,38 @@ impl RunManager {
             guard_limits: SessionGuardLimits::default(),
             cut_probe: None,
         });
-        let mut planned = plan_nodes(
-            &flow,
-            &agents_btree,
-            &node_overrides,
-            &composed_prompts,
-            self.harness_registry.as_ref(),
-        );
-        let project = project_ctx.as_ref().map(|(project, _)| project);
-        let session = session
-            .zip(project)
-            .map(|(ctx, project)| apply_session_context(&mut flow, &mut planned, &ctx, project));
+        set_system_prompts(&mut planned, &composed_prompts);
+        // A session step run's human review nodes wait at a gate the person decides.
+        let review_hook = session.as_ref().map(|ctx| {
+            Arc::new(NodeReviewHook {
+                store: Arc::clone(&store),
+                session_id: ctx.session_id.clone(),
+                turn_id: ctx.turn_id.clone(),
+                card_id: ctx.card.as_ref().map(|c| c.id.clone()),
+                labels: (flow.nodes.iter())
+                    .map(|n| (n.id.clone(), n.label.clone()))
+                    .collect(),
+                no_send_back: ctx.no_send_back.clone(),
+                resume: ctx.resume.clone(),
+            })
+        });
+        let session = match session.zip(project) {
+            Some((ctx, project)) => Some(apply_session_context(
+                &mut flow,
+                &mut planned,
+                &ctx,
+                project,
+                &talk,
+            )),
+            None => {
+                apply_talk_roster(&mut flow, &mut planned, &talk);
+                None
+            }
+        };
         let bridge = Arc::new(
             InvocationBridge::new(self.invocation_runner.clone(), Arc::clone(&store), planned)
-                .with_session(session),
+                .with_session(session)
+                .with_talk(talk),
         );
         let agent_workspace = (
             is_git_workspace,
@@ -1488,6 +1541,11 @@ impl RunManager {
             },
         );
 
+        let coordinator = match review_hook {
+            Some(hook) => coordinator.with_gate_hook(hook),
+            None => coordinator,
+        };
+
         match coordinator.validate_graph(&flow) {
             Ok(()) => {}
             Err(EngineError::Validation(errors)) => {
@@ -1523,6 +1581,15 @@ impl RunManager {
 
         {
             let mut reg = self.registry.write().await;
+            // Checked under the lock that shutdown reads the runs with: a run is either
+            // registered before shutdown looks (and cancelled with the rest) or refused. Its
+            // Queued row is marked failed at the next boot like any run a stopped daemon left.
+            if self.stopping() {
+                return Err(StartRunError::Spec002(Spec002ApiError::conflict(
+                    "The daemon is stopping; nothing new starts",
+                    Vec::new(),
+                )));
+            }
             reg.handles.insert(
                 run_id.clone(),
                 ActiveRunHandle {
@@ -1810,6 +1877,7 @@ impl RunManager {
 
     /// Cancels every currently active run and waits briefly for cleanup during daemon shutdown.
     pub async fn cancel_all_active(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
         let active_handles: Vec<_> = {
             let reg = self.registry.read().await;
             reg.handles
@@ -2121,6 +2189,22 @@ async fn apply_local_model_server(
     Ok(())
 }
 
+/// What a run's nodes need to reach the agent tool service: each node's grant, and the
+/// daemon's endpoint and helper program.
+struct NodeToolWiring<'a> {
+    planned: &'a BTreeMap<NodeId, PlannedNode>,
+    endpoint: &'a ToolEndpoint,
+    helper: &'a Path,
+}
+
+impl NodeToolWiring<'_> {
+    /// The node's grant, when it grants a tool.
+    fn granted(&self, node_id: &NodeId) -> Option<&ToolGrantSet> {
+        let grants = self.planned.get(node_id).map(|node| &node.grants);
+        grants.filter(|g| !g.tools.is_empty())
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn apply_workspace_library_injection(
     flow: &mut FlowGraph,
@@ -2131,6 +2215,7 @@ async fn apply_workspace_library_injection(
     node_overrides: &BTreeMap<NodeId, AgentOverride>,
     project: Option<&Project>,
     harness_registry: &dyn HarnessRegistry,
+    tools: NodeToolWiring<'_>,
 ) -> BTreeMap<NodeId, ComposedSystemPrompt> {
     let ps: ProjectSettingsFile = tokio::fs::read_to_string(&workspace.settings_file)
         .await
@@ -2148,7 +2233,8 @@ async fn apply_workspace_library_injection(
         )
     };
     let has_refs = flow.nodes.iter().any(|n| matches!(&n.kind, NodeKind::Harness { agent_id: Some(aid), .. } if agents.get(aid).is_some_and(|p| !res_agent(p, &n.id).tools.library_item_ids.is_empty())));
-    if !has_refs && ps.enabled_plugins.is_empty() && project.is_none() {
+    let any_granted = flow.nodes.iter().any(|n| tools.granted(&n.id).is_some());
+    if !has_refs && ps.enabled_plugins.is_empty() && project.is_none() && !any_granted {
         return BTreeMap::new();
     }
 
@@ -2269,7 +2355,8 @@ async fn apply_workspace_library_injection(
             composed_prompts_out.insert(node.id.clone(), composed);
         }
 
-        if attached.is_empty() && run_project.is_none() {
+        let granted = tools.granted(&node.id);
+        if attached.is_empty() && run_project.is_none() && granted.is_none() {
             continue;
         }
 
@@ -2306,7 +2393,7 @@ async fn apply_workspace_library_injection(
             }
             s
         };
-        let cmd = harness.build_invocation(&AgentInvocation {
+        let invocation = AgentInvocation {
             model: resolved.model.clone(),
             effort: resolved.effort.clone(),
             system_prompt: sys,
@@ -2323,7 +2410,25 @@ async fn apply_workspace_library_injection(
             fork_session: None,
             stdin_prompt: None,
             workspace_root: Some(workspace.workspace_root.clone()),
-        });
+        };
+        // A granted node reaches the tool service the way every invocation does: the tool MCP
+        // server beside its library ones when its CLI takes MCP (else the runner's PATH helper).
+        let cmd = match granted {
+            Some(grants) => {
+                let (endpoint, helper) = (tools.endpoint, tools.helper);
+                let kind = InvocationKind::Work;
+                plan_tool_run(
+                    harness.as_ref(),
+                    kind,
+                    &invocation,
+                    grants,
+                    endpoint,
+                    helper,
+                )
+                .command_line
+            }
+            None => harness.build_invocation(&invocation),
+        };
         *args_template = cmd.args;
         *stdin = cmd.stdin;
         let mut menv = cmd.env;

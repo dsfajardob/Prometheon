@@ -155,7 +155,16 @@ pub fn decide(state: &SessionState) -> Vec<EngineCommand> {
             out.push(hold(Some(turn), HoldReason::NoCards));
             continue;
         }
-        if let Some(wait) = before.and_then(|kind| gate_command(state, turn, kind)) {
+        // A turn already started this round never waits mid-turn: "wait for me" ticked on a
+        // running turn applies from the next round.
+        let started = state
+            .units
+            .iter()
+            .any(|((t, _), u)| t == &turn.turn_id && u.round == state.round);
+        if let Some(wait) = before
+            .filter(|_| !started)
+            .and_then(|kind| gate_command(state, turn, kind))
+        {
             out.push(wait);
             continue;
         }
@@ -824,6 +833,49 @@ mod tests {
             status: SessionStatus::Stopped,
         };
         assert_eq!(decide(&stopped), [end]);
+        Ok(())
+    }
+
+    #[test]
+    fn wait_for_me_ticked_on_a_running_turn_waits_from_the_next_round() -> Res<()> {
+        let plan = |gated: bool| -> Res<Vec<PlannedTurn>> {
+            let extra = json!({ "step_mode": "per_card_loop", "max_parallel_cards": 1 });
+            let mut impl_turn = turn("impl", 1, extra)?;
+            impl_turn.step.gate = gated.then_some(flow_contracts::StepGateDef {
+                kind: GateKind::PreTurnWaitForMe,
+                prompt: None,
+            });
+            Ok(vec![impl_turn])
+        };
+        let s = sess(plan(false)?, &[card("C1", &[]), card("C2", &[])])?;
+        let s = run(
+            s,
+            &[EngineEvent::TurnStarted {
+                key: key("impl", Some("C1"), 1)?,
+            }],
+        )?;
+        // The rebuild after the tick plans the turn with its gate: C2 still starts, no gate.
+        let mut ticked = SessionState::new(plan(true)?, s.max_rounds);
+        ticked.round = s.round;
+        ticked.cards = s.cards.clone();
+        ticked.units = s.units.clone();
+        let ticked = pass(ticked, &key("impl", Some("C2"), 1)?)?;
+        let cmds = decide(&ticked);
+        assert!(
+            !cmds
+                .iter()
+                .any(|c| matches!(c, EngineCommand::OpenGate { .. })),
+            "{cmds:?}"
+        );
+        // In the next round the gate opens before the turn starts.
+        let mut next = ticked;
+        next.units.clear();
+        next.round = next.round.saturating_add(1);
+        let open = EngineCommand::OpenGate {
+            turn_id: TurnId::new("trn_impl"),
+            kind: GateKind::PreTurnWaitForMe,
+        };
+        assert_eq!(decide(&next), [open]);
         Ok(())
     }
 

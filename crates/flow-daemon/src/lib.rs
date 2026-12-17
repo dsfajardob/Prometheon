@@ -44,6 +44,7 @@ pub mod limit_holds;
 pub mod limits_routes;
 pub mod lock;
 pub mod mcp_routes;
+pub mod node_review_gates;
 pub mod output_probe;
 pub mod overrides_db;
 pub mod overrides_routes;

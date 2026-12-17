@@ -17,7 +17,9 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     routing::{get, patch, post},
 };
-use flow_contracts::session_runtime::{Actor, LimitHoldReason, LimitHoldSummary, PauseReason};
+use flow_contracts::session_runtime::{
+    Actor, GateConflict, GateConflictReason, LimitHoldReason, LimitHoldSummary, PauseReason,
+};
 use flow_contracts::{
     AgentId, AgentOverride, AgentProfile, AgentRuntimeConfig, AssetHandle, AssetKind, AssetStore,
     AttentionItem, Blake3Hash, BoardColumn, CardExecutionState, CardId, CopySessionDocsRequest,
@@ -62,6 +64,7 @@ use crate::{
         read_disabled_nodes_for_flow,
     },
     folder_probe::{atomic_write_spec_documents_to_folder, probe_existing_folder},
+    gates_routes::GateRouteError,
     overrides_routes::agent_override_option_errors,
     projects_db::WorkspaceListEntry,
     projects_routes::{
@@ -70,7 +73,7 @@ use crate::{
     routes::AppState,
     sessions_db::{
         apply_turn_status_transition, attach_open_gates, build_session_turn,
-        compute_session_status, derive_attention_items, find_next_active_turn_id,
+        compute_session_status, derive_attention_items, find_next_active_turn_id, gate_closed_by,
         keeps_ended_status, make_turn_activity_item, next_card_code,
     },
     settings::read_local_model_server_url,
@@ -1588,7 +1591,7 @@ async fn update_session_turn(
     State(state): State<AppState>,
     AxumPath((id, turn_id_raw)): AxumPath<(String, String)>,
     Json(req): Json<UpdateSessionTurnRequest>,
-) -> Result<Json<Session>, Spec002ApiError> {
+) -> Result<Json<Session>, GateRouteError> {
     let session_id = SessionId::new(id);
     let turn_id = TurnId::new(turn_id_raw);
 
@@ -1598,7 +1601,8 @@ async fn update_session_turn(
     let Some(turn_idx) = session.turns.iter().position(|turn| turn.id == turn_id) else {
         return Err(Spec002ApiError::not_found(format!(
             "Turn '{turn_id}' not found in session '{session_id}'"
-        )));
+        ))
+        .into());
     };
 
     if let Some(ref raw_title) = req.title
@@ -1611,7 +1615,25 @@ async fn update_session_turn(
                 code: "required".to_owned(),
                 message: "Turn title must not be empty".to_owned(),
             }],
-        ));
+        )
+        .into());
+    }
+
+    // A status change, or turning "Wait for me" on or off, would pass the turn's open gate.
+    let gate_toggled = (session.turns.get(turn_idx))
+        .is_some_and(|t| req.human_gate.is_some_and(|g| g != t.human_gate));
+    if req.status.is_some() || gate_toggled {
+        let gates = store.db().list_gates(Some(&session_id)).await?;
+        let open = gates.into_iter().find(|(g, open)| {
+            *open && g.turn_id.as_ref() == Some(&turn_id) && gate_closed_by(&session, g).is_none()
+        });
+        if let Some((gate, _)) = open {
+            return Err(GateRouteError::Conflict(GateConflict {
+                error: "This turn waits for your decision. Decide it first.".to_owned(),
+                reason: GateConflictReason::GateOpen,
+                current_version: gate.version,
+            }));
+        }
     }
 
     let now = now_utc_ms();
@@ -1676,9 +1698,7 @@ async fn update_session_turn(
     session.updated_at_utc_ms = now;
 
     let Some(saved) = store.db().update_session(&session, read).await? else {
-        return Err(Spec002ApiError::not_found(format!(
-            "Session '{session_id}' not found"
-        )));
+        return Err(Spec002ApiError::not_found(format!("Session '{session_id}' not found")).into());
     };
     wake_driver(&state, &store, &session_id).await;
     Ok(Json(saved))
@@ -3162,15 +3182,36 @@ async fn export_session_template(
 async fn list_attention_items(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<AttentionItem>>, Spec002ApiError> {
-    let sessions = list_sessions_across_workspaces(&state, None).await?;
-    let mut items = derive_attention_items(&sessions);
-    let mut gates = Vec::new();
+    // One unreadable workspace is skipped: the others still show in "Needs you".
+    let (mut sessions, mut gates) = (Vec::new(), Vec::new());
     for entry in state.db.list_workspaces().await? {
-        if let WorkspaceLookup::Open(store) = state.workspaces.lookup(&entry.root_path).await? {
-            let open = store.db().list_gates(None).await?.into_iter();
-            gates.extend(open.filter_map(|(gate, is_open)| is_open.then_some(gate)));
+        let read = async {
+            let WorkspaceLookup::Open(store) = state.workspaces.lookup(&entry.root_path).await?
+            else {
+                return Ok::<_, DaemonError>((Vec::new(), Vec::new()));
+            };
+            let db = store.db();
+            let listed = db.list_sessions(Some((&entry.id, &entry.name))).await?;
+            let open = db.list_gates(None).await?.into_iter();
+            let open = open.filter_map(|(gate, is_open)| is_open.then_some(gate));
+            Ok((listed, open.collect()))
+        };
+        match read.await {
+            Ok((listed, open)) => {
+                sessions.extend(listed);
+                gates.extend(open);
+            }
+            Err(err) => {
+                tracing::warn!(workspace = %entry.root_path.display(), error = %err, "workspace unreadable; skipped in Needs you");
+            }
         }
     }
+    sessions.sort_by(|a, b| {
+        b.updated_at_utc_ms
+            .cmp(&a.updated_at_utc_ms)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    let mut items = derive_attention_items(&sessions);
     attach_open_gates(&mut items, &sessions, gates);
     // A broken catalog.json must not hide the rest of "Needs you".
     match crate::catalog_routes::removed_model_attention_items(&state).await {
