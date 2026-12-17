@@ -758,9 +758,10 @@ impl WorkspaceStores {
     }
 
     /// The daemon's start-up step, before it serves a request: every known workspace whose
-    /// store is current is opened for writing once, which marks the runs and session
-    /// checkpoints a stopped daemon left running (no run is live yet) as failed, with their
-    /// turns. Stores that are missing, unavailable or outdated are left as they are.
+    /// store is current is opened for writing once, under its folder lock, to mark the
+    /// session checkpoints a stopped daemon left running (no run is live yet) as failed, with
+    /// their turns. The store is closed again, so stores still open lazily; missing,
+    /// unavailable and outdated stores are left as they are.
     pub async fn recover_at_boot(&self, daemon_db: &DaemonDb) {
         let known = match daemon_db.list_workspaces().await {
             Ok(known) => known,
@@ -770,12 +771,15 @@ impl WorkspaceStores {
             }
         };
         for entry in known {
-            let root = entry.root_path;
-            if !matches!(self.lookup(&root).await, Ok(WorkspaceLookup::Open(_))) {
+            let Ok(WorkspaceLookup::Open(store)) = self.lookup(&entry.root_path).await else {
                 continue;
-            }
-            if let Err(err) = self.open(&root).await {
-                tracing::warn!(workspace = %root.display(), error = %err, "workspace not recovered");
+            };
+            let paths = store.paths.clone();
+            drop(store);
+            self.evict(&paths.workspace_root).await;
+            if let Err(err) = fail_interrupted_once(&paths).await {
+                let root = paths.workspace_root.display();
+                tracing::warn!(workspace = %root, error = %err, "workspace not recovered");
             }
         }
     }
@@ -859,6 +863,30 @@ impl WorkspaceStores {
             store.close().await;
         }
     }
+}
+
+/// Opens the store at `paths` for writing under its folder lock, fails its interrupted
+/// session checkpoints, then closes it and frees the lock.
+async fn fail_interrupted_once(paths: &WorkspacePaths) -> Result<(), DaemonError> {
+    let lock_dir = paths.root.clone();
+    let lock = tokio::task::spawn_blocking(move || acquire_dir_lock(&lock_dir))
+        .await
+        .map_err(|err| {
+            DaemonError::Internal(format!("workspace directory lock task failed: {err}"))
+        })??;
+    let swept = match WorkspaceDb::connect(&paths.store_db).await {
+        Ok(db) => {
+            let none = HashSet::new();
+            let swept = db
+                .fail_interrupted_checkpoints(&none, ORPHANED_RUN_REASON)
+                .await;
+            db.pool().close().await;
+            swept
+        }
+        Err(err) => Err(err),
+    };
+    lock.release();
+    swept
 }
 
 #[cfg(test)]
