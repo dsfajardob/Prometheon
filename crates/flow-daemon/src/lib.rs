@@ -253,6 +253,7 @@ async fn start_daemon_inner(
     limit_holds.reload().await;
     let invocation_runner = InvocationRunner {
         holds: Some(limit_holds.clone()),
+        detection: Some(detection_cache.clone()),
         harnesses: Arc::clone(&harness_registry),
         adapter: Arc::clone(&harness_adapter),
         tools: tool_service.clone(),

@@ -217,6 +217,7 @@ async fn fixture(steps: &[Step]) -> TestResult<Fx> {
         },
         helper: PathBuf::from("/nonexistent/prometheon-tool"),
         holds: None,
+        detection: None,
     };
     Ok(Fx {
         ws: ws.path().to_path_buf(),
