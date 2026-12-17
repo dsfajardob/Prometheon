@@ -252,6 +252,7 @@ function parseAttentionKind(value: unknown, field: string): AttentionKind {
     case 'AgentQuestion':
     case 'QuotaWarning':
     case 'ModelRemoved':
+    case 'BreakpointReached':
       return value;
     default:
       throw new Error(`Invalid AttentionKind for ${field}`);
