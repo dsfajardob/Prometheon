@@ -587,6 +587,7 @@ pub fn build_router(
         .merge(fs_browse_router())
         .merge(sessions_router())
         .merge(settings_router())
+        .merge(crate::recovery::recovery_router())
         .merge(local_models_router())
         .merge(crate::catalog_routes::catalog_router())
         .merge(avatar_router())

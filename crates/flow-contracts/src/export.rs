@@ -330,6 +330,7 @@ pub fn collect_types() -> Types {
         .register::<crate::session_runtime::SessionGuardLimits>()
         .register::<crate::session_runtime::CutRunRecord>()
         .register::<crate::session_runtime::AfterRestartPolicy>()
+        .register::<crate::session_runtime::GeneralSettings>()
         .register::<crate::session_runtime::StoppedSessionNotice>()
         .register::<crate::session_runtime::RecoveryBannerSummary>()
         .register::<crate::session_runtime::NodeContinuationMode>()

@@ -1716,6 +1716,14 @@ export type GateKind =
 /**  A human review node of the flow graph asks the user. */
 "node_human_review";
 
+/**
+ *  The general section of the app settings (`GET` and `PATCH /api/settings/general`), kept in
+ *  `AppSettings::after_restart`.
+ */
+export type GeneralSettings = {
+	after_restart_policy: AfterRestartPolicy,
+};
+
 /**  Arguments of the `get_artifact` tool. */
 export type GetArtifactToolArgs = {
 	/**  Path relative to the workspace. */
@@ -3240,6 +3248,8 @@ export type Session = {
 	step_mode?: boolean | null,
 	/**  The trigger that started the session; missing when a person started it. */
 	trigger_attribution?: TriggerAttribution | null,
+	/**  What a restart does to this session; missing means the app's `after_restart` setting. */
+	after_restart?: AfterRestartPolicy | null,
 	turns: SessionTurn[],
 	cards: SessionCard[],
 	timeline: SessionTimelineSpan[],
@@ -3766,6 +3776,8 @@ export type StoppedSessionNotice = {
 	title: string,
 	pause_reason: PauseReason,
 	stopped_at_utc_ms: number,
+	/**  The name of the project (workspace) the session belongs to. */
+	workspace?: string | null,
 };
 
 /**
@@ -4156,6 +4168,8 @@ export type UpdateSessionRequest = {
 	delivery_policy?: DeliveryPolicy | null,
 	commit_author_mode?: CommitAuthorMode | null,
 	active_turn_id?: TurnId | null,
+	/**  What a restart does to this session, over the app's `after_restart` setting. */
+	after_restart?: AfterRestartPolicy | null,
 };
 
 export type UpdateSessionTurnRequest = {

@@ -428,3 +428,135 @@ async fn work_cut_in_a_later_round_reruns_the_loop_fresh() -> TestResult {
     d.shutdown().await;
     Ok(())
 }
+
+async fn post_status(d: &RunningDaemon, uri: &str) -> TestResult<(u16, Value)> {
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri(uri)
+        .header(header::HOST, d.addr().to_string())
+        .header(header::ORIGIN, d.origin())
+        .body(Body::empty())?;
+    let res = d.router().oneshot(req).await?;
+    let status = res.status().as_u16();
+    let bytes = to_bytes(res.into_body(), 4 << 20).await?;
+    Ok((
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    ))
+}
+
+#[tokio::test]
+async fn the_banner_lists_restart_paused_sessions_and_resume_all_resumes_them() -> TestResult {
+    // (own after_restart, paused by the person, listed, ends after resume-all)
+    for (own_auto, by_person, listed, ends) in [
+        (false, false, true, SessionStatus::Completed),
+        (true, false, false, SessionStatus::Completed),
+        (false, true, false, SessionStatus::Paused),
+    ] {
+        let dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+        let (d, s) = launch_until_cut(&dirs).await?;
+        if own_auto {
+            let uri = format!("/api/sessions/{}", s.id);
+            let saved = call(
+                &d,
+                Method::PATCH,
+                &uri,
+                json!({"after_restart": "auto_resume"}),
+            );
+            assert_eq!(saved.await?["after_restart"], "auto_resume");
+        }
+        d.shutdown().await;
+        if by_person {
+            let db = WorkspaceDb::connect(&WorkspacePaths::of(dirs.1.path()).store_db).await?;
+            let mut paused = db.get_session(&s.id, None).await?.ok_or("no session")?;
+            paused.pause_reason = Some(PauseReason::User);
+            db.update_session(&paused, paused.updated_at_utc_ms).await?;
+            db.pool().close().await;
+        }
+        std::fs::remove_file(dirs.2.path().join("slow"))?;
+        let d = boot(&dirs).await?;
+        if own_auto {
+            // Its own choice wins over the app's wait-paused default.
+            wait_status(&d, &s, SessionStatus::Completed).await?;
+        }
+        let banner = call(&d, Method::GET, "/api/recovery/banner", Value::Null).await?;
+        let sessions = banner["sessions"].as_array().ok_or("no sessions")?;
+        assert_eq!(sessions.len(), usize::from(listed), "{banner}");
+        if listed {
+            assert_eq!(sessions[0]["session_id"], s.id.as_str());
+            assert_eq!(sessions[0]["workspace"], "P");
+            assert_eq!(banner["triggers_suspended"], true);
+        }
+        let (status, left) = post_status(&d, "/api/recovery/resume-all").await?;
+        assert_eq!((status, left["sessions"].clone()), (202, json!([])));
+        if ends == SessionStatus::Paused {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        let got = wait_status(&d, &s, ends).await?;
+        let person = got.pause_reason.map(|r| r == PauseReason::User);
+        assert_eq!(person, by_person.then_some(true));
+        d.shutdown().await;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn dismissing_the_banner_leaves_the_session_paused() -> TestResult {
+    let dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let (d, s) = launch_until_cut(&dirs).await?;
+    d.shutdown().await;
+    let d = boot(&dirs).await?;
+    for (uri, left) in [("/api/recovery/banner", 1), ("/api/recovery/dismiss", 0)] {
+        let banner = if left == 1 {
+            call(&d, Method::GET, uri, Value::Null).await?
+        } else {
+            post_status(&d, uri).await?.1
+        };
+        assert_eq!(banner["sessions"].as_array().map(Vec::len), Some(left));
+    }
+    let banner = call(&d, Method::GET, "/api/recovery/banner", Value::Null).await?;
+    assert_eq!(banner["sessions"], json!([]));
+    let got = wait_status(&d, &s, SessionStatus::Paused).await?;
+    assert_eq!(got.pause_reason, Some(PauseReason::Restart));
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn general_settings_read_and_persist_the_restart_policy() -> TestResult {
+    let dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let settings = dirs.0.path().join("settings.json");
+    std::fs::create_dir_all(dirs.0.path())?;
+    std::fs::write(&settings, r#"{"stall_warn_minutes": 5}"#)?;
+    let d = boot(&dirs).await?;
+    let uri = "/api/settings/general";
+    let read = call(&d, Method::GET, uri, Value::Null).await?;
+    assert_eq!(read, json!({"after_restart_policy": "wait_paused"}));
+    for policy in ["auto_resume", "wait_paused"] {
+        let body = json!({"after_restart_policy": policy});
+        assert_eq!(call(&d, Method::PATCH, uri, body.clone()).await?, body);
+        assert_eq!(call(&d, Method::GET, uri, Value::Null).await?, body);
+        let app = call(&d, Method::GET, "/api/settings", Value::Null).await?;
+        assert_eq!(
+            (
+                app["after_restart"].clone(),
+                app["stall_warn_minutes"].clone()
+            ),
+            (json!(policy), json!(5))
+        );
+    }
+    let bad = call(
+        &d,
+        Method::PATCH,
+        uri,
+        json!({"after_restart_policy": "never"}),
+    )
+    .await?;
+    assert_eq!(
+        call(&d, Method::GET, uri, Value::Null).await?["after_restart_policy"],
+        "wait_paused",
+        "{bad}"
+    );
+    d.shutdown().await;
+    Ok(())
+}

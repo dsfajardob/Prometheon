@@ -7,7 +7,7 @@ use crate::{
     AgentId, AgentOverride, AssetKind, Blake3Hash, FlowConfigFile, FlowId, FlowInputBindingDef,
     FolderPreflightStatus, GateKind, NodeId, OutputKind, OutputValidationRecord, PauseReason,
     ProjectId, RunId, SpecDocument, SpecId, StepId, TokenUsage, generate_prefixed_ulid,
-    session_runtime::{BreakpointTarget, RunOverrideAudit, SessionGuardLimits},
+    session_runtime::{AfterRestartPolicy, BreakpointTarget, RunOverrideAudit, SessionGuardLimits},
     triggers::TriggerAttribution,
 };
 
@@ -603,6 +603,9 @@ pub struct Session {
     /// The trigger that started the session; missing when a person started it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger_attribution: Option<TriggerAttribution>,
+    /// What a restart does to this session; missing means the app's `after_restart` setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_restart: Option<AfterRestartPolicy>,
     pub turns: Vec<SessionTurn>,
     pub cards: Vec<SessionCard>,
     pub timeline: Vec<SessionTimelineSpan>,
@@ -720,6 +723,9 @@ pub struct UpdateSessionRequest {
     pub delivery_policy: Option<DeliveryPolicy>,
     pub commit_author_mode: Option<CommitAuthorMode>,
     pub active_turn_id: Option<TurnId>,
+    /// What a restart does to this session, over the app's `after_restart` setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_restart: Option<AfterRestartPolicy>,
 }
 
 /// Changes what YOLO does for a running session; `yolo` replaces the earlier switches in full.
