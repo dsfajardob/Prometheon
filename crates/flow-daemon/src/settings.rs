@@ -21,13 +21,15 @@ use crate::{
     routes::AppState,
 };
 
-const KNOWN_KEYS: [&str; 6] = [
+const KNOWN_KEYS: [&str; 8] = [
     "default_orchestrator_harness",
     "workspace_root",
     "default_max_parallel_cards",
     "skill_library_path",
     "legacy_code_check_command",
     "local_model_server_url",
+    "stall_warn_minutes",
+    "stall_stop_minutes",
 ];
 
 /// Returns `{data_dir}/settings.json`.
@@ -115,6 +117,8 @@ fn parse_settings_object(raw: &Value) -> Result<AppSettings, Spec002ApiError> {
             &mut errors,
         ),
         local_model_server_url: parse_opt::<String>(obj, "local_model_server_url", &mut errors),
+        stall_warn_minutes: parse_opt::<NonZeroU32>(obj, "stall_warn_minutes", &mut errors),
+        stall_stop_minutes: parse_opt::<NonZeroU32>(obj, "stall_stop_minutes", &mut errors),
     };
     if let Some(raw_url) = settings.local_model_server_url.take() {
         match validate_local_server_url(&raw_url) {
@@ -244,6 +248,8 @@ mod tests {
             skill_library_path: Some(PathBuf::from("/tmp/skills")),
             legacy_code_check_command: Some("cargo test".to_owned()),
             local_model_server_url: Some("http://127.0.0.1:1234/v1".to_owned()),
+            stall_warn_minutes: Some(NonZeroU32::MIN),
+            stall_stop_minutes: Some(NonZeroU32::MIN),
         };
         let value = serde_json::to_value(&full)?;
         let obj = value
