@@ -1,11 +1,12 @@
-use std::{fmt, path::PathBuf};
+use std::{collections::BTreeMap, fmt, num::NonZeroU32, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::{
-    AgentId, AssetKind, Blake3Hash, FlowId, NodeId, OutputKind, ProjectId, RunId, SpecDocument,
-    SpecId, TokenUsage, generate_prefixed_ulid,
+    AgentId, AgentOverride, AssetKind, Blake3Hash, FlowConfigFile, FlowId, FolderPreflightStatus,
+    GateKind, NodeId, OutputKind, ProjectId, RunId, SpecDocument, SpecId, StepId, TokenUsage,
+    generate_prefixed_ulid,
 };
 
 // ─── BRANDED PREFIXED ULID IDENTIFIERS FOR SESSIONS, TURNS & CARDS ──────────
@@ -363,7 +364,95 @@ pub struct CopySessionDocsResponse {
     pub written_paths: Vec<String>,
 }
 
+/// What runs on its own while YOLO is on. Missing fields fall back to the flow's settings.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct YoloConfig {
+    /// Gates that resolve as approved without the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_resolve_gates: Option<Vec<GateKind>>,
+    /// Let an agent of the flow answer questions meant for the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_answer_questions: Option<bool>,
+}
+
+/// Who writes a session's cards.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum CardsBy {
+    Agents,
+    User,
+}
+
+/// A file the user hands to a session at launch.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SessionAttachment {
+    pub name: String,
+    pub path: String,
+    pub kind: AssetKind,
+    /// Set once the file is stored in the workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hash: Option<Blake3Hash>,
+}
+
+/// A change to one node's agent for this session only.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct SessionNodeOverride {
+    pub node_id: NodeId,
+    pub changes: AgentOverride,
+}
+
+/// What a session was launched with. Written once at launch and never changed, so later
+/// edits to the flow or the project leave a running session as it started.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct SessionLaunchSnapshot {
+    /// The validated flow as it was at launch.
+    pub flow: FlowConfigFile,
+    /// Steps left out by their `skippable_when` condition.
+    pub skipped_step_ids: Vec<StepId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yolo: Option<YoloConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_rounds: Option<NonZeroU32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cards_by: Option<CardsBy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_is_spec: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_folder_ids: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub named_inputs: Option<BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_overrides: Option<Vec<SessionNodeOverride>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<Vec<SessionAttachment>>,
+    #[specta(type = specta_typescript::Number)]
+    pub launched_at_utc_ms: i64,
+}
+
+/// One finding of the checks run before a session launches.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SessionPreflightCheck {
+    pub id: String,
+    pub status: FolderPreflightStatus,
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_id: Option<StepId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<NodeId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remediation: Option<String>,
+}
+
+/// The answer to a preflight of a `CreateSessionRequest`. A session launches only when no
+/// check failed; warnings are shown and launch goes on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SessionPreflightReport {
+    pub can_launch: bool,
+    pub skipped_step_ids: Vec<StepId>,
+    pub checks: Vec<SessionPreflightCheck>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 pub struct Session {
     pub id: SessionId,
     pub project_id: Option<ProjectId>,
@@ -390,6 +479,10 @@ pub struct Session {
     pub skip_optional_steps: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder_bindings: Option<Vec<SessionFolderBinding>>,
+    /// What the session was launched with; missing on sessions created before launch
+    /// snapshots existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_snapshot: Option<SessionLaunchSnapshot>,
     pub turns: Vec<SessionTurn>,
     pub cards: Vec<SessionCard>,
     pub timeline: Vec<SessionTimelineSpan>,
@@ -441,7 +534,7 @@ pub struct CreateSessionTurnInput {
     pub agent_names: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
 pub struct CreateSessionRequest {
     pub project_id: Option<ProjectId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -467,6 +560,25 @@ pub struct CreateSessionRequest {
     pub skip_optional_steps: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder_bindings: Option<Vec<SessionFolderBinding>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yolo: Option<YoloConfig>,
+    /// Rounds the session may run before it stops and asks; `None` keeps the flow's limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_rounds: Option<NonZeroU32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cards_by: Option<CardsBy>,
+    /// The brief is a finished spec, so steps `skippable_when` `input_is_spec` are left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_is_spec: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_folder_ids: Option<Vec<String>>,
+    /// Values for the flow's entry inputs, by input name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub named_inputs: Option<BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_overrides: Option<Vec<SessionNodeOverride>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<Vec<SessionAttachment>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -627,7 +739,7 @@ pub struct ReviseSessionSpecRequest {
     pub note: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 pub struct ReviseSessionSpecResponse {
     pub session: Session,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -663,6 +775,10 @@ mod tests {
         assert_eq!(legacy.spec_version, None);
         assert_eq!(legacy.skip_spec_turn, None);
         assert_eq!(legacy.skip_optional_steps, None);
+        assert_eq!(legacy.max_rounds, None);
+        assert_eq!(legacy.cards_by, None);
+        assert_eq!(legacy.node_overrides, None);
+        assert_eq!(legacy.attachments, None);
 
         let full = CreateSessionRequest {
             delivery_policy: Some(DeliveryPolicy::Manual),
@@ -677,11 +793,77 @@ mod tests {
                 target_branch: Some("main".to_owned()),
                 session_branch: Some("prometheon/ses-1".to_owned()),
             }]),
+            yolo: Some(YoloConfig {
+                auto_resolve_gates: Some(vec![GateKind::ApproveOutput]),
+                auto_answer_questions: Some(true),
+            }),
+            max_rounds: NonZeroU32::new(4),
+            cards_by: Some(CardsBy::User),
+            input_is_spec: Some(true),
+            selected_folder_ids: Some(vec!["fld_01TEST".to_owned()]),
+            named_inputs: Some(BTreeMap::from([("goal".to_owned(), "Ship it".to_owned())])),
+            node_overrides: Some(vec![SessionNodeOverride {
+                node_id: NodeId::from("node_a"),
+                changes: AgentOverride {
+                    effort: Some(crate::EffortId::from("high")),
+                    ..AgentOverride::default()
+                },
+            }]),
+            attachments: Some(vec![SessionAttachment {
+                name: "mock.png".to_owned(),
+                path: "/tmp/mock.png".to_owned(),
+                kind: AssetKind::Image,
+                hash: None,
+            }]),
             ..legacy
         };
         let json = serde_json::to_string(&full)?;
         let decoded: CreateSessionRequest = serde_json::from_str(&json)?;
         assert_eq!(decoded, full);
+        Ok(())
+    }
+
+    #[test]
+    fn flow_step_skippable_when_is_optional_and_snake_case() -> Result<(), serde_json::Error> {
+        let base = r#""id":"spec","order_index":0,"title":"Spec","description":"""#;
+        for (extra, expected) in [
+            ("", None),
+            (
+                r#","skippable_when":"input_is_spec""#,
+                Some(crate::StepSkipCondition::InputIsSpec),
+            ),
+            (
+                r#","skippable_when":"user_authored_cards""#,
+                Some(crate::StepSkipCondition::UserAuthoredCards),
+            ),
+        ] {
+            let step: crate::FlowTurnDef = serde_json::from_str(&format!("{{{base}{extra}}}"))?;
+            assert_eq!(step.skippable_when, expected, "{extra}");
+            let json = serde_json::to_string(&step)?;
+            assert_eq!(json.contains("skippable_when"), expected.is_some());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn launch_snapshot_roundtrips_with_optional_choices() -> Result<(), serde_json::Error> {
+        let snapshot: SessionLaunchSnapshot = serde_json::from_str(
+            r#"{"flow":{"schema_version":1,"flow_id":"flow_a","name":"A","description":"",
+                "is_template":false,"engine_class":"TurnRoundFlowEngine",
+                "start_node":{"node_id":"start","label":"Start","position":{"x":0,"y":0}},
+                "end_node":{"node_id":"end","label":"End","position":{"x":0,"y":0}},
+                "turns":[],"inputs":[],"agents":[],"loops":[],"connections":[]},
+                "skipped_step_ids":["spec"],"max_rounds":3,"cards_by":"user",
+                "named_inputs":{"goal":"Ship it"},"launched_at_utc_ms":5}"#,
+        )?;
+        assert_eq!(snapshot.skipped_step_ids, vec![StepId::from("spec")]);
+        assert_eq!(snapshot.max_rounds, NonZeroU32::new(3));
+        assert_eq!(snapshot.yolo, None);
+        let json = serde_json::to_string(&snapshot)?;
+        assert_eq!(
+            serde_json::from_str::<SessionLaunchSnapshot>(&json)?,
+            snapshot
+        );
         Ok(())
     }
 

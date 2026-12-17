@@ -56,10 +56,12 @@ const MIGRATION_0017_INVOCATION_MOVES: &str =
     include_str!("../migrations/0017_invocation_moves.sql");
 const MIGRATION_0018_AGENT_LOOP_GUARD: &str =
     include_str!("../migrations/0018_agent_loop_guard.sql");
+const MIGRATION_EPC004_SESSION_LAUNCH: &str =
+    include_str!("../migrations/epc004_session_launch.sql");
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 18;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 19;
 
 /// Returns the current wall-clock timestamp in Unix epoch milliseconds.
 #[must_use]
@@ -1100,6 +1102,7 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     apply_additive_migration(pool, MIGRATION_0016_CONVERSATION_AGENTS_TURNS).await?;
     apply_additive_migration(pool, MIGRATION_0017_INVOCATION_MOVES).await?;
     apply_additive_migration(pool, MIGRATION_0018_AGENT_LOOP_GUARD).await?;
+    apply_additive_migration(pool, MIGRATION_EPC004_SESSION_LAUNCH).await?;
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {WORKSPACE_SCHEMA_VERSION}"
@@ -1845,6 +1848,66 @@ mod tests {
             assert_eq!(present, Some(1), "missing sessions.{col}");
         }
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn session_launch_migration_keeps_legacy_rows_and_indexes_prior_launches()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let ws_tmp = TempDir::new()?;
+        let store_path = WorkspacePaths::of(ws_tmp.path()).store_db;
+        if let Some(parent) = store_path.parent() {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+        // A store written before launch snapshots: sessions rows hold only `session_json`.
+        let legacy_pool = connect_wal_pool(&store_path, 1, None).await?;
+        sqlx::raw_sql(MIGRATION_0004_WORKSPACE_STORE)
+            .execute(&legacy_pool)
+            .await?;
+        sqlx::query(
+            "INSERT INTO sessions (id, status, session_json, created_at_utc_ms, updated_at_utc_ms)
+             VALUES ('ses_old', 'Running', '{\"project_id\":\"prj_1\",\"flow_id\":\"flow_a\"}', 10, 20)",
+        )
+        .execute(&legacy_pool)
+        .await?;
+        legacy_pool.close().await;
+
+        let ws_db = WorkspaceDb::connect(&store_path).await?;
+        let row: (String, Option<String>, Option<String>, Option<String>) = sqlx::query_as(
+            "SELECT session_json, project_id, flow_id, launch_snapshot_json
+             FROM sessions WHERE id = 'ses_old'",
+        )
+        .fetch_one(ws_db.pool())
+        .await?;
+        assert_eq!(
+            row,
+            (
+                r#"{"project_id":"prj_1","flow_id":"flow_a"}"#.to_owned(),
+                Some("prj_1".to_owned()),
+                Some("flow_a".to_owned()),
+                None
+            )
+        );
+        let index_columns: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT name, desc FROM pragma_index_xinfo('idx_sessions_project_flow_created')
+             WHERE key = 1 ORDER BY seqno",
+        )
+        .fetch_all(ws_db.pool())
+        .await?;
+        assert_eq!(
+            index_columns,
+            vec![
+                ("project_id".to_owned(), 0),
+                ("flow_id".to_owned(), 0),
+                ("created_at_utc_ms".to_owned(), 1)
+            ]
+        );
+        // Opening again re-runs the additive migration without touching the row.
+        run_workspace_migrations(ws_db.pool()).await?;
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sessions")
+            .fetch_one(ws_db.pool())
+            .await?;
+        assert_eq!(count, 1);
         Ok(())
     }
 

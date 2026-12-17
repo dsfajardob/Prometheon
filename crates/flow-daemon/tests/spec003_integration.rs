@@ -549,6 +549,7 @@ async fn personalized_sessions_turns_cards_and_attention_lifecycle() -> TestResu
         skip_spec_turn: None,
         skip_optional_steps: None,
         folder_bindings: None,
+        ..Default::default()
     };
     let (bad_status, bad_env): (_, ApiErrorEnvelope) = send_json(
         &daemon,
@@ -617,6 +618,7 @@ async fn personalized_sessions_turns_cards_and_attention_lifecycle() -> TestResu
         skip_spec_turn: None,
         skip_optional_steps: None,
         folder_bindings: None,
+        ..Default::default()
     };
 
     let (create_status, session): (_, Session) = send_json(
@@ -1647,6 +1649,7 @@ async fn session_cards_folder_scope_linked_groups_and_copy_to_project() -> TestR
                     session_branch: None,
                 },
             ]),
+            ..Default::default()
         })?),
     )
     .await?;
@@ -2100,6 +2103,7 @@ async fn spec_linked_session_materialization_skip_turn_and_revision_lifecycle() 
             skip_spec_turn: None,
             skip_optional_steps: None,
             folder_bindings: None,
+            ..Default::default()
         })?),
     )
     .await?;
@@ -2132,6 +2136,7 @@ async fn spec_linked_session_materialization_skip_turn_and_revision_lifecycle() 
             skip_spec_turn: None,
             skip_optional_steps: None,
             folder_bindings: None,
+            ..Default::default()
         })?),
     )
     .await?;
@@ -2165,6 +2170,7 @@ async fn spec_linked_session_materialization_skip_turn_and_revision_lifecycle() 
             skip_spec_turn: None,
             skip_optional_steps: None,
             folder_bindings: None,
+            ..Default::default()
         })?),
     )
     .await?;
@@ -2242,6 +2248,7 @@ async fn spec_linked_session_materialization_skip_turn_and_revision_lifecycle() 
             skip_spec_turn: Some(false),
             skip_optional_steps: None,
             folder_bindings: None,
+            ..Default::default()
         })?),
     )
     .await?;
@@ -2289,6 +2296,7 @@ async fn spec_linked_session_materialization_skip_turn_and_revision_lifecycle() 
             skip_spec_turn: None,
             skip_optional_steps: None,
             folder_bindings: None,
+            ..Default::default()
         })?),
     )
     .await?;

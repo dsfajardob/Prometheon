@@ -367,6 +367,7 @@ mod tests {
                         optional: None,
                         parallel_fan_out: None,
                         conversations_allowed: None,
+                        skippable_when: None,
                     },
                     FlowTurnDef {
                         id: StepId::from("turn_1"),
@@ -382,6 +383,7 @@ mod tests {
                         optional: None,
                         parallel_fan_out: None,
                         conversations_allowed: None,
+                        skippable_when: None,
                     },
                 ],
                 talk_lines: Some(vec![FlowTalkLineDef {

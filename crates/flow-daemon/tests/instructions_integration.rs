@@ -572,6 +572,7 @@ async fn create_session_with_status(
             skip_spec_turn: None,
             skip_optional_steps: None,
             folder_bindings: None,
+            ..Default::default()
         })?),
     )
     .await?;

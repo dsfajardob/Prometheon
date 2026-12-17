@@ -56,10 +56,10 @@ use crate::{
     ReviseSessionSpecRequest, ReviseSessionSpecResponse, RouterBranchRule, RunDetailsResponse,
     RunEvent, RunHarnessCommandRequest, RunId, RunProjectFlowRequest, RunResultBranch, RunStatus,
     RunSummary, SampledMetric, ScratchFile, Session, SessionAssetRecord, SessionBranch,
-    SessionCard, SessionCommand, SessionEvent, SessionFolderBinding, SessionId, SessionStatus,
-    SessionTemplateConfigFile, SessionTemplateDocument, SessionTemplateTurnDef,
-    SessionTimelineSpan, SessionTurn, SettingOrigins, SlotReadiness, SpecCardColumnCounts,
-    SpecDiffLine, SpecDiffLineKind, SpecDocument, SpecDocumentDiff, SpecId,
+    SessionCard, SessionCommand, SessionEvent, SessionFolderBinding, SessionId,
+    SessionPreflightReport, SessionStatus, SessionTemplateConfigFile, SessionTemplateDocument,
+    SessionTemplateTurnDef, SessionTimelineSpan, SessionTurn, SettingOrigins, SlotReadiness,
+    SpecCardColumnCounts, SpecDiffLine, SpecDiffLineKind, SpecDocument, SpecDocumentDiff, SpecId,
     SpecLinkedSessionSummary, SpecProgressReport, SpecVersionDiff, StartRunRequest,
     StartRunResponse, StartTrialRunRequest, StepGateDef, StepId, StoredEvent, StreamSource,
     StructuredCardDraft, SyncTurnCardsRequest, TakeBackOutcome, TalkDirection,
@@ -235,6 +235,7 @@ pub fn collect_types() -> Types {
         .register::<CopySessionDocsRequest>()
         .register::<CopySessionDocsResponse>()
         .register::<Session>()
+        .register::<SessionPreflightReport>()
         .register::<AttentionKind>()
         .register::<AttentionItem>()
         .register::<CreateSessionTurnInput>()

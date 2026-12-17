@@ -264,6 +264,7 @@ fn rich_router_loop_graph(flow_id: &str) -> FlowGraph {
                     optional: None,
                     parallel_fan_out: None,
                     conversations_allowed: None,
+                    skippable_when: None,
                 },
                 FlowTurnDef {
                     id: step_2.clone(),
@@ -279,6 +280,7 @@ fn rich_router_loop_graph(flow_id: &str) -> FlowGraph {
                     optional: None,
                     parallel_fan_out: None,
                     conversations_allowed: None,
+                    skippable_when: None,
                 },
             ],
             is_template: false,

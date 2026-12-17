@@ -928,6 +928,7 @@ mod tests {
                 optional: None,
                 parallel_fan_out: None,
                 conversations_allowed: None,
+                skippable_when: None,
             }],
             inputs: Vec::new(),
             agents: vec![FlowAgentBindingDef {

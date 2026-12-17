@@ -724,6 +724,7 @@ mod tests {
             assets: Vec::new(),
             created_at_utc_ms: 1_000,
             updated_at_utc_ms: 2_000,
+            launch_snapshot: None,
         };
 
         db.create_session(&session).await?;
