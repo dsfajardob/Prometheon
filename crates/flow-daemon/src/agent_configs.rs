@@ -171,6 +171,7 @@ pub fn export_agent_config_file(
         declaration_hash: None,
         declared_inputs: None,
         declared_outputs: None,
+        loop_guard: profile.loop_guard,
     })
 }
 
@@ -242,6 +243,7 @@ pub fn export_custom_program_config_file(profile: &AgentProfile) -> Option<Agent
         declaration_hash: declaration_hash.clone(),
         declared_inputs: declared_inputs.clone(),
         declared_outputs: declared_outputs.clone(),
+        loop_guard: profile.loop_guard,
     })
 }
 
@@ -325,6 +327,7 @@ pub fn agent_profile_from_config_file(
             }),
             created_at_utc_ms: ts_ms,
             updated_at_utc_ms: ts_ms,
+            loop_guard: cfg.loop_guard,
         });
     }
 
@@ -414,6 +417,7 @@ pub fn agent_profile_from_config_file(
         }),
         created_at_utc_ms: ts_ms,
         updated_at_utc_ms: ts_ms,
+        loop_guard: cfg.loop_guard,
     })
 }
 

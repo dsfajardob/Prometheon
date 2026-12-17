@@ -640,6 +640,7 @@ fn trial_flow_validates_binds_brief_and_reports_typed_binder_errors() {
         ui_meta: None,
         created_at_utc_ms: 0,
         updated_at_utc_ms: 0,
+        loop_guard: None,
     };
     let agents = std::collections::BTreeMap::from([(aid.clone(), profile)]);
     let installed = vec![HarnessDetection {

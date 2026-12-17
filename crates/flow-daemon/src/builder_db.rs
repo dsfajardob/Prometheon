@@ -758,6 +758,7 @@ mod tests {
             declaration_hash: None,
             declared_inputs: None,
             declared_outputs: None,
+            loop_guard: None,
         }
     }
 
