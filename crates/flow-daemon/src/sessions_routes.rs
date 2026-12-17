@@ -969,6 +969,22 @@ async fn store_launch_blobs(
     Ok(blobs)
 }
 
+/// The YOLO switches a launch puts in force: the request's, else the flow's.
+fn launch_yolo(req: Option<&YoloConfig>, base: &FlowSettings) -> YoloConfig {
+    YoloConfig {
+        auto_resolve_gates: Some(
+            req.and_then(|y| y.auto_resolve_gates.clone())
+                .or_else(|| base.auto_resolve_gates.clone())
+                .unwrap_or_default(),
+        ),
+        auto_answer_questions: Some(
+            req.and_then(|y| y.auto_answer_questions)
+                .or(base.auto_answer_questions)
+                .unwrap_or(false),
+        ),
+    }
+}
+
 /// Records that the session started, with the settings in force, and starts the session's
 /// driver, which runs its steps in order. Failures are traced: the session is
 /// already stored, and the log shows how far it got.
@@ -981,18 +997,10 @@ async fn start_launched_session(
     blobs: LaunchBlobs,
 ) {
     let base = flow.settings.clone().unwrap_or_default();
-    let yolo = req.yolo.as_ref().filter(|_| session.yolo_enabled);
+    let yolo = launch_yolo(req.yolo.as_ref().filter(|_| session.yolo_enabled), &base);
     let settings = FlowSettings {
-        auto_resolve_gates: Some(
-            yolo.and_then(|y| y.auto_resolve_gates.clone())
-                .or(base.auto_resolve_gates)
-                .unwrap_or_default(),
-        ),
-        auto_answer_questions: Some(
-            yolo.and_then(|y| y.auto_answer_questions)
-                .or(base.auto_answer_questions)
-                .unwrap_or(false),
-        ),
+        auto_resolve_gates: yolo.auto_resolve_gates,
+        auto_answer_questions: yolo.auto_answer_questions,
         max_rounds: req.max_rounds.or(base.max_rounds),
         delivery_policy: Some(session.delivery_policy),
         commit_author_mode: Some(session.commit_author_mode),
@@ -1341,6 +1349,10 @@ async fn create_session(
         breakpoints: None,
         step_mode: None,
         trigger_attribution: None,
+        yolo: req.yolo_enabled.then(|| {
+            let base = launch.as_ref().and_then(|l| l.flow.settings.clone());
+            launch_yolo(req.yolo.as_ref(), &base.unwrap_or_default())
+        }),
         id: session_id.clone(),
         project_id: Some(project_id.clone()),
         flow_id: req.flow_id.clone(),
@@ -1511,6 +1523,19 @@ async fn update_session(
     if let Some(yolo_enabled) = req.yolo_enabled {
         session.yolo_enabled = yolo_enabled;
     }
+    if yolo_changed {
+        // Turned on, YOLO follows the switches last logged for the session.
+        session.yolo = if session.yolo_enabled {
+            let events = store.db().event_store();
+            let latest = events.latest_settings(&session_id).await;
+            latest.map_err(DaemonError::from)?.map(|s| YoloConfig {
+                auto_resolve_gates: Some(s.auto_resolve_gates.unwrap_or_default()),
+                auto_answer_questions: Some(s.auto_answer_questions.unwrap_or(false)),
+            })
+        } else {
+            None
+        };
+    }
     if let Some(delivered_round) = req.delivered_round {
         session.delivered_round = delivered_round;
     }
@@ -1560,6 +1585,10 @@ async fn update_session_yolo(
     let answer = req.yolo.auto_answer_questions.unwrap_or(false);
     // YOLO is on exactly while one of its switches is.
     let enabled = !gates.is_empty() || answer;
+    let yolo = enabled.then(|| YoloConfig {
+        auto_resolve_gates: Some(gates.clone()),
+        auto_answer_questions: Some(answer),
+    });
     settings.auto_resolve_gates = Some(gates);
     settings.auto_answer_questions = Some(answer);
     // The log first: a pass that finds YOLO on already reads these switches, and one that
@@ -1574,13 +1603,14 @@ async fn update_session_yolo(
         .map_err(DaemonError::from)?;
     // Then the flag, read again when a driver wrote the session meanwhile.
     let mut saved = Err(Spec002ApiError::conflict(
-        "The session kept changing while YOLO was switched; the new switches apply from its \
-         next pass, try again to update the YOLO flag",
+        "The session was busy, so the change may take a moment to apply. Try again if it \
+         does not.",
         Vec::new(),
     ));
     for _ in 0..3 {
         let read = session.updated_at_utc_ms;
         session.yolo_enabled = enabled;
+        session.yolo.clone_from(&yolo);
         session.updated_at_utc_ms = now_utc_ms();
         match store.db().update_session(&session, read).await {
             Err(DaemonError::Conflict { .. }) => {}

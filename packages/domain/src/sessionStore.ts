@@ -19,7 +19,7 @@ import type {
   UpdateSessionCardRequest,
   UpdateSessionRequest,
   UpdateSessionTurnRequest,
-  YoloConfig,
+  GateKind,
 } from '@prometheon/contracts';
 import {
   getUnmetCardDependencies,
@@ -32,6 +32,8 @@ import {
 import type { ArtifactsApiClient } from './artifactsApiClient';
 import type { Spec003ApiClient } from './spec003ApiClient';
 import { Spec002ApiError } from './spec002ApiClient';
+import { isYoloOn, sessionYoloSwitches, withYoloFlips } from './sessionYolo';
+import type { YoloFlip } from './sessionYolo';
 
 interface SessionStoreData {
   readonly sessions: readonly Session[];
@@ -39,8 +41,10 @@ interface SessionStoreData {
   readonly errorMessage: string | null;
   readonly client: Spec003ApiClient | null;
   readonly artifactsClient: ArtifactsApiClient | null;
-  /** The YOLO switches last set for each session from this app (the session does not carry them). */
-  readonly yoloBySession: Readonly<Record<SessionId, YoloConfig>>;
+  /** Switch flips per session not yet confirmed by the daemon, in click order. */
+  readonly yoloFlips: Readonly<Record<SessionId, readonly YoloFlip[]>>;
+  /** Why the last switch change of a session failed, in plain words. */
+  readonly yoloErrors: Readonly<Record<SessionId, string>>;
 }
 
 export type AttentionResolutionDecision =
@@ -71,12 +75,16 @@ export interface SessionStoreState extends SessionStoreData {
     req: UpdateSessionRequest,
     client?: Spec003ApiClient,
   ) => Promise<Session | null>;
-  /** Replaces the session's YOLO switches live; YOLO is on exactly while one switch is. */
-  readonly updateSessionYolo: (
+  /**
+   * Turns one YOLO switch of a session on or off. Changes are sent one at a time per session,
+   * each built from the switches the daemon last confirmed plus every flip still pending.
+   */
+  readonly flipSessionYolo: (
     sessionId: SessionId,
-    yolo: YoloConfig,
+    kind: GateKind,
+    on: boolean,
     client?: Spec003ApiClient,
-  ) => Promise<Session | null>;
+  ) => Promise<void>;
   readonly deleteSession: (
     sessionId: SessionId,
     client?: Spec003ApiClient,
@@ -170,6 +178,9 @@ function extractErrorMessage(err: unknown): string {
   return 'An unexpected session error occurred.';
 }
 
+/** Sessions with a YOLO change on its way to the daemon. */
+const yoloSending = new Set<SessionId>();
+
 function createInitialData(): SessionStoreData {
   return {
     sessions: [],
@@ -177,7 +188,8 @@ function createInitialData(): SessionStoreData {
     errorMessage: null,
     client: null,
     artifactsClient: null,
-    yoloBySession: {},
+    yoloFlips: {},
+    yoloErrors: {},
   };
 }
 
@@ -411,7 +423,6 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
           const created = await activeClient.createSession(req);
           set((state) => ({
             sessions: upsertSessionInList(state.sessions, created),
-            ...(req.yolo != null && created.yolo_enabled ? { yoloBySession: { ...state.yoloBySession, [created.id]: req.yolo } } : {}),
           }));
           return created;
         } catch (err: unknown) {
@@ -487,32 +498,58 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       }
     },
 
-    async updateSessionYolo(
+    async flipSessionYolo(
       sessionId: SessionId,
-      yolo: YoloConfig,
+      kind: GateKind,
+      on: boolean,
       client?: Spec003ApiClient,
-    ): Promise<Session | null> {
-      set({ errorMessage: null });
-      const activeClient = client ?? get().client;
-      const remember = (updated: Session): Session => {
-        set((state) => ({
-          sessions: upsertSessionInList(state.sessions, updated),
-          yoloBySession: { ...state.yoloBySession, [sessionId]: yolo },
-        }));
-        return updated;
-      };
-      if (activeClient?.updateSessionYolo !== undefined) {
-        try {
-          return remember(await activeClient.updateSessionYolo(sessionId, { yolo }));
-        } catch (err: unknown) {
-          set({ errorMessage: extractErrorMessage(err) });
-          return null;
+    ): Promise<void> {
+      const { [sessionId]: _gone, ...errors } = get().yoloErrors;
+      set((state) => ({
+        yoloErrors: errors,
+        yoloFlips: { ...state.yoloFlips, [sessionId]: [...(state.yoloFlips[sessionId] ?? []), { kind, on }] },
+      }));
+      // The send already running picks this flip up when its answer arrives.
+      if (yoloSending.has(sessionId)) return;
+      yoloSending.add(sessionId);
+      const activeClient = client ?? get().client ?? undefined;
+      try {
+        for (;;) {
+          const pending = get().yoloFlips[sessionId] ?? [];
+          const target = get().sessions.find((s) => s.id === sessionId);
+          if (pending.length === 0) break;
+          if (target === undefined) {
+            set((state) => ({ yoloFlips: { ...state.yoloFlips, [sessionId]: [] } }));
+            break;
+          }
+          const yolo = withYoloFlips(sessionYoloSwitches(target), pending);
+          try {
+            const updated = activeClient?.updateSessionYolo !== undefined
+              ? await activeClient.updateSessionYolo(sessionId, { yolo })
+              : { ...target, yolo_enabled: isYoloOn(yolo), yolo: isYoloOn(yolo) ? yolo : null, updated_at_utc_ms: Date.now() };
+            set((state) => ({
+              sessions: upsertSessionInList(state.sessions, updated),
+              yoloFlips: { ...state.yoloFlips, [sessionId]: (state.yoloFlips[sessionId] ?? []).slice(pending.length) },
+            }));
+          } catch (err: unknown) {
+            const busy = err instanceof Spec002ApiError && err.status === 409;
+            const reason = busy
+              ? 'The session was busy, so this change will apply shortly.'
+              : `YOLO did not change: ${extractErrorMessage(err)}`;
+            set((state) => ({
+              yoloFlips: { ...state.yoloFlips, [sessionId]: [] },
+              yoloErrors: { ...state.yoloErrors, [sessionId]: reason },
+            }));
+            if (busy && activeClient !== undefined) {
+              const fresh = await activeClient.getSession(sessionId).catch(() => null);
+              if (fresh !== null) set((state) => ({ sessions: upsertSessionInList(state.sessions, fresh) }));
+            }
+            break;
+          }
         }
+      } finally {
+        yoloSending.delete(sessionId);
       }
-      const target = get().sessions.find((s) => s.id === sessionId);
-      if (target === undefined) return null;
-      const on = (yolo.auto_resolve_gates ?? []).length > 0 || yolo.auto_answer_questions === true;
-      return remember({ ...target, yolo_enabled: on, updated_at_utc_ms: Date.now() });
     },
 
     async updateSession(

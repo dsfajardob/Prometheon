@@ -896,6 +896,7 @@ export function parseSession(
           ),
         }
       : {}),
+    ...(rec['yolo'] !== undefined ? { yolo: rec['yolo'] === null ? null : parseYoloConfig(rec['yolo'], `${field}.yolo`) } : {}),
     ...(rec['blocked_by'] !== undefined ? { blocked_by: rec['blocked_by'] === null ? null : expectStringArray(rec['blocked_by'], `${field}.blocked_by`) } : {}),
     turns: expectArray(rec['turns'], `${field}.turns`).map((item, idx) =>
       parseSessionTurn(item, `${field}.turns[${String(idx)}]`),

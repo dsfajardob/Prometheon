@@ -3230,6 +3230,11 @@ export type Session = {
 	step_mode?: boolean | null,
 	/**  The trigger that started the session; missing when a person started it. */
 	trigger_attribution?: TriggerAttribution | null,
+	/**
+	 *  The YOLO switches in force while `yolo_enabled`; missing when YOLO is off and on
+	 *  sessions created before the switches were kept with the session.
+	 */
+	yolo?: YoloConfig | null,
 	turns: SessionTurn[],
 	cards: SessionCard[],
 	timeline: SessionTimelineSpan[],

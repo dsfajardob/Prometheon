@@ -599,6 +599,10 @@ pub struct Session {
     /// The trigger that started the session; missing when a person started it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger_attribution: Option<TriggerAttribution>,
+    /// The YOLO switches in force while `yolo_enabled`; missing when YOLO is off and on
+    /// sessions created before the switches were kept with the session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yolo: Option<YoloConfig>,
     pub turns: Vec<SessionTurn>,
     pub cards: Vec<SessionCard>,
     pub timeline: Vec<SessionTimelineSpan>,

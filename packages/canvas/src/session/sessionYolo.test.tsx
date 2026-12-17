@@ -11,6 +11,17 @@ function Live(props: { readonly fallback: Session; readonly onChangeTab: (tab: S
   return <SessionWorkspace session={session} activeTab="summary" agents={createStarterAgents(1)} onChangeTab={props.onChangeTab} onBackToHome={() => {}} />;
 }
 
+function patchedYolo(init?: RequestInit): YoloConfig {
+  const body: unknown = JSON.parse(typeof init?.body === 'string' ? init.body : '{}');
+  return typeof body === 'object' && body !== null && 'yolo' in body ? (body.yolo ?? {}) : {};
+}
+
+/** The daemon's answer to PATCH /yolo: the session keeps the switches while one is on. */
+function answered(session: Session, yolo: YoloConfig): Response {
+  const on = (yolo.auto_resolve_gates ?? []).length > 0 || yolo.auto_answer_questions === true;
+  return new Response(JSON.stringify({ ...session, yolo_enabled: on, ...(on ? { yolo } : {}) }), { status: 200 });
+}
+
 function renderWorkspace(session: Session, onChangeTab: (tab: SessionViewTab) => void = () => {}): void {
   useSessionStore.getState().setSessions([session]);
   render(<Live fallback={session} onChangeTab={onChangeTab} />);
@@ -26,11 +37,9 @@ describe('session YOLO controls', () => {
     const fetchMock = vi.fn((url: string, init?: RequestInit): Promise<Response> => {
       expect(url).toBe('http://daemon.test/api/sessions/ses_yolo/yolo');
       expect(init?.method).toBe('PATCH');
-      const body: unknown = JSON.parse(typeof init?.body === 'string' ? init.body : '{}');
-      const yolo: YoloConfig = typeof body === 'object' && body !== null && 'yolo' in body ? (body.yolo ?? {}) : {};
+      const yolo = patchedYolo(init);
       bodies.push(yolo);
-      const on = (yolo.auto_resolve_gates ?? []).length > 0;
-      return Promise.resolve(new Response(JSON.stringify({ ...session, yolo_enabled: on }), { status: 200 }));
+      return Promise.resolve(answered(session, yolo));
     });
     vi.stubGlobal('fetch', fetchMock);
     useSessionStore.getState().setClient(createSpec003ApiClient('http://daemon.test'));
@@ -49,6 +58,80 @@ describe('session YOLO controls', () => {
     await waitFor(() => { expect(bodies).toHaveLength(5); });
     expect(bodies[4]?.auto_resolve_gates).toEqual(['approve_output', 'approve_card', 'approve_fix']);
     expect(useSessionStore.getState().sessions[0]?.yolo_enabled).toBe(true);
+  });
+
+  it('reads the switches the session keeps and a flip keeps the others', async () => {
+    const session = makeSession({
+      id: 'ses_kept',
+      yolo_enabled: true,
+      yolo: { auto_resolve_gates: ['approve_card'], auto_answer_questions: true },
+    });
+    const bodies: YoloConfig[] = [];
+    vi.stubGlobal('fetch', vi.fn((_url: string, init?: RequestInit): Promise<Response> => {
+      const yolo = patchedYolo(init);
+      bodies.push(yolo);
+      return Promise.resolve(answered(session, yolo));
+    }));
+    useSessionStore.getState().setClient(createSpec003ApiClient('http://daemon.test'));
+    renderWorkspace(session);
+    expect(screen.getByTestId('session-yolo-toggle').textContent).toContain('YOLO on');
+    fireEvent.click(screen.getByTestId('session-yolo-toggle'));
+    const cardSwitch = screen.getByTestId<HTMLInputElement>('session-yolo-toggle-switch-approve_card');
+    expect(cardSwitch.checked).toBe(true);
+    fireEvent.click(screen.getByTestId('session-yolo-toggle-switch-approve_fix'));
+    await waitFor(() => { expect(bodies).toHaveLength(1); });
+    expect(bodies[0]).toEqual({ auto_resolve_gates: ['approve_card', 'approve_fix'], auto_answer_questions: true });
+  });
+
+  it('sends fast clicks one after another, each with the switches before it', async () => {
+    const session = makeSession({ id: 'ses_fast', status: 'Running' });
+    const bodies: YoloConfig[] = [];
+    const answers: (() => void)[] = [];
+    vi.stubGlobal('fetch', vi.fn((_url: string, init?: RequestInit): Promise<Response> => {
+      const yolo = patchedYolo(init);
+      bodies.push(yolo);
+      return new Promise((resolve) => { answers.push(() => { resolve(answered(session, yolo)); }); });
+    }));
+    useSessionStore.getState().setClient(createSpec003ApiClient('http://daemon.test'));
+    renderWorkspace(session);
+    fireEvent.click(screen.getByTestId('session-yolo-toggle'));
+    fireEvent.click(screen.getByTestId('session-yolo-toggle-switch-approve_output'));
+    fireEvent.click(screen.getByTestId('session-yolo-toggle-switch-approve_fix'));
+    // Both show at once; only the first change is on its way.
+    expect(screen.getByTestId<HTMLInputElement>('session-yolo-toggle-switch-approve_output').checked).toBe(true);
+    expect(screen.getByTestId<HTMLInputElement>('session-yolo-toggle-switch-approve_fix').checked).toBe(true);
+    await waitFor(() => { expect(bodies).toHaveLength(1); });
+    expect(bodies[0]?.auto_resolve_gates).toEqual(['approve_output']);
+    fireEvent.click(screen.getByTestId('session-yolo-toggle-switch-select_items'));
+    // The next change waits for the answer and then carries every flip made meanwhile.
+    answers[0]?.();
+    await waitFor(() => { expect(bodies).toHaveLength(2); });
+    expect(bodies[1]?.auto_resolve_gates).toEqual(['approve_output', 'approve_fix', 'select_items']);
+    answers[1]?.();
+    await waitFor(() => { expect(useSessionStore.getState().yoloFlips['ses_fast']).toEqual([]); });
+    expect(useSessionStore.getState().sessions[0]?.yolo?.auto_resolve_gates).toEqual(['approve_output', 'approve_fix', 'select_items']);
+  });
+
+  it('says in plain words when the session was busy and reads the session again', async () => {
+    const session = makeSession({ id: 'ses_busy', status: 'Running' });
+    const calls: string[] = [];
+    vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit): Promise<Response> => {
+      calls.push(`${init?.method ?? 'GET'} ${url}`);
+      if (init?.method === 'PATCH') {
+        const busy = { error: 'conflict', detail: 'The session was busy, so the change may take a moment to apply.' };
+        return Promise.resolve(new Response(JSON.stringify(busy), { status: 409 }));
+      }
+      return Promise.resolve(new Response(JSON.stringify(session), { status: 200 }));
+    }));
+    useSessionStore.getState().setClient(createSpec003ApiClient('http://daemon.test'));
+    renderWorkspace(session);
+    fireEvent.click(screen.getByTestId('session-yolo-toggle'));
+    fireEvent.click(screen.getByTestId('session-yolo-toggle-switch-approve_output'));
+    const alert = await screen.findByTestId('session-yolo-toggle-error');
+    expect(alert.getAttribute('role')).toBe('alert');
+    expect(alert.textContent).toContain('will apply shortly');
+    await waitFor(() => { expect(calls).toContain('GET http://daemon.test/api/sessions/ses_busy'); });
+    expect(screen.getByTestId<HTMLInputElement>('session-yolo-toggle-switch-approve_output').checked).toBe(false);
   });
 
   it('lists the cards YOLO approved under Review later and opens their detail', () => {

@@ -1734,6 +1734,7 @@ describe('Project 7-tab workspace, ProjectSessionsTab & ProjectSettingsTab', () 
       available: true,
       settings: {
         yolo_defaults: true,
+        yolo: { auto_resolve_gates: ['approve_card'] },
         delivery_policy: 'AfterFinalTurn',
         commit_author_mode: 'UseGitConfig',
       },

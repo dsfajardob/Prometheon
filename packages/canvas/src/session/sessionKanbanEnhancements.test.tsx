@@ -928,8 +928,9 @@ describe('Conditional Kanban Board, Structured Card Sync & Declarative Session T
         'new-session-template-kanban-tpl_session_custom_cards',
       ),
     ).toBeDefined();
+    // The template's YOLO default chooses no switch, so YOLO stays off.
     expect(screen.getByTestId('new-session-yolo').textContent).toContain(
-      'YOLO on',
+      'YOLO off',
     );
 
     fireEvent.change(screen.getByTestId('new-session-title'), {
@@ -943,7 +944,7 @@ describe('Conditional Kanban Board, Structured Card Sync & Declarative Session T
     const created = onCreated.mock.calls[0]?.[0];
     expect(created?.title).toBe('Imported Template Session');
     expect(created?.flow_id).toBe('tpl_software_factory');
-    expect(created?.yolo_enabled).toBe(true);
+    expect(created?.yolo_enabled).toBe(false);
     expect(created?.turns).toHaveLength(2);
     expect(created?.turns[0]?.output_spec.expected_kind).toBe('Cards');
   });

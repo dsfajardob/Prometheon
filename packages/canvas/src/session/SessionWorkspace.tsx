@@ -34,7 +34,7 @@ import type {
   SpecId,
   TurnId,
 } from '@prometheon/contracts';
-import { useFlowGraphStore, useNavigationStore, useProjectStore, useSessionStore } from '@prometheon/domain';
+import { sessionYoloSwitches, useFlowGraphStore, useNavigationStore, useProjectStore, useSessionStore, withYoloFlips } from '@prometheon/domain';
 import type { Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
 import { getOfflineBundledFlows } from '../offlineDefinitions';
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, FIELD_CLASS, Popover, PopoverContent, PopoverTrigger, Skeleton } from '@prometheon/ui';
@@ -338,7 +338,10 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
       .updateSession(session.id, { title: trimmed });
   };
 
-  const yoloSwitches = useSessionStore((s) => s.yoloBySession[session.id]);
+  // What the daemon confirmed, plus the flips still on their way.
+  const yoloFlips = useSessionStore((s) => s.yoloFlips[session.id]);
+  const yoloError = useSessionStore((s) => s.yoloErrors[session.id]);
+  const yoloSwitches = withYoloFlips(sessionYoloSwitches(session), yoloFlips ?? []);
 
   const handleDeliverNow = (): void => {
     const nextRound = Math.max(
@@ -525,7 +528,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
                   className="tabular-nums text-status-warning"
                   title="Turns and cards waiting for your review"
                 >
-                  Waiting on you: {String(waitingItemsCount)}
+                  Needs you: {String(waitingItemsCount)}
                 </span>
               </>
             ) : null}
@@ -550,9 +553,9 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
           <ReviewLater cards={session.cards} />
           <YoloSwitchesPopover
             testId="session-yolo-toggle"
-            enabled={session.yolo_enabled}
-            value={yoloSwitches ?? {}}
-            onChange={(next) => { void useSessionStore.getState().updateSessionYolo(session.id, next); }}
+            value={yoloSwitches}
+            error={yoloError}
+            onToggle={(kind, on) => { void useSessionStore.getState().flipSessionYolo(session.id, kind, on); }}
           />
 
           <Popover>
@@ -729,7 +732,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
       ) : null}
 
       {session.status === 'BlockedNeedsYou' ? (
-        <BlockedBanner cards={session.cards} blockedBy={session.blocked_by ?? []} onOpenBoard={() => { handleOpenView('board'); }} />
+        <BlockedBanner cards={session.cards} blockedBy={session.blocked_by ?? []} onOpenBoard={visibleViewIds.includes('board') ? () => { handleOpenView('board'); } : undefined} />
       ) : null}
 
       {/* Row 2: Turn line */}

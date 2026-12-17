@@ -229,6 +229,11 @@ async fn live_yolo_approves_passed_cards_and_blocks_on_failed_qa_until_the_user_
             .await?["yolo_enabled"]
                 == json!(true)
         );
+        // The session keeps the switches in force: a later GET returns them.
+        let uri = format!("/api/sessions/{}", s.id);
+        let read = send(&d, Method::GET, &uri, Value::Null).await?;
+        let kept = json!({"auto_resolve_gates": ["approve_card"], "auto_answer_questions": false});
+        assert_eq!(read["yolo"], kept);
         let got = wait_for(&d, &s, |s| s.status == want).await?;
         let flags = |code: &str| {
             got.cards
@@ -275,6 +280,7 @@ async fn live_yolo_approves_passed_cards_and_blocks_on_failed_qa_until_the_user_
             let off = json!({"yolo": {"auto_resolve_gates": [], "auto_answer_questions": false}});
             let patched = send(&d, Method::PATCH, &uri, off).await?;
             assert_eq!(patched["yolo_enabled"], json!(false));
+            assert!(patched.get("yolo").is_none());
             let free = wait_for(&d, &s, |s| s.blocked_by.is_none()).await?;
             // The user decides first: YOLO's decision loses the race and takes the user's.
             let gate = db
