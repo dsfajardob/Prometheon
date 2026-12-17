@@ -153,6 +153,25 @@ export type AgentLevelTier = {
 	max_runs?: number | null,
 };
 
+/**  What one message of a talk-line conversation is. */
+export type AgentMessageKind = "question" | "answer";
+
+/**  One message of a conversation. A question and its answer share a `conv_…` thread id. */
+export type AgentMessageRecord = {
+	id: string,
+	/**  The `talk_…` conversation. */
+	conversation_id: string,
+	/**  `conv_…` */
+	thread_id: string,
+	sender: NodeId,
+	recipient: NodeId,
+	kind: AgentMessageKind,
+	content: string,
+	/**  The invocation that wrote it. */
+	invocation_id?: string | null,
+	created_at_utc_ms: number,
+};
+
 export type AgentNotRunnableReason = ({ HarnessNotInstalled: {
 	harness_id: HarnessId,
 } }) & { UnknownHarness?: never } | ({ UnknownHarness: {
@@ -662,6 +681,24 @@ export type ConversationMode =
 /**  Start a new conversation that begins with the history of this one. */
 { mode: "fork"; conversation_id: string };
 
+/**
+ *  The messages two nodes exchanged along one talk line in a run. It has no closed state of
+ *  its own: it is closed once `used` reaches `max_messages`.
+ */
+export type ConversationRecord = {
+	/**  `talk_…` */
+	id: string,
+	run_id: RunId,
+	session_id?: SessionId | null,
+	talk_line_id: string,
+	step_id?: StepId | null,
+	from_node: NodeId,
+	to_node: NodeId,
+	max_messages: number,
+	used: number,
+	created_at_utc_ms: number,
+};
+
 export type CopySessionDocsRequest = {
 	folder_id: string,
 	relative_paths?: string[] | null,
@@ -997,6 +1034,8 @@ export type FlowAgentBindingDef = {
 	override_patch?: AgentOverride | null,
 	enabled?: boolean | null,
 	turn_tasks?: FlowNodeTurnTask[] | null,
+	/**  See `FlowNodeUiMeta::owned_paths`. */
+	owned_paths?: string[] | null,
 };
 
 export type FlowCodeBindingDef = {
@@ -1164,6 +1203,11 @@ export type FlowNodeUiMeta = {
 	override_patch?: AgentOverride | null,
 	enabled?: boolean | null,
 	turn_tasks?: FlowNodeTurnTask[] | null,
+	/**
+	 *  Files or folders the node may change, relative to its working folder (`.` is all of
+	 *  it). Feeds `OutputEvidence::owned_paths`; `None` means no limit.
+	 */
+	owned_paths?: string[] | null,
 };
 
 /**  High-level flow overview response summarizing turns, nodes, and talk lines. */
@@ -1263,13 +1307,21 @@ export type FlowSummary = {
 	last_run_at_utc_ms?: number | null,
 };
 
-/**  Declarative talk-line connection between two nodes. */
+/**  Declarative talk-line connection between two nodes: who may consult whom, and how often. */
 export type FlowTalkLineDef = {
 	id: string,
 	from_node: NodeId,
 	to_node: NodeId,
 	direction?: TalkDirection | null,
 	turn_id?: StepId | null,
+	/**  `None` means enabled. */
+	enabled?: boolean | null,
+	/**  Messages the conversation may hold before it closes; `None` means the engine default. */
+	max_messages?: number | null,
+	/**  What the agents talk about, shown to both sides. */
+	purpose?: string | null,
+	/**  Changes to this line in single steps. */
+	step_overrides?: TalkLineStepOverride[] | null,
 };
 
 export type FlowTemplate = {
@@ -1299,6 +1351,8 @@ export type FlowTurnDef = {
 	app_tools?: AgentToolName[] | null,
 	optional?: boolean | null,
 	parallel_fan_out?: boolean | null,
+	/**  Whether this step's agents may consult each other along talk lines. `None` means yes. */
+	conversations_allowed?: boolean | null,
 };
 
 export type FlowValue = ({ Text: string }) & { Asset?: never; Json?: never; Workspace?: never } | ({ Json: Value }) & { Asset?: never; Text?: never; Workspace?: never } | ({ Asset: AssetHandle }) & { Json?: never; Text?: never; Workspace?: never } | ({ Workspace: GitSnapshot }) & { Asset?: never; Json?: never; Text?: never } | "Skip";
@@ -3002,8 +3056,24 @@ export type TakeBackOutcome = { outcome: "taken_back" } |
 /**  Nothing was changed, for the stated reason (uncommitted work in the target). */
 { outcome: "refused"; reason: string };
 
-/**  Whether a talk-line connection between two agents is one-way or two-way. */
-export type TalkDirection = "one_way" | "two_way";
+/**
+ *  Who may ask whom along a talk line. Files may also write `forward` for `one_way` and `both`
+ *  for `two_way`.
+ */
+export type TalkDirection = 
+/**  `from_node` asks `to_node`. */
+"one_way" | 
+/**  Either side asks the other. */
+"two_way" | 
+/**  `to_node` asks `from_node`. */
+"reverse";
+
+/**  A talk line's settings in one step. A field left `None` keeps the line's own value. */
+export type TalkLineStepOverride = {
+	turn_id: StepId,
+	enabled?: boolean | null,
+	max_messages?: number | null,
+};
 
 /**  Tightest active quota window reported by the backing CLI provider, or `reported: false` when absent. */
 export type TightestPlanHealth = {

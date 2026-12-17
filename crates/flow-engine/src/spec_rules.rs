@@ -1216,6 +1216,7 @@ mod tests {
                         app_tools: None,
                         optional: Some(true),
                         parallel_fan_out: None,
+                        conversations_allowed: None,
                     },
                     FlowTurnDef {
                         id: StepId::new("step_2"),
@@ -1230,6 +1231,7 @@ mod tests {
                         app_tools: None,
                         optional: None,
                         parallel_fan_out: None,
+                        conversations_allowed: None,
                     },
                 ],
                 ..Default::default()

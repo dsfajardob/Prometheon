@@ -2692,6 +2692,7 @@ mod tests {
                 app_tools: None,
                 optional: None,
                 parallel_fan_out: None,
+                conversations_allowed: None,
             }],
         );
         assert!(flow_outputs_code(&step_code, &agents, &empty_disabled));

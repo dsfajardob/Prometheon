@@ -486,6 +486,7 @@ mod tests {
                 app_tools: None,
                 optional: None,
                 parallel_fan_out: None,
+                conversations_allowed: None,
             }],
             inputs: Vec::new(),
             agents: vec![
@@ -505,6 +506,7 @@ mod tests {
                     override_patch: None,
                     enabled: None,
                     turn_tasks: None,
+                    owned_paths: None,
                 },
                 FlowAgentBindingDef {
                     node_id: NodeId::from("agent-b"),
@@ -522,6 +524,7 @@ mod tests {
                     override_patch: None,
                     enabled: None,
                     turn_tasks: None,
+                    owned_paths: None,
                 },
                 FlowAgentBindingDef {
                     node_id: NodeId::from("agent-b-2"),
@@ -539,6 +542,7 @@ mod tests {
                     override_patch: None,
                     enabled: None,
                     turn_tasks: None,
+                    owned_paths: None,
                 },
             ],
             loops: Vec::new(),
