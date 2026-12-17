@@ -3,7 +3,7 @@
 //! invocation runner) and records events (stored before broadcast) and checkpoints.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, hash_map::Entry},
     num::NonZeroU32,
     sync::{Arc, Mutex, PoisonError},
 };
@@ -32,6 +32,8 @@ use crate::{
     error::DaemonError,
     run_manager::{RunLaunch, RunManager},
     sessions_db::{apply_turn_status_transition, compute_session_status, make_turn_activity_item},
+    sessions_routes::{apply_card_drafts, load_probed_project_folders},
+    trial_runs::extract_value_and_cards,
     workspace_stores::WorkspaceStore,
 };
 
@@ -48,14 +50,24 @@ impl SessionDrivers {
     /// Starts the driver of `sid` unless one is alive (idempotent). Returns once a new driver
     /// has done everything it can do without waiting for a run.
     pub async fn ensure(&self, store: Arc<WorkspaceStore>, runs: Arc<RunManager>, sid: SessionId) {
-        if let Some(again) = self.lock().get_mut(&sid) {
-            *again = true;
-            return;
+        // Checked and claimed under one lock: two wakes never start two drivers.
+        match self.lock().entry(sid.clone()) {
+            Entry::Occupied(mut again) => {
+                *again.get_mut() = true;
+                return;
+            }
+            Entry::Vacant(slot) => {
+                slot.insert(false);
+            }
         }
-        self.lock().insert(sid.clone(), false);
         let (ready_tx, ready_rx) = oneshot::channel();
         let drivers = self.clone();
         tokio::spawn(async move {
+            // A driver that panics or is dropped frees its slot, so the next wake starts anew.
+            let mut slot = Slot {
+                drivers: drivers.clone(),
+                sid: Some(sid.clone()),
+            };
             let mut ready = Some(ready_tx);
             loop {
                 if let Err(err) = drive(&store, &runs, &sid, &mut ready).await {
@@ -65,6 +77,7 @@ impl SessionDrivers {
                 let mut active = drivers.lock();
                 if active.get(&sid) != Some(&true) {
                     active.remove(&sid);
+                    slot.sid = None;
                     break;
                 }
                 active.insert(sid.clone(), false);
@@ -75,6 +88,20 @@ impl SessionDrivers {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, bool>> {
         self.active.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Frees a driver's entry when its task ends without doing so itself.
+struct Slot {
+    drivers: SessionDrivers,
+    sid: Option<SessionId>,
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        if let Some(sid) = self.sid.take() {
+            self.drivers.lock().remove(&sid);
+        }
     }
 }
 
@@ -89,6 +116,8 @@ struct Driver {
     running: JoinSet<(UnitKey, RunResult)>,
     records: BTreeMap<UnitKey, Vec<OutputValidationRecord>>,
     run_ids: BTreeMap<UnitKey, RunId>,
+    /// Runs started and not yet finished.
+    live: BTreeSet<RunId>,
     repairing: BTreeSet<UnitKey>,
     finished: bool,
 }
@@ -103,21 +132,45 @@ async fn drive(
     let Some(mut d) = Driver::rebuild(store, runs, sid).await? else {
         return Ok(());
     };
-    loop {
-        d.sync_cards().await?;
-        let mut progressed = false;
-        for command in decide(&d.state) {
-            progressed |= d.exec(command).await?;
+    let passed = d.pass(ready).await;
+    if let Err(err) = &passed {
+        d.stop_runs(&err.to_string()).await;
+    }
+    passed
+}
+
+impl Driver {
+    async fn pass(&mut self, ready: &mut Option<oneshot::Sender<()>>) -> Result<(), DaemonError> {
+        loop {
+            self.sync_cards().await?;
+            let mut progressed = false;
+            for command in decide(&self.state) {
+                progressed |= self.exec(command).await?;
+            }
+            if progressed {
+                continue;
+            }
+            ready.take().map(|tx| tx.send(()));
+            let Some(joined) = self.running.join_next().await else {
+                return Ok(());
+            };
+            let (key, result) = joined.map_err(|err| DaemonError::Internal(err.to_string()))?;
+            self.finish_run(key, result).await?;
         }
-        if progressed {
-            continue;
+    }
+
+    /// Ends a failed pass without leaving runs going: cancels the live ones, waits for every
+    /// unit and records each as failed (best effort; a rebuild fails what is left `running`).
+    async fn stop_runs(&mut self, reason: &str) {
+        for run_id in std::mem::take(&mut self.live) {
+            let _ = self.runs.cancel_run(&run_id).await;
         }
-        ready.take().map(|tx| tx.send(()));
-        let Some(joined) = d.running.join_next().await else {
-            return Ok(());
-        };
-        let (key, result) = joined.map_err(|err| DaemonError::Internal(err.to_string()))?;
-        d.finish_run(key, result).await?;
+        let error = Some(format!("Interrupted: {reason}"));
+        while let Some(joined) = self.running.join_next().await {
+            if let Ok((key, _)) = joined {
+                let _ = self.checkpoint(&key, Cp::Failed, error.clone()).await;
+            }
+        }
     }
 }
 
@@ -138,13 +191,21 @@ impl Driver {
             return Ok(None);
         };
         let overrides = snap.node_overrides.unwrap_or_default();
-        // Nodes the flow or the session's overrides disable never run: their downstream is
-        // handed what they would have been handed.
-        let off = overrides
-            .iter()
-            .filter(|o| o.changes.enabled == Some(false));
-        let off: BTreeSet<NodeId> = off.map(|o| o.node_id.clone()).collect();
-        let compiled = TurnRoundFlowEngine.compile_config_to_graph(&snap.flow)?;
+        // Nodes off for this session never run: their downstream is handed what they would
+        // have been handed. The set START froze at launch is exact (the flow's own off flags
+        // are already in it, less the nodes the session turned back on); older snapshots
+        // fall back to the session's own switches on top of the flow's flags.
+        let mut compiled = TurnRoundFlowEngine.compile_config_to_graph(&snap.flow)?;
+        let off: BTreeSet<NodeId> = match snap.disabled_node_ids {
+            Some(exact) => {
+                compiled.nodes.iter_mut().for_each(clear_off_flags);
+                exact.into_iter().collect()
+            }
+            None => (overrides.iter())
+                .filter(|o| o.changes.enabled == Some(false))
+                .map(|o| o.node_id.clone())
+                .collect(),
+        };
         let mut graph = bypass_disabled_nodes(&compiled, &off);
         // Launch values of text inputs, keyed by the Input node's id.
         let named = snap.named_inputs.unwrap_or_default();
@@ -203,21 +264,43 @@ impl Driver {
         }
         state.cards = session.cards.iter().map(engine_card).collect();
         let mut entry = EntryInputs::new();
-        for cp in db.list_checkpoints(sid).await? {
+        let mut reawait = Vec::new();
+        for mut cp in db.list_checkpoints(sid).await? {
             if let (Cp::Succeeded, Some(run_id)) = (cp.state, &cp.run_id)
                 && let Ok(Some(details)) = runs.get_run_details(run_id).await
             {
                 keep_outputs(&mut entry, &details);
             }
+            let mut checks = 1;
             let (attempt, phase) = match cp.state {
                 Cp::Succeeded | Cp::Skipped => (cp.attempt, UnitPhase::Succeeded),
-                Cp::Failed | Cp::Running => (cp.attempt, UnitPhase::Failed),
+                Cp::Failed => (cp.attempt, UnitPhase::Failed),
+                // A run still going is awaited again; one that is gone failed the attempt.
+                Cp::Running => match cp.run_id.clone() {
+                    Some(run_id) if run_is_live(runs, &run_id).await => {
+                        checks = u32::try_from(cp.output_validation.len()).unwrap_or(u32::MAX);
+                        let key = UnitKey {
+                            turn_id: cp.turn_id.clone(),
+                            card_id: cp.card_id.clone(),
+                            attempt: cp.attempt,
+                        };
+                        reawait.push((key, run_id, cp.output_validation.clone()));
+                        (cp.attempt, UnitPhase::Running)
+                    }
+                    Some(_) | None => {
+                        cp.state = Cp::Failed;
+                        cp.error = Some("Interrupted: its run is no longer running".to_owned());
+                        cp.updated_at_utc_ms = now_utc_ms();
+                        db.save_checkpoint(&cp).await?;
+                        (cp.attempt, UnitPhase::Failed)
+                    }
+                },
                 Cp::Pending => {
                     let before = NonZeroU32::new(cp.attempt.get().saturating_sub(1));
                     (before.unwrap_or(NonZeroU32::MIN), UnitPhase::Retry)
                 }
             };
-            let (round, checks) = (state.round, 1);
+            let round = state.round;
             let unit = Unit {
                 attempt,
                 round,
@@ -226,7 +309,7 @@ impl Driver {
             };
             state.units.insert((cp.turn_id, cp.card_id), unit);
         }
-        Ok(Some(Self {
+        let mut driver = Self {
             store: Arc::clone(store),
             runs: Arc::clone(runs),
             sid: sid.clone(),
@@ -237,9 +320,23 @@ impl Driver {
             running: JoinSet::new(),
             records: BTreeMap::new(),
             run_ids: BTreeMap::new(),
+            live: BTreeSet::new(),
             repairing: BTreeSet::new(),
             finished,
-        }))
+        };
+        for (key, run_id, records) in reawait {
+            driver.records.insert(key.clone(), records);
+            driver.await_run(key, run_id);
+        }
+        Ok(Some(driver))
+    }
+
+    fn await_run(&mut self, key: UnitKey, run_id: RunId) {
+        self.run_ids.insert(key.clone(), run_id.clone());
+        self.live.insert(run_id.clone());
+        let runs = Arc::clone(&self.runs);
+        self.running
+            .spawn(async move { (key, wait_for_run(&runs, &run_id).await) });
     }
 
     /// Carries out one command; `true` when the engine state moved on.
@@ -247,9 +344,9 @@ impl Driver {
         match command {
             EngineCommand::StartRound { round } => {
                 self.apply(EngineEvent::RoundStarted { round })?;
+                self.edit(|s| s.current_round = round).await?;
                 self.event(SessionEvent::RoundStarted { round }, None)
                     .await?;
-                self.edit(|s| s.current_round = round).await?;
             }
             EngineCommand::StartTurn {
                 key,
@@ -263,11 +360,11 @@ impl Driver {
                     step_id,
                     round,
                 };
-                self.event(event, None).await?;
                 self.edit_turn(&turn_id, |t, now| {
                     apply_turn_status_transition(t, TurnStatus::Running, now)
                 })
                 .await?;
+                self.event(event, None).await?;
                 self.start_run(key, None).await?;
             }
             // The driver checks an output as soon as its run ends (`finish_run`).
@@ -278,7 +375,7 @@ impl Driver {
                 }
                 let text = format!("Asked for a repair: {message}");
                 self.edit_turn(&key.turn_id, |t, now| {
-                    t.activity.push(make_turn_activity_item(text, now))
+                    t.activity.push(make_turn_activity_item(text.clone(), now))
                 })
                 .await?;
                 self.start_run(key, Some(message)).await?;
@@ -287,19 +384,13 @@ impl Driver {
                 self.apply(EngineEvent::TurnCompleted {
                     turn_id: turn_id.clone(),
                 })?;
-                let (status, id) = (TurnStatus::Done, turn_id.clone());
-                self.event(
-                    SessionEvent::TurnFinished {
-                        turn_id: id,
-                        status,
-                    },
-                    None,
-                )
-                .await?;
+                let status = TurnStatus::Done;
                 self.edit_turn(&turn_id, |t, now| {
                     apply_turn_status_transition(t, status, now)
                 })
                 .await?;
+                self.event(SessionEvent::TurnFinished { turn_id, status }, None)
+                    .await?;
             }
             EngineCommand::MoveCard { card_id, to } => {
                 let Some(from) = self
@@ -321,7 +412,6 @@ impl Driver {
                     to,
                     by: Actor::System,
                 };
-                self.event(event, None).await?;
                 self.edit(|s| {
                     s.cards
                         .iter_mut()
@@ -329,6 +419,7 @@ impl Driver {
                         .for_each(|c| c.column = to)
                 })
                 .await?;
+                self.event(event, None).await?;
             }
             EngineCommand::Hold { turn_id, reason } => {
                 if let Some(turn_id) = turn_id {
@@ -392,23 +483,22 @@ impl Driver {
                 return Ok(());
             }
         };
-        self.run_ids.insert(key.clone(), run_id.clone());
         let event = SessionEvent::StepRunStarted {
             turn_id: key.turn_id.clone(),
             run_id: run_id.clone(),
         };
-        self.event(event, Some(run_id.clone())).await?;
+        self.await_run(key.clone(), run_id.clone());
         self.checkpoint(&key, Cp::Running, None).await?;
-        let runs = Arc::clone(&self.runs);
-        self.running
-            .spawn(async move { (key, wait_for_run(&runs, &run_id).await) });
-        Ok(())
+        self.event(event, Some(run_id)).await
     }
 
     /// Records the end of a run and checks the step's output against its declared kind; a
     /// passing output is added to the turn.
     async fn finish_run(&mut self, key: UnitKey, result: RunResult) -> Result<(), DaemonError> {
         self.repairing.remove(&key);
+        if let Some(run_id) = self.run_ids.get(&key) {
+            self.live.remove(run_id);
+        }
         self.apply(EngineEvent::RunFinished { key: key.clone() })?;
         let step = self.step(&key.turn_id)?;
         let kind = step.output_kind.unwrap_or(OutputKind::Any);
@@ -428,9 +518,9 @@ impl Driver {
                 run_id: run_id.clone(),
                 status,
             };
-            self.event(event, Some(run_id)).await?;
             keep_outputs(&mut self.entry, details);
             self.record_usage_and_assets(&key, details).await?;
+            self.event(event, Some(run_id)).await?;
         }
         let ok = result
             .as_ref()
@@ -445,13 +535,32 @@ impl Driver {
         let value = out.and_then(|n| n.outputs.values().next().cloned());
         let node_id = out.map_or_else(|| NodeId::from(step.id.as_str()), |n| n.node_id.clone());
         let contract = contract_for(kind);
-        let evidence = OutputEvidence::default();
+        // A Cards step's cards are read from its output and checked as evidence.
+        let drafts = out
+            .filter(|_| kind == OutputKind::Cards)
+            .map(|n| extract_value_and_cards(kind, &n.outputs).1)
+            .unwrap_or_default();
+        let evidence = OutputEvidence {
+            card_drafts: drafts.clone(),
+            ..OutputEvidence::default()
+        };
         let context = OutputCheckContext {
             contract,
             value: value.clone(),
             evidence,
         };
         let mut found = output_check_for(kind).check(&context);
+        if ok.is_some()
+            && found.passed()
+            && kind == OutputKind::Cards
+            && let Err(message) = self.put_cards_on_board(&key.turn_id, drafts).await
+        {
+            found.findings.push(OutputFinding {
+                severity: FindingSeverity::Error,
+                message,
+                path: None,
+            });
+        }
         if ok.is_none() {
             let reason = result.as_ref().err().cloned();
             let message = reason.unwrap_or_else(|| "The step's run did not succeed".to_owned());
@@ -477,12 +586,11 @@ impl Driver {
             record: record.clone(),
         })?;
         let turn_id = key.turn_id.clone();
-        let event = SessionEvent::OutputChecked {
+        let checked = SessionEvent::OutputChecked {
             turn_id: turn_id.clone(),
             node_id,
             result: found,
         };
-        self.event(event, None).await?;
         let messages: Vec<_> = record.errors.iter().map(|f| f.message.clone()).collect();
         self.records.entry(key.clone()).or_default().push(record);
         let phase = self
@@ -501,7 +609,7 @@ impl Driver {
         )
         .await?;
         let (Some(value), Cp::Succeeded) = (value, state) else {
-            return Ok(());
+            return self.event(checked, None).await;
         };
         let card = key
             .card_id
@@ -509,6 +617,7 @@ impl Driver {
             .and_then(|id| self.state.cards.iter().find(|c| &c.id == id));
         let card_code = card.map(|c| c.code.clone());
         let label = step.output_name.clone().unwrap_or(step.title.clone());
+        let card_code = &card_code;
         self.edit_turn(&turn_id, |t, now| {
             let text = if let FlowValue::Text(text) = &value {
                 text.clone()
@@ -519,17 +628,47 @@ impl Driver {
             let id = generate_prefixed_ulid("out");
             t.outputs.push(TurnOutputRecord {
                 id,
-                label,
+                label: label.clone(),
                 kind,
                 summary,
-                card_code,
+                card_code: card_code.clone(),
                 branch_or_path: None,
                 status_badge: None,
                 asset_hash: None,
                 created_at_utc_ms: now,
             });
         })
-        .await
+        .await?;
+        self.event(checked, None).await
+    }
+
+    /// Puts the cards a Cards step delivered on the board the way a card sync does; the
+    /// per-card steps after it then run over them.
+    async fn put_cards_on_board(
+        &self,
+        turn_id: &TurnId,
+        drafts: Vec<flow_contracts::StructuredCardDraft>,
+    ) -> Result<(), String> {
+        let db = self.store.db();
+        let session = db.get_session(&self.sid, None).await;
+        let project = session.ok().flatten().and_then(|s| s.project_id);
+        let now = now_utc_ms();
+        let folders = load_probed_project_folders(&self.store, project.as_ref(), now).await;
+        let folders = folders.map_err(|e| e.0.detail)?;
+        let mut refused = None;
+        let edited = self
+            .try_edit(|s| {
+                let Some(idx) = s.turns.iter().position(|t| &t.id == turn_id) else {
+                    return Ok(false);
+                };
+                let author = "Agent";
+                let put = apply_card_drafts(s, idx, drafts.clone(), author, &folders, now);
+                refused = put.err().map(|e| e.0.detail);
+                Ok(refused.is_none())
+            })
+            .await;
+        edited.map_err(|e| e.to_string())?;
+        refused.map_or(Ok(()), Err)
     }
 
     /// Adds what the run's nodes of this step spent to the turn and to each of its agents, and
@@ -600,15 +739,15 @@ impl Driver {
         }));
         let turn_id = &key.turn_id;
         self.edit(|s| {
-            for asset in assets {
+            for asset in &assets {
                 if !s.assets.iter().any(|a| a.id == asset.id) {
-                    s.assets.push(asset);
+                    s.assets.push(asset.clone());
                 }
             }
             let Some(turn) = s.turns.iter_mut().find(|t| &t.id == turn_id) else {
                 return;
             };
-            for (agent_id, used) in spent {
+            for (agent_id, used) in spent.iter().cloned() {
                 add_tokens(&mut turn.tokens, used);
                 let agent = turn.agents.iter_mut().find(|a| a.agent_id == agent_id);
                 if let Some(agent) = agent.filter(|_| agent_id.is_some()) {
@@ -637,21 +776,15 @@ impl Driver {
         {
             return Ok(());
         }
-        if status == TurnStatus::Failed {
-            self.event(
-                SessionEvent::TurnFinished {
-                    turn_id: turn_id.clone(),
-                    status,
-                },
-                None,
-            )
-            .await?;
-        }
         self.edit_turn(turn_id, |t, now| {
             apply_turn_status_transition(t, status, now);
-            t.activity.push(make_turn_activity_item(text, now));
+            t.activity.push(make_turn_activity_item(text.clone(), now));
         })
-        .await
+        .await?;
+        // A hold that waits for the user is announced as well, so the UI shows it.
+        let turn_id = turn_id.clone();
+        self.event(SessionEvent::TurnFinished { turn_id, status }, None)
+            .await
     }
 
     /// Cards put on the board since the driver last looked join the engine state.
@@ -707,41 +840,85 @@ impl Driver {
             .await
     }
 
-    async fn edit(&self, change: impl FnOnce(&mut Session)) -> Result<(), DaemonError> {
+    async fn edit(&self, mut change: impl FnMut(&mut Session)) -> Result<(), DaemonError> {
+        self.try_edit(|s| {
+            change(s);
+            Ok(true)
+        })
+        .await
+    }
+
+    /// Reads the session, applies `change` and writes it back unless `change` answers `false`;
+    /// a write that lost the race against another one is read and applied again.
+    async fn try_edit(
+        &self,
+        mut change: impl FnMut(&mut Session) -> Result<bool, DaemonError>,
+    ) -> Result<(), DaemonError> {
         let db = self.store.db();
-        let Some(mut session) = db.get_session(&self.sid, None).await? else {
-            return Ok(());
-        };
-        change(&mut session);
-        session.status = compute_session_status(&session.turns, &session.cards);
-        let active = [
-            TurnStatus::Pending,
-            TurnStatus::Running,
-            TurnStatus::WaitingForYou,
-        ];
-        let next = session.turns.iter().find(|t| active.contains(&t.status));
-        session.active_turn_id = next.map(|t| t.id.clone());
-        session.updated_at_utc_ms = now_utc_ms();
-        db.update_session(&session).await?;
-        Ok(())
+        for _ in 0..EDIT_TRIES {
+            let Some(mut session) = db.get_session(&self.sid, None).await? else {
+                return Ok(());
+            };
+            let read = session.updated_at_utc_ms;
+            if !change(&mut session)? {
+                return Ok(());
+            }
+            session.status = compute_session_status(&session.turns, &session.cards);
+            let active = [
+                TurnStatus::Pending,
+                TurnStatus::Running,
+                TurnStatus::WaitingForYou,
+            ];
+            let next = session.turns.iter().find(|t| active.contains(&t.status));
+            session.active_turn_id = next.map(|t| t.id.clone());
+            session.updated_at_utc_ms = now_utc_ms();
+            match db.update_session(&session, read).await {
+                Err(DaemonError::Conflict { .. }) => {}
+                written => return written.map(drop),
+            }
+        }
+        Err(DaemonError::Internal(format!(
+            "Session '{}' kept changing during a write",
+            self.sid
+        )))
     }
 
     async fn edit_turn(
         &self,
         turn_id: &TurnId,
-        change: impl FnOnce(&mut SessionTurn, i64),
+        mut change: impl FnMut(&mut SessionTurn, i64),
     ) -> Result<(), DaemonError> {
-        let turn = |s: &mut Session| {
-            s.turns
-                .iter_mut()
-                .find(|t| &t.id == turn_id)
-                .map(|t| change(t, now_utc_ms()))
-        };
         self.edit(|s| {
-            turn(s);
+            if let Some(t) = s.turns.iter_mut().find(|t| &t.id == turn_id) {
+                change(t, now_utc_ms());
+            }
         })
         .await
     }
+}
+
+const EDIT_TRIES: usize = 16;
+
+/// Clears a node's own off flags: the launch snapshot's set decides which nodes are off.
+fn clear_off_flags(node: &mut flow_contracts::FlowNode) {
+    if let Some(meta) = node.ui_meta.as_mut() {
+        meta.enabled = None;
+        if let Some(patch) = meta.override_patch.as_mut() {
+            patch.enabled = None;
+        }
+    }
+    if let NodeKind::Agent {
+        overrides: Some(ov),
+        ..
+    } = &mut node.kind
+    {
+        ov.enabled = None;
+    }
+}
+
+async fn run_is_live(runs: &RunManager, run_id: &RunId) -> bool {
+    let sub = runs.subscribe_run(run_id).await;
+    matches!(sub, Ok(Some(s)) if s.done_rx.is_some())
 }
 
 fn engine_card(card: &SessionCard) -> EngineCard {

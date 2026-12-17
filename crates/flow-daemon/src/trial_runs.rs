@@ -528,7 +528,7 @@ pub(crate) fn classify_file(path: &Path) -> (AssetKind, &'static str) {
     }
 }
 
-fn extract_value_and_cards(
+pub(crate) fn extract_value_and_cards(
     kind: OutputKind,
     outputs: &BTreeMap<PortId, FlowValue>,
 ) -> (Option<FlowValue>, Vec<StructuredCardDraft>) {

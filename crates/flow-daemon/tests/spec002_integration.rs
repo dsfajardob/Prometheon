@@ -3919,7 +3919,7 @@ async fn ac_spec02_multidoc_import_diff_progress_and_folder_copy() -> TestResult
     session.status = SessionStatus::Completed;
     session.cards[0].column = BoardColumn::Done;
     session.updated_at_utc_ms = 2000;
-    store.db().update_session(&session).await?;
+    store.db().update_session(&session, 1000).await?;
 
     let (prog2_st, prog2): (StatusCode, SpecProgressReport) = send_json(
         &daemon,
