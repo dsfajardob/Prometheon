@@ -30,6 +30,7 @@ pub mod loop_eval;
 pub mod output_checks;
 pub mod overrides;
 pub mod project_rules;
+pub mod prompt_composer;
 pub mod spec_rules;
 pub mod template_instantiate;
 pub mod trial_flow;
@@ -103,6 +104,9 @@ pub use project_rules::{
     is_safe_relative_path, list_rag_strategies, render_agent_main_prompt,
     validate_agent_profile_fields, validate_asset_output_subdir, validate_folderless_session,
     validate_project_settings,
+};
+pub use prompt_composer::{
+    CardHolder, InvocationPromptInput, compose_invocation_prompt, extract_edge_handoff,
 };
 pub use spec_rules::{
     DEFAULT_SPEC_DOC_PATH, SpecRevisionPlan, compute_spec_progress, compute_spec_version_diff,

@@ -26,7 +26,7 @@ use flow_contracts::{
 use flow_engine::TurnRoundFlowEngine;
 use flow_harnesses::{
     DEFAULT_COMMAND_TIMEOUT, RunHarnessCommandError, known_harness_ids, preview_invocation,
-    run_harness_command,
+    provider_detect::with_checked_version_notice, run_harness_command,
 };
 
 use crate::{
@@ -1024,6 +1024,8 @@ pub(crate) fn build_harness_overviews(
                     checked_versions: None,
                     checked_version_notice: None,
                 });
+            // A version the harness class was not checked with is a notice, never a refusal.
+            let detection = with_checked_version_notice(&descriptor, detection);
             HarnessOverview {
                 descriptor,
                 detection,

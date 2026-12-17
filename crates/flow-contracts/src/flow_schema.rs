@@ -47,10 +47,14 @@ pub struct FlowSettings {
 /// Alias for `FlowSettings` in flow schema definitions.
 pub type FlowSettingsDef = FlowSettings;
 
-/// How context and workspace state are handed off across an edge.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+/// How context and workspace state are handed off across an edge. An edge without a mode
+/// hands off a brief (`Brief`); `PassThrough` forwards the upstream output unchanged.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum HandoffMode {
+    #[default]
+    Brief,
+    PassThrough,
     Full,
     Summary,
     WorkspaceOnly,

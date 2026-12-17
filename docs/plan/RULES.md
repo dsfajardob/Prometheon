@@ -44,6 +44,9 @@ Read this and `STATUS.md` at the start of every session, then the current epic's
 - Watch `cache=` on resumed fix rounds; prefer fresh `--fix-round --include-diff` rounds.
 - Keep sub-agent returns to 15 lines at most; checkpoint `STATUS.md` after every feature merge.
 
+## Who implements (user directive 2026-12-16 08:45)
+Antigravity is not used any more. Every task is implemented by an **Opus sub-agent** (the `Agent` tool with `model: opus`) working in its task worktree from the brief `brief.py` prints; Fable orchestrates, writes contracts, applies fixes under 25 lines and merges. Worktrees come from `scripts/orchestration/wt-new.sh <task> task/<task> <feature branch>`; `dispatch.sh` and `agy-run.sh` are not called. Reviews stay as below (a different Opus agent reviews a feature than the ones that built it). The routing table that follows is kept for the record.
+
 ## Routing (take the tier from `brief.py --field model`; never upgrade it by hand)
 | Tier | Use for |
 |---|---|

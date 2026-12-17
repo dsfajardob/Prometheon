@@ -11,10 +11,12 @@ export interface RunSectionProps {
   readonly getFieldError: (field: string) => string | undefined;
   readonly setValues: Dispatch<SetStateAction<AgentFormValues>>;
   readonly clearLocalErrors: (fields: readonly string[]) => void;
+  /** False when the selected CLI cannot continue an earlier conversation. */
+  readonly resumeSupported?: boolean | undefined;
 }
 
 export function RunSection(props: RunSectionProps): ReactElement {
-  const { values, submitting, getFieldError, setValues, clearLocalErrors } = props;
+  const { values, submitting, getFieldError, setValues, clearLocalErrors, resumeSupported = true } = props;
   const effectiveContextMode: ContextMode = values.contextMode ?? 'fresh';
   const contextModeError = getFieldError('context_mode') ?? getFieldError('ui_meta.context_mode');
 
@@ -27,16 +29,18 @@ export function RunSection(props: RunSectionProps): ReactElement {
         <div role="radiogroup" aria-label="Context mode" data-testid="agent-context-mode" className="inline-flex w-fit gap-0.5 rounded-md bg-muted p-0.5">
           {(['fresh', 'resume'] as const).map((mode) => {
             const active = effectiveContextMode === mode;
+            const unsupported = mode === 'resume' && !resumeSupported;
             return (
               <button
-                key={mode} type="button" role="radio" aria-checked={active} disabled={submitting}
+                key={mode} type="button" role="radio" aria-checked={active} disabled={submitting || unsupported}
+                {...(unsupported ? { title: 'This CLI cannot continue an earlier conversation' } : {})}
                 data-testid={`agent-context-mode-${mode}`}
                 onClick={(): void => {
                   setValues((prev) => ({ ...prev, contextMode: mode }));
                   clearLocalErrors(['context_mode', 'ui_meta.context_mode']);
                 }}
                 className={joinClassNames(
-                  'h-7 cursor-pointer rounded-sm px-3 text-xs font-medium transition-colors',
+                  'h-7 cursor-pointer rounded-sm px-3 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50',
                   active ? 'bg-card text-foreground shadow-card' : 'text-muted-foreground hover:text-foreground',
                 )}
               >

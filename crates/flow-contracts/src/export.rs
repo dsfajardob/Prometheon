@@ -18,11 +18,11 @@ use crate::{
     BuilderSaveRequest, BuilderSaveResponse, BuilderStepId, BuilderToolCallSummary,
     CancelRunResponse, CardId, CardSize, CardWorktree, CheckCommandEvidence, CheckDirectoryRequest,
     CheckDirectoryResponse, CodeLanguage, CodeNodeStdinPayload, CodeNodeTestRunRequest,
-    CodeNodeTestRunResponse, CommitAuthorMode, ComposedPromptPart, ComposedSystemPrompt,
-    ConcurrencyConflictPayload, ContextMode, ConversationMode, CopySessionDocsRequest,
-    CopySessionDocsResponse, CopySpecToProjectRequest, CopySpecToProjectResponse,
-    CreateAgentProfileRequest, CreateDirectoryRequest, CreateProjectRequest,
-    CreateProjectSpecRequest, CreateSessionCardRequest, CreateSessionRequest,
+    CodeNodeTestRunResponse, CommitAuthorMode, ComposedPromptBundle, ComposedPromptPart,
+    ComposedSystemPrompt, ConcurrencyConflictPayload, ContextMode, ConversationMode,
+    CopySessionDocsRequest, CopySessionDocsResponse, CopySpecToProjectRequest,
+    CopySpecToProjectResponse, CreateAgentProfileRequest, CreateDirectoryRequest,
+    CreateProjectRequest, CreateProjectSpecRequest, CreateSessionCardRequest, CreateSessionRequest,
     CreateSessionTurnInput, CutRunReason, DataPredicate, DeliverRequest, DeliveryId,
     DeliveryOutcome, DeliveryPolicy, DeliveryRecord, DiffFileStat, DiffFileStatus, DiffSummary,
     DisabledImpactSeverity, DisabledNodeEffect, DisabledNodeRef, EdgeInteraction, EdgeKind,
@@ -188,6 +188,7 @@ pub fn collect_types() -> Types {
         .register::<PromptPartOrigin>()
         .register::<ComposedPromptPart>()
         .register::<ComposedSystemPrompt>()
+        .register::<ComposedPromptBundle>()
         .register::<AgentUsageReference>()
         // SPEC-003: Agent Categories, Folder Browser, Personalized Turns & Sessions
         .register::<AgentCategory>()

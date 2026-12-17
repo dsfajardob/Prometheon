@@ -605,6 +605,12 @@ export type CodeNodeTestRunResponse = {
 
 export type CommitAuthorMode = "KeepAgentName" | "UseGitConfig";
 
+/**  The system and main prompts of one invocation, each kept as source-attributed parts. */
+export type ComposedPromptBundle = {
+	system_parts: ComposedPromptPart[],
+	main_parts: ComposedPromptPart[],
+};
+
 export type ComposedPromptPart = {
 	origin: PromptPartOrigin,
 	source?: string | null,
@@ -1036,6 +1042,7 @@ export type FlowConnectionDef = {
 	when?: string | null,
 	is_default?: boolean | null,
 	fan_out?: boolean | null,
+	/**  How the upstream output reaches the target; `None` means `HandoffMode::Brief`. */
 	handoff_mode?: HandoffMode | null,
 };
 
@@ -1050,6 +1057,7 @@ export type FlowEdge = {
 	when?: string | null,
 	is_default?: boolean | null,
 	fan_out?: boolean | null,
+	/**  How the upstream output reaches the target; `None` means `HandoffMode::Brief`. */
 	handoff_mode?: HandoffMode | null,
 };
 
@@ -1365,8 +1373,11 @@ export type GitSnapshot = {
 	diff_asset?: AssetHandle | null,
 };
 
-/**  How context and workspace state are handed off across an edge. */
-export type HandoffMode = "full" | "summary" | "workspace_only" | "data_only";
+/**
+ *  How context and workspace state are handed off across an edge. An edge without a mode
+ *  hands off a brief (`Brief`); `PassThrough` forwards the upstream output unchanged.
+ */
+export type HandoffMode = "brief" | "pass_through" | "full" | "summary" | "workspace_only" | "data_only";
 
 /**
  *  What a harness class can do. Declared by the class in code, because each flag promises that
@@ -2224,7 +2235,7 @@ export type PrometheonPluginManifest = {
 	inspector_trace?: PluginInspectorTraceDef | null,
 };
 
-export type PromptPartOrigin = "AgentSystem" | "ProjectInstruction" | "ProjectFolders" | "SkillsAndRules";
+export type PromptPartOrigin = "AgentSystem" | "ProjectInstruction" | "ProjectFolders" | "SkillsAndRules" | "LibrarySkills" | "PinnedContext" | "MainTemplate" | "HandoffBrief" | "CardContext" | "RuntimeFooter";
 
 export type QuestionId = string;
 

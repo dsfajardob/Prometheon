@@ -265,6 +265,50 @@ fn try_extract_error_message(map: &Map<String, Value>) -> Option<String> {
         .map(str::to_owned)
 }
 
+const TOOL_SERVER_FAILURE_PHRASES: &[&str] = &[
+    "failed to connect",
+    "failed to start",
+    "connection failed",
+    "connection refused",
+    "could not connect",
+    "unreachable",
+];
+
+fn mentions_tool_server_failure(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("mcp")
+        && TOOL_SERVER_FAILURE_PHRASES
+            .iter()
+            .any(|phrase| lower.contains(phrase))
+}
+
+/// Pure detector for a CLI reporting that a per-run MCP tool server did not attach: a JSON
+/// `mcp_servers` list with a `failed` entry, a JSON error naming MCP, or such a stderr line.
+/// Returns a short reason; stdout prose is never matched because the agent may discuss MCP.
+#[must_use]
+pub fn detect_tool_server_failure(line: &str, source: StreamSource) -> Option<String> {
+    let trimmed = line.trim();
+    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(trimmed) {
+        let failed_server = map
+            .get("mcp_servers")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_object)
+            .find(|server| server.get("status").and_then(Value::as_str) == Some("failed"));
+        if let Some(server) = failed_server {
+            let name = first_non_empty_str(server, &["name"]).unwrap_or("unnamed");
+            return Some(format!("MCP server '{name}' failed to attach"));
+        }
+        let is_error =
+            map.contains_key("error") || map.get("type").and_then(Value::as_str) == Some("error");
+        return try_extract_error_message(&map)
+            .filter(|message| is_error && mentions_tool_server_failure(message));
+    }
+    (source == StreamSource::Stderr && mentions_tool_server_failure(trimmed))
+        .then(|| trimmed.chars().take(240).collect())
+}
+
 fn is_pure_usage_object(map: &Map<String, Value>) -> bool {
     if map.len() == 1 && map.contains_key("usage") {
         return true;
@@ -693,5 +737,48 @@ mod tests {
             merge_quota_status(generic_exhausted, rich_exhausted.clone()),
             rich_exhausted
         );
+    }
+
+    #[test]
+    fn detects_tool_server_attach_failures_without_matching_agent_prose() {
+        let cases: &[(&str, StreamSource, Option<&str>)] = &[
+            (
+                r#"{"type":"system","subtype":"init","mcp_servers":[{"name":"ok","status":"connected"},{"name":"prometheon-tools","status":"failed"}]}"#,
+                StreamSource::Stdout,
+                Some("MCP server 'prometheon-tools' failed to attach"),
+            ),
+            (
+                r#"{"type":"error","error":{"message":"MCP client failed to start: spawn ENOENT"}}"#,
+                StreamSource::Stdout,
+                Some("MCP client failed to start: spawn ENOENT"),
+            ),
+            (
+                "ERROR mcp server `tools` connection refused",
+                StreamSource::Stderr,
+                Some("ERROR mcp server `tools` connection refused"),
+            ),
+            (
+                r#"{"mcp_servers":[{"name":"ok","status":"connected"}]}"#,
+                StreamSource::Stdout,
+                None,
+            ),
+            (
+                "The MCP server was unreachable last week.",
+                StreamSource::Stdout,
+                None,
+            ),
+            (
+                r#"{"type":"error","error":{"message":"boom"}}"#,
+                StreamSource::Stdout,
+                None,
+            ),
+        ];
+        for (line, source, expected) in cases {
+            assert_eq!(
+                detect_tool_server_failure(line, *source).as_deref(),
+                *expected,
+                "line: {line}"
+            );
+        }
     }
 }
