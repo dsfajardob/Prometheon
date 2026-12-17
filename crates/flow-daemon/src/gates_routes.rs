@@ -21,6 +21,7 @@ use flow_engine::{GateConflictError, evaluate_gate_decision, send_back_checkpoin
 
 use crate::{
     db::WorkspaceDb,
+    definitions::ensure_no_secret,
     error::{DaemonError, Spec002ApiError},
     routes::AppState,
     sessions_db::gate_closed_by,
@@ -126,6 +127,14 @@ pub async fn decide_in_store(
     };
     let open = open && gate_closed_by(session, &gate).is_none();
     check(&gate, open, version, &decision)?;
+    // The note reaches an agent's prompt: it is scanned like any other note before anything
+    // is written.
+    if let GateDecision::SendBack { note } = &decision
+        && let Err(mut err) = ensure_no_secret(note)
+    {
+        err.field = "decision.note".to_owned();
+        return Err(Spec002ApiError::from(err).into());
+    }
     if let GateDecision::Select { item_ids } = &decision {
         let unknown = item_ids
             .iter()
@@ -154,7 +163,7 @@ pub async fn decide_in_store(
         }
         GateDecision::Approve | GateDecision::Select { .. } | GateDecision::Stop => Vec::new(),
     };
-    if let Some((now, open)) = db.decide_gate(&gate, &record, &pending).await? {
+    if let Some((now, open)) = db.decide_gate(&record, &pending).await? {
         check(&now, open, version, &decision)?;
         return Err(GateRouteError::Conflict(GateConflict {
             error: "The gate changed since you saw it".to_owned(),
@@ -184,6 +193,11 @@ fn check(
     decision: &GateDecision,
 ) -> Result<(), GateRouteError> {
     let refused = evaluate_gate_decision(gate, open, version, decision).err();
+    let wrong = if matches!(decision, GateDecision::SendBack { .. }) {
+        "Nothing before this gate can be sent back: approve it or stop here"
+    } else {
+        "This gate does not choose cards"
+    };
     let Some(err) = refused else {
         return Ok(());
     };
@@ -196,10 +210,7 @@ fn check(
             GateConflictReason::Stale,
             "The gate changed since you saw it",
         ),
-        GateConflictError::WrongDecision(_) => (
-            GateConflictReason::WrongKind,
-            "This gate does not choose cards",
-        ),
+        GateConflictError::WrongDecision(_) => (GateConflictReason::WrongKind, wrong),
     };
     Err(GateRouteError::Conflict(GateConflict {
         error: error.to_owned(),

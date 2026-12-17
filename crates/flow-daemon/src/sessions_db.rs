@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use flow_contracts::{
     AgentProfile, AgentRuntimeConfig, AssetHandle, AttentionItem, AttentionKind, BoardColumn,
-    CardExecutionState, CardId, CreateSessionTurnInput, GateDecisionRecord, GateKind, NodeId,
+    CardExecutionState, CardId, CreateSessionTurnInput, GateDecisionRecord, GateId, NodeId,
     OpenGate, ProjectId, ProjectSpecStatus, RunId, Session, SessionCard, SessionCheckpoint,
     SessionFolderBinding, SessionId, SessionStatus, SessionTurn, SpecId, TokenUsage,
     TurnActivityItem, TurnAgentExecution, TurnId, TurnStatus, generate_prefixed_ulid, now_utc_ms,
@@ -96,19 +96,14 @@ pub fn gate_closed_by(session: &Session, gate: &OpenGate) -> Option<&'static str
         | SessionStatus::Paused
         | SessionStatus::Pausing => false,
     };
-    let turn = (gate.turn_id.as_ref()).map(|id| session.turns.iter().find(|t| &t.id == id));
-    let turn_gone = matches!(turn, Some(None));
-    // A review node waits inside its turn's run: once the turn stops waiting, the run is gone.
-    let run_ended = gate.kind == GateKind::NodeHumanReview
-        && turn
-            .flatten()
-            .is_some_and(|t| t.status != TurnStatus::WaitingForYou);
+    // A review node's gate closes with its own run, which the driver tells the store
+    // (`close_run_gates`): never because its turn's status changed.
+    let turn_gone =
+        (gate.turn_id.as_ref()).is_some_and(|id| !session.turns.iter().any(|t| &t.id == id));
     if ended {
         Some("Closed: the session ended")
     } else if turn_gone {
         Some("Closed: its turn was deleted")
-    } else if run_ended {
-        Some("Closed: the run that waited for it ended")
     } else {
         None
     }
@@ -868,28 +863,74 @@ impl WorkspaceDb {
             .collect()
     }
 
-    /// Closes `gate` with `record` in one transaction, with its audit row and the `pending`
+    /// Hands the review gate `gate_id` to the run `run_id`, which replaces the interrupted run
+    /// that opened it.
+    pub async fn move_gate_to_run(
+        &self,
+        gate_id: &GateId,
+        run_id: &RunId,
+    ) -> Result<(), DaemonError> {
+        sqlx::query(
+            "UPDATE session_gates SET gate_json = json_set(gate_json, '$.run_id', ?1)
+             WHERE gate_id = ?2",
+        )
+        .bind(run_id.as_str())
+        .bind(gate_id.as_str())
+        .execute(self.pool())
+        .await?;
+        Ok(())
+    }
+
+    /// Closes, with `note`, the open review gates of the session that the run `run_id` waited
+    /// at: the run ended without their decision.
+    pub async fn close_run_gates(
+        &self,
+        session_id: &SessionId,
+        run_id: &RunId,
+        note: &str,
+    ) -> Result<(), DaemonError> {
+        let open = self.list_gates(Some(session_id)).await?.into_iter();
+        let ours = open.filter(|(g, open)| *open && g.run_id.as_ref() == Some(run_id));
+        for (gate, _) in ours {
+            let closed = OpenGate {
+                version: gate.version.saturating_add(1),
+                closed_note: Some(note.to_owned()),
+                ..gate
+            };
+            sqlx::query(
+                "UPDATE session_gates SET version = ?1, is_open = 0, gate_json = ?2,
+                    updated_at_utc_ms = ?3 WHERE gate_id = ?4 AND is_open = 1 AND version = ?5",
+            )
+            .bind(i64::from(closed.version.get()))
+            .bind(serde_json::to_string(&closed)?)
+            .bind(now_utc_ms())
+            .bind(closed.gate_id.as_str())
+            .bind(i64::from(gate.version.get()))
+            .execute(self.pool())
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Closes the gate `record` decides in one transaction, with its audit row and the `pending`
     /// checkpoints a send back starts: only a gate still open at `record.version` closes (its
     /// version grows by one). When another write came first nothing is written and the gate is
     /// answered as it now stands, with whether it is open.
     pub async fn decide_gate(
         &self,
-        gate: &OpenGate,
         record: &GateDecisionRecord,
         pending: &[SessionCheckpoint],
     ) -> Result<Option<(OpenGate, bool)>, DaemonError> {
-        let closed = OpenGate {
-            version: record.version.saturating_add(1),
-            ..gate.clone()
-        };
+        let version = record.version.saturating_add(1);
         let mut tx = self.pool().begin().await?;
+        // Only the version changes in the stored gate: a run that took the gate over meanwhile
+        // keeps it.
         let updated = sqlx::query(
-            "UPDATE session_gates SET version = ?1, is_open = 0, gate_json = ?2,
-                updated_at_utc_ms = ?3
-             WHERE gate_id = ?4 AND session_id = ?5 AND is_open = 1 AND version = ?6",
+            "UPDATE session_gates SET version = ?1, is_open = 0,
+                gate_json = json_set(gate_json, '$.version', ?1), updated_at_utc_ms = ?2
+             WHERE gate_id = ?3 AND session_id = ?4 AND is_open = 1 AND version = ?5",
         )
-        .bind(i64::from(closed.version.get()))
-        .bind(serde_json::to_string(&closed)?)
+        .bind(i64::from(version.get()))
         .bind(record.decided_at_utc_ms)
         .bind(record.gate_id.as_str())
         .bind(record.session_id.as_str())

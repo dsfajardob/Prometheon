@@ -177,6 +177,13 @@ pub struct OpenGate {
     /// Why the gate closed without a decision (its turn was deleted or its session ended).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closed_note: Option<String>,
+    /// The step run that waits at a review node's gate; the run that replaces an interrupted
+    /// one takes its gate over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<RunId>,
+    /// `Some(false)` when the gate cannot send back: no step of the session feeds the review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sends_back: Option<bool>,
 }
 
 /// Why a gate decision answers 409.

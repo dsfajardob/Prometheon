@@ -2608,6 +2608,13 @@ export type OpenGate = {
 	opened_at_utc_ms: number,
 	/**  Why the gate closed without a decision (its turn was deleted or its session ended). */
 	closed_note?: string | null,
+	/**
+	 *  The step run that waits at a review node's gate; the run that replaces an interrupted
+	 *  one takes its gate over.
+	 */
+	run_id?: RunId | null,
+	/**  `Some(false)` when the gate cannot send back: no step of the session feeds the review. */
+	sends_back?: boolean | null,
 };
 
 export type OutputCheckContext = {

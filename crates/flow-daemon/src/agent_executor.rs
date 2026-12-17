@@ -10,7 +10,7 @@
 //! [`InvocationRunner`], so every node run has its budgets and its record in the workspace store.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     num::NonZeroU32,
     sync::{Arc, Mutex},
 };
@@ -130,6 +130,10 @@ pub struct SessionRunContext {
     pub repair: Option<String>,
     /// What the person asked to change when they sent the step back at a gate.
     pub feedback: Option<String>,
+    /// The step's review nodes that no step of the session feeds: they cannot send back.
+    pub no_send_back: BTreeSet<NodeId>,
+    /// The interrupted run this one replaces, whose review gates carry over.
+    pub resume: Option<RunId>,
 }
 
 /// The session side of a step run's invocations: their ids and the talk lines of each node.

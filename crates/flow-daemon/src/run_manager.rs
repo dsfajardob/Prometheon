@@ -793,6 +793,8 @@ pub struct RunManager {
     harness_registry: Arc<dyn HarnessRegistry>,
     detection_cache: HarnessDetectionCache,
     registry: Arc<RwLock<RunRegistry>>,
+    /// The daemon is stopping: runs end because of it, not because their work did.
+    stopping: AtomicBool,
 }
 
 fn root_path_validation_error(code: &str, message: String) -> StartRunError {
@@ -942,7 +944,14 @@ impl RunManager {
             harness_registry,
             detection_cache,
             registry: Arc::new(RwLock::new(RunRegistry::default())),
+            stopping: AtomicBool::new(false),
         }
+    }
+
+    /// Whether the daemon is stopping (`cancel_all_active` was called).
+    #[must_use]
+    pub fn stopping(&self) -> bool {
+        self.stopping.load(Ordering::SeqCst)
     }
 
     async fn find_store_with_run(
@@ -1431,6 +1440,8 @@ impl RunManager {
                 labels: (flow.nodes.iter())
                     .map(|n| (n.id.clone(), n.label.clone()))
                     .collect(),
+                no_send_back: ctx.no_send_back.clone(),
+                resume: ctx.resume.clone(),
             })
         });
         let project = project_ctx.as_ref().map(|(project, _)| project);
@@ -1767,6 +1778,7 @@ impl RunManager {
 
     /// Cancels every currently active run and waits briefly for cleanup during daemon shutdown.
     pub async fn cancel_all_active(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
         let active_handles: Vec<_> = {
             let reg = self.registry.read().await;
             reg.handles

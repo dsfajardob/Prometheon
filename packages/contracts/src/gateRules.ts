@@ -1,7 +1,14 @@
-import type { GateKind } from './bindings';
+import type { GateKind, OpenGate } from './bindings';
 
-/** Whether a gate of this kind can send its work back (the daemon answers 409 otherwise). */
-export function gateCanSendBack(kind: GateKind): boolean {
+/**
+ * Whether the gate can send its work back (the daemon answers 409 otherwise): its kind sends
+ * back, and a review node's gate only when a step of the session feeds the review.
+ */
+export function gateCanSendBack(gate: Pick<OpenGate, 'kind' | 'sends_back'>): boolean {
+  return gate.sends_back !== false && kindSendsBack(gate.kind);
+}
+
+function kindSendsBack(kind: GateKind): boolean {
   switch (kind) {
     case 'approve_output':
     case 'approve_card':

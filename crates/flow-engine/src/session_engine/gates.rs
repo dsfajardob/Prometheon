@@ -4,10 +4,14 @@
 //!
 //! [`EngineEvent::GateOpened`]: super::state::EngineEvent::GateOpened
 
-use std::{collections::BTreeMap, num::NonZeroU32};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    num::NonZeroU32,
+};
 
 use flow_contracts::{
-    CardExecutionState, CardId, GateKind, SessionCheckpoint, TurnId,
+    CardExecutionState, CardId, EdgeKind, FlowGraph, GateKind, NodeId, SessionCheckpoint, StepId,
+    TurnId,
     session_runtime::{GateDecision, GateId, OpenGate},
 };
 
@@ -57,7 +61,7 @@ pub fn evaluate_gate_decision(
     }
     let wrong = match decision {
         GateDecision::Select { .. } => gate.kind != GateKind::SelectItems,
-        GateDecision::SendBack { .. } => !sends_back(gate.kind),
+        GateDecision::SendBack { .. } => !sends_back(gate.kind) || gate.sends_back == Some(false),
         GateDecision::Approve | GateDecision::Stop => false,
     };
     if wrong {
@@ -79,6 +83,20 @@ pub const fn sends_back(kind: GateKind) -> bool {
         | GateKind::LimitDecision
         | GateKind::PreTurnWaitForMe => false,
     }
+}
+
+/// The steps whose output reaches the review node `node` directly (a forward edge from one of
+/// their nodes, its own step included): a send back at its gate runs them again before it.
+#[must_use]
+pub fn review_feeders(graph: &FlowGraph, node: &NodeId) -> BTreeSet<StepId> {
+    let step_of = |id: &NodeId| {
+        let found = graph.nodes.iter().find(|n| &n.id == id);
+        found.and_then(|n| n.ui_meta.as_ref()?.turn_id.clone())
+    };
+    (graph.edges.iter())
+        .filter(|e| &e.target_node == node && e.kind == EdgeKind::Forward)
+        .filter_map(|e| step_of(&e.source_node))
+        .collect()
 }
 
 /// Closes the gate `gate_id` with `decision`: a selection picks the session's cards, a send
@@ -233,6 +251,8 @@ mod tests {
             node_id: None,
             opened_at_utc_ms: 1,
             closed_note: None,
+            run_id: None,
+            sends_back: None,
         };
         let cps = [
             cp("crd_old", 1, CardExecutionState::Succeeded, 1),
@@ -278,6 +298,8 @@ mod tests {
                 node_id: None,
                 opened_at_utc_ms: 1,
                 closed_note: None,
+                run_id: None,
+                sends_back: None,
             },
         };
         let chose = EngineEvent::GateDecided {
@@ -320,6 +342,8 @@ mod tests {
             node_id: None,
             opened_at_utc_ms: 1,
             closed_note: None,
+            run_id: None,
+            sends_back: None,
         };
         let back = GateDecision::SendBack {
             note: "again".to_owned(),

@@ -9,24 +9,23 @@ use std::{
 };
 
 use flow_contracts::{
-    Actor, ArtifactFilter, AssetKind, CardExecutionState as Cp, EventFilter, EventPayload,
-    EventStore, FindingSeverity, FlowEngineBackend, FlowGraph, FlowTurnDef, FlowValue, GateKind,
-    NewEvent, NodeId, NodeKind, OutputCheckContext, OutputContract, OutputEvidence, OutputFinding,
-    OutputKind, OutputValidationRecord, RunDetailsResponse, RunId, RunStatus, Session,
-    SessionAssetRecord, SessionCard, SessionCheckpoint, SessionEvent, SessionId,
-    SessionNodeOverride, SessionStatus, SessionTurn, StepGateDef, TokenUsage, TurnId,
+    Actor, ArtifactFilter, AssetKind, CardExecutionState as Cp, CardId, EventFilter, EventPayload,
+    EventStore, FindingSeverity, FlowEngineBackend, FlowGateRole, FlowGraph, FlowTurnDef,
+    FlowValue, GateKind, NewEvent, NodeId, NodeKind, OutputCheckContext, OutputContract,
+    OutputEvidence, OutputFinding, OutputKind, OutputValidationRecord, RunDetailsResponse, RunId,
+    RunStatus, Session, SessionAssetRecord, SessionCard, SessionCheckpoint, SessionEvent,
+    SessionId, SessionNodeOverride, SessionStatus, SessionTurn, StepGateDef, TokenUsage, TurnId,
     TurnOutputRecord, TurnStatus, generate_prefixed_ulid, now_utc_ms,
     session_runtime::{GateDecision, GateId, OpenGate},
 };
 use flow_engine::{
-    TurnRoundFlowEngine, bypass_disabled_nodes, output_check_for,
+    TurnRoundFlowEngine, bypass_disabled_nodes, output_check_for, review_feeders,
     session_engine::{
         decide::{EngineCommand, HoldReason, decide},
         restore::{checkpoint_unit, logged_rounds},
         slice_compiler::{EntryInputs, compile_turn_slice},
         state::{
-            EngineCard, EngineEvent, PlannedTurn, SessionState, Unit, UnitKey, UnitPhase,
-            read_verdict,
+            EngineCard, EngineEvent, PlannedTurn, SessionState, UnitKey, UnitPhase, read_verdict,
         },
     },
 };
@@ -40,7 +39,7 @@ use crate::{
     sessions_db::{apply_turn_status_transition, compute_session_status, make_turn_activity_item},
     sessions_routes::{apply_card_drafts, load_probed_project_folders},
     trial_runs::extract_value_and_cards,
-    workspace_stores::WorkspaceStore,
+    workspace_stores::{ORPHANED_RUN_REASON, WorkspaceStore},
 };
 
 type RunResult = Result<RunDetailsResponse, String>;
@@ -130,9 +129,15 @@ struct Driver {
     ended: Option<SessionStatus>,
     /// The unit whose finished run is being recorded.
     finishing: Option<UnitKey>,
-    /// Attempts sent back at a review node while their run was going.
-    sent_back: BTreeSet<UnitKey>,
+    /// The units whose next attempt replaces a run interrupted at a review gate, with that
+    /// run: the attempt takes its gates over.
+    resume: BTreeMap<UnitSlot, RunId>,
 }
+
+type UnitSlot = (TurnId, Option<CardId>);
+
+/// Why a stopped daemon's run failed its attempt (at startup, or when the driver rebuilds).
+const RUN_GONE: &str = "Interrupted: its run is no longer running";
 
 /// One pass over a session: runs until nothing can start and no run is left to wait for.
 async fn drive(
@@ -168,8 +173,14 @@ impl Driver {
                 return Ok(());
             };
             let (key, result) = joined.map_err(|err| DaemonError::Internal(err.to_string()))?;
+            // A run the stopping daemon cancelled is left as a stopped daemon leaves it: the
+            // next start finds it interrupted, its review gates still waiting.
+            if self.runs.stopping() {
+                return Ok(());
+            }
             self.finishing = Some(key.clone());
             let turn_id = key.turn_id.clone();
+            self.close_run_gates(&key).await?;
             self.sync_node_gates().await?;
             self.finish_run(key.clone(), result).await?;
             self.rerun_sent_back(&key).await?;
@@ -178,9 +189,20 @@ impl Driver {
         }
     }
 
+    /// The review gates the run of `key` still waited at close: their run ended.
+    async fn close_run_gates(&self, key: &UnitKey) -> Result<(), DaemonError> {
+        let Some(run_id) = self.run_ids.get(key) else {
+            return Ok(());
+        };
+        let note = "Closed: the run that waited for it ended";
+        self.store
+            .db()
+            .close_run_gates(&self.sid, run_id, note)
+            .await
+    }
+
     /// The gates the step runs' review nodes opened, and the decisions on them, join the
-    /// engine state. A send back on the gate of a unit still running marks that attempt to
-    /// run again once its run ends.
+    /// engine state.
     async fn sync_node_gates(&mut self) -> Result<(), DaemonError> {
         let db = self.store.db();
         let decisions = db.list_gate_decisions(&self.sid).await?;
@@ -216,45 +238,86 @@ impl Driver {
                     tracing::warn!(session = %self.sid, %err, "a review gate was left out");
                 }
             }
-            let sent_back = record
-                .is_some_and(|r| undecided && matches!(r.decision, GateDecision::SendBack { .. }));
-            let Some(turn_id) = gate.turn_id.filter(|_| sent_back) else {
-                continue;
-            };
-            let unit = self.state.current_unit(&turn_id, gate.card_id.as_ref());
-            let running =
-                |u: &&Unit| matches!(u.phase, UnitPhase::Running | UnitPhase::Repairing { .. });
-            if let Some(unit) = unit.filter(running) {
-                let attempt = unit.attempt;
-                let card_id = gate.card_id;
-                self.sent_back.insert(UnitKey {
-                    turn_id,
-                    card_id,
-                    attempt,
-                });
-            }
         }
         Ok(())
     }
 
-    /// An attempt sent back at a review node runs again: its next attempt is asked for the way
-    /// a retry asks for one, so it starts at once (and after a restart).
+    /// The step turns that feed the review node of `gate` (its own turn left out).
+    fn feeders(&self, gate: &OpenGate) -> Vec<TurnId> {
+        let Some(node) = gate.node_id.as_ref() else {
+            return Vec::new();
+        };
+        let steps = review_feeders(&self.graph, node);
+        (self.state.turns.iter())
+            .filter(|t| steps.contains(&t.step.id) && gate.turn_id.as_ref() != Some(&t.turn_id))
+            .map(|t| t.turn_id.clone())
+            .collect()
+    }
+
+    /// An attempt whose run was sent back at a review node: the steps that feed the review run
+    /// again first (their units of this round that passed), then this unit. Each gets its next
+    /// attempt the way a retry asks for one, so it starts at once (and after a restart).
     async fn rerun_sent_back(&mut self, key: &UnitKey) -> Result<(), DaemonError> {
-        if !self.sent_back.remove(key) {
+        let Some(run_id) = self.run_ids.get(key).cloned() else {
+            return Ok(());
+        };
+        let slot = (key.turn_id.clone(), key.card_id.clone());
+        let failed = (self.state.units.get(&slot))
+            .is_some_and(|u| u.phase == UnitPhase::Failed && u.attempt == key.attempt);
+        if !failed {
             return Ok(());
         }
-        let slot = (key.turn_id.clone(), key.card_id.clone());
+        let db = self.store.db();
+        let decisions = db.list_gate_decisions(&self.sid).await?;
+        let gates = db.list_gates(Some(&self.sid)).await?.into_iter();
+        let sent = gates.map(|(g, _)| g).find(|g| {
+            g.kind == GateKind::NodeHumanReview
+                && g.run_id.as_ref() == Some(&run_id)
+                && decisions.iter().any(|d| {
+                    d.gate_id == g.gate_id && matches!(d.decision, GateDecision::SendBack { .. })
+                })
+        });
+        let Some(gate) = sent else {
+            return Ok(());
+        };
+        let feeders = self.feeders(&gate);
+        let round = self.state.round;
+        let card = gate.card_id.as_ref();
+        let fed: Vec<UnitSlot> = (self.state.units.iter())
+            .filter(|((t, c), u)| {
+                feeders.contains(t)
+                    && u.round == round
+                    && u.phase == UnitPhase::Succeeded
+                    && card.is_none_or(|id| c.is_none() || c.as_ref() == Some(id))
+            })
+            .map(|(slot, _)| slot.clone())
+            .collect();
+        // A feeding turn that runs again is no longer done.
+        let reopened: BTreeSet<TurnId> = fed.iter().map(|(t, _)| t.clone()).collect();
+        for turn_id in &reopened {
+            self.state.completed.remove(turn_id);
+            self.edit_turn(turn_id, |t, now| {
+                apply_turn_status_transition(t, TurnStatus::Pending, now);
+            })
+            .await?;
+        }
+        for slot in fed.into_iter().chain([slot]) {
+            self.next_attempt(slot).await?;
+        }
+        Ok(())
+    }
+
+    /// Asks for the next attempt of the unit in `slot`, as a retry does: a `Pending`
+    /// checkpoint, which a restarted driver also finds.
+    async fn next_attempt(&mut self, slot: UnitSlot) -> Result<(), DaemonError> {
         let Some(unit) = self.state.units.get(&slot).cloned() else {
             return Ok(());
         };
-        if unit.phase != UnitPhase::Failed || unit.attempt != key.attempt {
-            return Ok(());
-        }
         let cp = SessionCheckpoint {
             session_id: self.sid.clone(),
-            turn_id: key.turn_id.clone(),
-            card_id: key.card_id.clone(),
-            attempt: key.attempt.saturating_add(1),
+            turn_id: slot.0.clone(),
+            card_id: slot.1.clone(),
+            attempt: unit.attempt.saturating_add(1),
             state: Cp::Pending,
             run_id: None,
             output_validation: Vec::new(),
@@ -284,6 +347,7 @@ impl Driver {
         }
         let mut turns = BTreeSet::new();
         for key in stopped {
+            let _ = self.close_run_gates(&key).await;
             let _ = self.checkpoint(&key, Cp::Failed, Some(text.clone())).await;
             turns.insert(key.turn_id);
         }
@@ -455,6 +519,7 @@ impl Driver {
         state.round = logged.round;
         let mut entry = EntryInputs::new();
         let mut reawait = Vec::new();
+        let mut latest: BTreeMap<UnitSlot, SessionCheckpoint> = BTreeMap::new();
         for (seq, mut cp) in (0u64..).zip(db.list_checkpoints(sid).await?) {
             if let (Cp::Succeeded, Some(run_id)) = (cp.state, &cp.run_id)
                 && let Ok(Some(details)) = runs.get_run_details(run_id).await
@@ -482,14 +547,16 @@ impl Driver {
                     }
                     Some(_) | None => {
                         cp.state = Cp::Failed;
-                        cp.error = Some("Interrupted: its run is no longer running".to_owned());
+                        cp.error = Some(RUN_GONE.to_owned());
                         cp.updated_at_utc_ms = now_utc_ms();
                         db.save_checkpoint(&cp).await?;
                     }
                 }
             }
             let unit = checkpoint_unit(&cp, seq);
-            state.units.insert((cp.turn_id, cp.card_id), unit);
+            let slot = (cp.turn_id.clone(), cp.card_id.clone());
+            state.units.insert(slot.clone(), unit);
+            latest.insert(slot, cp);
         }
         let mut driver = Self {
             store: Arc::clone(store),
@@ -507,11 +574,38 @@ impl Driver {
             finished: logged.ended.is_some(),
             ended: logged.ended.filter(|s| *s != SessionStatus::Completed),
             finishing: None,
-            sent_back: BTreeSet::new(),
+            resume: BTreeMap::new(),
         };
         for (key, run_id, records) in reawait {
             driver.records.insert(key.clone(), records);
             driver.await_run(key, run_id);
+        }
+        // A unit whose run stopped with the daemon while a review gate of it waited, or after
+        // the gate was decided, runs again at once and takes the gate over: the person is not
+        // asked twice and a decision made meanwhile counts.
+        let gates = db.list_gates(Some(sid)).await?;
+        let stopped = |g: &OpenGate| {
+            (decisions.iter()).any(|d| d.gate_id == g.gate_id && d.decision == GateDecision::Stop)
+        };
+        for (slot, cp) in latest {
+            let gone =
+                (cp.error.as_deref()).is_some_and(|e| e == RUN_GONE || e == ORPHANED_RUN_REASON);
+            let Some(run_id) = cp
+                .run_id
+                .filter(|_| cp.state == Cp::Failed && gone && cp.round == Some(driver.state.round))
+            else {
+                continue;
+            };
+            let carried = gates.iter().any(|(g, _)| {
+                g.kind == GateKind::NodeHumanReview
+                    && g.run_id.as_ref() == Some(&run_id)
+                    && g.closed_note.is_none()
+                    && !stopped(g)
+            });
+            if carried {
+                driver.next_attempt(slot.clone()).await?;
+                driver.resume.insert(slot, run_id);
+            }
         }
         Ok(Some(driver))
     }
@@ -632,6 +726,8 @@ impl Driver {
                     node_id: None,
                     opened_at_utc_ms: now_utc_ms(),
                     closed_note: None,
+                    run_id: None,
+                    sends_back: None,
                 };
                 self.store.db().open_gate(&gate).await?;
                 let gate_id = gate.gate_id.clone();
@@ -710,19 +806,21 @@ impl Driver {
         let card = cards
             .into_iter()
             .find(|c| Some(&c.id) == key.card_id.as_ref());
-        // The person's note when the latest gate of this unit this round sent it back.
-        let latest = self.state.gates.iter().rev().find(|g| {
-            g.round == self.state.round
-                && g.gate.turn_id.as_ref() == Some(&key.turn_id)
-                && (g.gate.card_id.as_ref()).is_none_or(|c| Some(c) == key.card_id.as_ref())
-        });
-        let feedback = latest.and_then(|g| {
-            if let Some(GateDecision::SendBack { note }) = &g.decision {
-                Some(note.clone())
-            } else {
-                None
-            }
-        });
+        let feedback = self.feedback(&key);
+        // A review node that no step of the session feeds cannot send back.
+        let no_send_back = (self.graph.nodes.iter())
+            .filter(|n| {
+                let meta = n.ui_meta.as_ref();
+                meta.and_then(|m| m.turn_id.as_ref()) == Some(&step.id)
+                    && meta.and_then(|m| m.gate_role) == Some(FlowGateRole::HumanReview)
+            })
+            .filter(|n| {
+                let fed_by = review_feeders(&self.graph, &n.id);
+                !self.state.turns.iter().any(|t| fed_by.contains(&t.step.id))
+            })
+            .map(|n| n.id.clone())
+            .collect();
+        let slot = (key.turn_id.clone(), key.card_id.clone());
         let context = SessionRunContext {
             session_id: self.sid.clone(),
             turn_id: key.turn_id.clone(),
@@ -730,6 +828,8 @@ impl Driver {
             card,
             repair,
             feedback,
+            no_send_back,
+            resume: self.resume.remove(&slot),
         };
         let started = match compile_turn_slice(&self.graph, &step, &self.overrides, &self.entry) {
             Ok(mut slice) => {
@@ -765,6 +865,25 @@ impl Driver {
         self.await_run(key.clone(), run_id.clone());
         self.checkpoint(&key, Cp::Running, None).await?;
         self.event(event, Some(run_id)).await
+    }
+
+    /// The person's note when the latest gate this round that covers the unit sent it back: a
+    /// gate of its own turn, or a review gate its turn feeds.
+    fn feedback(&self, key: &UnitKey) -> Option<String> {
+        let card = key.card_id.as_ref();
+        let latest = self.state.gates.iter().rev().find(|g| {
+            let gate = &g.gate;
+            let covers = (gate.card_id.as_ref()).is_none_or(|c| card.is_none_or(|k| k == c));
+            let ours = gate.turn_id.as_ref() == Some(&key.turn_id)
+                || (gate.kind == GateKind::NodeHumanReview
+                    && self.feeders(gate).contains(&key.turn_id));
+            g.round == self.state.round && covers && ours
+        })?;
+        match &latest.decision {
+            Some(GateDecision::SendBack { note }) => Some(note.clone()),
+            Some(GateDecision::Approve | GateDecision::Select { .. } | GateDecision::Stop)
+            | None => None,
+        }
     }
 
     /// Records the end of a run and checks the step's output against its declared kind; a

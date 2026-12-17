@@ -110,6 +110,19 @@ describe('human gates in the session views', () => {
     });
   });
 
+  it('a review gate offers Send back only when a step feeds the review', async () => {
+    openGates = [{ ...gate('node_human_review', 1), sends_back: false }];
+    render(<TurnView {...VIEW_PROPS} />);
+    expect((await screen.findByTestId('turn-gate-go-on')).textContent).toBe('Approve');
+    fireEvent.click(screen.getByTestId('turn-gate-menu'));
+    expect(screen.queryByTestId('turn-gate-send-back')).toBeNull();
+    cleanup();
+    openGates = [gate('node_human_review', 1)];
+    render(<TurnView {...VIEW_PROPS} />);
+    fireEvent.click(await screen.findByTestId('turn-gate-menu'));
+    expect(await screen.findByTestId('turn-gate-send-back')).toBeTruthy();
+  });
+
   it('select-cards sends the chosen cards', async () => {
     openGates = [{ ...gate('select_items', 1), turn_id: null }];
     render(<BoardView {...VIEW_PROPS} />);
