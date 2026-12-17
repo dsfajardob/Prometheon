@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { ChangeEvent, FormEvent, ReactElement } from 'react';
 import type {
   AgentProfile,
@@ -18,12 +18,14 @@ import type {
   SessionViewTab,
   TurnStatus,
 } from '@prometheon/contracts';
+import { gateGoOnLabel } from '@prometheon/contracts';
 import {
   computeAttentionItems,
   computeContinueSessions,
   computeLast30DaysOverview,
   createBuilderApiClient,
   describeSessionStand,
+  findGateForAttention,
   instantiateTemplateWithFallback,
   listBuiltInFlowGraphTemplates,
   sortFlowTemplates,
@@ -309,6 +311,11 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
   >({});
 
   const sessionErrorMessage = useSessionStore((state) => state.errorMessage);
+  const gates = useSessionStore((state) => state.gates);
+  const gateNotice = useSessionStore((state) => state.gateNotice);
+  useEffect(() => {
+    void useSessionStore.getState().loadGates();
+  }, []);
 
   const sortedStarterTemplates = useMemo<readonly FlowGraph[]>(
     () => sortFlowTemplates(templates ?? listBuiltInFlowGraphTemplates()),
@@ -339,19 +346,25 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
     [sessions, agents],
   );
 
-  const continueSessions = useMemo<readonly Session[]>(
-    () => computeContinueSessions(sessions),
+  // A session stopped at a gate does not go on, so it is not offered under Continue.
+  const resumableSessions = useMemo<readonly Session[]>(
+    () => sessions.filter((session) => session.status !== 'Stopped'),
     [sessions],
+  );
+
+  const continueSessions = useMemo<readonly Session[]>(
+    () => computeContinueSessions(resumableSessions),
+    [resumableSessions],
   );
 
   const displayedSessions = useMemo<readonly Session[]>(() => {
     if (continueSessions.length > 0) {
       return continueSessions;
     }
-    return [...sessions]
+    return [...resumableSessions]
       .sort((a, b) => b.updated_at_utc_ms - a.updated_at_utc_ms)
       .slice(0, 3);
-  }, [continueSessions, sessions]);
+  }, [continueSessions, resumableSessions]);
 
   const overview = useMemo(
     () => computeLast30DaysOverview(sessions),
@@ -864,6 +877,9 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
             count={attentionItems.length > 0 ? attentionItems.length : undefined}
             countTestId="home-needs-you-count"
           />
+          {gateNotice !== null ? (
+            <p role="status" data-testid="gate-notice" className="text-xs tabular-nums text-muted-foreground">{gateNotice}</p>
+          ) : null}
 
           {attentionItems.length === 0 ? (
             <p
@@ -875,7 +891,13 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
           ) : (
             <ul className="divide-y divide-border rounded-lg border border-border bg-card shadow-card">
               {attentionItems.map((item) => {
-                const resolution = getAttentionDecision(item.kind);
+                const gate = findGateForAttention(item, gates, sessions);
+                const resolution =
+                  gate === null
+                    ? getAttentionDecision(item.kind)
+                    : gate.kind === 'select_items'
+                      ? null
+                      : { decision: 'approve' as const, label: gateGoOnLabel(gate.kind) };
                 const isResolving = resolvingAttentionId === item.id;
                 const hasSessionTarget = item.session_id.trim().length > 0;
 

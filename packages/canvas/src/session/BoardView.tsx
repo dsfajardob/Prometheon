@@ -1,6 +1,6 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { FormEvent, ReactElement } from 'react';
-import { ALL_BOARD_COLUMNS } from '@prometheon/contracts';
+import { ALL_BOARD_COLUMNS, gateCanSendBack } from '@prometheon/contracts';
 import type {
   AgentProfile,
   BoardColumn,
@@ -113,6 +113,13 @@ export function BoardView(props: SessionViewProps): ReactElement {
   const [newColumn, setNewColumn] = useState<BoardColumn>('Backlog');
   const [newSize, setNewSize] = useState<CardSize>('M');
   const [renderClockMs] = useState<number>(() => Date.now());
+  const gates = useSessionStore((state) => state.gates);
+  const gateNotice = useSessionStore((state) => state.gateNotice);
+  const [chosenCardIds, setChosenCardIds] = useState<readonly CardId[]>([]);
+  const selectGate = gates.find((g) => g.session_id === session.id && g.kind === 'select_items') ?? null;
+  useEffect(() => {
+    void useSessionStore.getState().loadGates();
+  }, []);
 
   const waveByCardId = useMemo<ReadonlyMap<CardId, number>>(
     () => computeCardWaves(session.cards),
@@ -368,6 +375,32 @@ export function BoardView(props: SessionViewProps): ReactElement {
         </div>
       ) : null}
 
+      {gateNotice !== null ? (
+        <p role="status" data-testid="gate-notice" className="text-xs tabular-nums text-muted-foreground">{gateNotice}</p>
+      ) : null}
+
+      {selectGate !== null ? (
+        <div data-testid="board-select-gate" className="flex items-center gap-3 rounded-lg border border-status-warning/30 bg-status-warning/10 px-3.5 py-2 text-xs">
+          <p className="min-w-0 flex-1 text-foreground">
+            {selectGate.prompt}{' '}
+            <span className="tabular-nums text-muted-foreground">{String(chosenCardIds.length)} chosen</span>
+          </p>
+          <Button
+            variant="primary"
+            size="sm"
+            testId="board-select-gate-submit"
+            disabled={chosenCardIds.length === 0}
+            onClick={() => {
+              void useSessionStore.getState().decideGate(selectGate, { decision: 'select', item_ids: [...chosenCardIds] }).then((ok) => {
+                if (ok) setChosenCardIds([]);
+              });
+            }}
+          >
+            Go on with these cards
+          </Button>
+        </div>
+      ) : null}
+
       {showAddForm ? (
         <form
           onSubmit={handleCreateCard}
@@ -530,6 +563,8 @@ export function BoardView(props: SessionViewProps): ReactElement {
                     card,
                     session.cards,
                   );
+                  const reviewGate = gates.find((g) => g.session_id === session.id && g.card_id === card.id) ?? null;
+                  const chosen = chosenCardIds.includes(card.id);
                   return (
                     <div
                       key={card.id}
@@ -537,7 +572,19 @@ export function BoardView(props: SessionViewProps): ReactElement {
                       className="rounded-lg bg-card p-3 text-xs shadow-card"
                     >
                       <div className="flex items-center justify-between">
-                        <span className="font-mono text-[11px] text-muted-foreground">
+                        <span className="flex items-center gap-1.5 font-mono text-[11px] text-muted-foreground">
+                          {selectGate !== null ? (
+                            <input
+                              type="checkbox"
+                              aria-label={`Choose ${card.code}`}
+                              data-testid={`board-choose-${card.code}`}
+                              checked={chosen}
+                              onChange={() => {
+                                setChosenCardIds((prev) => (chosen ? prev.filter((id) => id !== card.id) : [...prev, card.id]));
+                              }}
+                              className="size-3.5 accent-primary"
+                            />
+                          ) : null}
                           {card.code}
                         </span>
                         {renderCardStatusIcon(card.column)}
@@ -630,37 +677,37 @@ export function BoardView(props: SessionViewProps): ReactElement {
                       </div>
 
                       <div className="mt-2 flex flex-wrap items-center justify-between gap-1.5">
-                        {card.column === 'HumanReview' ? (
+                        {card.column === 'HumanReview' || reviewGate !== null ? (
                           <div className="flex items-center gap-1">
                             <Button
                               variant="secondary"
                               size="xs"
                               testId={`board-approve-${card.code}`}
                               onClick={() => {
-                                void useSessionStore
-                                  .getState()
-                                  .updateCard(session.id, card.id, {
-                                    column: 'Done',
-                                  });
+                                const store = useSessionStore.getState();
+                                void (reviewGate !== null
+                                  ? store.decideGate(reviewGate, { decision: 'approve' })
+                                  : store.updateCard(session.id, card.id, { column: 'Done' }));
                               }}
                               className="bg-status-success/14 text-status-success hover:bg-status-success/22 hover:text-status-success"
                             >
                               Approve
                             </Button>
-                            <Button
-                              variant="ghost"
-                              size="xs"
-                              testId={`board-send-back-${card.code}`}
-                              onClick={() => {
-                                void useSessionStore
-                                  .getState()
-                                  .updateCard(session.id, card.id, {
-                                    column: 'InProgress',
-                                  });
-                              }}
-                            >
-                              Send back
-                            </Button>
+                            {reviewGate === null || gateCanSendBack(reviewGate.kind) ? (
+                              <Button
+                                variant="ghost"
+                                size="xs"
+                                testId={`board-send-back-${card.code}`}
+                                onClick={() => {
+                                  const store = useSessionStore.getState();
+                                  void (reviewGate !== null
+                                    ? store.decideGate(reviewGate, { decision: 'send_back', note: `Sent back from the board: ${card.code}` })
+                                    : store.updateCard(session.id, card.id, { column: 'InProgress' }));
+                                }}
+                              >
+                                Send back
+                              </Button>
+                            ) : null}
                           </div>
                         ) : card.column === 'Blocked' ? (
                           <Button

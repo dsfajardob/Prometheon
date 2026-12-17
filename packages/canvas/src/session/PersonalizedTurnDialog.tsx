@@ -379,7 +379,7 @@ function PersonalizedTurnDialogBody(
           <label className="flex items-center gap-2 text-xs text-secondary-foreground">
             <input
               type="checkbox"
-              data-testid="turn-dialog-human-gate"
+              data-testid="turn-dialog-wait-for-me"
               checked={humanGate}
               onChange={(e) => {
                 setHumanGate(e.target.checked);
@@ -387,7 +387,8 @@ function PersonalizedTurnDialogBody(
               className="size-3.5 accent-primary"
             />
             <span>
-              Human in the loop gate (pauses for user decision in Home &rarr; Needs you)
+              Wait for me (optional): hold before this turn starts until you
+              continue, from the turn or Home &rarr; Needs you
             </span>
           </label>
 

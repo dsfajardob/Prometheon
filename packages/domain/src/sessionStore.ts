@@ -1,10 +1,13 @@
 import { create } from 'zustand';
 import type { StoreApi, UseBoundStore } from 'zustand';
 import type {
+  AttentionItem,
   CardId,
   CreateSessionCardRequest,
   CreateSessionRequest,
   CreateSessionTurnInput,
+  GateDecision,
+  OpenGate,
   ProjectId,
   ReviseSessionSpecRequest,
   ReviseSessionSpecResponse,
@@ -29,6 +32,7 @@ import {
   recomputeSessionStatus,
 } from './sessionRules';
 import type { ArtifactsApiClient } from './artifactsApiClient';
+import { GateConflictError } from './spec003ApiClient';
 import type { Spec003ApiClient } from './spec003ApiClient';
 import { Spec002ApiError } from './spec002ApiClient';
 
@@ -38,6 +42,10 @@ interface SessionStoreData {
   readonly errorMessage: string | null;
   readonly client: Spec003ApiClient | null;
   readonly artifactsClient: ArtifactsApiClient | null;
+  /** The open gates the daemon reported with its attention items. */
+  readonly gates: readonly OpenGate[];
+  /** One calm line after a gate decision was refused because the gate moved on. */
+  readonly gateNotice: string | null;
 }
 
 export type AttentionResolutionDecision =
@@ -133,8 +141,30 @@ export interface SessionStoreState extends SessionStoreData {
     decision: AttentionResolutionDecision,
     client?: Spec003ApiClient,
   ) => Promise<void>;
+  /** Reads the open gates from the daemon's attention list; nothing happens without a client. */
+  readonly loadGates: (client?: Spec003ApiClient) => Promise<void>;
+  /**
+   * Sends a decision (a selection goes to select-cards) against the gate's version. On a 409 the
+   * gates are read again: a stale gate shows its newer version, a closed one leaves the view.
+   */
+  readonly decideGate: (gate: OpenGate, decision: GateDecision, client?: Spec003ApiClient) => Promise<boolean>;
   readonly clearError: () => void;
   readonly reset: () => void;
+}
+
+/** The open gate an attention item of Home waits on: its turn's gate, or its card's. */
+export function findGateForAttention(
+  item: AttentionItem,
+  gates: readonly OpenGate[],
+  sessions: readonly Session[],
+): OpenGate | null {
+  if (item.gate !== undefined && item.gate !== null) return item.gate;
+  const cardId = item.card_code === null || item.card_code === undefined
+    ? null
+    : sessions.find((s) => s.id === item.session_id)?.cards.find((c) => c.code === item.card_code)?.id ?? null;
+  return gates.find((g) => g.session_id === item.session_id && (cardId !== null
+    ? g.card_id === cardId
+    : item.turn_id != null && g.turn_id === item.turn_id && g.card_id == null)) ?? null;
 }
 
 let localIdCounter = 0;
@@ -168,6 +198,8 @@ function createInitialData(): SessionStoreData {
     errorMessage: null,
     client: null,
     artifactsClient: null,
+    gates: [],
+    gateNotice: null,
   };
 }
 
@@ -1024,6 +1056,11 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       if (session === undefined) {
         return;
       }
+      const gate = findGateForAttention(item, get().gates, get().sessions);
+      if (gate !== null && (decision === 'approve' || decision === 'continue')) {
+        await get().decideGate(gate, { decision: 'approve' }, client);
+        return;
+      }
 
       switch (item.kind) {
         case 'HumanReviewGate':
@@ -1196,6 +1233,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
             set((state) => ({
               sessions: state.sessions.map((s) => (s.id === fresh.id ? fresh : s)),
             }));
+            await get().loadGates(client);
           } while (again);
         } catch (err: unknown) {
           set({ errorMessage: extractErrorMessage(err) });
@@ -1210,6 +1248,53 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       });
       sessionWatches.set(sessionId, { count: 1, stop });
       return release;
+    },
+
+    async loadGates(client?: Spec003ApiClient): Promise<void> {
+      const activeClient = client ?? get().client ?? undefined;
+      if (activeClient === undefined) return;
+      try {
+        const items = await activeClient.listAttention();
+        set({ gates: items.flatMap((item) => (item.gate != null && item.gate.closed_note == null ? [item.gate] : [])) });
+      } catch {
+        // A failed read keeps the gates shown; a decision on a moved gate answers 409 and reloads.
+      }
+    },
+
+    async decideGate(gate: OpenGate, decision: GateDecision, client?: Spec003ApiClient): Promise<boolean> {
+      const activeClient = client ?? get().client ?? undefined;
+      if (activeClient?.decideGate === undefined || activeClient.selectGateCards === undefined) {
+        set({ errorMessage: 'Deciding a gate needs the Prometheon daemon.' });
+        return false;
+      }
+      set({ errorMessage: null, gateNotice: null });
+      const expected_version = gate.version;
+      let ok = true;
+      try {
+        if (decision.decision === 'select') {
+          await activeClient.selectGateCards(gate.session_id, gate.gate_id, { expected_version, card_ids: decision.item_ids });
+        } else {
+          await activeClient.decideGate(gate.session_id, gate.gate_id, { expected_version, decision });
+        }
+      } catch (err: unknown) {
+        ok = false;
+        if (!(err instanceof GateConflictError) || err.conflict.reason === 'wrong_kind') {
+          set({ errorMessage: extractErrorMessage(err) });
+          return false;
+        }
+        if (err.conflict.reason === 'stale') {
+          set({ gateNotice: `This gate changed; it is now at version ${String(err.conflict.current_version)}.` });
+        }
+      }
+      set((state) => ({ gates: state.gates.filter((g) => g.gate_id !== gate.gate_id) }));
+      await get().loadGates(activeClient);
+      try {
+        const fresh = await activeClient.getSession(gate.session_id);
+        set((state) => ({ sessions: upsertSessionInList(state.sessions, fresh) }));
+      } catch (err: unknown) {
+        set({ errorMessage: extractErrorMessage(err) });
+      }
+      return ok;
     },
 
     clearError(): void {
