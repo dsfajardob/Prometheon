@@ -24,7 +24,7 @@ use axum::{
 use flow_contracts::{
     AgentProfile, BoardColumn, CardExecutionState, CliProviderDetector, EventFilter, EventPayload,
     EventStore, FlowConfigFile, FlowEngineBackend, HarnessDetection, HarnessId, LoginState, RunId,
-    Session, SessionCheckpoint, SessionEvent, SessionTurn, TurnStatus,
+    Session, SessionCheckpoint, SessionEvent, SessionStatus, SessionTurn, TurnStatus,
 };
 use flow_daemon::{
     DaemonConfig, RunningDaemon, WorkspaceLookup,
@@ -128,6 +128,7 @@ async fn boot_with(
         ("agt_ok", "Go"),
         ("agt_slow", "#fake sleep_ms=1500\nGo"),
         ("agt_cards", "MAKE_CARDS"),
+        ("agt_qa", "QA_VERDICT"),
     ];
     for (id, prompt) in agents {
         let agent: AgentProfile = serde_json::from_value(json!({
@@ -628,7 +629,7 @@ async fn two_concurrent_wakes_run_a_unit_once() -> TestResult {
 }
 
 #[tokio::test]
-async fn a_stopped_daemons_running_checkpoint_fails_and_retry_is_accepted() -> TestResult {
+async fn a_stopped_daemons_running_checkpoint_fails_at_boot_and_retry_is_accepted() -> TestResult {
     let (data, ws) = (TempDir::new()?, TempDir::new()?);
     let flows = vec![flow("flw_one", &[("s1", "agt_ok", json!({}))])?];
     let (d, project) = boot(data.path(), ws.path(), flows).await?;
@@ -660,6 +661,11 @@ async fn a_stopped_daemons_running_checkpoint_fails_and_retry_is_accepted() -> T
         ..DaemonConfig::default()
     };
     let d = start_daemon_with_detector(config, Arc::new(FakeHermes(None))).await?;
+    // The boot step failed it already: a read shows the turn failed, with Retry to offer.
+    let uri = format!("/api/sessions/{}", s.id);
+    let (_, body) = send(&d, Method::GET, &uri, Value::Null).await?;
+    let read: Session = serde_json::from_value(body)?;
+    assert_eq!(read.turns[0].status, TurnStatus::Failed);
     let uri = format!("/api/sessions/{}/turns/{}/retry", s.id, s.turns[0].id);
     let (st, body) = send(&d, Method::POST, &uri, Value::Null).await?;
     assert_eq!(st, StatusCode::ACCEPTED, "{body}");
@@ -824,5 +830,163 @@ async fn an_approving_verdict_moves_the_card_to_done_and_a_rejection_sends_it_ba
     assert!(!cps.iter().any(|c| c.card_id.as_ref() == Some(&c2.id)));
     let qa = cps.iter().find(|c| c.turn_id == s.turns[1].id);
     assert_eq!(qa.and_then(|c| c.verdict_approved), Some(false));
+    Ok(())
+}
+
+/// A fake CLI that prints two cards for a Cards step, `rejected` for a review and `done`
+/// otherwise; `others` runs before that last answer.
+#[cfg(unix)]
+fn cards_cli(dir: &Path, others: &str) -> TestResult<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let cli = dir.join("hermes-factory");
+    let cards = r#"[{"code":"K-1","title":"One","brief":"First"},{"code":"K-2","title":"Two","brief":"Second"}]"#;
+    let script = format!(
+        "#!/bin/sh\ncase \"$*\" in *MAKE_CARDS*) printf '%s\\n' '{cards}' ;; *QA_VERDICT*) echo rejected ;; *) {others} echo done ;; esac\n"
+    );
+    std::fs::write(&cli, script)?;
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
+    Ok(cli)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_pass_stops_its_runs_and_fails_their_turn() -> TestResult {
+    let (data, ws, bin) = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    // The first card's run ends after 2 s, the second runs until it is cancelled.
+    let first = bin.path().join("first");
+    let slow = format!(
+        "if mkdir '{}' 2>/dev/null; then sleep 2; else sleep 30; fi;",
+        first.display()
+    );
+    let cli = cards_cli(bin.path(), &slow)?;
+    let flows = vec![flow(
+        "flw_stop",
+        &[
+            ("plan", "agt_cards", json!({"output_kind": "Cards"})),
+            ("build", "agt_ok", json!({"step_mode": "per_card_loop"})),
+        ],
+    )?];
+    let (d, project) = boot_with(data.path(), ws.path(), flows, Some(cli)).await?;
+    let s = launch(&d, &project, "flw_stop").await?;
+    let store = d.state().workspaces.open(ws.path()).await?;
+    let build = s.turns[1].id.clone();
+    let mut both = false;
+    for _ in 0..200 {
+        let (events, _) = log_and_checkpoints(&d, ws.path(), &s).await?;
+        both = 2 == events
+            .iter()
+            .filter(
+                |e| matches!(e, SessionEvent::StepRunStarted { turn_id, .. } if turn_id == &build),
+            )
+            .count();
+        if both {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(both, "both cards never started");
+    // Recording the first card's finished run now fails, which fails the driver's pass.
+    sqlx::query("CREATE TRIGGER refuse BEFORE INSERT ON events WHEN NEW.payload_json LIKE '%step_run_finished%' BEGIN SELECT RAISE(ABORT, 'refused'); END")
+        .execute(store.db().pool())
+        .await?;
+    let failed = wait_turns(&d, &s, &[TurnStatus::Done, TurnStatus::Failed]).await?;
+    let (events, cps) = log_and_checkpoints(&d, ws.path(), &s).await?;
+    let units: Vec<_> = cps.iter().filter(|c| c.turn_id == build).collect();
+    assert_eq!(units.len(), 2);
+    assert!(
+        units.iter().all(|c| c.state == CardExecutionState::Failed),
+        "{units:?}"
+    );
+    assert!(events.iter().any(|e| matches!(e, SessionEvent::TurnFinished { turn_id, status: TurnStatus::Failed } if turn_id == &build)));
+    assert!(
+        failed.turns[1]
+            .activity
+            .iter()
+            .any(|a| a.text.contains("Interrupted"))
+    );
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_removed_turn_never_shifts_the_steps_of_the_others() -> TestResult {
+    let (data, ws) = (TempDir::new()?, TempDir::new()?);
+    let flows = vec![flow(
+        "flw_three",
+        &[
+            ("first", "agt_ok", json!({})),
+            ("cards", "agt_ok", json!({"step_mode": "per_card_loop"})),
+            ("last", "agt_ok", json!({})),
+        ],
+    )?];
+    let (d, project) = boot(data.path(), ws.path(), flows).await?;
+    let s = launch(&d, &project, "flw_three").await?;
+    let waiting = [
+        TurnStatus::Done,
+        TurnStatus::WaitingForYou,
+        TurnStatus::Pending,
+    ];
+    wait_turns(&d, &s, &waiting).await?;
+    // Paired by position, `last` would now run as the per-card step and wait for cards.
+    let uri = format!("/api/sessions/{}/turns/{}", s.id, s.turns[1].id);
+    let (st, body) = send(&d, Method::DELETE, &uri, Value::Null).await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    wait_turns(&d, &s, &[TurnStatus::Done, TurnStatus::Done]).await?;
+    let (_, cps) = log_and_checkpoints(&d, ws.path(), &s).await?;
+    let last: Vec<_> = cps.iter().filter(|c| c.turn_id == s.turns[2].id).collect();
+    assert_eq!(last.len(), 1);
+    assert_eq!(last[0].card_id, None);
+    d.shutdown().await;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_planning_step_runs_once_and_a_rejecting_review_stops_at_the_round_limit() -> TestResult {
+    let (data, ws, bin) = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let cli = cards_cli(bin.path(), "")?;
+    let flows = vec![flow(
+        "flw_factory",
+        &[
+            ("plan", "agt_cards", json!({"output_kind": "Cards"})),
+            ("build", "agt_ok", json!({"step_mode": "per_card_loop"})),
+            ("qa", "agt_qa", json!({"output_kind": "Verdict"})),
+            ("ship", "agt_ok", json!({})),
+        ],
+    )?];
+    let (d, project) = boot_with(data.path(), ws.path(), flows, Some(cli)).await?;
+    let s = launch_with(&d, &project, "flw_factory", json!({"max_rounds": 2})).await?;
+    let mut ended = None;
+    for _ in 0..300 {
+        let (_, body) = send(
+            &d,
+            Method::GET,
+            &format!("/api/sessions/{}", s.id),
+            Value::Null,
+        )
+        .await?;
+        let read: Session = serde_json::from_value(body)?;
+        if read.status == SessionStatus::StoppedAtLimit {
+            ended = Some(read);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let ended = ended.ok_or("the session never stopped at its round limit")?;
+    let (events, cps) = log_and_checkpoints(&d, ws.path(), &s).await?;
+    let ran = |i: usize| cps.iter().filter(|c| c.turn_id == s.turns[i].id).count();
+    // Planned once, built per card in both rounds, reviewed twice, never shipped.
+    assert_eq!([ran(0), ran(1), ran(2), ran(3)], [1, 4, 2, 0]);
+    let mut codes: Vec<_> = ended.cards.iter().map(|c| c.code.as_str()).collect();
+    codes.sort_unstable();
+    assert_eq!(codes, ["K-1", "K-2"]);
+    assert!(ended.cards.iter().all(|c| c.sent_back_count == 2));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        SessionEvent::SessionFinished {
+            status: SessionStatus::StoppedAtLimit
+        }
+    )));
+    d.shutdown().await;
     Ok(())
 }

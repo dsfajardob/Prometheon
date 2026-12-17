@@ -3247,6 +3247,8 @@ export type SessionCheckpoint = {
 	error?: string | null,
 	/**  What the verdict of a reviewing step's passing attempt said: `true` approves. */
 	verdict_approved?: boolean | null,
+	/**  The session round the attempt ran in. */
+	round?: number | null,
 	updated_at_utc_ms: number,
 };
 
@@ -3527,6 +3529,8 @@ export type SessionTurn = {
 	outputs: TurnOutputRecord[],
 	conversation: TurnConversationItem[],
 	activity: TurnActivityItem[],
+	/**  The flow step this turn runs, set at launch; a turn without one runs no step. */
+	step_id?: StepId | null,
 };
 
 /**

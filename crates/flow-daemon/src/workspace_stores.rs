@@ -757,6 +757,29 @@ impl WorkspaceStores {
         Ok(store)
     }
 
+    /// The daemon's start-up step, before it serves a request: every known workspace whose
+    /// store is current is opened for writing once, which marks the runs and session
+    /// checkpoints a stopped daemon left running (no run is live yet) as failed, with their
+    /// turns. Stores that are missing, unavailable or outdated are left as they are.
+    pub async fn recover_at_boot(&self, daemon_db: &DaemonDb) {
+        let known = match daemon_db.list_workspaces().await {
+            Ok(known) => known,
+            Err(err) => {
+                tracing::warn!(error = %err, "could not list workspaces to recover");
+                return;
+            }
+        };
+        for entry in known {
+            let root = entry.root_path;
+            if !matches!(self.lookup(&root).await, Ok(WorkspaceLookup::Open(_))) {
+                continue;
+            }
+            if let Err(err) = self.open(&root).await {
+                tracing::warn!(workspace = %root.display(), error = %err, "workspace not recovered");
+            }
+        }
+    }
+
     /// Returns snapshots of all currently cached stores whose `store.db` is still present on disk.
     pub async fn open_stores_snapshot(&self) -> Vec<Arc<WorkspaceStore>> {
         let candidates: Vec<Arc<WorkspaceStore>> = {

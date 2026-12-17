@@ -21,10 +21,12 @@ use flow_engine::{
     TurnRoundFlowEngine, bypass_disabled_nodes, output_check_for,
     session_engine::{
         decide::{EngineCommand, HoldReason, decide},
+        restore::{checkpoint_unit, logged_rounds},
         slice_compiler::{EntryInputs, compile_turn_slice},
-        state::{EngineCard, EngineEvent, PlannedTurn, SessionState, Unit, UnitKey, UnitPhase},
+        state::{
+            EngineCard, EngineEvent, PlannedTurn, SessionState, UnitKey, UnitPhase, read_verdict,
+        },
     },
-    verdict_approval,
 };
 use tokio::{sync::oneshot, task::JoinSet};
 
@@ -121,6 +123,10 @@ struct Driver {
     live: BTreeSet<RunId>,
     repairing: BTreeSet<UnitKey>,
     finished: bool,
+    /// How the session ended when it stopped before its work was done.
+    ended: Option<SessionStatus>,
+    /// The unit whose finished run is being recorded.
+    finishing: Option<UnitKey>,
 }
 
 /// One pass over a session: runs until nothing can start and no run is left to wait for.
@@ -135,7 +141,8 @@ async fn drive(
     };
     let passed = d.pass(ready).await;
     if let Err(err) = &passed {
-        d.stop_runs(&err.to_string()).await;
+        let finishing = d.finishing.take();
+        d.stop_runs(&err.to_string(), finishing).await;
     }
     passed
 }
@@ -156,21 +163,39 @@ impl Driver {
                 return Ok(());
             };
             let (key, result) = joined.map_err(|err| DaemonError::Internal(err.to_string()))?;
+            self.finishing = Some(key.clone());
             self.finish_run(key, result).await?;
+            self.finishing = None;
         }
     }
 
     /// Ends a failed pass without leaving runs going: cancels the live ones, waits for every
-    /// unit and records each as failed (best effort; a rebuild fails what is left `running`).
-    async fn stop_runs(&mut self, reason: &str) {
+    /// unit, records each (and `finishing`, the one being recorded) as failed and fails their
+    /// turns, so each shows Retry (best effort; a rebuild fails what is left `running`).
+    async fn stop_runs(&mut self, reason: &str, finishing: Option<UnitKey>) {
         for run_id in std::mem::take(&mut self.live) {
             let _ = self.runs.cancel_run(&run_id).await;
         }
-        let error = Some(format!("Interrupted: {reason}"));
+        let text = format!("Interrupted: {reason}");
+        let mut stopped: Vec<UnitKey> = finishing.into_iter().collect();
         while let Some(joined) = self.running.join_next().await {
-            if let Ok((key, _)) = joined {
-                let _ = self.checkpoint(&key, Cp::Failed, error.clone()).await;
-            }
+            stopped.extend(joined.ok().map(|(key, _)| key));
+        }
+        let mut turns = BTreeSet::new();
+        for key in stopped {
+            let _ = self.checkpoint(&key, Cp::Failed, Some(text.clone())).await;
+            turns.insert(key.turn_id);
+        }
+        for turn_id in turns {
+            let status = TurnStatus::Failed;
+            let _ = self
+                .edit_turn(&turn_id, |t, now| {
+                    apply_turn_status_transition(t, status, now);
+                    t.activity.push(make_turn_activity_item(text.clone(), now));
+                })
+                .await;
+            let event = SessionEvent::TurnFinished { turn_id, status };
+            let _ = self.event(event, None).await;
         }
     }
 }
@@ -218,40 +243,45 @@ impl Driver {
                 *value = FlowValue::Text(text.clone());
             }
         }
-        let mut steps = snap.flow.turns.clone();
-        steps.sort_by_key(|s| s.order_index);
-        let mut turns = session.turns.clone();
-        turns.sort_by_key(|t| t.order_index);
-        let (planned, skipped): (Vec<_>, Vec<_>) = turns
-            .iter()
-            .zip(steps)
-            .partition(|(t, _)| t.status != TurnStatus::Skipped);
-        let planned = planned.into_iter().map(|(t, step)| PlannedTurn {
-            turn_id: t.id.clone(),
-            step,
-        });
+        // Each turn runs the step it was launched for, found by the step's id.
+        let steps = &snap.flow.turns;
+        let mut planned = Vec::new();
+        for turn in &session.turns {
+            let step = (turn.step_id.as_ref()).and_then(|id| steps.iter().find(|s| &s.id == id));
+            match step {
+                None => {
+                    tracing::warn!(session = %sid, turn = %turn.id, "the turn runs no flow step; skipped")
+                }
+                Some(_) if turn.status == TurnStatus::Skipped => {}
+                Some(step) => planned.push(PlannedTurn {
+                    turn_id: turn.id.clone(),
+                    step: step.clone(),
+                }),
+            }
+        }
         let flow_rounds = snap.flow.settings.as_ref().and_then(|s| s.max_rounds);
         let max_rounds = snap.max_rounds.or(flow_rounds).unwrap_or(NonZeroU32::MIN);
-        let mut state = SessionState::new(planned.collect(), max_rounds);
-        // A skipped step's output counts as delivered (absent but satisfied): it never blocks a
-        // later step that requires it.
-        state
-            .outputs
-            .extend(skipped.into_iter().filter_map(|(_, s)| s.output_name));
+        let mut state = SessionState::new(planned, max_rounds);
+        // The output of a step that no turn runs (skipped, or its turn removed) counts as
+        // delivered (absent but satisfied): it never blocks a later step that requires it.
+        let runs_step = |id| state.turns.iter().any(|t| &t.step.id == id);
+        let absent: Vec<_> = steps.iter().filter(|s| !runs_step(&s.id)).collect();
+        let delivered = absent.into_iter().filter_map(|s| s.output_name.clone());
+        state.outputs.extend(delivered.collect::<Vec<_>>());
         let filter = EventFilter {
             session_id: Some(sid.clone()),
             run_id: None,
         };
-        let mut finished = false;
-        for event in db.event_store().replay(&filter, 0, u32::MAX).await? {
-            if let EventPayload::Session(SessionEvent::RoundStarted { round }) = event.payload {
-                state.round = state.round.max(round);
-            }
-            finished |= matches!(
-                event.payload,
-                EventPayload::Session(SessionEvent::SessionFinished { .. })
-            );
-        }
+        let log: Vec<_> = (db.event_store().replay(&filter, 0, u32::MAX).await?)
+            .into_iter()
+            .filter_map(|e| match e.payload {
+                EventPayload::Session(event) => Some(event),
+                EventPayload::Run(_) => None,
+            })
+            .collect();
+        let logged = logged_rounds(&log);
+        state.round = logged.round;
+        // A turn completes in the round its log says; one a person marked done, in this one.
         for turn in session
             .turns
             .iter()
@@ -259,14 +289,17 @@ impl Driver {
         {
             let output = state.turn(&turn.id).map(|p| p.step.output_name.clone());
             if let Some(output) = output {
-                state.completed.insert(turn.id.clone(), state.round);
+                let round = logged.completed.get(&turn.id).copied();
+                state
+                    .completed
+                    .insert(turn.id.clone(), round.unwrap_or(state.round));
                 state.outputs.extend(output);
             }
         }
         state.cards = session.cards.iter().map(engine_card).collect();
         let mut entry = EntryInputs::new();
         let mut reawait = Vec::new();
-        for mut cp in db.list_checkpoints(sid).await? {
+        for (seq, mut cp) in (0u64..).zip(db.list_checkpoints(sid).await?) {
             if let (Cp::Succeeded, Some(run_id)) = (cp.state, &cp.run_id)
                 && let Ok(Some(details)) = runs.get_run_details(run_id).await
             {
@@ -280,42 +313,26 @@ impl Driver {
                 };
                 state.verdicts.insert(key, approved);
             }
-            let mut checks = 1;
-            let (attempt, phase) = match cp.state {
-                Cp::Succeeded | Cp::Skipped => (cp.attempt, UnitPhase::Succeeded),
-                Cp::Failed => (cp.attempt, UnitPhase::Failed),
-                // A run still going is awaited again; one that is gone failed the attempt.
-                Cp::Running => match cp.run_id.clone() {
+            // A run still going is awaited again; one that is gone failed the attempt.
+            if cp.state == Cp::Running {
+                match cp.run_id.clone() {
                     Some(run_id) if run_is_live(runs, &run_id).await => {
-                        checks = u32::try_from(cp.output_validation.len()).unwrap_or(u32::MAX);
                         let key = UnitKey {
                             turn_id: cp.turn_id.clone(),
                             card_id: cp.card_id.clone(),
                             attempt: cp.attempt,
                         };
                         reawait.push((key, run_id, cp.output_validation.clone()));
-                        (cp.attempt, UnitPhase::Running)
                     }
                     Some(_) | None => {
                         cp.state = Cp::Failed;
                         cp.error = Some("Interrupted: its run is no longer running".to_owned());
                         cp.updated_at_utc_ms = now_utc_ms();
                         db.save_checkpoint(&cp).await?;
-                        (cp.attempt, UnitPhase::Failed)
                     }
-                },
-                Cp::Pending => {
-                    let before = NonZeroU32::new(cp.attempt.get().saturating_sub(1));
-                    (before.unwrap_or(NonZeroU32::MIN), UnitPhase::Retry)
                 }
-            };
-            let round = state.round;
-            let unit = Unit {
-                attempt,
-                round,
-                checks,
-                phase,
-            };
+            }
+            let unit = checkpoint_unit(&cp, seq);
             state.units.insert((cp.turn_id, cp.card_id), unit);
         }
         let mut driver = Self {
@@ -331,7 +348,9 @@ impl Driver {
             run_ids: BTreeMap::new(),
             live: BTreeSet::new(),
             repairing: BTreeSet::new(),
-            finished,
+            finished: logged.ended.is_some(),
+            ended: logged.ended.filter(|s| *s != SessionStatus::Completed),
+            finishing: None,
         };
         for (key, run_id, records) in reawait {
             driver.records.insert(key.clone(), records);
@@ -353,7 +372,11 @@ impl Driver {
         match command {
             EngineCommand::StartRound { round } => {
                 self.apply(EngineEvent::RoundStarted { round })?;
-                self.edit(|s| s.current_round = round).await?;
+                self.edit(|s| {
+                    s.current_round = round;
+                    settle_running(s);
+                })
+                .await?;
                 self.event(SessionEvent::RoundStarted { round }, None)
                     .await?;
             }
@@ -433,6 +456,15 @@ impl Driver {
             EngineCommand::Hold { turn_id, reason } => {
                 if let Some(turn_id) = turn_id {
                     self.hold(&turn_id, reason).await?;
+                }
+                return Ok(false);
+            }
+            EngineCommand::EndSession { status } => {
+                if !std::mem::replace(&mut self.finished, true) {
+                    self.ended = Some(status);
+                    self.edit(settle_running).await?;
+                    self.event(SessionEvent::SessionFinished { status }, None)
+                        .await?;
                 }
                 return Ok(false);
             }
@@ -559,6 +591,13 @@ impl Driver {
             evidence,
         };
         let mut found = output_check_for(kind).check(&context);
+        let mut verdict = None;
+        if ok.is_some() && found.passed() && kind == OutputKind::Verdict {
+            match read_verdict(value.as_ref()) {
+                Ok(approved) => verdict = Some(approved),
+                Err(finding) => found.findings.push(finding),
+            }
+        }
         if ok.is_some()
             && found.passed()
             && kind == OutputKind::Cards
@@ -594,8 +633,10 @@ impl Driver {
             key: key.clone(),
             record: record.clone(),
         })?;
-        if kind == OutputKind::Verdict && self.state.succeeded(&key.turn_id, key.card_id.as_ref()) {
-            self.give_verdict(&key, value.as_ref()).await?;
+        if let Some(approved) = verdict
+            && self.state.succeeded(&key.turn_id, key.card_id.as_ref())
+        {
+            self.give_verdict(&key, approved).await?;
         }
         let turn_id = key.turn_id.clone();
         let checked = SessionEvent::OutputChecked {
@@ -655,13 +696,8 @@ impl Driver {
     }
 
     /// Records what a reviewing attempt that passed its check decided. A rejection sends the
-    /// card back (every open card for a whole-step review), which counts on the card.
-    async fn give_verdict(
-        &mut self,
-        key: &UnitKey,
-        value: Option<&FlowValue>,
-    ) -> Result<(), DaemonError> {
-        let approved = value.and_then(verdict_approval) == Some(true);
+    /// card back (for a whole-step review, every card it covered), which counts on the card.
+    async fn give_verdict(&mut self, key: &UnitKey, approved: bool) -> Result<(), DaemonError> {
         self.apply(EngineEvent::VerdictGiven {
             key: key.clone(),
             approved,
@@ -671,7 +707,13 @@ impl Driver {
         }
         let sent_back: Vec<_> = match &key.card_id {
             Some(card_id) => vec![card_id.clone()],
-            None => self.state.open_cards().map(|c| c.id.clone()).collect(),
+            None => {
+                let review = self.state.turn(&key.turn_id);
+                let covered =
+                    |c: &&EngineCard| review.is_some_and(|r| self.state.covered(r, &c.id));
+                let cards = self.state.open_cards().filter(covered);
+                cards.map(|c| c.id.clone()).collect()
+            }
         };
         self.edit(|s| {
             let cards = s.cards.iter_mut().filter(|c| sent_back.contains(&c.id));
@@ -881,6 +923,11 @@ impl Driver {
                 output_validation: self.records.get(key).cloned().unwrap_or_default(),
                 error,
                 verdict_approved: self.state.verdicts.get(key).copied(),
+                round: (self
+                    .state
+                    .units
+                    .get(&(key.turn_id.clone(), key.card_id.clone())))
+                .map(|u| u.round),
                 updated_at_utc_ms: now_utc_ms(),
             })
             .await
@@ -909,7 +956,8 @@ impl Driver {
             if !change(&mut session)? {
                 return Ok(());
             }
-            session.status = compute_session_status(&session.turns, &session.cards);
+            let computed = compute_session_status(&session.turns, &session.cards);
+            session.status = self.ended.unwrap_or(computed);
             let active = [
                 TurnStatus::Pending,
                 TurnStatus::Running,
@@ -944,6 +992,17 @@ impl Driver {
 }
 
 const EDIT_TRIES: usize = 16;
+
+/// Between rounds nothing runs: a turn still marked running (a review that sent its cards
+/// back) waits again.
+fn settle_running(session: &mut Session) {
+    let now = now_utc_ms();
+    let running = session
+        .turns
+        .iter_mut()
+        .filter(|t| t.status == TurnStatus::Running);
+    running.for_each(|t| apply_turn_status_transition(t, TurnStatus::Pending, now));
+}
 
 /// Clears a node's own off flags: the launch snapshot's set decides which nodes are off.
 fn clear_off_flags(node: &mut flow_contracts::FlowNode) {
