@@ -166,6 +166,7 @@ pub fn build_session_turn(
         outputs: Vec::new(),
         conversation: Vec::new(),
         activity: Vec::new(),
+        step_id: None,
     }
 }
 
@@ -450,14 +451,15 @@ impl WorkspaceDb {
         Ok(())
     }
 
-    /// Every checkpoint of a session, oldest attempt first within each unit.
+    /// Every checkpoint of a session in the order its attempts started (so oldest attempt
+    /// first within each unit).
     pub async fn list_checkpoints(
         &self,
         session_id: &SessionId,
     ) -> Result<Vec<SessionCheckpoint>, DaemonError> {
         let rows: Vec<(String,)> = sqlx::query_as(
             "SELECT checkpoint_json FROM session_checkpoints WHERE session_id = ?1
-             ORDER BY turn_id, card_id, attempt",
+             ORDER BY rowid",
         )
         .bind(session_id.as_str())
         .fetch_all(self.pool())
@@ -795,6 +797,7 @@ mod tests {
             outputs: Vec::new(),
             conversation: Vec::new(),
             activity: Vec::new(),
+            step_id: None,
         }
     }
 

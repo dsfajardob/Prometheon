@@ -8,10 +8,11 @@ use std::{
 };
 
 use flow_contracts::{
-    BoardColumn, CardId, FlowTurnDef, OutputKind, OutputValidationRecord, StepMode, TurnId,
+    BoardColumn, CardId, FindingSeverity, FlowTurnDef, FlowValue, OutputFinding, OutputKind,
+    OutputValidationRecord, StepMode, TurnId,
 };
 
-use crate::output_checks::{RepairDecision, decide_repair};
+use crate::output_checks::{RepairDecision, decide_repair, verdict_approval};
 
 /// One attempt at one unit of a turn's work: the checkpoint key without its session.
 /// `card_id` is `None` when the step runs once over its whole input.
@@ -47,6 +48,9 @@ pub struct Unit {
     /// How many output checks this attempt has had.
     pub checks: u32,
     pub phase: UnitPhase,
+    /// When the attempt started, relative to the others: a review covers the cards whose
+    /// per-card work started before it.
+    pub seq: u64,
 }
 
 /// A flow step bound to the turn that runs it in this session.
@@ -180,9 +184,14 @@ impl SessionState {
         self.turns.iter().find(|t| &t.turn_id == turn_id)
     }
 
+    /// Whether the turn completed this round. A Cards (planning) step that completed once
+    /// stays completed: later rounds work on its cards and do not plan them again.
     #[must_use]
     pub fn is_completed(&self, turn: &PlannedTurn) -> bool {
-        self.completed.get(&turn.turn_id) == Some(&self.round)
+        let plans = turn.step.output_kind == Some(OutputKind::Cards);
+        self.completed
+            .get(&turn.turn_id)
+            .is_some_and(|r| *r == self.round || plans)
     }
 
     /// The prerequisite outputs of `turn` that do not exist yet.
@@ -232,13 +241,70 @@ impl SessionState {
         later.filter(|t| !t.per_card() && t.reviews())
     }
 
+    #[must_use]
+    pub fn is_whole_review(&self, turn: &PlannedTurn) -> bool {
+        self.whole_reviews().any(|t| t.turn_id == turn.turn_id)
+    }
+
+    /// The per-card steps that run in an unbroken line from the first one.
+    #[must_use]
+    pub fn card_line(&self) -> Vec<&PlannedTurn> {
+        let line = self.turns.iter().skip_while(|t| !t.per_card());
+        line.take_while(|t| t.per_card()).collect()
+    }
+
+    /// Whether every per-card step approved the card this round.
+    #[must_use]
+    pub fn passed(&self, card_id: &CardId) -> bool {
+        let mut per_card = self.turns.iter().filter(|t| t.per_card()).peekable();
+        per_card.peek().is_some() && per_card.all(|t| self.approved(t, Some(card_id)))
+    }
+
+    /// Whether the current attempt of the whole review `review` looks at the card: the card
+    /// passed its per-card steps before that attempt started.
+    #[must_use]
+    pub fn covered(&self, review: &PlannedTurn, card_id: &CardId) -> bool {
+        let per_card = self.turns.iter().filter(|t| t.per_card());
+        let last = per_card
+            .filter_map(|t| self.current_unit(&t.turn_id, Some(card_id)))
+            .map(|u| u.seq)
+            .max();
+        let started = self.current_unit(&review.turn_id, None).map(|u| u.seq);
+        self.passed(card_id) && started > last
+    }
+
     /// Whether every step that covers the card approved it this round: it may go to `Done`.
     #[must_use]
     pub fn card_approved(&self, card_id: &CardId) -> bool {
-        let mut per_card = self.turns.iter().filter(|t| t.per_card()).peekable();
-        per_card.peek().is_some()
-            && per_card.all(|t| self.approved(t, Some(card_id)))
-            && self.whole_reviews().all(|t| self.approved(t, None))
+        self.passed(card_id)
+            && self
+                .whole_reviews()
+                .all(|t| self.approved(t, None) && self.covered(t, card_id))
+    }
+
+    /// Whether the turn's verdict this round rejected: a whole review that rejects ends the
+    /// round and sends the cards it covers back.
+    #[must_use]
+    pub fn rejected(&self, turn: &PlannedTurn) -> bool {
+        self.succeeded(&turn.turn_id, None) && !self.approved(turn, None)
+    }
+
+    /// The cards a whole review that approved still waits for before it completes: those in
+    /// the per-card line, about to start it, or passed it since the review's attempt started.
+    #[must_use]
+    pub fn awaited_by_review(&self, review: &PlannedTurn) -> Vec<&EngineCard> {
+        let line = self.card_line();
+        let first = line.first().map(|t| &t.turn_id);
+        self.open_cards()
+            .filter(|c| {
+                let ran = first.and_then(|t| self.current_unit(t, Some(&c.id)));
+                let ready = c.depends_on_codes.iter().all(|code| self.code_done(code));
+                match ran {
+                    None => ready,
+                    Some(_) => !self.sent_back(&c.id, u32::MAX) && !self.covered(review, &c.id),
+                }
+            })
+            .collect()
     }
 
     /// Whether a per-card step before `turn` passed the card this round without approving it:
@@ -315,7 +381,11 @@ impl SessionState {
     /// needs cards, and leaves out the cards that go back or wait for the next round.
     #[must_use]
     pub fn turn_done(&self, turn: &PlannedTurn) -> bool {
-        if turn.per_card() {
+        if self.is_whole_review(turn) {
+            self.approved(turn, None)
+                && !self.open_cards().any(|c| self.card_approved(&c.id))
+                && self.awaited_by_review(turn).is_empty()
+        } else if turn.per_card() {
             let order = turn.step.order_index;
             self.has_cards()
                 && self.open_cards().all(|c| {
@@ -367,11 +437,13 @@ pub fn apply(mut state: SessionState, event: &EngineEvent) -> Result<SessionStat
             {
                 return Err(ApplyError::KeyReused(key.clone()));
             }
+            let last = state.units.values().map(|u| u.seq).max();
             let unit = Unit {
                 attempt: key.attempt,
                 round: state.round,
                 checks: 0,
                 phase: UnitPhase::Running,
+                seq: last.map_or(0, |s| s.saturating_add(1)),
             };
             state.units.insert(slot, unit);
         }
@@ -427,6 +499,18 @@ pub fn apply(mut state: SessionState, event: &EngineEvent) -> Result<SessionStat
         }
     }
     Ok(state)
+}
+
+/// What a reviewing step's passing output says: an unreadable verdict is an output-check
+/// finding (the agent gets its one repair), never a rejection.
+pub fn read_verdict(value: Option<&FlowValue>) -> Result<bool, OutputFinding> {
+    value
+        .and_then(verdict_approval)
+        .ok_or_else(|| OutputFinding {
+            severity: FindingSeverity::Error,
+            message: "The verdict could not be read: answer approved or rejected first.".to_owned(),
+            path: None,
+        })
 }
 
 fn unit_mut<'a>(state: &'a mut SessionState, key: &UnitKey) -> Result<&'a mut Unit, ApplyError> {

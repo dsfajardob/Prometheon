@@ -411,6 +411,7 @@ mod tests {
             output_validation: Vec::new(),
             error: None,
             verdict_approved: None,
+            round: None,
             updated_at_utc_ms: 0,
         };
         let checkpoints = [

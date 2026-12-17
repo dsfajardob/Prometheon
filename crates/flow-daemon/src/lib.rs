@@ -276,6 +276,9 @@ async fn start_daemon_inner(
         detection_cache.clone(),
     ));
 
+    // Before any request: what a stopped daemon left running is failed (no run is live yet).
+    workspaces.recover_at_boot(&db).await;
+
     let state = AppState {
         data_dir: config.data_dir.clone(),
         listen_addr: addr,

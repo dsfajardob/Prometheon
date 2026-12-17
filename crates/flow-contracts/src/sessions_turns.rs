@@ -256,6 +256,9 @@ pub struct SessionTurn {
     pub outputs: Vec<TurnOutputRecord>,
     pub conversation: Vec<TurnConversationItem>,
     pub activity: Vec<TurnActivityItem>,
+    /// The flow step this turn runs, set at launch; a turn without one runs no step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_id: Option<StepId>,
 }
 
 // ─── 3. BOARD & PLAN CARDS ──────────────────────────────────────────────────
@@ -356,6 +359,9 @@ pub struct SessionCheckpoint {
     /// What the verdict of a reviewing step's passing attempt said: `true` approves.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verdict_approved: Option<bool>,
+    /// The session round the attempt ran in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round: Option<u32>,
     #[specta(type = specta_typescript::Number)]
     pub updated_at_utc_ms: i64,
 }
