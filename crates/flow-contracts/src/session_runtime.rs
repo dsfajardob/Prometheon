@@ -12,11 +12,13 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
+use crate::harness::AdapterErrorClass;
 use crate::{
-    AgentId, AgentOverride, AssetHandle, AttentionKind, Blake3Hash, BoardColumn, CardId, FlowId,
-    FlowSettings, FlowValue, HarnessId, MergeOutcome, NodeId, OutputContract, OutputKind,
-    ProjectId, QuotaStatus, RunEvent, RunId, RunStatus, SessionId, SessionStatus,
-    StructuredCardDraft, TokenUsage, TurnId, TurnStatus,
+    AgentConfigFile, AgentId, AgentInvocation, AgentOverride, AssetHandle, AttentionKind,
+    Blake3Hash, BoardColumn, CardId, ComposedPromptBundle, FlowId, FlowSettings, FlowValue,
+    HarnessId, InvocationBudgets, MergeOutcome, NodeId, OutputContract, OutputKind,
+    OutputValidationRecord, ProjectId, QuotaStatus, RunEvent, RunId, RunStatus, SessionId,
+    SessionStatus, StructuredCardDraft, TokenUsage, ToolGrantSet, TurnId, TurnStatus,
 };
 
 macro_rules! impl_runtime_id {
@@ -639,4 +641,122 @@ pub struct EventFilter {
     pub session_id: Option<SessionId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_id: Option<RunId>,
+}
+
+/// Whether an invocation does the node's work or answers another agent's `ask_agent` question.
+/// A consult is read-only and counts against its parent's consult cap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum InvocationKind {
+    Work,
+    Consult,
+}
+
+/// Everything the invocation runner needs to run one agent once. Built before the run starts and
+/// kept with its record, so the trace shows exactly what the agent was given.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct InvocationPlan {
+    pub invocation_id: String,
+    pub kind: InvocationKind,
+    pub run_id: RunId,
+    pub node_id: NodeId,
+    pub agent_id: AgentId,
+    /// Round of the node's loop, from 1.
+    pub iteration: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<SessionId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<TurnId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_id: Option<CardId>,
+    /// The work invocation that asked, for a consult.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_invocation_id: Option<String>,
+    /// The talk-line conversation this invocation belongs to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<String>,
+    /// The agent as resolved when the invocation was planned.
+    pub agent_snapshot: AgentConfigFile,
+    pub prompt: ComposedPromptBundle,
+    pub invocation: AgentInvocation,
+    pub budgets: InvocationBudgets,
+    pub grants: ToolGrantSet,
+    /// The output kind the agent must submit; `None` when the step asks for no output.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_output: Option<OutputKind>,
+    /// Git commit the agent's folder was at when it started, to read its changes from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_ref: Option<String>,
+}
+
+/// Tokens and cost one model spent in an invocation, summed over its usage reports.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct InvocationModelUsage {
+    pub model: String,
+    pub usage: TokenUsage,
+    #[specta(type = specta_typescript::Number)]
+    pub cached_input_tokens: u64,
+    #[specta(type = specta_typescript::Number)]
+    pub cache_write_tokens: u64,
+    #[specta(type = specta_typescript::Number)]
+    pub reasoning_tokens: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub cost_usd: Option<f64>,
+}
+
+/// How one invocation ended. `error_class` is `None` exactly when it succeeded.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct InvocationResult {
+    pub invocation_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_class: Option<AdapterErrorClass>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_message: Option<String>,
+    #[specta(type = specta_typescript::Number)]
+    pub started_at_utc_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub first_output_at_utc_ms: Option<i64>,
+    #[specta(type = specta_typescript::Number)]
+    pub duration_ms: u64,
+    /// The session id the CLI reported, to resume or fork the conversation later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub final_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_text: Option<String>,
+    /// One record per output attempt (the first and, after a failure, the repair).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub output_validation: Vec<OutputValidationRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub usage: Vec<InvocationModelUsage>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invocation_result_reads_a_minimal_and_a_failed_record() -> Result<(), serde_json::Error> {
+        let ok: InvocationResult = serde_json::from_str(
+            r#"{"invocation_id":"inv_1","started_at_utc_ms":1,"duration_ms":2}"#,
+        )?;
+        assert_eq!(ok.error_class, None);
+        assert!(ok.usage.is_empty() && ok.output_validation.is_empty());
+
+        let failed: InvocationResult = serde_json::from_str(
+            r#"{"invocation_id":"inv_2","error_class":"invalid_output","started_at_utc_ms":1,
+                "first_output_at_utc_ms":5,"duration_ms":9,"cli_session_id":"abc",
+                "usage":[{"model":"m","usage":{"input_tokens":3,"output_tokens":4},
+                "cached_input_tokens":1,"cache_write_tokens":0,"reasoning_tokens":2}]}"#,
+        )?;
+        assert_eq!(failed.error_class, Some(AdapterErrorClass::InvalidOutput));
+        assert_eq!(failed.first_output_at_utc_ms, Some(5));
+        assert_eq!(failed.usage.first().map(|u| u.usage.total()), Some(7));
+        let again: InvocationResult = serde_json::from_str(&serde_json::to_string(&failed)?)?;
+        assert_eq!(again, failed);
+        Ok(())
+    }
 }
