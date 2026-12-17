@@ -4,6 +4,7 @@ import {
   createCatalogApiClient,
   createConversationsApiClient,
   createInvocationsApiClient,
+  createLimitsApiClient,
   createWorkerApiClient,
 } from '@prometheon/domain';
 import { syncThemeFromStorage } from '@prometheon/ui';
@@ -25,6 +26,7 @@ createRoot(rootElement).render(
       <FlowWorkbench
         catalogClient={createCatalogApiClient(resolveApiBaseUrl())}
         invocationsClient={createInvocationsApiClient(resolveApiBaseUrl())}
+        limitsClient={createLimitsApiClient(resolveApiBaseUrl())}
         workerClient={createWorkerApiClient(resolveApiBaseUrl())}
       />
     </ConversationsClientContext>

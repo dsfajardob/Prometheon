@@ -9,6 +9,7 @@ import type {
   HarnessOverview,
   InvocationPreview,
   InvocationPreviewRequest,
+  ModelCatalogOverridesFile,
   ProjectId,
   RunHarnessCommandRequest,
   UpdateAgentProfileRequest,
@@ -49,7 +50,7 @@ export interface InsideAgentEditorProps {
       ) => Promise<InvocationPreview>)
     | undefined;
   readonly configDocument?: AgentConfigFileDocument | null | undefined;
-  readonly availableFallbackModels?: readonly string[] | undefined;
+  readonly catalog?: ModelCatalogOverridesFile | null | undefined;
   readonly librarySkills?: readonly AgentNamedItem[] | undefined;
   readonly mcpServers?: readonly AgentNamedItem[] | undefined;
   readonly className?: string | undefined;
@@ -79,7 +80,7 @@ export function InsideAgentEditor(
     onExecuteHarnessCommand,
     onPreviewHarnessInvocation,
     configDocument,
-    availableFallbackModels,
+    catalog,
     librarySkills,
     mcpServers,
     className,
@@ -116,7 +117,7 @@ export function InsideAgentEditor(
           onExecuteHarnessCommand={onExecuteHarnessCommand}
           onPreviewHarnessInvocation={onPreviewHarnessInvocation}
           configDocument={configDocument}
-          availableFallbackModels={availableFallbackModels}
+          catalog={catalog}
           librarySkills={librarySkills}
           mcpServers={mcpServers}
         />

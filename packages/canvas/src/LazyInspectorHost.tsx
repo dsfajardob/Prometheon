@@ -34,7 +34,7 @@ import {
   NodeReplacementPanel,
   countAgentTurnsInGraph,
 } from '@prometheon/inspectors';
-import { FlowStepsProvider } from '@prometheon/nodes';
+import { FlowStepsProvider, NodeFallbackBadge } from '@prometheon/nodes';
 import { Button, DrawerShell, toast } from '@prometheon/ui';
 import {
   ArrowLeftRight,
@@ -277,6 +277,10 @@ export function LazyInspectorHost(
         data-testid="inspector-host-mode-bar"
         className="flex flex-wrap items-center justify-between gap-1.5 border-l border-border bg-background px-3 pt-2.5 pb-1"
       >
+        <NodeFallbackBadge
+          agent={resolvedRosterAgents.find((a) => a.id === describeNodeAgent(node, resolvedRosterAgents).agentId)}
+          testId="inspector-fallback-badge"
+        />
         <div
           role="tablist"
           aria-label="Node drawer mode"

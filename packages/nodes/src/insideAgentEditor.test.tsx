@@ -5,6 +5,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from '@testing-library/react';
 import type {
   AgentConfigFileDocument,
@@ -288,17 +289,13 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
     // Change category pill to Dev
     fireEvent.click(screen.getByTestId('agent-category-pill-Dev'));
 
-    // Add fallback chip (active provider only, adds model id) + custom fallback + Also when it judges
-    expect(screen.queryByRole('button', { name: /Gemini 3\.1 Pro/ })).toBeNull();
-    fireEvent.click(
-      screen.getByRole('button', { name: /Claude Haiku 4\.5/ }),
-    );
-    fireEvent.click(screen.getByTestId('agent-fallback-add-btn'));
-    fireEvent.change(screen.getByTestId('agent-fallback-custom-input'), {
-      target: { value: 'local-coder-7b' },
-    });
-    fireEvent.click(screen.getByTestId('agent-fallback-custom-submit'));
+    // Typed fallback picker: a shell agent cannot move to a CLI without permission rules; judging toggle warns
+    const fallbackSection = within(screen.getByTestId('agent-fallback-section'));
+    const haiku = fallbackSection.getByRole('option', { name: /Claude Haiku 4\.5 · Claude Code — .*cannot give this agent shell/ });
+    expect(haiku).toHaveProperty('disabled', true);
+    expect(fallbackSection.queryByRole('option', { name: /Claude Opus 4\.6/ })).toBeNull();
     fireEvent.click(screen.getByLabelText(/Also when it judges/));
+    expect(screen.getByTestId('agent-fallback-judging-warning')).toBeDefined();
 
     // Enter a prompt -> hides empty prompt notice, Prompt Lab substitutes variables
     const mainPrompt = screen.getByLabelText('Main prompt');
@@ -343,7 +340,7 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
         icon_color: 'emerald',
         brain_write: false,
         stop_on_repeat: false,
-        fallback_models: ['claude-haiku-4-5', 'local-coder-7b'],
+        fallback_models: [],
         fallback_when_judging: true,
         quota_windows: agent.ui_meta?.quota_windows ?? [],
       });

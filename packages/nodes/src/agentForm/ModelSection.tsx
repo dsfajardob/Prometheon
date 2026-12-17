@@ -1,4 +1,4 @@
-import type { ChangeEvent, Dispatch, ReactElement, SetStateAction } from 'react';
+import type { ChangeEvent, Dispatch, ReactElement, ReactNode, SetStateAction } from 'react';
 import type {
   AgentConfigFileDocument,
   AgentProfile,
@@ -28,7 +28,6 @@ import { CUSTOM_MODEL_SENTINEL } from './helpers';
 import type { CommandPreviewState } from './helpers';
 import { INPUT_BASE_CLASS } from './shared';
 import type { AgentFormValues } from './shared';
-import { FallbackModelsPanel } from './FallbackModelsPanel';
 import { HarnessCommandsPanel } from './HarnessCommandsPanel';
 
 export interface ModelSectionProps {
@@ -45,10 +44,9 @@ export interface ModelSectionProps {
   readonly providerError: string | undefined;
   readonly modelError: string | undefined;
   readonly effortError: string | undefined;
-  readonly availableFallbackModels?: readonly string[] | undefined;
+  /** The "If it runs out" fallback editor, rendered after the plan windows. */
+  readonly fallbackSlot: ReactNode;
   readonly configDocument?: AgentConfigFileDocument | null | undefined;
-  readonly isAddingFallback: boolean;
-  readonly customFallbackInput: string;
   readonly isCommandPreviewOpen: boolean;
   readonly isConfigJsonOpen: boolean;
   readonly commandPreviewState: CommandPreviewState;
@@ -58,8 +56,6 @@ export interface ModelSectionProps {
   readonly harnessCommandOutput: HarnessCommandReport | null;
   readonly harnessCommandError: string | null;
   readonly setValues: Dispatch<SetStateAction<AgentFormValues>>;
-  readonly setIsAddingFallback: Dispatch<SetStateAction<boolean>>;
-  readonly setCustomFallbackInput: Dispatch<SetStateAction<string>>;
   readonly setIsCommandPreviewOpen: Dispatch<SetStateAction<boolean>>;
   readonly setIsConfigJsonOpen: Dispatch<SetStateAction<boolean>>;
   readonly setCommandPreviewState: Dispatch<
@@ -88,10 +84,8 @@ export function ModelSection(props: ModelSectionProps): ReactElement {
     providerError,
     modelError,
     effortError,
-    availableFallbackModels,
+    fallbackSlot,
     configDocument,
-    isAddingFallback,
-    customFallbackInput,
     isCommandPreviewOpen,
     isConfigJsonOpen,
     commandPreviewState,
@@ -101,8 +95,6 @@ export function ModelSection(props: ModelSectionProps): ReactElement {
     harnessCommandOutput,
     harnessCommandError,
     setValues,
-    setIsAddingFallback,
-    setCustomFallbackInput,
     setIsCommandPreviewOpen,
     setIsConfigJsonOpen,
     setCommandPreviewState,
@@ -456,17 +448,7 @@ export function ModelSection(props: ModelSectionProps): ReactElement {
       </div>
 
       {/* If it runs out fallback selector */}
-      <FallbackModelsPanel
-        values={values}
-        submitting={submitting}
-        catalogModels={catalogModels}
-        availableFallbackModels={availableFallbackModels}
-        isAddingFallback={isAddingFallback}
-        customFallbackInput={customFallbackInput}
-        setValues={setValues}
-        setIsAddingFallback={setIsAddingFallback}
-        setCustomFallbackInput={setCustomFallbackInput}
-      />
+      {fallbackSlot}
 
       {/* CLI Harness Class & Personalized Commands Panel */}
       <HarnessCommandsPanel
