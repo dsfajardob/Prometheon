@@ -837,11 +837,17 @@ async fn an_approving_verdict_moves_the_card_to_done_and_a_rejection_sends_it_ba
 /// otherwise; `others` runs before that last answer.
 #[cfg(unix)]
 fn cards_cli(dir: &Path, others: &str) -> TestResult<PathBuf> {
+    let cards = r#"[{"code":"K-1","title":"One","brief":"First"},{"code":"K-2","title":"Two","brief":"Second"}]"#;
+    factory_cli(dir, cards, "rejected", others)
+}
+
+/// A fake CLI that prints `cards` for a Cards step, `verdict` for a review and `done` otherwise.
+#[cfg(unix)]
+fn factory_cli(dir: &Path, cards: &str, verdict: &str, others: &str) -> TestResult<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
     let cli = dir.join("hermes-factory");
-    let cards = r#"[{"code":"K-1","title":"One","brief":"First"},{"code":"K-2","title":"Two","brief":"Second"}]"#;
     let script = format!(
-        "#!/bin/sh\ncase \"$*\" in *MAKE_CARDS*) printf '%s\\n' '{cards}' ;; *QA_VERDICT*) echo rejected ;; *) {others} echo done ;; esac\n"
+        "#!/bin/sh\ncase \"$*\" in *MAKE_CARDS*) printf '%s\\n' '{cards}' ;; *QA_VERDICT*) echo {verdict} ;; *) {others} echo done ;; esac\n"
     );
     std::fs::write(&cli, script)?;
     std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
@@ -987,6 +993,107 @@ async fn a_planning_step_runs_once_and_a_rejecting_review_stops_at_the_round_lim
             status: SessionStatus::StoppedAtLimit
         }
     )));
+    // A card moved after the stop keeps the status the driver ended the session with.
+    let uri = format!("/api/sessions/{}/cards/{}", s.id, ended.cards[0].id);
+    let (st, body) = send(&d, Method::PATCH, &uri, json!({"column": "HumanReview"})).await?;
+    assert!(st.is_success(), "{body}");
+    let (_, body) = send(
+        &d,
+        Method::GET,
+        &format!("/api/sessions/{}", s.id),
+        Value::Null,
+    )
+    .await?;
+    assert_eq!(body["status"], json!("StoppedAtLimit"));
+    d.shutdown().await;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_card_unblocked_after_an_approving_review_leaves_the_session_completed() -> TestResult {
+    let (data, ws, bin) = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let cards = r#"[{"code":"C-1","title":"One","brief":"First"},{"code":"C-2","title":"Two","brief":"Second","depends_on_codes":["C-1"]}]"#;
+    let cli = factory_cli(bin.path(), cards, "approved", "")?;
+    let flows = vec![flow(
+        "flw_factory",
+        &[
+            ("plan", "agt_cards", json!({"output_kind": "Cards"})),
+            ("build", "agt_ok", json!({"step_mode": "per_card_loop"})),
+            ("qa", "agt_qa", json!({"output_kind": "Verdict"})),
+            ("ship", "agt_ok", json!({})),
+        ],
+    )?];
+    let (d, project) = boot_with(data.path(), ws.path(), flows, Some(cli)).await?;
+    let s = launch_with(&d, &project, "flw_factory", json!({"max_rounds": 1})).await?;
+    let mut finished = false;
+    for _ in 0..300 {
+        let (events, _) = log_and_checkpoints(&d, ws.path(), &s).await?;
+        finished = events
+            .iter()
+            .any(|e| matches!(e, SessionEvent::SessionFinished { .. }));
+        if finished {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(finished, "the session never finished");
+    let (_, body) = send(
+        &d,
+        Method::GET,
+        &format!("/api/sessions/{}", s.id),
+        Value::Null,
+    )
+    .await?;
+    let read: Session = serde_json::from_value(body)?;
+    assert_eq!(read.status, SessionStatus::Completed);
+    assert!(
+        read.turns.iter().all(|t| t.status == TurnStatus::Done),
+        "{:?}",
+        read.turns
+    );
+    assert_eq!(read.cards.len(), 2);
+    assert!(read.cards.iter().all(|c| c.column == BoardColumn::Done));
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_session_whose_turns_name_no_step_pairs_them_by_position() -> TestResult {
+    let (data, ws) = (TempDir::new()?, TempDir::new()?);
+    let flows = vec![flow(
+        "flw_old",
+        &[
+            ("build", "agt_ok", json!({"step_mode": "per_card_loop"})),
+            ("last", "agt_ok", json!({})),
+        ],
+    )?];
+    let (d, project) = boot(data.path(), ws.path(), flows).await?;
+    let s = launch(&d, &project, "flw_old").await?;
+    wait_turns(&d, &s, &[TurnStatus::WaitingForYou, TurnStatus::Pending]).await?;
+    // Written as a session launched before turns named their step.
+    let store = d.state().workspaces.open(ws.path()).await?;
+    let mut old = store
+        .db()
+        .get_session(&s.id, None)
+        .await?
+        .ok_or("no session")?;
+    let read = old.updated_at_utc_ms;
+    old.turns.iter_mut().for_each(|t| t.step_id = None);
+    store.db().update_session(&old, read).await?;
+    let card = json!({"code": "C-1", "title": "C-1", "brief": "", "column": "Backlog", "group_name": null, "tags": [], "depends_on_codes": [], "assigned_agent_name": null});
+    let (st, body) = send(
+        &d,
+        Method::POST,
+        &format!("/api/sessions/{}/cards", s.id),
+        card,
+    )
+    .await?;
+    assert!(st.is_success(), "{body}");
+    wait_turns(&d, &s, &[TurnStatus::Done, TurnStatus::Done]).await?;
+    let (_, cps) = log_and_checkpoints(&d, ws.path(), &s).await?;
+    let ran = |i: usize| cps.iter().filter(|c| c.turn_id == s.turns[i].id).count();
+    assert_eq!([ran(0), ran(1)], [1, 1]);
     d.shutdown().await;
     Ok(())
 }

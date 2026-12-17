@@ -58,6 +58,24 @@ pub fn session_status_from_str(raw: &str) -> Result<SessionStatus, DaemonError> 
     }
 }
 
+/// Whether the status is one the session driver sets when it ends a session. A later write
+/// that recomputes the status keeps it unless the user explicitly reopens the session.
+#[must_use]
+pub const fn is_terminal_status(status: SessionStatus) -> bool {
+    match status {
+        SessionStatus::Completed
+        | SessionStatus::StoppedAtLimit
+        | SessionStatus::Stopped
+        | SessionStatus::Cancelled
+        | SessionStatus::BlockedNeedsYou
+        | SessionStatus::Failed => true,
+        SessionStatus::Running
+        | SessionStatus::NeedsYou
+        | SessionStatus::Paused
+        | SessionStatus::Pausing => false,
+    }
+}
+
 /// Deterministically derives [`SessionStatus`] from turn and board-card states:
 /// - Any turn in `WaitingForYou` or any card in `HumanReview` / `Blocked` -> `NeedsYou`
 /// - Else any turn in `Failed` -> `Failed`
@@ -736,7 +754,9 @@ impl WorkspaceDb {
                 let text = format!("Interrupted: {reason}");
                 turn.activity.push(make_turn_activity_item(text, now));
             }
-            session.status = compute_session_status(&session.turns, &session.cards);
+            if !is_terminal_status(session.status) {
+                session.status = compute_session_status(&session.turns, &session.cards);
+            }
             session.updated_at_utc_ms = now;
             self.update_session(&session, read).await?;
         }

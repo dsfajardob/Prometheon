@@ -164,8 +164,10 @@ impl Driver {
             };
             let (key, result) = joined.map_err(|err| DaemonError::Internal(err.to_string()))?;
             self.finishing = Some(key.clone());
+            let turn_id = key.turn_id.clone();
             self.finish_run(key, result).await?;
             self.finishing = None;
+            self.done_again(&turn_id).await?;
         }
     }
 
@@ -243,11 +245,20 @@ impl Driver {
                 *value = FlowValue::Text(text.clone());
             }
         }
-        // Each turn runs the step it was launched for, found by the step's id.
+        // Each turn runs the step it was launched for, found by the step's id. A session
+        // launched before turns named their step (no turn names one) pairs them by position.
         let steps = &snap.flow.turns;
+        let by_position = session.turns.iter().all(|t| t.step_id.is_none());
+        let mut ordered: Vec<&FlowTurnDef> = steps.iter().collect();
+        ordered.sort_by_key(|s| s.order_index);
+        let mut turns: Vec<&SessionTurn> = session.turns.iter().collect();
+        turns.sort_by_key(|t| t.order_index);
         let mut planned = Vec::new();
-        for turn in &session.turns {
-            let step = (turn.step_id.as_ref()).and_then(|id| steps.iter().find(|s| &s.id == id));
+        for (index, turn) in turns.into_iter().enumerate() {
+            let step = match &turn.step_id {
+                Some(id) => steps.iter().find(|s| &s.id == id),
+                None => ordered.get(index).copied().filter(|_| by_position),
+            };
             match step {
                 None => {
                     tracing::warn!(session = %sid, turn = %turn.id, "the turn runs no flow step; skipped")
@@ -471,6 +482,19 @@ impl Driver {
             EngineCommand::FinishSession => {
                 if !std::mem::replace(&mut self.finished, true) {
                     let status = SessionStatus::Completed;
+                    self.ended = Some(status);
+                    let done: Vec<TurnId> = self.state.completed.keys().cloned().collect();
+                    self.edit(|s| {
+                        let now = now_utc_ms();
+                        let running = s
+                            .turns
+                            .iter_mut()
+                            .filter(|t| t.status == TurnStatus::Running);
+                        for t in running.filter(|t| done.contains(&t.id)) {
+                            apply_turn_status_transition(t, TurnStatus::Done, now);
+                        }
+                    })
+                    .await?;
                     self.event(SessionEvent::SessionFinished { status }, None)
                         .await?;
                 }
@@ -836,6 +860,44 @@ impl Driver {
             }
         })
         .await
+    }
+
+    /// A turn already completed this round that a newly unblocked card re-entered goes Done
+    /// again once every unit of it this round has passed.
+    async fn done_again(&mut self, turn_id: &TurnId) -> Result<(), DaemonError> {
+        let completed = self
+            .state
+            .turn(turn_id)
+            .is_some_and(|t| self.state.is_completed(t));
+        let round = self.state.round;
+        let units = self
+            .state
+            .units
+            .iter()
+            .filter(|((t, _), u)| t == turn_id && u.round == round);
+        if !completed
+            || !units
+                .into_iter()
+                .all(|(_, u)| u.phase == UnitPhase::Succeeded)
+        {
+            return Ok(());
+        }
+        let session = self.store.db().get_session(&self.sid, None).await?;
+        let turns = session.map(|s| s.turns).unwrap_or_default();
+        if !turns
+            .iter()
+            .any(|t| &t.id == turn_id && t.status == TurnStatus::Running)
+        {
+            return Ok(());
+        }
+        let status = TurnStatus::Done;
+        self.edit_turn(turn_id, |t, now| {
+            apply_turn_status_transition(t, status, now)
+        })
+        .await?;
+        let turn_id = turn_id.clone();
+        self.event(SessionEvent::TurnFinished { turn_id, status }, None)
+            .await
     }
 
     /// Shows once why the turn cannot go on: a failed turn waits for a retry.
