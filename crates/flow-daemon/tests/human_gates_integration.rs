@@ -719,6 +719,35 @@ async fn a_cards_review_gate_stays_open_while_the_next_card_starts() -> TestResu
 }
 
 #[tokio::test]
+async fn a_wake_while_the_daemon_stops_starts_nothing() -> TestResult {
+    let dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let review = || json!({"node": {"gate_role": "HumanReview"}});
+    let steps = [
+        ("build", "agt_ok", json!({})),
+        ("review", "agt_ok", review()),
+    ];
+    let (d, s) = launch(&dirs, &steps, 1).await?;
+    let ws = dirs.1.path();
+    wait_gate(&d, &s.id, None).await?;
+    let before = turn_attempts(&d, ws, &s, 1).await?;
+    let calls = || std::fs::read_to_string(dirs.2.path().join("calls.log")).unwrap_or_default();
+    let called = calls();
+
+    // Shutdown has begun; a wake that comes now neither rebuilds the session nor starts a run.
+    let runs = Arc::clone(&d.state().run_manager);
+    runs.cancel_all_active().await;
+    let store = d.state().workspaces.open(ws).await?;
+    (d.state().session_drivers)
+        .ensure(Arc::clone(&store), Arc::clone(&runs), s.id.clone())
+        .await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(turn_attempts(&d, ws, &s, 1).await?, before);
+    assert_eq!(calls(), called);
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_review_gate_open_at_a_restart_carries_over_to_the_next_attempt() -> TestResult {
     let dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
     let review = || json!({"node": {"gate_role": "HumanReview"}});

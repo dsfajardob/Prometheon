@@ -1539,6 +1539,15 @@ impl RunManager {
 
         {
             let mut reg = self.registry.write().await;
+            // Checked under the lock that shutdown reads the runs with: a run is either
+            // registered before shutdown looks (and cancelled with the rest) or refused. Its
+            // Queued row is marked failed at the next boot like any run a stopped daemon left.
+            if self.stopping() {
+                return Err(StartRunError::Spec002(Spec002ApiError::conflict(
+                    "The daemon is stopping; nothing new starts",
+                    Vec::new(),
+                )));
+            }
             reg.handles.insert(
                 run_id.clone(),
                 ActiveRunHandle {
