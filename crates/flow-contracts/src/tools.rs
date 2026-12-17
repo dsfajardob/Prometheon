@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::{
-    AgentId, Blake3Hash, EnvChanges, FlowValue, McpServerSpec, NodeId, QuestionId, RunId,
-    SessionId, TurnId,
+    AgentId, ArtifactType, Blake3Hash, EnvChanges, FlowValue, McpServerSpec, NodeId, QuestionId,
+    RunId, SessionId, TurnId, projects_agents::SubmitOutputPayload,
 };
 
 /// The tools the app offers to agents. Which of them a step's agents get is declared in the
@@ -178,4 +178,108 @@ pub struct ToolWiring {
     pub mcp_servers: Vec<McpServerSpec>,
     /// Extra lines for the agent's prompt explaining how to call each tool.
     pub prompt_note: BTreeMap<AgentToolName, String>,
+}
+
+/// What one run may do through the tool service. The daemon builds it from the flow when it
+/// issues the run's ticket and checks every call against it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ToolGrantSet {
+    pub tools: Vec<AgentToolName>,
+    /// Agents of the flow this run may consult with `ask_agent`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ask_agents: Vec<AgentId>,
+    /// Folders, relative to the workspace, where `save_artifact` may write. A path that leaves
+    /// them (or the workspace) is refused.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub writable_paths: Vec<String>,
+}
+
+/// Arguments of the `submit_output` tool as they arrive on `/mcp`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct SubmitOutputToolArgs {
+    #[serde(flatten)]
+    pub payload: SubmitOutputPayload,
+}
+
+/// Arguments of the `ask_agent` tool.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct AskAgentToolArgs {
+    pub agent_id: AgentId,
+    pub question: String,
+}
+
+/// Arguments of the `save_artifact` tool: the agent names the file it writes and its text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SaveArtifactToolArgs {
+    /// Path relative to the workspace.
+    pub path: String,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "type")]
+    pub artifact_type: Option<ArtifactType>,
+}
+
+/// Arguments of the `get_artifact` tool.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct GetArtifactToolArgs {
+    /// Path relative to the workspace.
+    pub path: String,
+}
+
+/// One logged tool call of an invocation, kept in the workspace store (`tool_calls`). A result
+/// too long for the preview is kept whole in the CAS under `result_blob_hash`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ToolCallRecord {
+    pub id: String,
+    pub invocation_id: String,
+    /// Order of the call within its invocation, from 1.
+    pub seq: u32,
+    pub tool: AgentToolName,
+    pub args_json: String,
+    pub result_preview: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_blob_hash: Option<Blake3Hash>,
+    pub is_error: bool,
+    #[specta(type = specta_typescript::Number)]
+    pub started_at_utc_ms: i64,
+    #[specta(type = specta_typescript::Number)]
+    pub duration_ms: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tool_args_and_records_read_their_wire_shape() -> Result<(), serde_json::Error> {
+        let save: SaveArtifactToolArgs =
+            serde_json::from_str(r#"{"path":"docs/plan.md","text":"Plan","type":"plan"}"#)?;
+        assert_eq!(save.artifact_type, Some(ArtifactType::Plan));
+        let get: GetArtifactToolArgs = serde_json::from_str(r#"{"path":"docs/plan.md"}"#)?;
+        assert_eq!(get.path, "docs/plan.md");
+        let ask: AskAgentToolArgs =
+            serde_json::from_str(r#"{"agent_id":"agt_reviewer","question":"ok?"}"#)?;
+        assert_eq!(ask.question, "ok?");
+        let grants: ToolGrantSet = serde_json::from_str(r#"{"tools":["submit_output"]}"#)?;
+        assert_eq!(grants.tools, [AgentToolName::SubmitOutput]);
+        assert!(grants.writable_paths.is_empty());
+        let submit: SubmitOutputToolArgs =
+            serde_json::from_str(r#"{"output":{"kind":"text","text":"done"}}"#)?;
+        assert_eq!(submit.payload.decisions, None);
+
+        let record = ToolCallRecord {
+            id: "tc_1".into(),
+            invocation_id: "inv_1".into(),
+            seq: 1,
+            tool: AgentToolName::SaveArtifact,
+            args_json: serde_json::to_string(&save)?,
+            result_preview: "saved".into(),
+            result_blob_hash: None,
+            is_error: false,
+            started_at_utc_ms: 1_000,
+            duration_ms: 12,
+        };
+        let back: ToolCallRecord = serde_json::from_str(&serde_json::to_string(&record)?)?;
+        assert_eq!(back, record);
+        Ok(())
+    }
 }

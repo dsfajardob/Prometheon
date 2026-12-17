@@ -99,7 +99,9 @@ pub use sessions_turns::{
 };
 pub use settings::AppSettings;
 pub use tools::{
-    AgentToolCall, AgentToolName, AgentToolResult, RunTicket, ToolCaller, ToolEndpoint, ToolWiring,
+    AgentToolCall, AgentToolName, AgentToolResult, AskAgentToolArgs, GetArtifactToolArgs,
+    RunTicket, SaveArtifactToolArgs, SubmitOutputToolArgs, ToolCallRecord, ToolCaller,
+    ToolEndpoint, ToolGrantSet, ToolWiring,
 };
 pub use traits::{
     AgentToolService, AgentToolTransport, AssetStore, CliHarnessBackend, CliProviderDetector,
