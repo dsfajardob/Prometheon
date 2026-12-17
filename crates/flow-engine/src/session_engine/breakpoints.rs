@@ -57,42 +57,50 @@ pub enum BreakpointResolution {
 }
 
 impl BreakpointPlan {
-    /// The target `node` holds at, or `None` when it runs straight away.
-    #[must_use]
-    pub fn hold_target(&self, node: &FlowNode) -> Option<BreakpointTarget> {
+    /// The target `node` holds at, or `None` when it runs straight away. A hold uses up the
+    /// card target and a pending Step at once, so nodes that start together hold only once.
+    pub fn hold_target(&mut self, node: &FlowNode) -> Option<BreakpointTarget> {
         if !matches!(node.kind, NodeKind::Harness { .. } | NodeKind::Code { .. }) {
             return None;
         }
         let node_target = BreakpointTarget::Node {
             node_id: node.id.clone(),
         };
-        if self.targets.contains(&node_target) {
-            return Some(node_target);
-        }
         let card_target = self
             .card_id
             .clone()
-            .map(|card_id| BreakpointTarget::Card { card_id });
-        if let Some(card_target) = card_target.filter(|t| self.targets.contains(t)) {
-            return Some(card_target);
+            .map(|card_id| BreakpointTarget::Card { card_id })
+            .filter(|t| self.targets.contains(t));
+        let target = if self.targets.contains(&node_target) {
+            Some(node_target)
+        } else if let Some(card_target) = card_target {
+            self.targets.retain(|t| t != &card_target);
+            Some(card_target)
+        } else {
+            (self.step_mode || self.pause_next).then_some(node_target)
+        };
+        if target.is_some() {
+            self.pause_next = false;
         }
-        (self.step_mode || self.pause_next).then_some(node_target)
+        target
     }
 
     /// What the held node would run with: its brief, its text inputs by port (the prompt
-    /// port only when a static brief stands in for it) and the prompt the executor renders.
-    /// A node that merges several workspaces cannot be skipped by hand.
+    /// port only when a static brief stands in for it) and the prompt the executor renders
+    /// for round `iteration`. A node that merges several workspaces cannot be skipped by hand.
     #[must_use]
     pub fn held_state(
         &self,
         target: BreakpointTarget,
         node: &FlowNode,
         inputs: &BTreeMap<PortId, FlowValue>,
+        iteration: u32,
         merges_workspaces: bool,
         now_ms: i64,
     ) -> HeldBreakpointState {
         let statics = static_vars(node);
-        let vars = node_prompt_variables(statics, inputs);
+        let mut vars = node_prompt_variables(statics, inputs);
+        vars.insert("iteration", iteration.to_string());
         let static_brief = statics.is_some_and(|s| s.contains_key(BRIEF));
         let named_values = inputs
             .iter()
@@ -159,7 +167,7 @@ impl BreakpointPlan {
             } => (brief, named_values, true),
             BreakpointActionRequest::SkipWithManualOutput { output } => {
                 self.check_manual_output(held, &output)?;
-                self.release(held, false);
+                self.release(false);
                 let audit = RunOverrideAudit {
                     overrides: vec![RunOverrideKind::ManualOutput],
                     by,
@@ -173,7 +181,7 @@ impl BreakpointPlan {
                 (None, None, false)
             }
         };
-        self.release(held, step);
+        self.release(step);
         let brief = brief.filter(|b| b != &held.brief);
         let named_values: Option<BTreeMap<String, String>> = named_values
             .map(|values| {
@@ -202,12 +210,9 @@ impl BreakpointPlan {
         })
     }
 
-    /// A card target holds once per run; a Step decision arms the next hold.
-    fn release(&mut self, held: &HeldBreakpointState, step: bool) {
-        if let BreakpointTarget::Card { .. } = held.target {
-            self.targets.retain(|t| t != &held.target);
-        }
-        self.pause_next = step;
+    /// A Step decision arms the next hold; a decision on another held node never disarms it.
+    fn release(&mut self, step: bool) {
+        self.pause_next |= step;
     }
 
     fn check_manual_output(
@@ -401,10 +406,10 @@ mod tests {
         })
     }
 
-    fn hold(plan: &BreakpointPlan) -> Option<HeldBreakpointState> {
+    fn hold(plan: &mut BreakpointPlan) -> Option<HeldBreakpointState> {
         let node = harness("a", true);
         let target = plan.hold_target(&node)?;
-        Some(plan.held_state(target, &node, &handoff(), false, 7))
+        Some(plan.held_state(target, &node, &handoff(), 1, false, 7))
     }
 
     #[test]
@@ -443,7 +448,7 @@ mod tests {
             let Some(target) = plan.hold_target(&node) else {
                 panic!("node a holds at its breakpoint");
             };
-            let held = plan.held_state(target, &node, &inputs, false, 7);
+            let held = plan.held_state(target, &node, &inputs, 1, false, 7);
             let pairs = |v: &[(&str, &str)]| -> BTreeMap<String, String> {
                 v.iter()
                     .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
@@ -475,20 +480,33 @@ mod tests {
                 brief.as_ref(),
                 named_values.as_ref(),
             );
-            let edited = plan.held_state(held.target.clone(), &node, &inputs, false, 9);
+            let edited = plan.held_state(held.target.clone(), &node, &inputs, 1, false, 9);
             assert_eq!(edited.resolved_prompt, after);
             assert_eq!(edited.brief, "a new plan");
         }
         // Run without Step does not arm a pause; the breakpoint itself stays.
-        let plan = plan(text_contract());
+        let mut plan = plan(text_contract());
         assert!(!plan.pause_next && plan.hold_target(&harness("b", true)).is_none());
         assert!(plan.hold_target(&harness("a", true)).is_some());
+        // The preview renders the round as the executor does.
+        let mut node = harness("a", true);
+        if let NodeKind::Harness {
+            prompt_template, ..
+        } = &mut node.kind
+        {
+            *prompt_template = "Round {{iteration}}: {{requirement}}".to_owned();
+        }
+        let target = BreakpointTarget::Node {
+            node_id: node.id.clone(),
+        };
+        let held = plan.held_state(target, &node, &handoff(), 3, false, 7);
+        assert_eq!(held.resolved_prompt, "Round 3: the plan");
     }
 
     #[test]
     fn step_pauses_the_next_node_and_continue_removes_the_breakpoint() {
         let mut plan = plan(text_contract());
-        let Some(held) = hold(&plan) else {
+        let Some(held) = hold(&mut plan) else {
             panic!("node a holds");
         };
         let step = BreakpointActionRequest::Step {
@@ -504,6 +522,32 @@ mod tests {
         assert!(plan.resolve(&held, go_on, Actor::User, 2).is_ok());
         assert!(plan.hold_target(&harness("a", true)).is_none());
         assert!(plan.hold_target(&harness("b", true)).is_none());
+
+        // A and B held together: a Run on B after a Step on A still holds A's successor.
+        let mut both = self::tests::plan(text_contract());
+        both.targets.push(BreakpointTarget::Node {
+            node_id: NodeId::from("b"),
+        });
+        let (Some(held_a), Some(_)) = (hold(&mut both), both.hold_target(&harness("b", true)))
+        else {
+            panic!("a and b hold");
+        };
+        let held_b = HeldBreakpointState {
+            node_id: NodeId::from("b"),
+            ..held_a.clone()
+        };
+        let step = BreakpointActionRequest::Step {
+            brief: None,
+            named_values: None,
+        };
+        let run = BreakpointActionRequest::Run {
+            brief: None,
+            named_values: None,
+        };
+        assert!(both.resolve(&held_a, step, Actor::User, 3).is_ok());
+        assert!(both.resolve(&held_b, run, Actor::User, 4).is_ok());
+        assert!(both.hold_target(&harness("c", true)).is_some());
+        assert!(both.hold_target(&harness("d", true)).is_none());
     }
 
     #[test]
@@ -552,7 +596,7 @@ mod tests {
             if !required {
                 plan.unrequired_outputs.insert(NodeId::from("a"));
             }
-            let Some(held) = hold(&plan) else {
+            let Some(held) = hold(&mut plan) else {
                 panic!("node a holds");
             };
             let replaceable = contract

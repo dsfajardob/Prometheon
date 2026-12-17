@@ -134,8 +134,8 @@ pub struct RunBreakpoints {
 struct BreakpointRun {
     plan: BreakpointPlan,
     audits: BTreeMap<NodeId, RunOverrideAudit>,
-    /// How long each node in flight was held, for pausing its loop's clock.
-    held: BTreeMap<NodeId, Duration>,
+    /// When each node in flight was held (start, end), for pausing its loop's clock.
+    held: BTreeMap<NodeId, (Instant, Instant)>,
 }
 
 /// The breakpoints of a running flow, shared by the tasks of its nodes.
@@ -945,12 +945,12 @@ async fn run_held_executor_task(
 async fn hold_at_breakpoint(hold: &RunHold, req: &mut NodeExecutionRequest) -> Option<FlowValue> {
     let now = || i64::try_from(now_unix_ms()).unwrap_or(i64::MAX);
     let held = {
-        let state = hold.state.lock().await;
+        let mut state = hold.state.lock().await;
         let target = state.plan.hold_target(&req.node)?;
         let merges = req.workspace_inputs.len() > 1;
         state
             .plan
-            .held_state(target, &req.node, &req.inputs, merges, now())
+            .held_state(target, &req.node, &req.inputs, req.iteration, merges, now())
     };
     let started = Instant::now();
     let mut refusal: Option<String> = None;
@@ -992,7 +992,7 @@ async fn hold_at_breakpoint(hold: &RunHold, req: &mut NodeExecutionRequest) -> O
         .lock()
         .await
         .held
-        .insert(req.node.id.clone(), started.elapsed());
+        .insert(req.node.id.clone(), (started, Instant::now()));
     output
 }
 
@@ -1319,6 +1319,8 @@ struct LoopRuntimeState {
     phase: LoopPhase,
     current_iteration: u32,
     started_at: Option<Instant>,
+    /// Times body nodes were held this loop run; the clock moves by their union.
+    held_intervals: Vec<(Instant, Instant)>,
     loop_tokens: TokenUsage,
     entry_value: FlowValue,
     iteration_worst_quota: QuotaStatus,
@@ -1332,6 +1334,7 @@ impl Default for LoopRuntimeState {
             phase: LoopPhase::WaitingForEntry,
             current_iteration: 0,
             started_at: None,
+            held_intervals: Vec::new(),
             loop_tokens: TokenUsage::default(),
             entry_value: FlowValue::Json(serde_json::Value::Null),
             iteration_worst_quota: QuotaStatus::Healthy,
@@ -1701,15 +1704,24 @@ impl SchedulerState {
         self.publish_node_outputs(topology, node_id, &result.outputs);
     }
 
-    /// Moves the clock of every loop holding `node_id` forward by the time it was held, so a
-    /// person's time at a breakpoint does not count toward the loop's timeout.
-    fn pause_loop_clocks(&mut self, topology: &GraphTopology, node_id: &NodeId, held: Duration) {
+    /// Moves the clock of every loop holding `node_id` forward by the part of `held` no other
+    /// hold in that loop covered, so a person's time at a breakpoint does not count toward the
+    /// loop's timeout, and overlapping holds count once.
+    fn pause_loop_clocks(
+        &mut self,
+        topology: &GraphTopology,
+        node_id: &NodeId,
+        held: (Instant, Instant),
+    ) {
         for (loop_id, body_nodes) in &topology.loop_body_nodes {
             if body_nodes.contains(node_id)
                 && let Some(loop_state) = self.loop_states.get_mut(loop_id)
                 && let Some(started) = loop_state.started_at
             {
-                loop_state.started_at = Some(started.checked_add(held).unwrap_or(started));
+                let before = union_length(&loop_state.held_intervals);
+                loop_state.held_intervals.push(held);
+                let added = union_length(&loop_state.held_intervals).saturating_sub(before);
+                loop_state.started_at = Some(started.checked_add(added).unwrap_or(started));
             }
         }
     }
@@ -1736,6 +1748,7 @@ impl SchedulerState {
             loop_state.phase = LoopPhase::RunningBody;
             loop_state.current_iteration = 1;
             loop_state.started_at = Some(now);
+            loop_state.held_intervals.clear();
             loop_state.loop_tokens = TokenUsage::default();
             loop_state.entry_value = entry_value.clone();
             loop_state.iteration_worst_quota = QuotaStatus::Healthy;
@@ -2390,6 +2403,28 @@ fn select_loop_feedback_value(
         }
     }
     fallback.clone()
+}
+
+/// The time covered by at least one of `intervals`.
+fn union_length(intervals: &[(Instant, Instant)]) -> Duration {
+    let mut sorted = intervals.to_vec();
+    sorted.sort_unstable();
+    let mut total = Duration::ZERO;
+    let mut covered: Option<(Instant, Instant)> = None;
+    for (start, end) in sorted {
+        covered = match covered {
+            Some((from, to)) if start <= to => Some((from, to.max(end))),
+            Some((from, to)) => {
+                total += to.saturating_duration_since(from);
+                Some((start, end))
+            }
+            None => Some((start, end)),
+        };
+    }
+    total
+        + covered.map_or(Duration::ZERO, |(from, to)| {
+            to.saturating_duration_since(from)
+        })
 }
 
 const fn break_reason_requires_rollback(reason: &BreakReason) -> bool {
@@ -5321,6 +5356,9 @@ mod tests {
             async move {
                 let prompt = req.command_line.args.join(" ");
                 ran.lock().await.push(prompt.clone());
+                if prompt == "slow" {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
                 Ok(HarnessOutcome {
                     exit_code: 0,
                     token_usage: TokenUsage::default(),
@@ -5596,11 +5634,42 @@ mod tests {
                 assert_eq!(ran.lock().await.len(), 2);
             }
         }
+        // A card target holds only one of the nodes that start together.
+        use flow_contracts::{CardId, session_runtime::BreakpointTarget};
+        let tmp = TempDir::new()?;
+        let ran = Arc::new(Mutex::new(Vec::<String>::new()));
+        let coordinator = bp_coordinator(&tmp, &ran, &Arc::new(RecordingEventSink::new()));
+        let handler = Arc::new(GatedBreakpoints {
+            gate: tokio::sync::Notify::new(),
+            delay: Some(Duration::from_millis(50)),
+            hits: Mutex::new(Vec::new()),
+        });
+        let mut plan = bp_plan("a");
+        plan.card_id = Some(CardId::from("c1"));
+        plan.targets = vec![BreakpointTarget::Card {
+            card_id: CardId::from("c1"),
+        }];
+        let report = coordinator
+            .execute_flow_with_breakpoints(
+                RunId::from("run-card"),
+                WorkspacePaths::of(tmp.path()),
+                bp_graph("a", "b", false),
+                CancellationToken::new(),
+                Some(RunBreakpoints {
+                    plan,
+                    handler: Arc::clone(&handler) as Arc<dyn BreakpointHandler>,
+                }),
+            )
+            .await?;
+        assert_eq!(report.status, RunStatus::Succeeded);
+        assert_eq!(handler.hits.lock().await.len(), 1);
+        assert_eq!(ran.lock().await.len(), 2);
         Ok(())
     }
 
     #[tokio::test]
     async fn time_held_does_not_count_toward_the_loop_timeout() -> TestResult {
+        use flow_contracts::session_runtime::BreakpointTarget;
         let tmp = TempDir::new()?;
         let ran = Arc::new(Mutex::new(Vec::<String>::new()));
         let coordinator = bp_coordinator(&tmp, &ran, &Arc::new(RecordingEventSink::new()));
@@ -5613,6 +5682,7 @@ mod tests {
             until_data: Vec::new(),
             exit_when: None,
         };
+        let policy_rounds = policy.clone();
         let graph = FlowGraph {
             id: FlowId::from("held-loop"),
             name: "Held loop".to_owned(),
@@ -5681,6 +5751,113 @@ mod tests {
         assert_eq!(
             loop_snap.and_then(|s| s.break_reason.clone()),
             Some(BreakReason::MaxIterationsReached)
+        );
+
+        // Parallel members a and b are held together for 400 ms each round; j works 200 ms
+        // unheld. The overlap counts once, so the 300 ms timeout ends the loop after round 2.
+        let tmp = TempDir::new()?;
+        let ran = Arc::new(Mutex::new(Vec::<String>::new()));
+        let coordinator = bp_coordinator(&tmp, &ran, &Arc::new(RecordingEventSink::new()));
+        let mut slow = make_harness("j");
+        if let NodeKind::Harness { args_template, .. } = &mut slow.kind {
+            *args_template = vec!["slow".to_owned()];
+        }
+        let edge = |id: &str, from: (&str, &str), to: (&str, &str), kind: EdgeKind| {
+            make_edge(id, from.0, from.1, to.0, to.1, kind)
+        };
+        let graph = FlowGraph {
+            id: FlowId::from("held-par-loop"),
+            name: "Held parallel loop".to_owned(),
+            description: String::new(),
+            nodes: vec![
+                make_node(
+                    "input_ws",
+                    NodeKind::Input {
+                        value: FlowValue::Workspace(base_workspace_snapshot(tmp.path())),
+                    },
+                ),
+                make_node(
+                    "loop_ctrl",
+                    NodeKind::LoopController {
+                        policy: LoopPolicy {
+                            max_iterations: nz(3),
+                            max_duration_ms: Some(300),
+                            ..policy_rounds
+                        },
+                    },
+                ),
+                make_harness("a"),
+                make_harness("b"),
+                slow,
+            ],
+            edges: vec![
+                edge(
+                    "e_entry",
+                    ("input_ws", ports::INPUT_OUT),
+                    ("loop_ctrl", ports::LOOP_IN),
+                    EdgeKind::Forward,
+                ),
+                edge(
+                    "e_a",
+                    ("loop_ctrl", ports::LOOP_CONTINUE),
+                    ("a", ports::HARNESS_IN_FEEDBACK),
+                    EdgeKind::Forward,
+                ),
+                edge(
+                    "e_b",
+                    ("loop_ctrl", ports::LOOP_CONTINUE),
+                    ("b", ports::HARNESS_IN_FEEDBACK),
+                    EdgeKind::Forward,
+                ),
+                edge(
+                    "e_aj",
+                    ("a", ports::HARNESS_OUT_WORKSPACE),
+                    ("j", ports::HARNESS_IN_WORKSPACE),
+                    EdgeKind::Forward,
+                ),
+                edge(
+                    "e_bj",
+                    ("b", ports::HARNESS_OUT_TEXT),
+                    ("j", ports::HARNESS_IN_PROMPT),
+                    EdgeKind::Forward,
+                ),
+                edge(
+                    "e_back",
+                    ("j", ports::HARNESS_OUT_WORKSPACE),
+                    ("loop_ctrl", ports::LOOP_FEEDBACK),
+                    EdgeKind::LoopBack,
+                ),
+            ],
+            ui_meta: None,
+        };
+        let mut plan = bp_plan("a");
+        plan.output_contracts.clear();
+        plan.targets.push(BreakpointTarget::Node {
+            node_id: NodeId::from("b"),
+        });
+        let handler = Arc::new(GatedBreakpoints {
+            gate: tokio::sync::Notify::new(),
+            delay: Some(Duration::from_millis(400)),
+            hits: Mutex::new(Vec::new()),
+        });
+        let report = coordinator
+            .execute_flow_with_breakpoints(
+                RunId::from("run-held-par-loop"),
+                WorkspacePaths::of(tmp.path()),
+                graph,
+                CancellationToken::new(),
+                Some(RunBreakpoints {
+                    plan,
+                    handler: Arc::clone(&handler) as Arc<dyn BreakpointHandler>,
+                }),
+            )
+            .await?;
+        assert_eq!(handler.hits.lock().await.len(), 4);
+        assert_eq!(ran.lock().await.len(), 6);
+        let loop_snap = report.nodes.get(&NodeId::from("loop_ctrl"));
+        assert_eq!(
+            loop_snap.and_then(|s| s.break_reason.clone()),
+            Some(BreakReason::TimeoutReached)
         );
         Ok(())
     }
