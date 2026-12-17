@@ -1715,6 +1715,7 @@ async fn retry_session_turn(
             run_id: None,
             output_validation: Vec::new(),
             error: None,
+            verdict_approved: None,
             updated_at_utc_ms: now,
             ..cp
         })

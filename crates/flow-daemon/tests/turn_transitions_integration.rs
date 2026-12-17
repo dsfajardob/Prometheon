@@ -739,3 +739,90 @@ async fn a_cards_step_fills_the_board_and_the_per_card_step_runs_per_card() -> T
     d.shutdown().await;
     Ok(())
 }
+
+/// A build step and a per-card QA step that answers `verdict`, over C-1 and C-2 (which needs
+/// C-1). Waits for the held build turn, adds the cards and returns once both turns are done.
+#[cfg(unix)]
+async fn review_cards(
+    verdict: &str,
+) -> TestResult<(Session, Vec<SessionEvent>, Vec<SessionCheckpoint>)> {
+    use std::os::unix::fs::PermissionsExt;
+    let (data, ws, bin) = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let cli = bin.path().join("hermes-qa");
+    std::fs::write(
+        &cli,
+        format!("#!/bin/sh\ncase \"$*\" in *MAKE_CARDS*) echo {verdict} ;; *) echo done ;; esac\n"),
+    )?;
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
+    let qa = json!({"step_mode": "per_card_loop", "output_kind": "Verdict"});
+    let flows = vec![flow(
+        "flw_qa",
+        &[
+            ("build", "agt_ok", json!({"step_mode": "per_card_loop"})),
+            ("qa", "agt_cards", qa),
+        ],
+    )?];
+    let (d, project) = boot_with(data.path(), ws.path(), flows, Some(cli)).await?;
+    let s = launch_with(&d, &project, "flw_qa", json!({"max_rounds": 1})).await?;
+    // With no cards the build turn waits: a hold, not a finished turn.
+    let mut held = false;
+    for _ in 0..100 {
+        let (events, _) = log_and_checkpoints(&d, ws.path(), &s).await?;
+        held = events.iter().any(|e| {
+            matches!(e, SessionEvent::TurnHeld { turn_id, .. } if turn_id.as_ref() == Some(&s.turns[0].id))
+        });
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, SessionEvent::TurnFinished { .. })),
+            "{events:?}"
+        );
+        if held {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(held, "the build turn never held");
+    for (code, deps) in [("C-1", json!([])), ("C-2", json!(["C-1"]))] {
+        let card = json!({"code": code, "title": code, "brief": "", "column": "Backlog", "group_name": null, "tags": [], "depends_on_codes": deps, "assigned_agent_name": null});
+        let uri = format!("/api/sessions/{}/cards", s.id);
+        let (st, body) = send(&d, Method::POST, &uri, card).await?;
+        assert!(st.is_success(), "{body}");
+    }
+    let done = wait_turns(&d, &s, &[TurnStatus::Done, TurnStatus::Done]).await?;
+    let (events, cps) = log_and_checkpoints(&d, ws.path(), &s).await?;
+    assert!(!events.iter().any(|e| matches!(
+        e,
+        SessionEvent::TurnFinished {
+            status: TurnStatus::WaitingForYou,
+            ..
+        }
+    )));
+    d.shutdown().await;
+    Ok((done, events, cps))
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_approving_verdict_moves_the_card_to_done_and_a_rejection_sends_it_back() -> TestResult {
+    let card = |s: &Session, code: &str| s.cards.iter().find(|c| c.code == code).cloned();
+    let (s, _, cps) = review_cards("approved").await?;
+    assert!(s.cards.iter().all(|c| c.column == BoardColumn::Done));
+    let c2 = card(&s, "C-2").ok_or("no C-2")?.id;
+    assert!(cps.iter().any(|c| c.card_id.as_ref() == Some(&c2)));
+    let qa: Vec<_> = cps.iter().filter(|c| c.turn_id == s.turns[1].id).collect();
+    assert_eq!(qa.len(), 2);
+    assert!(qa.iter().all(|c| c.verdict_approved == Some(true)));
+
+    let (s, _, cps) = review_cards("rejected").await?;
+    assert!(s.cards.iter().all(|c| c.column != BoardColumn::Done));
+    let (c1, c2) = (
+        card(&s, "C-1").ok_or("no C-1")?,
+        card(&s, "C-2").ok_or("no C-2")?,
+    );
+    assert_eq!(c1.sent_back_count, 1);
+    assert!(!cps.iter().any(|c| c.card_id.as_ref() == Some(&c2.id)));
+    let qa = cps.iter().find(|c| c.turn_id == s.turns[1].id);
+    assert_eq!(qa.and_then(|c| c.verdict_approved), Some(false));
+    Ok(())
+}
