@@ -327,6 +327,8 @@ pub fn collect_types() -> Types {
         .register::<crate::session_runtime::StoppedSessionNotice>()
         .register::<crate::session_runtime::RecoveryBannerSummary>()
         .register::<crate::session_runtime::NodeContinuationMode>()
+        .register::<crate::session_runtime::EmergencyStopCounts>()
+        .register::<crate::session_runtime::EmergencyStopReport>()
         .register::<PauseReason>()
         .register::<CutRunReason>()
         .register::<LimitKind>()
