@@ -20,7 +20,9 @@ use flow_contracts::{
     session_runtime::{GateDecision, GateId, OpenGate},
 };
 use flow_engine::{
-    TurnRoundFlowEngine, bypass_disabled_nodes, output_check_for, review_feeders,
+    TurnRoundFlowEngine, bypass_disabled_nodes,
+    coordinator::continuations_restarting_with_loop,
+    output_check_for, review_feeders,
     session_engine::{
         decide::{EngineCommand, HoldReason, decide},
         lifecycle::{Lifecycle, LifecycleRequest, transition},
@@ -176,6 +178,8 @@ enum Halt {
 type UnitSlot = (TurnId, Option<CardId>);
 
 /// Why a stopped daemon's run failed its attempt (at startup, or when the driver rebuilds).
+/// How much of a failed step's reason the turn keeps; the run details keep all of it.
+const MAX_REASON_CHARS: usize = 600;
 const RUN_GONE: &str = "Interrupted: its run is no longer running";
 /// Why a paused session's unit runs again: stop now cut its run, or a pause drained it.
 const CUT_AGAIN: &str = "Cut by stop now; it runs again when the session resumes";
@@ -1069,18 +1073,32 @@ impl Driver {
                     meta.turns.retain(|t| t.id == step.id);
                     meta.turns.iter_mut().for_each(|t| t.requires = None);
                 }
-                let root = Some(self.store.paths().workspace_root.clone());
-                let launch = RunLaunch::Graph {
-                    flow: slice.graph,
-                    workspace_root: root,
-                    session: Some(context),
-                };
                 let checkpoint = match self.picks_up.remove(&slot) {
                     Some(from) => {
                         let (db, harnesses) = (self.store.db(), self.runs.harnesses());
                         Some(recovery::run_checkpoint(db, harnesses, &self.sid, &from).await?)
                     }
                     None => None,
+                };
+                if let Some(checkpoint) = &checkpoint {
+                    // A step cut inside a loop the earlier run had not finished starts that
+                    // loop again from round 1: say so, since it spends the rounds again.
+                    for node in continuations_restarting_with_loop(&slice.graph, checkpoint) {
+                        let text = format!(
+                            "Step {node} was stopped inside a loop, so the loop starts again \
+                             from round 1 and its stopped work is not carried over"
+                        );
+                        self.edit_turn(&key.turn_id, |t, now| {
+                            t.activity.push(make_turn_activity_item(text.clone(), now))
+                        })
+                        .await?;
+                    }
+                }
+                let root = Some(self.store.paths().workspace_root.clone());
+                let launch = RunLaunch::Graph {
+                    flow: slice.graph,
+                    workspace_root: root,
+                    session: Some(context),
                 };
                 self.runs
                     .start_run_from(launch, checkpoint)
@@ -1209,6 +1227,11 @@ impl Driver {
             let reason = result
                 .as_ref()
                 .map_or_else(|e| Some(e.clone()), failed_node);
+            // Git's own words can run long: the turn keeps the start, the run keeps it all.
+            let reason = reason.map(|text| match text.char_indices().nth(MAX_REASON_CHARS) {
+                Some((end, _)) => format!("{}…", &text[..end]),
+                None => text,
+            });
             if let Some(text) = &reason {
                 self.edit_turn(&key.turn_id, |t, now| {
                     t.activity.push(make_turn_activity_item(text.clone(), now))

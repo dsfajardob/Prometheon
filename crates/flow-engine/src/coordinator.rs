@@ -191,6 +191,19 @@ fn finished_snapshot(snap: &NodeExecutionSnapshot) -> bool {
     }
 }
 
+/// The cut nodes of `checkpoint` that start fresh because they rerun with an unfinished loop
+/// from round 1, so the caller can say so where the person reads it.
+pub fn continuations_restarting_with_loop(
+    graph: &FlowGraph,
+    checkpoint: &RunCheckpoint,
+) -> Vec<NodeId> {
+    let carried = carried_continuations(&GraphTopology::from_graph(graph), checkpoint);
+    (checkpoint.continuations.keys())
+        .filter(|id| !carried.contains_key(*id))
+        .cloned()
+        .collect()
+}
+
 /// The continuations a resumed run hands on. A node inside a loop the earlier run had not
 /// finished reruns with that loop from round 1, so it starts fresh: work cut in a later round
 /// was made against that round's base and never carries over to round 1.

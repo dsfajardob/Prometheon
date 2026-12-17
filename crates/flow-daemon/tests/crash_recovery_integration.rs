@@ -419,6 +419,12 @@ async fn work_cut_in_a_later_round_reruns_the_loop_fresh() -> TestResult {
     wait_status(&d, &s, SessionStatus::Completed).await?;
     // The loop reruns both rounds from round 1, and round 2's cut work is never replayed there.
     assert_eq!((count(&dirs, "calls"), count(&dirs, "replayed")), (4, 0));
+    let uri = format!("/api/sessions/{}", s.id);
+    let turns = call(&d, Method::GET, &uri, Value::Null).await?["turns"].to_string();
+    assert!(
+        turns.contains("so the loop starts again from round 1"),
+        "the turn says the loop started over: {turns}"
+    );
     d.shutdown().await;
     Ok(())
 }
