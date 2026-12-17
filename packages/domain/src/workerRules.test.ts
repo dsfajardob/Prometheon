@@ -8,7 +8,7 @@ describe('workerApiClient settings & avatar routes', () => {
     vi.restoreAllMocks();
   });
 
-  it('builds avatar URL, gets/puts settings, and maps 422 field errors', async () => {
+  it('builds avatar URL, gets/patches settings, and maps 422 field errors', async () => {
     const fetchMock = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(
@@ -52,7 +52,7 @@ describe('workerApiClient settings & avatar routes', () => {
     expect(loaded.default_max_parallel_cards).toBe(3);
 
     await expect(
-      client.putSettings({ default_max_parallel_cards: 0 }),
+      client.patchSettings({ default_max_parallel_cards: 0 }),
     ).rejects.toMatchObject({
       status: 422,
       fields: [

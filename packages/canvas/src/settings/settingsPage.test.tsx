@@ -123,7 +123,6 @@ describe('SettingsPage & RuntimeSection (1440x900)', () => {
 
     const workerClient: WorkerApiClient = {
       getSettings: vi.fn<() => Promise<AppSettings>>().mockResolvedValue(initialSettings),
-      putSettings: vi.fn(),
       patchSettings,
       checkLocalModels: vi.fn(),
       uploadAgentAvatar: vi.fn(),
@@ -256,7 +255,6 @@ describe('SettingsPage & RuntimeSection (1440x900)', () => {
     const patchSettings = vi.fn<(settings: AppSettings) => Promise<AppSettings>>();
     const workerClient: WorkerApiClient = {
       getSettings,
-      putSettings: vi.fn(),
       patchSettings,
       checkLocalModels: vi.fn(),
       uploadAgentAvatar: vi.fn(),
@@ -344,7 +342,6 @@ describe('SettingsPage & RuntimeSection (1440x900)', () => {
     const uploadAgentAvatar = vi.fn<WorkerApiClient['uploadAgentAvatar']>().mockResolvedValue(updatedAgent);
     const workerClient: WorkerApiClient = {
       getSettings: vi.fn<() => Promise<AppSettings>>().mockResolvedValue({}),
-      putSettings: vi.fn(),
       patchSettings: vi.fn(),
       checkLocalModels: vi.fn(),
       uploadAgentAvatar,
