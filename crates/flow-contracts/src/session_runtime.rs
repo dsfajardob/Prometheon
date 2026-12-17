@@ -123,16 +123,20 @@ pub enum StepMode {
 pub enum GateKind {
     /// Approve the output of a step or send it back.
     ApproveOutput,
-    /// Choose which items of a step's output go on (the cards of a plan).
+    /// Choose which items of a step's output go on (the cards of a plan): the SelectCards gate.
     SelectItems,
-    /// Approve one card's work or send it back.
+    /// Approve one card's work or send it back: the CardReview gate.
     ApproveCard,
-    /// Approve a fix proposed after a failed check.
+    /// Approve a fix proposed after a failed check: the ApproveFixes gate.
     ApproveFix,
     /// Confirm putting delivered work into the user's branch.
     ConfirmDelivery,
     /// Decide whether to go on after a limit stopped work.
     LimitDecision,
+    /// Wait for the user before a turn starts (a step marked "wait for me").
+    PreTurnWaitForMe,
+    /// A human review node of the flow graph asks the user.
+    NodeHumanReview,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -147,6 +151,42 @@ pub enum GateDecision {
         item_ids: Vec<String>,
     },
     Stop,
+}
+
+/// The authoritative state of one open gate, kept in the workspace store's `session_gates`
+/// table. `version` starts at 1 and grows by one on every change, so a decision sent against an
+/// older version is refused.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct OpenGate {
+    pub gate_id: GateId,
+    pub session_id: SessionId,
+    pub kind: GateKind,
+    pub version: NonZeroU32,
+    /// What the user is asked to decide, in one sentence.
+    pub prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<TurnId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_id: Option<CardId>,
+    /// The human review node that opened the gate, for `GateKind::NodeHumanReview`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<NodeId>,
+    #[specta(type = specta_typescript::Number)]
+    pub opened_at_utc_ms: i64,
+}
+
+/// One decision on a gate, kept for good in the workspace store's `session_gate_decisions`
+/// table: rows are never changed or deleted.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct GateDecisionRecord {
+    pub gate_id: GateId,
+    pub session_id: SessionId,
+    /// The gate version the decision was made against.
+    pub version: NonZeroU32,
+    pub decision: GateDecision,
+    pub by: Actor,
+    #[specta(type = specta_typescript::Number)]
+    pub decided_at_utc_ms: i64,
 }
 
 /// Why a session is not advancing.
@@ -930,6 +970,36 @@ pub struct AgentMessageRecord {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_gate_and_decision_record_round_trip() -> Result<(), serde_json::Error> {
+        let gate: OpenGate = serde_json::from_str(
+            r#"{"gate_id":"gat_1","session_id":"ses_1","kind":"node_human_review","version":3,
+                "prompt":"Ship it?","node_id":"review","opened_at_utc_ms":9}"#,
+        )?;
+        assert_eq!(
+            (gate.kind, gate.version.get()),
+            (GateKind::NodeHumanReview, 3)
+        );
+        assert_eq!(gate.node_id, Some(NodeId::new("review")));
+        assert_eq!(
+            serde_json::from_str::<OpenGate>(&serde_json::to_string(&gate)?)?,
+            gate
+        );
+        let zero = r#"{"gate_id":"g","session_id":"s","kind":"pre_turn_wait_for_me",
+            "version":0,"prompt":"p","opened_at_utc_ms":1}"#;
+        assert!(serde_json::from_str::<OpenGate>(zero).is_err());
+        let record: GateDecisionRecord = serde_json::from_str(
+            r#"{"gate_id":"gat_1","session_id":"ses_1","version":3,"decision":{"decision":"stop"},
+                "by":{"kind":"user"},"decided_at_utc_ms":10}"#,
+        )?;
+        assert_eq!(record.decision, GateDecision::Stop);
+        assert_eq!(
+            serde_json::from_str::<GateDecisionRecord>(&serde_json::to_string(&record)?)?,
+            record
+        );
+        Ok(())
+    }
 
     #[test]
     fn stuck_details_and_guard_warning_round_trip() -> Result<(), serde_json::Error> {
