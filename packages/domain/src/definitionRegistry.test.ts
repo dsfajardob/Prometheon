@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   findSecretPatternMatches,
+  loadBuiltInFlowConfigDefinitions,
   parseAndValidateAgentConfigJson,
   parseAndValidateFlowConfigJson,
+  validateStepTransitionFields,
 } from './definitionRegistry';
 
 describe('definitionRegistry secret scanning', () => {
@@ -64,5 +66,40 @@ describe('definitionRegistry secret scanning', () => {
     if (!skLiveAgent.ok) {
       expect(skLiveAgent.errors[0]).toContain('sk-*');
     }
+  });
+});
+
+describe('definitionRegistry step transition fields', () => {
+  const step = (id: string, order: number, output: string, extra: object = {}): object => ({
+    id, order_index: order, title: id, description: '', output_name: output, ...extra,
+  });
+  const flow = (turns: readonly object[], when?: unknown): object => ({
+    turns,
+    connections: [{ id: 'c1', ...(when === undefined ? {} : { when }) }],
+  });
+
+  it('accepts valid fields and names each invalid one', () => {
+    const cases: readonly (readonly [string, object, string | null])[] = [
+      ['valid', flow([
+        step('a', 1, 'spec', { skippable_when: 'input_is_spec' }),
+        step('b', 2, 'code', { step_mode: 'per_card_loop', max_parallel_cards: 2, prerequisite_outputs: ['spec'] }),
+      ], 'verdict == "pass" && iteration < 3'), null],
+      ['skip', flow([step('a', 1, 'x', { skippable_when: 'always' })]), 'skippable_when'],
+      ['mode', flow([step('a', 1, 'x', { step_mode: 'parallel' })]), 'step_mode'],
+      ['cards', flow([step('a', 1, 'x', { max_parallel_cards: 0 })]), 'max_parallel_cards'],
+      ['later', flow([step('a', 1, 'x', { prerequisite_outputs: ['y'] }), step('b', 2, 'y')]), '"y"'],
+      ['name', flow([], 'process.exit == 1'), "unknown name 'process'"],
+      ['operator', flow([], 'output.ok === true'), "unknown operator '==='"],
+      ['long', flow([], `output == "${'a'.repeat(520)}"`), 'at most 512'],
+    ];
+    for (const [label, raw, expected] of cases) {
+      const errors = validateStepTransitionFields(raw);
+      if (expected === null) expect(errors, label).toEqual([]);
+      else expect(errors.join(' '), label).toContain(expected);
+    }
+  });
+
+  it('keeps the bundled flows valid with the new fields', () => {
+    expect(loadBuiltInFlowConfigDefinitions().length).toBeGreaterThan(0);
   });
 });

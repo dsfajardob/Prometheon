@@ -32,6 +32,13 @@ export type AdapterErrorClass =
 /**  Anything else: a bug or an unexpected failure of Prometheon itself. */
 "internal_error";
 
+/**  What the app does with sessions a restart interrupted (`AppSettings::after_restart`). */
+export type AfterRestartPolicy = 
+/**  They wait, paused, until the user continues them. */
+"wait_paused" | 
+/**  They continue on their own once the app is back. */
+"auto_resume";
+
 export type AgentBackingKind = 
 /**  Direct raw CLI harness class instance (`agy`, `claude`, `codex`, `pi`, `opencode`). */
 "CliHarnessClass" | 
@@ -393,6 +400,11 @@ export type AppSettings = {
 	 *  [`DEFAULT_STALL_STOP_MINUTES`] when missing.
 	 */
 	stall_stop_minutes?: number | null,
+	/**
+	 *  What happens to sessions a restart interrupted. [`AfterRestartPolicy::WaitPaused`] when
+	 *  missing.
+	 */
+	after_restart?: AfterRestartPolicy | null,
 };
 
 /**  Query for listing artifacts; at least one field must be set. */
@@ -1083,6 +1095,36 @@ export type EdgeKind = "Forward" | "LoopBack";
  *  definition file, and the harness class passes the id to its CLI.
  */
 export type EffortId = string;
+
+/**
+ *  What one part of the app ended when the emergency stop reached it
+ *  (`EmergencyStopHook::stop_within`).
+ */
+export type EmergencyStopCounts = {
+	/**  Sessions it paused. */
+	stopped_session_ids: SessionId[],
+	/**  CLI runs it cut; each is kept as a [`CutRunRecord`] so the work can resume. */
+	cut_run_count: number,
+	/**  Triggers it held back. */
+	triggers_suspended: number,
+};
+
+/**
+ *  The answer to an emergency stop: everything halted, paused and held back. The app-wide
+ *  answer spans workspaces; the copy kept in one workspace's store names that workspace and
+ *  lists only its sessions.
+ */
+export type EmergencyStopReport = {
+	stopped_session_ids: SessionId[],
+	cut_run_count: number,
+	/**  Triggers stay held back until the user turns them on again. */
+	triggers_suspended: boolean,
+	/**  How long the stop took, from the request to the last part answering. */
+	elapsed_ms: number,
+	stopped_at_utc_ms: number,
+	/**  The workspace this copy of the report belongs to; absent on the app-wide answer. */
+	workspace_root?: string | null,
+};
 
 export type EnableCustomAgentRequest = {
 	approved_hash: string,
@@ -2365,6 +2407,13 @@ export type ModelPrice = {
 	cached_input?: number | null,
 };
 
+/**  How a cut run's node continues its work ([`CutRunRecord`]). */
+export type NodeContinuationMode = 
+/**  Continue the CLI's own conversation, told what happened meanwhile. */
+{ mode: "resume_cli_session"; cli_session_id: string; recovery_brief: string } | 
+/**  Start fresh from the checkpoint and apply the patch of the cut run's changes. */
+{ mode: "replay_from_patch"; patch_asset_hash: Blake3Hash; base_checkpoint_ref: string };
+
 export type NodeExecutionSnapshot = {
 	node_id: NodeId,
 	status: NodeRunStatus,
@@ -2761,6 +2810,13 @@ export type RecentlyDeletedItem = {
 export type RecordedDecision = {
 	summary: string,
 	rationale?: string | null,
+};
+
+/**  What the global recovery banner shows after a restart. */
+export type RecoveryBannerSummary = {
+	sessions: StoppedSessionNotice[],
+	/**  Triggers stay held back until the user continues or dismisses the stopped sessions. */
+	triggers_suspended: boolean,
 };
 
 /**  Advisory warning emitted when an agent references a model missing from its harness catalog. */
@@ -3260,6 +3316,16 @@ export type SessionPreflightReport = {
 	checks: SessionPreflightCheck[],
 };
 
+/**
+ *  The answer to `POST /api/sessions/preflight`: the checks, the choices of the latest prior
+ *  session of this project and flow, and the flow's entry inputs to fill in.
+ */
+export type SessionPreflightResponse = {
+	report: SessionPreflightReport,
+	defaults: CreateSessionRequest,
+	inputs: FlowInputBindingDef[],
+};
+
 export type SessionStatus = "Running" | "NeedsYou" | 
 /**  Pause was asked for; CLI runs already started finish before the session is `Paused`. */
 "Pausing" | "Paused" | "Completed" | "Failed" | 
@@ -3472,6 +3538,14 @@ export type StepSkipCondition =
 "input_is_spec" | 
 /**  The user writes the cards (`CreateSessionRequest::cards_by` is `CardsBy::User`). */
 "user_authored_cards";
+
+/**  A session the app found stopped after a restart, as the recovery banner lists it. */
+export type StoppedSessionNotice = {
+	session_id: SessionId,
+	title: string,
+	pause_reason: PauseReason,
+	stopped_at_utc_ms: number,
+};
 
 /**
  *  An event as stored and as sent to clients. `seq` grows by one per workspace store, so a

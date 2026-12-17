@@ -21,7 +21,7 @@ use crate::{
     routes::AppState,
 };
 
-const KNOWN_KEYS: [&str; 8] = [
+const KNOWN_KEYS: [&str; 9] = [
     "default_orchestrator_harness",
     "workspace_root",
     "default_max_parallel_cards",
@@ -30,6 +30,7 @@ const KNOWN_KEYS: [&str; 8] = [
     "local_model_server_url",
     "stall_warn_minutes",
     "stall_stop_minutes",
+    "after_restart",
 ];
 
 /// Returns `{data_dir}/settings.json`.
@@ -119,6 +120,7 @@ fn parse_settings_object(raw: &Value) -> Result<AppSettings, Spec002ApiError> {
         local_model_server_url: parse_opt::<String>(obj, "local_model_server_url", &mut errors),
         stall_warn_minutes: parse_opt::<NonZeroU32>(obj, "stall_warn_minutes", &mut errors),
         stall_stop_minutes: parse_opt::<NonZeroU32>(obj, "stall_stop_minutes", &mut errors),
+        after_restart: parse_opt(obj, "after_restart", &mut errors),
     };
     if let Some(raw_url) = settings.local_model_server_url.take() {
         match validate_local_server_url(&raw_url) {
@@ -267,6 +269,7 @@ mod tests {
             local_model_server_url: Some("http://127.0.0.1:1234/v1".to_owned()),
             stall_warn_minutes: Some(NonZeroU32::MIN),
             stall_stop_minutes: Some(NonZeroU32::MIN),
+            after_restart: Some(flow_contracts::session_runtime::AfterRestartPolicy::AutoResume),
         };
         let value = serde_json::to_value(&full)?;
         let obj = value
