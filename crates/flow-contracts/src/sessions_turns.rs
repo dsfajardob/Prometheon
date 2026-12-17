@@ -134,6 +134,9 @@ pub enum SessionStatus {
     StoppedAtLimit,
     /// The user cancelled the session; it does not go on.
     Cancelled,
+    /// YOLO could not go on by itself (for example cards held after failing QA); the user
+    /// must decide. `Session::blocked_by` names the cards.
+    BlockedNeedsYou,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -299,6 +302,15 @@ pub struct SessionCard {
     pub commits_count: u32,
     pub passed_qa_first_try: bool,
     pub sent_back_count: u32,
+    /// The card's gate was approved by YOLO, not by the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_approved: Option<bool>,
+    /// The latest QA verdict on the card passed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qa_passed: Option<bool>,
+    /// The card failed QA and is held for the user instead of being approved by YOLO.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qa_not_passed_flag: Option<bool>,
     #[specta(type = specta_typescript::Number)]
     pub total_tokens: u64,
     #[specta(type = specta_typescript::Number)]
@@ -541,6 +553,9 @@ pub struct Session {
     /// Limits that pause the session; missing means the defaults of the flow and the app.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guard_limits: Option<SessionGuardLimits>,
+    /// The cards that keep the session `BlockedNeedsYou`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_by: Option<Vec<CardId>>,
     pub turns: Vec<SessionTurn>,
     pub cards: Vec<SessionCard>,
     pub timeline: Vec<SessionTimelineSpan>,
@@ -651,6 +666,12 @@ pub struct UpdateSessionRequest {
     pub delivery_policy: Option<DeliveryPolicy>,
     pub commit_author_mode: Option<CommitAuthorMode>,
     pub active_turn_id: Option<TurnId>,
+}
+
+/// Changes what YOLO does for a running session; `yolo` replaces the earlier switches in full.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct UpdateSessionYoloRequest {
+    pub yolo: YoloConfig,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -845,6 +866,56 @@ mod tests {
         session.guard_limits = Some(serde_json::from_str(r#"{"max_tokens":9000}"#)?);
         let back: Session = serde_json::from_str(&serde_json::to_string(&session)?)?;
         assert_eq!(back, session);
+        Ok(())
+    }
+
+    #[test]
+    fn yolo_blocking_fields_are_optional_and_round_trip() -> Result<(), serde_json::Error> {
+        let session: Session = serde_json::from_str(
+            r#"{"id":"ses_1","project_id":null,"project_name":"A","title":"T","brief":"",
+            "status":"BlockedNeedsYou","yolo_enabled":true,"delivered_round":0,
+            "current_round":1,"delivery_policy":"Manual","commit_author_mode":"KeepAgentName",
+            "active_turn_id":null,"linked_run_id":null,"blocked_by":["crd_1"],"turns":[],
+            "cards":[],"timeline":[],"assets":[],"created_at_utc_ms":1,"updated_at_utc_ms":2}"#,
+        )?;
+        assert_eq!(session.status, SessionStatus::BlockedNeedsYou);
+        assert_eq!(session.blocked_by, Some(vec![CardId::new("crd_1")]));
+        let card: SessionCard = serde_json::from_str(
+            r#"{"id":"crd_1","session_id":"ses_1","code":"C-1","title":"T","brief":"",
+            "column":"Blocked","group_name":null,"tags":[],"depends_on_codes":[],
+            "assigned_agent_name":null,"author_name":"QA","round":1,"iteration":1,
+            "max_iterations":3,"size":"M","branch_name":null,"commits_count":0,
+            "passed_qa_first_try":false,"sent_back_count":1,"total_tokens":0,
+            "updated_at_utc_ms":1}"#,
+        )?;
+        // (card, what its JSON must contain): legacy cards stay unchanged on the wire.
+        for (card, wire) in [
+            (card.clone(), None),
+            (
+                SessionCard {
+                    auto_approved: Some(false),
+                    qa_passed: Some(false),
+                    qa_not_passed_flag: Some(true),
+                    ..card
+                },
+                Some("\"qa_not_passed_flag\":true"),
+            ),
+        ] {
+            let json = serde_json::to_string(&card)?;
+            assert_eq!(wire.is_some(), json.contains("auto_approved"));
+            assert!(wire.is_none_or(|w| json.contains(w)));
+            assert_eq!(serde_json::from_str::<SessionCard>(&json)?, card);
+        }
+        let meta: crate::FlowGraphUiMeta =
+            serde_json::from_str(r#"{"turns":[],"is_template":false}"#)?;
+        assert_eq!(meta.default_yolo, None);
+        let req: UpdateSessionYoloRequest =
+            serde_json::from_str(r#"{"yolo":{"auto_answer_questions":true}}"#)?;
+        assert_eq!(req.yolo.auto_answer_questions, Some(true));
+        assert_eq!(
+            serde_json::to_string(&req)?,
+            r#"{"yolo":{"auto_answer_questions":true}}"#
+        );
         Ok(())
     }
 
