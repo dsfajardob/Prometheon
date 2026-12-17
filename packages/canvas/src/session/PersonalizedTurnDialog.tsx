@@ -14,6 +14,7 @@ import type {
 } from '@prometheon/contracts';
 import { X } from 'lucide-react';
 import { Button, FIELD_CLASS } from '@prometheon/ui';
+import { useSessionStore } from '@prometheon/domain';
 
 const LABEL_CLASS = 'text-xs font-medium text-muted-foreground';
 
@@ -87,6 +88,10 @@ function PersonalizedTurnDialogBody(
   );
   const [humanGate, setHumanGate] = useState<boolean>(
     isEditing ? initialTurn.human_gate : false,
+  );
+  const editedTurnId = isEditing ? initialTurn.id : null;
+  const waitIsOpen = useSessionStore((state) =>
+    editedTurnId !== null && (state.gates ?? []).some((g) => g.turn_id === editedTurnId && g.kind === 'pre_turn_wait_for_me'),
   );
   const [loopLabel, setLoopLabel] = useState<string>(
     isEditing ? (initialTurn.loop_label ?? '') : '',
@@ -379,7 +384,7 @@ function PersonalizedTurnDialogBody(
           <label className="flex items-center gap-2 text-xs text-secondary-foreground">
             <input
               type="checkbox"
-              data-testid="turn-dialog-human-gate"
+              data-testid="turn-dialog-wait-for-me"
               checked={humanGate}
               onChange={(e) => {
                 setHumanGate(e.target.checked);
@@ -387,9 +392,15 @@ function PersonalizedTurnDialogBody(
               className="size-3.5 accent-primary"
             />
             <span>
-              Human in the loop gate (pauses for user decision in Home &rarr; Needs you)
+              Wait for me (optional): hold before this turn starts until you
+              continue, from the turn or Home &rarr; Needs you
             </span>
           </label>
+          {waitIsOpen && !humanGate ? (
+            <p role="status" data-testid="turn-dialog-open-wait" className="text-xs text-muted-foreground">
+              The wait already open stays in Needs you until you decide it.
+            </p>
+          ) : null}
 
           {!isEditing ? (
             <div className="space-y-2">

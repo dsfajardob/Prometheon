@@ -18,6 +18,9 @@ import type {
   DeliveryPolicy,
   FsDirectoryEntry,
   FsShortcut,
+  GateConflict,
+  GateDecisionRequest,
+  OpenGate,
   ProjectId,
   ReviseSessionSpecRequest,
   ReviseSessionSpecResponse,
@@ -34,6 +37,7 @@ import type {
   SessionTemplateDocument,
   SessionTimelineSpan,
   SessionTurn,
+  SelectCardsRequest,
   SyncTurnCardsRequest,
   TimelineSpanKind,
   TokenUsage,
@@ -71,6 +75,7 @@ import {
   normalizeBaseUrl,
   parseNullableOutputKind,
   parseOutputKind,
+  Spec002ApiError,
 } from './wireHelpers';
 
 /** One stored event of a session's log: its place in the workspace log and what kind it is. */
@@ -142,6 +147,10 @@ export interface Spec003ApiClient {
   reviseSessionSpec?: (sessionId: SessionId, req: ReviseSessionSpecRequest) => Promise<ReviseSessionSpecResponse>;
   /** Starts a new attempt of every failed part of the turn (`POST …/turns/{turn_id}/retry`). */
   retrySessionTurn?: (sessionId: SessionId, turnId: TurnId) => Promise<void>;
+  /** Decides an open gate against the version the user saw; a 409 throws `GateConflictError`. */
+  decideGate?: (sessionId: SessionId, gateId: string, req: GateDecisionRequest) => Promise<void>;
+  /** Chooses the cards that go on at a select-cards gate; a 409 throws `GateConflictError`. */
+  selectGateCards?: (sessionId: SessionId, gateId: string, req: SelectCardsRequest) => Promise<void>;
   /** Streams the session's events; after a dropped connection it asks only for what it missed. */
   connectSessionEvents?: (sessionId: SessionId, handlers: SessionEventHandlers) => () => void;
 }
@@ -914,6 +923,57 @@ export function parseSession(
   };
 }
 
+/** A gate decision the daemon refused with 409: stale, closed or of the wrong kind. */
+export class GateConflictError extends Error {
+  readonly conflict: GateConflict;
+  constructor(conflict: GateConflict) {
+    super(conflict.error);
+    this.name = 'GateConflictError';
+    this.conflict = conflict;
+  }
+}
+
+function parseGateConflict(value: unknown): GateConflict | null {
+  if (!isRecord(value)) return null;
+  const reason = value['reason'];
+  const version = value['current_version'];
+  const error = value['error'];
+  if ((reason !== 'stale' && reason !== 'closed' && reason !== 'wrong_kind') || typeof version !== 'number' || typeof error !== 'string') {
+    return null;
+  }
+  return { error, reason, current_version: version };
+}
+
+async function postGate(url: string, body: GateDecisionRequest | SelectCardsRequest): Promise<void> {
+  try {
+    await fetchVoid(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  } catch (err: unknown) {
+    if (err instanceof Spec002ApiError && err.status === 409) {
+      let raw: unknown = null;
+      try { raw = JSON.parse(err.detail); } catch { /* not a gate conflict body */ }
+      const conflict = parseGateConflict(raw);
+      if (conflict !== null) throw new GateConflictError(conflict);
+    }
+    throw err;
+  }
+}
+
+export function parseOpenGate(value: unknown, field: string): OpenGate {
+  const rec = expectRecord(value, field);
+  return {
+    gate_id: expectString(rec['gate_id'], `${field}.gate_id`),
+    session_id: expectString(rec['session_id'], `${field}.session_id`),
+    kind: parseGateKind(rec['kind'], `${field}.kind`),
+    version: expectNumber(rec['version'], `${field}.version`),
+    prompt: expectString(rec['prompt'], `${field}.prompt`),
+    turn_id: expectNullableString(rec['turn_id'], `${field}.turn_id`),
+    card_id: expectNullableString(rec['card_id'], `${field}.card_id`),
+    node_id: expectNullableString(rec['node_id'], `${field}.node_id`),
+    opened_at_utc_ms: expectNumber(rec['opened_at_utc_ms'], `${field}.opened_at_utc_ms`),
+    closed_note: expectNullableString(rec['closed_note'], `${field}.closed_note`),
+  };
+}
+
 export function parseAttentionItem(
   value: unknown,
   field: string = 'AttentionItem',
@@ -937,6 +997,9 @@ export function parseAttentionItem(
       rec['waiting_since_utc_ms'],
       `${field}.waiting_since_utc_ms`,
     ),
+    ...(rec['gate'] !== undefined && rec['gate'] !== null
+      ? { gate: parseOpenGate(rec['gate'], `${field}.gate`) }
+      : {}),
   };
 }
 
@@ -1216,6 +1279,14 @@ export function createSpec003ApiClient(
         `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}/retry`,
         { method: 'POST' },
       );
+    },
+
+    decideGate(sessionId: SessionId, gateId: string, req: GateDecisionRequest): Promise<void> {
+      return postGate(`${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/gates/${encodeURIComponent(gateId)}/decide`, req);
+    },
+
+    selectGateCards(sessionId: SessionId, gateId: string, req: SelectCardsRequest): Promise<void> {
+      return postGate(`${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/gates/${encodeURIComponent(gateId)}/select-cards`, req);
     },
 
     connectSessionEvents(sessionId: SessionId, handlers: SessionEventHandlers): () => void {

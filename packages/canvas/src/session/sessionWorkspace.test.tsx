@@ -1014,7 +1014,7 @@ describe('SessionWorkspace & 9 Views', () => {
     });
 
     const revisedSession: Session = { ...linkedSession, spec_version: 2 };
-    const fetchSpy = vi.fn<typeof fetch>().mockResolvedValue(
+    const fetchSpy = vi.fn<typeof fetch>().mockImplementation(async () =>
       new Response(
         JSON.stringify({
           session: revisedSession,
@@ -1085,8 +1085,10 @@ describe('SessionWorkspace & 9 Views', () => {
       fireEvent.click(screen.getByTestId('revise-spec-reset-cards'));
       fireEvent.click(screen.getByTestId('revise-spec-submit'));
 
-      await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
-      const [url, init] = fetchSpy.mock.calls[0] ?? [];
+      // The view also reads open gates from /api/attention; only the revise call matters here.
+      const reviseCalls = (): typeof fetchSpy.mock.calls => fetchSpy.mock.calls.filter(([u]) => typeof u === 'string' && u.includes('/spec/revise'));
+      await waitFor(() => expect(reviseCalls()).toHaveLength(1));
+      const [url, init] = reviseCalls()[0] ?? [];
       const urlStr = url === undefined ? '' : typeof url === 'string' ? url : url instanceof URL ? url.toString() : url.url;
       expect(urlStr).toContain('/api/sessions/ses_revise/spec/revise');
       const sentRaw: unknown = JSON.parse(typeof init?.body === 'string' ? init.body : '{}');

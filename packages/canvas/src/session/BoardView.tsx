@@ -1,13 +1,15 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { FormEvent, ReactElement } from 'react';
-import { ALL_BOARD_COLUMNS } from '@prometheon/contracts';
+import { ALL_BOARD_COLUMNS, gateCanSendBack } from '@prometheon/contracts';
 import type {
   AgentProfile,
   BoardColumn,
   CardId,
   CardSize,
   CreateSessionCardRequest,
+  GateDecision,
   LinkedFolder,
+  OpenGate,
   Session,
   SessionCard,
   SessionTurn,
@@ -113,6 +115,27 @@ export function BoardView(props: SessionViewProps): ReactElement {
   const [newColumn, setNewColumn] = useState<BoardColumn>('Backlog');
   const [newSize, setNewSize] = useState<CardSize>('M');
   const [renderClockMs] = useState<number>(() => Date.now());
+  const gates = useSessionStore((state) => state.gates);
+  const gateNotice = useSessionStore((state) => state.gateNotice);
+  // The ticks belong to one select gate: a new one starts with no card chosen.
+  const [chosen, setChosen] = useState<{ readonly gateId: string | null; readonly ids: readonly CardId[] }>({ gateId: null, ids: [] });
+  const [busyGateId, setBusyGateId] = useState<string | null>(null);
+  const [sendBack, setSendBack] = useState<{ readonly cardId: CardId; readonly note: string } | null>(null);
+  const sessionGates = (gates ?? []).filter((g) => g.session_id === session.id);
+  const selectGate = sessionGates.find((g) => g.kind === 'select_items') ?? null;
+  const selectGateId = selectGate?.gate_id ?? null;
+  const chosenCardIds = chosen.gateId === selectGateId ? chosen.ids : [];
+  useEffect(() => {
+    void useSessionStore.getState().loadGates();
+    return (): void => { useSessionStore.getState().clearGateNotice(); };
+  }, []);
+  /** Sends one decision at a time per gate; its buttons stay disabled until the daemon answers. */
+  const decideOnBoard = (gate: OpenGate, decision: GateDecision): Promise<boolean> => {
+    setBusyGateId(gate.gate_id);
+    return useSessionStore.getState().decideGate(gate, decision).finally(() => {
+      setBusyGateId(null);
+    });
+  };
 
   const waveByCardId = useMemo<ReadonlyMap<CardId, number>>(
     () => computeCardWaves(session.cards),
@@ -368,6 +391,32 @@ export function BoardView(props: SessionViewProps): ReactElement {
         </div>
       ) : null}
 
+      {gateNotice !== null && sessionGates.some((g) => g.gate_id === gateNotice.gateId) ? (
+        <p role="status" data-testid="gate-notice" className="text-xs text-muted-foreground">{gateNotice.text}</p>
+      ) : null}
+
+      {selectGate !== null ? (
+        <div data-testid="board-select-gate" className="flex items-center gap-3 rounded-lg border border-status-warning/30 bg-status-warning/10 px-3.5 py-2 text-xs">
+          <p className="min-w-0 flex-1 text-foreground">
+            {selectGate.prompt}{' '}
+            <span className="tabular-nums text-muted-foreground">{String(chosenCardIds.length)} chosen</span>
+          </p>
+          <Button
+            variant="primary"
+            size="sm"
+            testId="board-select-gate-submit"
+            disabled={chosenCardIds.length === 0 || busyGateId === selectGate.gate_id}
+            onClick={() => {
+              void decideOnBoard(selectGate, { decision: 'select', item_ids: [...chosenCardIds] }).then((ok) => {
+                if (ok) setChosen({ gateId: null, ids: [] });
+              });
+            }}
+          >
+            Go on with these cards
+          </Button>
+        </div>
+      ) : null}
+
       {showAddForm ? (
         <form
           onSubmit={handleCreateCard}
@@ -530,6 +579,9 @@ export function BoardView(props: SessionViewProps): ReactElement {
                     card,
                     session.cards,
                   );
+                  const reviewGate = sessionGates.find((g) => g.card_id === card.id) ?? null;
+                  const reviewBusy = reviewGate !== null && busyGateId === reviewGate.gate_id;
+                  const isChosen = chosenCardIds.includes(card.id);
                   return (
                     <div
                       key={card.id}
@@ -537,7 +589,19 @@ export function BoardView(props: SessionViewProps): ReactElement {
                       className="rounded-lg bg-card p-3 text-xs shadow-card"
                     >
                       <div className="flex items-center justify-between">
-                        <span className="font-mono text-[11px] text-muted-foreground">
+                        <span className="flex items-center gap-1.5 font-mono text-[11px] text-muted-foreground">
+                          {selectGate !== null ? (
+                            <input
+                              type="checkbox"
+                              aria-label={`Choose ${card.code}`}
+                              data-testid={`board-choose-${card.code}`}
+                              checked={isChosen}
+                              onChange={() => {
+                                setChosen({ gateId: selectGateId, ids: isChosen ? chosenCardIds.filter((id) => id !== card.id) : [...chosenCardIds, card.id] });
+                              }}
+                              className="size-3.5 accent-primary"
+                            />
+                          ) : null}
                           {card.code}
                         </span>
                         {renderCardStatusIcon(card.column)}
@@ -629,38 +693,59 @@ export function BoardView(props: SessionViewProps): ReactElement {
                         </span>
                       </div>
 
+                      {reviewGate !== null && sendBack?.cardId === card.id ? (
+                        <form
+                          className="mt-2 flex gap-1.5"
+                          onSubmit={(event) => {
+                            event.preventDefault();
+                            void decideOnBoard(reviewGate, { decision: 'send_back', note: sendBack.note.trim() }).then((ok) => {
+                              if (ok) setSendBack(null);
+                            });
+                          }}
+                        >
+                          <input
+                            aria-label={`What should change in ${card.code}`}
+                            data-testid={`board-send-back-note-${card.code}`}
+                            value={sendBack.note}
+                            autoFocus
+                            onChange={(e) => { setSendBack({ cardId: card.id, note: e.target.value }); }}
+                            placeholder="What should change?"
+                            className={`${FIELD_CLASS} h-7 min-w-0 flex-1 text-xs`}
+                          />
+                          <Button type="submit" variant="secondary" size="xs" testId={`board-send-back-submit-${card.code}`} disabled={reviewBusy}>Send</Button>
+                        </form>
+                      ) : null}
                       <div className="mt-2 flex flex-wrap items-center justify-between gap-1.5">
-                        {card.column === 'HumanReview' ? (
+                        {card.column === 'HumanReview' || reviewGate !== null ? (
                           <div className="flex items-center gap-1">
                             <Button
                               variant="secondary"
                               size="xs"
                               testId={`board-approve-${card.code}`}
+                              disabled={reviewBusy}
                               onClick={() => {
-                                void useSessionStore
-                                  .getState()
-                                  .updateCard(session.id, card.id, {
-                                    column: 'Done',
-                                  });
+                                void (reviewGate !== null
+                                  ? decideOnBoard(reviewGate, { decision: 'approve' })
+                                  : useSessionStore.getState().updateCard(session.id, card.id, { column: 'Done' }));
                               }}
                               className="bg-status-success/14 text-status-success hover:bg-status-success/22 hover:text-status-success"
                             >
                               Approve
                             </Button>
-                            <Button
-                              variant="ghost"
-                              size="xs"
-                              testId={`board-send-back-${card.code}`}
-                              onClick={() => {
-                                void useSessionStore
-                                  .getState()
-                                  .updateCard(session.id, card.id, {
-                                    column: 'InProgress',
-                                  });
-                              }}
-                            >
-                              Send back
-                            </Button>
+                            {reviewGate === null || gateCanSendBack(reviewGate.kind) ? (
+                              <Button
+                                variant="ghost"
+                                size="xs"
+                                testId={`board-send-back-${card.code}`}
+                                disabled={reviewBusy}
+                                onClick={() => {
+                                  if (reviewGate !== null) setSendBack({ cardId: card.id, note: '' });
+                                  else void useSessionStore.getState().updateCard(session.id, card.id, { column: 'InProgress' });
+                                }}
+                              >
+                                Send back
+                              </Button>
+                            ) : null}
                           </div>
                         ) : card.column === 'Blocked' ? (
                           <Button
