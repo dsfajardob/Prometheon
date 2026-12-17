@@ -214,6 +214,8 @@ mod tests {
                 node_id: None,
                 opened_at_utc_ms: 1,
                 closed_note: None,
+                run_id: None,
+                sends_back: None,
             },
             round: 1,
             decision,
