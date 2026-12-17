@@ -41,6 +41,7 @@ pub mod session_engine;
 pub mod spec_rules;
 pub mod template_instantiate;
 pub mod trial_flow;
+pub mod triggers;
 pub mod validator;
 pub mod version_diff;
 
@@ -151,4 +152,10 @@ pub use template_instantiate::{
     TemplateInstantiationInput, plan_template_instantiation,
 };
 pub use trial_flow::{TRIAL_AGENT_NODE_ID, trial_flow};
+pub use triggers::{
+    TriggerFireDecision, TriggerFireFacts, TriggerRenderContext, TriggerRuleError,
+    call_idempotency_key, compute_next_fire_times, detect_missed_runs, evaluate_trigger_fire,
+    file_idempotency_key, render_trigger_input, render_trigger_launch, schedule_idempotency_key,
+    validate_trigger_config,
+};
 pub use validator::{validate_authored_flow, validate_flow};
