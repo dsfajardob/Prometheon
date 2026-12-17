@@ -291,14 +291,19 @@ export function computeAttentionItems(
 function sessionPriorityRank(status: SessionStatus): number {
   switch (status) {
     case 'NeedsYou':
+    case 'BlockedNeedsYou':
       return 0;
     case 'Running':
       return 1;
     case 'Failed':
       return 2;
     case 'Paused':
+    case 'Pausing':
       return 3;
     case 'Completed':
+    case 'Stopped':
+    case 'Cancelled':
+    case 'StoppedAtLimit':
       return 4;
     default: {
       const unreachable: never = status;
@@ -458,11 +463,12 @@ export function computeLast30DaysOverview(
     } else if (
       session.status === 'Running' ||
       session.status === 'NeedsYou' ||
+      session.status === 'BlockedNeedsYou' ||
       session.status === 'Paused'
     ) {
       activeSessions += 1;
     }
-    if (session.status === 'NeedsYou') {
+    if (session.status === 'NeedsYou' || session.status === 'BlockedNeedsYou') {
       needsYouCount += 1;
     }
 
@@ -860,6 +866,7 @@ export function computeSessionUsage(session: Session): SessionUsageSummary {
         break;
       case 'GateWait':
       case 'InstructionUpdated':
+      case 'QueueWait':
         break;
       default: {
         const unreachable: never = span.kind;

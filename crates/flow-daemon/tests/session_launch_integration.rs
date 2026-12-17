@@ -15,7 +15,7 @@ use axum::{
 use flow_contracts::{
     AgentProfile, CliProviderDetector, EventFilter, EventPayload, EventStore, FlowConfigFile,
     FlowEngineBackend, FlowGraph, FolderPreflightStatus, HarnessDetection, HarnessId, LoginState,
-    Project, Session, SessionEvent, SessionPreflightResponse, StepId, TurnStatus,
+    NodeId, Project, Session, SessionEvent, SessionPreflightResponse, StepId, TurnStatus,
 };
 use flow_daemon::{
     DaemonConfig, RunningDaemon, WorkspaceLookup,
@@ -189,28 +189,54 @@ async fn launch_stores_snapshot_blobs_and_events_and_invalid_launches_write_noth
     let (d, project) = boot(data.path(), ws.path()).await?;
     let base = json!({"project_id": project.id, "flow_id": "flw_launch", "title": "T", "brief": "# Spec\nDo it", "yolo_enabled": false, "turns": []});
 
-    for (field, value) in [
+    let over_cap = format!(
+        "data:image/png;base64,{}",
+        "A".repeat((10 << 20) / 3 * 4 + 8)
+    );
+    let turn = json!({"title": "x", "round": 1, "requires": "", "output_spec": {"requirement": "Optional", "expected_kind": null, "description": ""},
+        "human_gate": false, "loop_label": null, "agent_names": []});
+    let change =
+        |changes: Value| json!({"node_overrides": [{"node_id": "a2", "changes": changes}]});
+    for (patch, field) in [
         (
+            json!({"attachments": [{"name": "../x.png", "path": "aGVsbG8=", "kind": "Image"}]}),
+            "attachments.0.name",
+        ),
+        (
+            json!({"attachments": [{"name": "x.png", "path": "not base64!", "kind": "Image"}]}),
+            "attachments.0.path",
+        ),
+        (
+            json!({"attachments": [{"name": "x.png", "path": over_cap, "kind": "Image"}]}),
+            "attachments.0.path",
+        ),
+        (
+            json!({"node_overrides": [{"node_id": "ghost", "changes": {}}]}),
+            "node_overrides.0.node_id",
+        ),
+        (change(json!({"provider": "Codex"})), "nodes.a2"),
+        (
+            change(json!({"model": "--dangerously-skip-permissions"})),
+            "node_overrides.0.changes",
+        ),
+        (
+            change(json!({"system_prompt": "use sk-ant-api03-abcdef0123456789xyz"})),
+            "node_overrides.0.changes.system_prompt",
+        ),
+        (json!({"flow_id": "flw_ghost"}), "flow_id"),
+        (
+            json!({"turns": [turn], "attachments": [{"name": "x.png", "path": "aGVsbG8=", "kind": "Image"}]}),
             "attachments",
-            json!([{"name": "../x.png", "path": "aGVsbG8=", "kind": "Image"}]),
-        ),
-        (
-            "attachments",
-            json!([{"name": "x.png", "path": "not base64!", "kind": "Image"}]),
-        ),
-        (
-            "node_overrides",
-            json!([{"node_id": "ghost", "changes": {}}]),
-        ),
-        (
-            "node_overrides",
-            json!([{"node_id": "a2", "changes": {"provider": "Codex"}}]),
         ),
     ] {
         let mut req = base.clone();
-        req[field] = value;
+        for (key, value) in patch.as_object().ok_or("patch")? {
+            req[key] = value.clone();
+        }
         let (st, body) = send(&d, Method::POST, "/api/sessions", req).await?;
         assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        let named = body["fields"][0]["field"].as_str().unwrap_or_default();
+        assert!(named.starts_with(field), "{field}: {body}");
     }
     let (_, sessions) = send(&d, Method::GET, "/api/sessions", Value::Null).await?;
     assert_eq!(sessions.as_array().map(Vec::len), Some(0));
@@ -274,6 +300,116 @@ async fn launch_stores_snapshot_blobs_and_events_and_invalid_launches_write_noth
     .await?;
     let reread: Session = serde_json::from_value(body)?;
     assert_eq!(reread.launch_snapshot, Some(snap));
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn launch_takes_files_over_two_megabytes_and_freezes_the_nodes_turned_off() -> TestResult {
+    let (data, ws) = (TempDir::new()?, TempDir::new()?);
+    let (d, project) = boot(data.path(), ws.path()).await?;
+    let big = format!("data:text/plain;base64,{}", "QUJD".repeat(800_000));
+    let req = json!({"project_id": project.id, "flow_id": "flw_launch", "title": "", "brief": "Ship it\nmore", "yolo_enabled": false,
+        "turns": [], "input_is_spec": true, "disabled_node_ids": ["a1"], "attachments": [{"name": "big.txt", "path": big, "kind": "Text"}]});
+    let (st, body) = send(&d, Method::POST, "/api/sessions", req).await?;
+    assert_eq!(st, StatusCode::CREATED, "{body}");
+    let session: Session = serde_json::from_value(body)?;
+    assert_eq!(session.title, "Ship it");
+    assert!(session.turns[0].agents.is_empty(), "a1 is off");
+    let snap = session.launch_snapshot.ok_or("no snapshot")?;
+    assert_eq!(snap.disabled_node_ids, Some(vec![NodeId::new("a1")]));
+
+    let pre = json!({"project_id": project.id, "flow_id": "flw_launch", "title": "T", "brief": "", "yolo_enabled": false, "turns": []});
+    let (_, body) = send(&d, Method::POST, "/api/sessions/preflight", pre).await?;
+    let resp: SessionPreflightResponse = serde_json::from_value(body)?;
+    assert_eq!(
+        resp.defaults.disabled_node_ids,
+        Some(vec![NodeId::new("a1")])
+    );
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn launch_honours_flow_offs_and_serves_active_files_as_downloads() -> TestResult {
+    let (data, ws) = (TempDir::new()?, TempDir::new()?);
+    let (d, project) = boot(data.path(), ws.path()).await?;
+    let mut graph = launch_flow()?;
+    for node in graph.nodes.iter_mut().filter(|n| n.id == NodeId::new("a1")) {
+        node.ui_meta.get_or_insert_with(Default::default).enabled = Some(false);
+    }
+    let (st, body) = send(
+        &d,
+        Method::PUT,
+        "/api/flows/flw_launch",
+        serde_json::to_value(graph)?,
+    )
+    .await?;
+    assert!(st.is_success(), "{body}");
+    let base = json!({"project_id": project.id, "flow_id": "flw_launch", "title": "T", "brief": "b", "yolo_enabled": false,
+        "turns": [], "input_is_spec": true});
+
+    // The flow file turns a1 off: left out of its turn, frozen, but not seeded as the user's choice.
+    let mut req = base.clone();
+    req["attachments"] = json!([{"name": "page.html", "path": "data:text/html;base64,PHNjcmlwdD4=", "kind": "Text"}]);
+    let (st, body) = send(&d, Method::POST, "/api/sessions", req).await?;
+    assert_eq!(st, StatusCode::CREATED, "{body}");
+    let session: Session = serde_json::from_value(body)?;
+    assert!(session.turns[0].agents.is_empty(), "a1 is off in the flow");
+    let snap = session.launch_snapshot.ok_or("no snapshot")?;
+    assert_eq!(snap.disabled_node_ids, Some(vec![NodeId::new("a1")]));
+    assert_eq!(snap.chosen_disabled_node_ids, None);
+    let page = snap
+        .attachments
+        .iter()
+        .flatten()
+        .find(|a| a.name == "page.html");
+    let hash = page
+        .and_then(|a| a.hash.clone())
+        .ok_or("no html attachment")?;
+    let get = Request::builder()
+        .uri(format!("/api/assets/{hash}"))
+        .header(header::HOST, d.addr().to_string())
+        .body(Body::empty())?;
+    let resp = d.router().oneshot(get).await?;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let h = resp.headers();
+    let value = |name: header::HeaderName| {
+        h.get(name)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_owned()
+    };
+    assert_eq!(value(header::CONTENT_TYPE), "application/octet-stream");
+    assert_eq!(value(header::X_CONTENT_TYPE_OPTIONS), "nosniff");
+    assert_eq!(value(header::CONTENT_SECURITY_POLICY), "sandbox");
+    assert_eq!(value(header::CONTENT_DISPOSITION), "attachment");
+
+    let (_, body) = send(&d, Method::POST, "/api/sessions/preflight", base.clone()).await?;
+    let resp: SessionPreflightResponse = serde_json::from_value(body)?;
+    assert_eq!(resp.defaults.disabled_node_ids, None);
+    let off: Vec<_> = resp
+        .report
+        .checks
+        .iter()
+        .filter(|c| c.id.starts_with("node_turned_off"))
+        .filter_map(|c| c.node_id.clone())
+        .collect();
+    assert_eq!(
+        off,
+        [NodeId::new("a1")],
+        "the modal sees the flow's off node"
+    );
+
+    // The session turns a1 back on through its node changes.
+    let mut req = base;
+    req["node_overrides"] = json!([{"node_id": "a1", "changes": {"enabled": true}}]);
+    let (st, body) = send(&d, Method::POST, "/api/sessions", req).await?;
+    assert_eq!(st, StatusCode::CREATED, "{body}");
+    let session: Session = serde_json::from_value(body)?;
+    assert_eq!(session.turns[0].agents.len(), 1, "a1 is back on");
+    let snap = session.launch_snapshot.ok_or("no snapshot")?;
+    assert_eq!(snap.disabled_node_ids, Some(vec![]));
     d.shutdown().await;
     Ok(())
 }

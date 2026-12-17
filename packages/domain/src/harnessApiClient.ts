@@ -578,7 +578,7 @@ function parseFlowEndpointNodeDef(
   };
 }
 
-function parseFlowInputBindingDef(
+export function parseFlowInputBindingDef(
   value: unknown,
   field: string,
 ): FlowInputBindingDef {

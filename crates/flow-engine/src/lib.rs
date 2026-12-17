@@ -53,7 +53,8 @@ pub use agent_score::{
     compute_agent_performance_record, compute_tightest_plan_health,
 };
 pub use artifact_rules::{
-    ARTIFACT_DB_MAX_BYTES, is_safe_inline_mime, truncate_for_db_utf8, validate_artifact_filter,
+    ARTIFACT_DB_MAX_BYTES, is_safe_inline_mime, passive_mime, truncate_for_db_utf8,
+    validate_artifact_filter,
 };
 pub use builder_draft::{
     BuilderAtomicSavePlan, BuilderDraftError, BuilderDraftPatch, BuilderPreviewContext,
@@ -139,7 +140,7 @@ pub use prompt_composer::{
 };
 pub use session_engine::launch::{
     PreflightFacts, build_turns_from_flow, compute_launch_defaults, derive_session_title,
-    evaluate_session_preflight, skipped_step_ids,
+    effective_disabled_nodes, evaluate_session_preflight, skipped_step_ids,
 };
 pub use spec_rules::{
     DEFAULT_SPEC_DOC_PATH, SpecRevisionPlan, compute_spec_progress, compute_spec_version_diff,

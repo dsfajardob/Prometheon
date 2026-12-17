@@ -899,7 +899,9 @@ export function parseGateKind(value: unknown, field: string): GateKind {
     value === 'approve_card' ||
     value === 'approve_fix' ||
     value === 'confirm_delivery' ||
-    value === 'limit_decision'
+    value === 'limit_decision' ||
+    value === 'pre_turn_wait_for_me' ||
+    value === 'node_human_review'
   ) {
     return value;
   }

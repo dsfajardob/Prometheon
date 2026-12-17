@@ -249,6 +249,7 @@ fn rich_router_loop_graph(flow_id: &str) -> FlowGraph {
             handoff_mode: None,
         }],
         ui_meta: Some(FlowGraphUiMeta {
+            default_yolo: None,
             turns: vec![
                 FlowTurnDef {
                     id: step_1.clone(),

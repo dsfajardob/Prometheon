@@ -82,8 +82,9 @@ pub use projects_agents::{
 };
 pub use session_runtime::{
     Actor, AgentMessageKind, AgentMessageRecord, CheckCommandEvidence, ConversationRecord,
-    ConversationsResponse, CutRunReason, DeliveryId, DeliveryOutcome, EventFilter, EventPayload,
-    FindingSeverity, GateDecision, GateId, GateKind, GitEvidence, LimitKind, NewEvent,
+    ConversationsResponse, CutRunReason, DeliveryId, DeliveryOutcome, EmergencyStopCounts,
+    EmergencyStopReport, EventFilter, EventPayload, FindingSeverity, GateDecision,
+    GateDecisionRecord, GateId, GateKind, GitEvidence, LimitKind, NewEvent, OpenGate,
     OutputCheckContext, OutputCheckResult, OutputEvidence, OutputFinding, PauseReason, QuestionId,
     QuestionTarget, SessionCommand, SessionEvent, StepId, StepMode, StepSkipCondition, StoredEvent,
 };
@@ -100,7 +101,7 @@ pub use sessions_turns::{
     StructuredCardDraft, SyncTurnCardsRequest, TimelineSpanKind, TurnActivityItem,
     TurnAgentExecution, TurnConversationItem, TurnId, TurnOutputRecord, TurnOutputRequirement,
     TurnOutputSpec, TurnStatus, UpdateSessionCardRequest, UpdateSessionRequest,
-    UpdateSessionTurnRequest, YoloConfig,
+    UpdateSessionTurnRequest, UpdateSessionYoloRequest, YoloConfig,
 };
 pub use settings::AppSettings;
 pub use tools::{
@@ -735,6 +736,9 @@ pub struct FlowGraphUiMeta {
     pub prerequisites: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sort_index: Option<u32>,
+    /// What YOLO does by default for sessions of this flow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_yolo: Option<YoloConfig>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]

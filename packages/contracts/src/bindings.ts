@@ -32,6 +32,13 @@ export type AdapterErrorClass =
 /**  Anything else: a bug or an unexpected failure of Prometheon itself. */
 "internal_error";
 
+/**  What the app does with sessions a restart interrupted (`AppSettings::after_restart`). */
+export type AfterRestartPolicy = 
+/**  They wait, paused, until the user continues them. */
+"wait_paused" | 
+/**  They continue on their own once the app is back. */
+"auto_resume";
+
 export type AgentBackingKind = 
 /**  Direct raw CLI harness class instance (`agy`, `claude`, `codex`, `pi`, `opencode`). */
 "CliHarnessClass" | 
@@ -393,6 +400,13 @@ export type AppSettings = {
 	 *  [`DEFAULT_STALL_STOP_MINUTES`] when missing.
 	 */
 	stall_stop_minutes?: number | null,
+	/**
+	 *  What happens to sessions a restart interrupted. [`AfterRestartPolicy::WaitPaused`] when
+	 *  missing.
+	 */
+	after_restart?: AfterRestartPolicy | null,
+	/**  How many agent invocations run at once. [`ConcurrencySettings::default`] when missing. */
+	concurrency?: ConcurrencySettings | null,
 };
 
 /**  Query for listing artifacts; at least one field must be set. */
@@ -462,7 +476,9 @@ export type AttentionItem = {
 
 export type AttentionKind = "HumanReviewGate" | "TurnWaitingForYou" | "BlockedCard" | "FailedTurn" | "AgentQuestion" | "QuotaWarning" | 
 /**  An agent's model is no longer listed by its harness catalog (no session attached). */
-"ModelRemoved";
+"ModelRemoved" | 
+/**  A session holds at a breakpoint before a node runs. */
+"BreakpointReached";
 
 export type Blake3Hash = string;
 
@@ -473,6 +489,23 @@ export type BreakReason = ({ DataConditionMet: {
 } }) & { QuotaTriggered?: never } | "MaxIterationsReached" | "TimeoutReached" | "LoopTokenBudgetReached" | "RunTokenBudgetReached" | ({ QuotaTriggered: {
 	status: QuotaStatus,
 } }) & { DataConditionMet?: never };
+
+/**
+ *  What the user decides at a held breakpoint. `brief` and `named_values` replace the held
+ *  ones when given; the run then carries a [`RunOverrideAudit`].
+ */
+export type BreakpointActionRequest = 
+/**  Run the node and go on. */
+{ action: "run"; brief?: string | null; named_values?: { [key in string]: string } | null } | 
+/**  Run the node and hold again before the next one. */
+{ action: "step"; brief?: string | null; named_values?: { [key in string]: string } | null } | 
+/**  Do not run the node; use `output` instead, checked against the node's output contract. */
+{ action: "skip_with_manual_output"; output: FlowValue } | 
+/**  Remove the breakpoint and run on. */
+{ action: "continue_removing_breakpoint" };
+
+/**  Where a session holds before work starts: a node of its flow graph, or one card. */
+export type BreakpointTarget = { target: "node"; node_id: NodeId } | { target: "card"; card_id: CardId };
 
 export type BrowseDirectoryResponse = {
 	current_path: string,
@@ -769,6 +802,22 @@ export type ConcurrencyConflictPayload = {
 	changes: VersionDiffEntry[],
 };
 
+/**
+ *  How many agent invocations may run at once across the whole app (`AppSettings::concurrency`).
+ *  A missing field takes its default, so `{}` is a valid value.
+ */
+export type ConcurrencySettings = {
+	/**  Invocations running at once over every session and run. 4 by default. */
+	global_max_workers?: number,
+	/**  Invocations running at once on the user's local model server. 1 by default. */
+	local_model_max_workers?: number,
+	/**
+	 *  A tighter cap for one CLI harness, by its id. A harness not named here has only the
+	 *  global cap.
+	 */
+	per_harness_caps?: { [key in HarnessId]: number },
+};
+
 /**  Whether an agent picks up its earlier conversation or starts clean each time it runs. */
 export type ContextMode = "resume" | "fresh";
 
@@ -960,6 +1009,25 @@ export type CutRunReason = "user_stop" | "pause" | "timeout" | "token_budget" | 
 /**  Its result is no longer wanted (the work was sent back or restarted). */
 "superseded" | "shutdown";
 
+/**
+ *  A CLI run that was ended before it finished, kept in the workspace store's `cut_runs`
+ *  table so the work can resume: the CLI conversation to continue and the patch of its
+ *  uncommitted changes.
+ */
+export type CutRunRecord = {
+	session_id: SessionId,
+	run_id: RunId,
+	node_id: NodeId,
+	/**  Which attempt of the node was cut, from 1. */
+	attempt: number,
+	/**  The CLI's own session id, to continue its conversation on resume. */
+	cli_session_id?: string | null,
+	/**  The asset holding the patch of the run's uncommitted changes. */
+	patch_asset_hash?: Blake3Hash | null,
+	cut_reason: CutRunReason,
+	cut_at_utc_ms: number,
+};
+
 export type DataFieldDef = {
 	name: string,
 	field_type: DataFieldType,
@@ -1065,6 +1133,36 @@ export type EdgeKind = "Forward" | "LoopBack";
  */
 export type EffortId = string;
 
+/**
+ *  What one part of the app ended when the emergency stop reached it
+ *  (`EmergencyStopHook::stop_within`).
+ */
+export type EmergencyStopCounts = {
+	/**  Sessions it paused. */
+	stopped_session_ids: SessionId[],
+	/**  CLI runs it cut; each is kept as a [`CutRunRecord`] so the work can resume. */
+	cut_run_count: number,
+	/**  Triggers it held back. */
+	triggers_suspended: number,
+};
+
+/**
+ *  The answer to an emergency stop: everything halted, paused and held back. The app-wide
+ *  answer spans workspaces; the copy kept in one workspace's store names that workspace and
+ *  lists only its sessions.
+ */
+export type EmergencyStopReport = {
+	stopped_session_ids: SessionId[],
+	cut_run_count: number,
+	/**  Triggers stay held back until the user turns them on again. */
+	triggers_suspended: boolean,
+	/**  How long the stop took, from the request to the last part answering. */
+	elapsed_ms: number,
+	stopped_at_utc_ms: number,
+	/**  The workspace this copy of the report belongs to; absent on the app-wide answer. */
+	workspace_root?: string | null,
+};
+
 export type EnableCustomAgentRequest = {
 	approved_hash: string,
 	enabled: boolean,
@@ -1116,6 +1214,9 @@ export type ExecutionContext = {
 	run_tokens: TokenUsage,
 	quota: QuotaStatus,
 };
+
+/**  The line an invocation waits in for a place. A judge is let in before ordinary work. */
+export type ExecutionLane = "normal" | "judge";
 
 export type ExportSecretWarning = {
 	location: string,
@@ -1284,6 +1385,8 @@ export type FlowGraphUiMeta = {
 	talk_lines?: FlowTalkLineDef[] | null,
 	prerequisites?: string[] | null,
 	sort_index?: number | null,
+	/**  What YOLO does by default for sessions of this flow. */
+	default_yolo?: YoloConfig | null,
 };
 
 export type FlowId = string;
@@ -1542,22 +1645,40 @@ export type GateDecision = { decision: "approve" } | { decision: "send_back"; no
 /**  The ids of the chosen items, for `GateKind::SelectItems`. */
 { decision: "select"; item_ids: string[] } | { decision: "stop" };
 
+/**
+ *  One decision on a gate, kept for good in the workspace store's `session_gate_decisions`
+ *  table: rows are never changed or deleted.
+ */
+export type GateDecisionRecord = {
+	gate_id: GateId,
+	session_id: SessionId,
+	/**  The gate version the decision was made against. */
+	version: number,
+	decision: GateDecision,
+	by: Actor,
+	decided_at_utc_ms: number,
+};
+
 export type GateId = string;
 
 /**  A decision a session waits for. Which gates a step opens is declared in the flow. */
 export type GateKind = 
 /**  Approve the output of a step or send it back. */
 "approve_output" | 
-/**  Choose which items of a step's output go on (the cards of a plan). */
+/**  Choose which items of a step's output go on (the cards of a plan): the SelectCards gate. */
 "select_items" | 
-/**  Approve one card's work or send it back. */
+/**  Approve one card's work or send it back: the CardReview gate. */
 "approve_card" | 
-/**  Approve a fix proposed after a failed check. */
+/**  Approve a fix proposed after a failed check: the ApproveFixes gate. */
 "approve_fix" | 
 /**  Confirm putting delivered work into the user's branch. */
 "confirm_delivery" | 
 /**  Decide whether to go on after a limit stopped work. */
-"limit_decision";
+"limit_decision" | 
+/**  Wait for the user before a turn starts (a step marked "wait for me"). */
+"pre_turn_wait_for_me" | 
+/**  A human review node of the flow graph asks the user. */
+"node_human_review";
 
 /**  Arguments of the `get_artifact` tool. */
 export type GetArtifactToolArgs = {
@@ -1910,6 +2031,30 @@ export type HarnessStreamEvent =
 ({ type: "unknown"; kind: string }) & { call_id?: never; conversation_id?: never; json?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never; text?: never } | 
 /**  An unrecognized stream event preserved with its optional raw payload. */
 ({ type: "unknown_event"; kind: string; raw?: string | null }) & { call_id?: never; conversation_id?: never; json?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never; text?: never };
+
+/**
+ *  A node held at a breakpoint before it runs: what it would run with, for the user to read
+ *  and edit before deciding with a [`BreakpointActionRequest`].
+ */
+export type HeldBreakpointState = {
+	session_id: SessionId,
+	target: BreakpointTarget,
+	/**  The node that is held (for a card target, the node that would run the card). */
+	node_id: NodeId,
+	turn_id?: TurnId | null,
+	brief: string,
+	/**  The named inputs the node receives, by name. */
+	named_values: { [key in string]: string },
+	/**  The prompt the node would be sent, with the brief and inputs filled in. */
+	resolved_prompt: string,
+	expected_output_kind: OutputKind,
+	/**
+	 *  Whether the user may skip the node with a manual output. False for outputs of kind
+	 *  code: they change through commits, never by replacing text.
+	 */
+	can_manual_replace: boolean,
+	held_at_utc_ms: number,
+};
 
 export type ImportCustomAgentRequest = {
 	source_path: string,
@@ -2328,6 +2473,13 @@ export type ModelPrice = {
 	cached_input?: number | null,
 };
 
+/**  How a cut run's node continues its work ([`CutRunRecord`]). */
+export type NodeContinuationMode = 
+/**  Continue the CLI's own conversation, told what happened meanwhile. */
+{ mode: "resume_cli_session"; cli_session_id: string; recovery_brief: string } | 
+/**  Start fresh from the checkpoint and apply the patch of the cut run's changes. */
+{ mode: "replay_from_patch"; patch_asset_hash: Blake3Hash; base_checkpoint_ref: string };
+
 export type NodeExecutionSnapshot = {
 	node_id: NodeId,
 	status: NodeRunStatus,
@@ -2382,6 +2534,25 @@ export type NodePosition = {
 };
 
 export type NodeRunStatus = "Pending" | "Running" | "Succeeded" | "Skipped" | "Failed" | "Cancelled" | "RolledBack";
+
+/**
+ *  The authoritative state of one open gate, kept in the workspace store's `session_gates`
+ *  table. `version` starts at 1 and grows by one on every change, so a decision sent against an
+ *  older version is refused.
+ */
+export type OpenGate = {
+	gate_id: GateId,
+	session_id: SessionId,
+	kind: GateKind,
+	version: number,
+	/**  What the user is asked to decide, in one sentence. */
+	prompt: string,
+	turn_id?: TurnId | null,
+	card_id?: CardId | null,
+	/**  The human review node that opened the gate, for `GateKind::NodeHumanReview`. */
+	node_id?: NodeId | null,
+	opened_at_utc_ms: number,
+};
 
 export type OutputCheckContext = {
 	contract: OutputContract,
@@ -2456,6 +2627,14 @@ export type OverrideLayer = "agent" | "flow_node" | "project_all_agents" | "proj
 export type PauseReason = { reason: "user" } | 
 /**  The app restarted; sessions wait until the user continues them. */
 { reason: "restart" } | { reason: "quota"; status: QuotaStatus } | { reason: "limit"; kind: LimitKind } | { reason: "failure"; message: string };
+
+/**  Why an invocation runs without taking a place. */
+export type PermitBypassReason = 
+/**
+ *  An agent asked another agent a question while holding its own place; waiting for a
+ *  second place could block both.
+ */
+"consultation";
 
 export type PlanQuotaWindow = {
 	label: string,
@@ -2707,6 +2886,13 @@ export type RecordedDecision = {
 	rationale?: string | null,
 };
 
+/**  What the global recovery banner shows after a restart. */
+export type RecoveryBannerSummary = {
+	sessions: StoppedSessionNotice[],
+	/**  Triggers stay held back until the user continues or dismisses the stopped sessions. */
+	triggers_suspended: boolean,
+};
+
 /**  Advisory warning emitted when an agent references a model missing from its harness catalog. */
 export type RemovedModelWarning = {
 	agent_id: string,
@@ -2877,6 +3063,16 @@ export type RunHarnessCommandRequest = {
 
 export type RunId = string;
 
+/**  The mark left on a run whose brief, inputs or output a person changed at a breakpoint. */
+export type RunOverrideAudit = {
+	overrides: RunOverrideKind[],
+	by: Actor,
+	at_utc_ms: number,
+};
+
+/**  What the user changed about one run at a breakpoint. */
+export type RunOverrideKind = "edited_brief" | "edited_inputs" | "manual_output";
+
 export type RunProjectFlowRequest = {
 	brief: string,
 	spec_id?: SpecId | null,
@@ -2948,6 +3144,19 @@ export type Session = {
 	 *  snapshots existed.
 	 */
 	launch_snapshot?: SessionLaunchSnapshot | null,
+	/**  Why the session is `Pausing` or `Paused`; cleared when it resumes. */
+	pause_reason?: PauseReason | null,
+	paused_at_utc_ms?: number | null,
+	/**  CLI runs still finishing while the session is `Pausing`. */
+	finishing_runs_count?: number | null,
+	/**  Limits that pause the session; missing means the defaults of the flow and the app. */
+	guard_limits?: SessionGuardLimits | null,
+	/**  The cards that keep the session `BlockedNeedsYou`. */
+	blocked_by?: CardId[] | null,
+	/**  Where the session holds before work starts. */
+	breakpoints?: BreakpointTarget[] | null,
+	/**  Hold before every node, one node at a time. */
+	step_mode?: boolean | null,
 	turns: SessionTurn[],
 	cards: SessionCard[],
 	timeline: SessionTimelineSpan[],
@@ -3009,6 +3218,12 @@ export type SessionCard = {
 	commits_count: number,
 	passed_qa_first_try: boolean,
 	sent_back_count: number,
+	/**  The card's gate was approved by YOLO, not by the user. */
+	auto_approved?: boolean | null,
+	/**  The latest QA verdict on the card passed. */
+	qa_passed?: boolean | null,
+	/**  The card failed QA and is held for the user instead of being approved by YOLO. */
+	qa_not_passed_flag?: boolean | null,
 	total_tokens: number,
 	updated_at_utc_ms: number,
 };
@@ -3123,12 +3338,40 @@ cost_usd?: number | null } |
  *  The user changed one agent for this session only (the session layer of the overrides).
  *  `changes` replaces any earlier change of the same agent in this session.
  */
-{ type: "agent_override_changed"; agent_id: AgentId; changes: AgentOverride; by: Actor };
+{ type: "agent_override_changed"; agent_id: AgentId; changes: AgentOverride; by: Actor } | 
+/**
+ *  A node waits for a place to run. Sent when it joins the line and whenever its place in
+ *  line changes; `position` 1 is next.
+ */
+{ type: "node_queue_updated"; run_id: RunId; node_id: NodeId; position: number; lane: ExecutionLane } | 
+/**
+ *  A node got its place (or ran without one, for `bypass`) after waiting `waited_ms`. The
+ *  wait is shown as a queue span and left out of the node's working time.
+ */
+{ type: "node_queue_admitted"; run_id: RunId; node_id: NodeId; lane: ExecutionLane; waited_ms: number; bypass?: PermitBypassReason | null };
 
 export type SessionFolderBinding = {
 	folder_id: string,
 	target_branch?: string | null,
 	session_branch?: string | null,
+};
+
+/**
+ *  Limits that pause a session before it runs away. A missing field means no limit of
+ *  that kind; the loop guard and stall minutes fall back to the agent's and the app's settings.
+ */
+export type SessionGuardLimits = {
+	/**  Rounds before the session pauses with [`LimitKind::Rounds`]. */
+	max_rounds?: number | null,
+	/**  Wall-clock time before the session pauses with [`LimitKind::WallClock`]. */
+	max_duration_ms?: number | null,
+	/**  Tokens before the session pauses with [`LimitKind::TokenBudget`]. */
+	max_tokens?: number | null,
+	/**  Silent minutes before a run shows a stall warning. */
+	stall_warn_minutes?: number | null,
+	/**  Silent minutes before a run is stopped as stuck. */
+	stall_stop_minutes?: number | null,
+	loop_guard?: LoopGuardConfig | null,
 };
 
 export type SessionId = string;
@@ -3149,6 +3392,13 @@ export type SessionLaunchSnapshot = {
 	selected_folder_ids?: string[] | null,
 	named_inputs?: { [key in string]: string } | null,
 	node_overrides?: SessionNodeOverride[] | null,
+	/**
+	 *  Every node that is off for this session: turned off by the flow, the project or the
+	 *  launch, less those the session turned back on.
+	 */
+	disabled_node_ids?: NodeId[] | null,
+	/**  Only the nodes the user turned off in the launch form; the next launch starts from these. */
+	chosen_disabled_node_ids?: NodeId[] | null,
 	attachments?: SessionAttachment[] | null,
 	launched_at_utc_ms: number,
 };
@@ -3189,7 +3439,20 @@ export type SessionPreflightResponse = {
 	inputs: FlowInputBindingDef[],
 };
 
-export type SessionStatus = "Running" | "NeedsYou" | "Paused" | "Completed" | "Failed";
+export type SessionStatus = "Running" | "NeedsYou" | 
+/**  Pause was asked for; CLI runs already started finish before the session is `Paused`. */
+"Pausing" | "Paused" | "Completed" | "Failed" | 
+/**  The user ended the session at a gate ("Stop here"); it does not go on. */
+"Stopped" | 
+/**  The session ended because a step reached its round limit. */
+"StoppedAtLimit" | 
+/**  The user cancelled the session; it does not go on. */
+"Cancelled" | 
+/**
+ *  YOLO could not go on by itself (for example cards held after failing QA); the user
+ *  must decide. `Session::blocked_by` names the cards.
+ */
+"BlockedNeedsYou";
 
 export type SessionTemplateConfigFile = {
 	schema_version: number,
@@ -3234,6 +3497,8 @@ export type SessionTimelineSpan = {
 	label: string,
 	start_utc_ms: number,
 	end_utc_ms: number,
+	/**  Set when a person changed the run of this span at a breakpoint. */
+	override_audit?: RunOverrideAudit | null,
 };
 
 export type SessionTurn = {
@@ -3394,6 +3659,14 @@ export type StepSkipCondition =
 /**  The user writes the cards (`CreateSessionRequest::cards_by` is `CardsBy::User`). */
 "user_authored_cards";
 
+/**  A session the app found stopped after a restart, as the recovery banner lists it. */
+export type StoppedSessionNotice = {
+	session_id: SessionId,
+	title: string,
+	pause_reason: PauseReason,
+	stopped_at_utc_ms: number,
+};
+
 /**
  *  An event as stored and as sent to clients. `seq` grows by one per workspace store, so a
  *  client that remembers the last `seq` it saw there can ask for exactly what it missed.
@@ -3497,7 +3770,9 @@ export type TightestPlanHealth = {
 	resets_at_label?: string | null,
 };
 
-export type TimelineSpanKind = "Work" | "QuestionAnswer" | "Retry" | "FallbackModel" | "Stuck" | "CodeNode" | "GateWait" | "InstructionUpdated";
+export type TimelineSpanKind = "Work" | "QuestionAnswer" | "Retry" | "FallbackModel" | "Stuck" | "CodeNode" | "GateWait" | "InstructionUpdated" | 
+/**  Waiting in line for a place to run; not counted as working time. */
+"QueueWait";
 
 export type TokenUsage = {
 	input_tokens: number,
@@ -3599,6 +3874,8 @@ export type TurnAgentExecution = {
 	note?: string | null,
 	consult_targets: string[],
 	incomplete_metrics: boolean,
+	/**  Set when a person changed this run at a breakpoint. */
+	override_audit?: RunOverrideAudit | null,
 };
 
 export type TurnConversationItem = {
@@ -3711,6 +3988,11 @@ export type UpdateSessionTurnRequest = {
 	add_output?: TurnOutputRecord | null,
 	add_conversation?: TurnConversationItem | null,
 	add_activity?: string | null,
+};
+
+/**  Changes what YOLO does for a running session; `yolo` replaces the earlier switches in full. */
+export type UpdateSessionYoloRequest = {
+	yolo: YoloConfig,
 };
 
 /**  Request payload for `PUT /api/projects/{id}/agent-overrides`. */

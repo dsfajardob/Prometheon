@@ -5,6 +5,7 @@ import type {
   BoardColumn,
   BrowseDirectoryResponse,
   CardId,
+  CardsBy,
   CardSize,
   CheckDirectoryResponse,
   CommitAuthorMode,
@@ -25,6 +26,9 @@ import type {
   SessionCard,
   SessionFolderBinding,
   SessionId,
+  SessionNodeOverride,
+  SessionPreflightCheck,
+  SessionPreflightResponse,
   SessionStatus,
   SessionTemplateConfigFile,
   SessionTemplateDocument,
@@ -44,10 +48,13 @@ import type {
   UpdateSessionCardRequest,
   UpdateSessionRequest,
   UpdateSessionTurnRequest,
+  YoloConfig,
 } from '@prometheon/contracts';
 import { toWebSocketBaseUrl } from './builderApiClient';
 import type { BuilderWebSocketLike } from './builderApiClient';
+import { parseAgentOverride, parseGateKind } from './apiClient';
 import { parseSessionTemplateDocument } from './definitionRegistry';
+import { parseFlowInputBindingDef } from './harnessApiClient';
 import type { WebSocketConnectionState } from './runTelemetryStore';
 import {
   expectArray,
@@ -93,6 +100,8 @@ export interface Spec003ApiClient {
   ): Promise<BrowseDirectoryResponse>;
   listSessions(projectId?: ProjectId): Promise<Session[]>;
   createSession(req: CreateSessionRequest): Promise<Session>;
+  /** Checks a flow launch without starting it; the answer carries the prior session's choices. */
+  preflightSession?: (req: CreateSessionRequest) => Promise<SessionPreflightResponse>;
   getSession(sessionId: SessionId): Promise<Session>;
   updateSession(
     sessionId: SessionId,
@@ -220,9 +229,14 @@ function parseSessionStatus(value: unknown, field: string): SessionStatus {
   switch (value) {
     case 'Running':
     case 'NeedsYou':
+    case 'BlockedNeedsYou':
     case 'Paused':
     case 'Completed':
     case 'Failed':
+    case 'Stopped':
+    case 'StoppedAtLimit':
+    case 'Pausing':
+    case 'Cancelled':
       return value;
     default:
       throw new Error(`Invalid SessionStatus for ${field}`);
@@ -319,6 +333,7 @@ function parseTimelineSpanKind(
     case 'CodeNode':
     case 'GateWait':
     case 'InstructionUpdated':
+    case 'QueueWait':
       return value;
     default:
       throw new Error(`Invalid TimelineSpanKind for ${field}`);
@@ -349,6 +364,7 @@ function parseAttentionKind(value: unknown, field: string): AttentionKind {
     case 'AgentQuestion':
     case 'QuotaWarning':
     case 'ModelRemoved':
+    case 'BreakpointReached':
       return value;
     default:
       throw new Error(`Invalid AttentionKind for ${field}`);
@@ -708,6 +724,125 @@ function parseReviseSessionSpecResponse(value: unknown, field: string = 'ReviseS
   };
 }
 
+function parseCardsBy(value: unknown, field: string): CardsBy {
+  switch (value) {
+    case 'agents':
+    case 'user':
+      return value;
+    default:
+      throw new Error(`Invalid CardsBy for ${field}`);
+  }
+}
+
+function parseFolderPreflightStatus(value: unknown, field: string): SessionPreflightCheck['status'] {
+  switch (value) {
+    case 'Pass':
+    case 'Warn':
+    case 'Fail':
+      return value;
+    default:
+      throw new Error(`Invalid FolderPreflightStatus for ${field}`);
+  }
+}
+
+function parseNullableBoolean(value: unknown, field: string): boolean | null {
+  return value === undefined || value === null ? null : expectBoolean(value, field);
+}
+
+function parseYoloConfig(value: unknown, field: string): YoloConfig {
+  const rec = expectRecord(value, field);
+  const gates = rec['auto_resolve_gates'];
+  return {
+    ...(gates !== undefined
+      ? { auto_resolve_gates: gates === null ? null : expectArray(gates, `${field}.auto_resolve_gates`).map((g, i) => parseGateKind(g, `${field}.auto_resolve_gates[${String(i)}]`)) }
+      : {}),
+    ...(rec['auto_answer_questions'] !== undefined ? { auto_answer_questions: parseNullableBoolean(rec['auto_answer_questions'], `${field}.auto_answer_questions`) } : {}),
+  };
+}
+
+function parseNodeOverride(value: unknown, field: string): SessionNodeOverride {
+  const rec = expectRecord(value, field);
+  return {
+    node_id: expectString(rec['node_id'], `${field}.node_id`),
+    changes: parseAgentOverride(rec['changes'], `${field}.changes`),
+  };
+}
+
+function parseNamedInputs(value: unknown, field: string): { [key in string]: string } {
+  const rec = expectRecord(value, field);
+  return Object.fromEntries(Object.entries(rec).map(([k, v]) => [k, expectString(v, `${field}.${k}`)]));
+}
+
+function parseCreateSessionTurnInput(value: unknown, field: string): CreateSessionTurnInput {
+  const rec = expectRecord(value, field);
+  return {
+    title: expectString(rec['title'], `${field}.title`),
+    round: expectNumber(rec['round'], `${field}.round`),
+    requires: expectString(rec['requires'], `${field}.requires`),
+    output_spec: parseTurnOutputSpec(rec['output_spec'], `${field}.output_spec`),
+    human_gate: expectBoolean(rec['human_gate'], `${field}.human_gate`),
+    loop_label: expectNullableString(rec['loop_label'], `${field}.loop_label`),
+    agent_names: expectStringArray(rec['agent_names'], `${field}.agent_names`),
+  };
+}
+
+/** Parses the launch choices the daemon prefills; fields it never sends stay absent. */
+function parseCreateSessionRequest(value: unknown, field: string): CreateSessionRequest {
+  const rec = expectRecord(value, field);
+  const has = (key: string): boolean => rec[key] !== undefined;
+  const yolo = rec['yolo'];
+  const folders = rec['selected_folder_ids'];
+  const named = rec['named_inputs'];
+  const overrides = rec['node_overrides'];
+  const disabled = rec['disabled_node_ids'];
+  return {
+    ...(has('project_id') ? { project_id: expectNullableString(rec['project_id'], `${field}.project_id`) } : {}),
+    ...(has('flow_id') ? { flow_id: expectNullableString(rec['flow_id'], `${field}.flow_id`) } : {}),
+    title: expectString(rec['title'], `${field}.title`),
+    brief: expectString(rec['brief'], `${field}.brief`),
+    yolo_enabled: expectBoolean(rec['yolo_enabled'], `${field}.yolo_enabled`),
+    turns: expectArray(rec['turns'], `${field}.turns`).map((t, i) => parseCreateSessionTurnInput(t, `${field}.turns[${String(i)}]`)),
+    ...(has('delivery_policy') && rec['delivery_policy'] !== null ? { delivery_policy: parseDeliveryPolicy(rec['delivery_policy'], `${field}.delivery_policy`) } : {}),
+    ...(has('commit_author_mode') && rec['commit_author_mode'] !== null ? { commit_author_mode: parseCommitAuthorMode(rec['commit_author_mode'], `${field}.commit_author_mode`) } : {}),
+    ...(yolo !== undefined ? { yolo: yolo === null ? null : parseYoloConfig(yolo, `${field}.yolo`) } : {}),
+    ...(has('max_rounds') ? { max_rounds: expectNullableNumber(rec['max_rounds'], `${field}.max_rounds`) } : {}),
+    ...(has('cards_by') && rec['cards_by'] !== null ? { cards_by: parseCardsBy(rec['cards_by'], `${field}.cards_by`) } : {}),
+    ...(has('input_is_spec') ? { input_is_spec: parseNullableBoolean(rec['input_is_spec'], `${field}.input_is_spec`) } : {}),
+    ...(folders !== undefined ? { selected_folder_ids: folders === null ? null : expectStringArray(folders, `${field}.selected_folder_ids`) } : {}),
+    ...(named !== undefined ? { named_inputs: named === null ? null : parseNamedInputs(named, `${field}.named_inputs`) } : {}),
+    ...(overrides !== undefined
+      ? { node_overrides: overrides === null ? null : expectArray(overrides, `${field}.node_overrides`).map((o, i) => parseNodeOverride(o, `${field}.node_overrides[${String(i)}]`)) }
+      : {}),
+    ...(disabled !== undefined ? { disabled_node_ids: disabled === null ? null : expectStringArray(disabled, `${field}.disabled_node_ids`) } : {}),
+  };
+}
+
+function parseSessionPreflightCheck(value: unknown, field: string): SessionPreflightCheck {
+  const rec = expectRecord(value, field);
+  return {
+    id: expectString(rec['id'], `${field}.id`),
+    status: parseFolderPreflightStatus(rec['status'], `${field}.status`),
+    summary: expectString(rec['summary'], `${field}.summary`),
+    step_id: expectNullableString(rec['step_id'], `${field}.step_id`),
+    node_id: expectNullableString(rec['node_id'], `${field}.node_id`),
+    remediation: expectNullableString(rec['remediation'], `${field}.remediation`),
+  };
+}
+
+export function parseSessionPreflightResponse(value: unknown, field: string = 'SessionPreflightResponse'): SessionPreflightResponse {
+  const rec = expectRecord(value, field);
+  const report = expectRecord(rec['report'], `${field}.report`);
+  return {
+    report: {
+      can_launch: expectBoolean(report['can_launch'], `${field}.report.can_launch`),
+      skipped_step_ids: expectStringArray(report['skipped_step_ids'], `${field}.report.skipped_step_ids`),
+      checks: expectArray(report['checks'], `${field}.report.checks`).map((c, i) => parseSessionPreflightCheck(c, `${field}.report.checks[${String(i)}]`)),
+    },
+    defaults: parseCreateSessionRequest(rec['defaults'], `${field}.defaults`),
+    inputs: expectArray(rec['inputs'], `${field}.inputs`).map((d, i) => parseFlowInputBindingDef(d, `${field}.inputs[${String(i)}]`)),
+  };
+}
+
 export function parseSession(
   value: unknown,
   field: string = 'Session',
@@ -884,6 +1019,14 @@ export function createSpec003ApiClient(
           body: JSON.stringify(req),
         },
         (raw) => parseSession(raw, 'Session'),
+      );
+    },
+
+    preflightSession(req: CreateSessionRequest): Promise<SessionPreflightResponse> {
+      return fetchJson(
+        `${normalizedBase}/api/sessions/preflight`,
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(req) },
+        (raw) => parseSessionPreflightResponse(raw),
       );
     },
 

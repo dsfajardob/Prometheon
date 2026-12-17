@@ -826,6 +826,7 @@ mod tests {
                     note: None,
                     consult_targets: Vec::new(),
                     incomplete_metrics: false,
+                    override_audit: None,
                 })
                 .collect(),
             outputs: Vec::new(),
@@ -841,6 +842,9 @@ mod tests {
         author_name: &str,
     ) -> SessionCard {
         SessionCard {
+            auto_approved: None,
+            qa_passed: None,
+            qa_not_passed_flag: None,
             id: CardId::new(id),
             session_id: session_id.clone(),
             code: id.to_owned(),
@@ -877,6 +881,9 @@ mod tests {
         updated_at_utc_ms: i64,
     ) -> Session {
         Session {
+            blocked_by: None,
+            breakpoints: None,
+            step_mode: None,
             id: SessionId::new(id),
             project_id: Some(ProjectId::new("prj_1")),
             flow_id: Some(FlowId::from("flw_1")),
@@ -897,6 +904,10 @@ mod tests {
             skip_optional_steps: None,
             folder_bindings: None,
             launch_snapshot: None,
+            pause_reason: None,
+            paused_at_utc_ms: None,
+            finishing_runs_count: None,
+            guard_limits: None,
             turns,
             cards,
             timeline: Vec::new(),

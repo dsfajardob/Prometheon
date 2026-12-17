@@ -1379,6 +1379,7 @@ pub(crate) fn parse_create_flow_payload(
         _ => {
             let step_id = StepId::from("turn_1");
             Some(FlowGraphUiMeta {
+                default_yolo: None,
                 turns: vec![FlowTurnDef {
                     id: step_id.clone(),
                     order_index: 1,

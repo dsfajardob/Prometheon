@@ -60,10 +60,15 @@ const MIGRATION_EPC004_SESSION_LAUNCH: &str =
     include_str!("../migrations/epc004_session_launch.sql");
 const MIGRATION_EPC004_SESSION_CHECKPOINTS: &str =
     include_str!("../migrations/epc004_session_checkpoints.sql");
+const MIGRATION_EPC004_SESSION_GATES: &str = include_str!("../migrations/epc004_session_gates.sql");
+const MIGRATION_EPC004_PAUSE_CUT_RUNS: &str =
+    include_str!("../migrations/epc004_pause_cut_runs.sql");
+const MIGRATION_EPC004_RECOVERY_SETTINGS: &str =
+    include_str!("../migrations/epc004_recovery_settings.sql");
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 20;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 23;
 
 /// Returns the current wall-clock timestamp in Unix epoch milliseconds.
 #[must_use]
@@ -1106,6 +1111,12 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     apply_additive_migration(pool, MIGRATION_0018_AGENT_LOOP_GUARD).await?;
     apply_additive_migration(pool, MIGRATION_EPC004_SESSION_LAUNCH).await?;
     apply_additive_migration(pool, MIGRATION_EPC004_SESSION_CHECKPOINTS).await?;
+    // Its triggers hold `;` inside BEGIN … END, so it runs whole rather than split.
+    sqlx::raw_sql(MIGRATION_EPC004_SESSION_GATES)
+        .execute(pool)
+        .await?;
+    apply_additive_migration(pool, MIGRATION_EPC004_PAUSE_CUT_RUNS).await?;
+    apply_additive_migration(pool, MIGRATION_EPC004_RECOVERY_SETTINGS).await?;
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {WORKSPACE_SCHEMA_VERSION}"
@@ -1281,6 +1292,7 @@ fn timeline_span_kind_to_str(kind: TimelineSpanKind) -> &'static str {
         TimelineSpanKind::CodeNode => "CodeNode",
         TimelineSpanKind::GateWait => "GateWait",
         TimelineSpanKind::InstructionUpdated => "InstructionUpdated",
+        TimelineSpanKind::QueueWait => "QueueWait",
     }
 }
 
@@ -1959,6 +1971,137 @@ mod tests {
             .fetch_one(ws_db.pool())
             .await?;
         assert_eq!(count, 3);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn session_gate_decisions_are_append_only_and_one_per_version()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let ws_tmp = TempDir::new()?;
+        let ws_db = WorkspaceDb::connect(&WorkspacePaths::of(ws_tmp.path()).store_db).await?;
+        let pool = ws_db.pool();
+        sqlx::query(
+            "INSERT INTO session_gates (gate_id, session_id, kind, version, gate_json,
+             updated_at_utc_ms) VALUES ('gat_1', 'ses_1', 'select_items', 1, '{}', 9)",
+        )
+        .execute(pool)
+        .await?;
+        sqlx::query("UPDATE session_gates SET version = 2, is_open = 0 WHERE gate_id = 'gat_1'")
+            .execute(pool)
+            .await?;
+        // (statement, expected to succeed): one decision per gate version, never changed.
+        for (sql, ok) in [
+            (
+                "INSERT INTO session_gate_decisions VALUES ('gat_1', 'ses_1', 1, '{}', 9)",
+                true,
+            ),
+            (
+                "INSERT INTO session_gate_decisions VALUES ('gat_1', 'ses_1', 1, '{}', 10)",
+                false,
+            ),
+            (
+                "INSERT INTO session_gate_decisions VALUES ('gat_1', 'ses_1', 0, '{}', 10)",
+                false,
+            ),
+            (
+                "UPDATE session_gate_decisions SET decision_json = '[]'",
+                false,
+            ),
+            ("DELETE FROM session_gate_decisions", false),
+        ] {
+            assert_eq!(sqlx::query(sql).execute(pool).await.is_ok(), ok, "{sql}");
+        }
+        // Re-running the migrations keeps the rows and the guards.
+        run_workspace_migrations(pool).await?;
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM session_gate_decisions")
+            .fetch_one(pool)
+            .await?;
+        assert_eq!(count, 1);
+        assert!(
+            sqlx::query("DELETE FROM session_gate_decisions")
+                .execute(pool)
+                .await
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cut_runs_keep_what_resume_needs_once_per_attempt()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let ws_tmp = TempDir::new()?;
+        let ws_db = WorkspaceDb::connect(&WorkspacePaths::of(ws_tmp.path()).store_db).await?;
+        let pool = ws_db.pool();
+        // (statement, expected to succeed): one row per run, node and attempt from 1.
+        for (sql, ok) in [
+            (
+                "INSERT INTO cut_runs VALUES ('ses_1', 'run_1', 'n1', 1, 'cli-7', 'abc', 'pause', 9)",
+                true,
+            ),
+            (
+                "INSERT INTO cut_runs VALUES ('ses_1', 'run_1', 'n1', 1, NULL, NULL, 'user_stop', 10)",
+                false,
+            ),
+            (
+                "INSERT INTO cut_runs VALUES ('ses_1', 'run_1', 'n1', 0, NULL, NULL, 'pause', 10)",
+                false,
+            ),
+            (
+                "INSERT INTO cut_runs VALUES ('ses_1', 'run_1', 'n1', 2, NULL, NULL, 'user_stop', 10)",
+                true,
+            ),
+        ] {
+            assert_eq!(sqlx::query(sql).execute(pool).await.is_ok(), ok, "{sql}");
+        }
+        run_workspace_migrations(pool).await?;
+        let row: (Option<String>, Option<String>, String) = sqlx::query_as(
+            "SELECT cli_session_id, patch_asset_hash, cut_reason FROM cut_runs
+             WHERE session_id = 'ses_1' AND attempt = 1",
+        )
+        .fetch_one(pool)
+        .await?;
+        assert_eq!(
+            row,
+            (
+                Some("cli-7".to_owned()),
+                Some("abc".to_owned()),
+                "pause".to_owned()
+            )
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn recovery_notices_keep_one_notice_per_session() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let ws_tmp = TempDir::new()?;
+        let ws_db = WorkspaceDb::connect(&WorkspacePaths::of(ws_tmp.path()).store_db).await?;
+        let pool = ws_db.pool();
+        // (statement, expected to succeed): one notice per session, a 0/1 triggers flag.
+        for (sql, ok) in [
+            (
+                r#"INSERT INTO recovery_notices VALUES ('ses_1', '{"reason":"restart"}', 9, 1, NULL)"#,
+                true,
+            ),
+            (
+                r#"INSERT INTO recovery_notices VALUES ('ses_1', '{"reason":"user"}', 10, 0, NULL)"#,
+                false,
+            ),
+            (
+                r#"INSERT INTO recovery_notices VALUES ('ses_2', '{"reason":"restart"}', 10, 2, NULL)"#,
+                false,
+            ),
+        ] {
+            assert_eq!(sqlx::query(sql).execute(pool).await.is_ok(), ok, "{sql}");
+        }
+        run_workspace_migrations(pool).await?;
+        let row: (String, i64, i64) = sqlx::query_as(
+            "SELECT pause_reason_json, stopped_at_utc_ms, triggers_suspended
+             FROM recovery_notices WHERE resolved_at_utc_ms IS NULL",
+        )
+        .fetch_one(pool)
+        .await?;
+        assert_eq!(row, (r#"{"reason":"restart"}"#.to_owned(), 9, 1));
         Ok(())
     }
 

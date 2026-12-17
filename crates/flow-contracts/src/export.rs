@@ -36,16 +36,16 @@ use crate::{
     FlowRoundDef, FlowRouterBindingDef, FlowSettings, FlowSlotEdge, FlowSlotLoopBack, FlowSummary,
     FlowTalkLineDef, FlowTemplate, FlowTemplateId, FlowTurnDef, FlowValue, FolderAccessMode,
     FolderLinkStatus, FolderPreflightCategory, FolderPreflightCheck, FolderPreflightReport,
-    FolderPreflightStatus, FsDirectoryEntry, FsShortcut, GateDecision, GateId, GateKind,
-    GitIdentity, GitInitPreview, GitSnapshot, HandoffMode, HarnessCapabilities, HarnessCommandDef,
-    HarnessCommandLine, HarnessCommandOutput, HarnessCommandReport, HarnessCommandSpec,
-    HarnessDefinitionFile, HarnessDescriptor, HarnessDetection, HarnessId, HarnessModelDef,
-    HarnessOverview, HarnessReportSection, HarnessStreamEvent, ImportFlowResponse,
+    FolderPreflightStatus, FsDirectoryEntry, FsShortcut, GateDecision, GateDecisionRecord, GateId,
+    GateKind, GitIdentity, GitInitPreview, GitSnapshot, HandoffMode, HarnessCapabilities,
+    HarnessCommandDef, HarnessCommandLine, HarnessCommandOutput, HarnessCommandReport,
+    HarnessCommandSpec, HarnessDefinitionFile, HarnessDescriptor, HarnessDetection, HarnessId,
+    HarnessModelDef, HarnessOverview, HarnessReportSection, HarnessStreamEvent, ImportFlowResponse,
     ImportProjectSpecRequest, ImportQuarantineReport, InstantiateTemplateRequest,
     InstantiateTemplateResponse, InvocationBudgets, InvocationPreview, InvocationPreviewRequest,
     LimitKind, LinkedFolder, LinkedFolderInput, LogStream, LoginState, LoopPolicy, McpServerSpec,
     MergeCardRequest, MergeOutcome, ModelPrice, NodeExecutionSnapshot, NodeId, NodeKind,
-    NodePosition, NodeRunStatus, OutputCheckContext, OutputCheckResult, OutputContract,
+    NodePosition, NodeRunStatus, OpenGate, OutputCheckContext, OutputCheckResult, OutputContract,
     OutputEvidence, OutputFinding, OutputKind, OverrideLayer, PauseReason, PlanQuotaWindow,
     PortDataType, PortDirection, PortId, PortSpec, PredictDisabledEffectsRequest, Project,
     ProjectAgentOverride, ProjectAgentOverrideRow, ProjectAgentOverrideUpdate,
@@ -68,9 +68,9 @@ use crate::{
     TurnAgentExecution, TurnConversationItem, TurnId, TurnOutputRecord, TurnOutputRequirement,
     TurnOutputSpec, TurnStatus, UpdateAgentProfileRequest, UpdateFlowBindingRequest,
     UpdateProjectRequest, UpdateProjectSpecRequest, UpdateSessionCardRequest, UpdateSessionRequest,
-    UpdateSessionTurnRequest, UpsertProjectAgentOverridesRequest, UsageScope, ValidateFlowRequest,
-    ValidateFlowResponse, ValidationDiagnostic, ValidationError, ValidationSeverity,
-    VersionDiffEntry, VersionDiffResponse, VersionedEntityKind, WorkspacePaths,
+    UpdateSessionTurnRequest, UpdateSessionYoloRequest, UpsertProjectAgentOverridesRequest,
+    UsageScope, ValidateFlowRequest, ValidateFlowResponse, ValidationDiagnostic, ValidationError,
+    ValidationSeverity, VersionDiffEntry, VersionDiffResponse, VersionedEntityKind, WorkspacePaths,
 };
 
 use crate::AppSettings;
@@ -245,6 +245,7 @@ pub fn collect_types() -> Types {
         .register::<CreateSessionRequest>()
         .register::<UpdateSessionRequest>()
         .register::<UpdateSessionTurnRequest>()
+        .register::<UpdateSessionYoloRequest>()
         .register::<CreateSessionCardRequest>()
         .register::<UpdateSessionCardRequest>()
         // SPEC-004: CLI Harness Classes, Config Files, Personalized Commands & Turn-Aware Flows
@@ -320,6 +321,19 @@ pub fn collect_types() -> Types {
         .register::<Actor>()
         .register::<GateKind>()
         .register::<GateDecision>()
+        .register::<OpenGate>()
+        .register::<GateDecisionRecord>()
+        .register::<crate::session_runtime::SessionGuardLimits>()
+        .register::<crate::session_runtime::CutRunRecord>()
+        .register::<crate::session_runtime::AfterRestartPolicy>()
+        .register::<crate::session_runtime::StoppedSessionNotice>()
+        .register::<crate::session_runtime::RecoveryBannerSummary>()
+        .register::<crate::session_runtime::NodeContinuationMode>()
+        .register::<crate::session_runtime::EmergencyStopCounts>()
+        .register::<crate::session_runtime::EmergencyStopReport>()
+        .register::<crate::session_runtime::HeldBreakpointState>()
+        .register::<crate::session_runtime::BreakpointActionRequest>()
+        .register::<crate::session_runtime::RunOverrideAudit>()
         .register::<PauseReason>()
         .register::<CutRunReason>()
         .register::<LimitKind>()

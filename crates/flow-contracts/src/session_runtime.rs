@@ -7,12 +7,13 @@
 //!
 //! This module holds types only. No logic, no I/O.
 
-use std::{fmt, num::NonZeroU32};
+use std::{collections::BTreeMap, fmt, num::NonZeroU32};
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::harness::AdapterErrorClass;
+use crate::projects_agents::LoopGuardConfig;
 use crate::{
     AgentConfigFile, AgentId, AgentInvocation, AgentOverride, AssetHandle, AttentionKind,
     Blake3Hash, BoardColumn, CardId, ComposedPromptBundle, FlowId, FlowSettings, FlowValue,
@@ -123,16 +124,20 @@ pub enum StepMode {
 pub enum GateKind {
     /// Approve the output of a step or send it back.
     ApproveOutput,
-    /// Choose which items of a step's output go on (the cards of a plan).
+    /// Choose which items of a step's output go on (the cards of a plan): the SelectCards gate.
     SelectItems,
-    /// Approve one card's work or send it back.
+    /// Approve one card's work or send it back: the CardReview gate.
     ApproveCard,
-    /// Approve a fix proposed after a failed check.
+    /// Approve a fix proposed after a failed check: the ApproveFixes gate.
     ApproveFix,
     /// Confirm putting delivered work into the user's branch.
     ConfirmDelivery,
     /// Decide whether to go on after a limit stopped work.
     LimitDecision,
+    /// Wait for the user before a turn starts (a step marked "wait for me").
+    PreTurnWaitForMe,
+    /// A human review node of the flow graph asks the user.
+    NodeHumanReview,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -147,6 +152,116 @@ pub enum GateDecision {
         item_ids: Vec<String>,
     },
     Stop,
+}
+
+/// The authoritative state of one open gate, kept in the workspace store's `session_gates`
+/// table. `version` starts at 1 and grows by one on every change, so a decision sent against an
+/// older version is refused.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct OpenGate {
+    pub gate_id: GateId,
+    pub session_id: SessionId,
+    pub kind: GateKind,
+    pub version: NonZeroU32,
+    /// What the user is asked to decide, in one sentence.
+    pub prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<TurnId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_id: Option<CardId>,
+    /// The human review node that opened the gate, for `GateKind::NodeHumanReview`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<NodeId>,
+    #[specta(type = specta_typescript::Number)]
+    pub opened_at_utc_ms: i64,
+}
+
+/// One decision on a gate, kept for good in the workspace store's `session_gate_decisions`
+/// table: rows are never changed or deleted.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct GateDecisionRecord {
+    pub gate_id: GateId,
+    pub session_id: SessionId,
+    /// The gate version the decision was made against.
+    pub version: NonZeroU32,
+    pub decision: GateDecision,
+    pub by: Actor,
+    #[specta(type = specta_typescript::Number)]
+    pub decided_at_utc_ms: i64,
+}
+
+/// Where a session holds before work starts: a node of its flow graph, or one card.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "target", rename_all = "snake_case")]
+pub enum BreakpointTarget {
+    Node { node_id: NodeId },
+    Card { card_id: CardId },
+}
+
+/// A node held at a breakpoint before it runs: what it would run with, for the user to read
+/// and edit before deciding with a [`BreakpointActionRequest`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct HeldBreakpointState {
+    pub session_id: SessionId,
+    pub target: BreakpointTarget,
+    /// The node that is held (for a card target, the node that would run the card).
+    pub node_id: NodeId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<TurnId>,
+    pub brief: String,
+    /// The named inputs the node receives, by name.
+    pub named_values: BTreeMap<String, String>,
+    /// The prompt the node would be sent, with the brief and inputs filled in.
+    pub resolved_prompt: String,
+    pub expected_output_kind: OutputKind,
+    /// Whether the user may skip the node with a manual output. False for outputs of kind
+    /// code: they change through commits, never by replacing text.
+    pub can_manual_replace: bool,
+    #[specta(type = specta_typescript::Number)]
+    pub held_at_utc_ms: i64,
+}
+
+/// What the user decides at a held breakpoint. `brief` and `named_values` replace the held
+/// ones when given; the run then carries a [`RunOverrideAudit`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum BreakpointActionRequest {
+    /// Run the node and go on.
+    Run {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        brief: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        named_values: Option<BTreeMap<String, String>>,
+    },
+    /// Run the node and hold again before the next one.
+    Step {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        brief: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        named_values: Option<BTreeMap<String, String>>,
+    },
+    /// Do not run the node; use `output` instead, checked against the node's output contract.
+    SkipWithManualOutput { output: FlowValue },
+    /// Remove the breakpoint and run on.
+    ContinueRemovingBreakpoint,
+}
+
+/// What the user changed about one run at a breakpoint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum RunOverrideKind {
+    EditedBrief,
+    EditedInputs,
+    ManualOutput,
+}
+
+/// The mark left on a run whose brief, inputs or output a person changed at a breakpoint.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct RunOverrideAudit {
+    pub overrides: Vec<RunOverrideKind>,
+    pub by: Actor,
+    #[specta(type = specta_typescript::Number)]
+    pub at_utc_ms: i64,
 }
 
 /// Why a session is not advancing.
@@ -190,6 +305,180 @@ pub enum LimitKind {
     Quota,
     /// A talk line's conversation has no messages left.
     Conversation,
+}
+
+/// Limits that pause a session before it runs away. A missing field means no limit of
+/// that kind; the loop guard and stall minutes fall back to the agent's and the app's settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SessionGuardLimits {
+    /// Rounds before the session pauses with [`LimitKind::Rounds`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_rounds: Option<NonZeroU32>,
+    /// Wall-clock time before the session pauses with [`LimitKind::WallClock`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub max_duration_ms: Option<u64>,
+    /// Tokens before the session pauses with [`LimitKind::TokenBudget`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub max_tokens: Option<u64>,
+    /// Silent minutes before a run shows a stall warning.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stall_warn_minutes: Option<NonZeroU32>,
+    /// Silent minutes before a run is stopped as stuck.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stall_stop_minutes: Option<NonZeroU32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_guard: Option<LoopGuardConfig>,
+}
+
+/// A CLI run that was ended before it finished, kept in the workspace store's `cut_runs`
+/// table so the work can resume: the CLI conversation to continue and the patch of its
+/// uncommitted changes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct CutRunRecord {
+    pub session_id: SessionId,
+    pub run_id: RunId,
+    pub node_id: NodeId,
+    /// Which attempt of the node was cut, from 1.
+    pub attempt: NonZeroU32,
+    /// The CLI's own session id, to continue its conversation on resume.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli_session_id: Option<String>,
+    /// The asset holding the patch of the run's uncommitted changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch_asset_hash: Option<Blake3Hash>,
+    pub cut_reason: CutRunReason,
+    #[specta(type = specta_typescript::Number)]
+    pub cut_at_utc_ms: i64,
+}
+
+/// What the app does with sessions a restart interrupted (`AppSettings::after_restart`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum AfterRestartPolicy {
+    /// They wait, paused, until the user continues them.
+    #[default]
+    WaitPaused,
+    /// They continue on their own once the app is back.
+    AutoResume,
+}
+
+/// How many agent invocations may run at once across the whole app (`AppSettings::concurrency`).
+/// A missing field takes its default, so `{}` is a valid value.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ConcurrencySettings {
+    /// Invocations running at once over every session and run. 4 by default.
+    #[serde(default = "default_global_max_workers")]
+    pub global_max_workers: NonZeroU32,
+    /// Invocations running at once on the user's local model server. 1 by default.
+    #[serde(default = "default_local_model_max_workers")]
+    pub local_model_max_workers: NonZeroU32,
+    /// A tighter cap for one CLI harness, by its id. A harness not named here has only the
+    /// global cap.
+    #[serde(default)]
+    pub per_harness_caps: BTreeMap<HarnessId, NonZeroU32>,
+}
+
+fn default_global_max_workers() -> NonZeroU32 {
+    NonZeroU32::new(4).unwrap_or(NonZeroU32::MIN)
+}
+
+fn default_local_model_max_workers() -> NonZeroU32 {
+    NonZeroU32::MIN
+}
+
+impl Default for ConcurrencySettings {
+    fn default() -> Self {
+        Self {
+            global_max_workers: default_global_max_workers(),
+            local_model_max_workers: default_local_model_max_workers(),
+            per_harness_caps: BTreeMap::new(),
+        }
+    }
+}
+
+/// The line an invocation waits in for a place. A judge is let in before ordinary work.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecutionLane {
+    #[default]
+    Normal,
+    Judge,
+}
+
+/// Why an invocation runs without taking a place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum PermitBypassReason {
+    /// An agent asked another agent a question while holding its own place; waiting for a
+    /// second place could block both.
+    Consultation,
+}
+
+/// A session the app found stopped after a restart, as the recovery banner lists it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct StoppedSessionNotice {
+    pub session_id: SessionId,
+    pub title: String,
+    pub pause_reason: PauseReason,
+    #[specta(type = specta_typescript::Number)]
+    pub stopped_at_utc_ms: i64,
+}
+
+/// What the global recovery banner shows after a restart.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct RecoveryBannerSummary {
+    pub sessions: Vec<StoppedSessionNotice>,
+    /// Triggers stay held back until the user continues or dismisses the stopped sessions.
+    pub triggers_suspended: bool,
+}
+
+/// What one part of the app ended when the emergency stop reached it
+/// (`EmergencyStopHook::stop_within`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct EmergencyStopCounts {
+    /// Sessions it paused.
+    pub stopped_session_ids: Vec<SessionId>,
+    /// CLI runs it cut; each is kept as a [`CutRunRecord`] so the work can resume.
+    pub cut_run_count: u32,
+    /// Triggers it held back.
+    pub triggers_suspended: u32,
+}
+
+/// The answer to an emergency stop: everything halted, paused and held back. The app-wide
+/// answer spans workspaces; the copy kept in one workspace's store names that workspace and
+/// lists only its sessions.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct EmergencyStopReport {
+    pub stopped_session_ids: Vec<SessionId>,
+    pub cut_run_count: u32,
+    /// Triggers stay held back until the user turns them on again.
+    pub triggers_suspended: bool,
+    /// How long the stop took, from the request to the last part answering.
+    #[specta(type = specta_typescript::Number)]
+    pub elapsed_ms: u64,
+    #[specta(type = specta_typescript::Number)]
+    pub stopped_at_utc_ms: i64,
+    /// The workspace this copy of the report belongs to; absent on the app-wide answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_root: Option<String>,
+}
+
+/// How a cut run's node continues its work ([`CutRunRecord`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum NodeContinuationMode {
+    /// Continue the CLI's own conversation, told what happened meanwhile.
+    ResumeCliSession {
+        cli_session_id: String,
+        recovery_brief: String,
+    },
+    /// Start fresh from the checkpoint and apply the patch of the cut run's changes.
+    ReplayFromPatch {
+        patch_asset_hash: Blake3Hash,
+        base_checkpoint_ref: String,
+    },
 }
 
 /// Who a question is for.
@@ -502,6 +791,25 @@ pub enum SessionEvent {
         agent_id: AgentId,
         changes: AgentOverride,
         by: Actor,
+    },
+    /// A node waits for a place to run. Sent when it joins the line and whenever its place in
+    /// line changes; `position` 1 is next.
+    NodeQueueUpdated {
+        run_id: RunId,
+        node_id: NodeId,
+        position: NonZeroU32,
+        lane: ExecutionLane,
+    },
+    /// A node got its place (or ran without one, for `bypass`) after waiting `waited_ms`. The
+    /// wait is shown as a queue span and left out of the node's working time.
+    NodeQueueAdmitted {
+        run_id: RunId,
+        node_id: NodeId,
+        lane: ExecutionLane,
+        #[specta(type = specta_typescript::Number)]
+        waited_ms: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bypass: Option<PermitBypassReason>,
     },
 }
 
@@ -932,6 +1240,86 @@ mod tests {
     use super::*;
 
     #[test]
+    fn restart_policy_banner_and_continuation_read_their_wire_form() -> Result<(), serde_json::Error>
+    {
+        assert_eq!(
+            AfterRestartPolicy::default(),
+            AfterRestartPolicy::WaitPaused
+        );
+        for (raw, policy) in [
+            (r#""wait_paused""#, AfterRestartPolicy::WaitPaused),
+            (r#""auto_resume""#, AfterRestartPolicy::AutoResume),
+        ] {
+            assert_eq!(serde_json::from_str::<AfterRestartPolicy>(raw)?, policy);
+        }
+        let settings: crate::AppSettings = serde_json::from_str("{}")?;
+        assert_eq!(settings.after_restart, None);
+
+        let banner: RecoveryBannerSummary = serde_json::from_str(
+            r#"{"sessions":[{"session_id":"ses_1","title":"Build","pause_reason":{"reason":"restart"},
+                "stopped_at_utc_ms":9}],"triggers_suspended":true}"#,
+        )?;
+        assert_eq!(
+            (
+                banner.sessions.first().map(|s| &s.pause_reason),
+                banner.triggers_suspended
+            ),
+            (Some(&PauseReason::Restart), true)
+        );
+
+        for (raw, mode) in [
+            (
+                r#"{"mode":"resume_cli_session","cli_session_id":"cli-7","recovery_brief":"The app restarted."}"#,
+                NodeContinuationMode::ResumeCliSession {
+                    cli_session_id: "cli-7".to_owned(),
+                    recovery_brief: "The app restarted.".to_owned(),
+                },
+            ),
+            (
+                r#"{"mode":"replay_from_patch","patch_asset_hash":"abc","base_checkpoint_ref":"refs/flows/r/n/iter_1"}"#,
+                NodeContinuationMode::ReplayFromPatch {
+                    patch_asset_hash: Blake3Hash::new("abc"),
+                    base_checkpoint_ref: "refs/flows/r/n/iter_1".to_owned(),
+                },
+            ),
+        ] {
+            assert_eq!(serde_json::from_str::<NodeContinuationMode>(raw)?, mode);
+            assert_eq!(serde_json::to_string(&mode)?, raw);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn open_gate_and_decision_record_round_trip() -> Result<(), serde_json::Error> {
+        let gate: OpenGate = serde_json::from_str(
+            r#"{"gate_id":"gat_1","session_id":"ses_1","kind":"node_human_review","version":3,
+                "prompt":"Ship it?","node_id":"review","opened_at_utc_ms":9}"#,
+        )?;
+        assert_eq!(
+            (gate.kind, gate.version.get()),
+            (GateKind::NodeHumanReview, 3)
+        );
+        assert_eq!(gate.node_id, Some(NodeId::new("review")));
+        assert_eq!(
+            serde_json::from_str::<OpenGate>(&serde_json::to_string(&gate)?)?,
+            gate
+        );
+        let zero = r#"{"gate_id":"g","session_id":"s","kind":"pre_turn_wait_for_me",
+            "version":0,"prompt":"p","opened_at_utc_ms":1}"#;
+        assert!(serde_json::from_str::<OpenGate>(zero).is_err());
+        let record: GateDecisionRecord = serde_json::from_str(
+            r#"{"gate_id":"gat_1","session_id":"ses_1","version":3,"decision":{"decision":"stop"},
+                "by":{"kind":"user"},"decided_at_utc_ms":10}"#,
+        )?;
+        assert_eq!(record.decision, GateDecision::Stop);
+        assert_eq!(
+            serde_json::from_str::<GateDecisionRecord>(&serde_json::to_string(&record)?)?,
+            record
+        );
+        Ok(())
+    }
+
+    #[test]
     fn stuck_details_and_guard_warning_round_trip() -> Result<(), serde_json::Error> {
         let stuck: InvocationResult = serde_json::from_str(
             r#"{"invocation_id":"inv_4","started_at_utc_ms":1,"duration_ms":2,
@@ -1006,6 +1394,165 @@ mod tests {
         assert_eq!(failed.usage.first().map(|u| u.usage.total()), Some(7));
         let again: InvocationResult = serde_json::from_str(&serde_json::to_string(&failed)?)?;
         assert_eq!(again, failed);
+        Ok(())
+    }
+
+    #[test]
+    fn emergency_stop_report_reads_its_wire_form_without_secrets() -> Result<(), serde_json::Error>
+    {
+        for (raw, workspace_root) in [
+            (
+                r#"{"stopped_session_ids":["ses_1"],"cut_run_count":1,"triggers_suspended":true,
+                    "elapsed_ms":420,"stopped_at_utc_ms":9}"#,
+                None,
+            ),
+            (
+                r#"{"stopped_session_ids":["ses_1"],"cut_run_count":1,"triggers_suspended":true,
+                    "elapsed_ms":420,"stopped_at_utc_ms":9,"workspace_root":"/w"}"#,
+                Some("/w".to_owned()),
+            ),
+        ] {
+            let report: EmergencyStopReport = serde_json::from_str(raw)?;
+            assert_eq!(
+                report,
+                EmergencyStopReport {
+                    stopped_session_ids: vec![SessionId::from("ses_1")],
+                    cut_run_count: 1,
+                    triggers_suspended: true,
+                    elapsed_ms: 420,
+                    stopped_at_utc_ms: 9,
+                    workspace_root,
+                }
+            );
+            let wire = serde_json::to_value(&report)?;
+            let keys: Vec<&str> = wire
+                .as_object()
+                .map(|fields| fields.keys().map(String::as_str).collect())
+                .unwrap_or_default();
+            assert!(keys.iter().all(|key| {
+                !["key", "token", "secret", "credential", "password"]
+                    .iter()
+                    .any(|word| key.contains(word))
+            }));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn concurrency_settings_default_and_key_caps_by_any_harness_id() -> Result<(), serde_json::Error>
+    {
+        let cases = [
+            ("{}", 4, 1, None),
+            (
+                r#"{"global_max_workers":8,"per_harness_caps":{"my-own-cli":2}}"#,
+                8,
+                1,
+                Some(("my-own-cli", 2)),
+            ),
+        ];
+        for (raw, global, local, cap) in cases {
+            let settings: ConcurrencySettings = serde_json::from_str(raw)?;
+            assert_eq!(settings.global_max_workers.get(), global, "{raw}");
+            assert_eq!(settings.local_model_max_workers.get(), local, "{raw}");
+            let got = settings
+                .per_harness_caps
+                .iter()
+                .next()
+                .map(|(id, n)| (id.0.as_str(), n.get()));
+            assert_eq!(got, cap, "{raw}");
+        }
+        assert_eq!(
+            serde_json::from_str::<crate::AppSettings>("{}")?.concurrency_or_default(),
+            ConcurrencySettings::default()
+        );
+        assert!(
+            serde_json::from_str::<ConcurrencySettings>(r#"{"global_max_workers":0}"#).is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn queue_events_and_queue_wait_span_read_their_wire_form() -> Result<(), serde_json::Error> {
+        let cases = [
+            (
+                r#"{"type":"node_queue_updated","run_id":"r","node_id":"n","position":2,"lane":"judge"}"#,
+                SessionEvent::NodeQueueUpdated {
+                    run_id: RunId::from("r"),
+                    node_id: NodeId::from("n"),
+                    position: NonZeroU32::MIN.saturating_add(1),
+                    lane: ExecutionLane::Judge,
+                },
+            ),
+            (
+                r#"{"type":"node_queue_admitted","run_id":"r","node_id":"n","lane":"normal","waited_ms":0,"bypass":"consultation"}"#,
+                SessionEvent::NodeQueueAdmitted {
+                    run_id: RunId::from("r"),
+                    node_id: NodeId::from("n"),
+                    lane: ExecutionLane::Normal,
+                    waited_ms: 0,
+                    bypass: Some(PermitBypassReason::Consultation),
+                },
+            ),
+        ];
+        for (raw, event) in cases {
+            assert_eq!(serde_json::from_str::<SessionEvent>(raw)?, event);
+            assert_eq!(serde_json::to_string(&event)?, raw);
+        }
+        assert_eq!(
+            serde_json::from_str::<crate::TimelineSpanKind>(r#""QueueWait""#)?,
+            crate::TimelineSpanKind::QueueWait
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn breakpoint_actions_and_held_state_read_their_wire_form() -> Result<(), serde_json::Error> {
+        let edited = BTreeMap::from([("spec".to_owned(), "v2".to_owned())]);
+        for (raw, action) in [
+            (
+                r#"{"action":"run"}"#,
+                BreakpointActionRequest::Run {
+                    brief: None,
+                    named_values: None,
+                },
+            ),
+            (
+                r#"{"action":"step","brief":"b","named_values":{"spec":"v2"}}"#,
+                BreakpointActionRequest::Step {
+                    brief: Some("b".to_owned()),
+                    named_values: Some(edited),
+                },
+            ),
+            (
+                r#"{"action":"skip_with_manual_output","output":{"Text":"done"}}"#,
+                BreakpointActionRequest::SkipWithManualOutput {
+                    output: FlowValue::Text("done".to_owned()),
+                },
+            ),
+            (
+                r#"{"action":"continue_removing_breakpoint"}"#,
+                BreakpointActionRequest::ContinueRemovingBreakpoint,
+            ),
+        ] {
+            assert_eq!(
+                serde_json::from_str::<BreakpointActionRequest>(raw)?,
+                action
+            );
+            assert_eq!(serde_json::to_string(&action)?, raw);
+        }
+        let held: HeldBreakpointState = serde_json::from_str(
+            r#"{"session_id":"ses_1","target":{"target":"card","card_id":"crd_1"},
+            "node_id":"n1","brief":"b","named_values":{"spec":"v1"},"resolved_prompt":"p",
+            "expected_output_kind":"Code","can_manual_replace":false,"held_at_utc_ms":3}"#,
+        )?;
+        assert_eq!(
+            held.target,
+            BreakpointTarget::Card {
+                card_id: CardId::new("crd_1")
+            }
+        );
+        assert_eq!(held.expected_output_kind, OutputKind::Code);
+        assert!(!held.can_manual_replace && held.turn_id.is_none());
         Ok(())
     }
 }

@@ -47,13 +47,19 @@ function getSessionStatusTone(status: SessionStatus): BadgeTone {
     case 'Completed':
       return 'success';
     case 'NeedsYou':
+    case 'BlockedNeedsYou':
       return 'warning';
     case 'Failed':
       return 'danger';
     case 'Running':
       return 'info';
     case 'Paused':
+    case 'Pausing':
+    case 'Stopped':
+    case 'Cancelled':
       return 'neutral';
+    case 'StoppedAtLimit':
+      return 'warning';
     default:
       return status satisfies never;
   }
@@ -63,10 +69,17 @@ function getSessionStatusLabel(status: SessionStatus): string {
   switch (status) {
     case 'NeedsYou':
       return 'Needs you';
+    case 'BlockedNeedsYou':
+      return 'Blocked: needs you';
+    case 'StoppedAtLimit':
+      return 'Stopped at limit';
+    case 'Stopped':
+    case 'Cancelled':
     case 'Completed':
     case 'Failed':
     case 'Running':
     case 'Paused':
+    case 'Pausing':
       return status;
     default:
       return status satisfies never;

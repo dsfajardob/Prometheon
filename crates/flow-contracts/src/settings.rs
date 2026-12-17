@@ -9,7 +9,10 @@ use std::{num::NonZeroU32, path::PathBuf};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use crate::HarnessId;
+use crate::{
+    HarnessId,
+    session_runtime::{AfterRestartPolicy, ConcurrencySettings},
+};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct AppSettings {
@@ -41,6 +44,13 @@ pub struct AppSettings {
     /// [`DEFAULT_STALL_STOP_MINUTES`] when missing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stall_stop_minutes: Option<NonZeroU32>,
+    /// What happens to sessions a restart interrupted. [`AfterRestartPolicy::WaitPaused`] when
+    /// missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_restart: Option<AfterRestartPolicy>,
+    /// How many agent invocations run at once. [`ConcurrencySettings::default`] when missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub concurrency: Option<ConcurrencySettings>,
 }
 
 /// Silent minutes before a stall warning when the settings do not say.
@@ -60,6 +70,12 @@ impl AppSettings {
     pub fn stall_warn_minutes_or_default(&self) -> NonZeroU32 {
         self.stall_warn_minutes
             .unwrap_or(DEFAULT_STALL_WARN_MINUTES)
+    }
+
+    /// The concurrency limits in force, with the defaults applied.
+    #[must_use]
+    pub fn concurrency_or_default(&self) -> ConcurrencySettings {
+        self.concurrency.clone().unwrap_or_default()
     }
 
     /// The stuck stop threshold in force, with the default applied.

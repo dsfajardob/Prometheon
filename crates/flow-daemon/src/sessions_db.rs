@@ -9,15 +9,16 @@ use std::collections::{HashMap, HashSet};
 
 use flow_contracts::{
     AgentProfile, AgentRuntimeConfig, AssetHandle, AttentionItem, AttentionKind, BoardColumn,
-    CardId, CreateSessionTurnInput, ProjectId, Session, SessionCard, SessionCheckpoint,
-    SessionFolderBinding, SessionId, SessionStatus, SessionTurn, SpecId, TokenUsage,
-    TurnActivityItem, TurnAgentExecution, TurnId, TurnStatus, generate_prefixed_ulid,
+    CardId, CreateSessionTurnInput, ProjectId, ProjectSpecStatus, Session, SessionCard,
+    SessionCheckpoint, SessionFolderBinding, SessionId, SessionStatus, SessionTurn, SpecId,
+    TokenUsage, TurnActivityItem, TurnAgentExecution, TurnId, TurnStatus, generate_prefixed_ulid,
 };
 use sqlx::{Row, sqlite::SqliteRow};
 
 use crate::{
     db::{WorkspaceDb, asset_kind_to_str},
     error::DaemonError,
+    projects_db::project_spec_status_to_str,
 };
 
 /// Pure serialization of [`SessionStatus`] to its canonical SQLite text representation.
@@ -29,6 +30,11 @@ pub const fn session_status_to_str(status: SessionStatus) -> &'static str {
         SessionStatus::Paused => "Paused",
         SessionStatus::Completed => "Completed",
         SessionStatus::Failed => "Failed",
+        SessionStatus::Stopped => "Stopped",
+        SessionStatus::StoppedAtLimit => "StoppedAtLimit",
+        SessionStatus::Pausing => "Pausing",
+        SessionStatus::Cancelled => "Cancelled",
+        SessionStatus::BlockedNeedsYou => "BlockedNeedsYou",
     }
 }
 
@@ -40,6 +46,11 @@ pub fn session_status_from_str(raw: &str) -> Result<SessionStatus, DaemonError> 
         "Paused" => Ok(SessionStatus::Paused),
         "Completed" => Ok(SessionStatus::Completed),
         "Failed" => Ok(SessionStatus::Failed),
+        "Stopped" => Ok(SessionStatus::Stopped),
+        "StoppedAtLimit" => Ok(SessionStatus::StoppedAtLimit),
+        "Pausing" => Ok(SessionStatus::Pausing),
+        "Cancelled" => Ok(SessionStatus::Cancelled),
+        "BlockedNeedsYou" => Ok(SessionStatus::BlockedNeedsYou),
         other => Err(DaemonError::Database(format!(
             "unrecognized SessionStatus in database: '{other}'"
         ))),
@@ -124,6 +135,7 @@ pub fn build_session_turn(
                 note: None,
                 consult_targets: Vec::new(),
                 incomplete_metrics: false,
+                override_audit: None,
             }
         })
         .collect();
@@ -540,15 +552,17 @@ impl WorkspaceDb {
 
     /// Inserts a new [`Session`] row (and any `session_folders` bindings) into SQLite.
     pub async fn create_session(&self, session: &Session) -> Result<Session, DaemonError> {
-        self.create_launched_session(session, &[]).await
+        self.create_launched_session(session, &[], false).await
     }
 
     /// Inserts a [`Session`] with its folder bindings, launch snapshot and the metadata rows of
-    /// the blobs it was launched with, in one transaction: all of it or nothing.
+    /// the blobs it was launched with, in one transaction: all of it or nothing. With
+    /// `promote_spec`, the session's spec moves from draft to in progress in the same one.
     pub async fn create_launched_session(
         &self,
         session: &Session,
         assets: &[AssetHandle],
+        promote_spec: bool,
     ) -> Result<Session, DaemonError> {
         let session_json = serde_json::to_string(session)?;
         let snapshot_json = session
@@ -605,6 +619,18 @@ impl WorkspaceDb {
             .bind(&binding.folder_id)
             .bind(binding.target_branch.as_deref())
             .bind(binding.session_branch.as_deref())
+            .execute(&mut *tx)
+            .await?;
+        }
+        if promote_spec && let Some(spec_id) = &session.spec_id {
+            sqlx::query(
+                "UPDATE project_specs SET status = ?1, updated_at_utc_ms = ?2
+                 WHERE id = ?3 AND status = ?4",
+            )
+            .bind(project_spec_status_to_str(ProjectSpecStatus::InProgress))
+            .bind(session.created_at_utc_ms)
+            .bind(spec_id.as_str())
+            .bind(project_spec_status_to_str(ProjectSpecStatus::Draft))
             .execute(&mut *tx)
             .await?;
         }
@@ -701,6 +727,9 @@ mod tests {
 
     fn sample_card(session_id: &SessionId, code: &str, column: BoardColumn) -> SessionCard {
         SessionCard {
+            auto_approved: None,
+            qa_passed: None,
+            qa_not_passed_flag: None,
             id: CardId::generate(),
             session_id: session_id.clone(),
             code: code.to_owned(),
@@ -780,6 +809,9 @@ mod tests {
         card.acceptance_criteria = Some("Passes clippy and all unit tests".to_owned());
 
         let session = Session {
+            blocked_by: None,
+            breakpoints: None,
+            step_mode: None,
             id: sid.clone(),
             project_id: None,
             flow_id: Some(flow_contracts::FlowId::from("tpl_software_factory")),
@@ -810,6 +842,10 @@ mod tests {
             created_at_utc_ms: 1_000,
             updated_at_utc_ms: 2_000,
             launch_snapshot: None,
+            pause_reason: None,
+            paused_at_utc_ms: None,
+            finishing_runs_count: None,
+            guard_limits: None,
         };
 
         db.create_session(&session).await?;

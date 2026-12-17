@@ -2,6 +2,7 @@ use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
     sync::Arc,
+    time::{Duration, Instant},
 };
 
 use async_trait::async_trait;
@@ -12,13 +13,15 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     AgentInvocation, AgentToolCall, AgentToolName, AgentToolResult, AssetHandle, AssetKind,
     Blake3Hash, CardId, CardWorktree, DeliverRequest, DeliveryOutcome, DeliveryRecord, DiffSummary,
-    EffortId, EnvChanges, EventFilter, FlowConfigFile, FlowGraph, FlowNode, FlowValue, GitIdentity,
-    GitSnapshot, HarnessCapabilities, HarnessCommandLine, HarnessCommandOutput, HarnessCommandSpec,
-    HarnessDescriptor, HarnessDetection, HarnessId, HarnessReportSection, HarnessStreamEvent,
-    LoginState, MergeCardRequest, MergeOutcome, NewEvent, NodeId, NodeKind, OutputCheckContext,
-    OutputCheckResult, OutputKind, PortId, QuotaStatus, RawLogChunk, RunEvent, RunId, RunTicket,
-    SessionBranch, SessionCommand, SessionId, StoredEvent, StreamSource, TakeBackOutcome,
-    TokenUsage, ToolCaller, ToolEndpoint, ToolWiring, WorkspacePaths,
+    EffortId, EmergencyStopCounts, EnvChanges, EventFilter, FlowConfigFile, FlowGraph, FlowNode,
+    FlowValue, GitIdentity, GitSnapshot, HarnessCapabilities, HarnessCommandLine,
+    HarnessCommandOutput, HarnessCommandSpec, HarnessDescriptor, HarnessDetection, HarnessId,
+    HarnessReportSection, HarnessStreamEvent, LoginState, MergeCardRequest, MergeOutcome, NewEvent,
+    NodeId, NodeKind, OutputCheckContext, OutputCheckResult, OutputKind, PortId, QuotaStatus,
+    RawLogChunk, RunEvent, RunId, RunTicket, SessionBranch, SessionCommand, SessionId, StoredEvent,
+    StreamSource, TakeBackOutcome, TokenUsage, ToolCaller, ToolEndpoint, ToolWiring,
+    WorkspacePaths,
+    session_runtime::{ExecutionLane, PermitBypassReason},
 };
 
 #[derive(Debug, Error)]
@@ -311,6 +314,87 @@ pub trait OutputCheck: Send + Sync {
 #[async_trait]
 pub trait RunEventSink: Send + Sync {
     async fn emit(&self, event: RunEvent);
+}
+
+/// What a node asks of the [`ExecutionPermitPool`] before its agent invocation starts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExecutionPermitRequest {
+    pub run_id: RunId,
+    pub node_id: NodeId,
+    /// The session the run belongs to. Places are handed out round-robin between sessions;
+    /// a run without a session takes its turn as one of its own.
+    pub session_id: Option<SessionId>,
+    /// The harness the invocation runs on; its cap in `ConcurrencySettings::per_harness_caps`
+    /// applies as well as the global one.
+    pub harness_id: HarnessId,
+    /// The invocation runs on the user's local model server, so the local cap applies too.
+    pub local_model: bool,
+    pub lane: ExecutionLane,
+    /// Set when the invocation runs without taking a place.
+    pub bypass: Option<PermitBypassReason>,
+}
+
+/// A place to run, held while the invocation runs. Dropping it gives the place back.
+pub struct ExecutionPermit {
+    lane: ExecutionLane,
+    waited: Duration,
+    bypass: Option<PermitBypassReason>,
+    _release: Option<Box<dyn std::any::Any + Send + Sync>>,
+}
+
+impl ExecutionPermit {
+    /// A place taken after `waited`; dropping `release` gives it back.
+    #[must_use]
+    pub fn granted(
+        lane: ExecutionLane,
+        waited: Duration,
+        release: impl std::any::Any + Send + Sync,
+    ) -> Self {
+        Self {
+            lane,
+            waited,
+            bypass: None,
+            _release: Some(Box::new(release)),
+        }
+    }
+
+    /// No place taken, for `reason`.
+    #[must_use]
+    pub fn bypassed(lane: ExecutionLane, reason: PermitBypassReason) -> Self {
+        Self {
+            lane,
+            waited: Duration::ZERO,
+            bypass: Some(reason),
+            _release: None,
+        }
+    }
+
+    #[must_use]
+    pub fn lane(&self) -> ExecutionLane {
+        self.lane
+    }
+
+    /// Time spent in line, left out of the node's working time.
+    #[must_use]
+    pub fn waited(&self) -> Duration {
+        self.waited
+    }
+
+    #[must_use]
+    pub fn bypass(&self) -> Option<PermitBypassReason> {
+        self.bypass
+    }
+}
+
+/// Daemon-wide limits on how many agent invocations run at once (`ConcurrencySettings`).
+/// Every invocation acquires a permit first; the pool reports places in line as
+/// `SessionEvent::NodeQueueUpdated` and the start as `SessionEvent::NodeQueueAdmitted`.
+#[async_trait]
+pub trait ExecutionPermitPool: Send + Sync {
+    /// Waits for a place under every cap that applies to `req`; a judge goes before ordinary
+    /// work. A request with `bypass` returns at once without taking a place. Dropping the
+    /// future leaves the line.
+    async fn acquire(&self, req: ExecutionPermitRequest) -> ContractResult<ExecutionPermit>;
 }
 
 /// The durable event log of one workspace, kept in that workspace's store. An event is
@@ -608,6 +692,15 @@ pub trait HarnessRegistry: Send + Sync {
     }
 }
 
+/// One part of the app the emergency stop must halt (sessions, runs, triggers, and whatever
+/// comes later). Each part registers its own hook, so the stop names none of them.
+#[async_trait]
+pub trait EmergencyStopHook: Send + Sync {
+    /// Ends everything this part has running and holds back what would start more, answering
+    /// before `deadline` with what it ended.
+    async fn stop_within(&self, deadline: Instant) -> ContractResult<EmergencyStopCounts>;
+}
+
 /// Pure-code flow engine interface separating flow compilation/execution functionality
 /// (concrete engine classes and pure methods) from declarative `FlowConfigFile` definitions.
 pub trait FlowEngineBackend: Send + Sync {
@@ -709,6 +802,85 @@ mod tests {
             sign_err,
             NodeExecutionFailure::Contract(ContractError::GitSigningBlocked { .. })
         ));
+        Ok(())
+    }
+
+    struct CountingHook(EmergencyStopCounts);
+
+    #[async_trait]
+    impl EmergencyStopHook for CountingHook {
+        async fn stop_within(&self, deadline: Instant) -> ContractResult<EmergencyStopCounts> {
+            if Instant::now() > deadline {
+                return Err(ContractError::Other("deadline passed".to_owned()));
+            }
+            Ok(self.0.clone())
+        }
+    }
+
+    #[tokio::test]
+    async fn emergency_stop_hooks_answer_their_counts_before_the_deadline() -> ContractResult<()> {
+        let sessions = EmergencyStopCounts {
+            stopped_session_ids: vec![SessionId::from("ses_1")],
+            cut_run_count: 2,
+            triggers_suspended: 0,
+        };
+        let triggers = EmergencyStopCounts {
+            triggers_suspended: 3,
+            ..EmergencyStopCounts::default()
+        };
+        let hooks: Vec<Box<dyn EmergencyStopHook>> = vec![
+            Box::new(CountingHook(sessions.clone())),
+            Box::new(CountingHook(triggers.clone())),
+        ];
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        let mut answers = Vec::new();
+        for hook in &hooks {
+            answers.push(hook.stop_within(deadline).await?);
+        }
+        assert_eq!(answers, vec![sessions, triggers]);
+        Ok(())
+    }
+
+    struct UnlimitedPool;
+
+    #[async_trait]
+    impl ExecutionPermitPool for UnlimitedPool {
+        async fn acquire(&self, req: ExecutionPermitRequest) -> ContractResult<ExecutionPermit> {
+            Ok(match req.bypass {
+                Some(reason) => ExecutionPermit::bypassed(req.lane, reason),
+                None => ExecutionPermit::granted(req.lane, Duration::from_millis(5), ()),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn permit_pool_acquire_carries_lane_and_bypass_reason() -> ContractResult<()> {
+        let pool: Arc<dyn ExecutionPermitPool> = Arc::new(UnlimitedPool);
+        let cases = [
+            (ExecutionLane::Normal, None, 5),
+            (ExecutionLane::Judge, None, 5),
+            (
+                ExecutionLane::Normal,
+                Some(PermitBypassReason::Consultation),
+                0,
+            ),
+        ];
+        for (lane, bypass, waited_ms) in cases {
+            let permit = pool
+                .acquire(ExecutionPermitRequest {
+                    run_id: RunId::from("run_1"),
+                    node_id: NodeId::from("node_1"),
+                    session_id: None,
+                    harness_id: HarnessId::new("any-cli"),
+                    local_model: false,
+                    lane,
+                    bypass,
+                })
+                .await?;
+            assert_eq!(permit.lane(), lane);
+            assert_eq!(permit.bypass(), bypass);
+            assert_eq!(permit.waited(), Duration::from_millis(waited_ms));
+        }
         Ok(())
     }
 }

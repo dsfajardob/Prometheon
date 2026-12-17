@@ -3834,6 +3834,9 @@ async fn ac_spec02_multidoc_import_diff_progress_and_folder_copy() -> TestResult
     let sid = SessionId::generate();
     let card_id = CardId::generate();
     let mut session = Session {
+        blocked_by: None,
+        breakpoints: None,
+        step_mode: None,
         id: sid.clone(),
         project_id: Some(project.id.clone()),
         flow_id: None,
@@ -3854,8 +3857,15 @@ async fn ac_spec02_multidoc_import_diff_progress_and_folder_copy() -> TestResult
         skip_optional_steps: None,
         folder_bindings: None,
         launch_snapshot: None,
+        pause_reason: None,
+        paused_at_utc_ms: None,
+        finishing_runs_count: None,
+        guard_limits: None,
         turns: Vec::new(),
         cards: vec![SessionCard {
+            auto_approved: None,
+            qa_passed: None,
+            qa_not_passed_flag: None,
             id: card_id,
             session_id: sid.clone(),
             code: "C-1".to_owned(),

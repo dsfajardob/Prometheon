@@ -26,7 +26,7 @@ const CARD_COLS: readonly { readonly key: keyof SpecCardColumnCounts; readonly l
   { key: 'backlog', label: 'Backlog' }, { key: 'in_progress', label: 'In Progress' }, { key: 'to_test', label: 'To Test' },
   { key: 'human_review', label: 'Human Review' }, { key: 'done', label: 'Done' }, { key: 'blocked', label: 'Blocked' },
 ];
-const SESSION_TONE: Readonly<Record<SessionStatus, BadgeTone>> = { Completed: 'success', NeedsYou: 'warning', Failed: 'danger', Running: 'info', Paused: 'neutral' };
+const SESSION_TONE: Readonly<Record<SessionStatus, BadgeTone>> = { Completed: 'success', NeedsYou: 'warning', BlockedNeedsYou: 'warning', Failed: 'danger', Running: 'info', Paused: 'neutral', Stopped: 'neutral', StoppedAtLimit: 'warning', Pausing: 'neutral', Cancelled: 'neutral' };
 
 export function SpecProgressPanel(props: SpecProgressPanelProps): ReactElement {
   const { spec, report, linkedFolders, selectedVersion, loading = false, copying = false, markingDone = false, errorMessage, copyResult, onRefresh, onOpenSession, onMarkDone, onCopyToProject } = props;
