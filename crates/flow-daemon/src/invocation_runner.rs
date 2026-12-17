@@ -19,7 +19,7 @@ use flow_contracts::{
 use flow_engine::{
     fallback::{
         FallbackAction, FallbackChoice, FallbackContext, FallbackHarnessFacts, FallbackNeeds,
-        FallbackSignal, LimitWhy, decide_fallback_action, limit_why_for,
+        FallbackSignal, LimitHit, LimitWhy, decide_fallback_action, limit_why_for,
     },
     invocation_rules::{
         aggregate_usage_by_model, classify_invocation_outcome, effective_tool_grants,
@@ -34,6 +34,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     AgentToolService, ToolContext, WorkspaceStore,
+    limit_holds::{LimitHoldScheduler, Resume},
     output_probe::{OutputProbeAdapter, OutputProbeRequest},
     trial_runs::classify_file,
 };
@@ -66,6 +67,9 @@ pub struct InvocationRunner {
     pub tools: AgentToolService,
     pub endpoint: ToolEndpoint,
     pub helper: PathBuf,
+    /// Records limit hits and lets held work wait for its CLI. `None` keeps no holds: held work
+    /// fails at once.
+    pub holds: Option<LimitHoldScheduler>,
 }
 
 type Failure = (Class, String);
@@ -223,7 +227,8 @@ impl InvocationRunner {
     pub async fn run(&self, store: &WorkspaceStore, req: InvocationRequest) -> InvocationResult {
         let mut req = req;
         let events: &dyn EventStore = store.db().event_store().as_ref();
-        let (started_at, clock) = (now_utc_ms(), Instant::now());
+        let (started_at, mut clock) = (now_utc_ms(), Instant::now());
+        let mut tried_at = started_at;
         let started = node_state(events, &req, NodeRunStatus::Running, None).await;
         let contract = output_contract(&req.plan);
         let (mut trace, mut output) = (Trace::default(), None);
@@ -238,13 +243,52 @@ impl InvocationRunner {
         loop {
             if execution.is_ok() {
                 let (c, out) = (contract.as_ref(), &mut output);
+                tried_at = now_utc_ms();
                 execution = self.attempts(store, &req, c, &mut trace, out, clock).await;
             }
             let Err((class, _)) = &execution else { break };
             let class = *class;
+            let (cut_on, agent) = (req.plan.agent_snapshot.provider.clone(), &req.plan.agent_id);
+            let why = limit_why_for(class).filter(|_| req.publish_node_events);
+            if let (Some(holds), Some(why), false) = (&self.holds, why, moves.starting) {
+                let (reset_at_utc_ms, at_utc_ms) = (None, now_utc_ms());
+                let started_at_utc_ms = tried_at;
+                let harness_id = cut_on.clone();
+                let hit = LimitHit {
+                    harness_id,
+                    why,
+                    reset_at_utc_ms,
+                    started_at_utc_ms,
+                    at_utc_ms,
+                };
+                holds.record_hit(store, agent, hit).await;
+            }
             let Some((to, entry)) = self.next_target(&req, &mut moves, class) else {
-                break;
+                let Some(holds) = (self.holds.as_ref()).filter(|_| why.is_some()) else {
+                    break;
+                };
+                if req.plan.kind != InvocationKind::Work {
+                    break;
+                }
+                let (id, waited) = (&req.plan.invocation_id, Instant::now());
+                let resume = holds.wait(store, id, agent, &cut_on, &req.cancel).await;
+                match resume {
+                    None => break,
+                    Some(Resume::Primary) => moves.held.retain(|(h, _)| *h != cut_on),
+                    Some(Resume::Switch(entry)) => {
+                        holds.note_moved(&cut_on, &req.plan.agent_id);
+                        self.switch_to(&mut req.plan, entry);
+                    }
+                }
+                clock += waited.elapsed();
+                moves.patch = cut_back(store, &req.plan).await.or(moves.patch.take());
+                (execution, output) = (Ok(()), None);
+                trace.records.clear();
+                continue;
             };
+            if let Some(holds) = &self.holds {
+                holds.note_moved(&cut_on, &req.plan.agent_id);
+            }
             moves.patch = cut_back(store, &req.plan).await.or(moves.patch.take());
             (moves.reason, moves.current) = (Some(class), to);
             moves.count = moves.count.saturating_add(1);
