@@ -680,6 +680,8 @@ pub struct ActiveRunHandle {
     pause_drain: CancellationToken,
     /// Stop now cut it: its unit runs again once the session resumes.
     stop_now: Arc<AtomicBool>,
+    /// The driver already read how it ended, so nothing is kept once it is removed.
+    end_read: AtomicBool,
     session_id: Option<flow_contracts::SessionId>,
     done_rx: watch::Receiver<bool>,
     active: Arc<AtomicBool>,
@@ -1615,6 +1617,7 @@ impl RunManager {
                     cancel: cancel.clone(),
                     pause_drain,
                     stop_now: Arc::new(AtomicBool::new(false)),
+                    end_read: AtomicBool::new(false),
                     session_id: controls.as_ref().map(|c| c.session_id.clone()),
                     done_rx,
                     active: Arc::clone(&active),
@@ -1767,7 +1770,8 @@ impl RunManager {
 
             let mut reg = registry.write().await;
             let handle = reg.handles.remove(&run_id);
-            if let Some(end) = handle.and_then(|h| h.attempt_end()) {
+            let unread = handle.filter(|h| !h.end_read.load(Ordering::SeqCst));
+            if let Some(end) = unread.and_then(|h| h.attempt_end()) {
                 reg.ended.insert(run_id, end);
             }
         });
@@ -1804,7 +1808,10 @@ impl RunManager {
     pub async fn attempt_end(&self, run_id: &RunId) -> Option<AttemptEnd> {
         let mut reg = self.registry.write().await;
         match reg.handles.get(run_id) {
-            Some(handle) => handle.attempt_end(),
+            Some(handle) => {
+                handle.end_read.store(true, Ordering::SeqCst);
+                handle.attempt_end()
+            }
             None => reg.ended.remove(run_id),
         }
     }

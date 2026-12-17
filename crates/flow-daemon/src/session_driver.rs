@@ -282,15 +282,17 @@ impl Driver {
         key: &UnitKey,
         result: &RunResult,
     ) -> Result<Option<bool>, DaemonError> {
-        let cancelled = matches!(result, Ok(d) if d.summary.status == RunStatus::Cancelled);
-        let session = self.store.db().get_session(&self.sid, None).await?;
-        let Some(session) = session.filter(|_| cancelled) else {
-            return Ok(None);
-        };
+        // Read how the run ended for every run, so the mark never outlives it: a pause that
+        // drains a step whose last node finishes ends the run Succeeded with a mark nobody needs.
         let run_id = self.run_ids.get(key).cloned();
         let end = match &run_id {
             Some(run_id) => self.runs.attempt_end(run_id).await,
             None => None,
+        };
+        let cancelled = matches!(result, Ok(d) if d.summary.status == RunStatus::Cancelled);
+        let session = self.store.db().get_session(&self.sid, None).await?;
+        let Some(session) = session.filter(|_| cancelled) else {
+            return Ok(None);
         };
         let halt = match (self.halt(&session), end) {
             (Some(Halt::Paused) | None, None) => return Ok(None),
