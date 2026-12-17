@@ -25,7 +25,6 @@ import type {
 import {
   FlowApiError,
   Spec002ApiError,
-  createArtifactsApiClient,
   createBlankTurnAwareFlow,
   createFlowApiClient,
   createHarnessConfigApiClient,
@@ -80,7 +79,8 @@ export interface FlowWorkbenchProps {
   readonly catalogClient?: CatalogApiClient | null | undefined;
   /** The settings client, injected by `main.tsx`. Without one the local model server is never checked at start. */
   readonly workerClient?: WorkerApiClient | null | undefined;
-  readonly artifactsClient?: ArtifactsApiClient | undefined;
+  /** Session artifacts, injected by `main.tsx`. Without one nothing is fetched. */
+  readonly artifactsClient?: ArtifactsApiClient | null | undefined;
   /** Reads invocations' tool calls, injected by `main.tsx`. Without one nothing is fetched. */
   readonly invocationsClient?: InvocationsApiClient | null | undefined;
   /** Held CLIs (`/api/limits`), injected by `main.tsx`. Without one no hold is shown. */
@@ -179,10 +179,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     [versionsClient, resolvedApiBaseUrl],
   );
 
-  const resolvedArtifactsClient = useMemo<ArtifactsApiClient>(
-    () => artifactsClient ?? createArtifactsApiClient(resolvedApiBaseUrl),
-    [artifactsClient, resolvedApiBaseUrl],
-  );
+  const resolvedArtifactsClient = artifactsClient ?? null;
 
   const resolvedRegistry = useMemo<PluginRegistry>(
     () => registry ?? createDefaultPluginRegistry(),

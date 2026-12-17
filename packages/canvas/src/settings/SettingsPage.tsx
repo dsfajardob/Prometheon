@@ -1,13 +1,12 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { BrowseDirectoryResponse, CheckDirectoryResponse, HarnessOverview } from '@prometheon/contracts';
-import { createWorkerApiClient, useAgentRosterStore, useNavigationStore } from '@prometheon/domain';
+import { useAgentRosterStore, useNavigationStore } from '@prometheon/domain';
 import type { CatalogApiClient, WorkerApiClient } from '@prometheon/domain';
 import {
   AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter,
   AlertDialogHeader, AlertDialogTitle, Button, PageContainer, PageHeader,
 } from '@prometheon/ui';
-import { resolveApiBaseUrl } from '../origin';
 import { RuntimeSection } from './RuntimeSection';
 import { ModelsCatalogSettings } from './ModelsCatalogSettings';
 import { LocalModelServerSettings } from './LocalModelServerSettings';
@@ -21,7 +20,8 @@ export interface SettingsSectionDefinition {
 
 export interface SettingsPageProps {
   readonly harnesses?: readonly HarnessOverview[] | undefined;
-  readonly workerClient?: WorkerApiClient | undefined;
+  /** The daemon's worker client, created in `main.tsx`. Without one the sections it backs are not shown and nothing is fetched. */
+  readonly workerClient?: WorkerApiClient | null | undefined;
   readonly catalogClient?: CatalogApiClient | null | undefined;
   readonly onBrowseDirectory?: ((path?: string, includeHidden?: boolean) => Promise<BrowseDirectoryResponse>) | undefined;
   readonly onCheckDirectory?: ((path: string) => Promise<CheckDirectoryResponse>) | undefined;
@@ -32,7 +32,6 @@ export function SettingsPage(props: SettingsPageProps): ReactElement {
   const { harnesses, workerClient, catalogClient, onBrowseDirectory, onCheckDirectory, onCreateDirectory } = props;
   const storeHarnesses = useAgentRosterStore((s) => s.harnesses);
   const resolvedHarnesses = harnesses ?? storeHarnesses;
-  const resolvedWorkerClient = useMemo<WorkerApiClient>(() => workerClient ?? createWorkerApiClient(resolveApiBaseUrl()), [workerClient]);
   const [dirtySections, setDirtySections] = useState<ReadonlySet<string>>(() => new Set<string>());
   const [pendingLeave, setPendingLeave] = useState<(() => void) | null>(null);
 
@@ -59,30 +58,31 @@ export function SettingsPage(props: SettingsPageProps): ReactElement {
     return (): void => { useNavigationStore.getState().setBeforeLeaveGuard(null); window.removeEventListener('beforeunload', onBeforeUnload); };
   }, [hasUnsaved]);
 
-  const sections: readonly SettingsSectionDefinition[] = [{
-    id: 'runtime',
-    title: 'Runtime',
-    render: (): ReactElement => (
-      <RuntimeSection
-        harnesses={resolvedHarnesses} workerClient={resolvedWorkerClient}
-        onBrowseDirectory={onBrowseDirectory} onCheckDirectory={onCheckDirectory}
-        onCreateDirectory={onCreateDirectory} onDirtyChange={handleRuntimeDirty}
-      />
-    ),
-  }, {
+  const models: SettingsSectionDefinition = {
     id: 'models',
     title: 'Models',
     render: (): ReactElement => (
       <ModelsCatalogSettings harnesses={resolvedHarnesses} catalogClient={catalogClient} onDirtyChange={handleModelsDirty} />
     ),
-  }, {
+  };
+  const sections: readonly SettingsSectionDefinition[] = workerClient == null ? [models] : [{
+    id: 'runtime',
+    title: 'Runtime',
+    render: (): ReactElement => (
+      <RuntimeSection
+        harnesses={resolvedHarnesses} workerClient={workerClient}
+        onBrowseDirectory={onBrowseDirectory} onCheckDirectory={onCheckDirectory}
+        onCreateDirectory={onCreateDirectory} onDirtyChange={handleRuntimeDirty}
+      />
+    ),
+  }, models, {
     id: 'local-models',
     title: 'Local model server',
-    render: (): ReactElement => <LocalModelServerSettings workerClient={resolvedWorkerClient} onDirtyChange={handleLocalModelsDirty} />,
+    render: (): ReactElement => <LocalModelServerSettings workerClient={workerClient} onDirtyChange={handleLocalModelsDirty} />,
   }, {
     id: 'stall-guard',
     title: 'Stall guard',
-    render: (): ReactElement => <GeneralGuardSettings workerClient={resolvedWorkerClient} onDirtyChange={handleStallGuardDirty} />,
+    render: (): ReactElement => <GeneralGuardSettings workerClient={workerClient} onDirtyChange={handleStallGuardDirty} />,
   }];
 
   return (
