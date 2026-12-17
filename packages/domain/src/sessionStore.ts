@@ -169,8 +169,11 @@ export interface SessionStoreState extends SessionStoreData {
   readonly decideGate: (gate: OpenGate, decision: GateDecision, client?: Spec003ApiClient) => Promise<boolean>;
   /** Drops the gate notice; the view that showed it calls this when it goes away. */
   readonly clearGateNotice: () => void;
-  /** Reads, resumes all of, or dismisses the sessions a restart stopped; false when the daemon refused. */
-  readonly recoveryAction: (action: 'load' | 'resume-all' | 'dismiss', client?: RecoveryClient) => Promise<boolean>;
+  /**
+   * Reads, resumes all of, or dismisses the sessions a restart stopped. Answers the daemon's
+   * refusal in its own words, or null; the caller shows it, the session error stays untouched.
+   */
+  readonly recoveryAction: (action: 'load' | 'resume-all' | 'dismiss', client?: RecoveryClient) => Promise<string | null>;
   readonly clearError: () => void;
   readonly reset: () => void;
 }
@@ -1267,7 +1270,13 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       if (activeClient?.controlSession !== undefined) {
         try {
           const fresh = await activeClient.controlSession(sessionId, action);
-          set((state) => ({ sessions: upsertSessionInList(state.sessions, fresh) }));
+          set((state) => ({
+            sessions: upsertSessionInList(state.sessions, fresh),
+            // A session the person resumed, cancelled or finished no longer waits after the restart.
+            recoveryBanner: state.recoveryBanner === null || action === 'pause' || action === 'stop-now'
+              ? state.recoveryBanner
+              : { ...state.recoveryBanner, sessions: state.recoveryBanner.sessions.filter((n) => n.session_id !== sessionId) },
+          }));
           return true;
         } catch (err: unknown) {
           set({ errorMessage: extractErrorMessage(err) });
@@ -1397,19 +1406,18 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       set({ gateNotice: null });
     },
 
-    async recoveryAction(action: 'load' | 'resume-all' | 'dismiss', client?: RecoveryClient): Promise<boolean> {
+    async recoveryAction(action: 'load' | 'resume-all' | 'dismiss', client?: RecoveryClient): Promise<string | null> {
       const c = client ?? get().client ?? undefined;
       const call = action === 'load' ? c?.getRecoveryBanner : action === 'resume-all' ? c?.resumeAllStopped : c?.dismissRecoveryBanner;
-      if (c === undefined || call === undefined) return false;
+      if (call === undefined) return null;
       try {
         set({ recoveryBanner: await call() });
       } catch (err: unknown) {
-        if (action !== 'load') set({ errorMessage: extractErrorMessage(err) });
-        return false;
+        return extractErrorMessage(err);
       }
       // Resumed sessions changed status: the lists everywhere show them again.
       if (action === 'resume-all') await get().loadSessions();
-      return true;
+      return null;
     },
 
     clearError(): void {

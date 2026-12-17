@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { GeneralSettings, RecoveryBannerSummary } from '@prometheon/contracts';
-import { useNavigationStore, useSessionStore } from '@prometheon/domain';
+import type { GeneralSettings, RecoveryBannerSummary, StoppedSessionNotice } from '@prometheon/contracts';
+import { Spec002ApiError, createSpec003ApiClient, useNavigationStore, useSessionStore } from '@prometheon/domain';
+import { makeSession } from '@prometheon/domain/testing';
 import type { RecoveryClient } from '@prometheon/domain';
 import { RecoveryBannerStrip } from './RecoveryBannerStrip';
 import { SettingsGeneralPanel } from './pages/SettingsGeneralPanel';
@@ -18,14 +19,20 @@ const EMPTY: RecoveryBannerSummary = { sessions: [], triggers_suspended: false }
 
 type FakeClient = Required<RecoveryClient & SettingsGeneralPanelProps['client']>;
 
-function fakeClient(): FakeClient {
+function notice(id: string): StoppedSessionNotice {
+  return { session_id: id, title: `Session ${id}`, pause_reason: { reason: 'restart' }, stopped_at_utc_ms: 1, workspace: 'Alpha' };
+}
+
+function fakeClient(overrides: Partial<FakeClient> = {}): FakeClient {
   let general: GeneralSettings = { after_restart_policy: 'wait_paused' };
   return {
+    ...overrides,
     getRecoveryBanner: vi.fn(async () => WAITING),
     resumeAllStopped: vi.fn(async () => EMPTY),
     dismissRecoveryBanner: vi.fn(async () => EMPTY),
     getGeneralSettings: vi.fn(async () => general),
     updateGeneralSettings: vi.fn(async (next: GeneralSettings) => { general = next; return general; }),
+    ...overrides,
   };
 }
 
@@ -54,16 +61,48 @@ describe('RecoveryBannerStrip', () => {
     await waitFor(() => { expect(screen.queryByTestId('recovery-banner-strip')).toBeNull(); });
     expect(client[method]).toHaveBeenCalledTimes(1);
   });
+
+  const refused = async (): Promise<RecoveryBannerSummary> => { throw new Spec002ApiError(500, 'store locked', []); };
+  it.each([
+    ['recovery-banner-resume-all', { resumeAllStopped: refused }, 'Could not resume the sessions: store locked'],
+    ['recovery-banner-dismiss', { dismissRecoveryBanner: refused }, 'Could not dismiss the sessions: store locked'],
+    ['recovery-banner-resume-all', { resumeAllStopped: async () => ({ ...WAITING, sessions: [notice('s-2')] }) }, '1 session did not resume; resume it from its own page.'],
+  ] as const)('%s says in its own line what did not happen', async (testId, overrides, text) => {
+    render(<RecoveryBannerStrip client={fakeClient(overrides)} />);
+    fireEvent.click(await screen.findByTestId(testId));
+    expect((await screen.findByTestId('recovery-banner-note')).textContent).toBe(text);
+    expect(useSessionStore.getState().errorMessage).toBeNull();
+  });
+
+  it('links three sessions and counts the rest', async () => {
+    const sessions = ['a', 'b', 'c', 'd', 'e'].map(notice);
+    render(<RecoveryBannerStrip client={fakeClient({ getRecoveryBanner: async () => ({ ...WAITING, sessions }) })} />);
+    expect((await screen.findByTestId('recovery-banner-more')).textContent).toBe('and 2 more');
+    expect(screen.queryByTestId('recovery-banner-link-d')).toBeNull();
+  });
+
+  it('drops a session from the strip once its own resume succeeds', async () => {
+    useSessionStore.setState({ recoveryBanner: WAITING });
+    const client = { ...createSpec003ApiClient('http://127.0.0.1:1'), controlSession: async () => makeSession({ id: 's-1', status: 'Running' }) };
+    await useSessionStore.getState().controlSession('s-1', 'resume', client);
+    expect(useSessionStore.getState().recoveryBanner?.sessions.map((n) => n.session_id)).toEqual(['s-2']);
+  });
 });
 
 describe('SettingsGeneralPanel', () => {
-  it('defaults to Wait paused and keeps Resume on its own across a reload', async () => {
+  it('locks the choice until it is read and while it saves, and keeps Resume on its own across a reload', async () => {
     const client = fakeClient();
     const first = render(<SettingsGeneralPanel client={client} />);
-    const waitPaused = await screen.findByTestId('settings-after-restart-wait_paused');
-    expect(waitPaused.getAttribute('aria-pressed')).toBe('true');
-    fireEvent.click(screen.getByTestId('settings-after-restart-auto_resume'));
-    await waitFor(() => { expect(client.updateGeneralSettings).toHaveBeenCalledWith({ after_restart_policy: 'auto_resume' }); });
+    const auto = screen.getByTestId('settings-after-restart-auto_resume');
+    expect(auto.hasAttribute('disabled')).toBe(true);
+    await waitFor(() => { expect(auto.hasAttribute('disabled')).toBe(false); });
+    expect(screen.getByTestId('settings-after-restart-wait_paused').getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(auto);
+    expect(auto.hasAttribute('disabled')).toBe(true);
+    fireEvent.click(screen.getByTestId('settings-after-restart-wait_paused'));
+    await waitFor(() => { expect(auto.hasAttribute('disabled')).toBe(false); });
+    expect(client.updateGeneralSettings).toHaveBeenCalledTimes(1);
+    expect(client.updateGeneralSettings).toHaveBeenCalledWith({ after_restart_policy: 'auto_resume' });
     first.unmount();
     render(<SettingsGeneralPanel client={client} />);
     await waitFor(() => {
