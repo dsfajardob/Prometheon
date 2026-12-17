@@ -65,17 +65,20 @@ export function AssetsView(props: SessionViewProps): ReactElement {
   const [groupMode, setGroupMode] = useState<AssetGroupMode>('flow');
   const [kindFilter, setKindFilter] = useState<'ALL' | AssetKind>('ALL');
   const artifactsClient = useSessionStore((state) => state.artifactsClient);
-  const [artifacts, setArtifacts] = useState<readonly ArtifactRecord[]>([]);
+  // Keyed by session so a switch shows an empty list until that session's own rows arrive.
+  const [loaded, setLoaded] = useState<{ readonly sessionId: string; readonly list: readonly ArtifactRecord[] } | null>(null);
+  const artifacts: readonly ArtifactRecord[] =
+    artifactsClient !== null && loaded !== null && loaded.sessionId === session.id ? loaded.list : [];
 
   useEffect(() => {
-    setArtifacts([]);
     if (artifactsClient === null) {
       return undefined;
     }
     let cancelled = false;
-    artifactsClient.listArtifacts({ session_id: session.id }).then(
-      (list) => { if (!cancelled) setArtifacts(list); },
-      () => { if (!cancelled) setArtifacts([]); },
+    const sessionId = session.id;
+    artifactsClient.listArtifacts({ session_id: sessionId }).then(
+      (list) => { if (!cancelled) setLoaded({ sessionId, list }); },
+      () => { if (!cancelled) setLoaded({ sessionId, list: [] }); },
     );
     return (): void => { cancelled = true; };
   }, [artifactsClient, session.id]);
