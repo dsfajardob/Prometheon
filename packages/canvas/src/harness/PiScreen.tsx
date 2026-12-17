@@ -35,9 +35,9 @@ const BILLING_TONE: Readonly<Record<PiBillingMode, BadgeTone>> = {
 };
 
 const BILLING_DESCRIPTION: Readonly<Record<PiBillingMode, string>> = {
-  plan: 'Subscription plan billing reported by Pi CLI. Pi does not report rolling quota percentages.',
-  billed: 'Usage-based metered billing reported by Pi CLI. No quota percentages are inferred.',
-  unknown: 'Billing mode is unknown until checked via /login or /status. Quota percentages are not reported or estimated.',
+  plan: 'Signed in with an account: your plan pays. Pi does not report quota percentages.',
+  billed: 'Signed in with an API key: every token is billed. No quota percentages are inferred.',
+  unknown: 'Pi checks sign-in for one provider at a time. Billing shows here after /login runs with a --provider in its arguments.',
 };
 
 const LOGIN_LABEL: Readonly<Record<HarnessDetection['login'], string>> = {
@@ -46,77 +46,21 @@ const LOGIN_LABEL: Readonly<Record<HarnessDetection['login'], string>> = {
   unknown: 'Unknown',
 };
 
-const API_KEY_TOKEN: string = ['api', 'key'].join('_');
-const PLAN_VALUE_RE = /\b(plan|subscription|included|seat)\b/i;
-const BILLED_VALUE_RE = /\b(billed|metered|pay[-_\s]?as[-_\s]?you[-_\s]?go|usage[-_\s]?based|credits)\b/i;
-const FACT_LABEL_RE = /billing|mode|plan|subscription|tier|auth|account/i;
-const TEXT_PLAN_RE = /\b(billing(?:\s+mode)?\s*[:=]\s*plan|subscription\s+plan|included\s+with\s+plan)\b/i;
-const TEXT_BILLED_RE = /\b(billing(?:\s+mode)?\s*[:=]\s*billed|pay[-_\s]?as[-_\s]?you[-_\s]?go\s+billing|usage[-_\s]?based\s+billing|metered\s+billing|billed\s+per\s+token)\b/i;
-
-function classifyBillingSignal(rawValue: string): PiBillingMode | null {
-  const normalized = rawValue.trim().toLowerCase();
-  if (normalized.length === 0) return null;
-  if (normalized === 'unknown' || normalized === 'none') return 'unknown';
-  if (normalized === API_KEY_TOKEN || normalized === 'api-key' || BILLED_VALUE_RE.test(normalized)) {
-    return 'billed';
-  }
-  if (PLAN_VALUE_RE.test(normalized)) {
-    return 'plan';
-  }
-  return null;
-}
-
-function deriveBillingFromJson(raw: string): PiBillingMode | null {
-  const trimmed = raw.trim();
-  if (!trimmed.startsWith('{')) return null;
-  try {
-    const parsed: unknown = JSON.parse(trimmed);
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
-    for (const key of ['billing_mode', 'billing', 'mode', 'auth_mode', 'auth_type', 'account_type', 'plan']) {
-      const value: unknown = Reflect.get(parsed, key);
-      if (typeof value !== 'string') continue;
-      const direct = classifyBillingSignal(value);
-      if (direct !== null) return direct;
-      if (key === 'plan' && value.trim().length > 0) return 'plan';
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Derives Pi's factual billing mode (`plan`, `billed`, or `unknown`) strictly from
- * structured or textual CLI report output without inventing quota percentages.
- */
-export function derivePiBillingMode(
-  report: HarnessCommandReport | null | undefined,
-  _detection?: HarnessDetection,
-): PiBillingMode {
-  if (report === null || report === undefined) return 'unknown';
-
-  for (const section of report.sections) {
+/** Reads the "Billing" fact the Pi harness class reports with a `/login` report. */
+export function derivePiBillingMode(report: HarnessCommandReport | null | undefined): PiBillingMode {
+  for (const section of report?.sections ?? []) {
     if (section.kind !== 'facts') continue;
-    for (const item of section.items) {
-      if (!FACT_LABEL_RE.test(item.label)) continue;
-      const signal = classifyBillingSignal(item.value);
-      if (signal !== null) return signal;
-    }
+    const fact = section.items.find((item) => item.label === 'Billing');
+    if (fact?.value === 'Plan') return 'plan';
+    if (fact?.value === 'Billed per token') return 'billed';
+    if (fact !== undefined) return 'unknown';
   }
-
-  const fromJson = deriveBillingFromJson(report.raw);
-  if (fromJson !== null) return fromJson;
-
-  const textBlocks: string[] = [report.raw];
-  for (const section of report.sections) {
-    if (section.kind === 'text') textBlocks.push(section.body);
-  }
-  for (const block of textBlocks) {
-    if (TEXT_BILLED_RE.test(block) || block.toLowerCase().includes(API_KEY_TOKEN)) return 'billed';
-    if (TEXT_PLAN_RE.test(block)) return 'plan';
-  }
-
   return 'unknown';
+}
+
+/** `pi auth check` answers only for a named provider or model. */
+function namesAuthTarget(args: readonly string[]): boolean {
+  return args.some((arg) => ['--provider', '--model'].some((flag) => arg === flag || arg.startsWith(`${flag}=`)));
 }
 
 function createPiBillingCommandDisplay(options: CommandDisplayOptions): ComponentType<HarnessCommandDisplayProps> {
@@ -145,10 +89,9 @@ export function PiScreen(props: HarnessScreenProps): ReactElement {
   const [pending, setPending] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
-  const billingMode = derivePiBillingMode(latestReport, detection);
-  const loginCommand = descriptor.commands.find((cmd) => cmd.command === '/login');
-  const canRunLogin =
-    detection.installed && loginCommand?.args !== undefined && loginCommand.args !== null;
+  const billingMode = derivePiBillingMode(latestReport);
+  const loginArgs = descriptor.commands.find((cmd) => cmd.command === '/login')?.args ?? null;
+  const canRunLogin = detection.installed && loginArgs !== null && namesAuthTarget(loginArgs);
   const interactiveCommands = descriptor.commands.filter(
     (cmd) => cmd.args === undefined || cmd.args === null,
   );
