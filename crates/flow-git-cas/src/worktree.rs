@@ -717,6 +717,76 @@ impl GitWorktreeDriver {
         files.dedup();
         Ok(files)
     }
+
+    /// The binary patch from `start_ref` to the whole repository as it is now: its commits,
+    /// staged and unstaged edits and untracked files that are not ignored. A throwaway index
+    /// leaves the real one untouched, so reading the patch changes nothing in the folder.
+    /// `None` when nothing changed.
+    ///
+    /// # Errors
+    /// Fails on an option-like or unknown `start_ref`, or when Git fails.
+    pub async fn patch_since(worktree: &Path, start_ref: &str) -> ContractResult<Option<Vec<u8>>> {
+        let rev = plain_rev(start_ref)?;
+        let git_dir = run_git_stdout_trimmed(worktree, ["rev-parse", "--absolute-git-dir"]).await?;
+        let seq = EXCLUDE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let index = Path::new(&git_dir).join(format!(
+            "prometheon-patch-{}-{seq}.index",
+            std::process::id()
+        ));
+        let mut steps = vec![vec!["read-tree", rev], vec!["add", "-A", "--", ":/"]];
+        steps.push(vec!["diff", "--cached", "--binary", "--no-color", rev]);
+        let mut patch = Vec::new();
+        let mut failed = None;
+        for args in steps {
+            let mut cmd = Command::new("git");
+            cmd.arg("-C").arg(worktree).args(&args).stdin(Stdio::null());
+            for key in ISOLATED_GIT_ENV_KEYS {
+                cmd.env_remove(key);
+            }
+            cmd.env("GIT_INDEX_FILE", &index)
+                .env("GIT_TERMINAL_PROMPT", "0");
+            match cmd.output().await {
+                Ok(out) if out.status.success() => patch = out.stdout,
+                Ok(out) => failed = Some(String::from_utf8_lossy(&out.stderr).trim().to_owned()),
+                Err(err) => failed = Some(err.to_string()),
+            }
+            if let Some(err) = &failed {
+                let _ = tokio::fs::remove_file(&index).await;
+                return Err(ContractError::Git(format!(
+                    "git {} failed: {err}",
+                    args.join(" ")
+                )));
+            }
+        }
+        let _ = tokio::fs::remove_file(&index).await;
+        Ok((!patch.iter().all(u8::is_ascii_whitespace)).then_some(patch))
+    }
+
+    /// Puts an app-managed checkout back at `start_ref`, dropping its commits, edits and
+    /// untracked files. Refuses any checkout whose repository lies outside `managed_root`
+    /// (`<workspace>/.prometheon/`), so the user's own folder and branches are never reset.
+    ///
+    /// # Errors
+    /// Fails on a folder that is not managed, an option-like `start_ref`, or when Git fails.
+    pub async fn reset_managed_to(
+        worktree: &Path,
+        start_ref: &str,
+        managed_root: &Path,
+    ) -> ContractResult<()> {
+        let rev = plain_rev(start_ref)?;
+        let info = resolve_git_workspace(worktree).await?;
+        let root = tokio::fs::canonicalize(managed_root).await?;
+        let top = tokio::fs::canonicalize(&info.toplevel).await?;
+        if top == root || !top.starts_with(&root) {
+            return Err(ContractError::InvalidInput(format!(
+                "'{}' is not a checkout Prometheon manages",
+                worktree.display()
+            )));
+        }
+        run_git(&top, ["reset", "--hard", rev]).await?;
+        run_git(&top, ["clean", "-fd"]).await?;
+        Ok(())
+    }
 }
 
 /// Rewrites the repository-root path `path` relative to the subfolder `prefix`

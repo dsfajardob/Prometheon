@@ -1,0 +1,405 @@
+#![forbid(unsafe_code)]
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::wildcard_enum_match_arm
+)]
+
+//! Cut runs in the invocation runner over scripted fake adapters and temporary Git repos: never
+//! a real CLI. A quota cut moves work to a fallback keeping a patch, resets only managed folders,
+//! lets a judge wait, resumes or restarts a held run, retries a consult once, and starts nothing
+//! on a held CLI.
+
+use std::{
+    collections::VecDeque,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::{Arc, Mutex},
+};
+
+use async_trait::async_trait;
+use flow_contracts::{
+    harness::AdapterErrorClass as Class,
+    session_runtime::{InvocationKind, InvocationPlan, InvocationResult},
+    traits::{HarnessOutcome, HarnessRequest},
+    *,
+};
+use flow_daemon::{
+    AgentToolService, InvocationRequest, InvocationRunner, WorkspaceStore, WorkspaceStores,
+};
+use serde_json::json;
+use tempfile::TempDir;
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+struct Fake(&'static str, bool);
+
+impl CliHarnessBackend for Fake {
+    fn harness_id(&self) -> HarnessId {
+        HarnessId::new(self.0)
+    }
+    fn class_name(&self) -> &'static str {
+        "FakeHarness"
+    }
+    fn display_name(&self) -> &'static str {
+        "Fake"
+    }
+    fn binary_name(&self) -> &'static str {
+        "fake"
+    }
+    fn capabilities(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn build_agent_invocation_args(
+        &self,
+        _: &str,
+        _: Option<EffortId>,
+        _: &str,
+        _: &str,
+        _: &[String],
+    ) -> Vec<String> {
+        Vec::new()
+    }
+    fn harness_capabilities(&self) -> HarnessCapabilities {
+        HarnessCapabilities {
+            session_resume: self.1,
+            ..HarnessCapabilities::default()
+        }
+    }
+    fn build_invocation(&self, inv: &AgentInvocation) -> HarnessCommandLine {
+        let resume = inv.resume_session_id.clone().unwrap_or_default();
+        HarnessCommandLine {
+            program: "fake".into(),
+            args: vec![inv.prompt.clone(), resume],
+            ..HarnessCommandLine::default()
+        }
+    }
+}
+
+/// Knows `fake`, `alt` and `alt2`; `fake` resumes CLI sessions when `.0`.
+struct Registry(bool);
+
+impl HarnessRegistry for Registry {
+    fn get(&self, id: &HarnessId) -> Option<Arc<dyn CliHarnessBackend>> {
+        let id = ["fake", "alt", "alt2"]
+            .into_iter()
+            .find(|h| *h == id.as_str())?;
+        Some(Arc::new(Fake(id, self.0 && id == "fake")))
+    }
+    fn all(&self) -> Vec<Arc<dyn CliHarnessBackend>> {
+        Vec::new()
+    }
+    fn descriptor(&self, _: &HarnessId) -> Option<HarnessDescriptor> {
+        None
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Step {
+    /// Commits a file, leaves an edit and a new file, then hits its quota.
+    ChangeThenQuota,
+    Quota,
+    Ok,
+}
+
+#[derive(Default)]
+struct Scripted {
+    steps: Mutex<VecDeque<Step>>,
+    /// Per run: the harness and the command line's arguments.
+    seen: Mutex<Vec<(String, Vec<String>)>>,
+}
+
+fn git(dir: &Path, args: &[&str]) -> TestResult<String> {
+    let out = Command::new("git").arg("-C").arg(dir).args(args).output()?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).into_owned().into());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+#[async_trait]
+impl HarnessAdapter for Scripted {
+    async fn execute(
+        &self,
+        req: HarnessRequest,
+        _: mpsc::Sender<RawLogChunk>,
+        _: CancellationToken,
+    ) -> ContractResult<HarnessOutcome> {
+        let step = self.steps.lock().map_or(None, |mut s| s.pop_front());
+        let harness = req
+            .harness_id
+            .map(|h| h.as_str().to_owned())
+            .unwrap_or_default();
+        if let Ok(mut seen) = self.seen.lock() {
+            seen.push((harness.clone(), req.command_line.args.clone()));
+        }
+        let quota = !matches!(step, Some(Step::Ok));
+        if matches!(step, Some(Step::ChangeThenQuota)) {
+            let dir = &req.workdir;
+            let edit = || -> TestResult {
+                std::fs::write(dir.join("committed.txt"), "kept\n")?;
+                git(dir, &["add", "committed.txt"])?;
+                git(dir, &["commit", "-qm", "agent work"])?;
+                std::fs::write(dir.join("README.md"), "edited\n")?;
+                std::fs::write(dir.join("dirty.txt"), "new\n")?;
+                Ok(())
+            };
+            edit().map_err(|e| ContractError::Other(e.to_string()))?;
+        }
+        Ok(HarnessOutcome {
+            exit_code: i32::from(quota),
+            token_usage: TokenUsage::default(),
+            quota_status: if quota {
+                QuotaStatus::Exhausted {
+                    provider: harness,
+                    reset_unix_ms: None,
+                }
+            } else {
+                QuotaStatus::Healthy
+            },
+            stdout_json: None,
+            stdout_text: String::new(),
+            captured_files: Vec::new(),
+        })
+    }
+}
+
+struct Fx {
+    _ws: TempDir,
+    ws: PathBuf,
+    managed: PathBuf,
+    start: String,
+    store: Arc<WorkspaceStore>,
+    adapter: Arc<Scripted>,
+    runner: InvocationRunner,
+}
+
+async fn fixture(steps: &[Step], resume: bool) -> TestResult<Fx> {
+    let tmp = TempDir::new()?;
+    let ws = tmp.path().to_path_buf();
+    git(&ws, &["init", "-q"])?;
+    git(&ws, &["config", "user.email", "t@example.invalid"])?;
+    git(&ws, &["config", "user.name", "T"])?;
+    std::fs::write(ws.join("README.md"), "start\n")?;
+    git(&ws, &["add", "."])?;
+    git(&ws, &["commit", "-qm", "start"])?;
+    let store = WorkspaceStores::new().open(&ws).await?;
+    let managed = (store
+        .paths()
+        .run_worktree(&RunId::new("run_1"), &NodeId::new("node_1")))
+    .ok_or("no worktree path")?;
+    let managed_str = managed.to_string_lossy().into_owned();
+    git(
+        &ws,
+        &["worktree", "add", "-q", "--detach", &managed_str, "HEAD"],
+    )?;
+    let adapter = Arc::new(Scripted {
+        steps: Mutex::new(steps.iter().copied().collect()),
+        ..Scripted::default()
+    });
+    let runner = InvocationRunner {
+        harnesses: Arc::new(Registry(resume)),
+        adapter: Arc::clone(&adapter) as Arc<dyn HarnessAdapter>,
+        tools: AgentToolService::default(),
+        endpoint: ToolEndpoint {
+            base_url: "http://127.0.0.1:9".into(),
+        },
+        helper: PathBuf::from("/nonexistent/prometheon-tool"),
+    };
+    Ok(Fx {
+        start: git(&ws, &["rev-parse", "HEAD"])?,
+        _ws: tmp,
+        ws,
+        managed,
+        store,
+        adapter,
+        runner,
+    })
+}
+
+fn plan(fx: &Fx, kind: InvocationKind, dir: &Path, judge: bool) -> TestResult<InvocationPlan> {
+    let agent: AgentConfigFile = serde_json::from_value(json!({
+        "schema_version": 1, "agent_id": "agt_test", "name": "Test", "role": "Tester",
+        "category": "Cli", "harness_class": "FakeHarness", "provider": "fake", "model": "m1",
+        "system_prompt": "", "main_prompt": "", "output_contract": { "kind": "any" },
+        "tools": { "read": true, "edit": true, "shell": false, "web": false, "library_item_ids": [] },
+        "fallback_models": [], "fallback_when_judging": false, "capabilities": [],
+        "fallbacks": [{ "harness_id": "alt", "model": "a1" }, { "harness_id": "alt2", "model": "a2" }],
+        "budgets": { "timeout_secs": 60 },
+    }))?;
+    Ok(InvocationPlan {
+        invocation_id: format!("inv_{}", uuid::Uuid::new_v4().simple()),
+        kind,
+        run_id: RunId::new("run_1"),
+        node_id: NodeId::new("node_1"),
+        agent_id: agent.agent_id.clone(),
+        iteration: 1,
+        session_id: Some(SessionId("ses_1".into())),
+        turn_id: Some(TurnId("turn_1".into())),
+        card_id: None,
+        parent_invocation_id: None,
+        conversation_id: None,
+        budgets: agent.budgets.clone(),
+        invocation: AgentInvocation {
+            model: None,
+            effort: None,
+            system_prompt: String::new(),
+            prompt: "Work".into(),
+            conversation: ConversationMode::Fresh,
+            permissions: agent.tools.clone(),
+            working_dir: dir.to_path_buf(),
+            extra_dirs: Vec::new(),
+            mcp_servers: Vec::new(),
+            scratch_dir: fx.ws.join(".prometheon"),
+            resume_session_id: None,
+            fork_session: None,
+            stdin_prompt: None,
+            workspace_root: None,
+        },
+        agent_snapshot: agent,
+        prompt: ComposedPromptBundle::default(),
+        grants: ToolGrantSet::default(),
+        expected_output: judge.then_some(OutputKind::Verdict),
+        start_ref: (kind == InvocationKind::Work).then(|| fx.start.clone()),
+    })
+}
+
+async fn run(fx: &Fx, plan: InvocationPlan, publish: bool) -> InvocationResult {
+    let req = InvocationRequest {
+        plan,
+        owned_paths: None,
+        check_command: None,
+        publish_node_events: publish,
+        cancel: CancellationToken::new(),
+    };
+    fx.runner.run(&fx.store, req).await
+}
+
+fn seen(fx: &Fx) -> Vec<(String, Vec<String>)> {
+    fx.adapter
+        .seen
+        .lock()
+        .map(|s| s.clone())
+        .unwrap_or_default()
+}
+
+fn harnesses(fx: &Fx) -> Vec<String> {
+    seen(fx).into_iter().map(|(h, _)| h).collect()
+}
+
+#[tokio::test]
+async fn cut_run_keeps_its_patch_and_resets_only_managed_folders() -> TestResult {
+    for managed in [true, false] {
+        let fx = fixture(&[Step::ChangeThenQuota, Step::Ok], false).await?;
+        let dir = if managed {
+            fx.managed.clone()
+        } else {
+            fx.ws.clone()
+        };
+        let result = run(&fx, plan(&fx, InvocationKind::Work, &dir, false)?, true).await;
+        assert_eq!(result.error_class, None, "{:?}", result.error_message);
+        assert_eq!(harnesses(&fx), ["fake", "alt"]);
+        assert_eq!(result.meant_harness_id, Some(HarnessId::new("fake")));
+        assert_eq!(result.meant_model.as_deref(), Some("m1"));
+        assert_eq!(result.moved_reason, Some(Class::RateLimit));
+        let id = result.cut_patch_artifact_id.ok_or("no patch artifact")?;
+        let art = fx
+            .store
+            .db()
+            .get_artifact(&id)
+            .await?
+            .ok_or("artifact missing")?;
+        assert_eq!(art.record.artifact_type, ArtifactType::CodeDiff);
+        for file in ["committed.txt", "dirty.txt", "README.md"] {
+            assert!(art.content_text.contains(file), "{file} not in patch");
+        }
+        let head = git(&dir, &["rev-parse", "HEAD"])?;
+        assert_eq!(head == fx.start, managed, "only a managed folder goes back");
+        assert_eq!(dir.join("dirty.txt").exists(), !managed);
+        if !managed {
+            assert!(git(&dir, &["status", "--porcelain"])?.contains("README.md"));
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn judge_waits_and_held_runs_resume_or_restart_on_the_same_cli() -> TestResult {
+    let fx = fixture(&[Step::ChangeThenQuota], false).await?;
+    let result = run(
+        &fx,
+        plan(&fx, InvocationKind::Work, &fx.managed, true)?,
+        true,
+    )
+    .await;
+    assert_eq!(result.error_class, Some(Class::RateLimit));
+    assert_eq!(harnesses(&fx), ["fake"]);
+    assert_eq!(
+        (result.moved_reason, result.cut_patch_artifact_id),
+        (None, None)
+    );
+    assert!(
+        fx.managed.join("dirty.txt").exists(),
+        "a waiting judge keeps its files"
+    );
+
+    for resume in [true, false] {
+        let fx = fixture(&[Step::Ok], resume).await?;
+        std::fs::write(fx.managed.join("dirty.txt"), "from the cut run\n")?;
+        let mut plan = plan(&fx, InvocationKind::Work, &fx.managed, false)?;
+        plan.invocation.resume_session_id = Some("cli-1".into());
+        plan.invocation.conversation = ConversationMode::Resume {
+            conversation_id: "cli-1".into(),
+        };
+        let result = run(&fx, plan, true).await;
+        assert_eq!(result.error_class, None);
+        let args = seen(&fx)
+            .into_iter()
+            .flat_map(|(_, a)| a)
+            .collect::<Vec<_>>();
+        assert_eq!(args.contains(&"cli-1".to_owned()), resume);
+        assert_eq!(fx.managed.join("dirty.txt").exists(), resume);
+        assert_eq!(result.cut_patch_artifact_id.is_some(), !resume);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn consult_retries_once_and_a_held_cli_starts_nothing() -> TestResult {
+    let cases = [
+        (
+            InvocationKind::Consult,
+            &["fake", "alt"][..],
+            Some(Class::RateLimit),
+        ),
+        (InvocationKind::Work, &["fake", "alt", "alt2"][..], None),
+    ];
+    for (kind, ran, class) in cases {
+        let fx = fixture(&[Step::Quota, Step::Quota, Step::Ok], false).await?;
+        let result = run(&fx, plan(&fx, kind, &fx.ws, false)?, true).await;
+        assert_eq!(harnesses(&fx), ran);
+        assert_eq!(result.error_class, class);
+        assert_eq!(result.moved_reason, Some(Class::RateLimit));
+    }
+
+    // A trial runs through the flow bridge (no node events): a held CLI is reported, not run.
+    let fx = fixture(&[Step::Ok], false).await?;
+    sqlx::query(
+        "INSERT INTO limit_events (id, harness_id, why, next_try_at_utc_ms, created_at_utc_ms,
+         updated_at_utc_ms) VALUES ('lim_1', 'fake', 'quota', 0, 0, 0)",
+    )
+    .execute(fx.store.db().pool())
+    .await?;
+    let result = run(
+        &fx,
+        plan(&fx, InvocationKind::Work, &fx.managed, false)?,
+        false,
+    )
+    .await;
+    assert!(seen(&fx).is_empty(), "nothing may start on a held CLI");
+    assert_eq!(result.error_class, Some(Class::RateLimit));
+    assert!(result.error_message.unwrap_or_default().contains("held"));
+    Ok(())
+}
