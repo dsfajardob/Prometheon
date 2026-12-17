@@ -71,8 +71,9 @@ impl LimitProbe for AdapterProbe {
             system_prompt: String::new(),
             prompt: "Reply with OK.".to_owned(),
             conversation: ConversationMode::Fresh,
+            // Read-only, so every CLI gets its read-only or sandbox flag.
             permissions: ToolPermissions {
-                read: false,
+                read: true,
                 edit: false,
                 shell: false,
                 web: false,
@@ -302,7 +303,7 @@ impl LimitHoldScheduler {
         let task = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(delay)).await;
             me.lock().timers.remove(&id);
-            me.probe_now(&id).await;
+            drop(me.spawn_probe(&id));
         });
         let handle = (at, task.abort_handle());
         if let Some((_, old)) = state.timers.insert(harness.clone(), handle) {
@@ -310,7 +311,8 @@ impl LimitHoldScheduler {
         }
     }
 
-    /// Records a limit hit now by an attempt started then (concurrent hits count once).
+    /// Records a limit hit now by an attempt started then (concurrent hits count once). The hold
+    /// is tried again a minute after `reset_at_utc_ms` when the CLI said it, else on backoff.
     pub async fn record_hit(
         &self,
         store: &WorkspaceStore,
@@ -318,9 +320,9 @@ impl LimitHoldScheduler {
         harness: &HarnessId,
         why: LimitWhy,
         started_at_utc_ms: i64,
+        reset_at_utc_ms: Option<i64>,
     ) {
         let (harness_id, at_utc_ms) = (harness.clone(), now_utc_ms());
-        let reset_at_utc_ms = None;
         let hit = LimitHit {
             harness_id,
             why,
@@ -362,7 +364,16 @@ impl LimitHoldScheduler {
         if let Some((_, timer)) = self.lock().timers.remove(harness) {
             timer.abort();
         }
-        self.probe_now(harness).await;
+        if let Err(err) = self.spawn_probe(harness).await {
+            tracing::warn!(error = %err, "limit probe did not finish");
+        }
+    }
+
+    /// Runs the probe in its own task, so a dropped request or an aborted timer cannot cut it
+    /// halfway and leave its CLI marked as probing.
+    fn spawn_probe(&self, harness: &HarnessId) -> tokio::task::JoinHandle<()> {
+        let (me, id) = (self.clone(), harness.clone());
+        tokio::spawn(async move { me.probe_now(&id).await })
     }
 
     /// The one probe of a held CLI: clears its holds and wakes its waiters, or backs them off.
