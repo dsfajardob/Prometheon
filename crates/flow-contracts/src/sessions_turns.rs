@@ -8,6 +8,7 @@ use crate::{
     FolderPreflightStatus, GateKind, NodeId, OutputKind, OutputValidationRecord, PauseReason,
     ProjectId, RunId, SpecDocument, SpecId, StepId, TokenUsage, generate_prefixed_ulid,
     session_runtime::{BreakpointTarget, RunOverrideAudit, SessionGuardLimits},
+    triggers::TriggerAttribution,
 };
 
 // ─── BRANDED PREFIXED ULID IDENTIFIERS FOR SESSIONS, TURNS & CARDS ──────────
@@ -586,6 +587,9 @@ pub struct Session {
     /// Hold before every node, one node at a time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step_mode: Option<bool>,
+    /// The trigger that started the session; missing when a person started it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger_attribution: Option<TriggerAttribution>,
     pub turns: Vec<SessionTurn>,
     pub cards: Vec<SessionCard>,
     pub timeline: Vec<SessionTimelineSpan>,
@@ -610,6 +614,8 @@ pub enum AttentionKind {
     ModelRemoved,
     /// A session holds at a breakpoint before a node runs.
     BreakpointReached,
+    /// A trigger fired but did not start its session (failed checks or its daily ceiling).
+    BlockedTrigger,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

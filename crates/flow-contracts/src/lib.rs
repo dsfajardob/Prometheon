@@ -22,6 +22,7 @@ pub mod settings;
 pub mod tools;
 pub mod traits;
 pub mod trials;
+pub mod triggers;
 pub mod versions;
 pub mod workspace;
 
@@ -118,6 +119,10 @@ pub use traits::{
     WorktreeMergeOutcome, WorktreeOptions,
 };
 pub use trials::{StartTrialRunRequest, TrialRunSummary, TrialRunView};
+pub use triggers::{
+    FILE_WATCH_STABLE_SECONDS, TriggerAttribution, TriggerConfig, TriggerId, TriggerKind,
+    TriggerOverlapPolicy, TriggerRunOutcome, TriggerRunRecord, TriggerSchedule, Weekday,
+};
 pub use versions::{
     ConcurrencyConflictPayload, EntityVersionDetail, EntityVersionSummary, MAX_KEPT_VERSIONS,
     RecentlyDeletedItem, VersionDiffEntry, VersionDiffResponse, VersionedEntityKind,
