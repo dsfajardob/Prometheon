@@ -407,6 +407,11 @@ export type AppSettings = {
 	after_restart?: AfterRestartPolicy | null,
 	/**  How many agent invocations run at once. [`ConcurrencySettings::default`] when missing. */
 	concurrency?: ConcurrencySettings | null,
+	/**
+	 *  Keep the computer awake while sessions run (triggers start sessions unattended). Off
+	 *  when missing.
+	 */
+	keep_awake_while_running?: boolean | null,
 };
 
 /**  Query for listing artifacts; at least one field must be set. */
@@ -478,7 +483,9 @@ export type AttentionKind = "HumanReviewGate" | "TurnWaitingForYou" | "BlockedCa
 /**  An agent's model is no longer listed by its harness catalog (no session attached). */
 "ModelRemoved" | 
 /**  A session holds at a breakpoint before a node runs. */
-"BreakpointReached";
+"BreakpointReached" | 
+/**  A trigger fired but did not start its session (failed checks or its daily ceiling). */
+"BlockedTrigger";
 
 export type Blake3Hash = string;
 
@@ -3157,6 +3164,8 @@ export type Session = {
 	breakpoints?: BreakpointTarget[] | null,
 	/**  Hold before every node, one node at a time. */
 	step_mode?: boolean | null,
+	/**  The trigger that started the session; missing when a person started it. */
+	trigger_attribution?: TriggerAttribution | null,
 	turns: SessionTurn[],
 	cards: SessionCard[],
 	timeline: SessionTimelineSpan[],
@@ -3856,6 +3865,86 @@ export type TrialRunView = {
 	output_check?: OutputCheckResult | null,
 };
 
+/**  The mark on a session a trigger started (`Session::trigger_attribution`). */
+export type TriggerAttribution = {
+	trigger_id: TriggerId,
+	trigger_name: string,
+	idempotency_key: string,
+	fired_at_utc_ms: number,
+};
+
+/**  One trigger of a project, kept in `<workspace>/.prometheon/store.db`. */
+export type TriggerConfig = {
+	id: TriggerId,
+	project_id: ProjectId,
+	name: string,
+	enabled: boolean,
+	kind: TriggerKind,
+	/**
+	 *  The session each run starts. `title` and `brief` may hold placeholders that are filled
+	 *  in when the trigger fires (the file name, the date).
+	 */
+	launch: CreateSessionRequest,
+	overlap?: TriggerOverlapPolicy,
+	/**  Sessions the trigger may start per local day. Required: a trigger never runs unbounded. */
+	daily_ceiling: number,
+	created_at_utc_ms: number,
+	updated_at_utc_ms: number,
+};
+
+export type TriggerId = string;
+
+/**  What starts a trigger. Local sources only: no mail and no outside webhook. */
+export type TriggerKind = { kind: "schedule"; schedule: TriggerSchedule } | 
+/**
+ *  A file dropped in `folder` (relative to the workspace) that matches `pattern` (a glob on
+ *  the file name; none means every file).
+ */
+{ kind: "file_watch"; folder: string; pattern?: string | null } | 
+/**  A call to the daemon's local API or to the `prometheon` command line. */
+{ kind: "local_call" };
+
+/**  What a trigger does when it fires while a session it started earlier is still going. */
+export type TriggerOverlapPolicy = 
+/**  Wait and start once the earlier session ends. */
+"queue" | 
+/**  Do not start; the run is recorded as skipped. */
+"skip";
+
+/**  What became of one firing of a trigger. */
+export type TriggerRunOutcome = "started" | 
+/**  Waiting for the earlier session to end (`TriggerOverlapPolicy::Queue`). */
+"queued" | 
+/**  A session it started earlier was still going (`TriggerOverlapPolicy::Skip`). */
+"skipped_overlap" | 
+/**  The daily ceiling was reached. */
+"blocked_ceiling" | 
+/**  The checks before launch failed; the user is asked in Needs you. */
+"blocked_preflight" | "failed";
+
+/**
+ *  One firing of a trigger. A firing is recorded once per `(trigger_id, idempotency_key)`, also
+ *  across restarts, so the same schedule slot, file or call never starts two sessions: a repeat
+ *  is refused by the store and leaves no record.
+ */
+export type TriggerRunRecord = {
+	trigger_id: TriggerId,
+	/**  The schedule slot, the file and its size and time, or the key the caller gave. */
+	idempotency_key: string,
+	outcome: TriggerRunOutcome,
+	session_id?: SessionId | null,
+	/**  What fired it or why it did not start, in words (the file name, the failed check). */
+	detail?: string | null,
+	fired_at_utc_ms: number,
+};
+
+/**  When a schedule trigger fires, in the computer's local time. */
+export type TriggerSchedule = 
+/**  Every `minutes` minutes from the moment the trigger is turned on. */
+{ every: "interval"; minutes: number } | 
+/**  At `at_local` (`HH:MM`, 24-hour) on the `weekdays` named; none named means every day. */
+{ every: "daily"; at_local: string; weekdays?: Weekday[] };
+
 export type TurnActivityItem = {
 	id: string,
 	text: string,
@@ -4089,6 +4178,9 @@ export type VersionDiffResponse = {
 };
 
 export type VersionedEntityKind = "agent" | "flow";
+
+/**  A day of the week, for a schedule that runs on some days only. */
+export type Weekday = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
 
 /**  Every place Prometheon writes inside one workspace. Built only by [`WorkspacePaths::of`]. */
 export type WorkspacePaths = {

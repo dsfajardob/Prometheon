@@ -65,10 +65,11 @@ const MIGRATION_EPC004_PAUSE_CUT_RUNS: &str =
     include_str!("../migrations/epc004_pause_cut_runs.sql");
 const MIGRATION_EPC004_RECOVERY_SETTINGS: &str =
     include_str!("../migrations/epc004_recovery_settings.sql");
+const MIGRATION_EPC004_TRIGGERS: &str = include_str!("../migrations/epc004_triggers.sql");
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 23;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 24;
 
 /// Returns the current wall-clock timestamp in Unix epoch milliseconds.
 #[must_use]
@@ -1117,6 +1118,9 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
         .await?;
     apply_additive_migration(pool, MIGRATION_EPC004_PAUSE_CUT_RUNS).await?;
     apply_additive_migration(pool, MIGRATION_EPC004_RECOVERY_SETTINGS).await?;
+    sqlx::raw_sql(MIGRATION_EPC004_TRIGGERS)
+        .execute(pool)
+        .await?;
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {WORKSPACE_SCHEMA_VERSION}"
@@ -2102,6 +2106,57 @@ mod tests {
         .fetch_one(pool)
         .await?;
         assert_eq!(row, (r#"{"reason":"restart"}"#.to_owned(), 9, 1));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn trigger_runs_keep_one_firing_per_key_across_restarts()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let ws_tmp = TempDir::new()?;
+        let store_db = WorkspacePaths::of(ws_tmp.path()).store_db;
+        let run_1 =
+            "INSERT INTO trigger_runs VALUES ('trg_1', 'slot-1', 'started', 'ses_1', NULL, 9)";
+        {
+            let ws_db = WorkspaceDb::connect(&store_db).await?;
+            // (statement, expected to succeed): local kinds only, a ceiling of at least 1,
+            // one firing per trigger and key.
+            for (sql, ok) in [
+                (
+                    "INSERT INTO triggers VALUES ('trg_1', 'prj_1', 'Nightly', 1, 'schedule', 3, '{}', 1, 1)",
+                    true,
+                ),
+                (
+                    "INSERT INTO triggers VALUES ('trg_2', 'prj_1', 'Mail', 1, 'webhook', 3, '{}', 1, 1)",
+                    false,
+                ),
+                (
+                    "INSERT INTO triggers VALUES ('trg_3', 'prj_1', 'Unbounded', 1, 'local_call', 0, '{}', 1, 1)",
+                    false,
+                ),
+                (run_1, true),
+                (
+                    "INSERT INTO trigger_runs VALUES ('trg_1', 'slot-2', 'blocked_ceiling', NULL, 'ceiling', 10)",
+                    true,
+                ),
+                (
+                    "INSERT INTO trigger_runs VALUES ('trg_1', 'slot-3', 'skipped_duplicate', NULL, NULL, 11)",
+                    false,
+                ),
+            ] {
+                assert_eq!(
+                    sqlx::query(sql).execute(ws_db.pool()).await.is_ok(),
+                    ok,
+                    "{sql}"
+                );
+            }
+            ws_db.pool().close().await;
+        }
+        let ws_db = WorkspaceDb::connect(&store_db).await?;
+        assert!(sqlx::query(run_1).execute(ws_db.pool()).await.is_err());
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM trigger_runs")
+            .fetch_one(ws_db.pool())
+            .await?;
+        assert_eq!(count, 2);
         Ok(())
     }
 

@@ -21,7 +21,7 @@ use crate::{
     routes::AppState,
 };
 
-const KNOWN_KEYS: [&str; 10] = [
+const KNOWN_KEYS: [&str; 11] = [
     "default_orchestrator_harness",
     "workspace_root",
     "default_max_parallel_cards",
@@ -32,6 +32,7 @@ const KNOWN_KEYS: [&str; 10] = [
     "stall_stop_minutes",
     "after_restart",
     "concurrency",
+    "keep_awake_while_running",
 ];
 
 /// Returns `{data_dir}/settings.json`.
@@ -123,6 +124,7 @@ fn parse_settings_object(raw: &Value) -> Result<AppSettings, Spec002ApiError> {
         stall_stop_minutes: parse_opt::<NonZeroU32>(obj, "stall_stop_minutes", &mut errors),
         after_restart: parse_opt(obj, "after_restart", &mut errors),
         concurrency: parse_opt(obj, "concurrency", &mut errors),
+        keep_awake_while_running: parse_opt(obj, "keep_awake_while_running", &mut errors),
     };
     if let Some(raw_url) = settings.local_model_server_url.take() {
         match validate_local_server_url(&raw_url) {
@@ -273,6 +275,7 @@ mod tests {
             stall_stop_minutes: Some(NonZeroU32::MIN),
             after_restart: Some(flow_contracts::session_runtime::AfterRestartPolicy::AutoResume),
             concurrency: Some(flow_contracts::session_runtime::ConcurrencySettings::default()),
+            keep_awake_while_running: Some(true),
         };
         let value = serde_json::to_value(&full)?;
         let obj = value
