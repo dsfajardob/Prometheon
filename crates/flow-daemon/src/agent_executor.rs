@@ -11,6 +11,7 @@
 
 use std::{
     collections::BTreeMap,
+    num::NonZeroU32,
     sync::{Arc, Mutex},
 };
 
@@ -32,9 +33,13 @@ use crate::{
     InvocationRequest, InvocationRunner, WorkspaceStore, agent_configs::export_agent_config_file,
 };
 
-/// The final state each invocation published itself, per node and round, so the run's event
-/// sink does not publish the coordinator's copy of it a second time.
-pub type PublishedStates = Arc<Mutex<BTreeMap<(NodeId, u32), NodeRunStatus>>>;
+/// How long a flow node's CLI may run.
+// shortcut: flow nodes do not take the agent's session budgets (12 turns, 5 minutes would kill a
+// normal coding node); a flow-level node budget replaces this bound in a later task.
+const FLOW_NODE_TIMEOUT: NonZeroU32 = match NonZeroU32::new(24 * 60 * 60) {
+    Some(secs) => secs,
+    None => NonZeroU32::MIN,
+};
 
 /// What an agent node's invocations are planned from: the agent as resolved and its prompts.
 #[derive(Clone, Debug)]
@@ -113,7 +118,6 @@ pub struct InvocationBridge {
     runner: InvocationRunner,
     store: Arc<WorkspaceStore>,
     nodes: BTreeMap<NodeId, PlannedNode>,
-    published: PublishedStates,
 }
 
 impl InvocationBridge {
@@ -122,13 +126,11 @@ impl InvocationBridge {
         runner: InvocationRunner,
         store: Arc<WorkspaceStore>,
         nodes: BTreeMap<NodeId, PlannedNode>,
-        published: PublishedStates,
     ) -> Self {
         Self {
             runner,
             store,
             nodes,
-            published,
         }
     }
 }
@@ -177,12 +179,15 @@ impl HarnessAdapter for InvocationBridge {
             agent_snapshot: snapshot.clone(),
             prompt: node.prompt.clone(),
             invocation,
-            budgets: snapshot.budgets.clone(),
+            budgets: InvocationBudgets {
+                max_turns: None,
+                timeout_secs: FLOW_NODE_TIMEOUT,
+                ..snapshot.budgets.clone()
+            },
             grants: ToolGrantSet::default(),
             expected_output: None,
             start_ref: None,
         };
-        let key = (req.node_id.clone(), req.iteration);
         let prepared = Arc::new(PreparedRun {
             inner: Arc::clone(&self.runner.adapter),
             request: req,
@@ -197,17 +202,10 @@ impl HarnessAdapter for InvocationBridge {
             plan,
             owned_paths: None,
             check_command: None,
+            publish_node_events: false,
             cancel,
         };
         let result = runner.run(&self.store, request).await;
-        let status = match result.error_class {
-            None => NodeRunStatus::Succeeded,
-            Some(Class::Cancelled) => NodeRunStatus::Cancelled,
-            Some(_) => NodeRunStatus::Failed,
-        };
-        if let Ok(mut published) = self.published.lock() {
-            published.insert(key, status);
-        }
         let outcome = prepared.outcome.lock().ok().and_then(|mut o| o.take());
         match (result.error_class, outcome) {
             (Some(Class::Cancelled), _) => Err(ContractError::Cancelled),

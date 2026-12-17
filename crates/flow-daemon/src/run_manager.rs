@@ -41,7 +41,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     InvocationRunner,
     agent_configs::build_harness_overviews,
-    agent_executor::{AgentExecutor, InvocationBridge, PublishedStates, plan_nodes},
+    agent_executor::{AgentExecutor, InvocationBridge, plan_nodes},
     code_executor::CodeExecutor,
     db::{DaemonDb, WorkspaceDb, now_unix_ms},
     error::{DaemonError, Spec002ApiError},
@@ -381,55 +381,17 @@ pub struct DaemonEventSink {
     projection: Mutex<RunProjection>,
     publisher: Arc<EventPublisher>,
     deferred_succeeded: AtomicBool,
-    /// Agent nodes, whose invocations publish their own state and sealed log.
-    agent_nodes: BTreeSet<NodeId>,
-    published: PublishedStates,
 }
 
 impl DaemonEventSink {
-    fn new(
-        run_id: RunId,
-        flow: &FlowGraph,
-        db: WorkspaceDb,
-        cancel: CancellationToken,
-        published: PublishedStates,
-    ) -> Self {
+    fn new(run_id: RunId, flow: &FlowGraph, db: WorkspaceDb, cancel: CancellationToken) -> Self {
         let event_store = Arc::clone(db.event_store());
-        let agent_nodes = (flow.nodes.iter())
-            .filter(|n| matches!(n.kind, NodeKind::Harness { .. }))
-            .map(|n| n.id.clone())
-            .collect();
         Self {
             db,
             projection: Mutex::new(RunProjection::from_flow(flow)),
             publisher: Arc::new(EventPublisher::new(run_id, event_store, cancel)),
             deferred_succeeded: AtomicBool::new(false),
-            agent_nodes,
-            published,
         }
-    }
-
-    /// Whether `event` is the coordinator's copy of what an agent node's invocation already
-    /// published: its start, its sealed log, or the same final state for the same round.
-    fn published_by_invocation(&self, event: &RunEvent) -> bool {
-        if let RunEvent::NodeLogSealed { node_id, .. } = event {
-            return self.agent_nodes.contains(node_id);
-        }
-        let RunEvent::NodeStateChanged {
-            node_id,
-            status,
-            iteration,
-            ..
-        } = event
-        else {
-            return false;
-        };
-        if !self.agent_nodes.contains(node_id) {
-            return false;
-        }
-        let key = (node_id.clone(), *iteration);
-        let published = self.published.lock().ok().and_then(|mut p| p.remove(&key));
-        *status == NodeRunStatus::Running || published == Some(*status)
     }
 
     async fn set_composed_prompts(&self, prompts: BTreeMap<NodeId, ComposedSystemPrompt>) {
@@ -652,10 +614,6 @@ impl RunEventSink for DaemonEventSink {
             self.publisher
                 .buffer_log(node_id, stream, &text, timestamp_unix_ms)
                 .await;
-            return;
-        }
-        if self.published_by_invocation(&event) {
-            self.persist_event(&event).await;
             return;
         }
 
@@ -1418,13 +1376,11 @@ impl RunManager {
         let (done_tx, done_rx) = watch::channel(false);
         let active = Arc::new(AtomicBool::new(true));
 
-        let published = PublishedStates::default();
         let sink = Arc::new(DaemonEventSink::new(
             run_id.clone(),
             &flow,
             db.clone(),
             cancel.clone(),
-            Arc::clone(&published),
         ));
         sink.set_composed_prompts(composed_prompts.clone()).await;
         let planned = plan_nodes(
@@ -1438,7 +1394,6 @@ impl RunManager {
             self.invocation_runner.clone(),
             Arc::clone(&store),
             planned,
-            published,
         ));
         let agent_workspace = (
             is_git_workspace,
@@ -2376,14 +2331,7 @@ mod tests {
         .await?;
 
         let cancel = CancellationToken::new();
-        let published = PublishedStates::default();
-        let sink = DaemonEventSink::new(
-            run_id.clone(),
-            &flow,
-            ws_db.clone(),
-            cancel.clone(),
-            published,
-        );
+        let sink = DaemonEventSink::new(run_id.clone(), &flow, ws_db.clone(), cancel.clone());
         sink.emit(RunEvent::RunStateChanged {
             run_id: run_id.clone(),
             status: RunStatus::Running,
