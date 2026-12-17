@@ -48,6 +48,15 @@ pub enum RunHarnessCommandError {
         display_name: String,
         command: String,
     },
+    #[error(
+        "Command '{command}' needs a provider or model before {display_name} can run it: add \
+         --provider or --model to its arguments in the harness definition"
+    )]
+    NeedsArguments {
+        harness_id: HarnessId,
+        display_name: String,
+        command: String,
+    },
     #[error("{display_name} ('{binary_name}') is not installed on this host")]
     NotInstalled {
         harness_id: HarnessId,
@@ -217,6 +226,14 @@ pub async fn run_harness_command(
     };
 
     let Some(cmd_line) = backend.command_invocation(spec, &[]) else {
+        // A command with arguments runs from the shell; the class refused only what they lack.
+        if spec.args.is_some() {
+            return Err(RunHarnessCommandError::NeedsArguments {
+                harness_id: descriptor.harness_id,
+                display_name: descriptor.display_name,
+                command: spec.command.clone(),
+            });
+        }
         return Err(RunHarnessCommandError::InteractiveOnly {
             harness_id: descriptor.harness_id,
             display_name: descriptor.display_name,

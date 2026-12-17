@@ -1250,6 +1250,14 @@ async fn run_harness_command_handler(
                     message,
                 }],
             ),
+            RunHarnessCommandError::NeedsArguments { .. } => Spec002ApiError::unprocessable(
+                message.clone(),
+                vec![FieldValidationError {
+                    field: "command".to_owned(),
+                    code: "needs_arguments".to_owned(),
+                    message,
+                }],
+            ),
             RunHarnessCommandError::NotInstalled { .. } => Spec002ApiError::unprocessable(
                 message.clone(),
                 vec![FieldValidationError {

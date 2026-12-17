@@ -682,6 +682,12 @@ async fn harness_commands_route_runs_fake_cli_and_refuses_unlisted_or_interactiv
             Some("interactive_only"),
         ),
         (
+            "/api/harnesses/Pi/commands",
+            "/login",
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some("needs_arguments"),
+        ),
+        (
             "/api/harnesses/MysteryCli/commands",
             "/usage",
             StatusCode::NOT_FOUND,
@@ -704,7 +710,8 @@ async fn harness_commands_route_runs_fake_cli_and_refuses_unlisted_or_interactiv
         );
         if let Some(code) = expected_code {
             assert!(
-                err.fields.iter().any(|f| f.code == code),
+                err.fields.iter().any(|f| f.code == code
+                    && (code != "needs_arguments" || f.message.contains("--provider"))),
                 "expected code '{code}' in {:?}",
                 err.fields
             );
