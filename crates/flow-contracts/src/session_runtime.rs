@@ -1117,6 +1117,10 @@ pub struct GuardWarningEvent {
     pub limit: NonZeroU32,
     #[specta(type = specta_typescript::Number)]
     pub at_utc_ms: i64,
+    /// The tool the agent keeps calling (the tools of a cycle, comma-separated); none for
+    /// silence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_name: Option<String>,
 }
 
 /// Why an invocation was stopped as stuck, with the patch it left behind.

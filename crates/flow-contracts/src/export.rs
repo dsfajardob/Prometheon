@@ -479,6 +479,7 @@ pub fn collect_types() -> Types {
         .register::<EnableCustomAgentRequest>()
         .register::<PrepareCustomAgentResponse>()
         .register::<InvocationRecord>()
+        .register::<InvocationMove>()
         // SCORE-01: Agent performance card contracts
         .register::<AgentLevelTier>()
         .register::<AgentLevelInfo>()

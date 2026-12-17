@@ -10,6 +10,7 @@ import type {
   FlowValue,
   GuardWarningEvent,
   HarnessCommandReport,
+  InvocationRecord,
   HarnessCommandSpec,
   HarnessDescriptor,
   HarnessDetection,
@@ -109,6 +110,10 @@ export interface InspectorPanelProps {
     | undefined;
   /** Reads an invocation's logged tool calls; injected by the canvas, null fetches nothing. */
   readonly loadToolCalls?: ((invocationId: string) => Promise<readonly ToolCallRecord[]>) | null | undefined;
+  /** The node's latest invocation, when the run's events named it. */
+  readonly invocationId?: string | null | undefined;
+  /** Reads an invocation's stored record (stuck details, fallback move); null fetches nothing. */
+  readonly loadInvocation?: ((invocationId: string) => Promise<InvocationRecord>) | null | undefined;
 }
 
 export interface InspectorPlugin {

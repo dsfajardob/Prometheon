@@ -112,11 +112,13 @@ pub enum GuardSignal<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GuardVerdict {
     Clear,
-    /// Counting toward a limit: repeats seen so far, or silent minutes.
+    /// Counting toward a limit: repeats seen so far, or silent minutes. `tool_name` names the
+    /// repeating tool (the tools of a cycle, comma-separated); none for silence.
     Warning {
         reason: StuckReason,
         count: u32,
         limit: NonZeroU32,
+        tool_name: Option<String>,
     },
     Stuck(StuckDetails),
 }
@@ -293,10 +295,17 @@ impl LoopGuardTracker {
                 previous_patch_artifact_ids: Vec::new(),
             })
         } else if count >= 2 && count + WARN_BEFORE_LIMIT >= limit.get() {
+            let mut names: Vec<&str> = Vec::new();
+            for call in &calls {
+                if !names.contains(&call.name.as_str()) {
+                    names.push(&call.name);
+                }
+            }
             GuardVerdict::Warning {
                 reason: StuckReason::RepeatedCalls,
                 count,
                 limit,
+                tool_name: Some(names.join(", ")),
             }
         } else {
             GuardVerdict::Clear
@@ -323,6 +332,7 @@ impl LoopGuardTracker {
                 reason: StuckReason::Silence,
                 count: minutes,
                 limit,
+                tool_name: None,
             }
         } else {
             GuardVerdict::Clear
@@ -420,6 +430,7 @@ mod tests {
                     reason: StuckReason::RepeatedCalls,
                     count: 4,
                     limit: flow_contracts::projects_agents::DEFAULT_LOOP_GUARD_REPEAT_THRESHOLD,
+                    tool_name: Some("read".to_owned()),
                 },
             ),
             (
@@ -428,6 +439,7 @@ mod tests {
                     reason: StuckReason::RepeatedCalls,
                     count: 4,
                     limit: DEFAULT_CYCLE_REPEAT_THRESHOLD,
+                    tool_name: Some("read, grep".to_owned()),
                 },
             ),
         ];
@@ -514,6 +526,7 @@ mod tests {
             reason: StuckReason::Silence,
             count,
             limit: AppSettings::default().stall_stop_minutes_or_default(),
+            tool_name: None,
         };
         assert_eq!(t.check(4 * MIN), GuardVerdict::Clear);
         assert_eq!(t.check(5 * MIN), silence(5));

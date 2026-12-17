@@ -430,7 +430,9 @@ function GuardWarningBadge(props: { readonly runtime: NodeRuntimeState | undefin
   const { count, limit } = warning;
   const text = warning.reason === 'silence'
     ? `Quiet for ${String(count)} ${count === 1 ? 'minute' : 'minutes'}`
-    : `Repeated the same call ${String(count)} times`;
+    : warning.tool_name != null && warning.tool_name.length > 0
+      ? `Repeating ${warning.tool_name}`
+      : `Repeated the same call ${String(count)} times`;
   const stopsAt = warning.reason === 'silence' ? `${String(limit)} minutes` : `${String(limit)} repeats`;
   return (
     <div className="pt-0.5">
@@ -586,6 +588,8 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
         <NodeFallbackBadge
           agent={rosterAgents?.find((a) => a.id === described.agentId)}
           testId={`agent-node-fallback-badge-${node.id}`}
+          invocationId={runtime?.invocationId ?? null}
+          refreshKey={runtime?.status}
         />
 
         <div className="sr-only">

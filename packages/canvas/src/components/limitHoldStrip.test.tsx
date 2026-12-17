@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { AgentProfile, FallbackEntry, HarnessModelDef, HarnessOverview, LimitHoldSummary, ModelPrice } from '@prometheon/contracts';
+import type { AgentProfile, FallbackEntry, HarnessModelDef, HarnessOverview, InvocationMove, InvocationRecord, LimitHoldSummary, ModelPrice } from '@prometheon/contracts';
 import { useRunTelemetryStore } from '@prometheon/domain';
 import type { LimitsApiClient } from '@prometheon/domain';
-import { AgentProfileForm, FallbackModelsPicker, LimitHoldsProvider, describeNodeFallback } from '@prometheon/nodes';
+import { AgentProfileForm, FallbackModelsPicker, LimitHoldsProvider, NodeFallbackBadge, describeNodeFallback } from '@prometheon/nodes';
 import { LimitHoldStrip } from './LimitHoldStrip';
 
 const FORBIDDEN = /#[0-9a-f]{3,8}\b|\b(bg|text|border)-(zinc|slate|gray|neutral)-\d|\bbg-(black|white)\b|\bdark:|transition-all/i;
@@ -110,8 +110,8 @@ describe('LimitHoldStrip and typed fallbacks (1440x900)', () => {
   });
 
   it('shows the active fallback model on nodes and refuses to test an agent whose CLI is held', () => {
-    expect(describeNodeFallback(AGENTS[0], [HOLD])).toEqual({ model: 'plan-m', why: 'quota' });
-    expect(describeNodeFallback(AGENTS[1], [HOLD])).toEqual({ model: null, why: 'quota' });
+    expect(describeNodeFallback(AGENTS[0], [HOLD])).toEqual({ model: null, moved: true, why: 'quota' });
+    expect(describeNodeFallback(AGENTS[1], [HOLD])).toEqual({ model: null, moved: false, why: 'quota' });
     const onTestAgent = vi.fn<(a: AgentProfile) => void>();
     render(
       <LimitHoldsProvider holds={[HOLD]}>
@@ -121,5 +121,22 @@ describe('LimitHoldStrip and typed fallbacks (1440x900)', () => {
     fireEvent.click(screen.getByTestId('agent-editor-test-btn'));
     expect(onTestAgent).not.toHaveBeenCalled();
     expect(screen.getByTestId('agent-test-held-warning').textContent).toContain('Held is on hold (out of quota)');
+  });
+
+  it('names the model the invocation recorded it moved to, not the first fallback in the list', async () => {
+    const moved: InvocationMove = { meant_harness_id: 'Held', meant_model: 'held-m', harness_id: 'Alt', model: 'free-m', reason: 'rate_limit' };
+    const record: InvocationRecord = {
+      id: 'inv-1', run_id: 'run-1', node_id: 'n1', agent_id: 'a1', iteration: 1, is_demo: false, succeeded: true,
+      started_at_utc_ms: 1, duration_ms: 1, input_tokens: 0, output_tokens: 0, incomplete_metrics: false, moved,
+    };
+    const loadInvocation = vi.fn((): Promise<InvocationRecord> => Promise.resolve(record));
+    render(
+      <LimitHoldsProvider holds={[HOLD]} loadInvocation={loadInvocation}>
+        <NodeFallbackBadge agent={AGENTS[0]} testId="badge" invocationId="inv-1" refreshKey="Success" />
+      </LimitHoldsProvider>,
+    );
+    await waitFor(() => { expect(screen.getByTestId('badge').textContent).toBe('On free-m · out of quota'); });
+    expect(loadInvocation).toHaveBeenCalledWith('inv-1');
+    expect(screen.getByTestId('badge').getAttribute('title')).toContain('meant for held-m');
   });
 });
