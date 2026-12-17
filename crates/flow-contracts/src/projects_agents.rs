@@ -8,8 +8,8 @@ use std::{
 
 use crate::{
     CommitAuthorMode, ContextMode, CustomAgentContractInput, CustomAgentContractOutput,
-    DeliveryPolicy, DiffFileStatus, EffortId, HarnessId, LibraryItemId, NodeId, SessionId,
-    SessionStatus,
+    DeliveryPolicy, DiffFileStatus, EffortId, HarnessId, LibraryItemId, NodeId, OutputFinding,
+    SessionId, SessionStatus, StructuredCardDraft,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -424,10 +424,14 @@ pub enum OutputContract {
         expected_files: Vec<String>,
     },
     Code {
+        /// Deprecated: the check command belongs to the linked folder
+        /// ([`LinkedFolder::check_command`]). Kept only so older agent files still load; new
+        /// contracts leave it empty and no check reads it.
         check_command: Option<String>,
     },
     Data {
         json_schema: Option<serde_json::Value>,
+        /// The typed fields the submitted data must carry. Missing in files written before v2.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         fields: Option<Vec<DataFieldDef>>,
     },
@@ -454,6 +458,77 @@ impl OutputContract {
             Self::Cards { .. } => OutputKind::Cards,
         }
     }
+}
+
+/// A decision an agent made while working, handed in with its output so the session can show
+/// why the output looks the way it does.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct RecordedDecision {
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rationale: Option<String>,
+}
+
+/// The output itself, in the shape its kind calls for.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SubmittedOutput {
+    Text {
+        text: String,
+    },
+    Cards {
+        cards: Vec<StructuredCardDraft>,
+    },
+    /// The code itself is in the working folder; the check reads it there.
+    Code {
+        summary: String,
+    },
+    Verdict {
+        passed: bool,
+        reason: String,
+    },
+    Data {
+        value: serde_json::Value,
+    },
+    /// Files the agent made, relative to its working folder.
+    Asset {
+        paths: Vec<String>,
+    },
+}
+
+impl SubmittedOutput {
+    #[must_use]
+    pub const fn kind(&self) -> OutputKind {
+        match self {
+            Self::Text { .. } => OutputKind::Text,
+            Self::Cards { .. } => OutputKind::Cards,
+            Self::Code { .. } => OutputKind::Code,
+            Self::Verdict { .. } => OutputKind::Verdict,
+            Self::Data { .. } => OutputKind::Data,
+            Self::Asset { .. } => OutputKind::Asset,
+        }
+    }
+}
+
+/// What an agent hands in through the `submit_output` tool.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct SubmitOutputPayload {
+    pub output: SubmittedOutput,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decisions: Option<Vec<RecordedDecision>>,
+}
+
+/// The result of checking one submitted output against its contract. A failed first attempt
+/// gets one repair attempt, which is recorded again with `attempt` 2.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct OutputValidationRecord {
+    pub expected_kind: OutputKind,
+    /// `None` when the agent submitted nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivered_kind: Option<OutputKind>,
+    pub passed: bool,
+    pub errors: Vec<OutputFinding>,
+    pub attempt: NonZeroU32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1006,6 +1081,68 @@ mod tests {
             .kind(),
             OutputKind::Cards
         );
+    }
+
+    #[test]
+    fn submit_output_payloads_and_validation_records_round_trip() -> Result<(), serde_json::Error> {
+        let cases = [
+            (
+                r#"{"output":{"kind":"text","text":"done"}}"#,
+                OutputKind::Text,
+            ),
+            (
+                r#"{"output":{"kind":"cards","cards":[{"title":"A","brief":"b"}]}}"#,
+                OutputKind::Cards,
+            ),
+            (
+                r#"{"output":{"kind":"code","summary":"fixed"},"decisions":[{"summary":"kept API"}]}"#,
+                OutputKind::Code,
+            ),
+            (
+                r#"{"output":{"kind":"verdict","passed":false,"reason":"tests fail"}}"#,
+                OutputKind::Verdict,
+            ),
+            (
+                r#"{"output":{"kind":"data","value":{"ok":true}}}"#,
+                OutputKind::Data,
+            ),
+            (
+                r#"{"output":{"kind":"asset","paths":["logo.png"]}}"#,
+                OutputKind::Asset,
+            ),
+        ];
+        for (json, kind) in cases {
+            let payload: SubmitOutputPayload = serde_json::from_str(json)?;
+            assert_eq!(payload.output.kind(), kind, "{json}");
+            let again: SubmitOutputPayload =
+                serde_json::from_str(&serde_json::to_string(&payload)?)?;
+            assert_eq!(again, payload, "{json}");
+        }
+        let with_decision: SubmitOutputPayload = serde_json::from_str(cases[2].0)?;
+        assert_eq!(
+            with_decision.decisions,
+            Some(vec![RecordedDecision {
+                summary: "kept API".to_owned(),
+                rationale: None,
+            }])
+        );
+        assert!(
+            !serde_json::to_string(&serde_json::from_str::<SubmitOutputPayload>(cases[0].0)?)?
+                .contains("decisions")
+        );
+
+        let record: OutputValidationRecord = serde_json::from_str(
+            r#"{"expected_kind":"Data","passed":false,"attempt":2,
+                "errors":[{"severity":"error","message":"missing field","path":"ok"}]}"#,
+        )?;
+        assert_eq!(record.delivered_kind, None);
+        assert_eq!(record.attempt.get(), 2);
+        assert_eq!(
+            record.errors.first().and_then(|e| e.path.as_deref()),
+            Some("ok")
+        );
+        assert!(!serde_json::to_string(&record)?.contains("delivered_kind"));
+        Ok(())
     }
 
     #[test]
