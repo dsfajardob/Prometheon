@@ -9,9 +9,11 @@ use flow_contracts::{
     AssetStore, BreakReason, ContractError, EdgeKind, ExecutionContext, FlowEdge, FlowGraph,
     FlowNode, FlowValue, GitSnapshot, HarnessAdapter, LoopPolicy, NodeExecutionRequest,
     NodeExecutionResult, NodeExecutionSnapshot, NodeExecutor, NodeExecutorRegistry, NodeId,
-    NodeKind, NodeRunStatus, PortId, QuotaStatus, RunEvent, RunEventSink, RunId, RunResultBranch,
-    RunStatus, TokenUsage, ValidationError, WorkspacePaths, WorktreeDriver, default_ports_for_kind,
-    ports, traits::NodeExecutionFailure,
+    NodeKind, NodeRunStatus, PortDataType, PortId, QuotaStatus, RunEvent, RunEventSink, RunId,
+    RunResultBranch, RunStatus, TokenUsage, ValidationError, WorkspacePaths, WorktreeDriver,
+    default_ports_for_kind, ports,
+    session_runtime::{Actor, BreakpointActionRequest, HeldBreakpointState, RunOverrideAudit},
+    traits::NodeExecutionFailure,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -25,6 +27,7 @@ use crate::{
         validate_registered_executors,
     },
     loop_eval::evaluate_loop_break,
+    session_engine::breakpoints::{BreakpointPlan, BreakpointResolution, apply_run_edits},
     validator::validate_flow,
 };
 
@@ -73,6 +76,9 @@ pub struct RunExecutionReport {
     pub nodes: BTreeMap<NodeId, NodeExecutionSnapshot>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub result_branches: Vec<RunResultBranch>,
+    /// Nodes whose brief, inputs or output a person changed at a breakpoint.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub override_audits: BTreeMap<NodeId, RunOverrideAudit>,
 }
 
 /// Errors produced during static validation or async flow execution.
@@ -95,6 +101,36 @@ pub struct NoopEventSink;
 #[async_trait]
 impl RunEventSink for NoopEventSink {
     async fn emit(&self, _event: RunEvent) {}
+}
+
+/// A person's decision at a held breakpoint.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BreakpointDecision {
+    pub action: BreakpointActionRequest,
+    pub by: Actor,
+}
+
+/// Receives `BreakpointHit` (the held node, with its brief, named values and resolved prompt)
+/// and answers with the person's decision. Called again on the same hold with `refusal` set
+/// when the previous decision was refused.
+#[async_trait]
+pub trait BreakpointHandler: Send + Sync {
+    async fn breakpoint_hit(
+        &self,
+        held: &HeldBreakpointState,
+        refusal: Option<&str>,
+    ) -> BreakpointDecision;
+}
+
+/// Breakpoints of one run: where it holds and who decides.
+pub struct RunBreakpoints {
+    pub plan: BreakpointPlan,
+    pub handler: Arc<dyn BreakpointHandler>,
+}
+
+struct BreakpointRun {
+    breakpoints: RunBreakpoints,
+    audits: BTreeMap<NodeId, RunOverrideAudit>,
 }
 
 /// Actor-driven async execution engine for validated directed flow graphs with
@@ -172,7 +208,25 @@ impl FlowCoordinator {
         graph: FlowGraph,
         cancel: CancellationToken,
     ) -> Result<RunExecutionReport, EngineError> {
+        self.execute_flow_with_breakpoints(run_id, workspace, graph, cancel, None)
+            .await
+    }
+
+    /// [`Self::execute_flow`], holding before nodes at the run's breakpoints (and before every
+    /// node in step mode) until the handler decides.
+    pub async fn execute_flow_with_breakpoints(
+        &self,
+        run_id: RunId,
+        workspace: WorkspacePaths,
+        graph: FlowGraph,
+        cancel: CancellationToken,
+        breakpoints: Option<RunBreakpoints>,
+    ) -> Result<RunExecutionReport, EngineError> {
         self.validate_graph(&graph)?;
+        let mut breakpoints = breakpoints.map(|breakpoints| BreakpointRun {
+            breakpoints,
+            audits: BTreeMap::new(),
+        });
 
         let topology = GraphTopology::from_graph(&graph);
         let mut scheduler = SchedulerState::new(&topology);
@@ -188,7 +242,8 @@ impl FlowCoordinator {
             .await;
 
         let semaphore = Arc::new(Semaphore::new(self.config.max_concurrency.max(1)));
-        let run_cancel = CancellationToken::new();
+        // A child of `cancel`, so a run waiting at a breakpoint stops when it is cancelled.
+        let run_cancel = cancel.child_token();
         let mut join_set: JoinSet<ExecutorTaskResult> = JoinSet::new();
 
         let mut cancelled = cancel.is_cancelled();
@@ -214,6 +269,7 @@ impl FlowCoordinator {
                         &semaphore,
                         &run_cancel,
                         &mut join_set,
+                        &mut breakpoints,
                     )
                     .await
                 {
@@ -352,6 +408,7 @@ impl FlowCoordinator {
             total_tokens,
             nodes: scheduler.snapshots,
             result_branches,
+            override_audits: breakpoints.map(|b| b.audits).unwrap_or_default(),
         })
     }
 
@@ -366,6 +423,7 @@ impl FlowCoordinator {
         semaphore: &Arc<Semaphore>,
         run_cancel: &CancellationToken,
         join_set: &mut JoinSet<ExecutorTaskResult>,
+        breakpoints: &mut Option<BreakpointRun>,
     ) -> Result<(), EngineError> {
         loop {
             if run_cancel.is_cancelled() {
@@ -433,12 +491,35 @@ impl FlowCoordinator {
                             ));
                         };
 
+                        let mut node = node.clone();
+                        let mut inputs = exec_step.inputs;
+                        if exec_step.step_kind == StepExecutionKind::Standard
+                            && let Some(bp) = breakpoints.as_mut()
+                            && let Some(output) = self
+                                .hold_at_breakpoint(bp, &mut node, &mut inputs, run_cancel)
+                                .await?
+                        {
+                            let outputs =
+                                manual_outputs(&node, output, &exec_step.workspace_inputs);
+                            self.complete_manual_skip(
+                                run_id,
+                                topology,
+                                scheduler,
+                                &node.id,
+                                exec_step.iteration,
+                                outputs,
+                            )
+                            .await;
+                            broke_loop = true;
+                            continue;
+                        }
+
                         let req = NodeExecutionRequest::new(
                             run_id.clone(),
                             workspace.clone(),
-                            node.clone(),
+                            node,
                             exec_step.iteration,
-                            exec_step.inputs,
+                            inputs,
                             run_cancel.child_token(),
                             exec_step.prev_clean_snapshot,
                         )
@@ -463,6 +544,85 @@ impl FlowCoordinator {
         }
 
         Ok(())
+    }
+
+    /// Holds `node` when the run's breakpoints say so and waits for a decision. Returns the
+    /// manual output when the node is skipped; edits for a run go into `node` and `inputs`.
+    async fn hold_at_breakpoint(
+        &self,
+        bp: &mut BreakpointRun,
+        node: &mut FlowNode,
+        inputs: &mut BTreeMap<PortId, FlowValue>,
+        run_cancel: &CancellationToken,
+    ) -> Result<Option<FlowValue>, EngineError> {
+        let Some(target) = bp.breakpoints.plan.hold_target(node) else {
+            return Ok(None);
+        };
+        let held = bp
+            .breakpoints
+            .plan
+            .held_state(target, node, inputs, now_utc_ms());
+        let mut refusal: Option<String> = None;
+        loop {
+            let handler = Arc::clone(&bp.breakpoints.handler);
+            let decision = tokio::select! {
+                biased;
+                () = run_cancel.cancelled() => return Err(EngineError::Cancelled),
+                decision = handler.breakpoint_hit(&held, refusal.as_deref()) => decision,
+            };
+            let resolved =
+                bp.breakpoints
+                    .plan
+                    .resolve(&held, decision.action, decision.by, now_utc_ms());
+            match resolved {
+                Err(message) => refusal = Some(message),
+                Ok(BreakpointResolution::Skip { output, audit }) => {
+                    bp.audits.insert(node.id.clone(), audit);
+                    return Ok(Some(output));
+                }
+                Ok(BreakpointResolution::Run {
+                    brief,
+                    named_values,
+                    audit,
+                }) => {
+                    apply_run_edits(node, inputs, brief.as_ref(), named_values.as_ref());
+                    if let Some(audit) = audit {
+                        bp.audits.insert(node.id.clone(), audit);
+                    }
+                    return Ok(None);
+                }
+            }
+        }
+    }
+
+    /// Completes a node skipped at a breakpoint with the person's output, without running it.
+    async fn complete_manual_skip(
+        &self,
+        run_id: &RunId,
+        topology: &GraphTopology,
+        scheduler: &mut SchedulerState,
+        node_id: &NodeId,
+        iteration: u32,
+        outputs: BTreeMap<PortId, FlowValue>,
+    ) {
+        scheduler.in_flight.remove(node_id);
+        self.emit_outputs(run_id, node_id, &outputs).await;
+        self.event_sink
+            .emit(RunEvent::NodeStateChanged {
+                run_id: run_id.clone(),
+                node_id: node_id.clone(),
+                status: NodeRunStatus::Succeeded,
+                iteration,
+                timestamp_unix_ms: now_unix_ms(),
+                error: None,
+                invocation_id: None,
+            })
+            .await;
+        let result = NodeExecutionResult {
+            outputs,
+            ..NodeExecutionResult::default()
+        };
+        scheduler.record_standard_completion(topology, node_id, iteration, result);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2229,6 +2389,41 @@ const fn quota_severity(status: &QuotaStatus) -> u8 {
         QuotaStatus::Warning { .. } => 1,
         QuotaStatus::Exhausted { .. } => 2,
     }
+}
+
+/// A manual output on every output port of `node`; workspace ports pass the node's workspace
+/// input on, as it was left untouched.
+fn manual_outputs(
+    node: &FlowNode,
+    output: FlowValue,
+    workspace_inputs: &[(NodeId, GitSnapshot)],
+) -> BTreeMap<PortId, FlowValue> {
+    let workspace = workspace_inputs
+        .first()
+        .map_or(FlowValue::Skip, |(_, snap)| {
+            FlowValue::Workspace(snap.clone())
+        });
+    build_skip_outputs(node)
+        .into_keys()
+        .map(|port| {
+            let is_workspace = node
+                .outputs
+                .iter()
+                .chain(default_ports_for_kind(&node.kind).1.iter())
+                .find(|spec| spec.id == port)
+                .is_some_and(|spec| spec.data_type == PortDataType::Workspace);
+            let value = if is_workspace {
+                workspace.clone()
+            } else {
+                output.clone()
+            };
+            (port, value)
+        })
+        .collect()
+}
+
+fn now_utc_ms() -> i64 {
+    i64::try_from(now_unix_ms()).unwrap_or(i64::MAX)
 }
 
 fn merge_quota_status(current: &QuotaStatus, candidate: &QuotaStatus) -> QuotaStatus {
@@ -5068,6 +5263,187 @@ mod tests {
                 .map(|s| s.status),
             Some(NodeRunStatus::Succeeded)
         );
+        Ok(())
+    }
+
+    struct ScriptedBreakpoints {
+        decisions: Mutex<VecDeque<BreakpointActionRequest>>,
+        hits: Mutex<Vec<(HeldBreakpointState, Option<String>)>>,
+    }
+
+    #[async_trait]
+    impl BreakpointHandler for ScriptedBreakpoints {
+        async fn breakpoint_hit(
+            &self,
+            held: &HeldBreakpointState,
+            refusal: Option<&str>,
+        ) -> BreakpointDecision {
+            self.hits
+                .lock()
+                .await
+                .push((held.clone(), refusal.map(str::to_owned)));
+            let action = self.decisions.lock().await.pop_front();
+            BreakpointDecision {
+                action: action.unwrap_or(BreakpointActionRequest::ContinueRemovingBreakpoint),
+                by: Actor::User,
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn breakpoints_hold_edit_step_and_skip_with_checked_manual_output() -> TestResult {
+        use flow_contracts::{
+            OutputKind, SessionId,
+            session_runtime::{BreakpointTarget, RunOverrideKind},
+        };
+        // (decisions, the prompts the harness ran, holds, refusals, h1 override)
+        let edited = BreakpointActionRequest::Step {
+            brief: Some("edited".to_owned()),
+            named_values: None,
+        };
+        let run = BreakpointActionRequest::Run {
+            brief: None,
+            named_values: None,
+        };
+        let skip =
+            |value: FlowValue| BreakpointActionRequest::SkipWithManualOutput { output: value };
+        let cases = [
+            (
+                vec![edited, run],
+                vec!["edited", "out:edited"],
+                vec!["h1", "h2"],
+                0,
+                RunOverrideKind::EditedBrief,
+            ),
+            (
+                vec![
+                    skip(FlowValue::Skip),
+                    skip(FlowValue::Text("by hand".to_owned())),
+                ],
+                vec!["by hand"],
+                vec!["h1", "h1"],
+                1,
+                RunOverrideKind::ManualOutput,
+            ),
+        ];
+        for (decisions, prompts, holds, refusals, kind) in cases {
+            let tmp = TempDir::new()?;
+            let ran = Arc::new(Mutex::new(Vec::<String>::new()));
+            let ran_clone = Arc::clone(&ran);
+            let harness = Arc::new(ScriptedHarnessAdapter::new(move |req, _log, _cancel| {
+                let ran = Arc::clone(&ran_clone);
+                async move {
+                    let prompt = req.command_line.args.join(" ");
+                    ran.lock().await.push(prompt.clone());
+                    Ok(HarnessOutcome {
+                        exit_code: 0,
+                        token_usage: TokenUsage::default(),
+                        quota_status: QuotaStatus::Healthy,
+                        stdout_json: None,
+                        stdout_text: format!("out:{prompt}"),
+                        captured_files: Vec::new(),
+                    })
+                }
+            }));
+            let coordinator = FlowCoordinator::new(
+                CoordinatorConfig::default(),
+                CoordinatorServices {
+                    worktree_driver: Arc::new(MockWorktreeDriver::new(tmp.path().to_path_buf())),
+                    asset_store: Arc::new(MockAssetStore::new(tmp.path().join("cas"))),
+                    harness_adapter: harness,
+                    event_sink: Arc::new(RecordingEventSink::new()),
+                },
+            );
+            let agent = |id: &str| {
+                let mut node = make_harness(id);
+                if let NodeKind::Harness {
+                    args_template,
+                    prompt_template,
+                    ..
+                } = &mut node.kind
+                {
+                    *args_template = vec!["{{prompt}}".to_owned()];
+                    *prompt_template = "{{brief}}".to_owned();
+                }
+                node
+            };
+            let graph = FlowGraph {
+                id: FlowId::from("bp"),
+                name: "Breakpoints".to_owned(),
+                description: String::new(),
+                nodes: vec![
+                    make_node(
+                        "draft",
+                        NodeKind::Input {
+                            value: FlowValue::Text("draft".to_owned()),
+                        },
+                    ),
+                    agent("h1"),
+                    agent("h2"),
+                ],
+                edges: vec![
+                    make_edge(
+                        "e1",
+                        "draft",
+                        ports::INPUT_OUT,
+                        "h1",
+                        ports::HARNESS_IN_PROMPT,
+                        EdgeKind::Forward,
+                    ),
+                    make_edge(
+                        "e2",
+                        "h1",
+                        ports::HARNESS_OUT_TEXT,
+                        "h2",
+                        ports::HARNESS_IN_PROMPT,
+                        EdgeKind::Forward,
+                    ),
+                ],
+                ui_meta: None,
+            };
+            let handler = Arc::new(ScriptedBreakpoints {
+                decisions: Mutex::new(decisions.into()),
+                hits: Mutex::new(Vec::new()),
+            });
+            let plan = BreakpointPlan {
+                session_id: SessionId::from("s1"),
+                turn_id: None,
+                card_id: None,
+                targets: vec![BreakpointTarget::Node {
+                    node_id: NodeId::from("h1"),
+                }],
+                step_mode: false,
+                output_kinds: BTreeMap::from([(NodeId::from("h1"), OutputKind::Text)]),
+                unrequired_outputs: BTreeSet::new(),
+                pause_next: false,
+            };
+            let breakpoints = RunBreakpoints {
+                plan,
+                handler: Arc::clone(&handler) as Arc<dyn BreakpointHandler>,
+            };
+            let report = coordinator
+                .execute_flow_with_breakpoints(
+                    RunId::from("run-bp"),
+                    WorkspacePaths::of(tmp.path()),
+                    graph,
+                    CancellationToken::new(),
+                    Some(breakpoints),
+                )
+                .await?;
+            assert_eq!(report.status, RunStatus::Succeeded);
+            assert_eq!(*ran.lock().await, prompts);
+            let hits = handler.hits.lock().await;
+            let held: Vec<&str> = hits.iter().map(|(h, _)| h.node_id.as_str()).collect();
+            assert_eq!(held, holds);
+            assert_eq!(
+                hits.first().map(|(h, _)| h.resolved_prompt.as_str()),
+                Some("draft")
+            );
+            assert_eq!(hits.iter().filter(|(_, r)| r.is_some()).count(), refusals);
+            let audit = report.override_audits.get(&NodeId::from("h1"));
+            assert_eq!(audit.map(|a| a.overrides.clone()), Some(vec![kind]));
+            assert!(!report.override_audits.contains_key(&NodeId::from("h2")));
+        }
         Ok(())
     }
 }
