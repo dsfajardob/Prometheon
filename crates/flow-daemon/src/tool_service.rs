@@ -107,6 +107,34 @@ fn parse<T: DeserializeOwned>(args: Value) -> Result<T, ToolReply> {
     serde_json::from_value(args).map_err(|err| refused(format!("Invalid arguments: {err}")))
 }
 
+/// The most bytes of a call's arguments the log keeps.
+pub const LOGGED_ARGS_MAX_BYTES: usize = 4 * 1024;
+/// The largest file `get_artifact` reads.
+pub const GET_ARTIFACT_MAX_BYTES: u64 = 1024 * 1024;
+
+/// What the log keeps of a JSON object: a file body under `body_key` becomes its size and hash
+/// (the file itself is in the workspace), and the whole is cut to [`LOGGED_ARGS_MAX_BYTES`].
+fn log_text(value: &Value, body_key: &str) -> String {
+    let mut logged = value.clone();
+    if let Some(field) = logged.get_mut(body_key)
+        && let Value::String(body) = field
+    {
+        let hash = blake3::hash(body.as_bytes()).to_hex().to_string();
+        *field = serde_json::json!({ "bytes": body.len(), "blake3": hash });
+    }
+    let mut text = serde_json::to_string(&logged).unwrap_or_default();
+    text.truncate(text.floor_char_boundary(LOGGED_ARGS_MAX_BYTES));
+    text
+}
+
+/// True for `.env` and `.env.*` files, which hold credentials and are never read for an agent.
+fn is_env_file(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| {
+        let name = name.to_string_lossy().to_ascii_lowercase();
+        name == ".env" || name.starts_with(".env.")
+    })
+}
+
 /// The tool's wire name (`save_artifact`, ...).
 #[must_use]
 pub fn tool_to_str(tool: AgentToolName) -> String {
@@ -191,7 +219,7 @@ impl AgentToolService {
             .map_err(ToolCallError::Internal)?;
         let started_at = now_utc_ms();
         let clock = Instant::now();
-        let args_json = serde_json::to_string(&args).unwrap_or_default();
+        let args_json = log_text(&args, "text");
         let reply = match tool {
             AgentToolName::SubmitOutput => self.submit_output(raw_ticket, &ctx, args),
             AgentToolName::SaveArtifact => save_artifact(&store, &ctx, args).await,
@@ -202,7 +230,11 @@ impl AgentToolService {
             | AgentToolName::StateSet
             | AgentToolName::OpenContext => refused("This tool is not served by this daemon yet."),
         };
-        let result_text = serde_json::to_string(&reply.payload).unwrap_or_default();
+        let result_text = if tool == AgentToolName::GetArtifact {
+            log_text(&reply.payload, "text")
+        } else {
+            serde_json::to_string(&reply.payload).unwrap_or_default()
+        };
         let duration_ms = u64::try_from(clock.elapsed().as_millis()).unwrap_or(u64::MAX);
         store
             .db()
@@ -231,6 +263,23 @@ impl AgentToolService {
             return refused("The ticket was revoked.");
         };
         entry.submit_attempts = entry.submit_attempts.saturating_add(1);
+        // Code and asset outputs are checked against the Git and file evidence the run collects,
+        // which exists only when the run ends (INVOKE-03): accept them provisionally until then.
+        let deferred = match &ctx.output_contract {
+            OutputContract::Code { .. } | OutputContract::Asset { .. } => true,
+            OutputContract::Any
+            | OutputContract::Text { .. }
+            | OutputContract::Data { .. }
+            | OutputContract::Verdict
+            | OutputContract::Cards { .. } => false,
+        };
+        if deferred {
+            entry.submitted = Some(args.payload);
+            let note = "Accepted provisionally: this output is checked against the run's Git \
+                and file evidence when the run ends."
+                .to_owned();
+            return reply(&AgentToolResult::Accepted { note: Some(note) }, false);
+        }
         let attempt = NonZeroU32::new(entry.submit_attempts).unwrap_or(NonZeroU32::MIN);
         let record = validate_submission(
             &ctx.output_contract,
@@ -240,14 +289,45 @@ impl AgentToolService {
         );
         if record.passed {
             entry.submitted = Some(args.payload);
-            return reply(&AgentToolResult::Accepted, false);
+            return reply(&AgentToolResult::Accepted { note: None }, false);
         }
         reply(&record, true)
     }
 }
 
-/// Resolves `rel` inside `root`, refusing absolute paths, `..`, the `.prometheon` store, paths
-/// outside `writable` (when it is not empty) and symlinks that lead out of the workspace.
+/// The plain segments of a safe relative path (`.`, `./docs`, `docs/` normalise alike); an
+/// empty result names the whole workspace.
+fn normal_segments(rel: &str) -> PathBuf {
+    Path::new(rel.trim())
+        .components()
+        .filter(|c| matches!(c, Component::Normal(_)))
+        .collect()
+}
+
+/// The folder a `writable_paths` entry grants: `.` is the whole workspace; an unsafe entry
+/// grants nothing.
+fn grant_prefix(grant: &str) -> Option<PathBuf> {
+    let grant = grant.trim();
+    if matches!(grant, "." | "./" | ".\\") {
+        return Some(PathBuf::new());
+    }
+    is_safe_relative_path(grant).then(|| normal_segments(grant))
+}
+
+/// True when the path's first segment names the store folder, however it is spelled on a
+/// case-insensitive (macOS) or trailing-dot-stripping (Windows) file system.
+fn is_store_dir(path: &Path) -> bool {
+    path.components().next().is_some_and(|c| {
+        c.as_os_str()
+            .to_string_lossy()
+            .trim_end_matches(['.', ' '])
+            .eq_ignore_ascii_case(WORKSPACE_DIR_NAME)
+    })
+}
+
+/// Resolves `rel` inside `root`, refusing absolute paths, `..`, segments ending in a dot or a
+/// space, a final segment that is a symlink, anything whose real location is the `.prometheon`
+/// store or outside the workspace, and paths outside `writable` (when it is not empty).
 async fn resolve_in_workspace(
     root: &Path,
     rel: &str,
@@ -258,37 +338,43 @@ async fn resolve_in_workspace(
     if !is_safe_relative_path(rel) {
         return Err(refused_path());
     }
-    // A safe path holds only `.` and plain segments; drop the `.` so prefixes compare.
-    let rel_path: PathBuf = Path::new(rel.trim())
+    let rel_path = normal_segments(rel);
+    let odd_segment = rel_path
         .components()
-        .filter(|c| matches!(c, Component::Normal(_)))
-        .collect();
-    let granted = writable.is_empty()
-        || writable
-            .iter()
-            .any(|w| is_safe_relative_path(w) && rel_path.starts_with(w.trim()));
-    if !granted || rel_path.starts_with(WORKSPACE_DIR_NAME) {
+        .any(|c| c.as_os_str().to_string_lossy().ends_with(['.', ' ']));
+    if rel_path.as_os_str().is_empty() || odd_segment || is_store_dir(&rel_path) {
         return Err(refused_path());
     }
     let root = tokio::fs::canonicalize(root)
         .await
         .map_err(|err| format!("Workspace is unavailable: {err}"))?;
-    let target = root.join(rel_path);
-    // The deepest entry that exists (a dangling symlink counts) must resolve inside the root.
+    let target = root.join(&rel_path);
+    if tokio::fs::symlink_metadata(&target)
+        .await
+        .is_ok_and(|meta| meta.file_type().is_symlink())
+    {
+        return Err(refused_path());
+    }
+    // The real location: the deepest existing entry, canonicalised, plus the rest of the path.
     let mut probe = target.as_path();
-    loop {
-        if tokio::fs::symlink_metadata(probe).await.is_ok() {
-            let real = tokio::fs::canonicalize(probe)
-                .await
-                .map_err(|_| refused_path())?;
-            return if real.starts_with(&root) {
-                Ok(target)
-            } else {
-                Err(refused_path())
-            };
-        }
+    while tokio::fs::symlink_metadata(probe).await.is_err() {
         probe = probe.parent().ok_or_else(refused_path)?;
     }
+    let real = tokio::fs::canonicalize(probe)
+        .await
+        .map_err(|_| refused_path())?
+        .join(target.strip_prefix(probe).map_err(|_| refused_path())?);
+    let inside = real.strip_prefix(&root).map_err(|_| refused_path())?;
+    let granted = writable.is_empty()
+        || writable
+            .iter()
+            .map(String::as_str)
+            .filter_map(grant_prefix)
+            .any(|prefix| inside.starts_with(prefix));
+    if is_store_dir(inside) || !granted {
+        return Err(refused_path());
+    }
+    Ok(target)
 }
 
 async fn save_artifact(store: &WorkspaceStore, ctx: &ToolContext, args: Value) -> ToolReply {
@@ -352,6 +438,22 @@ async fn get_artifact(ctx: &ToolContext, args: Value) -> ToolReply {
         Ok(target) => target,
         Err(reason) => return refused(reason),
     };
+    if is_env_file(&target) {
+        return refused(format!(
+            "'{}' may hold credentials and is never read.",
+            args.path
+        ));
+    }
+    match tokio::fs::metadata(&target).await {
+        Ok(meta) if meta.len() > GET_ARTIFACT_MAX_BYTES => {
+            return refused(format!(
+                "'{}' is {} bytes; get_artifact reads files up to {GET_ARTIFACT_MAX_BYTES} bytes.",
+                args.path,
+                meta.len()
+            ));
+        }
+        Ok(_) | Err(_) => {}
+    }
     match tokio::fs::read_to_string(&target).await {
         Ok(text) => {
             let (name, mime) = (args.path.trim().to_owned(), "text/plain".to_owned());

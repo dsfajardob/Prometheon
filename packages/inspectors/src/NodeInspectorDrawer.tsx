@@ -20,7 +20,6 @@ import type {
   NodeRuntimeState,
   OutputKind,
   QuotaStatus,
-  ToolCallRecord,
 } from '@prometheon/contracts';
 import {
   AgentPerformanceCardPreview,
@@ -58,8 +57,6 @@ export interface NodeInspectorDrawerProps extends InspectorPanelProps {
   readonly nodeSnapshot?: NodeExecutionSnapshot | null | undefined;
   /** Both prompts of the latest invocation; without it the run's composed system prompt is shown. */
   readonly promptBundle?: ComposedPromptBundle | null | undefined;
-  /** Reads the invocation's logged tool calls; injected by the canvas, null fetches nothing. */
-  readonly loadToolCalls?: ((invocationId: string) => Promise<readonly ToolCallRecord[]>) | null | undefined;
 }
 
 type InspectorTab = 'logs' | 'assets' | 'details';
@@ -624,7 +621,7 @@ export function NodeInspectorDrawer(
 
             {isAgentNode ? (
               <ToolCallsPanel
-                invocationId={invocation?.id ?? null}
+                invocationId={invocation?.id ?? runtime?.invocationId ?? null}
                 loadToolCalls={loadToolCalls ?? null}
                 blobUrl={(hash): string => buildAssetUrl(apiBaseUrl, hash)}
               />

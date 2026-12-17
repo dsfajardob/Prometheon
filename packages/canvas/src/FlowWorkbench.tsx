@@ -47,6 +47,7 @@ import {
 import type {
   CatalogApiClient,
   ArtifactsApiClient,
+  InvocationsApiClient,
   FlowApiClient,
   HarnessConfigApiClient,
   Spec002ApiClient,
@@ -73,6 +74,8 @@ export interface FlowWorkbenchProps {
   /** The model catalog client, injected by `main.tsx`. Without one the catalog is never fetched. */
   readonly catalogClient?: CatalogApiClient | null | undefined;
   readonly artifactsClient?: ArtifactsApiClient | undefined;
+  /** Reads invocations' tool calls, injected by `main.tsx`. Without one nothing is fetched. */
+  readonly invocationsClient?: InvocationsApiClient | null | undefined;
   readonly registry?: PluginRegistry;
   readonly renderSessionWorkspace?:
     | ((session: Session) => ReactElement)
@@ -129,6 +132,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     versionsClient,
     catalogClient,
     artifactsClient,
+    invocationsClient,
     registry,
     renderSessionWorkspace,
     onOpenNewSessionModal,
@@ -1166,6 +1170,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
                   apiBaseUrl={resolvedApiBaseUrl}
                   versionsClient={resolvedVersionsClient}
                   flowClient={resolvedApiClient}
+                  invocationsClient={invocationsClient ?? null}
                   rosterAgents={rosterAgents}
                   savedFlows={savedFlows}
                   edgeMode={edgeMode}
