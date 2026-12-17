@@ -363,6 +363,7 @@ pub(crate) async fn run_builder_turn(
         resume_session_id: None,
         fork_session: None,
         stdin_prompt: None,
+        workspace_root: None,
     });
     cmd.env
         .set

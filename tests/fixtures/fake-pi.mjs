@@ -2,7 +2,10 @@
 // Deterministic stand-in for `pi --print --mode json`. Never calls a model.
 // Sessions live in `--session-dir` as `<id>.json` recording the folder they were made in:
 // `--session <id>` reopens one only from that folder, `--fork <id>` copies it into this one.
-// A prompt containing "fail" ends with a failed stopReason and still exits 0.
+// With `--no-session` nothing is saved and `--session`/`--fork` are refused.
+// Like Pi 1.8.0 in json mode, it always exits 0 once it has started:
+// a prompt containing "fail" stops with stopReason "error", "length" with stopReason "length",
+// and "retry" fails once and then answers after an automatic retry.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -21,20 +24,24 @@ let prompt = "";
 for await (const chunk of process.stdin) prompt += chunk;
 
 const sessionDir = flag("--session-dir");
-if (!sessionDir) fail("missing --session-dir");
-mkdirSync(sessionDir, { recursive: true });
+const ephemeral = args.includes("--no-session");
+if (!sessionDir && !ephemeral) fail("missing --session-dir or --no-session");
 const sessionFile = (id) => join(sessionDir, `${id}.json`);
 const cwd = process.cwd();
 const reopen = flag("--session");
 const forkFrom = flag("--fork");
 let id;
-if (reopen) {
+if (ephemeral) {
+  if (reopen || forkFrom) fail("--no-session cannot reopen or fork a session");
+  id = "ses-ephemeral";
+} else if (reopen) {
   if (!existsSync(sessionFile(reopen))) fail(`no session ${reopen}`);
   if (JSON.parse(readFileSync(sessionFile(reopen), "utf8")).cwd !== cwd) {
     fail(`session ${reopen} belongs to another folder; use --fork`);
   }
   id = reopen;
 } else {
+  mkdirSync(sessionDir, { recursive: true });
   if (forkFrom && !existsSync(sessionFile(forkFrom))) fail(`no session ${forkFrom}`);
   let n = 1;
   while (existsSync(sessionFile(`ses-${n}`))) n += 1;
@@ -54,11 +61,24 @@ const assistant = (text, stopReason, u, extra = {}) => ({
 emit({ type: "session", version: 3, id, timestamp: "2026-01-01T00:00:00Z", cwd });
 emit({ type: "agent_start" });
 emit({ type: "turn_start" });
-if (prompt.includes("fail")) {
-  emit({
-    type: "message_end",
-    message: assistant("", "error", usage(40, 0, 0, 0, 0.001), { errorMessage: "provider overloaded" }),
-  });
+const failed = (stopReason) => emit({
+  type: "message_end",
+  message: assistant("", stopReason, usage(40, 0, 0, 0, 0.001),
+    stopReason === "error" ? { errorMessage: "provider overloaded" } : {}),
+});
+const stopsOn = prompt.includes("fail") ? "error" : prompt.includes("length") ? "length" : null;
+if (stopsOn) {
+  failed(stopsOn);
+  emit({ type: "agent_end", messages: [] });
+  emit({ type: "agent_settled" });
+  process.exit(0);
+}
+if (prompt.includes("retry")) {
+  failed("error");
+  emit({ type: "agent_end", messages: [] });
+  emit({ type: "auto_retry_start" });
+  emit({ type: "message_end", message: assistant("Recovered.", "stop", usage(5, 3, 0, 0, 0.001)) });
+  emit({ type: "auto_retry_end" });
   emit({ type: "agent_end", messages: [] });
   emit({ type: "agent_settled" });
   process.exit(0);

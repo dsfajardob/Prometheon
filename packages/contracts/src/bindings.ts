@@ -137,6 +137,12 @@ export type AgentInvocation = {
 	resume_session_id?: string | null,
 	fork_session?: boolean | null,
 	stdin_prompt?: string | null,
+	/**
+	 *  The workspace the run belongs to, when known. A harness that keeps its own session
+	 *  records puts them inside it, at a folder from `WorkspacePaths`; without it they are kept
+	 *  nowhere.
+	 */
+	workspace_root?: string | null,
 };
 
 /**  Level progress and full tier scale for an agent's performance card back. */

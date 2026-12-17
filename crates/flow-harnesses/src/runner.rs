@@ -239,12 +239,16 @@ pub struct StreamSummary {
     pub unknown_event_samples: Vec<String>,
     /// Why a per-run MCP tool server did not attach, when the CLI reported it.
     pub tool_server_failure: Option<String>,
+    /// The last error the CLI reported on stdout that no later answer replaced. A run that
+    /// exits 0 with one left over failed all the same.
+    pub stream_error: Option<String>,
     has_text_line: bool,
 }
 
 impl StreamSummary {
     pub fn fold_events(&mut self, source: StreamSource, events: Vec<HarnessStreamEvent>) {
         for event in events {
+            let is_result = matches!(event, HarnessStreamEvent::Result { .. });
             match event {
                 HarnessStreamEvent::Text { text } => {
                     if self.has_text_line {
@@ -269,9 +273,19 @@ impl StreamSummary {
                     let current = std::mem::take(&mut self.quota_status);
                     self.quota_status = merge_quota_status(current, status);
                 }
+                HarnessStreamEvent::Error { message } => {
+                    if source == StreamSource::Stdout {
+                        self.stream_error = Some(message);
+                    }
+                }
                 HarnessStreamEvent::Result { text, json }
                 | HarnessStreamEvent::Final { text, json } => {
                     if source == StreamSource::Stdout {
+                        // An answer after an error means the CLI retried and succeeded. A bare
+                        // end-of-run marker (no text, no JSON) is no answer.
+                        if is_result || !text.is_empty() || json.is_some() {
+                            self.stream_error = None;
+                        }
                         if let Some(val) = json {
                             self.result_json = Some(val);
                         }
@@ -296,8 +310,7 @@ impl StreamSummary {
                 | HarnessStreamEvent::Asset { .. }
                 | HarnessStreamEvent::LimitHit { .. }
                 | HarnessStreamEvent::Conversation { .. }
-                | HarnessStreamEvent::SessionStarted { .. }
-                | HarnessStreamEvent::Error { .. } => {}
+                | HarnessStreamEvent::SessionStarted { .. } => {}
             }
         }
     }
@@ -916,12 +929,27 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
         }
         let captured_files = collect_output_globs(&req.workdir, &req.output_globs)?;
 
+        // Some CLIs exit 0 after a failed answer: the error left on the stream decides.
+        let (exit_code, stdout_json, stdout_text) = match summary.stream_error {
+            Some(message) if exit_code == 0 => {
+                let line = format!("[harness] the CLI reported an error and exited 0: {message}");
+                write_system_line(&shared_log_file, &log_tx, &req.node_id, &line).await;
+                let text = if summary.text.trim().is_empty() {
+                    message
+                } else {
+                    format!("{}\n{message}", summary.text)
+                };
+                (1, None, text)
+            }
+            Some(_) | None => (exit_code, summary.result_json, summary.text),
+        };
+
         Ok(HarnessOutcome {
             exit_code,
             token_usage: summary.token_usage,
             quota_status: summary.quota_status,
-            stdout_json: summary.result_json,
-            stdout_text: summary.text,
+            stdout_json,
+            stdout_text,
             captured_files,
         })
     }
