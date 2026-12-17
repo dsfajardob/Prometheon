@@ -191,6 +191,8 @@ impl LogCoalesceBuffer {
 
 struct EventPublisher {
     run_id: RunId,
+    /// The session the run belongs to, stored on every run event so a session's stream has it.
+    session_id: Option<flow_contracts::SessionId>,
     event_store: Arc<WorkspaceEventStore>,
     cancel: CancellationToken,
     record_failure: OnceLock<String>,
@@ -200,11 +202,13 @@ struct EventPublisher {
 impl EventPublisher {
     fn new(
         run_id: RunId,
+        session_id: Option<flow_contracts::SessionId>,
         event_store: Arc<WorkspaceEventStore>,
         cancel: CancellationToken,
     ) -> Self {
         Self {
             run_id,
+            session_id,
             event_store,
             cancel,
             record_failure: OnceLock::new(),
@@ -252,7 +256,11 @@ impl EventPublisher {
         for event in events {
             let Err(first_err) = self
                 .event_store
-                .append(NewEvent::run(self.run_id.clone(), None, event.clone()))
+                .append(NewEvent::run(
+                    self.run_id.clone(),
+                    self.session_id.clone(),
+                    event.clone(),
+                ))
                 .await
             else {
                 continue;
@@ -264,7 +272,11 @@ impl EventPublisher {
             );
             if let Err(retry_err) = self
                 .event_store
-                .append(NewEvent::run(self.run_id.clone(), None, event))
+                .append(NewEvent::run(
+                    self.run_id.clone(),
+                    self.session_id.clone(),
+                    event,
+                ))
                 .await
             {
                 let reason = format!("run event record could not be written: {retry_err}");
@@ -387,12 +399,19 @@ pub struct DaemonEventSink {
 }
 
 impl DaemonEventSink {
-    fn new(run_id: RunId, flow: &FlowGraph, db: WorkspaceDb, cancel: CancellationToken) -> Self {
+    /// `session_id` is the session the run belongs to, when it belongs to one.
+    fn new(
+        run_id: RunId,
+        session_id: Option<flow_contracts::SessionId>,
+        flow: &FlowGraph,
+        db: WorkspaceDb,
+        cancel: CancellationToken,
+    ) -> Self {
         let event_store = Arc::clone(db.event_store());
         Self {
             db,
             projection: Mutex::new(RunProjection::from_flow(flow)),
-            publisher: Arc::new(EventPublisher::new(run_id, event_store, cancel)),
+            publisher: Arc::new(EventPublisher::new(run_id, session_id, event_store, cancel)),
             deferred_succeeded: AtomicBool::new(false),
         }
     }
@@ -1387,6 +1406,7 @@ impl RunManager {
 
         let sink = Arc::new(DaemonEventSink::new(
             run_id.clone(),
+            session.as_ref().map(|ctx| ctx.session_id.clone()),
             &flow,
             db.clone(),
             cancel.clone(),
@@ -2343,7 +2363,7 @@ mod tests {
         .await?;
 
         let cancel = CancellationToken::new();
-        let sink = DaemonEventSink::new(run_id.clone(), &flow, ws_db.clone(), cancel.clone());
+        let sink = DaemonEventSink::new(run_id.clone(), None, &flow, ws_db.clone(), cancel.clone());
         sink.emit(RunEvent::RunStateChanged {
             run_id: run_id.clone(),
             status: RunStatus::Running,
