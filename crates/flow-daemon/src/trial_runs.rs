@@ -632,6 +632,7 @@ pub(crate) async fn store_trial_check(
             assets,
             card_drafts,
             git,
+            owned_paths: None,
         },
     });
     let _ = db.update_trial_output_check(run_id, &res).await;

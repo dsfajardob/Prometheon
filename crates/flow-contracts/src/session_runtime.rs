@@ -224,6 +224,10 @@ pub struct OutputEvidence {
     /// Missing when the folder is not a Git repository or nothing was collected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git: Option<GitEvidence>,
+    /// Files or folders the agent may change, relative to its working folder. `None` means
+    /// no limit; every changed file must fall under one of them otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owned_paths: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]

@@ -1946,6 +1946,11 @@ export type OutputEvidence = {
 	card_drafts: StructuredCardDraft[],
 	/**  Missing when the folder is not a Git repository or nothing was collected. */
 	git?: GitEvidence | null,
+	/**
+	 *  Files or folders the agent may change, relative to its working folder. `None` means
+	 *  no limit; every changed file must fall under one of them otherwise.
+	 */
+	owned_paths?: string[] | null,
 };
 
 /**  One thing an output check found. */

@@ -17,9 +17,11 @@ use petgraph::{
 pub fn validate_flow(graph: &FlowGraph) -> Result<(), Vec<ValidationError>> {
     let mut errors = Vec::new();
     let mut nodes_by_id: BTreeMap<&NodeId, &FlowNode> = BTreeMap::new();
+    // Node ids name files and refs on case-insensitive file systems: `QA` and `qa` collide.
+    let mut folded_ids: BTreeSet<String> = BTreeSet::new();
 
     for node in &graph.nodes {
-        if nodes_by_id.contains_key(&node.id) {
+        if !folded_ids.insert(node.id.as_str().to_lowercase()) {
             errors.push(ValidationError::DuplicateNodeId {
                 node_id: node.id.clone(),
             });
@@ -595,9 +597,10 @@ mod tests {
         let h1 = make_harness_node("h_1");
         let h1_dup = make_harness_node("h_1");
         let h2 = make_harness_node("h_2");
+        let h2_case = make_harness_node("H_2");
 
         let graph = make_graph(
-            vec![h1, h1_dup, h2],
+            vec![h1, h1_dup, h2, h2_case],
             vec![
                 edge(
                     "dup_edge",
@@ -630,9 +633,11 @@ mod tests {
             panic!("expected validation errors");
         };
 
-        assert!(errs.contains(&ValidationError::DuplicateNodeId {
-            node_id: NodeId::from("h_1"),
-        }));
+        for dup in ["h_1", "H_2"] {
+            assert!(errs.contains(&ValidationError::DuplicateNodeId {
+                node_id: NodeId::from(dup),
+            }));
+        }
         assert!(errs.contains(&ValidationError::DuplicateEdgeId {
             edge_id: "dup_edge".to_owned(),
         }));
