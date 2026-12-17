@@ -494,6 +494,22 @@ async fn consults_are_capped_and_read_only() -> TestResult {
         grants,
         [vec![submit, get], vec![submit, ask, get], vec![get]]
     );
+    // Only the two work invocations seal a node log: the consult runs under the peer's node.
+    let events = fx
+        .store
+        .db()
+        .event_store()
+        .replay(&EventFilter::default(), 0, 100)
+        .await?;
+    let sealed = (events.iter())
+        .filter(|e| {
+            matches!(
+                &e.payload,
+                EventPayload::Run(RunEvent::NodeLogSealed { .. })
+            )
+        })
+        .count();
+    assert_eq!(sealed, 2);
     Ok(())
 }
 

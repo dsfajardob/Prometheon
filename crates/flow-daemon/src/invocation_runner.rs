@@ -1120,8 +1120,9 @@ async fn final_check(
 }
 
 /// Keeps the raw log (CAS), the row and usage, a passed text output's files as artifacts, events.
-/// The raw log and the sealed log event only when the runner publishes the node's events: a
-/// flow node's log is the coordinator's. A lost event is returned as the error.
+/// The raw log and the sealed log event only when the runner publishes the node's events for
+/// work: a flow node's log is the coordinator's, and a consult runs under the peer's node id,
+/// whose own sealed log it must not replace. A lost event is returned as the error.
 async fn persist(
     store: &WorkspaceStore,
     events: &dyn EventStore,
@@ -1132,7 +1133,8 @@ async fn persist(
 ) -> Result<(), String> {
     let plan = &req.plan;
     let (run_id, node_id, session) = (&plan.run_id, &plan.node_id, &plan.session_id);
-    if req.publish_node_events && !raw_log.is_empty() {
+    let work = plan.kind == InvocationKind::Work;
+    if req.publish_node_events && work && !raw_log.is_empty() {
         let name = format!("{}.log", plan.invocation_id);
         let assets = store.asset_store();
         let put = assets.put_bytes(raw_log, &name, AssetKind::Log, "text/plain", node_id);
