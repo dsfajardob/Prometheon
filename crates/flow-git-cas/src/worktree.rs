@@ -668,8 +668,9 @@ impl GitWorktreeDriver {
         Ok(out.stdout.iter().all(u8::is_ascii_whitespace))
     }
 
-    /// Paths (relative to the checkout root, sorted) that differ from `start_ref`: committed,
-    /// staged or unstaged changes, plus untracked files that are not ignored.
+    /// Paths that differ from `start_ref` anywhere in the repository (committed, staged or
+    /// unstaged changes, plus untracked files that are not ignored), sorted and relative to
+    /// `worktree`: when it is a subfolder of the repository, a file outside it reads `../...`.
     ///
     /// # Errors
     /// Fails on an option-like or unknown `start_ref`, or when Git fails.
@@ -678,9 +679,18 @@ impl GitWorktreeDriver {
         start_ref: &str,
     ) -> ContractResult<Vec<String>> {
         let rev = plain_rev(start_ref)?;
+        let prefix = run_git_stdout_trimmed(worktree, ["rev-parse", "--show-prefix"]).await?;
         let diff = run_git(
             worktree,
-            ["diff", "--name-only", "--no-renames", "-z", rev, "--"],
+            [
+                "diff",
+                "--name-only",
+                "--no-relative",
+                "--no-renames",
+                "-z",
+                rev,
+                "--",
+            ],
         )
         .await?;
         let untracked = run_git(
@@ -691,6 +701,8 @@ impl GitWorktreeDriver {
                 "--exclude-standard",
                 "--full-name",
                 "-z",
+                "--",
+                ":/",
             ],
         )
         .await?;
@@ -699,12 +711,28 @@ impl GitWorktreeDriver {
             .split(|b| *b == 0)
             .chain(untracked.stdout.split(|b| *b == 0))
             .filter(|p| !p.is_empty())
-            .map(|p| String::from_utf8_lossy(p).into_owned())
+            .map(|p| relative_to_prefix(&String::from_utf8_lossy(p), &prefix))
             .collect();
         files.sort();
         files.dedup();
         Ok(files)
     }
+}
+
+/// Rewrites the repository-root path `path` relative to the subfolder `prefix`
+/// (`rev-parse --show-prefix`, empty at the root), going up with `../` where needed.
+fn relative_to_prefix(path: &str, prefix: &str) -> String {
+    let base: Vec<&str> = prefix.split('/').filter(|s| !s.is_empty()).collect();
+    let parts: Vec<&str> = path.split('/').collect();
+    let common = base
+        .iter()
+        .zip(&parts)
+        .take_while(|(a, b)| a == b)
+        .count()
+        .min(parts.len().saturating_sub(1));
+    let mut out = "../".repeat(base.len().saturating_sub(common));
+    out.push_str(&parts.get(common..).unwrap_or_default().join("/"));
+    out
 }
 
 /// Refuses a revision Git could read as an option.

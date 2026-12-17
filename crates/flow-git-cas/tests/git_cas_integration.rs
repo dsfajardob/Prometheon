@@ -1057,3 +1057,25 @@ async fn code_probe_detects_commits_dirty_tree_and_changed_files() -> TestResult
     assert!(GitWorktreeDriver::is_clean_worktree(&repo).await?);
     Ok(())
 }
+
+#[tokio::test]
+async fn changed_files_are_relative_to_a_subfolder_working_folder() -> TestResult {
+    let tmp = TempDir::new()?;
+    let repo = tmp.path().join("repo");
+    let start = init_temp_git_repo(&repo).await?.commit_sha;
+    let pkg = repo.join("pkg/app");
+    tokio::fs::create_dir_all(pkg.join("src")).await?;
+    tokio::fs::write(pkg.join("src/a.rs"), "a\n").await?;
+    tokio::fs::write(repo.join("pkg/sibling.txt"), "s\n").await?;
+    run_git_test(&repo, &["add", "-A"]).await?;
+    run_git_test(&repo, &["commit", "--no-verify", "-m", "work"]).await?;
+    // Untracked files inside and outside the subfolder.
+    tokio::fs::write(pkg.join("new.md"), "n\n").await?;
+    tokio::fs::write(repo.join("root.txt"), "r\n").await?;
+
+    assert_eq!(
+        GitWorktreeDriver::changed_files_since(&pkg, &start).await?,
+        vec!["../../root.txt", "../sibling.txt", "new.md", "src/a.rs"]
+    );
+    Ok(())
+}

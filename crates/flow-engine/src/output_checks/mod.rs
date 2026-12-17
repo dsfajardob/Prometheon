@@ -67,6 +67,20 @@ pub fn validate_submission(
     let result = match delivered {
         Some(kind) if expected != OutputKind::Any && kind != expected => mismatch(expected, kind),
         Some(_) | None => {
+            // Each submitted file must have been found (as an asset) in the working folder.
+            let missing: Vec<OutputFinding> = match submitted {
+                Some(SubmittedOutput::Asset { paths }) => paths
+                    .iter()
+                    .filter(|p| !evidence.assets.iter().any(|a| norm(&a.filename) == norm(p)))
+                    .map(|p| {
+                        err(
+                            "Submitted file is not a file inside the working folder.",
+                            Some(p.clone()),
+                        )
+                    })
+                    .collect(),
+                Some(_) | None => Vec::new(),
+            };
             let value = submitted.and_then(|s| match s {
                 SubmittedOutput::Text { text } => Some(FlowValue::Text(text.clone())),
                 SubmittedOutput::Code { summary } => Some(FlowValue::Text(summary.clone())),
@@ -80,11 +94,13 @@ pub fn validate_submission(
                 }
                 SubmittedOutput::Asset { .. } => None,
             });
-            output_check_for(expected).check(&OutputCheckContext {
+            let mut result = output_check_for(expected).check(&OutputCheckContext {
                 contract: contract.clone(),
                 value,
                 evidence,
-            })
+            });
+            result.findings.extend(missing);
+            result
         }
     };
     OutputValidationRecord {
@@ -873,6 +889,11 @@ mod tests {
             (code_ev(1, false, None, None), false),
             (code_ev(1, true, Some(2), None), false),
             (code_ev(1, true, None, Some(&["docs", "src/a"])), false),
+            (code_ev(1, true, None, Some(&["."])), true),
+            (code_ev(1, true, None, Some(&["./", "docs"])), true),
+            (code_ev(1, true, None, Some(&[""])), false),
+            (code_ev(1, true, None, Some(&["/"])), false),
+            (code_ev(1, true, None, Some(&["src", "../x"])), false),
         ] {
             let rec = validate_submission(&code, None, ev, one_try);
             assert_eq!(rec.passed, ok, "{rec:?}");
