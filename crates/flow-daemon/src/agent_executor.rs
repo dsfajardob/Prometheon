@@ -160,6 +160,7 @@ impl HarnessAdapter for InvocationBridge {
             resume_session_id: None,
             fork_session: None,
             stdin_prompt: None,
+            workspace_root: Some(self.store.paths().workspace_root.clone()),
         };
         let plan = InvocationPlan {
             invocation_id: format!("inv_{}", uuid::Uuid::new_v4().simple()),

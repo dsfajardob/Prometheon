@@ -252,6 +252,7 @@ fn plan(
             resume_session_id: None,
             fork_session: None,
             stdin_prompt: None,
+            workspace_root: None,
         },
         agent_snapshot: agent,
         prompt: ComposedPromptBundle::default(),
