@@ -339,6 +339,9 @@ mod tests {
             parallel_fan_out: None,
             conversations_allowed: None,
             skippable_when: None,
+            step_mode: None,
+            prerequisite_outputs: None,
+            max_parallel_cards: None,
         }
     }
 
