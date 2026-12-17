@@ -63,6 +63,7 @@ use crate::{
     },
     sessions_routes::sessions_router,
     settings::settings_router,
+    settings_routes::local_models_router,
     trial_runs::trial_router,
     workspace_stores::{WorkspaceLookup, WorkspaceStores},
 };
@@ -575,6 +576,7 @@ pub fn build_router(
         .merge(fs_browse_router())
         .merge(sessions_router())
         .merge(settings_router())
+        .merge(local_models_router())
         .merge(avatar_router())
         .merge(trial_router())
         .merge(custom_agents_router())
