@@ -16,7 +16,8 @@ use std::{
 
 use async_trait::async_trait;
 use flow_contracts::{
-    CliProviderDetector, HarnessDescriptor, HarnessDetection, HarnessRegistry, LoginState,
+    CliHarnessBackend, CliProviderDetector, HarnessCommandOutput, HarnessDescriptor,
+    HarnessDetection, HarnessRegistry, LoginState,
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
@@ -32,6 +33,9 @@ use crate::{
 /// Default per-CLI `--version` probe timeout (1500 ms per SPEC-002).
 pub const DEFAULT_PROBE_TIMEOUT_MS: u64 = 1_500;
 pub const DEFAULT_PROBE_TIMEOUT: Duration = Duration::from_millis(DEFAULT_PROBE_TIMEOUT_MS);
+
+/// Per-CLI sign-in probe timeout (some CLIs start a private server to answer).
+pub const LOGIN_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
 const MAX_VERSION_OUTPUT_BYTES: usize = 16 * 1024;
 const POST_KILL_REAP_TIMEOUT: Duration = Duration::from_millis(100);
@@ -121,8 +125,10 @@ impl HostCliProviderDetector {
         let mut join_set = JoinSet::new();
         for (index, desc) in descriptors.iter().cloned().enumerate() {
             let dirs_for_task = dirs.clone();
+            let backend = self.registry.get(&desc.harness_id);
             join_set.spawn(async move {
-                let detected = probe_single_harness(&desc, &dirs_for_task, probe_timeout).await;
+                let detected =
+                    probe_single_harness(&desc, backend, &dirs_for_task, probe_timeout).await;
                 (index, detected)
             });
         }
@@ -177,6 +183,7 @@ fn missing_detection(desc: &HarnessDescriptor) -> HarnessDetection {
 
 async fn probe_single_harness(
     desc: &HarnessDescriptor,
+    backend: Option<Arc<dyn CliHarnessBackend>>,
     dirs: &[PathBuf],
     probe_timeout: Duration,
 ) -> HarnessDetection {
@@ -184,17 +191,42 @@ async fn probe_single_harness(
         return missing_detection(desc);
     };
 
-    match probe_binary_version(&resolved_path, probe_timeout).await {
-        Some(version) => HarnessDetection {
-            harness_id: desc.harness_id.clone(),
-            installed: true,
-            version,
-            resolved_path: Some(resolved_path),
-            login: LoginState::Unknown,
-            checked_versions: None,
-            checked_version_notice: None,
-        },
-        None => missing_detection(desc),
+    let version_args = ["--version".to_owned()];
+    let Some(output) = run_probe(&resolved_path, &version_args, probe_timeout).await else {
+        return missing_detection(desc);
+    };
+    if output.exit_code != Some(0) {
+        tracing::debug!(
+            path = %resolved_path.display(),
+            exit_code = ?output.exit_code,
+            "CLI version probe exited with non-zero status"
+        );
+        return missing_detection(desc);
+    }
+    let login = match backend.as_deref() {
+        Some(backend) => probe_login(backend, &resolved_path).await,
+        None => LoginState::Unknown,
+    };
+    HarnessDetection {
+        harness_id: desc.harness_id.clone(),
+        installed: true,
+        version: extract_version_line(output.stdout.as_bytes(), output.stderr.as_bytes()),
+        resolved_path: Some(resolved_path),
+        login,
+        checked_versions: None,
+        checked_version_notice: None,
+    }
+}
+
+/// Runs the class's sign-in probe and lets the class read its answer. The output is dropped
+/// right after: no account detail is logged or kept (zero-credential policy).
+async fn probe_login(backend: &dyn CliHarnessBackend, resolved_path: &Path) -> LoginState {
+    let Some(command) = backend.login_probe() else {
+        return LoginState::Unknown;
+    };
+    match run_probe(resolved_path, &command.args, LOGIN_PROBE_TIMEOUT).await {
+        Some(output) => backend.parse_login_probe(&output),
+        None => LoginState::Unknown,
     }
 }
 
@@ -279,16 +311,15 @@ where
     collected
 }
 
-/// Runs `<resolved_path> --version` with a strict wall-clock timeout and orphan-free cleanup.
-///
-/// Returns `Some(version_line)` when the process exits with status `0` within `probe_timeout`,
-/// or `None` when spawning fails, the exit status is non-zero, or the probe times out.
-async fn probe_binary_version(
+/// Runs `<resolved_path> <args>` with closed stdin, a strict wall-clock timeout and orphan-free
+/// cleanup. Returns `None` when spawning fails or the probe times out.
+async fn run_probe(
     resolved_path: &Path,
+    args: &[String],
     probe_timeout: Duration,
-) -> Option<Option<String>> {
+) -> Option<HarnessCommandOutput> {
     let mut cmd = Command::new(resolved_path);
-    cmd.arg("--version")
+    cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -301,7 +332,7 @@ async fn probe_binary_version(
             tracing::debug!(
                 path = %resolved_path.display(),
                 error = %err,
-                "failed to spawn CLI binary during version probe"
+                "failed to spawn CLI binary during probe"
             );
             return None;
         }
@@ -324,16 +355,12 @@ async fn probe_binary_version(
             if let Some(ref mut process_guard) = guard {
                 process_guard.disarm();
             }
-            if status.success() {
-                Some(extract_version_line(&stdout_bytes, &stderr_bytes))
-            } else {
-                tracing::debug!(
-                    path = %resolved_path.display(),
-                    exit_code = ?status.code(),
-                    "CLI version probe exited with non-zero status"
-                );
-                None
-            }
+            Some(HarnessCommandOutput {
+                exit_code: status.code(),
+                timed_out: false,
+                stdout: String::from_utf8_lossy(&stdout_bytes).into_owned(),
+                stderr: String::from_utf8_lossy(&stderr_bytes).into_owned(),
+            })
         }
         Ok((Err(err), _, _)) => {
             if let Some(ref mut process_guard) = guard {
@@ -342,7 +369,7 @@ async fn probe_binary_version(
             tracing::debug!(
                 path = %resolved_path.display(),
                 error = %err,
-                "failed while waiting on CLI version probe"
+                "failed while waiting on CLI probe"
             );
             None
         }
@@ -350,7 +377,7 @@ async fn probe_binary_version(
             tracing::debug!(
                 path = %resolved_path.display(),
                 timeout_ms = probe_timeout.as_millis(),
-                "CLI version probe timed out; terminating process tree"
+                "CLI probe timed out; terminating process tree"
             );
             let _ = child.kill().await;
             drop(guard);

@@ -162,6 +162,7 @@ function getAttentionDecision(
     case 'BlockedCard':
       return { decision: 'unblock', label: 'Unblock' };
     case 'QuotaWarning':
+    case 'ModelRemoved':
       return null;
     default:
       return kind satisfies never;
@@ -179,6 +180,8 @@ function getAttentionDotClass(kind: AttentionKind): string {
     case 'FailedTurn':
     case 'QuotaWarning':
       return 'bg-status-error';
+    case 'ModelRemoved':
+      return 'bg-status-warning';
     default:
       return kind satisfies never;
   }

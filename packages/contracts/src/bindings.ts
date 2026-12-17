@@ -421,7 +421,9 @@ export type AttentionItem = {
 	waiting_since_utc_ms: number,
 };
 
-export type AttentionKind = "HumanReviewGate" | "TurnWaitingForYou" | "BlockedCard" | "FailedTurn" | "AgentQuestion" | "QuotaWarning";
+export type AttentionKind = "HumanReviewGate" | "TurnWaitingForYou" | "BlockedCard" | "FailedTurn" | "AgentQuestion" | "QuotaWarning" | 
+/**  An agent's model is no longer listed by its harness catalog (no session attached). */
+"ModelRemoved";
 
 export type Blake3Hash = string;
 
@@ -584,6 +586,52 @@ export type CardSize = "S" | "M" | "L";
 export type CardWorktree = {
 	path: string,
 	branch: string,
+};
+
+/**  One added or removed model entry recorded in a [`CatalogRefreshDiff`]. */
+export type CatalogDiffModelEntry = {
+	harness_id?: HarnessId | null,
+	model: HarnessModelDef,
+	provenance?: CatalogEntryProvenance | null,
+};
+
+/**  Where a model entry in the merged harness catalog originated. */
+export type CatalogEntryProvenance = "shipped" | "cli" | "user";
+
+/**  Persisted CLI-refreshed snapshot and user overrides for a single harness. */
+export type CatalogHarnessEntry = {
+	harness_id: HarnessId,
+	cli_models?: HarnessModelDef[],
+	user_overrides?: HarnessModelDef[],
+	removed_model_ids?: string[],
+	default_model?: string | null,
+	refreshed_at_utc_ms?: number | null,
+	/**  Never stored: `PUT /api/catalog` refuses it (sign-in state comes from `GET /api/harnesses`). */
+	login_status?: LoginProbeStatus | null,
+	/**  Never stored: `PUT /api/catalog` refuses it. */
+	cli_version?: string | null,
+};
+
+/**  One modified model entry recorded in a [`CatalogRefreshDiff`]. */
+export type CatalogModelChange = {
+	harness_id?: HarnessId | null,
+	before: HarnessModelDef,
+	after: HarnessModelDef,
+};
+
+/**  One model entry in an effective merged harness catalog, tagged with its provenance. */
+export type CatalogModelEntry = {
+	model: HarnessModelDef,
+	provenance: CatalogEntryProvenance,
+	removed?: boolean | null,
+};
+
+/**  Classification of catalog changes produced by a CLI model refresh. */
+export type CatalogRefreshDiff = {
+	harness_id?: HarnessId | null,
+	added: CatalogDiffModelEntry[],
+	changed: CatalogModelChange[],
+	removed: CatalogDiffModelEntry[],
 };
 
 /**  What a folder's check command did. Gathered by the daemon, judged by the pure check. */
@@ -2004,6 +2052,9 @@ export type LocalMcpServerConfig = {
 
 export type LogStream = "Stdout" | "Stderr" | "System";
 
+/**  Authentication state reported by probing a local CLI harness. */
+export type LoginProbeStatus = "logged_in" | "logged_out" | "unknown";
+
 /**  Result of a harness's sign-in probe. */
 export type LoginState = "signed_in" | "signed_out" | 
 /**  The harness has no probe, or its answer could not be read. */
@@ -2044,6 +2095,28 @@ export type MergeCardRequest = {
 export type MergeOutcome = { outcome: "merged"; commit: string } | 
 /**  Nothing was merged; the session branch is unchanged. */
 { outcome: "conflict"; files: string[] } | { outcome: "nothing_to_merge" };
+
+/**  One harness's effective catalog as the daemon's catalog rules compute it. */
+export type MergedHarnessCatalog = {
+	/**  Shipped, CLI and user models merged by id, removed ones marked. */
+	entries: CatalogModelEntry[],
+	/**
+	 *  Replacements to suggest for a model that is no longer listed: the default model first,
+	 *  then the other active models in catalog order.
+	 */
+	suggestions: string[],
+};
+
+/**  Persistent catalog override & CLI snapshot store (`{FLOW_DATA_DIR}/catalog.json`). */
+export type ModelCatalogOverridesFile = {
+	schema_version: number,
+	harnesses?: { [key in HarnessId]: CatalogHarnessEntry },
+	/**
+	 *  Set by the daemon on `GET`/`PUT /api/catalog` responses: the merged catalog of every
+	 *  registered harness. Never stored; `PUT` drops it before writing.
+	 */
+	merged?: { [key in HarnessId]: MergedHarnessCatalog } | null,
+};
 
 /**
  *  What a model costs, in US dollars per million tokens. Used for estimates only: the app
@@ -2433,6 +2506,15 @@ export type RecentlyDeletedItem = {
 export type RecordedDecision = {
 	summary: string,
 	rationale?: string | null,
+};
+
+/**  Advisory warning emitted when an agent references a model missing from its harness catalog. */
+export type RemovedModelWarning = {
+	agent_id: string,
+	agent_name: string,
+	harness_id: HarnessId,
+	missing_model: string,
+	suggested_replacements: string[],
 };
 
 /**  One labelled value of a command report (`Version` / `2.1.0`). */

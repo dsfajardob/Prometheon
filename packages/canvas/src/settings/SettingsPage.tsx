@@ -2,13 +2,14 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { BrowseDirectoryResponse, CheckDirectoryResponse, HarnessOverview } from '@prometheon/contracts';
 import { createWorkerApiClient, useAgentRosterStore, useNavigationStore } from '@prometheon/domain';
-import type { WorkerApiClient } from '@prometheon/domain';
+import type { CatalogApiClient, WorkerApiClient } from '@prometheon/domain';
 import {
   AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter,
   AlertDialogHeader, AlertDialogTitle, Button, PageContainer, PageHeader,
 } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
 import { RuntimeSection } from './RuntimeSection';
+import { ModelsCatalogSettings } from './ModelsCatalogSettings';
 
 export interface SettingsSectionDefinition {
   readonly id: string;
@@ -19,27 +20,30 @@ export interface SettingsSectionDefinition {
 export interface SettingsPageProps {
   readonly harnesses?: readonly HarnessOverview[] | undefined;
   readonly workerClient?: WorkerApiClient | undefined;
+  readonly catalogClient?: CatalogApiClient | null | undefined;
   readonly onBrowseDirectory?: ((path?: string, includeHidden?: boolean) => Promise<BrowseDirectoryResponse>) | undefined;
   readonly onCheckDirectory?: ((path: string) => Promise<CheckDirectoryResponse>) | undefined;
   readonly onCreateDirectory?: ((parentPath: string, name: string) => Promise<BrowseDirectoryResponse>) | undefined;
 }
 
 export function SettingsPage(props: SettingsPageProps): ReactElement {
-  const { harnesses, workerClient, onBrowseDirectory, onCheckDirectory, onCreateDirectory } = props;
+  const { harnesses, workerClient, catalogClient, onBrowseDirectory, onCheckDirectory, onCreateDirectory } = props;
   const storeHarnesses = useAgentRosterStore((s) => s.harnesses);
   const resolvedHarnesses = harnesses ?? storeHarnesses;
   const resolvedWorkerClient = useMemo<WorkerApiClient>(() => workerClient ?? createWorkerApiClient(resolveApiBaseUrl()), [workerClient]);
   const [dirtySections, setDirtySections] = useState<ReadonlySet<string>>(() => new Set<string>());
   const [pendingLeave, setPendingLeave] = useState<(() => void) | null>(null);
 
-  const handleRuntimeDirty = useCallback((dirty: boolean): void => {
+  const markDirty = useCallback((id: string, dirty: boolean): void => {
     setDirtySections((prev) => {
-      if (prev.has('runtime') === dirty) return prev;
+      if (prev.has(id) === dirty) return prev;
       const next = new Set(prev);
-      if (dirty) next.add('runtime'); else next.delete('runtime');
+      if (dirty) next.add(id); else next.delete(id);
       return next;
     });
   }, []);
+  const handleRuntimeDirty = useCallback((dirty: boolean): void => { markDirty('runtime', dirty); }, [markDirty]);
+  const handleModelsDirty = useCallback((dirty: boolean): void => { markDirty('models', dirty); }, [markDirty]);
 
   const hasUnsaved = dirtySections.size > 0;
   useEffect((): (() => void) => {
@@ -60,6 +64,12 @@ export function SettingsPage(props: SettingsPageProps): ReactElement {
         onBrowseDirectory={onBrowseDirectory} onCheckDirectory={onCheckDirectory}
         onCreateDirectory={onCreateDirectory} onDirtyChange={handleRuntimeDirty}
       />
+    ),
+  }, {
+    id: 'models',
+    title: 'Models',
+    render: (): ReactElement => (
+      <ModelsCatalogSettings harnesses={resolvedHarnesses} catalogClient={catalogClient} onDirtyChange={handleModelsDirty} />
     ),
   }];
 

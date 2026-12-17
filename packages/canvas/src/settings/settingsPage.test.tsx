@@ -12,7 +12,7 @@ import {
   useAgentRosterStore,
   useNavigationStore,
 } from '@prometheon/domain';
-import type { WorkerApiClient } from '@prometheon/domain';
+import type { CatalogApiClient, WorkerApiClient } from '@prometheon/domain';
 import { AppSidebar } from '../AppSidebar';
 import { AgentsTab } from '../workspace/AgentsTab';
 import { SettingsPage } from './SettingsPage';
@@ -75,6 +75,12 @@ const HARNESSES: readonly HarnessOverview[] = [
     },
   },
 ];
+
+const CATALOG_CLIENT: CatalogApiClient = {
+  getCatalog: () => Promise.resolve({ schema_version: 1, harnesses: {} }),
+  putCatalog: (file) => Promise.resolve(file),
+  refreshCatalog: () => Promise.resolve([]),
+};
 
 describe('SettingsPage & RuntimeSection (1440x900)', () => {
   beforeEach(() => {
@@ -148,6 +154,7 @@ describe('SettingsPage & RuntimeSection (1440x900)', () => {
             <SettingsPage
               harnesses={HARNESSES}
               workerClient={workerClient}
+              catalogClient={CATALOG_CLIENT}
               onBrowseDirectory={onBrowseDirectory}
             />
           ) : (
@@ -189,7 +196,7 @@ describe('SettingsPage & RuntimeSection (1440x900)', () => {
     });
     expect(screen.queryByText('cargo test')).toBeNull();
     // Focus moves to first field when the page loads.
-    expect(document.activeElement?.id).toBe('settings-default-orchestrator');
+    await waitFor(() => { expect(document.activeElement?.id).toBe('settings-default-orchestrator'); });
     // Discard changes is hidden when nothing changed.
     expect(screen.queryByTestId('runtime-settings-discard')).toBeNull();
 
@@ -254,7 +261,7 @@ describe('SettingsPage & RuntimeSection (1440x900)', () => {
     };
 
     useNavigationStore.getState().setActivePage('settings');
-    render(<SettingsPage harnesses={HARNESSES} workerClient={workerClient} />);
+    render(<SettingsPage harnesses={HARNESSES} workerClient={workerClient} catalogClient={CATALOG_CLIENT} />);
 
     expect(await screen.findByText('Daemon offline')).toBeDefined();
     expect(screen.getByTestId('runtime-settings-save').hasAttribute('disabled')).toBe(true);
