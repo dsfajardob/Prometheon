@@ -1,0 +1,684 @@
+//! Launch planning: the title, the turns a flow's declarative Steps instantiate, the
+//! defaults a prior session leaves, and the checks run before a session starts. Pure: the
+//! caller passes the clock, detected CLIs, held limits and folders in.
+
+use std::collections::BTreeSet;
+
+use flow_contracts::{
+    AgentOverride, AgentProfile, AgentRuntimeConfig, CardsBy, CreateSessionRequest,
+    DisabledImpactSeverity, FlowAgentBindingDef, FlowConfigFile, FlowGraph, FlowId,
+    FolderPreflightStatus, LocalServerProbe, NodeId, NodeKind, ProjectId, Session, SessionId,
+    SessionPreflightCheck, SessionPreflightReport, SessionTurn, StepId, StepSkipCondition,
+    TokenUsage, TurnAgentExecution, TurnId, TurnOutputRequirement, TurnOutputSpec, TurnStatus,
+};
+
+use crate::{
+    disabled_effects::predict_disabled_node_effects,
+    fallback::LimitHold,
+    flow_validation::{ValidationContext, validate_flow_diagnostics},
+    local_models::find_agents_blocked_by_local_server,
+};
+
+/// The session's title: the given one, else the first nonblank line of the brief. The
+/// brief itself is kept verbatim by the caller; nothing here changes it.
+#[must_use]
+pub fn derive_session_title(title: Option<&str>, brief: &str) -> String {
+    title
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .or_else(|| brief.lines().map(str::trim).find(|line| !line.is_empty()))
+        .unwrap_or_default()
+        .to_owned()
+}
+
+fn skip_condition_holds(condition: StepSkipCondition, req: &CreateSessionRequest) -> bool {
+    match condition {
+        StepSkipCondition::InputIsSpec => req.input_is_spec == Some(true),
+        StepSkipCondition::UserAuthoredCards => req.cards_by == Some(CardsBy::User),
+    }
+}
+
+/// The flow's steps whose declared `skippable_when` holds for this launch.
+#[must_use]
+pub fn skipped_step_ids(flow: &FlowConfigFile, req: &CreateSessionRequest) -> Vec<StepId> {
+    flow.turns
+        .iter()
+        .filter(|s| {
+            s.skippable_when
+                .is_some_and(|c| skip_condition_holds(c, req))
+        })
+        .map(|s| s.id.clone())
+        .collect()
+}
+
+fn turn_agent(
+    binding: &FlowAgentBindingDef,
+    agents: &[AgentProfile],
+    status: TurnStatus,
+) -> TurnAgentExecution {
+    let profile = binding
+        .agent_id
+        .as_ref()
+        .and_then(|id| agents.iter().find(|a| &a.id == id));
+    let model_label = match profile.map(|p| &p.runtime) {
+        Some(AgentRuntimeConfig::CliHarness { model, .. }) => model.clone(),
+        Some(AgentRuntimeConfig::CustomProgram { .. }) => "CustomProgram".to_owned(),
+        None => "Default".to_owned(),
+    };
+    TurnAgentExecution {
+        agent_id: binding.agent_id.clone(),
+        agent_name: profile.map_or_else(|| binding.label.clone(), |p| p.name.clone()),
+        agent_role: profile.map_or_else(|| "Agent".to_owned(), |p| p.role.clone()),
+        model_label,
+        status,
+        duration_ms: 0,
+        tokens: TokenUsage::default(),
+        cached_tokens: 0,
+        note: None,
+        consult_targets: Vec::new(),
+        incomplete_metrics: false,
+    }
+}
+
+/// One turn per declarative Step of the flow, in step order. Steps whose `skippable_when`
+/// holds for this launch start as `Skipped`; every other step starts `Pending`.
+#[must_use]
+pub fn build_turns_from_flow(
+    session_id: &SessionId,
+    flow: &FlowConfigFile,
+    req: &CreateSessionRequest,
+    agents: &[AgentProfile],
+    mut next_turn_id: impl FnMut() -> TurnId,
+) -> Vec<SessionTurn> {
+    let skipped = skipped_step_ids(flow, req);
+    let disabled: BTreeSet<&NodeId> = req.disabled_node_ids.iter().flatten().collect();
+    let mut rounds: Vec<_> = flow.rounds.iter().collect();
+    rounds.sort_by_key(|r| r.order_index);
+    let mut steps: Vec<_> = flow.turns.iter().collect();
+    steps.sort_by_key(|s| s.order_index);
+    let title_of = |id: &StepId| {
+        flow.turns
+            .iter()
+            .find(|s| &s.id == id)
+            .map(|s| s.title.clone())
+    };
+
+    steps
+        .into_iter()
+        .zip(0u32..)
+        .map(|(step, order_index)| {
+            let status = if skipped.contains(&step.id) {
+                TurnStatus::Skipped
+            } else {
+                TurnStatus::Pending
+            };
+            let round = rounds
+                .iter()
+                .position(|r| r.turn_ids.contains(&step.id))
+                .and_then(|i| u32::try_from(i + 1).ok())
+                .unwrap_or(1);
+            let requirement = match (step.optional, step.output_kind) {
+                (Some(true), _) | (_, None) => TurnOutputRequirement::Optional,
+                (Some(false) | None, Some(_)) => TurnOutputRequirement::Required,
+            };
+            SessionTurn {
+                id: next_turn_id(),
+                session_id: session_id.clone(),
+                order_index,
+                round,
+                title: step.title.clone(),
+                requires: step
+                    .requires
+                    .iter()
+                    .flatten()
+                    .filter_map(title_of)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                output_spec: TurnOutputSpec {
+                    requirement,
+                    expected_kind: step.output_kind,
+                    description: step.description.clone(),
+                },
+                human_gate: step.gate.is_some(),
+                loop_label: None,
+                status,
+                started_at_utc_ms: None,
+                ended_at_utc_ms: None,
+                duration_ms: 0,
+                tokens: TokenUsage::default(),
+                agents: flow
+                    .agents
+                    .iter()
+                    .filter(|a| a.turn_id.as_ref() == Some(&step.id))
+                    .filter(|a| a.enabled != Some(false) && !disabled.contains(&a.node_id))
+                    .map(|a| turn_agent(a, agents, status))
+                    .collect(),
+                outputs: Vec::new(),
+                conversation: Vec::new(),
+                activity: Vec::new(),
+            }
+        })
+        .collect()
+}
+
+/// The launch form's starting choices: those of the latest prior session of the same
+/// project and flow, with folders that no longer exist left unticked.
+#[must_use]
+pub fn compute_launch_defaults(
+    prior_sessions: &[Session],
+    project_id: Option<&ProjectId>,
+    flow_id: &FlowId,
+    existing_folder_ids: &[String],
+) -> CreateSessionRequest {
+    let base = CreateSessionRequest {
+        project_id: project_id.cloned(),
+        flow_id: Some(flow_id.clone()),
+        ..CreateSessionRequest::default()
+    };
+    let latest = prior_sessions
+        .iter()
+        .filter(|s| s.project_id.as_ref() == project_id && s.flow_id.as_ref() == Some(flow_id))
+        .filter_map(|s| s.launch_snapshot.as_ref().map(|snap| (s, snap)))
+        .max_by_key(|(s, _)| s.created_at_utc_ms);
+    let Some((prior, snap)) = latest else {
+        return base;
+    };
+    CreateSessionRequest {
+        yolo_enabled: prior.yolo_enabled,
+        delivery_policy: Some(prior.delivery_policy),
+        commit_author_mode: Some(prior.commit_author_mode),
+        yolo: snap.yolo.clone(),
+        max_rounds: snap.max_rounds,
+        cards_by: snap.cards_by,
+        input_is_spec: snap.input_is_spec,
+        selected_folder_ids: snap.selected_folder_ids.as_ref().map(|ids| {
+            ids.iter()
+                .filter(|id| existing_folder_ids.contains(id))
+                .cloned()
+                .collect()
+        }),
+        named_inputs: snap.named_inputs.clone(),
+        node_overrides: snap.node_overrides.clone(),
+        ..base
+    }
+}
+
+/// What a preflight looks at. `validation.disabled_nodes` holds the nodes turned off for
+/// this launch; `validation.installed_harnesses` the CLIs detected on this machine.
+pub struct PreflightFacts<'a> {
+    pub graph: &'a FlowGraph,
+    pub validation: &'a ValidationContext<'a>,
+    pub skipped_step_ids: &'a [StepId],
+    pub yolo_enabled: bool,
+    pub limit_holds: &'a [LimitHold],
+    pub local_server: &'a LocalServerProbe,
+    pub now_utc_ms: i64,
+}
+
+fn check(
+    code: &str,
+    status: FolderPreflightStatus,
+    summary: String,
+    node_id: Option<NodeId>,
+    step_id: Option<StepId>,
+    remediation: Option<&str>,
+) -> SessionPreflightCheck {
+    SessionPreflightCheck {
+        id: node_id
+            .as_ref()
+            .map_or_else(|| code.to_owned(), |n| format!("{code}:{n}")),
+        status,
+        summary,
+        step_id,
+        node_id,
+        remediation: remediation.map(str::to_owned),
+    }
+}
+
+/// The checks run before launch. Flow errors outside skipped steps fail the launch; turned
+/// off nodes, held CLI limits, unattended shell access and missing local models warn.
+#[must_use]
+pub fn evaluate_session_preflight(f: &PreflightFacts<'_>) -> SessionPreflightReport {
+    use FolderPreflightStatus::{Fail, Warn};
+    let in_skipped = |s: Option<&StepId>| s.is_some_and(|s| f.skipped_step_ids.contains(s));
+    let step_of = |n: &flow_contracts::FlowNode| n.ui_meta.as_ref().and_then(|m| m.turn_id.clone());
+    let skipped_nodes: BTreeSet<&NodeId> = f
+        .graph
+        .nodes
+        .iter()
+        .filter(|n| in_skipped(step_of(n).as_ref()))
+        .map(|n| &n.id)
+        .collect();
+    let mut checks = Vec::new();
+
+    for d in validate_flow_diagnostics(f.graph, f.validation).errors {
+        if in_skipped(d.turn_id.as_ref())
+            || d.node_id
+                .as_ref()
+                .is_some_and(|n| skipped_nodes.contains(n))
+        {
+            continue;
+        }
+        checks.push(check(&d.code, Fail, d.message, d.node_id, d.turn_id, None));
+    }
+
+    for effect in predict_disabled_node_effects(f.graph, f.validation.disabled_nodes) {
+        let status = match effect.severity {
+            DisabledImpactSeverity::BreaksFlow => Fail,
+            DisabledImpactSeverity::NoEffect | DisabledImpactSeverity::ChangesFlow => Warn,
+        };
+        let step = f
+            .graph
+            .nodes
+            .iter()
+            .find(|n| n.id == effect.node_id)
+            .and_then(step_of);
+        let remediation = Some("Turn the node back on if this step needs it.");
+        checks.push(check(
+            "node_turned_off",
+            status,
+            effect.summary,
+            Some(effect.node_id),
+            step,
+            remediation,
+        ));
+    }
+
+    let active: Vec<_> = f
+        .graph
+        .nodes
+        .iter()
+        .filter(|n| !skipped_nodes.contains(&n.id) && !f.validation.disabled_nodes.contains(&n.id))
+        .filter_map(|n| match &n.kind {
+            NodeKind::Agent {
+                agent_id: Some(id),
+                overrides,
+                ..
+            } => f
+                .validation
+                .agents
+                .get(id)
+                .map(|p| (n, p, overrides.as_ref())),
+            NodeKind::Agent { agent_id: None, .. }
+            | NodeKind::Start {}
+            | NodeKind::End {}
+            | NodeKind::Input { .. }
+            | NodeKind::Code { .. }
+            | NodeKind::Harness { .. }
+            | NodeKind::LoopController { .. }
+            | NodeKind::Router { .. } => None,
+        })
+        .collect();
+    let profiles: Vec<AgentProfile> = active.iter().map(|(_, p, _)| (*p).clone()).collect();
+    let blocked = find_agents_blocked_by_local_server(&profiles, f.local_server);
+
+    for (node, profile, node_override) in active {
+        let patch = node
+            .ui_meta
+            .as_ref()
+            .and_then(|m| m.override_patch.as_ref());
+        let layers: Vec<&AgentOverride> = node_override.into_iter().chain(patch).collect();
+        let (step, label) = (step_of(node), &node.label);
+        if let AgentRuntimeConfig::CliHarness {
+            provider, tools, ..
+        } = &profile.runtime
+        {
+            let harness = layers
+                .iter()
+                .rev()
+                .find_map(|o| o.provider.as_ref())
+                .unwrap_or(provider);
+            let shell = layers
+                .iter()
+                .rev()
+                .find_map(|o| o.tools.as_ref())
+                .unwrap_or(tools)
+                .shell;
+            let held = f
+                .limit_holds
+                .iter()
+                .find(|h| &h.harness_id == harness && h.next_try_at_utc_ms > f.now_utc_ms);
+            if held.is_some() {
+                let summary = format!("{label}: {harness} is resting after hitting its limit.");
+                checks.push(check(
+                    "limit_held",
+                    Warn,
+                    summary,
+                    Some(node.id.clone()),
+                    step.clone(),
+                    Some("Wait for the limit to reset or pick another CLI."),
+                ));
+            }
+            if f.yolo_enabled && shell {
+                let summary = format!("{label} can run shell commands without asking you.");
+                checks.push(check(
+                    "shell_unattended",
+                    Warn,
+                    summary,
+                    Some(node.id.clone()),
+                    step.clone(),
+                    Some("Turn off YOLO or shell access if that is not wanted."),
+                ));
+            }
+        }
+        if blocked.contains(&profile.id) {
+            let summary = format!("{label}: its local model server does not offer the model.");
+            checks.push(check(
+                "local_model_unavailable",
+                Warn,
+                summary,
+                Some(node.id.clone()),
+                step,
+                Some("Start the local model server or change the model."),
+            ));
+        }
+    }
+
+    SessionPreflightReport {
+        can_launch: !checks.iter().any(|c| c.status == Fail),
+        skipped_step_ids: f.skipped_step_ids.to_vec(),
+        checks,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use flow_contracts::{
+        AgentId, FlowEngineBackend, HarnessDescriptor, HarnessId, NodeId, Session,
+    };
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::{LOCAL_MODEL_PREFIX, LimitWhy, default_flow_engine};
+
+    fn agent(node: &str, agent_id: &str, step: &str) -> Value {
+        json!({"node_id": node, "label": node, "agent_id": agent_id, "turn_id": step, "position": {"x": 0, "y": 0}})
+    }
+    fn link(id: &str, from: &str, from_port: &str, to: &str) -> Value {
+        json!({"id": id, "from_node": from, "from_port": from_port, "to_node": to, "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"})
+    }
+    fn flow() -> FlowConfigFile {
+        let step = |id: &str, i: u32, skip: Value| json!({"id": id, "order_index": i, "title": id.to_uppercase(), "description": "", "output_kind": "Any", "skippable_when": skip});
+        serde_json::from_value(json!({
+            "schema_version": 1, "flow_id": "flw_t", "name": "T", "description": "", "is_template": false,
+            "engine_class": "TurnRoundFlowEngine",
+            "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
+            "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
+            "turns": [step("s1", 1, json!("input_is_spec")), step("s2", 2, json!("user_authored_cards")), step("s3", 3, Value::Null)],
+            "inputs": [], "loops": [],
+            "agents": [agent("a1", "agt_a", "s1"), agent("a2", "agt_b", "s2"), agent("a3", "agt_b", "s3")],
+            "connections": [link("e1", "start", "out", "a1"), link("e2", "a1", "text", "a2"), link("e3", "a2", "text", "a3")],
+        }))
+        .unwrap()
+    }
+    fn profile(id: &str, harness: &str, model: &str, shell: bool) -> AgentProfile {
+        serde_json::from_value(json!({
+            "id": id, "project_id": null, "name": id, "role": "worker", "avatar_cas_hash": null,
+            "runtime": {"runtime_kind": "cli_harness", "provider": harness, "model": model, "effort": null, "system_prompt": "", "main_prompt": "Go",
+                "tools": {"read": true, "edit": true, "shell": shell, "web": false, "library_item_ids": []}},
+            "output_contract": {"kind": "any"}, "budgets": {"timeout_secs": 300, "max_turns": null, "max_consults": null},
+            "created_at_utc_ms": 0, "updated_at_utc_ms": 0,
+        }))
+        .unwrap()
+    }
+    fn harness(id: &str, model: &str) -> HarnessDescriptor {
+        serde_json::from_value(json!({"harness_id": id, "harness_class": "X", "display_name": id, "binary_name": id, "capabilities": {}, "commands": [],
+            "models": [{"id": model, "label": model, "efforts": []}]}))
+        .unwrap()
+    }
+
+    #[test]
+    fn derive_session_title_takes_first_nonblank_brief_line() {
+        let brief = "\n   \n  Fix the login bug  \nsecond line\n";
+        for (title, expected) in [
+            (None, "Fix the login bug"),
+            (Some("  "), "Fix the login bug"),
+            (Some(" Mine "), "Mine"),
+        ] {
+            assert_eq!(derive_session_title(title, brief), expected);
+        }
+        assert_eq!(brief, "\n   \n  Fix the login bug  \nsecond line\n");
+        assert_eq!(derive_session_title(None, " \n "), "");
+    }
+
+    #[test]
+    fn build_turns_skips_only_steps_whose_declared_condition_holds() {
+        let agents = [
+            profile("agt_a", "h1", "m", false),
+            profile("agt_b", "h1", "m", false),
+        ];
+        let cases = [
+            (
+                None,
+                None,
+                [
+                    TurnStatus::Pending,
+                    TurnStatus::Pending,
+                    TurnStatus::Pending,
+                ],
+            ),
+            (
+                Some(true),
+                None,
+                [
+                    TurnStatus::Skipped,
+                    TurnStatus::Pending,
+                    TurnStatus::Pending,
+                ],
+            ),
+            (
+                Some(false),
+                Some(CardsBy::User),
+                [
+                    TurnStatus::Pending,
+                    TurnStatus::Skipped,
+                    TurnStatus::Pending,
+                ],
+            ),
+            (
+                Some(true),
+                Some(CardsBy::Agents),
+                [
+                    TurnStatus::Skipped,
+                    TurnStatus::Pending,
+                    TurnStatus::Pending,
+                ],
+            ),
+        ];
+        for (input_is_spec, cards_by, expected) in cases {
+            let req = CreateSessionRequest {
+                input_is_spec,
+                cards_by,
+                ..CreateSessionRequest::default()
+            };
+            let mut n = 0;
+            let turns =
+                build_turns_from_flow(&SessionId::new("ses_1"), &flow(), &req, &agents, || {
+                    n += 1;
+                    TurnId::new(format!("trn_{n}"))
+                });
+            let statuses: Vec<_> = turns.iter().map(|t| t.status).collect();
+            assert_eq!(statuses, expected, "{input_is_spec:?} {cards_by:?}");
+            let titles: Vec<_> = turns.iter().map(|t| t.title.as_str()).collect();
+            assert_eq!(titles, ["S1", "S2", "S3"]);
+            assert_eq!(turns[0].agents[0].agent_name, "agt_a");
+            assert_eq!(turns[2].agents[0].status, TurnStatus::Pending);
+        }
+    }
+
+    #[test]
+    fn compute_launch_defaults_reuses_prior_choices_and_unticks_missing_folders() {
+        let session = |id: &str, flow_id: &str, at: i64, folders: Value| -> Session {
+            serde_json::from_value(json!({
+                "id": id, "project_id": "prj_1", "flow_id": flow_id, "project_name": "P", "title": "t", "brief": "b",
+                "status": "Completed", "yolo_enabled": true, "delivered_round": 0, "current_round": 1,
+                "delivery_policy": "Manual", "commit_author_mode": "UseGitConfig", "active_turn_id": null, "linked_run_id": null,
+                "launch_snapshot": {"flow": flow(), "skipped_step_ids": [], "selected_folder_ids": folders, "cards_by": "user", "launched_at_utc_ms": at},
+                "turns": [], "cards": [], "timeline": [], "assets": [], "created_at_utc_ms": at, "updated_at_utc_ms": at,
+            }))
+            .unwrap()
+        };
+        let prior = [
+            session("ses_old", "flw_t", 1, json!(["f_old"])),
+            session("ses_new", "flw_t", 5, json!(["f_a", "f_gone"])),
+            session("ses_other", "flw_x", 9, json!(["f_x"])),
+        ];
+        let (pid, fid) = (ProjectId::new("prj_1"), FlowId::new("flw_t"));
+        let defaults = compute_launch_defaults(&prior, Some(&pid), &fid, &["f_a".to_owned()]);
+        assert_eq!(defaults.selected_folder_ids, Some(vec!["f_a".to_owned()]));
+        assert_eq!(
+            (defaults.cards_by, defaults.yolo_enabled),
+            (Some(CardsBy::User), true)
+        );
+        let fresh = compute_launch_defaults(&prior, Some(&pid), &FlowId::new("flw_none"), &[]);
+        assert_eq!(
+            (fresh.selected_folder_ids, fresh.yolo_enabled),
+            (None, false)
+        );
+    }
+
+    type Case<'a> = (
+        &'a [&'a str],
+        &'a [&'a str],
+        &'a [&'a str],
+        bool,
+        &'a [LimitHold],
+        &'a LocalServerProbe,
+        Option<&'a str>,
+        bool,
+    );
+
+    #[test]
+    fn preflight_reports_disabled_nodes_missing_clis_held_limits_and_shell() {
+        let local = format!("{LOCAL_MODEL_PREFIX}m");
+        let agents: BTreeMap<AgentId, AgentProfile> = [
+            profile("agt_a", "h2", "m", false),
+            profile("agt_b", "h1", &local, true),
+        ]
+        .into_iter()
+        .map(|p| (p.id.clone(), p))
+        .collect();
+        let harnesses: BTreeMap<HarnessId, HarnessDescriptor> =
+            [harness("h1", &local), harness("h2", "m")]
+                .into_iter()
+                .map(|h| (h.harness_id.clone(), h))
+                .collect();
+        let graph = default_flow_engine()
+            .compile_config_to_graph(&flow())
+            .unwrap();
+        let hold = LimitHold {
+            harness_id: HarnessId::new("h1"),
+            why: LimitWhy::Quota,
+            reset_at_utc_ms: None,
+            next_try_at_utc_ms: 200,
+            tries: 0,
+            updated_at_utc_ms: 0,
+        };
+        let reachable = LocalServerProbe::Reachable {
+            chat_models: vec!["m".to_owned()],
+            embedding_models: vec![],
+        };
+        let unreachable = LocalServerProbe::Unreachable {
+            message: "down".to_owned(),
+        };
+        let all = ["h1", "h2"];
+        // (installed, disabled, skipped, yolo, holds, probe, expected check, can_launch)
+        let cases: [Case<'_>; 7] = [
+            (&all, &[], &[], false, &[], &reachable, None, true),
+            (
+                &["h1"],
+                &[],
+                &[],
+                false,
+                &[],
+                &reachable,
+                Some("harness_not_installed:a1"),
+                false,
+            ),
+            (&["h1"], &[], &["s1"], false, &[], &reachable, None, true),
+            (
+                &all,
+                &["a2"],
+                &[],
+                false,
+                &[],
+                &reachable,
+                Some("node_turned_off:a2"),
+                false,
+            ),
+            (
+                &all,
+                &[],
+                &[],
+                false,
+                std::slice::from_ref(&hold),
+                &reachable,
+                Some("limit_held:a3"),
+                true,
+            ),
+            (
+                &all,
+                &[],
+                &[],
+                true,
+                &[],
+                &reachable,
+                Some("shell_unattended:a3"),
+                true,
+            ),
+            (
+                &all,
+                &[],
+                &[],
+                false,
+                &[],
+                &unreachable,
+                Some("local_model_unavailable:a3"),
+                true,
+            ),
+        ];
+        for (installed, disabled, skipped, yolo, holds, probe, expected, can_launch) in cases {
+            let installed: BTreeSet<HarnessId> =
+                installed.iter().map(|h| HarnessId::new(*h)).collect();
+            let disabled: BTreeSet<NodeId> = disabled.iter().map(|n| NodeId::from(*n)).collect();
+            let skipped: Vec<StepId> = skipped.iter().map(|s| StepId::from(*s)).collect();
+            let ctx = ValidationContext {
+                agents: &agents,
+                harnesses: &harnesses,
+                installed_harnesses: &installed,
+                disabled_nodes: &disabled,
+            };
+            let facts = PreflightFacts {
+                graph: &graph,
+                validation: &ctx,
+                skipped_step_ids: &skipped,
+                yolo_enabled: yolo,
+                limit_holds: holds,
+                local_server: probe,
+                now_utc_ms: 100,
+            };
+            let report = evaluate_session_preflight(&facts);
+            assert_eq!(
+                report.can_launch, can_launch,
+                "{expected:?}: {:?}",
+                report.checks
+            );
+            match expected {
+                Some(id) => {
+                    let found = report.checks.iter().find(|c| c.id == id).expect(id);
+                    let fails = id.starts_with("harness_not_installed");
+                    assert_eq!(
+                        found.status == FolderPreflightStatus::Fail,
+                        fails,
+                        "{found:?}"
+                    );
+                }
+                None => assert!(report.checks.is_empty(), "{:?}", report.checks),
+            }
+            assert_eq!(report.skipped_step_ids, skipped);
+        }
+    }
+}
