@@ -5,7 +5,6 @@ import type {
   HarnessCommandDisplayProps,
   HarnessCommandReport,
   HarnessCommandSpec,
-  HarnessDetection,
   HarnessOverview,
   HarnessReportSection,
   HarnessScreenModule,
