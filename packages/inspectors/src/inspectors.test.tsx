@@ -813,7 +813,7 @@ describe('output renderer plugins', () => {
       readonly expected: string;
     }[] = [
       { kind: 'Text', value: { Text: 'Schema validation passed.' }, testId: 'output-renderer-text', expected: 'Schema validation passed.' },
-      { kind: 'Data', value: { Json: { suite: 'unit', duration_ms: 420 } }, testId: 'output-renderer-data', expected: '"duration_ms": 420' },
+      { kind: 'Data', value: { Json: { suite: 'unit', duration_ms: 420 } }, testId: 'output-renderer-data', expected: 'duration_ms' },
       {
         kind: 'Verdict',
         value: { Text: 'Ready to merge after check fix.' },
@@ -902,6 +902,68 @@ describe('output renderer plugins', () => {
       expect(screen.getByTestId(entry.testId).textContent).toContain(entry.expected);
       unmount();
     }
+  });
+
+  it('VerdictOutputRenderer shows a badge only from the typed verdict { passed, reason }', async () => {
+    const plugin = STARTER_OUTPUT_RENDERER_PLUGINS.find((p) => p.kind === 'Verdict');
+    expect(plugin).toBeDefined();
+    if (plugin === undefined) return;
+    const { default: Renderer } = await plugin.loadComponent();
+    const show = (value: FlowValue) => render(
+      <Renderer kind="Verdict" name="review_verdict" value={value} check={null} apiBaseUrl="http://127.0.0.1:4310" />,
+    );
+    const rejected = show({ Json: { passed: false, reason: 'Two blocking issues remain.' } });
+    expect(rejected.container.innerHTML).not.toMatch(
+      /\b(?:bg|text|border|ring|from|to|via)-(?:zinc|slate|gray|neutral|black|white)-|#[0-9a-fA-F]{3,8}|\bdark:|transition-all/,
+    );
+    expect(screen.getByTestId('verdict-badge').textContent).toBe('rejected');
+    expect(screen.getByTestId('verdict-summary').textContent).toContain('Two blocking issues remain.');
+    rejected.unmount();
+
+    const approved = show({ Json: { passed: true, reason: 'All checks passed.' } });
+    expect(screen.getByTestId('verdict-badge').textContent).toBe('approved');
+    approved.unmount();
+
+    // Words and a `verdict` key are never read as an outcome.
+    for (const value of [{ Text: 'failed' }, { Json: { verdict: 'approved' } }, { Json: { passed: 'yes' } }] satisfies FlowValue[]) {
+      const view = show(value);
+      expect(screen.queryByTestId('verdict-badge')).toBeNull();
+      view.unmount();
+    }
+  });
+
+  it('DataOutputRenderer renders structured key, type, and value table for JSON objects', async () => {
+    const plugin = STARTER_OUTPUT_RENDERER_PLUGINS.find((p) => p.kind === 'Data');
+    expect(plugin).toBeDefined();
+    if (plugin === undefined) return;
+    const { default: Renderer } = await plugin.loadComponent();
+    const { container } = render(
+      <Renderer
+        kind="Data"
+        name="metrics"
+        value={{
+          Json: {
+            score: 94,
+            passed: true,
+            tags: ['fast', 'clean'],
+          },
+        }}
+        check={null}
+        apiBaseUrl="http://127.0.0.1:4310"
+      />,
+    );
+    expect(container.innerHTML).not.toMatch(
+      /\b(?:bg|text|border|ring|from|to|via)-(?:zinc|slate|gray|neutral|black|white)-|#[0-9a-fA-F]{3,8}|\bdark:|transition-all/,
+    );
+    const table = screen.getByTestId('data-output-table');
+    expect(table.textContent).toContain('Key');
+    expect(table.textContent).toContain('Type');
+    expect(table.textContent).toContain('Value');
+    expect(screen.getByTestId('data-output-row-score').textContent).toContain('number');
+    expect(screen.getByTestId('data-output-row-score').textContent).toContain('94');
+    expect(screen.getByTestId('data-output-row-passed').textContent).toContain('yes / no');
+    expect(screen.getByTestId('data-output-row-passed').textContent).toContain('Yes');
+    expect(screen.getByTestId('data-output-row-tags').textContent).toContain('list');
   });
 
   it('shows current roster agent, No agent chosen, and Unknown agent with id in NodeInspectorDrawer details', () => {

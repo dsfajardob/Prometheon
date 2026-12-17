@@ -31,6 +31,7 @@ pub mod library_db;
 pub mod library_fetch;
 pub mod library_routes;
 pub mod lock;
+pub mod output_probe;
 pub mod overrides_db;
 pub mod overrides_routes;
 pub mod projects_db;

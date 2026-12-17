@@ -3,7 +3,7 @@ import type { FlowValue, OutputRendererProps } from '@prometheon/contracts';
 import { buildAssetUrl, formatBytes, formatShortHash } from '../AssetAndDiffPanel';
 import { JsonBlock, OutputFrame, ProseBlock } from './OutputFrame';
 
-function renderPlainValue(value: Exclude<FlowValue, 'Skip'>, apiBaseUrl: string): ReactElement {
+export function renderPlainValue(value: Exclude<FlowValue, 'Skip'>, apiBaseUrl: string): ReactElement {
   if ('Text' in value) return <ProseBlock text={value.Text} />;
   if ('Json' in value) return <JsonBlock value={value.Json} />;
   if ('Asset' in value) {
