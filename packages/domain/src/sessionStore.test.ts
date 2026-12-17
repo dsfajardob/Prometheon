@@ -10,8 +10,11 @@ import {
   agentConfigFileToProfile,
   defaultDefinitionRegistry,
 } from './definitionRegistry';
+import { parseFlowTurnDef } from './apiClient';
+import type { BuilderWebSocketLike } from './builderApiClient';
 import { createSpec002ApiClient } from './spec002ApiClient';
 import { createSpec003ApiClient } from './spec003ApiClient';
+import type { SessionEventHandlers } from './spec003ApiClient';
 import { Spec002ApiError } from './wireHelpers';
 import {
   computeAttentionItems,
@@ -593,8 +596,8 @@ describe('useSessionStore personalized turns, cards, and attention resolution', 
       .getState()
       .executeOrAdvanceTurn(custom.id, tReq.id);
     expect(afterReq?.turns[3]?.status).toBe('Done');
-    expect(afterReq?.turns[3]?.outputs).toHaveLength(1);
-    expect(afterReq?.turns[3]?.outputs[0]?.kind).toBe('Verdict');
+    // A required output is never fabricated on the client; it comes from the agents.
+    expect(afterReq?.turns[3]?.outputs).toHaveLength(0);
     expect(afterReq?.status).toBe('Completed');
   });
 
@@ -665,6 +668,129 @@ describe('useSessionStore personalized turns, cards, and attention resolution', 
     expect(createSessionCard).toHaveBeenCalledTimes(1);
     expect(createSessionCard).toHaveBeenCalledWith(base.id, req);
     expect(result?.cards.some((c) => c.id === 'crd_remote_99')).toBe(true);
+  });
+});
+
+class FakeSocket implements BuilderWebSocketLike {
+  readyState = 0;
+  closed = false;
+  private readonly listeners = new Map<string, ((event: unknown) => void)[]>();
+  constructor(readonly url: string) {}
+  addEventListener(type: string, listener: (event: unknown) => void): void {
+    this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener]);
+  }
+  close(): void {
+    this.closed = true;
+  }
+  emit(type: string, event: unknown = {}): void {
+    for (const listener of this.listeners.get(type) ?? []) listener(event);
+  }
+  send(seq: number, stream: 'run' | 'session', type: string): void {
+    const payload = { stream, event: { type } };
+    this.emit('message', { data: JSON.stringify({ seq, ts_utc_ms: 1, session_id: 'ses_live', payload }) });
+  }
+}
+
+describe('live session events, retry and step fields (TURN-05)', () => {
+  beforeEach(() => {
+    useSessionStore.getState().reset();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('streams session events with seq replay after a dropped connection', () => {
+    vi.useFakeTimers();
+    const sockets: FakeSocket[] = [];
+    const client = createSpec003ApiClient('http://127.0.0.1:4321', {
+      webSocketFactory: (url) => {
+        const socket = new FakeSocket(url);
+        sockets.push(socket);
+        return socket;
+      },
+    });
+    const seen: string[] = [];
+    const stop = client.connectSessionEvents?.('ses_live', {
+      onEvent: (frame) => seen.push(`${String(frame.seq)}:${frame.stream}:${frame.type}`),
+    });
+    expect(sockets[0]?.url).toBe('ws://127.0.0.1:4321/api/sessions/ses_live/ws');
+    sockets[0]?.send(3, 'session', 'turn_started');
+    sockets[0]?.send(4, 'run', 'node_state');
+    sockets[0]?.send(4, 'session', 'turn_finished');
+    sockets[0]?.emit('close');
+    vi.runOnlyPendingTimers();
+    expect(sockets[1]?.url).toBe('ws://127.0.0.1:4321/api/sessions/ses_live/ws?since_seq=4');
+    sockets[1]?.send(5, 'session', 'output_checked');
+    expect(seen).toEqual(['3:session:turn_started', '4:run:run', '5:session:output_checked']);
+    stop?.();
+    expect(sockets).toHaveLength(2);
+  });
+
+  it('reloads a watched session on each session event and shares one stream per session', async () => {
+    const base = makeSession({ id: 'ses_live', turns: [makeTurn({ id: 'trn_a', session_id: 'ses_live' })] });
+    const live = makeSession({
+      ...base,
+      turns: [makeTurn({ id: 'trn_a', session_id: 'ses_live', status: 'Running', activity: [{ id: 'a1', text: 'Agent started', timestamp_utc_ms: 1 }] })],
+    });
+    const captured: { handlers?: SessionEventHandlers } = {};
+    const stop = vi.fn();
+    const connectSessionEvents = vi.fn((_id: string, h: SessionEventHandlers) => {
+      captured.handlers = h;
+      return stop;
+    });
+    const getSession = vi.fn(() => Promise.resolve(live));
+    useSessionStore.getState().setSessions([base]);
+    useSessionStore.getState().setClient({ ...createSpec003ApiClient('http://127.0.0.1:4321'), connectSessionEvents, getSession });
+
+    const releaseA = useSessionStore.getState().watchSession(base.id);
+    const releaseB = useSessionStore.getState().watchSession(base.id);
+    expect(connectSessionEvents).toHaveBeenCalledTimes(1);
+    captured.handlers?.onEvent({ seq: 1, stream: 'run', type: 'run' });
+    expect(getSession).not.toHaveBeenCalled();
+    captured.handlers?.onEvent({ seq: 2, stream: 'session', type: 'turn_started' });
+    await vi.waitFor(() => {
+      expect(useSessionStore.getState().sessions[0]?.turns[0]?.activity[0]?.text).toBe('Agent started');
+    });
+    releaseA();
+    releaseA();
+    expect(stop).not.toHaveBeenCalled();
+    releaseB();
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries a failed turn through POST …/retry and reloads the session', async () => {
+    const failed = makeSession({ id: 'ses_r', turns: [makeTurn({ id: 'trn_f', session_id: 'ses_r', status: 'Failed' })] });
+    const retried = makeSession({ ...failed, turns: [makeTurn({ id: 'trn_f', session_id: 'ses_r', status: 'Running' })] });
+    const fetchMock = vi.fn((url: string, init: RequestInit) =>
+      Promise.resolve(
+        init.method === 'POST'
+          ? new Response('[]', { status: 202 })
+          : new Response(JSON.stringify(retried), { status: 200 }),
+      ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    useSessionStore.getState().setSessions([failed]);
+    const ok = await useSessionStore.getState().retryTurn(failed.id, 'trn_f', createSpec003ApiClient('http://127.0.0.1:4321'));
+    expect(ok).toBe(true);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe('http://127.0.0.1:4321/api/sessions/ses_r/turns/trn_f/retry');
+    expect(fetchMock.mock.calls[0]?.[1].method).toBe('POST');
+    expect(useSessionStore.getState().sessions[0]?.turns[0]?.status).toBe('Running');
+  });
+
+  it('keeps the declarative step fields of a saved flow', () => {
+    const step = parseFlowTurnDef(
+      {
+        id: 'step_build', order_index: 0, title: 'Build', description: '', output_name: null, output_kind: null,
+        conversation_turns: null, skippable_when: 'input_is_spec', step_mode: 'per_card_loop',
+        prerequisite_outputs: ['spec'], max_parallel_cards: 3, app_tools: ['ask_user'],
+      },
+      'turn',
+    );
+    expect(step).toMatchObject({
+      skippable_when: 'input_is_spec', step_mode: 'per_card_loop', prerequisite_outputs: ['spec'],
+      max_parallel_cards: 3, app_tools: ['ask_user'],
+    });
   });
 });
 

@@ -111,6 +111,17 @@ export interface SessionStoreState extends SessionStoreData {
     client?: Spec003ApiClient,
   ) => Promise<Session | null>;
   readonly reviseSessionSpec: (sessionId: SessionId, req: ReviseSessionSpecRequest, client?: Spec003ApiClient) => Promise<ReviseSessionSpecResponse | null>;
+  /** Starts a new attempt of the turn's failed work on the daemon, then reloads the session. */
+  readonly retryTurn: (
+    sessionId: SessionId,
+    turnId: TurnId,
+    client?: Spec003ApiClient,
+  ) => Promise<boolean>;
+  /**
+   * Follows the session's event stream and reloads the session from the daemon on each of its
+   * events. Watching the same session again shares the stream; call the returned function to stop.
+   */
+  readonly watchSession: (sessionId: SessionId) => () => void;
   readonly resolveAttentionItem: (
     itemId: string,
     decision: AttentionResolutionDecision,
@@ -121,6 +132,13 @@ export interface SessionStoreState extends SessionStoreData {
 }
 
 let localIdCounter = 0;
+
+interface SessionWatch {
+  count: number;
+  readonly stop: () => void;
+}
+
+const sessionWatches = new Map<SessionId, SessionWatch>();
 
 function createLocalId(prefix: string): string {
   localIdCounter += 1;
@@ -663,40 +681,9 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
         return null;
       }
 
-      const now = Date.now();
-      let outputToAdd: TurnOutputRecord | null = null;
-      switch (targetTurn.output_spec.requirement) {
-        case 'None':
-          outputToAdd = null;
-          break;
-        case 'Optional':
-          outputToAdd = optionalOutput ?? null;
-          break;
-        case 'Required':
-          if (optionalOutput !== undefined && optionalOutput !== null) {
-            outputToAdd = optionalOutput;
-          } else if (targetTurn.outputs.length === 0) {
-            outputToAdd = {
-              id: createLocalId('out'),
-              label: `${targetTurn.title} output`,
-              kind: targetTurn.output_spec.expected_kind ?? 'Text',
-              summary:
-                targetTurn.output_spec.description.trim().length > 0
-                  ? targetTurn.output_spec.description
-                  : `Completed ${targetTurn.title}`,
-              card_code: null,
-              branch_or_path: null,
-              status_badge: 'Ready',
-              asset_hash: null,
-              created_at_utc_ms: now,
-            };
-          }
-          break;
-        default: {
-          const unreachable: never = targetTurn.output_spec.requirement;
-          return unreachable;
-        }
-      }
+      // Outputs come from the agents (or the operator); the client never makes one up.
+      const outputToAdd: TurnOutputRecord | null =
+        targetTurn.output_spec.requirement === 'None' ? null : (optionalOutput ?? null);
 
       const activityText =
         outputToAdd !== null
@@ -1088,15 +1075,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
         case 'FailedTurn': {
           if (item.turn_id !== null && item.turn_id !== undefined) {
             if (decision === 'retry' || decision === 'continue') {
-              await get().updateTurn(
-                session.id,
-                item.turn_id,
-                {
-                  status: 'Running',
-                  add_activity: 'Retrying turn after failure',
-                },
-                client,
-              );
+              await get().retryTurn(session.id, item.turn_id, client);
             }
           }
           return;
@@ -1134,11 +1113,87 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       }
     },
 
+    async retryTurn(
+      sessionId: SessionId,
+      turnId: TurnId,
+      client?: Spec003ApiClient,
+    ): Promise<boolean> {
+      const activeClient = client ?? get().client ?? undefined;
+      if (activeClient?.retrySessionTurn === undefined) {
+        set({ errorMessage: 'Retrying a turn needs the Prometheon daemon.' });
+        return false;
+      }
+      set({ errorMessage: null });
+      try {
+        await activeClient.retrySessionTurn(sessionId, turnId);
+        const fresh = await activeClient.getSession(sessionId);
+        set((state) => ({ sessions: upsertSessionInList(state.sessions, fresh) }));
+        return true;
+      } catch (err: unknown) {
+        set({ errorMessage: extractErrorMessage(err) });
+        return false;
+      }
+    },
+
+    watchSession(sessionId: SessionId): () => void {
+      let released = false;
+      const release = (): void => {
+        const watch = sessionWatches.get(sessionId);
+        if (released || watch === undefined) return;
+        released = true;
+        watch.count -= 1;
+        if (watch.count === 0) {
+          sessionWatches.delete(sessionId);
+          watch.stop();
+        }
+      };
+      const existing = sessionWatches.get(sessionId);
+      if (existing !== undefined) {
+        existing.count += 1;
+        return release;
+      }
+      const client = get().client;
+      if (client === null || client.connectSessionEvents === undefined) {
+        return (): void => {};
+      }
+      let refreshing = false;
+      let again = false;
+      const refresh = async (): Promise<void> => {
+        if (refreshing) {
+          again = true;
+          return;
+        }
+        refreshing = true;
+        try {
+          do {
+            again = false;
+            const fresh = await client.getSession(sessionId);
+            set((state) => ({
+              sessions: state.sessions.map((s) => (s.id === fresh.id ? fresh : s)),
+            }));
+          } while (again);
+        } catch (err: unknown) {
+          set({ errorMessage: extractErrorMessage(err) });
+        } finally {
+          refreshing = false;
+        }
+      };
+      const stop = client.connectSessionEvents(sessionId, {
+        onEvent: (frame) => {
+          if (frame.stream === 'session') void refresh();
+        },
+      });
+      sessionWatches.set(sessionId, { count: 1, stop });
+      return release;
+    },
+
     clearError(): void {
       set({ errorMessage: null });
     },
 
     reset(): void {
+      for (const watch of sessionWatches.values()) watch.stop();
+      sessionWatches.clear();
       set(createInitialData());
     },
   }));
