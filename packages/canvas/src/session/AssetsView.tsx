@@ -1,6 +1,7 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
+  ArtifactRecord,
   AssetKind,
   SessionAssetRecord,
   SessionViewProps,
@@ -15,6 +16,9 @@ import {
   ScrollText,
 } from 'lucide-react';
 import { FIELD_CLASS, SectionHeading } from '@prometheon/ui';
+import { createArtifactsApiClient } from '@prometheon/domain';
+import { ArtifactPreviewDrawer } from '@prometheon/inspectors';
+import { resolveApiBaseUrl } from '../origin';
 import { formatAssetKindLabel, formatByteSize } from './sessionFormatters';
 
 type AssetGroupMode = 'flow' | 'turn' | 'agent';
@@ -61,6 +65,17 @@ export function AssetsView(props: SessionViewProps): ReactElement {
   const { session } = props;
   const [groupMode, setGroupMode] = useState<AssetGroupMode>('flow');
   const [kindFilter, setKindFilter] = useState<'ALL' | AssetKind>('ALL');
+  const artifactsClient = useMemo(() => createArtifactsApiClient(resolveApiBaseUrl()), []);
+  const [artifacts, setArtifacts] = useState<readonly ArtifactRecord[]>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    artifactsClient.listArtifacts({ session_id: session.id }).then(
+      (list) => { if (!cancelled) setArtifacts(list); },
+      () => { if (!cancelled) setArtifacts([]); },
+    );
+    return (): void => { cancelled = true; };
+  }, [artifactsClient, session.id]);
 
   const turnTitleById = useMemo<ReadonlyMap<string, string>>(() => {
     const map = new Map<string, string>();
@@ -157,7 +172,13 @@ export function AssetsView(props: SessionViewProps): ReactElement {
         </select>
       </div>
 
-      {filteredAssets.length === 0 ? (
+      <ArtifactPreviewDrawer
+        artifacts={artifacts}
+        contentUrl={artifactsClient.contentUrl}
+        loadText={artifactsClient.loadText}
+      />
+
+      {filteredAssets.length === 0 && artifacts.length === 0 ? (
         <div
           data-testid="assets-empty-state"
           className="text-[13px] text-muted-foreground"
@@ -166,7 +187,7 @@ export function AssetsView(props: SessionViewProps): ReactElement {
             No assets yet. Pictures and other files that are not text appear here, as the agents of this session make them.
           </p>
         </div>
-      ) : (
+      ) : filteredAssets.length === 0 ? null : (
         <div className="space-y-5">
           {groupedBuckets.map((bucket) => (
             <section key={bucket.label} className="space-y-2.5">
