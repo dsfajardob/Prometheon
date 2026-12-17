@@ -24,6 +24,7 @@ use flow_engine::{
         slice_compiler::{EntryInputs, compile_turn_slice},
         state::{EngineCard, EngineEvent, PlannedTurn, SessionState, Unit, UnitKey, UnitPhase},
     },
+    verdict_approval,
 };
 use tokio::{sync::oneshot, task::JoinSet};
 
@@ -270,6 +271,14 @@ impl Driver {
                 && let Ok(Some(details)) = runs.get_run_details(run_id).await
             {
                 keep_outputs(&mut entry, &details);
+            }
+            if let (Cp::Succeeded, Some(approved)) = (cp.state, cp.verdict_approved) {
+                let key = UnitKey {
+                    turn_id: cp.turn_id.clone(),
+                    card_id: cp.card_id.clone(),
+                    attempt: cp.attempt,
+                };
+                state.verdicts.insert(key, approved);
             }
             let mut checks = 1;
             let (attempt, phase) = match cp.state {
@@ -585,6 +594,9 @@ impl Driver {
             key: key.clone(),
             record: record.clone(),
         })?;
+        if kind == OutputKind::Verdict && self.state.succeeded(&key.turn_id, key.card_id.as_ref()) {
+            self.give_verdict(&key, value.as_ref()).await?;
+        }
         let turn_id = key.turn_id.clone();
         let checked = SessionEvent::OutputChecked {
             turn_id: turn_id.clone(),
@@ -640,6 +652,32 @@ impl Driver {
         })
         .await?;
         self.event(checked, None).await
+    }
+
+    /// Records what a reviewing attempt that passed its check decided. A rejection sends the
+    /// card back (every open card for a whole-step review), which counts on the card.
+    async fn give_verdict(
+        &mut self,
+        key: &UnitKey,
+        value: Option<&FlowValue>,
+    ) -> Result<(), DaemonError> {
+        let approved = value.and_then(verdict_approval) == Some(true);
+        self.apply(EngineEvent::VerdictGiven {
+            key: key.clone(),
+            approved,
+        })?;
+        if approved {
+            return Ok(());
+        }
+        let sent_back: Vec<_> = match &key.card_id {
+            Some(card_id) => vec![card_id.clone()],
+            None => self.state.open_cards().map(|c| c.id.clone()).collect(),
+        };
+        self.edit(|s| {
+            let cards = s.cards.iter_mut().filter(|c| sent_back.contains(&c.id));
+            cards.for_each(|c| c.sent_back_count = c.sent_back_count.saturating_add(1));
+        })
+        .await
     }
 
     /// Puts the cards a Cards step delivered on the board the way a card sync does; the
@@ -781,10 +819,17 @@ impl Driver {
             t.activity.push(make_turn_activity_item(text.clone(), now));
         })
         .await?;
-        // A hold that waits for the user is announced as well, so the UI shows it.
+        // A failed turn has finished; any other hold only waits, and says what for.
         let turn_id = turn_id.clone();
-        self.event(SessionEvent::TurnFinished { turn_id, status }, None)
-            .await
+        let event = if failed {
+            SessionEvent::TurnFinished { turn_id, status }
+        } else {
+            SessionEvent::TurnHeld {
+                turn_id: Some(turn_id),
+                reason: Some(text),
+            }
+        };
+        self.event(event, None).await
     }
 
     /// Cards put on the board since the driver last looked join the engine state.
@@ -835,6 +880,7 @@ impl Driver {
                 run_id: self.run_ids.get(key).cloned(),
                 output_validation: self.records.get(key).cloned().unwrap_or_default(),
                 error,
+                verdict_approved: self.state.verdicts.get(key).copied(),
                 updated_at_utc_ms: now_utc_ms(),
             })
             .await

@@ -353,6 +353,9 @@ pub struct SessionCheckpoint {
     /// Why the attempt failed, when it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// What the verdict of a reviewing step's passing attempt said: `true` approves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verdict_approved: Option<bool>,
     #[specta(type = specta_typescript::Number)]
     pub updated_at_utc_ms: i64,
 }

@@ -3245,6 +3245,8 @@ export type SessionCheckpoint = {
 	output_validation: OutputValidationRecord[],
 	/**  Why the attempt failed, when it did. */
 	error?: string | null,
+	/**  What the verdict of a reviewing step's passing attempt said: `true` approves. */
+	verdict_approved?: boolean | null,
 	updated_at_utc_ms: number,
 };
 
@@ -3305,6 +3307,11 @@ settings: FlowSettings } |
  *  `settings` replaces the earlier ones in full and is resolved the same way.
  */
 { type: "settings_changed"; settings: FlowSettings; by: Actor } | { type: "session_paused"; reason: PauseReason } | { type: "session_resumed"; by: Actor } | { type: "session_finished"; status: SessionStatus } | { type: "round_started"; round: number } | { type: "turn_started"; turn_id: TurnId; step_id: StepId; round: number } | { type: "turn_finished"; turn_id: TurnId; status: TurnStatus } | 
+/**
+ *  A turn waits and has not finished: for the user, a prerequisite output, cards or a
+ *  gate. `reason` says what it waits for.
+ */
+{ type: "turn_held"; turn_id?: TurnId | null; reason?: string | null } | 
 /**  A turn started running its step's part of the flow graph. */
 { type: "step_run_started"; turn_id: TurnId; run_id: RunId } | { type: "step_run_finished"; turn_id: TurnId; run_id: RunId; status: RunStatus } | { type: "run_cut"; run_id: RunId; node_id?: NodeId | null; reason: CutRunReason } | { type: "output_submitted"; turn_id: TurnId; node_id: NodeId; output_name: string; kind: OutputKind; value: FlowValue } | { type: "output_checked"; turn_id: TurnId; node_id: NodeId; result: OutputCheckResult } | { type: "gate_opened"; gate_id: GateId; kind: GateKind; turn_id?: TurnId | null; card_id?: CardId | null; 
 /**  What the user is asked to decide, in one sentence. */
