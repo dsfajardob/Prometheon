@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::BTreeMap,
     ffi::OsStr,
     path::{Path, PathBuf},
     sync::Arc,
@@ -16,7 +16,7 @@ use flow_contracts::{
 use tokio::sync::mpsc;
 
 use super::LeaseTrackingWorktreeDriver;
-use crate::project_rules::render_agent_main_prompt;
+use crate::project_rules::{node_prompt_variables, render_agent_main_prompt, render_node_prompt};
 
 /// [`NodeExecutor`] for CLI harness-backed `Agent` (`NodeKind::Harness`) nodes.
 pub struct AgentExecutor {
@@ -644,32 +644,7 @@ fn build_node_command_line(
     stdin: Option<&str>,
     static_vars: Option<&BTreeMap<String, String>>,
 ) -> HarnessCommandLine {
-    let mut vars: HashMap<&str, String> = HashMap::new();
-
-    if let Some(sv) = static_vars {
-        for (key, value) in sv {
-            vars.insert(key.as_str(), value.clone());
-        }
-    }
-
-    for (port_id, value) in inputs {
-        match value {
-            FlowValue::Text(text) => {
-                vars.insert(port_id.as_str(), text.clone());
-            }
-            FlowValue::Json(_)
-            | FlowValue::Asset(_)
-            | FlowValue::Workspace(_)
-            | FlowValue::Skip => {}
-        }
-    }
-
-    if let Some(FlowValue::Text(prompt_text)) = inputs.get(&PortId::from(ports::HARNESS_IN_PROMPT))
-    {
-        vars.entry("brief").or_insert_with(|| prompt_text.clone());
-        vars.entry("requirement")
-            .or_insert_with(|| prompt_text.clone());
-    }
+    let mut vars = node_prompt_variables(static_vars, inputs);
 
     let workdir_str = workdir.to_string_lossy().into_owned();
     vars.insert("iteration", iteration.to_string());
@@ -685,12 +660,7 @@ fn build_node_command_line(
         dir_str
     });
 
-    let mut rendered_prompt = render_agent_main_prompt(prompt_template, &vars);
-    if rendered_prompt.is_empty()
-        && let Some(input_prompt) = vars.get("prompt")
-    {
-        rendered_prompt = input_prompt.clone();
-    }
+    let mut rendered_prompt = render_node_prompt(prompt_template, &vars);
     if let (Some(dir_str), Some((_, files))) = (inputs_dir_str.as_deref(), copied_inputs)
         && !rendered_prompt.contains(dir_str)
     {

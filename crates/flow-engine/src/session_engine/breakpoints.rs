@@ -1,20 +1,25 @@
 //! Breakpoints: whether a run holds before a node starts, what the held node shows, and how
 //! a person's decision applies. Pure; the coordinator does the waiting.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 
 use flow_contracts::{
-    CardId, FlowNode, FlowValue, NodeId, NodeKind, OutputCheckContext, OutputContract,
-    OutputEvidence, OutputKind, PortId, SessionId, TurnId, ports,
+    CardId, FlowNode, FlowValue, GitSnapshot, NodeId, NodeKind, OutputCheckContext, OutputContract,
+    OutputEvidence, OutputKind, PortDataType, PortId, SessionId, TurnId, default_ports_for_kind,
+    ports,
     session_runtime::{
         Actor, BreakpointActionRequest, BreakpointTarget, HeldBreakpointState, RunOverrideAudit,
         RunOverrideKind,
     },
 };
 
-use crate::{output_checks::output_check_for, project_rules::render_agent_main_prompt};
+use crate::{
+    output_checks::output_check_for,
+    project_rules::{node_prompt_variables, render_node_prompt},
+};
 
 const BRIEF: &str = "brief";
+const REQUIREMENT: &str = "requirement";
 
 /// Where and how one run holds before its nodes start.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,8 +31,8 @@ pub struct BreakpointPlan {
     pub targets: Vec<BreakpointTarget>,
     /// Hold before every node.
     pub step_mode: bool,
-    /// Output kinds from the step contracts; a node left out uses the kind it declares.
-    pub output_kinds: BTreeMap<NodeId, OutputKind>,
+    /// The output contract of each node's step. A node left out cannot be skipped by hand.
+    pub output_contracts: BTreeMap<NodeId, OutputContract>,
     /// Nodes whose output no later step requires: a manual output that fails their
     /// contract is still accepted.
     pub unrequired_outputs: BTreeSet<NodeId>,
@@ -74,49 +79,36 @@ impl BreakpointPlan {
         (self.step_mode || self.pause_next).then_some(node_target)
     }
 
-    /// What the held node would run with: its brief, named values and resolved prompt.
+    /// What the held node would run with: its brief, its text inputs by port (the prompt
+    /// port only when a static brief stands in for it) and the prompt the executor renders.
+    /// A node that merges several workspaces cannot be skipped by hand.
     #[must_use]
     pub fn held_state(
         &self,
         target: BreakpointTarget,
         node: &FlowNode,
         inputs: &BTreeMap<PortId, FlowValue>,
+        merges_workspaces: bool,
         now_ms: i64,
     ) -> HeldBreakpointState {
-        let prompt_port = PortId::from(ports::HARNESS_IN_PROMPT);
         let statics = static_vars(node);
-        let mut named_values: BTreeMap<String, String> = statics
+        let vars = node_prompt_variables(statics, inputs);
+        let static_brief = statics.is_some_and(|s| s.contains_key(BRIEF));
+        let named_values = inputs
             .iter()
-            .filter(|(name, _)| name.as_str() != BRIEF)
-            .map(|(name, value)| (name.clone(), value.clone()))
-            .collect();
-        for (port, value) in inputs {
-            if let (false, FlowValue::Text(text)) = (port == &prompt_port, value) {
-                named_values.insert(port.as_str().to_owned(), text.clone());
-            }
-        }
-        let brief = statics
-            .get(BRIEF)
-            .cloned()
-            .or_else(|| match inputs.get(&prompt_port) {
-                Some(FlowValue::Text(text)) => Some(text.clone()),
-                Some(FlowValue::Json(_) | FlowValue::Asset(_) | FlowValue::Workspace(_))
-                | Some(FlowValue::Skip)
-                | None => None,
+            .filter(|(port, _)| static_brief || port.as_str() != ports::HARNESS_IN_PROMPT)
+            .filter_map(|(port, value)| match value {
+                FlowValue::Text(text) => Some((port.as_str().to_owned(), text.clone())),
+                FlowValue::Json(_)
+                | FlowValue::Asset(_)
+                | FlowValue::Workspace(_)
+                | FlowValue::Skip => None,
             })
-            .unwrap_or_default();
+            .collect();
         let resolved_prompt = match &node.kind {
             NodeKind::Harness {
                 prompt_template, ..
-            } => {
-                let mut vars: HashMap<&str, String> = named_values
-                    .iter()
-                    .map(|(name, value)| (name.as_str(), value.clone()))
-                    .collect();
-                vars.insert(BRIEF, brief.clone());
-                vars.insert("requirement", brief.clone());
-                render_agent_main_prompt(prompt_template, &vars)
-            }
+            } => render_node_prompt(prompt_template, &vars),
             NodeKind::Start {}
             | NodeKind::End {}
             | NodeKind::Input { .. }
@@ -125,23 +117,30 @@ impl BreakpointPlan {
             | NodeKind::LoopController { .. }
             | NodeKind::Router { .. } => String::new(),
         };
-        let expected_output_kind = self.output_kind(node);
+        let contract = self.output_contracts.get(&node.id);
+        let expected_output_kind = match (contract, &node.kind) {
+            (Some(contract), _) => contract.kind(),
+            (None, NodeKind::Code { output_kind, .. }) => *output_kind,
+            (None, _) => OutputKind::Any,
+        };
         HeldBreakpointState {
             session_id: self.session_id.clone(),
             target,
             node_id: node.id.clone(),
             turn_id: self.turn_id.clone(),
-            brief,
+            brief: vars.get(BRIEF).cloned().unwrap_or_default(),
             named_values,
             resolved_prompt,
             expected_output_kind,
-            can_manual_replace: expected_output_kind != OutputKind::Code,
+            can_manual_replace: contract.is_some_and(|c| c.kind() != OutputKind::Code)
+                && !merges_workspaces,
             held_at_utc_ms: now_ms,
         }
     }
 
     /// Applies a decision on `held`. A refused decision (a manual output that fails the
-    /// contract, or any manual output on a code node) changes nothing: the node stays held.
+    /// contract, or any manual output on a node that cannot be replaced) changes nothing: the
+    /// node stays held. Named values the node does not show are ignored.
     pub fn resolve(
         &mut self,
         held: &HeldBreakpointState,
@@ -176,7 +175,14 @@ impl BreakpointPlan {
         };
         self.release(held, step);
         let brief = brief.filter(|b| b != &held.brief);
-        let named_values = named_values.filter(|v| v != &held.named_values);
+        let named_values: Option<BTreeMap<String, String>> = named_values
+            .map(|values| {
+                values
+                    .into_iter()
+                    .filter(|(name, value)| held.named_values.get(name).is_some_and(|v| v != value))
+                    .collect()
+            })
+            .filter(|values: &BTreeMap<String, String>| !values.is_empty());
         let overrides: Vec<RunOverrideKind> = [
             brief.as_ref().map(|_| RunOverrideKind::EditedBrief),
             named_values.as_ref().map(|_| RunOverrideKind::EditedInputs),
@@ -196,24 +202,6 @@ impl BreakpointPlan {
         })
     }
 
-    fn output_kind(&self, node: &FlowNode) -> OutputKind {
-        if let Some(kind) = self.output_kinds.get(&node.id) {
-            return *kind;
-        }
-        match &node.kind {
-            NodeKind::Code { output_kind, .. } => *output_kind,
-            NodeKind::Agent {
-                required_output, ..
-            } => required_output.unwrap_or(OutputKind::Any),
-            NodeKind::Start {}
-            | NodeKind::End {}
-            | NodeKind::Input { .. }
-            | NodeKind::Harness { .. }
-            | NodeKind::LoopController { .. }
-            | NodeKind::Router { .. } => OutputKind::Any,
-        }
-    }
-
     /// A card target holds once per run; a Step decision arms the next hold.
     fn release(&mut self, held: &HeldBreakpointState, step: bool) {
         if let BreakpointTarget::Card { .. } = held.target {
@@ -227,15 +215,28 @@ impl BreakpointPlan {
         held: &HeldBreakpointState,
         output: &FlowValue,
     ) -> Result<(), String> {
-        let kind = held.expected_output_kind;
-        if kind == OutputKind::Code || !held.can_manual_replace {
-            return Err(
-                "Outputs of kind code change through commits; a manual output cannot replace them."
-                    .to_owned(),
-            );
+        let contract = match self.output_contracts.get(&held.node_id) {
+            Some(contract) if held.can_manual_replace => contract,
+            Some(_) | None if held.expected_output_kind == OutputKind::Code => {
+                return Err(
+                    "Outputs of kind code change through commits; a manual output \
+                            cannot replace them."
+                        .to_owned(),
+                );
+            }
+            Some(_) | None => {
+                return Err(
+                    "This step has to run: it has no output contract to check a manual \
+                            output against, or it merges several workspaces."
+                        .to_owned(),
+                );
+            }
+        };
+        if let FlowValue::Workspace(_) = output {
+            return Err("A workspace cannot be supplied by hand.".to_owned());
         }
-        let found = output_check_for(kind).check(&OutputCheckContext {
-            contract: contract_for(kind),
+        let found = output_check_for(contract.kind()).check(&OutputCheckContext {
+            contract: contract.clone(),
             value: Some(output.clone()),
             evidence: OutputEvidence::default(),
         });
@@ -244,96 +245,118 @@ impl BreakpointPlan {
         }
         let reasons: Vec<&str> = found.findings.iter().map(|f| f.message.as_str()).collect();
         Err(format!(
-            "The manual output does not meet the {kind:?} output contract: {}",
+            "The manual output does not meet the {:?} output contract: {}",
+            contract.kind(),
             reasons.join(" ")
         ))
     }
 }
 
-/// Puts the edited brief and named values into the node and inputs of this one run.
+/// Puts the edited brief and named values into the node and inputs of this one run. Named
+/// values replace text inputs. A brief that came from the prompt port replaces that port's
+/// text; a static brief is replaced with `requirement`, leaving the handoff untouched.
 pub fn apply_run_edits(
     node: &mut FlowNode,
     inputs: &mut BTreeMap<PortId, FlowValue>,
     brief: Option<&String>,
     named_values: Option<&BTreeMap<String, String>>,
 ) {
-    let mut statics = BTreeMap::new();
-    if let Some(brief) = brief {
-        statics.insert(BRIEF.to_owned(), brief.clone());
-        if let Some(FlowValue::Text(text)) = inputs.get_mut(&PortId::from(ports::HARNESS_IN_PROMPT))
-        {
-            text.clone_from(brief);
-        }
-    }
     for (name, value) in named_values.into_iter().flatten() {
         if let Some(FlowValue::Text(text)) = inputs.get_mut(&PortId::from(name.as_str())) {
             text.clone_from(value);
-        } else {
-            statics.insert(name.clone(), value.clone());
         }
     }
-    if let NodeKind::Harness { static_vars, .. } = &mut node.kind {
-        static_vars
-            .get_or_insert_with(BTreeMap::new)
-            .extend(statics);
+    let Some(brief) = brief else {
+        return;
+    };
+    let static_brief = static_vars(node).is_some_and(|s| s.contains_key(BRIEF));
+    if !static_brief
+        && let Some(FlowValue::Text(text)) = inputs.get_mut(&PortId::from(ports::HARNESS_IN_PROMPT))
+    {
+        text.clone_from(brief);
+    } else if let NodeKind::Harness { static_vars, .. } = &mut node.kind {
+        let statics = static_vars.get_or_insert_with(BTreeMap::new);
+        statics.insert(BRIEF.to_owned(), brief.clone());
+        statics.insert(REQUIREMENT.to_owned(), brief.clone());
     }
 }
 
-fn static_vars(node: &FlowNode) -> BTreeMap<String, String> {
+/// The outputs of a node skipped by hand: `output` on the ports of its type, the node's
+/// workspace input on its workspace ports, and Skip on the rest.
+#[must_use]
+pub fn manual_outputs(
+    node: &FlowNode,
+    output: &FlowValue,
+    workspace: Option<&GitSnapshot>,
+) -> BTreeMap<PortId, FlowValue> {
+    let defaults = default_ports_for_kind(&node.kind).1;
+    let specs = if node.outputs.is_empty() {
+        &defaults
+    } else {
+        &node.outputs
+    };
+    specs
+        .iter()
+        .map(|spec| {
+            let value = match (spec.data_type, output) {
+                (PortDataType::Workspace, _) => {
+                    workspace.map_or(FlowValue::Skip, |snap| FlowValue::Workspace(snap.clone()))
+                }
+                (PortDataType::Any, _)
+                | (PortDataType::Text, FlowValue::Text(_))
+                | (PortDataType::Json, FlowValue::Json(_))
+                | (PortDataType::Asset, FlowValue::Asset(_)) => output.clone(),
+                (PortDataType::Text | PortDataType::Json | PortDataType::Asset, _) => {
+                    FlowValue::Skip
+                }
+            };
+            (spec.id.clone(), value)
+        })
+        .collect()
+}
+
+fn static_vars(node: &FlowNode) -> Option<&BTreeMap<String, String>> {
     match &node.kind {
-        NodeKind::Harness { static_vars, .. } => static_vars.clone().unwrap_or_default(),
+        NodeKind::Harness { static_vars, .. } => static_vars.as_ref(),
         NodeKind::Start {}
         | NodeKind::End {}
         | NodeKind::Input { .. }
         | NodeKind::Agent { .. }
         | NodeKind::Code { .. }
         | NodeKind::LoopController { .. }
-        | NodeKind::Router { .. } => BTreeMap::new(),
-    }
-}
-
-/// The plain contract of an output kind, for checking a manual output.
-fn contract_for(kind: OutputKind) -> OutputContract {
-    match kind {
-        OutputKind::Any => OutputContract::Any,
-        OutputKind::Text => OutputContract::Text {
-            expected_files: Vec::new(),
-        },
-        OutputKind::Code => OutputContract::Code {
-            check_command: None,
-        },
-        OutputKind::Data => OutputContract::Data {
-            json_schema: None,
-            fields: None,
-        },
-        OutputKind::Verdict => OutputContract::Verdict,
-        OutputKind::Asset => OutputContract::Asset {
-            accepted_mimes: Vec::new(),
-        },
-        OutputKind::Cards => OutputContract::Cards {
-            placeholder_note: None,
-        },
+        | NodeKind::Router { .. } => None,
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use flow_contracts::{NodePosition, default_ports_for_kind};
+    use flow_contracts::{
+        NodePosition,
+        projects_agents::{DataFieldDef, DataFieldType},
+    };
+    use serde_json::json;
 
     use super::*;
 
-    fn harness(id: &str) -> FlowNode {
+    /// A bound agent: a static brief (with `requirement`) and the upstream handoff in `{{prompt}}`.
+    fn harness(id: &str, static_brief: bool) -> FlowNode {
+        let statics = [("brief", "the plan"), ("requirement", "the plan")]
+            .into_iter()
+            .filter(|_| static_brief)
+            .chain([("project.name", "demo")])
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .collect();
         let kind = NodeKind::Harness {
             cli_bin: "fake-cli".to_owned(),
             args_template: Vec::new(),
-            prompt_template: "Do {{brief}} on {{topic}}".to_owned(),
+            prompt_template: "Do {{requirement}} with {{prompt}}".to_owned(),
             output_globs: Vec::new(),
             agent_id: None,
             harness_id: None,
             env: None,
             scratch_files: None,
             stdin: None,
-            static_vars: Some(BTreeMap::from([("topic".to_owned(), "docs".to_owned())])),
+            static_vars: Some(statics),
         };
         let (inputs, outputs) = default_ports_for_kind(&kind);
         FlowNode {
@@ -347,7 +370,14 @@ mod tests {
         }
     }
 
-    fn plan(kind: OutputKind) -> BreakpointPlan {
+    fn handoff() -> BTreeMap<PortId, FlowValue> {
+        BTreeMap::from([(
+            PortId::from(ports::HARNESS_IN_PROMPT),
+            FlowValue::Text("h1 output".to_owned()),
+        )])
+    }
+
+    fn plan(contract: Option<OutputContract>) -> BreakpointPlan {
         BreakpointPlan {
             session_id: SessionId::from("s1"),
             turn_id: None,
@@ -356,69 +386,108 @@ mod tests {
                 node_id: NodeId::from("a"),
             }],
             step_mode: false,
-            output_kinds: BTreeMap::from([(NodeId::from("a"), kind)]),
+            output_contracts: contract
+                .map(|c| (NodeId::from("a"), c))
+                .into_iter()
+                .collect(),
             unrequired_outputs: BTreeSet::new(),
             pause_next: false,
         }
     }
 
+    fn text_contract() -> Option<OutputContract> {
+        Some(OutputContract::Text {
+            expected_files: Vec::new(),
+        })
+    }
+
     fn hold(plan: &BreakpointPlan) -> Option<HeldBreakpointState> {
-        let node = harness("a");
-        let inputs = BTreeMap::from([(
-            PortId::from(ports::HARNESS_IN_PROMPT),
-            FlowValue::Text("the plan".to_owned()),
-        )]);
+        let node = harness("a", true);
         let target = plan.hold_target(&node)?;
-        Some(plan.held_state(target, &node, &inputs, 7))
+        Some(plan.held_state(target, &node, &handoff(), false, 7))
     }
 
     #[test]
-    fn hit_shows_brief_values_and_prompt_and_run_edits_are_audited() {
-        let mut plan = plan(OutputKind::Text);
-        let held = hold(&plan);
-        let Some(held) = held else {
-            panic!("node a holds at its breakpoint");
-        };
-        assert_eq!(held.brief, "the plan");
-        assert_eq!(
-            held.named_values.get("topic").map(String::as_str),
-            Some("docs")
-        );
-        assert_eq!(held.resolved_prompt, "Do the plan on docs");
-        assert!(held.can_manual_replace);
-        let action = BreakpointActionRequest::Run {
-            brief: Some("a new plan".to_owned()),
-            named_values: Some(BTreeMap::from([("topic".to_owned(), "api".to_owned())])),
-        };
-        let resolved = plan.resolve(&held, action, Actor::User, 9);
-        let Ok(BreakpointResolution::Run {
-            brief: Some(brief),
-            named_values: Some(values),
-            audit: Some(audit),
-        }) = resolved
-        else {
-            panic!("run with edits resolves with an audit: {resolved:?}");
-        };
-        assert_eq!(
-            audit.overrides,
-            vec![RunOverrideKind::EditedBrief, RunOverrideKind::EditedInputs]
-        );
-        let mut node = harness("a");
-        let mut inputs = BTreeMap::from([(
-            PortId::from(ports::HARNESS_IN_PROMPT),
-            FlowValue::Text("the plan".to_owned()),
-        )]);
-        apply_run_edits(&mut node, &mut inputs, Some(&brief), Some(&values));
-        let edited = plan.held_state(held.target.clone(), &node, &inputs, 9);
-        assert_eq!(edited.resolved_prompt, "Do a new plan on api");
+    fn held_node_shows_what_runs_and_a_brief_edit_keeps_the_handoff() {
+        // (static brief, brief edit, named edits, shown values, prompt before, prompt after)
+        let cases = [
+            (
+                true,
+                "a new plan",
+                vec![("prompt", "edited handoff"), ("project.name", "x")],
+                vec![("prompt", "h1 output")],
+                "Do the plan with h1 output",
+                "Do a new plan with edited handoff",
+            ),
+            (
+                true,
+                "a new plan",
+                vec![],
+                vec![("prompt", "h1 output")],
+                "Do the plan with h1 output",
+                "Do a new plan with h1 output",
+            ),
+            (
+                false,
+                "a new plan",
+                vec![("prompt", "ignored")],
+                vec![],
+                "Do h1 output with h1 output",
+                "Do a new plan with a new plan",
+            ),
+        ];
+        for (static_brief, brief, edits, shown, before, after) in cases {
+            let mut plan = plan(text_contract());
+            let mut node = harness("a", static_brief);
+            let mut inputs = handoff();
+            let Some(target) = plan.hold_target(&node) else {
+                panic!("node a holds at its breakpoint");
+            };
+            let held = plan.held_state(target, &node, &inputs, false, 7);
+            let pairs = |v: &[(&str, &str)]| -> BTreeMap<String, String> {
+                v.iter()
+                    .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                    .collect()
+            };
+            assert_eq!(held.named_values, pairs(&shown));
+            assert_eq!(held.resolved_prompt, before);
+            let action = BreakpointActionRequest::Run {
+                brief: Some(brief.to_owned()),
+                named_values: Some(pairs(&edits)),
+            };
+            let resolved = plan.resolve(&held, action, Actor::User, 9);
+            let Ok(BreakpointResolution::Run {
+                brief,
+                named_values,
+                audit: Some(audit),
+            }) = resolved
+            else {
+                panic!("run with edits resolves with an audit: {resolved:?}");
+            };
+            let edited_inputs = static_brief && !edits.is_empty();
+            assert_eq!(
+                audit.overrides.contains(&RunOverrideKind::EditedInputs),
+                edited_inputs
+            );
+            apply_run_edits(
+                &mut node,
+                &mut inputs,
+                brief.as_ref(),
+                named_values.as_ref(),
+            );
+            let edited = plan.held_state(held.target.clone(), &node, &inputs, false, 9);
+            assert_eq!(edited.resolved_prompt, after);
+            assert_eq!(edited.brief, "a new plan");
+        }
         // Run without Step does not arm a pause; the breakpoint itself stays.
-        assert!(!plan.pause_next && plan.hold_target(&harness("b")).is_none());
-        assert!(plan.hold_target(&harness("a")).is_some());
+        let plan = plan(text_contract());
+        assert!(!plan.pause_next && plan.hold_target(&harness("b", true)).is_none());
+        assert!(plan.hold_target(&harness("a", true)).is_some());
     }
 
     #[test]
     fn step_pauses_the_next_node_and_continue_removes_the_breakpoint() {
-        let mut plan = plan(OutputKind::Text);
+        let mut plan = plan(text_contract());
         let Some(held) = hold(&plan) else {
             panic!("node a holds");
         };
@@ -430,77 +499,120 @@ mod tests {
             plan.resolve(&held, step, Actor::User, 1),
             Ok(BreakpointResolution::Run { audit: None, .. })
         ));
-        assert!(plan.hold_target(&harness("b")).is_some());
+        assert!(plan.hold_target(&harness("b", true)).is_some());
         let go_on = BreakpointActionRequest::ContinueRemovingBreakpoint;
         assert!(plan.resolve(&held, go_on, Actor::User, 2).is_ok());
-        assert!(plan.hold_target(&harness("a")).is_none());
-        assert!(plan.hold_target(&harness("b")).is_none());
+        assert!(plan.hold_target(&harness("a", true)).is_none());
+        assert!(plan.hold_target(&harness("b", true)).is_none());
     }
 
     #[test]
-    fn manual_skip_is_checked_against_the_output_contract() {
-        // (kind, output, node output required downstream, accepted)
+    fn manual_skip_is_checked_against_the_full_output_contract() {
+        let data = Some(OutputContract::Data {
+            json_schema: None,
+            fields: Some(vec![DataFieldDef {
+                name: "score".to_owned(),
+                field_type: DataFieldType::Number,
+                required: true,
+                description: None,
+            }]),
+        });
+        let code = Some(OutputContract::Code {
+            check_command: None,
+        });
+        let text = |s: &str| FlowValue::Text(s.to_owned());
+        // (contract, output, node output required downstream, accepted)
         let cases = [
+            (text_contract(), text("by hand"), true, true),
+            (text_contract(), text("  "), true, false),
+            (data.clone(), FlowValue::Json(json!({})), true, false),
             (
-                OutputKind::Text,
-                FlowValue::Text("by hand".to_owned()),
+                data.clone(),
+                FlowValue::Json(json!({ "score": 3 })),
                 true,
                 true,
             ),
+            (data, text("not json"), false, true),
+            (code, text("fn main() {}"), false, false),
+            (None, text("no contract"), false, false),
             (
-                OutputKind::Text,
-                FlowValue::Text("  ".to_owned()),
-                true,
-                false,
-            ),
-            (
-                OutputKind::Data,
-                FlowValue::Text("not json".to_owned()),
-                true,
-                false,
-            ),
-            (
-                OutputKind::Data,
-                FlowValue::Text("not json".to_owned()),
-                false,
-                true,
-            ),
-            (
-                OutputKind::Code,
-                FlowValue::Text("fn main() {}".to_owned()),
+                Some(OutputContract::Any),
+                FlowValue::Workspace(GitSnapshot {
+                    repo_root: std::path::PathBuf::from("/w"),
+                    commit_sha: "c".to_owned(),
+                    hidden_ref: "r".to_owned(),
+                    diff_asset: None,
+                }),
                 false,
                 false,
             ),
         ];
-        for (kind, output, required, accepted) in cases {
-            let mut plan = plan(kind);
+        for (contract, output, required, accepted) in cases {
+            let mut plan = plan(contract.clone());
             if !required {
                 plan.unrequired_outputs.insert(NodeId::from("a"));
             }
             let Some(held) = hold(&plan) else {
                 panic!("node a holds");
             };
-            assert_eq!(held.can_manual_replace, kind != OutputKind::Code);
+            let replaceable = contract
+                .as_ref()
+                .is_some_and(|c| c.kind() != OutputKind::Code);
+            assert_eq!(held.can_manual_replace, replaceable);
             let action = BreakpointActionRequest::SkipWithManualOutput {
                 output: output.clone(),
             };
-            let resolved = plan.resolve(&held, action, Actor::User, 3);
-            match resolved {
+            match plan.resolve(&held, action, Actor::User, 3) {
                 Ok(BreakpointResolution::Skip { output: got, audit }) => {
-                    assert!(accepted, "{kind:?} {output:?} should be refused");
+                    assert!(accepted, "{contract:?} {output:?} should be refused");
                     assert_eq!(got, output);
                     assert_eq!(audit.overrides, vec![RunOverrideKind::ManualOutput]);
                 }
                 Err(message) => {
-                    assert!(!accepted, "{kind:?} {output:?} refused: {message}");
-                    if kind == OutputKind::Code {
+                    assert!(!accepted, "{contract:?} {output:?} refused: {message}");
+                    if !replaceable && contract.is_some() {
                         assert!(message.contains("commits"), "{message}");
                     }
                     // Refused: the node stays held at its breakpoint.
-                    assert!(plan.hold_target(&harness("a")).is_some());
+                    assert!(plan.hold_target(&harness("a", true)).is_some());
                 }
                 Ok(other) => panic!("unexpected resolution {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn manual_output_goes_only_to_ports_of_its_type() {
+        let node = harness("a", true);
+        let snap = GitSnapshot {
+            repo_root: std::path::PathBuf::from("/w"),
+            commit_sha: "c".to_owned(),
+            hidden_ref: "r".to_owned(),
+            diff_asset: None,
+        };
+        let port = |id: &str| PortId::from(id);
+        let outputs = manual_outputs(&node, &FlowValue::Text("t".to_owned()), Some(&snap));
+        assert_eq!(
+            outputs.get(&port(ports::HARNESS_OUT_TEXT)),
+            Some(&FlowValue::Text("t".to_owned()))
+        );
+        assert_eq!(
+            outputs.get(&port(ports::HARNESS_OUT_RESULT)),
+            Some(&FlowValue::Skip)
+        );
+        assert_eq!(
+            outputs.get(&port(ports::HARNESS_OUT_WORKSPACE)),
+            Some(&FlowValue::Workspace(snap.clone()))
+        );
+        let verdict = FlowValue::Json(json!({ "approved": true }));
+        let outputs = manual_outputs(&node, &verdict, Some(&snap));
+        assert_eq!(
+            outputs.get(&port(ports::HARNESS_OUT_RESULT)),
+            Some(&verdict)
+        );
+        assert_eq!(
+            outputs.get(&port(ports::HARNESS_OUT_TEXT)),
+            Some(&FlowValue::Skip)
+        );
     }
 }
