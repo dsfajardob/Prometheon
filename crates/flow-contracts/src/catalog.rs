@@ -9,7 +9,7 @@
 //!
 //! This module holds types only. No logic, no I/O.
 
-use std::fmt;
+use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Deserializer, Serialize};
 use specta::Type;
@@ -139,4 +139,157 @@ pub struct HarnessDefinitionFile {
     /// Position in lists. Files without it follow, ordered by id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sort_index: Option<u32>,
+}
+
+/// What the user's own OpenAI-compatible local model server answered when asked for its models
+/// (`GET <url>/models`). An unreachable server is its own outcome, never a quota: nothing was
+/// used up, the user only has to start the server or fix its address.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum LocalServerProbe {
+    /// No local model server address in the app settings.
+    NotConfigured,
+    /// The server listed its models, split by what they are for.
+    Reachable {
+        chat_models: Vec<String>,
+        embedding_models: Vec<String>,
+    },
+    /// Nothing answered at the address (refused, timed out, name not found).
+    Unreachable { message: String },
+    /// Something answered, but not with an OpenAI-compatible model list.
+    InvalidResponse { message: String },
+}
+
+/// Current schema version for `{FLOW_DATA_DIR}/catalog.json`.
+pub const MODEL_CATALOG_OVERRIDES_SCHEMA_VERSION: u32 = 1;
+
+/// The `output_parser` id of a harness command that lists the CLI's models, one id per row in
+/// the first column of a table. `POST /api/catalog/refresh` runs that command.
+pub const MODEL_LIST_OUTPUT_PARSER: &str = "models";
+
+/// Where a model entry in the merged harness catalog originated.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum CatalogEntryProvenance {
+    #[default]
+    Shipped,
+    Cli,
+    User,
+}
+
+/// Authentication state reported by probing a local CLI harness.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum LoginProbeStatus {
+    LoggedIn,
+    LoggedOut,
+    #[default]
+    Unknown,
+}
+
+/// One model entry in an effective merged harness catalog, tagged with its provenance.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct CatalogModelEntry {
+    pub model: HarnessModelDef,
+    pub provenance: CatalogEntryProvenance,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed: Option<bool>,
+}
+
+/// Persisted CLI-refreshed snapshot and user overrides for a single harness.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct CatalogHarnessEntry {
+    pub harness_id: HarnessId,
+    #[serde(default)]
+    pub cli_models: Vec<HarnessModelDef>,
+    #[serde(default)]
+    pub user_overrides: Vec<HarnessModelDef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed_model_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub refreshed_at_utc_ms: Option<i64>,
+    /// Never stored: `PUT /api/catalog` refuses it (sign-in state comes from `GET /api/harnesses`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login_status: Option<LoginProbeStatus>,
+    /// Never stored: `PUT /api/catalog` refuses it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli_version: Option<String>,
+}
+
+/// One harness's effective catalog as the daemon's catalog rules compute it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+pub struct MergedHarnessCatalog {
+    /// Shipped, CLI and user models merged by id, removed ones marked.
+    pub entries: Vec<CatalogModelEntry>,
+    /// Replacements to suggest for a model that is no longer listed: the default model first,
+    /// then the other active models in catalog order.
+    pub suggestions: Vec<String>,
+}
+
+/// Persistent catalog override & CLI snapshot store (`{FLOW_DATA_DIR}/catalog.json`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct ModelCatalogOverridesFile {
+    pub schema_version: u32,
+    #[serde(default)]
+    pub harnesses: BTreeMap<HarnessId, CatalogHarnessEntry>,
+    /// Set by the daemon on `GET`/`PUT /api/catalog` responses: the merged catalog of every
+    /// registered harness. Never stored; `PUT` drops it before writing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged: Option<BTreeMap<HarnessId, MergedHarnessCatalog>>,
+}
+
+impl Default for ModelCatalogOverridesFile {
+    fn default() -> Self {
+        Self {
+            schema_version: MODEL_CATALOG_OVERRIDES_SCHEMA_VERSION,
+            harnesses: BTreeMap::new(),
+            merged: None,
+        }
+    }
+}
+
+/// One added or removed model entry recorded in a [`CatalogRefreshDiff`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct CatalogDiffModelEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness_id: Option<HarnessId>,
+    pub model: HarnessModelDef,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<CatalogEntryProvenance>,
+}
+
+/// One modified model entry recorded in a [`CatalogRefreshDiff`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct CatalogModelChange {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness_id: Option<HarnessId>,
+    pub before: HarnessModelDef,
+    pub after: HarnessModelDef,
+}
+
+/// Classification of catalog changes produced by a CLI model refresh.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+pub struct CatalogRefreshDiff {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness_id: Option<HarnessId>,
+    pub added: Vec<CatalogDiffModelEntry>,
+    pub changed: Vec<CatalogModelChange>,
+    pub removed: Vec<CatalogDiffModelEntry>,
+}
+
+/// Advisory warning emitted when an agent references a model missing from its harness catalog.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct RemovedModelWarning {
+    pub agent_id: String,
+    pub agent_name: String,
+    pub harness_id: HarnessId,
+    pub missing_model: String,
+    pub suggested_replacements: Vec<String>,
 }

@@ -513,6 +513,18 @@ pub trait CliHarnessBackend: Send + Sync {
         }
     }
 
+    /// Pure. Points one run at the user's own OpenAI-compatible model server: `server_url` is
+    /// its address (never a key), `model_id` the model as that server lists it and `scratch_dir`
+    /// the run's own folder. The default leaves the command line as it is: the CLI cannot use one.
+    fn attach_local_model_server(
+        &self,
+        _cmd: &mut HarnessCommandLine,
+        _scratch_dir: &Path,
+        _server_url: &str,
+        _model_id: &str,
+    ) {
+    }
+
     /// Pure. The meaning of one line this CLI printed during a run. A line of a structured
     /// kind the class does not map must come back as `HarnessStreamEvent::Unknown`. The raw
     /// line reaches the run log either way, so returning nothing hides nothing.

@@ -248,7 +248,7 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
     ).toBe('list');
   });
 
-  it('InsideAgentEditor edits category, icon, fallbacks, prompts, shell warning, brain_write, stop_on_repeat, and submits ui_meta', () => {
+  it('InsideAgentEditor edits category, icon, fallbacks, prompts, shell warning, stop_on_repeat, and submits ui_meta', () => {
     const harnesses = makeHarnessesFixture();
     const agent = makeRichAgentFixture();
     const onSubmit =
@@ -313,8 +313,8 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
       'Work on Auth Middleware in /workspace/prometheon',
     );
 
-    // Toggle Brain write & Archive & Loop guard
-    fireEvent.click(screen.getByLabelText(/May write to the Brain/));
+    // No unwired Brain write control; Archive & Loop guard
+    expect(screen.queryByLabelText(/May write to the Brain/)).toBeNull();
     fireEvent.click(screen.getByTestId('agent-stop-on-repeat'));
     fireEvent.click(screen.getByTestId('agent-editor-more-actions'));
     fireEvent.click(screen.getByTestId('agent-editor-archive-btn'));
@@ -341,7 +341,7 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
         archived: true,
         icon_glyph: '⬡',
         icon_color: 'emerald',
-        brain_write: true,
+        brain_write: false,
         stop_on_repeat: false,
         fallback_models: ['claude-haiku-4-5', 'local-coder-7b'],
         fallback_when_judging: true,

@@ -110,6 +110,7 @@ fn mk_agent_profile(id: &str, name: &str, provider: &str, model: &str) -> AgentP
         ui_meta: None,
         created_at_utc_ms: 1,
         updated_at_utc_ms: 1,
+        loop_guard: None,
     }
 }
 
@@ -251,6 +252,7 @@ fn turn_meta(turn_id: &str) -> FlowGraphUiMeta {
             app_tools: None,
             optional: None,
             parallel_fan_out: None,
+            conversations_allowed: None,
         }],
         rounds: Some(vec![FlowRoundDef {
             id: "round_1".to_owned(),

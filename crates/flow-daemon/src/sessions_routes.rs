@@ -2218,7 +2218,15 @@ async fn list_attention_items(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<AttentionItem>>, Spec002ApiError> {
     let sessions = list_sessions_across_workspaces(&state, None).await?;
-    Ok(Json(derive_attention_items(&sessions)))
+    let mut items = derive_attention_items(&sessions);
+    // A broken catalog.json must not hide the rest of "Needs you".
+    match crate::catalog_routes::removed_model_attention_items(&state).await {
+        Ok(removed) => items.extend(removed),
+        Err(err) => {
+            tracing::warn!(error = ?err, "catalog unreadable; skipping removed-model items");
+        }
+    }
+    Ok(Json(items))
 }
 
 // ─── COPY SESSION DOCS TO PROJECT FOLDER ────────────────────────────────────

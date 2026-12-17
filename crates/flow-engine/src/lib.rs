@@ -13,6 +13,7 @@ pub mod agent_profile_rules;
 pub mod agent_score;
 pub mod artifact_rules;
 pub mod builder_draft;
+pub mod catalog_rules;
 pub mod code_output;
 pub mod coordinator;
 pub mod custom_program;
@@ -27,6 +28,7 @@ pub mod folder_rules;
 pub mod invocation_rules;
 pub mod library_inject;
 pub mod library_scan;
+pub mod local_models;
 pub mod loop_eval;
 pub mod output_checks;
 pub mod overrides;
@@ -54,6 +56,12 @@ pub use builder_draft::{
     ExistingTargetMeta, apply_draft_patches, apply_snapshot_patches, build_atomic_save_plan,
     compute_draft_preview, draft_agent_to_provisional_profile, revert_before_message,
     undo_draft_to_step, validate_builder_draft,
+};
+pub use catalog_rules::{
+    AgentModelRef, HarnessCatalogView, active_catalog_models, compute_catalog_refresh_diff,
+    compute_harness_catalog_refresh_diff, find_agent_configs_with_removed_models,
+    find_agent_profiles_with_removed_models, find_agents_with_removed_models, merge_catalog_layers,
+    merge_harness_catalog,
 };
 pub use code_output::{ParsedCodeOutput, parse_code_output};
 pub use coordinator::{
@@ -88,6 +96,10 @@ pub use library_inject::{
     AssembledLibraryInjection, LibraryInjectionItem, assemble_library_injection,
 };
 pub use library_scan::*;
+pub use local_models::{
+    LOCAL_MODEL_PREFIX, LocalServerUrlError, classify_openai_models_response,
+    find_agents_blocked_by_local_server, validate_local_server_url,
+};
 pub use loop_eval::evaluate_loop_break;
 pub use output_checks::{
     AnyOutputCheck, AssetOutputCheck, CardsOutputCheck, CodeOutputCheck, DataOutputCheck,

@@ -37,6 +37,7 @@ import {
 import type { UiQuotaKind } from '@prometheon/ui';
 import {
   AssetAndDiffPanel,
+  buildAssetUrl,
   extractAssetHandles,
   extractWorkspaceSnapshots,
 } from './AssetAndDiffPanel';
@@ -46,6 +47,7 @@ import { CustomMetricsSection } from './CustomMetricsSection';
 import type { PluginTraceEntry } from './CustomMetricsSection';
 import { countAgentTurnsInGraph } from './agentTurns';
 import { PromptSourcesPanel, isComposedPromptPart } from './PromptSourcesPanel';
+import { ToolCallsPanel } from './ToolCallsPanel';
 
 export interface NodeInspectorDrawerProps extends InspectorPanelProps {
   readonly invocation?: InvocationRecord | null | undefined;
@@ -373,6 +375,7 @@ export function NodeInspectorDrawer(
     agentCardPayload,
     nodeSnapshot,
     promptBundle,
+    loadToolCalls,
   } = props;
   const resolvedAgentCard = agentCard ?? agentCardPayload ?? null;
   const composedPrompt = resolveComposedPrompt(runtime, nodeSnapshot);
@@ -615,6 +618,14 @@ export function NodeInspectorDrawer(
             >
               {renderNodeKindMetadata(node, rosterAgents)}
             </Panel>
+
+            {isAgentNode ? (
+              <ToolCallsPanel
+                invocationId={invocation?.id ?? runtime?.invocationId ?? null}
+                loadToolCalls={loadToolCalls ?? null}
+                blobUrl={(hash): string => buildAssetUrl(apiBaseUrl, hash)}
+              />
+            ) : null}
 
             {promptSources !== null ? <PromptSourcesPanel bundle={promptSources} mainRecorded={promptBundle != null} /> : null}
 

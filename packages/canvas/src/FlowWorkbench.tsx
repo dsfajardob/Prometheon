@@ -25,6 +25,7 @@ import type {
 import {
   FlowApiError,
   Spec002ApiError,
+  createArtifactsApiClient,
   createBlankTurnAwareFlow,
   createFlowApiClient,
   createHarnessConfigApiClient,
@@ -44,12 +45,16 @@ import {
   useSessionStore,
 } from '@prometheon/domain';
 import type {
+  CatalogApiClient,
+  ArtifactsApiClient,
+  InvocationsApiClient,
   FlowApiClient,
   HarnessConfigApiClient,
   Spec002ApiClient,
   Spec003ApiClient,
   VersionsApiClient,
   WebSocketConnectionState,
+  WorkerApiClient,
 } from '@prometheon/domain';
 import { ThemeProvider, Toaster, TooltipProvider } from '@prometheon/ui';
 import { AppSidebar } from './AppSidebar';
@@ -67,6 +72,13 @@ export interface FlowWorkbenchProps {
   readonly spec003Client?: Spec003ApiClient | undefined;
   readonly harnessClient?: HarnessConfigApiClient | undefined;
   readonly versionsClient?: VersionsApiClient | undefined;
+  /** The model catalog client, injected by `main.tsx`. Without one the catalog is never fetched. */
+  readonly catalogClient?: CatalogApiClient | null | undefined;
+  /** The settings client, injected by `main.tsx`. Without one the local model server is never checked at start. */
+  readonly workerClient?: WorkerApiClient | null | undefined;
+  readonly artifactsClient?: ArtifactsApiClient | undefined;
+  /** Reads invocations' tool calls, injected by `main.tsx`. Without one nothing is fetched. */
+  readonly invocationsClient?: InvocationsApiClient | null | undefined;
   readonly registry?: PluginRegistry;
   readonly renderSessionWorkspace?:
     | ((session: Session) => ReactElement)
@@ -121,6 +133,10 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     spec003Client,
     harnessClient,
     versionsClient,
+    catalogClient,
+    workerClient,
+    artifactsClient,
+    invocationsClient,
     registry,
     renderSessionWorkspace,
     onOpenNewSessionModal,
@@ -154,6 +170,11 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   const resolvedVersionsClient = useMemo<VersionsApiClient>(
     () => versionsClient ?? createVersionsApiClient(resolvedApiBaseUrl),
     [versionsClient, resolvedApiBaseUrl],
+  );
+
+  const resolvedArtifactsClient = useMemo<ArtifactsApiClient>(
+    () => artifactsClient ?? createArtifactsApiClient(resolvedApiBaseUrl),
+    [artifactsClient, resolvedApiBaseUrl],
   );
 
   const resolvedRegistry = useMemo<PluginRegistry>(
@@ -315,6 +336,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
 
   useEffect(() => {
     useSessionStore.getState().setClient(resolvedSpec003Client);
+    useSessionStore.getState().setArtifactsClient(resolvedArtifactsClient);
     void useSessionStore
       .getState()
       .loadSessions(resolvedSpec003Client)
@@ -325,8 +347,11 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
       if (useSessionStore.getState().client === resolvedSpec003Client) {
         useSessionStore.getState().setClient(null);
       }
+      if (useSessionStore.getState().artifactsClient === resolvedArtifactsClient) {
+        useSessionStore.getState().setArtifactsClient(null);
+      }
     };
-  }, [resolvedSpec003Client]);
+  }, [resolvedSpec003Client, resolvedArtifactsClient]);
 
   useEffect(() => {
     let projectsBootError: string | null = null;
@@ -1149,6 +1174,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
                   apiBaseUrl={resolvedApiBaseUrl}
                   versionsClient={resolvedVersionsClient}
                   flowClient={resolvedApiClient}
+                  invocationsClient={invocationsClient ?? null}
                   rosterAgents={rosterAgents}
                   savedFlows={savedFlows}
                   edgeMode={edgeMode}
@@ -1191,6 +1217,8 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
                 spec002Client={resolvedSpec002Client}
                 spec003Client={resolvedSpec003Client}
                 harnessClient={resolvedHarnessClient}
+                catalogClient={catalogClient}
+                workerClient={workerClient ?? undefined}
                 registry={resolvedRegistry}
                 onOpenFlows={handleOpenFlows}
                 onOpenWatch={handleOpenWatch}

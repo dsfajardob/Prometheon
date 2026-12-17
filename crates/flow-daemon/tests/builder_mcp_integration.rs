@@ -146,6 +146,7 @@ fn sample_draft_agent(id: &str, name: &str) -> AgentConfigFile {
         },
         fallback_models: Vec::new(),
         fallback_when_judging: false,
+        fallbacks: None,
         capabilities: Vec::new(),
         budgets: InvocationBudgets {
             timeout_secs: NonZeroU32::MIN.saturating_add(299),
@@ -171,6 +172,7 @@ fn sample_draft_agent(id: &str, name: &str) -> AgentConfigFile {
         declaration_hash: None,
         declared_inputs: None,
         declared_outputs: None,
+        loop_guard: None,
     }
 }
 

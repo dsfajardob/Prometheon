@@ -1482,6 +1482,7 @@ mod tests {
             ui_meta: None,
             created_at_utc_ms: 1_700_000_000_000,
             updated_at_utc_ms: 1_700_000_000_000,
+            loop_guard: None,
         }
     }
 
@@ -2692,6 +2693,7 @@ mod tests {
                 app_tools: None,
                 optional: None,
                 parallel_fan_out: None,
+                conversations_allowed: None,
             }],
         );
         assert!(flow_outputs_code(&step_code, &agents, &empty_disabled));

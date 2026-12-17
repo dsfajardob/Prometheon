@@ -32,7 +32,8 @@ use std::{collections::BTreeMap, fmt, num::NonZeroU32, path::PathBuf};
 pub use agent_cards::*;
 pub use builder::*;
 pub use catalog::{
-    EffortId, HarnessCommandDef, HarnessDefinitionFile, HarnessModelDef, ModelPrice,
+    EffortId, HarnessCommandDef, HarnessDefinitionFile, HarnessModelDef, LocalServerProbe,
+    ModelPrice,
 };
 pub use delivery::{
     CardWorktree, DeliverRequest, DeliveryRecord, DiffFileStat, DiffFileStatus, DiffSummary,
@@ -41,7 +42,7 @@ pub use delivery::{
 pub use flow_schema::{
     FlowNodeTurnTask, FlowOverviewResponse, FlowOverviewTurnSummary, FlowRouterBindingDef,
     FlowSettings, FlowSettingsDef, FlowTalkLineDef, HandoffMode, RouterBranchRule, StepGateDef,
-    TalkDirection,
+    TalkDirection, TalkLineStepOverride,
 };
 pub use harness::{
     AgentInvocation, ConversationMode, EnvChanges, HarnessCapabilities, HarnessCommandLine,
@@ -64,25 +65,27 @@ pub use projects_agents::{
     AgentProfile, AgentRuntimeConfig, AgentUiMetadata, AgentUsageReference, ApiErrorEnvelope,
     ComposedPromptBundle, ComposedPromptPart, ComposedSystemPrompt, CopySpecToProjectRequest,
     CopySpecToProjectResponse, CreateAgentProfileRequest, CreateProjectRequest,
-    CreateProjectSpecRequest, DEFAULT_CORE_INSTRUCTION, FieldValidationError, FlowRoleSlot,
-    FlowSlotEdge, FlowSlotLoopBack, FlowTemplate, FlowTemplateId, FolderAccessMode,
-    FolderLinkStatus, FolderPreflightCategory, FolderPreflightCheck, FolderPreflightReport,
-    FolderPreflightStatus, GitInitPreview, HarnessCommandSpec, ImportProjectSpecRequest,
-    InvocationBudgets, LinkedFolder, LinkedFolderInput, OutputContract, OutputKind,
-    OutputValidationRecord, PlanQuotaWindow, Project, ProjectFlowBinding, ProjectFlowView,
-    ProjectId, ProjectSettings, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary,
-    ProjectSpecVersion, PromptPartOrigin, RagStrategyInfo, RecordedDecision, RunProjectFlowRequest,
-    SlotReadiness, SpecCardColumnCounts, SpecDiffLine, SpecDiffLineKind, SpecDocument,
-    SpecDocumentDiff, SpecId, SpecLinkedSessionSummary, SpecProgressReport, SpecVersionDiff,
-    SubmitOutputPayload, SubmittedOutput, ToolPermissions, UpdateAgentProfileRequest,
-    UpdateFlowBindingRequest, UpdateProjectRequest, UpdateProjectSpecRequest,
-    generate_linked_folder_id, generate_prefixed_ulid, generate_spec_version_id, now_utc_ms,
+    CreateProjectSpecRequest, DEFAULT_CORE_INSTRUCTION, FallbackEntry, FallbackList,
+    FieldValidationError, FlowRoleSlot, FlowSlotEdge, FlowSlotLoopBack, FlowTemplate,
+    FlowTemplateId, FolderAccessMode, FolderLinkStatus, FolderPreflightCategory,
+    FolderPreflightCheck, FolderPreflightReport, FolderPreflightStatus, GitInitPreview,
+    HarnessCommandSpec, ImportProjectSpecRequest, InvocationBudgets, LinkedFolder,
+    LinkedFolderInput, MAX_FALLBACKS, OutputContract, OutputKind, OutputValidationRecord,
+    PlanQuotaWindow, Project, ProjectFlowBinding, ProjectFlowView, ProjectId, ProjectSettings,
+    ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion, PromptPartOrigin,
+    RagStrategyInfo, RecordedDecision, RunProjectFlowRequest, SlotReadiness, SpecCardColumnCounts,
+    SpecDiffLine, SpecDiffLineKind, SpecDocument, SpecDocumentDiff, SpecId,
+    SpecLinkedSessionSummary, SpecProgressReport, SpecVersionDiff, SubmitOutputPayload,
+    SubmittedOutput, ToolPermissions, UpdateAgentProfileRequest, UpdateFlowBindingRequest,
+    UpdateProjectRequest, UpdateProjectSpecRequest, generate_linked_folder_id,
+    generate_prefixed_ulid, generate_spec_version_id, now_utc_ms,
 };
 pub use session_runtime::{
-    Actor, CheckCommandEvidence, CutRunReason, DeliveryId, DeliveryOutcome, EventFilter,
-    EventPayload, FindingSeverity, GateDecision, GateId, GateKind, GitEvidence, LimitKind,
-    NewEvent, OutputCheckContext, OutputCheckResult, OutputEvidence, OutputFinding, PauseReason,
-    QuestionId, QuestionTarget, SessionCommand, SessionEvent, StepId, StoredEvent,
+    Actor, AgentMessageKind, AgentMessageRecord, CheckCommandEvidence, ConversationRecord,
+    CutRunReason, DeliveryId, DeliveryOutcome, EventFilter, EventPayload, FindingSeverity,
+    GateDecision, GateId, GateKind, GitEvidence, LimitKind, NewEvent, OutputCheckContext,
+    OutputCheckResult, OutputEvidence, OutputFinding, PauseReason, QuestionId, QuestionTarget,
+    SessionCommand, SessionEvent, StepId, StoredEvent,
 };
 pub use sessions_turns::{
     AttentionItem, AttentionKind, BoardColumn, BrowseDirectoryResponse, CardId, CardSize,
@@ -573,6 +576,10 @@ pub struct FlowNodeUiMeta {
     pub enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_tasks: Option<Vec<FlowNodeTurnTask>>,
+    /// Files or folders the node may change, relative to its working folder (`.` is all of
+    /// it). Feeds `OutputEvidence::owned_paths`; `None` means no limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owned_paths: Option<Vec<String>>,
 }
 
 fn deserialize_opt_step_id_list<'de, D>(deserializer: D) -> Result<Option<Vec<StepId>>, D::Error>
@@ -633,6 +640,10 @@ where
                     to_node,
                     direction: Some(TalkDirection::TwoWay),
                     turn_id: None,
+                    enabled: None,
+                    max_messages: None,
+                    purpose: None,
+                    step_overrides: None,
                 });
             }
         }
@@ -670,6 +681,9 @@ pub struct FlowTurnDef {
     pub optional: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parallel_fan_out: Option<bool>,
+    /// Whether this step's agents may consult each other along talk lines. `None` means yes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversations_allowed: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -757,6 +771,9 @@ pub struct FlowAgentBindingDef {
     pub enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_tasks: Option<Vec<FlowNodeTurnTask>>,
+    /// See `FlowNodeUiMeta::owned_paths`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owned_paths: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -1622,6 +1639,7 @@ mod tests {
                     app_tools: None,
                     optional: Some(false),
                     parallel_fan_out: Some(true),
+                    conversations_allowed: None,
                 },
                 FlowTurnDef {
                     id: StepId::from("turn_build"),
@@ -1636,6 +1654,7 @@ mod tests {
                     app_tools: None,
                     optional: Some(true),
                     parallel_fan_out: None,
+                    conversations_allowed: None,
                 },
             ],
             inputs: Vec::new(),
@@ -1670,6 +1689,7 @@ mod tests {
                         parent_loop_id: None,
                     },
                 ]),
+                owned_paths: None,
             }],
             loops: Vec::new(),
             routers: Some(vec![FlowRouterBindingDef {
@@ -1717,6 +1737,10 @@ mod tests {
                 to_node: NodeId::from("agent-peer"),
                 direction: Some(TalkDirection::TwoWay),
                 turn_id: Some(StepId::from("turn_plan")),
+                enabled: None,
+                max_messages: None,
+                purpose: None,
+                step_overrides: None,
             }]),
             prerequisites: Some(vec!["git".to_owned()]),
             settings: None,
@@ -1768,6 +1792,10 @@ mod tests {
                 to_node: NodeId::from("agent_b"),
                 direction: Some(TalkDirection::TwoWay),
                 turn_id: None,
+                enabled: None,
+                max_messages: None,
+                purpose: None,
+                step_overrides: None,
             }
         );
         assert_eq!(talks[1].id, "talk-explicit");
@@ -1798,6 +1826,63 @@ mod tests {
             "talk_lines": [["only_one"]]
         }));
         assert!(bad_pair.is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn talk_lines_conversation_steps_and_owned_paths_round_trip()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let config: FlowConfigFile = serde_json::from_value(serde_json::json!({
+            "schema_version": 1, "flow_id": "flw_talk", "name": "T", "description": "T",
+            "is_template": false, "engine_class": "TurnRoundFlowEngine",
+            "start_node": { "node_id": "s", "label": "S", "position": { "x": 0.0, "y": 0.0 } },
+            "end_node": { "node_id": "e", "label": "E", "position": { "x": 1.0, "y": 0.0 } },
+            "turns": [{ "id": "step_1", "order_index": 0, "title": "One", "description": "",
+                "conversations_allowed": false }],
+            "inputs": [], "loops": [], "connections": [],
+            "agents": [{ "node_id": "a", "label": "A", "owned_paths": ["src", "."],
+                "position": { "x": 0.0, "y": 0.0 } }],
+            "talk_lines": [
+                { "id": "t1", "from_node": "a", "to_node": "b", "direction": "both",
+                  "enabled": true, "max_messages": 4, "purpose": "Check the API shape",
+                  "step_overrides": [{ "turn_id": "step_1", "enabled": false }] },
+                { "id": "t2", "from_node": "a", "to_node": "b", "direction": "forward" },
+                { "id": "t3", "from_node": "a", "to_node": "b", "direction": "reverse" }
+            ]
+        }))?;
+        let talks = config.talk_lines.clone().unwrap_or_default();
+        let directions: Vec<_> = talks.iter().map(|t| t.direction).collect();
+        assert_eq!(
+            directions,
+            [
+                Some(TalkDirection::TwoWay),
+                Some(TalkDirection::OneWay),
+                Some(TalkDirection::Reverse)
+            ]
+        );
+        assert_eq!(talks[0].max_messages.map(NonZeroU32::get), Some(4));
+        assert_eq!(talks[0].step_overrides.as_deref().map(<[_]>::len), Some(1));
+        assert_eq!(config.turns[0].conversations_allowed, Some(false));
+        assert_eq!(
+            config.agents[0].owned_paths,
+            Some(vec!["src".to_owned(), ".".to_owned()])
+        );
+        let again: FlowConfigFile = serde_json::from_value(serde_json::to_value(&config)?)?;
+        assert_eq!(again, config);
+        let zero: Result<FlowTalkLineDef, _> = serde_json::from_value(
+            serde_json::json!({ "id": "t", "from_node": "a", "to_node": "b", "max_messages": 0 }),
+        );
+        assert!(zero.is_err());
+
+        let ui: FlowGraphUiMeta = serde_json::from_value(serde_json::json!({
+            "turns": [], "is_template": false,
+            "talk_lines": [{ "id": "t1", "from_node": "a", "to_node": "b", "max_messages": 2 }]
+        }))?;
+        assert_eq!(
+            ui.talk_lines
+                .and_then(|t| t.first().and_then(|l| l.max_messages)),
+            NonZeroU32::new(2)
+        );
         Ok(())
     }
 }

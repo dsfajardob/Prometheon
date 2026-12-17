@@ -371,6 +371,7 @@ mod tests {
             }),
             created_at_utc_ms: 0,
             updated_at_utc_ms: 0,
+            loop_guard: None,
         }
     }
 

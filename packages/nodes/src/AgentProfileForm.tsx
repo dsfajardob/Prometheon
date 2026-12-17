@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState } from 'react';
+import { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import type { FormEvent, ReactElement, ReactNode } from 'react';
 import type {
   AgentConfigFileDocument,
@@ -18,7 +18,7 @@ import type {
   RunHarnessCommandRequest,
   UpdateAgentProfileRequest,
 } from '@prometheon/contracts';
-import { Button, ErrorBanner } from '@prometheon/ui';
+import { Button, ErrorBanner, NativeSelect } from '@prometheon/ui';
 import {
   getAvailableEffortsForProvider,
   getCatalogModelsForProvider,
@@ -76,6 +76,35 @@ export function CustomAgentActionsProvider(props: { readonly value: CustomAgentA
   return <CustomAgentActionsContext.Provider value={props.value}>{props.children}</CustomAgentActionsContext.Provider>;
 }
 
+/** The model id prefix that points an agent at the user's local model server (`local/<id>`). */
+export const LOCAL_MODEL_PREFIX = 'local/';
+
+/** The chat models the user's local model server listed, as the app shell last probed them. */
+const LocalChatModelsContext = createContext<readonly string[]>([]);
+
+export function LocalChatModelsProvider(props: { readonly models: readonly string[]; readonly children: ReactNode }): ReactElement {
+  return <LocalChatModelsContext.Provider value={props.models}>{props.children}</LocalChatModelsContext.Provider>;
+}
+
+/** Adds the local chat models, tagged `local`, to every harness that declares it can use a local model server. */
+export function withLocalModels(harnesses: readonly HarnessOverview[], models: readonly string[]): readonly HarnessOverview[] {
+  if (models.length === 0) return harnesses;
+  return harnesses.map((h) => {
+    if (h.descriptor.capabilities.local_model_server !== true) return h;
+    const known = new Set(h.descriptor.models.map((m) => m.id));
+    const local = models
+      .map((id) => ({ id: `${LOCAL_MODEL_PREFIX}${id}`, label: `${id} · local`, efforts: [] }))
+      .filter((m) => !known.has(m.id));
+    return { ...h, descriptor: { ...h.descriptor, models: [...h.descriptor.models, ...local] } };
+  });
+}
+
+/** A custom program's saved model hint when it points at the local model server; empty otherwise. */
+function initialLocalModelHint(agent: AgentProfile | null | undefined): string {
+  const hint = agent?.runtime.runtime_kind === 'custom_program' ? (agent.runtime.model_hint ?? '') : '';
+  return hint.startsWith(LOCAL_MODEL_PREFIX) ? hint : '';
+}
+
 export interface AgentProfileFormProps extends CustomAgentActionsContextValue {
   readonly initialAgent?: AgentProfile | null | undefined;
   readonly projectId?: ProjectId | null | undefined;
@@ -119,7 +148,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
   const {
     initialAgent,
     projectId,
-    harnesses,
+    harnesses: shippedHarnesses,
     existingAgents,
     templateAgents,
     serverErrors,
@@ -148,6 +177,8 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     className,
   } = props;
 
+  const localChatModels = useContext(LocalChatModelsContext);
+  const harnesses = useMemo(() => withLocalModels(shippedHarnesses, localChatModels), [shippedHarnesses, localChatModels]);
   const customAgentCtx = useContext(CustomAgentActionsContext);
   const resolvedOnLoadCustomCode = onLoadCustomCode ?? customAgentCtx.onLoadCustomCode;
   const resolvedOnEnableCustomAgent =
@@ -177,6 +208,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     createInitialFormValues(initialAgent, projectId, harnesses),
   );
   const [localErrors, setLocalErrors] = useState<Record<string, string>>({});
+  const [localModelHint, setLocalModelHint] = useState<string>(() => initialLocalModelHint(initialAgent));
 
   // Rich editor UI state
   const [uploadingAvatar, setUploadingAvatar] = useState<boolean>(false);
@@ -224,6 +256,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     setLastHarnesses(harnesses);
     setValues(createInitialFormValues(initialAgent, projectId, harnesses));
     setLocalErrors({});
+    setLocalModelHint(initialLocalModelHint(initialAgent));
     setUploadingAvatar(false);
     setIsAddingFallback(false);
     setIsPromptLabOpen(false);
@@ -374,7 +407,12 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
       resolvedEffortValue,
       initialAgent?.ui_meta,
     );
-    const maybePromise = onSubmit(payload);
+    const hadLocalHint = initialLocalModelHint(initialAgent) !== '';
+    const maybePromise = onSubmit(
+      payload.runtime.runtime_kind === 'custom_program' && (localModelHint !== '' || hadLocalHint)
+        ? { ...payload, runtime: { ...payload.runtime, model_hint: localModelHint !== '' ? localModelHint : null } }
+        : payload,
+    );
     if (maybePromise !== undefined) {
       void maybePromise;
     }
@@ -669,6 +707,19 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
           clearLocalErrors={clearLocalErrors}
         />
       )}
+
+      {values.agentKind === 'custom_program' && (localChatModels.length > 0 || localModelHint !== '') ? (
+        <NativeSelect
+          id="agent-local-model" label="Local model" testId="agent-local-model"
+          disabled={submitting} value={localModelHint} onChange={setLocalModelHint}
+          hint="A model of your local model server; the program gets its address, never a key."
+          options={[
+            { value: '', label: 'As the program declares' },
+            ...[...new Set([...localChatModels.map((id) => `${LOCAL_MODEL_PREFIX}${id}`), ...(localModelHint !== '' ? [localModelHint] : [])])]
+              .map((value) => ({ value, label: `${value.slice(LOCAL_MODEL_PREFIX.length)} · local` })),
+          ]}
+        />
+      ) : null}
 
       {/* Run Section */}
       <RunSection

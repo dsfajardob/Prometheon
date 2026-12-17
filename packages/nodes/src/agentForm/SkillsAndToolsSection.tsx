@@ -160,34 +160,8 @@ export function SkillsAndToolsSection(
             </span>
           </div>
         ) : null}
-      </fieldset>
 
-      {/* Project Brain */}
-      <div className="space-y-1.5">
-        <p className="text-xs font-medium text-foreground">Project Brain</p>
-        <label
-          htmlFor="agent-brain-write"
-          className="flex cursor-pointer items-center gap-2.5 text-xs"
-        >
-          <input
-            id="agent-brain-write"
-            type="checkbox"
-            disabled={submitting}
-            checked={values.brainWrite}
-            onChange={(event): void => {
-              const checked = event.currentTarget.checked;
-              setValues((prev) => ({ ...prev, brainWrite: checked }));
-            }}
-            className="h-3.5 w-3.5 accent-primary"
-          />
-          <span className="font-medium text-foreground underline decoration-dotted underline-offset-4">
-            May write to the Brain
-          </span>
-          <span className="text-muted-foreground">
-            A flow, a project or a session can say otherwise
-          </span>
-        </label>
-      </div>
+      </fieldset>
 
       {/* MCP servers */}
       <div data-testid="agent-mcp-servers" aria-disabled={!mcpSupported} className={mcpSupported ? 'space-y-1.5' : 'space-y-1.5 opacity-50'}>
