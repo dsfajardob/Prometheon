@@ -36,27 +36,24 @@ pub const STOP_DEADLINE: Duration = Duration::from_millis(5000);
 /// `flow-daemon stop`. Removed at a clean shutdown.
 pub const ORIGIN_FILE_NAME: &str = ".daemon.origin";
 
+/// Makes a part's hook over the app's state when a stop begins, so no hook kept in the state
+/// keeps that state alive.
+type HookFactory = Arc<dyn Fn(&AppState) -> Arc<dyn EmergencyStopHook> + Send + Sync>;
+
 /// The registered parts the stop halts, and the app-wide hold on triggers.
 #[derive(Default)]
 pub struct EmergencyStopCoordinator {
-    hooks: Mutex<Vec<Arc<dyn EmergencyStopHook>>>,
+    hooks: Mutex<Vec<HookFactory>>,
     triggers_suspended: AtomicBool,
 }
 
 impl EmergencyStopCoordinator {
-    pub fn register(&self, hook: Arc<dyn EmergencyStopHook>) {
-        self.hooks
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(hook);
-    }
-
-    /// Drops every hook (at shutdown, so none keeps the app's state alive).
-    pub fn clear(&self) {
-        self.hooks
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
+    pub fn register(
+        &self,
+        hook: impl Fn(&AppState) -> Arc<dyn EmergencyStopHook> + Send + Sync + 'static,
+    ) {
+        let mut hooks = self.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+        hooks.push(Arc::new(hook));
     }
 
     /// Whether triggers are held back since the last emergency stop.
@@ -70,7 +67,7 @@ impl EmergencyStopCoordinator {
 
     /// Holds triggers back, then runs every hook at once and answers by the deadline with what
     /// they ended; a hook still running (or failed) is named in `unfinished_hooks`.
-    pub async fn stop(&self) -> EmergencyStopReport {
+    pub async fn stop(&self, state: &AppState) -> EmergencyStopReport {
         let started = Instant::now();
         self.triggers_suspended.store(true, Ordering::SeqCst);
         let deadline = started + STOP_DEADLINE;
@@ -80,8 +77,9 @@ impl EmergencyStopCoordinator {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         // Each hook runs in its own task, so one past the deadline keeps stopping on its own.
-        let tasks: Vec<_> = (hooks.into_iter())
-            .map(|hook| {
+        let tasks: Vec<_> = (hooks.iter())
+            .map(|make| {
+                let hook = make(state);
                 let name = hook.name();
                 (
                     name,
@@ -203,7 +201,7 @@ pub fn emergency_stop_router() -> Router<AppState> {
 }
 
 async fn emergency_stop(State(state): State<AppState>) -> Json<EmergencyStopReport> {
-    Json(state.emergency_stop.stop().await)
+    Json(state.emergency_stop.stop(&state).await)
 }
 
 async fn resume_triggers(
