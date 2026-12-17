@@ -1,0 +1,446 @@
+//! Compiles the runnable subgraph of one flow Step (a turn) from the session's immutable
+//! launch graph: the Step's own nodes and inner edges, the session's node overrides, and one
+//! entry `Input` node per upstream output that feeds the Step.
+
+use std::{collections::BTreeMap, num::NonZeroU32};
+
+use flow_contracts::{
+    AgentOverride, CardId, EdgeInteraction, EdgeKind, FlowEdge, FlowGraph, FlowNode, FlowTurnDef,
+    FlowValue, NodeId, NodeKind, PortId, SessionCheckpoint, SessionNodeOverride, StepId, StepMode,
+    TurnId, ValidationError, default_ports_for_kind, ports,
+};
+
+use crate::{
+    conditions::ConditionError,
+    session_engine::decide::DEFAULT_MAX_PARALLEL_CARDS,
+    validator::{validate_conditions, validate_flow},
+};
+
+/// One Step ready to run.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TurnSlice {
+    pub step_id: StepId,
+    /// The Step's nodes with overrides applied, the flow's Start anchor and its entry inputs.
+    pub graph: FlowGraph,
+    pub step_mode: StepMode,
+    /// How many cards of a `PerCardLoop` step run at once ([`DEFAULT_MAX_PARALLEL_CARDS`] when the step leaves it out).
+    pub max_parallel_cards: NonZeroU32,
+}
+
+/// Why a Step could not be compiled.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SliceError {
+    /// No node of the graph belongs to the Step.
+    EmptyStep {
+        step_id: StepId,
+    },
+    /// An edge from an earlier Step feeds a required port and its output is not in yet.
+    MissingEntryInput {
+        edge_id: String,
+    },
+    /// A session override names a node of this Step that is not an agent.
+    OverrideOnNonAgent {
+        node_id: NodeId,
+    },
+    InvalidCondition {
+        at: String,
+        error: ConditionError,
+    },
+    Invalid(Vec<ValidationError>),
+}
+
+/// The outputs of earlier Steps, keyed by the node and port that produced them.
+pub type EntryInputs = BTreeMap<(NodeId, PortId), FlowValue>;
+
+/// Compiles `step` out of `graph` without changing `graph`. Edges inside the Step are kept,
+/// edges leaving it are dropped, and each forward edge entering it is fed by the flow's own
+/// `Start`/`Input` node or by an entry `Input` node holding the upstream output from `entry`.
+pub fn compile_turn_slice(
+    graph: &FlowGraph,
+    step: &FlowTurnDef,
+    overrides: &[SessionNodeOverride],
+    entry: &EntryInputs,
+) -> Result<TurnSlice, SliceError> {
+    let in_step = |n: &FlowNode| {
+        n.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref()) == Some(&step.id)
+            && !matches!(n.kind, NodeKind::Start {} | NodeKind::End {})
+    };
+    let by_id: BTreeMap<&NodeId, &FlowNode> = graph.nodes.iter().map(|n| (&n.id, n)).collect();
+    let mut nodes: Vec<FlowNode> = graph
+        .nodes
+        .iter()
+        .filter(|n| in_step(n) || matches!(n.kind, NodeKind::Start {}))
+        .cloned()
+        .collect();
+    if !nodes.iter().any(&in_step) {
+        return Err(SliceError::EmptyStep {
+            step_id: step.id.clone(),
+        });
+    }
+    let member = |id: &NodeId| by_id.get(id).is_some_and(|n| in_step(n));
+    let mut edges = Vec::new();
+    for edge in &graph.edges {
+        if !member(&edge.target_node) {
+            continue;
+        }
+        if member(&edge.source_node) {
+            edges.push(edge.clone());
+            continue;
+        }
+        let crosses_forward = edge.kind == EdgeKind::Forward
+            && edge.interaction != Some(EdgeInteraction::Conversation);
+        let Some(source) = by_id.get(&edge.source_node).filter(|_| crosses_forward) else {
+            continue;
+        };
+        if matches!(source.kind, NodeKind::Start {} | NodeKind::Input { .. }) {
+            if !nodes.iter().any(|n| n.id == source.id) {
+                nodes.push((*source).clone());
+            }
+            edges.push(edge.clone());
+            continue;
+        }
+        let key = (edge.source_node.clone(), edge.source_port.clone());
+        let Some(value) = entry.get(&key) else {
+            let required = by_id
+                .get(&edge.target_node)
+                .and_then(|n| n.inputs.iter().find(|p| p.id == edge.target_port))
+                .is_some_and(|p| p.required);
+            if required {
+                return Err(SliceError::MissingEntryInput {
+                    edge_id: edge.id.clone(),
+                });
+            }
+            continue;
+        };
+        let entry_id = NodeId::from(format!("entry__{}__{}", key.0, key.1));
+        if !nodes.iter().any(|n| n.id == entry_id) {
+            nodes.push(entry_node(entry_id.clone(), source, value.clone()));
+        }
+        edges.push(FlowEdge {
+            source_node: entry_id,
+            source_port: PortId::from(ports::INPUT_OUT),
+            when: None,
+            is_default: None,
+            ..edge.clone()
+        });
+    }
+    for ov in overrides {
+        let Some(node) = nodes.iter_mut().find(|n| n.id == ov.node_id) else {
+            continue;
+        };
+        let NodeKind::Agent { overrides, .. } = &mut node.kind else {
+            return Err(SliceError::OverrideOnNonAgent {
+                node_id: ov.node_id.clone(),
+            });
+        };
+        *overrides = Some(layer_override(overrides.as_ref(), &ov.changes));
+    }
+    let mut slice = FlowGraph {
+        nodes,
+        edges,
+        ..graph.clone()
+    };
+    // The slice is a flow of its own: only its step, whose earlier steps are done.
+    if let Some(meta) = slice.ui_meta.as_mut() {
+        meta.turns.retain(|t| t.id == step.id);
+        for t in &mut meta.turns {
+            (t.requires, t.prerequisite_outputs) = (None, None);
+        }
+    }
+    if let Err(mut errors) = validate_conditions(&slice) {
+        let (at, error) = errors.remove(0);
+        return Err(SliceError::InvalidCondition { at, error });
+    }
+    validate_flow(&slice).map_err(SliceError::Invalid)?;
+    Ok(TurnSlice {
+        step_id: step.id.clone(),
+        graph: slice,
+        step_mode: step.step_mode.unwrap_or_default(),
+        max_parallel_cards: (step.max_parallel_cards)
+            .or(NonZeroU32::new(DEFAULT_MAX_PARALLEL_CARDS))
+            .unwrap_or(NonZeroU32::MIN),
+    })
+}
+
+/// How many rounds each card of a turn has used, from its checkpoints (`None` is the whole
+/// step). Each card counts on its own, so a loop on one card never spends another's rounds.
+#[must_use]
+pub fn per_card_loop_counters(
+    checkpoints: &[SessionCheckpoint],
+    turn_id: &TurnId,
+) -> BTreeMap<Option<CardId>, u32> {
+    let mut counters = BTreeMap::new();
+    for cp in checkpoints.iter().filter(|cp| &cp.turn_id == turn_id) {
+        let count = counters.entry(cp.card_id.clone()).or_insert(0);
+        *count = (*count).max(cp.attempt.get());
+    }
+    counters
+}
+
+fn entry_node(id: NodeId, source: &FlowNode, value: FlowValue) -> FlowNode {
+    let kind = NodeKind::Input { value };
+    let (inputs, outputs) = default_ports_for_kind(&kind);
+    FlowNode {
+        id,
+        label: source.label.clone(),
+        position: source.position,
+        kind,
+        inputs,
+        outputs,
+        ui_meta: None,
+    }
+}
+
+/// `top` over `base`, field by field: a field `top` sets replaces the one below it.
+fn layer_override(base: Option<&AgentOverride>, top: &AgentOverride) -> AgentOverride {
+    let to_map = |ov: &AgentOverride| match serde_json::to_value(ov) {
+        Ok(serde_json::Value::Object(map)) => map,
+        Ok(_) | Err(_) => serde_json::Map::new(),
+    };
+    let mut merged = base.map(to_map).unwrap_or_default();
+    merged.extend(to_map(top));
+    serde_json::from_value(serde_json::Value::Object(merged)).unwrap_or_else(|_| top.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use flow_contracts::{CardExecutionState, FlowId, FlowNodeUiMeta, NodePosition, SessionId};
+    use serde_json::json;
+
+    use super::*;
+    use crate::conditions::{ConditionContext, evaluate_condition, parse_condition};
+
+    fn node(id: &str, kind: NodeKind, step: Option<&str>) -> FlowNode {
+        let (inputs, outputs) = default_ports_for_kind(&kind);
+        FlowNode {
+            id: NodeId::from(id),
+            label: id.to_owned(),
+            position: NodePosition::default(),
+            kind,
+            inputs,
+            outputs,
+            ui_meta: step.map(|s| FlowNodeUiMeta {
+                turn_id: Some(StepId::from(s)),
+                ..FlowNodeUiMeta::default()
+            }),
+        }
+    }
+
+    fn agent(id: &str, step: &str) -> FlowNode {
+        let kind = NodeKind::Agent {
+            agent_id: None,
+            overrides: Some(AgentOverride {
+                model: Some("flow-model".to_owned()),
+                main_prompt: Some("from the flow".to_owned()),
+                ..AgentOverride::default()
+            }),
+            output_globs: Vec::new(),
+            required_output: None,
+        };
+        node(id, kind, Some(step))
+    }
+
+    fn edge(id: &str, from: (&str, &str), to: (&str, &str), when: Option<&str>) -> FlowEdge {
+        FlowEdge {
+            id: id.to_owned(),
+            source_node: NodeId::from(from.0),
+            source_port: PortId::from(from.1),
+            target_node: NodeId::from(to.0),
+            target_port: PortId::from(to.1),
+            kind: EdgeKind::Forward,
+            interaction: None,
+            when: when.map(str::to_owned),
+            is_default: None,
+            fan_out: None,
+            handoff_mode: None,
+        }
+    }
+
+    fn step(id: &str, mode: Option<StepMode>) -> Result<FlowTurnDef, serde_json::Error> {
+        let mut def: FlowTurnDef = serde_json::from_value(
+            json!({"id": id, "order_index": 0, "title": id, "description": ""}),
+        )?;
+        def.step_mode = mode;
+        def.max_parallel_cards = NonZeroU32::new(2);
+        Ok(def)
+    }
+
+    /// Start → brief (Input) → plan → {build_a, build_b} → review → End.
+    fn flow() -> FlowGraph {
+        let text = ("text", "prompt");
+        FlowGraph {
+            id: FlowId::from("flow"),
+            name: "Flow".to_owned(),
+            description: String::new(),
+            nodes: vec![
+                node("start", NodeKind::Start {}, None),
+                node(
+                    "brief",
+                    NodeKind::Input {
+                        value: FlowValue::Text("go".into()),
+                    },
+                    None,
+                ),
+                agent("plan", "s_plan"),
+                agent("build_a", "s_build"),
+                agent("build_b", "s_build"),
+                agent("review", "s_review"),
+                node("end", NodeKind::End {}, None),
+            ],
+            edges: vec![
+                edge("e0", ("brief", "out"), ("plan", "prompt"), None),
+                edge(
+                    "e1",
+                    ("plan", text.0),
+                    ("build_a", text.1),
+                    Some("tag == 'go'"),
+                ),
+                edge("e2", ("plan", text.0), ("build_b", text.1), None),
+                edge("e3", ("build_a", text.0), ("review", text.1), None),
+                edge("e4", ("build_b", text.0), ("review", text.1), None),
+                edge(
+                    "e5",
+                    ("build_a", "result"),
+                    ("build_b", "feedback"),
+                    Some("verdict == 'ok'"),
+                ),
+            ],
+            ui_meta: None,
+        }
+    }
+
+    fn ids<T>(items: &[T], id: impl Fn(&T) -> String) -> Vec<String> {
+        items.iter().map(id).collect()
+    }
+
+    #[test]
+    fn compiles_fan_out_slice_with_entry_inputs_and_overrides() -> Result<(), serde_json::Error> {
+        let graph = flow();
+        let snapshot = graph.clone();
+        let entry = EntryInputs::from([(
+            (NodeId::from("plan"), PortId::from("text")),
+            FlowValue::Text("the plan".into()),
+        )]);
+        let ov = SessionNodeOverride {
+            node_id: NodeId::from("build_b"),
+            changes: AgentOverride {
+                model: Some("session-model".to_owned()),
+                ..AgentOverride::default()
+            },
+        };
+        let slice = compile_turn_slice(
+            &graph,
+            &step("s_build", Some(StepMode::PerCardLoop))?,
+            &[ov],
+            &entry,
+        );
+        let Ok(slice) = slice else {
+            panic!("slice: {slice:?}");
+        };
+        assert_eq!(graph, snapshot, "the launch graph is never changed");
+        assert_eq!(
+            ids(&slice.graph.nodes, |n| n.id.to_string()),
+            ["start", "build_a", "build_b", "entry__plan__text"]
+        );
+        // Both fan-out targets read the one entry input; the inner edge keeps its condition.
+        assert_eq!(
+            ids(&slice.graph.edges, |e| e.id.clone()),
+            ["e1", "e2", "e5"]
+        );
+        for e in &slice.graph.edges[..2] {
+            assert_eq!(e.source_node, NodeId::from("entry__plan__text"));
+            assert_eq!(e.when, None);
+        }
+        assert_eq!(
+            slice.graph.edges[2].when.as_deref(),
+            Some("verdict == 'ok'")
+        );
+        let NodeKind::Agent {
+            overrides: Some(ov),
+            ..
+        } = &slice.graph.nodes[2].kind
+        else {
+            panic!("build_b is an agent");
+        };
+        assert_eq!(ov.model.as_deref(), Some("session-model"));
+        assert_eq!(ov.main_prompt.as_deref(), Some("from the flow"));
+        assert_eq!(
+            (slice.step_mode, slice.max_parallel_cards.get()),
+            (StepMode::PerCardLoop, 2)
+        );
+
+        // The first step pulls the flow's own entry Input; an unknown step is empty.
+        let first = compile_turn_slice(&graph, &step("s_plan", None)?, &[], &EntryInputs::new());
+        let first_nodes = first.map(|s| ids(&s.graph.nodes, |n| n.id.to_string()));
+        assert_eq!(
+            first_nodes,
+            Ok(vec!["start".into(), "plan".into(), "brief".into()])
+        );
+        assert!(matches!(
+            compile_turn_slice(&graph, &step("nope", None)?, &[], &entry),
+            Err(SliceError::EmptyStep { .. })
+        ));
+        let on_start = SessionNodeOverride {
+            node_id: NodeId::from("start"),
+            changes: AgentOverride::default(),
+        };
+        assert_eq!(
+            compile_turn_slice(&graph, &step("s_build", None)?, &[on_start], &entry),
+            Err(SliceError::OverrideOnNonAgent {
+                node_id: NodeId::from("start")
+            })
+        );
+        let mut bad = graph.clone();
+        bad.edges[5].when = Some("shell('ls')".to_owned());
+        assert!(matches!(
+            compile_turn_slice(&bad, &step("s_build", None)?, &[], &entry),
+            Err(SliceError::InvalidCondition { at, .. }) if at == "e5"
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn counts_loop_rounds_per_card() -> Result<(), String> {
+        let cp = |turn: &str, card: Option<&str>, attempt: u32| SessionCheckpoint {
+            session_id: SessionId::new("ses_1"),
+            turn_id: TurnId::new(turn),
+            card_id: card.map(CardId::new),
+            attempt: NonZeroU32::new(attempt).unwrap_or(NonZeroU32::MIN),
+            state: CardExecutionState::Failed,
+            run_id: None,
+            output_validation: Vec::new(),
+            error: None,
+            verdict_approved: None,
+            round: None,
+            updated_at_utc_ms: 0,
+        };
+        let checkpoints = [
+            cp("trn_1", Some("crd_a"), 1),
+            cp("trn_1", Some("crd_a"), 2),
+            cp("trn_1", Some("crd_b"), 1),
+            cp("trn_1", None, 3),
+            cp("trn_2", Some("crd_a"), 5),
+        ];
+        let counters = per_card_loop_counters(&checkpoints, &TurnId::new("trn_1"));
+        let count = |card: Option<&str>| counters.get(&card.map(CardId::new)).copied();
+        assert_eq!(
+            (count(Some("crd_a")), count(Some("crd_b")), count(None)),
+            (Some(2), Some(1), Some(3))
+        );
+        // A loop condition reads each card's own counter.
+        let again = parse_condition("iteration < 2").map_err(|e| e.to_string())?;
+        let ctx = |iteration| ConditionContext {
+            iteration,
+            ..ConditionContext::default()
+        };
+        assert!(!evaluate_condition(
+            &again,
+            &ctx(count(Some("crd_a")).unwrap_or(0))
+        ));
+        assert!(evaluate_condition(
+            &again,
+            &ctx(count(Some("crd_b")).unwrap_or(0))
+        ));
+        Ok(())
+    }
+}

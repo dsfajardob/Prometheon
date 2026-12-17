@@ -50,9 +50,12 @@ import type {
   UpdateSessionTurnRequest,
   YoloConfig,
 } from '@prometheon/contracts';
+import { toWebSocketBaseUrl } from './builderApiClient';
+import type { BuilderWebSocketLike } from './builderApiClient';
 import { parseAgentOverride, parseGateKind } from './apiClient';
 import { parseSessionTemplateDocument } from './definitionRegistry';
 import { parseFlowInputBindingDef } from './harnessApiClient';
+import type { WebSocketConnectionState } from './runTelemetryStore';
 import {
   expectArray,
   expectBoolean,
@@ -64,10 +67,27 @@ import {
   expectStringArray,
   fetchJson,
   fetchVoid,
+  isRecord,
   normalizeBaseUrl,
   parseNullableOutputKind,
   parseOutputKind,
 } from './wireHelpers';
+
+/** One stored event of a session's log: its place in the workspace log and what kind it is. */
+export interface SessionEventFrame {
+  readonly seq: number;
+  readonly stream: 'run' | 'session';
+  readonly type: string;
+}
+
+export interface SessionEventHandlers {
+  readonly onEvent: (frame: SessionEventFrame) => void;
+  readonly onStateChange?: ((state: WebSocketConnectionState) => void) | undefined;
+}
+
+export interface Spec003ApiClientOptions {
+  readonly webSocketFactory?: ((url: string) => BuilderWebSocketLike) | undefined;
+}
 
 export interface Spec003ApiClient {
   browseDirectory(
@@ -120,6 +140,89 @@ export interface Spec003ApiClient {
   listAttention(): Promise<AttentionItem[]>;
   copySessionToProject?: (sessionId: SessionId, req: CopySessionDocsRequest) => Promise<CopySessionDocsResponse>;
   reviseSessionSpec?: (sessionId: SessionId, req: ReviseSessionSpecRequest) => Promise<ReviseSessionSpecResponse>;
+  /** Starts a new attempt of every failed part of the turn (`POST …/turns/{turn_id}/retry`). */
+  retrySessionTurn?: (sessionId: SessionId, turnId: TurnId) => Promise<void>;
+  /** Streams the session's events; after a dropped connection it asks only for what it missed. */
+  connectSessionEvents?: (sessionId: SessionId, handlers: SessionEventHandlers) => () => void;
+}
+
+const RECONNECT_BASE_MS = 250;
+const RECONNECT_MAX_MS = 5_000;
+const MAX_RECONNECT_ATTEMPTS = 8;
+
+export function parseSessionEventFrame(value: unknown): SessionEventFrame {
+  const rec = expectRecord(value, 'StoredEvent');
+  const seq = expectNumber(rec['seq'], 'StoredEvent.seq');
+  if (!Number.isInteger(seq) || seq < 1) {
+    throw new Error('Expected positive integer for StoredEvent.seq');
+  }
+  const payload = expectRecord(rec['payload'], 'StoredEvent.payload');
+  const stream = expectString(payload['stream'], 'StoredEvent.payload.stream');
+  if (stream !== 'run' && stream !== 'session') {
+    throw new Error(`Invalid StoredEvent.payload.stream: ${stream}`);
+  }
+  const event = expectRecord(payload['event'], 'StoredEvent.payload.event');
+  const type = stream === 'session' ? expectString(event['type'], 'StoredEvent.payload.event.type') : 'run';
+  return { seq, stream, type };
+}
+
+function connectSessionEventStream(
+  wsBase: string,
+  factory: (url: string) => BuilderWebSocketLike,
+  sessionId: SessionId,
+  handlers: SessionEventHandlers,
+): () => void {
+  let closed = false;
+  let lastSeq = 0;
+  let attempts = 0;
+  let socket: BuilderWebSocketLike | null = null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const open = (): void => {
+    handlers.onStateChange?.('connecting');
+    const since = lastSeq > 0 ? `?since_seq=${String(lastSeq)}` : '';
+    const current = factory(`${wsBase}/api/sessions/${encodeURIComponent(sessionId)}/ws${since}`);
+    socket = current;
+    current.addEventListener('open', (): void => {
+      if (closed || socket !== current) return;
+      attempts = 0;
+      handlers.onStateChange?.('connected');
+    });
+    current.addEventListener('message', (event: unknown): void => {
+      if (closed || socket !== current || !isRecord(event) || typeof event['data'] !== 'string') return;
+      try {
+        const frame = parseSessionEventFrame(JSON.parse(event['data']));
+        if (frame.seq <= lastSeq) return;
+        lastSeq = frame.seq;
+        handlers.onEvent(frame);
+      } catch {
+        handlers.onStateChange?.('error');
+      }
+    });
+    current.addEventListener('close', (): void => {
+      if (closed || socket !== current) return;
+      socket = null;
+      if (attempts >= MAX_RECONNECT_ATTEMPTS) {
+        handlers.onStateChange?.('error');
+        return;
+      }
+      handlers.onStateChange?.('disconnected');
+      const delay = Math.min(RECONNECT_BASE_MS * 2 ** attempts, RECONNECT_MAX_MS);
+      attempts += 1;
+      timer = setTimeout((): void => {
+        timer = null;
+        open();
+      }, delay);
+    });
+  };
+  open();
+  return (): void => {
+    if (closed) return;
+    closed = true;
+    if (timer !== null) clearTimeout(timer);
+    if (socket !== null && (socket.readyState === 0 || socket.readyState === 1)) socket.close();
+    socket = null;
+    handlers.onStateChange?.('disconnected');
+  };
 }
 
 function parseSessionStatus(value: unknown, field: string): SessionStatus {
@@ -837,8 +940,14 @@ export function parseAttentionItem(
   };
 }
 
-export function createSpec003ApiClient(baseUrl: string): Spec003ApiClient {
+export function createSpec003ApiClient(
+  baseUrl: string,
+  options?: Spec003ApiClientOptions,
+): Spec003ApiClient {
   const normalizedBase = normalizeBaseUrl(baseUrl);
+  const wsBase = toWebSocketBaseUrl(normalizedBase);
+  const socketFactory =
+    options?.webSocketFactory ?? ((url: string): BuilderWebSocketLike => new WebSocket(url));
 
   return {
     browseDirectory(
@@ -1100,6 +1209,17 @@ export function createSpec003ApiClient(baseUrl: string): Spec003ApiClient {
         { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(req) },
         (raw) => parseReviseSessionSpecResponse(raw, 'ReviseSessionSpecResponse'),
       );
+    },
+
+    retrySessionTurn(sessionId: SessionId, turnId: TurnId): Promise<void> {
+      return fetchVoid(
+        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}/retry`,
+        { method: 'POST' },
+      );
+    },
+
+    connectSessionEvents(sessionId: SessionId, handlers: SessionEventHandlers): () => void {
+      return connectSessionEventStream(wsBase, socketFactory, sessionId, handlers);
     },
   };
 }

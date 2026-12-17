@@ -15,6 +15,7 @@ pub mod artifact_rules;
 pub mod builder_draft;
 pub mod catalog_rules;
 pub mod code_output;
+pub mod conditions;
 pub mod consultations;
 pub mod coordinator;
 pub mod custom_program;
@@ -83,7 +84,7 @@ pub use custom_program::{
     RESERVED_PROTOCOL_KEYS, detect_python_framework, has_breaking_contract_diff,
     is_valid_env_var_name, parse_custom_program_stdout, parse_python_agent_declaration,
 };
-pub use disabled_effects::predict_disabled_node_effects;
+pub use disabled_effects::{bypass_disabled_nodes, predict_disabled_node_effects};
 pub use executors::{
     AgentExecutor, DefaultNodeExecutorRegistry, InputExecutor, LeaseTrackingWorktreeDriver,
     LoopControllerExecutor, NodeKindKey, RouterExecutor, StartExecutor, UnregisteredNodeKindError,
@@ -122,7 +123,7 @@ pub use loop_guard::{
 };
 pub use output_checks::{
     AnyOutputCheck, AssetOutputCheck, CardsOutputCheck, CodeOutputCheck, DataOutputCheck,
-    TextOutputCheck, VerdictOutputCheck, contract_met, output_check_for,
+    TextOutputCheck, VerdictOutputCheck, contract_met, output_check_for, verdict_approval,
 };
 pub use overrides::resolve_agent_settings;
 pub use project_rules::{
@@ -151,4 +152,4 @@ pub use template_instantiate::{
     TemplateInstantiationInput, plan_template_instantiation,
 };
 pub use trial_flow::{TRIAL_AGENT_NODE_ID, trial_flow};
-pub use validator::{validate_authored_flow, validate_flow};
+pub use validator::{validate_authored_flow, validate_conditions, validate_flow};

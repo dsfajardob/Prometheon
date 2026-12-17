@@ -51,6 +51,8 @@ pub mod projects_routes;
 pub mod routes;
 pub mod run_manager;
 pub mod secret_scan;
+pub mod session_driver;
+pub mod session_ws_routes;
 pub mod sessions_db;
 pub mod sessions_routes;
 pub mod settings;
@@ -274,6 +276,9 @@ async fn start_daemon_inner(
         detection_cache.clone(),
     ));
 
+    // Before any request: what a stopped daemon left running is failed (no run is live yet).
+    workspaces.recover_at_boot(&db).await;
+
     let state = AppState {
         data_dir: config.data_dir.clone(),
         listen_addr: addr,
@@ -289,6 +294,7 @@ async fn start_daemon_inner(
         builder_streams: builder_runner::BuilderStreamHub::default(),
         tool_service,
         limit_holds,
+        session_drivers: session_driver::SessionDrivers::default(),
     };
 
     let origin_policy = OriginPolicy::new(addr, &config.allowed_origins);

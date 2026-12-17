@@ -41,7 +41,9 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     InvocationRunner,
     agent_configs::build_harness_overviews,
-    agent_executor::{AgentExecutor, InvocationBridge, plan_nodes},
+    agent_executor::{
+        AgentExecutor, InvocationBridge, SessionRunContext, apply_session_context, plan_nodes,
+    },
     code_executor::CodeExecutor,
     db::{DaemonDb, WorkspaceDb, now_unix_ms},
     error::{DaemonError, Spec002ApiError},
@@ -189,6 +191,8 @@ impl LogCoalesceBuffer {
 
 struct EventPublisher {
     run_id: RunId,
+    /// The session the run belongs to, stored on every run event so a session's stream has it.
+    session_id: Option<flow_contracts::SessionId>,
     event_store: Arc<WorkspaceEventStore>,
     cancel: CancellationToken,
     record_failure: OnceLock<String>,
@@ -198,11 +202,13 @@ struct EventPublisher {
 impl EventPublisher {
     fn new(
         run_id: RunId,
+        session_id: Option<flow_contracts::SessionId>,
         event_store: Arc<WorkspaceEventStore>,
         cancel: CancellationToken,
     ) -> Self {
         Self {
             run_id,
+            session_id,
             event_store,
             cancel,
             record_failure: OnceLock::new(),
@@ -250,7 +256,11 @@ impl EventPublisher {
         for event in events {
             let Err(first_err) = self
                 .event_store
-                .append(NewEvent::run(self.run_id.clone(), None, event.clone()))
+                .append(NewEvent::run(
+                    self.run_id.clone(),
+                    self.session_id.clone(),
+                    event.clone(),
+                ))
                 .await
             else {
                 continue;
@@ -262,7 +272,11 @@ impl EventPublisher {
             );
             if let Err(retry_err) = self
                 .event_store
-                .append(NewEvent::run(self.run_id.clone(), None, event))
+                .append(NewEvent::run(
+                    self.run_id.clone(),
+                    self.session_id.clone(),
+                    event,
+                ))
                 .await
             {
                 let reason = format!("run event record could not be written: {retry_err}");
@@ -385,12 +399,19 @@ pub struct DaemonEventSink {
 }
 
 impl DaemonEventSink {
-    fn new(run_id: RunId, flow: &FlowGraph, db: WorkspaceDb, cancel: CancellationToken) -> Self {
+    /// `session_id` is the session the run belongs to, when it belongs to one.
+    fn new(
+        run_id: RunId,
+        session_id: Option<flow_contracts::SessionId>,
+        flow: &FlowGraph,
+        db: WorkspaceDb,
+        cancel: CancellationToken,
+    ) -> Self {
         let event_store = Arc::clone(db.event_store());
         Self {
             db,
             projection: Mutex::new(RunProjection::from_flow(flow)),
-            publisher: Arc::new(EventPublisher::new(run_id, event_store, cancel)),
+            publisher: Arc::new(EventPublisher::new(run_id, session_id, event_store, cancel)),
             deferred_succeeded: AtomicBool::new(false),
         }
     }
@@ -681,6 +702,8 @@ pub enum RunLaunch {
     Graph {
         flow: FlowGraph,
         workspace_root: Option<PathBuf>,
+        /// Set when a session runs one of its steps; `None` for a plain flow run.
+        session: Option<SessionRunContext>,
     },
     Config {
         config: FlowConfigFile,
@@ -1069,6 +1092,7 @@ impl RunManager {
             RunLaunch::Graph {
                 flow,
                 workspace_root,
+                ..
             } => {
                 let ws_inputs: BTreeSet<&Path> = flow
                     .nodes
@@ -1150,6 +1174,7 @@ impl RunManager {
         };
 
         let mut trial_meta = None;
+        let mut session = None;
         let mut flow = match launch {
             RunLaunch::Config {
                 config,
@@ -1201,7 +1226,9 @@ impl RunManager {
             RunLaunch::Graph {
                 mut flow,
                 workspace_root: _,
+                session: launched_for,
             } => {
+                session = launched_for;
                 validate_authored_flow(&flow).map_err(DaemonError::Validation)?;
                 let project = project_ctx.as_ref().map(|(proj, _)| proj);
                 let binding = project_ctx.as_ref().and_then(|(_, bindings)| {
@@ -1380,23 +1407,27 @@ impl RunManager {
 
         let sink = Arc::new(DaemonEventSink::new(
             run_id.clone(),
+            session.as_ref().map(|ctx| ctx.session_id.clone()),
             &flow,
             db.clone(),
             cancel.clone(),
         ));
         sink.set_composed_prompts(composed_prompts.clone()).await;
-        let planned = plan_nodes(
+        let mut planned = plan_nodes(
             &flow,
             &agents_btree,
             &node_overrides,
             &composed_prompts,
             self.harness_registry.as_ref(),
         );
-        let bridge = Arc::new(InvocationBridge::new(
-            self.invocation_runner.clone(),
-            Arc::clone(&store),
-            planned,
-        ));
+        let project = project_ctx.as_ref().map(|(project, _)| project);
+        let session = session
+            .zip(project)
+            .map(|(ctx, project)| apply_session_context(&mut flow, &mut planned, &ctx, project));
+        let bridge = Arc::new(
+            InvocationBridge::new(self.invocation_runner.clone(), Arc::clone(&store), planned)
+                .with_session(session),
+        );
         let agent_workspace = (
             is_git_workspace,
             workspace_git_head.clone(),
@@ -2333,7 +2364,7 @@ mod tests {
         .await?;
 
         let cancel = CancellationToken::new();
-        let sink = DaemonEventSink::new(run_id.clone(), &flow, ws_db.clone(), cancel.clone());
+        let sink = DaemonEventSink::new(run_id.clone(), None, &flow, ws_db.clone(), cancel.clone());
         sink.emit(RunEvent::RunStateChanged {
             run_id: run_id.clone(),
             status: RunStatus::Running,

@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use flow_contracts::{
-    DisabledImpactSeverity as Sev, DisabledNodeEffect, EdgeInteraction, EdgeKind, FlowGraph,
-    FlowNode, FlowTurnDef, NodeId, NodeKind, StepId,
+    DisabledImpactSeverity as Sev, DisabledNodeEffect, EdgeInteraction, EdgeKind, FlowEdge,
+    FlowGraph, FlowNode, FlowTurnDef, NodeId, NodeKind, StepId,
 };
 
 use crate::validator::validate_flow;
@@ -290,6 +290,44 @@ pub fn predict_disabled_node_effects(
             }
         })
         .collect()
+}
+
+/// The graph without its disabled nodes (those `graph` disables and those in `extra`). Each
+/// forward handoff into a disabled node is carried on to every target of its forward handoffs,
+/// so the downstream gets what the disabled node would have been handed; its other edges go.
+#[must_use]
+pub fn bypass_disabled_nodes(graph: &FlowGraph, extra: &BTreeSet<NodeId>) -> FlowGraph {
+    let anchor = |n: &FlowNode| matches!(n.kind, NodeKind::Start {} | NodeKind::End {});
+    let disabled: Vec<NodeId> = (graph.nodes.iter())
+        .filter(|n| !anchor(n) && (is_disabled(n) || extra.contains(&n.id)))
+        .map(|n| n.id.clone())
+        .collect();
+    let handoff = |e: &FlowEdge| {
+        e.kind == EdgeKind::Forward && e.interaction != Some(EdgeInteraction::Conversation)
+    };
+    let mut out = graph.clone();
+    for id in &disabled {
+        let ins: Vec<FlowEdge> = (out.edges.iter())
+            .filter(|e| &e.target_node == id && handoff(e))
+            .cloned()
+            .collect();
+        let outs: Vec<FlowEdge> = (out.edges.iter())
+            .filter(|e| &e.source_node == id && handoff(e))
+            .cloned()
+            .collect();
+        out.edges
+            .retain(|e| &e.source_node != id && &e.target_node != id);
+        for (i, o) in ins.iter().flat_map(|i| outs.iter().map(move |o| (i, o))) {
+            out.edges.push(FlowEdge {
+                id: format!("{}~{}", i.id, o.id),
+                source_node: i.source_node.clone(),
+                source_port: i.source_port.clone(),
+                ..o.clone()
+            });
+        }
+    }
+    let gone: BTreeSet<NodeId> = disabled.into_iter().collect();
+    reduce_graph(&out, &gone)
 }
 
 #[cfg(test)]

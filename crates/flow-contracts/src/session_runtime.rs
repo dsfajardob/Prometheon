@@ -642,6 +642,14 @@ pub enum SessionEvent {
         turn_id: TurnId,
         status: TurnStatus,
     },
+    /// A turn waits and has not finished: for the user, a prerequisite output, cards or a
+    /// gate. `reason` says what it waits for.
+    TurnHeld {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn_id: Option<TurnId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
     /// A turn started running its step's part of the flow graph.
     StepRunStarted {
         turn_id: TurnId,
