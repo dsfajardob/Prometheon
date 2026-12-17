@@ -334,6 +334,8 @@ pub fn collect_types() -> Types {
         .register::<crate::session_runtime::HeldBreakpointState>()
         .register::<crate::session_runtime::BreakpointActionRequest>()
         .register::<crate::session_runtime::RunOverrideAudit>()
+        .register::<crate::triggers::TriggerConfig>()
+        .register::<crate::triggers::TriggerRunRecord>()
         .register::<PauseReason>()
         .register::<CutRunReason>()
         .register::<LimitKind>()

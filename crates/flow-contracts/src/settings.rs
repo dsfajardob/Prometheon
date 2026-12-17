@@ -51,6 +51,10 @@ pub struct AppSettings {
     /// How many agent invocations run at once. [`ConcurrencySettings::default`] when missing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub concurrency: Option<ConcurrencySettings>,
+    /// Keep the computer awake while sessions run (triggers start sessions unattended). Off
+    /// when missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_awake_while_running: Option<bool>,
 }
 
 /// Silent minutes before a stall warning when the settings do not say.

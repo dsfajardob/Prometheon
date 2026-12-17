@@ -1323,6 +1323,7 @@ async fn create_session(
         blocked_by: None,
         breakpoints: None,
         step_mode: None,
+        trigger_attribution: None,
         id: session_id.clone(),
         project_id: Some(project_id.clone()),
         flow_id: req.flow_id.clone(),
