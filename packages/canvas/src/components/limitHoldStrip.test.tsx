@@ -98,6 +98,15 @@ describe('LimitHoldStrip and typed fallbacks (1440x900)', () => {
     );
     expect(screen.getByTestId('agent-fallback-entry-0').textContent).toContain('billed');
     expect(screen.getByTestId('agent-fallback-judging-warning')).toBeDefined();
+    // Models on the agent's own CLI are shown refused, chosen or not.
+    rerender(
+      <FallbackModelsPicker harnesses={HARNESSES} primary={{ harnessId: 'Alt', model: 'paid-m' }} needs={{ shell: false, mcp: false }}
+        value={[{ harness_id: 'Alt', model: 'plan-m' }]} whenJudging={false} onChange={onChange} onWhenJudgingChange={vi.fn<(next: boolean) => void>()} />,
+    );
+    expect(screen.getByTestId('agent-fallback-entry-0').textContent).toContain('Same CLI: a hold stops both');
+    const free = Array.from(container.querySelectorAll('option')).find((o) => o.value === 'Alt::free-m');
+    expect(free?.disabled).toBe(true);
+    expect(free?.textContent).toContain('Same CLI');
   });
 
   it('shows the active fallback model on nodes and refuses to test an agent whose CLI is held', () => {

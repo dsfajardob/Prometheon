@@ -80,7 +80,9 @@ export interface FallbackModelsPickerProps {
 
 export function FallbackModelsPicker(props: FallbackModelsPickerProps): ReactElement {
   const { harnesses, catalog = null, primary, needs, value, whenJudging, disabled = false, onChange, onWhenJudgingChange } = props;
-  const candidates = proposeFallbackCandidates(harnesses, catalog, needs);
+  // A fallback on the agent's own CLI is never used: a hold stops the whole CLI.
+  const candidates = proposeFallbackCandidates(harnesses, catalog, needs).map((c) =>
+    primary !== null && c.refusal === null && c.entry.harness_id === primary.harnessId ? { ...c, refusal: 'Same CLI: a hold stops both' } : c);
   const byKey = new Map(candidates.map((c) => [keyOf(c.entry), c]));
   const chosen = new Set(value.map(keyOf));
   const primaryKey = primary === null ? '' : `${primary.harnessId}::${primary.model}`;
