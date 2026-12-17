@@ -1,0 +1,229 @@
+//! Tool transports: MCP config attachment, the PATH helper's loopback dispatch, and the consult
+//! cap. The endpoint is a fake loopback server; no CLI runs.
+
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    net::TcpListener,
+    path::Path,
+    process::{Command, Stdio},
+    thread,
+};
+
+use flow_contracts::{
+    AgentToolName, HarnessRegistry, McpServerSpec, ToolEndpoint, ToolGrantSet, ToolPermissions,
+    session_runtime::InvocationKind,
+};
+use flow_harnesses::{
+    DefaultHarnessRegistry, preview_invocation,
+    tool_transport::{TICKET_VAR, URL_VAR, plan_tool_run},
+};
+use serde_json::Value;
+
+const HELPER: &str = "/opt/prometheon/bin/prometheon-tool";
+
+fn grants() -> ToolGrantSet {
+    ToolGrantSet {
+        tools: vec![AgentToolName::SubmitOutput, AgentToolName::GetArtifact],
+        ..ToolGrantSet::default()
+    }
+}
+
+fn endpoint() -> ToolEndpoint {
+    ToolEndpoint {
+        base_url: "http://127.0.0.1:4321/".to_owned(),
+    }
+}
+
+fn mcp_config(plan: &flow_harnesses::tool_transport::ToolRunPlan) -> Option<&str> {
+    plan.command_line
+        .scratch_files
+        .iter()
+        .find(|file| {
+            file.relative_path.ends_with("mcp.json") || file.relative_path.ends_with("_mcp.ts")
+        })
+        .map(|file| file.contents.as_str())
+}
+
+#[test]
+fn mcp_harnesses_get_a_per_run_mcp_config_and_others_the_path_helper() {
+    let mut invocation = preview_invocation(None, None, String::new(), "task".to_owned());
+    invocation.scratch_dir = "/ws/.prometheon/runs/r1/scratch".into();
+    for backend in DefaultHarnessRegistry::default().all() {
+        let plan = plan_tool_run(
+            backend.as_ref(),
+            InvocationKind::Work,
+            &invocation,
+            &grants(),
+            &endpoint(),
+            Path::new(HELPER),
+        );
+        let id = backend.harness_id();
+        assert_eq!(plan.wiring.ticket_var, TICKET_VAR, "{id}");
+        assert_eq!(
+            plan.wiring.env.set.get(URL_VAR).map(String::as_str),
+            Some("http://127.0.0.1:4321/mcp"),
+            "{id}"
+        );
+        if backend.harness_capabilities().mcp {
+            assert_eq!(plan.transport, "mcp", "{id}");
+            assert!(plan.wiring.path_prepend.is_empty(), "{id}");
+            let config = mcp_config(&plan).unwrap_or_default();
+            assert!(
+                config.contains(HELPER) && config.contains("\"mcp\""),
+                "{id}: {config}"
+            );
+            assert!(config.contains(TICKET_VAR), "{id}: ticket variable named");
+        } else {
+            assert_eq!(plan.transport, "path_helper", "{id}");
+            assert_eq!(
+                plan.wiring.path_prepend,
+                [Path::new("/opt/prometheon/bin")],
+                "{id}"
+            );
+            assert!(plan.wiring.mcp_servers.is_empty(), "{id}");
+            assert!(mcp_config(&plan).is_none(), "{id}");
+        }
+        assert!(
+            plan.wiring
+                .prompt_note
+                .contains_key(&AgentToolName::SubmitOutput)
+        );
+    }
+}
+
+#[test]
+fn consults_get_no_mcp_server() {
+    let mut invocation = preview_invocation(None, None, String::new(), "question".to_owned());
+    invocation.permissions = ToolPermissions {
+        read: true,
+        edit: true,
+        shell: true,
+        web: true,
+        library_item_ids: vec!["lib_search".to_owned()],
+    };
+    invocation.mcp_servers = vec![McpServerSpec {
+        name: "user-server".to_owned(),
+        command: "user-mcp".to_owned(),
+        args: Vec::new(),
+        env_names: Vec::new(),
+    }];
+    for backend in DefaultHarnessRegistry::default().all() {
+        let plan = plan_tool_run(
+            backend.as_ref(),
+            InvocationKind::Consult,
+            &invocation,
+            &grants(),
+            &endpoint(),
+            Path::new(HELPER),
+        );
+        let id = backend.harness_id();
+        assert_eq!(plan.transport, "path_helper", "{id}");
+        assert!(mcp_config(&plan).is_none(), "{id}");
+        let mut expected = invocation.clone();
+        expected.mcp_servers.clear();
+        assert_eq!(
+            plan.command_line,
+            backend.build_invocation(&expected),
+            "{id}"
+        );
+    }
+}
+
+/// Answers `count` requests: each JSON-RPC body is echoed back inside a result, after checking
+/// the ticket. Returns the request bodies it saw.
+fn fake_endpoint(count: usize) -> (String, thread::JoinHandle<Vec<Value>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap_or_else(|err| panic!("{err}"));
+    let url = format!(
+        "http://{}/mcp",
+        listener.local_addr().unwrap_or_else(|e| panic!("{e}"))
+    );
+    let handle = thread::spawn(move || {
+        let mut seen = Vec::new();
+        for stream in listener.incoming().take(count).flatten() {
+            let mut reader = BufReader::new(stream);
+            let (mut len, mut authorized, mut line) = (0usize, false, String::new());
+            while reader.read_line(&mut line).is_ok_and(|n| n > 0) && line != "\r\n" {
+                let lower = line.to_ascii_lowercase();
+                if let Some(v) = lower.strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap_or(0);
+                }
+                authorized |= line.trim() == "Authorization: Bearer ptk_test";
+                line.clear();
+            }
+            let mut body = vec![0; len];
+            let _ = reader.read_exact(&mut body);
+            let req: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            let reply = if authorized {
+                let result = serde_json::json!({"structuredContent": {"result": "accepted"}, "isError": false});
+                serde_json::json!({"jsonrpc": "2.0", "id": req["id"], "result": result}).to_string()
+            } else {
+                r#"{"code":"UNAUTHORIZED"}"#.to_owned()
+            };
+            let status = if authorized {
+                "200 OK"
+            } else {
+                "401 Unauthorized"
+            };
+            let _ = write!(
+                reader.get_mut(),
+                "HTTP/1.1 {status}\r\ncontent-length: {}\r\n\r\n{reply}",
+                reply.len()
+            );
+            seen.push(req);
+        }
+        seen
+    });
+    (url, handle)
+}
+
+fn helper(args: &[&str], url: &str, stdin: &str) -> (i32, String) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_prometheon-tool"))
+        .args(args)
+        .env(TICKET_VAR, "ptk_test")
+        .env(URL_VAR, url)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap_or_else(|err| panic!("{err}"));
+    if let Some(mut pipe) = child.stdin.take() {
+        let _ = pipe.write_all(stdin.as_bytes());
+    }
+    let out = child
+        .wait_with_output()
+        .unwrap_or_else(|err| panic!("{err}"));
+    let text = [out.stdout, out.stderr].concat();
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&text).into_owned(),
+    )
+}
+
+#[test]
+fn path_helper_and_mcp_bridge_dispatch_to_loopback_with_the_env_ticket() {
+    let (url, server) = fake_endpoint(2);
+    let submit = r#"{"output":{"kind":"text","text":"done"}}"#;
+    let (code, out) = helper(&["submit", submit], &url, "");
+    assert_eq!((code, out.trim()), (0, r#"{"result":"accepted"}"#));
+    let init = r#"{"jsonrpc":"2.0","id":7,"method":"initialize"}"#;
+    let (code, out) = helper(&["mcp"], &url, &format!("{init}\n"));
+    let reply: Value = serde_json::from_str(out.trim()).unwrap_or(Value::Null);
+    assert_eq!((code, reply["id"].as_i64()), (0, Some(7)));
+
+    let seen = server.join().unwrap_or_default();
+    assert_eq!(seen[0]["method"], "tools/call");
+    assert_eq!(seen[0]["params"]["name"], "submit_output");
+    assert_eq!(seen[0]["params"]["arguments"]["output"]["text"], "done");
+    assert_eq!(seen[1]["method"], "initialize");
+
+    for (args, url) in [
+        (
+            vec!["get-artifact", r#"{"path":"a.md"}"#],
+            "http://example.com:80/mcp",
+        ),
+        (vec!["nope", "{}"], url.as_str()),
+        (vec!["submit", "[1]"], url.as_str()),
+    ] {
+        assert_eq!(helper(&args, url, "").0, 2, "{args:?} {url}");
+    }
+}

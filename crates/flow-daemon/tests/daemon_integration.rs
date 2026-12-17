@@ -179,6 +179,7 @@ fn fake_agent_profile() -> AgentProfile {
         ui_meta: None,
         created_at_utc_ms: 1,
         updated_at_utc_ms: 1,
+        loop_guard: None,
     }
 }
 
@@ -4916,6 +4917,20 @@ async fn work_flows_along_workspace_edges_merges_fan_in_detects_conflicts_and_pu
     )
     .await?;
     assert!(details3.result_branches.is_none());
+    // The join fails before its CLI starts and still shows Running, then Failed.
+    let join_states: Vec<NodeRunStatus> = ev3
+        .iter()
+        .filter_map(|e| {
+            let RunEvent::NodeStateChanged {
+                node_id, status, ..
+            } = e
+            else {
+                return None;
+            };
+            (node_id.as_str() == "conf_join").then_some(*status)
+        })
+        .collect();
+    assert_eq!(join_states, [NodeRunStatus::Running, NodeRunStatus::Failed]);
     let join_err = find_node(&details3, "conf_join")?
         .error
         .as_deref()
@@ -5931,6 +5946,169 @@ async fn secrets_and_unsafe_cli_ids_refused_at_every_write_and_load_point() -> T
             .iter()
             .any(|h| matches!(h.definition.harness_id.as_str(), "BadM" | "BadE"))
     );
+
+    daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn agent_nodes_run_through_the_invocation_runner_and_their_records_are_readable() -> TestResult
+{
+    let tmp = TempDir::new()?;
+    let (data_dir, ws) = (tmp.path().join("data"), tmp.path().join("ws"));
+    tokio::fs::create_dir_all(&ws).await?;
+    let daemon = start_test_daemon(&data_dir, None).await?;
+    let ws_input = FlowValue::Workspace(GitSnapshot {
+        repo_root: ws.clone(),
+        commit_sha: String::new(),
+        hidden_ref: String::new(),
+        diff_asset: None,
+    });
+    let task = |file: &str| format!("#fake edit={file} content=done tokens=40 tokens_out=7\ngo");
+    let flow = FlowGraph {
+        id: FlowId::from("flw_invoke"),
+        name: "Invoke".to_owned(),
+        description: String::new(),
+        nodes: vec![
+            make_node("ws_in", NodeKind::Input { value: ws_input }),
+            make_agent_node("first", Some(&task("a.txt")), &[]),
+            make_agent_node("second", Some(&task("b.txt")), &[]),
+        ],
+        edges: vec![
+            make_edge(
+                "e1",
+                "ws_in",
+                ports::INPUT_OUT,
+                "first",
+                ports::HARNESS_IN_WORKSPACE,
+                EdgeKind::Forward,
+            ),
+            make_edge(
+                "e2",
+                "ws_in",
+                ports::INPUT_OUT,
+                "second",
+                ports::HARNESS_IN_WORKSPACE,
+                EdgeKind::Forward,
+            ),
+        ],
+        ui_meta: None,
+    };
+    let body = Some(serde_json::to_value(&flow)?);
+    let put = send_json::<FlowGraph>(&daemon, Method::PUT, "/api/flows/flw_invoke", body).await?;
+    assert_eq!(put.0, StatusCode::OK);
+    let (st, started): (StatusCode, StartRunResponse) =
+        send_json(&daemon, Method::POST, "/api/flows/flw_invoke/runs", None).await?;
+    assert_eq!(st, StatusCode::ACCEPTED);
+    let ws_uri = format!("/api/runs/{}/ws", started.run_id);
+    let events = collect_ws_run_events(&daemon, &ws_uri, Duration::from_secs(15)).await?;
+    assert!(matches!(
+        events.last(),
+        Some(RunEvent::RunStateChanged {
+            status: RunStatus::Succeeded,
+            ..
+        })
+    ));
+
+    // One start, one end and one sealed log per agent node: none published twice.
+    for node in ["first", "second"] {
+        let count = |want: fn(&RunEvent) -> bool| {
+            events
+                .iter()
+                .filter(|e| want(e))
+                .filter(|e| match e {
+                    RunEvent::NodeStateChanged { node_id, .. }
+                    | RunEvent::NodeLogSealed { node_id, .. } => node_id.as_str() == node,
+                    RunEvent::RunStateChanged { .. }
+                    | RunEvent::NodeLogChunk { .. }
+                    | RunEvent::NodeTelemetry { .. }
+                    | RunEvent::NodeOutputProduced { .. }
+                    | RunEvent::LoopBreakTriggered { .. } => false,
+                })
+                .count()
+        };
+        let running = count(|e| {
+            matches!(
+                e,
+                RunEvent::NodeStateChanged {
+                    status: NodeRunStatus::Running,
+                    ..
+                }
+            )
+        });
+        let done = count(|e| {
+            matches!(
+                e,
+                RunEvent::NodeStateChanged {
+                    status: NodeRunStatus::Succeeded,
+                    ..
+                }
+            )
+        });
+        let sealed = count(|e| matches!(e, RunEvent::NodeLogSealed { .. }));
+        assert_eq!((running, done, sealed), (1, 1, 1), "events of {node}");
+        // The node's last log lines are stored before its final state and its sealed log.
+        let position = |want: &dyn Fn(&RunEvent) -> bool| events.iter().rposition(want);
+        let last_chunk = position(
+            &|e| matches!(e, RunEvent::NodeLogChunk { node_id, .. } if node_id.as_str() == node),
+        );
+        let state = position(&|e| {
+            matches!(e, RunEvent::NodeStateChanged { node_id, status: NodeRunStatus::Succeeded, .. }
+                if node_id.as_str() == node)
+        });
+        let seal = position(
+            &|e| matches!(e, RunEvent::NodeLogSealed { node_id, .. } if node_id.as_str() == node),
+        );
+        assert!(last_chunk.is_some(), "{node} streamed its log");
+        assert!(last_chunk < state && last_chunk < seal, "order of {node}");
+    }
+
+    let uri = format!("/api/runs/{}/invocations", started.run_id);
+    let (st, records): (StatusCode, Vec<flow_contracts::InvocationRecord>) =
+        send_json(&daemon, Method::GET, &uri, None).await?;
+    assert_eq!(st, StatusCode::OK);
+    let mut nodes: Vec<&str> = records.iter().map(|r| r.node_id.as_str()).collect();
+    nodes.sort_unstable();
+    assert_eq!(nodes, ["first", "second"]);
+    for record in &records {
+        assert!(
+            record.succeeded && record.error_class.is_none(),
+            "{record:?}"
+        );
+        assert_eq!((record.input_tokens, record.output_tokens), (40, 7));
+        let usage: Vec<(u64, u64)> = record
+            .usage
+            .iter()
+            .map(|u| (u.usage.input_tokens, u.usage.output_tokens))
+            .collect();
+        assert_eq!(usage, [(40, 7)]);
+        let prompt = record.prompt.as_ref().ok_or("prompt parts missing")?;
+        assert!(
+            prompt
+                .main_parts
+                .iter()
+                .any(|p| p.content.contains("#fake edit="))
+        );
+        assert!(
+            record.output_validation.is_empty(),
+            "flow nodes ask for no output yet"
+        );
+    }
+    let first = records.first().ok_or("no record")?;
+    let (st, one): (StatusCode, flow_contracts::InvocationRecord) = send_json(
+        &daemon,
+        Method::GET,
+        &format!("/api/invocations/{}", first.id),
+        None,
+    )
+    .await?;
+    assert_eq!((st, &one), (StatusCode::OK, first));
+    let missing: (StatusCode, serde_json::Value) =
+        send_json(&daemon, Method::GET, "/api/invocations/inv_nope", None).await?;
+    assert_eq!(missing.0, StatusCode::NOT_FOUND);
+    let unknown_run: (StatusCode, serde_json::Value) =
+        send_json(&daemon, Method::GET, "/api/runs/run_nope/invocations", None).await?;
+    assert_eq!(unknown_run.0, StatusCode::NOT_FOUND);
 
     daemon.shutdown().await;
     Ok(())

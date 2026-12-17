@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use flow_contracts::{
     AgentInvocation, CliHarnessBackend, EnvChanges, HarnessCapabilities, HarnessCommandLine,
     HarnessCommandOutput, HarnessId, HarnessStreamEvent, LoginState, ScratchFile, StreamSource,
@@ -112,6 +114,55 @@ impl_cli_harness_backend! {
             }
         }
 
+        fn attach_local_model_server(
+            &self,
+            cmd: &mut HarnessCommandLine,
+            scratch_dir: &Path,
+            server_url: &str,
+            model_id: &str,
+        ) {
+            // The run's private `opencode.json` gains an OpenAI-compatible provider named `local`,
+            // so `--model local/<id>` reaches the user's server. Address only: no key field.
+            let existing = cmd
+                .scratch_files
+                .iter()
+                .position(|f| f.relative_path == OPENCODE_CONFIG_FILE);
+            let mut cfg = existing
+                .and_then(|i| cmd.scratch_files.get(i))
+                .and_then(|f| serde_json::from_str::<Map<String, Value>>(&f.contents).ok())
+                .unwrap_or_default();
+            let mut providers = cfg
+                .remove("provider")
+                .and_then(|v| match v {
+                    Value::Object(map) => Some(map),
+                    Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) => None,
+                })
+                .unwrap_or_default();
+            providers.insert(
+                "local".to_owned(),
+                json!({
+                    "npm": "@ai-sdk/openai-compatible",
+                    "name": "Local model server",
+                    "options": { "baseURL": server_url },
+                    "models": { model_id: { "name": model_id } },
+                }),
+            );
+            cfg.insert("provider".to_owned(), Value::Object(providers));
+            let contents = serde_json::to_string_pretty(&Value::Object(cfg)).unwrap_or_default();
+            let file = ScratchFile {
+                relative_path: OPENCODE_CONFIG_FILE.to_owned(),
+                contents,
+            };
+            match existing.and_then(|i| cmd.scratch_files.get_mut(i)) {
+                Some(slot) => *slot = file,
+                None => cmd.scratch_files.push(file),
+            }
+            cmd.env.set.insert(
+                "OPENCODE_CONFIG".to_owned(),
+                scratch_dir.join(OPENCODE_CONFIG_FILE).to_string_lossy().into_owned(),
+            );
+        }
+
         fn parse_stream_line(&self, line: &str, source: StreamSource) -> Vec<HarnessStreamEvent> {
             parse_structured_or_text_line(line, source, parse_opencode_json)
         }
@@ -148,6 +199,8 @@ impl_cli_harness_backend! {
         }
     }
 }
+
+const OPENCODE_CONFIG_FILE: &str = "opencode.json";
 
 fn opencode_usage_from_tokens(
     t: &Map<String, Value>,

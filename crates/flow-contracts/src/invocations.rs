@@ -109,6 +109,19 @@ pub struct InvocationRecord {
     pub reported_tool_calls: Vec<CustomAgentReportedToolCall>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub custom_kpis: Vec<CustomAgentKpi>,
+    /// The prompts the agent was given, as source-attributed parts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<crate::ComposedPromptBundle>,
+    /// One output check per attempt.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub output_validation: Vec<crate::OutputValidationRecord>,
+    /// Tokens and cost per model.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub usage: Vec<crate::session_runtime::InvocationModelUsage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_class: Option<crate::harness::AdapterErrorClass>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_message: Option<String>,
 }
 
 #[cfg(test)]
@@ -162,6 +175,11 @@ mod tests {
                 value: 0.95,
                 unit: Some("ratio".to_owned()),
             }],
+            prompt: None,
+            output_validation: Vec::new(),
+            usage: Vec::new(),
+            error_class: None,
+            error_message: None,
         };
         let encoded = serde_json::to_string(&full)?;
         let decoded: InvocationRecord = serde_json::from_str(&encoded)?;

@@ -15,6 +15,7 @@ pub mod artifact_rules;
 pub mod builder_draft;
 pub mod catalog_rules;
 pub mod code_output;
+pub mod consultations;
 pub mod coordinator;
 pub mod custom_program;
 pub mod disabled_effects;
@@ -26,8 +27,10 @@ pub mod flow_overview;
 pub mod flow_portability;
 pub mod flow_validation;
 pub mod folder_rules;
+pub mod invocation_rules;
 pub mod library_inject;
 pub mod library_scan;
+pub mod local_models;
 pub mod loop_eval;
 pub mod output_checks;
 pub mod overrides;
@@ -63,6 +66,11 @@ pub use catalog_rules::{
     merge_harness_catalog,
 };
 pub use code_output::{ParsedCodeOutput, parse_code_output};
+pub use consultations::{
+    ConsultPermit, ConsultRefusal, ConsultRequest, ConsultablePeer, DEFAULT_MAX_CONSULTS,
+    DEFAULT_TALK_MAX_MESSAGES, MAX_CONSULT_DEPTH, ResolvedTalkLine, check_consultation_guards,
+    format_talk_roster, resolve_talk_line,
+};
 pub use coordinator::{
     CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, NoopEventSink,
     RunExecutionReport, compute_result_branches,
@@ -100,6 +108,10 @@ pub use library_inject::{
     AssembledLibraryInjection, LibraryInjectionItem, assemble_library_injection,
 };
 pub use library_scan::*;
+pub use local_models::{
+    LOCAL_MODEL_PREFIX, LocalServerUrlError, classify_openai_models_response,
+    find_agents_blocked_by_local_server, validate_local_server_url,
+};
 pub use loop_eval::evaluate_loop_break;
 pub use output_checks::{
     AnyOutputCheck, AssetOutputCheck, CardsOutputCheck, CodeOutputCheck, DataOutputCheck,

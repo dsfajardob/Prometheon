@@ -165,6 +165,8 @@ pub enum LimitKind {
     WallClock,
     TokenBudget,
     Quota,
+    /// A talk line's conversation has no messages left.
+    Conversation,
 }
 
 /// Who a question is for.
@@ -750,6 +752,50 @@ pub struct InvocationResult {
     /// The artifact holding the patch a cut run left behind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cut_patch_artifact_id: Option<String>,
+    /// Why the guard stopped it, when `error_class` is `Stuck`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stuck: Option<StuckDetails>,
+}
+
+/// What made the guard step in: the same tool calls repeated without progress, or silence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum StuckReason {
+    RepeatedCalls,
+    Silence,
+}
+
+/// One tool call an agent kept making, and how many times in a row.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct RepeatedToolCall {
+    pub name: String,
+    pub summary: String,
+    pub count: NonZeroU32,
+}
+
+/// A guard counting toward its limit on a running invocation, shown live on its node before it
+/// trips. `count` is repeats seen so far, or silent minutes; the guard trips at `limit`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct GuardWarningEvent {
+    pub run_id: RunId,
+    pub node_id: NodeId,
+    pub invocation_id: String,
+    pub reason: StuckReason,
+    pub count: u32,
+    pub limit: NonZeroU32,
+    #[specta(type = specta_typescript::Number)]
+    pub at_utc_ms: i64,
+}
+
+/// Why an invocation was stopped as stuck, with the patch it left behind.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct StuckDetails {
+    pub reason: StuckReason,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repeated_calls: Vec<RepeatedToolCall>,
+    /// The artifact holding the agent's changes when it was stopped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch_artifact_id: Option<String>,
 }
 
 /// What one message of a talk-line conversation is.
@@ -774,6 +820,12 @@ pub struct ConversationRecord {
     pub step_id: Option<StepId>,
     pub from_node: NodeId,
     pub to_node: NodeId,
+    /// The agent of `from_node` when the conversation started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_agent_id: Option<AgentId>,
+    /// The agent of `to_node` when the conversation started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_agent_id: Option<AgentId>,
     pub max_messages: u32,
     pub used: u32,
     #[specta(type = specta_typescript::Number)]
@@ -785,6 +837,14 @@ impl ConversationRecord {
     pub fn is_closed(&self) -> bool {
         self.used >= self.max_messages
     }
+}
+
+/// What `GET /api/conversations` answers: the conversations and all their messages in order.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ConversationsResponse {
+    pub conversations: Vec<ConversationRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub messages: Vec<AgentMessageRecord>,
 }
 
 /// One message of a conversation. A question and its answer share a `conv_…` thread id.
@@ -809,6 +869,42 @@ pub struct AgentMessageRecord {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stuck_details_and_guard_warning_round_trip() -> Result<(), serde_json::Error> {
+        let stuck: InvocationResult = serde_json::from_str(
+            r#"{"invocation_id":"inv_4","started_at_utc_ms":1,"duration_ms":2,
+                "error_class":"stuck","stuck":{"reason":"repeated_calls",
+                "repeated_calls":[{"name":"Read","summary":"a.rs","count":6}],
+                "patch_artifact_id":"art_2"}}"#,
+        )?;
+        let details = stuck.stuck.clone();
+        assert_eq!(
+            details.as_ref().map(|d| d.reason),
+            Some(StuckReason::RepeatedCalls)
+        );
+        assert_eq!(
+            details
+                .as_ref()
+                .and_then(|d| d.repeated_calls.first())
+                .map(|c| c.count.get()),
+            Some(6)
+        );
+        assert_eq!(
+            details.and_then(|d| d.patch_artifact_id).as_deref(),
+            Some("art_2")
+        );
+        let again: InvocationResult = serde_json::from_str(&serde_json::to_string(&stuck)?)?;
+        assert_eq!(again, stuck);
+        let silent: StuckDetails = serde_json::from_str(r#"{"reason":"silence"}"#)?;
+        assert!(silent.repeated_calls.is_empty() && silent.patch_artifact_id.is_none());
+        let warning: GuardWarningEvent = serde_json::from_str(
+            r#"{"run_id":"r","node_id":"n","invocation_id":"i","reason":"silence",
+                "count":4,"limit":15,"at_utc_ms":9}"#,
+        )?;
+        assert_eq!((warning.count, warning.limit.get()), (4, 15));
+        Ok(())
+    }
 
     #[test]
     fn invocation_result_carries_fallback_provenance() -> Result<(), serde_json::Error> {

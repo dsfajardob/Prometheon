@@ -96,6 +96,8 @@ export type AgentConfigFile = {
 	declaration_hash?: string | null,
 	declared_inputs?: CustomAgentContractInput[] | null,
 	declared_outputs?: CustomAgentContractOutput[] | null,
+	/**  The agent's loop guard. [`LoopGuardConfig::default`] when missing. */
+	loop_guard?: LoopGuardConfig | null,
 };
 
 export type AgentConfigFileDocument = {
@@ -135,6 +137,12 @@ export type AgentInvocation = {
 	resume_session_id?: string | null,
 	fork_session?: boolean | null,
 	stdin_prompt?: string | null,
+	/**
+	 *  The workspace the run belongs to, when known. A harness that keeps its own session
+	 *  records puts them inside it, at a folder from `WorkspacePaths`; without it they are kept
+	 *  nowhere.
+	 */
+	workspace_root?: string | null,
 };
 
 /**  Level progress and full tier scale for an agent's performance card back. */
@@ -261,6 +269,8 @@ export type AgentProfile = {
 	output_contract: OutputContract,
 	budgets: InvocationBudgets,
 	ui_meta?: AgentUiMetadata | null,
+	/**  The agent's loop guard. [`LoopGuardConfig::default`] when missing. */
+	loop_guard?: LoopGuardConfig | null,
 	created_at_utc_ms: number,
 	updated_at_utc_ms: number,
 };
@@ -299,12 +309,16 @@ export type AgentToolName = "ask_agent" | "ask_user" | "submit_output" | "save_a
  *  The answer to one tool call. `Refused` is an answer too: the agent reads the reason and
  *  can act on it.
  */
-export type AgentToolResult = { result: "answer"; text: string } | 
+export type AgentToolResult = { result: "answer"; text: string; 
+/**  The `conv_…` thread of an `ask_agent` answer, to pass back for a follow-up. */
+conversation_id?: string | null } | 
 /**
  *  The question is waiting for its answer, which can take longer than a tool call may.
  *  The agent asks again with `AgentToolCall::GetAnswer`.
  */
-{ result: "pending"; question_id: QuestionId } | { result: "accepted" } | { result: "artifact_saved"; hash: Blake3Hash } | { result: "artifact"; name: string; mime: string; text: string } | { result: "state"; 
+{ result: "pending"; question_id: QuestionId } | { result: "accepted"; 
+/**  Set when the acceptance is provisional, saying which check is still to come. */
+note?: string | null } | { result: "artifact_saved"; hash: Blake3Hash } | { result: "artifact"; name: string; mime: string; text: string } | { result: "state"; 
 /**  `None` when the key was never set. */
 value?: Value | null } | { result: "context"; name: string; text: string } | { result: "refused"; reason: string };
 
@@ -364,6 +378,21 @@ export type AppSettings = {
 	skill_library_path?: string | null,
 	/**  The check command for code outputs kept from older settings files. Empty by default. */
 	legacy_code_check_command?: string | null,
+	/**
+	 *  The address of a model server the user runs on their own (an OpenAI-compatible
+	 *  `http(s)://host:port/v1`). An address only: no key is stored for it, ever.
+	 */
+	local_model_server_url?: string | null,
+	/**
+	 *  Minutes an invocation may stay silent before its node shows a stall warning.
+	 *  [`DEFAULT_STALL_WARN_MINUTES`] when missing.
+	 */
+	stall_warn_minutes?: number | null,
+	/**
+	 *  Minutes an invocation may stay silent before it is stopped as stuck.
+	 *  [`DEFAULT_STALL_STOP_MINUTES`] when missing.
+	 */
+	stall_stop_minutes?: number | null,
 };
 
 /**  Query for listing artifacts; at least one field must be set. */
@@ -402,6 +431,8 @@ export type ArtifactType = "document" | "plan" | "brief" | "code_diff" | "test_r
 export type AskAgentToolArgs = {
 	agent_id: AgentId,
 	question: string,
+	/**  The `conv_…` thread of an earlier answer, to follow up on it. */
+	conversation_id?: string | null,
 };
 
 export type AssetHandle = {
@@ -750,9 +781,19 @@ export type ConversationRecord = {
 	step_id?: StepId | null,
 	from_node: NodeId,
 	to_node: NodeId,
+	/**  The agent of `from_node` when the conversation started. */
+	from_agent_id?: AgentId | null,
+	/**  The agent of `to_node` when the conversation started. */
+	to_agent_id?: AgentId | null,
 	max_messages: number,
 	used: number,
 	created_at_utc_ms: number,
+};
+
+/**  What `GET /api/conversations` answers: the conversations and all their messages in order. */
+export type ConversationsResponse = {
+	conversations: ConversationRecord[],
+	messages?: AgentMessageRecord[],
 };
 
 export type CopySessionDocsRequest = {
@@ -1523,6 +1564,20 @@ export type GitSnapshot = {
 };
 
 /**
+ *  A guard counting toward its limit on a running invocation, shown live on its node before it
+ *  trips. `count` is repeats seen so far, or silent minutes; the guard trips at `limit`.
+ */
+export type GuardWarningEvent = {
+	run_id: RunId,
+	node_id: NodeId,
+	invocation_id: string,
+	reason: StuckReason,
+	count: number,
+	limit: number,
+	at_utc_ms: number,
+};
+
+/**
  *  How context and workspace state are handed off across an edge. An edge without a mode
  *  hands off a brief (`Brief`); `PassThrough` forwards the upstream output unchanged.
  */
@@ -1933,6 +1988,14 @@ export type InvocationRecord = {
 	reasoning_text?: string | null,
 	reported_tool_calls?: CustomAgentReportedToolCall[],
 	custom_kpis?: CustomAgentKpi[],
+	/**  The prompts the agent was given, as source-attributed parts. */
+	prompt?: ComposedPromptBundle | null,
+	/**  One output check per attempt. */
+	output_validation?: OutputValidationRecord[],
+	/**  Tokens and cost per model. */
+	usage?: InvocationModelUsage[],
+	error_class?: AdapterErrorClass | null,
+	error_message?: string | null,
 };
 
 /**  How one invocation ended. `error_class` is `None` exactly when it succeeded. */
@@ -1962,6 +2025,8 @@ export type InvocationResult = {
 	usage_incomplete?: boolean | null,
 	/**  The artifact holding the patch a cut run left behind. */
 	cut_patch_artifact_id?: string | null,
+	/**  Why the guard stopped it, when `error_class` is `Stuck`. */
+	stuck?: StuckDetails | null,
 };
 
 export type LibraryCliSupport = {
@@ -2036,7 +2101,9 @@ export type LibraryUpdateDiff = {
 
 export type LibraryWarningKind = "RunsLocalProcess" | "ContainsScripts" | "UnsupportedHooks" | "UnsupportedForeignAdapter";
 
-export type LimitKind = "rounds" | "wall_clock" | "token_budget" | "quota";
+export type LimitKind = "rounds" | "wall_clock" | "token_budget" | "quota" | 
+/**  A talk line's conversation has no messages left. */
+"conversation";
 
 export type LinkedFolder = {
 	id: string,
@@ -2083,6 +2150,21 @@ export type LocalMcpServerConfig = {
 	one_at_a_time?: boolean | null,
 };
 
+/**
+ *  What the user's own OpenAI-compatible local model server answered when asked for its models
+ *  (`GET <url>/models`). An unreachable server is its own outcome, never a quota: nothing was
+ *  used up, the user only has to start the server or fix its address.
+ */
+export type LocalServerProbe = 
+/**  No local model server address in the app settings. */
+{ status: "not_configured" } | 
+/**  The server listed its models, split by what they are for. */
+{ status: "reachable"; chat_models: string[]; embedding_models: string[] } | 
+/**  Nothing answered at the address (refused, timed out, name not found). */
+{ status: "unreachable"; message: string } | 
+/**  Something answered, but not with an OpenAI-compatible model list. */
+{ status: "invalid_response"; message: string };
+
 export type LogStream = "Stdout" | "Stderr" | "System";
 
 /**  Authentication state reported by probing a local CLI harness. */
@@ -2092,6 +2174,15 @@ export type LoginProbeStatus = "logged_in" | "logged_out" | "unknown";
 export type LoginState = "signed_in" | "signed_out" | 
 /**  The harness has no probe, or its answer could not be read. */
 "unknown";
+
+/**
+ *  How an agent's loop guard watches for the same tool calls repeated without progress.
+ *  Missing fields take their defaults: on, after [`DEFAULT_LOOP_GUARD_REPEAT_THRESHOLD`] repeats.
+ */
+export type LoopGuardConfig = {
+	enabled?: boolean,
+	repeat_threshold?: number,
+};
 
 export type LoopPolicy = {
 	max_iterations: number,
@@ -2548,6 +2639,13 @@ export type RemovedModelWarning = {
 	harness_id: HarnessId,
 	missing_model: string,
 	suggested_replacements: string[],
+};
+
+/**  One tool call an agent kept making, and how many times in a row. */
+export type RepeatedToolCall = {
+	name: string,
+	summary: string,
+	count: number,
 };
 
 /**  One labelled value of a command report (`Version` / `2.1.0`). */
@@ -3143,6 +3241,17 @@ export type StructuredCardDraft = {
 	size?: CardSize,
 };
 
+/**  Why an invocation was stopped as stuck, with the patch it left behind. */
+export type StuckDetails = {
+	reason: StuckReason,
+	repeated_calls?: RepeatedToolCall[],
+	/**  The artifact holding the agent's changes when it was stopped. */
+	patch_artifact_id?: string | null,
+};
+
+/**  What made the guard step in: the same tool calls repeated without progress, or silence. */
+export type StuckReason = "repeated_calls" | "silence";
+
 /**  What an agent hands in through the `submit_output` tool. */
 export type SubmitOutputPayload = {
 	output: SubmittedOutput,
@@ -3248,8 +3357,9 @@ export type ToolGrantSet = {
 	/**  Agents of the flow this run may consult with `ask_agent`. */
 	ask_agents?: AgentId[],
 	/**
-	 *  Folders, relative to the workspace, where `save_artifact` may write. A path that leaves
-	 *  them (or the workspace) is refused.
+	 *  Folders, relative to the workspace, where `save_artifact` may write (`.`, `./docs` and
+	 *  `docs/` are normalised). A path that leaves them (or the workspace) is refused. Empty:
+	 *  anywhere in the workspace except `.prometheon/`.
 	 */
 	writable_paths?: string[],
 };

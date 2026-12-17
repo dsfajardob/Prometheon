@@ -695,6 +695,29 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::NOT_FOUND,
         ),
         (
+            "/api/invocations/{id}",
+            "/api/invocations/inv_missing".to_owned(),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "/api/runs/{id}/invocations",
+            format!("/api/runs/{}/invocations", started.run_id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/invocations/{id}/tool-calls",
+            "/api/invocations/inv_missing/tool-calls".to_owned(),
+            StatusCode::OK,
+        ),
+        (
+            "/api/conversations",
+            format!(
+                "/api/conversations?session_id={}&turn_id=turn_x",
+                session.id
+            ),
+            StatusCode::OK,
+        ),
+        (
             "/api/attention",
             "/api/attention".to_owned(),
             StatusCode::OK,

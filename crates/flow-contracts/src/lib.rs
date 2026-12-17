@@ -32,7 +32,8 @@ use std::{collections::BTreeMap, fmt, num::NonZeroU32, path::PathBuf};
 pub use agent_cards::*;
 pub use builder::*;
 pub use catalog::{
-    EffortId, HarnessCommandDef, HarnessDefinitionFile, HarnessModelDef, ModelPrice,
+    EffortId, HarnessCommandDef, HarnessDefinitionFile, HarnessModelDef, LocalServerProbe,
+    ModelPrice,
 };
 pub use delivery::{
     CardWorktree, DeliverRequest, DeliveryRecord, DiffFileStat, DiffFileStatus, DiffSummary,
@@ -81,10 +82,10 @@ pub use projects_agents::{
 };
 pub use session_runtime::{
     Actor, AgentMessageKind, AgentMessageRecord, CheckCommandEvidence, ConversationRecord,
-    CutRunReason, DeliveryId, DeliveryOutcome, EventFilter, EventPayload, FindingSeverity,
-    GateDecision, GateId, GateKind, GitEvidence, LimitKind, NewEvent, OutputCheckContext,
-    OutputCheckResult, OutputEvidence, OutputFinding, PauseReason, QuestionId, QuestionTarget,
-    SessionCommand, SessionEvent, StepId, StoredEvent,
+    ConversationsResponse, CutRunReason, DeliveryId, DeliveryOutcome, EventFilter, EventPayload,
+    FindingSeverity, GateDecision, GateId, GateKind, GitEvidence, LimitKind, NewEvent,
+    OutputCheckContext, OutputCheckResult, OutputEvidence, OutputFinding, PauseReason, QuestionId,
+    QuestionTarget, SessionCommand, SessionEvent, StepId, StoredEvent,
 };
 pub use sessions_turns::{
     AttentionItem, AttentionKind, BoardColumn, BrowseDirectoryResponse, CardId, CardSize,
