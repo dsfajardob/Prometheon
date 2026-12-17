@@ -369,6 +369,7 @@ pub fn collect_types() -> Types {
         .register::<crate::session_runtime::AgentMessageKind>()
         .register::<crate::session_runtime::ConversationRecord>()
         .register::<crate::session_runtime::AgentMessageRecord>()
+        .register::<crate::session_runtime::ConversationsResponse>()
         .register::<InvocationPreviewRequest>()
         .register::<InvocationPreview>()
         .register::<RunHarnessCommandRequest>()

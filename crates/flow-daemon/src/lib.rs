@@ -20,6 +20,9 @@ pub mod builder_runner;
 pub mod catalog_routes;
 pub mod code_executor;
 pub mod code_routes;
+pub mod consultations;
+pub mod conversations_db;
+pub mod conversations_routes;
 pub mod custom_agents_routes;
 pub mod db;
 pub mod definition_history;
@@ -67,6 +70,7 @@ pub use builder_mcp::{
     DEFAULT_TICKET_TTL,
 };
 pub use code_executor::CodeExecutor;
+pub use consultations::{ConsultScope, ConsultationService, ScopeGuard};
 pub use db::{DaemonDb, PersistingAssetStore, WorkspaceDb};
 pub use error::{DaemonError, Spec002ApiError};
 pub use event_store::WorkspaceEventStore;

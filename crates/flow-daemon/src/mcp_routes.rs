@@ -116,8 +116,12 @@ fn tool_def(tool: AgentToolName) -> Value {
             json!({ "path": string }),
             json!(["path"]),
         ),
-        AgentToolName::AskAgent
-        | AgentToolName::AskUser
+        AgentToolName::AskAgent => (
+            "Consult a peer agent of this step and wait for its answer; pass conversation_id from an earlier answer to follow up.",
+            json!({ "agent_id": string, "question": string, "conversation_id": string }),
+            json!(["agent_id", "question"]),
+        ),
+        AgentToolName::AskUser
         | AgentToolName::StateGet
         | AgentToolName::StateSet
         | AgentToolName::OpenContext => ("Not served by this daemon yet.", json!({}), json!([])),
