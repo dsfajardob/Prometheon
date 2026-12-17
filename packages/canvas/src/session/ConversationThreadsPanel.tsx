@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useState } from 'react';
 import type { Context, ReactElement } from 'react';
 import type {
-  AgentMessageRecord, CardId, ConversationRecord, NodeId, SessionId, TurnAgentExecution, TurnId,
+  AgentId, AgentMessageRecord, CardId, ConversationRecord, NodeId, SessionId, TurnAgentExecution, TurnId,
 } from '@prometheon/contracts';
 import type { ConversationsApiClient, ConversationsListing } from '@prometheon/domain';
 import { Badge, SectionHeading } from '@prometheon/ui';
@@ -78,13 +78,26 @@ export function groupConversationThreads(listing: ConversationsListing): readonl
   });
 }
 
-/** Names a node by the agent that ran as it, else by its id. */
-export function buildNodeLabeler(agents: readonly TurnAgentExecution[]): (node: NodeId) => string {
+/** Names a node of a conversation by the agent recorded for it, else by the node id. */
+export type ConversationLabeler = (conversation: ConversationRecord, node: NodeId) => string;
+
+/** The agent the conversation recorded for one of its nodes, if any. */
+export function conversationAgentOf(conversation: ConversationRecord, node: NodeId): AgentId | null {
+  if (node === conversation.from_node) return conversation.from_agent_id ?? null;
+  if (node === conversation.to_node) return conversation.to_agent_id ?? null;
+  return null;
+}
+
+/** Labels a conversation's nodes with the display names of the turn's agents. */
+export function buildConversationLabeler(agents: readonly TurnAgentExecution[]): ConversationLabeler {
   const names = new Map<string, string>();
   for (const exec of agents) {
     if (exec.agent_id != null) names.set(exec.agent_id, exec.agent_name);
   }
-  return (node) => names.get(node) ?? node;
+  return (conversation, node) => {
+    const agent = conversationAgentOf(conversation, node);
+    return (agent === null ? undefined : names.get(agent)) ?? node;
+  };
 }
 
 /** The latest conversation between an agent (any of its ids) and a consult target, in either direction. */
@@ -92,13 +105,14 @@ export function findTalkLineConversation(
   conversations: readonly ConversationRecord[],
   selfIds: readonly string[],
   target: string,
-  labelFor: (node: NodeId) => string,
+  labelFor: ConversationLabeler,
 ): ConversationRecord | null {
   const self = new Set(selfIds);
-  const isTarget = (node: NodeId): boolean => node === target || labelFor(node) === target;
   let latest: ConversationRecord | null = null;
   for (const c of conversations) {
-    const matches = (self.has(c.from_node) && isTarget(c.to_node)) || (self.has(c.to_node) && isTarget(c.from_node));
+    const idOf = (node: NodeId): string => conversationAgentOf(c, node) ?? node;
+    const isTarget = (node: NodeId): boolean => idOf(node) === target || labelFor(c, node) === target;
+    const matches = (self.has(idOf(c.from_node)) && isTarget(c.to_node)) || (self.has(idOf(c.to_node)) && isTarget(c.from_node));
     if (matches && (latest === null || c.created_at_utc_ms >= latest.created_at_utc_ms)) latest = c;
   }
   return latest;
@@ -118,7 +132,7 @@ export function ConversationCounter(props: { readonly conversation: Conversation
 }
 
 export interface ConversationThreadsPanelProps extends ConversationsScope {
-  readonly labelFor: (node: NodeId) => string;
+  readonly labelFor: ConversationLabeler;
   readonly live: boolean;
 }
 
@@ -140,7 +154,7 @@ export function ConversationThreadsPanel(props: ConversationThreadsPanelProps): 
           >
             <div className="flex items-center justify-between gap-2 text-[11px]">
               <span className="truncate font-medium text-secondary-foreground">
-                {`${labelFor(conversation.from_node)} and ${labelFor(conversation.to_node)}`}
+                {`${labelFor(conversation, conversation.from_node)} and ${labelFor(conversation, conversation.to_node)}`}
               </span>
               <span className="flex shrink-0 items-center gap-2">
                 {isConversationAtLimit(conversation) ? (
@@ -154,9 +168,9 @@ export function ConversationThreadsPanel(props: ConversationThreadsPanelProps): 
                 {thread.messages.map((message) => (
                   <div key={message.id}>
                     <div className="text-[11px] text-muted-foreground">
-                      <span className="font-medium text-secondary-foreground">{labelFor(message.sender)}</span>
+                      <span className="font-medium text-secondary-foreground">{labelFor(conversation, message.sender)}</span>
                       {message.kind === 'question' ? ' asked ' : ' answered '}
-                      <span className="font-medium text-secondary-foreground">{labelFor(message.recipient)}</span>
+                      <span className="font-medium text-secondary-foreground">{labelFor(conversation, message.recipient)}</span>
                     </div>
                     <p className="text-foreground">{message.content}</p>
                   </div>

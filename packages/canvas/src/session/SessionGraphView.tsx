@@ -14,7 +14,7 @@ import { useAgentRosterStore, useSessionStore } from '@prometheon/domain';
 import { getOfflineBundledAgents } from '../offlineDefinitions';
 import {
   ConversationCounter,
-  buildNodeLabeler,
+  buildConversationLabeler,
   findTalkLineConversation,
   useConversations,
 } from './ConversationThreadsPanel';
@@ -644,7 +644,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
       verdictAgentKeys,
       consultConversations = [],
     } = data;
-    const labelFor = buildNodeLabeler(turn.agents);
+    const labelFor = buildConversationLabeler(turn.agents);
     const totalTokens = turn.tokens.input_tokens + turn.tokens.output_tokens;
     const doneAgents = turn.agents.filter((a) => a.status === 'Done').length;
     const hasLoop =
