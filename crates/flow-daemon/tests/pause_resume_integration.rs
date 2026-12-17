@@ -475,8 +475,8 @@ async fn pause_inside_a_step_starts_not_its_next_node_until_resumed() -> TestRes
     std::fs::remove_file(dirs.2.path().join("slow"))?;
     assert_eq!(control(&d, &s.id, "resume").await?.0, StatusCode::ACCEPTED);
     wait(&d, &s.id, |s| s.status == SessionStatus::Completed).await?;
-    // The step ran whole again (its drained nodes are not kept): both nodes ran.
-    assert_eq!(calls(&dirs), 3);
+    // The step picks up from its drained run: only the node that never started ran.
+    assert_eq!(calls(&dirs), 2);
     Ok(())
 }
 
@@ -555,15 +555,29 @@ async fn a_session_left_pausing_by_a_restart_is_paused_and_resumes() -> TestResu
     db.save_checkpoint(&cp).await?;
     db.pool().close().await;
     std::fs::remove_file(dirs.2.path().join("slow"))?;
+    // Even the auto-resume policy leaves a pause the person asked for to the person.
+    let settings = dirs.0.path().join("settings.json");
+    std::fs::write(settings, r#"{"after_restart":"auto_resume"}"#)?;
+    let calls_before = calls(&dirs);
     let d = start(&dirs, 30).await?;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let held = wait(&d, &s.id, |_| true).await?;
+    assert_eq!(
+        (held.status, held.pause_reason, calls(&dirs)),
+        (SessionStatus::Paused, Some(PauseReason::User), calls_before)
+    );
     assert_eq!(
         control(&d, &s.id, "resume").await?,
         (StatusCode::ACCEPTED, Some(SessionStatus::Running))
     );
     wait(&d, &s.id, |s| s.status == SessionStatus::Completed).await?;
+    // It stayed the person's pause across the shutdown and the start.
     let log = events(&d, dirs.1.path(), &s.id).await?;
     assert!(log.contains(&SessionEvent::SessionPaused {
         reason: PauseReason::User
+    }));
+    assert!(!log.contains(&SessionEvent::SessionPaused {
+        reason: PauseReason::Restart
     }));
     Ok(())
 }

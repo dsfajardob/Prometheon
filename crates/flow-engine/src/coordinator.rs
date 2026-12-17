@@ -132,6 +132,8 @@ pub struct CutNode {
     pub iteration: u32,
     /// The worktree the node worked in, still leased.
     pub worktree: Option<PathBuf>,
+    /// The commit the cut attempt started from, when known.
+    pub start_commit: Option<String>,
 }
 
 /// What a cut run left to resume from.
@@ -175,6 +177,56 @@ pub struct RunCheckpoint {
     /// How each cut node continues; it reaches the node's next start as JSON on
     /// [`CONTINUATION_PORT`].
     pub continuations: BTreeMap<NodeId, NodeContinuationMode>,
+}
+
+/// Whether a node an earlier run left behind counts as finished.
+fn finished_snapshot(snap: &NodeExecutionSnapshot) -> bool {
+    match snap.status {
+        NodeRunStatus::Succeeded | NodeRunStatus::Skipped => true,
+        NodeRunStatus::Pending
+        | NodeRunStatus::Running
+        | NodeRunStatus::Failed
+        | NodeRunStatus::Cancelled
+        | NodeRunStatus::RolledBack => false,
+    }
+}
+
+/// The cut nodes of `checkpoint` that start fresh because they rerun with an unfinished loop
+/// from round 1, so the caller can say so where the person reads it.
+pub fn continuations_restarting_with_loop(
+    graph: &FlowGraph,
+    checkpoint: &RunCheckpoint,
+) -> Vec<NodeId> {
+    let carried = carried_continuations(&GraphTopology::from_graph(graph), checkpoint);
+    (checkpoint.continuations.keys())
+        .filter(|id| !carried.contains_key(*id))
+        .cloned()
+        .collect()
+}
+
+/// The continuations a resumed run hands on. A node inside a loop the earlier run had not
+/// finished reruns with that loop from round 1, so it starts fresh: work cut in a later round
+/// was made against that round's base and never carries over to round 1.
+fn carried_continuations(
+    topology: &GraphTopology,
+    checkpoint: &RunCheckpoint,
+) -> BTreeMap<NodeId, NodeContinuationMode> {
+    let loop_finished =
+        |loop_id: &NodeId| (checkpoint.completed.get(loop_id)).is_some_and(finished_snapshot);
+    let mut carried = BTreeMap::new();
+    for (node_id, mode) in &checkpoint.continuations {
+        let reruns_with_loop = (topology.loop_body_nodes.iter())
+            .any(|(loop_id, body)| body.contains(node_id) && !loop_finished(loop_id));
+        if reruns_with_loop {
+            tracing::info!(
+                node = %node_id,
+                "the node reruns with its loop from round 1, so its cut work starts afresh"
+            );
+            continue;
+        }
+        carried.insert(node_id.clone(), mode.clone());
+    }
+    carried
 }
 
 const TASK_PENDING: u8 = 0;
@@ -384,7 +436,7 @@ impl FlowCoordinator {
         let mut continuations = BTreeMap::new();
         if let Some(checkpoint) = checkpoint {
             scheduler.seed_completed(&topology, &checkpoint.completed);
-            continuations.clone_from(&checkpoint.continuations);
+            continuations = carried_continuations(&topology, checkpoint);
         }
         let mut total_tokens = TokenUsage::default();
         let gates = self
@@ -536,6 +588,7 @@ impl FlowCoordinator {
                 let node = CutNode {
                     run_id: run_id.clone(),
                     worktree: worktrees.get(&node_id).cloned(),
+                    start_commit: self.lease_tracker.start_commit(&run_id, &node_id).await,
                     node_id,
                     iteration,
                 };
@@ -1610,14 +1663,7 @@ impl SchedulerState {
         topology: &GraphTopology,
         completed: &BTreeMap<NodeId, NodeExecutionSnapshot>,
     ) {
-        let finished = |snap: &NodeExecutionSnapshot| match snap.status {
-            NodeRunStatus::Succeeded | NodeRunStatus::Skipped => true,
-            NodeRunStatus::Pending
-            | NodeRunStatus::Running
-            | NodeRunStatus::Failed
-            | NodeRunStatus::Cancelled
-            | NodeRunStatus::RolledBack => false,
-        };
+        let finished = finished_snapshot;
         let done: BTreeSet<&NodeId> = completed
             .iter()
             .filter(|(id, snap)| topology.nodes.contains_key(*id) && finished(snap))

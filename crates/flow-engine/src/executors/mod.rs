@@ -276,6 +276,19 @@ impl LeaseTrackingWorktreeDriver {
             .collect()
     }
 
+    /// The commit the node's current attempt started from: its last checkpoint, else the
+    /// commit its worktree was leased at.
+    pub async fn start_commit(&self, run_id: &RunId, node_id: &NodeId) -> Option<String> {
+        let leases = self.leases.lock().await;
+        let lease = leases.get(&(run_id.clone(), node_id.clone()))?;
+        let sha = lease
+            .head_commit
+            .as_ref()
+            .unwrap_or(&lease.base_commit)
+            .trim();
+        (!sha.is_empty() && sha != "HEAD").then(|| sha.to_owned())
+    }
+
     /// Updates the tracked head commit for `worktree` after an external commit (such as an
     /// attributed `CodeExecutor` commit) so subsequent loop rounds can reuse the worktree.
     pub async fn record_head_commit(&self, worktree: &Path, commit_sha: &str) {

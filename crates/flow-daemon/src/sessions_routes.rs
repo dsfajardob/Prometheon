@@ -1839,6 +1839,24 @@ async fn finish_session(
     control_session(&state, SessionId::new(id), SessionControl::Finish).await
 }
 
+/// What a resume reads of the session (here and after a restart): only which gates are still
+/// open; it leaves them as they are.
+pub(crate) async fn open_gates_state(
+    db: &crate::db::WorkspaceDb,
+    sid: &SessionId,
+) -> Result<SessionState, DaemonError> {
+    let mut gates = SessionState::new(Vec::new(), std::num::NonZeroU32::MIN);
+    for (gate, _) in db.list_gates(Some(sid)).await?.into_iter().filter(|g| g.1) {
+        let (round, decision) = (0, None);
+        gates.gates.push(EngineGate {
+            gate,
+            round,
+            decision,
+        });
+    }
+    Ok(gates)
+}
+
 /// Pause (the runs going finish first), stop now (they are cut, kept to resume), resume,
 /// cancel (cut) or finish (the runs going run to the end of their step, then the turns not done
 /// are skipped). The pure lifecycle says which status follows; it is written with its event
@@ -1855,16 +1873,7 @@ async fn control_session(state: &AppState, sid: SessionId, control: SessionContr
     // A live driver may hold a run that has ended but is not recorded yet: it settles a pause
     // (Pausing, then Paused once every run is recorded) and the turns a finish leaves going.
     let driven = state.session_drivers.driving(&sid);
-    // Resume reads only which gates are still open; it leaves them as they are.
-    let mut gates = SessionState::new(Vec::new(), std::num::NonZeroU32::MIN);
-    for (gate, _) in db.list_gates(Some(&sid)).await?.into_iter().filter(|g| g.1) {
-        let (round, decision) = (0, None);
-        gates.gates.push(EngineGate {
-            gate,
-            round,
-            decision,
-        });
-    }
+    let gates = open_gates_state(db, &sid).await?;
     let reason = PauseReason::User;
     let request = match control {
         SessionControl::Pause => Some(LifecycleRequest::Pause {

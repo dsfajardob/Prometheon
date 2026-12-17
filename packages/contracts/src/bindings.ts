@@ -2532,7 +2532,12 @@ export type NodeContinuationMode =
 /**  Continue the CLI's own conversation, told what happened meanwhile. */
 { mode: "resume_cli_session"; cli_session_id: string; recovery_brief: string } | 
 /**  Start fresh from the checkpoint and apply the patch of the cut run's changes. */
-{ mode: "replay_from_patch"; patch_asset_hash: Blake3Hash; base_checkpoint_ref: string };
+{ mode: "replay_from_patch"; patch_asset_hash: Blake3Hash; 
+/**
+ *  Which checkpoint the fresh start comes from: the id of the cut run, whose finished
+ *  nodes seed the new run. The patch is taken against the cut attempt's start commit.
+ */
+base_checkpoint_ref: string };
 
 export type NodeExecutionSnapshot = {
 	node_id: NodeId,
