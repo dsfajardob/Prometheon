@@ -300,14 +300,30 @@ async fn live_yolo_approves_passed_cards_and_blocks_on_failed_qa_until_the_user_
                 return Err(format!("YOLO did not take the user's decision: {taken:?}").into());
             };
             assert_eq!(won.by, Actor::User);
-            // The old PATCH that turns YOLO on wakes the driver, which goes on to the end.
+            // The old PATCH that turns YOLO on, every logged switch off, takes the flow's
+            // default switches and wakes the driver, which goes on to the end.
             let uri = format!("/api/sessions/{}", s.id);
-            send(&d, Method::PATCH, &uri, json!({"yolo_enabled": true})).await?;
+            let on = send(&d, Method::PATCH, &uri, json!({"yolo_enabled": true})).await?;
+            assert_eq!((&on["yolo_enabled"], &on["yolo"]), (&json!(true), &kept));
             let done = wait_for(&d, &s, |s| s.status == SessionStatus::Completed).await?;
             assert_eq!(done.blocked_by, None);
         }
         d.shutdown().await;
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_launch_with_yolo_on_and_no_switches_takes_the_flows_defaults() -> TestResult {
+    let dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let (d, project) = boot(&dirs).await?;
+    let req = json!({"project_id": project, "flow_id": "flw_yolo", "title": "y", "brief": "Goal",
+        "yolo_enabled": true, "turns": [], "max_rounds": 1});
+    let s = send(&d, Method::POST, "/api/sessions", req).await?;
+    // The graph's default, as the preflight shows it: on exactly while a switch is.
+    let want = json!({"auto_resolve_gates": ["approve_card"], "auto_answer_questions": false});
+    assert_eq!((&s["yolo_enabled"], &s["yolo"]), (&json!(true), &want));
+    d.shutdown().await;
     Ok(())
 }
 
