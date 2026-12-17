@@ -394,3 +394,27 @@ describe('StepInspectorDrawer node enable/disable flow', () => {
     ).toBe('Changes flow');
   });
 });
+
+describe('StepInspectorDrawer handoff and context selectors', () => {
+  it('edits handoff_mode on incoming edges and context_mode on member nodes', () => {
+    const { flow, step, roster } = makeTestFlow();
+    const nodes = flow.nodes.map((node) =>
+      node.id === 'agent-builder' ? { ...node, ui_meta: { turn_id: 'turn_0_plan' } } : node,
+    );
+    useFlowGraphStore.getState().loadFlow({ ...flow, nodes });
+    const { client } = createMockOverridesClient(async () => []);
+    render(<ConnectedStepInspector step={step} roster={roster} overridesClient={client} />);
+
+    const passThrough = screen.getByTestId('step-inspector-handoff-node:agent-builder-pass_through');
+    expect(passThrough.getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(passThrough);
+    const edge = useFlowGraphStore.getState().edges.find((e) => e.id === 'e-builder-reviewer');
+    expect(edge?.handoff_mode).toBe('pass_through');
+    expect(screen.getByTestId('step-inspector-handoff-node:agent-builder-pass_through').getAttribute('aria-pressed')).toBe('true');
+
+    fireEvent.click(screen.getByTestId('step-inspector-context-agent-reviewer-resume'));
+    const reviewer = useFlowGraphStore.getState().nodes.find((n) => n.id === 'agent-reviewer');
+    expect(reviewer?.ui_meta?.context_mode).toBe('resume');
+    expect(reviewer?.ui_meta?.turn_id).toBe(step.id);
+  });
+});

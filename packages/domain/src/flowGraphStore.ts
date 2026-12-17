@@ -19,6 +19,7 @@ import type {
   FlowNodeTurnTask,
   FlowRoundDef,
   FlowTurnDef,
+  HandoffMode,
   NodeId,
   NodeKind,
   NodePosition,
@@ -175,6 +176,7 @@ export interface FlowGraphStoreState {
     interaction?: EdgeInteraction,
   ) => ConnectEdgeResult;
   readonly removeEdge: (edgeId: string) => void;
+  readonly setEdgesHandoffMode: (edgeIds: readonly string[], mode: HandoffMode) => void;
   readonly addStepInsideLoop: (
     loopControllerId: NodeId,
     newNode: FlowNode,
@@ -2381,6 +2383,22 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         return {
           edges: nextEdges,
           validationErrors: validateFlowGraph(nextGraph),
+          isDirty: true,
+          undoStack: [...state.undoStack.slice(-14), snapshot],
+          redoStack: [],
+        };
+      });
+    },
+
+    setEdgesHandoffMode(edgeIds: readonly string[], mode: HandoffMode): void {
+      set((state) => {
+        const targets = new Set<string>(edgeIds);
+        if (!state.edges.some((edge) => targets.has(edge.id) && edge.handoff_mode !== mode)) {
+          return state;
+        }
+        const snapshot = buildFlowGraph(state);
+        return {
+          edges: state.edges.map((edge) => (targets.has(edge.id) ? { ...edge, handoff_mode: mode } : edge)),
           isDirty: true,
           undoStack: [...state.undoStack.slice(-14), snapshot],
           redoStack: [],
