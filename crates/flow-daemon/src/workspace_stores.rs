@@ -259,6 +259,7 @@ fn unavailable_reason_on_open(err: &DaemonError) -> Option<String> {
         )
         | DaemonError::Engine(_)
         | DaemonError::Serialization(_)
+        | DaemonError::Conflict { .. }
         | DaemonError::Internal(_) => None,
     }
 }
@@ -732,11 +733,20 @@ impl WorkspaceStores {
             store.close().await;
             return Err(DaemonError::Contract(err));
         }
-        if let Err(err) = store
+        let live = self.active_run_ids();
+        let orphans = store
             .db
-            .fail_orphaned_runs(&self.active_run_ids(), ORPHANED_RUN_REASON)
-            .await
-        {
+            .fail_orphaned_runs(&live, ORPHANED_RUN_REASON)
+            .await;
+        let interrupted = match orphans {
+            Ok(_) => {
+                (store.db)
+                    .fail_interrupted_checkpoints(&live, ORPHANED_RUN_REASON)
+                    .await
+            }
+            Err(err) => Err(err),
+        };
+        if let Err(err) = interrupted {
             store.close().await;
             return Err(err);
         }

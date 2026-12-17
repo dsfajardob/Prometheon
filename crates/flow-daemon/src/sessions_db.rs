@@ -5,13 +5,14 @@
     clippy::wildcard_enum_match_arm
 )]
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use flow_contracts::{
     AgentProfile, AgentRuntimeConfig, AssetHandle, AttentionItem, AttentionKind, BoardColumn,
-    CardId, CreateSessionTurnInput, ProjectId, ProjectSpecStatus, Session, SessionCard,
-    SessionCheckpoint, SessionFolderBinding, SessionId, SessionStatus, SessionTurn, SpecId,
-    TokenUsage, TurnActivityItem, TurnAgentExecution, TurnId, TurnStatus, generate_prefixed_ulid,
+    CardExecutionState, CardId, CreateSessionTurnInput, ProjectId, ProjectSpecStatus, RunId,
+    Session, SessionCard, SessionCheckpoint, SessionFolderBinding, SessionId, SessionStatus,
+    SessionTurn, SpecId, TokenUsage, TurnActivityItem, TurnAgentExecution, TurnId, TurnStatus,
+    generate_prefixed_ulid, now_utc_ms,
 };
 use sqlx::{Row, sqlite::SqliteRow};
 
@@ -638,10 +639,21 @@ impl WorkspaceDb {
         Ok(session.clone())
     }
 
-    /// Updates an existing [`Session`] row in SQLite, preserving `created_at_utc_ms`.
-    /// Returns `Ok(None)` if no session exists with `session.id`.
-    pub async fn update_session(&self, session: &Session) -> Result<Option<Session>, DaemonError> {
-        let session_json = serde_json::to_string(session)?;
+    /// Updates an existing [`Session`] row in SQLite, preserving `created_at_utc_ms`, if the
+    /// row still has `read_version` (the `updated_at_utc_ms` it had when the caller read it).
+    /// The written session gets a newer version. Returns `Ok(None)` if no session exists with
+    /// `session.id`, and [`DaemonError::Conflict`] with the current version if another write
+    /// came first.
+    pub async fn update_session(
+        &self,
+        session: &Session,
+        read_version: i64,
+    ) -> Result<Option<Session>, DaemonError> {
+        let mut session = session.clone();
+        session.updated_at_utc_ms = session
+            .updated_at_utc_ms
+            .max(read_version.saturating_add(1));
+        let session_json = serde_json::to_string(&session)?;
 
         let result = sqlx::query(
             "UPDATE sessions
@@ -650,7 +662,7 @@ impl WorkspaceDb {
                  spec_id = ?3,
                  spec_version = ?4,
                  updated_at_utc_ms = ?5
-             WHERE id = ?6",
+             WHERE id = ?6 AND updated_at_utc_ms = ?7",
         )
         .bind(session_status_to_str(session.status))
         .bind(&session_json)
@@ -658,14 +670,75 @@ impl WorkspaceDb {
         .bind(session.spec_version.map(i64::from))
         .bind(session.updated_at_utc_ms)
         .bind(session.id.as_str())
+        .bind(read_version)
         .execute(self.pool())
         .await?;
 
         if result.rows_affected() == 0 {
-            return Ok(None);
+            let current: Option<i64> =
+                sqlx::query_scalar("SELECT updated_at_utc_ms FROM sessions WHERE id = ?1")
+                    .bind(session.id.as_str())
+                    .fetch_optional(self.pool())
+                    .await?;
+            return match current {
+                None => Ok(None),
+                Some(current_version) => Err(DaemonError::Conflict {
+                    message: format!(
+                        "Session '{}' changed since it was read (current version {current_version})",
+                        session.id
+                    ),
+                    current_version,
+                }),
+            };
         }
 
-        Ok(Some(session.clone()))
+        Ok(Some(session))
+    }
+
+    /// Marks every checkpoint left `running` whose run is not in `live` as failed with
+    /// `reason`, and its turn, if still running, as failed: a stopped daemon's work is
+    /// interrupted and waits for a retry.
+    pub async fn fail_interrupted_checkpoints(
+        &self,
+        live: &HashSet<RunId>,
+        reason: &str,
+    ) -> Result<(), DaemonError> {
+        let rows: Vec<(String,)> = sqlx::query_as(
+            "SELECT checkpoint_json FROM session_checkpoints WHERE state = 'running'",
+        )
+        .fetch_all(self.pool())
+        .await?;
+        let mut turns: BTreeMap<SessionId, BTreeSet<TurnId>> = BTreeMap::new();
+        let now = now_utc_ms();
+        for (raw,) in rows {
+            let mut cp: SessionCheckpoint = serde_json::from_str(&raw)?;
+            if cp.run_id.as_ref().is_some_and(|id| live.contains(id)) {
+                continue;
+            }
+            cp.state = CardExecutionState::Failed;
+            cp.error = Some(reason.to_owned());
+            cp.updated_at_utc_ms = now;
+            self.save_checkpoint(&cp).await?;
+            let session_turns = turns.entry(cp.session_id).or_default();
+            session_turns.insert(cp.turn_id);
+        }
+        for (sid, failed) in turns {
+            let Some(mut session) = self.get_session(&sid, None).await? else {
+                continue;
+            };
+            let read = session.updated_at_utc_ms;
+            let running =
+                |t: &&mut SessionTurn| failed.contains(&t.id) && t.status == TurnStatus::Running;
+            for turn in session.turns.iter_mut().filter(running) {
+                apply_turn_status_transition(turn, TurnStatus::Failed, now);
+                let text = format!("Interrupted: {reason}");
+                turn.activity.push(make_turn_activity_item(text, now));
+            }
+            session.status = compute_session_status(&session.turns, &session.cards);
+            session.updated_at_utc_ms = now;
+            self.update_session(&session, read).await?;
+        }
+        Ok(())
     }
 
     /// Deletes a [`Session`] (and its `session_folders` bindings) by [`SessionId`].

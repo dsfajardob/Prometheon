@@ -10,6 +10,7 @@
 //! the cards they depend on.
 
 use std::{
+    num::NonZeroU32,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -22,7 +23,7 @@ use axum::{
 };
 use flow_contracts::{
     AgentProfile, BoardColumn, CardExecutionState, CliProviderDetector, EventFilter, EventPayload,
-    EventStore, FlowConfigFile, FlowEngineBackend, HarnessDetection, HarnessId, LoginState,
+    EventStore, FlowConfigFile, FlowEngineBackend, HarnessDetection, HarnessId, LoginState, RunId,
     Session, SessionCheckpoint, SessionEvent, SessionTurn, TurnStatus,
 };
 use flow_daemon::{
@@ -123,7 +124,12 @@ async fn boot_with(
         ..DaemonConfig::default()
     };
     let d = start_daemon_with_detector(config, Arc::new(FakeHermes(cli))).await?;
-    for (id, prompt) in [("agt_ok", "Go"), ("agt_slow", "#fake sleep_ms=1500\nGo")] {
+    let agents = [
+        ("agt_ok", "Go"),
+        ("agt_slow", "#fake sleep_ms=1500\nGo"),
+        ("agt_cards", "MAKE_CARDS"),
+    ];
+    for (id, prompt) in agents {
         let agent: AgentProfile = serde_json::from_value(json!({
             "id": id, "project_id": null, "name": id, "role": "worker", "avatar_cas_hash": null,
             "runtime": {"runtime_kind": "cli_harness", "provider": "Hermes", "model": "hermes-default", "effort": null,
@@ -497,6 +503,249 @@ async fn a_disabled_node_does_not_run_and_hands_its_input_on() -> TestResult {
     let ran: Vec<&String> = runs.iter().flat_map(|(ran, _)| ran).collect();
     assert!(ran.iter().any(|n| n.as_str() == "n_b"), "{ran:?}");
     assert!(!ran.iter().any(|n| n.as_str() == "n_a"), "{ran:?}");
+    d.shutdown().await;
+    Ok(())
+}
+
+/// Every node of a three-node step: `n_c` is off in the flow file.
+fn three_node_flow() -> TestResult<Value> {
+    let config: FlowConfigFile = serde_json::from_value(json!({
+        "schema_version": 1, "flow_id": "flw_three", "name": "flw_three", "description": "", "is_template": false,
+        "engine_class": "TurnRoundFlowEngine",
+        "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
+        "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
+        "turns": [{"id": "s1", "order_index": 1, "title": "s1", "description": "", "output_kind": "Any"}],
+        "inputs": [], "loops": [],
+        "agents": [
+            {"node_id": "n_a", "label": "n_a", "agent_id": "agt_ok", "turn_id": "s1", "position": {"x": 1, "y": 0}},
+            {"node_id": "n_b", "label": "n_b", "agent_id": "agt_slow", "turn_id": "s1", "position": {"x": 2, "y": 0}},
+            {"node_id": "n_c", "label": "n_c", "agent_id": "agt_cards", "turn_id": "s1", "position": {"x": 3, "y": 0}, "enabled": false},
+        ],
+        "connections": [
+            {"id": "e_a", "from_node": "start", "from_port": "out", "to_node": "n_a", "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"},
+            {"id": "e_b", "from_node": "n_a", "from_port": "text", "to_node": "n_b", "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"},
+            {"id": "e_c", "from_node": "n_b", "from_port": "text", "to_node": "n_c", "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"},
+        ],
+    }))?;
+    Ok(serde_json::to_value(
+        TurnRoundFlowEngine.compile_config_to_graph(&config)?,
+    )?)
+}
+
+#[tokio::test]
+async fn the_launch_set_decides_which_nodes_run_and_a_stale_write_is_refused() -> TestResult {
+    let (data, ws) = (TempDir::new()?, TempDir::new()?);
+    let (d, project) = boot(data.path(), ws.path(), vec![three_node_flow()?]).await?;
+    // n_a is off in the launch form; n_c, off in the flow, is turned back on by the session.
+    let req = json!({"disabled_node_ids": ["n_a"],
+        "node_overrides": [{"node_id": "n_c", "changes": {"enabled": true}}]});
+    let s = launch_with(&d, &project, "flw_three", req).await?;
+    let done = wait_turns(&d, &s, &[TurnStatus::Done]).await?;
+    let runs = run_texts(&d, ws.path(), &s).await?;
+    let ran: Vec<&str> = runs
+        .iter()
+        .flat_map(|(r, _)| r)
+        .map(String::as_str)
+        .collect();
+    assert!(!ran.contains(&"n_a"), "{ran:?}");
+    assert!(ran.contains(&"n_b") && ran.contains(&"n_c"), "{ran:?}");
+
+    // A write against the version read before another write is refused with the current one.
+    let patch = |version: i64, title: &str| -> TestResult<Request<Body>> {
+        Ok(Request::builder()
+            .method(Method::PATCH)
+            .uri(format!("/api/sessions/{}", s.id))
+            .header(header::HOST, d.addr().to_string())
+            .header(header::ORIGIN, d.origin())
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::IF_MATCH, version.to_string())
+            .body(Body::from(serde_json::to_vec(&json!({"title": title}))?))?)
+    };
+    let version = done.updated_at_utc_ms;
+    let first = d.router().oneshot(patch(version, "First")?).await?;
+    assert_eq!(first.status(), StatusCode::OK);
+    let stale = d.router().oneshot(patch(version, "Second")?).await?;
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    let body: Value = serde_json::from_slice(&to_bytes(stale.into_body(), 1 << 20).await?)?;
+    assert!(body.to_string().contains("stale_version"), "{body}");
+    let (_, now) = send(
+        &d,
+        Method::GET,
+        &format!("/api/sessions/{}", s.id),
+        Value::Null,
+    )
+    .await?;
+    assert_eq!(now["title"], "First");
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_concurrent_wakes_run_a_unit_once() -> TestResult {
+    let (data, ws) = (TempDir::new()?, TempDir::new()?);
+    let flows = vec![flow(
+        "flw_data",
+        &[("s1", "agt_ok", json!({"output_kind": "Data"}))],
+    )?];
+    let (d, project) = boot(data.path(), ws.path(), flows).await?;
+    let s = launch(&d, &project, "flw_data").await?;
+    wait_turns(&d, &s, &[TurnStatus::Failed]).await?;
+    let store = d.state().workspaces.open(ws.path()).await?;
+    let (_, cps) = log_and_checkpoints(&d, ws.path(), &s).await?;
+    let failed = cps.first().ok_or("no checkpoint")?.clone();
+    // What a retry asks for, then two wakes at once.
+    store
+        .db()
+        .save_checkpoint(&SessionCheckpoint {
+            attempt: NonZeroU32::MIN.saturating_add(1),
+            state: CardExecutionState::Pending,
+            run_id: None,
+            output_validation: Vec::new(),
+            error: None,
+            ..failed
+        })
+        .await?;
+    let wake = || {
+        let (drivers, store) = (d.state().session_drivers.clone(), Arc::clone(&store));
+        let (runs, sid) = (Arc::clone(&d.state().run_manager), s.id.clone());
+        tokio::spawn(async move { drivers.ensure(store, runs, sid).await })
+    };
+    let (a, b) = (wake(), wake());
+    a.await?;
+    b.await?;
+    for _ in 0..300 {
+        let (_, cps) = log_and_checkpoints(&d, ws.path(), &s).await?;
+        if cps
+            .iter()
+            .any(|c| c.attempt.get() == 2 && c.state == CardExecutionState::Failed)
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let (events, _) = log_and_checkpoints(&d, ws.path(), &s).await?;
+    let started = events
+        .iter()
+        .filter(|e| matches!(e, SessionEvent::StepRunStarted { .. }))
+        .count();
+    assert_eq!(
+        started, 4,
+        "two runs (one repair) per attempt, attempt 2 once"
+    );
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_stopped_daemons_running_checkpoint_fails_and_retry_is_accepted() -> TestResult {
+    let (data, ws) = (TempDir::new()?, TempDir::new()?);
+    let flows = vec![flow("flw_one", &[("s1", "agt_ok", json!({}))])?];
+    let (d, project) = boot(data.path(), ws.path(), flows).await?;
+    let s = launch(&d, &project, "flw_one").await?;
+    wait_turns(&d, &s, &[TurnStatus::Done]).await?;
+    // Leave the store as a daemon stopped mid-step would: attempt 2 running, its turn too.
+    let store = d.state().workspaces.open(ws.path()).await?;
+    let (_, cps) = log_and_checkpoints(&d, ws.path(), &s).await?;
+    let done = cps.first().ok_or("no checkpoint")?.clone();
+    store
+        .db()
+        .save_checkpoint(&SessionCheckpoint {
+            attempt: NonZeroU32::MIN.saturating_add(1),
+            state: CardExecutionState::Running,
+            run_id: Some(RunId::new("run_gone")),
+            ..done
+        })
+        .await?;
+    let mut session = store.db().get_session(&s.id, None).await?.ok_or("gone")?;
+    let read = session.updated_at_utc_ms;
+    session.turns[0].status = TurnStatus::Running;
+    store.db().update_session(&session, read).await?;
+    drop(store);
+    d.shutdown().await;
+
+    let config = DaemonConfig {
+        data_dir: data.path().to_path_buf(),
+        port: 0,
+        ..DaemonConfig::default()
+    };
+    let d = start_daemon_with_detector(config, Arc::new(FakeHermes(None))).await?;
+    let uri = format!("/api/sessions/{}/turns/{}/retry", s.id, s.turns[0].id);
+    let (st, body) = send(&d, Method::POST, &uri, Value::Null).await?;
+    assert_eq!(st, StatusCode::ACCEPTED, "{body}");
+    let opened: Vec<SessionCheckpoint> = serde_json::from_value(body)?;
+    assert_eq!(
+        opened.iter().map(|c| c.attempt.get()).collect::<Vec<_>>(),
+        [3]
+    );
+    let (_, cps) = log_and_checkpoints(&d, ws.path(), &s).await?;
+    let interrupted = cps
+        .iter()
+        .find(|c| c.attempt.get() == 2)
+        .ok_or("no attempt 2")?;
+    assert_eq!(interrupted.state, CardExecutionState::Failed);
+    wait_turns(&d, &s, &[TurnStatus::Done]).await?;
+    d.shutdown().await;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_cards_step_fills_the_board_and_the_per_card_step_runs_per_card() -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+    let (data, ws, bin) = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    // Prints two cards when its agent asks for them, `done` otherwise.
+    let cli = bin.path().join("hermes-cards");
+    let cards = r#"[{"code":"K-1","title":"One","brief":"First"},{"code":"K-2","title":"Two","brief":"Second"}]"#;
+    std::fs::write(
+        &cli,
+        format!(
+            "#!/bin/sh\ncase \"$*\" in *MAKE_CARDS*) printf '%s\\n' '{cards}' ;; *) echo done ;; esac\n"
+        ),
+    )?;
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
+    let flows = vec![flow(
+        "flw_board",
+        &[
+            ("plan", "agt_cards", json!({"output_kind": "Cards"})),
+            ("build", "agt_ok", json!({"step_mode": "per_card_loop"})),
+        ],
+    )?];
+    let (d, project) = boot_with(data.path(), ws.path(), flows, Some(cli)).await?;
+    let s = launch(&d, &project, "flw_board").await?;
+    let mut per_card = Vec::new();
+    for _ in 0..300 {
+        let (_, cps) = log_and_checkpoints(&d, ws.path(), &s).await?;
+        per_card = cps.into_iter().filter(|c| c.card_id.is_some()).collect();
+        if per_card.len() == 2
+            && per_card
+                .iter()
+                .all(|c| c.state == CardExecutionState::Succeeded)
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let (_, body) = send(
+        &d,
+        Method::GET,
+        &format!("/api/sessions/{}", s.id),
+        Value::Null,
+    )
+    .await?;
+    let session: Session = serde_json::from_value(body)?;
+    let mut codes: Vec<&str> = session.cards.iter().map(|c| c.code.as_str()).collect();
+    codes.sort_unstable();
+    assert_eq!(codes, ["K-1", "K-2"], "{:?}", session.turns[0].activity);
+    assert_eq!(session.turns[0].status, TurnStatus::Done);
+    let ran: std::collections::BTreeSet<_> =
+        per_card.iter().filter_map(|c| c.card_id.clone()).collect();
+    assert_eq!(ran.len(), 2, "{per_card:?}");
+    assert!(
+        per_card
+            .iter()
+            .all(|c| c.state == CardExecutionState::Succeeded)
+    );
     d.shutdown().await;
     Ok(())
 }
