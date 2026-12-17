@@ -62,6 +62,7 @@ impl RegisteredHarness {
             default_model: None,
             install_hint: None,
             checked_versions: None,
+            polling_tools: Vec::new(),
         };
         Self {
             backend,
@@ -195,6 +196,7 @@ impl DefaultHarnessRegistry {
                             default_model: def.default_model,
                             install_hint: def.install_hint,
                             checked_versions: def.checked_versions,
+                            polling_tools: def.polling_tools,
                         };
                         staged.push((
                             def.sort_index,
@@ -292,6 +294,7 @@ mod tests {
                 binary_name: "codex-custom".to_owned(),
                 install_hint: Some("npm i -g @openai/codex".to_owned()),
                 checked_versions: Some(">=0.114".to_owned()),
+                polling_tools: Vec::new(),
                 commands: vec![
                     HarnessCommandDef {
                         command: "/usage".to_owned(),
@@ -326,6 +329,7 @@ mod tests {
                 binary_name: "claude".to_owned(),
                 install_hint: None,
                 checked_versions: None,
+                polling_tools: Vec::new(),
                 commands: Vec::new(),
                 models: Vec::new(),
                 default_model: None,
@@ -379,6 +383,7 @@ mod tests {
                 binary_name: "claude".to_owned(),
                 install_hint: None,
                 checked_versions: None,
+                polling_tools: Vec::new(),
                 commands: Vec::new(),
                 models: Vec::new(),
                 default_model: None,
@@ -392,6 +397,7 @@ mod tests {
                 binary_name: "claude".to_owned(),
                 install_hint: Some("ignored".to_owned()),
                 checked_versions: None,
+                polling_tools: Vec::new(),
                 commands: Vec::new(),
                 models: Vec::new(),
                 default_model: None,
@@ -450,6 +456,7 @@ mod tests {
             binary_name: "agy".to_owned(),
             install_hint: None,
             checked_versions: None,
+            polling_tools: Vec::new(),
             commands: Vec::new(),
             models: Vec::new(),
             default_model: None,

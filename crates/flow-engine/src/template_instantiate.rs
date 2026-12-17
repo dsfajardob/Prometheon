@@ -385,6 +385,7 @@ mod tests {
                 default_model: Some("claude-sonnet-4-6".to_owned()),
                 install_hint: None,
                 checked_versions: None,
+                polling_tools: Vec::new(),
             },
             HarnessDescriptor {
                 harness_id: HarnessId::new("Codex"),
@@ -403,6 +404,7 @@ mod tests {
                 default_model: Some("gpt-5.4".to_owned()),
                 install_hint: None,
                 checked_versions: None,
+                polling_tools: Vec::new(),
             },
         ]
     }

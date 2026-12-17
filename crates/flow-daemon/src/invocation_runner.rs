@@ -161,7 +161,7 @@ struct Watch {
     events: Arc<dyn EventStore>,
     plan: (RunId, NodeId, String, Option<SessionId>),
     started: Instant,
-    last: Option<(StuckReason, u32)>,
+    last: Option<(StuckReason, u32, NonZeroU32)>,
 }
 
 impl Watch {
@@ -169,31 +169,22 @@ impl Watch {
         i64::try_from(self.started.elapsed().as_millis()).unwrap_or(i64::MAX)
     }
 
-    /// Stores a new pre-trip warning, or stops the attempt once it is stuck.
+    /// Stores a new pre-trip warning (`count: 0` once it is over), or stops the attempt once
+    /// it is stuck.
     async fn check(&mut self, trace: &mut Trace, cancel: &CancellationToken) {
         match self.tracker.check(self.now()) {
-            GuardVerdict::Clear => self.last = None,
+            GuardVerdict::Clear => {
+                if let Some((reason, _, limit)) = self.last.take() {
+                    self.warn(reason, 0, limit).await;
+                }
+            }
             GuardVerdict::Warning {
                 reason,
                 count,
                 limit,
             } => {
-                if self.last.replace((reason, count)) == Some((reason, count)) {
-                    return;
-                }
-                let (run_id, node_id, invocation_id, session) = self.plan.clone();
-                let warning = GuardWarningEvent {
-                    run_id: run_id.clone(),
-                    node_id,
-                    invocation_id,
-                    reason,
-                    count,
-                    limit,
-                    at_utc_ms: now_utc_ms(),
-                };
-                let event = NewEvent::run(run_id, session, RunEvent::GuardWarning(warning));
-                if let Err(err) = emit(self.events.as_ref(), event).await {
-                    tracing::warn!(error = %err, "guard warning not stored");
+                if self.last.replace((reason, count, limit)) != Some((reason, count, limit)) {
+                    self.warn(reason, count, limit).await;
                 }
             }
             GuardVerdict::Stuck(details) => {
@@ -202,6 +193,23 @@ impl Watch {
                     cancel.cancel();
                 }
             }
+        }
+    }
+
+    async fn warn(&self, reason: StuckReason, count: u32, limit: NonZeroU32) {
+        let (run_id, node_id, invocation_id, session) = self.plan.clone();
+        let warning = GuardWarningEvent {
+            run_id: run_id.clone(),
+            node_id,
+            invocation_id,
+            reason,
+            count,
+            limit,
+            at_utc_ms: now_utc_ms(),
+        };
+        let event = NewEvent::run(run_id, session, RunEvent::GuardWarning(warning));
+        if let Err(err) = emit(self.events.as_ref(), event).await {
+            tracing::warn!(error = %err, "guard warning not stored");
         }
     }
 }
@@ -367,7 +375,8 @@ impl InvocationRunner {
     /// A quota or outage cut moves the work to the agent's next usable fallback (a consult once),
     /// keeping what the cut run changed as a patch; a judge waits for its CLI unless told not to.
     /// A stuck run keeps its patch and is tried once more on the same model with a hint; stuck
-    /// again, it moves like a cut run (a judge never does) or ends as stuck.
+    /// again, it moves like a cut run (a judge never does) or ends as stuck. A flow node runs its
+    /// prepared command line, which cannot carry the hint, so it ends as stuck at once.
     pub async fn run(&self, store: &WorkspaceStore, req: InvocationRequest) -> InvocationResult {
         let mut req = req;
         let events: &dyn EventStore = store.db().event_store().as_ref();
@@ -394,8 +403,8 @@ impl InvocationRunner {
             let Err((class, _)) = &execution else { break };
             let class = *class;
             let stuck = class == Class::Stuck;
-            if stuck && !std::mem::replace(&mut hinted, true) {
-                moves.patch = cut_back(store, &req.plan).await.or(moves.patch.take());
+            if stuck && req.publish_node_events && !std::mem::replace(&mut hinted, true) {
+                moves.keep_patch(cut_back(store, &req.plan).await);
                 retry_with_hint(&mut req.plan.invocation, trace.stuck.as_ref());
             } else {
                 let (cut_on, agent) =
@@ -412,7 +421,7 @@ impl InvocationRunner {
                 }
                 let next = self.next_target(&req, &mut moves, class);
                 if next.is_none() && stuck {
-                    moves.patch = cut_back(store, &req.plan).await.or(moves.patch.take());
+                    moves.keep_patch(cut_back(store, &req.plan).await);
                 }
                 let Some((to, entry)) = next else {
                     let work = why.is_some() && req.plan.kind == InvocationKind::Work;
@@ -436,7 +445,7 @@ impl InvocationRunner {
                         }
                     }
                     clock += waited.elapsed();
-                    moves.patch = cut_back(store, &req.plan).await.or(moves.patch.take());
+                    moves.keep_patch(cut_back(store, &req.plan).await);
                     (execution, output) = (Ok(()), None);
                     trace.records.clear();
                     continue;
@@ -444,7 +453,7 @@ impl InvocationRunner {
                 if let (Some(holds), Some(_)) = (&self.holds, why) {
                     holds.note_moved(&cut_on, &req.plan.agent_id);
                 }
-                moves.patch = cut_back(store, &req.plan).await.or(moves.patch.take());
+                moves.keep_patch(cut_back(store, &req.plan).await);
                 (moves.reason, moves.current) = (Some(class), to);
                 moves.count = moves.count.saturating_add(1);
                 self.switch_to(&mut req.plan, entry);
@@ -478,6 +487,7 @@ impl InvocationRunner {
             .flatten()
             .map(|details| StuckDetails {
                 patch_artifact_id: moves.patch.clone(),
+                previous_patch_artifact_ids: moves.previous_patches.clone(),
                 ..details
             });
         let mut result = InvocationResult {
@@ -849,8 +859,11 @@ impl InvocationRunner {
     ) -> Watch {
         let app = app_settings(self.data_dir.as_deref()).await;
         let config = plan.agent_snapshot.loop_guard.unwrap_or_default();
-        let silence_only = !backend.harness_capabilities().structured_stream;
-        let settings = LoopGuardSettings::new(&config, &app, Vec::new(), silence_only);
+        let polling = (self.harnesses.descriptor(&backend.harness_id()))
+            .map(|d| d.polling_tools)
+            .unwrap_or_default();
+        let caps = backend.harness_capabilities();
+        let settings = LoopGuardSettings::new(&config, &app, polling, &caps);
         Watch {
             tracker: LoopGuardTracker::new(settings, 0),
             events: store.db().event_store().clone(),
@@ -913,6 +926,8 @@ struct Moves {
     count: usize,
     reason: Option<Class>,
     patch: Option<String>,
+    /// Patches of earlier cut tries that a later patch replaced, oldest first.
+    previous_patches: Vec<String>,
     /// The daemon's detected CLIs, read once when a move is first weighed.
     detected: Option<Vec<HarnessDetection>>,
 }
@@ -948,7 +963,15 @@ impl Moves {
             count: 0,
             reason: None,
             patch: None,
+            previous_patches: Vec::new(),
             detected: None,
+        }
+    }
+
+    /// Makes `patch`, when there is one, the latest patch, keeping the one it replaces.
+    fn keep_patch(&mut self, patch: Option<String>) {
+        if let Some(old) = patch.and_then(|new| self.patch.replace(new)) {
+            self.previous_patches.push(old);
         }
     }
 
@@ -1148,4 +1171,51 @@ async fn persist(
         emit(events, new).await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use flow_contracts::projects_agents::LoopGuardConfig;
+    use flow_harnesses::classes::CodexHarness;
+
+    use super::*;
+
+    /// Feeds codex exec lines through its parser into a guard and returns the verdict.
+    fn codex_guard(rounds: usize, edit: bool, output: impl Fn(usize) -> String) -> GuardVerdict {
+        let caps = CodexHarness.harness_capabilities();
+        let app = AppSettings::default();
+        let cfg = LoopGuardConfig::default();
+        let mut t = LoopGuardTracker::new(LoopGuardSettings::new(&cfg, &app, vec![], &caps), 0);
+        for i in 0..rounds {
+            let item = |kind: &str, extra: &str| {
+                format!(
+                    r#"{{"type":"item.{kind}","item":{{"id":"c{i}","type":"command_execution","command":"cargo test"{extra}}}}}"#
+                )
+            };
+            let done = format!(r#","aggregated_output":"{}","exit_code":1"#, output(i));
+            let mut lines = vec![item("started", ""), item("completed", &done)];
+            if edit {
+                lines.push(format!(r#"{{"type":"item.completed","item":{{"id":"f{i}","type":"file_change","changes":[{{"path":"src/lib.rs","kind":"update"}}],"status":"completed"}}}}"#));
+            }
+            for line in lines {
+                for event in CodexHarness.parse_stream_line(&line, StreamSource::Stdout) {
+                    t.observe(guard_signal(&event), 0);
+                }
+            }
+        }
+        t.check(0)
+    }
+
+    #[test]
+    fn a_codex_test_edit_loop_never_trips_but_identical_runs_do() {
+        assert_eq!(
+            codex_guard(8, true, |_| "1 failed".into()),
+            GuardVerdict::Clear
+        );
+        // Same command, new output each time: the run moved.
+        let changing = codex_guard(8, false, |i| format!("{} failed", 8 - i));
+        assert_eq!(changing, GuardVerdict::Clear);
+        let same = codex_guard(6, false, |_| "1 failed".into());
+        assert!(matches!(same, GuardVerdict::Stuck(_)), "{same:?}");
+    }
 }

@@ -248,6 +248,10 @@ function parseHarnessCapabilities(
       rec['local_model_server'],
       `${field}.local_model_server`,
     ),
+    live_tool_events: parseOptionalCapability(
+      rec['live_tool_events'],
+      `${field}.live_tool_events`,
+    ),
   };
 }
 

@@ -1444,6 +1444,7 @@ mod tests {
                 default_model: None,
                 install_hint: None,
                 checked_versions: None,
+                polling_tools: Vec::new(),
             },
             detection: HarnessDetection {
                 harness_id,

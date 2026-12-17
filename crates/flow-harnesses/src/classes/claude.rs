@@ -50,6 +50,7 @@ impl_cli_harness_backend! {
         fn harness_capabilities(&self) -> HarnessCapabilities {
             HarnessCapabilities {
                 structured_stream: true,
+                live_tool_events: true,
                 system_prompt: true,
                 resume: true,
                 fork: true,

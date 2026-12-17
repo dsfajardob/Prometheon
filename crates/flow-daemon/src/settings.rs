@@ -130,6 +130,23 @@ fn parse_settings_object(raw: &Value) -> Result<AppSettings, Spec002ApiError> {
             }),
         }
     }
+    let (warn, stop) = (
+        settings.stall_warn_minutes_or_default(),
+        settings.stall_stop_minutes_or_default(),
+    );
+    if warn >= stop {
+        let field = match settings.stall_warn_minutes {
+            Some(_) => "stall_warn_minutes",
+            None => "stall_stop_minutes",
+        };
+        errors.push(FieldValidationError {
+            field: field.to_owned(),
+            code: "out_of_range".to_owned(),
+            message: format!(
+                "The stall warning ({warn} min) must come before the stop ({stop} min)."
+            ),
+        });
+    }
     if !errors.is_empty() {
         let detail = if errors.len() == 1 {
             errors[0].message.clone()

@@ -987,6 +987,9 @@ function parseHarnessDefinitionObject(
     ...(rec['sort_index'] !== undefined
       ? { sort_index: expectNullableNumber(rec['sort_index'], 'sort_index') }
       : {}),
+    ...(rec['polling_tools'] !== undefined
+      ? { polling_tools: expectStringArray(rec['polling_tools'], 'polling_tools') }
+      : {}),
   };
 }
 

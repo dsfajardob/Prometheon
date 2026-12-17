@@ -7,10 +7,11 @@
 
 //! The live loop and stall guard in the invocation runner, over scripted fake adapters (silence
 //! on paused time) and a temporary Git repo: never a real CLI. A stuck run warns first, keeps its patch,
-//! retries once with a hint, then moves to a fallback (never a judge) or ends as stuck.
+//! retries once with a hint, then moves to a fallback (never a judge) or ends as stuck. Silence
+//! stops only a harness whose stream shows tool calls when they start; `quiet` (agy-like) does not.
 
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     path::{Path, PathBuf},
     process::Command,
     sync::{Arc, Mutex},
@@ -28,6 +29,7 @@ use flow_contracts::{
 };
 use flow_daemon::{
     AgentToolService, InvocationRequest, InvocationRunner, WorkspaceStore, WorkspaceStores,
+    agent_executor::{InvocationBridge, PlannedNode},
 };
 use serde_json::json;
 use tempfile::TempDir;
@@ -68,6 +70,7 @@ impl CliHarnessBackend for Fake {
     fn harness_capabilities(&self) -> HarnessCapabilities {
         HarnessCapabilities {
             structured_stream: true,
+            live_tool_events: self.0 != "quiet",
             ..HarnessCapabilities::default()
         }
     }
@@ -89,14 +92,29 @@ struct Registry;
 
 impl HarnessRegistry for Registry {
     fn get(&self, id: &HarnessId) -> Option<Arc<dyn CliHarnessBackend>> {
-        let id = ["fake", "alt"].into_iter().find(|h| *h == id.as_str())?;
+        let id = ["fake", "alt", "quiet"]
+            .into_iter()
+            .find(|h| *h == id.as_str())?;
         Some(Arc::new(Fake(id)))
     }
     fn all(&self) -> Vec<Arc<dyn CliHarnessBackend>> {
         Vec::new()
     }
-    fn descriptor(&self, _: &HarnessId) -> Option<HarnessDescriptor> {
-        None
+    fn descriptor(&self, id: &HarnessId) -> Option<HarnessDescriptor> {
+        let backend = self.get(id)?;
+        Some(HarnessDescriptor {
+            harness_id: id.clone(),
+            harness_class: "FakeHarness".into(),
+            display_name: "Fake".into(),
+            binary_name: "fake".into(),
+            capabilities: backend.harness_capabilities(),
+            commands: Vec::new(),
+            models: Vec::new(),
+            default_model: None,
+            install_hint: None,
+            checked_versions: None,
+            polling_tools: vec!["wait_*".into()],
+        })
     }
 }
 
@@ -106,6 +124,12 @@ enum Step {
     Repeat,
     /// Says nothing until stopped.
     Silent,
+    /// Says nothing for 20 minutes, then succeeds.
+    SilentThenOk,
+    /// Waits on a background process with the same poll, then succeeds.
+    Poll,
+    /// Repeats a call up to a warning, edits a file, then succeeds.
+    Recover,
     Ok,
 }
 
@@ -155,6 +179,29 @@ impl HarnessAdapter for Scripted {
                 tokio::time::pause();
                 cancel.cancelled().await;
                 tokio::time::resume();
+            }
+            Some(Step::SilentThenOk) => {
+                tokio::time::pause();
+                tokio::time::sleep(Duration::from_secs(20 * 60)).await;
+                tokio::time::resume();
+            }
+            Some(step @ (Step::Poll | Step::Recover)) => {
+                let (name, calls) = match step {
+                    Step::Poll => ("wait_process", 12),
+                    Step::Repeat | Step::Silent | Step::SilentThenOk | Step::Recover | Step::Ok => {
+                        ("read", 4)
+                    }
+                };
+                for _ in 0..calls {
+                    let call = json!({"type": "tool_call", "name": name, "summary": "build"});
+                    let done =
+                        json!({"type": "tool_result", "name": name, "ok": true, "summary": "-"});
+                    let _ = log.send(send(call)).await;
+                    let _ = log.send(send(done)).await;
+                }
+                let edit = json!({"type": "tool_result", "name": "edit", "ok": true,
+                    "summary": "", "call_id": "e1"});
+                let _ = log.send(send(edit)).await;
             }
             Some(Step::Ok) | None => {}
         }
@@ -209,6 +256,10 @@ impl Fx {
 
 /// Runs `steps` in a managed worktree, the stall stop at 2 minutes, and returns the result.
 async fn run(steps: &[Step], judge: bool) -> TestResult<(Fx, InvocationResult)> {
+    run_on("fake", steps, judge).await
+}
+
+async fn run_on(provider: &str, steps: &[Step], judge: bool) -> TestResult<(Fx, InvocationResult)> {
     let tmp = TempDir::new()?;
     let ws = tmp.path().join("ws");
     std::fs::create_dir_all(&ws)?;
@@ -256,7 +307,7 @@ async fn run(steps: &[Step], judge: bool) -> TestResult<(Fx, InvocationResult)> 
     };
     let agent: AgentConfigFile = serde_json::from_value(json!({
         "schema_version": 1, "agent_id": "agt_test", "name": "Test", "role": "Tester",
-        "category": "Cli", "harness_class": "FakeHarness", "provider": "fake", "model": "m1",
+        "category": "Cli", "harness_class": "FakeHarness", "provider": provider, "model": "m1",
         "system_prompt": "", "main_prompt": "", "output_contract": { "kind": "any" },
         "tools": { "read": true, "edit": true, "shell": false, "web": false, "library_item_ids": [] },
         "fallback_models": [], "fallback_when_judging": true, "capabilities": [],
@@ -404,7 +455,92 @@ async fn stuck_twice_moves_to_a_fallback_unless_judging_and_silence_stops() -> T
         if stuck == Some(StuckReason::RepeatedCalls) {
             let details = result.stuck.ok_or("no details")?;
             assert!(!details.repeated_calls.is_empty() && details.patch_artifact_id.is_some());
+            assert_eq!(
+                details.previous_patch_artifact_ids.len(),
+                1,
+                "the first try's patch stays reachable"
+            );
         }
     }
+    Ok(())
+}
+
+async fn guard_warnings(fx: &Fx) -> TestResult<Vec<u64>> {
+    let rows: Vec<String> = sqlx::query_scalar(
+        "SELECT payload_json FROM events WHERE kind = 'run.guard_warning' ORDER BY seq",
+    )
+    .fetch_all(fx.store.db().pool())
+    .await?;
+    let counts = rows.iter().map(|raw| {
+        let v: serde_json::Value = serde_json::from_str(raw)?;
+        let count = v.pointer("/event/GuardWarning/count");
+        Ok(count
+            .and_then(serde_json::Value::as_u64)
+            .ok_or("no count")?)
+    });
+    counts.collect()
+}
+
+#[tokio::test]
+async fn silence_warns_only_without_live_tool_starts_and_polls_or_progress_never_trip() -> TestResult
+{
+    // An agy-like harness silent past the stop is never stopped: it only warns.
+    let (fx, result) = run_on("quiet", &[Step::SilentThenOk], false).await?;
+    assert_eq!(result.error_class, None, "{:?}", result.error_message);
+    assert_eq!(seen(&fx).len(), 1);
+    // Repeated polls of a background process (the harness's polling tools) never trip.
+    let (fx, result) = run(&[Step::Poll], false).await?;
+    assert_eq!(result.error_class, None, "{:?}", result.error_message);
+    assert_eq!(seen(&fx).len(), 1);
+    // A warning that ends in progress is withdrawn with `count: 0`.
+    let (fx, result) = run(&[Step::Recover], false).await?;
+    assert_eq!(result.error_class, None, "{:?}", result.error_message);
+    assert_eq!(guard_warnings(&fx).await?, [4, 0]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_stuck_flow_node_ends_stuck_without_an_identical_rerun() -> TestResult {
+    let (fx, _) = run(&[Step::Ok], false).await?;
+    if let Ok(mut steps) = fx.adapter.steps.lock() {
+        *steps = VecDeque::from([Step::Repeat, Step::Ok]);
+    }
+    let node = PlannedNode {
+        snapshot: fx.plan.agent_snapshot.clone(),
+        prompt: ComposedPromptBundle::default(),
+    };
+    let nodes = BTreeMap::from([(fx.plan.node_id.clone(), node)]);
+    let bridge = InvocationBridge::new(fx.runner.clone(), Arc::clone(&fx.store), nodes);
+    let (log_tx, mut log_rx) = mpsc::channel(256);
+    let drain = tokio::spawn(async move { while log_rx.recv().await.is_some() {} });
+    let req = HarnessRequest {
+        run_id: fx.plan.run_id.clone(),
+        node_id: fx.plan.node_id.clone(),
+        iteration: 1,
+        harness_id: Some(HarnessId::new("fake")),
+        command_line: HarnessCommandLine::default(),
+        output_globs: Vec::new(),
+        workdir: fx.managed.clone(),
+        scratch_dir: fx.plan.invocation.scratch_dir.clone(),
+        log_file: fx.plan.invocation.scratch_dir.join("node.log"),
+        inputs: BTreeMap::new(),
+        tool_access: None,
+    };
+    let outcome = bridge
+        .execute(req, log_tx, CancellationToken::new())
+        .await?;
+    drain.await?;
+    assert_ne!(outcome.exit_code, 0);
+    assert_eq!(
+        seen(&fx).len(),
+        2,
+        "one run before, then the stuck node once"
+    );
+    let stuck: Option<String> = sqlx::query_scalar(
+        "SELECT stuck_json FROM invocations WHERE id <> 'inv_1' ORDER BY rowid DESC LIMIT 1",
+    )
+    .fetch_one(fx.store.db().pool())
+    .await?;
+    assert!(stuck.is_some_and(|s| s.contains("repeated_calls")));
     Ok(())
 }

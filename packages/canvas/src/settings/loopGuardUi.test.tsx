@@ -51,6 +51,14 @@ describe('Loop and stall guard UI (1440x900, DESIGN.md tokens)', () => {
     }
     apply({ NodeLogChunk: { run_id: 'run_1', node_id: node.id, stream: 'Stdout', text: 'back', timestamp_unix_ms: 2 } });
     expect(screen.queryByTestId(`agent-node-guard-badge-${node.id}`)).toBeNull();
+    // A warning is withdrawn with `count: 0`, and an output ends it too.
+    const badge = (): HTMLElement | null => screen.queryByTestId(`agent-node-guard-badge-${node.id}`);
+    apply(warning('repeated_calls', 4, 6));
+    apply(warning('repeated_calls', 0, 6));
+    expect(badge()).toBeNull();
+    apply(warning('repeated_calls', 4, 6));
+    apply({ NodeOutputProduced: { run_id: 'run_1', node_id: node.id, port_id: 'out', value: { Text: 'done' } } });
+    expect(badge()).toBeNull();
     apply(warning('repeated_calls', 4, 6));
     expectTokensOnly();
     apply({ NodeStateChanged: { run_id: 'run_1', node_id: node.id, status: 'Failed', iteration: 1, timestamp_unix_ms: 1 } });

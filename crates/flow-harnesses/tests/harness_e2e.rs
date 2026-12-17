@@ -494,6 +494,7 @@ impl HarnessRegistry for TestCleanEnvRegistry {
             default_model: None,
             install_hint: None,
             checked_versions: None,
+            polling_tools: Vec::new(),
         })
     }
 }

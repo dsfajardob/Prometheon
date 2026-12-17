@@ -102,6 +102,9 @@ pub struct HarnessCapabilities {
     pub permission_rules: bool,
     /// Supports connecting to or hosting a local model server.
     pub local_model_server: bool,
+    /// Its stream reports a tool call when the call starts, before it finishes, so a silent
+    /// stretch outside any call means the CLI is idle. Without it, silence only warns.
+    pub live_tool_events: bool,
 }
 
 /// One harness as the rest of the system sees it: the class's identity and capabilities merged
@@ -124,6 +127,10 @@ pub struct HarnessDescriptor {
     /// CLI version range this harness class was checked with, as free text (`>=2.1 <3`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checked_versions: Option<String>,
+    /// The CLI's own tools that wait on or poll something, never counted as repeats by the
+    /// loop guard. From the definition file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub polling_tools: Vec<String>,
 }
 
 /// How an invocation relates to earlier conversations of the same harness.

@@ -671,6 +671,9 @@ pub const DEFAULT_LOOP_GUARD_REPEAT_THRESHOLD: NonZeroU32 = match NonZeroU32::ne
     None => NonZeroU32::MIN,
 };
 
+/// Smallest repeat threshold accepted: below 3 an ordinary retry of a failed call already trips.
+pub const MIN_LOOP_GUARD_REPEAT_THRESHOLD: u32 = 3;
+
 fn loop_guard_enabled_default() -> bool {
     true
 }

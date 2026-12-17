@@ -5,7 +5,10 @@
 
 use std::collections::BTreeSet;
 
-use flow_contracts::{FieldValidationError, OutputContract, projects_agents::DataFieldDef};
+use flow_contracts::{
+    FieldValidationError, OutputContract,
+    projects_agents::{DataFieldDef, LoopGuardConfig, MIN_LOOP_GUARD_REPEAT_THRESHOLD},
+};
 
 pub const RESERVED_DATA_FIELD_NAMES: [&str; 7] = [
     "type",
@@ -42,6 +45,24 @@ fn is_valid_data_field_name(name: &str) -> bool {
         return false;
     }
     bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// Refuses a loop guard repeat threshold below [`MIN_LOOP_GUARD_REPEAT_THRESHOLD`].
+#[must_use]
+pub fn loop_guard_errors(guard: Option<&LoopGuardConfig>) -> Vec<FieldValidationError> {
+    let threshold = guard.map_or(MIN_LOOP_GUARD_REPEAT_THRESHOLD, |g| {
+        g.repeat_threshold.get()
+    });
+    if threshold >= MIN_LOOP_GUARD_REPEAT_THRESHOLD {
+        return Vec::new();
+    }
+    vec![FieldValidationError {
+        field: "loop_guard.repeat_threshold".to_owned(),
+        code: "out_of_range".to_owned(),
+        message: format!(
+            "The repeat threshold must be at least {MIN_LOOP_GUARD_REPEAT_THRESHOLD} (got {threshold})."
+        ),
+    }]
 }
 
 #[must_use]

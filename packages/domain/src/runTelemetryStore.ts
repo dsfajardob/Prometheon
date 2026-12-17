@@ -247,12 +247,14 @@ function computeRunEventPatch(
     const prev =
       state.nodesById[payload.node_id] ??
       createDefaultNodeRuntime(payload.node_id);
+    // An output is progress: a pending guard warning is over.
     const nextNode: NodeRuntimeState = {
       ...prev,
       outputs: {
         ...prev.outputs,
         [payload.port_id]: payload.value,
       },
+      guardWarning: null,
     };
     return {
       activeRunId: state.activeRunId ?? payload.run_id,
@@ -356,7 +358,12 @@ function computeRunEventPatch(
       activeRunId: state.activeRunId ?? payload.run_id,
       nodesById: {
         ...state.nodesById,
-        [payload.node_id]: { ...prev, invocationId: payload.invocation_id, guardWarning: payload },
+        // `count: 0`: the warning is over.
+        [payload.node_id]: {
+          ...prev,
+          invocationId: payload.invocation_id,
+          guardWarning: payload.count === 0 ? null : payload,
+        },
       },
     };
   }

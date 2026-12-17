@@ -1194,6 +1194,15 @@ mod tests {
             web_tools: actual.web_tools,
             permission_rules: actual.permission_rules,
             local_model_server: actual.local_model_server,
+            // A line that opens a tool call without closing it: the start shows live.
+            live_tool_events: stream_fixture.lines().any(|line| {
+                let evs = h.parse_stream_line(line, StreamSource::Stdout);
+                evs.iter()
+                    .any(|e| matches!(e, HarnessStreamEvent::ToolCall { .. }))
+                    && !evs
+                        .iter()
+                        .any(|e| matches!(e, HarnessStreamEvent::ToolResult { .. }))
+            }),
         };
         assert_eq!(actual, expected, "{}", h.class_name());
     }
