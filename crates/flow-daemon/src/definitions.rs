@@ -970,7 +970,7 @@ mod tests {
                 5,
                 6,
             ),
-            ("Pi", "PiHarness", "pi", "pi-default", 2, 6),
+            ("Pi", "PiHarness", "pi", "", 0, 7),
             ("Hermes", "HermesHarness", "hermes", "hermes-default", 2, 3),
             (
                 "OpenCode",
@@ -991,7 +991,7 @@ mod tests {
             assert_eq!(entry.definition.binary_name, bin);
             assert_eq!(
                 entry.definition.default_model.as_deref(),
-                Some(default_model)
+                (!default_model.is_empty()).then_some(default_model)
             );
             assert_eq!(entry.definition.models.len(), model_count);
             assert_eq!(entry.definition.commands.len(), cmd_count);
@@ -1001,7 +1001,7 @@ mod tests {
                 "{id} must not declare capabilities"
             );
             let expected_install_hint =
-                (id == "Pi").then_some("npm install -g @mariozechner/pi-coding-agent");
+                (id == "Pi").then_some("npm install -g @earendil-works/pi-coding-agent");
             assert_eq!(
                 entry.definition.install_hint.as_deref(),
                 expected_install_hint,
@@ -1011,7 +1011,7 @@ mod tests {
                 "ClaudeCode" => Some("2.1.332"),
                 "Codex" => Some("0.177.1"),
                 "Antigravity" => Some("1.5.31"),
-                "Pi" => Some(">=0.65 <1.0"),
+                "Pi" => Some("1.8.0"),
                 "OpenCode" => Some("2.5.1"),
                 _ => None,
             };
@@ -1021,8 +1021,7 @@ mod tests {
                 "{id} unexpected checked_versions"
             );
             for model in &entry.definition.models {
-                let expected_default_effort =
-                    (id == "Pi" && model.id == "pi-default").then_some("medium");
+                let expected_default_effort: Option<&str> = None;
                 assert_eq!(
                     model
                         .default_effort
@@ -1039,8 +1038,12 @@ mod tests {
                 );
             }
             for cmd in &entry.definition.commands {
-                let expected_parser =
-                    (id == "Antigravity" && cmd.command == "/usage").then_some("usage");
+                let expected_parser = match (id, cmd.command.as_str()) {
+                    ("Antigravity", "/usage") => Some("usage"),
+                    ("Pi", "/login") => Some("auth"),
+                    ("Pi", "/models") => Some("models"),
+                    _ => None,
+                };
                 assert_eq!(
                     cmd.output_parser.as_deref(),
                     expected_parser,
@@ -1051,7 +1054,9 @@ mod tests {
                     if id == "Antigravity" && cmd.command == "/usage" {
                         Some(&["usage"])
                     } else if id == "Pi" && cmd.command == "/login" {
-                        Some(&["auth", "check", "--json"])
+                        Some(&["auth", "check", "--json", "--no-refresh"])
+                    } else if id == "Pi" && cmd.command == "/models" {
+                        Some(&["--list-models"])
                     } else {
                         None
                     };
