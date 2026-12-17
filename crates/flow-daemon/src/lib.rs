@@ -81,7 +81,6 @@ pub use folder_probe::{
     inspect_folder_for_field, probe_existing_folder_status,
 };
 pub use invocation_runner::{InvocationRequest, InvocationRunner};
-pub use limit_holds::{AdapterProbe, LimitHoldScheduler, LimitProbe, ProbeResult, Resume};
 pub use lock::{
     DirLockError, DirectoryLock, LOCK_FILE_NAME, LOCK_OWNER_FILE_NAME, LockOwner, acquire_dir_lock,
 };
@@ -249,7 +248,8 @@ async fn start_daemon_inner(
         harnesses: Arc::clone(&harness_registry),
         adapter: Arc::clone(&harness_adapter),
     };
-    let limit_holds = LimitHoldScheduler::new(db.clone(), Arc::clone(&workspaces), Arc::new(probe));
+    let limit_holds =
+        limit_holds::LimitHoldScheduler::new(db.clone(), Arc::clone(&workspaces), Arc::new(probe));
     limit_holds.reload().await;
     let invocation_runner = InvocationRunner {
         holds: Some(limit_holds.clone()),

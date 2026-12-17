@@ -19,7 +19,7 @@ use flow_contracts::{
 use flow_engine::{
     fallback::{
         FallbackAction, FallbackChoice, FallbackContext, FallbackHarnessFacts, FallbackNeeds,
-        FallbackSignal, LimitHit, LimitWhy, decide_fallback_action, limit_why_for,
+        FallbackSignal, LimitWhy, decide_fallback_action, limit_why_for,
     },
     invocation_rules::{
         aggregate_usage_by_model, classify_invocation_outcome, effective_tool_grants,
@@ -67,8 +67,7 @@ pub struct InvocationRunner {
     pub tools: AgentToolService,
     pub endpoint: ToolEndpoint,
     pub helper: PathBuf,
-    /// Records limit hits and lets held work wait for its CLI. `None` keeps no holds: held work
-    /// fails at once.
+    /// Records limit hits and lets held work wait for its CLI; `None`: held work fails at once.
     pub holds: Option<LimitHoldScheduler>,
 }
 
@@ -251,34 +250,19 @@ impl InvocationRunner {
             let (cut_on, agent) = (req.plan.agent_snapshot.provider.clone(), &req.plan.agent_id);
             let why = limit_why_for(class).filter(|_| req.publish_node_events);
             if let (Some(holds), Some(why), false) = (&self.holds, why, moves.starting) {
-                let (reset_at_utc_ms, at_utc_ms) = (None, now_utc_ms());
-                let started_at_utc_ms = tried_at;
-                let harness_id = cut_on.clone();
-                let hit = LimitHit {
-                    harness_id,
-                    why,
-                    reset_at_utc_ms,
-                    started_at_utc_ms,
-                    at_utc_ms,
-                };
-                holds.record_hit(store, agent, hit).await;
+                holds.record_hit(store, agent, &cut_on, why, tried_at).await;
             }
             let Some((to, entry)) = self.next_target(&req, &mut moves, class) else {
-                let Some(holds) = (self.holds.as_ref()).filter(|_| why.is_some()) else {
+                let work = why.is_some() && req.plan.kind == InvocationKind::Work;
+                let Some(holds) = self.holds.as_ref().filter(|_| work) else {
                     break;
                 };
-                if req.plan.kind != InvocationKind::Work {
-                    break;
-                }
                 let (id, waited) = (&req.plan.invocation_id, Instant::now());
                 let resume = holds.wait(store, id, agent, &cut_on, &req.cancel).await;
                 match resume {
                     None => break,
-                    Some(Resume::Primary) => moves.held.retain(|(h, _)| *h != cut_on),
-                    Some(Resume::Switch(entry)) => {
-                        holds.note_moved(&cut_on, &req.plan.agent_id);
-                        self.switch_to(&mut req.plan, entry);
-                    }
+                    Some(Resume::Primary) => {}
+                    Some(Resume::Switch(entry)) => self.switch_to(&mut req.plan, entry),
                 }
                 clock += waited.elapsed();
                 moves.patch = cut_back(store, &req.plan).await.or(moves.patch.take());

@@ -31,11 +31,12 @@ use flow_contracts::{
     *,
 };
 use flow_daemon::{
-    DaemonConfig, DaemonDb, InvocationRequest, InvocationRunner, LimitHoldScheduler, LimitProbe,
-    OriginPolicy, ProbeResult, Resume, WorkspaceStore, WorkspaceStores, build_router,
+    DaemonConfig, DaemonDb, InvocationRequest, InvocationRunner, OriginPolicy, WorkspaceStore,
+    WorkspaceStores, build_router,
+    limit_holds::{LimitHoldScheduler, LimitProbe, ProbeResult, Resume},
     start_daemon_with_detector,
 };
-use flow_engine::fallback::{LimitHit, LimitWhy};
+use flow_engine::fallback::LimitWhy;
 use serde_json::json;
 use tempfile::TempDir;
 use tokio::sync::mpsc;
@@ -111,17 +112,6 @@ impl CliProviderDetector for NoDetect {
     }
 }
 
-fn hit(harness: &str, started: i64, at: i64) -> LimitHit {
-    let (harness_id, why) = (HarnessId::new(harness), LimitWhy::Quota);
-    LimitHit {
-        harness_id,
-        why,
-        reset_at_utc_ms: None,
-        started_at_utc_ms: started,
-        at_utc_ms: at,
-    }
-}
-
 async fn active(store: &WorkspaceStore) -> TestResult<i64> {
     let sql = "SELECT COUNT(*) FROM limit_events WHERE active = 1";
     Ok(sqlx::query_scalar(sql).fetch_one(store.db().pool()).await?)
@@ -144,17 +134,18 @@ async fn holds_survive_a_restart_and_one_probe_clears_them() -> TestResult {
     let db = DaemonDb::connect(data.path()).await?;
     db.ensure_workspace_registered(&root).await?;
     let (agent_a, agent_b) = (AgentId::new("agt_a"), AgentId::new("agt_b"));
+    let fake_id = HarnessId::new("fake");
 
     let workspaces = Arc::new(WorkspaceStores::new());
     let store = workspaces.open(&root).await?;
     let first = LimitHoldScheduler::new(db.clone(), Arc::clone(&workspaces), probe(&[]));
     let now = now_utc_ms();
     first
-        .record_hit(&store, &agent_a, hit("fake", now - 10, now))
+        .record_hit(&store, &agent_a, &fake_id, LimitWhy::Quota, now - 10)
         .await;
     // Started before the hold was written: the same hit, counted once.
     first
-        .record_hit(&store, &agent_b, hit("fake", now - 5, now + 1))
+        .record_hit(&store, &agent_b, &fake_id, LimitWhy::Quota, now - 5)
         .await;
     let holds = first.list().await;
     assert_eq!(holds.len(), 1);
@@ -175,10 +166,12 @@ async fn holds_survive_a_restart_and_one_probe_clears_them() -> TestResult {
     let second = LimitHoldScheduler::new(db, Arc::clone(&workspaces), fake.clone());
     second.reload().await;
     second.reload().await;
+    // Start-up evicts the stores it read; open the workspace again as a run would.
+    let store = workspaces.open(&root).await?;
     let listed = second.list().await;
     assert_eq!(listed.len(), 1);
     assert_eq!((listed[0].next_try_at_utc_ms, listed[0].tries), (soon, 0));
-    let (cancel, fake_id) = (CancellationToken::new(), HarnessId::new("fake"));
+    let cancel = CancellationToken::new();
     let waiting = second.wait(&store, "inv_wait", &agent_a, &fake_id, &cancel);
     let resumed = tokio::time::timeout(Duration::from_secs(5), waiting).await?;
     assert_eq!(resumed, Some(Resume::Primary));

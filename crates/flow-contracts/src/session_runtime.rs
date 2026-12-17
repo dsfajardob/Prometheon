@@ -807,21 +807,18 @@ pub enum LimitHoldReason {
     LoginGone,
 }
 
-/// An invocation waiting for its held CLI. `POST /api/invocations/{id}/switch-model` moves it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct LimitWaitingInvocation {
     pub invocation_id: String,
     pub agent_id: AgentId,
 }
 
-/// A held CLI in one workspace, as `GET /api/limits` shows it: when it is tried next and which
-/// agents it stopped, moved to a fallback or keeps waiting.
+/// A held CLI in one workspace (`GET /api/limits`): its next try and the agents it stopped.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct LimitHoldSummary {
     pub harness_id: HarnessId,
     pub workspace_root: String,
     pub why: LimitHoldReason,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(type = Option<specta_typescript::Number>)]
     pub reset_at_utc_ms: Option<i64>,
     #[specta(type = specta_typescript::Number)]
@@ -829,7 +826,6 @@ pub struct LimitHoldSummary {
     /// Milliseconds until the next try when the list was read; 0 when it is due.
     #[specta(type = specta_typescript::Number)]
     pub retry_in_ms: i64,
-    /// Tries of the held CLI that failed again.
     pub tries: u32,
     pub affected_agents: Vec<AgentId>,
     pub moved_agents: Vec<AgentId>,

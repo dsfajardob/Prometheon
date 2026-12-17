@@ -5,8 +5,7 @@
     clippy::wildcard_enum_match_arm
 )]
 
-//! `GET /api/limits` (held CLIs, read-only), `POST /api/limits/{harness_id}/try-now` and
-//! `POST /api/invocations/{id}/switch-model` (moves a waiting invocation to another model).
+//! Held CLIs: list them, try one now, move a waiting invocation to another model.
 
 use axum::{
     Json, Router,
@@ -14,7 +13,7 @@ use axum::{
     http::StatusCode,
     routing::{get, post},
 };
-use flow_contracts::{FallbackEntry, HarnessId, session_runtime::LimitHoldSummary};
+use flow_contracts::{EffortId, FallbackEntry, HarnessId, session_runtime::LimitHoldSummary};
 
 use crate::{definitions::validate_cli_flag_safe_id, error::DaemonError, routes::AppState};
 
@@ -30,10 +29,8 @@ async fn list_limits(State(state): State<AppState>) -> Json<Vec<LimitHoldSummary
 }
 
 fn known_harness(state: &AppState, id: &HarnessId) -> Result<(), DaemonError> {
-    match state.harness_registry.get(id) {
-        Some(_) => Ok(()),
-        None => Err(DaemonError::NotFound(format!("harness '{id}' not found"))),
-    }
+    let found = state.harness_registry.get(id).map(drop);
+    found.ok_or_else(|| DaemonError::NotFound(format!("harness '{id}' not found")))
 }
 
 async fn try_now(
@@ -52,12 +49,9 @@ async fn switch_model(
     Json(entry): Json<FallbackEntry>,
 ) -> Result<StatusCode, DaemonError> {
     known_harness(&state, &entry.harness_id)?;
-    let effort = entry.effort.as_ref().map(ToString::to_string);
-    let ids = [("model", Some(entry.model.clone())), ("effort", effort)];
-    for (field, raw) in ids {
-        if let Some(raw) = raw {
-            validate_cli_flag_safe_id(field, &raw).map_err(DaemonError::Unprocessable)?;
-        }
+    let effort = entry.effort.as_ref().map_or("", EffortId::as_str);
+    for (field, raw) in [("model", entry.model.as_str()), ("effort", effort)] {
+        validate_cli_flag_safe_id(field, raw).map_err(DaemonError::Unprocessable)?;
     }
     if state.limit_holds.switch_model(&invocation_id, entry) {
         Ok(StatusCode::ACCEPTED)
