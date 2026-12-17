@@ -98,13 +98,17 @@ pub(super) fn apply_gate_decision(
         .map_err(ApplyError::Gate)?;
     entry.gate.version = entry.gate.version.saturating_add(1);
     entry.decision = Some(decision.clone());
-    let turn_id = entry.gate.turn_id.clone();
+    let (turn_id, card_id) = (entry.gate.turn_id.clone(), entry.gate.card_id.clone());
     match decision {
         GateDecision::Approve => {}
         GateDecision::SendBack { .. } => {
             let round = state.round;
-            let units = state.units.iter_mut().filter(|((t, _), u)| {
-                Some(t) == turn_id.as_ref() && u.round == round && u.phase == UnitPhase::Succeeded
+            // A gate on one card sends back only that card's unit.
+            let units = state.units.iter_mut().filter(|((t, c), u)| {
+                Some(t) == turn_id.as_ref()
+                    && card_id.as_ref().is_none_or(|id| Some(id) == c.as_ref())
+                    && u.round == round
+                    && u.phase == UnitPhase::Succeeded
             });
             for (_, unit) in units {
                 unit.phase = UnitPhase::Retry;
@@ -171,7 +175,11 @@ pub fn send_back_checkpoints(
         return Vec::new();
     };
     let mut latest: BTreeMap<Option<&CardId>, &SessionCheckpoint> = BTreeMap::new();
-    for cp in checkpoints.iter().filter(|cp| &cp.turn_id == turn_id) {
+    let card = gate.card_id.as_ref();
+    let ours = |cp: &&SessionCheckpoint| {
+        &cp.turn_id == turn_id && card.is_none_or(|id| cp.card_id.as_ref() == Some(id))
+    };
+    for cp in checkpoints.iter().filter(ours) {
         latest.insert(cp.card_id.as_ref(), cp);
     }
     latest
@@ -245,6 +253,60 @@ mod tests {
         gate.kind = GateKind::PreTurnWaitForMe;
         assert!(send_back_checkpoints(&gate, &cps, 2, 9).is_empty());
     }
+    #[test]
+    fn a_selection_keeps_out_cards_added_after_it_live_and_when_replayed() -> Result<(), String> {
+        use super::super::state::{EngineCard, EngineEvent, apply};
+        use flow_contracts::BoardColumn;
+        let card = |id: &str| EngineEvent::CardAdded {
+            card: EngineCard {
+                id: CardId::new(id),
+                code: id.to_owned(),
+                depends_on_codes: Vec::new(),
+                column: BoardColumn::Backlog,
+                selected: true,
+            },
+        };
+        let opened = EngineEvent::GateOpened {
+            gate: OpenGate {
+                gate_id: GateId::new("gat_1"),
+                session_id: SessionId::new("ses_1"),
+                kind: GateKind::SelectItems,
+                version: NonZeroU32::MIN,
+                prompt: String::new(),
+                turn_id: None,
+                card_id: None,
+                node_id: None,
+                opened_at_utc_ms: 1,
+                closed_note: None,
+            },
+        };
+        let chose = EngineEvent::GateDecided {
+            gate_id: GateId::new("gat_1"),
+            version: NonZeroU32::MIN,
+            decision: GateDecision::Select {
+                item_ids: vec!["crd_a".to_owned()],
+            },
+        };
+        let fold = |events: &[&EngineEvent]| -> Result<Vec<(String, bool)>, String> {
+            let mut s = SessionState::new(Vec::new(), NonZeroU32::MIN);
+            for e in events {
+                s = apply(s, e).map_err(|e| format!("{e:?}"))?;
+            }
+            Ok(s.cards
+                .iter()
+                .map(|c| (c.id.0.clone(), c.selected))
+                .collect())
+        };
+        let (a, b, late) = (card("crd_a"), card("crd_b"), card("crd_late"));
+        // Live: the late card arrives after the decision. Rebuilt: every card comes first.
+        let live = fold(&[&a, &b, &opened, &chose, &late])?;
+        let rebuilt = fold(&[&a, &b, &late, &opened, &chose])?;
+        let want = [("crd_a", true), ("crd_b", false), ("crd_late", false)];
+        let want: Vec<_> = want.iter().map(|(i, s)| ((*i).to_owned(), *s)).collect();
+        assert_eq!((live, rebuilt), (want.clone(), want));
+        Ok(())
+    }
+
     #[test]
     fn send_back_is_refused_on_a_gate_that_cannot_send_back() {
         let gate = |kind| OpenGate {

@@ -9,7 +9,8 @@
 //! Human gates over fake CLIs: a decision is taken once against the gate's version (409 on a
 //! repeat, a stale version or the wrong kind), select-cards runs only the chosen cards up to
 //! the round limit, Stop here ends the session Stopped, a send back reruns the turn once (also
-//! across a restart) and a gate whose turn is deleted closes.
+//! across a restart) and a gate whose turn is deleted closes. A human review node waits at a
+//! gate of its own, and a turn with an open gate cannot be completed or unticked past it.
 
 use std::{num::NonZeroU32, os::unix::fs::PermissionsExt, path::Path, sync::Arc, time::Duration};
 
@@ -94,8 +95,10 @@ async fn launch(
 ) -> TestResult<(RunningDaemon, Session)> {
     let cli = dirs.2.path().join("hermes");
     let cards = r#"[{"code":"K-1","title":"One","brief":"First"},{"code":"K-2","title":"Two","brief":"Second"}]"#;
+    let log = dirs.2.path().join("calls.log");
     let script = format!(
-        "#!/bin/sh\ncase \"$*\" in *MAKE_CARDS*) printf '%s\\n' '{cards}' ;; *QA_VERDICT*) echo rejected ;; *) echo done ;; esac\n"
+        "#!/bin/sh\n{{ printf '%s' \"$*\" | tr '\\n' ' '; echo; }} >> '{}'\ncase \"$*\" in *MAKE_CARDS*) printf '%s\\n' '{cards}' ;; *QA_VERDICT*) echo rejected ;; *) echo done ;; esac\n",
+        log.display()
     );
     std::fs::write(&cli, script)?;
     std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
@@ -122,12 +125,17 @@ async fn launch(
     let mut from = ("start".to_owned(), "out");
     for (i, (step, agent, extra)) in steps.iter().enumerate() {
         let mut turn = json!({"id": step, "order_index": i + 1, "title": step, "description": "", "output_kind": "Any"});
+        let node = format!("n_{step}");
+        let mut agent = json!({"node_id": node, "label": node, "agent_id": agent, "turn_id": step, "position": {"x": i, "y": 0}});
+        // `node` fields go on the step's agent node, the others on the step.
         for (k, v) in extra.as_object().into_iter().flatten() {
-            turn[k] = v.clone();
+            match (k.as_str(), v.as_object()) {
+                ("node", Some(fields)) => fields.iter().for_each(|(f, v)| agent[f] = v.clone()),
+                _ => turn[k] = v.clone(),
+            }
         }
         turns.push(turn);
-        let node = format!("n_{step}");
-        agents.push(json!({"node_id": node, "label": node, "agent_id": agent, "turn_id": step, "position": {"x": i, "y": 0}}));
+        agents.push(agent);
         links.push(json!({"id": format!("e_{step}"), "from_node": from.0, "from_port": from.1, "to_node": node, "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"}));
         from = (node, "text");
     }
@@ -492,6 +500,113 @@ async fn wait_for_me_on_a_turn_opens_a_gate_before_it_starts() -> TestResult {
     );
     let cps = checkpoints(&d, dirs.1.path(), &s.id).await?;
     assert!(cps.iter().all(|c| &c.turn_id != ship), "{cps:?}");
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_turn_with_an_open_gate_is_not_completed_or_unticked_past_it() -> TestResult {
+    let dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let wait = json!({"gate": {"kind": "pre_turn_wait_for_me"}});
+    let (d, s) = launch(&dirs, &[("build", "agt_ok", wait)], 1).await?;
+    let gate = wait_gate(&d, &s.id, None).await?;
+    let turn = &s.turns.first().ok_or("no turn")?.id;
+    let uri = format!("/api/sessions/{}/turns/{turn}", s.id);
+    for body in [json!({"status": "Done"}), json!({"human_gate": false})] {
+        let (st, refused) = send(&d, Method::PATCH, &uri, body).await?;
+        assert_eq!(st, StatusCode::CONFLICT);
+        assert_eq!(
+            (&refused["reason"], &refused["current_version"]),
+            (&json!("gate_open"), &json!(1))
+        );
+    }
+    let (st, _) = send(&d, Method::PATCH, &uri, json!({"title": "Build it"})).await?;
+    assert_eq!(st, StatusCode::OK);
+    let approve = json!({"expected_version": 1, "decision": {"decision": "approve"}});
+    assert_eq!(
+        post_gate(&d, &s.id, &gate, "decide", approve).await?,
+        StatusCode::ACCEPTED
+    );
+    wait_status(&d, &s.id, SessionStatus::Completed).await?;
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_review_node_waits_for_the_person_and_a_send_back_carries_the_note() -> TestResult {
+    let dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let review = || json!({"node": {"gate_role": "HumanReview"}});
+    let steps = [
+        ("build", "agt_ok", json!({})),
+        ("review", "agt_ok", review()),
+        ("check", "agt_ok", review()),
+    ];
+    let (d, s) = launch(&dirs, &steps, 1).await?;
+    let first = wait_gate(&d, &s.id, None).await?;
+    let review_turn = &s.turns.get(1).ok_or("no review turn")?.id;
+    assert_eq!(
+        (&first["kind"], &first["node_id"], &first["turn_id"]),
+        (
+            &json!("node_human_review"),
+            &json!("n_review"),
+            &json!(review_turn)
+        )
+    );
+    let log = dirs.2.path().join("calls.log");
+    let calls = || std::fs::read_to_string(&log).unwrap_or_default();
+    assert_eq!(calls().lines().count(), 1, "only the build agent ran");
+    let back = json!({"expected_version": 1,
+        "decision": {"decision": "send_back", "note": "Name the risks"}});
+    assert_eq!(
+        post_gate(&d, &s.id, &first, "decide", back).await?,
+        StatusCode::ACCEPTED
+    );
+    // The step runs again and its review node asks again.
+    let second = wait_gate(&d, &s.id, Some(&first["gate_id"])).await?;
+    assert_eq!(second["node_id"], json!("n_review"));
+    let approve = json!({"expected_version": 1, "decision": {"decision": "approve"}});
+    assert_eq!(
+        post_gate(&d, &s.id, &second, "decide", approve).await?,
+        StatusCode::ACCEPTED
+    );
+    // Approved, the reviewed agent runs with the person's note; then the next review asks.
+    let third = wait_gate(&d, &s.id, Some(&second["gate_id"])).await?;
+    assert_eq!(third["node_id"], json!("n_check"));
+    let ran = calls();
+    let reviewed = ran.lines().nth(1).ok_or("the reviewed agent never ran")?;
+    assert!(
+        reviewed.contains("Feedback from the person") && reviewed.contains("Name the risks"),
+        "{ran}"
+    );
+    assert!(
+        !ran.lines()
+            .next()
+            .unwrap_or_default()
+            .contains("Name the risks")
+    );
+    let cps = checkpoints(&d, dirs.1.path(), &s.id).await?;
+    let review_attempts: Vec<_> = (cps.iter())
+        .filter(|c| &c.turn_id == review_turn)
+        .map(|c| (c.attempt.get(), c.state))
+        .collect();
+    assert_eq!(
+        review_attempts,
+        [
+            (1, CardExecutionState::Failed),
+            (2, CardExecutionState::Succeeded)
+        ]
+    );
+    let stop = json!({"expected_version": 1, "decision": {"decision": "stop"}});
+    assert_eq!(
+        post_gate(&d, &s.id, &third, "decide", stop).await?,
+        StatusCode::ACCEPTED
+    );
+    wait_status(&d, &s.id, SessionStatus::Stopped).await?;
+    assert_eq!(calls().lines().count(), 2, "the stopped node never ran");
+    let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(dirs.1.path()).await? else {
+        return Err("workspace not open".into());
+    };
+    assert_eq!(store.db().list_gate_decisions(&s.id).await?.len(), 3);
     d.shutdown().await;
     Ok(())
 }

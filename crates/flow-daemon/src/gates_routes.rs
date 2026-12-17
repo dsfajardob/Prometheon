@@ -96,9 +96,14 @@ async fn record_decision(
     decision: GateDecision,
 ) -> Result<Accepted, GateRouteError> {
     let (store, session) = find_session_store_for_write(state, &sid).await?;
-    let record = decide_in_store(store.db(), &session, gate_id, version, decision).await?;
-    wake_driver(state, &store, &sid).await;
-    Ok((StatusCode::ACCEPTED, Json(record)))
+    let decided = decide_in_store(store.db(), &session, gate_id, version, decision).await;
+    // A gate already closed may have been decided by a daemon that stopped before it woke
+    // the driver: waking it again is harmless.
+    let closed = matches!(&decided, Err(GateRouteError::Conflict(c)) if c.reason == GateConflictReason::Closed);
+    if decided.is_ok() || closed {
+        wake_driver(state, &store, &sid).await;
+    }
+    Ok((StatusCode::ACCEPTED, Json(decided?)))
 }
 
 /// Checks a decision on a gate of `session` and records it in the session's store: the gate

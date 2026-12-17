@@ -9,8 +9,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use flow_contracts::{
     AgentProfile, AgentRuntimeConfig, AssetHandle, AttentionItem, AttentionKind, BoardColumn,
-    CardExecutionState, CardId, CreateSessionTurnInput, GateDecisionRecord, NodeId, OpenGate,
-    ProjectId, ProjectSpecStatus, RunId, Session, SessionCard, SessionCheckpoint,
+    CardExecutionState, CardId, CreateSessionTurnInput, GateDecisionRecord, GateKind, NodeId,
+    OpenGate, ProjectId, ProjectSpecStatus, RunId, Session, SessionCard, SessionCheckpoint,
     SessionFolderBinding, SessionId, SessionStatus, SessionTurn, SpecId, TokenUsage,
     TurnActivityItem, TurnAgentExecution, TurnId, TurnStatus, generate_prefixed_ulid, now_utc_ms,
 };
@@ -96,14 +96,19 @@ pub fn gate_closed_by(session: &Session, gate: &OpenGate) -> Option<&'static str
         | SessionStatus::Paused
         | SessionStatus::Pausing => false,
     };
-    let turn_gone = gate
-        .turn_id
-        .as_ref()
-        .is_some_and(|id| !session.turns.iter().any(|t| &t.id == id));
+    let turn = (gate.turn_id.as_ref()).map(|id| session.turns.iter().find(|t| &t.id == id));
+    let turn_gone = matches!(turn, Some(None));
+    // A review node waits inside its turn's run: once the turn stops waiting, the run is gone.
+    let run_ended = gate.kind == GateKind::NodeHumanReview
+        && turn
+            .flatten()
+            .is_some_and(|t| t.status != TurnStatus::WaitingForYou);
     if ended {
         Some("Closed: the session ended")
     } else if turn_gone {
         Some("Closed: its turn was deleted")
+    } else if run_ended {
+        Some("Closed: the run that waited for it ended")
     } else {
         None
     }

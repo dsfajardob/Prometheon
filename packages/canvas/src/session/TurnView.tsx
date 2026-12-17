@@ -217,10 +217,12 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
     );
 
   const isTerminal = turn.status === 'Done' || turn.status === 'Skipped';
+  // While a gate waits on the turn, only its decision moves the turn on.
+  const canComplete = !isTerminal && gate === null;
   const canCompleteWithoutOutput =
-    !isTerminal && turn.output_spec.requirement !== 'Required';
+    canComplete && turn.output_spec.requirement !== 'Required';
   const canCompleteWithOutput =
-    !isTerminal && turn.output_spec.requirement !== 'None';
+    canComplete && turn.output_spec.requirement !== 'None';
 
   const handleCompleteTurn = (
     turnId: TurnId,

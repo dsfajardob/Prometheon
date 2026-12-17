@@ -16,7 +16,7 @@ use flow_contracts::{
     SessionAssetRecord, SessionCard, SessionCheckpoint, SessionEvent, SessionId,
     SessionNodeOverride, SessionStatus, SessionTurn, StepGateDef, TokenUsage, TurnId,
     TurnOutputRecord, TurnStatus, generate_prefixed_ulid, now_utc_ms,
-    session_runtime::{GateId, OpenGate},
+    session_runtime::{GateDecision, GateId, OpenGate},
 };
 use flow_engine::{
     TurnRoundFlowEngine, bypass_disabled_nodes, output_check_for,
@@ -25,7 +25,8 @@ use flow_engine::{
         restore::{checkpoint_unit, logged_rounds},
         slice_compiler::{EntryInputs, compile_turn_slice},
         state::{
-            EngineCard, EngineEvent, PlannedTurn, SessionState, UnitKey, UnitPhase, read_verdict,
+            EngineCard, EngineEvent, PlannedTurn, SessionState, Unit, UnitKey, UnitPhase,
+            read_verdict,
         },
     },
 };
@@ -33,6 +34,7 @@ use tokio::{sync::oneshot, task::JoinSet};
 
 use crate::{
     agent_executor::SessionRunContext,
+    db::WorkspaceDb,
     error::DaemonError,
     run_manager::{RunLaunch, RunManager},
     sessions_db::{apply_turn_status_transition, compute_session_status, make_turn_activity_item},
@@ -128,6 +130,8 @@ struct Driver {
     ended: Option<SessionStatus>,
     /// The unit whose finished run is being recorded.
     finishing: Option<UnitKey>,
+    /// Attempts sent back at a review node while their run was going.
+    sent_back: BTreeSet<UnitKey>,
 }
 
 /// One pass over a session: runs until nothing can start and no run is left to wait for.
@@ -166,10 +170,104 @@ impl Driver {
             let (key, result) = joined.map_err(|err| DaemonError::Internal(err.to_string()))?;
             self.finishing = Some(key.clone());
             let turn_id = key.turn_id.clone();
-            self.finish_run(key, result).await?;
+            self.sync_node_gates().await?;
+            self.finish_run(key.clone(), result).await?;
+            self.rerun_sent_back(&key).await?;
             self.finishing = None;
             self.done_again(&turn_id).await?;
         }
+    }
+
+    /// The gates the step runs' review nodes opened, and the decisions on them, join the
+    /// engine state. A send back on the gate of a unit still running marks that attempt to
+    /// run again once its run ends.
+    async fn sync_node_gates(&mut self) -> Result<(), DaemonError> {
+        let db = self.store.db();
+        let decisions = db.list_gate_decisions(&self.sid).await?;
+        let gates = db.list_gates(Some(&self.sid)).await?.into_iter();
+        let node_gates =
+            gates.filter(|(g, _)| g.kind == GateKind::NodeHumanReview && g.closed_note.is_none());
+        for (gate, _) in node_gates {
+            let known = self
+                .state
+                .gates
+                .iter()
+                .find(|g| g.gate.gate_id == gate.gate_id);
+            let undecided = known.is_none_or(|g| g.decision.is_none());
+            let mut events = Vec::new();
+            if known.is_none() {
+                let version = NonZeroU32::MIN;
+                let gate = OpenGate {
+                    version,
+                    ..gate.clone()
+                };
+                events.push(EngineEvent::GateOpened { gate });
+            }
+            let record = decisions.iter().find(|d| d.gate_id == gate.gate_id);
+            if let Some(record) = record.filter(|_| undecided) {
+                events.push(EngineEvent::GateDecided {
+                    gate_id: gate.gate_id.clone(),
+                    version: record.version,
+                    decision: record.decision.clone(),
+                });
+            }
+            for event in events {
+                if let Err(err) = self.apply(event) {
+                    tracing::warn!(session = %self.sid, %err, "a review gate was left out");
+                }
+            }
+            let sent_back = record
+                .is_some_and(|r| undecided && matches!(r.decision, GateDecision::SendBack { .. }));
+            let Some(turn_id) = gate.turn_id.filter(|_| sent_back) else {
+                continue;
+            };
+            let unit = self.state.current_unit(&turn_id, gate.card_id.as_ref());
+            let running =
+                |u: &&Unit| matches!(u.phase, UnitPhase::Running | UnitPhase::Repairing { .. });
+            if let Some(unit) = unit.filter(running) {
+                let attempt = unit.attempt;
+                let card_id = gate.card_id;
+                self.sent_back.insert(UnitKey {
+                    turn_id,
+                    card_id,
+                    attempt,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// An attempt sent back at a review node runs again: its next attempt is asked for the way
+    /// a retry asks for one, so it starts at once (and after a restart).
+    async fn rerun_sent_back(&mut self, key: &UnitKey) -> Result<(), DaemonError> {
+        if !self.sent_back.remove(key) {
+            return Ok(());
+        }
+        let slot = (key.turn_id.clone(), key.card_id.clone());
+        let Some(unit) = self.state.units.get(&slot).cloned() else {
+            return Ok(());
+        };
+        if unit.phase != UnitPhase::Failed || unit.attempt != key.attempt {
+            return Ok(());
+        }
+        let cp = SessionCheckpoint {
+            session_id: self.sid.clone(),
+            turn_id: key.turn_id.clone(),
+            card_id: key.card_id.clone(),
+            attempt: key.attempt.saturating_add(1),
+            state: Cp::Pending,
+            run_id: None,
+            output_validation: Vec::new(),
+            error: None,
+            verdict_approved: None,
+            round: Some(unit.round),
+            updated_at_utc_ms: now_utc_ms(),
+        };
+        self.store.db().save_checkpoint(&cp).await?;
+        self.state
+            .units
+            .insert(slot, checkpoint_unit(&cp, unit.seq));
+        Ok(())
     }
 
     /// Ends a failed pass without leaving runs going: cancels the live ones, waits for every
@@ -409,6 +507,7 @@ impl Driver {
             finished: logged.ended.is_some(),
             ended: logged.ended.filter(|s| *s != SessionStatus::Completed),
             finishing: None,
+            sent_back: BTreeSet::new(),
         };
         for (key, run_id, records) in reawait {
             driver.records.insert(key.clone(), records);
@@ -611,12 +710,26 @@ impl Driver {
         let card = cards
             .into_iter()
             .find(|c| Some(&c.id) == key.card_id.as_ref());
+        // The person's note when the latest gate of this unit this round sent it back.
+        let latest = self.state.gates.iter().rev().find(|g| {
+            g.round == self.state.round
+                && g.gate.turn_id.as_ref() == Some(&key.turn_id)
+                && (g.gate.card_id.as_ref()).is_none_or(|c| Some(c) == key.card_id.as_ref())
+        });
+        let feedback = latest.and_then(|g| {
+            if let Some(GateDecision::SendBack { note }) = &g.decision {
+                Some(note.clone())
+            } else {
+                None
+            }
+        });
         let context = SessionRunContext {
             session_id: self.sid.clone(),
             turn_id: key.turn_id.clone(),
             brief,
             card,
             repair,
+            feedback,
         };
         let started = match compile_turn_slice(&self.graph, &step, &self.overrides, &self.entry) {
             Ok(mut slice) => {
@@ -1005,7 +1118,7 @@ impl Driver {
         } else {
             TurnStatus::WaitingForYou
         };
-        let text = format!("On hold: {reason:?}");
+        let text = format!("On hold: {}", self.hold_note(&reason));
         let session = self.store.db().get_session(&self.sid, None).await?;
         let turns = session.map(|s| s.turns).unwrap_or_default();
         if turns
@@ -1031,6 +1144,29 @@ impl Driver {
             }
         };
         self.event(event, None).await
+    }
+
+    /// Why the turn waits, in plain words.
+    fn hold_note(&self, reason: &HoldReason) -> String {
+        match reason {
+            HoldReason::MissingOutputs(names) => format!("waiting for {}", names.join(", ")),
+            HoldReason::Failed => "a step failed; retry it to go on".to_owned(),
+            HoldReason::BlockedCards(codes) if codes.is_empty() => {
+                "waiting for cards that cannot go on yet".to_owned()
+            }
+            HoldReason::BlockedCards(codes) => {
+                format!("cards that cannot go on: {}", codes.join(", "))
+            }
+            HoldReason::RoundLimit => "the session used all its rounds".to_owned(),
+            HoldReason::Gate(id) => {
+                let gate = self.state.gates.iter().find(|g| &g.gate.gate_id == id);
+                gate.map_or_else(
+                    || "waiting for your decision".to_owned(),
+                    |g| g.gate.prompt.clone(),
+                )
+            }
+            HoldReason::NoCards => "waiting for cards to work on".to_owned(),
+        }
     }
 
     /// Cards put on the board since the driver last looked join the engine state.
@@ -1100,40 +1236,12 @@ impl Driver {
         .await
     }
 
-    /// Reads the session, applies `change` and writes it back unless `change` answers `false`;
-    /// a write that lost the race against another one is read and applied again.
+    /// [`edit_session`] of this driver's session.
     async fn try_edit(
         &self,
-        mut change: impl FnMut(&mut Session) -> Result<bool, DaemonError>,
+        change: impl FnMut(&mut Session) -> Result<bool, DaemonError>,
     ) -> Result<(), DaemonError> {
-        let db = self.store.db();
-        for _ in 0..EDIT_TRIES {
-            let Some(mut session) = db.get_session(&self.sid, None).await? else {
-                return Ok(());
-            };
-            let read = session.updated_at_utc_ms;
-            if !change(&mut session)? {
-                return Ok(());
-            }
-            let computed = compute_session_status(&session.turns, &session.cards);
-            session.status = self.ended.unwrap_or(computed);
-            let active = [
-                TurnStatus::Pending,
-                TurnStatus::Running,
-                TurnStatus::WaitingForYou,
-            ];
-            let next = session.turns.iter().find(|t| active.contains(&t.status));
-            session.active_turn_id = next.map(|t| t.id.clone());
-            session.updated_at_utc_ms = now_utc_ms();
-            match db.update_session(&session, read).await {
-                Err(DaemonError::Conflict { .. }) => {}
-                written => return written.map(drop),
-            }
-        }
-        Err(DaemonError::Internal(format!(
-            "Session '{}' kept changing during a write",
-            self.sid
-        )))
+        edit_session(self.store.db(), &self.sid, self.ended, change).await
     }
 
     async fn edit_turn(
@@ -1151,6 +1259,43 @@ impl Driver {
 }
 
 const EDIT_TRIES: usize = 16;
+
+/// Reads the session, applies `change` and writes it back unless `change` answers `false`;
+/// a write that lost the race against another one is read and applied again. The status is
+/// derived from the turns and cards, or `ended` once the session ended.
+pub(crate) async fn edit_session(
+    db: &WorkspaceDb,
+    sid: &SessionId,
+    ended: Option<SessionStatus>,
+    mut change: impl FnMut(&mut Session) -> Result<bool, DaemonError>,
+) -> Result<(), DaemonError> {
+    for _ in 0..EDIT_TRIES {
+        let Some(mut session) = db.get_session(sid, None).await? else {
+            return Ok(());
+        };
+        let read = session.updated_at_utc_ms;
+        if !change(&mut session)? {
+            return Ok(());
+        }
+        let computed = compute_session_status(&session.turns, &session.cards);
+        session.status = ended.unwrap_or(computed);
+        let active = [
+            TurnStatus::Pending,
+            TurnStatus::Running,
+            TurnStatus::WaitingForYou,
+        ];
+        let next = session.turns.iter().find(|t| active.contains(&t.status));
+        session.active_turn_id = next.map(|t| t.id.clone());
+        session.updated_at_utc_ms = now_utc_ms();
+        match db.update_session(&session, read).await {
+            Err(DaemonError::Conflict { .. }) => {}
+            written => return written.map(drop),
+        }
+    }
+    Err(DaemonError::Internal(format!(
+        "Session '{sid}' kept changing during a write"
+    )))
+}
 
 /// Between rounds nothing runs: a turn still marked running (a review that sent its cards
 /// back) waits again.

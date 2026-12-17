@@ -52,6 +52,7 @@ use crate::{
     folder_probe::inspect_folder,
     library_db::LibraryConfigStore,
     library_fetch::walk_library_files,
+    node_review_gates::NodeReviewHook,
     projects_db::ProjectsDbError,
     projects_routes::{
         build_project_from_parts, default_workspace_record, refresh_project_folders_live,
@@ -1420,6 +1421,18 @@ impl RunManager {
             &composed_prompts,
             self.harness_registry.as_ref(),
         );
+        // A session step run's human review nodes wait at a gate the person decides.
+        let review_hook = session.as_ref().map(|ctx| {
+            Arc::new(NodeReviewHook {
+                store: Arc::clone(&store),
+                session_id: ctx.session_id.clone(),
+                turn_id: ctx.turn_id.clone(),
+                card_id: ctx.card.as_ref().map(|c| c.id.clone()),
+                labels: (flow.nodes.iter())
+                    .map(|n| (n.id.clone(), n.label.clone()))
+                    .collect(),
+            })
+        });
         let project = project_ctx.as_ref().map(|(project, _)| project);
         let session = session
             .zip(project)
@@ -1474,6 +1487,11 @@ impl RunManager {
                 );
             },
         );
+
+        let coordinator = match review_hook {
+            Some(hook) => coordinator.with_gate_hook(hook),
+            None => coordinator,
+        };
 
         match coordinator.validate_graph(&flow) {
             Ok(()) => {}

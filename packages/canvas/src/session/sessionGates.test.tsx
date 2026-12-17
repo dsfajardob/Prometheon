@@ -189,12 +189,21 @@ describe('human gates in the session views', () => {
     expect(screen.getByText('Approve & Continue')).toBeDefined();
   });
 
-  it('unticking Wait for me while it is open says the open wait stays until decided', () => {
+  it('unticking Wait for me while it is open says to decide it first', () => {
     useSessionStore.setState({ gates: [gate('pre_turn_wait_for_me', 1)] });
     render(<PersonalizedTurnDialog isOpen mode="edit" initialTurn={TURN} defaultRound={1} agents={[]} onClose={() => {}} onCreateTurn={() => {}} />);
     expect(screen.queryByTestId('turn-dialog-open-wait')).toBeNull();
     fireEvent.click(screen.getByTestId('turn-dialog-wait-for-me'));
-    expect(screen.getByTestId('turn-dialog-open-wait').textContent).toContain('until you decide it');
+    expect(screen.getByTestId('turn-dialog-open-wait').textContent).toContain('decide it first');
+  });
+
+  it('a turn with an open gate offers only the gate decision, never Complete', async () => {
+    openGates = [gate('approve_output', 1)];
+    render(<TurnView {...VIEW_PROPS} />);
+    expect(await screen.findByTestId('turn-gate-banner')).toBeDefined();
+    expect(screen.queryByTestId('turn-complete-no-output')).toBeNull();
+    expect(screen.queryByText('Record output and complete')).toBeNull();
+    expect(screen.queryByTestId('turn-output-label-input')).toBeNull();
   });
 
   it('a refused decision shows on the banner, and a select-cards gate leads to the Board', async () => {

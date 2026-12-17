@@ -1664,7 +1664,9 @@ export type GateConflictReason =
 /**  The gate was already decided, or closed because its turn or session is gone. */
 "closed" | 
 /**  The decision does not fit the gate (a selection on a gate that chooses no cards). */
-"wrong_kind";
+"wrong_kind" | 
+/**  A turn change that would pass the turn's open gate (decide the gate first). */
+"gate_open";
 
 export type GateDecision = { decision: "approve" } | { decision: "send_back"; note: string } | 
 /**  The ids of the chosen items, for `GateKind::SelectItems`. */

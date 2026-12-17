@@ -189,6 +189,8 @@ pub enum GateConflictReason {
     Closed,
     /// The decision does not fit the gate (a selection on a gate that chooses no cards).
     WrongKind,
+    /// A turn change that would pass the turn's open gate (decide the gate first).
+    GateOpen,
 }
 
 /// The body of a 409 on a gate decision: the plain reason and the version the gate is at now.
