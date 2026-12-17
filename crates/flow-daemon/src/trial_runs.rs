@@ -260,6 +260,7 @@ async fn start_custom_program_trial(
             usage: Vec::new(),
             error_class: None,
             error_message: None,
+            stuck: None,
         };
         let mut err_msg: Option<String> = None;
         match outcome {

@@ -179,6 +179,7 @@ async fn instantiate_reuses_case_insensitive_agents_binds_to_installed_harness_a
             max_consults: None,
         },
         ui_meta: None,
+        loop_guard: None,
     };
     let (agent_status, existing_agent): (_, AgentProfile) = send_json(
         &daemon,

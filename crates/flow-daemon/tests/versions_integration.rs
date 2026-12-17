@@ -155,6 +155,7 @@ fn agent_create_req(name: &str, system_prompt: &str, model: &str) -> CreateAgent
         output_contract: OutputContract::Any,
         budgets: default_budgets(),
         ui_meta: None,
+        loop_guard: None,
     }
 }
 
@@ -174,6 +175,7 @@ fn agent_update_req(name: &str, system_prompt: &str, model: &str) -> UpdateAgent
         output_contract: OutputContract::Any,
         budgets: default_budgets(),
         ui_meta: None,
+        loop_guard: None,
     }
 }
 

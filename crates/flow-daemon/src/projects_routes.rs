@@ -2025,7 +2025,7 @@ async fn create_agent(
         ui_meta: req.ui_meta,
         created_at_utc_ms: now,
         updated_at_utc_ms: now,
-        loop_guard: None,
+        loop_guard: req.loop_guard,
     };
 
     let (created, rev) = save_agent(&state, target_entry.as_ref(), profile, false, None).await?;
@@ -2097,7 +2097,7 @@ async fn update_agent(
         ui_meta,
         created_at_utc_ms: existing.created_at_utc_ms,
         updated_at_utc_ms: now_utc_ms().max(existing.created_at_utc_ms.saturating_add(1)),
-        loop_guard: existing.loop_guard,
+        loop_guard: req.loop_guard.or(existing.loop_guard),
     };
 
     let (saved, new_rev) =

@@ -518,6 +518,7 @@ async fn user_created_agent_writes_and_updates_and_deletes_config_file_without_m
             max_consults: Some(2),
         },
         ui_meta: Some(initial_meta.clone()),
+        loop_guard: None,
     };
 
     let (create_status, created): (_, AgentProfile) = send_json(
@@ -570,6 +571,7 @@ async fn user_created_agent_writes_and_updates_and_deletes_config_file_without_m
         output_contract: created.output_contract.clone(),
         budgets: created.budgets.clone(),
         ui_meta: None,
+        loop_guard: None,
     };
 
     let (upd_status, _): (_, AgentProfile) = send_json(
@@ -952,6 +954,7 @@ async fn definition_files_are_truth_across_restarts_edits_deletes_shipped_update
                 backing_kind: Some(backing_kind),
                 ..AgentUiMetadata::default()
             }),
+            loop_guard: None,
         };
 
     let (_, user_agent): (_, AgentProfile) = send_json(
@@ -1004,6 +1007,7 @@ async fn definition_files_are_truth_across_restarts_edits_deletes_shipped_update
             output_contract: shipped_fe.output_contract,
             budgets: shipped_fe.budgets,
             ui_meta: shipped_fe.ui_meta,
+            loop_guard: None,
         })?),
     )
     .await?;
@@ -1519,6 +1523,7 @@ async fn legacy_null_hash_upgrade_exports_rows_cleans_untouched_presets_and_pres
                 quota_windows: quota.clone(),
                 ..AgentUiMetadata::default()
             }),
+            loop_guard: None,
         })?),
     )
     .await?;
@@ -1659,6 +1664,7 @@ async fn file_first_write_failure_unreadable_dir_and_custom_program_preserve_sta
             output_contract: OutputContract::Any,
             budgets: upgraded.budgets.clone(),
             ui_meta: None,
+            loop_guard: None,
         })?),
     )
     .await?;
@@ -1769,6 +1775,7 @@ async fn file_first_write_failure_unreadable_dir_and_custom_program_preserve_sta
                 output_contract: OutputContract::Any,
                 budgets: upgraded.budgets.clone(),
                 ui_meta: None,
+                loop_guard: None,
             })?)
         )
         .await?
@@ -1796,6 +1803,7 @@ async fn file_first_write_failure_unreadable_dir_and_custom_program_preserve_sta
                 output_contract: upgraded.output_contract.clone(),
                 budgets: upgraded.budgets.clone(),
                 ui_meta: upgraded.ui_meta.clone(),
+                loop_guard: None,
             })?)
         )
         .await?

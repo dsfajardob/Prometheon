@@ -54,10 +54,12 @@ const MIGRATION_0016_CONVERSATION_AGENTS_TURNS: &str =
     include_str!("../migrations/0016_conversation_agents_turns.sql");
 const MIGRATION_0017_INVOCATION_MOVES: &str =
     include_str!("../migrations/0017_invocation_moves.sql");
+const MIGRATION_0018_AGENT_LOOP_GUARD: &str =
+    include_str!("../migrations/0018_agent_loop_guard.sql");
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 17;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 18;
 
 /// Returns the current wall-clock timestamp in Unix epoch milliseconds.
 #[must_use]
@@ -1031,6 +1033,7 @@ async fn run_daemon_migrations(pool: &SqlitePool) -> Result<(), DaemonError> {
             sqlx::query(alter_sql).execute(pool).await?;
         }
     }
+    apply_additive_migration(pool, MIGRATION_0018_AGENT_LOOP_GUARD).await?;
 
     Ok(())
 }
@@ -1096,6 +1099,7 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     apply_additive_migration(pool, MIGRATION_0015_INVOCATION_OUTPUT).await?;
     apply_additive_migration(pool, MIGRATION_0016_CONVERSATION_AGENTS_TURNS).await?;
     apply_additive_migration(pool, MIGRATION_0017_INVOCATION_MOVES).await?;
+    apply_additive_migration(pool, MIGRATION_0018_AGENT_LOOP_GUARD).await?;
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {WORKSPACE_SCHEMA_VERSION}"

@@ -369,6 +369,7 @@ async fn live_core_instruction_edit_and_4_layer_composed_prompt_persisted_on_run
                 max_consults: None,
             },
             ui_meta: None,
+            loop_guard: None,
         })?),
     )
     .await?;

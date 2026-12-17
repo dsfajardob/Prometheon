@@ -4129,6 +4129,7 @@ async fn project_run_isolates_worktree_snapshots_iter_1_and_parallel_branches_do
             },
             budgets: fake_agent_profile().budgets,
             ui_meta: None,
+            loop_guard: None,
         })?),
     )
     .await?;
@@ -4248,6 +4249,7 @@ async fn subfolder_workspaces_work_at_subfolder_inside_worktree_and_run_concurre
             },
             budgets: fake_agent_profile().budgets,
             ui_meta: None,
+            loop_guard: None,
         })?),
     )
     .await?;

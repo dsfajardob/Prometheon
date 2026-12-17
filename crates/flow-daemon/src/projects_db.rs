@@ -348,7 +348,11 @@ fn row_to_agent_profile(
         ui_meta,
         created_at_utc_ms,
         updated_at_utc_ms,
-        loop_guard: None,
+        loop_guard: row
+            .try_get::<Option<String>, _>("loop_guard_json")
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str(&raw).ok()),
     })
 }
 
@@ -361,14 +365,14 @@ async fn get_agent_in_pool(
     let sql = if global_only {
         "SELECT a.id, a.name, a.role, a.avatar_cas_hash,
                 a.runtime_json, a.output_contract_json, a.budgets_json,
-                m.ui_meta_json, a.created_at_utc_ms, a.updated_at_utc_ms
+                m.ui_meta_json, a.loop_guard_json, a.created_at_utc_ms, a.updated_at_utc_ms
          FROM agent_profiles AS a
          LEFT JOIN agent_ui_metadata AS m ON m.agent_id = a.id
          WHERE a.id = ?1 AND a.project_id IS NULL"
     } else {
         "SELECT a.id, a.name, a.role, a.avatar_cas_hash,
                 a.runtime_json, a.output_contract_json, a.budgets_json,
-                m.ui_meta_json, a.created_at_utc_ms, a.updated_at_utc_ms
+                m.ui_meta_json, a.loop_guard_json, a.created_at_utc_ms, a.updated_at_utc_ms
          FROM agent_profiles AS a
          LEFT JOIN agent_ui_metadata AS m ON m.agent_id = a.id
          WHERE a.id = ?1"
@@ -412,6 +416,24 @@ async fn sync_agent_ui_meta_tx(
     Ok(())
 }
 
+/// Keeps the agent's loop guard in its index row, beside the definition file that holds it.
+async fn sync_agent_loop_guard_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    profile: &AgentProfile,
+) -> Result<(), ProjectsDbError> {
+    let raw = profile
+        .loop_guard
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()?;
+    sqlx::query("UPDATE agent_profiles SET loop_guard_json = ?1 WHERE id = ?2")
+        .bind(raw)
+        .bind(profile.id.as_str())
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
 async fn insert_agent_in_pool(
     pool: &SqlitePool,
     profile: &AgentProfile,
@@ -452,6 +474,7 @@ async fn insert_agent_in_pool(
     if profile.ui_meta.is_some() {
         sync_agent_ui_meta_tx(&mut tx, profile.id.as_str(), profile.ui_meta.as_ref()).await?;
     }
+    sync_agent_loop_guard_tx(&mut tx, profile).await?;
 
     tx.commit().await?;
     Ok(())
@@ -516,6 +539,7 @@ async fn update_agent_in_pool(
         .await?;
     }
     sync_agent_ui_meta_tx(&mut tx, profile.id.as_str(), profile.ui_meta.as_ref()).await?;
+    sync_agent_loop_guard_tx(&mut tx, profile).await?;
 
     tx.commit().await?;
     let mut updated = profile.clone();
@@ -673,7 +697,7 @@ impl DaemonDb {
         let rows = sqlx::query(
             "SELECT a.id, a.name, a.role, a.avatar_cas_hash,
                     a.runtime_json, a.output_contract_json, a.budgets_json,
-                    m.ui_meta_json, a.created_at_utc_ms, a.updated_at_utc_ms
+                    m.ui_meta_json, a.loop_guard_json, a.created_at_utc_ms, a.updated_at_utc_ms
              FROM agent_profiles AS a
              LEFT JOIN agent_ui_metadata AS m ON m.agent_id = a.id
              WHERE a.project_id IS NULL
@@ -783,6 +807,7 @@ impl DaemonDb {
 
         if res.rows_affected() > 0 {
             sync_agent_ui_meta_tx(&mut tx, profile.id.as_str(), profile.ui_meta.as_ref()).await?;
+            sync_agent_loop_guard_tx(&mut tx, profile).await?;
         }
         tx.commit().await?;
         Ok(())
@@ -1306,7 +1331,7 @@ impl WorkspaceDb {
         let rows = sqlx::query(
             "SELECT a.id, a.name, a.role, a.avatar_cas_hash,
                     a.runtime_json, a.output_contract_json, a.budgets_json,
-                    m.ui_meta_json, a.created_at_utc_ms, a.updated_at_utc_ms
+                    m.ui_meta_json, a.loop_guard_json, a.created_at_utc_ms, a.updated_at_utc_ms
              FROM agent_profiles AS a
              LEFT JOIN agent_ui_metadata AS m ON m.agent_id = a.id
              ORDER BY a.name_lower ASC, a.id ASC",

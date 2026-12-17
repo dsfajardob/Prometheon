@@ -827,6 +827,8 @@ export type CreateAgentProfileRequest = {
 	output_contract: OutputContract,
 	budgets: InvocationBudgets,
 	ui_meta?: AgentUiMetadata | null,
+	/**  The agent's loop guard. Kept as it was on update when missing. */
+	loop_guard?: LoopGuardConfig | null,
 };
 
 export type CreateDirectoryRequest = {
@@ -1996,6 +1998,8 @@ export type InvocationRecord = {
 	usage?: InvocationModelUsage[],
 	error_class?: AdapterErrorClass | null,
 	error_message?: string | null,
+	/**  Why the guard stopped it, when it was stopped as stuck. */
+	stuck?: StuckDetails | null,
 };
 
 /**  How one invocation ended. `error_class` is `None` exactly when it succeeded. */
@@ -3458,6 +3462,8 @@ export type UpdateAgentProfileRequest = {
 	output_contract: OutputContract,
 	budgets: InvocationBudgets,
 	ui_meta?: AgentUiMetadata | null,
+	/**  The agent's loop guard. Kept as it was on update when missing. */
+	loop_guard?: LoopGuardConfig | null,
 };
 
 export type UpdateFlowBindingRequest = {
