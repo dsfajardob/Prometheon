@@ -54,6 +54,7 @@ import {
 import { TrialRunPanel } from '@prometheon/inspectors';
 import { BuilderModalSheet } from '../builder';
 import { resolveApiBaseUrl } from '../origin';
+import { RemovedModelWarnings } from '../settings/ModelsCatalogSettings';
 import { createDefaultPluginRegistry } from '../registry';
 import { getOfflineBundledAgents } from '../offlineDefinitions';
 import {
@@ -2094,6 +2095,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
             onDismiss={handleDismissRosterError}
             testId="agents-error-banner"
           />
+          <RemovedModelWarnings agents={visibleAgents} harnesses={resolvedHarnesses} />
 
           <div
             className={
