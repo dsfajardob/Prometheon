@@ -10,8 +10,10 @@ use std::{
 use flow_contracts::{
     BoardColumn, CardId, FindingSeverity, FlowTurnDef, FlowValue, OutputFinding, OutputKind,
     OutputValidationRecord, StepMode, TurnId,
+    session_runtime::{GateDecision, GateId, OpenGate},
 };
 
+use super::gates::{EngineGate, GateConflictError, apply_gate_decision};
 use crate::output_checks::{RepairDecision, decide_repair, verdict_approval};
 
 /// One attempt at one unit of a turn's work: the checkpoint key without its session.
@@ -99,6 +101,10 @@ pub struct SessionState {
     pub cards: Vec<EngineCard>,
     /// The latest attempt of each unit.
     pub units: BTreeMap<(TurnId, Option<CardId>), Unit>,
+    /// Every gate the session opened, oldest first.
+    pub gates: Vec<EngineGate>,
+    /// The user chose "Stop here" at a gate.
+    pub stopped: bool,
     /// What the verdict of a reviewing attempt said: `true` approves.
     pub verdicts: BTreeMap<UnitKey, bool>,
 }
@@ -134,6 +140,16 @@ pub enum EngineEvent {
     TurnRetried {
         turn_id: TurnId,
     },
+    /// The driver opened a gate the engine asked for; its version is 1.
+    GateOpened {
+        gate: OpenGate,
+    },
+    /// The user (or an automatic rule) decided a gate, against its `version`.
+    GateDecided {
+        gate_id: GateId,
+        version: NonZeroU32,
+        decision: GateDecision,
+    },
     /// A reviewing attempt that passed its output check gave this verdict.
     VerdictGiven {
         key: UnitKey,
@@ -160,6 +176,9 @@ pub enum ApplyError {
     UnexpectedUnit(UnitKey),
     /// Some unit of the turn has no passing output check.
     OutputNotChecked(TurnId),
+    UnknownGate(GateId),
+    /// The decision does not fit the gate: stale, repeated or of the wrong kind.
+    Gate(GateConflictError),
 }
 
 impl SessionState {
@@ -175,6 +194,8 @@ impl SessionState {
             outputs: BTreeSet::new(),
             cards: Vec::new(),
             units: BTreeMap::new(),
+            gates: Vec::new(),
+            stopped: false,
             verdicts: BTreeMap::new(),
         }
     }
@@ -402,7 +423,19 @@ impl SessionState {
 /// Folds one event into the state, refusing an event the state does not allow.
 pub fn apply(mut state: SessionState, event: &EngineEvent) -> Result<SessionState, ApplyError> {
     match event {
-        EngineEvent::CardAdded { card } => state.cards.push(card.clone()),
+        EngineEvent::CardAdded { card } => {
+            // A selection keeps exactly the cards chosen: a card added after it is not in it.
+            let chosen = state.gates.iter().rev().find_map(|g| {
+                if let Some(GateDecision::Select { item_ids }) = &g.decision {
+                    Some(item_ids)
+                } else {
+                    None
+                }
+            });
+            let mut card = card.clone();
+            card.selected &= chosen.is_none_or(|ids| ids.contains(&card.id.0));
+            state.cards.push(card);
+        }
         EngineEvent::CardMoved { card_id, to } => {
             let card = state.cards.iter_mut().find(|c| &c.id == card_id);
             card.ok_or_else(|| ApplyError::UnknownCard(card_id.clone()))?
@@ -491,6 +524,24 @@ pub fn apply(mut state: SessionState, event: &EngineEvent) -> Result<SessionStat
                 unit.phase = UnitPhase::Retry;
             }
         }
+        EngineEvent::GateOpened { gate } => {
+            if let Some(turn_id) = &gate.turn_id {
+                state
+                    .turn(turn_id)
+                    .ok_or_else(|| ApplyError::UnknownTurn(turn_id.clone()))?;
+            }
+            let round = state.round;
+            state.gates.push(EngineGate {
+                gate: gate.clone(),
+                round,
+                decision: None,
+            });
+        }
+        EngineEvent::GateDecided {
+            gate_id,
+            version,
+            decision,
+        } => apply_gate_decision(&mut state, gate_id, *version, decision)?,
         EngineEvent::VerdictGiven { key, approved } => {
             if unit_mut(&mut state, key)?.phase != UnitPhase::Succeeded {
                 return Err(ApplyError::UnexpectedUnit(key.clone()));

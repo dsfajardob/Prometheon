@@ -11,9 +11,14 @@
 
 use std::num::NonZeroU32;
 
-use flow_contracts::{BoardColumn, CardId, SessionStatus, StepId, TurnId};
+use flow_contracts::{
+    BoardColumn, CardId, GateKind, SessionStatus, StepId, TurnId, session_runtime::GateId,
+};
 
-use super::state::{PlannedTurn, SessionState, UnitKey, UnitPhase};
+use super::{
+    gates::{GateStep, declared_gates, gate_step},
+    state::{PlannedTurn, SessionState, UnitKey, UnitPhase},
+};
 
 /// How many cards a per-card turn runs at once when its step leaves it out.
 pub const DEFAULT_MAX_PARALLEL_CARDS: u32 = 2;
@@ -52,9 +57,14 @@ pub enum EngineCommand {
         turn_id: Option<TurnId>,
         reason: HoldReason,
     },
+    /// Open the gate the turn's step declares; the driver answers with `GateOpened`.
+    OpenGate {
+        turn_id: TurnId,
+        kind: GateKind,
+    },
     /// Every turn is done: the session is `Completed`.
     FinishSession,
-    /// The session ends before its work is done (`StoppedAtLimit` when its rounds ran out).
+    /// The session ends before its work is done: `Stopped` at a gate or `StoppedAtLimit`.
     EndSession {
         status: SessionStatus,
     },
@@ -70,6 +80,8 @@ pub enum HoldReason {
     BlockedCards(Vec<String>),
     /// Cards are left but the session used all its rounds.
     RoundLimit,
+    /// The turn waits for the user's decision on this gate.
+    Gate(GateId),
     /// A per-card turn has no cards to work on yet.
     NoCards,
 }
@@ -77,6 +89,11 @@ pub enum HoldReason {
 /// The commands that move the session on from `state`.
 #[must_use]
 pub fn decide(state: &SessionState) -> Vec<EngineCommand> {
+    if state.stopped {
+        return vec![EngineCommand::EndSession {
+            status: SessionStatus::Stopped,
+        }];
+    }
     if state.round == 0 {
         return vec![EngineCommand::StartRound { round: 1 }];
     }
@@ -113,10 +130,12 @@ pub fn decide(state: &SessionState) -> Vec<EngineCommand> {
         if state.is_completed(turn) {
             continue;
         }
+        let (before, after) = declared_gates(turn);
         if state.turn_done(turn) {
-            out.push(EngineCommand::CompleteTurn {
+            let gate = after.and_then(|kind| gate_command(state, turn, kind));
+            out.push(gate.unwrap_or_else(|| EngineCommand::CompleteTurn {
                 turn_id: turn.turn_id.clone(),
-            });
+            }));
             continue;
         }
         if state.is_whole_review(turn) && state.rejected(turn) {
@@ -134,6 +153,19 @@ pub fn decide(state: &SessionState) -> Vec<EngineCommand> {
         }
         if turn.per_card() && !state.has_cards() {
             out.push(hold(Some(turn), HoldReason::NoCards));
+            continue;
+        }
+        // A turn already started this round never waits mid-turn: "wait for me" ticked on a
+        // running turn applies from the next round.
+        let started = state
+            .units
+            .iter()
+            .any(|((t, _), u)| t == &turn.turn_id && u.round == state.round);
+        if let Some(wait) = before
+            .filter(|_| !started)
+            .and_then(|kind| gate_command(state, turn, kind))
+        {
+            out.push(wait);
             continue;
         }
         let previous = pos.checked_sub(1).and_then(|p| open.get(p)).copied();
@@ -290,6 +322,18 @@ fn stalled(state: &SessionState, turn: &PlannedTurn) -> EngineCommand {
     hold(Some(turn), HoldReason::BlockedCards(blocked))
 }
 
+/// What the gate of `kind` on `turn` asks for, or `None` once it passed.
+fn gate_command(state: &SessionState, turn: &PlannedTurn, kind: GateKind) -> Option<EngineCommand> {
+    match gate_step(state, &turn.turn_id, kind) {
+        GateStep::Open(kind) => Some(EngineCommand::OpenGate {
+            turn_id: turn.turn_id.clone(),
+            kind,
+        }),
+        GateStep::Waiting(gate_id) => Some(hold(Some(turn), HoldReason::Gate(gate_id))),
+        GateStep::Passed => None,
+    }
+}
+
 fn hold(turn: Option<&PlannedTurn>, reason: HoldReason) -> EngineCommand {
     EngineCommand::Hold {
         turn_id: turn.map(|t| t.turn_id.clone()),
@@ -302,7 +346,12 @@ mod tests {
     use flow_contracts::{FlowTurnDef, OutputKind, OutputValidationRecord};
     use serde_json::json;
 
-    use super::super::state::{ApplyError, EngineCard, EngineEvent, apply};
+    use flow_contracts::session_runtime::GateDecision;
+
+    use super::super::{
+        gates::GateConflictError,
+        state::{ApplyError, EngineCard, EngineEvent, apply},
+    };
     use super::*;
 
     type Res<T> = Result<T, String>;
@@ -644,6 +693,222 @@ mod tests {
             }],
         )?;
         assert_eq!(decide(&s), [EngineCommand::FinishSession]);
+        Ok(())
+    }
+
+    fn opened(id: &str, turn: &str, kind: GateKind) -> Res<EngineEvent> {
+        let gate = serde_json::from_value(json!({ "gate_id": id, "session_id": "ses_1",
+            "kind": kind, "version": 1, "prompt": "?", "turn_id": format!("trn_{turn}"),
+            "opened_at_utc_ms": 0 }))
+        .map_err(|e| e.to_string())?;
+        Ok(EngineEvent::GateOpened { gate })
+    }
+
+    fn decided(id: &str, version: u32, decision: GateDecision) -> Res<EngineEvent> {
+        let version = NonZeroU32::new(version).ok_or("version 0")?;
+        let gate_id = GateId::new(id);
+        Ok(EngineEvent::GateDecided {
+            gate_id,
+            version,
+            decision,
+        })
+    }
+
+    #[test]
+    fn stale_closed_and_misfit_decisions_are_refused() -> Res<()> {
+        let s = sess(
+            vec![turn(
+                "plan",
+                1,
+                json!({ "gate": { "kind": "select_items" } }),
+            )?],
+            &[],
+        )?;
+        let s = run(s, &[opened("g1", "plan", GateKind::SelectItems)?])?;
+        let conflict = |e: Res<EngineEvent>| -> Res<Option<GateConflictError>> {
+            match apply(s.clone(), &e?) {
+                Ok(_) => Ok(None),
+                Err(ApplyError::Gate(c)) => Ok(Some(c)),
+                Err(other) => Err(format!("{other:?}")),
+            }
+        };
+        let (g, v1, v2) = (
+            GateId::new("g1"),
+            NonZeroU32::MIN,
+            NonZeroU32::MIN.saturating_add(1),
+        );
+        let stale = GateConflictError::StaleVersion {
+            gate_id: g.clone(),
+            current: v1,
+            got: v2,
+        };
+        assert_eq!(conflict(decided("g1", 1, GateDecision::Approve))?, None);
+        assert_eq!(
+            conflict(decided("g1", 2, GateDecision::Approve))?,
+            Some(stale)
+        );
+        let mut wrong = s.clone();
+        if let Some(entry) = wrong.gates.first_mut() {
+            entry.gate.kind = GateKind::ApproveOutput;
+        }
+        let select = decided("g1", 1, GateDecision::Select { item_ids: vec![] })?;
+        assert_eq!(
+            apply(wrong, &select),
+            Err(ApplyError::Gate(GateConflictError::WrongDecision(
+                g.clone()
+            )))
+        );
+        // A repeated decision on the same version finds the gate closed.
+        let s = run(s, &[decided("g1", 1, GateDecision::Approve)?])?;
+        let again = apply(s, &decided("g1", 1, GateDecision::Approve)?);
+        assert_eq!(again, Err(ApplyError::Gate(GateConflictError::Closed(g))));
+        Ok(())
+    }
+
+    #[test]
+    fn select_cards_gate_launches_only_the_chosen_cards() -> Res<()> {
+        let plan = vec![
+            turn("plan", 1, json!({ "gate": { "kind": "select_items" } }))?,
+            turn(
+                "impl",
+                2,
+                json!({ "step_mode": "per_card_loop", "max_parallel_cards": 3 }),
+            )?,
+        ];
+        let s = sess(plan, &[card("C1", &[]), card("C2", &[]), card("C3", &[])])?;
+        let s = pass(s, &key("plan", None, 1)?)?;
+        let plan_id = TurnId::new("trn_plan");
+        let open = EngineCommand::OpenGate {
+            turn_id: plan_id.clone(),
+            kind: GateKind::SelectItems,
+        };
+        assert_eq!(decide(&s), [open]);
+        let s = run(s, &[opened("g1", "plan", GateKind::SelectItems)?])?;
+        assert!(matches!(
+            decide(&s).as_slice(),
+            [EngineCommand::Hold {
+                reason: HoldReason::Gate(_),
+                ..
+            }]
+        ));
+        let chosen = GateDecision::Select {
+            item_ids: vec!["crd_C1".into(), "crd_C3".into()],
+        };
+        let s = run(s, &[decided("g1", 1, chosen)?])?;
+        assert_eq!(
+            decide(&s),
+            [EngineCommand::CompleteTurn {
+                turn_id: plan_id.clone()
+            }]
+        );
+        let s = run(s, &[EngineEvent::TurnCompleted { turn_id: plan_id }])?;
+        let want = [
+            ("trn_impl".into(), Some("crd_C1".into()), 1),
+            ("trn_impl".into(), Some("crd_C3".into()), 1),
+        ];
+        assert_eq!(started(&decide(&s)), want);
+        Ok(())
+    }
+
+    #[test]
+    fn wait_for_me_pauses_until_approved_and_stop_here_ends_the_session() -> Res<()> {
+        let plan = vec![turn(
+            "build",
+            1,
+            json!({ "gate": { "kind": "pre_turn_wait_for_me" } }),
+        )?];
+        let s = sess(plan, &[])?;
+        let build = TurnId::new("trn_build");
+        let open = EngineCommand::OpenGate {
+            turn_id: build,
+            kind: GateKind::PreTurnWaitForMe,
+        };
+        assert_eq!(decide(&s), [open]);
+        let s = run(s, &[opened("g1", "build", GateKind::PreTurnWaitForMe)?])?;
+        assert!(started(&decide(&s)).is_empty());
+        let approved = run(s.clone(), &[decided("g1", 1, GateDecision::Approve)?])?;
+        assert_eq!(started(&decide(&approved)), [("trn_build".into(), None, 1)]);
+        let stopped = run(s, &[decided("g1", 1, GateDecision::Stop)?])?;
+        let end = EngineCommand::EndSession {
+            status: SessionStatus::Stopped,
+        };
+        assert_eq!(decide(&stopped), [end]);
+        Ok(())
+    }
+
+    #[test]
+    fn wait_for_me_ticked_on_a_running_turn_waits_from_the_next_round() -> Res<()> {
+        let plan = |gated: bool| -> Res<Vec<PlannedTurn>> {
+            let extra = json!({ "step_mode": "per_card_loop", "max_parallel_cards": 1 });
+            let mut impl_turn = turn("impl", 1, extra)?;
+            impl_turn.step.gate = gated.then_some(flow_contracts::StepGateDef {
+                kind: GateKind::PreTurnWaitForMe,
+                prompt: None,
+            });
+            Ok(vec![impl_turn])
+        };
+        let s = sess(plan(false)?, &[card("C1", &[]), card("C2", &[])])?;
+        let s = run(
+            s,
+            &[EngineEvent::TurnStarted {
+                key: key("impl", Some("C1"), 1)?,
+            }],
+        )?;
+        // The rebuild after the tick plans the turn with its gate: C2 still starts, no gate.
+        let mut ticked = SessionState::new(plan(true)?, s.max_rounds);
+        ticked.round = s.round;
+        ticked.cards = s.cards.clone();
+        ticked.units = s.units.clone();
+        let ticked = pass(ticked, &key("impl", Some("C2"), 1)?)?;
+        let cmds = decide(&ticked);
+        assert!(
+            !cmds
+                .iter()
+                .any(|c| matches!(c, EngineCommand::OpenGate { .. })),
+            "{cmds:?}"
+        );
+        // In the next round the gate opens before the turn starts.
+        let mut next = ticked;
+        next.units.clear();
+        next.round = next.round.saturating_add(1);
+        let open = EngineCommand::OpenGate {
+            turn_id: TurnId::new("trn_impl"),
+            kind: GateKind::PreTurnWaitForMe,
+        };
+        assert_eq!(decide(&next), [open]);
+        Ok(())
+    }
+
+    #[test]
+    fn round_limit_stops_at_limit_or_completes() -> Res<()> {
+        let end = |status| Some(EngineCommand::EndSession { status });
+        for (max_rounds, late_card, want) in [
+            (1, true, end(SessionStatus::StoppedAtLimit)),
+            (2, true, Some(EngineCommand::StartRound { round: 2 })),
+            (1, false, Some(EngineCommand::FinishSession)),
+        ] {
+            let plan = vec![turn("impl", 1, json!({ "step_mode": "per_card_loop" }))?];
+            let s = SessionState::new(plan, NonZeroU32::new(max_rounds).ok_or("0")?);
+            let s = run(
+                s,
+                &[card("C1", &[]), EngineEvent::RoundStarted { round: 1 }],
+            )?;
+            let s = pass(s, &key("impl", Some("C1"), 1)?)?;
+            let mut s = run(
+                s,
+                &[EngineEvent::TurnCompleted {
+                    turn_id: TurnId::new("trn_impl"),
+                }],
+            )?;
+            if late_card {
+                s = run(s, &[card("C2", &[])])?;
+            }
+            assert_eq!(
+                decide(&s).last().cloned(),
+                want,
+                "max {max_rounds}, late {late_card}"
+            );
+        }
         Ok(())
     }
 

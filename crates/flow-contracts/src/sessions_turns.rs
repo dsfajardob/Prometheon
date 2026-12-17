@@ -641,6 +641,9 @@ pub struct AttentionItem {
     pub action_label: String,
     #[specta(type = specta_typescript::Number)]
     pub waiting_since_utc_ms: i64,
+    /// The open gate the item waits on, with the version a decision is sent against.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate: Option<crate::session_runtime::OpenGate>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

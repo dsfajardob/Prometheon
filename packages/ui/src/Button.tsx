@@ -26,6 +26,8 @@ export interface ButtonProps {
   readonly className?: string | undefined;
   readonly children: ReactNode;
   readonly testId?: string | undefined;
+  /** Takes focus when it mounts, e.g. the safe choice of a confirmation. */
+  readonly autoFocus?: boolean | undefined;
 }
 
 function getVariantClasses(variant: ButtonVariant): string {
@@ -80,6 +82,7 @@ export function Button(props: ButtonProps): ReactElement {
     className,
     children,
     testId,
+    autoFocus,
   } = props;
 
   return (
@@ -92,6 +95,7 @@ export function Button(props: ButtonProps): ReactElement {
       {...(ariaPressed !== undefined ? { 'aria-pressed': ariaPressed } : {})}
       {...(ariaBusy !== undefined ? { 'aria-busy': ariaBusy } : {})}
       {...(title !== undefined ? { title } : {})}
+      {...(autoFocus === true ? { autoFocus } : {})}
       className={cn(
         'inline-flex items-center justify-center gap-1.5 border font-medium whitespace-nowrap select-none transition-[background-color,border-color,color,box-shadow,filter,opacity] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-45 disabled:shadow-none [&_svg]:size-3.5 [&_svg]:shrink-0',
         getVariantClasses(variant),

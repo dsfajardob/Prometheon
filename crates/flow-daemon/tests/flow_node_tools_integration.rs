@@ -421,6 +421,9 @@ async fn talk_line_nodes_get_the_tool_server_or_the_path_helper_and_others_neith
         brief: "Build the thing.".to_owned(),
         card: None,
         repair: None,
+        feedback: None,
+        no_send_back: std::collections::BTreeSet::new(),
+        resume: None,
     };
     let started = daemon
         .state()
