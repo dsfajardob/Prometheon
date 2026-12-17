@@ -219,7 +219,8 @@ impl StreamSummary {
                         if let Some(val) = json {
                             self.result_json = Some(val);
                         }
-                        if !self.has_text_line && !text.is_empty() {
+                        // The final answer replaces the intermediate assistant messages.
+                        if !text.is_empty() {
                             self.has_text_line = true;
                             self.text = text;
                         }
@@ -429,13 +430,14 @@ fn now_unix_ms() -> u64 {
     u64::try_from(millis).unwrap_or(u64::MAX)
 }
 
-/// Parses one line into `acc`. Returns `true` when this line is the first to report that an
-/// MCP tool server did not attach, so the caller can stop the run at once.
+/// Parses one line into `acc`. With `detect_tool_failure`, returns `true` when this line is the
+/// first to report that an MCP tool server did not attach, so the caller can stop the run at once.
 fn process_parsed_line(
     acc: &mut StreamSummary,
     harness: Option<&dyn CliHarnessBackend>,
     stream: LogStream,
     raw_line: &[u8],
+    detect_tool_failure: bool,
 ) -> bool {
     let line_str = String::from_utf8_lossy(raw_line);
     let clean_line = line_str.strip_suffix('\r').unwrap_or(&line_str);
@@ -463,7 +465,7 @@ fn process_parsed_line(
         );
     }
     acc.fold_events(source, events);
-    if acc.tool_server_failure.is_none() {
+    if detect_tool_failure && acc.tool_server_failure.is_none() {
         acc.tool_server_failure = detect_tool_server_failure(clean_line, source);
         return acc.tool_server_failure.is_some();
     }
@@ -474,7 +476,8 @@ fn process_parsed_line(
 struct StreamCaptureState {
     summary: StreamSummary,
     pending_line: Vec<u8>,
-    /// Signalled when this stream reports that an MCP tool server did not attach.
+    /// Signalled when this stream reports that an MCP tool server did not attach. Set only when
+    /// the run attaches a tool server, so a broken server from the user's own CLI config is ignored.
     tool_failure_tx: Option<mpsc::Sender<()>>,
 }
 
@@ -499,6 +502,7 @@ fn finalize_capture_state(
             harness,
             stream,
             &captured.pending_line,
+            captured.tool_failure_tx.is_some(),
         );
     }
     captured.summary
@@ -533,8 +537,14 @@ async fn drain_stream<R>(
                         let line_bytes: Vec<u8> =
                             state.pending_line.drain(..=newline_pos).collect();
                         let without_nl = line_bytes.strip_suffix(b"\n").unwrap_or(&line_bytes);
-                        if process_parsed_line(&mut state.summary, backend_ref, stream, without_nl)
-                            && let Some(tx) = &state.tool_failure_tx
+                        let armed = state.tool_failure_tx.is_some();
+                        if process_parsed_line(
+                            &mut state.summary,
+                            backend_ref,
+                            stream,
+                            without_nl,
+                            armed,
+                        ) && let Some(tx) = &state.tool_failure_tx
                         {
                             let _ = tx.try_send(());
                         }
@@ -705,10 +715,17 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
             });
 
         // Readers signal here when the CLI reports that an MCP tool server did not attach.
+        // Armed only when this run attaches a tool server of its own.
+        let attaches_tool_server = req.tool_access.is_some()
+            || req
+                .command_line
+                .scratch_files
+                .iter()
+                .any(|file| file.relative_path.ends_with("mcp.json"));
         let (tool_failure_tx, mut tool_failure_rx) = mpsc::channel::<()>(1);
         let new_capture = || {
             Arc::new(std::sync::Mutex::new(StreamCaptureState {
-                tool_failure_tx: Some(tool_failure_tx.clone()),
+                tool_failure_tx: attaches_tool_server.then(|| tool_failure_tx.clone()),
                 ..StreamCaptureState::default()
             }))
         };
@@ -1028,6 +1045,89 @@ mod tests {
             "got '{system_reports}'"
         );
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn tool_server_fast_fail_is_armed_only_when_the_run_attaches_one()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // A broken MCP server from the user's own CLI config, then a normal finish.
+        let script = "process.stderr.write(\"MCP client for 'user-server' failed to start\\n\"); \
+                      setTimeout(() => process.stdout.write('done\\n'), 300);";
+        for attaches in [false, true] {
+            let tmp = tempfile::TempDir::new()?;
+            let workdir = tmp.path().join("workdir");
+            std::fs::create_dir_all(&workdir)?;
+            let scratch_files = if attaches {
+                vec![ScratchFile {
+                    relative_path: "mcp.json".to_owned(),
+                    contents: "{}".to_owned(),
+                }]
+            } else {
+                Vec::new()
+            };
+            let req = HarnessRequest {
+                run_id: RunId::from("run-tool-arm"),
+                node_id: NodeId::from("tool-arm-node"),
+                iteration: 1,
+                harness_id: None,
+                command_line: HarnessCommandLine {
+                    program: "node".to_owned(),
+                    args: vec!["-e".to_owned(), script.to_owned()],
+                    scratch_files,
+                    ..HarnessCommandLine::default()
+                },
+                output_globs: Vec::new(),
+                workdir,
+                scratch_dir: tmp.path().join("scratch"),
+                log_file: tmp.path().join("logs/tool-arm.log"),
+                inputs: BTreeMap::new(),
+                tool_access: None,
+            };
+            let (log_tx, _log_rx) = mpsc::channel::<RawLogChunk>(64);
+            let outcome = HeadlessHarnessAdapter::default()
+                .execute(req, log_tx, CancellationToken::new())
+                .await;
+            match (attaches, outcome) {
+                (false, Ok(done)) => {
+                    assert_eq!(done.exit_code, 0);
+                    assert_eq!(done.stdout_text, "done");
+                }
+                (true, Err(err)) => {
+                    assert!(err.to_string().contains("tool_server_unreachable"), "{err}");
+                }
+                (_, got) => return Err(format!("attaches={attaches}: {got:?}").into()),
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn final_result_text_replaces_intermediate_assistant_messages() {
+        let mut summary = StreamSummary::default();
+        summary.fold_events(
+            StreamSource::Stdout,
+            vec![HarnessStreamEvent::Text {
+                text: "I'll read the tests first.".to_owned(),
+            }],
+        );
+        summary.fold_events(
+            StreamSource::Stdout,
+            vec![HarnessStreamEvent::Result {
+                text: "Final answer.".to_owned(),
+                json: None,
+            }],
+        );
+        assert_eq!(summary.text, "Final answer.");
+
+        // An empty final text (Codex, OpenCode) keeps the accumulated text.
+        summary.fold_events(
+            StreamSource::Stdout,
+            vec![HarnessStreamEvent::Final {
+                text: String::new(),
+                json: None,
+            }],
+        );
+        assert_eq!(summary.text, "Final answer.");
     }
 
     #[tokio::test]

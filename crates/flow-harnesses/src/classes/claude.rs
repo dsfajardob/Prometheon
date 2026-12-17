@@ -68,6 +68,7 @@ impl_cli_harness_backend! {
                 "--print".to_owned(),
                 "--output-format".to_owned(),
                 "stream-json".to_owned(),
+                "--verbose".to_owned(),
                 "--setting-sources".to_owned(),
                 String::new(),
                 "--strict-mcp-config".to_owned(),
@@ -424,6 +425,7 @@ mod tests {
                 .windows(2)
                 .any(|w| w == ["--output-format", "stream-json"])
         );
+        assert!(cmd.args.iter().any(|a| a == "--verbose"));
         assert!(cmd.args.iter().any(|a| a == "--print"));
         assert!(
             cmd.args

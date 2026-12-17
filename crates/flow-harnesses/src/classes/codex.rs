@@ -60,7 +60,8 @@ impl_cli_harness_backend! {
 
         fn build_invocation(&self, invocation: &AgentInvocation) -> HarnessCommandLine {
             let mut args = vec!["exec".to_owned()];
-            if let Some(session_id) = resolve_resume_id(invocation, false) {
+            let resume_id = resolve_resume_id(invocation, false);
+            if let Some(session_id) = resume_id {
                 args.push("resume".to_owned());
                 args.push("--json".to_owned());
                 args.push(session_id.to_owned());
@@ -77,12 +78,19 @@ impl_cli_harness_backend! {
             }
             let p = &invocation.permissions;
             if p.read || p.edit || p.shell || p.web {
-                args.push("--sandbox".to_owned());
-                args.push(if p.edit || p.shell {
-                    "workspace-write".to_owned()
+                let mode = if p.edit || p.shell {
+                    "workspace-write"
                 } else {
-                    "read-only".to_owned()
-                });
+                    "read-only"
+                };
+                // `codex exec resume` has no `--sandbox`; a config override works on both.
+                if resume_id.is_some() {
+                    args.push("-c".to_owned());
+                    args.push(format!("sandbox_mode=\"{mode}\""));
+                } else {
+                    args.push("--sandbox".to_owned());
+                    args.push(mode.to_owned());
+                }
             }
             let mut scratch_files = Vec::new();
             if !invocation.mcp_servers.is_empty() {
@@ -297,11 +305,42 @@ mod tests {
             conversation: ConversationMode::Resume {
                 conversation_id: "thr_456".to_owned(),
             },
-            ..base
+            ..base.clone()
         });
         assert_eq!(
             via_mode.args,
             vec!["exec", "resume", "--json", "thr_456", "--", "Fix bug"]
+        );
+
+        let mut with_tools = base;
+        with_tools.permissions.read = true;
+        with_tools.permissions.edit = true;
+        let fresh_tools = CodexHarness.build_invocation(&with_tools);
+        assert_eq!(
+            fresh_tools.args,
+            vec![
+                "exec",
+                "--json",
+                "--sandbox",
+                "workspace-write",
+                "--",
+                "Fix bug"
+            ]
+        );
+        with_tools.resume_session_id = Some("thr_789".to_owned());
+        let resumed_tools = CodexHarness.build_invocation(&with_tools);
+        assert_eq!(
+            resumed_tools.args,
+            vec![
+                "exec",
+                "resume",
+                "--json",
+                "thr_789",
+                "-c",
+                "sandbox_mode=\"workspace-write\"",
+                "--",
+                "Fix bug"
+            ]
         );
     }
 

@@ -14,8 +14,8 @@ use std::{
 use flow_contracts::{
     AgentInvocation, CliHarnessBackend, CliProviderDetector, ConversationMode, EffortId,
     HarnessAdapter, HarnessCommandOutput, HarnessCommandSpec, HarnessDetection, HarnessId,
-    HarnessRegistry, HarnessReportSection, HarnessRequest, LoginState, NodeId, QuotaStatus,
-    RawLogChunk, ReportMeter, ReportTone, RunId, TokenUsage, ToolPermissions,
+    HarnessRegistry, HarnessReportSection, HarnessRequest, LoginState, McpServerSpec, NodeId,
+    QuotaStatus, RawLogChunk, ReportMeter, ReportTone, RunId, TokenUsage, ToolPermissions,
 };
 use flow_harnesses::{
     AntigravityHarness, ClaudeCodeHarness, DefaultHarnessRegistry, HeadlessHarnessAdapter,
@@ -643,7 +643,17 @@ async fn runner_pipes_stdin_prompt_and_fast_fails_when_a_tool_server_does_not_at
             },
             working_dir: workdir.clone(),
             extra_dirs: Vec::new(),
-            mcp_servers: Vec::new(),
+            // The fast-fail is armed only when the run attaches a tool server of its own.
+            mcp_servers: if extra_args.is_empty() {
+                Vec::new()
+            } else {
+                vec![McpServerSpec {
+                    name: "prometheon-tools".to_owned(),
+                    command: "prometheon-tools".to_owned(),
+                    args: Vec::new(),
+                    env_names: Vec::new(),
+                }]
+            },
             scratch_dir: tmp.path().join("scratch"),
             resume_session_id: None,
             fork_session: None,
