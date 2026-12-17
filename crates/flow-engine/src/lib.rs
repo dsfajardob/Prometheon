@@ -21,6 +21,7 @@ pub mod custom_program;
 pub mod disabled_effects;
 pub mod executors;
 pub mod expr;
+pub mod fallback;
 pub mod flow_engine_class;
 pub mod flow_overview;
 pub mod flow_portability;
@@ -87,6 +88,11 @@ pub use executors::{
     format_unregistered_executor_errors, validate_registered_executors,
 };
 pub use expr::{Expr, eval_expr, eval_when, parse_expr};
+pub use fallback::{
+    FallbackAction, FallbackChoice, FallbackContext, FallbackHarnessFacts, FallbackNeeds,
+    FallbackSignal, LimitHit, LimitHold, LimitWhy, compute_backoff_next_try,
+    decide_fallback_action, merge_concurrent_limit_hit, validate_fallback_entries,
+};
 pub use flow_engine_class::{TurnRoundFlowEngine, default_flow_engine};
 pub use flow_overview::build_flow_overview;
 pub use flow_portability::{
@@ -119,12 +125,12 @@ pub use output_checks::{
 pub use overrides::resolve_agent_settings;
 pub use project_rules::{
     CORE_INSTRUCTION_WARN_CHARS, DEFAULT_INSTRUCTION_HEADINGS, FlowBindingEvaluation,
-    SUPPORTED_PROMPT_VARIABLES, bind_flow_config, bind_flow_graph, compose_system_prompt,
-    compose_system_prompt_with_skills, estimate_token_count, evaluate_flow_binding,
-    flow_outputs_code, flow_template_from_config, is_effectively_empty_instruction,
-    is_safe_relative_path, list_rag_strategies, render_agent_main_prompt,
-    validate_agent_profile_fields, validate_asset_output_subdir, validate_folderless_session,
-    validate_project_settings,
+    ResolvedFallbacks, SUPPORTED_PROMPT_VARIABLES, bind_flow_config, bind_flow_graph,
+    compose_system_prompt, compose_system_prompt_with_skills, estimate_token_count,
+    evaluate_flow_binding, flow_outputs_code, flow_template_from_config,
+    is_effectively_empty_instruction, is_safe_relative_path, list_rag_strategies,
+    render_agent_main_prompt, resolve_agent_fallbacks, validate_agent_profile_fields,
+    validate_asset_output_subdir, validate_folderless_session, validate_project_settings,
 };
 pub use prompt_composer::{
     CardHolder, InvocationPromptInput, compose_invocation_prompt, extract_edge_handoff,
