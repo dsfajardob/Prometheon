@@ -345,6 +345,12 @@ export type ArtifactRecord = {
 /**  The ten kinds of artifact an agent can leave in a session. */
 export type ArtifactType = "document" | "plan" | "brief" | "code_diff" | "test_report" | "review" | "log_bundle" | "image" | "structured_output" | "attachment";
 
+/**  Arguments of the `ask_agent` tool. */
+export type AskAgentToolArgs = {
+	agent_id: AgentId,
+	question: string,
+};
+
 export type AssetHandle = {
 	hash: Blake3Hash,
 	kind: AssetKind,
@@ -1328,6 +1334,12 @@ export type GateKind =
 "confirm_delivery" | 
 /**  Decide whether to go on after a limit stopped work. */
 "limit_decision";
+
+/**  Arguments of the `get_artifact` tool. */
+export type GetArtifactToolArgs = {
+	/**  Path relative to the workspace. */
+	path: string,
+};
 
 /**  What Git shows about the folder an agent worked in, after its run. */
 export type GitEvidence = {
@@ -2459,6 +2471,14 @@ export type SampledMetric = {
 	sample_count: number,
 };
 
+/**  Arguments of the `save_artifact` tool: the agent names the file it writes and its text. */
+export type SaveArtifactToolArgs = {
+	/**  Path relative to the workspace. */
+	path: string,
+	text: string,
+	type?: ArtifactType | null,
+};
+
 /**
  *  A file the adapter writes before it starts the process. It lets a pure command-line
  *  builder ask for a config file without doing I/O itself.
@@ -2870,6 +2890,9 @@ export type SubmitOutputPayload = {
 	decisions?: RecordedDecision[] | null,
 };
 
+/**  Arguments of the `submit_output` tool as they arrive on `/mcp`. */
+export type SubmitOutputToolArgs = SubmitOutputPayload;
+
 /**  The output itself, in the shape its kind calls for. */
 export type SubmittedOutput = { kind: "text"; text: string } | { kind: "cards"; cards: StructuredCardDraft[] } | 
 /**  The code itself is in the working folder; the check reads it there. */
@@ -2908,6 +2931,24 @@ export type TokenUsage = {
 	output_tokens: number,
 };
 
+/**
+ *  One logged tool call of an invocation, kept in the workspace store (`tool_calls`). A result
+ *  too long for the preview is kept whole in the CAS under `result_blob_hash`.
+ */
+export type ToolCallRecord = {
+	id: string,
+	invocation_id: string,
+	/**  Order of the call within its invocation, from 1. */
+	seq: number,
+	tool: AgentToolName,
+	args_json: string,
+	result_preview: string,
+	result_blob_hash?: Blake3Hash | null,
+	is_error: boolean,
+	started_at_utc_ms: number,
+	duration_ms: number,
+};
+
 /**  The run a ticket stands for, and what that run may call. */
 export type ToolCaller = {
 	run_id: RunId,
@@ -2921,6 +2962,21 @@ export type ToolCaller = {
 /**  Where a run's helper process reaches the tool service: the daemon's own local address. */
 export type ToolEndpoint = {
 	base_url: string,
+};
+
+/**
+ *  What one run may do through the tool service. The daemon builds it from the flow when it
+ *  issues the run's ticket and checks every call against it.
+ */
+export type ToolGrantSet = {
+	tools: AgentToolName[],
+	/**  Agents of the flow this run may consult with `ask_agent`. */
+	ask_agents?: AgentId[],
+	/**
+	 *  Folders, relative to the workspace, where `save_artifact` may write. A path that leaves
+	 *  them (or the workspace) is refused.
+	 */
+	writable_paths?: string[],
 };
 
 export type ToolPermissions = {
