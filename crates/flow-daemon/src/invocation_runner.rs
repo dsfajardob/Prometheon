@@ -107,6 +107,8 @@ struct Trace {
     first_output_at: Option<i64>,
     turns: u32,
     turns_exceeded: bool,
+    /// Where the current attempt's entries start in `usage`: a Total report replaces only these.
+    attempt_usage_from: usize,
     records: Vec<OutputValidationRecord>,
     /// Why the guard stopped this attempt.
     stuck: Option<StuckDetails>,
@@ -215,6 +217,18 @@ impl Watch {
 }
 
 impl Trace {
+    /// A Total report replaces what the current attempt said for that model, never what an
+    /// earlier attempt (repair, hinted retry, retry after a wait) used.
+    fn record_usage(&mut self, entry: InvocationModelUsage, total: bool) {
+        if total {
+            let from = self.attempt_usage_from.min(self.usage.len());
+            let mut current = self.usage.split_off(from);
+            current.retain(|u| u.model != entry.model);
+            self.usage.extend(current);
+        }
+        self.usage.push(entry);
+    }
+
     fn line(
         &mut self,
         b: &dyn CliHarnessBackend,
@@ -238,18 +252,15 @@ impl Trace {
                 cost_usd,
             } = event
             {
-                let model = reported.clone().unwrap_or_else(|| model.to_owned());
-                if matches!(scope, UsageScope::Total) {
-                    self.usage.retain(|u| u.model != model);
-                }
-                self.usage.push(InvocationModelUsage {
-                    model,
+                let entry = InvocationModelUsage {
+                    model: reported.clone().unwrap_or_else(|| model.to_owned()),
                     usage: *usage,
                     cached_input_tokens: cached_input_tokens.unwrap_or(0),
                     cache_write_tokens: cache_write_tokens.unwrap_or(0),
                     reasoning_tokens: reasoning_tokens.unwrap_or(0),
                     cost_usd: *cost_usd,
-                });
+                };
+                self.record_usage(entry, matches!(scope, UsageScope::Total));
             } else if let E::SessionStarted { session_id: id, .. } = event {
                 self.session_id = Some(id.clone());
             } else if let E::Conversation { conversation_id } = event {
@@ -767,6 +778,7 @@ impl InvocationRunner {
         let hex = blake3::hash(plan.invocation_id.as_bytes()).to_hex();
         let log_name = format!("{}.{}.log", &hex[..16], trace.records.len() + 1);
         (trace.turns, trace.turns_exceeded, trace.stuck) = (0, false, None);
+        trace.attempt_usage_from = trace.usage.len();
         let watch = self.watch(store, plan, backend.as_ref()).await;
         let cancel = req.cancel.child_token();
         let (log_tx, log_rx) = mpsc::channel(256);
@@ -1175,6 +1187,7 @@ async fn persist(
 
 #[cfg(test)]
 mod tests {
+    use flow_contracts::TokenUsage;
     use flow_contracts::projects_agents::LoopGuardConfig;
     use flow_harnesses::classes::CodexHarness;
 
@@ -1204,6 +1217,30 @@ mod tests {
             }
         }
         t.check(0)
+    }
+
+    #[test]
+    fn a_total_usage_report_keeps_earlier_attempts_usage() {
+        let total = |input_tokens| InvocationModelUsage {
+            model: "m".to_owned(),
+            usage: TokenUsage {
+                input_tokens,
+                output_tokens: 1,
+            },
+            cached_input_tokens: 0,
+            cache_write_tokens: 0,
+            reasoning_tokens: 0,
+            cost_usd: None,
+        };
+        let mut trace = Trace::default();
+        trace.record_usage(total(5), true);
+        trace.record_usage(total(10), true);
+        // The second attempt starts here.
+        trace.attempt_usage_from = trace.usage.len();
+        trace.record_usage(total(20), true);
+        trace.record_usage(total(30), true);
+        let sum: u64 = trace.usage.iter().map(|u| u.usage.input_tokens).sum();
+        assert_eq!(sum, 40);
     }
 
     #[test]
