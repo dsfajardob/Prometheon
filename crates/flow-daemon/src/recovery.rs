@@ -409,10 +409,10 @@ fn banner_of(listed: Vec<Stopped>) -> RecoveryBannerSummary {
     }
 }
 
-/// Resumes each listed session `chosen` picks, opening its workspace for writing; one that
-/// cannot resume stays listed.
-async fn resume_listed(state: &AppState, by: Actor, chosen: impl Fn(&Stopped) -> bool) {
-    for stopped in list_stopped(state).await.iter().filter(|s| chosen(s)) {
+/// Resumes each of `listed`, opening its workspace for writing; one that cannot resume stays
+/// listed.
+async fn resume_each(state: &AppState, by: Actor, listed: &[Stopped]) {
+    for stopped in listed {
         let sid = &stopped.notice.session_id;
         let resumed = match state.workspaces.open(&stopped.root).await {
             Ok(store) => resume(state, &store, sid, by.clone()).await,
@@ -428,8 +428,16 @@ async fn resume_listed(state: &AppState, by: Actor, chosen: impl Fn(&Stopped) ->
 /// [`AfterRestartPolicy::AutoResume`] resumes on its own. The others wait for the person.
 pub async fn auto_resume_at_boot(state: &AppState) {
     let app = app_policy(&state.data_dir).await;
-    let auto = |s: &Stopped| s.after_restart.unwrap_or(app) == AfterRestartPolicy::AutoResume;
-    resume_listed(state, Actor::System, auto).await;
+    let auto: Vec<_> = (list_stopped(state).await.into_iter())
+        .filter(|s| s.after_restart.unwrap_or(app) == AfterRestartPolicy::AutoResume)
+        .collect();
+    // The look opened stores read-only: only a workspace with a session to resume stays open.
+    for entry in state.db.list_workspaces().await.unwrap_or_default() {
+        if !auto.iter().any(|s| s.root == entry.root_path) {
+            state.workspaces.evict(&entry.root_path).await;
+        }
+    }
+    resume_each(state, Actor::System, &auto).await;
 }
 
 async fn app_policy(data_dir: &Path) -> AfterRestartPolicy {
@@ -509,7 +517,7 @@ async fn get_banner(State(state): State<AppState>) -> Json<RecoveryBannerSummary
 /// Resumes every listed session as the person's resume would, and answers 202 with what the
 /// banner still lists.
 async fn resume_all(State(state): State<AppState>) -> (StatusCode, Json<RecoveryBannerSummary>) {
-    resume_listed(&state, Actor::User, |_| true).await;
+    resume_each(&state, Actor::User, &list_stopped(&state).await).await;
     let left = banner_of(list_stopped(&state).await);
     (StatusCode::ACCEPTED, Json(left))
 }
