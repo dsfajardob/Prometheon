@@ -626,6 +626,7 @@ mod tests {
                 fallbacks: Some(agent_list.clone()),
                 ..AgentUiMetadata::default()
             }),
+            loop_guard: None,
             created_at_utc_ms: 0,
             updated_at_utc_ms: 0,
         };
