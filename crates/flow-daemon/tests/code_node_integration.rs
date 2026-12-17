@@ -1072,6 +1072,7 @@ async fn test_run_endpoint_parses_stdout_captures_stderr_and_enforces_timeout() 
             ports::HARNESS_IN_PROMPT,
         )],
         ui_meta: Some(FlowGraphUiMeta {
+            default_yolo: None,
             turns: vec![FlowTurnDef {
                 id: step_id.clone(),
                 order_index: 1,

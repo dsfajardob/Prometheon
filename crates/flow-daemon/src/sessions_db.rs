@@ -5,24 +5,21 @@
     clippy::wildcard_enum_match_arm
 )]
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use std::sync::Arc;
-
-use async_trait::async_trait;
 use flow_contracts::{
     AgentProfile, AgentRuntimeConfig, AssetHandle, AttentionItem, AttentionKind, BoardColumn,
-    ContractResult, CreateSessionTurnInput, EventStore, NewEvent, ProjectId, Session, SessionCard,
-    SessionCommand, SessionCommandRunner, SessionEvent, SessionFolderBinding, SessionId,
-    SessionStatus, SessionTurn, SpecId, TokenUsage, TurnActivityItem, TurnAgentExecution, TurnId,
-    TurnStatus, generate_prefixed_ulid,
+    CardExecutionState, CardId, CreateSessionTurnInput, GateDecisionRecord, NodeId, OpenGate,
+    ProjectId, ProjectSpecStatus, RunId, Session, SessionCard, SessionCheckpoint,
+    SessionFolderBinding, SessionId, SessionStatus, SessionTurn, SpecId, TokenUsage,
+    TurnActivityItem, TurnAgentExecution, TurnId, TurnStatus, generate_prefixed_ulid, now_utc_ms,
 };
-use sqlx::{Row, sqlite::SqliteRow};
+use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
 use crate::{
     db::{WorkspaceDb, asset_kind_to_str},
     error::DaemonError,
-    event_store::WorkspaceEventStore,
+    projects_db::project_spec_status_to_str,
 };
 
 /// Pure serialization of [`SessionStatus`] to its canonical SQLite text representation.
@@ -38,6 +35,7 @@ pub const fn session_status_to_str(status: SessionStatus) -> &'static str {
         SessionStatus::StoppedAtLimit => "StoppedAtLimit",
         SessionStatus::Pausing => "Pausing",
         SessionStatus::Cancelled => "Cancelled",
+        SessionStatus::BlockedNeedsYou => "BlockedNeedsYou",
     }
 }
 
@@ -53,9 +51,61 @@ pub fn session_status_from_str(raw: &str) -> Result<SessionStatus, DaemonError> 
         "StoppedAtLimit" => Ok(SessionStatus::StoppedAtLimit),
         "Pausing" => Ok(SessionStatus::Pausing),
         "Cancelled" => Ok(SessionStatus::Cancelled),
+        "BlockedNeedsYou" => Ok(SessionStatus::BlockedNeedsYou),
         other => Err(DaemonError::Database(format!(
             "unrecognized SessionStatus in database: '{other}'"
         ))),
+    }
+}
+
+/// Whether the session is driven (launched from a flow) and its status is one the driver sets
+/// when it ends a session. A later write that recomputes the status keeps it unless the user
+/// explicitly reopens the session; a session run by hand always recomputes.
+#[must_use]
+pub const fn keeps_ended_status(session: &Session) -> bool {
+    if session.launch_snapshot.is_none() {
+        return false;
+    }
+    match session.status {
+        SessionStatus::Completed
+        | SessionStatus::StoppedAtLimit
+        | SessionStatus::Stopped
+        | SessionStatus::Cancelled
+        | SessionStatus::BlockedNeedsYou
+        | SessionStatus::Failed => true,
+        SessionStatus::Running
+        | SessionStatus::NeedsYou
+        | SessionStatus::Paused
+        | SessionStatus::Pausing => false,
+    }
+}
+
+/// Why `gate` no longer waits for a decision although its row is open: its session ended or
+/// its turn was deleted. `None` while it still holds the session.
+#[must_use]
+pub fn gate_closed_by(session: &Session, gate: &OpenGate) -> Option<&'static str> {
+    let ended = match session.status {
+        SessionStatus::Completed
+        | SessionStatus::Stopped
+        | SessionStatus::StoppedAtLimit
+        | SessionStatus::Cancelled
+        | SessionStatus::Failed => true,
+        SessionStatus::Running
+        | SessionStatus::NeedsYou
+        | SessionStatus::BlockedNeedsYou
+        | SessionStatus::Paused
+        | SessionStatus::Pausing => false,
+    };
+    let turn_gone = gate
+        .turn_id
+        .as_ref()
+        .is_some_and(|id| !session.turns.iter().any(|t| &t.id == id));
+    if ended {
+        Some("Closed: the session ended")
+    } else if turn_gone {
+        Some("Closed: its turn was deleted")
+    } else {
+        None
     }
 }
 
@@ -137,6 +187,7 @@ pub fn build_session_turn(
                 note: None,
                 consult_targets: Vec::new(),
                 incomplete_metrics: false,
+                override_audit: None,
             }
         })
         .collect();
@@ -166,6 +217,7 @@ pub fn build_session_turn(
         outputs: Vec::new(),
         conversation: Vec::new(),
         activity: Vec::new(),
+        step_id: None,
     }
 }
 
@@ -305,6 +357,7 @@ pub fn derive_attention_items(sessions: &[Session]) -> Vec<AttentionItem> {
                         waiting_since_utc_ms: turn
                             .started_at_utc_ms
                             .unwrap_or(session.updated_at_utc_ms),
+                        gate: None,
                     });
                 }
                 TurnStatus::Failed => {
@@ -322,6 +375,7 @@ pub fn derive_attention_items(sessions: &[Session]) -> Vec<AttentionItem> {
                         waiting_since_utc_ms: turn
                             .ended_at_utc_ms
                             .unwrap_or(session.updated_at_utc_ms),
+                        gate: None,
                     });
                 }
                 TurnStatus::Pending
@@ -349,6 +403,7 @@ pub fn derive_attention_items(sessions: &[Session]) -> Vec<AttentionItem> {
                         ),
                         action_label: "Review".to_owned(),
                         waiting_since_utc_ms: card.updated_at_utc_ms,
+                        gate: None,
                     });
                 }
                 BoardColumn::Blocked => {
@@ -364,6 +419,7 @@ pub fn derive_attention_items(sessions: &[Session]) -> Vec<AttentionItem> {
                         sentence: format!("Card {} '{}' is blocked", card.code, card.title),
                         action_label: "Inspect".to_owned(),
                         waiting_since_utc_ms: card.updated_at_utc_ms,
+                        gate: None,
                     });
                 }
                 BoardColumn::Backlog
@@ -427,6 +483,31 @@ fn apply_session_folder_bindings(
 }
 
 impl WorkspaceDb {
+    /// Writes one attempt's checkpoint, replacing the row of the same key. A whole-step
+    /// checkpoint is keyed with an empty `card_id`, never NULL.
+    pub async fn save_checkpoint(&self, cp: &SessionCheckpoint) -> Result<(), DaemonError> {
+        let mut conn = self.pool().acquire().await?;
+        save_checkpoint_on(&mut conn, cp).await
+    }
+
+    /// Every checkpoint of a session in the order its attempts started (so oldest attempt
+    /// first within each unit).
+    pub async fn list_checkpoints(
+        &self,
+        session_id: &SessionId,
+    ) -> Result<Vec<SessionCheckpoint>, DaemonError> {
+        let rows: Vec<(String,)> = sqlx::query_as(
+            "SELECT checkpoint_json FROM session_checkpoints WHERE session_id = ?1
+             ORDER BY rowid",
+        )
+        .bind(session_id.as_str())
+        .fetch_all(self.pool())
+        .await?;
+        rows.iter()
+            .map(|(raw,)| serde_json::from_str(raw).map_err(DaemonError::from))
+            .collect()
+    }
+
     /// Lists all persisted sessions in this workspace store ordered by `updated_at_utc_ms DESC`.
     pub async fn list_sessions(
         &self,
@@ -513,15 +594,17 @@ impl WorkspaceDb {
 
     /// Inserts a new [`Session`] row (and any `session_folders` bindings) into SQLite.
     pub async fn create_session(&self, session: &Session) -> Result<Session, DaemonError> {
-        self.create_launched_session(session, &[]).await
+        self.create_launched_session(session, &[], false).await
     }
 
     /// Inserts a [`Session`] with its folder bindings, launch snapshot and the metadata rows of
-    /// the blobs it was launched with, in one transaction: all of it or nothing.
+    /// the blobs it was launched with, in one transaction: all of it or nothing. With
+    /// `promote_spec`, the session's spec moves from draft to in progress in the same one.
     pub async fn create_launched_session(
         &self,
         session: &Session,
         assets: &[AssetHandle],
+        promote_spec: bool,
     ) -> Result<Session, DaemonError> {
         let session_json = serde_json::to_string(session)?;
         let snapshot_json = session
@@ -581,15 +664,39 @@ impl WorkspaceDb {
             .execute(&mut *tx)
             .await?;
         }
+        if promote_spec && let Some(spec_id) = &session.spec_id {
+            sqlx::query(
+                "UPDATE project_specs SET status = ?1, updated_at_utc_ms = ?2
+                 WHERE id = ?3 AND status = ?4",
+            )
+            .bind(project_spec_status_to_str(ProjectSpecStatus::InProgress))
+            .bind(session.created_at_utc_ms)
+            .bind(spec_id.as_str())
+            .bind(project_spec_status_to_str(ProjectSpecStatus::Draft))
+            .execute(&mut *tx)
+            .await?;
+        }
         tx.commit().await?;
         Ok(session.clone())
     }
 
-    /// Updates an existing [`Session`] row in SQLite, preserving `created_at_utc_ms`.
-    /// Returns `Ok(None)` if no session exists with `session.id`.
-    pub async fn update_session(&self, session: &Session) -> Result<Option<Session>, DaemonError> {
-        let session_json = serde_json::to_string(session)?;
+    /// Updates an existing [`Session`] row in SQLite, preserving `created_at_utc_ms`, if the
+    /// row still has `read_version` (the `updated_at_utc_ms` it had when the caller read it).
+    /// The written session gets a newer version. Returns `Ok(None)` if no session exists with
+    /// `session.id`, and [`DaemonError::Conflict`] with the current version if another write
+    /// came first.
+    pub async fn update_session(
+        &self,
+        session: &Session,
+        read_version: i64,
+    ) -> Result<Option<Session>, DaemonError> {
+        let mut session = session.clone();
+        session.updated_at_utc_ms = session
+            .updated_at_utc_ms
+            .max(read_version.saturating_add(1));
+        let session_json = serde_json::to_string(&session)?;
 
+        let mut tx = self.pool().begin().await?;
         let result = sqlx::query(
             "UPDATE sessions
              SET status = ?1,
@@ -597,7 +704,7 @@ impl WorkspaceDb {
                  spec_id = ?3,
                  spec_version = ?4,
                  updated_at_utc_ms = ?5
-             WHERE id = ?6",
+             WHERE id = ?6 AND updated_at_utc_ms = ?7",
         )
         .bind(session_status_to_str(session.status))
         .bind(&session_json)
@@ -605,14 +712,79 @@ impl WorkspaceDb {
         .bind(session.spec_version.map(i64::from))
         .bind(session.updated_at_utc_ms)
         .bind(session.id.as_str())
-        .execute(self.pool())
+        .bind(read_version)
+        .execute(&mut *tx)
         .await?;
 
         if result.rows_affected() == 0 {
-            return Ok(None);
+            drop(tx);
+            let current: Option<i64> =
+                sqlx::query_scalar("SELECT updated_at_utc_ms FROM sessions WHERE id = ?1")
+                    .bind(session.id.as_str())
+                    .fetch_optional(self.pool())
+                    .await?;
+            return match current {
+                None => Ok(None),
+                Some(current_version) => Err(DaemonError::Conflict {
+                    message: format!(
+                        "Session '{}' changed since it was read (current version {current_version})",
+                        session.id
+                    ),
+                    current_version,
+                }),
+            };
         }
+        close_stale_gates(&mut tx, &session).await?;
+        tx.commit().await?;
+        Ok(Some(session))
+    }
 
-        Ok(Some(session.clone()))
+    /// Marks every checkpoint left `running` whose run is not in `live` as failed with
+    /// `reason`, and its turn, if still running, as failed: a stopped daemon's work is
+    /// interrupted and waits for a retry.
+    pub async fn fail_interrupted_checkpoints(
+        &self,
+        live: &HashSet<RunId>,
+        reason: &str,
+    ) -> Result<(), DaemonError> {
+        let rows: Vec<(String,)> = sqlx::query_as(
+            "SELECT checkpoint_json FROM session_checkpoints WHERE state = 'running'",
+        )
+        .fetch_all(self.pool())
+        .await?;
+        let mut turns: BTreeMap<SessionId, BTreeSet<TurnId>> = BTreeMap::new();
+        let now = now_utc_ms();
+        for (raw,) in rows {
+            let mut cp: SessionCheckpoint = serde_json::from_str(&raw)?;
+            if cp.run_id.as_ref().is_some_and(|id| live.contains(id)) {
+                continue;
+            }
+            cp.state = CardExecutionState::Failed;
+            cp.error = Some(reason.to_owned());
+            cp.updated_at_utc_ms = now;
+            self.save_checkpoint(&cp).await?;
+            let session_turns = turns.entry(cp.session_id).or_default();
+            session_turns.insert(cp.turn_id);
+        }
+        for (sid, failed) in turns {
+            let Some(mut session) = self.get_session(&sid, None).await? else {
+                continue;
+            };
+            let read = session.updated_at_utc_ms;
+            let running =
+                |t: &&mut SessionTurn| failed.contains(&t.id) && t.status == TurnStatus::Running;
+            for turn in session.turns.iter_mut().filter(running) {
+                apply_turn_status_transition(turn, TurnStatus::Failed, now);
+                let text = format!("Interrupted: {reason}");
+                turn.activity.push(make_turn_activity_item(text, now));
+            }
+            if !keeps_ended_status(&session) {
+                session.status = compute_session_status(&session.turns, &session.cards);
+            }
+            session.updated_at_utc_ms = now;
+            self.update_session(&session, read).await?;
+        }
+        Ok(())
     }
 
     /// Deletes a [`Session`] (and its `session_folders` bindings) by [`SessionId`].
@@ -630,36 +802,232 @@ impl WorkspaceDb {
         tx.commit().await?;
         Ok(result.rows_affected() > 0)
     }
-}
 
-/// The session driver as far as it is built: it records what it starts in the workspace's
-/// event log. Commands it cannot carry out yet are left to the parts of the driver that own
-/// them and are only traced.
-pub struct WorkspaceSessionRunner {
-    pub events: Arc<WorkspaceEventStore>,
-}
-
-#[async_trait]
-impl SessionCommandRunner for WorkspaceSessionRunner {
-    async fn run(&self, session_id: &SessionId, command: SessionCommand) -> ContractResult<()> {
-        if let SessionCommand::StartStepRun {
-            turn_id,
-            step_id,
-            round,
-        } = command
-        {
-            let event = SessionEvent::TurnStarted {
-                turn_id,
-                step_id,
-                round,
-            };
-            self.events
-                .append(NewEvent::session(session_id.clone(), None, event))
-                .await?;
-        } else {
-            tracing::debug!(session = %session_id, ?command, "session command not driven yet");
-        }
+    /// Records a gate the driver opened; recording it again changes nothing.
+    pub async fn open_gate(&self, gate: &OpenGate) -> Result<(), DaemonError> {
+        sqlx::query(
+            "INSERT OR IGNORE INTO session_gates (gate_id, session_id, kind, version, turn_id,
+                card_id, node_id, gate_json, updated_at_utc_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        )
+        .bind(gate.gate_id.as_str())
+        .bind(gate.session_id.as_str())
+        .bind(
+            serde_json::to_value(gate.kind)?
+                .as_str()
+                .unwrap_or_default(),
+        )
+        .bind(i64::from(gate.version.get()))
+        .bind(gate.turn_id.as_ref().map(TurnId::as_str))
+        .bind(gate.card_id.as_ref().map(CardId::as_str))
+        .bind(gate.node_id.as_ref().map(NodeId::as_str))
+        .bind(serde_json::to_string(gate)?)
+        .bind(gate.opened_at_utc_ms)
+        .execute(self.pool())
+        .await?;
         Ok(())
+    }
+
+    /// The gates of one session (of every session when `None`), oldest first, each with
+    /// whether it is still open.
+    pub async fn list_gates(
+        &self,
+        session_id: Option<&SessionId>,
+    ) -> Result<Vec<(OpenGate, bool)>, DaemonError> {
+        let rows: Vec<(String, bool)> = sqlx::query_as(
+            "SELECT gate_json, is_open FROM session_gates
+             WHERE ?1 IS NULL OR session_id = ?1 ORDER BY rowid",
+        )
+        .bind(session_id.map(SessionId::as_str))
+        .fetch_all(self.pool())
+        .await?;
+        rows.into_iter()
+            .map(|(raw, open)| Ok((serde_json::from_str(&raw)?, open)))
+            .collect()
+    }
+
+    /// Every decision on the session's gates, oldest first.
+    pub async fn list_gate_decisions(
+        &self,
+        session_id: &SessionId,
+    ) -> Result<Vec<GateDecisionRecord>, DaemonError> {
+        let rows: Vec<(String,)> = sqlx::query_as(
+            "SELECT decision_json FROM session_gate_decisions WHERE session_id = ?1
+             ORDER BY rowid",
+        )
+        .bind(session_id.as_str())
+        .fetch_all(self.pool())
+        .await?;
+        rows.iter()
+            .map(|(raw,)| serde_json::from_str(raw).map_err(DaemonError::from))
+            .collect()
+    }
+
+    /// Closes `gate` with `record` in one transaction, with its audit row and the `pending`
+    /// checkpoints a send back starts: only a gate still open at `record.version` closes (its
+    /// version grows by one). When another write came first nothing is written and the gate is
+    /// answered as it now stands, with whether it is open.
+    pub async fn decide_gate(
+        &self,
+        gate: &OpenGate,
+        record: &GateDecisionRecord,
+        pending: &[SessionCheckpoint],
+    ) -> Result<Option<(OpenGate, bool)>, DaemonError> {
+        let closed = OpenGate {
+            version: record.version.saturating_add(1),
+            ..gate.clone()
+        };
+        let mut tx = self.pool().begin().await?;
+        let updated = sqlx::query(
+            "UPDATE session_gates SET version = ?1, is_open = 0, gate_json = ?2,
+                updated_at_utc_ms = ?3
+             WHERE gate_id = ?4 AND session_id = ?5 AND is_open = 1 AND version = ?6",
+        )
+        .bind(i64::from(closed.version.get()))
+        .bind(serde_json::to_string(&closed)?)
+        .bind(record.decided_at_utc_ms)
+        .bind(record.gate_id.as_str())
+        .bind(record.session_id.as_str())
+        .bind(i64::from(record.version.get()))
+        .execute(&mut *tx)
+        .await?;
+        if updated.rows_affected() == 0 {
+            let now: Option<(String, bool)> =
+                sqlx::query_as("SELECT gate_json, is_open FROM session_gates WHERE gate_id = ?1")
+                    .bind(record.gate_id.as_str())
+                    .fetch_optional(&mut *tx)
+                    .await?;
+            let (raw, open) = now.ok_or_else(|| {
+                DaemonError::NotFound(format!("Gate '{}' not found", record.gate_id))
+            })?;
+            return Ok(Some((serde_json::from_str(&raw)?, open)));
+        }
+        sqlx::query(
+            "INSERT INTO session_gate_decisions (gate_id, session_id, version, decision_json,
+                decided_at_utc_ms) VALUES (?1, ?2, ?3, ?4, ?5)",
+        )
+        .bind(record.gate_id.as_str())
+        .bind(record.session_id.as_str())
+        .bind(i64::from(record.version.get()))
+        .bind(serde_json::to_string(record)?)
+        .bind(record.decided_at_utc_ms)
+        .execute(&mut *tx)
+        .await?;
+        for cp in pending {
+            save_checkpoint_on(&mut tx, cp).await?;
+        }
+        tx.commit().await?;
+        Ok(None)
+    }
+}
+
+/// Closes the open gates of `session` that no longer hold it (its turn was deleted or the
+/// session ended), each with a note of why, so "Needs you" drops them and a decision on one
+/// answers 409.
+async fn close_stale_gates(
+    conn: &mut SqliteConnection,
+    session: &Session,
+) -> Result<(), DaemonError> {
+    let rows: Vec<(String,)> =
+        sqlx::query_as("SELECT gate_json FROM session_gates WHERE session_id = ?1 AND is_open = 1")
+            .bind(session.id.as_str())
+            .fetch_all(&mut *conn)
+            .await?;
+    for (raw,) in rows {
+        let gate: OpenGate = serde_json::from_str(&raw)?;
+        let Some(note) = gate_closed_by(session, &gate) else {
+            continue;
+        };
+        let closed = OpenGate {
+            version: gate.version.saturating_add(1),
+            closed_note: Some(note.to_owned()),
+            ..gate
+        };
+        sqlx::query(
+            "UPDATE session_gates SET version = ?1, is_open = 0, gate_json = ?2,
+                updated_at_utc_ms = ?3 WHERE gate_id = ?4 AND is_open = 1",
+        )
+        .bind(i64::from(closed.version.get()))
+        .bind(serde_json::to_string(&closed)?)
+        .bind(session.updated_at_utc_ms)
+        .bind(closed.gate_id.as_str())
+        .execute(&mut *conn)
+        .await?;
+    }
+    Ok(())
+}
+
+/// Writes one checkpoint (its attempt row replaced) on `conn`, inside a caller's transaction or
+/// on its own.
+async fn save_checkpoint_on(
+    conn: &mut SqliteConnection,
+    cp: &SessionCheckpoint,
+) -> Result<(), DaemonError> {
+    let state = serde_json::to_value(cp.state)?;
+    sqlx::query(
+        "INSERT INTO session_checkpoints (session_id, turn_id, card_id, attempt, state,
+            checkpoint_json, updated_at_utc_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT(session_id, turn_id, card_id, attempt) DO UPDATE SET
+            state = excluded.state, checkpoint_json = excluded.checkpoint_json,
+            updated_at_utc_ms = excluded.updated_at_utc_ms",
+    )
+    .bind(cp.session_id.as_str())
+    .bind(cp.turn_id.as_str())
+    .bind(cp.card_id.as_ref().map_or("", CardId::as_str))
+    .bind(i64::from(cp.attempt.get()))
+    .bind(state.as_str().unwrap_or_default())
+    .bind(serde_json::to_string(cp)?)
+    .bind(cp.updated_at_utc_ms)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Puts each open gate on the "Needs you" item of the turn it holds, or on an item of its own
+/// when no item shows that turn.
+pub fn attach_open_gates(
+    items: &mut Vec<AttentionItem>,
+    sessions: &[Session],
+    gates: Vec<OpenGate>,
+) {
+    for gate in gates {
+        let session = sessions.iter().find(|s| s.id == gate.session_id);
+        let Some(session) = session.filter(|s| gate_closed_by(s, &gate).is_none()) else {
+            continue;
+        };
+        let held = items.iter().position(|i| {
+            i.session_id == gate.session_id
+                && i.turn_id.is_some()
+                && i.turn_id == gate.turn_id
+                && matches!(
+                    i.kind,
+                    AttentionKind::TurnWaitingForYou | AttentionKind::HumanReviewGate
+                )
+        });
+        let at = held.unwrap_or(items.len());
+        if held.is_none() {
+            items.push(AttentionItem {
+                id: format!("att_gate_{}", gate.gate_id),
+                kind: AttentionKind::HumanReviewGate,
+                session_id: session.id.clone(),
+                session_title: session.title.clone(),
+                project_id: session.project_id.clone(),
+                project_name: session.project_name.clone(),
+                turn_id: gate.turn_id.clone(),
+                card_code: None,
+                sentence: String::new(),
+                action_label: String::new(),
+                waiting_since_utc_ms: gate.opened_at_utc_ms,
+                gate: None,
+            });
+        }
+        let Some(item) = items.get_mut(at) else {
+            continue;
+        };
+        item.kind = AttentionKind::HumanReviewGate;
+        item.sentence = gate.prompt.clone();
+        item.action_label = "Decide".to_owned();
+        item.gate = Some(gate);
     }
 }
 
@@ -700,11 +1068,15 @@ mod tests {
             outputs: Vec::new(),
             conversation: Vec::new(),
             activity: Vec::new(),
+            step_id: None,
         }
     }
 
     fn sample_card(session_id: &SessionId, code: &str, column: BoardColumn) -> SessionCard {
         SessionCard {
+            auto_approved: None,
+            qa_passed: None,
+            qa_not_passed_flag: None,
             id: CardId::generate(),
             session_id: session_id.clone(),
             code: code.to_owned(),
@@ -784,6 +1156,10 @@ mod tests {
         card.acceptance_criteria = Some("Passes clippy and all unit tests".to_owned());
 
         let session = Session {
+            blocked_by: None,
+            breakpoints: None,
+            step_mode: None,
+            trigger_attribution: None,
             id: sid.clone(),
             project_id: None,
             flow_id: Some(flow_contracts::FlowId::from("tpl_software_factory")),

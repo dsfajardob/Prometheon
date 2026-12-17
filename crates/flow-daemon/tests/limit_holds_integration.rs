@@ -337,6 +337,23 @@ async fn try_now_probes_at_once_and_a_waiting_run_moves_to_the_picked_model() ->
     assert_eq!(result.moved_reason, Some(AdapterErrorClass::RateLimit));
     let seen = adapter.1.lock().map(|s| s.clone()).unwrap_or_default();
     assert_eq!(seen, ["ClaudeCode", "Codex"]);
+    // The stored record says where it moved: the node badge reads it.
+    let (status, body) = call(
+        &router,
+        &addr,
+        Method::GET,
+        "/api/invocations/inv_held",
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    let record: serde_json::Value = serde_json::from_slice(&body)?;
+    assert_eq!(
+        record.pointer("/moved/model").and_then(|m| m.as_str()),
+        Some("m2"),
+        "{record}"
+    );
+    assert_eq!(record.pointer("/moved/meant_model"), Some(&json!("m1")));
     let (status, _) = call(&router, &addr, Method::POST, switch, Some(pick)).await?;
     assert_eq!(status, StatusCode::NOT_FOUND, "no longer waiting");
     assert_eq!(

@@ -1,5 +1,7 @@
+import { useEffect } from 'react';
 import type { ReactElement } from 'react';
 import type { Session, SessionTurn, TurnId } from '@prometheon/contracts';
+import { useSessionStore } from '@prometheon/domain';
 import { Diamond } from 'lucide-react';
 import { formatDurationCompact, formatTokensCompact } from './sessionFormatters';
 
@@ -128,6 +130,11 @@ function groupTurnsForDisplay(turns: readonly SessionTurn[]): readonly TurnGroup
 export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
   const { session, selectedTurnId, onSelectTurn } = props;
   const groups = groupTurnsForDisplay(session.turns);
+  // Keep the turn line, and every view under it, live while the session is open.
+  useEffect(
+    () => useSessionStore.getState().watchSession(session.id),
+    [session.id],
+  );
 
   const renderTurnNode = (turn: SessionTurn, index: number): ReactElement => {
     const isSelected = turn.id === selectedTurnId;

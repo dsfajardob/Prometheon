@@ -13,7 +13,7 @@ use flow_contracts::{
 };
 
 use crate::{
-    disabled_effects::predict_disabled_node_effects,
+    disabled_effects::{is_disabled, predict_disabled_node_effects},
     fallback::LimitHold,
     flow_validation::{ValidationContext, validate_flow_diagnostics},
     local_models::find_agents_blocked_by_local_server,
@@ -77,21 +77,70 @@ fn turn_agent(
         note: None,
         consult_targets: Vec::new(),
         incomplete_metrics: false,
+        override_audit: None,
     }
 }
 
+/// The nodes off for this launch, as one set. Layers, lowest first: the flow's own switches
+/// (read from `graph`), the project's (`elsewhere`), then the session's: `disabled_node_ids`
+/// and an `enabled: false` change turn a node off, an `enabled: true` change turns it back on.
+/// A node the session turns back on has the flow's switches cleared in `graph`, so every
+/// reader of the graph agrees with the set. Ids not in `graph` are dropped.
+#[must_use]
+pub fn effective_disabled_nodes(
+    graph: &mut FlowGraph,
+    req: &CreateSessionRequest,
+    elsewhere: impl IntoIterator<Item = NodeId>,
+) -> BTreeSet<NodeId> {
+    let session_switch = |on: bool| {
+        req.node_overrides
+            .iter()
+            .flatten()
+            .filter(move |o| o.changes.enabled == Some(on))
+            .map(|o| o.node_id.clone())
+    };
+    let turned_on: BTreeSet<NodeId> = session_switch(true).collect();
+    for node in graph.nodes.iter_mut().filter(|n| turned_on.contains(&n.id)) {
+        if let Some(meta) = node.ui_meta.as_mut() {
+            meta.enabled = None;
+            if let Some(patch) = meta.override_patch.as_mut() {
+                patch.enabled = None;
+            }
+        }
+        if let NodeKind::Agent {
+            overrides: Some(ov),
+            ..
+        } = &mut node.kind
+        {
+            ov.enabled = None;
+        }
+    }
+    let node_ids: BTreeSet<&NodeId> = graph.nodes.iter().map(|n| &n.id).collect();
+    graph
+        .nodes
+        .iter()
+        .filter(|n| is_disabled(n))
+        .map(|n| n.id.clone())
+        .chain(elsewhere)
+        .chain(req.disabled_node_ids.iter().flatten().cloned())
+        .chain(session_switch(false))
+        .filter(|n| node_ids.contains(n) && !turned_on.contains(n))
+        .collect()
+}
+
 /// One turn per declarative Step of the flow, in step order. Steps whose `skippable_when`
-/// holds for this launch start as `Skipped`; every other step starts `Pending`.
+/// holds for this launch start as `Skipped`; every other step starts `Pending`. Agents of
+/// `disabled` nodes (see [`effective_disabled_nodes`]) are left out of their turn.
 #[must_use]
 pub fn build_turns_from_flow(
     session_id: &SessionId,
     flow: &FlowConfigFile,
     req: &CreateSessionRequest,
+    disabled: &BTreeSet<NodeId>,
     agents: &[AgentProfile],
     mut next_turn_id: impl FnMut() -> TurnId,
 ) -> Vec<SessionTurn> {
     let skipped = skipped_step_ids(flow, req);
-    let disabled: BTreeSet<&NodeId> = req.disabled_node_ids.iter().flatten().collect();
     let mut rounds: Vec<_> = flow.rounds.iter().collect();
     rounds.sort_by_key(|r| r.order_index);
     let mut steps: Vec<_> = flow.turns.iter().collect();
@@ -150,25 +199,29 @@ pub fn build_turns_from_flow(
                     .agents
                     .iter()
                     .filter(|a| a.turn_id.as_ref() == Some(&step.id))
-                    .filter(|a| a.enabled != Some(false) && !disabled.contains(&a.node_id))
+                    .filter(|a| !disabled.contains(&a.node_id))
                     .map(|a| turn_agent(a, agents, status))
                     .collect(),
                 outputs: Vec::new(),
                 conversation: Vec::new(),
                 activity: Vec::new(),
+                step_id: Some(step.id.clone()),
             }
         })
         .collect()
 }
 
 /// The launch form's starting choices: those of the latest prior session of the same
-/// project and flow, with folders that no longer exist left unticked.
+/// project and flow, with folders that no longer exist left unticked and choices for nodes
+/// no longer in the flow (`flow_node_ids`) dropped. Only the nodes the user turned off are
+/// seeded, never those the flow or the project turned off.
 #[must_use]
 pub fn compute_launch_defaults(
     prior_sessions: &[Session],
     project_id: Option<&ProjectId>,
     flow_id: &FlowId,
     existing_folder_ids: &[String],
+    flow_node_ids: &BTreeSet<NodeId>,
 ) -> CreateSessionRequest {
     let base = CreateSessionRequest {
         project_id: project_id.cloned(),
@@ -197,8 +250,33 @@ pub fn compute_launch_defaults(
                 .cloned()
                 .collect()
         }),
-        named_inputs: snap.named_inputs.clone(),
-        node_overrides: snap.node_overrides.clone(),
+        named_inputs: snap.named_inputs.as_ref().map(|inputs| {
+            inputs
+                .iter()
+                .filter(|(id, _)| flow_node_ids.contains(&NodeId::new(id.as_str())))
+                .map(|(id, value)| (id.clone(), value.clone()))
+                .collect()
+        }),
+        // A re-enable (`enabled: true`) is a choice for that one launch: carrying it over
+        // would silently win over a node the project or flow turns off later.
+        node_overrides: snap.node_overrides.as_ref().map(|list| {
+            list.iter()
+                .filter(|o| flow_node_ids.contains(&o.node_id))
+                .filter_map(|o| {
+                    let mut kept = o.clone();
+                    if kept.changes.enabled == Some(true) {
+                        kept.changes.enabled = None;
+                    }
+                    (kept.changes != AgentOverride::default()).then_some(kept)
+                })
+                .collect()
+        }),
+        disabled_node_ids: snap.chosen_disabled_node_ids.as_ref().map(|ids| {
+            ids.iter()
+                .filter(|id| flow_node_ids.contains(id))
+                .cloned()
+                .collect()
+        }),
         ..base
     }
 }
@@ -388,6 +466,7 @@ mod tests {
 
     use flow_contracts::{
         AgentId, FlowEngineBackend, HarnessDescriptor, HarnessId, NodeId, Session,
+        SessionNodeOverride,
     };
     use serde_json::{Value, json};
 
@@ -495,17 +574,96 @@ mod tests {
                 ..CreateSessionRequest::default()
             };
             let mut n = 0;
-            let turns =
-                build_turns_from_flow(&SessionId::new("ses_1"), &flow(), &req, &agents, || {
+            let off = BTreeSet::from([NodeId::new("a2")]);
+            let turns = build_turns_from_flow(
+                &SessionId::new("ses_1"),
+                &flow(),
+                &req,
+                &off,
+                &agents,
+                || {
                     n += 1;
                     TurnId::new(format!("trn_{n}"))
-                });
+                },
+            );
             let statuses: Vec<_> = turns.iter().map(|t| t.status).collect();
             assert_eq!(statuses, expected, "{input_is_spec:?} {cards_by:?}");
             let titles: Vec<_> = turns.iter().map(|t| t.title.as_str()).collect();
             assert_eq!(titles, ["S1", "S2", "S3"]);
             assert_eq!(turns[0].agents[0].agent_name, "agt_a");
             assert_eq!(turns[2].agents[0].status, TurnStatus::Pending);
+            assert!(turns[1].agents.is_empty(), "a2 is off");
+        }
+    }
+
+    #[test]
+    fn effective_disabled_nodes_layers_flow_then_project_then_session() {
+        let ids = |list: &[&str]| list.iter().map(|n| NodeId::new(*n)).collect::<Vec<_>>();
+        type Ids<'a> = &'a [&'a str];
+        // flow off, project off, request off, session on, session off, expected
+        let cases: [(Ids, Ids, Ids, Ids, Ids, Ids); 7] = [
+            (&["a1"], &[], &[], &[], &[], &["a1"]),
+            (&["a1"], &[], &[], &["a1"], &[], &[]),
+            (&[], &["a2", "a3"], &[], &["a2"], &[], &["a3"]),
+            (&[], &[], &["a1"], &["a1"], &[], &[]),
+            (&[], &[], &["a3"], &[], &["a2"], &["a2", "a3"]),
+            (&["a2"], &["a1"], &[], &[], &[], &["a1", "a2"]),
+            (&[], &["ghost"], &["gone"], &[], &[], &[]),
+        ];
+        let agents = [
+            profile("agt_a", "h1", "m", false),
+            profile("agt_b", "h1", "m", false),
+        ];
+        for (flow_off, project_off, request, on, off, expected) in cases {
+            let mut flow = flow();
+            for a in &mut flow.agents {
+                if flow_off.contains(&a.node_id.as_str()) {
+                    a.enabled = Some(false);
+                }
+            }
+            let mut graph = default_flow_engine()
+                .compile_config_to_graph(&flow)
+                .unwrap();
+            let change = |n: &&str, on: bool| json!({"node_id": n, "changes": {"enabled": on}});
+            let req: CreateSessionRequest = serde_json::from_value(json!({
+                "title": "t", "brief": "", "yolo_enabled": false, "turns": [],
+                "disabled_node_ids": request,
+                "node_overrides": on.iter().map(|n| change(n, true)).chain(off.iter().map(|n| change(n, false))).collect::<Vec<_>>(),
+            }))
+            .unwrap();
+            let got = effective_disabled_nodes(&mut graph, &req, ids(project_off));
+            let row = format!("{flow_off:?} {project_off:?} {request:?} {on:?} {off:?}");
+            assert_eq!(
+                got.iter().cloned().collect::<Vec<_>>(),
+                ids(expected),
+                "{row}"
+            );
+            let graph_off: BTreeSet<NodeId> = graph
+                .nodes
+                .iter()
+                .filter(|n| is_disabled(n))
+                .map(|n| n.id.clone())
+                .collect();
+            assert!(
+                graph_off.is_subset(&got),
+                "{row}: the graph agrees with the set"
+            );
+            let turns =
+                build_turns_from_flow(&SessionId::new("ses_1"), &flow, &req, &got, &agents, || {
+                    TurnId::new("trn")
+                });
+            let running: Vec<_> = turns
+                .iter()
+                .filter(|t| !t.agents.is_empty())
+                .map(|t| t.order_index)
+                .collect();
+            let expected_running: Vec<u32> = ["a1", "a2", "a3"]
+                .iter()
+                .zip(0u32..)
+                .filter(|(n, _)| !expected.contains(n))
+                .map(|(_, i)| i)
+                .collect();
+            assert_eq!(running, expected_running, "{row}: turns follow the set");
         }
     }
 
@@ -516,7 +674,10 @@ mod tests {
                 "id": id, "project_id": "prj_1", "flow_id": flow_id, "project_name": "P", "title": "t", "brief": "b",
                 "status": "Completed", "yolo_enabled": true, "delivered_round": 0, "current_round": 1,
                 "delivery_policy": "Manual", "commit_author_mode": "UseGitConfig", "active_turn_id": null, "linked_run_id": null,
-                "launch_snapshot": {"flow": flow(), "skipped_step_ids": [], "selected_folder_ids": folders, "cards_by": "user", "launched_at_utc_ms": at},
+                "launch_snapshot": {"flow": flow(), "skipped_step_ids": [], "selected_folder_ids": folders, "cards_by": "user", "launched_at_utc_ms": at,
+                    "node_overrides": [{"node_id": "a1", "changes": {"enabled": true, "model": "m1"}}, {"node_id": "a2", "changes": {"enabled": true}}, {"node_id": "gone", "changes": {}}],
+                    "named_inputs": {"a1": "kept", "gone": "dropped"}, "disabled_node_ids": ["a2", "a3", "gone"],
+                    "chosen_disabled_node_ids": ["a2", "gone"]},
                 "turns": [], "cards": [], "timeline": [], "assets": [], "created_at_utc_ms": at, "updated_at_utc_ms": at,
             }))
             .unwrap()
@@ -527,13 +688,39 @@ mod tests {
             session("ses_other", "flw_x", 9, json!(["f_x"])),
         ];
         let (pid, fid) = (ProjectId::new("prj_1"), FlowId::new("flw_t"));
-        let defaults = compute_launch_defaults(&prior, Some(&pid), &fid, &["f_a".to_owned()]);
+        let nodes: BTreeSet<NodeId> = ["a1", "a2", "a3"].into_iter().map(NodeId::new).collect();
+        let defaults =
+            compute_launch_defaults(&prior, Some(&pid), &fid, &["f_a".to_owned()], &nodes);
         assert_eq!(defaults.selected_folder_ids, Some(vec!["f_a".to_owned()]));
+        let kept = |o: &Option<Vec<SessionNodeOverride>>| {
+            o.iter()
+                .flatten()
+                .map(|o| o.node_id.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(kept(&defaults.node_overrides), ["a1"]);
+        // A re-enable is not carried over: a1 keeps only its model, a2 (re-enable only) is dropped.
+        let a1_enabled = defaults
+            .node_overrides
+            .iter()
+            .flatten()
+            .find(|o| o.node_id.as_str() == "a1")
+            .map(|o| o.changes.enabled);
+        assert_eq!(a1_enabled, Some(None));
+        let inputs: Vec<_> = defaults
+            .named_inputs
+            .iter()
+            .flatten()
+            .map(|(k, _)| k.as_str())
+            .collect();
+        assert_eq!(inputs, ["a1"]);
+        assert_eq!(defaults.disabled_node_ids, Some(vec![NodeId::new("a2")]));
         assert_eq!(
             (defaults.cards_by, defaults.yolo_enabled),
             (Some(CardsBy::User), true)
         );
-        let fresh = compute_launch_defaults(&prior, Some(&pid), &FlowId::new("flw_none"), &[]);
+        let fresh =
+            compute_launch_defaults(&prior, Some(&pid), &FlowId::new("flw_none"), &[], &nodes);
         assert_eq!(
             (fresh.selected_folder_ids, fresh.yolo_enabled),
             (None, false)

@@ -10,6 +10,7 @@ import type {
   FlowNode,
   NodeId,
   NodeKind,
+  NodeRunStatus,
   RunEvent,
   StoredEvent,
 } from '@prometheon/contracts';
@@ -341,6 +342,29 @@ describe('useRunTelemetryStore', () => {
       input_tokens: 250,
       output_tokens: 100,
     });
+  });
+
+  it('keeps the invocation named by a node state and drops it when the node runs again without one', () => {
+    const runId = 'run-inv';
+    const nodeId = 'harness-loop-body';
+    useRunTelemetryStore.getState().beginRun(runId);
+    const state = (status: NodeRunStatus, iteration: number, invocation?: string): RunEvent => parseRunEvent({
+      NodeStateChanged: {
+        run_id: runId, node_id: nodeId, status, iteration, timestamp_unix_ms: 1, error: null,
+        ...(invocation !== undefined ? { invocation_id: invocation } : {}),
+      },
+    });
+    const current = (): string | null | undefined => selectNodeRuntime(nodeId)(useRunTelemetryStore.getState())?.invocationId;
+    const apply = useRunTelemetryStore.getState().applyRunEvent;
+
+    apply(state('Running', 1, 'inv_1'));
+    expect(current()).toBe('inv_1');
+    apply(state('Succeeded', 1));
+    expect(current()).toBe('inv_1');
+    apply(state('Running', 2));
+    expect(current()).toBeNull();
+    apply(state('Running', 3, 'inv_3'));
+    expect(current()).toBe('inv_3');
   });
 
   it('caps per-node log buffers to prevent unbounded memory growth', () => {

@@ -548,6 +548,7 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
             nodes,
             edges,
             ui_meta: Some(FlowGraphUiMeta {
+                default_yolo: None,
                 turns: config.turns.clone(),
                 is_template: config.is_template,
                 template_badge: config.template_badge.clone(),
@@ -928,6 +929,7 @@ mod tests {
                 },
             ],
             ui_meta: Some(FlowGraphUiMeta {
+                default_yolo: None,
                 turns: vec![FlowTurnDef {
                     id: StepId::from("turn_1"),
                     order_index: 0,

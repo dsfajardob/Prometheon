@@ -2,7 +2,7 @@ use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
     sync::Arc,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use async_trait::async_trait;
@@ -21,6 +21,7 @@ use crate::{
     RawLogChunk, RunEvent, RunId, RunTicket, SessionBranch, SessionCommand, SessionId, StoredEvent,
     StreamSource, TakeBackOutcome, TokenUsage, ToolCaller, ToolEndpoint, ToolWiring,
     WorkspacePaths,
+    session_runtime::{ExecutionLane, PermitBypassReason},
 };
 
 #[derive(Debug, Error)]
@@ -313,6 +314,87 @@ pub trait OutputCheck: Send + Sync {
 #[async_trait]
 pub trait RunEventSink: Send + Sync {
     async fn emit(&self, event: RunEvent);
+}
+
+/// What a node asks of the [`ExecutionPermitPool`] before its agent invocation starts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExecutionPermitRequest {
+    pub run_id: RunId,
+    pub node_id: NodeId,
+    /// The session the run belongs to. Places are handed out round-robin between sessions;
+    /// a run without a session takes its turn as one of its own.
+    pub session_id: Option<SessionId>,
+    /// The harness the invocation runs on; its cap in `ConcurrencySettings::per_harness_caps`
+    /// applies as well as the global one.
+    pub harness_id: HarnessId,
+    /// The invocation runs on the user's local model server, so the local cap applies too.
+    pub local_model: bool,
+    pub lane: ExecutionLane,
+    /// Set when the invocation runs without taking a place.
+    pub bypass: Option<PermitBypassReason>,
+}
+
+/// A place to run, held while the invocation runs. Dropping it gives the place back.
+pub struct ExecutionPermit {
+    lane: ExecutionLane,
+    waited: Duration,
+    bypass: Option<PermitBypassReason>,
+    _release: Option<Box<dyn std::any::Any + Send + Sync>>,
+}
+
+impl ExecutionPermit {
+    /// A place taken after `waited`; dropping `release` gives it back.
+    #[must_use]
+    pub fn granted(
+        lane: ExecutionLane,
+        waited: Duration,
+        release: impl std::any::Any + Send + Sync,
+    ) -> Self {
+        Self {
+            lane,
+            waited,
+            bypass: None,
+            _release: Some(Box::new(release)),
+        }
+    }
+
+    /// No place taken, for `reason`.
+    #[must_use]
+    pub fn bypassed(lane: ExecutionLane, reason: PermitBypassReason) -> Self {
+        Self {
+            lane,
+            waited: Duration::ZERO,
+            bypass: Some(reason),
+            _release: None,
+        }
+    }
+
+    #[must_use]
+    pub fn lane(&self) -> ExecutionLane {
+        self.lane
+    }
+
+    /// Time spent in line, left out of the node's working time.
+    #[must_use]
+    pub fn waited(&self) -> Duration {
+        self.waited
+    }
+
+    #[must_use]
+    pub fn bypass(&self) -> Option<PermitBypassReason> {
+        self.bypass
+    }
+}
+
+/// Daemon-wide limits on how many agent invocations run at once (`ConcurrencySettings`).
+/// Every invocation acquires a permit first; the pool reports places in line as
+/// `SessionEvent::NodeQueueUpdated` and the start as `SessionEvent::NodeQueueAdmitted`.
+#[async_trait]
+pub trait ExecutionPermitPool: Send + Sync {
+    /// Waits for a place under every cap that applies to `req`; a judge goes before ordinary
+    /// work. A request with `bypass` returns at once without taking a place. Dropping the
+    /// future leaves the line.
+    async fn acquire(&self, req: ExecutionPermitRequest) -> ContractResult<ExecutionPermit>;
 }
 
 /// The durable event log of one workspace, kept in that workspace's store. An event is
@@ -756,6 +838,49 @@ mod tests {
             answers.push(hook.stop_within(deadline).await?);
         }
         assert_eq!(answers, vec![sessions, triggers]);
+        Ok(())
+    }
+
+    struct UnlimitedPool;
+
+    #[async_trait]
+    impl ExecutionPermitPool for UnlimitedPool {
+        async fn acquire(&self, req: ExecutionPermitRequest) -> ContractResult<ExecutionPermit> {
+            Ok(match req.bypass {
+                Some(reason) => ExecutionPermit::bypassed(req.lane, reason),
+                None => ExecutionPermit::granted(req.lane, Duration::from_millis(5), ()),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn permit_pool_acquire_carries_lane_and_bypass_reason() -> ContractResult<()> {
+        let pool: Arc<dyn ExecutionPermitPool> = Arc::new(UnlimitedPool);
+        let cases = [
+            (ExecutionLane::Normal, None, 5),
+            (ExecutionLane::Judge, None, 5),
+            (
+                ExecutionLane::Normal,
+                Some(PermitBypassReason::Consultation),
+                0,
+            ),
+        ];
+        for (lane, bypass, waited_ms) in cases {
+            let permit = pool
+                .acquire(ExecutionPermitRequest {
+                    run_id: RunId::from("run_1"),
+                    node_id: NodeId::from("node_1"),
+                    session_id: None,
+                    harness_id: HarnessId::new("any-cli"),
+                    local_model: false,
+                    lane,
+                    bypass,
+                })
+                .await?;
+            assert_eq!(permit.lane(), lane);
+            assert_eq!(permit.bypass(), bypass);
+            assert_eq!(permit.waited(), Duration::from_millis(waited_ms));
+        }
         Ok(())
     }
 }

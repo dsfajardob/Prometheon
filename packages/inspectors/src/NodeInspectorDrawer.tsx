@@ -34,6 +34,7 @@ import {
   QuotaStatusBadge,
   TokenChip,
   cn,
+  useInvocationRecord,
 } from '@prometheon/ui';
 import type { UiQuotaKind } from '@prometheon/ui';
 import {
@@ -397,14 +398,22 @@ export function NodeInspectorDrawer(
     onUpdateNode,
     graph,
     rosterAgents,
-    invocation,
+    invocation: givenInvocation,
     pluginTraceEntries,
     agentCard,
     agentCardPayload,
     nodeSnapshot,
     promptBundle,
     loadToolCalls,
+    invocationId,
+    loadInvocation,
   } = props;
+  const loadedInvocation = useInvocationRecord(
+    givenInvocation != null ? null : invocationId ?? runtime?.invocationId ?? null,
+    loadInvocation ?? null,
+    runtime?.status,
+  );
+  const invocation = givenInvocation ?? loadedInvocation;
   const resolvedAgentCard = agentCard ?? agentCardPayload ?? null;
   const composedPrompt = resolveComposedPrompt(runtime, nodeSnapshot);
   const promptSources: ComposedPromptBundle | null = promptBundle ?? (composedPrompt !== null ? { system_parts: composedPrompt.parts, main_parts: [] } : null);
@@ -580,6 +589,11 @@ export function NodeInspectorDrawer(
               />
             ) : null}
             {invocation?.stuck != null ? <StuckDetailsNotice stuck={invocation.stuck} /> : null}
+            {invocation?.moved != null ? (
+              <p data-testid="inspector-invocation-move" className="text-xs text-muted-foreground">
+                {`Moved from ${invocation.moved.meant_model || invocation.moved.meant_harness_id} to ${invocation.moved.model || invocation.moved.harness_id}`}
+              </p>
+            ) : null}
             <UnknownEventsNotice logs={logs} />
             <XtermLogViewer
               nodeId={node.id}

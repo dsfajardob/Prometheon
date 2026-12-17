@@ -405,6 +405,13 @@ export type AppSettings = {
 	 *  missing.
 	 */
 	after_restart?: AfterRestartPolicy | null,
+	/**  How many agent invocations run at once. [`ConcurrencySettings::default`] when missing. */
+	concurrency?: ConcurrencySettings | null,
+	/**
+	 *  Keep the computer awake while sessions run (triggers start sessions unattended). Off
+	 *  when missing.
+	 */
+	keep_awake_while_running?: boolean | null,
 };
 
 /**  Query for listing artifacts; at least one field must be set. */
@@ -470,11 +477,17 @@ export type AttentionItem = {
 	sentence: string,
 	action_label: string,
 	waiting_since_utc_ms: number,
+	/**  The open gate the item waits on, with the version a decision is sent against. */
+	gate?: OpenGate | null,
 };
 
 export type AttentionKind = "HumanReviewGate" | "TurnWaitingForYou" | "BlockedCard" | "FailedTurn" | "AgentQuestion" | "QuotaWarning" | 
 /**  An agent's model is no longer listed by its harness catalog (no session attached). */
-"ModelRemoved";
+"ModelRemoved" | 
+/**  A session holds at a breakpoint before a node runs. */
+"BreakpointReached" | 
+/**  A trigger fired but did not start its session (failed checks or its daily ceiling). */
+"BlockedTrigger";
 
 export type Blake3Hash = string;
 
@@ -485,6 +498,23 @@ export type BreakReason = ({ DataConditionMet: {
 } }) & { QuotaTriggered?: never } | "MaxIterationsReached" | "TimeoutReached" | "LoopTokenBudgetReached" | "RunTokenBudgetReached" | ({ QuotaTriggered: {
 	status: QuotaStatus,
 } }) & { DataConditionMet?: never };
+
+/**
+ *  What the user decides at a held breakpoint. `brief` and `named_values` replace the held
+ *  ones when given; the run then carries a [`RunOverrideAudit`].
+ */
+export type BreakpointActionRequest = 
+/**  Run the node and go on. */
+{ action: "run"; brief?: string | null; named_values?: { [key in string]: string } | null } | 
+/**  Run the node and hold again before the next one. */
+{ action: "step"; brief?: string | null; named_values?: { [key in string]: string } | null } | 
+/**  Do not run the node; use `output` instead, checked against the node's output contract. */
+{ action: "skip_with_manual_output"; output: FlowValue } | 
+/**  Remove the breakpoint and run on. */
+{ action: "continue_removing_breakpoint" };
+
+/**  Where a session holds before work starts: a node of its flow graph, or one card. */
+export type BreakpointTarget = { target: "node"; node_id: NodeId } | { target: "card"; card_id: CardId };
 
 export type BrowseDirectoryResponse = {
 	current_path: string,
@@ -779,6 +809,22 @@ export type ConcurrencyConflictPayload = {
 	/**  One plain sentence saying what the other save changed. */
 	summary: string,
 	changes: VersionDiffEntry[],
+};
+
+/**
+ *  How many agent invocations may run at once across the whole app (`AppSettings::concurrency`).
+ *  A missing field takes its default, so `{}` is a valid value.
+ */
+export type ConcurrencySettings = {
+	/**  Invocations running at once over every session and run. 4 by default. */
+	global_max_workers?: number,
+	/**  Invocations running at once on the user's local model server. 1 by default. */
+	local_model_max_workers?: number,
+	/**
+	 *  A tighter cap for one CLI harness, by its id. A harness not named here has only the
+	 *  global cap.
+	 */
+	per_harness_caps?: { [key in HarnessId]: number },
 };
 
 /**  Whether an agent picks up its earlier conversation or starts clean each time it runs. */
@@ -1178,6 +1224,9 @@ export type ExecutionContext = {
 	quota: QuotaStatus,
 };
 
+/**  The line an invocation waits in for a place. A judge is let in before ordinary work. */
+export type ExecutionLane = "normal" | "judge";
+
 export type ExportSecretWarning = {
 	location: string,
 	pattern_id: string,
@@ -1345,6 +1394,8 @@ export type FlowGraphUiMeta = {
 	talk_lines?: FlowTalkLineDef[] | null,
 	prerequisites?: string[] | null,
 	sort_index?: number | null,
+	/**  What YOLO does by default for sessions of this flow. */
+	default_yolo?: YoloConfig | null,
 };
 
 export type FlowId = string;
@@ -1556,7 +1607,7 @@ export type FlowTurnDef = {
 	step_mode?: StepMode | null,
 	/**  Named step outputs (`output_name`) that must exist before this step starts. */
 	prerequisite_outputs?: string[] | null,
-	/**  The most cards a `PerCardLoop` step runs at once. `None` means one at a time. */
+	/**  The most cards a `PerCardLoop` step runs at once. `None` means two at a time. */
 	max_parallel_cards?: number | null,
 };
 
@@ -1599,6 +1650,22 @@ export type FsShortcut = {
 	path: string,
 };
 
+/**  The body of a 409 on a gate decision: the plain reason and the version the gate is at now. */
+export type GateConflict = {
+	error: string,
+	reason: GateConflictReason,
+	current_version: number,
+};
+
+/**  Why a gate decision answers 409. */
+export type GateConflictReason = 
+/**  The gate changed since the user saw it. */
+"stale" | 
+/**  The gate was already decided, or closed because its turn or session is gone. */
+"closed" | 
+/**  The decision does not fit the gate (a selection on a gate that chooses no cards). */
+"wrong_kind";
+
 export type GateDecision = { decision: "approve" } | { decision: "send_back"; note: string } | 
 /**  The ids of the chosen items, for `GateKind::SelectItems`. */
 { decision: "select"; item_ids: string[] } | { decision: "stop" };
@@ -1615,6 +1682,15 @@ export type GateDecisionRecord = {
 	decision: GateDecision,
 	by: Actor,
 	decided_at_utc_ms: number,
+};
+
+/**
+ *  A decision on a gate (`POST /api/sessions/{id}/gates/{gate_id}/decide`), made against the
+ *  gate version the user saw: an older version or a gate already decided answers 409.
+ */
+export type GateDecisionRequest = {
+	expected_version: number,
+	decision: GateDecision,
 };
 
 export type GateId = string;
@@ -1689,6 +1765,11 @@ export type GuardWarningEvent = {
 	count: number,
 	limit: number,
 	at_utc_ms: number,
+	/**
+	 *  The tool the agent keeps calling (the tools of a cycle, comma-separated); none for
+	 *  silence.
+	 */
+	tool_name?: string | null,
 };
 
 /**
@@ -1990,6 +2071,30 @@ export type HarnessStreamEvent =
 /**  An unrecognized stream event preserved with its optional raw payload. */
 ({ type: "unknown_event"; kind: string; raw?: string | null }) & { call_id?: never; conversation_id?: never; json?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never; text?: never };
 
+/**
+ *  A node held at a breakpoint before it runs: what it would run with, for the user to read
+ *  and edit before deciding with a [`BreakpointActionRequest`].
+ */
+export type HeldBreakpointState = {
+	session_id: SessionId,
+	target: BreakpointTarget,
+	/**  The node that is held (for a card target, the node that would run the card). */
+	node_id: NodeId,
+	turn_id?: TurnId | null,
+	brief: string,
+	/**  The named inputs the node receives, by name. */
+	named_values: { [key in string]: string },
+	/**  The prompt the node would be sent, with the brief and inputs filled in. */
+	resolved_prompt: string,
+	expected_output_kind: OutputKind,
+	/**
+	 *  Whether the user may skip the node with a manual output. False for outputs of kind
+	 *  code: they change through commits, never by replacing text.
+	 */
+	can_manual_replace: boolean,
+	held_at_utc_ms: number,
+};
+
 export type ImportCustomAgentRequest = {
 	source_path: string,
 	library_item_id?: LibraryItemId | null,
@@ -2053,6 +2158,17 @@ export type InvocationModelUsage = {
 	cache_write_tokens: number,
 	reasoning_tokens: number,
 	cost_usd?: number | null,
+};
+
+/**  A fallback move of one invocation: what it was meant to run on and what it ran on. */
+export type InvocationMove = {
+	meant_harness_id: HarnessId,
+	meant_model: string,
+	/**  The harness and model it ran on in the end. */
+	harness_id: HarnessId,
+	model: string,
+	/**  The failure class of the attempt before the move. */
+	reason: AdapterErrorClass,
 };
 
 /**
@@ -2127,6 +2243,8 @@ export type InvocationRecord = {
 	error_message?: string | null,
 	/**  Why the guard stopped it, when it was stopped as stuck. */
 	stuck?: StuckDetails | null,
+	/**  Where a fallback moved it, when one did. */
+	moved?: InvocationMove | null,
 };
 
 /**  How one invocation ended. `error_class` is `None` exactly when it succeeded. */
@@ -2486,6 +2604,8 @@ export type OpenGate = {
 	/**  The human review node that opened the gate, for `GateKind::NodeHumanReview`. */
 	node_id?: NodeId | null,
 	opened_at_utc_ms: number,
+	/**  Why the gate closed without a decision (its turn was deleted or its session ended). */
+	closed_note?: string | null,
 };
 
 export type OutputCheckContext = {
@@ -2561,6 +2681,14 @@ export type OverrideLayer = "agent" | "flow_node" | "project_all_agents" | "proj
 export type PauseReason = { reason: "user" } | 
 /**  The app restarted; sessions wait until the user continues them. */
 { reason: "restart" } | { reason: "quota"; status: QuotaStatus } | { reason: "limit"; kind: LimitKind } | { reason: "failure"; message: string };
+
+/**  Why an invocation runs without taking a place. */
+export type PermitBypassReason = 
+/**
+ *  An agent asked another agent a question while holding its own place; waiting for a
+ *  second place could block both.
+ */
+"consultation";
 
 export type PlanQuotaWindow = {
 	label: string,
@@ -2950,6 +3078,11 @@ export type RunEvent = ({ RunStateChanged: {
 	iteration: number,
 	timestamp_unix_ms: number,
 	error?: string | null,
+	/**
+	 *  The work invocation behind this state, when one runs the node (its record is
+	 *  `GET /api/invocations/{id}` once it ends). Absent for the coordinator's own changes.
+	 */
+	invocation_id?: string | null,
 } }) & { GuardWarning?: never; LoopBreakTriggered?: never; NodeLogChunk?: never; NodeLogSealed?: never; NodeOutputProduced?: never; NodeTelemetry?: never; RunStateChanged?: never } | ({ NodeTelemetry: {
 	run_id: RunId,
 	node_id: NodeId,
@@ -2988,6 +3121,16 @@ export type RunHarnessCommandRequest = {
 };
 
 export type RunId = string;
+
+/**  The mark left on a run whose brief, inputs or output a person changed at a breakpoint. */
+export type RunOverrideAudit = {
+	overrides: RunOverrideKind[],
+	by: Actor,
+	at_utc_ms: number,
+};
+
+/**  What the user changed about one run at a breakpoint. */
+export type RunOverrideKind = "edited_brief" | "edited_inputs" | "manual_output";
 
 export type RunProjectFlowRequest = {
 	brief: string,
@@ -3035,6 +3178,12 @@ export type ScratchFile = {
 	contents: string,
 };
 
+/**  The cards chosen at a select-cards gate (`POST /api/sessions/{id}/gates/{gate_id}/select-cards`). */
+export type SelectCardsRequest = {
+	expected_version: number,
+	card_ids: CardId[],
+};
+
 export type Session = {
 	id: SessionId,
 	project_id?: ProjectId | null,
@@ -3067,6 +3216,14 @@ export type Session = {
 	finishing_runs_count?: number | null,
 	/**  Limits that pause the session; missing means the defaults of the flow and the app. */
 	guard_limits?: SessionGuardLimits | null,
+	/**  The cards that keep the session `BlockedNeedsYou`. */
+	blocked_by?: CardId[] | null,
+	/**  Where the session holds before work starts. */
+	breakpoints?: BreakpointTarget[] | null,
+	/**  Hold before every node, one node at a time. */
+	step_mode?: boolean | null,
+	/**  The trigger that started the session; missing when a person started it. */
+	trigger_attribution?: TriggerAttribution | null,
 	turns: SessionTurn[],
 	cards: SessionCard[],
 	timeline: SessionTimelineSpan[],
@@ -3128,6 +3285,12 @@ export type SessionCard = {
 	commits_count: number,
 	passed_qa_first_try: boolean,
 	sent_back_count: number,
+	/**  The card's gate was approved by YOLO, not by the user. */
+	auto_approved?: boolean | null,
+	/**  The latest QA verdict on the card passed. */
+	qa_passed?: boolean | null,
+	/**  The card failed QA and is held for the user instead of being approved by YOLO. */
+	qa_not_passed_flag?: boolean | null,
 	total_tokens: number,
 	updated_at_utc_ms: number,
 };
@@ -3149,6 +3312,10 @@ export type SessionCheckpoint = {
 	output_validation: OutputValidationRecord[],
 	/**  Why the attempt failed, when it did. */
 	error?: string | null,
+	/**  What the verdict of a reviewing step's passing attempt said: `true` approves. */
+	verdict_approved?: boolean | null,
+	/**  The session round the attempt ran in. */
+	round?: number | null,
 	updated_at_utc_ms: number,
 };
 
@@ -3209,10 +3376,17 @@ settings: FlowSettings } |
  *  `settings` replaces the earlier ones in full and is resolved the same way.
  */
 { type: "settings_changed"; settings: FlowSettings; by: Actor } | { type: "session_paused"; reason: PauseReason } | { type: "session_resumed"; by: Actor } | { type: "session_finished"; status: SessionStatus } | { type: "round_started"; round: number } | { type: "turn_started"; turn_id: TurnId; step_id: StepId; round: number } | { type: "turn_finished"; turn_id: TurnId; status: TurnStatus } | 
+/**
+ *  A turn waits and has not finished: for the user, a prerequisite output, cards or a
+ *  gate. `reason` says what it waits for.
+ */
+{ type: "turn_held"; turn_id?: TurnId | null; reason?: string | null } | 
 /**  A turn started running its step's part of the flow graph. */
 { type: "step_run_started"; turn_id: TurnId; run_id: RunId } | { type: "step_run_finished"; turn_id: TurnId; run_id: RunId; status: RunStatus } | { type: "run_cut"; run_id: RunId; node_id?: NodeId | null; reason: CutRunReason } | { type: "output_submitted"; turn_id: TurnId; node_id: NodeId; output_name: string; kind: OutputKind; value: FlowValue } | { type: "output_checked"; turn_id: TurnId; node_id: NodeId; result: OutputCheckResult } | { type: "gate_opened"; gate_id: GateId; kind: GateKind; turn_id?: TurnId | null; card_id?: CardId | null; 
 /**  What the user is asked to decide, in one sentence. */
-prompt: string } | { type: "gate_resolved"; gate_id: GateId; decision: GateDecision; by: Actor } | { type: "card_created"; card_id: CardId; turn_id: TurnId; 
+prompt: string } | { type: "gate_resolved"; gate_id: GateId; decision: GateDecision; by: Actor; turn_id?: TurnId | null; 
+/**  The gate version the decision was made against. */
+version?: number | null } | { type: "card_created"; card_id: CardId; turn_id: TurnId; 
 /**  The code the card was given (`C-7`). */
 code: string; draft: StructuredCardDraft } | { type: "card_moved"; card_id: CardId; from: BoardColumn; to: BoardColumn; by: Actor } | { type: "card_run_started"; card_id: CardId; run_id: RunId; agent_id: AgentId } | { type: "card_run_finished"; card_id: CardId; run_id: RunId; status: RunStatus } | 
 /**  A card's work was merged into the session branch, or could not be. */
@@ -3242,7 +3416,17 @@ cost_usd?: number | null } |
  *  The user changed one agent for this session only (the session layer of the overrides).
  *  `changes` replaces any earlier change of the same agent in this session.
  */
-{ type: "agent_override_changed"; agent_id: AgentId; changes: AgentOverride; by: Actor };
+{ type: "agent_override_changed"; agent_id: AgentId; changes: AgentOverride; by: Actor } | 
+/**
+ *  A node waits for a place to run. Sent when it joins the line and whenever its place in
+ *  line changes; `position` 1 is next.
+ */
+{ type: "node_queue_updated"; run_id: RunId; node_id: NodeId; position: number; lane: ExecutionLane } | 
+/**
+ *  A node got its place (or ran without one, for `bypass`) after waiting `waited_ms`. The
+ *  wait is shown as a queue span and left out of the node's working time.
+ */
+{ type: "node_queue_admitted"; run_id: RunId; node_id: NodeId; lane: ExecutionLane; waited_ms: number; bypass?: PermitBypassReason | null };
 
 export type SessionFolderBinding = {
 	folder_id: string,
@@ -3286,6 +3470,13 @@ export type SessionLaunchSnapshot = {
 	selected_folder_ids?: string[] | null,
 	named_inputs?: { [key in string]: string } | null,
 	node_overrides?: SessionNodeOverride[] | null,
+	/**
+	 *  Every node that is off for this session: turned off by the flow, the project or the
+	 *  launch, less those the session turned back on.
+	 */
+	disabled_node_ids?: NodeId[] | null,
+	/**  Only the nodes the user turned off in the launch form; the next launch starts from these. */
+	chosen_disabled_node_ids?: NodeId[] | null,
 	attachments?: SessionAttachment[] | null,
 	launched_at_utc_ms: number,
 };
@@ -3334,7 +3525,12 @@ export type SessionStatus = "Running" | "NeedsYou" |
 /**  The session ended because a step reached its round limit. */
 "StoppedAtLimit" | 
 /**  The user cancelled the session; it does not go on. */
-"Cancelled";
+"Cancelled" | 
+/**
+ *  YOLO could not go on by itself (for example cards held after failing QA); the user
+ *  must decide. `Session::blocked_by` names the cards.
+ */
+"BlockedNeedsYou";
 
 export type SessionTemplateConfigFile = {
 	schema_version: number,
@@ -3379,6 +3575,8 @@ export type SessionTimelineSpan = {
 	label: string,
 	start_utc_ms: number,
 	end_utc_ms: number,
+	/**  Set when a person changed the run of this span at a breakpoint. */
+	override_audit?: RunOverrideAudit | null,
 };
 
 export type SessionTurn = {
@@ -3400,6 +3598,8 @@ export type SessionTurn = {
 	outputs: TurnOutputRecord[],
 	conversation: TurnConversationItem[],
 	activity: TurnActivityItem[],
+	/**  The flow step this turn runs, set at launch; a turn without one runs no step. */
+	step_id?: StepId | null,
 };
 
 /**
@@ -3650,7 +3850,9 @@ export type TightestPlanHealth = {
 	resets_at_label?: string | null,
 };
 
-export type TimelineSpanKind = "Work" | "QuestionAnswer" | "Retry" | "FallbackModel" | "Stuck" | "CodeNode" | "GateWait" | "InstructionUpdated";
+export type TimelineSpanKind = "Work" | "QuestionAnswer" | "Retry" | "FallbackModel" | "Stuck" | "CodeNode" | "GateWait" | "InstructionUpdated" | 
+/**  Waiting in line for a place to run; not counted as working time. */
+"QueueWait";
 
 export type TokenUsage = {
 	input_tokens: number,
@@ -3734,6 +3936,86 @@ export type TrialRunView = {
 	output_check?: OutputCheckResult | null,
 };
 
+/**  The mark on a session a trigger started (`Session::trigger_attribution`). */
+export type TriggerAttribution = {
+	trigger_id: TriggerId,
+	trigger_name: string,
+	idempotency_key: string,
+	fired_at_utc_ms: number,
+};
+
+/**  One trigger of a project, kept in `<workspace>/.prometheon/store.db`. */
+export type TriggerConfig = {
+	id: TriggerId,
+	project_id: ProjectId,
+	name: string,
+	enabled: boolean,
+	kind: TriggerKind,
+	/**
+	 *  The session each run starts. `title` and `brief` may hold placeholders that are filled
+	 *  in when the trigger fires (the file name, the date).
+	 */
+	launch: CreateSessionRequest,
+	overlap?: TriggerOverlapPolicy,
+	/**  Sessions the trigger may start per local day. Required: a trigger never runs unbounded. */
+	daily_ceiling: number,
+	created_at_utc_ms: number,
+	updated_at_utc_ms: number,
+};
+
+export type TriggerId = string;
+
+/**  What starts a trigger. Local sources only: no mail and no outside webhook. */
+export type TriggerKind = { kind: "schedule"; schedule: TriggerSchedule } | 
+/**
+ *  A file dropped in `folder` (relative to the workspace) that matches `pattern` (a glob on
+ *  the file name; none means every file).
+ */
+{ kind: "file_watch"; folder: string; pattern?: string | null } | 
+/**  A call to the daemon's local API or to the `prometheon` command line. */
+{ kind: "local_call" };
+
+/**  What a trigger does when it fires while a session it started earlier is still going. */
+export type TriggerOverlapPolicy = 
+/**  Wait and start once the earlier session ends. */
+"queue" | 
+/**  Do not start; the run is recorded as skipped. */
+"skip";
+
+/**  What became of one firing of a trigger. */
+export type TriggerRunOutcome = "started" | 
+/**  Waiting for the earlier session to end (`TriggerOverlapPolicy::Queue`). */
+"queued" | 
+/**  A session it started earlier was still going (`TriggerOverlapPolicy::Skip`). */
+"skipped_overlap" | 
+/**  The daily ceiling was reached. */
+"blocked_ceiling" | 
+/**  The checks before launch failed; the user is asked in Needs you. */
+"blocked_preflight" | "failed";
+
+/**
+ *  One firing of a trigger. A firing is recorded once per `(trigger_id, idempotency_key)`, also
+ *  across restarts, so the same schedule slot, file or call never starts two sessions: a repeat
+ *  is refused by the store and leaves no record.
+ */
+export type TriggerRunRecord = {
+	trigger_id: TriggerId,
+	/**  The schedule slot, the file and its size and time, or the key the caller gave. */
+	idempotency_key: string,
+	outcome: TriggerRunOutcome,
+	session_id?: SessionId | null,
+	/**  What fired it or why it did not start, in words (the file name, the failed check). */
+	detail?: string | null,
+	fired_at_utc_ms: number,
+};
+
+/**  When a schedule trigger fires, in the computer's local time. */
+export type TriggerSchedule = 
+/**  Every `minutes` minutes from the moment the trigger is turned on. */
+{ every: "interval"; minutes: number } | 
+/**  At `at_local` (`HH:MM`, 24-hour) on the `weekdays` named; none named means every day. */
+{ every: "daily"; at_local: string; weekdays?: Weekday[] };
+
 export type TurnActivityItem = {
 	id: string,
 	text: string,
@@ -3752,6 +4034,8 @@ export type TurnAgentExecution = {
 	note?: string | null,
 	consult_targets: string[],
 	incomplete_metrics: boolean,
+	/**  Set when a person changed this run at a breakpoint. */
+	override_audit?: RunOverrideAudit | null,
 };
 
 export type TurnConversationItem = {
@@ -3866,6 +4150,11 @@ export type UpdateSessionTurnRequest = {
 	add_activity?: string | null,
 };
 
+/**  Changes what YOLO does for a running session; `yolo` replaces the earlier switches in full. */
+export type UpdateSessionYoloRequest = {
+	yolo: YoloConfig,
+};
+
 /**  Request payload for `PUT /api/projects/{id}/agent-overrides`. */
 export type UpsertProjectAgentOverridesRequest = {
 	updates: ProjectAgentOverrideUpdate[],
@@ -3960,6 +4249,9 @@ export type VersionDiffResponse = {
 };
 
 export type VersionedEntityKind = "agent" | "flow";
+
+/**  A day of the week, for a schedule that runs on some days only. */
+export type Weekday = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
 
 /**  Every place Prometheon writes inside one workspace. Built only by [`WorkspacePaths::of`]. */
 export type WorkspacePaths = {

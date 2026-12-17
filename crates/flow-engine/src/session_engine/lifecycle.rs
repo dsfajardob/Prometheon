@@ -56,6 +56,7 @@ pub const fn is_ended(status: SessionStatus) -> bool {
         | SessionStatus::Cancelled => true,
         SessionStatus::Running
         | SessionStatus::NeedsYou
+        | SessionStatus::BlockedNeedsYou
         | SessionStatus::Pausing
         | SessionStatus::Paused => false,
     }
@@ -212,6 +213,7 @@ mod tests {
                 card_id: None,
                 node_id: None,
                 opened_at_utc_ms: 1,
+                closed_note: None,
             },
             round: 1,
             decision,
