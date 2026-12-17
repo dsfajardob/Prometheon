@@ -23,10 +23,11 @@ use std::{
 };
 
 use flow_contracts::{
-    AgentToolName, AgentToolResult, ArtifactRecord, ArtifactType, AssetKind, AssetStore,
-    Blake3Hash, GetArtifactToolArgs, NodeId, OutputContract, OutputEvidence, RunId, RunTicket,
-    SaveArtifactToolArgs, SessionId, SubmitOutputToolArgs, ToolCallRecord, ToolGrantSet, TurnId,
-    WORKSPACE_DIR_NAME, is_safe_relative_path, now_utc_ms, projects_agents::SubmitOutputPayload,
+    AgentToolName, AgentToolResult, ArtifactRecord, ArtifactType, AskAgentToolArgs, AssetKind,
+    AssetStore, Blake3Hash, GetArtifactToolArgs, NodeId, OutputContract, OutputEvidence, RunId,
+    RunTicket, SaveArtifactToolArgs, SessionId, SubmitOutputToolArgs, ToolCallRecord, ToolGrantSet,
+    TurnId, WORKSPACE_DIR_NAME, is_safe_relative_path, now_utc_ms,
+    projects_agents::SubmitOutputPayload,
 };
 use flow_engine::{
     artifact_rules::{ARTIFACT_DB_MAX_BYTES, truncate_for_db_utf8},
@@ -39,12 +40,14 @@ use sqlx::Row;
 
 use crate::{
     WorkspaceDb,
+    consultations::ConsultationService,
     error::DaemonError,
     workspace_stores::{WorkspaceStore, WorkspaceStores},
 };
 
 /// The tools this service answers. A granted tool outside this list is refused as a tool error.
-pub const SERVED_TOOLS: [AgentToolName; 3] = [
+pub const SERVED_TOOLS: [AgentToolName; 4] = [
+    AgentToolName::AskAgent,
     AgentToolName::SubmitOutput,
     AgentToolName::SaveArtifact,
     AgentToolName::GetArtifact,
@@ -148,6 +151,8 @@ pub fn tool_to_str(tool: AgentToolName) -> String {
 #[derive(Clone, Default)]
 pub struct AgentToolService {
     tickets: Arc<Mutex<HashMap<blake3::Hash, TicketEntry>>>,
+    /// Answers `ask_agent` for the invocations registered with it.
+    pub consultations: ConsultationService,
 }
 
 fn digest(raw: &str) -> blake3::Hash {
@@ -224,8 +229,21 @@ impl AgentToolService {
             AgentToolName::SubmitOutput => self.submit_output(raw_ticket, &ctx, args),
             AgentToolName::SaveArtifact => save_artifact(&store, &ctx, args).await,
             AgentToolName::GetArtifact => get_artifact(&ctx, args).await,
-            AgentToolName::AskAgent
-            | AgentToolName::AskUser
+            AgentToolName::AskAgent => match parse::<AskAgentToolArgs>(args) {
+                Ok(args) => match self.consultations.ask(&store, &ctx, args).await {
+                    Ok(answer) => {
+                        let (text, thread) = (answer.text, Some(answer.thread_id));
+                        let answer = AgentToolResult::Answer {
+                            text,
+                            conversation_id: thread,
+                        };
+                        reply(&answer, false)
+                    }
+                    Err(reason) => refused(reason),
+                },
+                Err(reply) => reply,
+            },
+            AgentToolName::AskUser
             | AgentToolName::StateGet
             | AgentToolName::StateSet
             | AgentToolName::OpenContext => refused("This tool is not served by this daemon yet."),

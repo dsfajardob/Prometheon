@@ -48,10 +48,12 @@ const MIGRATION_EPC005_TOOL_CALLS: &str = include_str!("../migrations/epc005_too
 const MIGRATION_0012_INVOCATIONS: &str = include_str!("../migrations/0012_invocations.sql");
 const MIGRATION_0013_CONVERSATIONS: &str = include_str!("../migrations/0013_conversations.sql");
 const MIGRATION_0014_LIMIT_EVENTS: &str = include_str!("../migrations/0014_limit_events.sql");
+const MIGRATION_0015_INVOCATION_OUTPUT: &str =
+    include_str!("../migrations/0015_invocation_output.sql");
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 13;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 14;
 
 /// Returns the current wall-clock timestamp in Unix epoch milliseconds.
 #[must_use]
@@ -1087,6 +1089,7 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     apply_additive_migration(pool, MIGRATION_0012_INVOCATIONS).await?;
     apply_additive_migration(pool, MIGRATION_0013_CONVERSATIONS).await?;
     apply_additive_migration(pool, MIGRATION_0014_LIMIT_EVENTS).await?;
+    apply_additive_migration(pool, MIGRATION_0015_INVOCATION_OUTPUT).await?;
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {WORKSPACE_SCHEMA_VERSION}"

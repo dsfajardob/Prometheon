@@ -309,7 +309,9 @@ export type AgentToolName = "ask_agent" | "ask_user" | "submit_output" | "save_a
  *  The answer to one tool call. `Refused` is an answer too: the agent reads the reason and
  *  can act on it.
  */
-export type AgentToolResult = { result: "answer"; text: string } | 
+export type AgentToolResult = { result: "answer"; text: string; 
+/**  The `conv_…` thread of an `ask_agent` answer, to pass back for a follow-up. */
+conversation_id?: string | null } | 
 /**
  *  The question is waiting for its answer, which can take longer than a tool call may.
  *  The agent asks again with `AgentToolCall::GetAnswer`.
@@ -429,6 +431,8 @@ export type ArtifactType = "document" | "plan" | "brief" | "code_diff" | "test_r
 export type AskAgentToolArgs = {
 	agent_id: AgentId,
 	question: string,
+	/**  The `conv_…` thread of an earlier answer, to follow up on it. */
+	conversation_id?: string | null,
 };
 
 export type AssetHandle = {
@@ -780,6 +784,12 @@ export type ConversationRecord = {
 	max_messages: number,
 	used: number,
 	created_at_utc_ms: number,
+};
+
+/**  What `GET /api/conversations` answers: the conversations and all their messages in order. */
+export type ConversationsResponse = {
+	conversations: ConversationRecord[],
+	messages?: AgentMessageRecord[],
 };
 
 export type CopySessionDocsRequest = {
@@ -2087,7 +2097,9 @@ export type LibraryUpdateDiff = {
 
 export type LibraryWarningKind = "RunsLocalProcess" | "ContainsScripts" | "UnsupportedHooks" | "UnsupportedForeignAdapter";
 
-export type LimitKind = "rounds" | "wall_clock" | "token_budget" | "quota";
+export type LimitKind = "rounds" | "wall_clock" | "token_budget" | "quota" | 
+/**  A talk line's conversation has no messages left. */
+"conversation";
 
 export type LinkedFolder = {
 	id: string,
