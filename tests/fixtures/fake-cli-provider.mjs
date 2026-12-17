@@ -71,6 +71,7 @@ function parseArgs(argv) {
     streamFixture: string | null;
     unknownEvents: string[];
     isPrintMode: boolean;
+    mcpFail: string | null;
   }} */
   const opts = {
     provider: process.env.FAKE_CLI_PROVIDER || inferProviderFromArgv1() || 'claude',
@@ -96,6 +97,7 @@ function parseArgs(argv) {
       ? process.env.FAKE_CLI_UNKNOWN_EVENTS.split(',').filter(Boolean)
       : [],
     isPrintMode: false,
+    mcpFail: process.env.FAKE_CLI_MCP_FAIL ?? null,
   };
 
   let i = 0;
@@ -239,6 +241,10 @@ function parseArgs(argv) {
         }
         break;
       }
+      case '--mcp-fail': {
+        opts.mcpFail = takeValue();
+        break;
+      }
       case '--stream-fixture': {
         opts.streamFixture = takeValue();
         break;
@@ -329,6 +335,19 @@ async function main() {
     if (piped.length > 0) {
       opts.prompt = piped;
     }
+  }
+
+  if (opts.mcpFail) {
+    // Report the named MCP server as failed (Claude's init shape), then hang like a CLI that
+    // keeps going without its tools, so only a fast-failing runner finishes quickly.
+    process.stdout.write(
+      `${JSON.stringify({
+        type: 'system',
+        subtype: 'init',
+        mcp_servers: [{ name: opts.mcpFail, status: 'failed' }],
+      })}\n`,
+    );
+    await sleep(30_000);
   }
 
   if (opts.quotaExhausted) {
