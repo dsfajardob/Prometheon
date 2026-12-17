@@ -775,6 +775,7 @@ pub struct RepeatedToolCall {
 
 /// A guard counting toward its limit on a running invocation, shown live on its node before it
 /// trips. `count` is repeats seen so far, or silent minutes; the guard trips at `limit`.
+/// `count: 0` says the warning is over: the agent made progress again.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct GuardWarningEvent {
     pub run_id: RunId,
@@ -796,6 +797,9 @@ pub struct StuckDetails {
     /// The artifact holding the agent's changes when it was stopped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub patch_artifact_id: Option<String>,
+    /// Patches of earlier stopped tries of the same invocation, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub previous_patch_artifact_ids: Vec<String>,
 }
 
 /// Why a CLI is held and takes no work for now.

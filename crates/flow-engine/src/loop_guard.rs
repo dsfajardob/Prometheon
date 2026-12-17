@@ -9,7 +9,7 @@ use std::hash::{Hash, Hasher};
 use std::num::NonZeroU32;
 
 use flow_contracts::{
-    AgentToolName, AppSettings,
+    AgentToolName, AppSettings, HarnessCapabilities,
     projects_agents::LoopGuardConfig,
     session_runtime::{RepeatedToolCall, StuckDetails, StuckReason},
 };
@@ -41,17 +41,20 @@ pub struct LoopGuardSettings {
     pub polling_tools: Vec<String>,
     /// The program makes no tool calls: watch it for silence only.
     pub silence_only: bool,
+    /// Silence past the stop stops the program. Only for a stream that shows a tool call when
+    /// it starts: otherwise a long call looks silent, and silence only warns.
+    pub silence_stop: bool,
 }
 
 impl LoopGuardSettings {
-    /// Settings from an agent's loop guard, the app settings and the caller's polling list.
-    /// `polling_tools` extends [`default_polling_tools`].
+    /// Settings from an agent's loop guard, the app settings, the harness's polling tools and
+    /// its capabilities. `polling_tools` extends [`default_polling_tools`].
     #[must_use]
     pub fn new(
         config: &LoopGuardConfig,
         app: &AppSettings,
         polling_tools: Vec<String>,
-        silence_only: bool,
+        caps: &HarnessCapabilities,
     ) -> Self {
         let mut all = default_polling_tools();
         all.extend(polling_tools);
@@ -62,7 +65,8 @@ impl LoopGuardSettings {
             stall_warn_minutes: app.stall_warn_minutes_or_default(),
             stall_stop_minutes: app.stall_stop_minutes_or_default(),
             polling_tools: all,
-            silence_only,
+            silence_only: !caps.structured_stream,
+            silence_stop: caps.live_tool_events,
         }
     }
 }
@@ -205,9 +209,11 @@ impl LoopGuardTracker {
                 self.in_flight.insert(call_id.to_owned(), key);
             }
             GuardSignal::ToolFinished { call_id, result } => {
-                let Some(Some(key)) = self.in_flight.remove(call_id) else {
-                    return;
+                // A call reported only when it is done (an edit, for one) is work, not a repeat.
+                let Some(started) = self.in_flight.remove(call_id) else {
+                    return self.progress();
                 };
+                let Some(key) = started else { return };
                 let result_hash = hash_of(&[result]);
                 // The same call answering differently means something moved.
                 if let Some(before) = self.last_results.insert(key.hash, result_hash)
@@ -284,6 +290,7 @@ impl LoopGuardTracker {
                 reason: StuckReason::RepeatedCalls,
                 repeated_calls: calls,
                 patch_artifact_id: None,
+                previous_patch_artifact_ids: Vec::new(),
             })
         } else if count >= 2 && count + WARN_BEFORE_LIMIT >= limit.get() {
             GuardVerdict::Warning {
@@ -304,11 +311,12 @@ impl LoopGuardTracker {
         let quiet = (now_ms - self.last_activity_ms).max(0) / MINUTE_MS;
         let minutes = u32::try_from(quiet).unwrap_or(u32::MAX);
         let limit = self.settings.stall_stop_minutes;
-        if minutes >= limit.get() {
+        if minutes >= limit.get() && self.settings.silence_stop {
             GuardVerdict::Stuck(StuckDetails {
                 reason: StuckReason::Silence,
                 repeated_calls: Vec::new(),
                 patch_artifact_id: None,
+                previous_patch_artifact_ids: Vec::new(),
             })
         } else if minutes >= self.settings.stall_warn_minutes.get() {
             GuardVerdict::Warning {
@@ -347,11 +355,16 @@ mod tests {
     type Call = (&'static str, &'static str, &'static str);
 
     fn settings(polling: &[&str], silence_only: bool) -> LoopGuardSettings {
+        let caps = HarnessCapabilities {
+            structured_stream: !silence_only,
+            live_tool_events: true,
+            ..HarnessCapabilities::default()
+        };
         LoopGuardSettings::new(
             &LoopGuardConfig::default(),
             &AppSettings::default(),
             polling.iter().map(|p| (*p).to_owned()).collect(),
-            silence_only,
+            &caps,
         )
     }
 
@@ -531,5 +544,33 @@ mod tests {
             reason(&t.check(75 * MIN)),
             Some((StuckReason::Silence, true))
         );
+        // Without live tool starts, a long call looks silent: it only warns.
+        let quiet = LoopGuardSettings {
+            silence_stop: false,
+            ..settings(&[], false)
+        };
+        let t = LoopGuardTracker::new(quiet, 0);
+        assert_eq!(
+            reason(&t.check(90 * MIN)),
+            Some((StuckReason::Silence, false))
+        );
+    }
+
+    #[test]
+    fn calls_reported_only_when_done_are_progress() {
+        let test = ("test", "cargo test", "1 failed");
+        let mut t = LoopGuardTracker::new(settings(&[], false), 0);
+        for round in 0..8 {
+            assert_eq!(run(&mut t, &[test]), GuardVerdict::Clear, "round {round}");
+            let id = format!("edit{round}");
+            let edit = GuardSignal::ToolFinished {
+                call_id: &id,
+                result: "",
+            };
+            t.observe(edit, 0);
+        }
+        // Without the edits, the same run with the same output trips.
+        let mut t = LoopGuardTracker::new(settings(&[], false), 0);
+        assert!(matches!(run(&mut t, &[test; 6]), GuardVerdict::Stuck(_)));
     }
 }
