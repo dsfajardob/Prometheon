@@ -627,6 +627,9 @@ export type CardWorktree = {
 	branch: string,
 };
 
+/**  Who writes a session's cards. */
+export type CardsBy = "agents" | "user";
+
 /**  One added or removed model entry recorded in a [`CatalogRefreshDiff`]. */
 export type CatalogDiffModelEntry = {
 	harness_id?: HarnessId | null,
@@ -883,6 +886,17 @@ export type CreateSessionRequest = {
 	skip_spec_turn?: boolean | null,
 	skip_optional_steps?: boolean | null,
 	folder_bindings?: SessionFolderBinding[] | null,
+	yolo?: YoloConfig | null,
+	/**  Rounds the session may run before it stops and asks; `None` keeps the flow's limit. */
+	max_rounds?: number | null,
+	cards_by?: CardsBy | null,
+	/**  The brief is a finished spec, so steps `skippable_when` `input_is_spec` are left out. */
+	input_is_spec?: boolean | null,
+	selected_folder_ids?: string[] | null,
+	/**  Values for the flow's entry inputs, by input name. */
+	named_inputs?: { [key in string]: string } | null,
+	node_overrides?: SessionNodeOverride[] | null,
+	attachments?: SessionAttachment[] | null,
 };
 
 export type CreateSessionTurnInput = {
@@ -1465,6 +1479,8 @@ export type FlowTurnDef = {
 	parallel_fan_out?: boolean | null,
 	/**  Whether this step's agents may consult each other along talk lines. `None` means yes. */
 	conversations_allowed?: boolean | null,
+	/**  The launch choice that leaves this step out. `None` means the step always runs. */
+	skippable_when?: StepSkipCondition | null,
 };
 
 export type FlowValue = ({ Text: string }) & { Asset?: never; Json?: never; Workspace?: never } | ({ Json: Value }) & { Asset?: never; Text?: never; Workspace?: never } | ({ Asset: AssetHandle }) & { Json?: never; Text?: never; Workspace?: never } | ({ Workspace: GitSnapshot }) & { Asset?: never; Json?: never; Text?: never } | "Skip";
@@ -2911,6 +2927,11 @@ export type Session = {
 	skip_spec_turn?: boolean | null,
 	skip_optional_steps?: boolean | null,
 	folder_bindings?: SessionFolderBinding[] | null,
+	/**
+	 *  What the session was launched with; missing on sessions created before launch
+	 *  snapshots existed.
+	 */
+	launch_snapshot?: SessionLaunchSnapshot | null,
 	turns: SessionTurn[],
 	cards: SessionCard[],
 	timeline: SessionTimelineSpan[],
@@ -2930,6 +2951,15 @@ export type SessionAssetRecord = {
 	blake3_hash?: Blake3Hash | null,
 	preview_url_or_path?: string | null,
 	created_at_utc_ms: number,
+};
+
+/**  A file the user hands to a session at launch. */
+export type SessionAttachment = {
+	name: string,
+	path: string,
+	kind: AssetKind,
+	/**  Set once the file is stored in the workspace. */
+	hash?: Blake3Hash | null,
 };
 
 /**  The branch that collects a session's work in one repository. */
@@ -3066,6 +3096,52 @@ export type SessionFolderBinding = {
 };
 
 export type SessionId = string;
+
+/**
+ *  What a session was launched with. Written once at launch and never changed, so later
+ *  edits to the flow or the project leave a running session as it started.
+ */
+export type SessionLaunchSnapshot = {
+	/**  The validated flow as it was at launch. */
+	flow: FlowConfigFile,
+	/**  Steps left out by their `skippable_when` condition. */
+	skipped_step_ids: StepId[],
+	yolo?: YoloConfig | null,
+	max_rounds?: number | null,
+	cards_by?: CardsBy | null,
+	input_is_spec?: boolean | null,
+	selected_folder_ids?: string[] | null,
+	named_inputs?: { [key in string]: string } | null,
+	node_overrides?: SessionNodeOverride[] | null,
+	attachments?: SessionAttachment[] | null,
+	launched_at_utc_ms: number,
+};
+
+/**  A change to one node's agent for this session only. */
+export type SessionNodeOverride = {
+	node_id: NodeId,
+	changes: AgentOverride,
+};
+
+/**  One finding of the checks run before a session launches. */
+export type SessionPreflightCheck = {
+	id: string,
+	status: FolderPreflightStatus,
+	summary: string,
+	step_id?: StepId | null,
+	node_id?: NodeId | null,
+	remediation?: string | null,
+};
+
+/**
+ *  The answer to a preflight of a `CreateSessionRequest`. A session launches only when no
+ *  check failed; warnings are shown and launch goes on.
+ */
+export type SessionPreflightReport = {
+	can_launch: boolean,
+	skipped_step_ids: StepId[],
+	checks: SessionPreflightCheck[],
+};
 
 export type SessionStatus = "Running" | "NeedsYou" | "Paused" | "Completed" | "Failed";
 
@@ -3251,6 +3327,16 @@ export type StepGateDef = {
 
 /**  A step of a flow, as named in the flow definition (`FlowTurnDef::id`). */
 export type StepId = string;
+
+/**
+ *  When a flow step is left out at launch (`FlowTurnDef::skippable_when`). The step is
+ *  skipped only when the launch choice it names holds; otherwise it runs as declared.
+ */
+export type StepSkipCondition = 
+/**  The session starts from a finished spec (`CreateSessionRequest::input_is_spec`). */
+"input_is_spec" | 
+/**  The user writes the cards (`CreateSessionRequest::cards_by` is `CardsBy::User`). */
+"user_authored_cards";
 
 /**
  *  An event as stored and as sent to clients. `seq` grows by one per workspace store, so a
@@ -3684,4 +3770,12 @@ export type WorkspacePaths = {
 	assets: string,
 	/**  Specs and project instructions. */
 	documents: string,
+};
+
+/**  What runs on its own while YOLO is on. Missing fields fall back to the flow's settings. */
+export type YoloConfig = {
+	/**  Gates that resolve as approved without the user. */
+	auto_resolve_gates?: GateKind[] | null,
+	/**  Let an agent of the flow answer questions meant for the user. */
+	auto_answer_questions?: boolean | null,
 };

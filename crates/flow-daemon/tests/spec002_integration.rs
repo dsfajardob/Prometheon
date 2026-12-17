@@ -3024,6 +3024,7 @@ async fn epc003_project_settings_sync_folderless_sessions_and_clean_delete() -> 
             skip_spec_turn: None,
             skip_optional_steps: None,
             folder_bindings: None,
+            ..Default::default()
         })?),
     )
     .await?;
@@ -3053,6 +3054,7 @@ async fn epc003_project_settings_sync_folderless_sessions_and_clean_delete() -> 
             skip_spec_turn: None,
             skip_optional_steps: None,
             folder_bindings: None,
+            ..Default::default()
         })?),
     )
     .await?;
@@ -3159,6 +3161,7 @@ async fn epc003_project_settings_sync_folderless_sessions_and_clean_delete() -> 
             skip_spec_turn: None,
             skip_optional_steps: None,
             folder_bindings: None,
+            ..Default::default()
         })?),
     )
     .await?;
@@ -3841,6 +3844,7 @@ async fn ac_spec02_multidoc_import_diff_progress_and_folder_copy() -> TestResult
         skip_spec_turn: None,
         skip_optional_steps: None,
         folder_bindings: None,
+        launch_snapshot: None,
         turns: Vec::new(),
         cards: vec![SessionCard {
             id: card_id,

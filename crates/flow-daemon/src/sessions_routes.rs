@@ -765,6 +765,7 @@ async fn create_session(
         skip_spec_turn: effective_skip_spec_turn,
         skip_optional_steps: req.skip_optional_steps,
         folder_bindings: Some(resolved_bindings),
+        launch_snapshot: None,
         turns,
         cards: Vec::new(),
         timeline: Vec::new(),

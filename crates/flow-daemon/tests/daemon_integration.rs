@@ -2672,6 +2672,7 @@ async fn workspace_store_isolates_records_opens_lazily_handles_missing_and_leave
             skip_spec_turn: None,
             skip_optional_steps: None,
             folder_bindings: None,
+            ..Default::default()
         })?),
     )
     .await?;
