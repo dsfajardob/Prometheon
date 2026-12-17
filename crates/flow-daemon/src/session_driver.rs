@@ -36,6 +36,7 @@ use crate::{
     agent_executor::SessionRunContext,
     db::WorkspaceDb,
     error::DaemonError,
+    recovery,
     run_manager::{RunLaunch, RunManager},
     sessions_db::{
         apply_turn_status_transition, compute_session_status, finished_by_user,
@@ -155,6 +156,9 @@ struct Driver {
     /// The units whose next attempt replaces a run interrupted at a review gate, with that
     /// run: the attempt takes its gates over.
     resume: BTreeMap<UnitSlot, RunId>,
+    /// The units asked again after their run was cut, drained or stopped with the app, with
+    /// that run: the next attempt picks up from it.
+    picks_up: BTreeMap<UnitSlot, RunId>,
 }
 
 /// Why a session starts nothing more.
@@ -172,6 +176,10 @@ type UnitSlot = (TurnId, Option<CardId>);
 
 /// Why a stopped daemon's run failed its attempt (at startup, or when the driver rebuilds).
 const RUN_GONE: &str = "Interrupted: its run is no longer running";
+/// Why a paused session's unit runs again: stop now cut its run, or a pause drained it.
+const CUT_AGAIN: &str = "Cut by stop now; it runs again when the session resumes";
+const DRAINED_AGAIN: &str =
+    "Paused before the step finished; it runs again when the session resumes";
 
 /// One pass over a session: runs until nothing can start and no run is left to wait for.
 async fn drive(
@@ -273,10 +281,8 @@ impl Driver {
             .filter(|c| Some(&c.run_id) == run_id.as_ref())
             .collect();
         let text = match (paused, cuts.is_empty()) {
-            (true, false) => "Cut by stop now; it runs again when the session resumes",
-            (true, true) => {
-                "Paused before the step finished; it runs again when the session resumes"
-            }
+            (true, false) => CUT_AGAIN,
+            (true, true) => DRAINED_AGAIN,
             // A pause drained it, then the user finished the session.
             (false, true) if finished => "Stopped by the pause before the session was finished",
             (false, _) => "Cut: the session ended before it finished",
@@ -767,6 +773,7 @@ impl Driver {
             finishing: None,
             control: Arc::clone(control),
             resume: BTreeMap::new(),
+            picks_up: BTreeMap::new(),
         };
         for (key, run_id, records) in reawait {
             driver.records.insert(key.clone(), records);
@@ -793,6 +800,13 @@ impl Driver {
             };
             let gone = (interrupted.error.as_deref())
                 .is_some_and(|e| e == RUN_GONE || e == ORPHANED_RUN_REASON);
+            let halted = (interrupted.error.as_deref())
+                .is_some_and(|e| e == CUT_AGAIN || e == DRAINED_AGAIN);
+            if let Some(from) = (interrupted.run_id.clone())
+                .filter(|_| asked_again && interrupted.state == Cp::Failed && (gone || halted))
+            {
+                driver.picks_up.insert(slot.clone(), from);
+            }
             let Some(run_id) = interrupted.run_id.filter(|_| {
                 interrupted.state == Cp::Failed
                     && gone
@@ -1060,8 +1074,15 @@ impl Driver {
                     workspace_root: root,
                     session: Some(context),
                 };
+                let checkpoint = match self.picks_up.remove(&slot) {
+                    Some(from) => {
+                        let (db, harnesses) = (self.store.db(), self.runs.harnesses());
+                        Some(recovery::run_checkpoint(db, harnesses, &self.sid, &from).await?)
+                    }
+                    None => None,
+                };
                 self.runs
-                    .start_run(launch)
+                    .start_run_from(launch, checkpoint)
                     .await
                     .map_err(|e| DaemonError::from(e).to_string())
             }

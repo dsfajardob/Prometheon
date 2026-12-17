@@ -50,6 +50,7 @@ pub mod overrides_db;
 pub mod overrides_routes;
 pub mod projects_db;
 pub mod projects_routes;
+pub mod recovery;
 pub mod routes;
 pub mod run_manager;
 pub mod secret_scan;
@@ -155,10 +156,13 @@ impl RunningDaemon {
         &self.state
     }
 
-    /// Gracefully cancels active runs, stops the HTTP/WS listener, awaits server task exit,
+    /// Gracefully cuts active runs (each kept as a server-stopped cut run, its uncommitted
+    /// changes saved to the workspace CAS), pauses the sessions it stopped for the restart and
+    /// lists them on the recovery banner, stops the HTTP/WS listener, awaits server task exit,
     /// closes the SQLite connection pool, and releases the data-directory lock.
     pub async fn shutdown(self) {
         self.state.run_manager.cancel_all_active().await;
+        recovery::pause_sessions_for_shutdown(&self.state.workspaces).await;
         self.state.limit_holds.shutdown();
         self.shutdown_token.cancel();
 
@@ -278,7 +282,9 @@ async fn start_daemon_inner(
         detection_cache.clone(),
     ));
 
-    // Before any request: what a stopped daemon left running is failed (no run is live yet).
+    // Before any request: what a stopped daemon left running is kept as cut runs and its
+    // sessions are paused, then its interrupted checkpoints are failed (no run is live yet).
+    recovery::reconcile_at_boot(&db, &workspaces).await;
     workspaces.recover_at_boot(&db).await;
 
     let state = AppState {
@@ -298,6 +304,10 @@ async fn start_daemon_inner(
         limit_holds,
         session_drivers: session_driver::SessionDrivers::default(),
     };
+
+    // Only the restart policy starts the stopped sessions again before the person does.
+    let resuming = state.clone();
+    tokio::spawn(async move { recovery::auto_resume_at_boot(&resuming).await });
 
     let origin_policy = OriginPolicy::new(addr, &config.allowed_origins);
     let router = build_router(state.clone(), config.static_dir.as_deref(), origin_policy);
