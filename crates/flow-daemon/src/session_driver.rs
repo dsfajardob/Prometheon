@@ -96,6 +96,11 @@ impl SessionDrivers {
         let _ = ready_rx.await;
     }
 
+    /// Whether a driver task is alive for `sid`: it settles a pause or a finish itself.
+    pub fn driving(&self, sid: &SessionId) -> bool {
+        self.lock().contains_key(sid)
+    }
+
     /// The lock under which a route records a pause or an end and a driver starts a run: no
     /// run starts after either, and a stop misses none.
     pub fn control(&self, sid: &SessionId) -> Arc<tokio::sync::Mutex<()>> {
@@ -193,10 +198,11 @@ impl Driver {
             if progressed {
                 continue;
             }
+            // Every run joined so far is recorded and its turn settled: a pausing session
+            // with no run left to wait for pauses only now.
+            self.drained().await?;
             ready.take().map(|tx| tx.send(()));
             let Some(joined) = self.running.join_next().await else {
-                // A pause asked for while no run was left to wait for pauses now.
-                self.drained().await?;
                 return self.wrap_up().await;
             };
             let (key, result) = joined.map_err(|err| DaemonError::Internal(err.to_string()))?;
@@ -215,7 +221,6 @@ impl Driver {
             }
             self.finishing = None;
             self.done_again(&turn_id).await?;
-            self.drained().await?;
         }
     }
 
@@ -232,6 +237,7 @@ impl Driver {
             return Ok(false);
         };
         let paused = halt == Halt::Paused;
+        let finished = halt == Halt::Finishing;
         self.repairing.remove(key);
         let run_id = self.run_ids.get(key).cloned();
         if let Some(run_id) = &run_id {
@@ -246,6 +252,8 @@ impl Driver {
             (true, true) => {
                 "Paused before the step finished; it runs again when the session resumes"
             }
+            // A pause drained it, then the user finished the session.
+            (false, true) if finished => "Stopped by the pause before the session was finished",
             (false, _) => "Cut: the session ended before it finished",
         };
         for cut in cuts {

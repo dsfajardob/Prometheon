@@ -282,10 +282,18 @@ async fn pause_drains_the_running_step_and_resume_runs_the_next() -> TestResult 
         (StatusCode::ACCEPTED, Some(SessionStatus::Pausing))
     );
     let paused = wait(&d, &s.id, |s| s.status == SessionStatus::Paused).await?;
-    // The running step finished; the next one never started.
+    // The running step finished and was recorded before the pause; the next one never started.
     let statuses: Vec<_> = paused.turns.iter().map(|t| t.status).collect();
     assert_eq!(statuses, [TurnStatus::Done, TurnStatus::Pending]);
     assert_eq!(paused.pause_reason, Some(PauseReason::User));
+    let log = events(&d, dirs.1.path(), &s.id).await?;
+    let at = |want: fn(&SessionEvent) -> bool| log.iter().position(want);
+    let finished = at(|e| matches!(e, SessionEvent::TurnFinished { .. }));
+    let paused_at = at(|e| matches!(e, SessionEvent::SessionPaused { .. }));
+    assert!(
+        finished.is_some() && finished < paused_at,
+        "the drained turn finishes before the session pauses: {log:?}"
+    );
     std::fs::remove_file(dirs.2.path().join("slow"))?;
     assert_eq!(control(&d, &s.id, "resume").await?.0, StatusCode::ACCEPTED);
     let done = wait(&d, &s.id, |s| s.status == SessionStatus::Completed).await?;
@@ -469,6 +477,29 @@ async fn pause_inside_a_step_starts_not_its_next_node_until_resumed() -> TestRes
     wait(&d, &s.id, |s| s.status == SessionStatus::Completed).await?;
     // The step ran whole again (its drained nodes are not kept): both nodes ran.
     assert_eq!(calls(&dirs), 3);
+    Ok(())
+}
+
+#[tokio::test]
+async fn finish_during_a_pause_skips_the_drained_step_without_a_cut() -> TestResult {
+    let dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let (d, s) = launch(&dirs, 2, &[("one", "n_a"), ("one", "n_b")]).await?;
+    wait_run(&d, &dirs, &s.id).await?;
+    assert_eq!(
+        control(&d, &s.id, "pause").await?,
+        (StatusCode::ACCEPTED, Some(SessionStatus::Pausing))
+    );
+    assert_eq!(
+        control(&d, &s.id, "finish").await?,
+        (StatusCode::ACCEPTED, Some(SessionStatus::Completed))
+    );
+    let skipped = |s: &Session| s.turns.iter().all(|t| t.status == TurnStatus::Skipped);
+    let done = wait(&d, &s.id, skipped).await?;
+    // The first node finished, the second never started; the step is skipped, not cut.
+    assert_eq!(calls(&dirs), 1);
+    let activity = done.turns.iter().flat_map(|t| &t.activity);
+    let notes: Vec<_> = activity.map(|a| format!("{a:?}")).collect();
+    assert!(!notes.iter().any(|a| a.contains("Cut")), "{notes:?}");
     Ok(())
 }
 

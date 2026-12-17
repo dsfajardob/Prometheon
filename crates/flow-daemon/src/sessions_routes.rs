@@ -1832,6 +1832,9 @@ async fn control_session(state: &AppState, sid: SessionId, control: SessionContr
     let lock = state.session_drivers.control(&sid);
     let held = lock.lock().await;
     let live = state.run_manager.session_runs(&sid).await;
+    // A live driver may hold a run that has ended but is not recorded yet: it settles a pause
+    // (Pausing, then Paused once every run is recorded) and the turns a finish leaves going.
+    let driven = state.session_drivers.driving(&sid);
     // Resume reads only which gates are still open; it leaves them as they are.
     let mut gates = SessionState::new(Vec::new(), std::num::NonZeroU32::MIN);
     for (gate, _) in db.list_gates(Some(&sid)).await?.into_iter().filter(|g| g.1) {
@@ -1846,7 +1849,9 @@ async fn control_session(state: &AppState, sid: SessionId, control: SessionContr
     let request = match control {
         SessionControl::Pause => Some(LifecycleRequest::Pause {
             reason: reason.clone(),
-            finishing_runs: u32::try_from(live.len()).unwrap_or(u32::MAX),
+            finishing_runs: u32::try_from(live.len())
+                .unwrap_or(u32::MAX)
+                .max(u32::from(driven)),
         }),
         SessionControl::StopNow => Some(LifecycleRequest::StopNow {
             reason: reason.clone(),
@@ -1894,7 +1899,7 @@ async fn control_session(state: &AppState, sid: SessionId, control: SessionContr
             // A turn whose run is going finishes first; the driver skips it if it is not done.
             let open = session.turns.iter_mut().filter(|t| match t.status {
                 TurnStatus::Done | TurnStatus::Skipped => false,
-                TurnStatus::Running => live.is_empty(),
+                TurnStatus::Running => live.is_empty() && !driven,
                 TurnStatus::Pending | TurnStatus::WaitingForYou | TurnStatus::Failed => true,
             });
             for turn in open {
