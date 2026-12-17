@@ -297,9 +297,11 @@ function sessionPriorityRank(status: SessionStatus): number {
     case 'Failed':
       return 2;
     case 'Paused':
+    case 'Pausing':
       return 3;
     case 'Completed':
     case 'Stopped':
+    case 'Cancelled':
     case 'StoppedAtLimit':
       return 4;
     default: {

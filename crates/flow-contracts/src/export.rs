@@ -321,6 +321,8 @@ pub fn collect_types() -> Types {
         .register::<GateDecision>()
         .register::<OpenGate>()
         .register::<GateDecisionRecord>()
+        .register::<crate::session_runtime::SessionGuardLimits>()
+        .register::<crate::session_runtime::CutRunRecord>()
         .register::<PauseReason>()
         .register::<CutRunReason>()
         .register::<LimitKind>()
