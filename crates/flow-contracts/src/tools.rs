@@ -88,13 +88,20 @@ pub enum AgentToolCall {
 pub enum AgentToolResult {
     Answer {
         text: String,
+        /// The `conv_…` thread of an `ask_agent` answer, to pass back for a follow-up.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        conversation_id: Option<String>,
     },
     /// The question is waiting for its answer, which can take longer than a tool call may.
     /// The agent asks again with `AgentToolCall::GetAnswer`.
     Pending {
         question_id: QuestionId,
     },
-    Accepted,
+    Accepted {
+        /// Set when the acceptance is provisional, saying which check is still to come.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+    },
     ArtifactSaved {
         hash: Blake3Hash,
     },
@@ -188,8 +195,9 @@ pub struct ToolGrantSet {
     /// Agents of the flow this run may consult with `ask_agent`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ask_agents: Vec<AgentId>,
-    /// Folders, relative to the workspace, where `save_artifact` may write. A path that leaves
-    /// them (or the workspace) is refused.
+    /// Folders, relative to the workspace, where `save_artifact` may write (`.`, `./docs` and
+    /// `docs/` are normalised). A path that leaves them (or the workspace) is refused. Empty:
+    /// anywhere in the workspace except `.prometheon/`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub writable_paths: Vec<String>,
 }
@@ -206,6 +214,9 @@ pub struct SubmitOutputToolArgs {
 pub struct AskAgentToolArgs {
     pub agent_id: AgentId,
     pub question: String,
+    /// The `conv_…` thread of an earlier answer, to follow up on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<String>,
 }
 
 /// Arguments of the `save_artifact` tool: the agent names the file it writes and its text.

@@ -60,6 +60,7 @@ import type {
   StartRunResponse,
   StepGateDef,
   TalkDirection,
+  TalkLineStepOverride,
   TokenUsage, ValidateFlowRequest, ValidateFlowResponse, ValidationDiagnostic, ValidationError, ValidationSeverity, Value,
 } from '@prometheon/contracts';
 import type { WebSocketConnectionState } from './runTelemetryStore';
@@ -920,6 +921,28 @@ export function parseFlowTalkLineDef(value: unknown, field: string): FlowTalkLin
       ? { direction: rec.direction === null ? null : parseTalkDirection(rec.direction, `${field}.direction`) }
       : {}),
     ...(rec.turn_id !== undefined ? { turn_id: expectNullableString(rec.turn_id, `${field}.turn_id`) } : {}),
+    ...(rec.enabled !== undefined ? { enabled: expectNullableBoolean(rec.enabled, `${field}.enabled`) } : {}),
+    ...(rec.max_messages !== undefined ? { max_messages: expectNullableNumber(rec.max_messages, `${field}.max_messages`) } : {}),
+    ...(rec.purpose !== undefined ? { purpose: expectNullableString(rec.purpose, `${field}.purpose`) } : {}),
+    ...(rec.step_overrides !== undefined
+      ? {
+          step_overrides:
+            rec.step_overrides === null
+              ? null
+              : expectArray(rec.step_overrides, `${field}.step_overrides`).map((item, idx) =>
+                  parseTalkLineStepOverride(item, `${field}.step_overrides[${String(idx)}]`),
+                ),
+        }
+      : {}),
+  };
+}
+
+function parseTalkLineStepOverride(value: unknown, field: string): TalkLineStepOverride {
+  const rec = expectRecord(value, field);
+  return {
+    turn_id: expectString(rec.turn_id, `${field}.turn_id`),
+    ...(rec.enabled !== undefined ? { enabled: expectNullableBoolean(rec.enabled, `${field}.enabled`) } : {}),
+    ...(rec.max_messages !== undefined ? { max_messages: expectNullableNumber(rec.max_messages, `${field}.max_messages`) } : {}),
   };
 }
 
@@ -963,6 +986,9 @@ function parseFlowNodeUiMeta(value: unknown, field: string): FlowNodeUiMeta {
                   parseFlowNodeTurnTask(item, `${field}.turn_tasks[${String(idx)}]`),
                 ),
         }
+      : {}),
+    ...(rec.owned_paths !== undefined
+      ? { owned_paths: rec.owned_paths === null ? null : expectStringArray(rec.owned_paths, `${field}.owned_paths`) }
       : {}),
   };
 }
@@ -1024,6 +1050,9 @@ export function parseFlowTurnDef(value: unknown, field: string): FlowTurnDef {
     ...(rec.requires !== undefined ? { requires: rec.requires === null ? null : expectStringArray(rec.requires, `${field}.requires`) } : {}),
     ...(rec.optional !== undefined ? { optional: expectNullableBoolean(rec.optional, `${field}.optional`) } : {}),
     ...(rec.parallel_fan_out !== undefined ? { parallel_fan_out: expectNullableBoolean(rec.parallel_fan_out, `${field}.parallel_fan_out`) } : {}),
+    ...(rec.conversations_allowed !== undefined
+      ? { conversations_allowed: expectNullableBoolean(rec.conversations_allowed, `${field}.conversations_allowed`) }
+      : {}),
   };
 }
 

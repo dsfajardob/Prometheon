@@ -185,11 +185,21 @@ pub fn validate_flow(graph: &FlowGraph) -> Result<(), Vec<ValidationError>> {
 
 /// Validates an authored [`FlowGraph`]: enforces all structural rules of [`validate_flow`],
 /// rejects any [`NodeKind::Harness`] raw command node with [`ValidationError::RawCommandNode`],
-/// and rejects any agent `output_globs` entry outside the workspace with
-/// [`ValidationError::InvalidOutputGlob`].
+/// and rejects any agent `output_globs` entry or node `owned_paths` entry outside the
+/// workspace with [`ValidationError::InvalidOutputGlob`].
 pub fn validate_authored_flow(graph: &FlowGraph) -> Result<(), Vec<ValidationError>> {
     let mut errors = Vec::new();
     for node in &graph.nodes {
+        let owned = node.ui_meta.as_ref().and_then(|m| m.owned_paths.as_deref());
+        for path in owned.unwrap_or(&[]) {
+            // `.` owns the whole working folder.
+            if path.trim() != "." && !is_safe_relative_path(path) {
+                errors.push(ValidationError::InvalidOutputGlob {
+                    node_id: node.id.clone(),
+                    pattern: path.clone(),
+                });
+            }
+        }
         match &node.kind {
             NodeKind::Harness { .. } => errors.push(ValidationError::RawCommandNode {
                 node_id: node.id.clone(),

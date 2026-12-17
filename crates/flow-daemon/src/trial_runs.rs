@@ -255,6 +255,11 @@ async fn start_custom_program_trial(
             reasoning_text: None,
             reported_tool_calls: Vec::new(),
             custom_kpis: Vec::new(),
+            prompt: None,
+            output_validation: Vec::new(),
+            usage: Vec::new(),
+            error_class: None,
+            error_message: None,
         };
         let mut err_msg: Option<String> = None;
         match outcome {

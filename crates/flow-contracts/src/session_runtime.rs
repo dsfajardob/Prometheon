@@ -165,6 +165,8 @@ pub enum LimitKind {
     WallClock,
     TokenBudget,
     Quota,
+    /// A talk line's conversation has no messages left.
+    Conversation,
 }
 
 /// Who a question is for.
@@ -818,6 +820,12 @@ pub struct ConversationRecord {
     pub step_id: Option<StepId>,
     pub from_node: NodeId,
     pub to_node: NodeId,
+    /// The agent of `from_node` when the conversation started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_agent_id: Option<AgentId>,
+    /// The agent of `to_node` when the conversation started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_agent_id: Option<AgentId>,
     pub max_messages: u32,
     pub used: u32,
     #[specta(type = specta_typescript::Number)]
@@ -829,6 +837,14 @@ impl ConversationRecord {
     pub fn is_closed(&self) -> bool {
         self.used >= self.max_messages
     }
+}
+
+/// What `GET /api/conversations` answers: the conversations and all their messages in order.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ConversationsResponse {
+    pub conversations: Vec<ConversationRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub messages: Vec<AgentMessageRecord>,
 }
 
 /// One message of a conversation. A question and its answer share a `conv_…` thread id.

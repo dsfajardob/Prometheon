@@ -325,6 +325,7 @@ pub fn bind_agent_nodes(
                     resume_session_id: None,
                     fork_session: None,
                     stdin_prompt: None,
+                    workspace_root: None,
                 };
                 let cmd = harness.build_invocation(&invocation);
 

@@ -662,6 +662,9 @@ function parseFlowAgentBindingDef(
                 ),
         }
       : {}),
+    ...(rec['owned_paths'] !== undefined
+      ? { owned_paths: rec['owned_paths'] === null ? null : expectStringArray(rec['owned_paths'], `${field}.owned_paths`) }
+      : {}),
     position: parseNodePosition(rec['position'], `${field}.position`),
   };
 }

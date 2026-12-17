@@ -363,7 +363,8 @@ pub fn evaluate_origin_request(
         }
         if *method != Method::GET
             && *method != Method::HEAD
-            && !(*method == Method::POST && path == "/api/builder/mcp")
+            && !(*method == Method::POST
+                && (path == "/api/builder/mcp" || path == crate::mcp_routes::MCP_PATH))
         {
             return OriginDecision::Reject(
                 "State-changing requests require an allowed Origin header",
@@ -510,7 +511,11 @@ impl HarnessDetectionCache {
 }
 
 async fn reject_builder_tokens_outside_mcp(req: Request<Body>, next: Next) -> Response {
-    if req.uri().path() != "/api/builder/mcp"
+    let path = req.uri().path();
+    let run_ticket_allowed =
+        path == crate::mcp_routes::MCP_PATH && !req.headers().contains_key("x-builder-token");
+    if path != "/api/builder/mcp"
+        && !run_ticket_allowed
         && (req.headers().contains_key("x-builder-token")
             || req.headers().contains_key(header::AUTHORIZATION))
     {
@@ -540,6 +545,8 @@ pub struct AppState {
     pub detection_cache: HarnessDetectionCache,
     pub builder_tokens: BuilderTokenStore,
     pub builder_streams: BuilderStreamHub,
+    /// In-memory run tickets and the agent tool dispatcher behind `POST /mcp`.
+    pub tool_service: crate::tool_service::AgentToolService,
 }
 
 #[derive(Serialize)]
@@ -588,10 +595,15 @@ pub fn build_router(
         .merge(builder_mcp_router())
         .merge(builder_router())
         .merge(crate::artifacts_routes::artifacts_router())
+        .merge(crate::mcp_routes::tool_calls_router())
+        .merge(crate::invocations_routes::invocations_router())
+        .merge(crate::conversations_routes::conversations_router())
         .fallback(api_not_found)
-        .with_state(state);
+        .with_state(state.clone());
 
-    let mut router = Router::new().nest("/api", api_router);
+    let mut router = Router::new()
+        .nest("/api", api_router)
+        .merge(crate::mcp_routes::mcp_router().with_state(state));
 
     if let Some(dir) = static_dir
         && dir.exists()
@@ -1378,6 +1390,26 @@ mod tests {
                 "/api/flows",
                 Some("127.0.0.1:8421"),
                 Some(wrong_os_tauri),
+                Some("cross-site"),
+                false,
+                false,
+            ),
+            (
+                "cross-site POST to /mcp with a foreign Origin",
+                Method::POST,
+                "/mcp",
+                Some("127.0.0.1:8421"),
+                Some("https://evil.example"),
+                Some("cross-site"),
+                false,
+                false,
+            ),
+            (
+                "cross-site POST to /mcp without Origin",
+                Method::POST,
+                "/mcp",
+                Some("127.0.0.1:8421"),
+                None,
                 Some("cross-site"),
                 false,
                 false,

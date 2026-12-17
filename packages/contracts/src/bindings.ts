@@ -137,6 +137,12 @@ export type AgentInvocation = {
 	resume_session_id?: string | null,
 	fork_session?: boolean | null,
 	stdin_prompt?: string | null,
+	/**
+	 *  The workspace the run belongs to, when known. A harness that keeps its own session
+	 *  records puts them inside it, at a folder from `WorkspacePaths`; without it they are kept
+	 *  nowhere.
+	 */
+	workspace_root?: string | null,
 };
 
 /**  Level progress and full tier scale for an agent's performance card back. */
@@ -303,12 +309,16 @@ export type AgentToolName = "ask_agent" | "ask_user" | "submit_output" | "save_a
  *  The answer to one tool call. `Refused` is an answer too: the agent reads the reason and
  *  can act on it.
  */
-export type AgentToolResult = { result: "answer"; text: string } | 
+export type AgentToolResult = { result: "answer"; text: string; 
+/**  The `conv_…` thread of an `ask_agent` answer, to pass back for a follow-up. */
+conversation_id?: string | null } | 
 /**
  *  The question is waiting for its answer, which can take longer than a tool call may.
  *  The agent asks again with `AgentToolCall::GetAnswer`.
  */
-{ result: "pending"; question_id: QuestionId } | { result: "accepted" } | { result: "artifact_saved"; hash: Blake3Hash } | { result: "artifact"; name: string; mime: string; text: string } | { result: "state"; 
+{ result: "pending"; question_id: QuestionId } | { result: "accepted"; 
+/**  Set when the acceptance is provisional, saying which check is still to come. */
+note?: string | null } | { result: "artifact_saved"; hash: Blake3Hash } | { result: "artifact"; name: string; mime: string; text: string } | { result: "state"; 
 /**  `None` when the key was never set. */
 value?: Value | null } | { result: "context"; name: string; text: string } | { result: "refused"; reason: string };
 
@@ -421,6 +431,8 @@ export type ArtifactType = "document" | "plan" | "brief" | "code_diff" | "test_r
 export type AskAgentToolArgs = {
 	agent_id: AgentId,
 	question: string,
+	/**  The `conv_…` thread of an earlier answer, to follow up on it. */
+	conversation_id?: string | null,
 };
 
 export type AssetHandle = {
@@ -769,9 +781,19 @@ export type ConversationRecord = {
 	step_id?: StepId | null,
 	from_node: NodeId,
 	to_node: NodeId,
+	/**  The agent of `from_node` when the conversation started. */
+	from_agent_id?: AgentId | null,
+	/**  The agent of `to_node` when the conversation started. */
+	to_agent_id?: AgentId | null,
 	max_messages: number,
 	used: number,
 	created_at_utc_ms: number,
+};
+
+/**  What `GET /api/conversations` answers: the conversations and all their messages in order. */
+export type ConversationsResponse = {
+	conversations: ConversationRecord[],
+	messages?: AgentMessageRecord[],
 };
 
 export type CopySessionDocsRequest = {
@@ -1966,6 +1988,14 @@ export type InvocationRecord = {
 	reasoning_text?: string | null,
 	reported_tool_calls?: CustomAgentReportedToolCall[],
 	custom_kpis?: CustomAgentKpi[],
+	/**  The prompts the agent was given, as source-attributed parts. */
+	prompt?: ComposedPromptBundle | null,
+	/**  One output check per attempt. */
+	output_validation?: OutputValidationRecord[],
+	/**  Tokens and cost per model. */
+	usage?: InvocationModelUsage[],
+	error_class?: AdapterErrorClass | null,
+	error_message?: string | null,
 };
 
 /**  How one invocation ended. `error_class` is `None` exactly when it succeeded. */
@@ -2071,7 +2101,9 @@ export type LibraryUpdateDiff = {
 
 export type LibraryWarningKind = "RunsLocalProcess" | "ContainsScripts" | "UnsupportedHooks" | "UnsupportedForeignAdapter";
 
-export type LimitKind = "rounds" | "wall_clock" | "token_budget" | "quota";
+export type LimitKind = "rounds" | "wall_clock" | "token_budget" | "quota" | 
+/**  A talk line's conversation has no messages left. */
+"conversation";
 
 export type LinkedFolder = {
 	id: string,
@@ -3325,8 +3357,9 @@ export type ToolGrantSet = {
 	/**  Agents of the flow this run may consult with `ask_agent`. */
 	ask_agents?: AgentId[],
 	/**
-	 *  Folders, relative to the workspace, where `save_artifact` may write. A path that leaves
-	 *  them (or the workspace) is refused.
+	 *  Folders, relative to the workspace, where `save_artifact` may write (`.`, `./docs` and
+	 *  `docs/` are normalised). A path that leaves them (or the workspace) is refused. Empty:
+	 *  anywhere in the workspace except `.prometheon/`.
 	 */
 	writable_paths?: string[],
 };

@@ -20,6 +20,8 @@ export * from './flowTemplatesLibrary';
 export * from './harnessApiClient';
 export * from './workerApiClient';
 export * from './artifactsApiClient';
+export * from './invocationsApiClient';
+export * from './conversationsApiClient';
 export * from './definitionRegistry';
 export * from './kanbanRules';
 export * from './nodeReplacement';

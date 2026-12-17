@@ -1,0 +1,382 @@
+#![forbid(unsafe_code)]
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::wildcard_enum_match_arm
+)]
+
+//! The consultation service behind `ask_agent`: one read-only consult invocation of a peer per
+//! question, along the talk lines of the asker's step. A question takes one message of its
+//! conversation's budget atomically when it is accepted and gives it back when it gets no answer
+//! because of a failure or a cancel. At most [`MAX_CONCURRENT_CONSULTS`] consults run at once per
+//! session; consults never hold a lock while they run, so two agents may consult each other.
+
+use std::{
+    collections::{BTreeMap, HashMap},
+    num::NonZeroU32,
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU32, Ordering},
+    },
+};
+
+use flow_contracts::{
+    AgentId, AgentInvocation, AgentMessageKind as Kind, AgentMessageRecord, AskAgentToolArgs,
+    ComposedPromptBundle, ConversationMode, ConversationRecord, EventStore, LimitKind, NewEvent,
+    NodeId, RunId, ToolGrantSet,
+    harness::AdapterErrorClass as Class,
+    now_utc_ms,
+    session_runtime::{InvocationKind, InvocationPlan, SessionEvent},
+};
+use flow_engine::consultations::{
+    ConsultRefusal, ConsultRequest, DEFAULT_MAX_CONSULTS, ResolvedTalkLine,
+    check_consultation_guards,
+};
+use tokio::sync::Semaphore;
+use tokio_util::sync::CancellationToken;
+
+use crate::{
+    InvocationRequest, InvocationRunner, ToolContext, WorkspaceStore, agent_executor::PlannedNode,
+};
+
+/// Consults that may run at the same time in one session (or run, without a session).
+pub const MAX_CONCURRENT_CONSULTS: usize = 4;
+/// The longest a consult may run, whatever the peer's own time budget.
+pub const CONSULT_TIMEOUT_SECS: u32 = 300;
+pub const CANCELLED_MESSAGE: &str = "The question was cancelled before an answer.";
+const LAST_MESSAGE_NOTE: &str = " This is the last message of this conversation: answer finally.";
+
+/// What one work invocation may consult: registered by whoever starts it, for as long as it runs.
+pub struct ConsultScope {
+    /// The agents asking, outermost first; the last one is the invocation's own node.
+    pub chain: Vec<NodeId>,
+    /// The agent of the invocation's own node, recorded on its conversations.
+    pub asker_agent_id: AgentId,
+    /// The talk lines its node may use in its step.
+    pub lines: Vec<ResolvedTalkLine>,
+    pub max_consults: Option<u32>,
+    /// The agent and system prompt of each node it may consult.
+    pub peers: BTreeMap<NodeId, PlannedNode>,
+    pub runner: InvocationRunner,
+    /// The asker's cancel: it cancels its consults too.
+    pub cancel: CancellationToken,
+}
+
+#[derive(Default)]
+struct State {
+    /// By invocation id: its scope and how many consults it started.
+    scopes: HashMap<String, (Arc<ConsultScope>, Arc<AtomicU32>)>,
+    /// Concurrent consult slots by session (or run).
+    slots: HashMap<String, Arc<Semaphore>>,
+}
+
+/// In-memory scopes and concurrency slots; budgets and transcripts live in the workspace store.
+#[derive(Clone, Default)]
+pub struct ConsultationService {
+    state: Arc<Mutex<State>>,
+}
+
+/// Keeps a scope registered until dropped.
+pub struct ScopeGuard(ConsultationService, String);
+
+impl Drop for ScopeGuard {
+    fn drop(&mut self) {
+        self.0.lock().scopes.remove(&self.1);
+    }
+}
+
+/// The conversation of one talk line in one step of a run: every round shares its budget.
+#[must_use]
+pub fn conversation_id(run_id: &RunId, line: &ResolvedTalkLine) -> String {
+    let step = line.step_id.as_ref().map_or("", |s| s.as_str());
+    let key = format!("{run_id}\n{}\n{step}", line.line_id);
+    format!("talk_{}", &blake3::hash(key.as_bytes()).to_hex()[..24])
+}
+
+fn internal(err: impl std::fmt::Display) -> String {
+    format!("The consultation could not be recorded: {err}")
+}
+
+impl ConsultationService {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Lets the invocation `invocation_id` consult within `scope` until the guard is dropped.
+    #[must_use]
+    pub fn register(&self, invocation_id: &str, scope: ConsultScope) -> ScopeGuard {
+        let entry = (Arc::new(scope), Arc::default());
+        self.lock().scopes.insert(invocation_id.to_owned(), entry);
+        ScopeGuard(self.clone(), invocation_id.to_owned())
+    }
+
+    /// Answers one `ask_agent` call of `ctx`'s invocation: the answer and its `conv_…` thread.
+    ///
+    /// # Errors
+    /// The reason the asker reads when the question was refused or got no answer.
+    pub async fn ask(
+        &self,
+        store: &Arc<WorkspaceStore>,
+        ctx: &ToolContext,
+        args: AskAgentToolArgs,
+    ) -> Result<(String, String), String> {
+        let key = (ctx.session_id.as_ref()).map_or_else(|| ctx.run_id.to_string(), |s| s.0.clone());
+        let (registered, slots) = {
+            let mut state = self.lock();
+            let slots = state
+                .slots
+                .entry(key)
+                .or_insert_with(|| Arc::new(Semaphore::new(MAX_CONCURRENT_CONSULTS)));
+            let slots = Arc::clone(slots);
+            (state.scopes.get(&ctx.invocation_id).cloned(), slots)
+        };
+        let Some((scope, started)) = registered else {
+            return Err("No one can be consulted in this step.".to_owned());
+        };
+        let Ok(slot) = slots.try_acquire_owned() else {
+            return Err(format!(
+                "{MAX_CONCURRENT_CONSULTS} consultations are already running in this session: \
+                 decide on your own or ask again later."
+            ));
+        };
+        // Claimed before the guard, so parallel asks never both pass `max_consults`.
+        let max = scope.max_consults.unwrap_or(DEFAULT_MAX_CONSULTS);
+        let claimed = started.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+            (n < max).then_some(n.saturating_add(1))
+        });
+        let claim = Claim(Arc::clone(&started), claimed.is_ok());
+        let wanted = args.agent_id.as_str();
+        let target = (scope.peers.iter())
+            .find(|(id, p)| id.as_str() == wanted || p.snapshot.agent_id.as_str() == wanted)
+            .map_or_else(|| NodeId::new(wanted), |(id, _)| id.clone());
+        let line = scope.lines.iter().find(|l| l.peer == target);
+        let permit = check_consultation_guards(&ConsultRequest {
+            chain: &scope.chain,
+            target: &target,
+            lines: &scope.lines,
+            // The atomic reservation below checks the message budget, not a read.
+            used_messages: &BTreeMap::new(),
+            consults_started: claimed.unwrap_or_else(|n| n),
+            max_consults: scope.max_consults,
+        })
+        .map_err(|refusal| refusal.message())?;
+        if !claim.1 {
+            return Err(ConsultRefusal::InvocationLimit { max }.message());
+        }
+        let (Some(line), Some(peer)) = (line, scope.peers.get(&target)) else {
+            return Err(format!("{target} has no agent to consult."));
+        };
+        let conversation = ConversationRecord {
+            id: conversation_id(&ctx.run_id, line),
+            run_id: ctx.run_id.clone(),
+            session_id: ctx.session_id.clone(),
+            talk_line_id: permit.line_id,
+            step_id: permit.step_id,
+            from_node: ctx.node_id.clone(),
+            to_node: target.clone(),
+            from_agent_id: Some(scope.asker_agent_id.clone()),
+            to_agent_id: Some(peer.snapshot.agent_id.clone()),
+            max_messages: line.max_messages,
+            used: 0,
+            created_at_utc_ms: now_utc_ms(),
+        };
+        let reserved = store.db().reserve_message(&conversation).await;
+        let Some(used_now) = reserved.map_err(internal)? else {
+            return Err(ConsultRefusal::LimitReached { peer: target }.message());
+        };
+        let last = used_now >= line.max_messages;
+        let (store, ctx, peer) = (Arc::clone(store), ctx.clone(), peer.clone());
+        // Its own task, so the bookkeeping finishes even when the tool request is dropped.
+        let task = tokio::spawn(async move {
+            let _slot = slot;
+            let outcome = consult(&store, &ctx, &scope, &peer, &conversation, &args, last).await;
+            // A question that got no answer through no fault of the peer's gives its message
+            // back, and its consult with it (when `claim` drops).
+            if let Err((true, _)) = &outcome {
+                let refunded = store.db().refund_message(&conversation.id).await;
+                refunded.map_err(internal)?;
+            } else {
+                claim.keep();
+            }
+            outcome.map_err(|(_, reason)| reason)
+        });
+        task.await.map_err(internal)?
+    }
+}
+
+/// One consult counted against the asker's `max_consults`: given back on drop while `.1` says
+/// it is still held (it was claimed and not kept).
+struct Claim(Arc<AtomicU32>, bool);
+
+impl Claim {
+    fn keep(mut self) {
+        self.1 = false;
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        if self.1 {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+}
+
+/// Runs the consult invocation of `peer` for one accepted question and records its messages.
+async fn consult(
+    store: &WorkspaceStore,
+    ctx: &ToolContext,
+    scope: &ConsultScope,
+    peer: &PlannedNode,
+    conversation: &ConversationRecord,
+    args: &AskAgentToolArgs,
+    last: bool,
+) -> Result<(String, String), (bool, String)> {
+    let db = store.db();
+    let fail = |err: crate::DaemonError| (true, internal(err));
+    let (asker, target) = (&conversation.from_node, &conversation.to_node);
+    // A follow-up resumes the thread's consult session; a new thread starts a fresh one.
+    let mut thread = (format!("conv_{}", uuid::Uuid::new_v4().simple()), None);
+    if let Some(id) = &args.conversation_id
+        && let Some(session) = db
+            .thread_session(&conversation.id, id)
+            .await
+            .map_err(fail)?
+    {
+        thread = (id.clone(), session);
+    }
+    let (thread_id, resume) = thread;
+    let message = |(sender, recipient): (&NodeId, &NodeId), kind, content: &str, inv: &str| {
+        AgentMessageRecord {
+            id: format!("msg_{}", uuid::Uuid::new_v4().simple()),
+            conversation_id: conversation.id.clone(),
+            thread_id: thread_id.clone(),
+            sender: sender.clone(),
+            recipient: recipient.clone(),
+            kind,
+            content: content.to_owned(),
+            invocation_id: Some(inv.to_owned()),
+            created_at_utc_ms: now_utc_ms(),
+        }
+    };
+    let (ask, inv) = (&args.question, &ctx.invocation_id);
+    let (turn, card) = (ctx.turn_id.as_ref(), ctx.card_id.as_ref());
+    let question = message((asker, target), Kind::Question, ask, inv);
+    db.insert_agent_message(&question, turn, card)
+        .await
+        .map_err(fail)?;
+
+    let snapshot = &peer.snapshot;
+    let caps = (scope.runner.harnesses.get(&snapshot.provider))
+        .map(|backend| backend.harness_capabilities())
+        .unwrap_or_default();
+    let fork_from = match &resume {
+        Some(_) => None,
+        None => db
+            .latest_work_session(&ctx.run_id, target)
+            .await
+            .map_err(fail)?,
+    };
+    let (mode, session, fork) = match (resume, fork_from) {
+        (Some(conversation_id), _) if caps.resume || caps.session_resume => {
+            let id = Some(conversation_id.clone());
+            (ConversationMode::Resume { conversation_id }, id, None)
+        }
+        (_, Some(conversation_id)) if caps.fork || caps.session_fork => {
+            let id = Some(conversation_id.clone());
+            (ConversationMode::Fork { conversation_id }, id, Some(true))
+        }
+        (Some(_) | None, Some(_) | None) => (ConversationMode::Fresh, None, None),
+    };
+    let note = if last { LAST_MESSAGE_NOTE } else { "" };
+    let prompt = format!(
+        "{asker} consults you while it works. Answer from what you know and can read; change \
+         nothing.{note}\n\nQuestion: {ask}"
+    );
+    let invocation_id = format!("inv_{}", uuid::Uuid::new_v4().simple());
+    let paths = store.paths();
+    let scratch_dir = (paths.run_scratch_dir(&ctx.run_id, target))
+        .unwrap_or_else(|| paths.runs.clone())
+        .join(&invocation_id);
+    let made = tokio::fs::create_dir_all(&scratch_dir).await;
+    made.map_err(|err| fail(err.into()))?;
+    let mut budgets = snapshot.budgets.clone();
+    let cap = NonZeroU32::new(CONSULT_TIMEOUT_SECS).unwrap_or(NonZeroU32::MIN);
+    budgets.timeout_secs = budgets.timeout_secs.min(cap);
+    let plan = InvocationPlan {
+        invocation_id: invocation_id.clone(),
+        kind: InvocationKind::Consult,
+        run_id: ctx.run_id.clone(),
+        node_id: target.clone(),
+        agent_id: snapshot.agent_id.clone(),
+        iteration: 1,
+        session_id: ctx.session_id.clone(),
+        turn_id: ctx.turn_id.clone(),
+        card_id: ctx.card_id.clone(),
+        parent_invocation_id: Some(ctx.invocation_id.clone()),
+        conversation_id: Some(conversation.id.clone()),
+        agent_snapshot: snapshot.clone(),
+        // The peer's system prompt only: a consult answers a question, not its main task.
+        prompt: ComposedPromptBundle {
+            system_parts: peer.prompt.system_parts.clone(),
+            main_parts: Vec::new(),
+        },
+        invocation: AgentInvocation {
+            model: Some(snapshot.model.clone()).filter(|m| !m.is_empty()),
+            effort: snapshot.effort.clone(),
+            system_prompt: snapshot.system_prompt.clone(),
+            prompt,
+            conversation: mode,
+            permissions: snapshot.tools.clone(),
+            working_dir: ctx.workspace_root.clone(),
+            extra_dirs: Vec::new(),
+            mcp_servers: Vec::new(),
+            scratch_dir,
+            resume_session_id: session,
+            fork_session: fork,
+            stdin_prompt: None,
+            workspace_root: Some(ctx.workspace_root.clone()),
+        },
+        budgets,
+        // No run tools: no MCP server, so no sub-agents either.
+        grants: ToolGrantSet::default(),
+        expected_output: None,
+        start_ref: None,
+    };
+    let request = InvocationRequest {
+        plan,
+        owned_paths: None,
+        check_command: None,
+        publish_node_events: true,
+        cancel: scope.cancel.child_token(),
+    };
+    let result = scope.runner.run(store, request).await;
+    let detail = result.error_message.unwrap_or_default();
+    match result.error_class {
+        None => {}
+        Some(Class::Cancelled) => return Err((true, CANCELLED_MESSAGE.to_owned())),
+        // The peer spent its time: the message stays spent.
+        Some(Class::Timeout) => return Err((false, format!("{target} did not answer: {detail}"))),
+        Some(_) => return Err((true, format!("{target} could not answer: {detail}"))),
+    }
+    let text = result.final_text.unwrap_or_default();
+    let answer = message((target, asker), Kind::Answer, &text, &invocation_id);
+    // The answer was given: from here on the message is spent even if recording fails.
+    let keep = |err: crate::DaemonError| (false, internal(err));
+    let recorded = db.insert_agent_message(&answer, turn, card).await;
+    recorded.map_err(keep)?;
+    if let (true, Some(session_id)) = (last, &ctx.session_id) {
+        let event = SessionEvent::LimitReached {
+            kind: LimitKind::Conversation,
+            detail: format!(
+                "The conversation between {asker} and {target} used all its {} messages.",
+                conversation.max_messages
+            ),
+            turn_id: ctx.turn_id.clone(),
+        };
+        let new = NewEvent::session(session_id.clone(), Some(ctx.run_id.clone()), event);
+        let stored = db.event_store().append(new).await;
+        stored.map_err(|err| (false, internal(err)))?;
+    }
+    Ok((text, thread_id))
+}

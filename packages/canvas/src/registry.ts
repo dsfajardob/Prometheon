@@ -53,6 +53,14 @@ export const hermesHarnessScreenPlugin: HarnessScreenPlugin = {
     ),
 };
 
+export const piHarnessScreenPlugin: HarnessScreenPlugin = {
+  harnessClass: 'PiHarness',
+  load: (): Promise<HarnessScreenModule> =>
+    import('./harness/PiScreen').then(
+      (mod) => mod.piHarnessScreenModule,
+    ),
+};
+
 export const defaultHarnessScreenPlugin: HarnessScreenPlugin = {
   harnessClass: 'default',
   load: (): Promise<HarnessScreenModule> =>
@@ -65,6 +73,7 @@ export const STARTER_HARNESS_SCREEN_PLUGINS: readonly HarnessScreenPlugin[] = [
   openCodeHarnessScreenPlugin,
   antigravityHarnessScreenPlugin,
   hermesHarnessScreenPlugin,
+  piHarnessScreenPlugin,
 ];
 
 export function createDefaultPluginRegistry(): PluginRegistry {
