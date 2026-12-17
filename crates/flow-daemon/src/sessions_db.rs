@@ -1309,6 +1309,7 @@ mod tests {
             breakpoints: None,
             step_mode: None,
             trigger_attribution: None,
+            after_restart: None,
             id: sid.clone(),
             project_id: None,
             flow_id: Some(flow_contracts::FlowId::from("tpl_software_factory")),

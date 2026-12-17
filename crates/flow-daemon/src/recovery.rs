@@ -3,14 +3,27 @@
 //! [`plan_startup_reconciliation`]) before any request, and resumes the stopped sessions only
 //! when the restart policy says so; a resumed unit picks up from the run it replaces.
 
-use std::{num::NonZeroU32, path::Path, sync::Arc};
+use std::{
+    num::NonZeroU32,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use async_trait::async_trait;
+use axum::{
+    Json, Router,
+    extract::State,
+    http::StatusCode,
+    routing::{get, post},
+};
 use flow_contracts::{
     Actor, AgentInvocation, AssetKind, AssetStore, CardExecutionState, ContractError,
     ConversationMode, EventStore, FlowValue, HarnessId, HarnessRegistry, NewEvent, NodeRunStatus,
     PortId, RunId, SessionEvent, SessionId, SessionStatus, WorkspacePaths, now_utc_ms,
-    session_runtime::{AfterRestartPolicy, NodeContinuationMode, PauseReason},
+    session_runtime::{
+        AfterRestartPolicy, GeneralSettings, NodeContinuationMode, PauseReason,
+        RecoveryBannerSummary, StoppedSessionNotice,
+    },
 };
 use flow_engine::{
     coordinator::{CutDetails, CutNode, CutRunProbe, RunCheckpoint},
@@ -23,13 +36,15 @@ use flow_engine::{
     },
 };
 use flow_git_cas::GitWorktreeDriver;
+use serde_json::{Map, Value};
 
 use crate::{
     db::{DaemonDb, WorkspaceDb},
-    error::DaemonError,
+    definitions::atomic_write_file,
+    error::{DaemonError, Spec002ApiError},
     lock::acquire_dir_lock,
     routes::AppState,
-    sessions_routes::open_gates_state,
+    sessions_routes::{open_gates_state, wake_driver},
     settings::settings_file_path,
     workspace_stores::{WorkspaceLookup, WorkspaceStore, WorkspaceStores},
 };
@@ -331,54 +346,119 @@ async fn reconcile(db: &WorkspaceDb, with_runs: bool) -> Result<(), DaemonError>
     Ok(())
 }
 
-/// After the start: when the app settings say [`AfterRestartPolicy::AutoResume`], every
-/// session a restart paused and the banner still lists resumes on its own. Otherwise nothing
-/// starts before the person resumes.
-pub async fn auto_resume_at_boot(state: &AppState) {
-    let raw = tokio::fs::read_to_string(settings_file_path(&state.data_dir)).await;
-    let settings = raw
-        .ok()
-        .and_then(|r| serde_json::from_str::<flow_contracts::AppSettings>(&r).ok());
-    let policy = settings.and_then(|s| s.after_restart).unwrap_or_default();
-    if policy != AfterRestartPolicy::AutoResume {
-        return;
-    }
+/// A session the banner lists: paused for the restart, its notice neither resolved nor
+/// dismissed. A session the person paused is never listed.
+struct Stopped {
+    root: PathBuf,
+    notice: StoppedSessionNotice,
+    triggers_suspended: bool,
+    after_restart: Option<AfterRestartPolicy>,
+}
+
+/// Reads the listed sessions of every known workspace, each store read-only.
+async fn list_stopped(state: &AppState) -> Vec<Stopped> {
+    let mut listed = Vec::new();
     let Ok(known) = state.db.list_workspaces().await else {
-        return;
+        return listed;
     };
     for entry in known {
-        // Read-only first: only a workspace with a stopped session is opened for writing.
-        let Ok(WorkspaceLookup::Open(read)) = state.workspaces.lookup(&entry.root_path).await
+        let Ok(WorkspaceLookup::Open(store)) = state.workspaces.lookup(&entry.root_path).await
         else {
             continue;
         };
-        let open: Result<Vec<String>, _> = sqlx::query_scalar(
-            "SELECT session_id FROM recovery_notices WHERE resolved_at_utc_ms IS NULL",
+        let rows: Vec<(String, i64, bool)> = sqlx::query_as(
+            "SELECT session_id, stopped_at_utc_ms, triggers_suspended FROM recovery_notices
+             WHERE resolved_at_utc_ms IS NULL ORDER BY stopped_at_utc_ms, session_id",
         )
-        .fetch_all(read.db().pool())
-        .await;
-        drop(read);
-        let open = open.unwrap_or_default();
-        if open.is_empty() {
-            continue;
-        }
-        let Ok(store) = state.workspaces.open(&entry.root_path).await else {
-            continue;
-        };
-        for sid in open.into_iter().map(SessionId::new) {
-            if let Err(err) = resume(state, &store, &sid).await {
-                tracing::warn!(session = %sid, error = %err, "session not resumed after restart");
+        .fetch_all(store.db().pool())
+        .await
+        .unwrap_or_default();
+        for (sid, stopped_at_utc_ms, triggers_suspended) in rows {
+            let sid = SessionId::new(sid);
+            let Ok(Some(session)) = store.db().get_session(&sid, None).await else {
+                continue;
+            };
+            if session.status != SessionStatus::Paused
+                || session.pause_reason != Some(PauseReason::Restart)
+            {
+                continue;
             }
+            listed.push(Stopped {
+                root: entry.root_path.clone(),
+                notice: StoppedSessionNotice {
+                    session_id: sid,
+                    title: session.title,
+                    pause_reason: PauseReason::Restart,
+                    stopped_at_utc_ms,
+                    workspace: Some(entry.name.clone()),
+                },
+                triggers_suspended,
+                after_restart: session.after_restart,
+            });
+        }
+    }
+    listed
+}
+
+fn banner_of(listed: Vec<Stopped>) -> RecoveryBannerSummary {
+    let triggers_suspended = listed.iter().any(|s| s.triggers_suspended);
+    let sessions = listed.into_iter().map(|s| s.notice).collect();
+    RecoveryBannerSummary {
+        sessions,
+        triggers_suspended,
+    }
+}
+
+/// Resumes each of `listed`, opening its workspace for writing; one that cannot resume stays
+/// listed.
+async fn resume_each(state: &AppState, by: Actor, listed: &[Stopped]) {
+    for stopped in listed {
+        let sid = &stopped.notice.session_id;
+        let resumed = match state.workspaces.open(&stopped.root).await {
+            Ok(store) => resume(state, &store, sid, by.clone()).await,
+            Err(err) => Err(err),
+        };
+        if let Err(err) = resumed {
+            tracing::warn!(session = %sid, error = %err, "session not resumed after restart");
         }
     }
 }
 
+/// After the start: each listed session whose own `after_restart`, else the app's, says
+/// [`AfterRestartPolicy::AutoResume`] resumes on its own. The others wait for the person.
+pub async fn auto_resume_at_boot(state: &AppState) {
+    let app = app_policy(&state.data_dir).await;
+    let auto: Vec<_> = (list_stopped(state).await.into_iter())
+        .filter(|s| s.after_restart.unwrap_or(app) == AfterRestartPolicy::AutoResume)
+        .collect();
+    // The look opened stores read-only: only a workspace with a session to resume stays open.
+    for entry in state.db.list_workspaces().await.unwrap_or_default() {
+        if !auto.iter().any(|s| s.root == entry.root_path) {
+            state.workspaces.evict(&entry.root_path).await;
+        }
+    }
+    resume_each(state, Actor::System, &auto).await;
+}
+
+async fn app_policy(data_dir: &Path) -> AfterRestartPolicy {
+    let raw = tokio::fs::read_to_string(settings_file_path(data_dir)).await;
+    let settings = raw
+        .ok()
+        .and_then(|r| serde_json::from_str::<flow_contracts::AppSettings>(&r).ok());
+    settings.and_then(|s| s.after_restart).unwrap_or_default()
+}
+
+/// The same resume as the person's, under the same lock: a session waiting at a gate goes back
+/// to it, and its driver is woken.
 async fn resume(
     state: &AppState,
     store: &Arc<WorkspaceStore>,
     sid: &SessionId,
+    by: Actor,
 ) -> Result<(), DaemonError> {
     let db = store.db();
+    let lock = state.session_drivers.control(sid);
+    let held = lock.lock().await;
     let Some(mut session) = db.get_session(sid, None).await? else {
         return Ok(());
     };
@@ -392,7 +472,6 @@ async fn resume(
         pause_reason: session.pause_reason.clone(),
         finishing_runs: 0,
     };
-    // The same reading as the person's resume: a session waiting at a gate goes back to it.
     let gates = open_gates_state(db, sid).await?;
     let next = transition(&current, &LifecycleRequest::Resume, &gates)
         .map_err(|err| DaemonError::Internal(format!("{err:?}")))?;
@@ -400,18 +479,89 @@ async fn resume(
     (session.status, session.pause_reason) = (next.status, next.pause_reason);
     (session.paused_at_utc_ms, session.updated_at_utc_ms) = (None, now);
     db.update_session(&session, read).await?;
-    let resumed = SessionEvent::SessionResumed { by: Actor::System };
+    let resumed = SessionEvent::SessionResumed { by };
     (db.event_store())
         .append(NewEvent::session(sid.clone(), None, resumed))
         .await?;
+    resolve_notice(db, sid, now).await?;
+    drop(held);
+    wake_driver(state, store, sid).await;
+    Ok(())
+}
+
+async fn resolve_notice(db: &WorkspaceDb, sid: &SessionId, now: i64) -> Result<(), DaemonError> {
     sqlx::query("UPDATE recovery_notices SET resolved_at_utc_ms = ?1 WHERE session_id = ?2")
         .bind(now)
         .bind(sid.as_str())
         .execute(db.pool())
         .await?;
-    let runs = Arc::clone(&state.run_manager);
-    (state.session_drivers)
-        .ensure(Arc::clone(store), runs, sid.clone())
-        .await;
     Ok(())
+}
+
+/// The recovery banner and the general settings, nested under `/api`.
+pub fn recovery_router() -> Router<AppState> {
+    Router::new()
+        .route("/recovery/banner", get(get_banner))
+        .route("/recovery/resume-all", post(resume_all))
+        .route("/recovery/dismiss", post(dismiss))
+        .route(
+            "/settings/general",
+            get(get_general_settings).patch(patch_general_settings),
+        )
+}
+
+async fn get_banner(State(state): State<AppState>) -> Json<RecoveryBannerSummary> {
+    Json(banner_of(list_stopped(&state).await))
+}
+
+/// Resumes every listed session as the person's resume would, and answers 202 with what the
+/// banner still lists.
+async fn resume_all(State(state): State<AppState>) -> (StatusCode, Json<RecoveryBannerSummary>) {
+    resume_each(&state, Actor::User, &list_stopped(&state).await).await;
+    let left = banner_of(list_stopped(&state).await);
+    (StatusCode::ACCEPTED, Json(left))
+}
+
+/// Hides the strip: the listed notices are resolved, and no session status changes.
+async fn dismiss(
+    State(state): State<AppState>,
+) -> Result<Json<RecoveryBannerSummary>, Spec002ApiError> {
+    let now = now_utc_ms();
+    for stopped in list_stopped(&state).await {
+        let store = state.workspaces.open(&stopped.root).await?;
+        resolve_notice(store.db(), &stopped.notice.session_id, now).await?;
+    }
+    Ok(Json(banner_of(list_stopped(&state).await)))
+}
+
+async fn get_general_settings(State(state): State<AppState>) -> Json<GeneralSettings> {
+    let after_restart_policy = app_policy(&state.data_dir).await;
+    Json(GeneralSettings {
+        after_restart_policy,
+    })
+}
+
+/// Writes `after_restart` into the app settings file, keeping every other key.
+async fn patch_general_settings(
+    State(state): State<AppState>,
+    Json(general): Json<GeneralSettings>,
+) -> Result<Json<GeneralSettings>, Spec002ApiError> {
+    let path = settings_file_path(&state.data_dir);
+    let internal = |err: &dyn std::fmt::Display| {
+        Spec002ApiError::internal(format!("Settings not saved: {err}"))
+    };
+    let mut settings = match tokio::fs::read_to_string(&path).await {
+        Ok(raw) => serde_json::from_str::<Map<String, Value>>(&raw).map_err(|e| internal(&e))?,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Map::new(),
+        Err(err) => return Err(internal(&err)),
+    };
+    let policy = serde_json::to_value(general.after_restart_policy).map_err(|e| internal(&e))?;
+    settings.insert("after_restart".to_owned(), policy);
+    // The keys kept from the existing file are written again: a secret someone put there by
+    // hand must not be stored a second time by the app (hard constraint 2).
+    let settings = Value::Object(settings);
+    crate::secret_scan::ensure_no_secret(&settings)?;
+    let pretty = serde_json::to_string_pretty(&settings).map_err(|e| internal(&e))?;
+    (atomic_write_file(&path, &format!("{pretty}\n")).await).map_err(|e| internal(&e))?;
+    Ok(Json(general))
 }

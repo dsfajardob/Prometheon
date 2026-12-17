@@ -1334,6 +1334,7 @@ async fn create_session(
         breakpoints: None,
         step_mode: None,
         trigger_attribution: None,
+        after_restart: None,
         id: session_id.clone(),
         project_id: Some(project_id.clone()),
         flow_id: req.flow_id.clone(),
@@ -1516,6 +1517,9 @@ async fn update_session(
     }
     if let Some(active_turn_id) = req.active_turn_id {
         session.active_turn_id = Some(active_turn_id);
+    }
+    if let Some(after_restart) = req.after_restart {
+        session.after_restart = Some(after_restart);
     }
 
     session.updated_at_utc_ms = now_utc_ms();

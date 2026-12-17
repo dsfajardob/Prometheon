@@ -906,6 +906,7 @@ async fn personalized_sessions_turns_cards_and_attention_lifecycle() -> TestResu
             delivery_policy: None,
             commit_author_mode: None,
             active_turn_id: None,
+            after_restart: None,
         })?),
     )
     .await?;

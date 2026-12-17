@@ -411,6 +411,13 @@ pub enum AfterRestartPolicy {
     AutoResume,
 }
 
+/// The general section of the app settings (`GET` and `PATCH /api/settings/general`), kept in
+/// `AppSettings::after_restart`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct GeneralSettings {
+    pub after_restart_policy: AfterRestartPolicy,
+}
+
 /// How many agent invocations may run at once across the whole app (`AppSettings::concurrency`).
 /// A missing field takes its default, so `{}` is a valid value.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -471,6 +478,9 @@ pub struct StoppedSessionNotice {
     pub pause_reason: PauseReason,
     #[specta(type = specta_typescript::Number)]
     pub stopped_at_utc_ms: i64,
+    /// The name of the project (workspace) the session belongs to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
 }
 
 /// What the global recovery banner shows after a restart.
