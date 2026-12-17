@@ -684,6 +684,16 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         (
+            "/api/artifacts",
+            format!("/api/artifacts?session_id={}", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/artifacts/{id}/content",
+            "/api/artifacts/art_missing/content".to_owned(),
+            StatusCode::NOT_FOUND,
+        ),
+        (
             "/api/attention",
             "/api/attention".to_owned(),
             StatusCode::OK,

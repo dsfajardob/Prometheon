@@ -70,3 +70,9 @@ export {
   tokenizeCodeLine,
 } from './codeHighlight';
 export type { HighlightToken, HighlightTokenKind } from './codeHighlight';
+export { MarkdownDocumentViewer } from './outputs/MarkdownDocumentViewer';
+export type { MarkdownDocumentViewerProps } from './outputs/MarkdownDocumentViewer';
+export { UnifiedDiffViewer } from './outputs/UnifiedDiffViewer';
+export type { UnifiedDiffViewerProps } from './outputs/UnifiedDiffViewer';
+export { ArtifactPreviewDrawer } from './outputs/ArtifactPreviewDrawer';
+export type { ArtifactPreviewDrawerProps } from './outputs/ArtifactPreviewDrawer';

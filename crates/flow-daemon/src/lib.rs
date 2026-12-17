@@ -9,6 +9,8 @@
 
 pub mod agent_cards_routes;
 pub mod agent_configs;
+pub mod artifacts_db;
+pub mod artifacts_routes;
 pub mod avatar;
 pub mod builder_db;
 pub mod builder_mcp;

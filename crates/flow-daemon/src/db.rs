@@ -43,13 +43,14 @@ const MIGRATION_EPC003_SPEC_DOCUMENTS: &str =
     include_str!("../migrations/epc003_spec_documents.sql");
 const MIGRATION_EPC003_NODE_COMPOSED_PROMPT: &str =
     include_str!("../migrations/epc003_node_composed_prompt.sql");
+const MIGRATION_0010_ARTIFACTS: &str = include_str!("../migrations/0010_artifacts.sql");
 const MIGRATION_EPC005_TOOL_CALLS: &str = include_str!("../migrations/epc005_tool_calls.sql");
 const MIGRATION_0012_INVOCATIONS: &str = include_str!("../migrations/0012_invocations.sql");
 const MIGRATION_0013_CONVERSATIONS: &str = include_str!("../migrations/0013_conversations.sql");
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 11;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 12;
 
 /// Returns the current wall-clock timestamp in Unix epoch milliseconds.
 #[must_use]
@@ -1080,6 +1081,7 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     apply_additive_migration(pool, MIGRATION_EPC003_FOLDER_LINKS).await?;
     apply_additive_migration(pool, MIGRATION_EPC003_SPEC_DOCUMENTS).await?;
     apply_additive_migration(pool, MIGRATION_EPC003_NODE_COMPOSED_PROMPT).await?;
+    apply_additive_migration(pool, MIGRATION_0010_ARTIFACTS).await?;
     apply_additive_migration(pool, MIGRATION_EPC005_TOOL_CALLS).await?;
     apply_additive_migration(pool, MIGRATION_0012_INVOCATIONS).await?;
     apply_additive_migration(pool, MIGRATION_0013_CONVERSATIONS).await?;

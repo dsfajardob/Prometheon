@@ -25,6 +25,7 @@ import type {
 import {
   FlowApiError,
   Spec002ApiError,
+  createArtifactsApiClient,
   createBlankTurnAwareFlow,
   createFlowApiClient,
   createHarnessConfigApiClient,
@@ -44,6 +45,7 @@ import {
   useSessionStore,
 } from '@prometheon/domain';
 import type {
+  ArtifactsApiClient,
   FlowApiClient,
   HarnessConfigApiClient,
   Spec002ApiClient,
@@ -67,6 +69,7 @@ export interface FlowWorkbenchProps {
   readonly spec003Client?: Spec003ApiClient | undefined;
   readonly harnessClient?: HarnessConfigApiClient | undefined;
   readonly versionsClient?: VersionsApiClient | undefined;
+  readonly artifactsClient?: ArtifactsApiClient | undefined;
   readonly registry?: PluginRegistry;
   readonly renderSessionWorkspace?:
     | ((session: Session) => ReactElement)
@@ -121,6 +124,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     spec003Client,
     harnessClient,
     versionsClient,
+    artifactsClient,
     registry,
     renderSessionWorkspace,
     onOpenNewSessionModal,
@@ -154,6 +158,11 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   const resolvedVersionsClient = useMemo<VersionsApiClient>(
     () => versionsClient ?? createVersionsApiClient(resolvedApiBaseUrl),
     [versionsClient, resolvedApiBaseUrl],
+  );
+
+  const resolvedArtifactsClient = useMemo<ArtifactsApiClient>(
+    () => artifactsClient ?? createArtifactsApiClient(resolvedApiBaseUrl),
+    [artifactsClient, resolvedApiBaseUrl],
   );
 
   const resolvedRegistry = useMemo<PluginRegistry>(
@@ -315,6 +324,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
 
   useEffect(() => {
     useSessionStore.getState().setClient(resolvedSpec003Client);
+    useSessionStore.getState().setArtifactsClient(resolvedArtifactsClient);
     void useSessionStore
       .getState()
       .loadSessions(resolvedSpec003Client)
@@ -325,8 +335,11 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
       if (useSessionStore.getState().client === resolvedSpec003Client) {
         useSessionStore.getState().setClient(null);
       }
+      if (useSessionStore.getState().artifactsClient === resolvedArtifactsClient) {
+        useSessionStore.getState().setArtifactsClient(null);
+      }
     };
-  }, [resolvedSpec003Client]);
+  }, [resolvedSpec003Client, resolvedArtifactsClient]);
 
   useEffect(() => {
     let projectsBootError: string | null = null;
