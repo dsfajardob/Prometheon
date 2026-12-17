@@ -44,6 +44,7 @@ const MIGRATION_EPC003_SPEC_DOCUMENTS: &str =
 const MIGRATION_EPC003_NODE_COMPOSED_PROMPT: &str =
     include_str!("../migrations/epc003_node_composed_prompt.sql");
 const MIGRATION_0010_ARTIFACTS: &str = include_str!("../migrations/0010_artifacts.sql");
+const MIGRATION_EPC005_TOOL_CALLS: &str = include_str!("../migrations/epc005_tool_calls.sql");
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
@@ -1079,6 +1080,7 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     apply_additive_migration(pool, MIGRATION_EPC003_SPEC_DOCUMENTS).await?;
     apply_additive_migration(pool, MIGRATION_EPC003_NODE_COMPOSED_PROMPT).await?;
     apply_additive_migration(pool, MIGRATION_0010_ARTIFACTS).await?;
+    apply_additive_migration(pool, MIGRATION_EPC005_TOOL_CALLS).await?;
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {WORKSPACE_SCHEMA_VERSION}"
@@ -1786,6 +1788,44 @@ mod tests {
             assert_eq!(present, Some(1), "missing sessions.{col}");
         }
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn tool_calls_table_lives_only_in_the_workspace_store()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let data_tmp = TempDir::new()?;
+        let ws_tmp = TempDir::new()?;
+        let db = DaemonDb::connect(data_tmp.path()).await?;
+        let ws_db = WorkspaceDb::connect(&WorkspacePaths::of(ws_tmp.path()).store_db).await?;
+        run_workspace_migrations(ws_db.pool()).await?;
+
+        let in_state_db: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'tool_calls'",
+        )
+        .fetch_one(db.pool())
+        .await?;
+        assert_eq!(in_state_db, 0, "HC8: tool calls belong only in WorkspaceDb");
+
+        let columns: Vec<String> =
+            sqlx::query_scalar("SELECT name FROM pragma_table_info('tool_calls') ORDER BY cid")
+                .fetch_all(ws_db.pool())
+                .await?;
+        assert_eq!(
+            columns,
+            [
+                "id",
+                "invocation_id",
+                "seq",
+                "tool",
+                "args_json",
+                "result_preview",
+                "result_blob_hash",
+                "is_error",
+                "started_at_utc_ms",
+                "duration_ms",
+            ]
+        );
         Ok(())
     }
 }
