@@ -32,3 +32,5 @@ export * from './libraryStore';
 export * from './customAgentsClient';
 export * from './builderApiClient';
 export * from './builderStore';
+export * from './catalogApiClient';
+export * from './catalogStore';
