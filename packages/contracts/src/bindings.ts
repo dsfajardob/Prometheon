@@ -65,6 +65,8 @@ export type AgentConfigFile = {
 	tools: ToolPermissions,
 	fallback_models: string[],
 	fallback_when_judging: boolean,
+	/**  Typed fallbacks tried in order on a quota or outage cut run. Empty when missing. */
+	fallbacks?: FallbackList | null,
 	capabilities: string[],
 	budgets: InvocationBudgets,
 	icon_glyph?: string | null,
@@ -202,6 +204,10 @@ export type AgentOverride = {
 	brain_write?: boolean | null,
 	budgets?: InvocationBudgets | null,
 	fallback_models?: string[] | null,
+	/**  Typed fallbacks, replacing the layer below's list (at most three). */
+	fallbacks?: FallbackList | null,
+	/**  Whether the agent may move to a fallback while it judges (gates are held by default). */
+	fallback_when_judging?: boolean | null,
 	context_mode?: ContextMode | null,
 	/**
 	 *  Names of environment variables the agent's process keeps even when the app's
@@ -311,6 +317,8 @@ export type AgentUiMetadata = {
 	stop_on_repeat: boolean,
 	fallback_models: string[],
 	fallback_when_judging: boolean,
+	/**  Typed fallbacks tried in order on a quota or outage cut run. Empty when missing. */
+	fallbacks?: FallbackList | null,
 	quota_windows: PlanQuotaWindow[],
 	backing_kind?: AgentBackingKind | null,
 	harness_class?: string | null,
@@ -1052,6 +1060,19 @@ export type ExportSecretWarning = {
 	pattern_id: string,
 	message: string,
 };
+
+/**  One model an agent may move to when its own harness hits a quota or an outage. */
+export type FallbackEntry = {
+	harness_id: HarnessId,
+	model: string,
+	effort?: EffortId | null,
+};
+
+/**
+ *  An agent's fallbacks in the order they are tried: at most [`MAX_FALLBACKS`], empty by
+ *  default. A longer list is refused when it is read.
+ */
+export type FallbackList = FallbackEntry[];
 
 /**  Origin and harness-support status for a single resolved agent setting. */
 export type FieldProvenance = {
@@ -1934,6 +1955,18 @@ export type InvocationResult = {
 	/**  One record per output attempt (the first and, after a failure, the repair). */
 	output_validation?: OutputValidationRecord[],
 	usage?: InvocationModelUsage[],
+	/**  The harness the agent was meant to run on, when a fallback ran instead. */
+	meant_harness_id?: HarnessId | null,
+	/**  The model the agent was meant to run with, when a fallback ran instead. */
+	meant_model?: string | null,
+	/**  Why the work moved to a fallback: the failure class of the attempt before. */
+	moved_reason?: AdapterErrorClass | null,
+	/**  Which try of the node's work this was, from 1. Missing means the first. */
+	attempt?: number | null,
+	/**  The run was cut before the CLI reported all of its usage. */
+	usage_incomplete?: boolean | null,
+	/**  The artifact holding the patch a cut run left behind. */
+	cut_patch_artifact_id?: string | null,
 };
 
 export type LibraryCliSupport = {

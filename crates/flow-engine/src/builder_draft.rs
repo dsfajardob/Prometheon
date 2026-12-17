@@ -862,6 +862,7 @@ mod tests {
             },
             fallback_models: Vec::new(),
             fallback_when_judging: false,
+            fallbacks: None,
             capabilities: Vec::new(),
             budgets: InvocationBudgets {
                 timeout_secs: NonZeroU32::MIN.saturating_add(299),
