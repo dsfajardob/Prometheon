@@ -35,9 +35,9 @@ import type {
   TurnId,
 } from '@prometheon/contracts';
 import { useFlowGraphStore, useNavigationStore, useProjectStore, useSessionStore } from '@prometheon/domain';
-import type { Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
+import type { SessionControlAction, Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
 import { getOfflineBundledFlows } from '../offlineDefinitions';
-import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, FIELD_CLASS, Popover, PopoverContent, PopoverTrigger, Skeleton } from '@prometheon/ui';
+import { ActionMenu, Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DropdownMenuItem, FIELD_CLASS, Popover, PopoverContent, PopoverTrigger, Skeleton } from '@prometheon/ui';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -55,6 +55,8 @@ import {
 } from 'lucide-react';
 import { createDefaultPluginRegistry } from '../registry';
 import { PersonalizedTurnDialog } from './PersonalizedTurnDialog';
+import { SessionControlConfirm, SessionPauseBanner } from './SessionPauseBanner';
+import type { ConfirmedSessionControl } from './SessionPauseBanner';
 import { SessionTurnLine } from './SessionTurnLine';
 
 export interface SessionWorkspaceProps {
@@ -296,6 +298,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const [copySubdir, setCopySubdir] = useState<string>('');
   const [copySubmitting, setCopySubmitting] = useState<boolean>(false);
   const [copyError, setCopyError] = useState<string | null>(null);
+  const [controlBusy, setControlBusy] = useState<boolean>(false);
+  const [confirmControl, setConfirmControl] = useState<ConfirmedSessionControl | null>(null);
 
   const resolvedSelectedTurn = useMemo<SessionTurn | null>(() => {
     const matched = session.turns.find((t) => t.id === selectedTurnId);
@@ -407,12 +411,20 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     }
   };
 
-  const handleTogglePauseResume = (): void => {
-    const nextStatus = session.status === 'Paused' ? 'Running' : 'Paused';
+  const runControl = (action: SessionControlAction): void => {
+    setConfirmControl(null);
+    setControlBusy(true);
     void useSessionStore
       .getState()
-      .updateSession(session.id, { status: nextStatus });
+      .controlSession(session.id, action, spec003Client)
+      .finally(() => {
+        setControlBusy(false);
+      });
   };
+  const sessionEnded =
+    session.status === 'Completed' ||
+    session.status === 'Failed' ||
+    session.status === 'Cancelled';
 
   const openAddTurnDialog = useCallback((): void => {
     setAddTurnOpen(true);
@@ -710,10 +722,13 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
 
           {session.status === 'Running' || session.status === 'Paused' ? (
             <Button
-              variant="primary"
+              variant={session.status === 'Paused' ? 'secondary' : 'primary'}
               size="sm"
               testId="session-pause-resume-toggle"
-              onClick={handleTogglePauseResume}
+              disabled={controlBusy}
+              onClick={() => {
+                runControl(session.status === 'Paused' ? 'resume' : 'pause');
+              }}
             >
               {session.status === 'Paused' ? (
                 <>
@@ -728,8 +743,31 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
               )}
             </Button>
           ) : null}
+
+          {sessionEnded ? null : (
+            <ActionMenu ariaLabel="More session controls" testId="session-controls-menu">
+              <DropdownMenuItem testId="session-control-finish" disabled={controlBusy} onSelect={() => { runControl('finish'); }}>
+                Finish session
+              </DropdownMenuItem>
+              <DropdownMenuItem testId="session-control-cancel" destructive disabled={controlBusy} onSelect={() => { setConfirmControl('cancel'); }}>
+                Cancel session
+              </DropdownMenuItem>
+            </ActionMenu>
+          )}
         </div>
       </header>
+
+      <SessionPauseBanner
+        session={session}
+        busy={controlBusy}
+        onStopNow={() => {
+          setConfirmControl('stop-now');
+        }}
+        onResume={() => {
+          runControl('resume');
+        }}
+      />
+      <SessionControlConfirm action={confirmControl} onConfirm={runControl} onClose={() => { setConfirmControl(null); }} />
 
       {isSpecStale && linkedSpec !== undefined ? (
         <div role="status" data-testid="session-spec-stale-notice" className="mx-4 mt-1 flex items-center justify-between gap-3 rounded-md border border-status-warning/30 bg-status-warning/10 px-3 py-1.5 text-xs text-status-warning">

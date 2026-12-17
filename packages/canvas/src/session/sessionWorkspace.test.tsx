@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_CORE_INSTRUCTION, SESSION_VIEW_TABS, createPluginRegistry } from '@prometheon/contracts';
 import type { CopySessionDocsRequest, CopySessionDocsResponse, LinkedFolder, Project, ProjectSpecSummary, Session, SessionId, SessionViewPlugin, SessionViewProps, SessionViewTab } from '@prometheon/contracts';
 import { createSpec003ApiClient, createStarterAgents, isKanbanBoardAvailable, useNavigationStore, useProjectStore, useSessionStore } from '@prometheon/domain';
-import type { ArtifactsApiClient, Spec003ApiClient } from '@prometheon/domain';
+import type { ArtifactsApiClient, SessionControlAction, Spec003ApiClient } from '@prometheon/domain';
 import { makeCard, makeExec, makeSession, makeTurn } from '@prometheon/domain/testing';
 import { STARTER_INSPECTOR_PLUGINS } from '@prometheon/inspectors';
 import { STARTER_NODE_PLUGINS } from '@prometheon/nodes';
@@ -1105,5 +1105,84 @@ describe('SessionWorkspace & 9 Views', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe('Session-wide pause banner and header controls', () => {
+  const pausedAt = Date.UTC(2026, 11, 17, 14, 5);
+  const turns = [makeTurn({ id: 'trn_p1', session_id: 'ses_pause', title: '1 Spec' })];
+
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    useSessionStore.getState().reset();
+  });
+
+  it('shows Pausing with its run count in every view, and Stop now asks first with Cancel focused', async () => {
+    const pausing = makeSession({ id: 'ses_pause', status: 'Pausing', finishing_runs_count: 2, turns });
+    const control = vi.fn<(id: SessionId, action: SessionControlAction) => Promise<Session>>()
+      .mockResolvedValue({ ...pausing, status: 'Paused', finishing_runs_count: null, pause_reason: { reason: 'user' }, paused_at_utc_ms: pausedAt });
+    useSessionStore.getState().setClient({ ...createSpec003ApiClient('http://127.0.0.1:4310'), connectSessionEvents: () => () => {}, controlSession: control });
+    useSessionStore.getState().setSessions([pausing]);
+    render(<Harness initialSessionId="ses_pause" />);
+
+    const tabs = screen.getByTestId('session-menu-tabs').querySelectorAll('button');
+    expect(tabs.length).toBeGreaterThan(1);
+    for (const tab of tabs) {
+      fireEvent.click(tab);
+      expect(screen.getByTestId('session-pause-banner').textContent).toContain('Pausing: 2 runs finish');
+    }
+    expect(screen.queryByTestId('session-pause-resume-toggle')).toBeNull();
+    fireEvent.click(screen.getByTestId('session-pause-stop-now'));
+    expect(document.activeElement).toBe(screen.getByTestId('session-control-confirm-keep'));
+    expect(control).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('session-control-confirm-go'));
+    await waitFor(() => expect(control).toHaveBeenCalledWith('ses_pause', 'stop-now'));
+    expect((await screen.findByTestId('session-pause-resume')).textContent).toContain('Resume');
+  });
+
+  it.each([
+    [{ reason: 'user' } as const, 'because you paused it.'],
+    [{ reason: 'limit', kind: 'token_budget' } as const, 'because it used up its token budget.'],
+    [{ reason: 'failure', message: 'disk full' } as const, 'because something failed: disk full.'],
+  ])('shows Paused since its time because of %o, keeps the turn line, and Resume posts /resume', async (pause_reason, because) => {
+    const paused = makeSession({ id: 'ses_pause', status: 'Paused', pause_reason, paused_at_utc_ms: pausedAt, turns });
+    const control = vi.fn<(id: SessionId, action: SessionControlAction) => Promise<Session>>()
+      .mockResolvedValue({ ...paused, status: 'Running', pause_reason: null, paused_at_utc_ms: null });
+    useSessionStore.getState().setClient({ ...createSpec003ApiClient('http://127.0.0.1:4310'), connectSessionEvents: () => () => {}, controlSession: control });
+    useSessionStore.getState().setSessions([paused]);
+    render(<Harness initialSessionId="ses_pause" />);
+
+    const banner = screen.getByTestId('session-pause-banner');
+    expect(banner.textContent).toContain('Paused since 17 Dec 2026 at 14:05');
+    expect(banner.textContent).toContain(because);
+    expect(screen.getByTestId('turn-line-node-trn_p1')).toBeDefined();
+    fireEvent.click(screen.getByTestId('session-pause-resume'));
+    await waitFor(() => expect(control).toHaveBeenCalledWith('ses_pause', 'resume'));
+    await waitFor(() => expect(screen.queryByTestId('session-pause-banner')).toBeNull());
+  });
+
+  it('header Pause and Resume post to /pause and /resume instead of patching the session', async () => {
+    const running = makeSession({ id: 'ses_pause', status: 'Running', turns });
+    const answers: Readonly<Record<string, Session>> = {
+      pause: { ...running, status: 'Paused', pause_reason: { reason: 'user' }, paused_at_utc_ms: pausedAt },
+      resume: running,
+    };
+    const fetchSpy = vi.fn((input: RequestInfo | URL, _init?: RequestInit): Promise<Response> => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const action = url.split('/').pop() ?? '';
+      return Promise.resolve(new Response(JSON.stringify(answers[action] ?? []), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    });
+    vi.stubGlobal('fetch', fetchSpy);
+    useSessionStore.getState().setClient({ ...createSpec003ApiClient('http://127.0.0.1:4310'), connectSessionEvents: () => () => {} });
+    useSessionStore.getState().setSessions([running]);
+    render(<Harness initialSessionId="ses_pause" />);
+
+    fireEvent.click(screen.getByTestId('session-pause-resume-toggle'));
+    await waitFor(() => expect(screen.getByTestId('session-pause-resume-toggle').textContent).toContain('Resume'));
+    fireEvent.click(screen.getByTestId('session-pause-resume-toggle'));
+    await waitFor(() => expect(screen.getByTestId('session-pause-resume-toggle').textContent).toContain('Pause'));
+    const sent = fetchSpy.mock.calls.map(([input, init]) => `${init?.method ?? 'GET'} ${typeof input === 'string' ? input : ''}`);
+    expect(sent.filter((call) => call.includes('/sessions/'))).toEqual(['POST http://127.0.0.1:4310/api/sessions/ses_pause/pause', 'POST http://127.0.0.1:4310/api/sessions/ses_pause/resume']);
   });
 });
