@@ -19,9 +19,9 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    AgentProfile, CardExecutionState, CliProviderDetector, EventFilter, EventPayload, EventStore,
-    FlowConfigFile, FlowEngineBackend, HarnessDetection, HarnessId, LoginState, RunId, Session,
-    SessionEvent, SessionId, SessionStatus, TurnStatus, WorkspacePaths,
+    AgentProfile, AttemptEnd, CardExecutionState, CliProviderDetector, EventFilter, EventPayload,
+    EventStore, FlowConfigFile, FlowEngineBackend, HarnessDetection, HarnessId, LoginState, RunId,
+    Session, SessionEvent, SessionId, SessionStatus, TurnStatus, WorkspacePaths,
     session_runtime::{CutRunReason, PauseReason},
 };
 use flow_daemon::{
@@ -358,13 +358,13 @@ async fn stop_now_cuts_the_run_and_resume_reruns_it() -> TestResult {
         [CutRunReason::UserStop]
     );
     let attempts: Vec<_> = (store.db().list_checkpoints(&s.id).await?.into_iter())
-        .map(|c| (c.attempt.get(), c.state))
+        .map(|c| (c.attempt.get(), c.state, c.ended_by))
         .collect();
     assert_eq!(
         attempts,
         [
-            (1, CardExecutionState::Failed),
-            (2, CardExecutionState::Pending)
+            (1, CardExecutionState::Failed, Some(AttemptEnd::StopNow)),
+            (2, CardExecutionState::Pending, None)
         ]
     );
     // A driver pass over the paused session starts no run.
@@ -394,9 +394,73 @@ async fn stop_now_cuts_the_run_and_resume_reruns_it() -> TestResult {
 }
 
 #[tokio::test]
+async fn resume_right_after_stop_now_reruns_the_cut_step_and_never_fails_it() -> TestResult {
+    let dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let (d, s) = launch(&dirs, 30, TWO_STEPS).await?;
+    wait_run(&d, &dirs, &s.id).await?;
+    std::fs::remove_file(dirs.2.path().join("slow"))?;
+    assert_eq!(
+        control(&d, &s.id, "stop-now").await?,
+        (StatusCode::ACCEPTED, Some(SessionStatus::Paused))
+    );
+    // Resumed at once, maybe before the driver recorded the cut run: it is still cut.
+    assert_eq!(control(&d, &s.id, "resume").await?.0, StatusCode::ACCEPTED);
+    let done = wait(&d, &s.id, |s| {
+        s.status == SessionStatus::Completed || s.status == SessionStatus::Failed
+    })
+    .await?;
+    assert_eq!(done.status, SessionStatus::Completed);
+    let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(dirs.1.path()).await? else {
+        return Err("workspace not open".into());
+    };
+    let first = &done.turns.first().ok_or("no turn")?.id;
+    let attempts: Vec<_> = (store.db().list_checkpoints(&s.id).await?.into_iter())
+        .filter(|c| &c.turn_id == first)
+        .map(|c| (c.attempt.get(), c.state))
+        .collect();
+    assert_eq!(
+        attempts,
+        [
+            (1, CardExecutionState::Failed),
+            (2, CardExecutionState::Succeeded)
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_run_cancelled_through_the_api_fails_its_turn_and_never_reruns() -> TestResult {
+    let dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let (d, s) = launch(&dirs, 30, TWO_STEPS).await?;
+    wait_run(&d, &dirs, &s.id).await?;
+    let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(dirs.1.path()).await? else {
+        return Err("workspace not open".into());
+    };
+    let cps = store.db().list_checkpoints(&s.id).await?;
+    let run_id = cps.first().and_then(|c| c.run_id.clone()).ok_or("no run")?;
+    let (status, _) = send(&d, Method::POST, &format!("/api/runs/{run_id}/cancel")).await?;
+    assert_eq!(status, StatusCode::OK);
+    let done = wait(&d, &s.id, |s| {
+        s.turns
+            .first()
+            .is_some_and(|t| t.status == TurnStatus::Failed)
+    })
+    .await?;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(calls(&dirs), 1, "no paid call again");
+    let first = &done.turns.first().ok_or("no turn")?.id;
+    let attempts: Vec<_> = (store.db().list_checkpoints(&s.id).await?.into_iter())
+        .filter(|c| &c.turn_id == first)
+        .map(|c| (c.attempt.get(), c.state, c.ended_by))
+        .collect();
+    assert_eq!(attempts, [(1, CardExecutionState::Failed, None)]);
+    Ok(())
+}
+
+#[tokio::test]
 async fn cancel_and_finish_end_the_session_and_it_never_resumes() -> TestResult {
     // (action, CLI seconds, steps, status it ends in, how its turns end, CLI calls): cancel
-    // cuts the running step; finish lets it run to its end (both of its nodes, Done, nothing
+    // cuts the running step and skips it with the next one; finish lets it run to its end (both of its nodes, Done, nothing
     // cut) and skips the next one.
     let two_nodes: &[(&str, &str)] = &[("one", "n_a"), ("one", "n_b"), ("two", "n_c")];
     let cases = [
@@ -405,7 +469,7 @@ async fn cancel_and_finish_end_the_session_and_it_never_resumes() -> TestResult 
             30,
             TWO_STEPS,
             SessionStatus::Cancelled,
-            [TurnStatus::Pending, TurnStatus::Pending],
+            [TurnStatus::Skipped, TurnStatus::Skipped],
             1,
         ),
         (
@@ -539,6 +603,11 @@ async fn a_session_left_pausing_by_a_restart_is_paused_and_resumes() -> TestResu
     d.shutdown().await;
     // What a daemon that died while pausing leaves: pausing, its run still marked running.
     let db = WorkspaceDb::connect(&WorkspacePaths::of(dirs.1.path()).store_db).await?;
+    // The run the stopping daemon cut is kept as cut by the shutdown, not by the person.
+    let reasons: Vec<_> = (db.list_cut_runs(&s.id).await?.into_iter())
+        .map(|c| c.cut_reason)
+        .collect();
+    assert_eq!(reasons, [CutRunReason::Shutdown]);
     let mut session = db.get_session(&s.id, None).await?.ok_or("no session")?;
     let read = session.updated_at_utc_ms;
     session.status = SessionStatus::Pausing;

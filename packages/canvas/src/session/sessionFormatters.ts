@@ -98,6 +98,18 @@ export function formatDateTimeStamp(utcMs: number | null | undefined): string {
   return `${String(day)} ${month} ${String(year)} at ${hh}:${mm}`;
 }
 
+/** The same stamp in the person's own time zone. */
+export function formatLocalDateTimeStamp(utcMs: number | null | undefined): string {
+  if (utcMs === null || utcMs === undefined || !Number.isFinite(utcMs)) {
+    return '—';
+  }
+  const date = new Date(utcMs);
+  const month = MONTH_SHORT_NAMES[date.getMonth()] ?? 'Jan';
+  const hh = String(date.getHours()).padStart(2, '0');
+  const mm = String(date.getMinutes()).padStart(2, '0');
+  return `${String(date.getDate())} ${month} ${String(date.getFullYear())} at ${hh}:${mm}`;
+}
+
 export function formatClockTime(utcMs: number): string {
   const date = new Date(utcMs);
   const hh = String(date.getUTCHours()).padStart(2, '0');

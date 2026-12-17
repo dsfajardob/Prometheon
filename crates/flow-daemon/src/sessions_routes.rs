@@ -1755,6 +1755,7 @@ async fn retry_session_turn(
             output_validation: Vec::new(),
             error: None,
             verdict_approved: None,
+            ended_by: None,
             updated_at_utc_ms: now,
             ..cp
         })
@@ -1924,17 +1925,24 @@ async fn control_session(state: &AppState, sid: SessionId, control: SessionContr
             return Ok((StatusCode::ACCEPTED, Json(session)));
         }
         let now = now_utc_ms();
-        if control == SessionControl::Finish {
-            // A turn whose run is going finishes first; the driver skips it if it is not done.
+        let ending = match control {
+            SessionControl::Finish => Some("Skipped: the session was finished"),
+            SessionControl::Cancel => Some("Skipped: the session was cancelled"),
+            SessionControl::Pause | SessionControl::StopNow | SessionControl::Resume => None,
+        };
+        if let Some(text) = ending {
+            // A turn whose run is going finishes first (or is cut); the driver skips it if it
+            // is not done. A cancel leaves a failed turn as it failed.
             let open = session.turns.iter_mut().filter(|t| match t.status {
                 TurnStatus::Done | TurnStatus::Skipped => false,
                 TurnStatus::Running => live.is_empty() && !driven,
-                TurnStatus::Pending | TurnStatus::WaitingForYou | TurnStatus::Failed => true,
+                TurnStatus::Failed => control == SessionControl::Finish,
+                TurnStatus::Pending | TurnStatus::WaitingForYou => true,
             });
             for turn in open {
                 apply_turn_status_transition(turn, TurnStatus::Skipped, now);
-                let text = "Skipped: the session was finished".to_owned();
-                turn.activity.push(make_turn_activity_item(text, now));
+                turn.activity
+                    .push(make_turn_activity_item(text.to_owned(), now));
             }
         }
         let paused_at = session.paused_at_utc_ms.unwrap_or(now);
@@ -1984,9 +1992,8 @@ async fn control_session(state: &AppState, sid: SessionId, control: SessionContr
     for run_id in &live {
         match control {
             SessionControl::Pause => state.run_manager.drain_run(run_id).await,
-            SessionControl::StopNow | SessionControl::Cancel => {
-                state.run_manager.signal_cancel(run_id).await;
-            }
+            SessionControl::StopNow => state.run_manager.stop_run_now(run_id).await,
+            SessionControl::Cancel => state.run_manager.signal_cancel(run_id).await,
             SessionControl::Resume | SessionControl::Finish => {}
         }
     }

@@ -112,6 +112,7 @@ mod tests {
             output_validation: Vec::new(),
             error: None,
             verdict_approved: Some(true),
+            ended_by: None,
             round,
             updated_at_utc_ms: 0,
         };

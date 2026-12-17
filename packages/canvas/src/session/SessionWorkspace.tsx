@@ -35,7 +35,7 @@ import type {
   TurnId,
 } from '@prometheon/contracts';
 import { useFlowGraphStore, useNavigationStore, useProjectStore, useSessionStore } from '@prometheon/domain';
-import type { Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
+import type { SessionControlAction, Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
 import { getOfflineBundledFlows } from '../offlineDefinitions';
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, FIELD_CLASS, Popover, PopoverContent, PopoverTrigger, Skeleton } from '@prometheon/ui';
 import {
@@ -48,13 +48,15 @@ import {
   GitBranch,
   Pause,
   Pencil,
-  Play,
   Plus,
   Undo2,
   Zap,
 } from 'lucide-react';
 import { createDefaultPluginRegistry } from '../registry';
 import { PersonalizedTurnDialog } from './PersonalizedTurnDialog';
+import { SessionControlsMenu } from './SessionControlsMenu';
+import { SessionControlConfirm, SessionPauseBanner } from './SessionPauseBanner';
+import type { ConfirmedSessionControl } from './SessionPauseBanner';
 import { SessionTurnLine } from './SessionTurnLine';
 
 export interface SessionWorkspaceProps {
@@ -133,6 +135,28 @@ const ALL_COMMIT_AUTHOR_MODES: readonly CommitAuthorMode[] = [
   'KeepAgentName',
   'UseGitConfig',
 ];
+
+/** The daemon's `is_ended`: an ended session takes no Pause, Finish or Cancel. */
+function isSessionEnded(status: SessionStatus): boolean {
+  switch (status) {
+    case 'Completed':
+    case 'Failed':
+    case 'Stopped':
+    case 'StoppedAtLimit':
+    case 'Cancelled':
+      return true;
+    case 'Running':
+    case 'NeedsYou':
+    case 'BlockedNeedsYou':
+    case 'Pausing':
+    case 'Paused':
+      return false;
+    default: {
+      const unreachable: never = status;
+      return unreachable;
+    }
+  }
+}
 
 function getSessionStatusDotClass(status: SessionStatus): string {
   switch (status) {
@@ -296,6 +320,10 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const [copySubdir, setCopySubdir] = useState<string>('');
   const [copySubmitting, setCopySubmitting] = useState<boolean>(false);
   const [copyError, setCopyError] = useState<string | null>(null);
+  const [controlBusy, setControlBusy] = useState<boolean>(false);
+  const [confirmControl, setConfirmControl] = useState<ConfirmedSessionControl | null>(null);
+  const [controlError, setControlError] = useState<string | null>(null);
+  const [sessionMenuOpen, setSessionMenuOpen] = useState<boolean>(false);
 
   const resolvedSelectedTurn = useMemo<SessionTurn | null>(() => {
     const matched = session.turns.find((t) => t.id === selectedTurnId);
@@ -407,12 +435,22 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     }
   };
 
-  const handleTogglePauseResume = (): void => {
-    const nextStatus = session.status === 'Paused' ? 'Running' : 'Paused';
+  const runControl = (action: SessionControlAction): void => {
+    setConfirmControl(null);
+    setSessionMenuOpen(false);
+    setControlBusy(true);
     void useSessionStore
       .getState()
-      .updateSession(session.id, { status: nextStatus });
+      .controlSession(session.id, action, spec003Client)
+      .then((ok) => {
+        setControlError(ok ? null : useSessionStore.getState().errorMessage ?? 'The session could not be changed.');
+      })
+      .finally(() => {
+        setControlBusy(false);
+      });
   };
+  const sessionEnded = isSessionEnded(session.status);
+  const canPause = !sessionEnded && session.status !== 'Pausing' && session.status !== 'Paused';
 
   const openAddTurnDialog = useCallback((): void => {
     setAddTurnOpen(true);
@@ -568,7 +606,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
             {session.yolo_enabled ? 'YOLO on' : 'YOLO off'}
           </Button>
 
-          <Popover>
+          <Popover open={sessionMenuOpen} onOpenChange={setSessionMenuOpen}>
             <PopoverTrigger
               testId="session-delivery-trigger"
               ariaLabel={`Delivery: ${deliveryStateLabel}`}
@@ -698,6 +736,14 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
             </PopoverContent>
           </Popover>
 
+          {sessionEnded ? null : (
+            <SessionControlsMenu
+              busy={controlBusy}
+              onFinish={() => { setConfirmControl('finish'); }}
+              onCancel={() => { setConfirmControl('cancel'); }}
+            />
+          )}
+
           <Button
             variant="secondary"
             size="sm"
@@ -708,28 +754,40 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
             Add turn
           </Button>
 
-          {session.status === 'Running' || session.status === 'Paused' ? (
+          {canPause ? (
             <Button
               variant="primary"
               size="sm"
               testId="session-pause-resume-toggle"
-              onClick={handleTogglePauseResume}
+              disabled={controlBusy}
+              onClick={() => {
+                runControl('pause');
+              }}
             >
-              {session.status === 'Paused' ? (
-                <>
-                  <Play />
-                  Resume
-                </>
-              ) : (
-                <>
-                  <Pause />
-                  Pause
-                </>
-              )}
+              <Pause />
+              Pause
             </Button>
           ) : null}
+
         </div>
       </header>
+
+      <SessionPauseBanner
+        session={session}
+        busy={controlBusy}
+        onStopNow={() => {
+          setConfirmControl('stop-now');
+        }}
+        onResume={() => {
+          runControl('resume');
+        }}
+      />
+      {controlError !== null ? (
+        <p role="alert" data-testid="session-control-error" title={controlError} className="mx-4 mt-1 truncate text-xs text-status-error">
+          {controlError}
+        </p>
+      ) : null}
+      <SessionControlConfirm action={confirmControl} onConfirm={runControl} onClose={() => { setConfirmControl(null); }} />
 
       {isSpecStale && linkedSpec !== undefined ? (
         <div role="status" data-testid="session-spec-stale-notice" className="mx-4 mt-1 flex items-center justify-between gap-3 rounded-md border border-status-warning/30 bg-status-warning/10 px-3 py-1.5 text-xs text-status-warning">
