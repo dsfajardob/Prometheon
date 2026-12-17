@@ -71,13 +71,15 @@ fn count(dirs: &Dirs, file: &str) -> usize {
     log.lines().count()
 }
 
-/// Boots a daemon whose fake CLI logs each call, notes when it finds `dirty.txt` already in
-/// its folder, and from its second call on, while `slow` exists, leaves `dirty.txt` and sleeps.
+/// Boots a daemon whose fake CLI logs each call, notes when it finds `dirty.txt` and
+/// `committed.txt` already in its folder, and from its second call on, while `slow` exists,
+/// commits `committed.txt`, leaves `dirty.txt` and sleeps.
 async fn boot(dirs: &Dirs) -> TestResult<RunningDaemon> {
     let cli = dirs.2.path().join("hermes");
     let script = format!(
-        "#!/bin/sh\nb='{}'\necho x >> \"$b/calls\"\n[ -f dirty.txt ] && echo y >> \"$b/replayed\"\n\
-         if [ -f \"$b/slow\" ] && [ \"$(wc -l < \"$b/calls\")\" -ge 2 ]; then echo d > dirty.txt; sleep 30 & echo $! > \"$b/pid\"; wait; fi\necho done\n",
+        "#!/bin/sh\nb='{}'\necho x >> \"$b/calls\"\n[ -f dirty.txt ] && echo y >> \"$b/replayed\"\n[ -f committed.txt ] && echo y >> \"$b/committed\"\n\
+         if [ -f \"$b/slow\" ] && [ \"$(wc -l < \"$b/calls\")\" -ge 2 ]; then echo c > committed.txt; git add committed.txt; \
+         git -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -qm c; echo d > dirty.txt; sleep 30 & echo $! > \"$b/pid\"; wait; fi\necho done\n",
         dirs.2.path().display()
     );
     std::fs::write(&cli, script)?;
@@ -255,10 +257,15 @@ async fn interrupted_sessions_pause_for_the_restart_and_resume_from_the_cut_run(
             .await?;
         }
         wait_status(&d, &s, SessionStatus::Completed).await?;
-        // n_a ran once; n_b ran again once, with its cut changes replayed.
+        // n_a ran once; n_b ran again once, with its cut changes (its commit too) replayed.
+        let replayed = usize::from(!crash);
         assert_eq!(
-            (count(&dirs, "calls"), count(&dirs, "replayed")),
-            (3, usize::from(!crash))
+            (
+                count(&dirs, "calls"),
+                count(&dirs, "replayed"),
+                count(&dirs, "committed")
+            ),
+            (3, replayed, replayed)
         );
         let store = WorkspaceDb::connect(&WorkspacePaths::of(dirs.1.path()).store_db).await;
         let cuts = store?.list_cut_runs(&s.id).await?;
@@ -280,5 +287,82 @@ async fn interrupted_sessions_pause_for_the_restart_and_resume_from_the_cut_run(
         assert_eq!(resumed, auto);
         d.shutdown().await;
     }
+    Ok(())
+}
+
+async fn resume(d: &RunningDaemon, s: &Session) -> TestResult {
+    let uri = format!("/api/sessions/{}/resume", s.id);
+    call(d, Method::POST, &uri, json!({})).await.map(drop)
+}
+
+async fn wait_for_sleep(dirs: &Dirs) -> TestResult {
+    for _ in 0..300 {
+        if std::fs::read_to_string(dirs.2.path().join("pid")).is_ok_and(|p| !p.trim().is_empty()) {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    Err("the cut node never slept again".into())
+}
+
+#[tokio::test]
+async fn a_second_shutdown_never_reruns_what_finished_before_the_first() -> TestResult {
+    let dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let (d, s) = launch_until_cut(&dirs).await?;
+    d.shutdown().await;
+    std::fs::remove_file(dirs.2.path().join("pid"))?;
+    let d = boot(&dirs).await?;
+    resume(&d, &s).await?;
+    wait_for_sleep(&dirs).await?;
+    d.shutdown().await;
+    std::fs::remove_file(dirs.2.path().join("slow"))?;
+    let d = boot(&dirs).await?;
+    resume(&d, &s).await?;
+    wait_status(&d, &s, SessionStatus::Completed).await?;
+    // n_a once, n_b three times, each later one with the cut work replayed.
+    assert_eq!((count(&dirs, "calls"), count(&dirs, "replayed")), (4, 2));
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn cut_work_that_no_longer_applies_fails_the_node_with_the_reason() -> TestResult {
+    let dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let (d, s) = launch_until_cut(&dirs).await?;
+    d.shutdown().await;
+    let paths = WorkspacePaths::of(dirs.1.path());
+    let db = WorkspaceDb::connect(&paths.store_db).await?;
+    let cut = db.list_cut_runs(&s.id).await?;
+    db.pool().close().await;
+    let hash = (cut.first().and_then(|c| c.patch_asset_hash.clone())).ok_or("no patch kept")?;
+    // The cut work now conflicts with what the node starts from.
+    let blob = flow_contracts::AssetStore::blob_path(
+        &flow_git_cas::FsAssetStore::new(&paths.assets),
+        &hash,
+    )?;
+    std::fs::set_permissions(&blob, std::fs::Permissions::from_mode(0o644))?;
+    std::fs::write(
+        &blob,
+        "--- a/missing.txt\n+++ b/missing.txt\n@@ -1 +1 @@\n-old\n+new\n",
+    )?;
+    std::fs::remove_file(dirs.2.path().join("slow"))?;
+    let d = boot(&dirs).await?;
+    resume(&d, &s).await?;
+    wait_status(&d, &s, SessionStatus::Failed).await?;
+    let db = WorkspaceDb::connect(&paths.store_db).await?;
+    let cps = db.list_checkpoints(&s.id).await?;
+    let run = (cps.iter().rev().find_map(|c| c.run_id.clone())).ok_or("no run")?;
+    let seen = call(&d, Method::GET, &format!("/api/runs/{run}"), Value::Null).await?;
+    let seen = seen.to_string();
+    assert!(
+        seen.contains("no longer applies: error: missing.txt"),
+        "{seen}"
+    );
+    assert_eq!(
+        count(&dirs, "calls"),
+        2,
+        "never rerun silently from scratch"
+    );
+    d.shutdown().await;
     Ok(())
 }

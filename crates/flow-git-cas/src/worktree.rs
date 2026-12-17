@@ -762,6 +762,43 @@ impl GitWorktreeDriver {
         Ok((!patch.iter().all(u8::is_ascii_whitespace)).then_some(patch))
     }
 
+    /// Points the hidden ref `hidden_ref` at `commit` in the repository of `worktree`, so a
+    /// later patch has its base kept.
+    ///
+    /// # Errors
+    /// Fails on a ref that is not hidden, an option-like `commit`, or when Git fails.
+    pub async fn pin_ref(worktree: &Path, hidden_ref: &str, commit: &str) -> ContractResult<()> {
+        validate_hidden_ref(hidden_ref)?;
+        run_git(worktree, ["update-ref", hidden_ref, plain_rev(commit)?]).await?;
+        Ok(())
+    }
+
+    /// Applies the patch file `patch` at the top of the checkout `dir` is in (never from a
+    /// subfolder, where Git would skip every path outside it), whole or not at all.
+    ///
+    /// # Errors
+    /// Fails with Git's own words when the patch does not apply.
+    pub async fn apply_patch(dir: &Path, patch: &Path) -> ContractResult<()> {
+        let top = run_git_stdout_trimmed(dir, ["rev-parse", "--show-toplevel"]).await?;
+        let mut cmd = Command::new("git");
+        cmd.arg("-C")
+            .arg(&top)
+            .args(["apply", "--whitespace=nowarn", "--"]);
+        cmd.arg(patch)
+            .stdin(Stdio::null())
+            .env("GIT_TERMINAL_PROMPT", "0");
+        for key in ISOLATED_GIT_ENV_KEYS {
+            cmd.env_remove(key);
+        }
+        let out = cmd.output().await?;
+        if out.status.success() {
+            return Ok(());
+        }
+        Err(ContractError::Git(
+            String::from_utf8_lossy(&out.stderr).trim().to_owned(),
+        ))
+    }
+
     /// Puts an app-managed checkout back at `start_ref`, dropping its commits, edits and
     /// untracked files. Refuses any checkout whose repository lies outside `managed_root`
     /// (`<workspace>/.prometheon/`), so the user's own folder and branches are never reset.
@@ -1523,6 +1560,50 @@ mod tests {
     use flow_contracts::WorkspacePaths;
     use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
     use tempfile::TempDir;
+
+    /// A patch against a pinned base keeps the commits made on top of it, and applied from a
+    /// subfolder of another checkout it still writes the paths outside that subfolder.
+    #[tokio::test]
+    async fn a_pinned_base_patch_keeps_commits_and_applies_outside_the_subfolder()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = TempDir::new()?;
+        let (repo, other) = (tmp.path().join("repo"), tmp.path().join("other"));
+        tokio::fs::create_dir_all(repo.join("out")).await?;
+        run_git(&repo, ["init", "-q"]).await?;
+        let commit = [
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "commit.gpgsign=false",
+        ];
+        let commit = [&commit[..], &["commit", "-qm"]].concat();
+        run_git(&repo, [&commit[..], &["init", "--allow-empty"]].concat()).await?;
+        let base = run_git_stdout_trimmed(&repo, ["rev-parse", "HEAD"]).await?;
+        let pin = "refs/flows/run_1/n/cut_base_1";
+        GitWorktreeDriver::pin_ref(&repo, pin, &base).await?;
+        let wt = other.to_string_lossy().into_owned();
+        run_git(
+            &repo,
+            ["worktree", "add", "-q", "--detach", wt.as_str(), pin],
+        )
+        .await?;
+        tokio::fs::write(repo.join("committed.txt"), "c").await?;
+        run_git(&repo, ["add", "committed.txt"]).await?;
+        run_git(&repo, [&commit[..], &["work"]].concat()).await?;
+        tokio::fs::write(repo.join("outside.txt"), "o").await?;
+        let patch = GitWorktreeDriver::patch_since(&repo, pin).await?;
+        let file = tmp.path().join("cut.patch");
+        tokio::fs::write(&file, patch.ok_or("no patch")?).await?;
+        tokio::fs::create_dir_all(other.join("out")).await?;
+        GitWorktreeDriver::apply_patch(&other.join("out"), &file).await?;
+        assert!(other.join("committed.txt").is_file());
+        assert!(other.join("outside.txt").is_file());
+        let again = GitWorktreeDriver::apply_patch(&other, &file).await;
+        assert!(matches!(again, Err(ContractError::Git(msg)) if msg.contains("already exists")));
+        Ok(())
+    }
 
     #[tokio::test]
     async fn subfolders_and_linked_worktree_share_lock_key_and_preserve_linked_workspace_root()

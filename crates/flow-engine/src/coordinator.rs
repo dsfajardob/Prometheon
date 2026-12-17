@@ -132,6 +132,8 @@ pub struct CutNode {
     pub iteration: u32,
     /// The worktree the node worked in, still leased.
     pub worktree: Option<PathBuf>,
+    /// The commit the cut attempt started from, when known.
+    pub start_commit: Option<String>,
 }
 
 /// What a cut run left to resume from.
@@ -536,6 +538,7 @@ impl FlowCoordinator {
                 let node = CutNode {
                     run_id: run_id.clone(),
                     worktree: worktrees.get(&node_id).cloned(),
+                    start_commit: self.lease_tracker.start_commit(&run_id, &node_id).await,
                     node_id,
                     iteration,
                 };

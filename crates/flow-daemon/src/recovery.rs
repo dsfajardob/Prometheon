@@ -7,9 +7,10 @@ use std::{num::NonZeroU32, path::Path, sync::Arc};
 
 use async_trait::async_trait;
 use flow_contracts::{
-    Actor, AgentInvocation, AssetKind, AssetStore, CardExecutionState, ConversationMode,
-    EventStore, FlowValue, HarnessId, HarnessRegistry, NewEvent, NodeRunStatus, PortId, RunId,
-    SessionEvent, SessionId, SessionStatus, WorkspacePaths, now_utc_ms,
+    Actor, AgentInvocation, AssetKind, AssetStore, CardExecutionState, ContractError,
+    ConversationMode, EventStore, FlowValue, HarnessId, HarnessRegistry, NewEvent, NodeId,
+    NodeRunStatus, PortId, RunId, SessionEvent, SessionId, SessionStatus, WorkspacePaths,
+    now_utc_ms,
     session_runtime::{AfterRestartPolicy, NodeContinuationMode, PauseReason},
 };
 use flow_engine::{
@@ -20,7 +21,6 @@ use flow_engine::{
             CONTINUATION_PORT, RunningNode, StoredRun, plan_cut_run_continuation,
             plan_startup_reconciliation,
         },
-        state::SessionState,
     },
 };
 use flow_git_cas::GitWorktreeDriver;
@@ -30,12 +30,19 @@ use crate::{
     error::DaemonError,
     lock::acquire_dir_lock,
     routes::AppState,
+    sessions_routes::open_gates_state,
     settings::settings_file_path,
     workspace_stores::{WorkspaceLookup, WorkspaceStore, WorkspaceStores},
 };
 
+/// The hidden ref pinning the commit a cut attempt started from: its patch is taken against it.
+fn cut_base_ref(run: &RunId, node: &NodeId, attempt: u32) -> String {
+    format!("refs/flows/{run}/{node}/cut_base_{}", attempt.max(1))
+}
+
 /// Reads what a cut node leaves to resume from: the CLI session of its latest work invocation
-/// and the patch of its worktree's uncommitted changes, kept in the workspace's CAS.
+/// and the patch of its work since the attempt started (its own commits included), kept in the
+/// workspace's CAS.
 pub struct CasCutProbe {
     pub store: Arc<WorkspaceStore>,
 }
@@ -45,9 +52,14 @@ impl CutRunProbe for CasCutProbe {
     async fn cut_details(&self, node: &CutNode) -> CutDetails {
         let db = self.store.db();
         let cli_session_id = (db.latest_work_session(&node.run_id, &node.node_id).await).ok();
-        let patch = match &node.worktree {
-            Some(dir) => GitWorktreeDriver::patch_since(dir, "HEAD").await.ok(),
-            None => None,
+        let base = cut_base_ref(&node.run_id, &node.node_id, node.iteration);
+        let patch = match (&node.worktree, &node.start_commit) {
+            (Some(dir), Some(sha)) => match GitWorktreeDriver::pin_ref(dir, &base, sha).await {
+                Ok(()) => GitWorktreeDriver::patch_since(dir, &base).await.ok(),
+                Err(_) => GitWorktreeDriver::patch_since(dir, "HEAD").await.ok(),
+            },
+            (Some(dir), None) => GitWorktreeDriver::patch_since(dir, "HEAD").await.ok(),
+            (None, _) => None,
         };
         let mut patch_asset_hash = None;
         if let Some(bytes) = patch.flatten().filter(|b| !b.is_empty()) {
@@ -85,7 +97,10 @@ pub async fn run_checkpoint(
     let mut checkpoint = RunCheckpoint::default();
     let nodes = db.get_run_details(from).await?.map(|d| d.nodes);
     for node in nodes.unwrap_or_default() {
-        if node.status == NodeRunStatus::Succeeded {
+        if matches!(
+            node.status,
+            NodeRunStatus::Succeeded | NodeRunStatus::Skipped
+        ) {
             checkpoint.completed.insert(node.node_id.clone(), node);
         }
     }
@@ -107,7 +122,7 @@ pub async fn run_checkpoint(
         let caps = backend
             .map(|b| b.harness_capabilities())
             .unwrap_or_default();
-        let base = format!("refs/flows/{from}/{}/iter_{}", cut.node_id, cut.attempt);
+        let base = cut_base_ref(from, &cut.node_id, cut.attempt.get());
         if let Some(mode) = plan_cut_run_continuation(&cuts, &cut.node_id, &caps, &base) {
             checkpoint.continuations.insert(cut.node_id.clone(), mode);
         }
@@ -116,21 +131,30 @@ pub async fn run_checkpoint(
 }
 
 /// Hands a cut node's continuation to its next invocation: it continues the CLI's own
-/// conversation, told what happened, or starts afresh with the cut work's patch applied.
+/// conversation, told what happened, or starts afresh with the cut work's patch applied at the
+/// top of its worktree.
+///
+/// # Errors
+/// The cut work's patch is gone or no longer applies: the node fails with that reason, in plain
+/// words, and never silently starts from scratch.
 pub async fn continue_cut_work(
     store: &WorkspaceStore,
     inputs: &std::collections::BTreeMap<PortId, FlowValue>,
     workdir: &Path,
     invocation: &mut AgentInvocation,
-) {
+) -> Result<(), String> {
     let Some(FlowValue::Json(raw)) = inputs.get(&PortId::from(CONTINUATION_PORT)) else {
-        return;
+        return Ok(());
     };
     match serde_json::from_value::<NodeContinuationMode>(raw.clone()) {
         Ok(NodeContinuationMode::ResumeCliSession {
             cli_session_id,
             recovery_brief,
         }) => {
+            // The CLI's own conversation resumes from the new run's worktree, a different folder
+            // from where it began. A CLI that cannot find it there exits with its reason and the
+            // node fails with it: nothing falls back to a fresh start. (Whether each CLI finds a
+            // session across folders is a real-CLI check the orchestrator tracks.)
             invocation.prompt = recovery_brief;
             invocation.resume_session_id = Some(cli_session_id.clone());
             invocation.conversation = ConversationMode::Resume {
@@ -140,23 +164,24 @@ pub async fn continue_cut_work(
         Ok(NodeContinuationMode::ReplayFromPatch {
             patch_asset_hash, ..
         }) => {
-            let Ok(blob) = store.asset_store().blob_path(&patch_asset_hash) else {
-                return;
-            };
-            let applied = tokio::process::Command::new("git")
-                .arg("-C")
-                .arg(workdir)
-                .args(["apply", "--whitespace=nowarn"])
-                .arg(&blob)
-                .stdin(std::process::Stdio::null())
-                .output()
-                .await;
-            if !applied.is_ok_and(|out| out.status.success()) {
-                tracing::warn!(dir = %workdir.display(), "the cut work's patch did not apply");
-            }
+            const LOST: &str = "The work cut when the app stopped";
+            let blob = (store.asset_store().blob_path(&patch_asset_hash))
+                .map_err(|_| format!("{LOST} is no longer saved, so it cannot continue"))?;
+            GitWorktreeDriver::apply_patch(workdir, &blob)
+                .await
+                .map_err(|err| format!("{LOST} no longer applies: {}", git_reason(&err)))?;
         }
         Err(err) => tracing::warn!(error = %err, "unreadable continuation"),
     }
+    Ok(())
+}
+
+/// Git's own words, without the error's prefix.
+fn git_reason(err: &ContractError) -> String {
+    if let ContractError::Git(reason) = err {
+        return reason.clone();
+    }
+    err.to_string()
 }
 
 /// A clean shutdown, once its runs are cut: every session still running or pausing in an open
@@ -276,18 +301,26 @@ async fn reconcile(db: &WorkspaceDb, with_runs: bool) -> Result<(), DaemonError>
             continue;
         };
         let read = session.updated_at_utc_ms;
+        // A pause the person asked for stays theirs: only a running session is paused for the
+        // restart, listed on the banner and resumed by the restart policy.
+        let reason = match (session.status, session.pause_reason.take()) {
+            (SessionStatus::Pausing, Some(theirs)) => theirs,
+            _ => next.pause_reason.clone().unwrap_or(PauseReason::Restart),
+        };
         session.status = next.status;
-        session.pause_reason.clone_from(&next.pause_reason);
+        session.pause_reason = Some(reason.clone());
         (session.paused_at_utc_ms, session.finishing_runs_count) = (Some(now), None);
         session.updated_at_utc_ms = now;
         db.update_session(&session, read).await?;
-        let reason = next.pause_reason.clone().unwrap_or(PauseReason::Restart);
         let paused = SessionEvent::SessionPaused {
             reason: reason.clone(),
         };
         (db.event_store())
             .append(NewEvent::session(sid.clone(), None, paused))
             .await?;
+        if reason != PauseReason::Restart {
+            continue;
+        }
         sqlx::query(
             "INSERT INTO recovery_notices (session_id, pause_reason_json, stopped_at_utc_ms,
                 triggers_suspended, resolved_at_utc_ms) VALUES (?1, ?2, ?3, 1, NULL)
@@ -320,15 +353,25 @@ pub async fn auto_resume_at_boot(state: &AppState) {
         return;
     };
     for entry in known {
-        let Ok(store) = state.workspaces.open(&entry.root_path).await else {
+        // Read-only first: only a workspace with a stopped session is opened for writing.
+        let Ok(WorkspaceLookup::Open(read)) = state.workspaces.lookup(&entry.root_path).await
+        else {
             continue;
         };
         let open: Result<Vec<String>, _> = sqlx::query_scalar(
             "SELECT session_id FROM recovery_notices WHERE resolved_at_utc_ms IS NULL",
         )
-        .fetch_all(store.db().pool())
+        .fetch_all(read.db().pool())
         .await;
-        for sid in open.unwrap_or_default().into_iter().map(SessionId::new) {
+        drop(read);
+        let open = open.unwrap_or_default();
+        if open.is_empty() {
+            continue;
+        }
+        let Ok(store) = state.workspaces.open(&entry.root_path).await else {
+            continue;
+        };
+        for sid in open.into_iter().map(SessionId::new) {
             if let Err(err) = resume(state, &store, &sid).await {
                 tracing::warn!(session = %sid, error = %err, "session not resumed after restart");
             }
@@ -355,8 +398,9 @@ async fn resume(
         pause_reason: session.pause_reason.clone(),
         finishing_runs: 0,
     };
-    let no_gates = SessionState::new(Vec::new(), NonZeroU32::MIN);
-    let next = transition(&current, &LifecycleRequest::Resume, &no_gates)
+    // The same reading as the person's resume: a session waiting at a gate goes back to it.
+    let gates = open_gates_state(db, sid).await?;
+    let next = transition(&current, &LifecycleRequest::Resume, &gates)
         .map_err(|err| DaemonError::Internal(format!("{err:?}")))?;
     let now = now_utc_ms();
     (session.status, session.pause_reason) = (next.status, next.pause_reason);

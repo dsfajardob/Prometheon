@@ -22,10 +22,10 @@ use axum::{
 use flow_contracts::{
     AgentProfile, CardExecutionState, CliProviderDetector, FlowConfigFile, FlowEngineBackend,
     GateDecision, GateId, HarnessDetection, HarnessId, LoginState, OpenGate, Session,
-    SessionCheckpoint, SessionId, SessionStatus,
+    SessionCheckpoint, SessionId, SessionStatus, WorkspacePaths,
 };
 use flow_daemon::{
-    DaemonConfig, RunningDaemon, WorkspaceLookup,
+    DaemonConfig, RunningDaemon, WorkspaceDb, WorkspaceLookup,
     agent_configs::persist_global_agent_profile_file_first, gates_routes::decide_in_store,
     start_daemon_with_detector,
 };
@@ -819,6 +819,42 @@ async fn a_review_gate_open_at_a_restart_carries_over_to_the_next_attempt() -> T
     );
     let calls = std::fs::read_to_string(dirs.2.path().join("calls.log"))?;
     assert_eq!(calls.lines().count(), 3, "{calls}");
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn auto_resume_after_a_restart_goes_back_to_the_open_gate() -> TestResult {
+    let dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let wait = json!({"gate": {"kind": "pre_turn_wait_for_me"}});
+    let (d, s) = launch(&dirs, &[("build", "agt_ok", wait)], 1).await?;
+    let first = wait_gate(&d, &s.id, None).await?;
+    d.shutdown().await;
+    // What a daemon killed while the session was running leaves, with the auto-resume policy.
+    let db = WorkspaceDb::connect(&WorkspacePaths::of(dirs.1.path()).store_db).await?;
+    let mut running = db.get_session(&s.id, None).await?.ok_or("no session")?;
+    let read = running.updated_at_utc_ms;
+    running.status = SessionStatus::Running;
+    db.update_session(&running, read).await?;
+    db.pool().close().await;
+    let settings = dirs.0.path().join("settings.json");
+    std::fs::write(settings, r#"{"after_restart":"auto_resume"}"#)?;
+    let d = boot(&dirs).await?;
+    let db = WorkspaceDb::connect(&WorkspacePaths::of(dirs.1.path()).store_db).await?;
+    let resumed = db.get_session(&s.id, None).await?.ok_or("no session")?;
+    db.pool().close().await;
+    // Resumed as the person's resume would: back at the gate, which stayed open.
+    assert_eq!(
+        (resumed.status, resumed.pause_reason),
+        (SessionStatus::NeedsYou, None)
+    );
+    let open = open_gates(&d, dirs.1.path(), &s.id, 1).await?;
+    assert_eq!(json!(open[0].gate_id), first["gate_id"]);
+    assert_eq!(
+        post_gate(&d, &s.id, &first, "decide", approve()).await?,
+        StatusCode::ACCEPTED
+    );
+    wait_status(&d, &s.id, SessionStatus::Completed).await?;
     d.shutdown().await;
     Ok(())
 }

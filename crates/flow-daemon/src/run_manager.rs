@@ -1649,6 +1649,11 @@ impl RunManager {
                     let (id, ws) = (run_id.clone(), exec_workspace);
                     let end = match &checkpoint {
                         Some(from) => {
+                            // The nodes it picks up from are this run's too, so a second
+                            // interruption never runs them again.
+                            for snapshot in from.completed.values() {
+                                sink.reconcile_final_node(&run_id, snapshot).await;
+                            }
                             coordinator
                                 .execute_flow_from_checkpoint(id, ws, flow, controls, from)
                                 .await
@@ -1679,9 +1684,12 @@ impl RunManager {
                         // A pause drained it: the nodes it finished are kept, so a resume
                         // picks up from them.
                         Ok(RunEnd::Drained { nodes, .. }) => {
-                            let done = nodes
-                                .values()
-                                .filter(|n| n.status == NodeRunStatus::Succeeded);
+                            let done = nodes.values().filter(|n| {
+                                matches!(
+                                    n.status,
+                                    NodeRunStatus::Succeeded | NodeRunStatus::Skipped
+                                )
+                            });
                             for snapshot in done {
                                 sink.reconcile_final_node(&run_id, snapshot).await;
                             }

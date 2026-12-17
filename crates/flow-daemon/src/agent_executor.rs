@@ -478,7 +478,8 @@ impl HarnessAdapter for InvocationBridge {
         };
         // A cut node picks up its work: its CLI conversation, or its patch replayed.
         crate::recovery::continue_cut_work(&self.store, &req.inputs, &req.workdir, &mut invocation)
-            .await;
+            .await
+            .map_err(ContractError::Other)?;
         let session = self.session.as_ref();
         let lines = self.talk.get(&req.node_id).cloned().unwrap_or_default();
         let peers: BTreeMap<NodeId, PlannedNode> = (lines.iter())
