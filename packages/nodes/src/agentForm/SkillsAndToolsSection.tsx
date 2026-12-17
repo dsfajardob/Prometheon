@@ -1,4 +1,5 @@
 import type { Dispatch, ReactElement, SetStateAction } from 'react';
+import type { AgentToolName } from '@prometheon/contracts';
 import { Badge } from '@prometheon/ui';
 import { TriangleAlert } from 'lucide-react';
 import { joinClassNames } from '../classNames';
@@ -11,13 +12,15 @@ export interface SkillsAndToolsSectionProps {
   readonly mcpServers: readonly AgentNamedItem[];
   /** False when the selected CLI does not take MCP servers. */
   readonly mcpSupported?: boolean | undefined;
+  /** Run tools the tool service granted the latest run; undefined when no run is known. */
+  readonly runtimeGrants?: readonly AgentToolName[] | undefined;
   readonly setValues: Dispatch<SetStateAction<AgentFormValues>>;
 }
 
 export function SkillsAndToolsSection(
   props: SkillsAndToolsSectionProps,
 ): ReactElement {
-  const { values, submitting, librarySkills, mcpServers, mcpSupported = true, setValues } = props;
+  const { values, submitting, librarySkills, mcpServers, mcpSupported = true, runtimeGrants, setValues } = props;
 
   function handleToolToggle(
     toolKey: 'read' | 'edit' | 'shell' | 'web',
@@ -160,34 +163,20 @@ export function SkillsAndToolsSection(
             </span>
           </div>
         ) : null}
-      </fieldset>
 
-      {/* Project Brain */}
-      <div className="space-y-1.5">
-        <p className="text-xs font-medium text-foreground">Project Brain</p>
-        <label
-          htmlFor="agent-brain-write"
-          className="flex cursor-pointer items-center gap-2.5 text-xs"
-        >
-          <input
-            id="agent-brain-write"
-            type="checkbox"
-            disabled={submitting}
-            checked={values.brainWrite}
-            onChange={(event): void => {
-              const checked = event.currentTarget.checked;
-              setValues((prev) => ({ ...prev, brainWrite: checked }));
-            }}
-            className="h-3.5 w-3.5 accent-primary"
-          />
-          <span className="font-medium text-foreground underline decoration-dotted underline-offset-4">
-            May write to the Brain
-          </span>
-          <span className="text-muted-foreground">
-            A flow, a project or a session can say otherwise
-          </span>
-        </label>
-      </div>
+        {runtimeGrants !== undefined ? (
+          <div data-testid="agent-runtime-grants" className="flex flex-wrap items-center gap-1.5 pt-1 text-xs">
+            <span className="text-muted-foreground">Granted on its last run</span>
+            {runtimeGrants.length > 0 ? (
+              runtimeGrants.map((tool) => (
+                <Badge key={tool} tone="neutral" className="font-mono">{tool}</Badge>
+              ))
+            ) : (
+              <span className="text-muted-foreground">no run tools</span>
+            )}
+          </div>
+        ) : null}
+      </fieldset>
 
       {/* MCP servers */}
       <div data-testid="agent-mcp-servers" aria-disabled={!mcpSupported} className={mcpSupported ? 'space-y-1.5' : 'space-y-1.5 opacity-50'}>
