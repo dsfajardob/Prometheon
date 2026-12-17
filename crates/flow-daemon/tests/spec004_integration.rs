@@ -783,9 +783,11 @@ async fn invocation_preview_builds_command_line_and_rejects_unknown_harness() ->
     .await?;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(preview.program, "claude");
+    // Claude Code reads the prompt on stdin, so the preview shows the flags only.
     assert!(
-        preview.args.iter().any(|arg| arg.contains("Run checks")),
-        "expected prompt in preview args: {:?}",
+        preview.args.iter().any(|arg| arg == "claude-opus-4-6")
+            && !preview.args.iter().any(|arg| arg.contains("Run checks")),
+        "expected model flag and no prompt in preview args: {:?}",
         preview.args
     );
 

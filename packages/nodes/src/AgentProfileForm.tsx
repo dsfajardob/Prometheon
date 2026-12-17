@@ -26,6 +26,7 @@ import {
   matchSupportedEffort,
   pickDefaultHarnessModel,
 } from './agentHelpers';
+import { resolveAgentControlAvailability } from './agentCapabilityRules';
 import { joinClassNames } from './classNames';
 import {
   COMMAND_PREVIEW_DEBOUNCE_MS,
@@ -325,8 +326,8 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
         )
       : null;
 
-  const effortNotSupportedByCatalog =
-    catalogSupportedEfforts !== null && catalogSupportedEfforts.length === 0;
+  const controls = resolveAgentControlAvailability(harnesses, values.provider !== '' ? values.provider : null, effectiveModel);
+  const effortNotSupportedByCatalog = !controls.effort;
 
   const customModelEfforts = getAvailableEffortsForProvider(
     harnesses,
@@ -679,6 +680,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
         getFieldError={getFieldError}
         setValues={setValues}
         clearLocalErrors={clearLocalErrors}
+        resumeSupported={values.agentKind !== 'cli_harness' || controls.resume}
       />
 
       {/* Prompts & Skills/Tools (CLI-only; disabled for Python custom agents) */}
@@ -700,6 +702,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
           submitting={submitting || isEditingCustomProgram}
           librarySkills={librarySkills}
           mcpServers={mcpServers}
+          mcpSupported={values.agentKind !== 'cli_harness' || controls.mcp}
           setValues={setValues}
         />
       </fieldset>

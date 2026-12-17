@@ -1,17 +1,34 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ReactElement } from 'react';
+import type { ComponentType, ReactElement } from 'react';
 import type {
   HarnessCapabilities,
+  HarnessCommandDisplayProps,
   HarnessCommandReport,
   HarnessCommandSpec,
   HarnessOverview,
+  HarnessReportSection,
   HarnessScreenModule,
   HarnessScreenPlugin,
 } from '@prometheon/contracts';
 import { Spec002ApiError } from '@prometheon/domain';
-import { Button, PageContainer, PageHeader, SectionHeading } from '@prometheon/ui';
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+  Badge,
+  Button,
+  PageContainer,
+  PageHeader,
+  SectionHeading,
+} from '@prometheon/ui';
 import { ArrowLeft } from 'lucide-react';
-import { DefaultHarnessCommandDisplay, defaultHarnessScreenModule } from './DefaultHarnessScreen';
+import {
+  DefaultHarnessCommandDisplay,
+  ReportMeterItem,
+  ReportOutcomeFooter,
+  defaultHarnessScreenModule,
+  renderReportSection,
+} from './DefaultHarnessScreen';
 
 export interface HarnessScreenShellProps {
   readonly overview: HarnessOverview;
@@ -57,6 +74,85 @@ function isRunnableCommand(spec: HarnessCommandSpec): boolean {
   return spec.args !== undefined && spec.args !== null;
 }
 
+export interface CommandDisplayOptions {
+  readonly testId: string;
+  readonly badgeLabel: string;
+  readonly preferredKinds?: readonly HarnessReportSection['kind'][] | undefined;
+  readonly showDiffLineStats?: boolean | undefined;
+}
+
+function countDiffChanges(sections: readonly HarnessReportSection[]): { readonly added: number; readonly removed: number } {
+  let added = 0;
+  let removed = 0;
+  for (const section of sections) {
+    if (section.kind !== 'diff') continue;
+    for (const line of section.patch.split('\n')) {
+      if (line.startsWith('+') && !line.startsWith('+++')) added += 1;
+      else if (line.startsWith('-') && !line.startsWith('---')) removed += 1;
+    }
+  }
+  return { added, removed };
+}
+
+export function createCommandDisplay(options: CommandDisplayOptions): ComponentType<HarnessCommandDisplayProps> {
+  const { testId, badgeLabel, preferredKinds = [], showDiffLineStats = false } = options;
+  return function BespokeHarnessCommandDisplay(props: HarnessCommandDisplayProps): ReactElement {
+    const { spec, report } = props;
+    const orderedSections =
+      preferredKinds.length === 0
+        ? report.sections
+        : [
+            ...report.sections.filter((s) => preferredKinds.includes(s.kind)),
+            ...report.sections.filter((s) => !preferredKinds.includes(s.kind)),
+          ];
+    const diffStats = showDiffLineStats ? countDiffChanges(report.sections) : null;
+
+    return (
+      <div data-testid={testId} className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge tone="neutral">{badgeLabel}</Badge>
+            <span className="font-mono text-xs text-muted-foreground">{spec.cli_args_preview}</span>
+          </div>
+          {diffStats !== null && (diffStats.added > 0 || diffStats.removed > 0) ? (
+            <span data-testid={`${testId}-diff-stats`} className="inline-flex items-center gap-2 font-mono text-xs tabular-nums">
+              <span className="text-status-success">{`+${String(diffStats.added)}`}</span>
+              <span className="text-status-error">{`-${String(diffStats.removed)}`}</span>
+            </span>
+          ) : null}
+        </div>
+        {orderedSections.length === 0 ? (
+          report.raw.length > 0 ? (
+            <pre data-testid="harness-command-raw" className="max-h-72 overflow-auto font-mono text-xs leading-relaxed whitespace-pre-wrap text-foreground">
+              {report.raw}
+            </pre>
+          ) : (
+            <p className="text-xs text-muted-foreground">No output.</p>
+          )
+        ) : (
+          <div className="space-y-4">
+            {orderedSections.map((section, idx) =>
+              section.kind === 'meters' && section.meters.length > 0 ? (
+                <div key={`${section.kind}-${String(idx)}`} className="space-y-2">
+                  {section.title.trim().length > 0 ? <h3 className="text-xs font-medium text-foreground">{section.title}</h3> : null}
+                  <div className="grid grid-cols-1 gap-x-6 gap-y-3 sm:grid-cols-2">
+                    {section.meters.map((meter, mIdx) => (
+                      <ReportMeterItem key={`${meter.label}-${String(mIdx)}`} meter={meter} />
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <div key={`${section.kind}-${String(idx)}`}>{renderReportSection(section)}</div>
+              ),
+            )}
+          </div>
+        )}
+        <ReportOutcomeFooter report={report} />
+      </div>
+    );
+  };
+}
+
 export function extractDaemonError(err: unknown): string {
   if (err instanceof Spec002ApiError && err.detail.trim().length > 0) return err.detail;
   if (err instanceof Error && err.message.trim().length > 0) return err.message;
@@ -73,6 +169,7 @@ export function HarnessScreenShell(props: HarnessScreenShellProps): ReactElement
     readonly error: string | null;
   } | null>(null);
   const [commandStates, setCommandStates] = useState<Readonly<Record<string, CommandRunState>>>({});
+  const [rawOpenCommands, setRawOpenCommands] = useState<Readonly<Record<string, boolean>>>({});
 
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -119,6 +216,8 @@ export function HarnessScreenShell(props: HarnessScreenShellProps): ReactElement
   const resolvedPath = detection.resolved_path?.trim() ?? '';
   const checked = descriptor.checked_versions?.trim() ?? '';
   const installHint = descriptor.install_hint?.trim() ?? '';
+  // Computed by the daemon (`with_checked_version_notice`); the UI only displays it.
+  const versionNotice = detection.checked_version_notice?.trim() ?? '';
   const ScreenComponent = activeModule?.Screen ?? null;
 
   const runnableCommands = descriptor.commands.filter(isRunnableCommand);
@@ -187,6 +286,13 @@ export function HarnessScreenShell(props: HarnessScreenShellProps): ReactElement
           }
         />
 
+        {versionNotice.length > 0 ? (
+          <Alert variant="warning" testId="harness-checked-version-mismatch">
+            <AlertTitle>Checked CLI version mismatch</AlertTitle>
+            <AlertDescription>{versionNotice}</AlertDescription>
+          </Alert>
+        ) : null}
+
         {pluginError !== null ? (
           <p role="alert" className="text-xs text-status-error">{pluginError}</p>
         ) : ScreenComponent !== null ? (
@@ -245,12 +351,37 @@ export function HarnessScreenShell(props: HarnessScreenShellProps): ReactElement
                       <p role="alert" data-testid={`harness-command-error-${spec.command}`} className="text-xs text-status-error">{entry.error}</p>
                     ) : null}
                     {entry?.report !== undefined && entry.report !== null ? (
-                      <div data-testid={`harness-command-report-${spec.command}`} className="rounded-md bg-muted/50 p-3">
+                      <div data-testid={`harness-command-report-${spec.command}`} className="space-y-2 rounded-md bg-muted/50 p-3">
                         {CustomDisplay !== undefined ? (
                           <CustomDisplay descriptor={descriptor} spec={spec} report={entry.report} />
                         ) : (
                           <DefaultHarnessCommandDisplay descriptor={descriptor} spec={spec} report={entry.report} />
                         )}
+                        {entry.report.sections.length > 0 && entry.report.raw.trim().length > 0 ? (
+                          <div className="space-y-1.5 border-t border-border/60 pt-2">
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              testId={`harness-command-raw-toggle-${spec.command}`}
+                              onClick={(): void => {
+                                setRawOpenCommands((prev) => ({
+                                  ...prev,
+                                  [spec.command]: !(prev[spec.command] ?? false),
+                                }));
+                              }}
+                            >
+                              {rawOpenCommands[spec.command] ? 'Hide raw output' : 'Show raw output'}
+                            </Button>
+                            {rawOpenCommands[spec.command] ? (
+                              <pre
+                                data-testid={`harness-command-raw-${spec.command}`}
+                                className="max-h-60 overflow-auto rounded border border-border bg-background/60 p-2 font-mono text-xs leading-relaxed whitespace-pre-wrap text-foreground"
+                              >
+                                {entry.report.raw}
+                              </pre>
+                            ) : null}
+                          </div>
+                        ) : null}
                       </div>
                     ) : null}
                   </li>
@@ -288,21 +419,31 @@ export function HarnessScreenShell(props: HarnessScreenShellProps): ReactElement
 
         <section aria-label="Capabilities" data-testid="harness-section-capabilities" className="space-y-3">
           <SectionHeading title="Capabilities" />
-          <dl className="grid max-w-2xl grid-cols-1 gap-x-10 gap-y-2 sm:grid-cols-2">
-            {orderedCapabilities.map((key) => {
-              const available = descriptor.capabilities[key];
-              const tone = available ? 'text-foreground' : 'text-muted-foreground';
-              return (
-                <div key={key} data-testid={`harness-capability-${key}`} className="flex items-center justify-between gap-4">
-                  <dt className={`text-[13px] ${tone}`}>{CAPABILITY_LABELS[key]}</dt>
-                  <dd className={`inline-flex shrink-0 items-center gap-1.5 text-xs ${tone}`}>
-                    <span aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${available ? 'bg-status-success' : 'bg-status-idle'}`} />
-                    <span>{available ? 'available' : 'not available'}</span>
-                  </dd>
-                </div>
-              );
-            })}
-          </dl>
+          <table data-testid="harness-capabilities-table" className="w-full max-w-2xl border-collapse text-left">
+            <thead className="sr-only">
+              <tr>
+                <th>Capability</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {orderedCapabilities.map((key) => {
+                const available = descriptor.capabilities[key];
+                const tone = available ? 'text-foreground' : 'text-muted-foreground';
+                return (
+                  <tr key={key} data-testid={`harness-capability-${key}`} className="border-b border-border/60 last:border-b-0">
+                    <td className={`py-1.5 pr-4 text-[13px] ${tone}`}>{CAPABILITY_LABELS[key]}</td>
+                    <td className="py-1.5 text-right">
+                      <span className={`inline-flex shrink-0 items-center gap-1.5 text-xs ${tone}`}>
+                        <span aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${available ? 'bg-status-success' : 'bg-status-idle'}`} />
+                        <span>{available ? 'available' : 'not available'}</span>
+                      </span>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
         </section>
       </PageContainer>
     </main>

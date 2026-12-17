@@ -17,8 +17,10 @@ function parseArgs(argv) {
     } else if (arg === '--resume' && i + 1 < argv.length) {
       resumeId = argv[i + 1];
       i += 1;
-    } else if (arg === '--allowedTools' && i + 1 < argv.length) {
+    } else if ((arg === '--allowedTools' || arg === '--tools') && i + 1 < argv.length) {
       allowedTools = argv[i + 1];
+      i += 1;
+    } else if (arg === '--setting-sources' || arg === '--permission-mode' || arg === '--output-format' || arg === '--model' || arg === '--effort' || arg === '--system-prompt') {
       i += 1;
     }
   }
@@ -72,10 +74,21 @@ async function rpc(url, token, id, method, params) {
   }
 }
 
+async function readPipedStdin() {
+  if (process.stdin.isTTY) return '';
+  const chunks = [];
+  for await (const chunk of process.stdin) {
+    chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
 async function main() {
-  const { mcpConfig, resumeId, allowedTools, prompt } = parseArgs(process.argv.slice(2));
-  if (allowedTools !== null) {
-    throw new Error(`Expected local tools disabled, got --allowedTools=${allowedTools}`);
+  const parsed = parseArgs(process.argv.slice(2));
+  const { mcpConfig, resumeId, allowedTools } = parsed;
+  const prompt = parsed.prompt || (await readPipedStdin());
+  if (allowedTools !== null && allowedTools !== '') {
+    throw new Error(`Expected local tools disabled, got --tools=${allowedTools}`);
   }
   if (!mcpConfig || !fs.existsSync(mcpConfig)) {
     throw new Error(`Missing --mcp-config file: ${mcpConfig}`);

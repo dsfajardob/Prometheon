@@ -41,6 +41,7 @@ import {
   extractWorkspaceSnapshots,
 } from './AssetAndDiffPanel';
 import { XtermLogViewer } from './XtermLogViewer';
+import { UnknownEventsNotice } from './UnknownEventsNotice';
 import { CustomMetricsSection } from './CustomMetricsSection';
 import type { PluginTraceEntry } from './CustomMetricsSection';
 import { countAgentTurnsInGraph } from './agentTurns';
@@ -539,6 +540,7 @@ export function NodeInspectorDrawer(
                 testId="inspector-error-banner"
               />
             ) : null}
+            <UnknownEventsNotice logs={logs} />
             <XtermLogViewer
               nodeId={node.id}
               logs={logs}
