@@ -101,19 +101,36 @@ async fn record_decision(
     Ok((StatusCode::ACCEPTED, Json(record)))
 }
 
-/// Checks a decision on a gate of `session` and records it in the session's store: the gate
-/// closes with its audit row and, for a send back, the next attempts of the turn's passed
-/// units, all in one transaction; then `GateResolved` is logged. The driver is not woken.
+/// Checks a decision of the user on a gate of `session` and records it in the session's
+/// store ([`decide_in_store_as`]). The driver is not woken.
 ///
 /// # Errors
-/// 404 for an unknown gate, 409 ([`GateConflict`]) for a stale version, a closed gate or the
-/// wrong kind of decision, 422 for an empty selection or a card not on the board.
+/// As [`decide_in_store_as`].
 pub async fn decide_in_store(
     db: &WorkspaceDb,
     session: &Session,
     gate_id: GateId,
     version: NonZeroU32,
     decision: GateDecision,
+) -> Result<GateDecisionRecord, GateRouteError> {
+    decide_in_store_as(db, session, gate_id, version, decision, Actor::User).await
+}
+
+/// Checks a decision on a gate of `session` and records it as made `by` in the session's
+/// store: the gate closes with its audit row and, for a send back, the next attempts of the
+/// turn's passed units, all in one transaction; then `GateResolved` is logged. YOLO
+/// (`Actor::System`) may select no card when the Backlog is empty.
+///
+/// # Errors
+/// 404 for an unknown gate, 409 ([`GateConflict`]) for a stale version, a closed gate or the
+/// wrong kind of decision, 422 for an empty selection or a card not on the board.
+pub async fn decide_in_store_as(
+    db: &WorkspaceDb,
+    session: &Session,
+    gate_id: GateId,
+    version: NonZeroU32,
+    decision: GateDecision,
+    by: Actor,
 ) -> Result<GateDecisionRecord, GateRouteError> {
     let gates = db.list_gates(Some(&session.id)).await?;
     let Some((gate, open)) = gates.into_iter().find(|(g, _)| g.gate_id == gate_id) else {
@@ -125,7 +142,7 @@ pub async fn decide_in_store(
         let unknown = item_ids
             .iter()
             .find(|id| !session.cards.iter().any(|c| &c.id.0 == *id));
-        let refused = match (item_ids.is_empty(), unknown) {
+        let refused = match (item_ids.is_empty() && by == Actor::User, unknown) {
             (true, _) => Some("Choose at least one card, or stop the session".to_owned()),
             (false, Some(id)) => Some(format!("Card '{id}' is not on the board")),
             (false, None) => None,
@@ -139,7 +156,7 @@ pub async fn decide_in_store(
         session_id: session.id.clone(),
         version,
         decision: decision.clone(),
-        by: Actor::User,
+        by: by.clone(),
         decided_at_utc_ms: now_utc_ms(),
     };
     let pending = match &decision {
@@ -160,7 +177,7 @@ pub async fn decide_in_store(
     let event = SessionEvent::GateResolved {
         gate_id,
         decision,
-        by: Actor::User,
+        by,
         turn_id: gate.turn_id,
         version: Some(version),
     };

@@ -17,7 +17,9 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     routing::{get, patch, post},
 };
-use flow_contracts::session_runtime::{LimitHoldReason, LimitHoldSummary};
+use flow_contracts::session_runtime::{
+    Actor, EventFilter, EventPayload, LimitHoldReason, LimitHoldSummary,
+};
 use flow_contracts::{
     AgentId, AgentOverride, AgentProfile, AgentRuntimeConfig, AssetHandle, AssetKind, AssetStore,
     AttentionItem, Blake3Hash, BoardColumn, CardExecutionState, CardId, CopySessionDocsRequest,
@@ -31,16 +33,18 @@ use flow_contracts::{
     SessionId, SessionLaunchSnapshot, SessionPreflightReport, SessionPreflightResponse,
     SessionTemplateConfigFile, SessionTemplateDocument, SessionTurn, SpecDocument,
     SyncTurnCardsRequest, TurnConversationItem, TurnId, TurnOutputRecord, TurnStatus,
-    UpdateSessionCardRequest, UpdateSessionRequest, UpdateSessionTurnRequest, WorkspacePaths,
-    generate_prefixed_ulid, is_safe_relative_path, now_utc_ms,
+    UpdateSessionCardRequest, UpdateSessionRequest, UpdateSessionTurnRequest,
+    UpdateSessionYoloRequest, WorkspacePaths, YoloConfig, generate_prefixed_ulid,
+    is_safe_relative_path, now_utc_ms,
 };
 use flow_engine::{
     DEFAULT_SPEC_DOC_PATH, LOCAL_MODEL_PREFIX, LimitHold, LimitWhy, PreflightFacts,
     TurnRoundFlowEngine, ValidationContext, build_turns_from_flow, compute_launch_defaults,
     derive_session_title, effective_disabled_nodes, evaluate_session_preflight, flow_outputs_code,
     map_spec_documents_for_session, normalize_spec_doc_path, passive_mime, plan_spec_revision,
-    skipped_step_ids, validate_card_folder_scope, validate_folderless_session,
-    validate_linked_card_groups, validate_local_server_url, validate_spec_documents,
+    session_engine::yolo::resolve_yolo_config, skipped_step_ids, validate_card_folder_scope,
+    validate_folderless_session, validate_linked_card_groups, validate_local_server_url,
+    validate_spec_documents,
 };
 use serde::Deserialize;
 use tokio::io::AsyncWriteExt;
@@ -102,6 +106,7 @@ pub fn sessions_router() -> Router<AppState> {
                 .patch(update_session)
                 .delete(delete_session),
         )
+        .route("/sessions/{id}/yolo", patch(update_session_yolo))
         .route("/sessions/{id}/turns", post(create_session_turn))
         .route(
             "/sessions/{id}/turns/{turn_id}",
@@ -1065,14 +1070,29 @@ async fn preflight_session(
         .filter(|f| f.link_status != Some(FolderLinkStatus::NotFound))
         .map(|f| f.id)
         .collect();
+    let mut defaults = compute_launch_defaults(
+        &prior,
+        Some(project_id),
+        flow_id,
+        &existing,
+        &launch.node_ids,
+    );
+    // The switches in force: the last launch's choice, else the flow's default (its graph's,
+    // then its settings'); a project sets no switches of its own.
+    let graph = state.db.get_flow(flow_id).await?;
+    let graph_yolo = graph.and_then(|g| g.ui_meta).and_then(|m| m.default_yolo);
+    let settings_yolo = launch.flow.settings.as_ref().map(|f| YoloConfig {
+        auto_resolve_gates: f.auto_resolve_gates.clone(),
+        auto_answer_questions: f.auto_answer_questions,
+    });
+    let flow = resolve_yolo_config(None, graph_yolo.as_ref(), settings_yolo.as_ref());
+    defaults.yolo = Some(resolve_yolo_config(
+        defaults.yolo.as_ref(),
+        None,
+        Some(&flow),
+    ));
     Ok(Json(SessionPreflightResponse {
-        defaults: compute_launch_defaults(
-            &prior,
-            Some(project_id),
-            flow_id,
-            &existing,
-            &launch.node_ids,
-        ),
+        defaults,
         inputs: launch.flow.inputs,
         report: launch.report,
     }))
@@ -1511,6 +1531,60 @@ async fn update_session(
             "Session '{session_id}' not found"
         )));
     };
+    Ok(Json(saved))
+}
+
+/// Replaces the YOLO switches of a session in force from its next pass on (decisions already
+/// made stay) and logs the settings now in force as `SettingsChanged`.
+async fn update_session_yolo(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<UpdateSessionYoloRequest>,
+) -> Result<Json<Session>, Spec002ApiError> {
+    let session_id = SessionId::new(id);
+    let (store, mut session) = find_session_store_for_write(&state, &session_id).await?;
+    let read = session.updated_at_utc_ms;
+    session.yolo_enabled = req.yolo != YoloConfig::default();
+    session.updated_at_utc_ms = now_utc_ms();
+    let Some(saved) = store.db().update_session(&session, read).await? else {
+        return Err(Spec002ApiError::not_found(format!(
+            "Session '{session_id}' not found"
+        )));
+    };
+    let filter = EventFilter {
+        session_id: Some(session_id.clone()),
+        run_id: None,
+    };
+    let events = store.db().event_store();
+    let mut settings = FlowSettings {
+        delivery_policy: Some(saved.delivery_policy),
+        commit_author_mode: Some(saved.commit_author_mode),
+        ..FlowSettings::default()
+    };
+    for stored in events
+        .replay(&filter, 0, u32::MAX)
+        .await
+        .map_err(DaemonError::from)?
+    {
+        if let EventPayload::Session(
+            SessionEvent::SessionStarted { settings: s, .. }
+            | SessionEvent::SettingsChanged { settings: s, .. },
+        ) = stored.payload
+        {
+            settings = s;
+        }
+    }
+    settings.auto_resolve_gates = Some(req.yolo.auto_resolve_gates.unwrap_or_default());
+    settings.auto_answer_questions = Some(req.yolo.auto_answer_questions.unwrap_or(false));
+    let changed = SessionEvent::SettingsChanged {
+        settings,
+        by: Actor::User,
+    };
+    events
+        .append(NewEvent::session(session_id.clone(), None, changed))
+        .await
+        .map_err(DaemonError::from)?;
+    wake_driver(&state, &store, &session_id).await;
     Ok(Json(saved))
 }
 

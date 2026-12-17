@@ -1,0 +1,256 @@
+#![forbid(unsafe_code)]
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::wildcard_enum_match_arm
+)]
+#![cfg(unix)]
+
+//! YOLO over a fake CLI: the preflight offers the flow's switches, switching YOLO on at an
+//! open card review decides it as the system when QA passed, and a card that failed QA holds
+//! the session `BlockedNeedsYou` (its sibling unflagged) until the user decides.
+
+use std::{os::unix::fs::PermissionsExt, sync::Arc, time::Duration};
+
+use async_trait::async_trait;
+use axum::{
+    body::{Body, to_bytes},
+    http::{Method, Request, header},
+};
+use flow_contracts::{
+    Actor, AgentProfile, CliProviderDetector, EventFilter, EventPayload, EventStore,
+    FlowConfigFile, FlowEngineBackend, HarnessDetection, HarnessId, LoginState, Session,
+    SessionEvent, SessionStatus, TurnStatus,
+};
+use flow_daemon::{
+    DaemonConfig, RunningDaemon, WorkspaceLookup,
+    agent_configs::persist_global_agent_profile_file_first, start_daemon_with_detector,
+};
+use flow_engine::TurnRoundFlowEngine;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tower::ServiceExt;
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+struct FakeHermes(std::path::PathBuf);
+
+#[async_trait]
+impl CliProviderDetector for FakeHermes {
+    async fn detect(&self) -> Vec<HarnessDetection> {
+        vec![HarnessDetection {
+            harness_id: HarnessId::new("Hermes"),
+            installed: true,
+            version: Some("1.0.0-fake".to_owned()),
+            resolved_path: Some(self.0.clone()),
+            login: LoginState::SignedIn,
+            checked_versions: None,
+            checked_version_notice: None,
+        }]
+    }
+}
+
+async fn send(d: &RunningDaemon, method: Method, uri: &str, body: Value) -> TestResult<Value> {
+    let req = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::HOST, d.addr().to_string())
+        .header(header::ORIGIN, d.origin())
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(serde_json::to_vec(&body)?))?;
+    let resp = d.router().oneshot(req).await?;
+    let (status, bytes) = (resp.status(), to_bytes(resp.into_body(), 4 << 20).await?);
+    let value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    if !status.is_success() {
+        return Err(format!("{uri}: {status} {value}").into());
+    }
+    Ok(value)
+}
+
+async fn session(d: &RunningDaemon, s: &Session) -> TestResult<Session> {
+    let uri = format!("/api/sessions/{}", s.id);
+    Ok(serde_json::from_value(
+        send(d, Method::GET, &uri, Value::Null).await?,
+    )?)
+}
+
+async fn wait_for(
+    d: &RunningDaemon,
+    s: &Session,
+    ok: impl Fn(&Session) -> bool,
+) -> TestResult<Session> {
+    for _ in 0..300 {
+        let now = session(d, s).await?;
+        if ok(&now) {
+            return Ok(now);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    Err("the session never got there".into())
+}
+
+/// A daemon whose fake Hermes plans two cards and builds each, with a flow (YOLO switch
+/// `approve_card` by default) of a plan step and a per-card build whose cards are reviewed.
+async fn boot(dirs: &(TempDir, TempDir, TempDir)) -> TestResult<(RunningDaemon, Value)> {
+    let cli = dirs.2.path().join("hermes");
+    let cards = r#"[{"code":"K-1","title":"One","brief":"First"},{"code":"K-2","title":"Two","brief":"Second"}]"#;
+    let script = format!(
+        "#!/bin/sh\ncase \"$*\" in *MAKE_CARDS*) printf '%s\\n' '{cards}' ;; *) echo done ;; esac\n"
+    );
+    std::fs::write(&cli, script)?;
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
+    let config = DaemonConfig {
+        data_dir: dirs.0.path().to_path_buf(),
+        port: 0,
+        ..DaemonConfig::default()
+    };
+    let d = start_daemon_with_detector(config, Arc::new(FakeHermes(cli))).await?;
+    for (id, prompt) in [("agt_ok", "Go"), ("agt_cards", "MAKE_CARDS")] {
+        let agent: AgentProfile = serde_json::from_value(json!({
+            "id": id, "project_id": null, "name": id, "role": "worker", "avatar_cas_hash": null,
+            "runtime": {"runtime_kind": "cli_harness", "provider": "Hermes", "model": "hermes-default", "effort": null,
+                "system_prompt": "", "main_prompt": prompt, "tools": {"read": true, "edit": true, "shell": true, "web": false, "library_item_ids": []}},
+            "output_contract": {"kind": "any"}, "budgets": {"timeout_secs": 60, "max_turns": null, "max_consults": null},
+            "created_at_utc_ms": 1, "updated_at_utc_ms": 1,
+        }))?;
+        let registry = d.state().harness_registry.as_ref();
+        persist_global_agent_profile_file_first(
+            &d.state().db,
+            dirs.0.path(),
+            &agent,
+            registry,
+            false,
+            None,
+        )
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    }
+    let link = |id: &str, from: &str, port: &str, to: &str| json!({"id": id, "from_node": from, "from_port": port, "to_node": to, "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"});
+    let flow: FlowConfigFile = serde_json::from_value(json!({
+        "schema_version": 1, "flow_id": "flw_yolo", "name": "yolo", "description": "", "is_template": false,
+        "engine_class": "TurnRoundFlowEngine",
+        "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
+        "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
+        "turns": [
+            {"id": "plan", "order_index": 1, "title": "plan", "description": "", "output_kind": "Cards"},
+            {"id": "build", "order_index": 2, "title": "build", "description": "", "output_kind": "Any",
+                "step_mode": "per_card_loop", "gate": {"kind": "approve_card"}}],
+        "agents": [
+            {"node_id": "n_plan", "label": "n_plan", "agent_id": "agt_cards", "turn_id": "plan", "position": {"x": 1, "y": 0}},
+            {"node_id": "n_build", "label": "n_build", "agent_id": "agt_ok", "turn_id": "build", "position": {"x": 2, "y": 0}}],
+        "connections": [link("e1", "start", "out", "n_plan"), link("e2", "n_plan", "text", "n_build")],
+        "inputs": [], "loops": [],
+    }))?;
+    let mut graph = serde_json::to_value(TurnRoundFlowEngine.compile_config_to_graph(&flow)?)?;
+    graph["ui_meta"]["default_yolo"] = json!({"auto_resolve_gates": ["approve_card"]});
+    send(&d, Method::POST, "/api/flows", graph).await?;
+    let body = json!({"name": "P", "description": "", "root_path": dirs.1.path()});
+    let project = send(&d, Method::POST, "/api/projects", body).await?;
+    Ok((d, project["id"].clone()))
+}
+
+#[tokio::test]
+async fn live_yolo_approves_passed_cards_and_blocks_on_failed_qa_until_the_user_decides()
+-> TestResult {
+    // (K-2 passed QA, status YOLO reaches, cards auto-approved)
+    for (k2_passed, want, approved) in [
+        (true, SessionStatus::Completed, true),
+        (false, SessionStatus::BlockedNeedsYou, false),
+    ] {
+        let dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+        let (d, project) = boot(&dirs).await?;
+        let req = json!({"project_id": project, "flow_id": "flw_yolo", "title": "y", "brief": "Goal",
+            "yolo_enabled": false, "turns": [], "max_rounds": 1});
+        let pre = send(&d, Method::POST, "/api/sessions/preflight", req.clone()).await?;
+        assert_eq!(
+            pre["defaults"]["yolo"],
+            json!({"auto_resolve_gates": ["approve_card"]})
+        );
+        let s: Session =
+            serde_json::from_value(send(&d, Method::POST, "/api/sessions", req).await?)?;
+        // YOLO off: the card review waits for the user.
+        let waiting = |s: &Session| {
+            s.turns
+                .iter()
+                .any(|t| t.title == "build" && t.status == TurnStatus::WaitingForYou)
+        };
+        let s = wait_for(&d, &s, waiting).await?;
+        let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(dirs.1.path()).await? else {
+            return Err("workspace not open".into());
+        };
+        let db = store.db();
+        let mut qa = s.clone();
+        for card in &mut qa.cards {
+            card.qa_passed = Some(card.code == "K-1" || k2_passed);
+        }
+        db.update_session(&qa, s.updated_at_utc_ms).await?;
+        let on = json!({"yolo": {"auto_resolve_gates": ["approve_card"]}});
+        assert!(
+            send(
+                &d,
+                Method::PATCH,
+                &format!("/api/sessions/{}/yolo", s.id),
+                on
+            )
+            .await?["yolo_enabled"]
+                == json!(true)
+        );
+        let got = wait_for(&d, &s, |s| s.status == want).await?;
+        let flags = |code: &str| {
+            got.cards
+                .iter()
+                .find(|c| c.code == code)
+                .map(|c| (c.auto_approved, c.qa_not_passed_flag))
+        };
+        assert_eq!(flags("K-1"), Some((approved.then_some(true), None)));
+        assert_eq!(
+            flags("K-2"),
+            Some((approved.then_some(true), (!approved).then_some(true)))
+        );
+        let k2 = got
+            .cards
+            .iter()
+            .find(|c| c.code == "K-2")
+            .map(|c| vec![c.id.clone()]);
+        assert_eq!(got.blocked_by, k2.filter(|_| !approved));
+        let filter = EventFilter {
+            session_id: Some(s.id.clone()),
+            run_id: None,
+        };
+        let log = db.event_store().replay(&filter, 0, u32::MAX).await?;
+        assert!(log.iter().any(|e| matches!(
+            &e.payload,
+            EventPayload::Session(SessionEvent::SettingsChanged {
+                by: Actor::User,
+                ..
+            })
+        )));
+        let decided = db.list_gate_decisions(&s.id).await?;
+        assert_eq!(
+            decided.iter().map(|r| r.by.clone()).collect::<Vec<_>>(),
+            [Actor::System][..usize::from(approved)]
+        );
+        if !approved {
+            // The user approves the held review: the session goes on and is no longer blocked.
+            let gate = db
+                .list_gates(Some(&s.id))
+                .await?
+                .into_iter()
+                .find(|(_, open)| *open)
+                .ok_or("no open gate")?
+                .0;
+            let uri = format!("/api/sessions/{}/gates/{}/decide", s.id, gate.gate_id);
+            send(
+                &d,
+                Method::POST,
+                &uri,
+                json!({"expected_version": 1, "decision": {"decision": "approve"}}),
+            )
+            .await?;
+            let done = wait_for(&d, &s, |s| s.status == SessionStatus::Completed).await?;
+            assert_eq!(done.blocked_by, None);
+        }
+        d.shutdown().await;
+    }
+    Ok(())
+}

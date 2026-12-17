@@ -9,13 +9,13 @@ use std::{
 };
 
 use flow_contracts::{
-    Actor, ArtifactFilter, AssetKind, CardExecutionState as Cp, EventFilter, EventPayload,
-    EventStore, FindingSeverity, FlowEngineBackend, FlowGraph, FlowTurnDef, FlowValue, NewEvent,
-    NodeId, NodeKind, OutputCheckContext, OutputContract, OutputEvidence, OutputFinding,
-    OutputKind, OutputValidationRecord, RunDetailsResponse, RunId, RunStatus, Session,
-    SessionAssetRecord, SessionCard, SessionCheckpoint, SessionEvent, SessionId,
+    Actor, ArtifactFilter, AssetKind, CardExecutionState as Cp, CardId, EventFilter, EventPayload,
+    EventStore, FindingSeverity, FlowEngineBackend, FlowGraph, FlowSettings, FlowTurnDef,
+    FlowValue, NewEvent, NodeId, NodeKind, OutputCheckContext, OutputContract, OutputEvidence,
+    OutputFinding, OutputKind, OutputValidationRecord, RunDetailsResponse, RunId, RunStatus,
+    Session, SessionAssetRecord, SessionCard, SessionCheckpoint, SessionEvent, SessionId,
     SessionNodeOverride, SessionStatus, SessionTurn, TokenUsage, TurnId, TurnOutputRecord,
-    TurnStatus, generate_prefixed_ulid, now_utc_ms,
+    TurnStatus, YoloConfig, generate_prefixed_ulid, now_utc_ms,
     session_runtime::{GateId, OpenGate},
 };
 use flow_engine::{
@@ -27,6 +27,7 @@ use flow_engine::{
         state::{
             EngineCard, EngineEvent, PlannedTurn, SessionState, UnitKey, UnitPhase, read_verdict,
         },
+        yolo::{YoloContext, auto_decide},
     },
 };
 use tokio::{sync::oneshot, task::JoinSet};
@@ -34,6 +35,7 @@ use tokio::{sync::oneshot, task::JoinSet};
 use crate::{
     agent_executor::SessionRunContext,
     error::DaemonError,
+    gates_routes::decide_in_store_as,
     run_manager::{RunLaunch, RunManager},
     sessions_db::{apply_turn_status_transition, compute_session_status, make_turn_activity_item},
     sessions_routes::{apply_card_drafts, load_probed_project_folders},
@@ -128,6 +130,11 @@ struct Driver {
     ended: Option<SessionStatus>,
     /// The unit whose finished run is being recorded.
     finishing: Option<UnitKey>,
+    /// The settings in force, as the log last recorded them, read up to event `seen`.
+    settings: Option<FlowSettings>,
+    seen: u64,
+    /// The cards YOLO stopped on: the session is `BlockedNeedsYou` until the user decides.
+    blocked: Option<Vec<CardId>>,
 }
 
 /// One pass over a session: runs until nothing can start and no run is left to wait for.
@@ -153,7 +160,7 @@ impl Driver {
         loop {
             self.sync_cards().await?;
             let mut progressed = false;
-            for command in decide(&self.state) {
+            for command in self.next_commands().await? {
                 progressed |= self.exec(command).await?;
             }
             if progressed {
@@ -170,6 +177,99 @@ impl Driver {
             self.finishing = None;
             self.done_again(&turn_id).await?;
         }
+    }
+
+    /// What to do next. With YOLO on, the gates it may decide are decided first, each recorded
+    /// as the system's through the same path a click takes, and its cards are marked.
+    async fn next_commands(&mut self) -> Result<Vec<EngineCommand>, DaemonError> {
+        let store = Arc::clone(&self.store);
+        let db = store.db();
+        let Some(session) = db.get_session(&self.sid, None).await? else {
+            return Ok(Vec::new());
+        };
+        let filter = EventFilter {
+            session_id: Some(self.sid.clone()),
+            run_id: None,
+        };
+        for stored in db
+            .event_store()
+            .replay(&filter, self.seen, u32::MAX)
+            .await?
+        {
+            self.seen = stored.seq;
+            if let EventPayload::Session(
+                SessionEvent::SessionStarted { settings, .. }
+                | SessionEvent::SettingsChanged { settings, .. },
+            ) = stored.payload
+            {
+                self.settings = Some(settings);
+            }
+        }
+        let commands = match self.settings.as_ref().filter(|_| session.yolo_enabled) {
+            None => decide(&self.state),
+            Some(settings) => {
+                let ctx = YoloContext {
+                    config: YoloConfig {
+                        auto_resolve_gates: settings.auto_resolve_gates.clone(),
+                        auto_answer_questions: settings.auto_answer_questions,
+                    },
+                    qa_passed: (session.cards.iter())
+                        .filter(|c| c.qa_passed == Some(true))
+                        .map(|c| c.id.clone())
+                        .collect(),
+                    ..YoloContext::default()
+                };
+                let out = auto_decide(self.state.clone(), &ctx).map_err(|err| {
+                    DaemonError::Internal(format!("session engine refused {err:?}"))
+                })?;
+                for event in out.decided {
+                    let EngineEvent::GateDecided {
+                        gate_id,
+                        version,
+                        decision,
+                    } = &event
+                    else {
+                        continue;
+                    };
+                    let (id, decision) = (gate_id.clone(), decision.clone());
+                    let by = Actor::System;
+                    let recorded = decide_in_store_as(db, &session, id, *version, decision, by);
+                    if let Err(err) = recorded.await {
+                        // Decided meanwhile (that decision wakes the driver): stop this pass.
+                        tracing::info!(session = %self.sid, ?err, "YOLO left a gate as it was");
+                        return Ok(Vec::new());
+                    }
+                    self.apply(event)?;
+                }
+                let marks = |c: &SessionCard| {
+                    let approved = out.auto_approved.contains(&c.id);
+                    let held = out.held.contains(&c.id);
+                    (approved && c.auto_approved != Some(true))
+                        || (held && c.qa_not_passed_flag != Some(true))
+                };
+                if session.cards.iter().any(marks) {
+                    self.edit(|s| {
+                        for c in &mut s.cards {
+                            if out.auto_approved.contains(&c.id) {
+                                c.auto_approved = Some(true);
+                            }
+                            if out.held.contains(&c.id) {
+                                c.qa_not_passed_flag = Some(true);
+                            }
+                        }
+                    })
+                    .await?;
+                }
+                out.commands
+            }
+        };
+        // Unblocked (decided by the user, or YOLO turned off): the session shows it again.
+        let blocks = |c: &EngineCommand| matches!(c, EngineCommand::BlockSession { .. });
+        if session.blocked_by.is_some() && !commands.iter().any(blocks) {
+            self.blocked = None;
+            self.edit(|_| {}).await?;
+        }
+        Ok(commands)
     }
 
     /// Ends a failed pass without leaving runs going: cancels the live ones, waits for every
@@ -398,6 +498,9 @@ impl Driver {
             finished: logged.ended.is_some(),
             ended: logged.ended.filter(|s| *s != SessionStatus::Completed),
             finishing: None,
+            settings: None,
+            seen: 0,
+            blocked: None,
         };
         for (key, run_id, records) in reawait {
             driver.records.insert(key.clone(), records);
@@ -543,13 +646,12 @@ impl Driver {
                 };
                 self.event(event, None).await?;
             }
+            // The driver stops here; a decision of the user wakes it again.
             EngineCommand::BlockSession { blocked_by } => {
-                // AUTO-03 wires YOLO here; until then the session only shows what blocks it.
-                self.edit(|s| {
-                    s.status = SessionStatus::BlockedNeedsYou;
-                    s.blocked_by = Some(blocked_by.clone());
-                })
-                .await?;
+                if self.blocked.as_ref() != Some(&blocked_by) {
+                    self.blocked = Some(blocked_by);
+                    self.edit(|_| {}).await?;
+                }
                 return Ok(false);
             }
             EngineCommand::EndSession { status } => {
@@ -814,17 +916,14 @@ impl Driver {
         self.event(checked, None).await
     }
 
-    /// Records what a reviewing attempt that passed its check decided. A rejection sends the
-    /// card back (for a whole-step review, every card it covered), which counts on the card.
+    /// Records what a reviewing attempt that passed its check decided on the card (for a
+    /// whole-step review, every card it covered). A rejection sends them back, which counts.
     async fn give_verdict(&mut self, key: &UnitKey, approved: bool) -> Result<(), DaemonError> {
         self.apply(EngineEvent::VerdictGiven {
             key: key.clone(),
             approved,
         })?;
-        if approved {
-            return Ok(());
-        }
-        let sent_back: Vec<_> = match &key.card_id {
+        let reviewed: Vec<_> = match &key.card_id {
             Some(card_id) => vec![card_id.clone()],
             None => {
                 let review = self.state.turn(&key.turn_id);
@@ -834,9 +933,14 @@ impl Driver {
                 cards.map(|c| c.id.clone()).collect()
             }
         };
+        // The verdict is the cards' QA result, which YOLO approves them on.
         self.edit(|s| {
-            let cards = s.cards.iter_mut().filter(|c| sent_back.contains(&c.id));
-            cards.for_each(|c| c.sent_back_count = c.sent_back_count.saturating_add(1));
+            for c in s.cards.iter_mut().filter(|c| reviewed.contains(&c.id)) {
+                c.qa_passed = Some(approved);
+                if !approved {
+                    c.sent_back_count = c.sent_back_count.saturating_add(1);
+                }
+            }
         })
         .await
     }
@@ -1114,7 +1218,12 @@ impl Driver {
                 return Ok(());
             }
             let computed = compute_session_status(&session.turns, &session.cards);
-            session.status = self.ended.unwrap_or(computed);
+            let blocked = self
+                .blocked
+                .as_ref()
+                .map(|_| SessionStatus::BlockedNeedsYou);
+            session.status = self.ended.or(blocked).unwrap_or(computed);
+            session.blocked_by.clone_from(&self.blocked);
             let active = [
                 TurnStatus::Pending,
                 TurnStatus::Running,
