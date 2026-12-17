@@ -15,6 +15,7 @@ pub mod artifact_rules;
 pub mod builder_draft;
 pub mod catalog_rules;
 pub mod code_output;
+pub mod concurrency_queue;
 pub mod consultations;
 pub mod coordinator;
 pub mod custom_program;
@@ -67,6 +68,9 @@ pub use catalog_rules::{
     merge_harness_catalog,
 };
 pub use code_output::{ParsedCodeOutput, parse_code_output};
+pub use concurrency_queue::{
+    Admitted, ConcurrencyQueueState, EnqueueOutcome, QueuePosition, QueueTicket,
+};
 pub use consultations::{
     ConsultPermit, ConsultRefusal, ConsultRequest, ConsultablePeer, DEFAULT_MAX_CONSULTS,
     DEFAULT_TALK_MAX_MESSAGES, MAX_CONSULT_DEPTH, ResolvedTalkLine, check_consultation_guards,
