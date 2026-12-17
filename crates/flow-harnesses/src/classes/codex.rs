@@ -5,10 +5,9 @@ use flow_contracts::{
 use serde_json::{Map, Value};
 
 use super::{
-    build_mcp_json_scratch_file, build_usage_event, combine_system_and_task, ev_reasoning,
-    ev_session_started, ev_text, ev_unknown_event, finalize_result_events,
-    impl_cli_harness_backend, parse_structured_or_text_line, resolve_resume_id, trimmed_effort,
-    trimmed_model,
+    build_usage_event, combine_system_and_task, ev_reasoning, ev_session_started, ev_text,
+    ev_unknown_event, finalize_result_events, impl_cli_harness_backend,
+    parse_structured_or_text_line, resolve_resume_id, trimmed_effort, trimmed_model,
 };
 use crate::parser::{error_events, first_non_empty_str, parse_generic_json_events, value_summary};
 
@@ -49,7 +48,6 @@ impl_cli_harness_backend! {
             HarnessCapabilities {
                 structured_stream: true,
                 reasoning_stream: true,
-                mcp: true,
                 resume: true,
                 reasoning: true,
                 session_resume: true,
@@ -92,15 +90,8 @@ impl_cli_harness_backend! {
                     args.push(mode.to_owned());
                 }
             }
-            let mut scratch_files = Vec::new();
-            if !invocation.mcp_servers.is_empty() {
-                scratch_files.push(build_mcp_json_scratch_file(&invocation.mcp_servers));
-                let mcp_path = invocation.scratch_dir.join("mcp.json");
-                let escaped = serde_json::to_string(&mcp_path.to_string_lossy().into_owned())
-                    .unwrap_or_else(|_| "\"mcp.json\"".to_owned());
-                args.push("-c".to_owned());
-                args.push(format!("mcp_config={escaped}"));
-            }
+            // No MCP flag: `codex exec --help` offers none, and its `-c` keys for MCP servers are
+            // not confirmed, so `mcp` stays false and runs reach the tools through the helper.
             let combined_prompt =
                 combine_system_and_task(&invocation.system_prompt, &invocation.prompt);
             args.push("--".to_owned());
@@ -109,7 +100,6 @@ impl_cli_harness_backend! {
             HarnessCommandLine {
                 program: self.binary_name().to_owned(),
                 args,
-                scratch_files,
                 ..HarnessCommandLine::default()
             }
         }

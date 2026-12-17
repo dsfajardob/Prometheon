@@ -38,6 +38,7 @@ import {
 import type {
   BuilderApiClient,
   FlowApiClient,
+  InvocationsApiClient,
   VersionsApiClient,
 } from '@prometheon/domain';
 import {
@@ -114,6 +115,8 @@ export interface DedicatedFlowGraphViewProps {
   readonly builderClient?: BuilderApiClient | undefined;
   readonly builderProjectId?: ProjectId | undefined;
   readonly onBackToBuilder?: (() => void) | undefined;
+  /** Reads an invocation's logged tool calls for the inspector; null fetches nothing. */
+  readonly invocationsClient?: InvocationsApiClient | null | undefined;
 }
 
 function folderDisplayName(folderPath: string): string {
@@ -165,6 +168,7 @@ export function DedicatedFlowGraphView(
     builderClient,
     builderProjectId,
     onBackToBuilder,
+    invocationsClient,
   } = props;
 
   const activeBuilderDraft = useBuilderStore((state) => state.activeDraft);
@@ -856,6 +860,7 @@ export function DedicatedFlowGraphView(
               onClose={onCloseInspector}
               onUpdateNode={onUpdateNode}
               onDeleteNode={onDeleteNode}
+              invocationsClient={invocationsClient}
             />
           </div>
         ) : selectedStep !== null ? (

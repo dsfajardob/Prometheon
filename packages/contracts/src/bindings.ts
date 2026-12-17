@@ -308,7 +308,9 @@ export type AgentToolResult = { result: "answer"; text: string } |
  *  The question is waiting for its answer, which can take longer than a tool call may.
  *  The agent asks again with `AgentToolCall::GetAnswer`.
  */
-{ result: "pending"; question_id: QuestionId } | { result: "accepted" } | { result: "artifact_saved"; hash: Blake3Hash } | { result: "artifact"; name: string; mime: string; text: string } | { result: "state"; 
+{ result: "pending"; question_id: QuestionId } | { result: "accepted"; 
+/**  Set when the acceptance is provisional, saying which check is still to come. */
+note?: string | null } | { result: "artifact_saved"; hash: Blake3Hash } | { result: "artifact"; name: string; mime: string; text: string } | { result: "state"; 
 /**  `None` when the key was never set. */
 value?: Value | null } | { result: "context"; name: string; text: string } | { result: "refused"; reason: string };
 
@@ -3325,8 +3327,9 @@ export type ToolGrantSet = {
 	/**  Agents of the flow this run may consult with `ask_agent`. */
 	ask_agents?: AgentId[],
 	/**
-	 *  Folders, relative to the workspace, where `save_artifact` may write. A path that leaves
-	 *  them (or the workspace) is refused.
+	 *  Folders, relative to the workspace, where `save_artifact` may write (`.`, `./docs` and
+	 *  `docs/` are normalised). A path that leaves them (or the workspace) is refused. Empty:
+	 *  anywhere in the workspace except `.prometheon/`.
 	 */
 	writable_paths?: string[],
 };
