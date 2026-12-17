@@ -8,6 +8,7 @@ use flow_contracts::{
     HarnessId, InvocationBudgets, OutputKind, OutputValidationRecord, ToolPermissions,
     harness::AdapterErrorClass,
     session_runtime::{InvocationKind, InvocationModelUsage},
+    tools::{AgentToolName, ToolGrantSet},
 };
 
 /// The tools an invocation runs with. A consult only answers a question, so it keeps at most
@@ -25,6 +26,34 @@ pub fn effective_tool_permissions(
             shell: false,
             web: granted.web,
             library_item_ids: Vec::new(),
+        },
+    }
+}
+
+/// Run tools a consult keeps: only those that read. A consult never writes, asks the user or
+/// asks another agent, so `writable_paths` and `ask_agents` are cleared too.
+#[must_use]
+pub fn effective_tool_grants(kind: InvocationKind, granted: &ToolGrantSet) -> ToolGrantSet {
+    match kind {
+        InvocationKind::Work => granted.clone(),
+        InvocationKind::Consult => ToolGrantSet {
+            tools: granted
+                .tools
+                .iter()
+                .copied()
+                .filter(|tool| match tool {
+                    AgentToolName::GetArtifact
+                    | AgentToolName::StateGet
+                    | AgentToolName::OpenContext => true,
+                    AgentToolName::AskAgent
+                    | AgentToolName::AskUser
+                    | AgentToolName::SubmitOutput
+                    | AgentToolName::SaveArtifact
+                    | AgentToolName::StateSet => false,
+                })
+                .collect(),
+            ask_agents: Vec::new(),
+            writable_paths: Vec::new(),
         },
     }
 }
@@ -147,6 +176,35 @@ mod tests {
             errors: Vec::new(),
             attempt: NonZeroU32::new(attempt).unwrap_or(NonZeroU32::MIN),
         }
+    }
+
+    #[test]
+    fn consult_keeps_only_reading_run_tools() {
+        let all = ToolGrantSet {
+            tools: vec![
+                AgentToolName::AskAgent,
+                AgentToolName::AskUser,
+                AgentToolName::SubmitOutput,
+                AgentToolName::SaveArtifact,
+                AgentToolName::GetArtifact,
+                AgentToolName::StateGet,
+                AgentToolName::StateSet,
+                AgentToolName::OpenContext,
+            ],
+            ask_agents: vec!["reviewer".into()],
+            writable_paths: vec!["docs".into()],
+        };
+        assert_eq!(effective_tool_grants(InvocationKind::Work, &all), all);
+        let consult = effective_tool_grants(InvocationKind::Consult, &all);
+        assert_eq!(
+            consult.tools,
+            vec![
+                AgentToolName::GetArtifact,
+                AgentToolName::StateGet,
+                AgentToolName::OpenContext
+            ]
+        );
+        assert!(consult.ask_agents.is_empty() && consult.writable_paths.is_empty());
     }
 
     #[test]
