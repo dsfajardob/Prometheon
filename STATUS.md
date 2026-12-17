@@ -12,7 +12,8 @@ Updated 2026-12-17. Rules: `docs/plan/RULES.md`. Archive: `IMPLEMENTATION_PLAN.m
 Checkout: `epic/EPC-004-session-control` (from the verified EPC-005 tip `a6736f0`). Opus orchestrator + Opus sub-agents (`task-open.sh` / `task-merge.sh`), at most 3 in parallel, contracts first. Per feature: tasks pass the fast gate, then full gate (`gate.sh <wt> --rust`), Opus review → `.worktrees/_orchestration/reviews/<FTR>.md`, fix round on `task/<FTR>-FIX`, re-gate, merge into the epic. After merging the epic into a feature, regenerate bindings and compile all targets (new required fields break hand-built test structs).
 - **EPC-004 plan:** 10 features, 47 tasks (START, TURN, GATE, PAUSE, RECOVERY, STOP, QUEUE, AUTO, TRIGGER, BREAKPOINT); plus carried-over rows from EPC-001/002/003/005 in the plan (session runtime wiring of overrides, versions, instructions, spec, output gating, artifacts, local-server preflight).
 - **EPC-005 leftovers likely closed by EPC-004 TURN-04 (SessionDriver):** flow nodes get no agent tools (no ConsultScope registered, no AskAgent grant, no session/turn passed); cut-run wait/patch/switch only for session work; node fallback badge infers the model; GuardWarningEvent has no tool name; harness descriptors list no polling tools yet.
-- **Workspace schema version:** 18 on the epic; each new migration raises it above the epic's at merge time.
+- **EPC-004 progress:** START-01 merged (contracts on the epic, schema 19). Running: START-02, TURN-01. START-03 must write the new sessions columns project_id/flow_id/launch_snapshot_json on insert (START-01 only backfills old rows).
+- **Workspace schema version:** 19 on the epic; each new migration raises it above the epic's at merge time.
 - **Tests never reach a real server:** clients created only in `main.tsx` and injected; null = no fetch; the vitest setup refuses ports 3000/5173.
 - **For the user:** FALLBACK-04's held-CLI probe runs one tiny real prompt ('Reply with OK.') per held CLI per try.
 - **Deferred follow-ups:** typed `UnknownEventsReport` on `HarnessOutcome`; `trial_runs.rs` should use the `GitWorktreeDriver` probes; `promptBundle` not passed to the inspector; `opencode models` list command; FTR-CATALOG polish 4 and 7; hermes stdout read fully as text once the daemon tests stop using it as the JSON fake.
@@ -23,7 +24,7 @@ Checkout: `epic/EPC-004-session-control` (from the verified EPC-005 tip `a6736f0
 - **EPC-002 Flow authoring: done** (all 7 catalog features / 28 tasks verified green).
 - **EPC-003 Project context: done** (all 4 catalog features / 20 tasks verified green).
 - **EPC-005 Worker runtime: done** (46 tasks; `docs/plan/EPC-005-VERIFICATION.md`, awaits user merge to `main`).
-- **EPC-004 Session control: in progress** (0/47).
+- **EPC-004 Session control: in progress** (1/47).
 - Remaining epic stack after EPC-004: `009 007 008 012 011 013 006 018 016 015 010 014 017 019 020 021 022`.
 
 ## Quota ledger
