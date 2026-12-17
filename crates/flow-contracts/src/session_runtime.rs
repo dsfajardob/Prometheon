@@ -7,7 +7,7 @@
 //!
 //! This module holds types only. No logic, no I/O.
 
-use std::fmt;
+use std::{fmt, num::NonZeroU32};
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -732,6 +732,68 @@ pub struct InvocationResult {
     pub output_validation: Vec<OutputValidationRecord>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub usage: Vec<InvocationModelUsage>,
+    /// The harness the agent was meant to run on, when a fallback ran instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meant_harness_id: Option<HarnessId>,
+    /// The model the agent was meant to run with, when a fallback ran instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meant_model: Option<String>,
+    /// Why the work moved to a fallback: the failure class of the attempt before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved_reason: Option<AdapterErrorClass>,
+    /// Which try of the node's work this was, from 1. Missing means the first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<NonZeroU32>,
+    /// The run was cut before the CLI reported all of its usage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_incomplete: Option<bool>,
+    /// The artifact holding the patch a cut run left behind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut_patch_artifact_id: Option<String>,
+    /// Why the guard stopped it, when `error_class` is `Stuck`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stuck: Option<StuckDetails>,
+}
+
+/// What made the guard step in: the same tool calls repeated without progress, or silence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum StuckReason {
+    RepeatedCalls,
+    Silence,
+}
+
+/// One tool call an agent kept making, and how many times in a row.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct RepeatedToolCall {
+    pub name: String,
+    pub summary: String,
+    pub count: NonZeroU32,
+}
+
+/// A guard counting toward its limit on a running invocation, shown live on its node before it
+/// trips. `count` is repeats seen so far, or silent minutes; the guard trips at `limit`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct GuardWarningEvent {
+    pub run_id: RunId,
+    pub node_id: NodeId,
+    pub invocation_id: String,
+    pub reason: StuckReason,
+    pub count: u32,
+    pub limit: NonZeroU32,
+    #[specta(type = specta_typescript::Number)]
+    pub at_utc_ms: i64,
+}
+
+/// Why an invocation was stopped as stuck, with the patch it left behind.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct StuckDetails {
+    pub reason: StuckReason,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repeated_calls: Vec<RepeatedToolCall>,
+    /// The artifact holding the agent's changes when it was stopped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch_artifact_id: Option<String>,
 }
 
 /// What one message of a talk-line conversation is.
@@ -791,6 +853,62 @@ pub struct AgentMessageRecord {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stuck_details_and_guard_warning_round_trip() -> Result<(), serde_json::Error> {
+        let stuck: InvocationResult = serde_json::from_str(
+            r#"{"invocation_id":"inv_4","started_at_utc_ms":1,"duration_ms":2,
+                "error_class":"stuck","stuck":{"reason":"repeated_calls",
+                "repeated_calls":[{"name":"Read","summary":"a.rs","count":6}],
+                "patch_artifact_id":"art_2"}}"#,
+        )?;
+        let details = stuck.stuck.clone();
+        assert_eq!(
+            details.as_ref().map(|d| d.reason),
+            Some(StuckReason::RepeatedCalls)
+        );
+        assert_eq!(
+            details
+                .as_ref()
+                .and_then(|d| d.repeated_calls.first())
+                .map(|c| c.count.get()),
+            Some(6)
+        );
+        assert_eq!(
+            details.and_then(|d| d.patch_artifact_id).as_deref(),
+            Some("art_2")
+        );
+        let again: InvocationResult = serde_json::from_str(&serde_json::to_string(&stuck)?)?;
+        assert_eq!(again, stuck);
+        let silent: StuckDetails = serde_json::from_str(r#"{"reason":"silence"}"#)?;
+        assert!(silent.repeated_calls.is_empty() && silent.patch_artifact_id.is_none());
+        let warning: GuardWarningEvent = serde_json::from_str(
+            r#"{"run_id":"r","node_id":"n","invocation_id":"i","reason":"silence",
+                "count":4,"limit":15,"at_utc_ms":9}"#,
+        )?;
+        assert_eq!((warning.count, warning.limit.get()), (4, 15));
+        Ok(())
+    }
+
+    #[test]
+    fn invocation_result_carries_fallback_provenance() -> Result<(), serde_json::Error> {
+        let moved: InvocationResult = serde_json::from_str(
+            r#"{"invocation_id":"inv_3","started_at_utc_ms":1,"duration_ms":2,
+                "meant_harness_id":"ClaudeCode","meant_model":"m1","moved_reason":"rate_limit",
+                "attempt":2,"usage_incomplete":true,"cut_patch_artifact_id":"art_1"}"#,
+        )?;
+        assert_eq!(moved.meant_harness_id, Some(HarnessId::new("ClaudeCode")));
+        assert_eq!(moved.meant_model.as_deref(), Some("m1"));
+        assert_eq!(moved.moved_reason, Some(AdapterErrorClass::RateLimit));
+        assert_eq!(moved.attempt.map(NonZeroU32::get), Some(2));
+        assert_eq!(moved.usage_incomplete, Some(true));
+        assert_eq!(moved.cut_patch_artifact_id.as_deref(), Some("art_1"));
+        let again: InvocationResult = serde_json::from_str(&serde_json::to_string(&moved)?)?;
+        assert_eq!(again, moved);
+        let zero = r#"{"invocation_id":"i","started_at_utc_ms":1,"duration_ms":2,"attempt":0}"#;
+        assert!(serde_json::from_str::<InvocationResult>(zero).is_err());
+        Ok(())
+    }
 
     #[test]
     fn invocation_result_reads_a_minimal_and_a_failed_record() -> Result<(), serde_json::Error> {

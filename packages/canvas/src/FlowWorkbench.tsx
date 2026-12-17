@@ -47,12 +47,14 @@ import {
 import type {
   CatalogApiClient,
   ArtifactsApiClient,
+  InvocationsApiClient,
   FlowApiClient,
   HarnessConfigApiClient,
   Spec002ApiClient,
   Spec003ApiClient,
   VersionsApiClient,
   WebSocketConnectionState,
+  WorkerApiClient,
 } from '@prometheon/domain';
 import { ThemeProvider, Toaster, TooltipProvider } from '@prometheon/ui';
 import { AppSidebar } from './AppSidebar';
@@ -72,7 +74,11 @@ export interface FlowWorkbenchProps {
   readonly versionsClient?: VersionsApiClient | undefined;
   /** The model catalog client, injected by `main.tsx`. Without one the catalog is never fetched. */
   readonly catalogClient?: CatalogApiClient | null | undefined;
+  /** The settings client, injected by `main.tsx`. Without one the local model server is never checked at start. */
+  readonly workerClient?: WorkerApiClient | null | undefined;
   readonly artifactsClient?: ArtifactsApiClient | undefined;
+  /** Reads invocations' tool calls, injected by `main.tsx`. Without one nothing is fetched. */
+  readonly invocationsClient?: InvocationsApiClient | null | undefined;
   readonly registry?: PluginRegistry;
   readonly renderSessionWorkspace?:
     | ((session: Session) => ReactElement)
@@ -128,7 +134,9 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     harnessClient,
     versionsClient,
     catalogClient,
+    workerClient,
     artifactsClient,
+    invocationsClient,
     registry,
     renderSessionWorkspace,
     onOpenNewSessionModal,
@@ -1166,6 +1174,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
                   apiBaseUrl={resolvedApiBaseUrl}
                   versionsClient={resolvedVersionsClient}
                   flowClient={resolvedApiClient}
+                  invocationsClient={invocationsClient ?? null}
                   rosterAgents={rosterAgents}
                   savedFlows={savedFlows}
                   edgeMode={edgeMode}
@@ -1209,6 +1218,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
                 spec003Client={resolvedSpec003Client}
                 harnessClient={resolvedHarnessClient}
                 catalogClient={catalogClient}
+                workerClient={workerClient ?? undefined}
                 registry={resolvedRegistry}
                 onOpenFlows={handleOpenFlows}
                 onOpenWatch={handleOpenWatch}

@@ -24,6 +24,7 @@ import type {
   QuotaStatus,
   Session,
   TokenUsage,
+  ToolCallRecord,
   TurnId,
 } from './bindings';
 import { SESSION_VIEW_TABS } from './projectsAgents';
@@ -52,6 +53,8 @@ export interface NodeRuntimeState {
   readonly outputs: Readonly<Record<string, FlowValue>>;
   readonly logAsset: AssetHandle | null;
   readonly error: string | null;
+  /** The node's latest invocation, once the run's events carry it. */
+  readonly invocationId?: string | null | undefined;
 }
 
 export interface LogLineEntry {
@@ -101,6 +104,8 @@ export interface InspectorPanelProps {
   readonly onReplaceNode?:
     | ((replacement: FlowNode, remappedEdges: readonly FlowEdge[]) => void)
     | undefined;
+  /** Reads an invocation's logged tool calls; injected by the canvas, null fetches nothing. */
+  readonly loadToolCalls?: ((invocationId: string) => Promise<readonly ToolCallRecord[]>) | null | undefined;
 }
 
 export interface InspectorPlugin {

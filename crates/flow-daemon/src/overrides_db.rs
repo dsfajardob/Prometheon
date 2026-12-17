@@ -78,6 +78,8 @@ pub fn merge_agent_override(base: &AgentOverride, patch: &AgentOverride) -> Agen
         brain_write: patch.brain_write.or(base.brain_write),
         budgets: pick!(budgets),
         fallback_models: pick!(fallback_models),
+        fallbacks: pick!(fallbacks),
+        fallback_when_judging: patch.fallback_when_judging.or(base.fallback_when_judging),
         context_mode: patch.context_mode.or(base.context_mode),
         env_names: pick!(env_names),
         enabled: patch.enabled.or(base.enabled),
@@ -102,6 +104,8 @@ pub const fn is_empty_override(ov: &AgentOverride) -> bool {
         brain_write,
         budgets,
         fallback_models,
+        fallbacks,
+        fallback_when_judging,
         context_mode,
         env_names,
         enabled,
@@ -120,6 +124,8 @@ pub const fn is_empty_override(ov: &AgentOverride) -> bool {
         && brain_write.is_none()
         && budgets.is_none()
         && fallback_models.is_none()
+        && fallbacks.is_none()
+        && fallback_when_judging.is_none()
         && context_mode.is_none()
         && env_names.is_none()
         && enabled.is_none()

@@ -1,4 +1,5 @@
-//! The user's app settings: `GET` and `PUT /api/settings` over `{data_dir}/settings.json`.
+//! The user's app settings: `GET`, `PUT` and `PATCH /api/settings` over
+//! `{data_dir}/settings.json`.
 //!
 //! Configuration only (hard constraints 2 and 8). The routes of this file are merged into the
 //! API router by `routes::build_router`.
@@ -10,6 +11,7 @@ use std::{
 
 use axum::{Json, Router, extract::State, routing::get};
 use flow_contracts::{AppSettings, FieldValidationError, HarnessId};
+use flow_engine::validate_local_server_url;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
@@ -19,12 +21,15 @@ use crate::{
     routes::AppState,
 };
 
-const KNOWN_KEYS: [&str; 5] = [
+const KNOWN_KEYS: [&str; 8] = [
     "default_orchestrator_harness",
     "workspace_root",
     "default_max_parallel_cards",
     "skill_library_path",
     "legacy_code_check_command",
+    "local_model_server_url",
+    "stall_warn_minutes",
+    "stall_stop_minutes",
 ];
 
 /// Returns `{data_dir}/settings.json`.
@@ -35,7 +40,32 @@ pub fn settings_file_path(data_dir: &Path) -> PathBuf {
 
 /// The sub-router of the settings routes (nested under `/api`).
 pub fn settings_router() -> Router<AppState> {
-    Router::new().route("/settings", get(get_settings).put(put_settings))
+    Router::new().route(
+        "/settings",
+        get(get_settings).put(put_settings).patch(patch_settings),
+    )
+}
+
+/// The local model server address in the app settings, when one is set.
+pub async fn read_local_model_server_url(data_dir: &Path) -> Option<String> {
+    let raw = tokio::fs::read_to_string(settings_file_path(data_dir))
+        .await
+        .ok()?;
+    serde_json::from_str::<AppSettings>(&raw)
+        .ok()?
+        .local_model_server_url
+        .filter(|url| !url.trim().is_empty())
+}
+
+fn invalid_field(field: &str, code: &str, message: String) -> Spec002ApiError {
+    Spec002ApiError::unprocessable(
+        message.clone(),
+        vec![FieldValidationError {
+            field: field.to_owned(),
+            code: code.to_owned(),
+            message,
+        }],
+    )
 }
 
 fn parse_opt<T: DeserializeOwned>(
@@ -59,20 +89,16 @@ fn parse_opt<T: DeserializeOwned>(
 
 fn parse_settings_object(raw: &Value) -> Result<AppSettings, Spec002ApiError> {
     let Some(obj) = raw.as_object() else {
-        let message = "Settings payload must be a JSON object.".to_owned();
-        return Err(Spec002ApiError::unprocessable(
-            message.clone(),
-            vec![FieldValidationError {
-                field: "settings".to_owned(),
-                code: "invalid_settings".to_owned(),
-                message,
-            }],
+        return Err(invalid_field(
+            "settings",
+            "invalid_settings",
+            "Settings payload must be a JSON object.".to_owned(),
         ));
     };
     ensure_no_secret(raw)?;
 
     let mut errors = Vec::new();
-    let settings = AppSettings {
+    let mut settings = AppSettings {
         default_orchestrator_harness: parse_opt::<HarnessId>(
             obj,
             "default_orchestrator_harness",
@@ -90,7 +116,20 @@ fn parse_settings_object(raw: &Value) -> Result<AppSettings, Spec002ApiError> {
             "legacy_code_check_command",
             &mut errors,
         ),
+        local_model_server_url: parse_opt::<String>(obj, "local_model_server_url", &mut errors),
+        stall_warn_minutes: parse_opt::<NonZeroU32>(obj, "stall_warn_minutes", &mut errors),
+        stall_stop_minutes: parse_opt::<NonZeroU32>(obj, "stall_stop_minutes", &mut errors),
     };
+    if let Some(raw_url) = settings.local_model_server_url.take() {
+        match validate_local_server_url(&raw_url) {
+            Ok(url) => settings.local_model_server_url = Some(url),
+            Err(err) => errors.push(FieldValidationError {
+                field: "local_model_server_url".to_owned(),
+                code: err.code().to_owned(),
+                message: err.to_string(),
+            }),
+        }
+    }
     if !errors.is_empty() {
         let detail = if errors.len() == 1 {
             errors[0].message.clone()
@@ -163,6 +202,37 @@ async fn put_settings(
     Ok(Json(settings))
 }
 
+/// Changes only the keys the body names; a key set to `null` is removed.
+async fn patch_settings(
+    State(state): State<AppState>,
+    Json(raw): Json<Value>,
+) -> Result<Json<AppSettings>, Spec002ApiError> {
+    let Some(patch) = raw.as_object() else {
+        return put_settings(State(state), Json(raw)).await;
+    };
+    if let Some(key) = patch.keys().find(|k| !KNOWN_KEYS.contains(&k.as_str())) {
+        return Err(invalid_field(
+            key,
+            "unknown_setting",
+            format!("'{key}' is not a setting."),
+        ));
+    }
+    let mut merged = match read_settings_raw(&settings_file_path(&state.data_dir)).await? {
+        None => Map::new(),
+        Some(text) => serde_json::from_str::<Map<String, Value>>(&text).map_err(|err| {
+            Spec002ApiError::internal(format!("Failed to parse existing settings file: {err}"))
+        })?,
+    };
+    for (key, value) in patch {
+        if value.is_null() {
+            merged.remove(key);
+        } else {
+            merged.insert(key.clone(), value.clone());
+        }
+    }
+    put_settings(State(state), Json(Value::Object(merged))).await
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -177,6 +247,9 @@ mod tests {
             default_max_parallel_cards: Some(NonZeroU32::MIN),
             skill_library_path: Some(PathBuf::from("/tmp/skills")),
             legacy_code_check_command: Some("cargo test".to_owned()),
+            local_model_server_url: Some("http://127.0.0.1:1234/v1".to_owned()),
+            stall_warn_minutes: Some(NonZeroU32::MIN),
+            stall_stop_minutes: Some(NonZeroU32::MIN),
         };
         let value = serde_json::to_value(&full)?;
         let obj = value

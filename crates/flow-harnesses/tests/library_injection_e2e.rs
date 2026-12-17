@@ -305,7 +305,7 @@ async fn e2e_stages_mcp_and_skills_strictly_in_scratch_dir_keeping_workdir_clean
         assert!(captured.contains("Read,Glob,Grep,Edit,Write"));
     }
 
-    // Verify CodexHarness also stages mcp.json + --sandbox
+    // Verify CodexHarness passes --sandbox and stages no MCP config (no confirmed flag for it)
     let codex = DefaultHarnessRegistry::default()
         .get(&HarnessId::new("Codex"))
         .ok_or("missing Codex")?;
@@ -341,9 +341,8 @@ async fn e2e_stages_mcp_and_skills_strictly_in_scratch_dir_keeping_workdir_clean
             .windows(2)
             .any(|w| w == ["--sandbox", "read-only"])
     );
-    assert!(codex_cmd.args.iter().any(|a| a.starts_with("mcp_config=")));
-    assert_eq!(codex_cmd.scratch_files.len(), 1);
-    assert_eq!(codex_cmd.scratch_files[0].relative_path, "mcp.json");
+    assert!(!codex_cmd.args.iter().any(|a| a.contains("mcp")));
+    assert!(codex_cmd.scratch_files.is_empty());
 
     // Verify Consult stripped permissions produce read-only args & zero MCP flags
     let consult_cmd = claude.build_invocation(&AgentInvocation {

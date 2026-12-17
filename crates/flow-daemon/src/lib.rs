@@ -33,6 +33,7 @@ pub mod library_db;
 pub mod library_fetch;
 pub mod library_routes;
 pub mod lock;
+pub mod mcp_routes;
 pub mod output_probe;
 pub mod overrides_db;
 pub mod overrides_routes;
@@ -44,6 +45,8 @@ pub mod secret_scan;
 pub mod sessions_db;
 pub mod sessions_routes;
 pub mod settings;
+pub mod settings_routes;
+pub mod tool_service;
 pub mod trial_runs;
 pub mod workspace_stores;
 
@@ -76,6 +79,7 @@ pub use routes::{
     TAURI_APP_ORIGINS, build_router, evaluate_origin_request,
 };
 pub use run_manager::{DaemonEventSink, LogCoalesceBuffer, RunManager, RunSubscription};
+pub use tool_service::{AgentToolService, ToolContext};
 pub use workspace_stores::{WorkspaceLookup, WorkspaceStore, WorkspaceStores};
 
 /// Runtime configuration for booting `flow-daemon` (CLI, embedded Tauri, or tests).
@@ -246,6 +250,7 @@ async fn start_daemon_inner(
         detection_cache,
         builder_tokens: BuilderTokenStore::new(),
         builder_streams: builder_runner::BuilderStreamHub::default(),
+        tool_service: tool_service::AgentToolService::default(),
     };
 
     let origin_policy = OriginPolicy::new(addr, &config.allowed_origins);

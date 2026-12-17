@@ -61,6 +61,7 @@ export {
   AGENT_PROMPT_VARIABLES,
   AgentProfileForm,
   CustomAgentActionsProvider,
+  LocalChatModelsProvider,
 } from './AgentProfileForm';
 export type {
   AgentFormValues,

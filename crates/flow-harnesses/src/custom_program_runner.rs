@@ -65,6 +65,10 @@ pub struct CustomProgramStdinPayload {
     pub paths: CustomProgramPaths,
     #[serde(default)]
     pub model: Option<String>,
+    /// The address of the user's local model server when `model` is one of its models. An
+    /// address only: the program gets no key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_model_server_url: Option<String>,
     pub brain_write: bool,
 }
 

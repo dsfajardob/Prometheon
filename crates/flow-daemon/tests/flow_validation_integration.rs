@@ -110,6 +110,7 @@ fn mk_agent_profile(id: &str, name: &str, provider: &str, model: &str) -> AgentP
         ui_meta: None,
         created_at_utc_ms: 1,
         updated_at_utc_ms: 1,
+        loop_guard: None,
     }
 }
 

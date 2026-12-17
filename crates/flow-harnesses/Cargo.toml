@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[[bin]]
+name = "prometheon-tool"
+path = "src/bin/prometheon_tool.rs"
+
 [dependencies]
 async-trait.workspace = true
 flow-contracts.workspace = true

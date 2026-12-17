@@ -348,6 +348,7 @@ fn row_to_agent_profile(
         ui_meta,
         created_at_utc_ms,
         updated_at_utc_ms,
+        loop_guard: None,
     })
 }
 
@@ -1407,6 +1408,7 @@ mod tests {
             ui_meta: None,
             created_at_utc_ms: ts_ms,
             updated_at_utc_ms: ts_ms,
+            loop_guard: None,
         })
     }
 

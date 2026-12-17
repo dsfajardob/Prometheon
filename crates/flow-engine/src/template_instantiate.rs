@@ -190,6 +190,7 @@ fn build_cloned_agent(
             stop_on_repeat: true,
             fallback_models: Vec::new(),
             fallback_when_judging: false,
+            fallbacks: None,
             quota_windows: Vec::new(),
             backing_kind: Some(AgentBackingKind::ConfigFile),
             harness_class: Some(config.harness_class.clone()),
@@ -202,6 +203,7 @@ fn build_cloned_agent(
         }),
         created_at_utc_ms: ts_ms,
         updated_at_utc_ms: ts_ms,
+        loop_guard: None,
     };
 
     PlannedAgentCreation { config, profile }
@@ -429,6 +431,7 @@ mod tests {
             tools: default_tools(),
             fallback_models: vec!["legacy-fallback".to_owned()],
             fallback_when_judging: true,
+            fallbacks: None,
             capabilities: vec!["slash-commands".to_owned()],
             budgets: default_budgets(),
             icon_glyph: Some("DV".to_owned()),
@@ -450,6 +453,7 @@ mod tests {
             declaration_hash: None,
             declared_inputs: None,
             declared_outputs: None,
+            loop_guard: None,
         }
     }
 
@@ -607,6 +611,7 @@ mod tests {
             ui_meta: None,
             created_at_utc_ms: 1,
             updated_at_utc_ms: 1,
+            loop_guard: None,
         };
         let descriptors = sample_descriptors();
         let installed = BTreeSet::from([HarnessId::new("Codex")]);

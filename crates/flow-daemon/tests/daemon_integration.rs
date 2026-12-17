@@ -179,6 +179,7 @@ fn fake_agent_profile() -> AgentProfile {
         ui_meta: None,
         created_at_utc_ms: 1,
         updated_at_utc_ms: 1,
+        loop_guard: None,
     }
 }
 

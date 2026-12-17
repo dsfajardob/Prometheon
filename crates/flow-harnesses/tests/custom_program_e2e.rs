@@ -79,6 +79,7 @@ fn sample_payload(
         inputs: json!({ "dataset": "q4_events", "limit": 10 }),
         paths,
         model: Some("claude-sonnet-4-5".to_owned()),
+        local_model_server_url: None,
         brain_write: true,
     }
 }

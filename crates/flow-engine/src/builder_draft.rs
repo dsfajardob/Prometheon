@@ -280,6 +280,7 @@ pub fn draft_agent_to_provisional_profile(c: &AgentConfigFile, now: i64) -> Agen
         ui_meta: Some(ui),
         created_at_utc_ms: now,
         updated_at_utc_ms: now,
+        loop_guard: c.loop_guard,
     }
 }
 
@@ -862,6 +863,7 @@ mod tests {
             },
             fallback_models: Vec::new(),
             fallback_when_judging: false,
+            fallbacks: None,
             capabilities: Vec::new(),
             budgets: InvocationBudgets {
                 timeout_secs: NonZeroU32::MIN.saturating_add(299),
@@ -887,6 +889,7 @@ mod tests {
             declaration_hash: None,
             declared_inputs: None,
             declared_outputs: None,
+            loop_guard: None,
         }
     }
 
