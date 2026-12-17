@@ -822,3 +822,58 @@ async fn a_review_gate_open_at_a_restart_carries_over_to_the_next_attempt() -> T
     d.shutdown().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn a_pause_keeps_an_open_review_gate_and_a_decision_made_while_paused_counts() -> TestResult {
+    let dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let review = || json!({"node": {"gate_role": "HumanReview"}});
+    let steps = [
+        ("build", "agt_ok", json!({})),
+        ("review", "agt_ok", review()),
+    ];
+    let (d, s) = launch(&dirs, &steps, 1).await?;
+    let ws = dirs.1.path();
+    let first = wait_gate(&d, &s.id, None).await?;
+    let control = |action: &'static str| {
+        let uri = format!("/api/sessions/{}/{action}", s.id);
+        let d = &d;
+        async move { send(d, Method::POST, &uri, json!({})).await }
+    };
+    assert_eq!(control("pause").await?.0, StatusCode::ACCEPTED);
+    wait_status(&d, &s.id, SessionStatus::Paused).await?;
+
+    // Paused, the gate is still open and listed in Needs you; it can be decided.
+    let open = open_gates(&d, ws, &s.id, 1).await?;
+    assert_eq!(json!(open[0].gate_id), first["gate_id"]);
+    assert_eq!(
+        wait_gate(&d, &s.id, None).await?["gate_id"],
+        first["gate_id"]
+    );
+    assert_eq!(
+        post_gate(&d, &s.id, &first, "decide", approve()).await?,
+        StatusCode::ACCEPTED
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let calls = || std::fs::read_to_string(dirs.2.path().join("calls.log")).unwrap_or_default();
+    assert_eq!(calls().lines().count(), 1, "nothing ran while paused");
+
+    // Resumed, the step goes on with the decision: the reviewed agent runs, nobody is asked again.
+    assert_eq!(control("resume").await?.0, StatusCode::ACCEPTED);
+    wait_status(&d, &s.id, SessionStatus::Completed).await?;
+    let done = CardExecutionState::Succeeded;
+    assert_eq!(
+        turn_attempts(&d, ws, &s, 1).await?,
+        [(1, CardExecutionState::Failed), (2, done)]
+    );
+    let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(ws).await? else {
+        return Err("workspace not open".into());
+    };
+    assert_eq!(
+        store.db().list_gates(Some(&s.id)).await?.len(),
+        1,
+        "asked once"
+    );
+    assert_eq!(calls().lines().count(), 2, "{}", calls());
+    d.shutdown().await;
+    Ok(())
+}

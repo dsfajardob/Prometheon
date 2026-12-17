@@ -20,7 +20,7 @@ use flow_contracts::{
     PromptPartOrigin, QuotaStatus, RunDetailsResponse, RunEvent, RunEventSink, RunId, RunStatus,
     StartRunResponse, StoredEvent, TokenUsage, ToolEndpoint, ToolGrantSet, TrialRunView,
     ValidationDiagnostic, ValidationError, WorkspacePaths, WorktreeDriver, is_safe_relative_path,
-    session_runtime::{InvocationKind, SessionGuardLimits},
+    session_runtime::{CutRunReason, InvocationKind, SessionGuardLimits},
 };
 use flow_engine::{
     CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, LOCAL_MODEL_PREFIX,
@@ -803,7 +803,7 @@ pub struct RunManager {
     detection_cache: HarnessDetectionCache,
     registry: Arc<RwLock<RunRegistry>>,
     /// The daemon is stopping: runs end because of it, not because their work did.
-    stopping: AtomicBool,
+    stopping: Arc<AtomicBool>,
 }
 
 fn root_path_validation_error(code: &str, message: String) -> StartRunError {
@@ -953,7 +953,7 @@ impl RunManager {
             harness_registry,
             detection_cache,
             registry: Arc::new(RwLock::new(RunRegistry::default())),
-            stopping: AtomicBool::new(false),
+            stopping: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -1612,6 +1612,7 @@ impl RunManager {
         };
 
         let registry = Arc::clone(&self.registry);
+        let stopping = Arc::clone(&self.stopping);
 
         tokio::spawn(async move {
             let _done_guard = DoneGuard { done_tx, active };
@@ -1631,7 +1632,13 @@ impl RunManager {
                         .await;
                     match end {
                         Ok(RunEnd::Finished(report)) => Ok(report),
-                        Ok(RunEnd::Cut { cut_runs, .. }) => {
+                        Ok(RunEnd::Cut { mut cut_runs, .. }) => {
+                            // A stopping daemon cut it, not the person.
+                            if stopping.load(Ordering::SeqCst) {
+                                for cut in &mut cut_runs {
+                                    cut.cut_reason = CutRunReason::Shutdown;
+                                }
+                            }
                             for cut in &cut_runs {
                                 if let Err(err) = db.save_cut_run(cut).await {
                                     tracing::warn!(%run_id, error = %err, "a cut run was not kept");

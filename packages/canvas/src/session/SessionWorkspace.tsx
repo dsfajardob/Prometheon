@@ -54,6 +54,7 @@ import {
 } from 'lucide-react';
 import { createDefaultPluginRegistry } from '../registry';
 import { PersonalizedTurnDialog } from './PersonalizedTurnDialog';
+import { SessionControlsMenu } from './SessionControlsMenu';
 import { SessionControlConfirm, SessionPauseBanner } from './SessionPauseBanner';
 import type { ConfirmedSessionControl } from './SessionPauseBanner';
 import { SessionTurnLine } from './SessionTurnLine';
@@ -134,9 +135,6 @@ const ALL_COMMIT_AUTHOR_MODES: readonly CommitAuthorMode[] = [
   'KeepAgentName',
   'UseGitConfig',
 ];
-
-const SESSION_MENU_ITEM_CLASS =
-  'flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50';
 
 /** The daemon's `is_ended`: an ended session takes no Pause, Finish or Cancel. */
 function isSessionEnded(status: SessionStatus): boolean {
@@ -729,20 +727,6 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
                   </button>
                 </div>
 
-                {sessionEnded ? null : (
-                  <div data-testid="session-controls-menu" className="flex flex-col gap-0.5 border-t border-border pt-2">
-                    <button type="button" data-testid="session-control-finish" disabled={controlBusy} onClick={() => { runControl('finish'); }} className={`${SESSION_MENU_ITEM_CLASS} text-popover-foreground hover:text-accent-foreground`}>
-                      <span className="flex flex-col">
-                        <span>Finish session</span>
-                        <span className="text-[11px] text-muted-foreground">Steps not done yet are skipped.</span>
-                      </span>
-                    </button>
-                    <button type="button" data-testid="session-control-cancel" disabled={controlBusy} onClick={() => { setSessionMenuOpen(false); setConfirmControl('cancel'); }} className={`${SESSION_MENU_ITEM_CLASS} text-status-error`}>
-                      Cancel session
-                    </button>
-                  </div>
-                )}
-
                 {deliveryNotice !== null ? (
                   <span className="text-[11px] tabular-nums text-status-success">
                     {deliveryNotice}
@@ -751,6 +735,14 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
               </div>
             </PopoverContent>
           </Popover>
+
+          {sessionEnded ? null : (
+            <SessionControlsMenu
+              busy={controlBusy}
+              onFinish={() => { runControl('finish'); }}
+              onCancel={() => { setConfirmControl('cancel'); }}
+            />
+          )}
 
           <Button
             variant="secondary"

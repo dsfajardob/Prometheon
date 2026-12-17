@@ -78,9 +78,16 @@ pub fn transition(
         pause_reason: Some(reason.clone()),
         finishing_runs: 0,
     };
+    // A `Paused` with no reason is only a session between turns, not a pause: asking for one
+    // records it.
+    let held = current.pause_reason.is_some();
     let next = match (request, status) {
         (LifecycleRequest::Pause { .. }, SessionStatus::Pausing | SessionStatus::Paused)
-        | (LifecycleRequest::StopNow { .. }, SessionStatus::Paused) => current.clone(),
+        | (LifecycleRequest::StopNow { .. }, SessionStatus::Paused)
+            if held =>
+        {
+            current.clone()
+        }
         (LifecycleRequest::Pause { reason, .. }, _) if pending(request) == 0 => paused(reason),
         (
             LifecycleRequest::Pause {
@@ -339,6 +346,28 @@ mod tests {
                 );
             }
         }
+        // A session paused only between turns (no reason) is really paused when asked.
+        let between = Lifecycle {
+            pause_reason: None,
+            ..lc(Paused, 0)
+        };
+        for (runs, want) in [(0, Paused), (1, Pausing)] {
+            let next = transition(&between, &pause(runs), &decided);
+            let want = Lifecycle {
+                status: want,
+                pause_reason: Some(user.clone()),
+                finishing_runs: runs,
+            };
+            assert_eq!(next, Ok(want));
+        }
+        let stopped = transition(
+            &between,
+            &LifecycleRequest::StopNow {
+                reason: user.clone(),
+            },
+            &decided,
+        );
+        assert_eq!(stopped.map(|l| l.pause_reason), Ok(Some(PauseReason::User)));
         // Resume never decides or closes a gate.
         let resumed = transition(&lc(Paused, 0), &LifecycleRequest::Resume, &open);
         assert_eq!(resumed.map(|l| l.status), Ok(NeedsYou));

@@ -27,9 +27,10 @@ const LIMIT_TEXT: Readonly<Record<LimitKind, string>> = {
 
 function describePauseReason(reason: PauseReason | null | undefined): string {
   switch (reason?.reason) {
-    case undefined:
     case 'user':
       return 'you paused it';
+    // Nobody asked for a pause with no reason: the session waits since the app restarted.
+    case undefined:
     case 'restart':
       return 'the app restarted';
     case 'quota':
@@ -95,7 +96,7 @@ export function SessionPauseBanner(props: SessionPauseBannerProps): ReactElement
 const CONFIRM_TEXT: Readonly<Record<ConfirmedSessionControl, { readonly title: string; readonly body: string; readonly keep: string; readonly go: string }>> = {
   'stop-now': {
     title: 'Stop the runs now?',
-    body: 'The runs still going are cut. Their work is kept, and Resume starts them again.',
+    body: 'The runs still going stop now. They start again from the beginning when you resume.',
     keep: 'Keep going',
     go: 'Stop now',
   },
