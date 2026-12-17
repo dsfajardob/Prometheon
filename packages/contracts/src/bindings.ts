@@ -476,7 +476,9 @@ export type AttentionItem = {
 
 export type AttentionKind = "HumanReviewGate" | "TurnWaitingForYou" | "BlockedCard" | "FailedTurn" | "AgentQuestion" | "QuotaWarning" | 
 /**  An agent's model is no longer listed by its harness catalog (no session attached). */
-"ModelRemoved";
+"ModelRemoved" | 
+/**  A session holds at a breakpoint before a node runs. */
+"BreakpointReached";
 
 export type Blake3Hash = string;
 
@@ -487,6 +489,23 @@ export type BreakReason = ({ DataConditionMet: {
 } }) & { QuotaTriggered?: never } | "MaxIterationsReached" | "TimeoutReached" | "LoopTokenBudgetReached" | "RunTokenBudgetReached" | ({ QuotaTriggered: {
 	status: QuotaStatus,
 } }) & { DataConditionMet?: never };
+
+/**
+ *  What the user decides at a held breakpoint. `brief` and `named_values` replace the held
+ *  ones when given; the run then carries a [`RunOverrideAudit`].
+ */
+export type BreakpointActionRequest = 
+/**  Run the node and go on. */
+{ action: "run"; brief?: string | null; named_values?: { [key in string]: string } | null } | 
+/**  Run the node and hold again before the next one. */
+{ action: "step"; brief?: string | null; named_values?: { [key in string]: string } | null } | 
+/**  Do not run the node; use `output` instead, checked against the node's output contract. */
+{ action: "skip_with_manual_output"; output: FlowValue } | 
+/**  Remove the breakpoint and run on. */
+{ action: "continue_removing_breakpoint" };
+
+/**  Where a session holds before work starts: a node of its flow graph, or one card. */
+export type BreakpointTarget = { target: "node"; node_id: NodeId } | { target: "card"; card_id: CardId };
 
 export type BrowseDirectoryResponse = {
 	current_path: string,
@@ -2013,6 +2032,30 @@ export type HarnessStreamEvent =
 /**  An unrecognized stream event preserved with its optional raw payload. */
 ({ type: "unknown_event"; kind: string; raw?: string | null }) & { call_id?: never; conversation_id?: never; json?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never; text?: never };
 
+/**
+ *  A node held at a breakpoint before it runs: what it would run with, for the user to read
+ *  and edit before deciding with a [`BreakpointActionRequest`].
+ */
+export type HeldBreakpointState = {
+	session_id: SessionId,
+	target: BreakpointTarget,
+	/**  The node that is held (for a card target, the node that would run the card). */
+	node_id: NodeId,
+	turn_id?: TurnId | null,
+	brief: string,
+	/**  The named inputs the node receives, by name. */
+	named_values: { [key in string]: string },
+	/**  The prompt the node would be sent, with the brief and inputs filled in. */
+	resolved_prompt: string,
+	expected_output_kind: OutputKind,
+	/**
+	 *  Whether the user may skip the node with a manual output. False for outputs of kind
+	 *  code: they change through commits, never by replacing text.
+	 */
+	can_manual_replace: boolean,
+	held_at_utc_ms: number,
+};
+
 export type ImportCustomAgentRequest = {
 	source_path: string,
 	library_item_id?: LibraryItemId | null,
@@ -3020,6 +3063,16 @@ export type RunHarnessCommandRequest = {
 
 export type RunId = string;
 
+/**  The mark left on a run whose brief, inputs or output a person changed at a breakpoint. */
+export type RunOverrideAudit = {
+	overrides: RunOverrideKind[],
+	by: Actor,
+	at_utc_ms: number,
+};
+
+/**  What the user changed about one run at a breakpoint. */
+export type RunOverrideKind = "edited_brief" | "edited_inputs" | "manual_output";
+
 export type RunProjectFlowRequest = {
 	brief: string,
 	spec_id?: SpecId | null,
@@ -3100,6 +3153,10 @@ export type Session = {
 	guard_limits?: SessionGuardLimits | null,
 	/**  The cards that keep the session `BlockedNeedsYou`. */
 	blocked_by?: CardId[] | null,
+	/**  Where the session holds before work starts. */
+	breakpoints?: BreakpointTarget[] | null,
+	/**  Hold before every node, one node at a time. */
+	step_mode?: boolean | null,
 	turns: SessionTurn[],
 	cards: SessionCard[],
 	timeline: SessionTimelineSpan[],
@@ -3423,6 +3480,8 @@ export type SessionTimelineSpan = {
 	label: string,
 	start_utc_ms: number,
 	end_utc_ms: number,
+	/**  Set when a person changed the run of this span at a breakpoint. */
+	override_audit?: RunOverrideAudit | null,
 };
 
 export type SessionTurn = {
@@ -3798,6 +3857,8 @@ export type TurnAgentExecution = {
 	note?: string | null,
 	consult_targets: string[],
 	incomplete_metrics: boolean,
+	/**  Set when a person changed this run at a breakpoint. */
+	override_audit?: RunOverrideAudit | null,
 };
 
 export type TurnConversationItem = {
