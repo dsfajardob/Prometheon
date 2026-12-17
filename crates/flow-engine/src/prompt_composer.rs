@@ -13,6 +13,7 @@ use flow_contracts::{
     PromptPartOrigin, SessionCard,
 };
 
+use crate::consultations::{ConsultablePeer, format_talk_roster};
 use crate::project_rules::{
     compose_system_prompt_with_skills, render_agent_main_prompt, render_template_with_lookup,
 };
@@ -41,8 +42,9 @@ pub struct InvocationPromptInput<'a> {
     /// The brief handed to this agent (an upstream brief or the previous card holder's).
     pub effective_brief: Option<&'a str>,
     pub card: Option<CardHolder<'a>>,
-    /// Names of the agents this one may consult during the run.
-    pub consultable_peers: &'a [&'a str],
+    /// The agents this one may consult in this step, with each talk line's purpose and the
+    /// messages it has left.
+    pub consultable_peers: &'a [ConsultablePeer<'a>],
     pub output_contract: &'a OutputContract,
 }
 
@@ -195,10 +197,11 @@ fn format_card(card: &SessionCard, include_brief: bool) -> String {
     out
 }
 
-fn render_runtime_footer(peers: &[&str], contract: &OutputContract) -> String {
+fn render_runtime_footer(peers: &[ConsultablePeer<'_>], contract: &OutputContract) -> String {
     let mut out = String::from("## How this run works");
-    if !peers.is_empty() {
-        let _ = write!(out, "\n- You can consult: {}.", peers.join(", "));
+    let roster = format_talk_roster(peers);
+    if !roster.is_empty() {
+        let _ = write!(out, "\n{roster}");
     }
     let _ = write!(out, "\n- Expected output: {}.", describe_contract(contract));
     out.push_str(
@@ -303,7 +306,18 @@ mod tests {
             vars: &vars,
             effective_brief: brief,
             card,
-            consultable_peers: &["Reviewer", "Designer"],
+            consultable_peers: &[
+                ConsultablePeer {
+                    name: "Reviewer",
+                    purpose: None,
+                    remaining_messages: 2,
+                },
+                ConsultablePeer {
+                    name: "Designer",
+                    purpose: Some("Layout"),
+                    remaining_messages: 1,
+                },
+            ],
             output_contract: &OutputContract::Code {
                 check_command: Some("cargo test".to_owned()),
             },
@@ -406,7 +420,8 @@ mod tests {
                 Some(PromptPartOrigin::AgentSystem)
             );
             let footer = main_of(&bundle, PromptPartOrigin::RuntimeFooter).unwrap_or_default();
-            assert!(footer.contains("You can consult: Reviewer, Designer."));
+            assert!(footer.contains("- Reviewer. 2 messages left."));
+            assert!(footer.contains("- Designer (Layout). 1 message left: this is the last one"));
             assert!(footer.contains("code changes that pass `cargo test`"));
             assert!(footer.contains("short brief"));
             assert_eq!(
