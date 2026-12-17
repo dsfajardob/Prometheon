@@ -6106,6 +6106,9 @@ async fn agent_nodes_run_through_the_invocation_runner_and_their_records_are_rea
     let missing: (StatusCode, serde_json::Value) =
         send_json(&daemon, Method::GET, "/api/invocations/inv_nope", None).await?;
     assert_eq!(missing.0, StatusCode::NOT_FOUND);
+    let unknown_run: (StatusCode, serde_json::Value) =
+        send_json(&daemon, Method::GET, "/api/runs/run_nope/invocations", None).await?;
+    assert_eq!(unknown_run.0, StatusCode::NOT_FOUND);
 
     daemon.shutdown().await;
     Ok(())
