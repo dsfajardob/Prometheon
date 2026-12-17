@@ -366,6 +366,8 @@ pub enum TimelineSpanKind {
     CodeNode,
     GateWait,
     InstructionUpdated,
+    /// Waiting in line for a place to run; not counted as working time.
+    QueueWait,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

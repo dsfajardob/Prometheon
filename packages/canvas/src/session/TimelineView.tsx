@@ -16,7 +16,7 @@ import {
 const ZOOM_LEVELS: readonly number[] = [0.5, 1, 2, 4];
 
 const LEGEND_KINDS: readonly TimelineSpanKind[] = [
-  'Work', 'QuestionAnswer', 'Retry', 'FallbackModel', 'Stuck', 'CodeNode', 'GateWait', 'InstructionUpdated',
+  'Work', 'QuestionAnswer', 'Retry', 'FallbackModel', 'Stuck', 'CodeNode', 'GateWait', 'InstructionUpdated', 'QueueWait',
 ];
 
 function getSpanPresentation(kind: TimelineSpanKind): {
@@ -42,6 +42,8 @@ function getSpanPresentation(kind: TimelineSpanKind): {
       return { label: 'Gate, Wait between rounds, In line for a place', tone: 'neutral', swatchClass: 'bg-border-strong', barClass: 'bg-border-strong hover:bg-accent' };
     case 'InstructionUpdated':
       return { label: 'Instruction updated', tone: 'accent', swatchClass: 'bg-status-accent/80', barClass: 'bg-status-accent/80 hover:bg-status-accent' };
+    case 'QueueWait':
+      return { label: 'In line for a place', tone: 'neutral', swatchClass: 'bg-border-strong', barClass: 'bg-border-strong hover:bg-accent' };
     default:
       return kind satisfies never;
   }
