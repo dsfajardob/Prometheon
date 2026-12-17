@@ -732,7 +732,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
                             >
                               Approve
                             </Button>
-                            {reviewGate === null || gateCanSendBack(reviewGate.kind) ? (
+                            {reviewGate === null || gateCanSendBack(reviewGate) ? (
                               <Button
                                 variant="ghost"
                                 size="xs"

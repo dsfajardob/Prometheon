@@ -56,7 +56,7 @@ export function TurnGateBanner(props: TurnGateBannerProps): ReactElement {
           </Button>
         )}
         <ActionMenu ariaLabel="More gate actions" testId="turn-gate-menu">
-          {gateCanSendBack(gate.kind) ? (
+          {gateCanSendBack(gate) ? (
             <DropdownMenuItem testId="turn-gate-send-back" disabled={busy} onSelect={() => { setNote(''); }}>Send back</DropdownMenuItem>
           ) : null}
           <DropdownMenuItem destructive testId="turn-gate-stop" disabled={busy} onSelect={() => { setConfirmStop(true); }}>Stop here</DropdownMenuItem>

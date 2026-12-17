@@ -1664,7 +1664,9 @@ export type GateConflictReason =
 /**  The gate was already decided, or closed because its turn or session is gone. */
 "closed" | 
 /**  The decision does not fit the gate (a selection on a gate that chooses no cards). */
-"wrong_kind";
+"wrong_kind" | 
+/**  A turn change that would pass the turn's open gate (decide the gate first). */
+"gate_open";
 
 export type GateDecision = { decision: "approve" } | { decision: "send_back"; note: string } | 
 /**  The ids of the chosen items, for `GateKind::SelectItems`. */
@@ -2606,6 +2608,13 @@ export type OpenGate = {
 	opened_at_utc_ms: number,
 	/**  Why the gate closed without a decision (its turn was deleted or its session ended). */
 	closed_note?: string | null,
+	/**
+	 *  The step run that waits at a review node's gate; the run that replaces an interrupted
+	 *  one takes its gate over.
+	 */
+	run_id?: RunId | null,
+	/**  `Some(false)` when the gate cannot send back: no step of the session feeds the review. */
+	sends_back?: boolean | null,
 };
 
 export type OutputCheckContext = {

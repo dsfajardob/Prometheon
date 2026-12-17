@@ -110,6 +110,19 @@ describe('human gates in the session views', () => {
     });
   });
 
+  it('a review gate offers Send back only when a step feeds the review', async () => {
+    openGates = [{ ...gate('node_human_review', 1), sends_back: false }];
+    render(<TurnView {...VIEW_PROPS} />);
+    expect((await screen.findByTestId('turn-gate-go-on')).textContent).toBe('Approve');
+    fireEvent.click(screen.getByTestId('turn-gate-menu'));
+    expect(screen.queryByTestId('turn-gate-send-back')).toBeNull();
+    cleanup();
+    openGates = [gate('node_human_review', 1)];
+    render(<TurnView {...VIEW_PROPS} />);
+    fireEvent.click(await screen.findByTestId('turn-gate-menu'));
+    expect(await screen.findByTestId('turn-gate-send-back')).toBeTruthy();
+  });
+
   it('select-cards sends the chosen cards', async () => {
     openGates = [{ ...gate('select_items', 1), turn_id: null }];
     render(<BoardView {...VIEW_PROPS} />);
@@ -189,12 +202,21 @@ describe('human gates in the session views', () => {
     expect(screen.getByText('Approve & Continue')).toBeDefined();
   });
 
-  it('unticking Wait for me while it is open says the open wait stays until decided', () => {
+  it('unticking Wait for me while it is open says to decide it first', () => {
     useSessionStore.setState({ gates: [gate('pre_turn_wait_for_me', 1)] });
     render(<PersonalizedTurnDialog isOpen mode="edit" initialTurn={TURN} defaultRound={1} agents={[]} onClose={() => {}} onCreateTurn={() => {}} />);
     expect(screen.queryByTestId('turn-dialog-open-wait')).toBeNull();
     fireEvent.click(screen.getByTestId('turn-dialog-wait-for-me'));
-    expect(screen.getByTestId('turn-dialog-open-wait').textContent).toContain('until you decide it');
+    expect(screen.getByTestId('turn-dialog-open-wait').textContent).toContain('decide it first');
+  });
+
+  it('a turn with an open gate offers only the gate decision, never Complete', async () => {
+    openGates = [gate('approve_output', 1)];
+    render(<TurnView {...VIEW_PROPS} />);
+    expect(await screen.findByTestId('turn-gate-banner')).toBeDefined();
+    expect(screen.queryByTestId('turn-complete-no-output')).toBeNull();
+    expect(screen.queryByText('Record output and complete')).toBeNull();
+    expect(screen.queryByTestId('turn-output-label-input')).toBeNull();
   });
 
   it('a refused decision shows on the banner, and a select-cards gate leads to the Board', async () => {

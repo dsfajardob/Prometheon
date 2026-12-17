@@ -423,7 +423,19 @@ impl SessionState {
 /// Folds one event into the state, refusing an event the state does not allow.
 pub fn apply(mut state: SessionState, event: &EngineEvent) -> Result<SessionState, ApplyError> {
     match event {
-        EngineEvent::CardAdded { card } => state.cards.push(card.clone()),
+        EngineEvent::CardAdded { card } => {
+            // A selection keeps exactly the cards chosen: a card added after it is not in it.
+            let chosen = state.gates.iter().rev().find_map(|g| {
+                if let Some(GateDecision::Select { item_ids }) = &g.decision {
+                    Some(item_ids)
+                } else {
+                    None
+                }
+            });
+            let mut card = card.clone();
+            card.selected &= chosen.is_none_or(|ids| ids.contains(&card.id.0));
+            state.cards.push(card);
+        }
         EngineEvent::CardMoved { card_id, to } => {
             let card = state.cards.iter_mut().find(|c| &c.id == card_id);
             card.ok_or_else(|| ApplyError::UnknownCard(card_id.clone()))?

@@ -4,10 +4,14 @@
 //!
 //! [`EngineEvent::GateOpened`]: super::state::EngineEvent::GateOpened
 
-use std::{collections::BTreeMap, num::NonZeroU32};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    num::NonZeroU32,
+};
 
 use flow_contracts::{
-    CardExecutionState, CardId, GateKind, SessionCheckpoint, TurnId,
+    CardExecutionState, CardId, EdgeKind, FlowGraph, GateKind, NodeId, SessionCheckpoint, StepId,
+    TurnId,
     session_runtime::{GateDecision, GateId, OpenGate},
 };
 
@@ -57,7 +61,7 @@ pub fn evaluate_gate_decision(
     }
     let wrong = match decision {
         GateDecision::Select { .. } => gate.kind != GateKind::SelectItems,
-        GateDecision::SendBack { .. } => !sends_back(gate.kind),
+        GateDecision::SendBack { .. } => !sends_back(gate.kind) || gate.sends_back == Some(false),
         GateDecision::Approve | GateDecision::Stop => false,
     };
     if wrong {
@@ -81,6 +85,20 @@ pub const fn sends_back(kind: GateKind) -> bool {
     }
 }
 
+/// The steps whose output reaches the review node `node` directly (a forward edge from one of
+/// their nodes, its own step included): a send back at its gate runs them again before it.
+#[must_use]
+pub fn review_feeders(graph: &FlowGraph, node: &NodeId) -> BTreeSet<StepId> {
+    let step_of = |id: &NodeId| {
+        let found = graph.nodes.iter().find(|n| &n.id == id);
+        found.and_then(|n| n.ui_meta.as_ref()?.turn_id.clone())
+    };
+    (graph.edges.iter())
+        .filter(|e| &e.target_node == node && e.kind == EdgeKind::Forward)
+        .filter_map(|e| step_of(&e.source_node))
+        .collect()
+}
+
 /// Closes the gate `gate_id` with `decision`: a selection picks the session's cards, a send
 /// back runs the turn again, a stop ends the session.
 pub(super) fn apply_gate_decision(
@@ -98,13 +116,17 @@ pub(super) fn apply_gate_decision(
         .map_err(ApplyError::Gate)?;
     entry.gate.version = entry.gate.version.saturating_add(1);
     entry.decision = Some(decision.clone());
-    let turn_id = entry.gate.turn_id.clone();
+    let (turn_id, card_id) = (entry.gate.turn_id.clone(), entry.gate.card_id.clone());
     match decision {
         GateDecision::Approve => {}
         GateDecision::SendBack { .. } => {
             let round = state.round;
-            let units = state.units.iter_mut().filter(|((t, _), u)| {
-                Some(t) == turn_id.as_ref() && u.round == round && u.phase == UnitPhase::Succeeded
+            // A gate on one card sends back only that card's unit.
+            let units = state.units.iter_mut().filter(|((t, c), u)| {
+                Some(t) == turn_id.as_ref()
+                    && card_id.as_ref().is_none_or(|id| Some(id) == c.as_ref())
+                    && u.round == round
+                    && u.phase == UnitPhase::Succeeded
             });
             for (_, unit) in units {
                 unit.phase = UnitPhase::Retry;
@@ -171,7 +193,11 @@ pub fn send_back_checkpoints(
         return Vec::new();
     };
     let mut latest: BTreeMap<Option<&CardId>, &SessionCheckpoint> = BTreeMap::new();
-    for cp in checkpoints.iter().filter(|cp| &cp.turn_id == turn_id) {
+    let card = gate.card_id.as_ref();
+    let ours = |cp: &&SessionCheckpoint| {
+        &cp.turn_id == turn_id && card.is_none_or(|id| cp.card_id.as_ref() == Some(id))
+    };
+    for cp in checkpoints.iter().filter(ours) {
         latest.insert(cp.card_id.as_ref(), cp);
     }
     latest
@@ -225,6 +251,8 @@ mod tests {
             node_id: None,
             opened_at_utc_ms: 1,
             closed_note: None,
+            run_id: None,
+            sends_back: None,
         };
         let cps = [
             cp("crd_old", 1, CardExecutionState::Succeeded, 1),
@@ -246,6 +274,62 @@ mod tests {
         assert!(send_back_checkpoints(&gate, &cps, 2, 9).is_empty());
     }
     #[test]
+    fn a_selection_keeps_out_cards_added_after_it_live_and_when_replayed() -> Result<(), String> {
+        use super::super::state::{EngineCard, EngineEvent, apply};
+        use flow_contracts::BoardColumn;
+        let card = |id: &str| EngineEvent::CardAdded {
+            card: EngineCard {
+                id: CardId::new(id),
+                code: id.to_owned(),
+                depends_on_codes: Vec::new(),
+                column: BoardColumn::Backlog,
+                selected: true,
+            },
+        };
+        let opened = EngineEvent::GateOpened {
+            gate: OpenGate {
+                gate_id: GateId::new("gat_1"),
+                session_id: SessionId::new("ses_1"),
+                kind: GateKind::SelectItems,
+                version: NonZeroU32::MIN,
+                prompt: String::new(),
+                turn_id: None,
+                card_id: None,
+                node_id: None,
+                opened_at_utc_ms: 1,
+                closed_note: None,
+                run_id: None,
+                sends_back: None,
+            },
+        };
+        let chose = EngineEvent::GateDecided {
+            gate_id: GateId::new("gat_1"),
+            version: NonZeroU32::MIN,
+            decision: GateDecision::Select {
+                item_ids: vec!["crd_a".to_owned()],
+            },
+        };
+        let fold = |events: &[&EngineEvent]| -> Result<Vec<(String, bool)>, String> {
+            let mut s = SessionState::new(Vec::new(), NonZeroU32::MIN);
+            for e in events {
+                s = apply(s, e).map_err(|e| format!("{e:?}"))?;
+            }
+            Ok(s.cards
+                .iter()
+                .map(|c| (c.id.0.clone(), c.selected))
+                .collect())
+        };
+        let (a, b, late) = (card("crd_a"), card("crd_b"), card("crd_late"));
+        // Live: the late card arrives after the decision. Rebuilt: every card comes first.
+        let live = fold(&[&a, &b, &opened, &chose, &late])?;
+        let rebuilt = fold(&[&a, &b, &late, &opened, &chose])?;
+        let want = [("crd_a", true), ("crd_b", false), ("crd_late", false)];
+        let want: Vec<_> = want.iter().map(|(i, s)| ((*i).to_owned(), *s)).collect();
+        assert_eq!((live, rebuilt), (want.clone(), want));
+        Ok(())
+    }
+
+    #[test]
     fn send_back_is_refused_on_a_gate_that_cannot_send_back() {
         let gate = |kind| OpenGate {
             gate_id: GateId::new("gat_1"),
@@ -258,6 +342,8 @@ mod tests {
             node_id: None,
             opened_at_utc_ms: 1,
             closed_note: None,
+            run_id: None,
+            sends_back: None,
         };
         let back = GateDecision::SendBack {
             note: "again".to_owned(),

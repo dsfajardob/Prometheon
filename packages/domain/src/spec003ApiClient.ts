@@ -971,6 +971,10 @@ export function parseOpenGate(value: unknown, field: string): OpenGate {
     node_id: expectNullableString(rec['node_id'], `${field}.node_id`),
     opened_at_utc_ms: expectNumber(rec['opened_at_utc_ms'], `${field}.opened_at_utc_ms`),
     closed_note: expectNullableString(rec['closed_note'], `${field}.closed_note`),
+    run_id: expectNullableString(rec['run_id'], `${field}.run_id`),
+    ...(rec['sends_back'] === undefined || rec['sends_back'] === null
+      ? {}
+      : { sends_back: expectBoolean(rec['sends_back'], `${field}.sends_back`) }),
   };
 }
 

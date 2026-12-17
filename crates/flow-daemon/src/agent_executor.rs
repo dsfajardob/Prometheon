@@ -10,7 +10,7 @@
 //! [`InvocationRunner`], so every node run has its budgets and its record in the workspace store.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     num::NonZeroU32,
     sync::{Arc, Mutex},
 };
@@ -128,6 +128,12 @@ pub struct SessionRunContext {
     pub card: Option<SessionCard>,
     /// What the step's last output check asked to fix, when this run repairs it.
     pub repair: Option<String>,
+    /// What the person asked to change when they sent the step back at a gate.
+    pub feedback: Option<String>,
+    /// The step's review nodes that no step of the session feeds: they cannot send back.
+    pub no_send_back: BTreeSet<NodeId>,
+    /// The interrupted run this one replaces, whose review gates carry over.
+    pub resume: Option<RunId>,
 }
 
 /// The session side of a step run's invocations: their ids and the talk lines of each node.
@@ -139,8 +145,8 @@ pub struct BridgeSession {
     pub talk: BTreeMap<NodeId, Vec<ResolvedTalkLine>>,
 }
 
-/// Puts the session's brief, card, consultable peers and repair message into the prompt of
-/// every planned agent node of `flow`, through the invocation prompt composer: each node's
+/// Puts the session's brief, card, consultable peers, send-back feedback and repair message into
+/// the prompt of every planned agent node of `flow`, through the invocation prompt composer: each node's
 /// bundle gets them as parts, and its template slots and session context value carry them to
 /// the CLI. Returns what the bridge needs for the session's invocations.
 pub fn apply_session_context(
@@ -177,6 +183,13 @@ pub fn apply_session_context(
         source: Some("repair".to_owned()),
         content: format!("## Fix your last output\n{}", message.trim()),
     });
+    let feedback = (ctx.feedback.as_deref())
+        .filter(|note| !note.trim().is_empty())
+        .map(|note| ComposedPromptPart {
+            origin: PromptPartOrigin::RuntimeFooter,
+            source: Some("feedback".to_owned()),
+            content: format!("## Feedback from the person\n{}", note.trim()),
+        });
     for node in &mut flow.nodes {
         let (
             NodeKind::Harness {
@@ -217,6 +230,7 @@ pub fn apply_session_context(
         let mut extra: Vec<_> = (bundle.main_parts.into_iter())
             .filter(|p| p.origin != PromptPartOrigin::MainTemplate)
             .collect();
+        extra.extend(feedback.clone());
         extra.extend(repair.clone());
         let vars = static_vars.get_or_insert_with(BTreeMap::new);
         if !ctx.brief.trim().is_empty() {

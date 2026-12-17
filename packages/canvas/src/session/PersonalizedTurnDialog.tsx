@@ -398,7 +398,7 @@ function PersonalizedTurnDialogBody(
           </label>
           {waitIsOpen && !humanGate ? (
             <p role="status" data-testid="turn-dialog-open-wait" className="text-xs text-muted-foreground">
-              The wait already open stays in Needs you until you decide it.
+              This turn waits for you now: decide it first, then turn the wait off.
             </p>
           ) : null}
 
