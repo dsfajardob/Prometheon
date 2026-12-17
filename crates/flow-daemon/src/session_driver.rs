@@ -10,12 +10,12 @@ use std::{
 
 use flow_contracts::{
     Actor, ArtifactFilter, AssetKind, CardExecutionState as Cp, EventFilter, EventPayload,
-    EventStore, FindingSeverity, FlowEngineBackend, FlowGraph, FlowTurnDef, FlowValue, NewEvent,
-    NodeId, NodeKind, OutputCheckContext, OutputContract, OutputEvidence, OutputFinding,
+    EventStore, FindingSeverity, FlowEngineBackend, FlowGraph, FlowTurnDef, FlowValue, GateKind,
+    NewEvent, NodeId, NodeKind, OutputCheckContext, OutputContract, OutputEvidence, OutputFinding,
     OutputKind, OutputValidationRecord, RunDetailsResponse, RunId, RunStatus, Session,
     SessionAssetRecord, SessionCard, SessionCheckpoint, SessionEvent, SessionId,
-    SessionNodeOverride, SessionStatus, SessionTurn, TokenUsage, TurnId, TurnOutputRecord,
-    TurnStatus, generate_prefixed_ulid, now_utc_ms,
+    SessionNodeOverride, SessionStatus, SessionTurn, StepGateDef, TokenUsage, TurnId,
+    TurnOutputRecord, TurnStatus, generate_prefixed_ulid, now_utc_ms,
     session_runtime::{GateId, OpenGate},
 };
 use flow_engine::{
@@ -265,10 +265,21 @@ impl Driver {
                     tracing::warn!(session = %sid, turn = %turn.id, "the turn runs no flow step; skipped")
                 }
                 Some(_) if turn.status == TurnStatus::Skipped => {}
-                Some(step) => planned.push(PlannedTurn {
-                    turn_id: turn.id.clone(),
-                    step: step.clone(),
-                }),
+                Some(step) => {
+                    // "Wait for me" on a turn asks the user before it starts, unless its step
+                    // already declares a gate of its own.
+                    let mut step = step.clone();
+                    if turn.human_gate && step.gate.is_none() {
+                        step.gate = Some(StepGateDef {
+                            kind: GateKind::PreTurnWaitForMe,
+                            prompt: None,
+                        });
+                    }
+                    planned.push(PlannedTurn {
+                        turn_id: turn.id.clone(),
+                        step,
+                    })
+                }
             }
         }
         let flow_rounds = snap.flow.settings.as_ref().and_then(|s| s.max_rounds);

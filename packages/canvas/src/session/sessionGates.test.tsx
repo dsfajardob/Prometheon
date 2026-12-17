@@ -1,9 +1,10 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { OpenGate, Session, SessionCard, SessionTurn } from '@prometheon/contracts';
-import { createSpec003ApiClient, useSessionStore } from '@prometheon/domain';
+import { computeAttentionItems, createSpec003ApiClient, useSessionStore } from '@prometheon/domain';
 import { BoardView } from './BoardView';
 import { PersonalizedTurnDialog } from './PersonalizedTurnDialog';
+import { buildSessionGraphTopology } from './SessionGraphView';
 import { TurnView } from './TurnView';
 
 const TURN: SessionTurn = {
@@ -35,6 +36,7 @@ function gate(kind: OpenGate['kind'], version: number): OpenGate {
 let openGates: OpenGate[] = [];
 let decideReply: { status: number; body: unknown } = { status: 202, body: {} };
 const posts: { url: string; body: unknown }[] = [];
+const patches: string[] = [];
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -44,12 +46,17 @@ beforeEach(() => {
   openGates = [];
   decideReply = { status: 202, body: {} };
   posts.length = 0;
+  patches.length = 0;
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit): Promise<Response> => {
     if (url.endsWith('/api/attention')) {
       return json(openGates.map((g) => ({
         id: `attn-${g.gate_id}`, kind: 'HumanReviewGate', session_id: g.session_id, session_title: 'Gates', project_name: 'demo',
         turn_id: g.turn_id, card_code: null, sentence: g.prompt, action_label: 'Approve', waiting_since_utc_ms: 1, gate: g,
       })));
+    }
+    if (init?.method === 'PATCH') {
+      patches.push(url);
+      return json(SESSION);
     }
     if (init?.method === 'POST') {
       posts.push({ url, body: JSON.parse(typeof init.body === 'string' ? init.body : '') });
@@ -89,6 +96,8 @@ describe('human gates in the session views', () => {
     fireEvent.click(screen.getByTestId('turn-gate-menu'));
     expect(screen.queryByTestId('turn-gate-send-back')).toBeNull();
     fireEvent.click(screen.getByTestId('turn-gate-stop'));
+    expect(posts).toHaveLength(0);
+    fireEvent.click(await screen.findByTestId('turn-gate-stop-accept'));
     await waitFor(() => { expect(posts).toHaveLength(1); });
     expect(posts[0]).toEqual({
       url: 'http://daemon/api/sessions/ses_g/gates/gate_1/decide',
@@ -114,17 +123,55 @@ describe('human gates in the session views', () => {
     decideReply = { status: 409, body: { error: 'The gate changed', reason: 'stale', current_version: 3 } };
     openGates = [gate('approve_output', 3)];
     fireEvent.click(await screen.findByTestId('turn-gate-go-on'));
-    expect((await screen.findByTestId('gate-notice')).textContent).toContain('version 3');
+    expect((await screen.findByTestId('gate-notice')).textContent).toContain('here it is again');
     expect(screen.getByTestId('turn-gate-banner')).toBeDefined();
-    expect(useSessionStore.getState().gates[0]?.version).toBe(3);
+    expect(useSessionStore.getState().gates?.[0]?.version).toBe(3);
 
     decideReply = { status: 409, body: { error: 'Already decided', reason: 'closed', current_version: 4 } };
     openGates = [];
     fireEvent.click(screen.getByTestId('turn-gate-go-on'));
     await waitFor(() => { expect(screen.queryByTestId('turn-gate-banner')).toBeNull(); });
+    expect(screen.queryByTestId('gate-notice')).toBeNull();
     expect(posts.map((p) => p.body)).toEqual([
       { expected_version: 1, decision: { decision: 'approve' } },
       { expected_version: 3, decision: { decision: 'approve' } },
     ]);
+  });
+
+  it('Home resolve with gates not yet read decides the gate and never marks the turn done', async () => {
+    openGates = [gate('approve_output', 1)];
+    expect(useSessionStore.getState().gates).toBeNull();
+    const [item] = computeAttentionItems([SESSION]);
+    await useSessionStore.getState().resolveAttentionItem(item?.id ?? '', 'approve');
+    expect(patches).toEqual([]);
+    expect(posts).toEqual([{
+      url: 'http://daemon/api/sessions/ses_g/gates/gate_1/decide',
+      body: { expected_version: 1, decision: { decision: 'approve' } },
+    }]);
+  });
+
+  it('a refused decision shows on the banner, and a select-cards gate leads to the Board', async () => {
+    openGates = [gate('approve_output', 1)];
+    const { unmount } = render(<TurnView {...VIEW_PROPS} />);
+    decideReply = { status: 422, body: { error: 'Refused' } };
+    fireEvent.click(await screen.findByTestId('turn-gate-go-on'));
+    expect((await screen.findByTestId('turn-gate-refused')).getAttribute('role')).toBe('alert');
+    unmount();
+    openGates = [gate('select_items', 1)];
+    await useSessionStore.getState().loadGates();
+    const onOpenView = vi.fn();
+    render(<TurnView {...VIEW_PROPS} onOpenView={onOpenView} />);
+    expect(screen.queryByTestId('turn-gate-go-on')).toBeNull();
+    fireEvent.click(await screen.findByTestId('turn-gate-choose-cards'));
+    expect(onOpenView).toHaveBeenCalledWith('board');
+  });
+
+  it('the graph shows a gate only where one is: Waits for you, or Needs you when open', () => {
+    const base = { session: SESSION, filterMode: 'ALL' as const, selectedTurnId: null, heatMode: 'none' as const, showTalkLines: false, onInspect: (): void => {}, onInspectAgent: (): void => {} };
+    const closed = buildSessionGraphTopology(base);
+    expect(closed.nodes.map((n) => n.type)).toEqual(['graph-terminal', 'graph-turn', 'graph-terminal']);
+    const needs = (t: typeof closed): boolean => t.nodes.some((n) => n.type === 'graph-turn' && n.data.needsYou);
+    expect(needs(closed)).toBe(false);
+    expect(needs(buildSessionGraphTopology({ ...base, gates: [gate('pre_turn_wait_for_me', 1)] }))).toBe(true);
   });
 });

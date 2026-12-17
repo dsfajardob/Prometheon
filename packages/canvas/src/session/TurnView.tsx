@@ -1,10 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { FormEvent, ReactElement } from 'react';
-import { ALL_OUTPUT_KINDS, gateCanSendBack, gateGoOnLabel } from '@prometheon/contracts';
+import { ALL_OUTPUT_KINDS } from '@prometheon/contracts';
 import type {
   AgentProfile,
-  GateDecision,
-  OpenGate,
   OutputKind,
   ReviseSessionSpecRequest,
   Session,
@@ -18,9 +16,10 @@ import {
   parseStructuredCardsPayload,
   useSessionStore,
 } from '@prometheon/domain';
-import { AlertTriangle, Check, FileText, Hand, Kanban, Pencil, Play, RotateCcw, Send } from 'lucide-react';
-import { ActionMenu, Button, Dialog, DropdownMenuItem, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, FIELD_CLASS, SectionHeading } from '@prometheon/ui';
+import { AlertTriangle, Check, FileText, Kanban, Pencil, Play, RotateCcw, Send } from 'lucide-react';
+import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, FIELD_CLASS, SectionHeading } from '@prometheon/ui';
 import { PersonalizedTurnDialog } from './PersonalizedTurnDialog';
+import { TurnGateBanner } from './TurnGateBanner';
 import { ConversationThreadsPanel, buildConversationLabeler } from './ConversationThreadsPanel';
 import {
   formatDateTimeStamp,
@@ -170,55 +169,6 @@ interface TurnViewBodyProps {
   ) => Promise<void>;
 }
 
-/** The open gate of a turn: one line with its question, Approve or Continue, and a small menu. */
-function TurnGateBanner(props: { readonly gate: OpenGate }): ReactElement {
-  const { gate } = props;
-  const [note, setNote] = useState<string | null>(null);
-  const [busy, setBusy] = useState<boolean>(false);
-  const decide = (decision: GateDecision): void => {
-    setBusy(true);
-    void useSessionStore.getState().decideGate(gate, decision).finally(() => {
-      setBusy(false);
-    });
-  };
-  return (
-    <div data-testid="turn-gate-banner" className="space-y-2 rounded-lg border border-status-warning/30 bg-status-warning/10 px-3.5 py-2.5 text-xs">
-      <div className="flex items-center gap-3">
-        <Hand className="size-3.5 shrink-0 text-status-warning" aria-hidden="true" />
-        <p className="min-w-0 flex-1 text-foreground">{gate.prompt}</p>
-        <Button variant="primary" size="sm" testId="turn-gate-go-on" disabled={busy} onClick={() => { decide({ decision: 'approve' }); }}>
-          {gateGoOnLabel(gate.kind)}
-        </Button>
-        <ActionMenu ariaLabel="More gate actions" testId="turn-gate-menu">
-          {gateCanSendBack(gate.kind) ? (
-            <DropdownMenuItem testId="turn-gate-send-back" onSelect={() => { setNote(''); }}>Send back</DropdownMenuItem>
-          ) : null}
-          <DropdownMenuItem destructive testId="turn-gate-stop" onSelect={() => { decide({ decision: 'stop' }); }}>Stop here</DropdownMenuItem>
-        </ActionMenu>
-      </div>
-      {note !== null ? (
-        <form
-          className="flex gap-2"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (note.trim().length > 0) decide({ decision: 'send_back', note: note.trim() });
-          }}
-        >
-          <input
-            aria-label="What should change"
-            data-testid="turn-gate-send-back-note"
-            value={note}
-            onChange={(e) => { setNote(e.target.value); }}
-            placeholder="What should change?"
-            className={`${FIELD_CLASS} flex-1`}
-          />
-          <Button type="submit" variant="secondary" size="sm" disabled={busy || note.trim().length === 0}>Send back</Button>
-        </form>
-      ) : null}
-    </div>
-  );
-}
-
 function TurnViewBody(props: TurnViewBodyProps): ReactElement {
   const {
     session,
@@ -248,10 +198,12 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
   const [reviseNotice, setReviseNotice] = useState<string | null>(null);
   const [renderClockMs] = useState<number>(() => Date.now());
   const [retryError, setRetryError] = useState<string | null>(null);
-  const gate = useSessionStore((state) => state.gates.find((g) => g.session_id === session.id && g.turn_id === turn.id && g.card_id == null) ?? null);
+  const gatesRead = useSessionStore((state) => state.gates !== null);
+  const gate = useSessionStore((state) => state.gates?.find((g) => g.session_id === session.id && g.turn_id === turn.id && (g.card_id ?? null) === null) ?? null);
   const gateNotice = useSessionStore((state) => state.gateNotice);
   useEffect(() => {
     void useSessionStore.getState().loadGates();
+    return (): void => { useSessionStore.getState().clearGateNotice(); };
   }, []);
 
   const canReviseSpec = canReviseSpecForTurn(session, turn);
@@ -460,7 +412,8 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
               </Button>
             ) : null}
 
-            {turn.status === 'WaitingForYou' && gate === null ? (
+            {/* Until the open gates are read, a gate may be open: the turn is never marked done past it. */}
+            {turn.status === 'WaitingForYou' && gatesRead && gate === null ? (
               <Button
                 variant="primary"
                 onClick={() => {
@@ -490,9 +443,9 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
           </div>
         </div>
 
-        {gate !== null ? <TurnGateBanner key={`${gate.gate_id}:${String(gate.version)}`} gate={gate} /> : null}
-        {gateNotice !== null ? (
-          <p role="status" data-testid="gate-notice" className="text-xs tabular-nums text-muted-foreground">{gateNotice}</p>
+        {gate !== null ? <TurnGateBanner key={`${gate.gate_id}:${String(gate.version)}`} gate={gate} onOpenBoard={onOpenBoard} /> : null}
+        {gate !== null && gateNotice?.gateId === gate.gate_id ? (
+          <p role="status" data-testid="gate-notice" className="text-xs text-muted-foreground">{gateNotice.text}</p>
         ) : null}
 
         {retryError !== null ? (

@@ -467,3 +467,31 @@ async fn a_gate_closes_when_its_turn_is_deleted() -> TestResult {
     d.shutdown().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn wait_for_me_on_a_turn_opens_a_gate_before_it_starts() -> TestResult {
+    let dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let wait = json!({"gate": {"kind": "pre_turn_wait_for_me"}});
+    let steps = [("build", "agt_ok", wait), ("ship", "agt_ok", json!({}))];
+    let (d, s) = launch(&dirs, &steps, 1).await?;
+    let first = wait_gate(&d, &s.id, None).await?;
+    // The user ticks "Wait for me" on the second turn, whose step declares no gate.
+    let ship = &s.turns.get(1).ok_or("no second turn")?.id;
+    let uri = format!("/api/sessions/{}/turns/{ship}", s.id);
+    let (st, _) = send(&d, Method::PATCH, &uri, json!({"human_gate": true})).await?;
+    assert_eq!(st, StatusCode::OK);
+    let approve = json!({"expected_version": 1, "decision": {"decision": "approve"}});
+    assert_eq!(
+        post_gate(&d, &s.id, &first, "decide", approve).await?,
+        StatusCode::ACCEPTED
+    );
+    let second = wait_gate(&d, &s.id, Some(&first["gate_id"])).await?;
+    assert_eq!(
+        (&second["kind"], &second["turn_id"]),
+        (&json!("pre_turn_wait_for_me"), &json!(ship))
+    );
+    let cps = checkpoints(&d, dirs.1.path(), &s.id).await?;
+    assert!(cps.iter().all(|c| &c.turn_id != ship), "{cps:?}");
+    d.shutdown().await;
+    Ok(())
+}

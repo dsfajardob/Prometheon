@@ -315,6 +315,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
   const gateNotice = useSessionStore((state) => state.gateNotice);
   useEffect(() => {
     void useSessionStore.getState().loadGates();
+    return (): void => { useSessionStore.getState().clearGateNotice(); };
   }, []);
 
   const sortedStarterTemplates = useMemo<readonly FlowGraph[]>(
@@ -877,8 +878,8 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
             count={attentionItems.length > 0 ? attentionItems.length : undefined}
             countTestId="home-needs-you-count"
           />
-          {gateNotice !== null ? (
-            <p role="status" data-testid="gate-notice" className="text-xs tabular-nums text-muted-foreground">{gateNotice}</p>
+          {gateNotice !== null && (gates ?? []).some((g) => g.gate_id === gateNotice.gateId) ? (
+            <p role="status" data-testid="gate-notice" className="text-xs text-muted-foreground">{gateNotice.text}</p>
           ) : null}
 
           {attentionItems.length === 0 ? (
@@ -891,7 +892,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
           ) : (
             <ul className="divide-y divide-border rounded-lg border border-border bg-card shadow-card">
               {attentionItems.map((item) => {
-                const gate = findGateForAttention(item, gates, sessions);
+                const gate = findGateForAttention(item, gates ?? [], sessions);
                 const resolution =
                   gate === null
                     ? getAttentionDecision(item.kind)
@@ -932,7 +933,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                           onClick={(): void => {
                             onOpenSession(
                               item.session_id,
-                              item.turn_id !== null && item.turn_id !== undefined
+                              item.turn_id !== null && item.turn_id !== undefined && gate?.kind !== 'select_items'
                                 ? 'turn'
                                 : 'board',
                             );

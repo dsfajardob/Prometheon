@@ -42,10 +42,15 @@ interface SessionStoreData {
   readonly errorMessage: string | null;
   readonly client: Spec003ApiClient | null;
   readonly artifactsClient: ArtifactsApiClient | null;
-  /** The open gates the daemon reported with its attention items. */
-  readonly gates: readonly OpenGate[];
-  /** One calm line after a gate decision was refused because the gate moved on. */
-  readonly gateNotice: string | null;
+  /** The open gates the daemon reported with its attention items; null until first read. */
+  readonly gates: readonly OpenGate[] | null;
+  /** One calm line about a gate whose decision was refused because the gate moved on. */
+  readonly gateNotice: GateNotice | null;
+}
+
+export interface GateNotice {
+  readonly gateId: string;
+  readonly text: string;
 }
 
 export type AttentionResolutionDecision =
@@ -141,13 +146,15 @@ export interface SessionStoreState extends SessionStoreData {
     decision: AttentionResolutionDecision,
     client?: Spec003ApiClient,
   ) => Promise<void>;
-  /** Reads the open gates from the daemon's attention list; nothing happens without a client. */
-  readonly loadGates: (client?: Spec003ApiClient) => Promise<void>;
+  /** Reads the open gates from the daemon's attention list; false when they could not be read. */
+  readonly loadGates: (client?: Spec003ApiClient) => Promise<boolean>;
   /**
    * Sends a decision (a selection goes to select-cards) against the gate's version. On a 409 the
    * gates are read again: a stale gate shows its newer version, a closed one leaves the view.
    */
   readonly decideGate: (gate: OpenGate, decision: GateDecision, client?: Spec003ApiClient) => Promise<boolean>;
+  /** Drops the gate notice; the view that showed it calls this when it goes away. */
+  readonly clearGateNotice: () => void;
   readonly clearError: () => void;
   readonly reset: () => void;
 }
@@ -159,13 +166,17 @@ export function findGateForAttention(
   sessions: readonly Session[],
 ): OpenGate | null {
   if (item.gate !== undefined && item.gate !== null) return item.gate;
+  const turnId = item.turn_id ?? null;
   const cardId = item.card_code === null || item.card_code === undefined
     ? null
     : sessions.find((s) => s.id === item.session_id)?.cards.find((c) => c.code === item.card_code)?.id ?? null;
   return gates.find((g) => g.session_id === item.session_id && (cardId !== null
     ? g.card_id === cardId
-    : item.turn_id != null && g.turn_id === item.turn_id && g.card_id == null)) ?? null;
+    : turnId !== null && g.turn_id === turnId && (g.card_id ?? null) === null)) ?? null;
 }
+
+/** The session events after which the open gates are read again. */
+const GATE_EVENT_TYPES: ReadonlySet<string> = new Set(['gate_opened', 'gate_resolved', 'session_finished']);
 
 let localIdCounter = 0;
 
@@ -198,7 +209,7 @@ function createInitialData(): SessionStoreData {
     errorMessage: null,
     client: null,
     artifactsClient: null,
-    gates: [],
+    gates: null,
     gateNotice: null,
   };
 }
@@ -1056,7 +1067,17 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       if (session === undefined) {
         return;
       }
-      const gate = findGateForAttention(item, get().gates, get().sessions);
+      let gate = findGateForAttention(item, get().gates ?? [], get().sessions);
+      const gateClient = client ?? get().client ?? undefined;
+      if (gate === null && gateClient?.decideGate !== undefined) {
+        // The daemon may have opened a gate since the last read: read again before choosing a
+        // path, and never mark the turn done while a gate for it may be open.
+        if (!(await get().loadGates(gateClient))) {
+          set({ errorMessage: 'Could not read the open decisions from the daemon. Try again.' });
+          return;
+        }
+        gate = findGateForAttention(item, get().gates ?? [], get().sessions);
+      }
       if (gate !== null && (decision === 'approve' || decision === 'continue')) {
         await get().decideGate(gate, { decision: 'approve' }, client);
         return;
@@ -1233,7 +1254,6 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
             set((state) => ({
               sessions: state.sessions.map((s) => (s.id === fresh.id ? fresh : s)),
             }));
-            await get().loadGates(client);
           } while (again);
         } catch (err: unknown) {
           set({ errorMessage: extractErrorMessage(err) });
@@ -1243,21 +1263,32 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       };
       const stop = client.connectSessionEvents(sessionId, {
         onEvent: (frame) => {
-          if (frame.stream === 'session') void refresh();
+          if (frame.stream !== 'session') return;
+          void refresh();
+          if (GATE_EVENT_TYPES.has(frame.type)) void get().loadGates(client);
         },
       });
       sessionWatches.set(sessionId, { count: 1, stop });
       return release;
     },
 
-    async loadGates(client?: Spec003ApiClient): Promise<void> {
+    async loadGates(client?: Spec003ApiClient): Promise<boolean> {
       const activeClient = client ?? get().client ?? undefined;
-      if (activeClient === undefined) return;
+      if (activeClient === undefined) return false;
       try {
         const items = await activeClient.listAttention();
-        set({ gates: items.flatMap((item) => (item.gate != null && item.gate.closed_note == null ? [item.gate] : [])) });
+        const gates = items.flatMap((item) =>
+          item.gate !== undefined && item.gate !== null && (item.gate.closed_note ?? null) === null ? [item.gate] : [],
+        );
+        // A notice about a gate that is no longer open has nothing left to explain.
+        set((state) => ({
+          gates,
+          gateNotice: state.gateNotice !== null && gates.some((g) => g.gate_id === state.gateNotice?.gateId) ? state.gateNotice : null,
+        }));
+        return true;
       } catch {
         // A failed read keeps the gates shown; a decision on a moved gate answers 409 and reloads.
+        return false;
       }
     },
 
@@ -1283,10 +1314,10 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
           return false;
         }
         if (err.conflict.reason === 'stale') {
-          set({ gateNotice: `This gate changed; it is now at version ${String(err.conflict.current_version)}.` });
+          set({ gateNotice: { gateId: gate.gate_id, text: 'This decision changed while you were looking; here it is again.' } });
         }
       }
-      set((state) => ({ gates: state.gates.filter((g) => g.gate_id !== gate.gate_id) }));
+      set((state) => ({ gates: (state.gates ?? []).filter((g) => g.gate_id !== gate.gate_id) }));
       await get().loadGates(activeClient);
       try {
         const fresh = await activeClient.getSession(gate.session_id);
@@ -1295,6 +1326,10 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
         set({ errorMessage: extractErrorMessage(err) });
       }
       return ok;
+    },
+
+    clearGateNotice(): void {
+      set({ gateNotice: null });
     },
 
     clearError(): void {

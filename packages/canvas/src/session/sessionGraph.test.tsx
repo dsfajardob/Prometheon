@@ -236,9 +236,9 @@ describe('SessionGraphView layout & interactivity (1440x900)', () => {
     expect(startNode?.position).toEqual({ x: 24, y: 120 });
 
     const turnNodes = topology.nodes.filter((n) => n.type === 'graph-turn');
-    const gateNodes = topology.nodes.filter((n) => n.type === 'graph-gate');
     expect(turnNodes).toHaveLength(session.turns.length);
-    expect(gateNodes.length).toBeGreaterThan(0);
+    // The graph invents no gates: only turns, Start and End are nodes.
+    expect(topology.nodes).toHaveLength(session.turns.length + 2);
 
     for (const node of topology.nodes) {
       expect(node.style).toEqual({
@@ -251,39 +251,7 @@ describe('SessionGraphView layout & interactivity (1440x900)', () => {
     for (const turnNode of turnNodes) {
       expect(turnNode.draggable).toBe(true);
     }
-
-    // Verify no gate node overlaps any turn node [x, x + GRAPH_TURN_CARD_WIDTH] on the same row
     expect(GRAPH_ROW_SPACING).toBe(430);
-    const estimatedGateWidth = 64;
-    for (const gate of gateNodes) {
-      expect(gate.draggable).toBe(true);
-      expect(gate.data.label).toBe('select · auto');
-      const gateRow = Math.floor(
-        (gate.position.y - GRAPH_ORIGIN_Y) / GRAPH_ROW_SPACING,
-      );
-      const gateLeft = gate.position.x;
-      const gateRight = gate.position.x + estimatedGateWidth;
-
-      for (const turn of turnNodes) {
-        const turnRow = Math.floor(
-          (turn.position.y - GRAPH_ORIGIN_Y) / GRAPH_ROW_SPACING,
-        );
-        if (turnRow !== gateRow) {
-          continue;
-        }
-        const turnLeft = turn.position.x;
-        const turnRight = turn.position.x + GRAPH_TURN_CARD_WIDTH;
-        const overlapsHorizontally =
-          gateLeft < turnRight && gateRight > turnLeft;
-        expect(overlapsHorizontally).toBe(false);
-        if (gateRight <= turnLeft) {
-          expect(turnLeft - gateRight).toBeGreaterThanOrEqual(40);
-        }
-        if (gateLeft >= turnRight) {
-          expect(gateLeft - turnRight).toBeGreaterThanOrEqual(40);
-        }
-      }
-    }
 
     // Verify End node sits 150px past the final turn column
     const endNode = topology.nodes.find((n) => n.id === 'graph-end');
@@ -708,15 +676,6 @@ describe('SessionGraphView layout & interactivity (1440x900)', () => {
           top: node.position.y,
           right: node.position.x + GRAPH_TURN_CARD_WIDTH,
           bottom: node.position.y + estimatedHeight,
-        };
-      }
-      if (node.type === 'graph-gate') {
-        return {
-          id: node.id,
-          left: node.position.x,
-          top: node.position.y,
-          right: node.position.x + 64,
-          bottom: node.position.y + 56,
         };
       }
       return {
