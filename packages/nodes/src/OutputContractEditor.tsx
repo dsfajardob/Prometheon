@@ -189,7 +189,7 @@ export function OutputContractEditor(props: OutputContractEditorProps): ReactEle
 
       {outputKind === 'Verdict' ? (
         <div role="note" data-testid="verdict-output-notice" className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
-          Emits an <span className="font-medium text-foreground">approved</span> / <span className="font-medium text-foreground">rejected</span> review verdict with optional summary and findings.
+          The agent submits a verdict: <span className="font-medium text-foreground">passed</span> (yes or no) and a short <span className="font-medium text-foreground">reason</span>.
         </div>
       ) : null}
 

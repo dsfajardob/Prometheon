@@ -904,51 +904,32 @@ describe('output renderer plugins', () => {
     }
   });
 
-  it('VerdictOutputRenderer displays verdict badge, summary, and structured findings with severity pills', async () => {
+  it('VerdictOutputRenderer shows a badge only from the typed verdict { passed, reason }', async () => {
     const plugin = STARTER_OUTPUT_RENDERER_PLUGINS.find((p) => p.kind === 'Verdict');
     expect(plugin).toBeDefined();
     if (plugin === undefined) return;
     const { default: Renderer } = await plugin.loadComponent();
-    const { container, unmount } = render(
-      <Renderer
-        kind="Verdict"
-        name="review_verdict"
-        value={{
-          Json: {
-            verdict: 'rejected',
-            summary: 'Two blocking issues remain before approval.',
-            findings: [
-              { severity: 'error', message: 'Missing error boundary', path: 'src/App.tsx' },
-              { severity: 'warning', message: 'Consider extracting helper', path: 'src/utils.ts' },
-            ],
-          },
-        }}
-        check={null}
-        apiBaseUrl="http://127.0.0.1:4310"
-      />,
+    const show = (value: FlowValue) => render(
+      <Renderer kind="Verdict" name="review_verdict" value={value} check={null} apiBaseUrl="http://127.0.0.1:4310" />,
     );
-    expect(container.innerHTML).not.toMatch(
+    const rejected = show({ Json: { passed: false, reason: 'Two blocking issues remain.' } });
+    expect(rejected.container.innerHTML).not.toMatch(
       /\b(?:bg|text|border|ring|from|to|via)-(?:zinc|slate|gray|neutral|black|white)-|#[0-9a-fA-F]{3,8}|\bdark:|transition-all/,
     );
     expect(screen.getByTestId('verdict-badge').textContent).toBe('rejected');
-    expect(screen.getByTestId('verdict-summary').textContent).toContain('Two blocking issues remain');
-    expect(screen.getByTestId('verdict-finding-severity-0').textContent).toBe('error');
-    expect(screen.getByTestId('verdict-finding-severity-1').textContent).toBe('warning');
-    expect(screen.getByTestId('verdict-findings').textContent).toContain('Missing error boundary');
-    expect(screen.getByTestId('verdict-findings').textContent).toContain('src/App.tsx');
-    unmount();
+    expect(screen.getByTestId('verdict-summary').textContent).toContain('Two blocking issues remain.');
+    rejected.unmount();
 
-    render(
-      <Renderer
-        kind="Verdict"
-        name="review_verdict"
-        value={{ Json: { verdict: 'approved', summary: 'All checks passed.' } }}
-        check={null}
-        apiBaseUrl="http://127.0.0.1:4310"
-      />,
-    );
+    const approved = show({ Json: { passed: true, reason: 'All checks passed.' } });
     expect(screen.getByTestId('verdict-badge').textContent).toBe('approved');
-    expect(screen.getByTestId('verdict-summary').textContent).toContain('All checks passed.');
+    approved.unmount();
+
+    // Words and a `verdict` key are never read as an outcome.
+    for (const value of [{ Text: 'failed' }, { Json: { verdict: 'approved' } }, { Json: { passed: 'yes' } }] satisfies FlowValue[]) {
+      const view = show(value);
+      expect(screen.queryByTestId('verdict-badge')).toBeNull();
+      view.unmount();
+    }
   });
 
   it('DataOutputRenderer renders structured key, type, and value table for JSON objects', async () => {

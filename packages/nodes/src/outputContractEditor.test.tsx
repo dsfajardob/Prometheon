@@ -206,7 +206,7 @@ describe('OutputContractEditor & OUTPUT-04 invariants', () => {
 
   it('renders Verdict and Cards contract notices without DESIGN.md token violations', () => {
     const { container } = render(<StatefulOutputEditorHarness initialKind="Verdict" />);
-    expect(screen.getByTestId('verdict-output-notice').textContent).toContain('approved');
+    expect(screen.getByTestId('verdict-output-notice').textContent).toContain('passed');
     expect(container.innerHTML).not.toMatch(FORBIDDEN_TOKEN_RE);
 
     const kindSelect = container.querySelector('#agent-output-kind');

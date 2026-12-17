@@ -4,9 +4,10 @@
 
 use std::{num::NonZeroU32, path::Path, process::Stdio, time::Duration};
 
+use crate::trial_runs::classify_file;
 use flow_contracts::{
-    CheckCommandEvidence, ContractResult, GitEvidence, OutputContract, OutputEvidence,
-    OutputValidationRecord, SubmittedOutput, is_safe_relative_path,
+    AssetHandle, Blake3Hash, CheckCommandEvidence, ContractResult, GitEvidence, NodeId,
+    OutputContract, OutputEvidence, OutputValidationRecord, SubmittedOutput, is_safe_relative_path,
 };
 use flow_engine::output_checks::validate_submission;
 use flow_git_cas::GitWorktreeDriver;
@@ -28,6 +29,8 @@ const DRAIN_TIMEOUT: Duration = Duration::from_millis(250);
 pub struct OutputProbeRequest<'a> {
     /// The folder the agent worked in (its worktree, or the folder itself when not Git).
     pub folder: &'a Path,
+    /// The node whose output is checked (the producer of the files found).
+    pub node_id: &'a NodeId,
     /// The commit the agent started from; `None` when the folder is not a Git checkout.
     pub start_ref: Option<&'a str>,
     /// Files the contract names (a text contract's `expected_files`).
@@ -54,15 +57,28 @@ impl OutputProbeAdapter {
         req: &OutputProbeRequest<'_>,
         attempt: NonZeroU32,
     ) -> ContractResult<OutputValidationRecord> {
-        let evidence = Self::collect(req).await?;
+        let mut evidence = Self::collect(req).await?;
+        if let Some(SubmittedOutput::Asset { paths }) = submitted {
+            for handle in file_handles(req.folder, paths, req.node_id).await {
+                if !evidence
+                    .assets
+                    .iter()
+                    .any(|a| a.filename == handle.filename)
+                {
+                    evidence.assets.push(handle);
+                }
+            }
+        }
         Ok(validate_submission(contract, submitted, evidence, attempt))
     }
 
-    /// Gathers changed files, Git state and the check command's result as plain data.
+    /// Gathers changed files, the expected files (size and type), Git state and the check
+    /// command's result as plain data.
     ///
     /// # Errors
     /// Fails when Git cannot be read in a folder that has a `start_ref`.
     pub async fn collect(req: &OutputProbeRequest<'_>) -> ContractResult<OutputEvidence> {
+        let assets = file_handles(req.folder, req.expected_files, req.node_id).await;
         let (changed_files, git) = match req.start_ref {
             Some(start) => {
                 let files = GitWorktreeDriver::changed_files_since(req.folder, start).await?;
@@ -73,7 +89,7 @@ impl OutputProbeAdapter {
                 };
                 (files, Some(git))
             }
-            None => (existing_files(req.folder, req.expected_files).await, None),
+            None => (assets.iter().map(|a| a.filename.clone()).collect(), None),
         };
         let check_command = match req.check_command.map(str::trim) {
             Some(cmd) if !cmd.is_empty() => {
@@ -84,26 +100,65 @@ impl OutputProbeAdapter {
         Ok(OutputEvidence {
             changed_files,
             check_command,
+            assets,
+            card_drafts: Vec::new(),
             git,
             owned_paths: req.owned_paths.clone(),
-            ..OutputEvidence::default()
         })
     }
 }
 
-/// Without Git there is no diff: the named files that exist with content are what the agent
-/// left behind.
-async fn existing_files(folder: &Path, expected: &[String]) -> Vec<String> {
-    let mut found = Vec::new();
-    for rel in expected.iter().filter(|r| is_safe_relative_path(r)) {
-        if tokio::fs::metadata(folder.join(rel))
+/// Describes each of `paths` that is a regular file inside `folder` (size, type, hash); a path
+/// that escapes `folder`, through `..` or a symlink, is left out. Whether a file is acceptable
+/// (empty, wrong type) is for the pure check to judge.
+async fn file_handles(folder: &Path, paths: &[String], producer: &NodeId) -> Vec<AssetHandle> {
+    let Ok(root) = tokio::fs::canonicalize(folder).await else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for rel in paths
+        .iter()
+        .map(|p| p.trim())
+        .filter(|r| is_safe_relative_path(r))
+    {
+        let full = folder.join(rel);
+        let Ok(meta) = tokio::fs::symlink_metadata(&full).await else {
+            continue;
+        };
+        let inside = tokio::fs::canonicalize(&full)
             .await
-            .is_ok_and(|m| m.is_file() && m.len() > 0)
-        {
-            found.push(rel.clone());
+            .is_ok_and(|real| real.starts_with(&root));
+        if !meta.file_type().is_file() || !inside {
+            continue;
         }
+        let Some(hash) = hash_file(&full).await else {
+            continue;
+        };
+        let (kind, mime) = classify_file(&full);
+        out.push(AssetHandle {
+            hash,
+            kind,
+            mime: mime.to_owned(),
+            size_bytes: meta.len(),
+            filename: rel.to_owned(),
+            producer_node: producer.clone(),
+        });
     }
-    found
+    out
+}
+
+/// BLAKE3 of the file's bytes, read without copying the file anywhere.
+async fn hash_file(path: &Path) -> Option<Blake3Hash> {
+    let mut file = tokio::fs::File::open(path).await.ok()?;
+    let (mut hasher, mut buf) = (blake3::Hasher::new(), vec![0_u8; 64 * 1024]);
+    loop {
+        let n = file.read(&mut buf).await.ok()?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(buf.get(..n)?);
+    }
+    Some(Blake3Hash(hasher.finalize().to_hex().to_string()))
 }
 
 /// Runs `command` through the shell inside `folder`, stdin closed, stderr merged into stdout,
@@ -125,10 +180,15 @@ async fn run_check_command(
         c.arg("-c").arg(format!("exec 2>&1\n{command}"));
         c
     };
+    // `raw_arg`: `arg` would escape inner quotes as `\"`, which cmd does not understand.
+    // With `/S`, cmd strips exactly the outer pair of quotes.
     #[cfg(windows)]
     let mut cmd = {
         let mut c = Command::new("cmd");
-        c.arg("/C").arg(format!("({command}) 2>&1"));
+        c.arg("/D")
+            .arg("/S")
+            .arg("/C")
+            .raw_arg(format!("\"({command}) 2>&1\""));
         c
     };
     cmd.current_dir(folder)
@@ -261,6 +321,7 @@ mod tests {
             }
             let req = OutputProbeRequest {
                 folder: dir,
+                node_id: &NodeId::from("coder"),
                 start_ref: Some(&start),
                 expected_files: &[],
                 owned_paths: owned,
@@ -279,23 +340,88 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
-    async fn probe_without_git_lists_expected_files_that_exist() -> TestResult {
-        let tmp = tempfile::tempdir()?;
-        std::fs::write(tmp.path().join("spec.md"), "text")?;
-        std::fs::write(tmp.path().join("empty.md"), "")?;
-        let expected = ["spec.md", "empty.md", "missing.md", "../escape.md"].map(String::from);
-        let evidence = OutputProbeAdapter::collect(&OutputProbeRequest {
-            folder: tmp.path(),
+    fn plain_req<'a>(
+        folder: &'a Path,
+        node: &'a NodeId,
+        files: &'a [String],
+    ) -> OutputProbeRequest<'a> {
+        OutputProbeRequest {
+            folder,
+            node_id: node,
             start_ref: None,
-            expected_files: &expected,
+            expected_files: files,
             owned_paths: None,
             check_command: None,
             check_timeout: Duration::from_secs(1),
-        })
-        .await?;
-        assert_eq!(evidence.changed_files, vec!["spec.md".to_owned()]);
+        }
+    }
+
+    #[tokio::test]
+    async fn probe_sizes_expected_files_so_a_text_contract_can_pass() -> TestResult {
+        let tmp = tempfile::tempdir()?;
+        let outside = tempfile::tempdir()?;
+        std::fs::write(tmp.path().join("spec.md"), "text")?;
+        std::fs::write(tmp.path().join("empty.md"), "")?;
+        std::fs::write(outside.path().join("secret.md"), "x")?;
+        std::os::unix::fs::symlink(outside.path().join("secret.md"), tmp.path().join("link.md"))?;
+        let node = NodeId::from("writer");
+        let text = |files: &[&str]| OutputContract::Text {
+            expected_files: files.iter().map(|f| (*f).to_owned()).collect(),
+        };
+        let one = NonZeroU32::MIN;
+        // (expected files, passes, finding that must appear)
+        let cases: [(&[&str], bool, &str); 4] = [
+            (&["spec.md"], true, ""),
+            (&["empty.md"], false, "is empty"),
+            (&["link.md"], false, "missing"),
+            (&["../escape.md"], false, "missing"),
+        ];
+        for (files, passes, finding) in cases {
+            let contract = text(files);
+            let OutputContract::Text { expected_files } = &contract else {
+                return Err("text contract".into());
+            };
+            let req = plain_req(tmp.path(), &node, expected_files);
+            let record = OutputProbeAdapter::check(&contract, None, &req, one).await?;
+            assert_eq!(record.passed, passes, "{files:?}: {:?}", record.errors);
+            assert!(passes || record.errors.iter().any(|e| e.message.contains(finding)));
+        }
+        let all = ["spec.md", "empty.md", "link.md"].map(String::from);
+        let evidence = OutputProbeAdapter::collect(&plain_req(tmp.path(), &node, &all)).await?;
+        assert_eq!(evidence.changed_files, vec!["spec.md", "empty.md"]);
+        assert_eq!(evidence.assets.first().map(|a| a.size_bytes), Some(4));
         assert_eq!(evidence.git, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn probe_describes_submitted_asset_files() -> TestResult {
+        let tmp = tempfile::tempdir()?;
+        std::fs::write(tmp.path().join("hero.png"), [0x89, b'P', b'N', b'G'])?;
+        let node = NodeId::from("artist");
+        let contract = OutputContract::Asset {
+            accepted_mimes: vec!["image/*".into()],
+        };
+        let req = plain_req(tmp.path(), &node, &[]);
+        let one = NonZeroU32::MIN;
+        let submit = |paths: &[&str]| SubmittedOutput::Asset {
+            paths: paths.iter().map(|p| (*p).to_owned()).collect(),
+        };
+        let ok =
+            OutputProbeAdapter::check(&contract, Some(&submit(&["hero.png"])), &req, one).await?;
+        assert!(ok.passed, "{:?}", ok.errors);
+        let missing = OutputProbeAdapter::check(
+            &contract,
+            Some(&submit(&["hero.png", "gone.png"])),
+            &req,
+            one,
+        )
+        .await?;
+        assert!(!missing.passed);
+        assert_eq!(
+            missing.errors.first().and_then(|e| e.path.as_deref()),
+            Some("gone.png")
+        );
         Ok(())
     }
 }

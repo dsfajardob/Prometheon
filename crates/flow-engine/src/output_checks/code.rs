@@ -3,6 +3,7 @@
 
 use flow_contracts::{
     OutputCheck, OutputCheckContext, OutputCheckResult, OutputContract, OutputKind,
+    is_safe_relative_path,
 };
 
 use super::{CodeOutputCheck, err, mismatch, norm, one};
@@ -31,8 +32,22 @@ impl OutputCheck for CodeOutputCheck {
             ));
         }
         if let Some(owned) = &ctx.evidence.owned_paths {
-            for file in &ctx.evidence.changed_files {
-                if !owned.iter().any(|o| is_under(file, o)) {
+            // `.` is the whole working folder; empty, absolute or `..` paths limit nothing and
+            // are refused instead of being read as "no limit".
+            let whole = owned.iter().any(|o| matches!(o.trim(), "." | "./"));
+            let mut valid = Vec::new();
+            for o in owned.iter().filter(|o| !matches!(o.trim(), "." | "./")) {
+                if is_safe_relative_path(o) {
+                    valid.push(o.as_str());
+                } else {
+                    findings.push(err(
+                        "Owned path must be relative to the working folder, without `..`.",
+                        Some(o.clone()),
+                    ));
+                }
+            }
+            for file in ctx.evidence.changed_files.iter().filter(|_| !whole) {
+                if !valid.iter().any(|o| is_under(file, o)) {
                     findings.push(err(
                         "File changed outside the paths this agent owns.",
                         Some(file.clone()),
@@ -64,11 +79,10 @@ impl OutputCheck for CodeOutputCheck {
     }
 }
 
-/// `true` when `file` is `owned` itself or lies inside the folder `owned`.
+/// `true` when `file` is `owned` itself or lies inside the folder `owned` (a safe relative path).
 fn is_under(file: &str, owned: &str) -> bool {
     let (file, owned) = (norm(file), norm(owned).trim_end_matches('/'));
-    owned.is_empty()
-        || file == owned
+    file == owned
         || file
             .strip_prefix(owned)
             .is_some_and(|rest| rest.starts_with('/'))

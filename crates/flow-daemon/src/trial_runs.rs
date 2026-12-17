@@ -483,7 +483,7 @@ pub(crate) async fn start_trial_repo(
     ))
 }
 
-fn classify_file(path: &Path) -> (AssetKind, &'static str) {
+pub(crate) fn classify_file(path: &Path) -> (AssetKind, &'static str) {
     match path
         .extension()
         .and_then(OsStr::to_str)
