@@ -50,7 +50,10 @@
       "description": "Document verified changes and usage guide",
       "output_name": "usage_guide",
       "output_kind": "Text",
-      "conversation_turns": null
+      "conversation_turns": null,
+      "prerequisite_outputs": [
+        "verified_code"
+      ]
     }
   ],
   "inputs": [
