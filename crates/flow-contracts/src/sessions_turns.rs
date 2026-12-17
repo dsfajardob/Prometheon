@@ -4,9 +4,9 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::{
-    AgentId, AgentOverride, AssetKind, Blake3Hash, FlowConfigFile, FlowId, FolderPreflightStatus,
-    GateKind, NodeId, OutputKind, ProjectId, RunId, SpecDocument, SpecId, StepId, TokenUsage,
-    generate_prefixed_ulid,
+    AgentId, AgentOverride, AssetKind, Blake3Hash, FlowConfigFile, FlowId, FlowInputBindingDef,
+    FolderPreflightStatus, GateKind, NodeId, OutputKind, ProjectId, RunId, SpecDocument, SpecId,
+    StepId, TokenUsage, generate_prefixed_ulid,
 };
 
 // ─── BRANDED PREFIXED ULID IDENTIFIERS FOR SESSIONS, TURNS & CARDS ──────────
@@ -450,6 +450,15 @@ pub struct SessionPreflightReport {
     pub can_launch: bool,
     pub skipped_step_ids: Vec<StepId>,
     pub checks: Vec<SessionPreflightCheck>,
+}
+
+/// The answer to `POST /api/sessions/preflight`: the checks, the choices of the latest prior
+/// session of this project and flow, and the flow's entry inputs to fill in.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct SessionPreflightResponse {
+    pub report: SessionPreflightReport,
+    pub defaults: CreateSessionRequest,
+    pub inputs: Vec<FlowInputBindingDef>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]

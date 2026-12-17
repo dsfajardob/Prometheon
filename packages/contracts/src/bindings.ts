@@ -3143,6 +3143,16 @@ export type SessionPreflightReport = {
 	checks: SessionPreflightCheck[],
 };
 
+/**
+ *  The answer to `POST /api/sessions/preflight`: the checks, the choices of the latest prior
+ *  session of this project and flow, and the flow's entry inputs to fill in.
+ */
+export type SessionPreflightResponse = {
+	report: SessionPreflightReport,
+	defaults: CreateSessionRequest,
+	inputs: FlowInputBindingDef[],
+};
+
 export type SessionStatus = "Running" | "NeedsYou" | "Paused" | "Completed" | "Failed";
 
 export type SessionTemplateConfigFile = {

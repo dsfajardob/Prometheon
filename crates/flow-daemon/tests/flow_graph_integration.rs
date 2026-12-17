@@ -510,7 +510,11 @@ async fn get_flow_overview_and_flows_enrichment_are_accurate_and_never_lock_unto
             "title": "Overview Session",
             "brief": "Track flw_rich_overview",
             "yolo_enabled": false,
-            "turns": []
+            // A hand-written turn: this flow's agents are unknown, so a flow launch is refused.
+            "turns": [{
+                "title": "Track", "round": 1, "requires": "", "human_gate": false, "agent_names": [],
+                "output_spec": { "requirement": "Optional", "expected_kind": "Text", "description": "" }
+            }]
         })),
     )
     .await?;
