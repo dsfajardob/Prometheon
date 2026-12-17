@@ -798,6 +798,40 @@ pub struct StuckDetails {
     pub patch_artifact_id: Option<String>,
 }
 
+/// Why a CLI is held and takes no work for now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum LimitHoldReason {
+    Quota,
+    Outage,
+    LoginGone,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct LimitWaitingInvocation {
+    pub invocation_id: String,
+    pub agent_id: AgentId,
+}
+
+/// A held CLI in one workspace (`GET /api/limits`): its next try and the agents it stopped.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct LimitHoldSummary {
+    pub harness_id: HarnessId,
+    pub workspace_root: String,
+    pub why: LimitHoldReason,
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub reset_at_utc_ms: Option<i64>,
+    #[specta(type = specta_typescript::Number)]
+    pub next_try_at_utc_ms: i64,
+    /// Milliseconds until the next try when the list was read; 0 when it is due.
+    #[specta(type = specta_typescript::Number)]
+    pub retry_in_ms: i64,
+    pub tries: u32,
+    pub affected_agents: Vec<AgentId>,
+    pub moved_agents: Vec<AgentId>,
+    pub waiting: Vec<LimitWaitingInvocation>,
+}
+
 /// What one message of a talk-line conversation is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]

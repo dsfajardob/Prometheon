@@ -36,7 +36,8 @@ use crate::{
         build_harness_registry, collect_definition_sources, content_hash, definition_sort_key,
         ensure_flow_config_cli_ids, ensure_no_secret, json_stem,
         load_agent_definition_entries_from, load_flow_definition_entries_from, parse_json_defs,
-        rollback_file, validate_definition_source, write_legacy_export_file,
+        profile_fallback_harness_errors, rollback_file, typed_fallback_harness_errors,
+        typed_fallback_id_errors, validate_definition_source, write_legacy_export_file,
     },
     error::{DaemonError, Spec002ApiError},
     flow_configs::detect_raw_command_nodes_in_json,
@@ -331,6 +332,7 @@ pub fn agent_profile_from_config_file(
         });
     }
 
+    let typed = cfg.fallbacks.as_ref().map_or(&[][..], |f| f.entries());
     if let Some(err) = agent_cli_id_errors(
         "",
         "",
@@ -339,6 +341,13 @@ pub fn agent_profile_from_config_file(
         &cfg.fallback_models,
     )
     .into_iter()
+    .chain(typed_fallback_id_errors("", typed))
+    .chain(typed_fallback_harness_errors(
+        "",
+        typed,
+        cfg.tools.shell,
+        registry,
+    ))
     .next()
     {
         return Err(err.message);
@@ -427,6 +436,7 @@ fn render_agent_config_json(config: &AgentConfigFile) -> std::io::Result<String>
     let _ = validate_safe_agent_id(&config.agent_id)?;
     let invalid = |msg: String| std::io::Error::new(std::io::ErrorKind::InvalidInput, msg);
     ensure_no_secret(config).map_err(|e| invalid(e.message))?;
+    let typed = config.fallbacks.as_ref().map_or(&[][..], |f| f.entries());
     if let Some(err) = agent_cli_id_errors(
         "",
         "",
@@ -435,6 +445,7 @@ fn render_agent_config_json(config: &AgentConfigFile) -> std::io::Result<String>
         &config.fallback_models,
     )
     .into_iter()
+    .chain(typed_fallback_id_errors("", typed))
     .next()
     {
         return Err(invalid(err.message));
@@ -526,8 +537,10 @@ pub async fn persist_global_agent_profile_file_first(
         )
     })?;
     ensure_no_secret(profile)?;
-    if let Some(err) = agent_runtime_cli_id_errors(&profile.runtime, profile.ui_meta.as_ref())
+    let (runtime, ui_meta) = (&profile.runtime, profile.ui_meta.as_ref());
+    if let Some(err) = agent_runtime_cli_id_errors(runtime, ui_meta)
         .into_iter()
+        .chain(profile_fallback_harness_errors(runtime, ui_meta, registry))
         .next()
     {
         return Err(Spec002ApiError::unprocessable(

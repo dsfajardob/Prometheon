@@ -30,7 +30,7 @@ use flow_engine::{
 use serde::Deserialize;
 
 use crate::{
-    definitions::{agent_cli_id_errors, ensure_no_secret},
+    definitions::{agent_cli_id_errors, ensure_no_secret, typed_fallback_id_errors},
     error::{DaemonError, Spec002ApiError},
     overrides_db::{
         ALL_AGENTS_SCOPE_KEY, OverrideRevisionConflict, UpsertOverrideError, is_empty_override,
@@ -187,6 +187,9 @@ fn validate_override_update(
         upd.override_patch.effort.as_ref().map(EffortId::as_str),
         upd.override_patch.fallback_models.as_deref().unwrap_or(&[]),
     );
+    let typed = upd.override_patch.fallbacks.as_ref();
+    let typed = typed.map_or(&[][..], |f| f.entries());
+    errors.extend(typed_fallback_id_errors(&prefix, typed));
     if let Some(env_names) = upd.override_patch.env_names.as_deref() {
         errors.extend(validate_env_names(env_names));
     }

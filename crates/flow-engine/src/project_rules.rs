@@ -5,13 +5,13 @@ use std::{
 };
 
 use flow_contracts::{
-    AgentId, AgentNotRunnableReason, AgentProfile, AgentRuntimeConfig, ComposedPromptPart,
-    ComposedSystemPrompt, EdgeInteraction, EdgeKind, EffortId, FieldValidationError,
-    FlowConfigFile, FlowEngineBackend, FlowGraph, FlowNode, FlowRoleSlot, FlowSlotEdge,
-    FlowSlotLoopBack, FlowTemplate, FlowTemplateId, FlowValue, FolderAccessMode, HarnessDetection,
-    HarnessId, HarnessModelDef, HarnessOverview, HarnessRegistry, NodeId, NodeKind, OutputContract,
-    OutputKind, Project, ProjectFlowBinding, ProjectSettings, PromptPartOrigin, RagStrategyInfo,
-    SlotReadiness, ValidationError, ports,
+    AgentId, AgentNotRunnableReason, AgentOverride, AgentProfile, AgentRuntimeConfig,
+    ComposedPromptPart, ComposedSystemPrompt, EdgeInteraction, EdgeKind, EffortId, FallbackList,
+    FieldValidationError, FlowConfigFile, FlowEngineBackend, FlowGraph, FlowNode, FlowRoleSlot,
+    FlowSlotEdge, FlowSlotLoopBack, FlowTemplate, FlowTemplateId, FlowValue, FolderAccessMode,
+    HarnessDetection, HarnessId, HarnessModelDef, HarnessOverview, HarnessRegistry, NodeId,
+    NodeKind, OutputContract, OutputKind, OverrideLayer, Project, ProjectFlowBinding,
+    ProjectSettings, PromptPartOrigin, RagStrategyInfo, SlotReadiness, ValidationError, ports,
 };
 
 use crate::{
@@ -1272,6 +1272,39 @@ pub fn list_rag_strategies(
         unavailable_reason: (!available).then(|| reason.to_owned()),
     })
     .collect()
+}
+
+/// An agent's typed fallbacks and whether it may move while it judges, every layer applied.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ResolvedFallbacks {
+    pub fallbacks: FallbackList,
+    pub fallback_when_judging: bool,
+}
+
+/// Folds the override layers over the agent's own fallbacks in [`OverrideLayer`] order: a
+/// layer that sets a list replaces the one below, and so does a layer that sets the judging
+/// switch.
+#[must_use]
+pub fn resolve_agent_fallbacks(
+    profile: &AgentProfile,
+    layers: &[(OverrideLayer, &AgentOverride)],
+) -> ResolvedFallbacks {
+    let ui = profile.ui_meta.as_ref();
+    let mut out = ResolvedFallbacks {
+        fallbacks: ui.and_then(|m| m.fallbacks.clone()).unwrap_or_default(),
+        fallback_when_judging: ui.is_some_and(|m| m.fallback_when_judging),
+    };
+    let mut sorted = layers.to_vec();
+    sorted.sort_by_key(|(layer, _)| *layer);
+    for (_, ov) in sorted {
+        if let Some(list) = &ov.fallbacks {
+            out.fallbacks = list.clone();
+        }
+        if let Some(judging) = ov.fallback_when_judging {
+            out.fallback_when_judging = judging;
+        }
+    }
+    out
 }
 
 #[cfg(test)]
