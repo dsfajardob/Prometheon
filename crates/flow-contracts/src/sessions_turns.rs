@@ -4,9 +4,9 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::{
-    AgentId, AgentOverride, AssetKind, Blake3Hash, FlowConfigFile, FlowId, FolderPreflightStatus,
-    GateKind, NodeId, OutputKind, OutputValidationRecord, PauseReason, ProjectId, RunId,
-    SpecDocument, SpecId, StepId, TokenUsage, generate_prefixed_ulid,
+    AgentId, AgentOverride, AssetKind, Blake3Hash, FlowConfigFile, FlowId, FlowInputBindingDef,
+    FolderPreflightStatus, GateKind, NodeId, OutputKind, OutputValidationRecord, PauseReason,
+    ProjectId, RunId, SpecDocument, SpecId, StepId, TokenUsage, generate_prefixed_ulid,
     session_runtime::SessionGuardLimits,
 };
 
@@ -483,6 +483,13 @@ pub struct SessionLaunchSnapshot {
     pub named_inputs: Option<BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node_overrides: Option<Vec<SessionNodeOverride>>,
+    /// Every node that is off for this session: turned off by the flow, the project or the
+    /// launch, less those the session turned back on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disabled_node_ids: Option<Vec<NodeId>>,
+    /// Only the nodes the user turned off in the launch form; the next launch starts from these.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chosen_disabled_node_ids: Option<Vec<NodeId>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachments: Option<Vec<SessionAttachment>>,
     #[specta(type = specta_typescript::Number)]
@@ -510,6 +517,15 @@ pub struct SessionPreflightReport {
     pub can_launch: bool,
     pub skipped_step_ids: Vec<StepId>,
     pub checks: Vec<SessionPreflightCheck>,
+}
+
+/// The answer to `POST /api/sessions/preflight`: the checks, the choices of the latest prior
+/// session of this project and flow, and the flow's entry inputs to fill in.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct SessionPreflightResponse {
+    pub report: SessionPreflightReport,
+    pub defaults: CreateSessionRequest,
+    pub inputs: Vec<FlowInputBindingDef>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]

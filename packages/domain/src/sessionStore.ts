@@ -11,6 +11,7 @@ import type {
   Session,
   SessionCard,
   SessionId,
+  SessionPreflightResponse,
   SessionTurn,
   SyncTurnCardsRequest,
   TurnId,
@@ -57,6 +58,11 @@ export interface SessionStoreState extends SessionStoreData {
     req: CreateSessionRequest,
     client?: Spec003ApiClient,
   ) => Promise<Session>;
+  /** Checks a flow launch; null when no daemon can answer. A refusal is kept as the error. */
+  readonly preflightSession: (
+    req: CreateSessionRequest,
+    client?: Spec003ApiClient,
+  ) => Promise<SessionPreflightResponse | null>;
   readonly updateSession: (
     sessionId: SessionId,
     req: UpdateSessionRequest,
@@ -433,6 +439,23 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
         sessions: [created, ...state.sessions],
       }));
       return created;
+    },
+
+    async preflightSession(
+      req: CreateSessionRequest,
+      client?: Spec003ApiClient,
+    ): Promise<SessionPreflightResponse | null> {
+      set({ errorMessage: null });
+      const activeClient = client ?? get().client;
+      if (activeClient?.preflightSession === undefined) {
+        return null;
+      }
+      try {
+        return await activeClient.preflightSession(req);
+      } catch (err: unknown) {
+        set({ errorMessage: extractErrorMessage(err) });
+        return null;
+      }
     },
 
     async updateSession(

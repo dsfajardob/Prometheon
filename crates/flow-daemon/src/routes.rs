@@ -1158,12 +1158,29 @@ async fn get_asset(
             HeaderValue::from_static(IMMUTABLE_CACHE_CONTROL),
         );
 
-        if let Some(asset_meta) = metadata
-            && let Ok(content_type) = HeaderValue::from_str(&asset_meta.mime)
+        let mime = metadata.as_ref().map_or("", |m| m.mime.as_str());
+        if let Ok(content_type) = HeaderValue::from_str(mime)
+            && !mime.is_empty()
         {
             response
                 .headers_mut()
                 .insert(header::CONTENT_TYPE, content_type);
+        }
+        // Same hardening as artifacts: nothing served here may run script on this origin.
+        let headers = response.headers_mut();
+        headers.insert(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        );
+        headers.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("sandbox"),
+        );
+        if flow_engine::passive_mime(mime).is_none() {
+            headers.insert(
+                header::CONTENT_DISPOSITION,
+                HeaderValue::from_static("attachment"),
+            );
         }
     }
 

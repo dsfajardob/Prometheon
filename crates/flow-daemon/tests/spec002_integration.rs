@@ -2769,6 +2769,15 @@ async fn direct_run_in_project_workspace_applies_project_agent_slots_and_project
     Ok(())
 }
 
+/// A hand-written turn keeps these folder checks off the flow launch preflight, which would
+/// refuse the templates first because their CLIs are not installed here.
+fn hand_turn() -> TestResult<flow_contracts::CreateSessionTurnInput> {
+    Ok(serde_json::from_value(serde_json::json!({
+        "title": "Work", "round": 1, "requires": "", "human_gate": false, "agent_names": [],
+        "output_spec": { "requirement": "Optional", "expected_kind": "Text", "description": "" }
+    }))?)
+}
+
 #[tokio::test]
 async fn epc003_project_settings_sync_folderless_sessions_and_clean_delete() -> TestResult {
     let tmp = TempDir::new()?;
@@ -3015,7 +3024,7 @@ async fn epc003_project_settings_sync_folderless_sessions_and_clean_delete() -> 
             title: "Folderless Research".to_owned(),
             brief: "Produce research summary without repo folder".to_owned(),
             yolo_enabled: false,
-            turns: Vec::new(),
+            turns: vec![hand_turn()?],
             delivery_policy: None,
             commit_author_mode: None,
             disabled_node_ids: None,
@@ -3045,7 +3054,7 @@ async fn epc003_project_settings_sync_folderless_sessions_and_clean_delete() -> 
             title: "Folderless Code Blocked".to_owned(),
             brief: "Should fail without linked folders".to_owned(),
             yolo_enabled: false,
-            turns: Vec::new(),
+            turns: vec![hand_turn()?],
             delivery_policy: None,
             commit_author_mode: None,
             disabled_node_ids: None,
@@ -3152,7 +3161,7 @@ async fn epc003_project_settings_sync_folderless_sessions_and_clean_delete() -> 
             title: "Folderless With Disabled Code".to_owned(),
             brief: "Code node disabled".to_owned(),
             yolo_enabled: false,
-            turns: Vec::new(),
+            turns: vec![hand_turn()?],
             delivery_policy: None,
             commit_author_mode: None,
             disabled_node_ids: Some(vec![NodeId::from("code_1")]),

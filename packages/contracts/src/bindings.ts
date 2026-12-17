@@ -3335,6 +3335,13 @@ export type SessionLaunchSnapshot = {
 	selected_folder_ids?: string[] | null,
 	named_inputs?: { [key in string]: string } | null,
 	node_overrides?: SessionNodeOverride[] | null,
+	/**
+	 *  Every node that is off for this session: turned off by the flow, the project or the
+	 *  launch, less those the session turned back on.
+	 */
+	disabled_node_ids?: NodeId[] | null,
+	/**  Only the nodes the user turned off in the launch form; the next launch starts from these. */
+	chosen_disabled_node_ids?: NodeId[] | null,
 	attachments?: SessionAttachment[] | null,
 	launched_at_utc_ms: number,
 };
@@ -3363,6 +3370,16 @@ export type SessionPreflightReport = {
 	can_launch: boolean,
 	skipped_step_ids: StepId[],
 	checks: SessionPreflightCheck[],
+};
+
+/**
+ *  The answer to `POST /api/sessions/preflight`: the checks, the choices of the latest prior
+ *  session of this project and flow, and the flow's entry inputs to fill in.
+ */
+export type SessionPreflightResponse = {
+	report: SessionPreflightReport,
+	defaults: CreateSessionRequest,
+	inputs: FlowInputBindingDef[],
 };
 
 export type SessionStatus = "Running" | "NeedsYou" | 

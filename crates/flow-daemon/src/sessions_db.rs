@@ -7,15 +7,24 @@
 
 use std::collections::{HashMap, HashSet};
 
+use std::sync::Arc;
+
+use async_trait::async_trait;
 use flow_contracts::{
-    AgentProfile, AgentRuntimeConfig, AttentionItem, AttentionKind, BoardColumn,
-    CreateSessionTurnInput, ProjectId, Session, SessionCard, SessionFolderBinding, SessionId,
-    SessionStatus, SessionTurn, SpecId, TokenUsage, TurnActivityItem, TurnAgentExecution, TurnId,
-    TurnStatus, generate_prefixed_ulid,
+    AgentProfile, AgentRuntimeConfig, AssetHandle, AttentionItem, AttentionKind, BoardColumn,
+    ContractResult, CreateSessionTurnInput, EventStore, NewEvent, ProjectId, ProjectSpecStatus,
+    Session, SessionCard, SessionCommand, SessionCommandRunner, SessionEvent, SessionFolderBinding,
+    SessionId, SessionStatus, SessionTurn, SpecId, TokenUsage, TurnActivityItem,
+    TurnAgentExecution, TurnId, TurnStatus, generate_prefixed_ulid,
 };
 use sqlx::{Row, sqlite::SqliteRow};
 
-use crate::{db::WorkspaceDb, error::DaemonError};
+use crate::{
+    db::{WorkspaceDb, asset_kind_to_str},
+    error::DaemonError,
+    event_store::WorkspaceEventStore,
+    projects_db::project_spec_status_to_str,
+};
 
 /// Pure serialization of [`SessionStatus`] to its canonical SQLite text representation.
 #[must_use]
@@ -384,7 +393,12 @@ fn row_to_session(
     let session_json: String = row.try_get("session_json")?;
     let col_spec_id: Option<String> = row.try_get("spec_id")?;
     let col_spec_version: Option<i64> = row.try_get("spec_version")?;
+    let col_snapshot: Option<String> = row.try_get("launch_snapshot_json")?;
     let mut session: Session = serde_json::from_str(&session_json)?;
+    // The launch snapshot is written once at insert; the column wins over later rewrites.
+    if let Some(raw) = col_snapshot {
+        session.launch_snapshot = Some(serde_json::from_str(&raw)?);
+    }
     if session.spec_id.is_none()
         && let Some(raw_id) = col_spec_id
     {
@@ -422,7 +436,7 @@ impl WorkspaceDb {
         project_override: Option<(&ProjectId, &str)>,
     ) -> Result<Vec<Session>, DaemonError> {
         let rows = sqlx::query(
-            "SELECT session_json, spec_id, spec_version
+            "SELECT session_json, spec_id, spec_version, launch_snapshot_json
              FROM sessions
              ORDER BY updated_at_utc_ms DESC, id ASC",
         )
@@ -467,7 +481,7 @@ impl WorkspaceDb {
         project_override: Option<(&ProjectId, &str)>,
     ) -> Result<Option<Session>, DaemonError> {
         let row = sqlx::query(
-            "SELECT session_json, spec_id, spec_version
+            "SELECT session_json, spec_id, spec_version, launch_snapshot_json
              FROM sessions
              WHERE id = ?1",
         )
@@ -502,12 +516,30 @@ impl WorkspaceDb {
 
     /// Inserts a new [`Session`] row (and any `session_folders` bindings) into SQLite.
     pub async fn create_session(&self, session: &Session) -> Result<Session, DaemonError> {
+        self.create_launched_session(session, &[], false).await
+    }
+
+    /// Inserts a [`Session`] with its folder bindings, launch snapshot and the metadata rows of
+    /// the blobs it was launched with, in one transaction: all of it or nothing. With
+    /// `promote_spec`, the session's spec moves from draft to in progress in the same one.
+    pub async fn create_launched_session(
+        &self,
+        session: &Session,
+        assets: &[AssetHandle],
+        promote_spec: bool,
+    ) -> Result<Session, DaemonError> {
         let session_json = serde_json::to_string(session)?;
+        let snapshot_json = session
+            .launch_snapshot
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
         let mut tx = self.pool().begin().await?;
         sqlx::query(
             "INSERT INTO sessions (
-                id, status, session_json, spec_id, spec_version, created_at_utc_ms, updated_at_utc_ms
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                id, status, session_json, spec_id, spec_version, created_at_utc_ms,
+                updated_at_utc_ms, project_id, flow_id, launch_snapshot_json
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         )
         .bind(session.id.as_str())
         .bind(session_status_to_str(session.status))
@@ -516,8 +548,29 @@ impl WorkspaceDb {
         .bind(session.spec_version.map(i64::from))
         .bind(session.created_at_utc_ms)
         .bind(session.updated_at_utc_ms)
+        .bind(session.project_id.as_ref().map(ProjectId::as_str))
+        .bind(session.flow_id.as_ref().map(flow_contracts::FlowId::as_str))
+        .bind(snapshot_json)
         .execute(&mut *tx)
         .await?;
+
+        for handle in assets {
+            sqlx::query(
+                "INSERT INTO assets (
+                    hash, kind, mime, size_bytes, filename, producer_node, created_at_ms
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(hash) DO NOTHING",
+            )
+            .bind(handle.hash.as_str())
+            .bind(asset_kind_to_str(handle.kind))
+            .bind(&handle.mime)
+            .bind(i64::try_from(handle.size_bytes).unwrap_or(i64::MAX))
+            .bind(&handle.filename)
+            .bind(handle.producer_node.as_str())
+            .bind(session.created_at_utc_ms)
+            .execute(&mut *tx)
+            .await?;
+        }
 
         for binding in session.folder_bindings.iter().flatten() {
             sqlx::query(
@@ -530,6 +583,18 @@ impl WorkspaceDb {
             .bind(&binding.folder_id)
             .bind(binding.target_branch.as_deref())
             .bind(binding.session_branch.as_deref())
+            .execute(&mut *tx)
+            .await?;
+        }
+        if promote_spec && let Some(spec_id) = &session.spec_id {
+            sqlx::query(
+                "UPDATE project_specs SET status = ?1, updated_at_utc_ms = ?2
+                 WHERE id = ?3 AND status = ?4",
+            )
+            .bind(project_spec_status_to_str(ProjectSpecStatus::InProgress))
+            .bind(session.created_at_utc_ms)
+            .bind(spec_id.as_str())
+            .bind(project_spec_status_to_str(ProjectSpecStatus::Draft))
             .execute(&mut *tx)
             .await?;
         }
@@ -581,6 +646,37 @@ impl WorkspaceDb {
             .await?;
         tx.commit().await?;
         Ok(result.rows_affected() > 0)
+    }
+}
+
+/// The session driver as far as it is built: it records what it starts in the workspace's
+/// event log. Commands it cannot carry out yet are left to the parts of the driver that own
+/// them and are only traced.
+pub struct WorkspaceSessionRunner {
+    pub events: Arc<WorkspaceEventStore>,
+}
+
+#[async_trait]
+impl SessionCommandRunner for WorkspaceSessionRunner {
+    async fn run(&self, session_id: &SessionId, command: SessionCommand) -> ContractResult<()> {
+        if let SessionCommand::StartStepRun {
+            turn_id,
+            step_id,
+            round,
+        } = command
+        {
+            let event = SessionEvent::TurnStarted {
+                turn_id,
+                step_id,
+                round,
+            };
+            self.events
+                .append(NewEvent::session(session_id.clone(), None, event))
+                .await?;
+        } else {
+            tracing::debug!(session = %session_id, ?command, "session command not driven yet");
+        }
+        Ok(())
     }
 }
 
