@@ -47,10 +47,11 @@ const MIGRATION_0010_ARTIFACTS: &str = include_str!("../migrations/0010_artifact
 const MIGRATION_EPC005_TOOL_CALLS: &str = include_str!("../migrations/epc005_tool_calls.sql");
 const MIGRATION_0012_INVOCATIONS: &str = include_str!("../migrations/0012_invocations.sql");
 const MIGRATION_0013_CONVERSATIONS: &str = include_str!("../migrations/0013_conversations.sql");
+const MIGRATION_0014_LIMIT_EVENTS: &str = include_str!("../migrations/0014_limit_events.sql");
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 12;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 13;
 
 /// Returns the current wall-clock timestamp in Unix epoch milliseconds.
 #[must_use]
@@ -1085,6 +1086,7 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     apply_additive_migration(pool, MIGRATION_EPC005_TOOL_CALLS).await?;
     apply_additive_migration(pool, MIGRATION_0012_INVOCATIONS).await?;
     apply_additive_migration(pool, MIGRATION_0013_CONVERSATIONS).await?;
+    apply_additive_migration(pool, MIGRATION_0014_LIMIT_EVENTS).await?;
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {WORKSPACE_SCHEMA_VERSION}"
@@ -1733,6 +1735,44 @@ mod tests {
             .fetch_one(ws_db.pool())
             .await?;
         assert_eq!(user_version, WORKSPACE_SCHEMA_VERSION);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn limit_events_persist_across_reopen() -> Result<(), Box<dyn std::error::Error>> {
+        let ws_tmp = TempDir::new()?;
+        let store_path = WorkspacePaths::of(ws_tmp.path()).store_db;
+        let ws_db = WorkspaceDb::connect(&store_path).await?;
+        sqlx::query(
+            "INSERT INTO limit_events (id, harness_id, why, reset_at_utc_ms, next_try_at_utc_ms,
+             tries, active, created_at_utc_ms, updated_at_utc_ms)
+             VALUES ('lim_1', 'Codex', 'quota', 500, 400, 2, 1, 100, 200)",
+        )
+        .execute(ws_db.pool())
+        .await?;
+        ws_db.pool().close().await;
+        drop(ws_db);
+
+        let reopened = WorkspaceDb::connect(&store_path).await?;
+        let row: (String, String, Option<i64>, i64, i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT harness_id, why, reset_at_utc_ms, next_try_at_utc_ms, tries, active,
+             created_at_utc_ms, updated_at_utc_ms FROM limit_events WHERE id = 'lim_1'",
+        )
+        .fetch_one(reopened.pool())
+        .await?;
+        assert_eq!(
+            row,
+            (
+                "Codex".to_owned(),
+                "quota".to_owned(),
+                Some(500),
+                400,
+                2,
+                1,
+                100,
+                200
+            )
+        );
         Ok(())
     }
 

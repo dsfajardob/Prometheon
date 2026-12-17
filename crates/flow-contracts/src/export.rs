@@ -368,6 +368,8 @@ pub fn collect_types() -> Types {
         .register::<InvocationPreview>()
         .register::<RunHarnessCommandRequest>()
         .register::<AgentConfigFile>()
+        .register::<crate::FallbackEntry>()
+        .register::<crate::FallbackList>()
         .register::<AgentConfigFileDocument>()
         .register::<EdgeInteraction>()
         .register::<FlowInputMediaKind>()
