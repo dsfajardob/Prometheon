@@ -36,9 +36,11 @@ import {
   computeSessionUsage,
   describeSessionStand,
   formatBreakReason,
+  localChatModels,
   selectActiveProjectRecord,
   useAgentRosterStore,
   useCatalogStore,
+  useLocalModelsStore,
   useNavigationStore,
   useProjectStore,
   useRunTelemetryStore,
@@ -80,6 +82,7 @@ import { HomeOverviewPage } from '../home';
 import { LibraryPage } from '../library/LibraryPage';
 import { SettingsPage } from '../settings/SettingsPage';
 import { AgentsTab, ProjectWorkspaceView } from '../workspace';
+import { LocalChatModelsProvider } from '@prometheon/nodes';
 
 export interface WorkspacePagesProps {
   readonly activePage: Exclude<AppPage, 'flows'>;
@@ -1013,7 +1016,21 @@ function AgentsPage(props: {
   );
 }
 
+/** Offers the local server's chat models to every agent form; checks the saved address once when a client is injected. */
 export function WorkspacePages(props: WorkspacePagesProps): ReactElement {
+  const { workerClient } = props;
+  const probe = useLocalModelsStore((s) => s.probe);
+  useEffect((): void => {
+    if (workerClient !== undefined && useLocalModelsStore.getState().probe === null) void useLocalModelsStore.getState().check(workerClient);
+  }, [workerClient]);
+  return (
+    <LocalChatModelsProvider models={localChatModels(probe)}>
+      <WorkspacePageSwitch {...props} />
+    </LocalChatModelsProvider>
+  );
+}
+
+function WorkspacePageSwitch(props: WorkspacePagesProps): ReactElement {
   const {
     activePage,
     apiClient,

@@ -1,13 +1,17 @@
-import type { AgentId, AgentProfile, AppSettings } from '@prometheon/contracts';
+import type { AgentId, AgentProfile, AppSettings, LocalServerProbe } from '@prometheon/contracts';
 import { parseAgentProfile } from './spec002ApiClient';
 import {
-  expectNullableNumber, expectNullableString, expectRecord,
+  expectNullableNumber, expectNullableString, expectRecord, expectString, expectStringArray,
   fetchJson, fetchVoid, normalizeBaseUrl,
 } from './wireHelpers';
 
 export interface WorkerApiClient {
   getSettings(): Promise<AppSettings>;
   putSettings(settings: AppSettings): Promise<AppSettings>;
+  /** Changes only the keys given; a key set to `null` is removed. */
+  patchSettings(patch: AppSettings): Promise<AppSettings>;
+  /** Asks the local model server for its models: the given address, or the saved one without it. */
+  checkLocalModels(url?: string): Promise<LocalServerProbe>;
   uploadAgentAvatar(agentId: AgentId, file: Blob): Promise<AgentProfile>;
   deleteAgentAvatar(agentId: AgentId): Promise<void>;
   agentAvatarUrl(agentId: AgentId): string;
@@ -33,7 +37,28 @@ export function parseAppSettings(value: unknown, field: string): AppSettings {
       : {}),
     ...(rec['skill_library_path'] !== undefined ? { skill_library_path: optStr('skill_library_path') } : {}),
     ...(rec['legacy_code_check_command'] !== undefined ? { legacy_code_check_command: optStr('legacy_code_check_command') } : {}),
+    ...(rec['local_model_server_url'] !== undefined ? { local_model_server_url: optStr('local_model_server_url') } : {}),
   };
+}
+
+export function parseLocalServerProbe(value: unknown, field: string): LocalServerProbe {
+  const rec = expectRecord(value, field);
+  const status = rec['status'];
+  switch (status) {
+    case 'not_configured':
+      return { status };
+    case 'reachable':
+      return {
+        status,
+        chat_models: expectStringArray(rec['chat_models'], `${field}.chat_models`),
+        embedding_models: expectStringArray(rec['embedding_models'], `${field}.embedding_models`),
+      };
+    case 'unreachable':
+    case 'invalid_response':
+      return { status, message: expectString(rec['message'], `${field}.message`) };
+    default:
+      throw new Error(`Unknown status for ${field}`);
+  }
 }
 
 export function createWorkerApiClient(baseUrl: string): WorkerApiClient {
@@ -46,6 +71,18 @@ export function createWorkerApiClient(baseUrl: string): WorkerApiClient {
         `${base}/api/settings`,
         { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(settings) },
         (raw) => parseAppSettings(raw, 'settings'),
+      ),
+    patchSettings: (patch) =>
+      fetchJson(
+        `${base}/api/settings`,
+        { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch) },
+        (raw) => parseAppSettings(raw, 'settings'),
+      ),
+    checkLocalModels: (url) =>
+      fetchJson(
+        `${base}/api/local-models/check`,
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(url === undefined ? {} : { url }) },
+        (raw) => parseLocalServerProbe(raw, 'probe'),
       ),
     uploadAgentAvatar: (agentId, file) =>
       fetchJson(
