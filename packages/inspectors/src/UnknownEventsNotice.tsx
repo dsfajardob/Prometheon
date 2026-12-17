@@ -12,7 +12,11 @@ const REPORT_LINE = /^\[harness\] (\d+) unknown stream event\(s\): (.*)$/;
 const SAMPLES_SEPARATOR = '; samples: ';
 const MAX_SAMPLES = 5;
 
-/** Adds up the unknown-event reports of every invocation in this node's log. */
+/**
+ * Adds up the unknown-event reports of every invocation in this node's log. Only the runner's own
+ * System lines count, so agent output cannot fake a report. A report's samples stay one block:
+ * the runner joins them with " | ", which real CLI lines can also contain.
+ */
 export function summarizeUnknownEvents(
   logs: readonly LogLineEntry[],
 ): UnknownEventsSummary | null {
@@ -20,6 +24,7 @@ export function summarizeUnknownEvents(
   const kinds = new Map<string, number>();
   const samples: string[] = [];
   for (const line of logs) {
+    if (line.stream !== 'System') continue;
     const match = REPORT_LINE.exec(line.text.trim());
     if (match === null) continue;
     count += Number(match[1] ?? '0');
@@ -32,11 +37,8 @@ export function summarizeUnknownEvents(
       const kind = pair.slice(0, eq);
       kinds.set(kind, (kinds.get(kind) ?? 0) + Number(pair.slice(eq + 1)));
     }
-    if (cut !== -1) {
-      for (const sample of rest.slice(cut + SAMPLES_SEPARATOR.length).split(' | ')) {
-        if (samples.length < MAX_SAMPLES && sample.length > 0) samples.push(sample);
-      }
-    }
+    const reportSamples = cut === -1 ? '' : rest.slice(cut + SAMPLES_SEPARATOR.length);
+    if (samples.length < MAX_SAMPLES && reportSamples.length > 0) samples.push(reportSamples);
   }
   return count > 0 ? { count, kinds: [...kinds.entries()], samples } : null;
 }

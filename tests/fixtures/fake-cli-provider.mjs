@@ -71,6 +71,8 @@ function parseArgs(argv) {
     streamFixture: string | null;
     unknownEvents: string[];
     isPrintMode: boolean;
+    outputFormat: string | null;
+    verbose: boolean;
     mcpFail: string | null;
   }} */
   const opts = {
@@ -97,6 +99,8 @@ function parseArgs(argv) {
       ? process.env.FAKE_CLI_UNKNOWN_EVENTS.split(',').filter(Boolean)
       : [],
     isPrintMode: false,
+    outputFormat: null,
+    verbose: false,
     mcpFail: process.env.FAKE_CLI_MCP_FAIL ?? null,
   };
 
@@ -193,7 +197,14 @@ function parseArgs(argv) {
         opts.prompt = takeValue();
         break;
       }
-      case '--output-format':
+      case '--output-format': {
+        opts.outputFormat = takeValue();
+        break;
+      }
+      case '--verbose': {
+        opts.verbose = true;
+        break;
+      }
       case '--format':
       case '--setting-sources':
       case '--permission-mode':
@@ -288,6 +299,16 @@ async function main() {
 
   if (opts.sleepMs !== null && opts.sleepMs > 0) {
     await sleep(opts.sleepMs);
+  }
+
+  // Claude Code refuses this combination; mirror it so a builder dropping
+  // `--verbose` fails the tests instead of every real run.
+  if (opts.isPrintMode && opts.outputFormat === 'stream-json' && !opts.verbose) {
+    process.stderr.write(
+      'Error: When using --print, --output-format=stream-json requires --verbose\n',
+    );
+    process.exitCode = 1;
+    return;
   }
 
   if (opts.showVersion) {
