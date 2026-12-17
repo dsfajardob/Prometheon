@@ -7,8 +7,10 @@
 #![cfg(unix)]
 
 //! YOLO over a fake CLI: the preflight offers the flow's switches, switching YOLO on at an
-//! open card review decides it as the system when QA passed, and a card that failed QA holds
-//! the session `BlockedNeedsYou` (its sibling unflagged) until the user decides.
+//! open card review decides it as the system when QA passed, a card that failed QA holds the
+//! session `BlockedNeedsYou` (its sibling unflagged and Done) until the user decides or YOLO
+//! is turned off, a decision YOLO loses to the user's is taken over, and an active plan limit
+//! hold keeps YOLO from starting model work until it clears.
 
 use std::{os::unix::fs::PermissionsExt, sync::Arc, time::Duration};
 
@@ -18,13 +20,15 @@ use axum::{
     http::{Method, Request, header},
 };
 use flow_contracts::{
-    Actor, AgentProfile, CliProviderDetector, EventFilter, EventPayload, EventStore,
-    FlowConfigFile, FlowEngineBackend, HarnessDetection, HarnessId, LoginState, Session,
-    SessionEvent, SessionStatus, TurnStatus,
+    Actor, AgentProfile, BoardColumn, CliProviderDetector, EventFilter, EventPayload, EventStore,
+    FlowConfigFile, FlowEngineBackend, GateDecision, HarnessDetection, HarnessId, LoginState,
+    Session, SessionEvent, SessionStatus, TurnStatus,
 };
 use flow_daemon::{
     DaemonConfig, RunningDaemon, WorkspaceLookup,
-    agent_configs::persist_global_agent_profile_file_first, start_daemon_with_detector,
+    agent_configs::persist_global_agent_profile_file_first,
+    gates_routes::{decide_in_store, decide_or_take_winner},
+    start_daemon_with_detector,
 };
 use flow_engine::TurnRoundFlowEngine;
 use serde_json::{Value, json};
@@ -231,7 +235,18 @@ async fn live_yolo_approves_passed_cards_and_blocks_on_failed_qa_until_the_user_
             [Actor::System][..usize::from(approved)]
         );
         if !approved {
-            // The user approves the held review: the session goes on and is no longer blocked.
+            // The sibling went on to Done while K-2 held the session.
+            let column = |s: &Session, code: &str| {
+                (s.cards.iter().find(|c| c.code == code)).map(|c| c.column)
+            };
+            assert_eq!(column(&got, "K-1"), Some(BoardColumn::Done));
+            // Every switch off turns YOLO off: the session is no longer blocked.
+            let uri = format!("/api/sessions/{}/yolo", s.id);
+            let off = json!({"yolo": {"auto_resolve_gates": [], "auto_answer_questions": false}});
+            let patched = send(&d, Method::PATCH, &uri, off).await?;
+            assert_eq!(patched["yolo_enabled"], json!(false));
+            let free = wait_for(&d, &s, |s| s.blocked_by.is_none()).await?;
+            // The user decides first: YOLO's decision loses the race and takes the user's.
             let gate = db
                 .list_gates(Some(&s.id))
                 .await?
@@ -239,18 +254,76 @@ async fn live_yolo_approves_passed_cards_and_blocks_on_failed_qa_until_the_user_
                 .find(|(_, open)| *open)
                 .ok_or("no open gate")?
                 .0;
-            let uri = format!("/api/sessions/{}/gates/{}/decide", s.id, gate.gate_id);
-            send(
-                &d,
-                Method::POST,
-                &uri,
-                json!({"expected_version": 1, "decision": {"decision": "approve"}}),
-            )
-            .await?;
+            let one = std::num::NonZeroU32::MIN;
+            let (id, approve) = (gate.gate_id.clone(), GateDecision::Approve);
+            decide_in_store(db, &free, id.clone(), one, approve.clone())
+                .await
+                .map_err(|_| "the user's decision was refused")?;
+            let (won, ours) =
+                decide_or_take_winner(db, &free, id, one, approve, Actor::System).await?;
+            assert_eq!((won.by, ours), (Actor::User, false));
+            // The old PATCH that turns YOLO on wakes the driver, which goes on to the end.
+            let uri = format!("/api/sessions/{}", s.id);
+            send(&d, Method::PATCH, &uri, json!({"yolo_enabled": true})).await?;
             let done = wait_for(&d, &s, |s| s.status == SessionStatus::Completed).await?;
             assert_eq!(done.blocked_by, None);
         }
         d.shutdown().await;
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_active_plan_limit_keeps_yolo_from_starting_model_work_until_it_clears() -> TestResult {
+    let dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let (d, project) = boot(&dirs).await?;
+    let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(dirs.1.path()).await? else {
+        return Err("workspace not open".into());
+    };
+    let now = flow_contracts::now_utc_ms();
+    sqlx::query(
+        "INSERT INTO limit_events (id, harness_id, why, next_try_at_utc_ms, tries, active,
+            created_at_utc_ms, updated_at_utc_ms) VALUES ('lim_t', 'Hermes', 'quota', ?1, 0, 1, ?2, ?2)",
+    )
+    .bind(now + 3_600_000)
+    .bind(now)
+    .execute(store.db().pool())
+    .await?;
+    let req = json!({"project_id": project, "flow_id": "flw_yolo", "title": "y", "brief": "Goal",
+        "yolo_enabled": true, "yolo": {"auto_resolve_gates": ["approve_card"]}, "turns": [], "max_rounds": 1});
+    let s: Session = serde_json::from_value(send(&d, Method::POST, "/api/sessions", req).await?)?;
+    // The driver's first pass is over when the launch answers: nothing started.
+    let filter = EventFilter {
+        session_id: Some(s.id.clone()),
+        run_id: None,
+    };
+    let log = store
+        .db()
+        .event_store()
+        .replay(&filter, 0, u32::MAX)
+        .await?;
+    let started = |e: &flow_contracts::StoredEvent| {
+        matches!(
+            &e.payload,
+            EventPayload::Session(SessionEvent::TurnStarted { .. })
+        )
+    };
+    assert!(!log.iter().any(started));
+    assert!(
+        session(&d, &s)
+            .await?
+            .turns
+            .iter()
+            .all(|t| t.status == TurnStatus::Pending)
+    );
+    // The hold clears: the parked session goes on with its plan.
+    sqlx::query("UPDATE limit_events SET active = 0")
+        .execute(store.db().pool())
+        .await?;
+    send(&d, Method::POST, "/api/limits/Hermes/try-now", Value::Null).await?;
+    let plan_done =
+        |s: &Session| (s.turns.iter()).any(|t| t.title == "plan" && t.status == TurnStatus::Done);
+    wait_for(&d, &s, plan_done).await?;
+    d.shutdown().await;
     Ok(())
 }

@@ -149,6 +149,12 @@ pub fn auto_decide(mut state: SessionState, ctx: &YoloContext) -> Result<AutoOut
     })
 }
 
+/// Delivered work waits for the user while a delivery gate is open (YOLO's delivery stop).
+#[must_use]
+pub fn delivery_waits(state: &SessionState) -> bool {
+    (state.gates.iter()).any(|g| g.decision.is_none() && g.gate.kind == GateKind::ConfirmDelivery)
+}
+
 /// Withholds new rounds while delivery waits or a plan limit holds, and model work while a
 /// plan limit holds; gates, checks and card moves go on.
 fn safety_stops(commands: Vec<EngineCommand>, ctx: &YoloContext) -> Vec<EngineCommand> {
@@ -404,6 +410,34 @@ mod tests {
         }
         let out = auto_decide(s, &ctx).map_err(|e| format!("{e:?}"))?;
         assert_eq!(out.commands, [EngineCommand::FinishSession]);
+        Ok(())
+    }
+
+    #[test]
+    fn an_open_delivery_gate_keeps_yolo_from_starting_a_new_round() -> Res<()> {
+        for open in [false, true] {
+            let plan = vec![turn("impl", 1, json!({ "step_mode": "per_card_loop" }))?];
+            let mut s = sess(plan, &[card("C1", &[])])?;
+            s.max_rounds = NonZeroU32::new(2).ok_or("0")?;
+            let s = pass(s, &key("impl", Some("C1"), 1)?)?;
+            let done = EngineEvent::TurnCompleted {
+                turn_id: TurnId::new("trn_impl"),
+            };
+            let mut s = run(s, &[done, card("C2", &[])])?;
+            if open {
+                s = run(s, &[opened("g1", "impl", GateKind::ConfirmDelivery)?])?;
+            }
+            assert_eq!(delivery_waits(&s), open);
+            let ctx = YoloContext {
+                config: yolo(&[GateKind::ConfirmDelivery]),
+                waiting_delivery: delivery_waits(&s),
+                ..YoloContext::default()
+            };
+            let out = auto_decide(s, &ctx).map_err(|e| format!("{e:?}"))?;
+            let starts =
+                (out.commands.iter()).any(|c| matches!(c, EngineCommand::StartRound { .. }));
+            assert_eq!((out.decided.len(), starts), (0, !open));
+        }
         Ok(())
     }
 

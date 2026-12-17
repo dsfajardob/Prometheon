@@ -1007,6 +1007,19 @@ impl RunManager {
         store.db().get_trial_run_view(run_id).await
     }
 
+    /// The CLI of each agent a run in `workspace_root` can bind (the workspace's own on top).
+    pub(crate) async fn agent_harnesses(
+        &self,
+        workspace_root: &Path,
+    ) -> Result<BTreeMap<AgentId, flow_contracts::HarnessId>, StartRunError> {
+        let (agents, _) = self.resolve_workspace_project(workspace_root).await?;
+        let cli = |p: AgentProfile| match p.runtime {
+            AgentRuntimeConfig::CliHarness { provider, .. } => Some((p.id, provider)),
+            AgentRuntimeConfig::CustomProgram { .. } => None,
+        };
+        Ok(agents.into_iter().filter_map(cli).collect())
+    }
+
     async fn resolve_workspace_project(
         &self,
         workspace_root: &Path,

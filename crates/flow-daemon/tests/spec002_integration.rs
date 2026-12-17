@@ -2921,6 +2921,7 @@ async fn epc003_project_settings_sync_folderless_sessions_and_clean_delete() -> 
         git_name: Some("Ada Lovelace".to_owned()),
         git_email: Some("ada@prometheon.local".to_owned()),
         yolo_defaults: Some(false),
+        yolo: None,
         delivery_policy: Some(DeliveryPolicy::Manual),
         commit_author_mode: Some(CommitAuthorMode::UseGitConfig),
         card_commits: Some(true),

@@ -11,8 +11,8 @@
 
 use async_trait::async_trait;
 use flow_contracts::{
-    ContractError, ContractResult, EventFilter, EventPayload, EventStore, NewEvent, RunEvent,
-    RunId, SessionEvent, SessionId, StoredEvent, now_utc_ms,
+    ContractError, ContractResult, EventFilter, EventPayload, EventStore, FlowSettings, NewEvent,
+    RunEvent, RunId, SessionEvent, SessionId, StoredEvent, now_utc_ms,
 };
 use sqlx::{Row, SqlitePool, sqlite::SqliteRow};
 use tokio::sync::{Mutex, broadcast};
@@ -107,6 +107,38 @@ impl WorkspaceEventStore {
             write_lock: Mutex::new(()),
             broadcast_tx,
         }
+    }
+
+    /// The settings the session's log last recorded: at its start or at a later change.
+    ///
+    /// # Errors
+    /// A database error or a stored payload that does not parse.
+    pub async fn latest_settings(&self, sid: &SessionId) -> ContractResult<Option<FlowSettings>> {
+        let row: Option<String> = sqlx::query_scalar(
+            "SELECT payload_json FROM events WHERE session_id = ?1
+             AND kind IN ('session.session_started', 'session.settings_changed')
+             ORDER BY seq DESC LIMIT 1",
+        )
+        .bind(sid.as_str())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|err| ContractError::Database(err.to_string()))?;
+        let Some(json) = row else {
+            return Ok(None);
+        };
+        let payload: EventPayload = serde_json::from_str(&json)
+            .map_err(|err| ContractError::Database(format!("invalid event payload JSON: {err}")))?;
+        Ok(
+            if let EventPayload::Session(
+                SessionEvent::SessionStarted { settings, .. }
+                | SessionEvent::SettingsChanged { settings, .. },
+            ) = payload
+            {
+                Some(settings)
+            } else {
+                None
+            },
+        )
     }
 }
 

@@ -188,6 +188,37 @@ pub async fn decide_in_store_as(
     Ok(record)
 }
 
+/// Records a decision of `by` ([`decide_in_store_as`]); `true` with it, or, when the gate was
+/// decided first (a 409), `false` with the decision that won, for the caller to go on with.
+///
+/// # Errors
+/// Any other refusal, or a 409 with no decision on record.
+pub async fn decide_or_take_winner(
+    db: &WorkspaceDb,
+    session: &Session,
+    gate_id: GateId,
+    version: NonZeroU32,
+    decision: GateDecision,
+    by: Actor,
+) -> Result<(GateDecisionRecord, bool), DaemonError> {
+    let refused =
+        match decide_in_store_as(db, session, gate_id.clone(), version, decision, by).await {
+            Ok(record) => return Ok((record, true)),
+            Err(GateRouteError::Conflict(conflict)) => conflict.error,
+            Err(GateRouteError::Api(err)) => {
+                return Err(DaemonError::Internal(format!(
+                    "Gate '{gate_id}' refused the decision: {}",
+                    err.0.detail
+                )));
+            }
+        };
+    let decisions = db.list_gate_decisions(&session.id).await?;
+    let won = decisions.into_iter().rev().find(|d| d.gate_id == gate_id);
+    let detail = || format!("Gate '{gate_id}' refused the decision: {refused}");
+    won.map(|d| (d, false))
+        .ok_or_else(|| DaemonError::Internal(detail()))
+}
+
 /// Whether `decision` may close `gate`, answered as a 409 body when it may not.
 fn check(
     gate: &OpenGate,

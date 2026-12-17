@@ -17,9 +17,7 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     routing::{get, patch, post},
 };
-use flow_contracts::session_runtime::{
-    Actor, EventFilter, EventPayload, LimitHoldReason, LimitHoldSummary,
-};
+use flow_contracts::session_runtime::{Actor, LimitHoldReason, LimitHoldSummary};
 use flow_contracts::{
     AgentId, AgentOverride, AgentProfile, AgentRuntimeConfig, AssetHandle, AssetKind, AssetStore,
     AttentionItem, Blake3Hash, BoardColumn, CardExecutionState, CardId, CopySessionDocsRequest,
@@ -1060,6 +1058,8 @@ async fn preflight_session(
             "Flow '{flow_id}' not found"
         )));
     };
+    let project_yolo =
+        (record.as_ref().and_then(|r| r.settings.as_ref())).and_then(|s| s.yolo.clone());
     let folders = record.map_or_else(
         || default_workspace_record(&entry.root_path, now_utc_ms(), project_id).linked_folders,
         |r| r.linked_folders,
@@ -1077,8 +1077,8 @@ async fn preflight_session(
         &existing,
         &launch.node_ids,
     );
-    // The switches in force: the last launch's choice, else the flow's default (its graph's,
-    // then its settings'); a project sets no switches of its own.
+    // The switches in force: the last launch's choice, else the project's, else the flow's
+    // default (its graph's, then its settings'). `yolo_defaults` sets none.
     let graph = state.db.get_flow(flow_id).await?;
     let graph_yolo = graph.and_then(|g| g.ui_meta).and_then(|m| m.default_yolo);
     let settings_yolo = launch.flow.settings.as_ref().map(|f| YoloConfig {
@@ -1088,7 +1088,7 @@ async fn preflight_session(
     let flow = resolve_yolo_config(None, graph_yolo.as_ref(), settings_yolo.as_ref());
     defaults.yolo = Some(resolve_yolo_config(
         defaults.yolo.as_ref(),
-        None,
+        project_yolo.as_ref(),
         Some(&flow),
     ));
     Ok(Json(SessionPreflightResponse {
@@ -1505,6 +1505,9 @@ async fn update_session(
     if let Some(status) = req.status {
         session.status = status;
     }
+    let yolo_changed = req
+        .yolo_enabled
+        .is_some_and(|on| on != session.yolo_enabled);
     if let Some(yolo_enabled) = req.yolo_enabled {
         session.yolo_enabled = yolo_enabled;
     }
@@ -1531,6 +1534,9 @@ async fn update_session(
             "Session '{session_id}' not found"
         )));
     };
+    if yolo_changed {
+        wake_driver(&state, &store, &session_id).await;
+    }
     Ok(Json(saved))
 }
 
@@ -1543,39 +1549,21 @@ async fn update_session_yolo(
 ) -> Result<Json<Session>, Spec002ApiError> {
     let session_id = SessionId::new(id);
     let (store, mut session) = find_session_store_for_write(&state, &session_id).await?;
-    let read = session.updated_at_utc_ms;
-    session.yolo_enabled = req.yolo != YoloConfig::default();
-    session.updated_at_utc_ms = now_utc_ms();
-    let Some(saved) = store.db().update_session(&session, read).await? else {
-        return Err(Spec002ApiError::not_found(format!(
-            "Session '{session_id}' not found"
-        )));
-    };
-    let filter = EventFilter {
-        session_id: Some(session_id.clone()),
-        run_id: None,
-    };
-    let events = store.db().event_store();
-    let mut settings = FlowSettings {
-        delivery_policy: Some(saved.delivery_policy),
-        commit_author_mode: Some(saved.commit_author_mode),
+    let events = Arc::clone(store.db().event_store());
+    let latest = events.latest_settings(&session_id).await;
+    let mut settings = latest.map_err(DaemonError::from)?.unwrap_or(FlowSettings {
+        delivery_policy: Some(session.delivery_policy),
+        commit_author_mode: Some(session.commit_author_mode),
         ..FlowSettings::default()
-    };
-    for stored in events
-        .replay(&filter, 0, u32::MAX)
-        .await
-        .map_err(DaemonError::from)?
-    {
-        if let EventPayload::Session(
-            SessionEvent::SessionStarted { settings: s, .. }
-            | SessionEvent::SettingsChanged { settings: s, .. },
-        ) = stored.payload
-        {
-            settings = s;
-        }
-    }
-    settings.auto_resolve_gates = Some(req.yolo.auto_resolve_gates.unwrap_or_default());
-    settings.auto_answer_questions = Some(req.yolo.auto_answer_questions.unwrap_or(false));
+    });
+    let gates = req.yolo.auto_resolve_gates.unwrap_or_default();
+    let answer = req.yolo.auto_answer_questions.unwrap_or(false);
+    // YOLO is on exactly while one of its switches is.
+    let enabled = !gates.is_empty() || answer;
+    settings.auto_resolve_gates = Some(gates);
+    settings.auto_answer_questions = Some(answer);
+    // The log first: a pass that finds YOLO on already reads these switches, and one that
+    // still finds it on after it is turned off decides with none.
     let changed = SessionEvent::SettingsChanged {
         settings,
         by: Actor::User,
@@ -1584,6 +1572,27 @@ async fn update_session_yolo(
         .append(NewEvent::session(session_id.clone(), None, changed))
         .await
         .map_err(DaemonError::from)?;
+    // Then the flag, read again when a driver wrote the session meanwhile.
+    let mut saved = None;
+    for _ in 0..3 {
+        let read = session.updated_at_utc_ms;
+        session.yolo_enabled = enabled;
+        session.updated_at_utc_ms = now_utc_ms();
+        match store.db().update_session(&session, read).await {
+            Err(DaemonError::Conflict { .. }) => {}
+            written => {
+                saved = written?;
+                break;
+            }
+        }
+        let again = store.db().get_session(&session_id, None).await?;
+        session = again.ok_or_else(|| DaemonError::NotFound(session_id.to_string()))?;
+    }
+    let Some(saved) = saved else {
+        return Err(Spec002ApiError::not_found(format!(
+            "Session '{session_id}' not found or kept changing"
+        )));
+    };
     wake_driver(&state, &store, &session_id).await;
     Ok(Json(saved))
 }

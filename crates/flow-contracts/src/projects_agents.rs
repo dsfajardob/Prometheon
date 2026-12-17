@@ -9,7 +9,7 @@ use std::{
 use crate::{
     CommitAuthorMode, ContextMode, CustomAgentContractInput, CustomAgentContractOutput,
     DeliveryPolicy, DiffFileStatus, EffortId, HarnessId, LibraryItemId, NodeId, OutputFinding,
-    SessionId, SessionStatus, StructuredCardDraft,
+    SessionId, SessionStatus, StructuredCardDraft, YoloConfig,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -231,8 +231,13 @@ pub struct ProjectSettings {
     pub git_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git_email: Option<String>,
+    /// Legacy on/off seed of a session's YOLO toggle; its switches come from `yolo`, else the
+    /// flow's defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub yolo_defaults: Option<bool>,
+    /// The project's YOLO switches, between the last launch's and the flow's defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yolo: Option<YoloConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery_policy: Option<DeliveryPolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1409,6 +1414,7 @@ mod tests {
             git_name: Some("Prometheon Bot".to_owned()),
             git_email: Some("bot@example.com".to_owned()),
             yolo_defaults: Some(false),
+            yolo: None,
             delivery_policy: Some(DeliveryPolicy::AfterFinalTurn),
             commit_author_mode: Some(CommitAuthorMode::UseGitConfig),
             card_commits: Some(true),
