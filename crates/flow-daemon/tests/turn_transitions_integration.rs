@@ -1005,6 +1005,16 @@ async fn a_planning_step_runs_once_and_a_rejecting_review_stops_at_the_round_lim
     )
     .await?;
     assert_eq!(body["status"], json!("StoppedAtLimit"));
+    // Deleting a turn after the stop does not reopen the session either.
+    let last = ended
+        .turns
+        .last()
+        .map(|t| t.id.to_string())
+        .unwrap_or_default();
+    let uri = format!("/api/sessions/{}/turns/{last}", s.id);
+    let (st, body) = send(&d, Method::DELETE, &uri, Value::Null).await?;
+    assert!(st.is_success(), "{body}");
+    assert_eq!(body["status"], json!("StoppedAtLimit"));
     d.shutdown().await;
     Ok(())
 }

@@ -1789,7 +1789,9 @@ async fn delete_session_turn(
             .map(|turn| turn.id.clone());
     }
 
-    recompute_status_preserving_explicit_pause(&mut session, true);
+    // Deleting a turn never reopens a session the driver ended (StoppedAtLimit, Completed).
+    let reopens = !keeps_ended_status(&session);
+    recompute_status_preserving_explicit_pause(&mut session, reopens);
     session.updated_at_utc_ms = now_utc_ms();
 
     let Some(saved) = store.db().update_session(&session, read).await? else {
