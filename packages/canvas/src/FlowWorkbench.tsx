@@ -1133,7 +1133,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   return (
     <ThemeProvider>
       <TooltipProvider>
-        <LimitHoldsProvider holds={limitHolds}>
+        <LimitHoldsProvider holds={limitHolds} loadInvocation={invocationsClient?.getInvocation ?? null}>
         <div
           data-testid="flow-workbench"
           className="flex h-screen w-screen overflow-hidden bg-background text-foreground"

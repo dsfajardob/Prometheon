@@ -1605,7 +1605,7 @@ export type FlowTurnDef = {
 	step_mode?: StepMode | null,
 	/**  Named step outputs (`output_name`) that must exist before this step starts. */
 	prerequisite_outputs?: string[] | null,
-	/**  The most cards a `PerCardLoop` step runs at once. `None` means one at a time. */
+	/**  The most cards a `PerCardLoop` step runs at once. `None` means two at a time. */
 	max_parallel_cards?: number | null,
 };
 
@@ -1738,6 +1738,11 @@ export type GuardWarningEvent = {
 	count: number,
 	limit: number,
 	at_utc_ms: number,
+	/**
+	 *  The tool the agent keeps calling (the tools of a cycle, comma-separated); none for
+	 *  silence.
+	 */
+	tool_name?: string | null,
 };
 
 /**
@@ -2128,6 +2133,17 @@ export type InvocationModelUsage = {
 	cost_usd?: number | null,
 };
 
+/**  A fallback move of one invocation: what it was meant to run on and what it ran on. */
+export type InvocationMove = {
+	meant_harness_id: HarnessId,
+	meant_model: string,
+	/**  The harness and model it ran on in the end. */
+	harness_id: HarnessId,
+	model: string,
+	/**  The failure class of the attempt before the move. */
+	reason: AdapterErrorClass,
+};
+
 /**
  *  Everything the invocation runner needs to run one agent once. Built before the run starts and
  *  kept with its record, so the trace shows exactly what the agent was given.
@@ -2200,6 +2216,8 @@ export type InvocationRecord = {
 	error_message?: string | null,
 	/**  Why the guard stopped it, when it was stopped as stuck. */
 	stuck?: StuckDetails | null,
+	/**  Where a fallback moved it, when one did. */
+	moved?: InvocationMove | null,
 };
 
 /**  How one invocation ended. `error_class` is `None` exactly when it succeeded. */
@@ -3031,6 +3049,11 @@ export type RunEvent = ({ RunStateChanged: {
 	iteration: number,
 	timestamp_unix_ms: number,
 	error?: string | null,
+	/**
+	 *  The work invocation behind this state, when one runs the node (its record is
+	 *  `GET /api/invocations/{id}` once it ends). Absent for the coordinator's own changes.
+	 */
+	invocation_id?: string | null,
 } }) & { GuardWarning?: never; LoopBreakTriggered?: never; NodeLogChunk?: never; NodeLogSealed?: never; NodeOutputProduced?: never; NodeTelemetry?: never; RunStateChanged?: never } | ({ NodeTelemetry: {
 	run_id: RunId,
 	node_id: NodeId,
@@ -3254,6 +3277,10 @@ export type SessionCheckpoint = {
 	output_validation: OutputValidationRecord[],
 	/**  Why the attempt failed, when it did. */
 	error?: string | null,
+	/**  What the verdict of a reviewing step's passing attempt said: `true` approves. */
+	verdict_approved?: boolean | null,
+	/**  The session round the attempt ran in. */
+	round?: number | null,
 	updated_at_utc_ms: number,
 };
 
@@ -3314,6 +3341,11 @@ settings: FlowSettings } |
  *  `settings` replaces the earlier ones in full and is resolved the same way.
  */
 { type: "settings_changed"; settings: FlowSettings; by: Actor } | { type: "session_paused"; reason: PauseReason } | { type: "session_resumed"; by: Actor } | { type: "session_finished"; status: SessionStatus } | { type: "round_started"; round: number } | { type: "turn_started"; turn_id: TurnId; step_id: StepId; round: number } | { type: "turn_finished"; turn_id: TurnId; status: TurnStatus } | 
+/**
+ *  A turn waits and has not finished: for the user, a prerequisite output, cards or a
+ *  gate. `reason` says what it waits for.
+ */
+{ type: "turn_held"; turn_id?: TurnId | null; reason?: string | null } | 
 /**  A turn started running its step's part of the flow graph. */
 { type: "step_run_started"; turn_id: TurnId; run_id: RunId } | { type: "step_run_finished"; turn_id: TurnId; run_id: RunId; status: RunStatus } | { type: "run_cut"; run_id: RunId; node_id?: NodeId | null; reason: CutRunReason } | { type: "output_submitted"; turn_id: TurnId; node_id: NodeId; output_name: string; kind: OutputKind; value: FlowValue } | { type: "output_checked"; turn_id: TurnId; node_id: NodeId; result: OutputCheckResult } | { type: "gate_opened"; gate_id: GateId; kind: GateKind; turn_id?: TurnId | null; card_id?: CardId | null; 
 /**  What the user is asked to decide, in one sentence. */
@@ -3529,6 +3561,8 @@ export type SessionTurn = {
 	outputs: TurnOutputRecord[],
 	conversation: TurnConversationItem[],
 	activity: TurnActivityItem[],
+	/**  The flow step this turn runs, set at launch; a turn without one runs no step. */
+	step_id?: StepId | null,
 };
 
 /**

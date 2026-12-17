@@ -832,6 +832,7 @@ mod tests {
             outputs: Vec::new(),
             conversation: Vec::new(),
             activity: Vec::new(),
+            step_id: None,
         }
     }
 

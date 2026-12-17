@@ -3059,7 +3059,7 @@ async fn run_in_unlisted_folder_registers_workspace_survives_restart_and_validat
             .start_run(flow_daemon::run_manager::RunLaunch::Graph {
                 flow: invalid_flow,
                 workspace_root: None,
-                tool_grants: std::collections::BTreeMap::new(),
+                session: None,
             })
             .await
             .is_err()

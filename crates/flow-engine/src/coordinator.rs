@@ -398,6 +398,7 @@ impl FlowCoordinator {
                                 iteration,
                                 timestamp_unix_ms: now_unix_ms(),
                                 error: None,
+                                invocation_id: None,
                             })
                             .await;
                     }
@@ -615,6 +616,7 @@ impl FlowCoordinator {
                 iteration,
                 timestamp_unix_ms: now_unix_ms(),
                 error: None,
+                invocation_id: None,
             })
             .await;
 
@@ -642,6 +644,7 @@ impl FlowCoordinator {
                 iteration,
                 timestamp_unix_ms: now_unix_ms(),
                 error: Some(err_msg.clone()),
+                invocation_id: None,
             })
             .await;
 
@@ -709,6 +712,7 @@ impl FlowCoordinator {
                             iteration: step.iteration,
                             timestamp_unix_ms: now_unix_ms(),
                             error: None,
+                            invocation_id: None,
                         })
                         .await;
 
@@ -767,6 +771,7 @@ impl FlowCoordinator {
                 iteration: step.iteration,
                 timestamp_unix_ms: now_unix_ms(),
                 error: None,
+                invocation_id: None,
             })
             .await;
 
@@ -837,6 +842,7 @@ async fn run_executor_task(params: ExecutorSpawnParams) -> ExecutorTaskResult {
                     iteration,
                     timestamp_unix_ms: now_unix_ms(),
                     error: None,
+                    invocation_id: None,
                 })
                 .await;
             return ExecutorTaskResult {
@@ -873,6 +879,7 @@ async fn run_executor_task(params: ExecutorSpawnParams) -> ExecutorTaskResult {
             iteration,
             timestamp_unix_ms: now_unix_ms(),
             error: None,
+            invocation_id: None,
         })
         .await;
 
@@ -893,6 +900,7 @@ async fn run_executor_task(params: ExecutorSpawnParams) -> ExecutorTaskResult {
                     iteration,
                     timestamp_unix_ms: now_unix_ms(),
                     error: None,
+                    invocation_id: None,
                 })
                 .await;
             ExecutorTaskResult {

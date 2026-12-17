@@ -125,6 +125,21 @@ pub struct InvocationRecord {
     /// Why the guard stopped it, when it was stopped as stuck.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stuck: Option<crate::session_runtime::StuckDetails>,
+    /// Where a fallback moved it, when one did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved: Option<InvocationMove>,
+}
+
+/// A fallback move of one invocation: what it was meant to run on and what it ran on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct InvocationMove {
+    pub meant_harness_id: crate::HarnessId,
+    pub meant_model: String,
+    /// The harness and model it ran on in the end.
+    pub harness_id: crate::HarnessId,
+    pub model: String,
+    /// The failure class of the attempt before the move.
+    pub reason: crate::harness::AdapterErrorClass,
 }
 
 #[cfg(test)]
@@ -184,6 +199,7 @@ mod tests {
             error_class: None,
             error_message: None,
             stuck: None,
+            moved: None,
         };
         let encoded = serde_json::to_string(&full)?;
         let decoded: InvocationRecord = serde_json::from_str(&encoded)?;

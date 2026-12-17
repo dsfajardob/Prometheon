@@ -236,9 +236,9 @@ pub fn collect_types() -> Types {
         .register::<CopySessionDocsResponse>()
         .register::<Session>()
         .register::<SessionPreflightReport>()
-        .register::<crate::SessionPreflightResponse>()
         .register::<crate::CardExecutionState>()
         .register::<crate::SessionCheckpoint>()
+        .register::<crate::SessionPreflightResponse>()
         .register::<AttentionKind>()
         .register::<AttentionItem>()
         .register::<CreateSessionTurnInput>()
@@ -479,6 +479,7 @@ pub fn collect_types() -> Types {
         .register::<EnableCustomAgentRequest>()
         .register::<PrepareCustomAgentResponse>()
         .register::<InvocationRecord>()
+        .register::<InvocationMove>()
         // SCORE-01: Agent performance card contracts
         .register::<AgentLevelTier>()
         .register::<AgentLevelInfo>()

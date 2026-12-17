@@ -1095,8 +1095,8 @@ export function buildSessionGraphTopology(params: {
       filterMode === 'ALL' ||
       ('turnId' in filterMode && filterMode.turnId === turn.id) ||
       ('round' in filterMode && filterMode.round === turn.round);
-    const highlighted =
-      selectedTurnId === turn.id || (filterMode !== 'ALL' && matchesFilter);
+    // Only the selected turn's slice is highlighted; filters dim, they never highlight.
+    const highlighted = selectedTurnId === turn.id;
 
     const turnTokens = turn.tokens.input_tokens + turn.tokens.output_tokens;
     const heatRatio =
@@ -1321,7 +1321,18 @@ export function buildSessionGraphTopology(params: {
     },
   });
 
-  return { nodes, edges };
+  // The graph stays the same for every selection: the selected turn's slice (its node and the
+  // flow edges into and out of it) is only drawn in the active edge colour.
+  const sliceNodeId = selectedTurnId === null ? null : `graph-turn-${selectedTurnId}`;
+  const styledEdges = edges.map((edge) =>
+    sliceNodeId === null ||
+    edge.id.startsWith('talk-') ||
+    (edge.source !== sliceNodeId && edge.target !== sliceNodeId)
+      ? edge
+      : { ...edge, style: { ...edge.style, stroke: 'var(--edge-active)', strokeWidth: 2.25 } },
+  );
+
+  return { nodes, edges: styledEdges };
 }
 
 function SessionGraphCanvasInner(props: {
