@@ -55,11 +55,30 @@ pub fn evaluate_gate_decision(
             got: expected_version,
         });
     }
-    let select = matches!(decision, GateDecision::Select { .. });
-    if select && gate.kind != GateKind::SelectItems {
+    let wrong = match decision {
+        GateDecision::Select { .. } => gate.kind != GateKind::SelectItems,
+        GateDecision::SendBack { .. } => !sends_back(gate.kind),
+        GateDecision::Approve | GateDecision::Stop => false,
+    };
+    if wrong {
         return Err(GateConflictError::WrongDecision(gate.gate_id.clone()));
     }
     Ok(())
+}
+
+/// Whether a gate of `kind` can send its turn back to run again.
+#[must_use]
+pub const fn sends_back(kind: GateKind) -> bool {
+    match kind {
+        GateKind::ApproveOutput
+        | GateKind::ApproveCard
+        | GateKind::ApproveFix
+        | GateKind::NodeHumanReview => true,
+        GateKind::SelectItems
+        | GateKind::ConfirmDelivery
+        | GateKind::LimitDecision
+        | GateKind::PreTurnWaitForMe => false,
+    }
 }
 
 /// Closes the gate `gate_id` with `decision`: a selection picks the session's cards, a send
@@ -148,17 +167,7 @@ pub fn send_back_checkpoints(
     round: u32,
     now: i64,
 ) -> Vec<SessionCheckpoint> {
-    let sends_back = match gate.kind {
-        GateKind::ApproveOutput
-        | GateKind::ApproveCard
-        | GateKind::ApproveFix
-        | GateKind::NodeHumanReview => true,
-        GateKind::SelectItems
-        | GateKind::ConfirmDelivery
-        | GateKind::LimitDecision
-        | GateKind::PreTurnWaitForMe => false,
-    };
-    let Some(turn_id) = gate.turn_id.as_ref().filter(|_| sends_back) else {
+    let Some(turn_id) = gate.turn_id.as_ref().filter(|_| sends_back(gate.kind)) else {
         return Vec::new();
     };
     let mut latest: BTreeMap<Option<&CardId>, &SessionCheckpoint> = BTreeMap::new();
@@ -235,5 +244,33 @@ mod tests {
         );
         gate.kind = GateKind::PreTurnWaitForMe;
         assert!(send_back_checkpoints(&gate, &cps, 2, 9).is_empty());
+    }
+    #[test]
+    fn send_back_is_refused_on_a_gate_that_cannot_send_back() {
+        let gate = |kind| OpenGate {
+            gate_id: GateId::new("gat_1"),
+            session_id: SessionId::new("ses_1"),
+            kind,
+            version: NonZeroU32::MIN,
+            prompt: String::new(),
+            turn_id: Some(TurnId::new("trn_1")),
+            card_id: None,
+            node_id: None,
+            opened_at_utc_ms: 1,
+            closed_note: None,
+        };
+        let back = GateDecision::SendBack {
+            note: "again".to_owned(),
+        };
+        let wrong = Err(GateConflictError::WrongDecision(GateId::new("gat_1")));
+        for (kind, want) in [
+            (GateKind::ApproveOutput, Ok(())),
+            (GateKind::PreTurnWaitForMe, wrong.clone()),
+            (GateKind::SelectItems, wrong.clone()),
+            (GateKind::LimitDecision, wrong),
+        ] {
+            let got = evaluate_gate_decision(&gate(kind), true, NonZeroU32::MIN, &back);
+            assert_eq!(got, want, "{kind:?}");
+        }
     }
 }
