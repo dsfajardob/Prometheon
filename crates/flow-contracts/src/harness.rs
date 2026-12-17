@@ -519,10 +519,70 @@ pub struct HarnessCommandReport {
     pub raw: String,
 }
 
+/// Why an invocation failed, in terms every harness and runtime shares. The runner maps each
+/// adapter failure to exactly one class and stores it with the invocation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum AdapterErrorClass {
+    /// The invocation ran past its time budget.
+    Timeout,
+    /// The provider refused for rate or quota reasons.
+    RateLimit,
+    /// The requested model is unknown to the CLI or provider.
+    ModelNotFound,
+    /// A local model server (an OpenAI-compatible endpoint on this machine) did not answer.
+    LocalServerUnreachable,
+    /// The tool (MCP) server given to the CLI did not answer.
+    ToolServerUnreachable,
+    /// The output still broke its contract after the repair attempt.
+    InvalidOutput,
+    /// The user or the run cancelled the invocation.
+    Cancelled,
+    /// The harness cannot do what the invocation asked of it.
+    ProviderNotSupported,
+    /// The process stopped producing output while still alive.
+    Stuck,
+    /// Anything else: a bug or an unexpected failure of Prometheon itself.
+    InternalError,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::HarnessDefinitionFile;
+
+    #[test]
+    fn adapter_error_classes_use_snake_case_wire_names() -> Result<(), serde_json::Error> {
+        let cases = [
+            (AdapterErrorClass::Timeout, "timeout"),
+            (AdapterErrorClass::RateLimit, "rate_limit"),
+            (AdapterErrorClass::ModelNotFound, "model_not_found"),
+            (
+                AdapterErrorClass::LocalServerUnreachable,
+                "local_server_unreachable",
+            ),
+            (
+                AdapterErrorClass::ToolServerUnreachable,
+                "tool_server_unreachable",
+            ),
+            (AdapterErrorClass::InvalidOutput, "invalid_output"),
+            (AdapterErrorClass::Cancelled, "cancelled"),
+            (
+                AdapterErrorClass::ProviderNotSupported,
+                "provider_not_supported",
+            ),
+            (AdapterErrorClass::Stuck, "stuck"),
+            (AdapterErrorClass::InternalError, "internal_error"),
+        ];
+        for (class, wire) in cases {
+            assert_eq!(serde_json::to_value(class)?, serde_json::json!(wire));
+            assert_eq!(
+                serde_json::from_value::<AdapterErrorClass>(serde_json::json!(wire))?,
+                class
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn harness_definitions_deserialize_backward_compatibly() -> Result<(), serde_json::Error> {
