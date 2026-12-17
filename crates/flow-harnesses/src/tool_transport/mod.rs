@@ -29,7 +29,7 @@ pub const HELPER_NAME: &str = "prometheon-tool";
 /// The helper subcommand of each tool the helper offers, as the agent types it.
 pub const HELPER_COMMANDS: [(&str, AgentToolName); 4] = [
     ("submit", AgentToolName::SubmitOutput),
-    ("ask", AgentToolName::AskUser),
+    ("ask", AgentToolName::AskAgent),
     ("save-artifact", AgentToolName::SaveArtifact),
     ("get-artifact", AgentToolName::GetArtifact),
 ];
