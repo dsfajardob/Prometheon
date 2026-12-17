@@ -1245,7 +1245,9 @@ async fn create_session(
             .map(|agent| (agent.id.clone(), agent.clone()))
             .collect();
         let disabled_nodes = if let Some(l) = &launch {
-            l.disabled.clone()
+            // Same layering as the launch check: a session re-enable clears the flow
+            // file's switch in this graph too, so the folder rules see the run set.
+            effective_disabled_nodes(&mut launch_graph, &req, l.disabled.iter().cloned())
         } else {
             let project_disabled = workspace_record
                 .as_ref()

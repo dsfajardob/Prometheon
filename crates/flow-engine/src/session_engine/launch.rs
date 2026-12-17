@@ -255,10 +255,18 @@ pub fn compute_launch_defaults(
                 .map(|(id, value)| (id.clone(), value.clone()))
                 .collect()
         }),
+        // A re-enable (`enabled: true`) is a choice for that one launch: carrying it over
+        // would silently win over a node the project or flow turns off later.
         node_overrides: snap.node_overrides.as_ref().map(|list| {
             list.iter()
                 .filter(|o| flow_node_ids.contains(&o.node_id))
-                .cloned()
+                .filter_map(|o| {
+                    let mut kept = o.clone();
+                    if kept.changes.enabled == Some(true) {
+                        kept.changes.enabled = None;
+                    }
+                    (kept.changes != AgentOverride::default()).then_some(kept)
+                })
                 .collect()
         }),
         disabled_node_ids: snap.chosen_disabled_node_ids.as_ref().map(|ids| {
@@ -665,7 +673,7 @@ mod tests {
                 "status": "Completed", "yolo_enabled": true, "delivered_round": 0, "current_round": 1,
                 "delivery_policy": "Manual", "commit_author_mode": "UseGitConfig", "active_turn_id": null, "linked_run_id": null,
                 "launch_snapshot": {"flow": flow(), "skipped_step_ids": [], "selected_folder_ids": folders, "cards_by": "user", "launched_at_utc_ms": at,
-                    "node_overrides": [{"node_id": "a1", "changes": {"enabled": true}}, {"node_id": "gone", "changes": {}}],
+                    "node_overrides": [{"node_id": "a1", "changes": {"enabled": true, "model": "m1"}}, {"node_id": "a2", "changes": {"enabled": true}}, {"node_id": "gone", "changes": {}}],
                     "named_inputs": {"a1": "kept", "gone": "dropped"}, "disabled_node_ids": ["a2", "a3", "gone"],
                     "chosen_disabled_node_ids": ["a2", "gone"]},
                 "turns": [], "cards": [], "timeline": [], "assets": [], "created_at_utc_ms": at, "updated_at_utc_ms": at,
@@ -689,6 +697,14 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(kept(&defaults.node_overrides), ["a1"]);
+        // A re-enable is not carried over: a1 keeps only its model, a2 (re-enable only) is dropped.
+        let a1_enabled = defaults
+            .node_overrides
+            .iter()
+            .flatten()
+            .find(|o| o.node_id.as_str() == "a1")
+            .map(|o| o.changes.enabled);
+        assert_eq!(a1_enabled, Some(None));
         let inputs: Vec<_> = defaults
             .named_inputs
             .iter()
