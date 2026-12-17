@@ -1,17 +1,24 @@
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
-    sync::Arc,
-    time::{Instant, SystemTime, UNIX_EPOCH},
+    num::NonZeroU32,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicU8, Ordering},
+    },
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use async_trait::async_trait;
 use flow_contracts::{
-    AssetStore, BreakReason, ContractError, EdgeKind, ExecutionContext, FlowEdge, FlowGraph,
-    FlowNode, FlowValue, GitSnapshot, HarnessAdapter, LoopPolicy, NodeExecutionRequest,
+    AssetStore, Blake3Hash, BreakReason, ContractError, EdgeKind, ExecutionContext, FlowEdge,
+    FlowGraph, FlowNode, FlowValue, GitSnapshot, HarnessAdapter, LoopPolicy, NodeExecutionRequest,
     NodeExecutionResult, NodeExecutionSnapshot, NodeExecutor, NodeExecutorRegistry, NodeId,
     NodeKind, NodeRunStatus, PortId, QuotaStatus, RunEvent, RunEventSink, RunId, RunResultBranch,
-    RunStatus, TokenUsage, ValidationError, WorkspacePaths, WorktreeDriver, default_ports_for_kind,
-    ports, traits::NodeExecutionFailure,
+    RunStatus, SessionId, TokenUsage, ValidationError, WorkspacePaths, WorktreeDriver,
+    default_ports_for_kind, ports,
+    session_runtime::{CutRunReason, CutRunRecord, LimitKind, SessionGuardLimits},
+    traits::NodeExecutionFailure,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -25,6 +32,7 @@ use crate::{
         validate_registered_executors,
     },
     loop_eval::evaluate_loop_break,
+    session_engine::lifecycle::{GuardUsage, guard_breach, guard_cut},
     validator::validate_flow,
 };
 
@@ -95,6 +103,123 @@ pub struct NoopEventSink;
 #[async_trait]
 impl RunEventSink for NoopEventSink {
     async fn emit(&self, _event: RunEvent) {}
+}
+
+/// How a session steers one of its flow runs.
+#[derive(Clone)]
+pub struct RunControls {
+    pub session_id: SessionId,
+    /// Stop now: running nodes are cancelled and kept as cut runs.
+    pub stop_now: CancellationToken,
+    /// Pause: no node starts any more; nodes already running finish and checkpoint. A node
+    /// still waiting at a gate or for a free slot counts as drained and waits for resume.
+    pub pause_drain: CancellationToken,
+    pub guard_limits: SessionGuardLimits,
+    /// Reads what a cut node left to resume from; without it the cut runs carry nothing.
+    pub cut_probe: Option<Arc<dyn CutRunProbe>>,
+}
+
+/// A node whose run a stop cut.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CutNode {
+    pub run_id: RunId,
+    pub node_id: NodeId,
+    pub iteration: u32,
+    /// The worktree the node worked in, still leased.
+    pub worktree: Option<PathBuf>,
+}
+
+/// What a cut run left to resume from.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CutDetails {
+    pub cli_session_id: Option<String>,
+    /// The asset holding the patch of its uncommitted changes.
+    pub patch_asset_hash: Option<Blake3Hash>,
+}
+
+/// Gathers a cut node's CLI session and partial patch (the daemon's invocation records).
+#[async_trait]
+pub trait CutRunProbe: Send + Sync {
+    async fn cut_details(&self, node: &CutNode) -> CutDetails;
+}
+
+/// How a session's flow run ended.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RunEnd {
+    Finished(RunExecutionReport),
+    /// A pause or a round limit drained the run; nodes that never started are `Pending`.
+    Drained {
+        nodes: BTreeMap<NodeId, NodeExecutionSnapshot>,
+        total_tokens: TokenUsage,
+        limit: Option<LimitKind>,
+    },
+    /// Stop now, or a time or token limit, cut the running nodes.
+    Cut {
+        cut_runs: Vec<CutRunRecord>,
+        total_tokens: TokenUsage,
+        limit: Option<LimitKind>,
+    },
+}
+
+const TASK_PENDING: u8 = 0;
+const TASK_STARTED: u8 = 1;
+const TASK_HELD: u8 = 2;
+
+/// Whether a spawned node has started its executor, or was held back by a drain first.
+#[derive(Clone)]
+struct TaskStart {
+    state: Arc<AtomicU8>,
+    cancel: CancellationToken,
+}
+
+impl TaskStart {
+    fn hold_back(&self) {
+        let held = self.state.compare_exchange(
+            TASK_PENDING,
+            TASK_HELD,
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        );
+        if held.is_ok() {
+            self.cancel.cancel();
+        }
+    }
+
+    fn get(&self) -> u8 {
+        self.state.load(Ordering::SeqCst)
+    }
+}
+
+/// Runs the node's executor only if no drain held the node back first.
+struct StartGuard {
+    inner: Arc<dyn NodeExecutor>,
+    state: Arc<AtomicU8>,
+}
+
+#[async_trait]
+impl NodeExecutor for StartGuard {
+    async fn execute(
+        &self,
+        req: NodeExecutionRequest,
+    ) -> flow_contracts::ContractResult<NodeExecutionResult> {
+        let start = self.state.compare_exchange(
+            TASK_PENDING,
+            TASK_STARTED,
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        );
+        if start.is_err() {
+            return Err(ContractError::Cancelled);
+        }
+        self.inner.execute(req).await
+    }
+}
+
+async fn wait_until(deadline: Option<tokio::time::Instant>) {
+    match deadline {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
 }
 
 /// Actor-driven async execution engine for validated directed flow graphs with
@@ -181,6 +306,35 @@ impl FlowCoordinator {
         graph: FlowGraph,
         cancel: CancellationToken,
     ) -> Result<RunExecutionReport, EngineError> {
+        match self.run(run_id, workspace, graph, cancel, None).await? {
+            RunEnd::Finished(report) => Ok(report),
+            RunEnd::Drained { .. } | RunEnd::Cut { .. } => Err(EngineError::Cancelled),
+        }
+    }
+
+    /// Runs a session's flow under `controls`: it can drain on pause, be cut by stop now,
+    /// and pauses itself when it reaches one of the session's guard limits.
+    pub async fn execute_session_run(
+        &self,
+        run_id: RunId,
+        workspace: WorkspacePaths,
+        graph: FlowGraph,
+        controls: &RunControls,
+    ) -> Result<RunEnd, EngineError> {
+        let cancel = controls.stop_now.clone();
+        self.run(run_id, workspace, graph, cancel, Some(controls))
+            .await
+    }
+
+    #[allow(clippy::too_many_lines)]
+    async fn run(
+        &self,
+        run_id: RunId,
+        workspace: WorkspacePaths,
+        graph: FlowGraph,
+        cancel: CancellationToken,
+        controls: Option<&RunControls>,
+    ) -> Result<RunEnd, EngineError> {
         self.validate_graph(&graph)?;
 
         let topology = GraphTopology::from_graph(&graph);
@@ -204,19 +358,47 @@ impl FlowCoordinator {
         let run_cancel = CancellationToken::new();
         let mut join_set: JoinSet<ExecutorTaskResult> = JoinSet::new();
 
-        let mut cancelled = cancel.is_cancelled();
-        if cancelled {
-            run_cancel.cancel();
-        }
+        let drain = controls.map_or_else(CancellationToken::new, |c| c.pause_drain.clone());
+        let limits = controls.map(|c| c.guard_limits).unwrap_or_default();
+        let started_at = Instant::now();
+        let deadline = limits
+            .max_duration_ms
+            .map(|ms| tokio::time::Instant::from_std(started_at) + Duration::from_millis(ms));
+        let mut starts: BTreeMap<NodeId, TaskStart> = BTreeMap::new();
+        let mut draining = false;
+        let mut stop: Option<CutRunReason> = None;
+        let mut limit: Option<LimitKind> = None;
+        let mut cut_nodes: Vec<(NodeId, u32)> = Vec::new();
+
+        let mut cancelled = false;
         let mut fatal_error: Option<EngineError> = None;
 
         loop {
             if cancel.is_cancelled() && !cancelled {
+                stop.get_or_insert(CutRunReason::UserStop);
                 cancelled = true;
                 run_cancel.cancel();
             }
+            let usage = GuardUsage {
+                round: 0,
+                tokens: total_tokens.total(),
+                elapsed_ms: u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX),
+            };
+            if let (false, Some(kind)) = (cancelled, guard_breach(&limits, usage)) {
+                limit.get_or_insert(kind);
+                if let Some(reason) = guard_cut(kind) {
+                    stop.get_or_insert(reason);
+                    cancelled = true;
+                    run_cancel.cancel();
+                }
+            }
+            if drain.is_cancelled() && !draining {
+                draining = true;
+                starts.values().for_each(TaskStart::hold_back);
+            }
 
-            if !cancelled && fatal_error.is_none() {
+            if !cancelled && !draining && fatal_error.is_none() {
+                let max_round = limits.max_rounds.map(NonZeroU32::get);
                 match self
                     .advance_scheduler(
                         &run_id,
@@ -228,10 +410,17 @@ impl FlowCoordinator {
                         &run_cancel,
                         &mut join_set,
                         gates.as_ref(),
+                        max_round,
+                        &mut starts,
                     )
                     .await
                 {
-                    Ok(()) => {}
+                    Ok(false) => {}
+                    Ok(true) => {
+                        limit.get_or_insert(LimitKind::Rounds);
+                        draining = true;
+                        starts.values().for_each(TaskStart::hold_back);
+                    }
                     Err(EngineError::Cancelled) => {
                         cancelled = true;
                         run_cancel.cancel();
@@ -249,14 +438,23 @@ impl FlowCoordinator {
 
             tokio::select! {
                 biased;
-                () = cancel.cancelled(), if !cancelled => {
-                    cancelled = true;
-                    run_cancel.cancel();
-                }
+                () = cancel.cancelled(), if !cancelled => {}
+                () = drain.cancelled(), if !draining => {}
+                () = wait_until(deadline), if !cancelled => {}
                 maybe_joined = join_set.join_next() => {
                     if let Some(join_result) = maybe_joined {
                         match join_result {
                             Ok(task_result) => {
+                                let node_id = task_result.node_id.clone();
+                                let state = starts.remove(&node_id).map_or(TASK_STARTED, |s| s.get());
+                                if state == TASK_HELD {
+                                    self.hold_back_node(&run_id, &mut scheduler, &node_id, task_result.iteration).await;
+                                    continue;
+                                }
+                                let clean = matches!(&task_result.outcome, ExecutorTaskOutcome::Completed(r) if r.failure.is_none());
+                                if stop.is_some() && state == TASK_STARTED && !clean {
+                                    cut_nodes.push((node_id, task_result.iteration));
+                                }
                                 self.handle_executor_completion(
                                     &run_id,
                                     &topology,
@@ -283,10 +481,37 @@ impl FlowCoordinator {
             }
         }
 
+        let mut cut_runs = Vec::new();
+        if let (Some(reason), Some(controls)) = (stop, controls) {
+            let worktrees = self.lease_tracker.snapshot_for_run(&run_id).await;
+            for (node_id, iteration) in cut_nodes {
+                let node = CutNode {
+                    run_id: run_id.clone(),
+                    worktree: worktrees.get(&node_id).cloned(),
+                    node_id,
+                    iteration,
+                };
+                let details = match &controls.cut_probe {
+                    Some(probe) => probe.cut_details(&node).await,
+                    None => CutDetails::default(),
+                };
+                cut_runs.push(CutRunRecord {
+                    session_id: controls.session_id.clone(),
+                    run_id: node.run_id,
+                    node_id: node.node_id,
+                    attempt: NonZeroU32::new(iteration).unwrap_or(NonZeroU32::MIN),
+                    cli_session_id: details.cli_session_id,
+                    patch_asset_hash: details.patch_asset_hash,
+                    cut_reason: reason,
+                    cut_at_utc_ms: i64::try_from(now_unix_ms()).unwrap_or(i64::MAX),
+                });
+            }
+        }
+
         // Guaranteed worktree cleanup on completion, failure, or cancellation.
         self.lease_tracker.release_run(&run_id).await;
 
-        if cancelled {
+        if cancelled || (draining && fatal_error.is_none()) {
             self.event_sink
                 .emit(RunEvent::RunStateChanged {
                     run_id: run_id.clone(),
@@ -295,7 +520,19 @@ impl FlowCoordinator {
                     error: None,
                 })
                 .await;
-            return Err(EngineError::Cancelled);
+            return match (cancelled, stop) {
+                (true, None) => Err(EngineError::Cancelled),
+                (true, Some(_)) => Ok(RunEnd::Cut {
+                    cut_runs,
+                    total_tokens,
+                    limit,
+                }),
+                (false, _) => Ok(RunEnd::Drained {
+                    nodes: scheduler.snapshots,
+                    total_tokens,
+                    limit,
+                }),
+            };
         }
 
         if let Some(err) = fatal_error {
@@ -360,13 +597,37 @@ impl FlowCoordinator {
             })
             .await;
 
-        Ok(RunExecutionReport {
+        Ok(RunEnd::Finished(RunExecutionReport {
             run_id,
             status: RunStatus::Succeeded,
             total_tokens,
             nodes: scheduler.snapshots,
             result_branches,
-        })
+        }))
+    }
+
+    /// Puts a node a drain held back before it started back to `Pending`.
+    async fn hold_back_node(
+        &self,
+        run_id: &RunId,
+        scheduler: &mut SchedulerState,
+        node_id: &NodeId,
+        iteration: u32,
+    ) {
+        scheduler.in_flight.remove(node_id);
+        if let Some(snap) = scheduler.snapshots.get_mut(node_id) {
+            snap.status = NodeRunStatus::Pending;
+        }
+        self.event_sink
+            .emit(RunEvent::NodeStateChanged {
+                run_id: run_id.clone(),
+                node_id: node_id.clone(),
+                status: NodeRunStatus::Pending,
+                iteration,
+                timestamp_unix_ms: now_unix_ms(),
+                error: None,
+            })
+            .await;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -381,7 +642,10 @@ impl FlowCoordinator {
         run_cancel: &CancellationToken,
         join_set: &mut JoinSet<ExecutorTaskResult>,
         gates: Option<&RunGates>,
-    ) -> Result<(), EngineError> {
+        max_round: Option<u32>,
+        starts: &mut BTreeMap<NodeId, TaskStart>,
+    ) -> Result<bool, EngineError> {
+        let mut capped = false;
         loop {
             if run_cancel.is_cancelled() {
                 return Err(EngineError::Cancelled);
@@ -439,6 +703,18 @@ impl FlowCoordinator {
                         let Some(node) = topology.nodes.get(&exec_step.node_id) else {
                             continue;
                         };
+                        // Past the session's round limit nothing more starts: the run drains.
+                        if capped || max_round.is_some_and(|max| exec_step.iteration > max) {
+                            capped = true;
+                            self.hold_back_node(
+                                run_id,
+                                scheduler,
+                                &exec_step.node_id,
+                                exec_step.iteration,
+                            )
+                            .await;
+                            continue;
+                        }
 
                         let Some(executor) = self.executor_registry.executor_for(&node.kind) else {
                             debug_assert!(false, "validated node missing registered executor");
@@ -446,6 +722,14 @@ impl FlowCoordinator {
                                 "missing executor after validation".to_owned(),
                             ));
                         };
+                        let start = TaskStart {
+                            state: Arc::new(AtomicU8::new(TASK_PENDING)),
+                            cancel: run_cancel.child_token(),
+                        };
+                        let executor: Arc<dyn NodeExecutor> = Arc::new(StartGuard {
+                            inner: executor,
+                            state: Arc::clone(&start.state),
+                        });
                         let executor = match gates {
                             Some(gates) => gates.wrap(node, executor),
                             None => executor,
@@ -457,7 +741,7 @@ impl FlowCoordinator {
                             node.clone(),
                             exec_step.iteration,
                             exec_step.inputs,
-                            run_cancel.child_token(),
+                            start.cancel.clone(),
                             exec_step.prev_clean_snapshot,
                         )
                         .with_workspace_inputs(exec_step.workspace_inputs);
@@ -470,17 +754,18 @@ impl FlowCoordinator {
                             event_sink: Arc::clone(&self.event_sink),
                         };
 
+                        starts.insert(exec_step.node_id.clone(), start);
                         join_set.spawn(run_executor_task(spawn_params));
                     }
                 }
             }
 
-            if !broke_loop {
+            if !broke_loop || capped {
                 break;
             }
         }
 
-        Ok(())
+        Ok(capped)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -5081,6 +5366,285 @@ mod tests {
                 .map(|s| s.status),
             Some(NodeRunStatus::Succeeded)
         );
+        Ok(())
+    }
+
+    // -----------------------------------------------------------------------
+    // Session run controls: pause-drain, stop now and guard limits
+    // -----------------------------------------------------------------------
+
+    /// Each node reports that it started, then waits for a release permit (and spends
+    /// `tokens`) or for its cancellation.
+    fn waiting_harness(
+        started: mpsc::UnboundedSender<NodeId>,
+        release: Arc<Semaphore>,
+        tokens: u64,
+    ) -> Arc<ScriptedHarnessAdapter> {
+        Arc::new(ScriptedHarnessAdapter::new(move |req, _, cancel| {
+            let (started, release) = (started.clone(), Arc::clone(&release));
+            async move {
+                let _ = started.send(req.node_id.clone());
+                tokio::select! {
+                    () = cancel.cancelled() => Err(ContractError::Cancelled),
+                    permit = release.acquire_owned() => {
+                        permit.map_err(|e| ContractError::Other(e.to_string()))?.forget();
+                        Ok(HarnessOutcome {
+                            exit_code: 0,
+                            token_usage: TokenUsage { input_tokens: tokens, output_tokens: 0 },
+                            quota_status: QuotaStatus::Healthy,
+                            stdout_json: None,
+                            stdout_text: String::new(),
+                            captured_files: Vec::new(),
+                        })
+                    }
+                }
+            }
+        }))
+    }
+
+    /// `a` and `c` both start from the workspace; `b` follows `a`.
+    fn session_setup(
+        tmp: &Path,
+        harness: Arc<ScriptedHarnessAdapter>,
+        max_concurrency: usize,
+    ) -> (FlowCoordinator, FlowGraph) {
+        let coordinator = FlowCoordinator::new(
+            CoordinatorConfig {
+                max_concurrency,
+                ..CoordinatorConfig::default()
+            },
+            CoordinatorServices {
+                worktree_driver: Arc::new(MockWorktreeDriver::new(tmp.to_path_buf())),
+                asset_store: Arc::new(MockAssetStore::new(tmp.join("cas"))),
+                harness_adapter: harness,
+                event_sink: Arc::new(NoopEventSink),
+            },
+        );
+        let ws = |id: &str, from: &str, port: &str, to: &str| {
+            make_edge(
+                id,
+                from,
+                port,
+                to,
+                ports::HARNESS_IN_WORKSPACE,
+                EdgeKind::Forward,
+            )
+        };
+        let graph = FlowGraph {
+            id: FlowId::from("session-run"),
+            name: "Session Run".to_owned(),
+            description: String::new(),
+            nodes: vec![
+                make_node(
+                    "input_ws",
+                    NodeKind::Input {
+                        value: FlowValue::Workspace(base_workspace_snapshot(tmp)),
+                    },
+                ),
+                make_harness("a"),
+                make_harness("b"),
+                make_harness("c"),
+            ],
+            edges: vec![
+                ws("e_a", "input_ws", ports::INPUT_OUT, "a"),
+                ws("e_c", "input_ws", ports::INPUT_OUT, "c"),
+                ws("e_b", "a", ports::HARNESS_OUT_WORKSPACE, "b"),
+            ],
+            ui_meta: None,
+        };
+        (coordinator, graph)
+    }
+
+    fn controls(limits: SessionGuardLimits, probe: Option<Arc<dyn CutRunProbe>>) -> RunControls {
+        RunControls {
+            session_id: SessionId::new("ses_1"),
+            stop_now: CancellationToken::new(),
+            pause_drain: CancellationToken::new(),
+            guard_limits: limits,
+            cut_probe: probe,
+        }
+    }
+
+    struct FakeProbe {
+        seen: Mutex<Vec<CutNode>>,
+    }
+
+    #[async_trait]
+    impl CutRunProbe for FakeProbe {
+        async fn cut_details(&self, node: &CutNode) -> CutDetails {
+            self.seen.lock().await.push(node.clone());
+            CutDetails {
+                cli_session_id: Some(format!("cli-{}", node.node_id)),
+                patch_asset_hash: None,
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn pause_drain_lets_the_running_node_finish_and_starts_nothing_new() -> TestResult {
+        let tmp = TempDir::new()?;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let release = Arc::new(Semaphore::new(0));
+        let harness = waiting_harness(tx, Arc::clone(&release), 7);
+        // One slot: the second root node waits for it and is held back by the drain.
+        let (coordinator, graph) = session_setup(tmp.path(), harness, 1);
+        let ctl = controls(SessionGuardLimits::default(), None);
+        let drain = ctl.pause_drain.clone();
+        let trigger = tokio::spawn(async move {
+            let first = rx.recv().await;
+            drain.cancel();
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            release.add_permits(8);
+            (first, rx)
+        });
+        let end = coordinator
+            .execute_session_run(
+                RunId::from("run-drain"),
+                WorkspacePaths::of(tmp.path()),
+                graph,
+                &ctl,
+            )
+            .await?;
+        let (first, mut rx) = trigger.await?;
+        let first = first.ok_or("no node started")?;
+        assert!(rx.try_recv().is_err(), "a node started after the pause");
+        let RunEnd::Drained {
+            nodes,
+            total_tokens,
+            limit,
+        } = end
+        else {
+            panic!("expected a drained run, got {end:?}");
+        };
+        assert_eq!((total_tokens.total(), limit), (7, None));
+        for (id, node) in &nodes {
+            let want = if id == &first {
+                NodeRunStatus::Succeeded
+            } else if id.as_str() == "input_ws" {
+                continue;
+            } else {
+                NodeRunStatus::Pending
+            };
+            assert_eq!(node.status, want, "{id}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stop_now_cuts_running_nodes_into_resumable_records() -> TestResult {
+        let tmp = TempDir::new()?;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let harness = waiting_harness(tx, Arc::new(Semaphore::new(0)), 0);
+        let (coordinator, graph) = session_setup(tmp.path(), harness, 2);
+        let probe = Arc::new(FakeProbe {
+            seen: Mutex::new(Vec::new()),
+        });
+        let ctl = controls(
+            SessionGuardLimits::default(),
+            Some(Arc::clone(&probe) as Arc<dyn CutRunProbe>),
+        );
+        let stop = ctl.stop_now.clone();
+        let trigger = tokio::spawn(async move {
+            let _ = rx.recv().await;
+            let _ = rx.recv().await;
+            stop.cancel();
+        });
+        let end = coordinator
+            .execute_session_run(
+                RunId::from("run-stop"),
+                WorkspacePaths::of(tmp.path()),
+                graph,
+                &ctl,
+            )
+            .await?;
+        trigger.await?;
+        let RunEnd::Cut {
+            cut_runs, limit, ..
+        } = end
+        else {
+            panic!("expected a cut run, got {end:?}");
+        };
+        assert_eq!(limit, None);
+        let mut got: Vec<_> = cut_runs
+            .iter()
+            .map(|c| {
+                (
+                    c.node_id.as_str(),
+                    c.session_id.0.as_str(),
+                    c.attempt.get(),
+                    c.cli_session_id.as_deref(),
+                    c.cut_reason,
+                )
+            })
+            .collect();
+        got.sort_by_key(|row| row.0);
+        assert_eq!(
+            got,
+            [
+                ("a", "ses_1", 1, Some("cli-a"), CutRunReason::UserStop),
+                ("c", "ses_1", 1, Some("cli-c"), CutRunReason::UserStop),
+            ]
+        );
+        // The probe saw each cut node while its worktree was still leased.
+        assert!(probe.seen.lock().await.iter().all(|n| n.worktree.is_some()));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn guard_limits_cut_the_run_at_the_token_and_time_caps() -> TestResult {
+        // (limits, nodes let finish once both roots run, limit reached, reasons of the cuts)
+        let cases = [
+            (
+                SessionGuardLimits {
+                    max_tokens: Some(15),
+                    ..SessionGuardLimits::default()
+                },
+                1,
+                LimitKind::TokenBudget,
+                vec![CutRunReason::TokenBudget],
+            ),
+            (
+                SessionGuardLimits {
+                    max_duration_ms: Some(40),
+                    ..SessionGuardLimits::default()
+                },
+                0,
+                LimitKind::WallClock,
+                vec![CutRunReason::Timeout, CutRunReason::Timeout],
+            ),
+        ];
+        for (limits, permits, want_limit, want_cuts) in cases {
+            let tmp = TempDir::new()?;
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let release = Arc::new(Semaphore::new(0));
+            let harness = waiting_harness(tx, Arc::clone(&release), 15);
+            let (coordinator, graph) = session_setup(tmp.path(), harness, 2);
+            let ctl = controls(limits, None);
+            tokio::spawn(async move {
+                let _ = rx.recv().await;
+                let _ = rx.recv().await;
+                release.add_permits(permits);
+            });
+            let end = tokio::time::timeout(
+                Duration::from_secs(5),
+                coordinator.execute_session_run(
+                    RunId::from("run-guard"),
+                    WorkspacePaths::of(tmp.path()),
+                    graph,
+                    &ctl,
+                ),
+            )
+            .await??;
+            let RunEnd::Cut {
+                cut_runs, limit, ..
+            } = end
+            else {
+                panic!("expected a cut run, got {end:?}");
+            };
+            assert_eq!(limit, Some(want_limit));
+            let reasons: Vec<_> = cut_runs.iter().map(|c| c.cut_reason).collect();
+            assert_eq!(reasons, want_cuts, "{want_limit:?}");
+        }
         Ok(())
     }
 }
