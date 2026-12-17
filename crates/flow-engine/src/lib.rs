@@ -15,6 +15,7 @@ pub mod artifact_rules;
 pub mod builder_draft;
 pub mod catalog_rules;
 pub mod code_output;
+pub mod conditions;
 pub mod consultations;
 pub mod coordinator;
 pub mod custom_program;
@@ -37,6 +38,7 @@ pub mod output_checks;
 pub mod overrides;
 pub mod project_rules;
 pub mod prompt_composer;
+pub mod session_engine;
 pub mod spec_rules;
 pub mod template_instantiate;
 pub mod trial_flow;
@@ -145,4 +147,4 @@ pub use template_instantiate::{
     TemplateInstantiationInput, plan_template_instantiation,
 };
 pub use trial_flow::{TRIAL_AGENT_NODE_ID, trial_flow};
-pub use validator::{validate_authored_flow, validate_flow};
+pub use validator::{validate_authored_flow, validate_conditions, validate_flow};
