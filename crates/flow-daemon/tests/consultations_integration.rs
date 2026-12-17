@@ -230,7 +230,14 @@ fn asker(
     for l in &lines {
         let snapshot = agent(l.peer.as_str())?;
         let prompt = ComposedPromptBundle::default();
-        peers.insert(l.peer.clone(), PlannedNode { snapshot, prompt });
+        peers.insert(
+            l.peer.clone(),
+            PlannedNode {
+                snapshot,
+                prompt,
+                grants: ToolGrantSet::default(),
+            },
+        );
     }
     let me = chain.last().copied().unwrap_or("a");
     let guard = fx.fake.tools.consultations.register(

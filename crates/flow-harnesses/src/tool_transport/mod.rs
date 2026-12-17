@@ -98,6 +98,8 @@ pub fn plan_tool_run(
     if !is_work {
         invocation.mcp_servers.clear();
     }
+    // The tool server replaces a server of the same name the run already had: never two.
+    (invocation.mcp_servers).retain(|s| wiring.mcp_servers.iter().all(|w| w.name != s.name));
     invocation.mcp_servers.extend(wiring.mcp_servers.clone());
     ToolRunPlan {
         command_line: backend.build_invocation(&invocation),
