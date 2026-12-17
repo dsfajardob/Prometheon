@@ -197,7 +197,9 @@ export function formatSessionStatusDotClass(status: SessionStatus): string {
     case 'StoppedAtLimit':
       return 'bg-status-warning';
     case 'Paused':
+    case 'Pausing':
     case 'Stopped':
+    case 'Cancelled':
       return 'bg-status-idle';
     case 'Failed':
       return 'bg-status-error';

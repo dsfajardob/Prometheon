@@ -53,7 +53,9 @@ function getSessionStatusTone(status: SessionStatus): BadgeTone {
     case 'Running':
       return 'info';
     case 'Paused':
+    case 'Pausing':
     case 'Stopped':
+    case 'Cancelled':
       return 'neutral';
     case 'StoppedAtLimit':
       return 'warning';
@@ -69,10 +71,12 @@ function getSessionStatusLabel(status: SessionStatus): string {
     case 'StoppedAtLimit':
       return 'Stopped at limit';
     case 'Stopped':
+    case 'Cancelled':
     case 'Completed':
     case 'Failed':
     case 'Running':
     case 'Paused':
+    case 'Pausing':
       return status;
     default:
       return status satisfies never;
