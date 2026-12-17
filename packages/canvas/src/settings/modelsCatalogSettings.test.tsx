@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Mock } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type {
-  AgentProfile, CatalogHarnessEntry, CatalogRefreshDiff, HarnessCapabilities, HarnessOverview, ModelCatalogOverridesFile,
+  AgentProfile, CatalogHarnessEntry, CatalogModelEntry, CatalogRefreshDiff, HarnessCapabilities, HarnessOverview, ModelCatalogOverridesFile,
 } from '@prometheon/contracts';
 import { useCatalogStore } from '@prometheon/domain';
 import type { CatalogApiClient } from '@prometheon/domain';
@@ -17,7 +17,18 @@ const HARNESS: HarnessOverview = {
   },
   detection: { harness_id: 'FakeCli', installed: true, login: 'signed_in' },
 };
-const catalog = (entry: Record<string, CatalogHarnessEntry> = {}): ModelCatalogOverridesFile => ({ schema_version: 1, harnesses: entry });
+const LISTING_HARNESS: HarnessOverview = {
+  ...HARNESS,
+  descriptor: { ...HARNESS.descriptor, commands: [{ command: '/models', label: 'Models', description: 'Lists models', cli_args_preview: 'fake models', args: ['models'], output_parser: 'models' }] },
+};
+/** A saved file as the daemon returns it, with the merged view the daemon computes. */
+const catalog = (
+  entry: Record<string, CatalogHarnessEntry> = {}, entries?: readonly CatalogModelEntry[], suggestions: readonly string[] = [],
+): ModelCatalogOverridesFile => ({
+  schema_version: 1, harnesses: entry,
+  ...(entries === undefined ? {} : { merged: { FakeCli: { entries: [...entries], suggestions: [...suggestions] } } }),
+});
+const shipped = (id: string, label: string): CatalogModelEntry => ({ model: { id, label, efforts: [] }, provenance: 'shipped' });
 
 interface FakeCatalogClient {
   current: ModelCatalogOverridesFile;
@@ -54,7 +65,10 @@ describe('Settings > Models catalog (1440x900)', () => {
   afterEach(() => { cleanup(); });
 
   it('lists models with provenance, capabilities and login, and keeps unsaved edits across background refetches', async () => {
-    const client = fakeClient(catalog({ FakeCli: { harness_id: 'FakeCli', cli_models: [{ id: 'm-c', label: 'Model C', efforts: [] }], user_overrides: [] } }));
+    const client = fakeClient(catalog(
+      { FakeCli: { harness_id: 'FakeCli', cli_models: [{ id: 'm-c', label: 'Model C', efforts: [] }], user_overrides: [] } },
+      [shipped('m-a', 'Model A'), shipped('m-b', 'Model B'), { model: { id: 'm-c', label: 'Model C', efforts: [] }, provenance: 'cli' }],
+    ));
     render(<ModelsCatalogSettings harnesses={[HARNESS]} catalogClient={client} />);
     await waitFor(() => { expect(screen.getByTestId('catalog-provenance-m-c').textContent).toBe('cli'); });
     expect(screen.getByTestId('catalog-provenance-m-a').textContent).toBe('shipped');
@@ -84,7 +98,7 @@ describe('Settings > Models catalog (1440x900)', () => {
       removed: [{ model: { id: 'm-a', label: 'Model A', efforts: [] } }],
     }];
     const client = fakeClient(catalog(), diffs);
-    render(<ModelsCatalogSettings harnesses={[HARNESS]} catalogClient={client} />);
+    render(<ModelsCatalogSettings harnesses={[LISTING_HARNESS]} catalogClient={client} />);
     await waitFor(() => { expect(client.getCatalog).toHaveBeenCalled(); });
     fireEvent.click(screen.getByTestId('catalog-refresh'));
     const preview = await screen.findByTestId('catalog-diff-preview');
@@ -103,13 +117,29 @@ describe('Settings > Models catalog (1440x900)', () => {
   });
 
   it('warns about agents on removed models with suggestions and never changes the agent', async () => {
-    const client = fakeClient(catalog({ FakeCli: { harness_id: 'FakeCli', cli_models: [], user_overrides: [], removed_model_ids: ['m-a'] } }));
+    const client = fakeClient(catalog(
+      { FakeCli: { harness_id: 'FakeCli', cli_models: [], user_overrides: [], removed_model_ids: ['m-a'] } },
+      [{ ...shipped('m-a', 'Model A'), removed: true }, shipped('m-b', 'Model B')], ['m-b'],
+    ));
     const writer = agent('m-a');
-    render(<RemovedModelWarnings agents={[writer]} harnesses={[HARNESS]} catalogClient={client} />);
+    render(<RemovedModelWarnings agents={[writer]} catalogClient={client} />);
     const warning = await screen.findByTestId('removed-model-warning-agt_1');
     expect(warning.textContent).toContain('Writer uses m-a');
     expect(warning.textContent).toContain('Suggested: m-b.');
     expect(writer.runtime.runtime_kind === 'cli_harness' ? writer.runtime.model : '').toBe('m-a');
     expect(client.putCatalog).not.toHaveBeenCalled();
+  });
+
+  it('hides the CLI check when no installed CLI lists models, and fetches nothing without a client', async () => {
+    const client = fakeClient(catalog());
+    const { unmount } = render(<ModelsCatalogSettings harnesses={[HARNESS]} catalogClient={client} />);
+    await waitFor(() => { expect(client.getCatalog).toHaveBeenCalled(); });
+    expect(screen.queryByTestId('catalog-refresh')).toBeNull();
+    unmount();
+    useCatalogStore.setState({ saved: null, draft: null, dirty: false, status: 'idle', error: null, pendingDiffs: null });
+    render(<ModelsCatalogSettings harnesses={[LISTING_HARNESS]} catalogClient={null} />);
+    expect(screen.getByTestId('catalog-provenance-m-a').textContent).toBe('shipped');
+    expect(screen.queryByTestId('catalog-refresh')).toBeNull();
+    expect(useCatalogStore.getState().status).toBe('idle');
   });
 });

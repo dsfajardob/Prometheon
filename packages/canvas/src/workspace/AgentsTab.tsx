@@ -2095,7 +2095,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
             onDismiss={handleDismissRosterError}
             testId="agents-error-banner"
           />
-          <RemovedModelWarnings agents={visibleAgents} harnesses={resolvedHarnesses} />
+          <RemovedModelWarnings agents={visibleAgents} />
 
           <div
             className={

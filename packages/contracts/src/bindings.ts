@@ -561,7 +561,9 @@ export type CatalogHarnessEntry = {
 	removed_model_ids?: string[],
 	default_model?: string | null,
 	refreshed_at_utc_ms?: number | null,
+	/**  Never stored: `PUT /api/catalog` refuses it (sign-in state comes from `GET /api/harnesses`). */
 	login_status?: LoginProbeStatus | null,
+	/**  Never stored: `PUT /api/catalog` refuses it. */
 	cli_version?: string | null,
 };
 
@@ -1950,10 +1952,26 @@ export type MergeOutcome = { outcome: "merged"; commit: string } |
 /**  Nothing was merged; the session branch is unchanged. */
 { outcome: "conflict"; files: string[] } | { outcome: "nothing_to_merge" };
 
+/**  One harness's effective catalog as the daemon's catalog rules compute it. */
+export type MergedHarnessCatalog = {
+	/**  Shipped, CLI and user models merged by id, removed ones marked. */
+	entries: CatalogModelEntry[],
+	/**
+	 *  Replacements to suggest for a model that is no longer listed: the default model first,
+	 *  then the other active models in catalog order.
+	 */
+	suggestions: string[],
+};
+
 /**  Persistent catalog override & CLI snapshot store (`{FLOW_DATA_DIR}/catalog.json`). */
 export type ModelCatalogOverridesFile = {
 	schema_version: number,
 	harnesses?: { [key in HarnessId]: CatalogHarnessEntry },
+	/**
+	 *  Set by the daemon on `GET`/`PUT /api/catalog` responses: the merged catalog of every
+	 *  registered harness. Never stored; `PUT` drops it before writing.
+	 */
+	merged?: { [key in HarnessId]: MergedHarnessCatalog } | null,
 };
 
 /**

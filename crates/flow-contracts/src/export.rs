@@ -76,8 +76,8 @@ use crate::{
 use crate::AppSettings;
 use crate::catalog::{
     CatalogDiffModelEntry, CatalogEntryProvenance, CatalogHarnessEntry, CatalogModelChange,
-    CatalogModelEntry, CatalogRefreshDiff, LoginProbeStatus, ModelCatalogOverridesFile,
-    RemovedModelWarning,
+    CatalogModelEntry, CatalogRefreshDiff, LoginProbeStatus, MergedHarnessCatalog,
+    ModelCatalogOverridesFile, RemovedModelWarning,
 };
 use crate::invocations::*;
 use crate::library::*;
@@ -274,6 +274,7 @@ pub fn collect_types() -> Types {
         .register::<LoginProbeStatus>()
         .register::<CatalogModelEntry>()
         .register::<CatalogHarnessEntry>()
+        .register::<MergedHarnessCatalog>()
         .register::<ModelCatalogOverridesFile>()
         .register::<CatalogDiffModelEntry>()
         .register::<CatalogModelChange>()

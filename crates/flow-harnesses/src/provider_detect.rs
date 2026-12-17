@@ -35,7 +35,7 @@ pub const DEFAULT_PROBE_TIMEOUT_MS: u64 = 1_500;
 pub const DEFAULT_PROBE_TIMEOUT: Duration = Duration::from_millis(DEFAULT_PROBE_TIMEOUT_MS);
 
 /// Per-CLI sign-in probe timeout (some CLIs start a private server to answer).
-pub const LOGIN_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+pub const LOGIN_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
 const MAX_VERSION_OUTPUT_BYTES: usize = 16 * 1024;
 const POST_KILL_REAP_TIMEOUT: Duration = Duration::from_millis(100);
