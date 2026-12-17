@@ -401,6 +401,14 @@ impl SessionState {
     /// Whether every unit of `turn` passed its output check this round. A per-card turn
     /// needs cards, and leaves out the cards that go back or wait for the next round.
     #[must_use]
+    /// A select-cards gate of this round was decided with no card chosen.
+    fn selected_nothing(&self) -> bool {
+        self.gates.iter().any(|g| {
+            g.round == self.round
+                && matches!(&g.decision, Some(GateDecision::Select { item_ids }) if item_ids.is_empty())
+        })
+    }
+
     pub fn turn_done(&self, turn: &PlannedTurn) -> bool {
         if self.is_whole_review(turn) {
             self.approved(turn, None)
@@ -408,12 +416,15 @@ impl SessionState {
                 && self.awaited_by_review(turn).is_empty()
         } else if turn.per_card() {
             let order = turn.step.order_index;
-            self.has_cards()
-                && self.open_cards().all(|c| {
-                    self.succeeded(&turn.turn_id, Some(&c.id))
-                        || self.sent_back(&c.id, order)
-                        || self.deferred(c)
-                })
+            // With no cards it is done only when a selection this round chose none.
+            if !self.has_cards() {
+                return self.selected_nothing();
+            }
+            self.open_cards().all(|c| {
+                self.succeeded(&turn.turn_id, Some(&c.id))
+                    || self.sent_back(&c.id, order)
+                    || self.deferred(c)
+            })
         } else {
             self.succeeded(&turn.turn_id, None)
         }
