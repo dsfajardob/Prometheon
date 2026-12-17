@@ -2756,42 +2756,44 @@ export type RunEvent = ({ RunStateChanged: {
 	status: RunStatus,
 	timestamp_unix_ms: number,
 	error?: string | null,
-} }) & { LoopBreakTriggered?: never; NodeLogChunk?: never; NodeLogSealed?: never; NodeOutputProduced?: never; NodeStateChanged?: never; NodeTelemetry?: never } | ({ NodeStateChanged: {
+} }) & { GuardWarning?: never; LoopBreakTriggered?: never; NodeLogChunk?: never; NodeLogSealed?: never; NodeOutputProduced?: never; NodeStateChanged?: never; NodeTelemetry?: never } | ({ NodeStateChanged: {
 	run_id: RunId,
 	node_id: NodeId,
 	status: NodeRunStatus,
 	iteration: number,
 	timestamp_unix_ms: number,
 	error?: string | null,
-} }) & { LoopBreakTriggered?: never; NodeLogChunk?: never; NodeLogSealed?: never; NodeOutputProduced?: never; NodeTelemetry?: never; RunStateChanged?: never } | ({ NodeTelemetry: {
+} }) & { GuardWarning?: never; LoopBreakTriggered?: never; NodeLogChunk?: never; NodeLogSealed?: never; NodeOutputProduced?: never; NodeTelemetry?: never; RunStateChanged?: never } | ({ NodeTelemetry: {
 	run_id: RunId,
 	node_id: NodeId,
 	iteration: number,
 	token_usage: TokenUsage,
 	run_tokens: TokenUsage,
 	quota_status: QuotaStatus,
-} }) & { LoopBreakTriggered?: never; NodeLogChunk?: never; NodeLogSealed?: never; NodeOutputProduced?: never; NodeStateChanged?: never; RunStateChanged?: never } | ({ NodeLogChunk: {
+} }) & { GuardWarning?: never; LoopBreakTriggered?: never; NodeLogChunk?: never; NodeLogSealed?: never; NodeOutputProduced?: never; NodeStateChanged?: never; RunStateChanged?: never } | ({ NodeLogChunk: {
 	run_id: RunId,
 	node_id: NodeId,
 	stream: LogStream,
 	text: string,
 	timestamp_unix_ms: number,
-} }) & { LoopBreakTriggered?: never; NodeLogSealed?: never; NodeOutputProduced?: never; NodeStateChanged?: never; NodeTelemetry?: never; RunStateChanged?: never } | ({ NodeOutputProduced: {
+} }) & { GuardWarning?: never; LoopBreakTriggered?: never; NodeLogSealed?: never; NodeOutputProduced?: never; NodeStateChanged?: never; NodeTelemetry?: never; RunStateChanged?: never } | ({ NodeOutputProduced: {
 	run_id: RunId,
 	node_id: NodeId,
 	port_id: PortId,
 	value: FlowValue,
-} }) & { LoopBreakTriggered?: never; NodeLogChunk?: never; NodeLogSealed?: never; NodeStateChanged?: never; NodeTelemetry?: never; RunStateChanged?: never } | ({ LoopBreakTriggered: {
+} }) & { GuardWarning?: never; LoopBreakTriggered?: never; NodeLogChunk?: never; NodeLogSealed?: never; NodeStateChanged?: never; NodeTelemetry?: never; RunStateChanged?: never } | ({ LoopBreakTriggered: {
 	run_id: RunId,
 	node_id: NodeId,
 	iteration: number,
 	reason: BreakReason,
 	rolled_back_to_ref?: string | null,
-} }) & { NodeLogChunk?: never; NodeLogSealed?: never; NodeOutputProduced?: never; NodeStateChanged?: never; NodeTelemetry?: never; RunStateChanged?: never } | ({ NodeLogSealed: {
+} }) & { GuardWarning?: never; NodeLogChunk?: never; NodeLogSealed?: never; NodeOutputProduced?: never; NodeStateChanged?: never; NodeTelemetry?: never; RunStateChanged?: never } | ({ NodeLogSealed: {
 	run_id: RunId,
 	node_id: NodeId,
 	log_asset: AssetHandle,
-} }) & { LoopBreakTriggered?: never; NodeLogChunk?: never; NodeOutputProduced?: never; NodeStateChanged?: never; NodeTelemetry?: never; RunStateChanged?: never };
+} }) & { GuardWarning?: never; LoopBreakTriggered?: never; NodeLogChunk?: never; NodeOutputProduced?: never; NodeStateChanged?: never; NodeTelemetry?: never; RunStateChanged?: never } | 
+/**  A loop or stall guard counting toward its limit on a running node, before it trips. */
+({ GuardWarning: GuardWarningEvent }) & { LoopBreakTriggered?: never; NodeLogChunk?: never; NodeLogSealed?: never; NodeOutputProduced?: never; NodeStateChanged?: never; NodeTelemetry?: never; RunStateChanged?: never };
 
 /**  Request body to run one personalized command of a harness for real. */
 export type RunHarnessCommandRequest = {

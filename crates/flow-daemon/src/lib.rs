@@ -251,6 +251,7 @@ async fn start_daemon_inner(
         helper: helper_dir
             .unwrap_or_default()
             .join(flow_harnesses::tool_transport::HELPER_NAME),
+        data_dir: Some(config.data_dir.clone()),
     };
     let run_manager = Arc::new(RunManager::new(
         config.max_concurrency,
