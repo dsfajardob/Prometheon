@@ -42,6 +42,7 @@ pub const fn event_kind_label(payload: &EventPayload) -> &'static str {
             SessionEvent::RoundStarted { .. } => "session.round_started",
             SessionEvent::TurnStarted { .. } => "session.turn_started",
             SessionEvent::TurnFinished { .. } => "session.turn_finished",
+            SessionEvent::TurnHeld { .. } => "session.turn_held",
             SessionEvent::StepRunStarted { .. } => "session.step_run_started",
             SessionEvent::StepRunFinished { .. } => "session.step_run_finished",
             SessionEvent::RunCut { .. } => "session.run_cut",

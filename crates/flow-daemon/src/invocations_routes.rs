@@ -50,7 +50,8 @@ async fn read_invocations(
         "SELECT id, run_id, node_id, agent_id, iteration, is_demo, succeeded, started_at_utc_ms,
             duration_ms, input_tokens, output_tokens, cost_usd, incomplete_metrics, reasoning_text,
             reported_tool_calls_json, custom_kpis_json, prompt_parts_json, output_validation_json,
-            error_class, error_message, stuck_json
+            error_class, error_message, stuck_json, meant_harness_id, meant_model, moved_reason,
+            agent_snapshot_json
          FROM invocations WHERE (?2 = 0 AND id = ?1) OR (?2 = 1 AND run_id = ?1)
          ORDER BY started_at_utc_ms, id";
     let rows = sqlx::query(sql)
@@ -84,6 +85,7 @@ async fn read_invocations(
             });
         }
         let error_class: Option<String> = row.try_get("error_class")?;
+        let moved = read_move(&row)?;
         let prompt: Option<String> = row.try_get("prompt_parts_json")?;
         out.push(flow_contracts::InvocationRecord {
             id,
@@ -111,9 +113,39 @@ async fn read_invocations(
             stuck: row
                 .try_get::<Option<String>, _>("stuck_json")?
                 .and_then(|raw| serde_json::from_str(&raw).ok()),
+            moved,
         });
     }
     Ok(out)
+}
+
+/// The fallback move recorded on an invocation row: where it was meant to run (its
+/// `meant_*` columns) and where it ran (its agent snapshot, switched to the fallback).
+fn read_move(
+    row: &sqlx::sqlite::SqliteRow,
+) -> Result<Option<flow_contracts::InvocationMove>, DaemonError> {
+    use sqlx::Row;
+    let reason: Option<String> = row.try_get("moved_reason")?;
+    let meant_harness: Option<String> = row.try_get("meant_harness_id")?;
+    let meant_model: Option<String> = row.try_get("meant_model")?;
+    // A snapshot that does not parse names no target, so it reads as no move.
+    let snapshot: serde_json::Value = parse_json(row.try_get("agent_snapshot_json")?);
+    let text = |key: &str| snapshot.get(key).and_then(serde_json::Value::as_str);
+    let reason = reason.and_then(|c| serde_json::from_value(serde_json::Value::String(c)).ok());
+    Ok(
+        match (reason, meant_harness, text("provider"), text("model")) {
+            (Some(reason), Some(meant), Some(harness), Some(model)) => {
+                Some(flow_contracts::InvocationMove {
+                    meant_harness_id: flow_contracts::HarnessId::new(meant),
+                    meant_model: meant_model.unwrap_or_default(),
+                    harness_id: flow_contracts::HarnessId::new(harness),
+                    model: model.to_owned(),
+                    reason,
+                })
+            }
+            _ => None,
+        },
+    )
 }
 
 /// Reads the invocations matching `key` from every known workspace store, read-only. For a

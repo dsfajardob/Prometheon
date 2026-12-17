@@ -129,6 +129,41 @@ fn consults_get_no_mcp_server() {
     }
 }
 
+#[test]
+fn the_tool_server_joins_library_servers_once() {
+    let mut invocation = preview_invocation(None, None, String::new(), "task".to_owned());
+    invocation.scratch_dir = "/ws/.prometheon/runs/r1/scratch".into();
+    let server = |name: &str| McpServerSpec {
+        name: name.to_owned(),
+        command: format!("{name}-mcp"),
+        args: Vec::new(),
+        env_names: Vec::new(),
+    };
+    invocation.mcp_servers = vec![server("docs"), server("prometheon")];
+    for backend in DefaultHarnessRegistry::default().all() {
+        if !backend.harness_capabilities().mcp {
+            continue;
+        }
+        let plan = plan_tool_run(
+            backend.as_ref(),
+            InvocationKind::Work,
+            &invocation,
+            &grants(),
+            &endpoint(),
+            Path::new(HELPER),
+        );
+        let mut expected = invocation.clone();
+        expected.mcp_servers.truncate(1);
+        expected.mcp_servers.extend(plan.wiring.mcp_servers.clone());
+        let id = backend.harness_id();
+        assert_eq!(
+            plan.command_line,
+            backend.build_invocation(&expected),
+            "{id}"
+        );
+    }
+}
+
 /// Answers `count` requests: each JSON-RPC body is echoed back inside a result, after checking
 /// the ticket. Returns the request bodies it saw.
 fn fake_endpoint(count: usize) -> (String, thread::JoinHandle<Vec<Value>>) {

@@ -10,7 +10,7 @@
 //! [`InvocationRunner`], so every node run has its budgets and its record in the workspace store.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     num::NonZeroU32,
     sync::{Arc, Mutex},
 };
@@ -23,15 +23,26 @@ use flow_contracts::{
     *,
 };
 use flow_engine::{
+    CardHolder, InvocationPromptInput, compose_invocation_prompt,
+    consultations::{ConsultablePeer, ResolvedTalkLine, format_talk_roster, resolve_talk_line},
     executors::{AgentExecutor as EngineAgentExecutor, LeaseTrackingWorktreeDriver},
+    invocation_rules::may_consult,
     resolve_agent,
 };
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    InvocationRequest, InvocationRunner, WorkspaceStore, agent_configs::export_agent_config_file,
+    ConsultScope, InvocationRequest, InvocationRunner, WorkspaceStore,
+    agent_configs::export_agent_config_file,
 };
+
+/// The template value that carries a session's context into a node's prompt. Filled in the
+/// engine's one rendering pass, so text written by the user is never expanded again.
+const SESSION_CONTEXT_VAR: &str = "session.context";
+
+/// The template value that lists a node's consultable peers in a run without a session.
+const TALK_ROSTER_VAR: &str = "talk.peers";
 
 /// How long a flow node's CLI may run.
 // shortcut: flow nodes do not take the agent's session budgets (12 turns, 5 minutes would kill a
@@ -46,6 +57,8 @@ const FLOW_NODE_TIMEOUT: NonZeroU32 = match NonZeroU32::new(24 * 60 * 60) {
 pub struct PlannedNode {
     pub snapshot: AgentConfigFile,
     pub prompt: ComposedPromptBundle,
+    /// The agent tools its runs may call; empty: no ticket, no tool server, no helper.
+    pub grants: ToolGrantSet,
 }
 
 fn parts(origin: PromptPartOrigin, content: &str) -> Vec<ComposedPromptPart> {
@@ -61,12 +74,13 @@ fn parts(origin: PromptPartOrigin, content: &str) -> Vec<ComposedPromptPart> {
 }
 
 /// The planned agent of every bound agent node of `flow`, with its node overrides applied.
+/// Its system prompt parts are the agent's own until [`set_system_prompts`] puts in the ones
+/// composed for the run.
 #[must_use]
 pub fn plan_nodes(
     flow: &FlowGraph,
     agents: &BTreeMap<AgentId, AgentProfile>,
     overrides: &BTreeMap<NodeId, AgentOverride>,
-    prompts: &BTreeMap<NodeId, ComposedSystemPrompt>,
     registry: &dyn HarnessRegistry,
 ) -> BTreeMap<NodeId, PlannedNode> {
     let mut planned = BTreeMap::new();
@@ -93,10 +107,7 @@ pub fn plan_nodes(
         if let Some(backend) = registry.get(&resolved.harness_id) {
             snapshot.harness_class = backend.class_name().to_owned();
         }
-        let system_parts = prompts.get(&node.id).map_or_else(
-            || parts(PromptPartOrigin::AgentSystem, &resolved.system_prompt),
-            |composed| composed.parts.clone(),
-        );
+        let system_parts = parts(PromptPartOrigin::AgentSystem, &resolved.system_prompt);
         snapshot.provider = resolved.harness_id;
         snapshot.model = resolved.model.unwrap_or_default();
         snapshot.effort = resolved.effort;
@@ -107,9 +118,277 @@ pub fn plan_nodes(
             system_parts,
             main_parts: parts(PromptPartOrigin::MainTemplate, prompt_template),
         };
-        planned.insert(node.id.clone(), PlannedNode { snapshot, prompt });
+        let grants = ToolGrantSet::default();
+        planned.insert(
+            node.id.clone(),
+            PlannedNode {
+                snapshot,
+                prompt,
+                grants,
+            },
+        );
     }
     planned
+}
+
+/// Puts the system prompt composed for the run (rules, skills, project) into its nodes.
+pub fn set_system_prompts(
+    planned: &mut BTreeMap<NodeId, PlannedNode>,
+    prompts: &BTreeMap<NodeId, ComposedSystemPrompt>,
+) {
+    for (id, composed) in prompts {
+        if let Some(node) = planned.get_mut(id) {
+            node.prompt.system_parts.clone_from(&composed.parts);
+        }
+    }
+}
+
+/// Resets each planned node's main prompt to its node's prompt template, after library
+/// injection put its text in front of the template for CLIs without a system prompt.
+pub fn refresh_main_parts(flow: &FlowGraph, planned: &mut BTreeMap<NodeId, PlannedNode>) {
+    for node in &flow.nodes {
+        if let (
+            NodeKind::Harness {
+                prompt_template, ..
+            },
+            Some(plan),
+        ) = (&node.kind, planned.get_mut(&node.id))
+        {
+            plan.prompt.main_parts = parts(PromptPartOrigin::MainTemplate, prompt_template);
+        }
+    }
+}
+
+/// The talk lines each planned node of `flow` may use in its step, to planned peers only.
+#[must_use]
+pub fn talk_lines(
+    flow: &FlowGraph,
+    planned: &BTreeMap<NodeId, PlannedNode>,
+) -> BTreeMap<NodeId, Vec<ResolvedTalkLine>> {
+    let ui = flow.ui_meta.as_ref();
+    let (steps, lines) = ui.map_or((&[][..], &[][..]), |m| {
+        (m.turns.as_slice(), m.talk_lines.as_deref().unwrap_or(&[]))
+    });
+    let mut talk = BTreeMap::new();
+    for node in flow.nodes.iter().filter(|n| planned.contains_key(&n.id)) {
+        let step_id = node.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref());
+        let step = step_id.and_then(|id| steps.iter().find(|s| &s.id == id));
+        let usable: Vec<_> = (lines.iter())
+            .filter_map(|l| resolve_talk_line(l, step, &node.id))
+            .filter(|l| planned.contains_key(&l.peer))
+            .collect();
+        if !usable.is_empty() {
+            talk.insert(node.id.clone(), usable);
+        }
+    }
+    talk
+}
+
+/// Grants `ask_agent` to the peers of each node's talk lines, before its command line is built,
+/// so the node's CLI gets the tool server (or the helper) and its runs a ticket. A node whose
+/// budget allows no consult is granted nothing, as the runner would leave it no tool: never a
+/// tool server without its ticket. No line, no grant. The lines of a node left without a grant
+/// are dropped, so its prompt names no peer it could not ask.
+pub fn grant_talk_lines(
+    planned: &mut BTreeMap<NodeId, PlannedNode>,
+    talk: &mut BTreeMap<NodeId, Vec<ResolvedTalkLine>>,
+) {
+    talk.retain(|id, lines| {
+        let mut ask_agents: Vec<AgentId> = (lines.iter())
+            .filter_map(|l| Some(planned.get(&l.peer)?.snapshot.agent_id.clone()))
+            .collect();
+        ask_agents.sort();
+        ask_agents.dedup();
+        let Some(node) = planned.get_mut(id) else {
+            return false;
+        };
+        if ask_agents.is_empty() || !may_consult(&node.snapshot.budgets, 0) {
+            return false;
+        }
+        node.grants = ToolGrantSet {
+            tools: vec![AgentToolName::AskAgent],
+            ask_agents,
+            writable_paths: Vec::new(),
+        };
+        true
+    });
+}
+
+/// The nodes whose prompt port has an incoming edge.
+fn prompt_in_targets(flow: &FlowGraph) -> Vec<NodeId> {
+    (flow.edges.iter())
+        .filter(|e| e.target_port.as_str() == ports::HARNESS_IN_PROMPT)
+        .map(|e| e.target_node.clone())
+        .collect()
+}
+
+/// `template` followed by the slot of the template value `var`; an empty template keeps the
+/// prompt its prompt port hands it.
+fn with_slot(template: &str, var: &str, has_prompt_in: bool) -> String {
+    let slot = format!("{{{{{var}}}}}");
+    match template.trim() {
+        "" if has_prompt_in => format!("{{{{prompt}}}}\n\n{slot}"),
+        "" => slot,
+        _ => format!("{template}\n\n{slot}"),
+    }
+}
+
+/// The peers a node's talk lines name, as its prompt lists them.
+fn consultable_peers<'a>(
+    lines: &'a [ResolvedTalkLine],
+    names: &'a BTreeMap<NodeId, String>,
+) -> Vec<ConsultablePeer<'a>> {
+    (lines.iter())
+        .map(|l| ConsultablePeer {
+            name: names.get(&l.peer).map_or(l.peer.as_str(), String::as_str),
+            purpose: l.purpose.as_deref(),
+            remaining_messages: l.max_messages,
+        })
+        .collect()
+}
+
+fn agent_names(planned: &BTreeMap<NodeId, PlannedNode>) -> BTreeMap<NodeId, String> {
+    (planned.iter())
+        .map(|(id, p)| (id.clone(), p.snapshot.agent_id.to_string()))
+        .collect()
+}
+
+/// Lists each node's consultable peers in its prompt in a run without a session: one runtime
+/// part in its bundle, carried to the CLI through a template value.
+pub fn apply_talk_roster(
+    flow: &mut FlowGraph,
+    planned: &mut BTreeMap<NodeId, PlannedNode>,
+    talk: &BTreeMap<NodeId, Vec<ResolvedTalkLine>>,
+) {
+    let has_prompt_in = prompt_in_targets(flow);
+    let names = agent_names(planned);
+    for node in &mut flow.nodes {
+        let (
+            NodeKind::Harness {
+                prompt_template,
+                static_vars,
+                ..
+            },
+            Some(plan),
+            Some(lines),
+        ) = (
+            &mut node.kind,
+            planned.get_mut(&node.id),
+            talk.get(&node.id),
+        )
+        else {
+            continue;
+        };
+        let roster = format_talk_roster(&consultable_peers(lines, &names));
+        if roster.is_empty() {
+            continue;
+        }
+        let vars = static_vars.get_or_insert_with(BTreeMap::new);
+        vars.insert(TALK_ROSTER_VAR.to_owned(), roster.clone());
+        let prompt_in = has_prompt_in.contains(&node.id);
+        *prompt_template = with_slot(prompt_template, TALK_ROSTER_VAR, prompt_in);
+        plan.prompt.main_parts.push(ComposedPromptPart {
+            origin: PromptPartOrigin::RuntimeFooter,
+            source: Some("peers".to_owned()),
+            content: roster,
+        });
+    }
+}
+
+/// What a session hands every agent of one step run.
+#[derive(Clone, Debug)]
+pub struct SessionRunContext {
+    pub session_id: SessionId,
+    pub turn_id: TurnId,
+    pub brief: String,
+    pub card: Option<SessionCard>,
+    /// What the step's last output check asked to fix, when this run repairs it.
+    pub repair: Option<String>,
+}
+
+/// The session side of a step run's invocations: their ids.
+#[derive(Clone, Debug)]
+pub struct BridgeSession {
+    pub session_id: SessionId,
+    pub turn_id: TurnId,
+    pub card_id: Option<CardId>,
+}
+
+/// Puts the session's brief, card, consultable peers and repair message into the prompt of
+/// every planned agent node of `flow`, through the invocation prompt composer: each node's
+/// bundle gets them as parts, and its template slots and session context value carry them to
+/// the CLI. Returns what the bridge needs for the session's invocations.
+pub fn apply_session_context(
+    flow: &mut FlowGraph,
+    planned: &mut BTreeMap<NodeId, PlannedNode>,
+    ctx: &SessionRunContext,
+    project: &Project,
+    talk: &BTreeMap<NodeId, Vec<ResolvedTalkLine>>,
+) -> BridgeSession {
+    let has_prompt_in = prompt_in_targets(flow);
+    let names = agent_names(planned);
+    let repair = ctx.repair.as_deref().map(|message| ComposedPromptPart {
+        origin: PromptPartOrigin::RuntimeFooter,
+        source: Some("repair".to_owned()),
+        content: format!("## Fix your last output\n{}", message.trim()),
+    });
+    for node in &mut flow.nodes {
+        let (
+            NodeKind::Harness {
+                prompt_template,
+                static_vars,
+                ..
+            },
+            Some(plan),
+        ) = (&mut node.kind, planned.get_mut(&node.id))
+        else {
+            continue;
+        };
+        let node_lines = talk.get(&node.id).map_or(&[][..], Vec::as_slice);
+        let peers = consultable_peers(node_lines, &names);
+        let bundle = compose_invocation_prompt(&InvocationPromptInput {
+            agent_system_prompt: "",
+            agent_name: None,
+            project,
+            attached_rules: &[],
+            library_skills: &[],
+            is_trial_run: false,
+            main_prompt: prompt_template,
+            vars: &HashMap::new(),
+            effective_brief: Some(&ctx.brief),
+            card: (ctx.card.as_ref()).map(|card| CardHolder {
+                card,
+                first_holder: false,
+            }),
+            consultable_peers: &peers,
+            output_contract: &plan.snapshot.output_contract,
+        });
+        let mut extra: Vec<_> = (bundle.main_parts.into_iter())
+            .filter(|p| p.origin != PromptPartOrigin::MainTemplate)
+            .collect();
+        extra.extend(repair.clone());
+        let vars = static_vars.get_or_insert_with(BTreeMap::new);
+        if !ctx.brief.trim().is_empty() {
+            vars.insert("brief".to_owned(), ctx.brief.trim().to_owned());
+        }
+        if let Some(card) = &ctx.card {
+            let criteria = card.acceptance_criteria.clone().unwrap_or_default();
+            vars.insert("card.code".to_owned(), card.code.clone());
+            vars.insert("card.title".to_owned(), card.title.clone());
+            vars.insert("card.brief".to_owned(), card.brief.clone());
+            vars.insert("card.acceptance_criteria".to_owned(), criteria);
+        }
+        let text: Vec<_> = extra.iter().map(|p| p.content.as_str()).collect();
+        vars.insert(SESSION_CONTEXT_VAR.to_owned(), text.join("\n\n"));
+        let prompt_in = has_prompt_in.contains(&node.id);
+        *prompt_template = with_slot(prompt_template, SESSION_CONTEXT_VAR, prompt_in);
+        plan.prompt.main_parts.extend(extra);
+    }
+    BridgeSession {
+        session_id: ctx.session_id.clone(),
+        turn_id: ctx.turn_id.clone(),
+        card_id: ctx.card.as_ref().map(|c| c.id.clone()),
+    }
 }
 
 /// The [`HarnessAdapter`] the engine's agent executor runs CLIs through: each call becomes one
@@ -118,6 +397,9 @@ pub struct InvocationBridge {
     runner: InvocationRunner,
     store: Arc<WorkspaceStore>,
     nodes: BTreeMap<NodeId, PlannedNode>,
+    session: Option<BridgeSession>,
+    /// The talk lines of each granted node, with or without a session.
+    talk: BTreeMap<NodeId, Vec<ResolvedTalkLine>>,
 }
 
 impl InvocationBridge {
@@ -131,7 +413,23 @@ impl InvocationBridge {
             runner,
             store,
             nodes,
+            session: None,
+            talk: BTreeMap::new(),
         }
+    }
+
+    /// Runs every invocation as session work, with its session ids.
+    #[must_use]
+    pub fn with_session(mut self, session: Option<BridgeSession>) -> Self {
+        self.session = session;
+        self
+    }
+
+    /// Lets each granted node `ask_agent` along its talk lines.
+    #[must_use]
+    pub fn with_talk(mut self, talk: BTreeMap<NodeId, Vec<ResolvedTalkLine>>) -> Self {
+        self.talk = talk;
+        self
     }
 }
 
@@ -164,16 +462,36 @@ impl HarnessAdapter for InvocationBridge {
             stdin_prompt: None,
             workspace_root: Some(self.store.paths().workspace_root.clone()),
         };
+        let session = self.session.as_ref();
+        let lines = self.talk.get(&req.node_id).cloned().unwrap_or_default();
+        let peers: BTreeMap<NodeId, PlannedNode> = (lines.iter())
+            .filter_map(|l| Some((l.peer.clone(), self.nodes.get(&l.peer)?.clone())))
+            .collect();
+        // The grant was made at run start (`ask_agent` along talk lines, see `grant_talk_lines`).
+        let asks = node.grants.tools.contains(&AgentToolName::AskAgent);
+        let invocation_id = format!("inv_{}", uuid::Uuid::new_v4().simple());
+        let _scope = (asks && !peers.is_empty()).then(|| {
+            let scope = ConsultScope {
+                chain: vec![req.node_id.clone()],
+                asker_agent_id: snapshot.agent_id.clone(),
+                lines,
+                max_consults: snapshot.budgets.max_consults,
+                peers,
+                runner: self.runner.clone(),
+                cancel: cancel.clone(),
+            };
+            (self.runner.tools.consultations).register(&invocation_id, scope)
+        });
         let plan = InvocationPlan {
-            invocation_id: format!("inv_{}", uuid::Uuid::new_v4().simple()),
+            invocation_id,
             kind: InvocationKind::Work,
             run_id: req.run_id.clone(),
             node_id: req.node_id.clone(),
             agent_id: snapshot.agent_id.clone(),
             iteration: req.iteration,
-            session_id: None,
-            turn_id: None,
-            card_id: None,
+            session_id: session.map(|s| s.session_id.clone()),
+            turn_id: session.map(|s| s.turn_id.clone()),
+            card_id: session.and_then(|s| s.card_id.clone()),
             parent_invocation_id: None,
             conversation_id: None,
             agent_snapshot: snapshot.clone(),
@@ -184,12 +502,13 @@ impl HarnessAdapter for InvocationBridge {
                 timeout_secs: FLOW_NODE_TIMEOUT,
                 ..snapshot.budgets.clone()
             },
-            grants: ToolGrantSet::default(),
+            grants: node.grants.clone(),
             expected_output: None,
             start_ref: None,
         };
         let prepared = Arc::new(PreparedRun {
             inner: Arc::clone(&self.runner.adapter),
+            wired: !node.grants.tools.is_empty(),
             request: req,
             live_log: log_tx,
             outcome: Mutex::new(None),
@@ -237,6 +556,8 @@ impl HarnessAdapter for InvocationBridge {
 /// server) for the runner, copying its log to the engine's live log as well.
 struct PreparedRun {
     inner: Arc<dyn HarnessAdapter>,
+    /// Its command line carries the agent tools (tool server or helper) and so needs a ticket.
+    wired: bool,
     request: HarnessRequest,
     live_log: mpsc::Sender<RawLogChunk>,
     outcome: Mutex<Option<HarnessOutcome>>,
@@ -246,10 +567,19 @@ struct PreparedRun {
 impl HarnessAdapter for PreparedRun {
     async fn execute(
         &self,
-        _runner_request: HarnessRequest,
+        runner_request: HarnessRequest,
         log_tx: mpsc::Sender<RawLogChunk>,
         cancel: CancellationToken,
     ) -> ContractResult<HarnessOutcome> {
+        // The runner's ticket (issued only with grants) reaches the node's own command line,
+        // whose tool MCP server, when its CLI takes MCP, was wired in at run start. A command
+        // wired for tools never runs without its ticket.
+        if self.wired && runner_request.tool_access.is_none() {
+            let msg = "The node's agent tools are wired but no run ticket was issued.";
+            return Err(ContractError::Harness(msg.to_owned()));
+        }
+        let mut request = self.request.clone();
+        request.tool_access = runner_request.tool_access;
         let (tx, mut rx) = mpsc::channel::<RawLogChunk>(256);
         let live = self.live_log.clone();
         let tee = tokio::spawn(async move {
@@ -258,7 +588,7 @@ impl HarnessAdapter for PreparedRun {
                 let _ = log_tx.send(chunk).await;
             }
         });
-        let executed = self.inner.execute(self.request.clone(), tx, cancel).await;
+        let executed = self.inner.execute(request, tx, cancel).await;
         let _ = tee.await;
         if let (Ok(outcome), Ok(mut slot)) = (&executed, self.outcome.lock()) {
             *slot = Some(outcome.clone());

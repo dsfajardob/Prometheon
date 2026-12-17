@@ -323,6 +323,41 @@ describe('SessionGraphView layout & interactivity (1440x900)', () => {
     }
   });
 
+  it('highlights only the selected turn slice on one unchanged graph (TURN-05)', () => {
+    const session = makeStarterCalcSession();
+    const build = (selectedTurnId: TurnId) =>
+      buildSessionGraphTopology({
+        session,
+        filterMode: 'ALL',
+        selectedTurnId,
+        heatMode: 'none',
+        showTalkLines: false,
+        onInspect: () => {},
+        onInspectAgent: () => {},
+      });
+    const shape = (t: ReturnType<typeof build>) => ({
+      nodes: t.nodes.map((n) => [n.id, n.position.x, n.position.y]),
+      edges: t.edges.map((e) => [e.id, e.source, e.target]),
+    });
+    const ids = session.turns.map((t) => t.id);
+    const first = build(ids[0] ?? '');
+    for (const turnId of ids) {
+      const topology = build(turnId);
+      expect(shape(topology)).toEqual(shape(first));
+      const sliceId = `graph-turn-${turnId}`;
+      for (const node of topology.nodes) {
+        if (node.type === 'graph-turn') {
+          expect(node.data.highlighted).toBe(node.id === sliceId);
+          expect(node.data.dimmed).toBe(false);
+        }
+      }
+      for (const edge of topology.edges) {
+        const inSlice = edge.source === sliceId || edge.target === sliceId;
+        expect(edge.style?.stroke === 'var(--edge-active)').toBe(inSlice);
+      }
+    }
+  });
+
   it('selects individual agents inside a Turn node and populates the interactive Turn & Agent Detail Panel', () => {
     const session = makeStarterCalcSession();
     const onSelectTurnSpy = vi.fn<(turnId: TurnId) => void>();

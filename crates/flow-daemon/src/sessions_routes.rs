@@ -13,26 +13,34 @@ use std::{
 
 use axum::{
     Json, Router,
-    extract::{Path as AxumPath, Query, State},
-    http::StatusCode,
+    extract::{DefaultBodyLimit, Path as AxumPath, Query, State},
+    http::{HeaderMap, StatusCode, header},
     routing::{get, patch, post},
 };
+use flow_contracts::session_runtime::{LimitHoldReason, LimitHoldSummary};
 use flow_contracts::{
-    AgentId, AgentProfile, AttentionItem, BoardColumn, CardId, CopySessionDocsRequest,
+    AgentId, AgentOverride, AgentProfile, AgentRuntimeConfig, AssetHandle, AssetKind, AssetStore,
+    AttentionItem, Blake3Hash, BoardColumn, CardExecutionState, CardId, CopySessionDocsRequest,
     CopySessionDocsResponse, CreateSessionCardRequest, CreateSessionRequest,
-    CreateSessionTurnInput, FieldValidationError, FlowGraph, FlowId, FolderAccessMode,
-    FolderLinkStatus, LinkedFolder, NodeId, NodeKind, OutputContract, OutputKind, ProjectId,
-    ProjectSpecDetail, ProjectSpecStatus, ProjectSpecVersion, ReviseSessionSpecRequest,
-    ReviseSessionSpecResponse, Session, SessionCard, SessionFolderBinding, SessionId,
-    SessionTemplateConfigFile, SessionTemplateDocument, SpecDocument, SyncTurnCardsRequest,
-    TurnConversationItem, TurnId, TurnOutputRecord, TurnStatus, UpdateSessionCardRequest,
-    UpdateSessionRequest, UpdateSessionTurnRequest, WorkspacePaths, generate_prefixed_ulid,
-    is_safe_relative_path, now_utc_ms,
+    CreateSessionTurnInput, EventStore, FieldValidationError, FlowConfigFile, FlowEngineBackend,
+    FlowGraph, FlowId, FlowNodeUiMeta, FlowSettings, FolderAccessMode, FolderLinkStatus,
+    FolderPreflightStatus, HarnessDescriptor, HarnessId, LinkedFolder, LocalServerProbe, NewEvent,
+    NodeId, NodeKind, OutputContract, OutputKind, ProjectId, ProjectSpecDetail, ProjectSpecStatus,
+    ProjectSpecVersion, ReviseSessionSpecRequest, ReviseSessionSpecResponse, Session,
+    SessionAttachment, SessionCard, SessionCheckpoint, SessionEvent, SessionFolderBinding,
+    SessionId, SessionLaunchSnapshot, SessionPreflightReport, SessionPreflightResponse,
+    SessionTemplateConfigFile, SessionTemplateDocument, SessionTurn, SpecDocument,
+    SyncTurnCardsRequest, TurnConversationItem, TurnId, TurnOutputRecord, TurnStatus,
+    UpdateSessionCardRequest, UpdateSessionRequest, UpdateSessionTurnRequest, WorkspacePaths,
+    generate_prefixed_ulid, is_safe_relative_path, now_utc_ms,
 };
 use flow_engine::{
-    DEFAULT_SPEC_DOC_PATH, flow_outputs_code, map_spec_documents_for_session,
-    normalize_spec_doc_path, plan_spec_revision, validate_card_folder_scope,
-    validate_folderless_session, validate_linked_card_groups, validate_spec_documents,
+    DEFAULT_SPEC_DOC_PATH, LOCAL_MODEL_PREFIX, LimitHold, LimitWhy, PreflightFacts,
+    TurnRoundFlowEngine, ValidationContext, build_turns_from_flow, compute_launch_defaults,
+    derive_session_title, effective_disabled_nodes, evaluate_session_preflight, flow_outputs_code,
+    map_spec_documents_for_session, normalize_spec_doc_path, passive_mime, plan_spec_revision,
+    skipped_step_ids, validate_card_folder_scope, validate_folderless_session,
+    validate_linked_card_groups, validate_local_server_url, validate_spec_documents,
 };
 use serde::Deserialize;
 use tokio::io::AsyncWriteExt;
@@ -43,9 +51,13 @@ use crate::{
         atomic_write_bytes, definition_sort_key, ensure_no_secret, load_session_definition_entries,
         parse_json_defs, scan_json_defs,
     },
-    error::Spec002ApiError,
-    flow_configs::{list_flow_template_graphs, read_disabled_nodes_for_flow},
+    error::{DaemonError, Spec002ApiError},
+    flow_configs::{
+        list_flow_template_graphs, load_flow_config_document, load_flow_template_config_document,
+        read_disabled_nodes_for_flow,
+    },
     folder_probe::{atomic_write_spec_documents_to_folder, probe_existing_folder},
+    overrides_routes::agent_override_option_errors,
     projects_db::WorkspaceListEntry,
     projects_routes::{
         default_workspace_record, list_agents_for_scope, open_project_store_for_write,
@@ -53,8 +65,11 @@ use crate::{
     routes::AppState,
     sessions_db::{
         apply_turn_status_transition, build_session_turn, compute_session_status,
-        derive_attention_items, find_next_active_turn_id, make_turn_activity_item, next_card_code,
+        derive_attention_items, find_next_active_turn_id, keeps_ended_status,
+        make_turn_activity_item, next_card_code,
     },
+    settings::read_local_model_server_url,
+    settings_routes::probe_local_server,
     workspace_stores::{WorkspaceLookup, WorkspaceSearch, WorkspaceStore},
 };
 
@@ -75,7 +90,12 @@ pub fn sessions_router() -> Router<AppState> {
             "/session-templates/{id}/export",
             get(export_session_template),
         )
-        .route("/sessions", get(list_sessions).post(create_session))
+        .route(
+            "/sessions",
+            get(list_sessions)
+                .merge(post(create_session).layer(DefaultBodyLimit::max(LAUNCH_BODY_LIMIT))),
+        )
+        .route("/sessions/preflight", post(preflight_session))
         .route(
             "/sessions/{id}",
             get(get_session)
@@ -85,7 +105,13 @@ pub fn sessions_router() -> Router<AppState> {
         .route("/sessions/{id}/turns", post(create_session_turn))
         .route(
             "/sessions/{id}/turns/{turn_id}",
-            patch(update_session_turn).delete(delete_session_turn),
+            get(get_session_turn)
+                .patch(update_session_turn)
+                .delete(delete_session_turn),
+        )
+        .route(
+            "/sessions/{id}/turns/{turn_id}/retry",
+            post(retry_session_turn),
         )
         .route(
             "/sessions/{id}/turns/{turn_id}/sync-cards",
@@ -104,7 +130,12 @@ pub fn sessions_router() -> Router<AppState> {
         .route("/attention", get(list_attention_items))
 }
 
+/// Recomputes the session's status after a route write. A status the driver set when it
+/// ended the session is kept unless the write changed a turn's status (the user reopens).
 fn recompute_status_preserving_explicit_pause(session: &mut Session, turn_status_changed: bool) {
+    if !turn_status_changed && keeps_ended_status(session) {
+        return;
+    }
     let computed = compute_session_status(&session.turns, &session.cards);
     let explicit_pause_active = !turn_status_changed
         && session.status == flow_contracts::SessionStatus::Paused
@@ -419,7 +450,11 @@ async fn find_session_store_for_write(
         .await?
         .into_write_result(format!("Session '{session_id}' not found"))?;
     let store = open_project_store_for_write(state, &entry.root_path).await?;
-    Ok((store, session))
+    // Opening the store for writing may have changed the session (interrupted work fails),
+    // so the version a write is checked against is read from the writable store.
+    let project = Some((&entry.id, entry.name.as_str()));
+    let reread = store.db().get_session(session_id, project).await?;
+    Ok((store, reread.unwrap_or(session)))
 }
 
 async fn probe_linked_folders(mut folders: Vec<LinkedFolder>) -> Vec<LinkedFolder> {
@@ -429,7 +464,7 @@ async fn probe_linked_folders(mut folders: Vec<LinkedFolder>) -> Vec<LinkedFolde
     folders
 }
 
-async fn load_probed_project_folders(
+pub(crate) async fn load_probed_project_folders(
     store: &WorkspaceStore,
     project_id: Option<&ProjectId>,
     fallback_ts: i64,
@@ -587,6 +622,461 @@ fn validate_and_resolve_cards(
     Ok(())
 }
 
+// ─── LAUNCH ─────────────────────────────────────────────────────────────────
+
+const MAX_ATTACHMENTS: usize = 10;
+const MAX_ATTACHMENT_BYTES: usize = 10 * 1024 * 1024;
+const LAUNCH_PRODUCER: &str = "session_launch";
+/// A launch body may carry every attachment base64-encoded, plus 1 MiB for the rest.
+const LAUNCH_BODY_LIMIT: usize = MAX_ATTACHMENTS * (MAX_ATTACHMENT_BYTES / 3 * 4 + 128) + (1 << 20);
+
+/// A flow checked for launch: the flow file as it is now, the agents it may use, the checks.
+struct FlowLaunch {
+    flow: FlowConfigFile,
+    agents: Vec<AgentProfile>,
+    report: SessionPreflightReport,
+    /// The flow's nodes that are off for this launch, from every source.
+    disabled: BTreeSet<NodeId>,
+    node_ids: BTreeSet<NodeId>,
+}
+
+/// What a launch stored in the workspace CAS.
+struct LaunchBlobs {
+    attachments: Vec<SessionAttachment>,
+    handles: Vec<AssetHandle>,
+    flow_hash: Blake3Hash,
+    settings_hash: Option<Blake3Hash>,
+}
+
+/// The flow file as it is now: a created flow, else a template; `None` when neither exists.
+async fn load_launch_flow(
+    state: &AppState,
+    flow_id: &FlowId,
+) -> Result<Option<FlowConfigFile>, Spec002ApiError> {
+    if let Some(graph) = state.db.get_flow(flow_id).await? {
+        let doc = load_flow_config_document(&state.data_dir, &graph).await?;
+        return Ok(Some(doc.config));
+    }
+    let template = load_flow_template_config_document(&state.data_dir, flow_id).await;
+    if let Err(DaemonError::NotFound(_)) = template {
+        return Ok(None);
+    }
+    Ok(Some(template?.config))
+}
+
+/// `top` laid over `base`: every field `top` sets wins.
+fn layer_override(base: Option<&AgentOverride>, top: &AgentOverride) -> AgentOverride {
+    let fields = |o: &AgentOverride| {
+        if let Ok(serde_json::Value::Object(map)) = serde_json::to_value(o) {
+            map
+        } else {
+            serde_json::Map::new()
+        }
+    };
+    let mut merged = base.map(fields).unwrap_or_default();
+    merged.extend(fields(top));
+    serde_json::from_value(serde_json::Value::Object(merged)).unwrap_or_else(|_| top.clone())
+}
+
+fn limit_hold_of(summary: LimitHoldSummary) -> LimitHold {
+    let why = match summary.why {
+        LimitHoldReason::Quota => LimitWhy::Quota,
+        LimitHoldReason::Outage => LimitWhy::Outage,
+        LimitHoldReason::LoginGone => LimitWhy::LoginGone,
+    };
+    LimitHold {
+        harness_id: summary.harness_id,
+        why,
+        reset_at_utc_ms: summary.reset_at_utc_ms,
+        next_try_at_utc_ms: summary.next_try_at_utc_ms,
+        tries: summary.tries,
+        // The summary carries no update time; a preflight reads only `next_try_at_utc_ms`.
+        updated_at_utc_ms: summary.next_try_at_utc_ms,
+    }
+}
+
+/// Checks the request's flow for a launch in the workspace at `root`, writing nothing. The
+/// session's node changes are checked like an agent's and laid over the flow first.
+/// `Ok(None)` when no flow is named or the flow does not exist.
+async fn check_flow_launch(
+    state: &AppState,
+    root: &Path,
+    project_disabled: &[NodeId],
+    req: &CreateSessionRequest,
+) -> Result<Option<FlowLaunch>, Spec002ApiError> {
+    let Some(flow_id) = req.flow_id.as_ref() else {
+        return Ok(None);
+    };
+    let Some(flow) = load_launch_flow(state, flow_id).await? else {
+        return Ok(None);
+    };
+    let mut graph = TurnRoundFlowEngine
+        .compile_config_to_graph(&flow)
+        .map_err(|err| unprocessable_field("flow_id", "flow_invalid", err.to_string()))?;
+    let mut errors = Vec::new();
+    for (idx, change) in req.node_overrides.iter().flatten().enumerate() {
+        let prefix = format!("node_overrides.{idx}.changes");
+        if let Err(mut err) = ensure_no_secret(&change.changes) {
+            err.field = format!("{prefix}.{}", err.field);
+            errors.push(err);
+        }
+        errors.extend(agent_override_option_errors(&prefix, &change.changes));
+        if let Some(node) = graph.nodes.iter_mut().find(|n| n.id == change.node_id) {
+            let meta = node.ui_meta.get_or_insert_with(FlowNodeUiMeta::default);
+            meta.override_patch = Some(layer_override(
+                meta.override_patch.as_ref(),
+                &change.changes,
+            ));
+        } else {
+            errors.push(field_err(
+                format!("node_overrides.{idx}.node_id"),
+                "node_not_in_flow",
+                format!("Node '{}' is not in this flow", change.node_id),
+            ));
+        }
+    }
+    if !errors.is_empty() {
+        return Err(Spec002ApiError::unprocessable(
+            "Session launch validation failed",
+            errors,
+        ));
+    }
+
+    let agents = load_agents_vec_for_scope(state, req.project_id.as_ref()).await?;
+    let by_id: BTreeMap<AgentId, AgentProfile> =
+        agents.iter().map(|a| (a.id.clone(), a.clone())).collect();
+    let settings_file = WorkspacePaths::of(root).settings_file;
+    let node_ids: BTreeSet<NodeId> = graph.nodes.iter().map(|n| n.id.clone()).collect();
+    let elsewhere = read_disabled_nodes_for_flow(&settings_file, flow_id).await;
+    let disabled = effective_disabled_nodes(
+        &mut graph,
+        req,
+        project_disabled.iter().cloned().chain(elsewhere),
+    );
+    let harnesses: BTreeMap<HarnessId, HarnessDescriptor> = state
+        .harness_registry
+        .descriptors()
+        .into_iter()
+        .map(|d| (d.harness_id.clone(), d))
+        .collect();
+    let installed: BTreeSet<HarnessId> = state
+        .detection_cache
+        .get()
+        .await
+        .into_iter()
+        .filter(|d| d.installed)
+        .map(|d| d.harness_id)
+        .collect();
+    let holds: Vec<LimitHold> = state
+        .limit_holds
+        .list()
+        .await
+        .into_iter()
+        .map(limit_hold_of)
+        .collect();
+    let server_url = read_local_model_server_url(&state.data_dir)
+        .await
+        .and_then(|raw| validate_local_server_url(&raw).ok());
+    let is_local = |p: &AgentProfile| match &p.runtime {
+        AgentRuntimeConfig::CliHarness { model, .. } => model.starts_with(LOCAL_MODEL_PREFIX),
+        AgentRuntimeConfig::CustomProgram { model_hint, .. } => model_hint
+            .as_deref()
+            .is_some_and(|m| m.starts_with(LOCAL_MODEL_PREFIX)),
+    };
+    let uses_local = graph.nodes.iter().any(|n| {
+        matches!(&n.kind, NodeKind::Agent { agent_id: Some(id), .. } if by_id.get(id).is_some_and(is_local))
+    });
+    let local_server = match server_url.filter(|_| uses_local) {
+        Some(url) => probe_local_server(&url).await,
+        None => LocalServerProbe::NotConfigured,
+    };
+    let skipped = skipped_step_ids(&flow, req);
+    let validation = ValidationContext {
+        agents: &by_id,
+        harnesses: &harnesses,
+        installed_harnesses: &installed,
+        disabled_nodes: &disabled,
+    };
+    let report = evaluate_session_preflight(&PreflightFacts {
+        graph: &graph,
+        validation: &validation,
+        skipped_step_ids: &skipped,
+        yolo_enabled: req.yolo_enabled,
+        limit_holds: &holds,
+        local_server: &local_server,
+        now_utc_ms: now_utc_ms(),
+    });
+    Ok(Some(FlowLaunch {
+        flow,
+        agents,
+        report,
+        disabled,
+        node_ids,
+    }))
+}
+
+/// Standard base64, with or without a `data:<mime>;base64,` prefix and padding.
+fn decode_base64(raw: &str) -> Option<Vec<u8>> {
+    let data = raw.split_once(";base64,").map_or(raw, |(_, d)| d).trim();
+    if data.trim_end_matches('=').len() % 4 == 1 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(data.len() / 4 * 3);
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for c in data.trim_end_matches('=').bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        acc = ((acc << 6) | u32::from(v)) & 0xFFFF;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(u8::try_from((acc >> bits) & 0xFF).ok()?);
+        }
+    }
+    Some(out)
+}
+
+/// The MIME type of a `data:<mime>;base64,` prefix when it is an allow-listed passive type;
+/// anything else (HTML, SVG, unknown) is stored as a download.
+fn data_url_mime(raw: &str) -> Option<&'static str> {
+    let mime = raw.strip_prefix("data:")?.split_once(";base64,")?.0;
+    passive_mime(mime)
+}
+
+/// The launch's files, decoded and checked; nothing is written. A file is named by a plain
+/// file name and carries its content as base64 in `path`.
+fn decode_attachments(
+    list: &[SessionAttachment],
+) -> Result<Vec<(SessionAttachment, Vec<u8>)>, Spec002ApiError> {
+    if list.len() > MAX_ATTACHMENTS {
+        return Err(unprocessable_field(
+            "attachments",
+            "too_many_attachments",
+            format!("At most {MAX_ATTACHMENTS} files can be attached"),
+        ));
+    }
+    let (mut files, mut errors) = (Vec::new(), Vec::new());
+    for (idx, file) in list.iter().enumerate() {
+        let name = file.name.trim();
+        if !is_single_normal_segment(name) || name.contains(['/', '\\', ':']) {
+            errors.push(field_err(
+                format!("attachments.{idx}.name"),
+                "invalid_attachment_name",
+                "An attachment is named by a plain file name",
+            ));
+            continue;
+        }
+        let bytes = Some(&file.path)
+            .filter(|data| data.len() <= MAX_ATTACHMENT_BYTES / 3 * 4 + 128)
+            .and_then(|data| decode_base64(data))
+            .filter(|bytes| bytes.len() <= MAX_ATTACHMENT_BYTES);
+        let Some(bytes) = bytes else {
+            errors.push(field_err(
+                format!("attachments.{idx}.path"),
+                "invalid_attachment_data",
+                format!("'{name}' must be base64 content of at most 10 MiB"),
+            ));
+            continue;
+        };
+        let checked = SessionAttachment {
+            name: name.to_owned(),
+            ..file.clone()
+        };
+        files.push((checked, bytes));
+    }
+    if errors.is_empty() {
+        Ok(files)
+    } else {
+        Err(Spec002ApiError::unprocessable(
+            "Attachment validation failed",
+            errors,
+        ))
+    }
+}
+
+async fn put_launch_blob(
+    store: &WorkspaceStore,
+    bytes: &[u8],
+    name: &str,
+    kind: AssetKind,
+    mime: &str,
+) -> Result<AssetHandle, Spec002ApiError> {
+    store
+        .asset_store()
+        .inner()
+        .put_bytes(bytes, name, kind, mime, &NodeId::from(LAUNCH_PRODUCER))
+        .await
+        .map_err(|err| Spec002ApiError::internal(err.to_string()))
+}
+
+/// Puts the launch's flow, project settings, attachments and (when the brief is a finished
+/// spec) the brief into the workspace CAS. Blobs are content-addressed and get no metadata
+/// row here, so a blob of a launch that fails later is harmless and reused by the next one.
+async fn store_launch_blobs(
+    store: &WorkspaceStore,
+    flow: &FlowConfigFile,
+    brief: &str,
+    req: &CreateSessionRequest,
+    files: Vec<(SessionAttachment, Vec<u8>)>,
+) -> Result<LaunchBlobs, Spec002ApiError> {
+    let flow_json = serde_json::to_vec(flow).map_err(DaemonError::from)?;
+    let json = "application/json";
+    let flow_handle =
+        put_launch_blob(store, &flow_json, "flow.json", AssetKind::Text, json).await?;
+    let settings_hash = match tokio::fs::read(&store.paths().settings_file).await {
+        Ok(bytes) => {
+            let handle = put_launch_blob(store, &bytes, "settings.json", AssetKind::Text, json);
+            Some(handle.await?.hash)
+        }
+        Err(_) => None,
+    };
+    let mut files = files;
+    if req.input_is_spec == Some(true) && !brief.trim().is_empty() {
+        let spec = SessionAttachment {
+            name: "spec.md".to_owned(),
+            path: String::new(),
+            kind: AssetKind::Text,
+            hash: None,
+        };
+        files.push((spec, brief.as_bytes().to_vec()));
+    }
+    let mut blobs = LaunchBlobs {
+        attachments: Vec::new(),
+        handles: vec![flow_handle.clone()],
+        flow_hash: flow_handle.hash,
+        settings_hash,
+    };
+    for (file, bytes) in files {
+        let mime = data_url_mime(&file.path).unwrap_or("application/octet-stream");
+        let handle = put_launch_blob(store, &bytes, &file.name, file.kind, mime).await?;
+        blobs.attachments.push(SessionAttachment {
+            path: format!("/api/assets/{}", handle.hash),
+            hash: Some(handle.hash.clone()),
+            ..file
+        });
+        blobs.handles.push(handle);
+    }
+    Ok(blobs)
+}
+
+/// Records that the session started, with the settings in force, and starts the session's
+/// driver, which runs its steps in order. Failures are traced: the session is
+/// already stored, and the log shows how far it got.
+async fn start_launched_session(
+    state: &AppState,
+    store: &Arc<WorkspaceStore>,
+    session: &Session,
+    flow: &FlowConfigFile,
+    req: &CreateSessionRequest,
+    blobs: LaunchBlobs,
+) {
+    let base = flow.settings.clone().unwrap_or_default();
+    let yolo = req.yolo.as_ref().filter(|_| session.yolo_enabled);
+    let settings = FlowSettings {
+        auto_resolve_gates: Some(
+            yolo.and_then(|y| y.auto_resolve_gates.clone())
+                .or(base.auto_resolve_gates)
+                .unwrap_or_default(),
+        ),
+        auto_answer_questions: Some(
+            yolo.and_then(|y| y.auto_answer_questions)
+                .or(base.auto_answer_questions)
+                .unwrap_or(false),
+        ),
+        max_rounds: req.max_rounds.or(base.max_rounds),
+        delivery_policy: Some(session.delivery_policy),
+        commit_author_mode: Some(session.commit_author_mode),
+    };
+    let Some(flow_id) = session.flow_id.clone() else {
+        return;
+    };
+    let started = SessionEvent::SessionStarted {
+        flow_id,
+        flow_hash: blobs.flow_hash,
+        project_id: session.project_id.clone(),
+        project_settings_hash: blobs.settings_hash,
+        settings,
+    };
+    let events = store.db().event_store();
+    if let Err(err) = events
+        .append(NewEvent::session(session.id.clone(), None, started))
+        .await
+    {
+        tracing::warn!(session = %session.id, error = %err, "could not record the session start");
+        return;
+    }
+    wake_driver(state, store, &session.id).await;
+}
+
+async fn preflight_session(
+    State(state): State<AppState>,
+    Json(req): Json<CreateSessionRequest>,
+) -> Result<Json<SessionPreflightResponse>, Spec002ApiError> {
+    let (Some(project_id), Some(flow_id)) = (req.project_id.as_ref(), req.flow_id.as_ref()) else {
+        return Err(unprocessable_field(
+            "flow_id",
+            "required",
+            "A preflight needs a project and a flow",
+        ));
+    };
+    let Some(entry) = state.db.get_workspace(project_id).await? else {
+        return Err(Spec002ApiError::not_found(format!(
+            "Project '{project_id}' not found"
+        )));
+    };
+    let store = match state.workspaces.lookup(&entry.root_path).await? {
+        WorkspaceLookup::Open(store) => Some(store),
+        WorkspaceLookup::Unavailable(_)
+        | WorkspaceLookup::Uninitialized(_)
+        | WorkspaceLookup::Outdated(_) => None,
+    };
+    let (record, prior) = match &store {
+        Some(store) => (
+            store.db().get_workspace_project().await?,
+            store.db().list_sessions(None).await?,
+        ),
+        None => (None, Vec::new()),
+    };
+    let project_disabled = record
+        .as_ref()
+        .and_then(|r| r.settings.as_ref())
+        .and_then(|s| s.disabled_node_ids.clone())
+        .unwrap_or_default();
+    let Some(launch) = check_flow_launch(&state, &entry.root_path, &project_disabled, &req).await?
+    else {
+        return Err(Spec002ApiError::not_found(format!(
+            "Flow '{flow_id}' not found"
+        )));
+    };
+    let folders = record.map_or_else(
+        || default_workspace_record(&entry.root_path, now_utc_ms(), project_id).linked_folders,
+        |r| r.linked_folders,
+    );
+    let existing: Vec<String> = probe_linked_folders(folders)
+        .await
+        .into_iter()
+        .filter(|f| f.link_status != Some(FolderLinkStatus::NotFound))
+        .map(|f| f.id)
+        .collect();
+    Ok(Json(SessionPreflightResponse {
+        defaults: compute_launch_defaults(
+            &prior,
+            Some(project_id),
+            flow_id,
+            &existing,
+            &launch.node_ids,
+        ),
+        inputs: launch.flow.inputs,
+        report: launch.report,
+    }))
+}
+
 // ─── SESSIONS ───────────────────────────────────────────────────────────────
 
 async fn list_sessions(
@@ -606,10 +1096,21 @@ async fn list_sessions(
 
 async fn create_session(
     State(state): State<AppState>,
-    Json(req): Json<CreateSessionRequest>,
+    Json(mut req): Json<CreateSessionRequest>,
 ) -> Result<(StatusCode, Json<Session>), Spec002ApiError> {
     let mut errors = Vec::new();
-    let trimmed_title = req.title.trim();
+    let flow_launch = req.turns.is_empty() && req.flow_id.is_some();
+    if flow_launch {
+        req.title = derive_session_title(Some(&req.title), &req.brief);
+    }
+    if !flow_launch && req.attachments.as_ref().is_some_and(|a| !a.is_empty()) {
+        errors.push(field_err(
+            "attachments",
+            "flow_launch_only",
+            "Files can only be attached when a flow is launched",
+        ));
+    }
+    let trimmed_title = req.title.trim().to_owned();
     if trimmed_title.is_empty() {
         errors.push(FieldValidationError {
             field: "title".to_owned(),
@@ -643,7 +1144,7 @@ async fn create_session(
         ));
     }
 
-    let Some(project_id) = req.project_id else {
+    let Some(project_id) = req.project_id.clone() else {
         return Err(Spec002ApiError::internal("missing validated project_id"));
     };
     let Some(entry) = state.db.get_workspace(&project_id).await? else {
@@ -653,25 +1154,63 @@ async fn create_session(
     };
     let store = open_project_store_for_write(&state, &entry.root_path).await?;
     let project_name = entry.name;
+    let workspace_record = store.db().get_workspace_project().await?;
+
+    // A flow launch (no hand-written turns): every check runs before anything is written.
+    let launch = if req.turns.is_empty() {
+        let project_disabled = workspace_record
+            .as_ref()
+            .and_then(|record| record.settings.as_ref())
+            .and_then(|settings| settings.disabled_node_ids.clone())
+            .unwrap_or_default();
+        check_flow_launch(&state, &entry.root_path, &project_disabled, &req).await?
+    } else {
+        None
+    };
+    if flow_launch && launch.is_none() {
+        let flow_id = req
+            .flow_id
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        return Err(unprocessable_field(
+            "flow_id",
+            "flow_not_found",
+            format!("Flow '{flow_id}' not found"),
+        ));
+    }
+    let mut launch_files = Vec::new();
+    if let Some(launch) = &launch {
+        let failed: Vec<_> = launch
+            .report
+            .checks
+            .iter()
+            .filter(|c| c.status == FolderPreflightStatus::Fail)
+            .map(|c| {
+                let field = c
+                    .node_id
+                    .as_ref()
+                    .map_or_else(|| "flow_id".to_owned(), |n| format!("nodes.{n}"));
+                let code = c.id.split(':').next().unwrap_or("preflight_failed");
+                field_err(field, code, c.summary.clone())
+            })
+            .collect();
+        if !failed.is_empty() {
+            return Err(Spec002ApiError::unprocessable(
+                "The flow cannot launch",
+                failed,
+            ));
+        }
+        launch_files = decode_attachments(req.attachments.as_deref().unwrap_or_default())?;
+    }
 
     let now = now_utc_ms();
+    let mut promote_spec_to_in_progress = false;
     let pinned_spec = if let Some(ref spec_id) = req.spec_id {
         let detail = load_non_archived_spec(&store, spec_id, &project_id).await?;
         let target_ver = req.spec_version.unwrap_or(detail.spec.current_version);
         let selected_ver = find_spec_version(&detail, target_ver)?.clone();
-        if detail.spec.status == ProjectSpecStatus::Draft {
-            store
-                .db()
-                .update_project_spec(
-                    spec_id,
-                    &project_id,
-                    None,
-                    Some(ProjectSpecStatus::InProgress),
-                    None,
-                    now,
-                )
-                .await?;
-        }
+        promote_spec_to_in_progress = detail.spec.status == ProjectSpecStatus::Draft;
         Some((
             spec_id.clone(),
             target_ver,
@@ -681,7 +1220,6 @@ async fn create_session(
         None
     };
 
-    let workspace_record = store.db().get_workspace_project().await?;
     let raw_folders = workspace_record
         .as_ref()
         .map(|record| record.linked_folders.clone())
@@ -696,44 +1234,61 @@ async fn create_session(
         None => None,
     };
     let mut flow_returns_code = false;
-    if let (Some(flow_id), Some(flow_graph)) = (req.flow_id.as_ref(), flow_graph.as_ref()) {
+    if let (Some(flow_id), Some(base_graph)) = (req.flow_id.as_ref(), flow_graph.as_ref()) {
+        let mut launch_graph = base_graph.clone();
         let agents_by_id: BTreeMap<AgentId, AgentProfile> = agents_vec
             .iter()
             .map(|agent| (agent.id.clone(), agent.clone()))
             .collect();
-        let mut disabled_nodes: BTreeSet<NodeId> =
-            req.disabled_node_ids.iter().flatten().cloned().collect();
-        if let Some(project_disabled) = workspace_record
-            .as_ref()
-            .and_then(|record| record.settings.as_ref())
-            .and_then(|settings| settings.disabled_node_ids.as_ref())
-        {
-            disabled_nodes.extend(project_disabled.iter().cloned());
-        }
-        disabled_nodes
-            .extend(read_disabled_nodes_for_flow(&store.paths().settings_file, flow_id).await);
+        let disabled_nodes = if let Some(l) = &launch {
+            // Same layering as the launch check: a session re-enable clears the flow
+            // file's switch in this graph too, so the folder rules see the run set.
+            effective_disabled_nodes(&mut launch_graph, &req, l.disabled.iter().cloned())
+        } else {
+            let project_disabled = workspace_record
+                .as_ref()
+                .and_then(|record| record.settings.as_ref())
+                .and_then(|settings| settings.disabled_node_ids.clone())
+                .unwrap_or_default();
+            let flow_disabled =
+                read_disabled_nodes_for_flow(&store.paths().settings_file, flow_id).await;
+            effective_disabled_nodes(
+                &mut launch_graph,
+                &req,
+                project_disabled.into_iter().chain(flow_disabled),
+            )
+        };
 
-        flow_returns_code = flow_outputs_code(flow_graph, &agents_by_id, &disabled_nodes);
+        flow_returns_code = flow_outputs_code(&launch_graph, &agents_by_id, &disabled_nodes);
     }
 
     let resolved_bindings = resolve_and_validate_session_folders(
-        req.folder_bindings,
+        req.folder_bindings.take(),
         &linked_folders,
         flow_returns_code,
     )?;
 
-    let agents_map = load_agents_by_name_lower(&state, Some(&project_id)).await?;
     let session_id = SessionId::generate();
-
-    let turns: Vec<_> = req
-        .turns
-        .into_iter()
-        .enumerate()
-        .map(|(idx, turn_input)| {
-            let order_index = u32::try_from(idx).unwrap_or(u32::MAX);
-            build_session_turn(&session_id, order_index, turn_input, &agents_map)
-        })
-        .collect();
+    let turns: Vec<_> = if let Some(launch) = &launch {
+        build_turns_from_flow(
+            &session_id,
+            &launch.flow,
+            &req,
+            &launch.disabled,
+            &launch.agents,
+            TurnId::generate,
+        )
+    } else {
+        let agents_map = load_agents_by_name_lower(&state, Some(&project_id)).await?;
+        std::mem::take(&mut req.turns)
+            .into_iter()
+            .enumerate()
+            .map(|(idx, turn_input)| {
+                let order_index = u32::try_from(idx).unwrap_or(u32::MAX);
+                build_session_turn(&session_id, order_index, turn_input, &agents_map)
+            })
+            .collect()
+    };
 
     let effective_skip_spec_turn = if pinned_spec.is_some() {
         Some(req.skip_spec_turn.unwrap_or(true))
@@ -745,14 +1300,32 @@ async fn create_session(
         None => (None, None, None),
     };
 
+    let launch_snapshot = launch.as_ref().map(|l| SessionLaunchSnapshot {
+        flow: l.flow.clone(),
+        skipped_step_ids: l.report.skipped_step_ids.clone(),
+        yolo: req.yolo.clone(),
+        max_rounds: req.max_rounds,
+        cards_by: req.cards_by,
+        input_is_spec: req.input_is_spec,
+        selected_folder_ids: req.selected_folder_ids.clone(),
+        named_inputs: req.named_inputs.clone(),
+        node_overrides: req.node_overrides.clone(),
+        disabled_node_ids: Some(l.disabled.iter().cloned().collect()),
+        chosen_disabled_node_ids: req.disabled_node_ids.clone(),
+        attachments: None,
+        launched_at_utc_ms: now,
+    });
     let mut session = Session {
         blocked_by: None,
+        breakpoints: None,
+        step_mode: None,
+        trigger_attribution: None,
         id: session_id.clone(),
-        project_id: Some(project_id),
-        flow_id: req.flow_id,
+        project_id: Some(project_id.clone()),
+        flow_id: req.flow_id.clone(),
         project_name,
-        title: trimmed_title.to_owned(),
-        brief: req.brief,
+        title: trimmed_title,
+        brief: std::mem::take(&mut req.brief),
         status: flow_contracts::SessionStatus::Paused,
         yolo_enabled: req.yolo_enabled,
         delivered_round: 0,
@@ -766,7 +1339,7 @@ async fn create_session(
         skip_spec_turn: effective_skip_spec_turn,
         skip_optional_steps: req.skip_optional_steps,
         folder_bindings: Some(resolved_bindings),
-        launch_snapshot: None,
+        launch_snapshot,
         pause_reason: None,
         paused_at_utc_ms: None,
         finishing_runs_count: None,
@@ -809,11 +1382,27 @@ async fn create_session(
         .map_or(1, |t| t.round);
     session.status = compute_session_status(&session.turns, &session.cards);
 
+    // Content-addressed blobs: one left behind by a launch that fails below is harmless.
+    let blobs = match (&launch, session.launch_snapshot.as_mut()) {
+        (Some(l), Some(snapshot)) => {
+            let blobs =
+                store_launch_blobs(&store, &l.flow, &session.brief, &req, launch_files).await?;
+            snapshot.attachments = Some(blobs.attachments.clone()).filter(|a| !a.is_empty());
+            Some(blobs)
+        }
+        (Some(_) | None, _) => None,
+    };
+
     if let Some(ref docs) = docs_to_materialize {
         materialize_session_spec_docs(store.paths(), &session_id, None, docs).await?;
     }
 
-    let created = match store.db().create_session(&session).await {
+    let handles = blobs.as_ref().map_or(&[][..], |b| b.handles.as_slice());
+    let created = match store
+        .db()
+        .create_launched_session(&session, handles, promote_spec_to_in_progress)
+        .await
+    {
         Ok(saved) => saved,
         Err(err) => {
             if docs_to_materialize.is_some()
@@ -824,6 +1413,9 @@ async fn create_session(
             return Err(err.into());
         }
     };
+    if let (Some(l), Some(blobs)) = (&launch, blobs) {
+        start_launched_session(&state, &store, &created, &l.flow, &req, blobs).await;
+    }
     Ok((StatusCode::CREATED, Json(created)))
 }
 
@@ -845,10 +1437,15 @@ async fn get_session(
 async fn update_session(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
+    headers: HeaderMap,
     Json(req): Json<UpdateSessionRequest>,
 ) -> Result<Json<Session>, Spec002ApiError> {
     let session_id = SessionId::new(id);
     let (store, mut session) = find_session_store_for_write(&state, &session_id).await?;
+    // `If-Match` names the version (`updated_at_utc_ms`) the client read; a stale one is a 409.
+    let if_match = headers.get(header::IF_MATCH).and_then(|v| v.to_str().ok());
+    let if_match = if_match.and_then(|v| v.trim().trim_matches('"').parse().ok());
+    let read = if_match.unwrap_or(session.updated_at_utc_ms);
 
     let mut errors = Vec::new();
     if let Some(raw_title) = req.title {
@@ -908,7 +1505,7 @@ async fn update_session(
 
     session.updated_at_utc_ms = now_utc_ms();
 
-    let Some(saved) = store.db().update_session(&session).await? else {
+    let Some(saved) = store.db().update_session(&session, read).await? else {
         return Err(Spec002ApiError::not_found(format!(
             "Session '{session_id}' not found"
         )));
@@ -940,6 +1537,7 @@ async fn create_session_turn(
 ) -> Result<(StatusCode, Json<Session>), Spec002ApiError> {
     let session_id = SessionId::new(id);
     let (store, mut session) = find_session_store_for_write(&state, &session_id).await?;
+    let read = session.updated_at_utc_ms;
 
     if input.title.trim().is_empty() {
         return Err(Spec002ApiError::unprocessable(
@@ -965,11 +1563,12 @@ async fn create_session_turn(
     recompute_status_preserving_explicit_pause(&mut session, false);
     session.updated_at_utc_ms = now_utc_ms();
 
-    let Some(saved) = store.db().update_session(&session).await? else {
+    let Some(saved) = store.db().update_session(&session, read).await? else {
         return Err(Spec002ApiError::not_found(format!(
             "Session '{session_id}' not found"
         )));
     };
+    wake_driver(&state, &store, &session_id).await;
     Ok((StatusCode::CREATED, Json(saved)))
 }
 
@@ -982,6 +1581,7 @@ async fn update_session_turn(
     let turn_id = TurnId::new(turn_id_raw);
 
     let (store, mut session) = find_session_store_for_write(&state, &session_id).await?;
+    let read = session.updated_at_utc_ms;
 
     let Some(turn_idx) = session.turns.iter().position(|turn| turn.id == turn_id) else {
         return Err(Spec002ApiError::not_found(format!(
@@ -1063,12 +1663,97 @@ async fn update_session_turn(
     recompute_status_preserving_explicit_pause(&mut session, turn_status_changed);
     session.updated_at_utc_ms = now;
 
-    let Some(saved) = store.db().update_session(&session).await? else {
+    let Some(saved) = store.db().update_session(&session, read).await? else {
         return Err(Spec002ApiError::not_found(format!(
             "Session '{session_id}' not found"
         )));
     };
+    wake_driver(&state, &store, &session_id).await;
     Ok(Json(saved))
+}
+
+/// The turn as the store has it: its outputs, agents' work, conversation and activity.
+async fn get_session_turn(
+    State(state): State<AppState>,
+    AxumPath((id, turn_id_raw)): AxumPath<(String, String)>,
+) -> Result<Json<SessionTurn>, Spec002ApiError> {
+    let session_id = SessionId::new(id);
+    let turn_id = TurnId::new(turn_id_raw);
+    let WorkspaceSearch::Found((_, session)) =
+        find_session_store(&state, &session_id, false).await?
+    else {
+        return Err(Spec002ApiError::not_found(format!(
+            "Session '{session_id}' not found"
+        )));
+    };
+    let turn = session.turns.into_iter().find(|t| t.id == turn_id);
+    turn.map(Json)
+        .ok_or_else(|| Spec002ApiError::not_found(format!("Turn '{turn_id}' not found")))
+}
+
+/// Opens the next attempt of every failed unit of the turn and wakes the session driver.
+/// Answers 202 with the new attempts' checkpoints; the work shows up in the event stream.
+async fn retry_session_turn(
+    State(state): State<AppState>,
+    AxumPath((id, turn_id_raw)): AxumPath<(String, String)>,
+) -> Result<(StatusCode, Json<Vec<SessionCheckpoint>>), Spec002ApiError> {
+    let session_id = SessionId::new(id);
+    let turn_id = TurnId::new(turn_id_raw);
+    let (store, mut session) = find_session_store_for_write(&state, &session_id).await?;
+    let read = session.updated_at_utc_ms;
+    let now = now_utc_ms();
+    let Some(turn) = session.turns.iter_mut().find(|t| t.id == turn_id) else {
+        return Err(Spec002ApiError::not_found(format!(
+            "Turn '{turn_id}' not found"
+        )));
+    };
+    let mut latest: BTreeMap<Option<CardId>, SessionCheckpoint> = BTreeMap::new();
+    for cp in store.db().list_checkpoints(&session_id).await? {
+        if cp.turn_id == turn_id {
+            latest.insert(cp.card_id.clone(), cp);
+        }
+    }
+    let retries: Vec<SessionCheckpoint> = latest
+        .into_values()
+        .filter(|cp| cp.state == CardExecutionState::Failed)
+        .map(|cp| SessionCheckpoint {
+            attempt: cp.attempt.saturating_add(1),
+            state: CardExecutionState::Pending,
+            run_id: None,
+            output_validation: Vec::new(),
+            error: None,
+            verdict_approved: None,
+            updated_at_utc_ms: now,
+            ..cp
+        })
+        .collect();
+    if retries.is_empty() {
+        return Err(Spec002ApiError::conflict(
+            "The turn has no failed attempt to retry",
+            Vec::new(),
+        ));
+    }
+    apply_turn_status_transition(turn, TurnStatus::Pending, now);
+    turn.activity
+        .push(make_turn_activity_item("Retry asked for".to_owned(), now));
+    session.status = compute_session_status(&session.turns, &session.cards);
+    session.updated_at_utc_ms = now;
+    store.db().update_session(&session, read).await?;
+    for cp in &retries {
+        store.db().save_checkpoint(cp).await?;
+    }
+    wake_driver(&state, &store, &session_id).await;
+    Ok((StatusCode::ACCEPTED, Json(retries)))
+}
+
+/// Wakes the session's driver after a change to its cards, turns or gates, so a session
+/// waiting on that change goes on.
+async fn wake_driver(state: &AppState, store: &Arc<WorkspaceStore>, session_id: &SessionId) {
+    let runs = Arc::clone(&state.run_manager);
+    let drivers = &state.session_drivers;
+    drivers
+        .ensure(Arc::clone(store), runs, session_id.clone())
+        .await;
 }
 
 async fn delete_session_turn(
@@ -1079,6 +1764,7 @@ async fn delete_session_turn(
     let turn_id = TurnId::new(turn_id_raw);
 
     let (store, mut session) = find_session_store_for_write(&state, &session_id).await?;
+    let read = session.updated_at_utc_ms;
 
     let Some(turn_idx) = session.turns.iter().position(|turn| turn.id == turn_id) else {
         return Err(Spec002ApiError::not_found(format!(
@@ -1104,14 +1790,17 @@ async fn delete_session_turn(
             .map(|turn| turn.id.clone());
     }
 
-    recompute_status_preserving_explicit_pause(&mut session, true);
+    // Deleting a turn never reopens a session the driver ended (StoppedAtLimit, Completed).
+    let reopens = !keeps_ended_status(&session);
+    recompute_status_preserving_explicit_pause(&mut session, reopens);
     session.updated_at_utc_ms = now_utc_ms();
 
-    let Some(saved) = store.db().update_session(&session).await? else {
+    let Some(saved) = store.db().update_session(&session, read).await? else {
         return Err(Spec002ApiError::not_found(format!(
             "Session '{session_id}' not found"
         )));
     };
+    wake_driver(&state, &store, &session_id).await;
     Ok(Json(saved))
 }
 
@@ -1124,6 +1813,7 @@ async fn create_session_card(
 ) -> Result<(StatusCode, Json<Session>), Spec002ApiError> {
     let session_id = SessionId::new(id);
     let (store, mut session) = find_session_store_for_write(&state, &session_id).await?;
+    let read = session.updated_at_utc_ms;
 
     let trimmed_title = req.title.trim();
     if trimmed_title.is_empty() {
@@ -1220,11 +1910,12 @@ async fn create_session_card(
     recompute_status_preserving_explicit_pause(&mut session, false);
     session.updated_at_utc_ms = now;
 
-    let Some(saved) = store.db().update_session(&session).await? else {
+    let Some(saved) = store.db().update_session(&session, read).await? else {
         return Err(Spec002ApiError::not_found(format!(
             "Session '{session_id}' not found"
         )));
     };
+    wake_driver(&state, &store, &session_id).await;
     Ok((StatusCode::CREATED, Json(saved)))
 }
 
@@ -1237,6 +1928,7 @@ async fn update_session_card(
     let card_id = CardId::new(card_id_raw);
 
     let (store, mut session) = find_session_store_for_write(&state, &session_id).await?;
+    let read = session.updated_at_utc_ms;
 
     let Some(card_idx) = session.cards.iter().position(|card| card.id == card_id) else {
         return Err(Spec002ApiError::not_found(format!(
@@ -1374,11 +2066,12 @@ async fn update_session_card(
     recompute_status_preserving_explicit_pause(&mut session, false);
     session.updated_at_utc_ms = now;
 
-    let Some(saved) = store.db().update_session(&session).await? else {
+    let Some(saved) = store.db().update_session(&session, read).await? else {
         return Err(Spec002ApiError::not_found(format!(
             "Session '{session_id}' not found"
         )));
     };
+    wake_driver(&state, &store, &session_id).await;
     Ok(Json(saved))
 }
 
@@ -1390,6 +2083,7 @@ async fn delete_session_card(
     let card_id = CardId::new(card_id_raw);
 
     let (store, mut session) = find_session_store_for_write(&state, &session_id).await?;
+    let read = session.updated_at_utc_ms;
 
     let Some(card_idx) = session.cards.iter().position(|card| card.id == card_id) else {
         return Err(Spec002ApiError::not_found(format!(
@@ -1401,11 +2095,12 @@ async fn delete_session_card(
     recompute_status_preserving_explicit_pause(&mut session, false);
     session.updated_at_utc_ms = now_utc_ms();
 
-    let Some(saved) = store.db().update_session(&session).await? else {
+    let Some(saved) = store.db().update_session(&session, read).await? else {
         return Err(Spec002ApiError::not_found(format!(
             "Session '{session_id}' not found"
         )));
     };
+    wake_driver(&state, &store, &session_id).await;
     Ok(Json(saved))
 }
 
@@ -1659,61 +2354,27 @@ async fn turn_declares_cards_contract(
     Ok(false)
 }
 
-async fn sync_turn_cards(
-    State(state): State<AppState>,
-    AxumPath((id, turn_id_raw)): AxumPath<(String, String)>,
-    Json(req): Json<SyncTurnCardsRequest>,
-) -> Result<Json<Session>, Spec002ApiError> {
-    let session_id = SessionId::new(id);
-    let turn_id = TurnId::new(turn_id_raw);
-
-    let (store, mut session) = find_session_store_for_write(&state, &session_id).await?;
-
-    let Some(turn_idx) = session.turns.iter().position(|t| t.id == turn_id) else {
-        return Err(Spec002ApiError::not_found(format!(
-            "Turn '{turn_id}' not found in session '{session_id}'"
-        )));
-    };
-
-    let turn_snapshot = session.turns[turn_idx].clone();
-    if !turn_declares_cards_contract(&state, &session, &turn_snapshot).await? {
-        return Err(Spec002ApiError::unprocessable(
-            "Turn does not declare a Cards output contract",
-            vec![FieldValidationError {
-                field: "turn_id".to_owned(),
-                code: "missing_cards_contract".to_owned(),
-                message: "Turn does not declare a Cards output contract".to_owned(),
-            }],
-        ));
-    }
-
-    let mut errors = Vec::new();
-    for (idx, draft) in req.cards.iter().enumerate() {
-        if draft.title.trim().is_empty() {
-            errors.push(FieldValidationError {
-                field: format!("cards.{idx}.title"),
-                code: "required".to_owned(),
-                message: "Card title must not be empty".to_owned(),
-            });
-        }
-    }
-    if !errors.is_empty() {
-        return Err(Spec002ApiError::unprocessable(
-            "Card sync validation failed",
-            errors,
-        ));
-    }
-
-    if let Err(cycle_errors) = validate_acyclic_card_dependencies(&session.cards, &req.cards) {
+/// Puts card drafts on the board the way a card sync does: a draft with the code of a card on
+/// the board updates that card, any other becomes a new Backlog card; the turn at `turn_idx`
+/// gets one Cards output that lists them.
+pub(crate) fn apply_card_drafts(
+    session: &mut Session,
+    turn_idx: usize,
+    drafts: Vec<flow_contracts::StructuredCardDraft>,
+    author_name: &str,
+    linked_folders: &[LinkedFolder],
+    now: i64,
+) -> Result<(), Spec002ApiError> {
+    if let Err(cycle_errors) = validate_acyclic_card_dependencies(&session.cards, &drafts) {
         return Err(Spec002ApiError::unprocessable(
             "Card dependencies contain a cycle",
             cycle_errors,
         ));
     }
 
-    let now = now_utc_ms();
+    let session_id = session.id.clone();
     let author_name = {
-        let trimmed = req.author_name.trim();
+        let trimmed = author_name.trim();
         if trimmed.is_empty() {
             "Agent".to_owned()
         } else {
@@ -1721,10 +2382,10 @@ async fn sync_turn_cards(
         }
     };
 
-    let mut synced_summaries: Vec<String> = Vec::with_capacity(req.cards.len());
-    let turn_round = turn_snapshot.round;
+    let mut synced_summaries: Vec<String> = Vec::with_capacity(drafts.len());
+    let turn_round = session.turns.get(turn_idx).map_or(1, |t| t.round);
 
-    for draft in req.cards {
+    for draft in drafts {
         let trimmed_title = draft.title.trim().to_owned();
         let cleaned_acceptance = draft
             .acceptance_criteria
@@ -1830,12 +2491,10 @@ async fn sync_turn_cards(
         });
     }
 
-    let linked_folders =
-        load_probed_project_folders(&store, session.project_id.as_ref(), now).await?;
     validate_and_resolve_cards(
         &mut session.cards,
         session.folder_bindings.as_deref(),
-        &linked_folders,
+        linked_folders,
     )?;
 
     let synced_count = synced_summaries.len();
@@ -1865,15 +2524,76 @@ async fn sync_turn_cards(
             });
         }
     }
+    Ok(())
+}
+
+async fn sync_turn_cards(
+    State(state): State<AppState>,
+    AxumPath((id, turn_id_raw)): AxumPath<(String, String)>,
+    Json(req): Json<SyncTurnCardsRequest>,
+) -> Result<Json<Session>, Spec002ApiError> {
+    let session_id = SessionId::new(id);
+    let turn_id = TurnId::new(turn_id_raw);
+
+    let (store, mut session) = find_session_store_for_write(&state, &session_id).await?;
+    let read = session.updated_at_utc_ms;
+
+    let Some(turn_idx) = session.turns.iter().position(|t| t.id == turn_id) else {
+        return Err(Spec002ApiError::not_found(format!(
+            "Turn '{turn_id}' not found in session '{session_id}'"
+        )));
+    };
+
+    let turn_snapshot = session.turns[turn_idx].clone();
+    if !turn_declares_cards_contract(&state, &session, &turn_snapshot).await? {
+        return Err(Spec002ApiError::unprocessable(
+            "Turn does not declare a Cards output contract",
+            vec![FieldValidationError {
+                field: "turn_id".to_owned(),
+                code: "missing_cards_contract".to_owned(),
+                message: "Turn does not declare a Cards output contract".to_owned(),
+            }],
+        ));
+    }
+
+    let mut errors = Vec::new();
+    for (idx, draft) in req.cards.iter().enumerate() {
+        if draft.title.trim().is_empty() {
+            errors.push(FieldValidationError {
+                field: format!("cards.{idx}.title"),
+                code: "required".to_owned(),
+                message: "Card title must not be empty".to_owned(),
+            });
+        }
+    }
+    if !errors.is_empty() {
+        return Err(Spec002ApiError::unprocessable(
+            "Card sync validation failed",
+            errors,
+        ));
+    }
+
+    let now = now_utc_ms();
+    let linked_folders =
+        load_probed_project_folders(&store, session.project_id.as_ref(), now).await?;
+    apply_card_drafts(
+        &mut session,
+        turn_idx,
+        req.cards,
+        &req.author_name,
+        &linked_folders,
+        now,
+    )?;
 
     recompute_status_preserving_explicit_pause(&mut session, false);
     session.updated_at_utc_ms = now;
 
-    let Some(saved) = store.db().update_session(&session).await? else {
+    let Some(saved) = store.db().update_session(&session, read).await? else {
         return Err(Spec002ApiError::not_found(format!(
             "Session '{session_id}' not found"
         )));
     };
+    wake_driver(&state, &store, &session_id).await;
     Ok(Json(saved))
 }
 
@@ -2594,6 +3314,7 @@ async fn revise_session_spec(
 ) -> Result<Json<ReviseSessionSpecResponse>, Spec002ApiError> {
     let session_id = SessionId::new(id);
     let (store, mut session) = find_session_store_for_write(&state, &session_id).await?;
+    let read = session.updated_at_utc_ms;
     let linked_spec_id = session.spec_id.clone().ok_or_else(|| {
         unprocessable_field(
             "spec_id",
@@ -2704,10 +3425,12 @@ async fn revise_session_spec(
 
     recompute_status_preserving_explicit_pause(&mut session, !plan.reopened_turn_ids.is_empty());
     session.updated_at_utc_ms = now;
-    let saved =
-        store.db().update_session(&session).await?.ok_or_else(|| {
-            Spec002ApiError::not_found(format!("Session '{session_id}' not found"))
-        })?;
+    let saved = store
+        .db()
+        .update_session(&session, read)
+        .await?
+        .ok_or_else(|| Spec002ApiError::not_found(format!("Session '{session_id}' not found")))?;
+    wake_driver(&state, &store, &session_id).await;
 
     Ok(Json(ReviseSessionSpecResponse {
         session: saved,

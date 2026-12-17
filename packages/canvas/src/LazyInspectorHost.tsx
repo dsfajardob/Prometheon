@@ -280,6 +280,8 @@ export function LazyInspectorHost(
         <NodeFallbackBadge
           agent={resolvedRosterAgents.find((a) => a.id === describeNodeAgent(node, resolvedRosterAgents).agentId)}
           testId="inspector-fallback-badge"
+          invocationId={runtime?.invocationId ?? null}
+          status={runtime?.status}
         />
         <div
           role="tablist"
@@ -477,6 +479,8 @@ export function LazyInspectorHost(
               registry,
               onReplaceNode: resolvedOnReplaceNode,
               loadToolCalls: invocationsClient?.listToolCalls ?? null,
+              invocationId: runtime?.invocationId ?? null,
+              loadInvocation: invocationsClient?.getInvocation ?? null,
             })}
           </Suspense>
         ) : (

@@ -190,6 +190,80 @@ pub struct GateDecisionRecord {
     pub decided_at_utc_ms: i64,
 }
 
+/// Where a session holds before work starts: a node of its flow graph, or one card.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "target", rename_all = "snake_case")]
+pub enum BreakpointTarget {
+    Node { node_id: NodeId },
+    Card { card_id: CardId },
+}
+
+/// A node held at a breakpoint before it runs: what it would run with, for the user to read
+/// and edit before deciding with a [`BreakpointActionRequest`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct HeldBreakpointState {
+    pub session_id: SessionId,
+    pub target: BreakpointTarget,
+    /// The node that is held (for a card target, the node that would run the card).
+    pub node_id: NodeId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<TurnId>,
+    pub brief: String,
+    /// The named inputs the node receives, by name.
+    pub named_values: BTreeMap<String, String>,
+    /// The prompt the node would be sent, with the brief and inputs filled in.
+    pub resolved_prompt: String,
+    pub expected_output_kind: OutputKind,
+    /// Whether the user may skip the node with a manual output. False for outputs of kind
+    /// code: they change through commits, never by replacing text.
+    pub can_manual_replace: bool,
+    #[specta(type = specta_typescript::Number)]
+    pub held_at_utc_ms: i64,
+}
+
+/// What the user decides at a held breakpoint. `brief` and `named_values` replace the held
+/// ones when given; the run then carries a [`RunOverrideAudit`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum BreakpointActionRequest {
+    /// Run the node and go on.
+    Run {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        brief: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        named_values: Option<BTreeMap<String, String>>,
+    },
+    /// Run the node and hold again before the next one.
+    Step {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        brief: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        named_values: Option<BTreeMap<String, String>>,
+    },
+    /// Do not run the node; use `output` instead, checked against the node's output contract.
+    SkipWithManualOutput { output: FlowValue },
+    /// Remove the breakpoint and run on.
+    ContinueRemovingBreakpoint,
+}
+
+/// What the user changed about one run at a breakpoint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum RunOverrideKind {
+    EditedBrief,
+    EditedInputs,
+    ManualOutput,
+}
+
+/// The mark left on a run whose brief, inputs or output a person changed at a breakpoint.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct RunOverrideAudit {
+    pub overrides: Vec<RunOverrideKind>,
+    pub by: Actor,
+    #[specta(type = specta_typescript::Number)]
+    pub at_utc_ms: i64,
+}
+
 /// Why a session is not advancing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "reason", rename_all = "snake_case")]
@@ -567,6 +641,14 @@ pub enum SessionEvent {
     TurnFinished {
         turn_id: TurnId,
         status: TurnStatus,
+    },
+    /// A turn waits and has not finished: for the user, a prerequisite output, cards or a
+    /// gate. `reason` says what it waits for.
+    TurnHeld {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn_id: Option<TurnId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
     },
     /// A turn started running its step's part of the flow graph.
     StepRunStarted {
@@ -1043,6 +1125,10 @@ pub struct GuardWarningEvent {
     pub limit: NonZeroU32,
     #[specta(type = specta_typescript::Number)]
     pub at_utc_ms: i64,
+    /// The tool the agent keeps calling (the tools of a cycle, comma-separated); none for
+    /// silence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_name: Option<String>,
 }
 
 /// Why an invocation was stopped as stuck, with the patch it left behind.
@@ -1428,6 +1514,57 @@ mod tests {
             serde_json::from_str::<crate::TimelineSpanKind>(r#""QueueWait""#)?,
             crate::TimelineSpanKind::QueueWait
         );
+        Ok(())
+    }
+
+    #[test]
+    fn breakpoint_actions_and_held_state_read_their_wire_form() -> Result<(), serde_json::Error> {
+        let edited = BTreeMap::from([("spec".to_owned(), "v2".to_owned())]);
+        for (raw, action) in [
+            (
+                r#"{"action":"run"}"#,
+                BreakpointActionRequest::Run {
+                    brief: None,
+                    named_values: None,
+                },
+            ),
+            (
+                r#"{"action":"step","brief":"b","named_values":{"spec":"v2"}}"#,
+                BreakpointActionRequest::Step {
+                    brief: Some("b".to_owned()),
+                    named_values: Some(edited),
+                },
+            ),
+            (
+                r#"{"action":"skip_with_manual_output","output":{"Text":"done"}}"#,
+                BreakpointActionRequest::SkipWithManualOutput {
+                    output: FlowValue::Text("done".to_owned()),
+                },
+            ),
+            (
+                r#"{"action":"continue_removing_breakpoint"}"#,
+                BreakpointActionRequest::ContinueRemovingBreakpoint,
+            ),
+        ] {
+            assert_eq!(
+                serde_json::from_str::<BreakpointActionRequest>(raw)?,
+                action
+            );
+            assert_eq!(serde_json::to_string(&action)?, raw);
+        }
+        let held: HeldBreakpointState = serde_json::from_str(
+            r#"{"session_id":"ses_1","target":{"target":"card","card_id":"crd_1"},
+            "node_id":"n1","brief":"b","named_values":{"spec":"v1"},"resolved_prompt":"p",
+            "expected_output_kind":"Code","can_manual_replace":false,"held_at_utc_ms":3}"#,
+        )?;
+        assert_eq!(
+            held.target,
+            BreakpointTarget::Card {
+                card_id: CardId::new("crd_1")
+            }
+        );
+        assert_eq!(held.expected_output_kind, OutputKind::Code);
+        assert!(!held.can_manual_replace && held.turn_id.is_none());
         Ok(())
     }
 }

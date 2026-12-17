@@ -407,6 +407,11 @@ export type AppSettings = {
 	after_restart?: AfterRestartPolicy | null,
 	/**  How many agent invocations run at once. [`ConcurrencySettings::default`] when missing. */
 	concurrency?: ConcurrencySettings | null,
+	/**
+	 *  Keep the computer awake while sessions run (triggers start sessions unattended). Off
+	 *  when missing.
+	 */
+	keep_awake_while_running?: boolean | null,
 };
 
 /**  Query for listing artifacts; at least one field must be set. */
@@ -476,7 +481,11 @@ export type AttentionItem = {
 
 export type AttentionKind = "HumanReviewGate" | "TurnWaitingForYou" | "BlockedCard" | "FailedTurn" | "AgentQuestion" | "QuotaWarning" | 
 /**  An agent's model is no longer listed by its harness catalog (no session attached). */
-"ModelRemoved";
+"ModelRemoved" | 
+/**  A session holds at a breakpoint before a node runs. */
+"BreakpointReached" | 
+/**  A trigger fired but did not start its session (failed checks or its daily ceiling). */
+"BlockedTrigger";
 
 export type Blake3Hash = string;
 
@@ -487,6 +496,23 @@ export type BreakReason = ({ DataConditionMet: {
 } }) & { QuotaTriggered?: never } | "MaxIterationsReached" | "TimeoutReached" | "LoopTokenBudgetReached" | "RunTokenBudgetReached" | ({ QuotaTriggered: {
 	status: QuotaStatus,
 } }) & { DataConditionMet?: never };
+
+/**
+ *  What the user decides at a held breakpoint. `brief` and `named_values` replace the held
+ *  ones when given; the run then carries a [`RunOverrideAudit`].
+ */
+export type BreakpointActionRequest = 
+/**  Run the node and go on. */
+{ action: "run"; brief?: string | null; named_values?: { [key in string]: string } | null } | 
+/**  Run the node and hold again before the next one. */
+{ action: "step"; brief?: string | null; named_values?: { [key in string]: string } | null } | 
+/**  Do not run the node; use `output` instead, checked against the node's output contract. */
+{ action: "skip_with_manual_output"; output: FlowValue } | 
+/**  Remove the breakpoint and run on. */
+{ action: "continue_removing_breakpoint" };
+
+/**  Where a session holds before work starts: a node of its flow graph, or one card. */
+export type BreakpointTarget = { target: "node"; node_id: NodeId } | { target: "card"; card_id: CardId };
 
 export type BrowseDirectoryResponse = {
 	current_path: string,
@@ -1579,7 +1605,7 @@ export type FlowTurnDef = {
 	step_mode?: StepMode | null,
 	/**  Named step outputs (`output_name`) that must exist before this step starts. */
 	prerequisite_outputs?: string[] | null,
-	/**  The most cards a `PerCardLoop` step runs at once. `None` means one at a time. */
+	/**  The most cards a `PerCardLoop` step runs at once. `None` means two at a time. */
 	max_parallel_cards?: number | null,
 };
 
@@ -1712,6 +1738,11 @@ export type GuardWarningEvent = {
 	count: number,
 	limit: number,
 	at_utc_ms: number,
+	/**
+	 *  The tool the agent keeps calling (the tools of a cycle, comma-separated); none for
+	 *  silence.
+	 */
+	tool_name?: string | null,
 };
 
 /**
@@ -2013,6 +2044,30 @@ export type HarnessStreamEvent =
 /**  An unrecognized stream event preserved with its optional raw payload. */
 ({ type: "unknown_event"; kind: string; raw?: string | null }) & { call_id?: never; conversation_id?: never; json?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never; text?: never };
 
+/**
+ *  A node held at a breakpoint before it runs: what it would run with, for the user to read
+ *  and edit before deciding with a [`BreakpointActionRequest`].
+ */
+export type HeldBreakpointState = {
+	session_id: SessionId,
+	target: BreakpointTarget,
+	/**  The node that is held (for a card target, the node that would run the card). */
+	node_id: NodeId,
+	turn_id?: TurnId | null,
+	brief: string,
+	/**  The named inputs the node receives, by name. */
+	named_values: { [key in string]: string },
+	/**  The prompt the node would be sent, with the brief and inputs filled in. */
+	resolved_prompt: string,
+	expected_output_kind: OutputKind,
+	/**
+	 *  Whether the user may skip the node with a manual output. False for outputs of kind
+	 *  code: they change through commits, never by replacing text.
+	 */
+	can_manual_replace: boolean,
+	held_at_utc_ms: number,
+};
+
 export type ImportCustomAgentRequest = {
 	source_path: string,
 	library_item_id?: LibraryItemId | null,
@@ -2076,6 +2131,17 @@ export type InvocationModelUsage = {
 	cache_write_tokens: number,
 	reasoning_tokens: number,
 	cost_usd?: number | null,
+};
+
+/**  A fallback move of one invocation: what it was meant to run on and what it ran on. */
+export type InvocationMove = {
+	meant_harness_id: HarnessId,
+	meant_model: string,
+	/**  The harness and model it ran on in the end. */
+	harness_id: HarnessId,
+	model: string,
+	/**  The failure class of the attempt before the move. */
+	reason: AdapterErrorClass,
 };
 
 /**
@@ -2150,6 +2216,8 @@ export type InvocationRecord = {
 	error_message?: string | null,
 	/**  Why the guard stopped it, when it was stopped as stuck. */
 	stuck?: StuckDetails | null,
+	/**  Where a fallback moved it, when one did. */
+	moved?: InvocationMove | null,
 };
 
 /**  How one invocation ended. `error_class` is `None` exactly when it succeeded. */
@@ -2981,6 +3049,11 @@ export type RunEvent = ({ RunStateChanged: {
 	iteration: number,
 	timestamp_unix_ms: number,
 	error?: string | null,
+	/**
+	 *  The work invocation behind this state, when one runs the node (its record is
+	 *  `GET /api/invocations/{id}` once it ends). Absent for the coordinator's own changes.
+	 */
+	invocation_id?: string | null,
 } }) & { GuardWarning?: never; LoopBreakTriggered?: never; NodeLogChunk?: never; NodeLogSealed?: never; NodeOutputProduced?: never; NodeTelemetry?: never; RunStateChanged?: never } | ({ NodeTelemetry: {
 	run_id: RunId,
 	node_id: NodeId,
@@ -3019,6 +3092,16 @@ export type RunHarnessCommandRequest = {
 };
 
 export type RunId = string;
+
+/**  The mark left on a run whose brief, inputs or output a person changed at a breakpoint. */
+export type RunOverrideAudit = {
+	overrides: RunOverrideKind[],
+	by: Actor,
+	at_utc_ms: number,
+};
+
+/**  What the user changed about one run at a breakpoint. */
+export type RunOverrideKind = "edited_brief" | "edited_inputs" | "manual_output";
 
 export type RunProjectFlowRequest = {
 	brief: string,
@@ -3100,6 +3183,12 @@ export type Session = {
 	guard_limits?: SessionGuardLimits | null,
 	/**  The cards that keep the session `BlockedNeedsYou`. */
 	blocked_by?: CardId[] | null,
+	/**  Where the session holds before work starts. */
+	breakpoints?: BreakpointTarget[] | null,
+	/**  Hold before every node, one node at a time. */
+	step_mode?: boolean | null,
+	/**  The trigger that started the session; missing when a person started it. */
+	trigger_attribution?: TriggerAttribution | null,
 	turns: SessionTurn[],
 	cards: SessionCard[],
 	timeline: SessionTimelineSpan[],
@@ -3188,6 +3277,10 @@ export type SessionCheckpoint = {
 	output_validation: OutputValidationRecord[],
 	/**  Why the attempt failed, when it did. */
 	error?: string | null,
+	/**  What the verdict of a reviewing step's passing attempt said: `true` approves. */
+	verdict_approved?: boolean | null,
+	/**  The session round the attempt ran in. */
+	round?: number | null,
 	updated_at_utc_ms: number,
 };
 
@@ -3248,6 +3341,11 @@ settings: FlowSettings } |
  *  `settings` replaces the earlier ones in full and is resolved the same way.
  */
 { type: "settings_changed"; settings: FlowSettings; by: Actor } | { type: "session_paused"; reason: PauseReason } | { type: "session_resumed"; by: Actor } | { type: "session_finished"; status: SessionStatus } | { type: "round_started"; round: number } | { type: "turn_started"; turn_id: TurnId; step_id: StepId; round: number } | { type: "turn_finished"; turn_id: TurnId; status: TurnStatus } | 
+/**
+ *  A turn waits and has not finished: for the user, a prerequisite output, cards or a
+ *  gate. `reason` says what it waits for.
+ */
+{ type: "turn_held"; turn_id?: TurnId | null; reason?: string | null } | 
 /**  A turn started running its step's part of the flow graph. */
 { type: "step_run_started"; turn_id: TurnId; run_id: RunId } | { type: "step_run_finished"; turn_id: TurnId; run_id: RunId; status: RunStatus } | { type: "run_cut"; run_id: RunId; node_id?: NodeId | null; reason: CutRunReason } | { type: "output_submitted"; turn_id: TurnId; node_id: NodeId; output_name: string; kind: OutputKind; value: FlowValue } | { type: "output_checked"; turn_id: TurnId; node_id: NodeId; result: OutputCheckResult } | { type: "gate_opened"; gate_id: GateId; kind: GateKind; turn_id?: TurnId | null; card_id?: CardId | null; 
 /**  What the user is asked to decide, in one sentence. */
@@ -3335,6 +3433,13 @@ export type SessionLaunchSnapshot = {
 	selected_folder_ids?: string[] | null,
 	named_inputs?: { [key in string]: string } | null,
 	node_overrides?: SessionNodeOverride[] | null,
+	/**
+	 *  Every node that is off for this session: turned off by the flow, the project or the
+	 *  launch, less those the session turned back on.
+	 */
+	disabled_node_ids?: NodeId[] | null,
+	/**  Only the nodes the user turned off in the launch form; the next launch starts from these. */
+	chosen_disabled_node_ids?: NodeId[] | null,
 	attachments?: SessionAttachment[] | null,
 	launched_at_utc_ms: number,
 };
@@ -3363,6 +3468,16 @@ export type SessionPreflightReport = {
 	can_launch: boolean,
 	skipped_step_ids: StepId[],
 	checks: SessionPreflightCheck[],
+};
+
+/**
+ *  The answer to `POST /api/sessions/preflight`: the checks, the choices of the latest prior
+ *  session of this project and flow, and the flow's entry inputs to fill in.
+ */
+export type SessionPreflightResponse = {
+	report: SessionPreflightReport,
+	defaults: CreateSessionRequest,
+	inputs: FlowInputBindingDef[],
 };
 
 export type SessionStatus = "Running" | "NeedsYou" | 
@@ -3423,6 +3538,8 @@ export type SessionTimelineSpan = {
 	label: string,
 	start_utc_ms: number,
 	end_utc_ms: number,
+	/**  Set when a person changed the run of this span at a breakpoint. */
+	override_audit?: RunOverrideAudit | null,
 };
 
 export type SessionTurn = {
@@ -3444,6 +3561,8 @@ export type SessionTurn = {
 	outputs: TurnOutputRecord[],
 	conversation: TurnConversationItem[],
 	activity: TurnActivityItem[],
+	/**  The flow step this turn runs, set at launch; a turn without one runs no step. */
+	step_id?: StepId | null,
 };
 
 /**
@@ -3780,6 +3899,86 @@ export type TrialRunView = {
 	output_check?: OutputCheckResult | null,
 };
 
+/**  The mark on a session a trigger started (`Session::trigger_attribution`). */
+export type TriggerAttribution = {
+	trigger_id: TriggerId,
+	trigger_name: string,
+	idempotency_key: string,
+	fired_at_utc_ms: number,
+};
+
+/**  One trigger of a project, kept in `<workspace>/.prometheon/store.db`. */
+export type TriggerConfig = {
+	id: TriggerId,
+	project_id: ProjectId,
+	name: string,
+	enabled: boolean,
+	kind: TriggerKind,
+	/**
+	 *  The session each run starts. `title` and `brief` may hold placeholders that are filled
+	 *  in when the trigger fires (the file name, the date).
+	 */
+	launch: CreateSessionRequest,
+	overlap?: TriggerOverlapPolicy,
+	/**  Sessions the trigger may start per local day. Required: a trigger never runs unbounded. */
+	daily_ceiling: number,
+	created_at_utc_ms: number,
+	updated_at_utc_ms: number,
+};
+
+export type TriggerId = string;
+
+/**  What starts a trigger. Local sources only: no mail and no outside webhook. */
+export type TriggerKind = { kind: "schedule"; schedule: TriggerSchedule } | 
+/**
+ *  A file dropped in `folder` (relative to the workspace) that matches `pattern` (a glob on
+ *  the file name; none means every file).
+ */
+{ kind: "file_watch"; folder: string; pattern?: string | null } | 
+/**  A call to the daemon's local API or to the `prometheon` command line. */
+{ kind: "local_call" };
+
+/**  What a trigger does when it fires while a session it started earlier is still going. */
+export type TriggerOverlapPolicy = 
+/**  Wait and start once the earlier session ends. */
+"queue" | 
+/**  Do not start; the run is recorded as skipped. */
+"skip";
+
+/**  What became of one firing of a trigger. */
+export type TriggerRunOutcome = "started" | 
+/**  Waiting for the earlier session to end (`TriggerOverlapPolicy::Queue`). */
+"queued" | 
+/**  A session it started earlier was still going (`TriggerOverlapPolicy::Skip`). */
+"skipped_overlap" | 
+/**  The daily ceiling was reached. */
+"blocked_ceiling" | 
+/**  The checks before launch failed; the user is asked in Needs you. */
+"blocked_preflight" | "failed";
+
+/**
+ *  One firing of a trigger. A firing is recorded once per `(trigger_id, idempotency_key)`, also
+ *  across restarts, so the same schedule slot, file or call never starts two sessions: a repeat
+ *  is refused by the store and leaves no record.
+ */
+export type TriggerRunRecord = {
+	trigger_id: TriggerId,
+	/**  The schedule slot, the file and its size and time, or the key the caller gave. */
+	idempotency_key: string,
+	outcome: TriggerRunOutcome,
+	session_id?: SessionId | null,
+	/**  What fired it or why it did not start, in words (the file name, the failed check). */
+	detail?: string | null,
+	fired_at_utc_ms: number,
+};
+
+/**  When a schedule trigger fires, in the computer's local time. */
+export type TriggerSchedule = 
+/**  Every `minutes` minutes from the moment the trigger is turned on. */
+{ every: "interval"; minutes: number } | 
+/**  At `at_local` (`HH:MM`, 24-hour) on the `weekdays` named; none named means every day. */
+{ every: "daily"; at_local: string; weekdays?: Weekday[] };
+
 export type TurnActivityItem = {
 	id: string,
 	text: string,
@@ -3798,6 +3997,8 @@ export type TurnAgentExecution = {
 	note?: string | null,
 	consult_targets: string[],
 	incomplete_metrics: boolean,
+	/**  Set when a person changed this run at a breakpoint. */
+	override_audit?: RunOverrideAudit | null,
 };
 
 export type TurnConversationItem = {
@@ -4011,6 +4212,9 @@ export type VersionDiffResponse = {
 };
 
 export type VersionedEntityKind = "agent" | "flow";
+
+/**  A day of the week, for a schedule that runs on some days only. */
+export type Weekday = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
 
 /**  Every place Prometheon writes inside one workspace. Built only by [`WorkspacePaths::of`]. */
 export type WorkspacePaths = {

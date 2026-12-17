@@ -38,6 +38,12 @@ pub enum DaemonError {
     Serialization(#[from] serde_json::Error),
     #[error("internal error: {0}")]
     Internal(String),
+    /// A write against a version of a record that another write has replaced since.
+    #[error("{message}")]
+    Conflict {
+        message: String,
+        current_version: i64,
+    },
 }
 
 impl From<sqlx::Error> for DaemonError {
@@ -147,6 +153,10 @@ pub fn error_to_http_parts(err: &DaemonError) -> (StatusCode, ApiErrorResponse) 
         DaemonError::Locked(lock_err) => (
             StatusCode::CONFLICT,
             api_error("DIRECTORY_LOCKED", lock_err.to_string()),
+        ),
+        DaemonError::Conflict { message, .. } => (
+            StatusCode::CONFLICT,
+            api_error("CONCURRENCY_CONFLICT", message.clone()),
         ),
         DaemonError::Database(_)
         | DaemonError::Io(_)
@@ -266,6 +276,17 @@ impl From<DaemonError> for Spec002ApiError {
             }
             DaemonError::Unprocessable(message) => Self::unprocessable(message, Vec::new()),
             DaemonError::Locked(lock_err) => Self::conflict(lock_err.to_string(), Vec::new()),
+            DaemonError::Conflict {
+                message,
+                current_version,
+            } => Self::conflict(
+                message,
+                vec![FieldValidationError {
+                    field: "updated_at_utc_ms".to_owned(),
+                    code: "stale_version".to_owned(),
+                    message: current_version.to_string(),
+                }],
+            ),
             DaemonError::Database(_)
             | DaemonError::Contract(_)
             | DaemonError::Engine(_)

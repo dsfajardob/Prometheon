@@ -16,6 +16,7 @@ pub mod builder_draft;
 pub mod catalog_rules;
 pub mod code_output;
 pub mod concurrency_queue;
+pub mod conditions;
 pub mod consultations;
 pub mod coordinator;
 pub mod custom_program;
@@ -38,6 +39,7 @@ pub mod output_checks;
 pub mod overrides;
 pub mod project_rules;
 pub mod prompt_composer;
+pub mod session_engine;
 pub mod spec_rules;
 pub mod template_instantiate;
 pub mod trial_flow;
@@ -52,7 +54,8 @@ pub use agent_score::{
     compute_agent_performance_record, compute_tightest_plan_health,
 };
 pub use artifact_rules::{
-    ARTIFACT_DB_MAX_BYTES, is_safe_inline_mime, truncate_for_db_utf8, validate_artifact_filter,
+    ARTIFACT_DB_MAX_BYTES, is_safe_inline_mime, passive_mime, truncate_for_db_utf8,
+    validate_artifact_filter,
 };
 pub use builder_draft::{
     BuilderAtomicSavePlan, BuilderDraftError, BuilderDraftPatch, BuilderPreviewContext,
@@ -85,7 +88,7 @@ pub use custom_program::{
     RESERVED_PROTOCOL_KEYS, detect_python_framework, has_breaking_contract_diff,
     is_valid_env_var_name, parse_custom_program_stdout, parse_python_agent_declaration,
 };
-pub use disabled_effects::predict_disabled_node_effects;
+pub use disabled_effects::{bypass_disabled_nodes, predict_disabled_node_effects};
 pub use executors::{
     AgentExecutor, DefaultNodeExecutorRegistry, InputExecutor, LeaseTrackingWorktreeDriver,
     LoopControllerExecutor, NodeKindKey, RouterExecutor, StartExecutor, UnregisteredNodeKindError,
@@ -124,7 +127,7 @@ pub use loop_guard::{
 };
 pub use output_checks::{
     AnyOutputCheck, AssetOutputCheck, CardsOutputCheck, CodeOutputCheck, DataOutputCheck,
-    TextOutputCheck, VerdictOutputCheck, contract_met, output_check_for,
+    TextOutputCheck, VerdictOutputCheck, contract_met, output_check_for, verdict_approval,
 };
 pub use overrides::resolve_agent_settings;
 pub use project_rules::{
@@ -139,6 +142,10 @@ pub use project_rules::{
 pub use prompt_composer::{
     CardHolder, InvocationPromptInput, compose_invocation_prompt, extract_edge_handoff,
 };
+pub use session_engine::launch::{
+    PreflightFacts, build_turns_from_flow, compute_launch_defaults, derive_session_title,
+    effective_disabled_nodes, evaluate_session_preflight, skipped_step_ids,
+};
 pub use spec_rules::{
     DEFAULT_SPEC_DOC_PATH, SpecRevisionPlan, compute_spec_progress, compute_spec_version_diff,
     is_manual_card_author, is_replaceable_generated_card, map_spec_documents_for_session,
@@ -149,4 +156,4 @@ pub use template_instantiate::{
     TemplateInstantiationInput, plan_template_instantiation,
 };
 pub use trial_flow::{TRIAL_AGENT_NODE_ID, trial_flow};
-pub use validator::{validate_authored_flow, validate_flow};
+pub use validator::{validate_authored_flow, validate_conditions, validate_flow};

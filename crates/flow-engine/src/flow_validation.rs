@@ -297,6 +297,18 @@ impl<'a> V<'a> {
                 }
             }
         }
+        // A prerequisite names the output of a step that runs before this one.
+        for turn in self.turns {
+            for name in turn.prerequisite_outputs.as_deref().unwrap_or(&[]) {
+                let earlier = self.turns.iter().any(|t| {
+                    t.order_index < turn.order_index && t.output_name.as_ref() == Some(name)
+                });
+                if !earlier {
+                    let msg = format!("No earlier step outputs '{name}'");
+                    err!(self, "turn_requires_not_earlier", msg, turn_id: Some(turn.id.clone()));
+                }
+            }
+        }
         for scc in tarjan_scc(&dep).into_iter().filter(|s| s.len() > 1) {
             let mut ids: Vec<_> = scc.into_iter().map(|i| dep[i]).collect();
             ids.sort();
@@ -1535,6 +1547,27 @@ mod tests {
                 .iter()
                 .any(|e| e.code == "turn_incompatible_output")
         );
+    }
+
+    #[test]
+    fn prerequisite_must_name_an_earlier_step_output() {
+        let env = TestEnv::new();
+        for (at, name, refused) in [
+            (1, "missing", true),
+            (0, "later", true),
+            (1, "earlier", false),
+        ] {
+            let mut g = base_valid_graph();
+            if let Some(ui) = g.ui_meta.as_mut() {
+                ui.turns[0].output_name = Some("earlier".into());
+                ui.turns[1].output_name = Some("later".into());
+                ui.turns[at].prerequisite_outputs = Some(vec![name.to_owned()]);
+            }
+            let res = validate_flow_diagnostics(&g, &env.ctx());
+            let found = (res.errors.iter())
+                .any(|e| e.code == "turn_requires_not_earlier" && e.message.contains(name));
+            assert_eq!(found, refused, "{name}");
+        }
     }
 
     #[test]
