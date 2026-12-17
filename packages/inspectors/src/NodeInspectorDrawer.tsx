@@ -20,6 +20,7 @@ import type {
   NodeRuntimeState,
   OutputKind,
   QuotaStatus,
+  StuckDetails,
 } from '@prometheon/contracts';
 import {
   AgentPerformanceCardPreview,
@@ -357,6 +358,33 @@ function renderNodeKindMetadata(
   return kind satisfies never;
 }
 
+/** Why the guard stopped the node's latest invocation, and the calls it kept repeating. */
+function StuckDetailsNotice(props: { readonly stuck: StuckDetails }): ReactElement {
+  const { stuck } = props;
+  const calls = stuck.repeated_calls ?? [];
+  return (
+    <div data-testid="inspector-stuck-details" className="space-y-1.5 rounded-md bg-status-warning/12 px-2.5 py-1.5 text-xs text-foreground">
+      <p className="flex flex-wrap items-center gap-2">
+        <span className="text-[11px] font-medium text-status-warning">Stopped as stuck</span>
+        <span data-testid="inspector-stuck-reason">
+          {stuck.reason === 'silence' ? 'It went quiet for too long' : 'It repeated the same calls without progress'}
+        </span>
+      </p>
+      {calls.length > 0 ? (
+        <ul className="space-y-0.5">
+          {calls.map((call, index) => (
+            <li key={`${call.name}-${String(index)}`} data-testid="inspector-stuck-call" className="flex min-w-0 items-center gap-2">
+              <span className="font-mono">{call.name}</span>
+              <span className="min-w-0 truncate text-muted-foreground" title={call.summary}>{call.summary}</span>
+              <span className="ml-auto tabular-nums text-muted-foreground">{`${String(call.count)} times`}</span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
+
 export function NodeInspectorDrawer(
   props: NodeInspectorDrawerProps,
 ): ReactElement {
@@ -505,6 +533,14 @@ export function NodeInspectorDrawer(
             />
           </div>
 
+          {runtime.status === 'Running' && runtime.guardWarning != null ? (
+            <p data-testid="inspector-guard-warning" className="text-xs tabular-nums text-status-warning">
+              {runtime.guardWarning.reason === 'silence'
+                ? `Quiet for ${String(runtime.guardWarning.count)} of ${String(runtime.guardWarning.limit)} minutes`
+                : `Repeated the same call ${String(runtime.guardWarning.count)} of ${String(runtime.guardWarning.limit)} times`}
+            </p>
+          ) : null}
+
           {runtime.breakReason !== null ? (
             <div
               data-testid="inspector-break-reason"
@@ -543,6 +579,7 @@ export function NodeInspectorDrawer(
                 testId="inspector-error-banner"
               />
             ) : null}
+            {invocation?.stuck != null ? <StuckDetailsNotice stuck={invocation.stuck} /> : null}
             <UnknownEventsNotice logs={logs} />
             <XtermLogViewer
               nodeId={node.id}

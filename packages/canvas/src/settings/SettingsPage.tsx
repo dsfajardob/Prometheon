@@ -11,6 +11,7 @@ import { resolveApiBaseUrl } from '../origin';
 import { RuntimeSection } from './RuntimeSection';
 import { ModelsCatalogSettings } from './ModelsCatalogSettings';
 import { LocalModelServerSettings } from './LocalModelServerSettings';
+import { GeneralGuardSettings } from './GeneralGuardSettings';
 
 export interface SettingsSectionDefinition {
   readonly id: string;
@@ -46,6 +47,7 @@ export function SettingsPage(props: SettingsPageProps): ReactElement {
   const handleRuntimeDirty = useCallback((dirty: boolean): void => { markDirty('runtime', dirty); }, [markDirty]);
   const handleModelsDirty = useCallback((dirty: boolean): void => { markDirty('models', dirty); }, [markDirty]);
   const handleLocalModelsDirty = useCallback((dirty: boolean): void => { markDirty('local-models', dirty); }, [markDirty]);
+  const handleStallGuardDirty = useCallback((dirty: boolean): void => { markDirty('stall-guard', dirty); }, [markDirty]);
 
   const hasUnsaved = dirtySections.size > 0;
   useEffect((): (() => void) => {
@@ -77,6 +79,10 @@ export function SettingsPage(props: SettingsPageProps): ReactElement {
     id: 'local-models',
     title: 'Local model server',
     render: (): ReactElement => <LocalModelServerSettings workerClient={resolvedWorkerClient} onDirtyChange={handleLocalModelsDirty} />,
+  }, {
+    id: 'stall-guard',
+    title: 'Stall guard',
+    render: (): ReactElement => <GeneralGuardSettings workerClient={resolvedWorkerClient} onDirtyChange={handleStallGuardDirty} />,
   }];
 
   return (

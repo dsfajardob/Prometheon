@@ -1063,6 +1063,9 @@ pub struct CreateAgentProfileRequest {
     pub budgets: InvocationBudgets,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ui_meta: Option<AgentUiMetadata>,
+    /// The agent's loop guard. Kept as it was on update when missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_guard: Option<LoopGuardConfig>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1075,6 +1078,9 @@ pub struct UpdateAgentProfileRequest {
     pub budgets: InvocationBudgets,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ui_meta: Option<AgentUiMetadata>,
+    /// The agent's loop guard. Kept as it was on update when missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_guard: Option<LoopGuardConfig>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

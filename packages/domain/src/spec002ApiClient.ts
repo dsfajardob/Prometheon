@@ -1,4 +1,5 @@
 import type {
+  LoopGuardConfig,
   AgentBackingKind,
   AgentCategory,
   AgentId,
@@ -950,6 +951,14 @@ function parseAgentUiMetadata(
   };
 }
 
+function parseLoopGuard(value: unknown, field: string): LoopGuardConfig {
+  const rec = expectRecord(value, field);
+  return {
+    ...(rec['enabled'] !== undefined ? { enabled: expectBoolean(rec['enabled'], `${field}.enabled`) } : {}),
+    ...(rec['repeat_threshold'] !== undefined ? { repeat_threshold: expectNumber(rec['repeat_threshold'], `${field}.repeat_threshold`) } : {}),
+  };
+}
+
 export function parseAgentProfile(value: unknown, field: string): AgentProfile {
   const rec = expectRecord(value, field);
   const rawUiMeta = rec['ui_meta'];
@@ -972,6 +981,9 @@ export function parseAgentProfile(value: unknown, field: string): AgentProfile {
       rawUiMeta === undefined || rawUiMeta === null
         ? null
         : parseAgentUiMetadata(rawUiMeta, `${field}.ui_meta`),
+    ...(rec['loop_guard'] !== undefined && rec['loop_guard'] !== null
+      ? { loop_guard: parseLoopGuard(rec['loop_guard'], `${field}.loop_guard`) }
+      : {}),
     created_at_utc_ms: expectNumber(
       rec['created_at_utc_ms'],
       `${field}.created_at_utc_ms`,

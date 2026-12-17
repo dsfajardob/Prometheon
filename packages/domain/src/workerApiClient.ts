@@ -37,6 +37,8 @@ export function parseAppSettings(value: unknown, field: string): AppSettings {
     ...(rec['skill_library_path'] !== undefined ? { skill_library_path: optStr('skill_library_path') } : {}),
     ...(rec['legacy_code_check_command'] !== undefined ? { legacy_code_check_command: optStr('legacy_code_check_command') } : {}),
     ...(rec['local_model_server_url'] !== undefined ? { local_model_server_url: optStr('local_model_server_url') } : {}),
+    ...(rec['stall_warn_minutes'] !== undefined ? { stall_warn_minutes: expectNullableNumber(rec['stall_warn_minutes'], `${field}.stall_warn_minutes`) } : {}),
+    ...(rec['stall_stop_minutes'] !== undefined ? { stall_stop_minutes: expectNullableNumber(rec['stall_stop_minutes'], `${field}.stall_stop_minutes`) } : {}),
   };
 }
 

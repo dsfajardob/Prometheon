@@ -411,6 +411,7 @@ async fn agent_ui_metadata_round_trips_through_create_list_get_and_update() -> T
             max_consults: Some(2),
         },
         ui_meta: Some(initial_meta.clone()),
+        loop_guard: None,
     };
 
     let (create_status, created): (_, AgentProfile) = send_json(
@@ -461,6 +462,7 @@ async fn agent_ui_metadata_round_trips_through_create_list_get_and_update() -> T
         output_contract: created.output_contract.clone(),
         budgets: created.budgets.clone(),
         ui_meta: Some(updated_meta.clone()),
+        loop_guard: None,
     };
 
     let (update_status, updated): (_, AgentProfile) = send_json(

@@ -755,6 +755,7 @@ async fn direct_flow_run_binds_agent_node_and_editing_agent_prompt_updates_next_
             max_consults: None,
         },
         ui_meta: None,
+        loop_guard: None,
     };
     let (create_status, agent): (_, AgentProfile) = send_json(
         &daemon,
@@ -819,6 +820,7 @@ async fn direct_flow_run_binds_agent_node_and_editing_agent_prompt_updates_next_
         output_contract: agent.output_contract.clone(),
         budgets: agent.budgets.clone(),
         ui_meta: agent.ui_meta.clone(),
+        loop_guard: None,
     };
     let (upd_status, _): (_, AgentProfile) = send_json(
         &daemon,
