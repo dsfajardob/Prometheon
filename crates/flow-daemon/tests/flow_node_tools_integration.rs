@@ -256,15 +256,13 @@ async fn granted_flow_nodes_get_the_tool_server_or_the_path_helper_and_others_ne
         let uri = format!("/api/runs/{}", started.run_id);
         let (_, details): (StatusCode, RunDetailsResponse) =
             send_json(&daemon, Method::GET, &uri, None).await?;
-        match details.summary.status {
-            RunStatus::Queued | RunStatus::Running if Instant::now() < deadline => {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-            status => {
-                assert_eq!(status, RunStatus::Succeeded, "{details:?}");
-                break;
-            }
+        let status = details.summary.status;
+        if matches!(status, RunStatus::Queued | RunStatus::Running) && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            continue;
         }
+        assert_eq!(status, RunStatus::Succeeded, "{details:?}");
+        break;
     }
 
     let record = |id: &str| std::fs::read_to_string(rec_dir.join(format!("{id}.rec")));
