@@ -49,7 +49,6 @@ async fn start_test_daemon(data_dir: &Path) -> TestResult<RunningDaemon> {
         DaemonConfig {
             data_dir: data_dir.to_path_buf(),
             port: 0,
-            max_concurrency: 2,
             ..DaemonConfig::default()
         },
         Arc::new(FakeInstalledDetector),

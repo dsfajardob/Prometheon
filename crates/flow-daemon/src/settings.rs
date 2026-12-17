@@ -188,7 +188,17 @@ async fn put_settings(
     State(state): State<AppState>,
     Json(raw): Json<Value>,
 ) -> Result<Json<AppSettings>, Spec002ApiError> {
-    let settings = parse_settings_object(&raw)?;
+    let _writing = state.settings_writes.lock().await;
+    write_settings(&state, &raw).await
+}
+
+/// Saves `raw` as the whole settings and applies its concurrency caps to the live pool. The
+/// caller holds `settings_writes`, so no two writes interleave.
+async fn write_settings(
+    state: &AppState,
+    raw: &Value,
+) -> Result<Json<AppSettings>, Spec002ApiError> {
+    let settings = parse_settings_object(raw)?;
     let path = settings_file_path(&state.data_dir);
     let mut merged = match read_settings_raw(&path).await? {
         None => Map::new(),
@@ -222,16 +232,28 @@ async fn put_settings(
         .map_err(|err| {
             Spec002ApiError::internal(format!("Failed to write settings file: {err}"))
         })?;
+    state
+        .concurrency
+        .set_settings(settings.concurrency_or_default());
     Ok(Json(settings))
 }
 
 /// Changes only the keys the body names; a key set to `null` is removed.
-pub(crate) async fn patch_settings(
+async fn patch_settings(
     State(state): State<AppState>,
     Json(raw): Json<Value>,
 ) -> Result<Json<AppSettings>, Spec002ApiError> {
+    let _writing = state.settings_writes.lock().await;
+    patch_settings_locked(&state, raw).await
+}
+
+/// [`patch_settings`] for a caller that already holds `settings_writes`.
+pub(crate) async fn patch_settings_locked(
+    state: &AppState,
+    raw: Value,
+) -> Result<Json<AppSettings>, Spec002ApiError> {
     let Some(patch) = raw.as_object() else {
-        return put_settings(State(state), Json(raw)).await;
+        return write_settings(state, &raw).await;
     };
     if let Some(key) = patch.keys().find(|k| !KNOWN_KEYS.contains(&k.as_str())) {
         return Err(invalid_field(
@@ -253,7 +275,7 @@ pub(crate) async fn patch_settings(
             merged.insert(key.clone(), value.clone());
         }
     }
-    put_settings(State(state), Json(Value::Object(merged))).await
+    write_settings(state, &Value::Object(merged)).await
 }
 
 #[cfg(test)]

@@ -102,7 +102,6 @@ pub struct DaemonConfig {
     pub data_dir: PathBuf,
     pub host: String,
     pub port: u16,
-    pub max_concurrency: usize,
     pub static_dir: Option<PathBuf>,
     /// Additional allowed browser origins (e.g., Tauri app origins or a configured local dev server).
     pub allowed_origins: Vec<String>,
@@ -114,7 +113,6 @@ impl Default for DaemonConfig {
             data_dir: PathBuf::from(".flow-data"),
             host: "127.0.0.1".to_owned(),
             port: 3000,
-            max_concurrency: 4,
             static_dir: None,
             allowed_origins: Vec::new(),
         }
@@ -300,6 +298,7 @@ async fn start_daemon_inner(
         limit_holds,
         session_drivers: session_driver::SessionDrivers::default(),
         concurrency,
+        settings_writes: Arc::default(),
     };
 
     let origin_policy = OriginPolicy::new(addr, &config.allowed_origins);
@@ -318,7 +317,6 @@ async fn start_daemon_inner(
     tracing::info!(
         origin = %format!("http://{addr}"),
         data_dir = %config.data_dir.display(),
-        max_concurrency = config.max_concurrency.max(1),
         "flow-daemon listening"
     );
 

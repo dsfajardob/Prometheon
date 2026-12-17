@@ -26,7 +26,9 @@ use flow_contracts::{
 use flow_engine::{
     CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, LOCAL_MODEL_PREFIX,
     LibraryInjectionItem, ValidationContext, assemble_library_injection, bind_flow_config,
-    bind_flow_graph, compose_system_prompt_with_skills,
+    bind_flow_graph,
+    branch_gate::QueueWaits,
+    compose_system_prompt_with_skills,
     coordinator::{NodePermitFacts, PermitGatedHarness},
     executors::{NodeKindKey, is_visual_only_kind},
     find_agents_blocked_by_local_server,
@@ -1467,12 +1469,14 @@ impl RunManager {
                 .with_talk(talk),
         );
         // Every agent process takes a place from the daemon-wide pool right before it starts.
+        let queue_waits = Arc::new(QueueWaits::default());
         let gated: Arc<dyn HarnessAdapter> = Arc::new(PermitGatedHarness {
             inner: bridge,
             pool: Arc::clone(&self.permits) as Arc<dyn ExecutionPermitPool>,
             session_id,
             bypass: is_trial.then_some(PermitBypassReason::Trial),
             nodes: permit_facts,
+            waits: Arc::clone(&queue_waits),
         });
         let agent_workspace = (
             is_git_workspace,
@@ -1482,8 +1486,9 @@ impl RunManager {
 
         let coordinator = FlowCoordinator::with_custom_executors(
             CoordinatorConfig {
-                // Plain folders run one node at a time; the pool caps the rest.
-                max_concurrency: if is_git_workspace { usize::MAX } else { 1 },
+                // Plain folders run one node at a time; a Git workspace's branches stay under
+                // the live global cap (below), which also bounds worktrees and code nodes.
+                max_concurrency: 1,
                 workspace_is_git: is_git_workspace,
                 workspace_git_head: workspace_git_head.clone(),
                 node_output_subdirs,
@@ -1516,7 +1521,13 @@ impl RunManager {
                     )),
                 );
             },
-        );
+        )
+        .with_queue_waits(queue_waits);
+        let coordinator = if is_git_workspace {
+            coordinator.with_live_branch_cap(self.permits.branch_cap())
+        } else {
+            coordinator
+        };
 
         match coordinator.validate_graph(&flow) {
             Ok(()) => {}
@@ -2013,12 +2024,6 @@ fn compose_agent_and_skills_without_project(
     Some(ComposedSystemPrompt { parts, rendered })
 }
 
-/// Points every agent on a `local/<id>` model at the local model server of the app settings:
-/// its harness class writes its own per-run config, and the address (never a key) marks the
-/// run, so a failure is checked against that address before it can read as a quota.
-///
-/// # Errors
-/// A field error naming each agent on a `local/<id>` model when no address is saved.
 /// What the permit pool needs of each agent node: a judge (verdict output) goes first, and a
 /// local model counts against the local cap.
 fn node_permit_facts(planned: &BTreeMap<NodeId, PlannedNode>) -> BTreeMap<NodeId, NodePermitFacts> {
@@ -2038,6 +2043,12 @@ fn node_permit_facts(planned: &BTreeMap<NodeId, PlannedNode>) -> BTreeMap<NodeId
         .collect()
 }
 
+/// Points every agent on a `local/<id>` model at the local model server of the app settings:
+/// its harness class writes its own per-run config, and the address (never a key) marks the
+/// run, so a failure is checked against that address before it can read as a quota.
+///
+/// # Errors
+/// A field error naming each agent on a `local/<id>` model when no address is saved.
 async fn apply_local_model_server(
     flow: &mut FlowGraph,
     workspace: &WorkspacePaths,

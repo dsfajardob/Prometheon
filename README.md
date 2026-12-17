@@ -107,7 +107,7 @@ Override defaults inline to run isolated instances side by side:
 
 ```bash
 make dev PORT=3001 VITE_PORT=5174 DATA_DIR=/tmp/prometheon-2
-make prod PORT=4000 DATA_DIR=/tmp/prometheon-prod MAX_CONCURRENCY=8
+make prod PORT=4000 DATA_DIR=/tmp/prometheon-prod
 ```
 
 ### 1. Install Dependencies
@@ -163,7 +163,6 @@ cargo run -p flow-daemon -- \
 | `--data-dir <PATH>` | `FLOW_DATA_DIR` | `.flow-data` | Isolated root for `state.db`, `cas/`, worktrees, and run scratch/logs. |
 | `--host <HOST>` | — | `127.0.0.1` | Local bind host address. |
 | `--port <PORT>` | — | `3000` | Local bind port (`0` selects an OS-assigned ephemeral port). |
-| `--max-concurrency <N>` | — | `4` | Maximum concurrent harness executions per run (clamped to `>= 1`). |
 | `--static-dir <PATH>` | — | *(none)* | Optional directory containing built frontend static assets (SPA fallback to `index.html`). |
 
 </details>

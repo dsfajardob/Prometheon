@@ -242,7 +242,6 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         DaemonConfig {
             data_dir: data_dir.clone(),
             port: 0,
-            max_concurrency: 2,
             ..DaemonConfig::default()
         },
         detector,
@@ -937,7 +936,6 @@ async fn legacy_schema_store_is_unavailable_and_byte_identical_on_get_until_writ
     let cfg = DaemonConfig {
         data_dir: data_dir.clone(),
         port: 0,
-        max_concurrency: 2,
         ..DaemonConfig::default()
     };
 
@@ -1068,7 +1066,6 @@ async fn older_schema_store_preserves_project_record_on_patch_and_upgrades_on_wr
     let cfg = DaemonConfig {
         data_dir,
         port: 0,
-        max_concurrency: 2,
         ..DaemonConfig::default()
     };
 

@@ -385,7 +385,7 @@ Parallel flow branches execute concurrently against the same Git repository with
   - `LOG_COALESCE_INTERVAL_MS = 33` caps WebSocket log frame emission at ~30 Hz without losing a single byte.
   - Available both as a standalone stream task (`flow_harnesses::spawn_log_coalescer`) and embedded inside `flow_daemon::run_manager::DaemonEventSink` via `LogCoalesceBuffer`. Buffered chunks are coalesced per `(NodeId, LogStream)` and flushed every 33 ms **and** synchronously before any non-log `RunEvent` (state transitions, telemetry, outputs, log seal, loop break) so causal ordering is always preserved.
 - **Instance Isolation (`crates/flow-daemon/src/main.rs` & `lib.rs`):**
-  - `flow-daemon` honors `--data-dir <PATH>` (`FLOW_DATA_DIR`), `--host`, `--port` (including `0` for OS-assigned ephemeral ports), `--max-concurrency`, and `--static-dir`. All orchestrator state (`state.db`, `cas/`, `worktrees/`, `runs/`) resides exclusively under `{data_dir}`.
+  - `flow-daemon` honors `--data-dir <PATH>` (`FLOW_DATA_DIR`), `--host`, `--port` (including `0` for OS-assigned ephemeral ports), and `--static-dir`. How many agents run at once is the `concurrency` app setting (`/api/settings/concurrency`), live; a run's branches stay under its global cap. All orchestrator state (`state.db`, `cas/`, `worktrees/`, `runs/`) resides exclusively under `{data_dir}`.
 
 ---
 
@@ -447,7 +447,7 @@ To keep React Flow canvas interactions and workspace tabs smooth at 60 FPS even 
 1. **In-Process Ephemeral Daemon Boot (`crates/flow-tauri/src/lib.rs`):**
    - Resolves an isolated `data_dir` using `resolve_data_dir()`: `FLOW_DATA_DIR` env override -> OS `app.path().app_data_dir()` -> `{temp_dir}/prometheon-data`.
    - Discovers built SPA assets via `static_dir_candidates()` + `resolve_static_dir()` (checking bundled resource `dist`/`canvas-dist`/root and ancestor `packages/canvas/dist` directories containing `index.html`).
-   - Boots `flow_daemon::start_daemon()` in-process bound strictly to `127.0.0.1:0` (`DEFAULT_MAX_CONCURRENCY = 4`), serving the exact same SPEC-001 and SPEC-002 HTTP/WS APIs as standalone browser mode.
+   - Boots `flow_daemon::start_daemon()` in-process bound strictly to `127.0.0.1:0`, serving the exact same SPEC-001 and SPEC-002 HTTP/WS APIs as standalone browser mode.
 2. **Pre-Script Origin Injection:**
    - Generates `window.__PROMETHEON_DAEMON_ORIGIN__ = "<escaped-origin>";` via `build_origin_init_script()` (escaping `"`, `\`, `<`, `>`, `&`, control chars, U+2028, and U+2029) and attaches it to `WebviewWindowBuilder::initialization_script()` before any page script executes.
    - When built static UI exists (`has_static_dir == true`), opens `WebviewUrl::External(daemon_origin)` directly at `1440x900` (`DEFAULT_WINDOW_WIDTH` x `DEFAULT_WINDOW_HEIGHT`). Otherwise opens `WebviewUrl::App("index.html")` (Vite `devUrl` `http://127.0.0.1:5173` in dev mode, or bundled `crates/flow-tauri/web-shell/index.html` diagnostic shell).

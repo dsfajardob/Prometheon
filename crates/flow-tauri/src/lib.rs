@@ -34,9 +34,6 @@ pub const DEFAULT_WINDOW_WIDTH: f64 = 1440.0;
 /// Default desktop window height matching the Prometheon 1440x900 UI baseline.
 pub const DEFAULT_WINDOW_HEIGHT: f64 = 900.0;
 
-/// Default maximum concurrent harness executions for the embedded daemon.
-pub const DEFAULT_MAX_CONCURRENCY: usize = 4;
-
 /// Primary desktop window label matching `capabilities/default.json`.
 pub const MAIN_WINDOW_LABEL: &str = "main";
 
@@ -211,7 +208,6 @@ pub fn build_daemon_config(
         data_dir,
         host: "127.0.0.1".to_owned(),
         port: 0,
-        max_concurrency: DEFAULT_MAX_CONCURRENCY,
         static_dir,
         allowed_origins,
     }
@@ -532,8 +528,8 @@ mod tests {
     use tauri::WebviewUrl;
 
     use super::{
-        DAEMON_ORIGIN_GLOBAL, DEFAULT_MAX_CONCURRENCY, LockRefusalMessage, build_daemon_config,
-        build_origin_init_script, lock_refusal_message, render_lock_refusal_html, resolve_data_dir,
+        DAEMON_ORIGIN_GLOBAL, LockRefusalMessage, build_daemon_config, build_origin_init_script,
+        lock_refusal_message, render_lock_refusal_html, resolve_data_dir,
         resolve_initial_webview_url, resolve_static_dir, static_dir_candidates,
     };
 
@@ -649,7 +645,6 @@ mod tests {
         );
         assert_eq!(with_static.host, "127.0.0.1");
         assert_eq!(with_static.port, 0);
-        assert_eq!(with_static.max_concurrency, DEFAULT_MAX_CONCURRENCY);
         assert_eq!(with_static.data_dir, data_dir);
         assert_eq!(with_static.static_dir, static_dir);
         assert_eq!(with_static.allowed_origins, expected_tauri);

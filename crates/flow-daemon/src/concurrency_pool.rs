@@ -5,6 +5,10 @@
 //! it behind a mutex, wakes the waiters it lets in, and stores where each waiting node stands as
 //! `NodeQueueUpdated` and its start as `NodeQueueAdmitted` in the run's workspace event log. The
 //! caps live in `settings.json` (`AppSettings::concurrency`).
+//!
+//! A consultation (an agent asking a peer over a talk line) runs inside its asker's place: it
+//! never calls the pool, so it never waits and records no bypass event (accepted as designed).
+//! The global cap also bounds the branches of one run (`FlowCoordinator::with_live_branch_cap`).
 
 use std::{
     collections::BTreeMap,
@@ -24,12 +28,12 @@ use flow_contracts::{
 };
 use flow_engine::{ConcurrencyQueueState, EnqueueOutcome, QueueTicket};
 use serde_json::{Value, json};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::{
     error::Spec002ApiError,
     routes::AppState,
-    settings::{patch_settings, settings_file_path},
+    settings::{patch_settings_locked, settings_file_path},
 };
 
 type Outbox = mpsc::UnboundedSender<(Arc<dyn EventStore>, NewEvent)>;
@@ -159,6 +163,12 @@ impl Drop for RunQueueWatch {
 /// The daemon's one [`ExecutionPermitPool`] under the live [`ConcurrencySettings`].
 pub struct GlobalConcurrencyPool {
     shared: Arc<Shared>,
+    /// The live global cap, for the branch cap of every run.
+    global_cap: watch::Sender<usize>,
+}
+
+fn global_cap_of(settings: &ConcurrencySettings) -> usize {
+    usize::try_from(settings.global_max_workers.get()).unwrap_or(usize::MAX)
 }
 
 impl GlobalConcurrencyPool {
@@ -173,6 +183,7 @@ impl GlobalConcurrencyPool {
                 }
             }
         });
+        let (global_cap, _) = watch::channel(global_cap_of(&settings));
         let inner = Inner {
             queue: ConcurrencyQueueState::new(settings),
             waiters: BTreeMap::new(),
@@ -184,11 +195,19 @@ impl GlobalConcurrencyPool {
                 inner: Mutex::new(inner),
                 outbox,
             }),
+            global_cap,
         }
+    }
+
+    /// The live global cap; a run's branches stay under it (a new cap applies to the next node).
+    #[must_use]
+    pub fn branch_cap(&self) -> watch::Receiver<usize> {
+        self.global_cap.subscribe()
     }
 
     /// New caps apply at once: waiters that now fit start without waiting for a place to free.
     pub fn set_settings(&self, settings: ConcurrencySettings) {
+        self.global_cap.send_replace(global_cap_of(&settings));
         let mut inner = self.shared.lock();
         inner.queue.set_settings(settings);
         self.shared.pump(&mut inner);
@@ -285,7 +304,7 @@ fn invalid(field: &str, code: &str, message: String) -> Spec002ApiError {
 }
 
 /// Changes only the caps the body names (a `null` resets one), saves them in `settings.json`
-/// and applies them to the live pool.
+/// and applies them to the live pool, through the one settings write path.
 async fn patch_concurrency(
     State(state): State<AppState>,
     Json(raw): Json<Value>,
@@ -294,6 +313,7 @@ async fn patch_concurrency(
         let message = "The body must be a JSON object.".to_owned();
         return Err(invalid("concurrency", "invalid_settings", message));
     };
+    let _writing = state.settings_writes.lock().await;
     let current = load_concurrency_settings(&state.data_dir).await;
     let Ok(Value::Object(mut merged)) = serde_json::to_value(&current) else {
         return Err(Spec002ApiError::internal(
@@ -314,7 +334,6 @@ async fn patch_concurrency(
     let next: ConcurrencySettings = serde_json::from_value(Value::Object(merged))
         .map_err(|err| invalid("concurrency", "invalid_field", err.to_string()))?;
     let body = json!({ "concurrency": &next });
-    let _saved = patch_settings(State(state.clone()), Json(body)).await?;
-    state.concurrency.set_settings(next.clone());
+    let _saved = patch_settings_locked(&state, body).await?;
     Ok(Json(next))
 }

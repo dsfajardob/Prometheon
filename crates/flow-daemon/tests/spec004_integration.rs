@@ -89,7 +89,6 @@ async fn start_spec004_daemon(
             data_dir: data_dir.to_path_buf(),
             host: "127.0.0.1".to_owned(),
             port: 0,
-            max_concurrency: 4,
             static_dir: None,
             allowed_origins: Vec::new(),
         },
@@ -448,7 +447,6 @@ async fn start_daemon_seeds_all_defined_agents_automatically() -> TestResult {
         data_dir: data_dir.path().to_path_buf(),
         host: "127.0.0.1".to_owned(),
         port: 0,
-        max_concurrency: 2,
         static_dir: None,
         allowed_origins: Vec::new(),
     })
@@ -925,7 +923,6 @@ async fn definition_files_are_truth_across_restarts_edits_deletes_shipped_update
     let cfg = DaemonConfig {
         data_dir: data_dir.clone(),
         port: 0,
-        max_concurrency: 2,
         ..DaemonConfig::default()
     };
 

@@ -192,6 +192,7 @@ async fn cap_two_is_fair_lets_judges_first_never_blocks_consults_and_keeps_waits
             session_id: Some(SessionId::new("d")),
             bypass,
             nodes: BTreeMap::from([(NodeId::new("d1"), NodePermitFacts::default())]),
+            waits: Arc::default(),
         };
         let req = HarnessRequest {
             run_id: RunId::new("run-d"),
@@ -224,9 +225,18 @@ async fn send(
     method: Method,
     body: Option<Value>,
 ) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+    send_to(daemon, "/api/settings/concurrency", method, body).await
+}
+
+async fn send_to(
+    daemon: &flow_daemon::RunningDaemon,
+    uri: &str,
+    method: Method,
+    body: Option<Value>,
+) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
     let req = Request::builder()
         .method(method)
-        .uri("/api/settings/concurrency")
+        .uri(uri)
         .header(header::HOST, daemon.addr().to_string())
         .header(header::ORIGIN, daemon.origin())
         .header(header::CONTENT_TYPE, "application/json")
@@ -284,6 +294,56 @@ async fn patching_the_caps_saves_them_and_wakes_waiters_at_once() -> TestResult 
     assert_eq!(saved["concurrency"]["global_max_workers"], json!(2));
     let (status, _) = send(&daemon, Method::PATCH, Some(json!({ "global_max": 2 }))).await?;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_general_settings_route_applies_new_caps_at_once_and_writes_never_lose_one()
+-> TestResult {
+    let dir = tempfile::tempdir()?;
+    let config = DaemonConfig {
+        data_dir: dir.path().to_path_buf(),
+        port: 0,
+        ..DaemonConfig::default()
+    };
+    let daemon = start_daemon_with_detector(config, Arc::new(NoClis)).await?;
+    let caps = json!({ "concurrency": { "global_max_workers": 1 } });
+    let (status, _) = send_to(&daemon, "/api/settings", Method::PUT, Some(caps)).await?;
+    assert_eq!(status, StatusCode::OK);
+    let (_, body) = send(&daemon, Method::GET, None).await?;
+    assert_eq!(body["global_max_workers"], json!(1));
+    // The live pool took the new cap too: its branch cap, and a second place now waits.
+    let pool = Arc::clone(&daemon.state().concurrency);
+    assert_eq!(*pool.branch_cap().borrow(), 1);
+    let held = take(&pool, ask("a", "a1", ExecutionLane::Normal)).await?;
+    let second = tokio::time::timeout(TICK, pool.acquire(ask("b", "b1", ExecutionLane::Normal)));
+    assert!(second.await.is_err(), "the pool runs one at a time");
+    drop(held);
+
+    // Two writes at once: neither loses the other's cap.
+    let (a, b) = tokio::join!(
+        send(
+            &daemon,
+            Method::PATCH,
+            Some(json!({ "global_max_workers": 3 }))
+        ),
+        send(
+            &daemon,
+            Method::PATCH,
+            Some(json!({ "local_model_max_workers": 2 }))
+        ),
+    );
+    assert_eq!((a?.0, b?.0), (StatusCode::OK, StatusCode::OK));
+    let (_, body) = send(&daemon, Method::GET, None).await?;
+    assert_eq!(
+        (
+            body["global_max_workers"].clone(),
+            body["local_model_max_workers"].clone()
+        ),
+        (json!(3), json!(2))
+    );
+    assert_eq!(*pool.branch_cap().borrow(), 3);
     daemon.shutdown().await;
     Ok(())
 }

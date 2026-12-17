@@ -553,6 +553,8 @@ pub struct AppState {
     pub session_drivers: crate::session_driver::SessionDrivers,
     /// The daemon-wide places to run agent processes, under the live concurrency caps.
     pub concurrency: Arc<crate::concurrency_pool::GlobalConcurrencyPool>,
+    /// Held by every write of `settings.json`, so concurrent read-modify-writes cannot lose one.
+    pub settings_writes: Arc<tokio::sync::Mutex<()>>,
 }
 
 #[derive(Serialize)]

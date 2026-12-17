@@ -86,7 +86,6 @@ async fn start_spec003_daemon(data_dir: &Path) -> TestResult<RunningDaemon> {
             data_dir: data_dir.to_path_buf(),
             host: "127.0.0.1".to_owned(),
             port: 0,
-            max_concurrency: 4,
             static_dir: None,
             allowed_origins: Vec::new(),
         },
