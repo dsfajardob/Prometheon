@@ -22,10 +22,10 @@ use flow_contracts::{
     WorkspacePaths, WorktreeDriver, is_safe_relative_path, session_runtime::SessionGuardLimits,
 };
 use flow_engine::{
-    coordinator::{RunControls, RunEnd},
     CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, LOCAL_MODEL_PREFIX,
     LibraryInjectionItem, ValidationContext, assemble_library_injection, bind_flow_config,
     bind_flow_graph, compose_system_prompt_with_skills,
+    coordinator::{RunControls, RunEnd},
     executors::{NodeKindKey, is_visual_only_kind},
     find_agents_blocked_by_local_server,
     library_scan::scan_library_tree,

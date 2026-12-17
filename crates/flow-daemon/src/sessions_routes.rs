@@ -17,7 +17,7 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     routing::{get, patch, post},
 };
-use flow_contracts::session_runtime::{LimitHoldReason, LimitHoldSummary};
+use flow_contracts::session_runtime::{Actor, LimitHoldReason, LimitHoldSummary, PauseReason};
 use flow_contracts::{
     AgentId, AgentOverride, AgentProfile, AgentRuntimeConfig, AssetHandle, AssetKind, AssetStore,
     AttentionItem, Blake3Hash, BoardColumn, CardExecutionState, CardId, CopySessionDocsRequest,
@@ -26,10 +26,10 @@ use flow_contracts::{
     FlowGraph, FlowId, FlowNodeUiMeta, FlowSettings, FolderAccessMode, FolderLinkStatus,
     FolderPreflightStatus, HarnessDescriptor, HarnessId, LinkedFolder, LocalServerProbe, NewEvent,
     NodeId, NodeKind, OutputContract, OutputKind, ProjectId, ProjectSpecDetail, ProjectSpecStatus,
-    ProjectSpecVersion, ReviseSessionSpecRequest, ReviseSessionSpecResponse, Session,
+    ProjectSpecVersion, ReviseSessionSpecRequest, ReviseSessionSpecResponse, RunId, Session,
     SessionAttachment, SessionCard, SessionCheckpoint, SessionEvent, SessionFolderBinding,
     SessionId, SessionLaunchSnapshot, SessionPreflightReport, SessionPreflightResponse,
-    SessionTemplateConfigFile, SessionTemplateDocument, SessionTurn, SpecDocument,
+    SessionStatus, SessionTemplateConfigFile, SessionTemplateDocument, SessionTurn, SpecDocument,
     SyncTurnCardsRequest, TurnConversationItem, TurnId, TurnOutputRecord, TurnStatus,
     UpdateSessionCardRequest, UpdateSessionRequest, UpdateSessionTurnRequest, WorkspacePaths,
     generate_prefixed_ulid, is_safe_relative_path, now_utc_ms,
@@ -39,6 +39,11 @@ use flow_engine::{
     TurnRoundFlowEngine, ValidationContext, build_turns_from_flow, compute_launch_defaults,
     derive_session_title, effective_disabled_nodes, evaluate_session_preflight, flow_outputs_code,
     map_spec_documents_for_session, normalize_spec_doc_path, passive_mime, plan_spec_revision,
+    session_engine::{
+        gates::EngineGate,
+        lifecycle::{Lifecycle, LifecycleError, LifecycleRequest, is_ended, transition},
+        state::SessionState,
+    },
     skipped_step_ids, validate_card_folder_scope, validate_folderless_session,
     validate_linked_card_groups, validate_local_server_url, validate_spec_documents,
 };
@@ -127,6 +132,11 @@ pub fn sessions_router() -> Router<AppState> {
             post(copy_session_to_project),
         )
         .route("/sessions/{id}/spec/revise", post(revise_session_spec))
+        .route("/sessions/{id}/pause", post(pause_session))
+        .route("/sessions/{id}/stop-now", post(stop_session_now))
+        .route("/sessions/{id}/resume", post(resume_session))
+        .route("/sessions/{id}/cancel", post(cancel_session))
+        .route("/sessions/{id}/finish", post(finish_session))
         .route("/attention", get(list_attention_items))
         .merge(crate::gates_routes::gates_router())
 }
@@ -1759,6 +1769,183 @@ pub(crate) async fn wake_driver(
     drivers
         .ensure(Arc::clone(store), runs, session_id.clone())
         .await;
+}
+
+/// What the user asks of a session from its header.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SessionControl {
+    Pause,
+    StopNow,
+    Resume,
+    Cancel,
+    Finish,
+}
+
+type Controlled = Result<(StatusCode, Json<Session>), Spec002ApiError>;
+
+async fn pause_session(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Controlled {
+    control_session(&state, SessionId::new(id), SessionControl::Pause).await
+}
+
+async fn stop_session_now(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Controlled {
+    control_session(&state, SessionId::new(id), SessionControl::StopNow).await
+}
+
+async fn resume_session(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Controlled {
+    control_session(&state, SessionId::new(id), SessionControl::Resume).await
+}
+
+async fn cancel_session(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Controlled {
+    control_session(&state, SessionId::new(id), SessionControl::Cancel).await
+}
+
+async fn finish_session(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Controlled {
+    control_session(&state, SessionId::new(id), SessionControl::Finish).await
+}
+
+/// Pause (the runs going finish first), stop now (they are cut, kept to resume), resume,
+/// cancel or finish (the turns not done are skipped). The pure lifecycle says which status
+/// follows; it is written with its event, then a stop cancels the runs going (the driver
+/// records them as cut) and the driver is woken. Answers 202, or 409 when the session's
+/// status does not allow it; asking again for what already holds changes nothing.
+async fn control_session(state: &AppState, sid: SessionId, control: SessionControl) -> Controlled {
+    let (store, _) = find_session_store_for_write(state, &sid).await?;
+    let db = store.db();
+    let live: BTreeSet<RunId> = (db.list_checkpoints(&sid).await?.into_iter())
+        .filter(|cp| cp.state == CardExecutionState::Running)
+        .filter_map(|cp| cp.run_id)
+        .collect();
+    // Resume reads only which gates are still open; it leaves them as they are.
+    let mut gates = SessionState::new(Vec::new(), std::num::NonZeroU32::MIN);
+    for (gate, _) in db.list_gates(Some(&sid)).await?.into_iter().filter(|g| g.1) {
+        let (round, decision) = (0, None);
+        gates.gates.push(EngineGate {
+            gate,
+            round,
+            decision,
+        });
+    }
+    let reason = PauseReason::User;
+    let request = match control {
+        SessionControl::Pause => Some(LifecycleRequest::Pause {
+            reason: reason.clone(),
+            finishing_runs: u32::try_from(live.len()).unwrap_or(u32::MAX),
+        }),
+        SessionControl::StopNow => Some(LifecycleRequest::StopNow {
+            reason: reason.clone(),
+        }),
+        SessionControl::Resume => Some(LifecycleRequest::Resume),
+        SessionControl::Cancel => Some(LifecycleRequest::Cancel),
+        SessionControl::Finish => None,
+    };
+    let mut saved = None;
+    for _ in 0..8 {
+        let Some(mut session) = db.get_session(&sid, None).await? else {
+            return Err(Spec002ApiError::not_found(format!(
+                "Session '{sid}' not found"
+            )));
+        };
+        let read = session.updated_at_utc_ms;
+        let current = Lifecycle {
+            status: session.status,
+            pause_reason: session.pause_reason.clone(),
+            finishing_runs: session.finishing_runs_count.unwrap_or(0),
+        };
+        let next = match &request {
+            Some(request) => transition(&current, request, &gates),
+            None if is_ended(current.status) => Err(LifecycleError::Ended(current.status)),
+            None => Ok(Lifecycle {
+                status: SessionStatus::Completed,
+                pause_reason: None,
+                finishing_runs: 0,
+            }),
+        };
+        let next = next.map_err(|err| {
+            let detail = match err {
+                LifecycleError::Ended(status) => format!("The session has ended ({status:?})"),
+                LifecycleError::NotPaused(status) => {
+                    format!("Only a paused session resumes; this one is {status:?}")
+                }
+            };
+            Spec002ApiError::conflict(detail, Vec::new())
+        })?;
+        if next == current {
+            return Ok((StatusCode::ACCEPTED, Json(session)));
+        }
+        let now = now_utc_ms();
+        if control == SessionControl::Finish {
+            let open = session.turns.iter_mut();
+            for turn in open.filter(|t| !matches!(t.status, TurnStatus::Done | TurnStatus::Skipped))
+            {
+                apply_turn_status_transition(turn, TurnStatus::Skipped, now);
+                let text = "Skipped: the session was finished".to_owned();
+                turn.activity.push(make_turn_activity_item(text, now));
+            }
+        }
+        let paused_at = session.paused_at_utc_ms.unwrap_or(now);
+        session.paused_at_utc_ms = next.pause_reason.as_ref().map(|_| paused_at);
+        session.finishing_runs_count =
+            (next.status == SessionStatus::Pausing).then_some(next.finishing_runs);
+        session.status = next.status;
+        session.pause_reason.clone_from(&next.pause_reason);
+        session.updated_at_utc_ms = now;
+        match db.update_session(&session, read).await {
+            Err(DaemonError::Conflict { .. }) => {}
+            written => {
+                saved = Some((written?, next));
+                break;
+            }
+        }
+    }
+    let Some((Some(session), next)) = saved else {
+        return Err(Spec002ApiError::conflict(
+            "The session kept changing; try again",
+            Vec::new(),
+        ));
+    };
+    let event = match control {
+        SessionControl::Pause if next.status == SessionStatus::Pausing => {
+            SessionEvent::SessionPausing {
+                reason,
+                finishing_runs_count: next.finishing_runs,
+            }
+        }
+        SessionControl::Pause | SessionControl::StopNow => SessionEvent::SessionPaused { reason },
+        SessionControl::Resume => SessionEvent::SessionResumed { by: Actor::User },
+        SessionControl::Cancel | SessionControl::Finish => SessionEvent::SessionFinished {
+            status: next.status,
+        },
+    };
+    db.event_store()
+        .append(NewEvent::session(sid.clone(), None, event))
+        .await
+        .map_err(DaemonError::from)?;
+    // Stop now, cancel and finish do not wait for the runs going: they are cut.
+    if matches!(
+        control,
+        SessionControl::StopNow | SessionControl::Cancel | SessionControl::Finish
+    ) {
+        for run_id in &live {
+            let _ = state.run_manager.cancel_run(run_id).await;
+        }
+    }
+    wake_driver(state, &store, &sid).await;
+    Ok((StatusCode::ACCEPTED, Json(session)))
 }
 
 async fn delete_session_turn(

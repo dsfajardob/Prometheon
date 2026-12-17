@@ -3375,7 +3375,12 @@ settings: FlowSettings } |
  *  The user changed how the session runs (for example which gates resolve by themselves).
  *  `settings` replaces the earlier ones in full and is resolved the same way.
  */
-{ type: "settings_changed"; settings: FlowSettings; by: Actor } | { type: "session_paused"; reason: PauseReason } | { type: "session_resumed"; by: Actor } | { type: "session_finished"; status: SessionStatus } | { type: "round_started"; round: number } | { type: "turn_started"; turn_id: TurnId; step_id: StepId; round: number } | { type: "turn_finished"; turn_id: TurnId; status: TurnStatus } | 
+{ type: "settings_changed"; settings: FlowSettings; by: Actor } | 
+/**
+ *  Pause was asked for while CLI runs were going: no new run starts and these
+ *  `finishing_runs_count` runs finish first, then `SessionPaused` follows.
+ */
+{ type: "session_pausing"; reason: PauseReason; finishing_runs_count: number } | { type: "session_paused"; reason: PauseReason } | { type: "session_resumed"; by: Actor } | { type: "session_finished"; status: SessionStatus } | { type: "round_started"; round: number } | { type: "turn_started"; turn_id: TurnId; step_id: StepId; round: number } | { type: "turn_finished"; turn_id: TurnId; status: TurnStatus } | 
 /**
  *  A turn waits and has not finished: for the user, a prerequisite output, cards or a
  *  gate. `reason` says what it waits for.
