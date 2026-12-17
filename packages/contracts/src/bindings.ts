@@ -6,6 +6,32 @@ export type Actor = { kind: "user" } | { kind: "agent"; agent_id: AgentId } |
 /**  The engine itself: a rule of the flow, an automatic approval, a timer. */
 { kind: "system" };
 
+/**
+ *  Why an invocation failed, in terms every harness and runtime shares. The runner maps each
+ *  adapter failure to exactly one class and stores it with the invocation.
+ */
+export type AdapterErrorClass = 
+/**  The invocation ran past its time budget. */
+"timeout" | 
+/**  The provider refused for rate or quota reasons. */
+"rate_limit" | 
+/**  The requested model is unknown to the CLI or provider. */
+"model_not_found" | 
+/**  A local model server (an OpenAI-compatible endpoint on this machine) did not answer. */
+"local_server_unreachable" | 
+/**  The tool (MCP) server given to the CLI did not answer. */
+"tool_server_unreachable" | 
+/**  The output still broke its contract after the repair attempt. */
+"invalid_output" | 
+/**  The user or the run cancelled the invocation. */
+"cancelled" | 
+/**  The harness cannot do what the invocation asked of it. */
+"provider_not_supported" | 
+/**  The process stopped producing output while still alive. */
+"stuck" | 
+/**  Anything else: a bug or an unexpected failure of Prometheon itself. */
+"internal_error";
+
 export type AgentBackingKind = 
 /**  Direct raw CLI harness class instance (`agy`, `claude`, `codex`, `pi`, `opencode`). */
 "CliHarnessClass" | 
@@ -1706,6 +1732,53 @@ export type InvocationBudgets = {
 	max_consults?: number | null,
 };
 
+/**
+ *  Whether an invocation does the node's work or answers another agent's `ask_agent` question.
+ *  A consult is read-only and counts against its parent's consult cap.
+ */
+export type InvocationKind = "work" | "consult";
+
+/**  Tokens and cost one model spent in an invocation, summed over its usage reports. */
+export type InvocationModelUsage = {
+	model: string,
+	usage: TokenUsage,
+	cached_input_tokens: number,
+	cache_write_tokens: number,
+	reasoning_tokens: number,
+	cost_usd?: number | null,
+};
+
+/**
+ *  Everything the invocation runner needs to run one agent once. Built before the run starts and
+ *  kept with its record, so the trace shows exactly what the agent was given.
+ */
+export type InvocationPlan = {
+	invocation_id: string,
+	kind: InvocationKind,
+	run_id: RunId,
+	node_id: NodeId,
+	agent_id: AgentId,
+	/**  Round of the node's loop, from 1. */
+	iteration: number,
+	session_id?: SessionId | null,
+	turn_id?: TurnId | null,
+	card_id?: CardId | null,
+	/**  The work invocation that asked, for a consult. */
+	parent_invocation_id?: string | null,
+	/**  The talk-line conversation this invocation belongs to. */
+	conversation_id?: string | null,
+	/**  The agent as resolved when the invocation was planned. */
+	agent_snapshot: AgentConfigFile,
+	prompt: ComposedPromptBundle,
+	invocation: AgentInvocation,
+	budgets: InvocationBudgets,
+	grants: ToolGrantSet,
+	/**  The output kind the agent must submit; `None` when the step asks for no output. */
+	expected_output?: OutputKind | null,
+	/**  Git commit the agent's folder was at when it started, to read its changes from. */
+	start_ref?: string | null,
+};
+
 /**  The command line a harness class builds for a previewed invocation. */
 export type InvocationPreview = {
 	program: string,
@@ -1737,6 +1810,23 @@ export type InvocationRecord = {
 	reasoning_text?: string | null,
 	reported_tool_calls?: CustomAgentReportedToolCall[],
 	custom_kpis?: CustomAgentKpi[],
+};
+
+/**  How one invocation ended. `error_class` is `None` exactly when it succeeded. */
+export type InvocationResult = {
+	invocation_id: string,
+	error_class?: AdapterErrorClass | null,
+	error_message?: string | null,
+	started_at_utc_ms: number,
+	first_output_at_utc_ms?: number | null,
+	duration_ms: number,
+	/**  The session id the CLI reported, to resume or fork the conversation later. */
+	cli_session_id?: string | null,
+	final_text?: string | null,
+	reasoning_text?: string | null,
+	/**  One record per output attempt (the first and, after a failure, the repair). */
+	output_validation?: OutputValidationRecord[],
+	usage?: InvocationModelUsage[],
 };
 
 export type LibraryCliSupport = {
