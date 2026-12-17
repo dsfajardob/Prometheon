@@ -1935,7 +1935,15 @@ export type OutputCheckResult = {
 	findings: OutputFinding[],
 };
 
-export type OutputContract = { kind: "any" } | { kind: "text"; expected_files: string[] } | { kind: "code"; check_command?: string | null } | { kind: "data"; json_schema?: Value | null; fields?: DataFieldDef[] | null } | { kind: "verdict" } | { kind: "asset"; accepted_mimes: string[] } | { kind: "cards"; placeholder_note?: string | null };
+export type OutputContract = { kind: "any" } | { kind: "text"; expected_files: string[] } | { kind: "code"; 
+/**
+ *  Deprecated: the check command belongs to the linked folder
+ *  ([`LinkedFolder::check_command`]). Kept only so older agent files still load; new
+ *  contracts leave it empty and no check reads it.
+ */
+check_command?: string | null } | { kind: "data"; json_schema?: Value | null; 
+/**  The typed fields the submitted data must carry. Missing in files written before v2. */
+fields?: DataFieldDef[] | null } | { kind: "verdict" } | { kind: "asset"; accepted_mimes: string[] } | { kind: "cards"; placeholder_note?: string | null };
 
 /**
  *  Facts about a submitted output that only I/O can gather. The daemon collects them; the
@@ -1949,6 +1957,11 @@ export type OutputEvidence = {
 	card_drafts: StructuredCardDraft[],
 	/**  Missing when the folder is not a Git repository or nothing was collected. */
 	git?: GitEvidence | null,
+	/**
+	 *  Files or folders the agent may change, relative to its working folder. `None` means
+	 *  no limit; every changed file must fall under one of them otherwise.
+	 */
+	owned_paths?: string[] | null,
 };
 
 /**  One thing an output check found. */
@@ -1959,6 +1972,19 @@ export type OutputFinding = {
 };
 
 export type OutputKind = "Any" | "Text" | "Code" | "Data" | "Verdict" | "Asset" | "Cards";
+
+/**
+ *  The result of checking one submitted output against its contract. A failed first attempt
+ *  gets one repair attempt, which is recorded again with `attempt` 2.
+ */
+export type OutputValidationRecord = {
+	expected_kind: OutputKind,
+	/**  `None` when the agent submitted nothing. */
+	delivered_kind?: OutputKind | null,
+	passed: boolean,
+	errors: OutputFinding[],
+	attempt: number,
+};
 
 /**
  *  Where a setting can be changed, from the least to the most specific. A more specific layer
@@ -2210,6 +2236,15 @@ export type RecentlyDeletedItem = {
 	id: string,
 	name: string,
 	deleted_at_utc_ms: number,
+};
+
+/**
+ *  A decision an agent made while working, handed in with its output so the session can show
+ *  why the output looks the way it does.
+ */
+export type RecordedDecision = {
+	summary: string,
+	rationale?: string | null,
 };
 
 /**  One labelled value of a command report (`Version` / `2.1.0`). */
@@ -2796,6 +2831,19 @@ export type StructuredCardDraft = {
 	group_id?: string | null,
 	size?: CardSize,
 };
+
+/**  What an agent hands in through the `submit_output` tool. */
+export type SubmitOutputPayload = {
+	output: SubmittedOutput,
+	decisions?: RecordedDecision[] | null,
+};
+
+/**  The output itself, in the shape its kind calls for. */
+export type SubmittedOutput = { kind: "text"; text: string } | { kind: "cards"; cards: StructuredCardDraft[] } | 
+/**  The code itself is in the working folder; the check reads it there. */
+{ kind: "code"; summary: string } | { kind: "verdict"; passed: boolean; reason: string } | { kind: "data"; value: Value } | 
+/**  Files the agent made, relative to its working folder. */
+{ kind: "asset"; paths: string[] };
 
 export type SyncTurnCardsRequest = {
 	author_name: string,

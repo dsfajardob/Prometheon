@@ -75,7 +75,10 @@ use crate::{
 use crate::AppSettings;
 use crate::invocations::*;
 use crate::library::*;
-use crate::projects_agents::{DataFieldDef, DataFieldType};
+use crate::projects_agents::{
+    DataFieldDef, DataFieldType, OutputValidationRecord, RecordedDecision, SubmitOutputPayload,
+    SubmittedOutput,
+};
 
 #[must_use]
 pub fn collect_types() -> Types {
@@ -152,6 +155,10 @@ pub fn collect_types() -> Types {
         .register::<DataFieldType>()
         .register::<DataFieldDef>()
         .register::<OutputContract>()
+        .register::<RecordedDecision>()
+        .register::<SubmittedOutput>()
+        .register::<SubmitOutputPayload>()
+        .register::<OutputValidationRecord>()
         .register::<InvocationBudgets>()
         .register::<AgentRuntimeConfig>()
         .register::<AgentProfile>()

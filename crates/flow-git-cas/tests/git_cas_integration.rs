@@ -1024,3 +1024,58 @@ async fn inspect_repo_facts_probes_detached_merge_and_hooks() -> TestResult {
     assert!(facts.object_count.is_some_and(|c| c > 0));
     Ok(())
 }
+
+#[tokio::test]
+async fn code_probe_detects_commits_dirty_tree_and_changed_files() -> TestResult {
+    let tmp = TempDir::new()?;
+    let repo = tmp.path().join("repo");
+    let start = init_temp_git_repo(&repo).await?.commit_sha;
+    assert_eq!(GitWorktreeDriver::head_rev(&repo).await?, start);
+    assert!(!GitWorktreeDriver::has_new_commit_since(&repo, &start).await?);
+    assert!(GitWorktreeDriver::is_clean_worktree(&repo).await?);
+    assert!(
+        GitWorktreeDriver::changed_files_since(&repo, "--output=x")
+            .await
+            .is_err()
+    );
+
+    tokio::fs::write(repo.join("src/lib.rs"), "pub fn value() -> i32 { 1 }\n").await?;
+    tokio::fs::create_dir_all(repo.join("docs")).await?;
+    tokio::fs::write(repo.join("docs/notes.md"), "notes\n").await?;
+    run_git_test(&repo, &["add", "-A"]).await?;
+    run_git_test(&repo, &["commit", "--no-verify", "-m", "agent work"]).await?;
+    tokio::fs::write(repo.join("stray.txt"), "left behind\n").await?;
+
+    assert!(GitWorktreeDriver::has_new_commit_since(&repo, &start).await?);
+    assert_eq!(GitWorktreeDriver::commits_since(&repo, &start).await?, 1);
+    assert!(!GitWorktreeDriver::is_clean_worktree(&repo).await?);
+    assert_eq!(
+        GitWorktreeDriver::changed_files_since(&repo, &start).await?,
+        vec!["docs/notes.md", "src/lib.rs", "stray.txt"]
+    );
+    tokio::fs::remove_file(repo.join("stray.txt")).await?;
+    assert!(GitWorktreeDriver::is_clean_worktree(&repo).await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn changed_files_are_relative_to_a_subfolder_working_folder() -> TestResult {
+    let tmp = TempDir::new()?;
+    let repo = tmp.path().join("repo");
+    let start = init_temp_git_repo(&repo).await?.commit_sha;
+    let pkg = repo.join("pkg/app");
+    tokio::fs::create_dir_all(pkg.join("src")).await?;
+    tokio::fs::write(pkg.join("src/a.rs"), "a\n").await?;
+    tokio::fs::write(repo.join("pkg/sibling.txt"), "s\n").await?;
+    run_git_test(&repo, &["add", "-A"]).await?;
+    run_git_test(&repo, &["commit", "--no-verify", "-m", "work"]).await?;
+    // Untracked files inside and outside the subfolder.
+    tokio::fs::write(pkg.join("new.md"), "n\n").await?;
+    tokio::fs::write(repo.join("root.txt"), "r\n").await?;
+
+    assert_eq!(
+        GitWorktreeDriver::changed_files_since(&pkg, &start).await?,
+        vec!["../../root.txt", "../sibling.txt", "new.md", "src/a.rs"]
+    );
+    Ok(())
+}
