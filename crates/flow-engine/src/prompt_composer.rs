@@ -111,7 +111,8 @@ pub fn compose_invocation_prompt(input: &InvocationPromptInput<'_>) -> ComposedP
         main_parts.extend(part(
             PromptPartOrigin::CardContext,
             &holder.card.code,
-            &format_card(holder.card),
+            // The template's `{{brief}}` already carries the card brief for its first holder.
+            &format_card(holder.card, !(first_holder && slots.contains("brief"))),
         ));
     }
     main_parts.extend(part(
@@ -175,13 +176,11 @@ fn template_slots(template: &str) -> BTreeSet<String> {
     keys
 }
 
-fn format_card(card: &SessionCard) -> String {
-    let mut out = format!(
-        "## Card {}: {}\n{}",
-        card.code,
-        card.title.trim(),
-        card.brief.trim()
-    );
+fn format_card(card: &SessionCard, include_brief: bool) -> String {
+    let mut out = format!("## Card {}: {}", card.code, card.title.trim());
+    if include_brief {
+        let _ = write!(out, "\n{}", card.brief.trim());
+    }
     if let Some(criteria) = card
         .acceptance_criteria
         .as_deref()
@@ -353,6 +352,8 @@ mod tests {
         let card = card();
         let formatted = "## Card A1: Login form\nBuild the login form.\n\n\
                          Acceptance criteria:\nSubmits on Enter.\n\nDepends on: A0";
+        let without_brief =
+            "## Card A1: Login form\n\nAcceptance criteria:\nSubmits on Enter.\n\nDepends on: A0";
         // (template, first holder, appended brief, appended card, rendered template)
         let cases = [
             ("Work.", true, None, Some(formatted), "Work."),
@@ -368,7 +369,7 @@ mod tests {
                 "Do {{brief}}.",
                 true,
                 None,
-                Some(formatted),
+                Some(without_brief),
                 "Do Build the login form..",
             ),
         ];

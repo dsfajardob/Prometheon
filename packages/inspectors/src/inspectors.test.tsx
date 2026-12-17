@@ -973,6 +973,7 @@ describe('output renderer plugins', () => {
     expect(screen.getByTestId('prompt-sources-system-3-source').textContent).toBe('rust-style');
     expect(screen.getByTestId('prompt-sources-system-4-origin').textContent).toBe('Skills & rules');
     expect(screen.queryByTestId('prompt-sources-system-4-source')).toBeNull();
+    expect(screen.queryByTestId('prompt-sources-main')).toBeNull();
     expect(panel.textContent).toContain('Prefer pure functions.');
 
     // Verify zero DESIGN.md token violations in rendered markup

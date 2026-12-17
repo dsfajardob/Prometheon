@@ -200,7 +200,9 @@ export function StepInspectorDrawer(
       ) {
         continue;
       }
-      const handoffMode: HandoffMode = edge.handoff_mode === 'pass_through' ? 'pass_through' : 'brief';
+      // Matches the prompt composer: older `full` / `data_only` edges pass the output through.
+      const handoffMode: HandoffMode =
+        edge.handoff_mode === 'pass_through' || edge.handoff_mode === 'full' || edge.handoff_mode === 'data_only' ? 'pass_through' : 'brief';
       const sourceStepId = sourceNode.ui_meta?.turn_id ?? null;
       if (
         sourceStepId !== null &&
@@ -825,11 +827,11 @@ export function StepInspectorDrawer(
                         <span className="text-[10.5px] font-medium text-muted-foreground">Context</span>
                         <ToggleGroup
                           size="xs"
-                          value={member.ui_meta?.context_mode ?? rosterAgents.find((a) => a.id === agentInfo?.agentId)?.ui_meta?.context_mode ?? 'fresh'}
+                          value={member.ui_meta?.override_patch?.context_mode ?? rosterAgents.find((a) => a.id === agentInfo?.agentId)?.ui_meta?.context_mode ?? 'fresh'}
                           ariaLabel={`Context for ${memberTitle}`}
                           testId={`step-inspector-context-${member.id}`}
                           onValueChange={(next): void => {
-                            useFlowGraphStore.getState().updateNode({ ...member, ui_meta: { ...(member.ui_meta ?? {}), context_mode: next === 'resume' ? 'resume' : 'fresh' } });
+                            useFlowGraphStore.getState().updateNode({ ...member, ui_meta: { ...(member.ui_meta ?? {}), override_patch: { ...(member.ui_meta?.override_patch ?? {}), context_mode: next === 'resume' ? 'resume' : 'fresh' } } });
                           }}
                         >
                           <ToggleGroupItem value="fresh" title="Start a clean conversation each time" testId={`step-inspector-context-${member.id}-fresh`}>Fresh</ToggleGroupItem>
