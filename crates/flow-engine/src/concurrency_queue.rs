@@ -1,0 +1,448 @@
+//! Pure line for places to run (FTR-QUEUE): who may start an agent invocation now under the
+//! daemon-wide caps of `ConcurrencySettings`.
+//!
+//! The state holds no clock, no lock and no I/O: the daemon's `ExecutionPermitPool` (QUEUE-03)
+//! owns one behind a mutex, passes `now_ms` in, turns each [`Admitted`] into an
+//! `ExecutionPermit` and reports [`ConcurrencyQueueState::positions`] as
+//! `SessionEvent::NodeQueueUpdated`.
+//!
+//! Order of admission: a judge goes before ordinary work; within a lane the session served
+//! least recently goes first (round-robin), then the earlier arrival. A run without a session
+//! takes its turn as a session of its own. A job whose caps are full is skipped, so it never
+//! blocks a job behind it that can start.
+
+use std::collections::BTreeMap;
+
+use flow_contracts::session_runtime::{ConcurrencySettings, ExecutionLane, PermitBypassReason};
+use flow_contracts::traits::ExecutionPermitRequest;
+use flow_contracts::{HarnessId, NodeId, RunId, SessionId};
+
+/// One request in line or running; issued by [`ConcurrencyQueueState::enqueue`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct QueueTicket(u64);
+
+/// What [`ConcurrencyQueueState::enqueue`] did with a request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EnqueueOutcome {
+    /// Runs at once without a place and without counting against any cap.
+    Bypassed(PermitBypassReason),
+    /// Waits in line; [`ConcurrencyQueueState::admit_ready`] lets it in.
+    Queued(QueueTicket),
+}
+
+/// A job that got its place; give it back with [`ConcurrencyQueueState::release`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Admitted {
+    pub ticket: QueueTicket,
+    pub run_id: RunId,
+    pub node_id: NodeId,
+    pub lane: ExecutionLane,
+    /// Time in line, left out of the node's working time.
+    pub waited_ms: u64,
+}
+
+/// Where a waiting job stands: `position_ahead` jobs are let in before it if no place
+/// frees up out of order. The event's 1-based `position` is `position_ahead + 1`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QueuePosition {
+    pub ticket: QueueTicket,
+    pub run_id: RunId,
+    pub node_id: NodeId,
+    pub lane: ExecutionLane,
+    pub position_ahead: u32,
+}
+
+/// The turn-taking unit of the round-robin.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum FairnessKey {
+    Session(SessionId),
+    Run(RunId),
+}
+
+#[derive(Clone, Debug)]
+struct Waiting {
+    ticket: QueueTicket,
+    key: FairnessKey,
+    request: ExecutionPermitRequest,
+    enqueued_at_ms: u64,
+}
+
+#[derive(Clone, Debug)]
+struct Running {
+    key: FairnessKey,
+    harness_id: HarnessId,
+    local_model: bool,
+}
+
+/// The pure line and the places in use, under one `ConcurrencySettings`.
+#[derive(Clone, Debug)]
+pub struct ConcurrencyQueueState {
+    settings: ConcurrencySettings,
+    waiting: Vec<Waiting>,
+    running: BTreeMap<QueueTicket, Running>,
+    /// Admission sequence number of each key's latest admission; a key not here was never
+    /// served (or had nothing left) and goes first.
+    last_served: BTreeMap<FairnessKey, u64>,
+    next_ticket: u64,
+    admissions: u64,
+}
+
+impl ConcurrencyQueueState {
+    #[must_use]
+    pub fn new(settings: ConcurrencySettings) -> Self {
+        Self {
+            settings,
+            waiting: Vec::new(),
+            running: BTreeMap::new(),
+            last_served: BTreeMap::new(),
+            next_ticket: 0,
+            admissions: 0,
+        }
+    }
+
+    /// New caps apply from the next [`Self::admit_ready`]; jobs already running keep their
+    /// place even when a cap went down.
+    pub fn set_settings(&mut self, settings: ConcurrencySettings) {
+        self.settings = settings;
+    }
+
+    /// Puts `request` in line, or lets it through at once when it carries a bypass reason (an
+    /// agent consulting a peer while holding its own place must not wait for a second one).
+    pub fn enqueue(&mut self, request: ExecutionPermitRequest, now_ms: u64) -> EnqueueOutcome {
+        if let Some(reason) = request.bypass {
+            return EnqueueOutcome::Bypassed(reason);
+        }
+        let ticket = QueueTicket(self.next_ticket);
+        self.next_ticket = self.next_ticket.saturating_add(1);
+        let key = match &request.session_id {
+            Some(session_id) => FairnessKey::Session(session_id.clone()),
+            None => FairnessKey::Run(request.run_id.clone()),
+        };
+        self.waiting.push(Waiting {
+            ticket,
+            key,
+            request,
+            enqueued_at_ms: now_ms,
+        });
+        EnqueueOutcome::Queued(ticket)
+    }
+
+    /// Lets in every waiting job that fits under all caps, in admission order. Call it after
+    /// [`Self::enqueue`], [`Self::release`], [`Self::cancel`] and [`Self::set_settings`].
+    pub fn admit_ready(&mut self, now_ms: u64) -> Vec<Admitted> {
+        let mut admitted = Vec::new();
+        while let Some(index) = pick_next(&self.waiting, &self.last_served, |job| {
+            self.fits(&job.request)
+        }) {
+            let job = self.waiting.remove(index);
+            self.admissions = self.admissions.saturating_add(1);
+            self.last_served.insert(job.key.clone(), self.admissions);
+            self.running.insert(
+                job.ticket,
+                Running {
+                    key: job.key,
+                    harness_id: job.request.harness_id,
+                    local_model: job.request.local_model,
+                },
+            );
+            admitted.push(Admitted {
+                ticket: job.ticket,
+                run_id: job.request.run_id,
+                node_id: job.request.node_id,
+                lane: job.request.lane,
+                waited_ms: now_ms.saturating_sub(job.enqueued_at_ms),
+            });
+        }
+        admitted
+    }
+
+    /// Gives a running job's place back. Returns false for a ticket that holds no place.
+    ///
+    /// Hook for QUEUE-03: a node that stops at a human gate must not hold its place while it
+    /// waits for the user; the pool releases it here and enqueues the node again on resume.
+    pub fn release(&mut self, ticket: QueueTicket) -> bool {
+        let Some(job) = self.running.remove(&ticket) else {
+            return false;
+        };
+        self.forget_if_idle(&job.key);
+        true
+    }
+
+    /// Takes a waiting job out of line (its caller stopped waiting). Returns false for a
+    /// ticket that is not waiting.
+    pub fn cancel(&mut self, ticket: QueueTicket) -> bool {
+        let Some(index) = self.waiting.iter().position(|job| job.ticket == ticket) else {
+            return false;
+        };
+        let job = self.waiting.remove(index);
+        self.forget_if_idle(&job.key);
+        true
+    }
+
+    /// Every waiting job in admission order, with how many go before it. Caps are left out:
+    /// the order is who gets the next free place that fits.
+    #[must_use]
+    pub fn positions(&self) -> Vec<QueuePosition> {
+        let mut rest: Vec<&Waiting> = self.waiting.iter().collect();
+        let mut served = self.last_served.clone();
+        let mut order = Vec::with_capacity(rest.len());
+        let mut sequence = self.admissions;
+        let mut ahead: u32 = 0;
+        while let Some(index) = pick_next(&rest, &served, |_| true) {
+            let job = rest.remove(index);
+            sequence = sequence.saturating_add(1);
+            served.insert(job.key.clone(), sequence);
+            order.push(QueuePosition {
+                ticket: job.ticket,
+                run_id: job.request.run_id.clone(),
+                node_id: job.request.node_id.clone(),
+                lane: job.request.lane,
+                position_ahead: ahead,
+            });
+            ahead = ahead.saturating_add(1);
+        }
+        order
+    }
+
+    fn fits(&self, request: &ExecutionPermitRequest) -> bool {
+        let running = self.running.len();
+        if running >= cap(self.settings.global_max_workers) {
+            return false;
+        }
+        if let Some(harness_cap) = self.settings.per_harness_caps.get(&request.harness_id) {
+            let on_harness = self
+                .running
+                .values()
+                .filter(|job| job.harness_id == request.harness_id)
+                .count();
+            if on_harness >= cap(*harness_cap) {
+                return false;
+            }
+        }
+        if request.local_model {
+            let local = self.running.values().filter(|job| job.local_model).count();
+            if local >= cap(self.settings.local_model_max_workers) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Drops a key's round-robin history once it has nothing waiting or running, so the map
+    /// stays as small as the set of active sessions.
+    fn forget_if_idle(&mut self, key: &FairnessKey) {
+        let busy = self.waiting.iter().any(|job| &job.key == key)
+            || self.running.values().any(|job| &job.key == key);
+        if !busy {
+            self.last_served.remove(key);
+        }
+    }
+}
+
+fn cap(value: std::num::NonZeroU32) -> usize {
+    usize::try_from(value.get()).unwrap_or(usize::MAX)
+}
+
+fn lane_rank(lane: ExecutionLane) -> u8 {
+    match lane {
+        ExecutionLane::Judge => 0,
+        ExecutionLane::Normal => 1,
+    }
+}
+
+/// The index of the job let in next among those `eligible`: judge lane first, then the key
+/// served least recently, then the earliest ticket.
+fn pick_next<W: std::borrow::Borrow<Waiting>>(
+    waiting: &[W],
+    last_served: &BTreeMap<FairnessKey, u64>,
+    eligible: impl Fn(&Waiting) -> bool,
+) -> Option<usize> {
+    waiting
+        .iter()
+        .enumerate()
+        .filter(|(_, job)| eligible((*job).borrow()))
+        .min_by_key(|(_, job)| {
+            let job: &Waiting = (*job).borrow();
+            (
+                lane_rank(job.request.lane),
+                last_served.get(&job.key).copied().unwrap_or(0),
+                job.ticket,
+            )
+        })
+        .map(|(index, _)| index)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use std::num::NonZeroU32;
+
+    fn settings(global: u32, local: u32, harness: &[(&str, u32)]) -> ConcurrencySettings {
+        ConcurrencySettings {
+            global_max_workers: NonZeroU32::new(global).unwrap(),
+            local_model_max_workers: NonZeroU32::new(local).unwrap(),
+            per_harness_caps: harness
+                .iter()
+                .map(|(id, n)| (HarnessId(id.to_string()), NonZeroU32::new(*n).unwrap()))
+                .collect(),
+        }
+    }
+
+    fn req(session: Option<&str>, node: &str, harness: &str) -> ExecutionPermitRequest {
+        ExecutionPermitRequest {
+            run_id: RunId(format!("run_{}", session.unwrap_or(node))),
+            node_id: NodeId(node.to_string()),
+            session_id: session.map(|s| SessionId(s.to_string())),
+            harness_id: HarnessId(harness.to_string()),
+            local_model: false,
+            lane: ExecutionLane::Normal,
+            bypass: None,
+        }
+    }
+
+    fn queue(state: &mut ConcurrencyQueueState, r: ExecutionPermitRequest) -> QueueTicket {
+        match state.enqueue(r, 0) {
+            EnqueueOutcome::Queued(ticket) => ticket,
+            EnqueueOutcome::Bypassed(reason) => panic!("unexpected bypass {reason:?}"),
+        }
+    }
+
+    fn nodes(admitted: &[Admitted]) -> Vec<&str> {
+        admitted.iter().map(|a| a.node_id.0.as_str()).collect()
+    }
+
+    #[test]
+    fn caps_apply_together_global_harness_and_local() {
+        // (settings, requests as (node, harness, local), expected first admissions)
+        let local = |node: &str, harness: &str| {
+            let mut r = req(None, node, harness);
+            r.local_model = true;
+            r
+        };
+        let cases: Vec<(ConcurrencySettings, Vec<ExecutionPermitRequest>, Vec<&str>)> = vec![
+            (
+                settings(2, 4, &[]),
+                vec![
+                    req(None, "a", "h1"),
+                    req(None, "b", "h1"),
+                    req(None, "c", "h2"),
+                ],
+                vec!["a", "b"],
+            ),
+            (
+                settings(4, 4, &[("h1", 1)]),
+                vec![
+                    req(None, "a", "h1"),
+                    req(None, "b", "h1"),
+                    req(None, "c", "h2"),
+                ],
+                vec!["a", "c"],
+            ),
+            (
+                settings(4, 1, &[]),
+                vec![local("a", "h1"), local("b", "h2"), req(None, "c", "h2")],
+                vec!["a", "c"],
+            ),
+        ];
+        for (settings, requests, expected) in cases {
+            let mut state = ConcurrencyQueueState::new(settings);
+            for r in requests {
+                queue(&mut state, r);
+            }
+            assert_eq!(nodes(&state.admit_ready(10)), expected);
+            assert!(state.admit_ready(10).is_empty());
+        }
+    }
+
+    #[test]
+    fn cap_two_round_robin_between_two_sessions() {
+        let mut state = ConcurrencyQueueState::new(settings(2, 1, &[]));
+        let mut tickets = BTreeMap::new();
+        for node in ["a1", "a2", "a3", "a4"] {
+            tickets.insert(node, queue(&mut state, req(Some("ses_a"), node, "h")));
+        }
+        for node in ["b1", "b2"] {
+            tickets.insert(node, queue(&mut state, req(Some("ses_b"), node, "h")));
+        }
+        let first = state.admit_ready(5);
+        assert_eq!(nodes(&first), ["a1", "b1"]);
+        assert!(first.iter().all(|a| a.waited_ms == 5));
+        let mut order = Vec::new();
+        for done in ["a1", "b1", "a2", "b2", "a3"] {
+            assert!(state.release(tickets[done]));
+            order.extend(nodes(&state.admit_ready(9)).into_iter().map(str::to_string));
+        }
+        assert_eq!(order, ["a2", "b2", "a3", "a4"]);
+        assert!(!state.release(tickets["a1"]));
+    }
+
+    #[test]
+    fn judge_jumps_ahead_of_ordinary_work() {
+        let mut state = ConcurrencyQueueState::new(settings(1, 1, &[]));
+        let running = queue(&mut state, req(Some("ses_a"), "w0", "h"));
+        assert_eq!(nodes(&state.admit_ready(0)), ["w0"]);
+        queue(&mut state, req(Some("ses_a"), "w1", "h"));
+        queue(&mut state, req(Some("ses_b"), "w2", "h"));
+        let mut judge = req(Some("ses_a"), "judge", "h");
+        judge.lane = ExecutionLane::Judge;
+        queue(&mut state, judge);
+        assert_eq!(state.positions()[0].node_id.0, "judge");
+        state.release(running);
+        let admitted = state.admit_ready(1);
+        assert_eq!(nodes(&admitted), ["judge"]);
+        assert_eq!(admitted[0].lane, ExecutionLane::Judge);
+    }
+
+    #[test]
+    fn consultation_bypasses_full_slots() {
+        let mut state = ConcurrencyQueueState::new(settings(1, 1, &[("h", 1)]));
+        queue(&mut state, req(Some("ses_a"), "w0", "h"));
+        state.admit_ready(0);
+        queue(&mut state, req(Some("ses_a"), "w1", "h"));
+        let mut consult = req(Some("ses_a"), "peer", "h");
+        consult.bypass = Some(PermitBypassReason::Consultation);
+        assert_eq!(
+            state.enqueue(consult, 0),
+            EnqueueOutcome::Bypassed(PermitBypassReason::Consultation)
+        );
+        assert_eq!(state.positions().len(), 1);
+        assert!(state.admit_ready(0).is_empty());
+    }
+
+    #[test]
+    fn positions_count_exactly_who_goes_first() {
+        let mut state = ConcurrencyQueueState::new(settings(1, 1, &[]));
+        let busy = queue(&mut state, req(Some("ses_a"), "a0", "h"));
+        state.admit_ready(0);
+        let a1 = queue(&mut state, req(Some("ses_a"), "a1", "h"));
+        queue(&mut state, req(Some("ses_a"), "a2", "h"));
+        queue(&mut state, req(Some("ses_b"), "b1", "h"));
+        queue(&mut state, req(None, "solo", "h"));
+        let mut judge = req(Some("ses_b"), "j", "h");
+        judge.lane = ExecutionLane::Judge;
+        queue(&mut state, judge);
+        let order = |state: &ConcurrencyQueueState| -> Vec<(String, u32)> {
+            state
+                .positions()
+                .into_iter()
+                .map(|p| (p.node_id.0, p.position_ahead))
+                .collect()
+        };
+        let expected = |list: &[(&str, u32)]| -> Vec<(String, u32)> {
+            list.iter().map(|(n, p)| (n.to_string(), *p)).collect()
+        };
+        assert_eq!(
+            order(&state),
+            expected(&[("j", 0), ("solo", 1), ("a1", 2), ("b1", 3), ("a2", 4)])
+        );
+        assert!(state.cancel(a1));
+        assert!(!state.cancel(a1));
+        state.release(busy);
+        assert_eq!(nodes(&state.admit_ready(3)), ["j"]);
+        assert_eq!(
+            order(&state),
+            expected(&[("solo", 0), ("a2", 1), ("b1", 2)])
+        );
+    }
+}
