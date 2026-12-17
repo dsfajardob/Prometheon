@@ -19,6 +19,7 @@ import {
 import { AlertTriangle, Check, FileText, Kanban, Pencil, Play, RotateCcw, Send } from 'lucide-react';
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, FIELD_CLASS, SectionHeading } from '@prometheon/ui';
 import { PersonalizedTurnDialog } from './PersonalizedTurnDialog';
+import { ConversationThreadsPanel, buildNodeLabeler } from './ConversationThreadsPanel';
 import {
   formatDateTimeStamp,
   formatDurationCompact,
@@ -787,6 +788,13 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
           </Button>
         </form>
       </section>
+
+      <ConversationThreadsPanel
+        sessionId={session.id}
+        turnId={turn.id}
+        labelFor={buildNodeLabeler(turn.agents)}
+        live={turn.status === 'Running'}
+      />
 
       {/* Activity */}
       <section className="space-y-2">

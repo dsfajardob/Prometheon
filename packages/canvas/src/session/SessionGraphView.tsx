@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import type { CSSProperties, ComponentType, ReactElement } from 'react';
 import type {
   AgentProfile,
+  ConversationRecord,
   Session,
   SessionTurn,
   SessionViewProps,
@@ -11,6 +12,12 @@ import type {
 } from '@prometheon/contracts';
 import { useAgentRosterStore, useSessionStore } from '@prometheon/domain';
 import { getOfflineBundledAgents } from '../offlineDefinitions';
+import {
+  ConversationCounter,
+  buildNodeLabeler,
+  findTalkLineConversation,
+  useConversations,
+} from './ConversationThreadsPanel';
 import {
   ActionMenu,
   Button,
@@ -111,6 +118,8 @@ export type GraphTurnNodeData = {
   readonly globalSelectedAgentKey?: string | null | undefined;
   readonly globalSelectedAgentName?: string | null | undefined;
   readonly verdictAgentKeys?: readonly string[] | undefined;
+  /** Talk-line conversations of this turn, for live used/max counters on its chips. */
+  readonly consultConversations?: readonly ConversationRecord[] | undefined;
   readonly onInspect: (turnId: TurnId) => void;
   readonly onInspectAgent: (turnId: TurnId, agentKey: string) => void;
   readonly onJumpToConsultTarget?:
@@ -633,7 +642,9 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
       globalSelectedAgentKey = null,
       globalSelectedAgentName = null,
       verdictAgentKeys,
+      consultConversations = [],
     } = data;
+    const labelFor = buildNodeLabeler(turn.agents);
     const totalTokens = turn.tokens.input_tokens + turn.tokens.output_tokens;
     const doneAgents = turn.agents.filter((a) => a.status === 'Done').length;
     const hasLoop =
@@ -730,6 +741,12 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
                 const isMatchedTarget =
                   globalSelectedAgentName !== null &&
                   globalSelectedAgentName.trim() === target;
+                const talkConversation = findTalkLineConversation(
+                  consultConversations,
+                  [exec.agent_id ?? '', exec.agent_name, agentKey],
+                  target,
+                  labelFor,
+                );
                 return (
                   <button
                     key={target}
@@ -758,6 +775,12 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
                       className="h-1 w-1 shrink-0 rounded-full bg-status-accent"
                     />
                     <span className="truncate">{target}</span>
+                    {talkConversation !== null ? (
+                      <ConversationCounter
+                        conversation={talkConversation}
+                        testId={`${chipTestId}-counter`}
+                      />
+                    ) : null}
                   </button>
                 );
               })}
@@ -966,6 +989,8 @@ export function buildSessionGraphTopology(params: {
   readonly heatMode: HeatMode;
   readonly showTalkLines: boolean;
   readonly agents?: readonly AgentProfile[] | undefined;
+  /** Conversations of the selected turn, shown as counters on its talk-line chips. */
+  readonly selectedTurnConversations?: readonly ConversationRecord[] | undefined;
   readonly onInspect: (turnId: TurnId) => void;
   readonly onInspectAgent: (turnId: TurnId, agentKey: string) => void;
   readonly onJumpToConsultTarget?:
@@ -980,6 +1005,7 @@ export function buildSessionGraphTopology(params: {
     heatMode,
     showTalkLines,
     agents,
+    selectedTurnConversations,
     onInspect,
     onInspectAgent,
     onJumpToConsultTarget,
@@ -1108,6 +1134,9 @@ export function buildSessionGraphTopology(params: {
         globalSelectedAgentKey,
         globalSelectedAgentName,
         verdictAgentKeys,
+        ...(turn.id === selectedTurnId && selectedTurnConversations !== undefined
+          ? { consultConversations: selectedTurnConversations }
+          : {}),
         onInspect,
         onInspectAgent,
         onJumpToConsultTarget: resolvedJumpToConsultTarget,
@@ -1705,6 +1734,15 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
     [session.turns, onSelectTurn],
   );
 
+  const selectedTurn = session.turns.find((t) => t.id === selectedTurnId);
+  const conversationsListing = useConversations(
+    selectedTurn !== undefined
+      ? { sessionId: session.id, turnId: selectedTurn.id }
+      : null,
+    selectedTurn?.status === 'Running',
+  );
+  const selectedTurnConversations = conversationsListing?.conversations;
+
   const agentParticipation = useMemo<AgentParticipationSummary>(
     () => computeAgentTurnParticipation(session.turns),
     [session.turns],
@@ -1775,11 +1813,13 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
         heatMode,
         showTalkLines,
         agents: resolvedAgents,
+        selectedTurnConversations,
         onInspect: handleInspectTurn,
         onInspectAgent: handleInspectAgent,
         onJumpToConsultTarget: handleJumpToConsultTarget,
       }),
     [
+      selectedTurnConversations,
       session,
       filterMode,
       selectedTurnId,
