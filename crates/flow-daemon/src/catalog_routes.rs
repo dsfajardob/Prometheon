@@ -20,12 +20,13 @@ use flow_contracts::{
     AttentionItem, AttentionKind, FieldValidationError, HarnessId, HarnessReportSection, SessionId,
     catalog::{
         CatalogRefreshDiff, HarnessModelDef, MODEL_CATALOG_OVERRIDES_SCHEMA_VERSION,
-        ModelCatalogOverridesFile,
+        MODEL_LIST_OUTPUT_PARSER, ModelCatalogOverridesFile,
     },
 };
 use flow_engine::catalog_rules::{
-    HarnessCatalogView, active_catalog_models, compute_harness_catalog_refresh_diff,
-    find_agent_profiles_with_removed_models, merge_harness_catalog,
+    HarnessCatalogView, active_catalog_models, cli_listing_as_models,
+    compute_harness_catalog_refresh_diff, find_agent_profiles_with_removed_models,
+    merge_harness_catalog, merged_harness_catalog_with_suggestions,
 };
 use flow_harnesses::{command_runner::DEFAULT_COMMAND_TIMEOUT, run_harness_command};
 use serde_json::Value;
@@ -60,19 +61,21 @@ fn invalid(field: &str, code: &str, message: String) -> Spec002ApiError {
     )
 }
 
-/// Schema version, known harnesses, matching keys, safe model ids and no secret anywhere.
+/// Schema version, known harnesses, matching keys, safe model ids, no probe output and no secret
+/// anywhere. The daemon's `merged` view is dropped: it is computed, never stored.
 fn validate_catalog(
     state: &AppState,
     raw: &Value,
 ) -> Result<ModelCatalogOverridesFile, Spec002ApiError> {
     ensure_no_secret(raw)?;
-    let file: ModelCatalogOverridesFile = serde_json::from_value(raw.clone()).map_err(|err| {
-        invalid(
-            "catalog",
-            "invalid_catalog",
-            format!("Invalid catalog: {err}"),
-        )
-    })?;
+    let mut file: ModelCatalogOverridesFile =
+        serde_json::from_value(raw.clone()).map_err(|err| {
+            invalid(
+                "catalog",
+                "invalid_catalog",
+                format!("Invalid catalog: {err}"),
+            )
+        })?;
     if file.schema_version != MODEL_CATALOG_OVERRIDES_SCHEMA_VERSION {
         return Err(invalid(
             "schema_version",
@@ -99,6 +102,20 @@ fn validate_catalog(
                 format!("Entry '{key}' names harness '{}'", entry.harness_id),
             ));
         }
+        let probe_field = if entry.login_status.is_some() {
+            Some("login_status")
+        } else if entry.cli_version.is_some() {
+            Some("cli_version")
+        } else {
+            None
+        };
+        if let Some(name) = probe_field {
+            return Err(invalid(
+                &format!("{field}.{name}"),
+                "probe_output_not_stored",
+                format!("'{name}' comes from CLI detection and is never stored in the catalog"),
+            ));
+        }
         let models = entry.cli_models.iter().chain(&entry.user_overrides);
         if let Some(model) = models
             .into_iter()
@@ -114,6 +131,7 @@ fn validate_catalog(
             ));
         }
     }
+    file.merged = None;
     Ok(file)
 }
 
@@ -138,10 +156,30 @@ pub(crate) async fn read_catalog(
     }
 }
 
+/// The saved file plus the merged catalog of every registered harness.
+fn with_merged(state: &AppState, mut file: ModelCatalogOverridesFile) -> ModelCatalogOverridesFile {
+    let merged = state
+        .harness_registry
+        .descriptors()
+        .into_iter()
+        .map(|descriptor| {
+            let catalog = merged_harness_catalog_with_suggestions(
+                &descriptor.models,
+                descriptor.default_model.as_deref(),
+                file.harnesses.get(&descriptor.harness_id),
+            );
+            (descriptor.harness_id, catalog)
+        })
+        .collect();
+    file.merged = Some(merged);
+    file
+}
+
 async fn get_catalog(
     State(state): State<AppState>,
 ) -> Result<Json<ModelCatalogOverridesFile>, Spec002ApiError> {
-    read_catalog(&state.data_dir).await.map(Json)
+    let file = read_catalog(&state.data_dir).await?;
+    Ok(Json(with_merged(&state, file)))
 }
 
 async fn put_catalog(
@@ -154,7 +192,7 @@ async fn put_catalog(
     atomic_write_file(&catalog_file_path(&state.data_dir), &text)
         .await
         .map_err(|err| Spec002ApiError::internal(format!("Failed to write catalog file: {err}")))?;
-    Ok(Json(file))
+    Ok(Json(with_merged(&state, file)))
 }
 
 /// With a body, the body is a catalog file whose `cli_models` are the refreshed lists; without
@@ -164,25 +202,33 @@ async fn refresh_catalog(
     State(state): State<AppState>,
     body: Bytes,
 ) -> Result<Json<Vec<CatalogRefreshDiff>>, Spec002ApiError> {
-    let refreshed = if body.iter().all(u8::is_ascii_whitespace) {
-        models_from_local_clis(&state).await
+    let refreshed: BTreeMap<HarnessId, Refreshed> = if body.iter().all(u8::is_ascii_whitespace) {
+        model_ids_from_local_clis(&state)
+            .await
+            .into_iter()
+            .map(|(id, ids)| (id, Refreshed::Listed(ids)))
+            .collect()
     } else {
         let raw: Value = serde_json::from_slice(&body)
             .map_err(|err| invalid("catalog", "invalid_json", format!("Invalid JSON: {err}")))?;
         validate_catalog(&state, &raw)?
             .harnesses
             .into_iter()
-            .map(|(id, entry)| (id, entry.cli_models))
+            .map(|(id, entry)| (id, Refreshed::Models(entry.cli_models)))
             .collect()
     };
     let saved = read_catalog(&state.data_dir).await?;
     let mut diffs = Vec::new();
-    for (harness_id, models) in refreshed {
+    for (harness_id, refreshed) in refreshed {
         let Some(descriptor) = state.harness_registry.descriptor(&harness_id) else {
             continue;
         };
         let entry = saved.harnesses.get(&harness_id);
         let current = active_catalog_models(&merge_harness_catalog(&descriptor.models, entry));
+        let models = match refreshed {
+            Refreshed::Listed(ids) => cli_listing_as_models(&current, &ids),
+            Refreshed::Models(models) => models,
+        };
         let locked: BTreeSet<String> = entry
             .map(|entry| entry.user_overrides.iter().map(|m| m.id.clone()).collect())
             .unwrap_or_default();
@@ -196,9 +242,17 @@ async fn refresh_catalog(
     Ok(Json(diffs))
 }
 
-/// Runs the model-list command (a command whose output parser names models) of each installed
+/// What a refresh compares the saved catalog with.
+enum Refreshed {
+    /// Ids a CLI lists: presence only.
+    Listed(Vec<String>),
+    /// Full model entries from a file the user supplies.
+    Models(Vec<HarnessModelDef>),
+}
+
+/// Runs the model-list command (output parser [`MODEL_LIST_OUTPUT_PARSER`]) of each installed
 /// CLI and reads the first column of the tables it prints as model ids.
-async fn models_from_local_clis(state: &AppState) -> BTreeMap<HarnessId, Vec<HarnessModelDef>> {
+async fn model_ids_from_local_clis(state: &AppState) -> BTreeMap<HarnessId, Vec<String>> {
     let mut refreshed = BTreeMap::new();
     for detection in state.detection_cache.get().await {
         let Some(path) = detection.resolved_path.filter(|_| detection.installed) else {
@@ -212,7 +266,7 @@ async fn models_from_local_clis(state: &AppState) -> BTreeMap<HarnessId, Vec<Har
                     command
                         .output_parser
                         .as_deref()
-                        .is_some_and(|parser| parser.contains("model"))
+                        .is_some_and(|parser| parser == MODEL_LIST_OUTPUT_PARSER)
                 })
             })
         else {
@@ -243,13 +297,7 @@ async fn models_from_local_clis(state: &AppState) -> BTreeMap<HarnessId, Vec<Har
             .flatten()
             .filter_map(|row| row.first().map(|cell| cell.trim()))
             .filter(|id| is_safe_model_id(id))
-            .map(|id| HarnessModelDef {
-                id: id.to_owned(),
-                label: id.to_owned(),
-                efforts: Vec::new(),
-                default_effort: None,
-                price_per_mtok: None,
-            })
+            .map(str::to_owned)
             .collect();
         refreshed.insert(detection.harness_id, models);
     }

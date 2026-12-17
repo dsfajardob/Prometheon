@@ -33,7 +33,6 @@ import type {
 } from '@prometheon/contracts';
 import {
   computeLast30DaysOverview,
-  createCatalogApiClient,
   computeSessionUsage,
   describeSessionStand,
   formatBreakReason,
@@ -80,7 +79,6 @@ import { HarnessesPage } from '../harness/HarnessesPage';
 import { HomeOverviewPage } from '../home';
 import { LibraryPage } from '../library/LibraryPage';
 import { SettingsPage } from '../settings/SettingsPage';
-import { resolveApiBaseUrl } from '../origin';
 import { AgentsTab, ProjectWorkspaceView } from '../workspace';
 
 export interface WorkspacePagesProps {
@@ -94,7 +92,7 @@ export interface WorkspacePagesProps {
   readonly workerClient?: WorkerApiClient | undefined;
   readonly libraryClient?: LibraryApiClient | undefined;
   /** The model catalog, loaded once so removed-model warnings can show on every page. */
-  readonly catalogClient?: CatalogApiClient | undefined;
+  readonly catalogClient?: CatalogApiClient | null | undefined;
   readonly registry: PluginRegistry;
   readonly onOpenFlows: () => void;
   readonly onOpenWatch: () => void;
@@ -1037,7 +1035,7 @@ export function WorkspacePages(props: WorkspacePagesProps): ReactElement {
   } = props;
 
   useEffect((): void => {
-    useCatalogStore.getState().ensureLoaded(catalogClient ?? createCatalogApiClient(resolveApiBaseUrl()));
+    if (catalogClient !== undefined && catalogClient !== null) useCatalogStore.getState().ensureLoaded(catalogClient);
   }, [catalogClient]);
 
   switch (activePage) {
@@ -1101,6 +1099,7 @@ export function WorkspacePages(props: WorkspacePagesProps): ReactElement {
       return (
         <SettingsPage
           workerClient={workerClient}
+          catalogClient={catalogClient}
           onBrowseDirectory={onBrowseDirectory}
           onCheckDirectory={onCheckDirectory}
           onCreateDirectory={onCreateDirectory}

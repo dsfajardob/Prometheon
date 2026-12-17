@@ -1,6 +1,6 @@
 import type {
-  CatalogDiffModelEntry, CatalogEntryProvenance, CatalogHarnessEntry, CatalogRefreshDiff,
-  HarnessId, HarnessModelDef, LoginProbeStatus, ModelCatalogOverridesFile,
+  CatalogDiffModelEntry, CatalogEntryProvenance, CatalogHarnessEntry, CatalogModelEntry, CatalogRefreshDiff,
+  HarnessId, HarnessModelDef, MergedHarnessCatalog, ModelCatalogOverridesFile,
 } from '@prometheon/contracts';
 import { parseHarnessId } from './spec002ApiClient';
 import {
@@ -17,7 +17,6 @@ export interface CatalogApiClient {
 }
 
 const PROVENANCES: readonly CatalogEntryProvenance[] = ['shipped', 'cli', 'user'];
-const LOGIN_STATUSES: readonly LoginProbeStatus[] = ['logged_in', 'logged_out', 'unknown'];
 
 function optionalHarnessId(value: unknown, field: string): HarnessId | null {
   return value === undefined || value === null ? null : parseHarnessId(value, field);
@@ -66,8 +65,21 @@ function parseHarnessEntry(value: unknown, field: string): CatalogHarnessEntry {
     removed_model_ids: rec['removed_model_ids'] === undefined ? [] : [...expectStringArray(rec['removed_model_ids'], `${field}.removed_model_ids`)],
     default_model: str('default_model'),
     refreshed_at_utc_ms: typeof rec['refreshed_at_utc_ms'] === 'number' ? expectNumber(rec['refreshed_at_utc_ms'], `${field}.refreshed_at_utc_ms`) : null,
-    login_status: LOGIN_STATUSES.find((s) => s === rec['login_status']) ?? null,
-    cli_version: str('cli_version'),
+  };
+}
+
+function parseMergedCatalog(value: unknown, field: string): MergedHarnessCatalog {
+  const rec = expectRecord(value, field);
+  return {
+    entries: expectArray(rec['entries'], `${field}.entries`).map((v, i): CatalogModelEntry => {
+      const entry = expectRecord(v, `${field}.entries[${String(i)}]`);
+      return {
+        model: parseHarnessModelDef(entry['model'], `${field}.entries[${String(i)}].model`),
+        provenance: PROVENANCES.find((p) => p === entry['provenance']) ?? 'shipped',
+        removed: entry['removed'] === true ? true : null,
+      };
+    }),
+    suggestions: [...expectStringArray(rec['suggestions'], `${field}.suggestions`)],
   };
 }
 
@@ -78,7 +90,12 @@ export function parseModelCatalogOverridesFile(value: unknown): ModelCatalogOver
   if (isRecord(raw)) {
     for (const [id, entry] of Object.entries(raw)) harnesses[id] = parseHarnessEntry(entry, `catalog.harnesses.${id}`);
   }
-  return { schema_version: expectNumber(rec['schema_version'], 'catalog.schema_version'), harnesses };
+  const rawMerged = rec['merged'];
+  const merged: Record<HarnessId, MergedHarnessCatalog> = {};
+  if (isRecord(rawMerged)) {
+    for (const [id, entry] of Object.entries(rawMerged)) merged[id] = parseMergedCatalog(entry, `catalog.merged.${id}`);
+  }
+  return { schema_version: expectNumber(rec['schema_version'], 'catalog.schema_version'), harnesses, ...(isRecord(rawMerged) ? { merged } : {}) };
 }
 
 export function createCatalogApiClient(baseUrl: string): CatalogApiClient {
@@ -86,7 +103,10 @@ export function createCatalogApiClient(baseUrl: string): CatalogApiClient {
   const json = { 'Content-Type': 'application/json' };
   return {
     getCatalog: () => fetchJson(root, { method: 'GET' }, parseModelCatalogOverridesFile),
-    putCatalog: (file) => fetchJson(root, { method: 'PUT', headers: json, body: JSON.stringify(file) }, parseModelCatalogOverridesFile),
+    // `merged` is the daemon's computed view and is never sent back.
+    putCatalog: (file) => fetchJson(root, {
+      method: 'PUT', headers: json, body: JSON.stringify({ schema_version: file.schema_version, harnesses: file.harnesses }),
+    }, parseModelCatalogOverridesFile),
     refreshCatalog: () => fetchJson(`${root}/refresh`, { method: 'POST' }, (raw) =>
       expectArray(raw, 'diffs').map((v, i) => parseCatalogRefreshDiff(v, `diffs[${String(i)}]`))),
   };

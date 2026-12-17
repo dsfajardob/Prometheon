@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use flow_contracts::catalog::{
     CatalogDiffModelEntry, CatalogEntryProvenance, CatalogHarnessEntry, CatalogModelChange,
-    CatalogModelEntry, CatalogRefreshDiff, HarnessModelDef, RemovedModelWarning,
+    CatalogModelEntry, CatalogRefreshDiff, HarnessModelDef, MergedHarnessCatalog,
+    RemovedModelWarning,
 };
 use flow_contracts::{AgentConfigFile, AgentProfile, AgentRuntimeConfig, HarnessId};
 
@@ -185,6 +186,54 @@ pub fn merge_harness_catalog(
         }
     }
     merged
+}
+
+/// A harness's merged catalog plus the ordered replacements to suggest for a model it no
+/// longer lists. The saved default model wins over the shipped one.
+#[must_use]
+pub fn merged_harness_catalog_with_suggestions(
+    shipped: &[HarnessModelDef],
+    shipped_default_model: Option<&str>,
+    entry: Option<&CatalogHarnessEntry>,
+) -> MergedHarnessCatalog {
+    let entries = merge_harness_catalog(shipped, entry);
+    let default_model = entry
+        .and_then(|entry| entry.default_model.as_deref())
+        .or(shipped_default_model);
+    let suggestions =
+        order_suggested_replacements(&collect_active_model_ids(&entries), default_model);
+    MergedHarnessCatalog {
+        entries,
+        suggestions,
+    }
+}
+
+/// A CLI's model listing says which ids exist, nothing more: an id already in `current`
+/// keeps its entry (label, efforts, price), a new id gets a bare entry.
+#[must_use]
+pub fn cli_listing_as_models(
+    current: &[HarnessModelDef],
+    listed_ids: &[String],
+) -> Vec<HarnessModelDef> {
+    let current_by_id = index_models_by_id(current);
+    listed_ids
+        .iter()
+        .map(|id| {
+            current_by_id
+                .get(id.as_str())
+                .map_or_else(|| bare_model(id), |model| (*model).clone())
+        })
+        .collect()
+}
+
+fn bare_model(id: &str) -> HarnessModelDef {
+    HarnessModelDef {
+        id: id.to_owned(),
+        label: id.to_owned(),
+        efforts: Vec::new(),
+        default_effort: None,
+        price_per_mtok: None,
+    }
 }
 
 /// Extracts non-removed models from a merged catalog in order.
@@ -501,6 +550,39 @@ mod tests {
         let active = active_catalog_models(&merged);
         assert_eq!(active.len(), 1);
         assert_eq!(active[0].id, "m2");
+    }
+
+    #[test]
+    fn cli_listing_keeps_known_entries_and_suggestions_put_the_default_first() {
+        let shipped = vec![
+            sample_model("a", "Model A", &["low", "high"]),
+            sample_model("b", "Model B", &["low"]),
+            sample_model("c", "Model C", &[]),
+        ];
+        let listed = cli_listing_as_models(&shipped, &["b".to_owned(), "new".to_owned()]);
+        assert_eq!(listed[0], shipped[1]);
+        assert_eq!(listed[1].label, "new");
+        assert!(listed[1].efforts.is_empty());
+        let diff = compute_catalog_refresh_diff(&shipped, &listed, &BTreeSet::new());
+        assert!(diff.changed.is_empty());
+        assert_eq!(diff.added.len(), 1);
+        assert_eq!(diff.removed.len(), 2);
+
+        let entry = CatalogHarnessEntry {
+            harness_id: HarnessId::new("ClaudeCode"),
+            cli_models: Vec::new(),
+            user_overrides: Vec::new(),
+            removed_model_ids: vec!["a".to_owned()],
+            default_model: Some("c".to_owned()),
+            refreshed_at_utc_ms: None,
+            login_status: None,
+            cli_version: None,
+        };
+        let merged = merged_harness_catalog_with_suggestions(&shipped, Some("b"), Some(&entry));
+        assert_eq!(merged.entries.len(), 3);
+        assert_eq!(merged.suggestions, ["c", "b"]);
+        let shipped_only = merged_harness_catalog_with_suggestions(&shipped, Some("b"), None);
+        assert_eq!(shipped_only.suggestions, ["b", "a", "c"]);
     }
 
     #[test]

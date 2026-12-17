@@ -144,6 +144,10 @@ pub struct HarnessDefinitionFile {
 /// Current schema version for `{FLOW_DATA_DIR}/catalog.json`.
 pub const MODEL_CATALOG_OVERRIDES_SCHEMA_VERSION: u32 = 1;
 
+/// The `output_parser` id of a harness command that lists the CLI's models, one id per row in
+/// the first column of a table. `POST /api/catalog/refresh` runs that command.
+pub const MODEL_LIST_OUTPUT_PARSER: &str = "models";
+
 /// Where a model entry in the merged harness catalog originated.
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type,
@@ -192,10 +196,22 @@ pub struct CatalogHarnessEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(type = Option<specta_typescript::Number>)]
     pub refreshed_at_utc_ms: Option<i64>,
+    /// Never stored: `PUT /api/catalog` refuses it (sign-in state comes from `GET /api/harnesses`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login_status: Option<LoginProbeStatus>,
+    /// Never stored: `PUT /api/catalog` refuses it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cli_version: Option<String>,
+}
+
+/// One harness's effective catalog as the daemon's catalog rules compute it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+pub struct MergedHarnessCatalog {
+    /// Shipped, CLI and user models merged by id, removed ones marked.
+    pub entries: Vec<CatalogModelEntry>,
+    /// Replacements to suggest for a model that is no longer listed: the default model first,
+    /// then the other active models in catalog order.
+    pub suggestions: Vec<String>,
 }
 
 /// Persistent catalog override & CLI snapshot store (`{FLOW_DATA_DIR}/catalog.json`).
@@ -204,6 +220,10 @@ pub struct ModelCatalogOverridesFile {
     pub schema_version: u32,
     #[serde(default)]
     pub harnesses: BTreeMap<HarnessId, CatalogHarnessEntry>,
+    /// Set by the daemon on `GET`/`PUT /api/catalog` responses: the merged catalog of every
+    /// registered harness. Never stored; `PUT` drops it before writing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged: Option<BTreeMap<HarnessId, MergedHarnessCatalog>>,
 }
 
 impl Default for ModelCatalogOverridesFile {
@@ -211,6 +231,7 @@ impl Default for ModelCatalogOverridesFile {
         Self {
             schema_version: MODEL_CATALOG_OVERRIDES_SCHEMA_VERSION,
             harnesses: BTreeMap::new(),
+            merged: None,
         }
     }
 }

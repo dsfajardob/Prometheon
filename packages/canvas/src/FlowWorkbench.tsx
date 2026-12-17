@@ -44,6 +44,7 @@ import {
   useSessionStore,
 } from '@prometheon/domain';
 import type {
+  CatalogApiClient,
   FlowApiClient,
   HarnessConfigApiClient,
   Spec002ApiClient,
@@ -67,6 +68,8 @@ export interface FlowWorkbenchProps {
   readonly spec003Client?: Spec003ApiClient | undefined;
   readonly harnessClient?: HarnessConfigApiClient | undefined;
   readonly versionsClient?: VersionsApiClient | undefined;
+  /** The model catalog client, injected by `main.tsx`. Without one the catalog is never fetched. */
+  readonly catalogClient?: CatalogApiClient | null | undefined;
   readonly registry?: PluginRegistry;
   readonly renderSessionWorkspace?:
     | ((session: Session) => ReactElement)
@@ -121,6 +124,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     spec003Client,
     harnessClient,
     versionsClient,
+    catalogClient,
     registry,
     renderSessionWorkspace,
     onOpenNewSessionModal,
@@ -1191,6 +1195,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
                 spec002Client={resolvedSpec002Client}
                 spec003Client={resolvedSpec003Client}
                 harnessClient={resolvedHarnessClient}
+                catalogClient={catalogClient}
                 registry={resolvedRegistry}
                 onOpenFlows={handleOpenFlows}
                 onOpenWatch={handleOpenWatch}

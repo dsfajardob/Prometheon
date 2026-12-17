@@ -20,7 +20,7 @@ export interface SettingsSectionDefinition {
 export interface SettingsPageProps {
   readonly harnesses?: readonly HarnessOverview[] | undefined;
   readonly workerClient?: WorkerApiClient | undefined;
-  readonly catalogClient?: CatalogApiClient | undefined;
+  readonly catalogClient?: CatalogApiClient | null | undefined;
   readonly onBrowseDirectory?: ((path?: string, includeHidden?: boolean) => Promise<BrowseDirectoryResponse>) | undefined;
   readonly onCheckDirectory?: ((path: string) => Promise<CheckDirectoryResponse>) | undefined;
   readonly onCreateDirectory?: ((parentPath: string, name: string) => Promise<BrowseDirectoryResponse>) | undefined;

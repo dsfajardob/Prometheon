@@ -14,7 +14,7 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    AgentProfile, AttentionItem, AttentionKind, HarnessOverview, LoginState,
+    AgentProfile, AttentionItem, AttentionKind, HarnessId, HarnessOverview, LoginState,
     catalog::{CatalogRefreshDiff, ModelCatalogOverridesFile},
 };
 use flow_daemon::{DaemonConfig, RunningDaemon, start_daemon_with_detector};
@@ -159,9 +159,17 @@ async fn catalog_overrides_persist_refresh_is_a_dry_run_and_removed_models_need_
             "model id",
             entry(json!({ "user_overrides": [model("-rf")] })),
         ),
+        (
+            "login_status",
+            entry(json!({ "login_status": "logged_in" })),
+        ),
+        ("cli_version", entry(json!({ "cli_version": "1.0.0" }))),
     ] {
-        let (status, _) = send(&daemon, Method::PUT, "/api/catalog", Some(body)).await?;
+        let (status, error) = send(&daemon, Method::PUT, "/api/catalog", Some(body)).await?;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{label}");
+        if label.contains('_') {
+            assert!(error.to_string().contains(label), "{error}");
+        }
     }
 
     let saved = entry(json!({
@@ -180,6 +188,27 @@ async fn catalog_overrides_persist_refresh_is_a_dry_run_and_removed_models_need_
         .next()
         .ok_or("missing ClaudeCode entry")?;
     assert_eq!(claude.user_overrides[0].id, "my-local-model");
+    let merged = read_back.merged.ok_or("missing merged catalogs")?;
+    let claude_merged = merged
+        .get(&HarnessId::new("ClaudeCode"))
+        .ok_or("missing merged ClaudeCode")?;
+    let sonnet = claude_merged
+        .entries
+        .iter()
+        .find(|e| e.model.id == "claude-sonnet-4-6")
+        .ok_or("missing sonnet entry")?;
+    assert_eq!(sonnet.removed, Some(true));
+    assert!(
+        claude_merged
+            .suggestions
+            .contains(&"my-local-model".to_owned())
+    );
+    assert!(
+        !claude_merged
+            .suggestions
+            .contains(&"claude-sonnet-4-6".to_owned())
+    );
+    assert!(!String::from_utf8(std::fs::read(data_dir.join("catalog.json"))?)?.contains("merged"));
 
     let file = entry(json!({ "cli_models": [model("claude-opus-4-6"), model("brand-new")] }));
     let (status, diffs) = send(&daemon, Method::POST, "/api/catalog/refresh", Some(file)).await?;
@@ -210,6 +239,13 @@ async fn catalog_overrides_persist_refresh_is_a_dry_run_and_removed_models_need_
         .ok_or("missing removed-model attention item")?;
     assert_eq!(item.kind, AttentionKind::ModelRemoved);
     assert!(item.sentence.contains("claude-sonnet-4-6"));
+
+    // A hand-broken catalog.json skips only the removed-model items.
+    std::fs::write(data_dir.join("catalog.json"), "{ not json")?;
+    let (status, items) = send(&daemon, Method::GET, "/api/attention", None).await?;
+    assert_eq!(status, StatusCode::OK, "{items}");
+    let items: Vec<AttentionItem> = serde_json::from_value(items)?;
+    assert!(items.iter().all(|i| i.kind != AttentionKind::ModelRemoved));
     daemon.shutdown().await;
     Ok(())
 }

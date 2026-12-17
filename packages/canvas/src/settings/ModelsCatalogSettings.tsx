@@ -4,12 +4,11 @@ import type {
   AgentProfile, CatalogEntryProvenance, CatalogRefreshDiff, HarnessOverview, LoginState,
 } from '@prometheon/contracts';
 import {
-  createCatalogApiClient, findRemovedModelWarnings, mergeHarnessCatalog, useAgentRosterStore, useCatalogStore,
+  canListModelsFromClis, catalogEntriesForEditor, findRemovedModelWarnings, useCatalogStore,
 } from '@prometheon/domain';
 import type { CatalogApiClient } from '@prometheon/domain';
 import { Badge, Button, Input } from '@prometheon/ui';
 import type { BadgeTone } from '@prometheon/ui';
-import { resolveApiBaseUrl } from '../origin';
 
 const PROVENANCE: Record<CatalogEntryProvenance, { readonly label: string; readonly tone: BadgeTone }> = {
   shipped: { label: 'shipped', tone: 'neutral' },
@@ -21,10 +20,6 @@ const LOGIN: Record<LoginState, { readonly label: string; readonly tone: BadgeTo
   signed_out: { label: 'Signed out', tone: 'warning' },
   unknown: { label: 'Sign-in unknown', tone: 'neutral' },
 };
-
-function useCatalogClient(client: CatalogApiClient | undefined): CatalogApiClient {
-  return useMemo(() => client ?? createCatalogApiClient(resolveApiBaseUrl()), [client]);
-}
 
 function DiffPreview(props: { readonly diffs: readonly CatalogRefreshDiff[]; readonly harnesses: readonly HarnessOverview[]; readonly onAccept: () => void; readonly onDiscard: () => void }): ReactElement {
   const { diffs, harnesses, onAccept, onDiscard } = props;
@@ -54,23 +49,26 @@ function DiffPreview(props: { readonly diffs: readonly CatalogRefreshDiff[]; rea
 
 export interface ModelsCatalogSettingsProps {
   readonly harnesses: readonly HarnessOverview[];
-  readonly catalogClient?: CatalogApiClient | undefined;
+  /** Injected by the app shell; without one nothing is fetched. */
+  readonly catalogClient?: CatalogApiClient | null | undefined;
   readonly onDirtyChange?: ((dirty: boolean) => void) | undefined;
 }
 
 /** Settings > Models: each harness's merged model list, editable labels and a confirmed CLI refresh. */
 export function ModelsCatalogSettings(props: ModelsCatalogSettingsProps): ReactElement {
   const { harnesses, onDirtyChange } = props;
-  const client = useCatalogClient(props.catalogClient);
-  const { draft, dirty, error, pendingDiffs, discardEdits, save, previewRefresh, acceptRefresh, discardRefresh, editModel } = useCatalogStore();
+  const client = props.catalogClient ?? null;
+  const { saved, draft, dirty, error, pendingDiffs, discardEdits, save, previewRefresh, acceptRefresh, discardRefresh, editModel } = useCatalogStore();
 
-  useEffect((): (() => void) => {
+  useEffect((): (() => void) | undefined => {
+    if (client === null) return undefined;
     const refetch = (): void => { void useCatalogStore.getState().load(client); };
     refetch();
     window.addEventListener('focus', refetch);
     return (): void => { window.removeEventListener('focus', refetch); };
   }, [client]);
   useEffect((): void => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
+  const canListModels = useMemo(() => canListModelsFromClis(harnesses), [harnesses]);
 
   return (
     <div className="flex flex-col gap-5">
@@ -79,19 +77,19 @@ export function ModelsCatalogSettings(props: ModelsCatalogSettingsProps): ReactE
           <h2 id="settings-section-models-heading" className="text-sm font-semibold tracking-tight text-foreground">Models</h2>
           <p className="text-xs leading-relaxed text-muted-foreground">The models each CLI offers. Your label edits are kept over shipped and CLI entries.</p>
         </div>
-        <div className="flex gap-2">
+        {client !== null ? <div className="flex gap-2">
           {dirty ? <Button type="button" size="sm" variant="ghost" testId="catalog-discard-edits" onClick={(): void => { discardEdits(); }}>Discard edits</Button> : null}
           {dirty
             ? <Button type="button" size="sm" variant="primary" testId="catalog-save" onClick={(): void => { void save(client); }}>Save</Button>
-            : <Button type="button" size="sm" variant="secondary" testId="catalog-refresh" onClick={(): void => { void previewRefresh(client); }}>Check CLIs for changes</Button>}
-        </div>
+            : canListModels ? <Button type="button" size="sm" variant="secondary" testId="catalog-refresh" onClick={(): void => { void previewRefresh(client); }}>Check CLIs for changes</Button> : null}
+        </div> : null}
       </div>
       {error !== null ? <p role="alert" className="text-xs text-status-error">{error}</p> : null}
-      {pendingDiffs !== null ? (
+      {pendingDiffs !== null && client !== null ? (
         <DiffPreview diffs={pendingDiffs} harnesses={harnesses} onAccept={(): void => { void acceptRefresh(client); }} onDiscard={(): void => { discardRefresh(); }} />
       ) : null}
       {harnesses.map(({ descriptor, detection }) => {
-        const entries = mergeHarnessCatalog(descriptor.models, draft?.harnesses?.[descriptor.harness_id]);
+        const entries = catalogEntriesForEditor(saved, draft, descriptor);
         const capabilities = Object.entries(descriptor.capabilities).filter(([, on]) => on).map(([name]) => name.replaceAll('_', ' '));
         const login = LOGIN[detection.login];
         return (
@@ -124,22 +122,19 @@ export function ModelsCatalogSettings(props: ModelsCatalogSettingsProps): ReactE
 
 export interface RemovedModelWarningsProps {
   readonly agents: readonly AgentProfile[];
-  readonly harnesses?: readonly HarnessOverview[] | undefined;
-  readonly catalogClient?: CatalogApiClient | undefined;
+  readonly catalogClient?: CatalogApiClient | null | undefined;
 }
 
 /** Advisory notes for agents whose model a CLI no longer lists. Never changes an agent. */
 export function RemovedModelWarnings(props: RemovedModelWarningsProps): ReactElement | null {
-  const rosterHarnesses = useAgentRosterStore((s) => s.harnesses);
-  const harnesses = props.harnesses ?? rosterHarnesses;
   const { catalogClient } = props;
   const saved = useCatalogStore((s) => s.saved);
   // The app shell loads the catalog once; a client given here (tests, standalone use) loads it too.
   useEffect((): void => {
-    if (catalogClient !== undefined) useCatalogStore.getState().ensureLoaded(catalogClient);
+    if (catalogClient !== undefined && catalogClient !== null) useCatalogStore.getState().ensureLoaded(catalogClient);
   }, [catalogClient]);
 
-  const warnings = useMemo(() => findRemovedModelWarnings(props.agents, harnesses, saved), [props.agents, harnesses, saved]);
+  const warnings = useMemo(() => findRemovedModelWarnings(props.agents, saved), [props.agents, saved]);
   if (warnings.length === 0) return null;
   return (
     <ul data-testid="removed-model-warnings" role="status" className="flex flex-col gap-1 text-xs text-status-warning">

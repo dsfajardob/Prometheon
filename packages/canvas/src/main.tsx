@@ -1,7 +1,9 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
+import { createCatalogApiClient } from '@prometheon/domain';
 import { syncThemeFromStorage } from '@prometheon/ui';
 import { FlowWorkbench } from './FlowWorkbench';
+import { resolveApiBaseUrl } from './origin';
 import './styles.css';
 
 syncThemeFromStorage();
@@ -13,6 +15,6 @@ if (rootElement === null) {
 
 createRoot(rootElement).render(
   <StrictMode>
-    <FlowWorkbench />
+    <FlowWorkbench catalogClient={createCatalogApiClient(resolveApiBaseUrl())} />
   </StrictMode>,
 );

@@ -1,52 +1,48 @@
 import { create } from 'zustand';
 import type { StoreApi, UseBoundStore } from 'zustand';
 import type {
-  AgentProfile, CatalogHarnessEntry, CatalogModelEntry, CatalogRefreshDiff, HarnessId,
+  AgentProfile, CatalogHarnessEntry, CatalogModelEntry, CatalogRefreshDiff, HarnessDescriptor, HarnessId,
   HarnessModelDef, HarnessOverview, ModelCatalogOverridesFile, RemovedModelWarning,
 } from '@prometheon/contracts';
 import type { CatalogApiClient } from './catalogApiClient';
 
 const emptyEntry = (harnessId: HarnessId): CatalogHarnessEntry => ({ harness_id: harnessId, cli_models: [], user_overrides: [] });
 
-/** Shipped models overlaid by CLI models and user overrides (user > cli > shipped), as the daemon merges them. */
-export function mergeHarnessCatalog(shipped: readonly HarnessModelDef[], entry: CatalogHarnessEntry | undefined): CatalogModelEntry[] {
-  const cli = new Map((entry?.cli_models ?? []).map((m) => [m.id, m]));
-  const user = new Map((entry?.user_overrides ?? []).map((m) => [m.id, m]));
-  const removed = new Set(entry?.removed_model_ids ?? []);
-  const seen = new Set<string>();
-  const merged: CatalogModelEntry[] = [];
-  for (const model of [...shipped, ...cli.values(), ...user.values()]) {
-    if (seen.has(model.id)) continue;
-    seen.add(model.id);
-    const userModel = user.get(model.id);
-    const cliModel = cli.get(model.id);
-    const chosen = userModel ?? cliModel ?? model;
-    merged.push({
-      model: chosen,
-      provenance: userModel !== undefined ? 'user' : cliModel !== undefined ? 'cli' : 'shipped',
-      removed: removed.has(model.id) && userModel === undefined ? true : null,
-    });
-  }
-  return merged;
+/** The `output_parser` id of a command that lists a CLI's models (`MODEL_LIST_OUTPUT_PARSER` in the daemon). */
+export const MODEL_LIST_OUTPUT_PARSER = 'models';
+
+/** Whether any installed CLI declares a model-list command, so a CLI refresh can find anything. */
+export function canListModelsFromClis(harnesses: readonly HarnessOverview[]): boolean {
+  return harnesses.some((h) => h.detection.installed && h.descriptor.commands.some((c) => c.output_parser === MODEL_LIST_OUTPUT_PARSER));
 }
 
-/** Agents whose model their harness's catalog no longer lists. Only harnesses with a saved entry are checked; nothing is changed. */
-export function findRemovedModelWarnings(
-  agents: readonly AgentProfile[], harnesses: readonly HarnessOverview[], catalog: ModelCatalogOverridesFile | null,
-): RemovedModelWarning[] {
+/**
+ * What the editor shows for one harness: the daemon's merged entries (or the shipped models before they arrive),
+ * with the draft's own label edits laid over them by id. The merge rules live in the daemon only.
+ */
+export function catalogEntriesForEditor(
+  saved: ModelCatalogOverridesFile | null, draft: ModelCatalogOverridesFile | null, descriptor: HarnessDescriptor,
+): CatalogModelEntry[] {
+  const harnessId = descriptor.harness_id;
+  const entries = saved?.merged?.[harnessId]?.entries ?? descriptor.models.map((model): CatalogModelEntry => ({ model, provenance: 'shipped' }));
+  const edits = new Map((draft?.harnesses?.[harnessId]?.user_overrides ?? []).map((m) => [m.id, m]));
+  return entries.map((entry) => {
+    const edit = edits.get(entry.model.id);
+    return edit === undefined ? entry : { ...entry, model: { ...entry.model, label: edit.label }, provenance: 'user' };
+  });
+}
+
+/** Agents whose model their harness's catalog no longer lists, read from the daemon's merged catalogs. Only harnesses with a saved entry are checked; nothing is changed. */
+export function findRemovedModelWarnings(agents: readonly AgentProfile[], catalog: ModelCatalogOverridesFile | null): RemovedModelWarning[] {
   const warnings: RemovedModelWarning[] = [];
   for (const agent of agents) {
     if (agent.runtime.runtime_kind !== 'cli_harness') continue;
     const missing = agent.runtime.model.trim();
     const harnessId = agent.runtime.provider;
-    const entry = catalog?.harnesses?.[harnessId];
-    const descriptor = harnesses.find((h) => h.descriptor.harness_id === harnessId)?.descriptor;
-    if (missing === '' || entry === undefined || descriptor === undefined) continue;
-    const active = mergeHarnessCatalog(descriptor.models, entry).filter((e) => e.removed !== true).map((e) => e.model.id);
-    if (active.includes(missing)) continue;
-    const fallback = entry.default_model ?? descriptor.default_model ?? null;
-    const suggested = fallback !== null && active.includes(fallback) ? [fallback, ...active.filter((id) => id !== fallback)] : active;
-    warnings.push({ agent_id: agent.id, agent_name: agent.name, harness_id: harnessId, missing_model: missing, suggested_replacements: suggested });
+    const merged = catalog?.merged?.[harnessId];
+    if (missing === '' || catalog?.harnesses?.[harnessId] === undefined || merged === undefined) continue;
+    if (merged.entries.some((e) => e.removed !== true && e.model.id.trim() === missing)) continue;
+    warnings.push({ agent_id: agent.id, agent_name: agent.name, harness_id: harnessId, missing_model: missing, suggested_replacements: merged.suggestions });
   }
   return warnings;
 }
