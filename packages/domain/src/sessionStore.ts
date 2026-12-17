@@ -1117,6 +1117,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
           return;
         }
         case 'QuotaWarning':
+        case 'ModelRemoved':
           return;
         default: {
           const unreachable: never = item.kind;
