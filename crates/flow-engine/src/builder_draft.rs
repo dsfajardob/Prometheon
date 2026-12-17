@@ -830,6 +830,7 @@ mod tests {
                 default_model: Some("claude-sonnet-4-6".to_owned()),
                 install_hint: None,
                 checked_versions: None,
+                polling_tools: Vec::new(),
             },
         );
         let mut installed = BTreeSet::new();

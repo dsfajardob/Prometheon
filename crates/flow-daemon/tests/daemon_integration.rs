@@ -4129,6 +4129,7 @@ async fn project_run_isolates_worktree_snapshots_iter_1_and_parallel_branches_do
             },
             budgets: fake_agent_profile().budgets,
             ui_meta: None,
+            loop_guard: None,
         })?),
     )
     .await?;
@@ -4248,6 +4249,7 @@ async fn subfolder_workspaces_work_at_subfolder_inside_worktree_and_run_concurre
             },
             budgets: fake_agent_profile().budgets,
             ui_meta: None,
+            loop_guard: None,
         })?),
     )
     .await?;
@@ -6023,7 +6025,8 @@ async fn agent_nodes_run_through_the_invocation_runner_and_their_records_are_rea
                     | RunEvent::NodeLogChunk { .. }
                     | RunEvent::NodeTelemetry { .. }
                     | RunEvent::NodeOutputProduced { .. }
-                    | RunEvent::LoopBreakTriggered { .. } => false,
+                    | RunEvent::LoopBreakTriggered { .. }
+                    | RunEvent::GuardWarning(_) => false,
                 })
                 .count()
         };

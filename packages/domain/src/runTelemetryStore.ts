@@ -168,6 +168,7 @@ function computeRunEventPatch(
       status: payload.status,
       iteration: payload.iteration,
       error: payload.error ?? null,
+      ...(payload.status !== 'Running' ? { guardWarning: null } : {}),
     };
     return {
       activeRunId: state.activeRunId ?? payload.run_id,
@@ -225,12 +226,16 @@ function computeRunEventPatch(
       },
       MAX_LOG_LINES_PER_NODE,
     );
+    const quietNode = state.nodesById[payload.node_id];
     return {
       activeRunId: state.activeRunId ?? payload.run_id,
       logsByNodeId: {
         ...state.logsByNodeId,
         [payload.node_id]: nextLogs,
       },
+      ...(quietNode?.guardWarning?.reason === 'silence'
+        ? { nodesById: { ...state.nodesById, [payload.node_id]: { ...quietNode, guardWarning: null } } }
+        : {}),
     };
   }
 
@@ -242,12 +247,14 @@ function computeRunEventPatch(
     const prev =
       state.nodesById[payload.node_id] ??
       createDefaultNodeRuntime(payload.node_id);
+    // An output is progress: a pending guard warning is over.
     const nextNode: NodeRuntimeState = {
       ...prev,
       outputs: {
         ...prev.outputs,
         [payload.port_id]: payload.value,
       },
+      guardWarning: null,
     };
     return {
       activeRunId: state.activeRunId ?? payload.run_id,
@@ -334,6 +341,29 @@ function computeRunEventPatch(
       nodesById: {
         ...state.nodesById,
         [payload.node_id]: nextNode,
+      },
+    };
+  }
+
+  if ('GuardWarning' in event) {
+    // The live pre-trip counter of a running node: repeats so far, or silent minutes.
+    const payload = event.GuardWarning;
+    if (state.activeRunId !== null && state.activeRunId !== payload.run_id) {
+      return null;
+    }
+    const prev =
+      state.nodesById[payload.node_id] ??
+      createDefaultNodeRuntime(payload.node_id);
+    return {
+      activeRunId: state.activeRunId ?? payload.run_id,
+      nodesById: {
+        ...state.nodesById,
+        // `count: 0`: the warning is over.
+        [payload.node_id]: {
+          ...prev,
+          invocationId: payload.invocation_id,
+          guardWarning: payload.count === 0 ? null : payload,
+        },
       },
     };
   }

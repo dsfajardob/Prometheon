@@ -1697,6 +1697,27 @@ export function parseRunEvent(value: unknown): RunEvent {
       },
     };
   }
+  if (Object.hasOwn(rec, 'GuardWarning')) {
+    const payload = expectRecord(rec.GuardWarning, 'RunEvent.GuardWarning');
+    const reason = payload.reason;
+    if (reason !== 'repeated_calls' && reason !== 'silence') {
+      throw new Error('Invalid GuardWarning.reason');
+    }
+    return {
+      GuardWarning: {
+        run_id: expectString(payload.run_id, 'GuardWarning.run_id'),
+        node_id: expectString(payload.node_id, 'GuardWarning.node_id'),
+        invocation_id: expectString(
+          payload.invocation_id,
+          'GuardWarning.invocation_id',
+        ),
+        reason,
+        count: expectNumber(payload.count, 'GuardWarning.count'),
+        limit: expectNumber(payload.limit, 'GuardWarning.limit'),
+        at_utc_ms: expectNumber(payload.at_utc_ms, 'GuardWarning.at_utc_ms'),
+      },
+    };
+  }
   throw new Error('Invalid RunEvent payload');
 }
 

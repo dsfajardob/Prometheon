@@ -291,6 +291,7 @@ async fn try_now_probes_at_once_and_a_waiting_run_moves_to_the_picked_model() ->
         helper: PathBuf::from("/nonexistent/prometheon-tool"),
         holds: Some(holds.clone()),
         detection: None,
+        data_dir: None,
     };
     let req = InvocationRequest {
         plan: plan(&root)?,
@@ -442,6 +443,7 @@ async fn a_reported_reset_sets_the_next_try_and_a_cancelled_wait_is_cancelled() 
         helper: PathBuf::from("/nonexistent/prometheon-tool"),
         holds: Some(holds.clone()),
         detection: None,
+        data_dir: None,
     };
     let cancel = CancellationToken::new();
     let req = InvocationRequest {

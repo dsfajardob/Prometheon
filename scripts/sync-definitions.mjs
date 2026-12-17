@@ -553,6 +553,9 @@ function validateHarnesses(harnessEntries, errors) {
       if (codeOnly in data) errors.push(`${fileName}: '${codeOnly}' belongs in the harness class (D-036)`);
     }
     validateOptionalSortIndex(fileName, data, errors);
+    if (data.polling_tools !== undefined && (!Array.isArray(data.polling_tools) || !data.polling_tools.every((t) => typeof t === 'string' && t.length > 0 && !/\s/.test(t)))) {
+      errors.push(`${fileName}: polling_tools must be an array of tool names without spaces`);
+    }
 
     const seenCmds = new Set();
     if (!Array.isArray(data.commands)) {

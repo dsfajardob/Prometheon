@@ -423,6 +423,24 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
   );
 }
 
+/** The live pre-trip counter of the loop or stall guard on a running node, in plain words. */
+function GuardWarningBadge(props: { readonly runtime: NodeRuntimeState | undefined; readonly nodeId: string }): ReactElement | null {
+  const warning = props.runtime?.status === 'Running' ? props.runtime.guardWarning : null;
+  if (warning === null || warning === undefined) return null;
+  const { count, limit } = warning;
+  const text = warning.reason === 'silence'
+    ? `Quiet for ${String(count)} ${count === 1 ? 'minute' : 'minutes'}`
+    : `Repeated the same call ${String(count)} times`;
+  const stopsAt = warning.reason === 'silence' ? `${String(limit)} minutes` : `${String(limit)} repeats`;
+  return (
+    <div className="pt-0.5">
+      <Badge tone="warning" testId={`agent-node-guard-badge-${props.nodeId}`} title={`Stopped as stuck at ${stopsAt}`} className="max-w-full truncate px-1.5 py-0 text-[11px] tabular-nums">
+        {text}
+      </Badge>
+    </div>
+  );
+}
+
 function AgentNodeCard(props: NodeCardProps): ReactElement {
   const { node, selected, runtime, footerSlot, rosterAgents } = props;
   const ports = agentNodePlugin.getPorts(node);
@@ -564,6 +582,7 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
           </div>
         ) : null}
 
+        <GuardWarningBadge runtime={runtime} nodeId={node.id} />
         <NodeFallbackBadge
           agent={rosterAgents?.find((a) => a.id === described.agentId)}
           testId={`agent-node-fallback-badge-${node.id}`}

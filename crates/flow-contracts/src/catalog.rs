@@ -139,6 +139,10 @@ pub struct HarnessDefinitionFile {
     /// Position in lists. Files without it follow, ordered by id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sort_index: Option<u32>,
+    /// The CLI's own tools that wait on or poll something (a pattern may start or end with
+    /// `*`), never counted as repeats by the loop guard.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub polling_tools: Vec<String>,
 }
 
 /// What the user's own OpenAI-compatible local model server answered when asked for its models

@@ -312,7 +312,8 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
 
     // No unwired Brain write control; Archive & Loop guard
     expect(screen.queryByLabelText(/May write to the Brain/)).toBeNull();
-    fireEvent.click(screen.getByTestId('agent-stop-on-repeat'));
+    fireEvent.click(screen.getByTestId('agent-loop-guard-enabled'));
+    expect(screen.queryByTestId('agent-loop-guard-threshold')).toBeNull();
     fireEvent.click(screen.getByTestId('agent-editor-more-actions'));
     fireEvent.click(screen.getByTestId('agent-editor-archive-btn'));
     expect(screen.getByTestId('agent-archived-badge')).toBeDefined();
@@ -339,11 +340,12 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
         icon_glyph: '⬡',
         icon_color: 'emerald',
         brain_write: false,
-        stop_on_repeat: false,
+        stop_on_repeat: true,
         fallback_models: [],
         fallback_when_judging: true,
         quota_windows: agent.ui_meta?.quota_windows ?? [],
       });
+      expect(submitted.loop_guard).toEqual({ enabled: false, repeat_threshold: 6 });
     }
   });
 

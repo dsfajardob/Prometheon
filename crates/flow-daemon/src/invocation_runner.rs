@@ -7,9 +7,17 @@
 
 //! The one place a work or consult invocation runs: capped tools and budgets, a tool ticket per
 //! attempt, a final output check with one same-session repair, and the trace kept in the
-//! workspace store and CAS (HC8). Failures end as an error class, never as an `Err`.
+//! workspace store and CAS (HC8). Failures end as an error class, never as an `Err`. A live
+//! loop and stall guard stops an attempt that is stuck: it is tried once more with a hint, then
+//! moved to a fallback (never for a judge) or ended as stuck.
 
-use std::{collections::BTreeMap, num::NonZeroU32, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    num::NonZeroU32,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use flow_contracts::catalog::LoginProbeStatus;
 use flow_contracts::{
@@ -28,17 +36,22 @@ use flow_engine::{
         aggregate_usage_by_model, classify_invocation_outcome, effective_tool_grants,
         effective_tool_permissions, may_consult, remaining_timeout,
     },
+    loop_guard::{GuardSignal, GuardVerdict, LoopGuardSettings, LoopGuardTracker},
     output_checks::{RepairDecision, decide_repair},
 };
 use flow_git_cas::GitWorktreeDriver;
 use flow_harnesses::{runner::StreamSummary, tool_transport::plan_tool_run};
-use tokio::{sync::mpsc, time::Instant};
+use tokio::{
+    sync::mpsc,
+    time::{Instant, MissedTickBehavior},
+};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
     AgentToolService, HarnessDetectionCache, ToolContext, WorkspaceStore,
     limit_holds::{LimitHoldScheduler, Resume},
     output_probe::{OutputProbeAdapter, OutputProbeRequest},
+    settings::settings_file_path,
     trial_runs::classify_file,
 };
 
@@ -46,6 +59,8 @@ use crate::{
 const CHECK_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long a ticket outlives the time budget, so a late tool call is refused, not lost.
 const TICKET_GRACE: Duration = Duration::from_secs(30);
+/// How often the guard looks at a silent attempt.
+const GUARD_TICK: Duration = Duration::from_secs(10);
 
 /// What the caller knows about the node besides the plan.
 #[derive(Clone, Debug)]
@@ -70,6 +85,8 @@ pub struct InvocationRunner {
     pub tools: AgentToolService,
     pub endpoint: ToolEndpoint,
     pub helper: PathBuf,
+    /// The app's data folder, read for the stall thresholds; `None` uses the defaults.
+    pub data_dir: Option<PathBuf>,
     /// Records limit hits and lets held work wait for its CLI; `None`: held work fails at once.
     pub holds: Option<LimitHoldScheduler>,
     /// The daemon's detected CLIs: a fallback that is not installed or is signed out is never
@@ -91,15 +108,126 @@ struct Trace {
     turns: u32,
     turns_exceeded: bool,
     records: Vec<OutputValidationRecord>,
+    /// Why the guard stopped this attempt.
+    stuck: Option<StuckDetails>,
     /// When the last attempt's CLI said its quota comes back, if it said.
     reset_at: Option<i64>,
 }
 
+/// What the guard makes of one stream event.
+fn guard_signal(event: &HarnessStreamEvent) -> GuardSignal<'_> {
+    use HarnessStreamEvent as E;
+    match event {
+        E::ToolCall {
+            name,
+            summary,
+            call_id,
+        } => GuardSignal::ToolStarted {
+            call_id: call_id.as_deref().unwrap_or(name),
+            name,
+            args: summary,
+        },
+        E::ToolResult {
+            name,
+            summary,
+            call_id,
+            ..
+        } => GuardSignal::ToolFinished {
+            call_id: call_id.as_deref().unwrap_or(name),
+            result: summary,
+        },
+        E::Asset { .. } => GuardSignal::FileChanged,
+        E::Text { .. }
+        | E::TextDelta { .. }
+        | E::Reasoning { .. }
+        | E::ReasoningDelta { .. }
+        | E::LogLine { .. }
+        | E::Usage { .. }
+        | E::Quota { .. }
+        | E::LimitHit { .. }
+        | E::Conversation { .. }
+        | E::SessionStarted { .. }
+        | E::Result { .. }
+        | E::Final { .. }
+        | E::Error { .. }
+        | E::Unknown { .. }
+        | E::UnknownEvent { .. } => GuardSignal::Output,
+    }
+}
+
+/// The live loop and stall guard of one attempt, and where its warnings go.
+struct Watch {
+    tracker: LoopGuardTracker,
+    events: Arc<dyn EventStore>,
+    plan: (RunId, NodeId, String, Option<SessionId>),
+    started: Instant,
+    last: Option<(StuckReason, u32, NonZeroU32)>,
+}
+
+impl Watch {
+    fn now(&self) -> i64 {
+        i64::try_from(self.started.elapsed().as_millis()).unwrap_or(i64::MAX)
+    }
+
+    /// Stores a new pre-trip warning (`count: 0` once it is over), or stops the attempt once
+    /// it is stuck.
+    async fn check(&mut self, trace: &mut Trace, cancel: &CancellationToken) {
+        match self.tracker.check(self.now()) {
+            GuardVerdict::Clear => {
+                if let Some((reason, _, limit)) = self.last.take() {
+                    self.warn(reason, 0, limit).await;
+                }
+            }
+            GuardVerdict::Warning {
+                reason,
+                count,
+                limit,
+            } => {
+                if self.last.replace((reason, count, limit)) != Some((reason, count, limit)) {
+                    self.warn(reason, count, limit).await;
+                }
+            }
+            GuardVerdict::Stuck(details) => {
+                if trace.stuck.is_none() {
+                    trace.stuck = Some(details);
+                    cancel.cancel();
+                }
+            }
+        }
+    }
+
+    async fn warn(&self, reason: StuckReason, count: u32, limit: NonZeroU32) {
+        let (run_id, node_id, invocation_id, session) = self.plan.clone();
+        let warning = GuardWarningEvent {
+            run_id: run_id.clone(),
+            node_id,
+            invocation_id,
+            reason,
+            count,
+            limit,
+            at_utc_ms: now_utc_ms(),
+        };
+        let event = NewEvent::run(run_id, session, RunEvent::GuardWarning(warning));
+        if let Err(err) = emit(self.events.as_ref(), event).await {
+            tracing::warn!(error = %err, "guard warning not stored");
+        }
+    }
+}
+
 impl Trace {
-    fn line(&mut self, b: &dyn CliHarnessBackend, line: &str, src: StreamSource, model: &str) {
+    fn line(
+        &mut self,
+        b: &dyn CliHarnessBackend,
+        line: &str,
+        src: StreamSource,
+        model: &str,
+        watch: &mut Watch,
+    ) {
         use HarnessStreamEvent as E;
         let events = b.parse_stream_line(line.trim_end(), src);
+        let now = watch.now();
         for event in &events {
+            watch.tracker.observe(guard_signal(event), now);
             if let E::Usage {
                 usage,
                 scope,
@@ -136,17 +264,30 @@ impl Trace {
     }
 }
 
-/// Reads one attempt's log into `trace`; cancels it once it used more tool turns than allowed.
+/// Reads one attempt's log into `trace` under the guard; cancels it once it used more tool
+/// turns than allowed or the guard finds it stuck.
 async fn consume(
     mut rx: mpsc::Receiver<RawLogChunk>,
     backend: Arc<dyn CliHarnessBackend>,
     max_turns: Option<NonZeroU32>,
     cancel: CancellationToken,
     model: String,
-    mut trace: Trace,
+    (mut trace, mut watch): (Trace, Watch),
 ) -> Trace {
     let (mut out, mut err) = (String::new(), String::new());
-    while let Some(chunk) = rx.recv().await {
+    let mut tick = tokio::time::interval(GUARD_TICK);
+    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        let chunk = tokio::select! {
+            chunk = rx.recv() => match chunk {
+                Some(chunk) => chunk,
+                None => break,
+            },
+            _ = tick.tick() => {
+                watch.check(&mut trace, &cancel).await;
+                continue;
+            }
+        };
         trace.raw.extend_from_slice(&chunk.bytes);
         let (pending, src) = match chunk.stream {
             LogStream::Stdout => (&mut out, StreamSource::Stdout),
@@ -154,11 +295,13 @@ async fn consume(
             LogStream::System => continue,
         };
         trace.first_output_at.get_or_insert_with(now_utc_ms);
+        watch.tracker.observe(GuardSignal::Output, watch.now());
         pending.push_str(&String::from_utf8_lossy(&chunk.bytes));
         while let Some(pos) = pending.find('\n') {
             let line: String = pending.drain(..=pos).collect();
-            trace.line(backend.as_ref(), &line, src, &model);
+            trace.line(backend.as_ref(), &line, src, &model, &mut watch);
         }
+        watch.check(&mut trace, &cancel).await;
         if max_turns.is_some_and(|cap| trace.turns > cap.get()) && !trace.turns_exceeded {
             trace.turns_exceeded = true;
             cancel.cancel();
@@ -166,7 +309,7 @@ async fn consume(
     }
     for (rest, src) in [(out, StreamSource::Stdout), (err, StreamSource::Stderr)] {
         if !rest.trim().is_empty() {
-            trace.line(backend.as_ref(), &rest, src, &model);
+            trace.line(backend.as_ref(), &rest, src, &model, &mut watch);
         }
     }
     trace
@@ -231,6 +374,9 @@ impl InvocationRunner {
     /// Runs `req.plan` once (plus at most one same-session repair) and records it in `store`.
     /// A quota or outage cut moves the work to the agent's next usable fallback (a consult once),
     /// keeping what the cut run changed as a patch; a judge waits for its CLI unless told not to.
+    /// A stuck run keeps its patch and is tried once more on the same model with a hint; stuck
+    /// again, it moves like a cut run (a judge never does) or ends as stuck. A flow node runs its
+    /// prepared command line, which cannot carry the hint, so it ends as stuck at once.
     pub async fn run(&self, store: &WorkspaceStore, req: InvocationRequest) -> InvocationResult {
         let mut req = req;
         let events: &dyn EventStore = store.db().event_store().as_ref();
@@ -247,6 +393,7 @@ impl InvocationRunner {
         if execution.is_ok() {
             self.resume_or_restart(store, &mut req, &mut moves).await;
         }
+        let mut hinted = false;
         loop {
             if execution.is_ok() {
                 let (c, out) = (contract.as_ref(), &mut output);
@@ -255,51 +402,62 @@ impl InvocationRunner {
             }
             let Err((class, _)) = &execution else { break };
             let class = *class;
-            let (cut_on, agent) = (req.plan.agent_snapshot.provider.clone(), &req.plan.agent_id);
-            let why = limit_why_for(class).filter(|_| req.publish_node_events);
-            if let (Some(holds), Some(why), false) = (&self.holds, why, moves.starting) {
-                let reset = trace.reset_at.take();
-                holds
-                    .record_hit(store, agent, &cut_on, why, tried_at, reset)
-                    .await;
-            }
-            if let (None, Some(cache)) = (&moves.detected, &self.detection) {
-                moves.detected = Some(cache.get().await);
-            }
-            let Some((to, entry)) = self.next_target(&req, &mut moves, class) else {
-                let work = why.is_some() && req.plan.kind == InvocationKind::Work;
-                let Some(holds) = self.holds.as_ref().filter(|_| work) else {
-                    break;
-                };
-                let (id, waited) = (&req.plan.invocation_id, Instant::now());
-                let resume = holds.wait(store, id, agent, &cut_on, &req.cancel).await;
-                match resume {
-                    None => {
-                        let msg = "Cancelled while waiting for its CLI.".to_owned();
-                        execution = Err((Class::Cancelled, msg));
-                        break;
-                    }
-                    Some(Resume::Primary) => {}
-                    Some(Resume::Switch(entry)) => {
-                        moves.reason = Some(class);
-                        moves.count = moves.count.saturating_add(1);
-                        trace.session_id = None;
-                        self.switch_to(&mut req.plan, entry);
-                    }
+            let stuck = class == Class::Stuck;
+            if stuck && req.publish_node_events && !std::mem::replace(&mut hinted, true) {
+                moves.keep_patch(cut_back(store, &req.plan).await);
+                retry_with_hint(&mut req.plan.invocation, trace.stuck.as_ref());
+            } else {
+                let (cut_on, agent) =
+                    (req.plan.agent_snapshot.provider.clone(), &req.plan.agent_id);
+                let why = limit_why_for(class).filter(|_| req.publish_node_events);
+                if let (Some(holds), Some(why), false) = (&self.holds, why, moves.starting) {
+                    let reset = trace.reset_at.take();
+                    holds
+                        .record_hit(store, agent, &cut_on, why, tried_at, reset)
+                        .await;
                 }
-                clock += waited.elapsed();
-                moves.patch = cut_back(store, &req.plan).await.or(moves.patch.take());
-                (execution, output) = (Ok(()), None);
-                trace.records.clear();
-                continue;
-            };
-            if let Some(holds) = &self.holds {
-                holds.note_moved(&cut_on, &req.plan.agent_id);
+                if let (None, Some(cache)) = (&moves.detected, &self.detection) {
+                    moves.detected = Some(cache.get().await);
+                }
+                let next = self.next_target(&req, &mut moves, class);
+                if next.is_none() && stuck {
+                    moves.keep_patch(cut_back(store, &req.plan).await);
+                }
+                let Some((to, entry)) = next else {
+                    let work = why.is_some() && req.plan.kind == InvocationKind::Work;
+                    let Some(holds) = self.holds.as_ref().filter(|_| work) else {
+                        break;
+                    };
+                    let (id, waited) = (&req.plan.invocation_id, Instant::now());
+                    let resume = holds.wait(store, id, agent, &cut_on, &req.cancel).await;
+                    match resume {
+                        None => {
+                            let msg = "Cancelled while waiting for its CLI.".to_owned();
+                            execution = Err((Class::Cancelled, msg));
+                            break;
+                        }
+                        Some(Resume::Primary) => {}
+                        Some(Resume::Switch(entry)) => {
+                            moves.reason = Some(class);
+                            moves.count = moves.count.saturating_add(1);
+                            trace.session_id = None;
+                            self.switch_to(&mut req.plan, entry);
+                        }
+                    }
+                    clock += waited.elapsed();
+                    moves.keep_patch(cut_back(store, &req.plan).await);
+                    (execution, output) = (Ok(()), None);
+                    trace.records.clear();
+                    continue;
+                };
+                if let (Some(holds), Some(_)) = (&self.holds, why) {
+                    holds.note_moved(&cut_on, &req.plan.agent_id);
+                }
+                moves.keep_patch(cut_back(store, &req.plan).await);
+                (moves.reason, moves.current) = (Some(class), to);
+                moves.count = moves.count.saturating_add(1);
+                self.switch_to(&mut req.plan, entry);
             }
-            moves.patch = cut_back(store, &req.plan).await.or(moves.patch.take());
-            (moves.reason, moves.current) = (Some(class), to);
-            moves.count = moves.count.saturating_add(1);
-            self.switch_to(&mut req.plan, entry);
             (execution, output) = (Ok(()), None);
             trace.session_id = None;
             trace.records.clear();
@@ -322,8 +480,16 @@ impl InvocationRunner {
         let usage = aggregate_usage_by_model(trace.usage.iter().map(|u| (harness_id, u)));
         let cut = matches!(
             outcome.error_class(),
-            Some(Class::Timeout | Class::Cancelled)
+            Some(Class::Timeout | Class::Cancelled | Class::Stuck)
         );
+        let stuck = (outcome.error_class() == Some(Class::Stuck))
+            .then(|| trace.stuck.clone())
+            .flatten()
+            .map(|details| StuckDetails {
+                patch_artifact_id: moves.patch.clone(),
+                previous_patch_artifact_ids: moves.previous_patches.clone(),
+                ..details
+            });
         let mut result = InvocationResult {
             invocation_id: plan.invocation_id.clone(),
             error_class: outcome.error_class(),
@@ -342,7 +508,7 @@ impl InvocationRunner {
             attempt: None,
             usage_incomplete: cut.then_some(true),
             cut_patch_artifact_id: moves.patch.clone(),
-            stuck: None,
+            stuck,
         };
         let mut stored = persist(store, events, &req, contract.as_ref(), &result, &trace.raw).await;
         if let Some(payload) = &output
@@ -430,8 +596,9 @@ impl InvocationRunner {
     }
 
     /// The target the work moves to after `class` cut it, or `None` when it stays (it was no
-    /// limit, a judge waits, nothing usable is left, or the moves are spent). A flow node runs
-    /// its own prepared command line through the bridge, so it never moves here.
+    /// limit, a judge waits, nothing usable is left, or the moves are spent). A run stuck again
+    /// moves without holding its CLI; a judge never moves for it. A flow node runs its own
+    /// prepared command line through the bridge, so it never moves here.
     fn next_target(
         &self,
         req: &InvocationRequest,
@@ -447,6 +614,8 @@ impl InvocationRunner {
             FallbackSignal::Starting {
                 window_input_pct: None,
             }
+        } else if class == Class::Stuck {
+            FallbackSignal::Stuck
         } else {
             let why = limit_why_for(class)?;
             moves.held.push((snap.provider.clone(), why));
@@ -597,7 +766,8 @@ impl InvocationRunner {
         let logs = store.paths().run_logs_dir(&plan.run_id);
         let hex = blake3::hash(plan.invocation_id.as_bytes()).to_hex();
         let log_name = format!("{}.{}.log", &hex[..16], trace.records.len() + 1);
-        (trace.turns, trace.turns_exceeded) = (0, false);
+        (trace.turns, trace.turns_exceeded, trace.stuck) = (0, false, None);
+        let watch = self.watch(store, plan, backend.as_ref()).await;
         let cancel = req.cancel.child_token();
         let (log_tx, log_rx) = mpsc::channel(256);
         let model = invocation.model.clone();
@@ -608,7 +778,7 @@ impl InvocationRunner {
             budgets.max_turns,
             cancel.clone(),
             model,
-            std::mem::take(trace),
+            (std::mem::take(trace), watch),
         ));
         let harness_req = HarnessRequest {
             run_id: plan.run_id.clone(),
@@ -651,6 +821,12 @@ impl InvocationRunner {
         if timed_out {
             let msg = format!("Ran past its {}s time budget.", budgets.timeout_secs);
             Err((Class::Timeout, msg))
+        } else if let Some(stuck) = &trace.stuck {
+            let msg = match stuck.reason {
+                StuckReason::RepeatedCalls => "It repeated the same tool calls without progress.",
+                StuckReason::Silence => "It stayed silent for too long.",
+            };
+            Err((Class::Stuck, msg.to_owned()))
         } else if trace.turns_exceeded {
             let cap = budgets.max_turns.map_or(0, NonZeroU32::get);
             Err((Class::Timeout, format!("Used more than its {cap} turns.")))
@@ -673,6 +849,70 @@ impl InvocationRunner {
             }
         }
     }
+
+    /// The guard of one attempt, from the agent's loop guard and the app's stall settings.
+    async fn watch(
+        &self,
+        store: &WorkspaceStore,
+        plan: &InvocationPlan,
+        backend: &dyn CliHarnessBackend,
+    ) -> Watch {
+        let app = app_settings(self.data_dir.as_deref()).await;
+        let config = plan.agent_snapshot.loop_guard.unwrap_or_default();
+        let polling = (self.harnesses.descriptor(&backend.harness_id()))
+            .map(|d| d.polling_tools)
+            .unwrap_or_default();
+        let caps = backend.harness_capabilities();
+        let settings = LoopGuardSettings::new(&config, &app, polling, &caps);
+        Watch {
+            tracker: LoopGuardTracker::new(settings, 0),
+            events: store.db().event_store().clone(),
+            plan: (
+                plan.run_id.clone(),
+                plan.node_id.clone(),
+                plan.invocation_id.clone(),
+                plan.session_id.clone(),
+            ),
+            started: Instant::now(),
+            last: None,
+        }
+    }
+}
+
+/// The app settings in `data_dir`, or the defaults.
+async fn app_settings(data_dir: Option<&Path>) -> AppSettings {
+    let Some(dir) = data_dir else {
+        return AppSettings::default();
+    };
+    let raw = tokio::fs::read_to_string(settings_file_path(dir)).await;
+    raw.ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+/// Points a stuck invocation's one retry at a fresh conversation, told why the last try stopped.
+fn retry_with_hint(inv: &mut AgentInvocation, stuck: Option<&StuckDetails>) {
+    let calls: Vec<String> = stuck
+        .map_or(&[][..], |s| s.repeated_calls.as_slice())
+        .iter()
+        .map(|c| format!("{} {} ({}x)", c.name, c.summary, c.count))
+        .collect();
+    let why = match stuck.map(|s| s.reason) {
+        Some(StuckReason::Silence) => "it stayed silent for too long".to_owned(),
+        Some(StuckReason::RepeatedCalls) | None => format!(
+            "it repeated the same tool calls without progress: {}",
+            calls.join("; ")
+        ),
+    };
+    inv.prompt = format!(
+        "{}\n\nYour previous try was stopped because {why}. Its changes were saved aside and \
+         the folder may be back where it started. Do not repeat that; take a different approach.",
+        inv.prompt
+    );
+    let prompt = &inv.prompt;
+    inv.stdin_prompt = inv.stdin_prompt.as_ref().map(|_| prompt.clone());
+    inv.conversation = ConversationMode::Fresh;
+    (inv.resume_session_id, inv.fork_session) = (None, None);
 }
 
 /// Where the work runs across moves: the target it was meant for, the CLIs held or cut so far,
@@ -686,6 +926,8 @@ struct Moves {
     count: usize,
     reason: Option<Class>,
     patch: Option<String>,
+    /// Patches of earlier cut tries that a later patch replaced, oldest first.
+    previous_patches: Vec<String>,
     /// The daemon's detected CLIs, read once when a move is first weighed.
     detected: Option<Vec<HarnessDetection>>,
 }
@@ -721,7 +963,15 @@ impl Moves {
             count: 0,
             reason: None,
             patch: None,
+            previous_patches: Vec::new(),
             detected: None,
+        }
+    }
+
+    /// Makes `patch`, when there is one, the latest patch, keeping the one it replaces.
+    fn keep_patch(&mut self, patch: Option<String>) {
+        if let Some(old) = patch.and_then(|new| self.patch.replace(new)) {
+            self.previous_patches.push(old);
         }
     }
 
@@ -921,4 +1171,51 @@ async fn persist(
         emit(events, new).await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use flow_contracts::projects_agents::LoopGuardConfig;
+    use flow_harnesses::classes::CodexHarness;
+
+    use super::*;
+
+    /// Feeds codex exec lines through its parser into a guard and returns the verdict.
+    fn codex_guard(rounds: usize, edit: bool, output: impl Fn(usize) -> String) -> GuardVerdict {
+        let caps = CodexHarness.harness_capabilities();
+        let app = AppSettings::default();
+        let cfg = LoopGuardConfig::default();
+        let mut t = LoopGuardTracker::new(LoopGuardSettings::new(&cfg, &app, vec![], &caps), 0);
+        for i in 0..rounds {
+            let item = |kind: &str, extra: &str| {
+                format!(
+                    r#"{{"type":"item.{kind}","item":{{"id":"c{i}","type":"command_execution","command":"cargo test"{extra}}}}}"#
+                )
+            };
+            let done = format!(r#","aggregated_output":"{}","exit_code":1"#, output(i));
+            let mut lines = vec![item("started", ""), item("completed", &done)];
+            if edit {
+                lines.push(format!(r#"{{"type":"item.completed","item":{{"id":"f{i}","type":"file_change","changes":[{{"path":"src/lib.rs","kind":"update"}}],"status":"completed"}}}}"#));
+            }
+            for line in lines {
+                for event in CodexHarness.parse_stream_line(&line, StreamSource::Stdout) {
+                    t.observe(guard_signal(&event), 0);
+                }
+            }
+        }
+        t.check(0)
+    }
+
+    #[test]
+    fn a_codex_test_edit_loop_never_trips_but_identical_runs_do() {
+        assert_eq!(
+            codex_guard(8, true, |_| "1 failed".into()),
+            GuardVerdict::Clear
+        );
+        // Same command, new output each time: the run moved.
+        let changing = codex_guard(8, false, |i| format!("{} failed", 8 - i));
+        assert_eq!(changing, GuardVerdict::Clear);
+        let same = codex_guard(6, false, |_| "1 failed".into());
+        assert!(matches!(same, GuardVerdict::Stuck(_)), "{same:?}");
+    }
 }

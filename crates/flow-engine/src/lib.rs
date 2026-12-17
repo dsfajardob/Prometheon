@@ -32,6 +32,7 @@ pub mod library_inject;
 pub mod library_scan;
 pub mod local_models;
 pub mod loop_eval;
+pub mod loop_guard;
 pub mod output_checks;
 pub mod overrides;
 pub mod project_rules;
@@ -113,6 +114,10 @@ pub use local_models::{
     find_agents_blocked_by_local_server, validate_local_server_url,
 };
 pub use loop_eval::evaluate_loop_break;
+pub use loop_guard::{
+    DEFAULT_CYCLE_REPEAT_THRESHOLD, GuardSignal, GuardVerdict, LoopGuardSettings, LoopGuardTracker,
+    default_polling_tools,
+};
 pub use output_checks::{
     AnyOutputCheck, AssetOutputCheck, CardsOutputCheck, CodeOutputCheck, DataOutputCheck,
     TextOutputCheck, VerdictOutputCheck, contract_met, output_check_for,

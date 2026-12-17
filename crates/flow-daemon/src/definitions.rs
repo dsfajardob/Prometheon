@@ -493,6 +493,12 @@ fn validate_harness_definition(def: &HarnessDefinitionFile) -> Result<(), String
         }
     }
 
+    if let Some(tool) =
+        (def.polling_tools.iter()).find(|t| t.trim().is_empty() || t.contains(char::is_whitespace))
+    {
+        return Err(format!("invalid polling tool '{tool}'"));
+    }
+
     if let Some(ref default_model) = def.default_model {
         validate_cli_flag_safe_id("default_model", default_model)?;
     }

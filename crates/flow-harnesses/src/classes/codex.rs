@@ -47,6 +47,7 @@ impl_cli_harness_backend! {
             // rather than passing a system prompt separately.
             HarnessCapabilities {
                 structured_stream: true,
+                live_tool_events: true,
                 reasoning_stream: true,
                 resume: true,
                 reasoning: true,
@@ -245,6 +246,11 @@ fn parse_codex_item(
                     item.get("status").and_then(Value::as_str) != Some("failed")
                         && item.get("error").is_none_or(Value::is_null)
                 };
+                // The command's output, so the same command answering differently shows.
+                let summary = item
+                    .get("aggregated_output")
+                    .and_then(Value::as_str)
+                    .map_or(summary, str::to_owned);
                 vec![HarnessStreamEvent::ToolResult {
                     name,
                     ok,

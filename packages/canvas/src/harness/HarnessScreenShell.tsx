@@ -61,13 +61,14 @@ const CAPABILITY_LABELS: Readonly<Record<keyof HarnessCapabilities, string>> = {
   web_tools: 'Web tools',
   permission_rules: 'Permission rules',
   local_model_server: 'Local model server',
+  live_tool_events: 'Live tool calls',
 };
 
 const CAPABILITY_KEYS: readonly (keyof HarnessCapabilities)[] = [
   'structured_stream', 'system_prompt', 'resume', 'fork', 'reasoning_stream',
   'mcp', 'sub_agents', 'plan_windows', 'list_models', 'asset_generation',
   'reasoning', 'session_resume', 'session_fork', 'cost_reporting',
-  'web_tools', 'permission_rules', 'local_model_server',
+  'web_tools', 'permission_rules', 'local_model_server', 'live_tool_events',
 ];
 
 function isRunnableCommand(spec: HarnessCommandSpec): boolean {

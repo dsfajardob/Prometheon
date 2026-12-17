@@ -181,6 +181,7 @@ async fn fixture(mode: Mode) -> TestResult<Fx> {
             base_url: "http://127.0.0.1:9".into(),
         },
         helper: PathBuf::from("/nonexistent/prometheon-tool"),
+        data_dir: None,
         holds: None,
         detection: None,
     };

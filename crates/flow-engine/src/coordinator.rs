@@ -2779,7 +2779,8 @@ mod tests {
                 | RunEvent::NodeTelemetry { .. }
                 | RunEvent::NodeLogChunk { .. }
                 | RunEvent::NodeOutputProduced { .. }
-                | RunEvent::LoopBreakTriggered { .. } => false,
+                | RunEvent::LoopBreakTriggered { .. }
+                | RunEvent::GuardWarning(_) => false,
             })
             .count();
         assert_eq!(sealed_count, 3);
@@ -2792,7 +2793,8 @@ mod tests {
                 | RunEvent::NodeTelemetry { .. }
                 | RunEvent::NodeOutputProduced { .. }
                 | RunEvent::LoopBreakTriggered { .. }
-                | RunEvent::NodeLogSealed { .. } => false,
+                | RunEvent::NodeLogSealed { .. }
+                | RunEvent::GuardWarning(_) => false,
             })
             .count();
         assert_eq!(chunk_count, 3);
@@ -3190,7 +3192,8 @@ mod tests {
             | RunEvent::NodeTelemetry { .. }
             | RunEvent::NodeLogChunk { .. }
             | RunEvent::NodeOutputProduced { .. }
-            | RunEvent::NodeLogSealed { .. } => None,
+            | RunEvent::NodeLogSealed { .. }
+            | RunEvent::GuardWarning(_) => None,
         });
         assert_eq!(
             break_event,
@@ -3310,7 +3313,8 @@ mod tests {
             | RunEvent::NodeLogChunk { .. }
             | RunEvent::NodeOutputProduced { .. }
             | RunEvent::LoopBreakTriggered { .. }
-            | RunEvent::NodeLogSealed { .. } => None,
+            | RunEvent::NodeLogSealed { .. }
+            | RunEvent::GuardWarning(_) => None,
         });
         assert_eq!(last_run_status, Some(RunStatus::Cancelled));
 
@@ -3881,6 +3885,7 @@ mod tests {
             | RunEvent::NodeLogChunk { node_id, .. }
             | RunEvent::NodeLogSealed { node_id, .. }
             | RunEvent::LoopBreakTriggered { node_id, .. } => node_id.as_str() == "node_end",
+            RunEvent::GuardWarning(w) => w.node_id.as_str() == "node_end",
             RunEvent::RunStateChanged { .. } => false,
         }));
 

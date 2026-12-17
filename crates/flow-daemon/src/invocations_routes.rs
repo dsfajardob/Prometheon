@@ -50,7 +50,7 @@ async fn read_invocations(
         "SELECT id, run_id, node_id, agent_id, iteration, is_demo, succeeded, started_at_utc_ms,
             duration_ms, input_tokens, output_tokens, cost_usd, incomplete_metrics, reasoning_text,
             reported_tool_calls_json, custom_kpis_json, prompt_parts_json, output_validation_json,
-            error_class, error_message
+            error_class, error_message, stuck_json
          FROM invocations WHERE (?2 = 0 AND id = ?1) OR (?2 = 1 AND run_id = ?1)
          ORDER BY started_at_utc_ms, id";
     let rows = sqlx::query(sql)
@@ -108,6 +108,9 @@ async fn read_invocations(
             error_class: error_class
                 .and_then(|c| serde_json::from_value(serde_json::Value::String(c)).ok()),
             error_message: row.try_get("error_message")?,
+            stuck: row
+                .try_get::<Option<String>, _>("stuck_json")?
+                .and_then(|raw| serde_json::from_str(&raw).ok()),
         });
     }
     Ok(out)

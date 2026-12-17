@@ -827,6 +827,8 @@ export type CreateAgentProfileRequest = {
 	output_contract: OutputContract,
 	budgets: InvocationBudgets,
 	ui_meta?: AgentUiMetadata | null,
+	/**  The agent's loop guard. Kept as it was on update when missing. */
+	loop_guard?: LoopGuardConfig | null,
 };
 
 export type CreateDirectoryRequest = {
@@ -1566,6 +1568,7 @@ export type GitSnapshot = {
 /**
  *  A guard counting toward its limit on a running invocation, shown live on its node before it
  *  trips. `count` is repeats seen so far, or silent minutes; the guard trips at `limit`.
+ *  `count: 0` says the warning is over: the agent made progress again.
  */
 export type GuardWarningEvent = {
 	run_id: RunId,
@@ -1622,6 +1625,11 @@ export type HarnessCapabilities = {
 	permission_rules?: boolean,
 	/**  Supports connecting to or hosting a local model server. */
 	local_model_server?: boolean,
+	/**
+	 *  Its stream reports a tool call when the call starts, before it finishes, so a silent
+	 *  stretch outside any call means the CLI is idle. Without it, silence only warns.
+	 */
+	live_tool_events?: boolean,
 };
 
 /**
@@ -1737,6 +1745,11 @@ export type HarnessDefinitionFile = {
 	default_model?: string | null,
 	/**  Position in lists. Files without it follow, ordered by id. */
 	sort_index?: number | null,
+	/**
+	 *  The CLI's own tools that wait on or poll something (a pattern may start or end with
+	 *  `*`), never counted as repeats by the loop guard.
+	 */
+	polling_tools?: string[],
 };
 
 /**
@@ -1757,6 +1770,11 @@ export type HarnessDescriptor = {
 	install_hint?: string | null,
 	/**  CLI version range this harness class was checked with, as free text (`>=2.1 <3`). */
 	checked_versions?: string | null,
+	/**
+	 *  The CLI's own tools that wait on or poll something, never counted as repeats by the
+	 *  loop guard. From the definition file.
+	 */
+	polling_tools?: string[],
 };
 
 /**  What the daemon found on this computer for one harness. */
@@ -1996,6 +2014,8 @@ export type InvocationRecord = {
 	usage?: InvocationModelUsage[],
 	error_class?: AdapterErrorClass | null,
 	error_message?: string | null,
+	/**  Why the guard stopped it, when it was stopped as stuck. */
+	stuck?: StuckDetails | null,
 };
 
 /**  How one invocation ended. `error_class` is `None` exactly when it succeeded. */
@@ -2779,42 +2799,44 @@ export type RunEvent = ({ RunStateChanged: {
 	status: RunStatus,
 	timestamp_unix_ms: number,
 	error?: string | null,
-} }) & { LoopBreakTriggered?: never; NodeLogChunk?: never; NodeLogSealed?: never; NodeOutputProduced?: never; NodeStateChanged?: never; NodeTelemetry?: never } | ({ NodeStateChanged: {
+} }) & { GuardWarning?: never; LoopBreakTriggered?: never; NodeLogChunk?: never; NodeLogSealed?: never; NodeOutputProduced?: never; NodeStateChanged?: never; NodeTelemetry?: never } | ({ NodeStateChanged: {
 	run_id: RunId,
 	node_id: NodeId,
 	status: NodeRunStatus,
 	iteration: number,
 	timestamp_unix_ms: number,
 	error?: string | null,
-} }) & { LoopBreakTriggered?: never; NodeLogChunk?: never; NodeLogSealed?: never; NodeOutputProduced?: never; NodeTelemetry?: never; RunStateChanged?: never } | ({ NodeTelemetry: {
+} }) & { GuardWarning?: never; LoopBreakTriggered?: never; NodeLogChunk?: never; NodeLogSealed?: never; NodeOutputProduced?: never; NodeTelemetry?: never; RunStateChanged?: never } | ({ NodeTelemetry: {
 	run_id: RunId,
 	node_id: NodeId,
 	iteration: number,
 	token_usage: TokenUsage,
 	run_tokens: TokenUsage,
 	quota_status: QuotaStatus,
-} }) & { LoopBreakTriggered?: never; NodeLogChunk?: never; NodeLogSealed?: never; NodeOutputProduced?: never; NodeStateChanged?: never; RunStateChanged?: never } | ({ NodeLogChunk: {
+} }) & { GuardWarning?: never; LoopBreakTriggered?: never; NodeLogChunk?: never; NodeLogSealed?: never; NodeOutputProduced?: never; NodeStateChanged?: never; RunStateChanged?: never } | ({ NodeLogChunk: {
 	run_id: RunId,
 	node_id: NodeId,
 	stream: LogStream,
 	text: string,
 	timestamp_unix_ms: number,
-} }) & { LoopBreakTriggered?: never; NodeLogSealed?: never; NodeOutputProduced?: never; NodeStateChanged?: never; NodeTelemetry?: never; RunStateChanged?: never } | ({ NodeOutputProduced: {
+} }) & { GuardWarning?: never; LoopBreakTriggered?: never; NodeLogSealed?: never; NodeOutputProduced?: never; NodeStateChanged?: never; NodeTelemetry?: never; RunStateChanged?: never } | ({ NodeOutputProduced: {
 	run_id: RunId,
 	node_id: NodeId,
 	port_id: PortId,
 	value: FlowValue,
-} }) & { LoopBreakTriggered?: never; NodeLogChunk?: never; NodeLogSealed?: never; NodeStateChanged?: never; NodeTelemetry?: never; RunStateChanged?: never } | ({ LoopBreakTriggered: {
+} }) & { GuardWarning?: never; LoopBreakTriggered?: never; NodeLogChunk?: never; NodeLogSealed?: never; NodeStateChanged?: never; NodeTelemetry?: never; RunStateChanged?: never } | ({ LoopBreakTriggered: {
 	run_id: RunId,
 	node_id: NodeId,
 	iteration: number,
 	reason: BreakReason,
 	rolled_back_to_ref?: string | null,
-} }) & { NodeLogChunk?: never; NodeLogSealed?: never; NodeOutputProduced?: never; NodeStateChanged?: never; NodeTelemetry?: never; RunStateChanged?: never } | ({ NodeLogSealed: {
+} }) & { GuardWarning?: never; NodeLogChunk?: never; NodeLogSealed?: never; NodeOutputProduced?: never; NodeStateChanged?: never; NodeTelemetry?: never; RunStateChanged?: never } | ({ NodeLogSealed: {
 	run_id: RunId,
 	node_id: NodeId,
 	log_asset: AssetHandle,
-} }) & { LoopBreakTriggered?: never; NodeLogChunk?: never; NodeOutputProduced?: never; NodeStateChanged?: never; NodeTelemetry?: never; RunStateChanged?: never };
+} }) & { GuardWarning?: never; LoopBreakTriggered?: never; NodeLogChunk?: never; NodeOutputProduced?: never; NodeStateChanged?: never; NodeTelemetry?: never; RunStateChanged?: never } | 
+/**  A loop or stall guard counting toward its limit on a running node, before it trips. */
+({ GuardWarning: GuardWarningEvent }) & { LoopBreakTriggered?: never; NodeLogChunk?: never; NodeLogSealed?: never; NodeOutputProduced?: never; NodeStateChanged?: never; NodeTelemetry?: never; RunStateChanged?: never };
 
 /**  Request body to run one personalized command of a harness for real. */
 export type RunHarnessCommandRequest = {
@@ -3270,6 +3292,8 @@ export type StuckDetails = {
 	repeated_calls?: RepeatedToolCall[],
 	/**  The artifact holding the agent's changes when it was stopped. */
 	patch_artifact_id?: string | null,
+	/**  Patches of earlier stopped tries of the same invocation, oldest first. */
+	previous_patch_artifact_ids?: string[],
 };
 
 /**  What made the guard step in: the same tool calls repeated without progress, or silence. */
@@ -3479,6 +3503,8 @@ export type UpdateAgentProfileRequest = {
 	output_contract: OutputContract,
 	budgets: InvocationBudgets,
 	ui_meta?: AgentUiMetadata | null,
+	/**  The agent's loop guard. Kept as it was on update when missing. */
+	loop_guard?: LoopGuardConfig | null,
 };
 
 export type UpdateFlowBindingRequest = {

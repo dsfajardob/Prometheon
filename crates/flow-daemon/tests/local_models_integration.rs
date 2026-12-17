@@ -116,7 +116,7 @@ async fn settings_patch_updates_only_named_keys_and_refuses_secrets() -> TestRes
     let file = tmp.path().join("settings.json");
     std::fs::write(&file, r#"{"workspace_root":"/tmp/ws","future_flag":1}"#)?;
 
-    let cases: [(Value, StatusCode, Option<&str>); 5] = [
+    let cases: [(Value, StatusCode, Option<&str>); 7] = [
         (
             json!({ "local_model_server_url": " http://127.0.0.1:1234/v1/ " }),
             StatusCode::OK,
@@ -138,6 +138,17 @@ async fn settings_patch_updates_only_named_keys_and_refuses_secrets() -> TestRes
             Some("unknown_setting"),
         ),
         (json!({ "workspace_root": null }), StatusCode::OK, None),
+        // The stall warning must come before the stop, both positive.
+        (
+            json!({ "stall_warn_minutes": 15, "stall_stop_minutes": 15 }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some("out_of_range"),
+        ),
+        (
+            json!({ "stall_stop_minutes": 0 }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some("invalid_field"),
+        ),
     ];
     for (patch, want, code) in cases {
         let (status, body) =
@@ -145,6 +156,10 @@ async fn settings_patch_updates_only_named_keys_and_refuses_secrets() -> TestRes
         assert_eq!(status, want, "{patch}: {body}");
         if let Some(code) = code {
             assert_eq!(body["fields"][0]["code"], code, "{patch}: {body}");
+            let named = patch.as_object().is_some_and(|p| {
+                p.contains_key(body["fields"][0]["field"].as_str().unwrap_or_default())
+            });
+            assert!(named || code == "unknown_setting" || code == "forbidden_secret");
         }
     }
     let on_disk: Value = serde_json::from_str(&std::fs::read_to_string(&file)?)?;

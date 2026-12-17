@@ -978,6 +978,7 @@ mod tests {
             default_model: Some(model.to_owned()),
             install_hint: None,
             checked_versions: None,
+            polling_tools: Vec::new(),
         }
     }
 

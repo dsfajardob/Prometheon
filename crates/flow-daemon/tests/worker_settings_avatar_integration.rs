@@ -154,6 +154,7 @@ fn sample_agent_req(
             max_consults: None,
         },
         ui_meta,
+        loop_guard: None,
     }
 }
 
@@ -507,6 +508,7 @@ async fn v2_agent_config_sync_and_env_names_validation() -> TestResult {
             env_names: Some(vec!["A".repeat(129)]),
             ..AgentUiMetadata::default()
         }),
+        loop_guard: None,
     };
     let (st, upd_err): (_, ApiErrorEnvelope) = send_json(
         &daemon,
@@ -548,6 +550,7 @@ async fn profile_put_preserves_avatar_file_and_avatar_get_sets_no_cache() -> Tes
             avatar_file: avatar_file.map(str::to_owned),
             ..AgentUiMetadata::default()
         }),
+        loop_guard: None,
     };
 
     // PUT cannot set avatar_file before upload.
@@ -689,6 +692,65 @@ async fn rebuild_honors_explicit_brain_write_in_definition_file() -> TestResult 
             expected
         );
         daemon.shutdown().await;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn agent_loop_guard_is_saved_on_create_and_kept_on_update_without_it() -> TestResult {
+    let tmp = TempDir::new()?;
+    let daemon = boot_daemon(&tmp.path().join("data")).await?;
+    let guard = |enabled: bool, threshold: u32| flow_contracts::projects_agents::LoopGuardConfig {
+        enabled,
+        repeat_threshold: NonZeroU32::new(threshold).unwrap_or(NonZeroU32::MIN),
+    };
+    let mut req = sample_agent_req(None, "Guarded", None);
+    req.loop_guard = Some(guard(true, 2));
+    let (st, refused): (_, Value) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/agents",
+        Some(serde_json::to_value(&req)?),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+    assert_eq!(refused["fields"][0]["field"], "loop_guard.repeat_threshold");
+    req.loop_guard = Some(guard(false, 3));
+    let (st, created): (_, AgentProfile) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/agents",
+        Some(serde_json::to_value(&req)?),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CREATED);
+    assert_eq!(created.loop_guard, Some(guard(false, 3)));
+
+    let uri = format!("/api/agents/{}", created.id);
+    for (sent, kept) in [
+        (None, guard(false, 3)),
+        (Some(guard(true, 9)), guard(true, 9)),
+    ] {
+        let update = UpdateAgentProfileRequest {
+            name: created.name.clone(),
+            role: created.role.clone(),
+            avatar_cas_hash: None,
+            runtime: created.runtime.clone(),
+            output_contract: created.output_contract.clone(),
+            budgets: created.budgets.clone(),
+            ui_meta: None,
+            loop_guard: sent,
+        };
+        let (st, _): (_, AgentProfile) = send_json(
+            &daemon,
+            Method::PUT,
+            &uri,
+            Some(serde_json::to_value(&update)?),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+        let (_, read): (_, AgentProfile) = send_json(&daemon, Method::GET, &uri, None).await?;
+        assert_eq!(read.loop_guard, Some(kept));
     }
     Ok(())
 }

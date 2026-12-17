@@ -122,6 +122,9 @@ pub struct InvocationRecord {
     pub error_class: Option<crate::harness::AdapterErrorClass>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_message: Option<String>,
+    /// Why the guard stopped it, when it was stopped as stuck.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stuck: Option<crate::session_runtime::StuckDetails>,
 }
 
 #[cfg(test)]
@@ -180,6 +183,7 @@ mod tests {
             usage: Vec::new(),
             error_class: None,
             error_message: None,
+            stuck: None,
         };
         let encoded = serde_json::to_string(&full)?;
         let decoded: InvocationRecord = serde_json::from_str(&encoded)?;
