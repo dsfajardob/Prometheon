@@ -14,6 +14,7 @@ pub mod agent_score;
 pub mod artifact_rules;
 pub mod builder_draft;
 pub mod code_output;
+pub mod consultations;
 pub mod coordinator;
 pub mod custom_program;
 pub mod disabled_effects;
@@ -55,6 +56,11 @@ pub use builder_draft::{
     undo_draft_to_step, validate_builder_draft,
 };
 pub use code_output::{ParsedCodeOutput, parse_code_output};
+pub use consultations::{
+    ConsultPermit, ConsultRefusal, ConsultRequest, ConsultablePeer, DEFAULT_MAX_CONSULTS,
+    DEFAULT_TALK_MAX_MESSAGES, MAX_CONSULT_DEPTH, ResolvedTalkLine, check_consultation_guards,
+    format_talk_roster, resolve_talk_line,
+};
 pub use coordinator::{
     CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, NoopEventSink,
     RunExecutionReport, compute_result_branches,
