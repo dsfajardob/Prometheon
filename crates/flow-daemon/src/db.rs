@@ -50,7 +50,7 @@ const MIGRATION_0013_CONVERSATIONS: &str = include_str!("../migrations/0013_conv
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 11;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 12;
 
 /// Returns the current wall-clock timestamp in Unix epoch milliseconds.
 #[must_use]
