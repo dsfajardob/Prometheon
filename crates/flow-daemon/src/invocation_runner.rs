@@ -353,6 +353,7 @@ impl InvocationRunner {
             node_id: plan.node_id.clone(),
             session_id: plan.session_id.clone(),
             turn_id: plan.turn_id.clone(),
+            card_id: plan.card_id.clone(),
             workspace_root: store.paths().workspace_root.clone(),
             grants: run.grants.clone(),
             output_contract: contract.cloned().unwrap_or(OutputContract::Any),

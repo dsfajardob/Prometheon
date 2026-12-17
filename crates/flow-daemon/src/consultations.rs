@@ -21,7 +21,7 @@ use std::{
 };
 
 use flow_contracts::{
-    AgentInvocation, AgentMessageKind as Kind, AgentMessageRecord, AskAgentToolArgs,
+    AgentId, AgentInvocation, AgentMessageKind as Kind, AgentMessageRecord, AskAgentToolArgs,
     ComposedPromptBundle, ConversationMode, ConversationRecord, EventStore, LimitKind, NewEvent,
     NodeId, RunId, ToolGrantSet,
     harness::AdapterErrorClass as Class,
@@ -29,7 +29,8 @@ use flow_contracts::{
     session_runtime::{InvocationKind, InvocationPlan, SessionEvent},
 };
 use flow_engine::consultations::{
-    ConsultRefusal, ConsultRequest, ResolvedTalkLine, check_consultation_guards,
+    ConsultRefusal, ConsultRequest, DEFAULT_MAX_CONSULTS, ResolvedTalkLine,
+    check_consultation_guards,
 };
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
@@ -49,6 +50,8 @@ const LAST_MESSAGE_NOTE: &str = " This is the last message of this conversation:
 pub struct ConsultScope {
     /// The agents asking, outermost first; the last one is the invocation's own node.
     pub chain: Vec<NodeId>,
+    /// The agent of the invocation's own node, recorded on its conversations.
+    pub asker_agent_id: AgentId,
     /// The talk lines its node may use in its step.
     pub lines: Vec<ResolvedTalkLine>,
     pub max_consults: Option<u32>,
@@ -113,7 +116,7 @@ impl ConsultationService {
     /// The reason the asker reads when the question was refused or got no answer.
     pub async fn ask(
         &self,
-        store: &WorkspaceStore,
+        store: &Arc<WorkspaceStore>,
         ctx: &ToolContext,
         args: AskAgentToolArgs,
     ) -> Result<(String, String), String> {
@@ -130,12 +133,18 @@ impl ConsultationService {
         let Some((scope, started)) = registered else {
             return Err("No one can be consulted in this step.".to_owned());
         };
-        let Ok(_slot) = slots.try_acquire_owned() else {
+        let Ok(slot) = slots.try_acquire_owned() else {
             return Err(format!(
                 "{MAX_CONCURRENT_CONSULTS} consultations are already running in this session: \
                  decide on your own or ask again later."
             ));
         };
+        // Claimed before the guard, so parallel asks never both pass `max_consults`.
+        let max = scope.max_consults.unwrap_or(DEFAULT_MAX_CONSULTS);
+        let claimed = started.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+            (n < max).then_some(n.saturating_add(1))
+        });
+        let claim = Claim(Arc::clone(&started), claimed.is_ok());
         let wanted = args.agent_id.as_str();
         let target = (scope.peers.iter())
             .find(|(id, p)| id.as_str() == wanted || p.snapshot.agent_id.as_str() == wanted)
@@ -147,10 +156,13 @@ impl ConsultationService {
             lines: &scope.lines,
             // The atomic reservation below checks the message budget, not a read.
             used_messages: &BTreeMap::new(),
-            consults_started: started.load(Ordering::SeqCst),
+            consults_started: claimed.unwrap_or_else(|n| n),
             max_consults: scope.max_consults,
         })
         .map_err(|refusal| refusal.message())?;
+        if !claim.1 {
+            return Err(ConsultRefusal::InvocationLimit { max }.message());
+        }
         let (Some(line), Some(peer)) = (line, scope.peers.get(&target)) else {
             return Err(format!("{target} has no agent to consult."));
         };
@@ -162,6 +174,8 @@ impl ConsultationService {
             step_id: permit.step_id,
             from_node: ctx.node_id.clone(),
             to_node: target.clone(),
+            from_agent_id: Some(scope.asker_agent_id.clone()),
+            to_agent_id: Some(peer.snapshot.agent_id.clone()),
             max_messages: line.max_messages,
             used: 0,
             created_at_utc_ms: now_utc_ms(),
@@ -170,16 +184,41 @@ impl ConsultationService {
         let Some(used_now) = reserved.map_err(internal)? else {
             return Err(ConsultRefusal::LimitReached { peer: target }.message());
         };
-        started.fetch_add(1, Ordering::SeqCst);
         let last = used_now >= line.max_messages;
-        let outcome = consult(store, ctx, &scope, peer, &conversation, &args, last).await;
-        // A question that got no answer through no fault of the peer's gives its message back.
-        if let Err((true, _)) = &outcome {
-            started.fetch_sub(1, Ordering::SeqCst);
-            let refunded = store.db().refund_message(&conversation.id).await;
-            refunded.map_err(internal)?;
+        let (store, ctx, peer) = (Arc::clone(store), ctx.clone(), peer.clone());
+        // Its own task, so the bookkeeping finishes even when the tool request is dropped.
+        let task = tokio::spawn(async move {
+            let _slot = slot;
+            let outcome = consult(&store, &ctx, &scope, &peer, &conversation, &args, last).await;
+            // A question that got no answer through no fault of the peer's gives its message
+            // back, and its consult with it (when `claim` drops).
+            if let Err((true, _)) = &outcome {
+                let refunded = store.db().refund_message(&conversation.id).await;
+                refunded.map_err(internal)?;
+            } else {
+                claim.keep();
+            }
+            outcome.map_err(|(_, reason)| reason)
+        });
+        task.await.map_err(internal)?
+    }
+}
+
+/// One consult counted against the asker's `max_consults`: given back on drop while `.1` says
+/// it is still held (it was claimed and not kept).
+struct Claim(Arc<AtomicU32>, bool);
+
+impl Claim {
+    fn keep(mut self) {
+        self.1 = false;
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        if self.1 {
+            self.0.fetch_sub(1, Ordering::SeqCst);
         }
-        outcome.map_err(|(_, reason)| reason)
     }
 }
 
@@ -221,8 +260,11 @@ async fn consult(
         }
     };
     let (ask, inv) = (&args.question, &ctx.invocation_id);
+    let (turn, card) = (ctx.turn_id.as_ref(), ctx.card_id.as_ref());
     let question = message((asker, target), Kind::Question, ask, inv);
-    db.insert_agent_message(&question).await.map_err(fail)?;
+    db.insert_agent_message(&question, turn, card)
+        .await
+        .map_err(fail)?;
 
     let snapshot = &peer.snapshot;
     let caps = (scope.runner.harnesses.get(&snapshot.provider))
@@ -270,7 +312,7 @@ async fn consult(
         iteration: 1,
         session_id: ctx.session_id.clone(),
         turn_id: ctx.turn_id.clone(),
-        card_id: None,
+        card_id: ctx.card_id.clone(),
         parent_invocation_id: Some(ctx.invocation_id.clone()),
         conversation_id: Some(conversation.id.clone()),
         agent_snapshot: snapshot.clone(),
@@ -321,7 +363,8 @@ async fn consult(
     let answer = message((target, asker), Kind::Answer, &text, &invocation_id);
     // The answer was given: from here on the message is spent even if recording fails.
     let keep = |err: crate::DaemonError| (false, internal(err));
-    db.insert_agent_message(&answer).await.map_err(keep)?;
+    let recorded = db.insert_agent_message(&answer, turn, card).await;
+    recorded.map_err(keep)?;
     if let (true, Some(session_id)) = (last, &ctx.session_id) {
         let event = SessionEvent::LimitReached {
             kind: LimitKind::Conversation,

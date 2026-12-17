@@ -781,6 +781,10 @@ export type ConversationRecord = {
 	step_id?: StepId | null,
 	from_node: NodeId,
 	to_node: NodeId,
+	/**  The agent of `from_node` when the conversation started. */
+	from_agent_id?: AgentId | null,
+	/**  The agent of `to_node` when the conversation started. */
+	to_agent_id?: AgentId | null,
 	max_messages: number,
 	used: number,
 	created_at_utc_ms: number,
