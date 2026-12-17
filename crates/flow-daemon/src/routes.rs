@@ -551,6 +551,10 @@ pub struct AppState {
     pub limit_holds: crate::limit_holds::LimitHoldScheduler,
     /// One driver task per active session.
     pub session_drivers: crate::session_driver::SessionDrivers,
+    /// The daemon-wide places to run agent processes, under the live concurrency caps.
+    pub concurrency: Arc<crate::concurrency_pool::GlobalConcurrencyPool>,
+    /// Held by every write of `settings.json`, so concurrent read-modify-writes cannot lose one.
+    pub settings_writes: Arc<tokio::sync::Mutex<()>>,
 }
 
 #[derive(Serialize)]
@@ -587,6 +591,7 @@ pub fn build_router(
         .merge(fs_browse_router())
         .merge(sessions_router())
         .merge(settings_router())
+        .merge(crate::concurrency_pool::concurrency_router())
         .merge(local_models_router())
         .merge(crate::catalog_routes::catalog_router())
         .merge(avatar_router())

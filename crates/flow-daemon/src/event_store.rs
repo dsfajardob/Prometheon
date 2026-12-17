@@ -3,7 +3,7 @@
 //! Because log output is coalesced in 33 ms windows per `(node_id, stream)` before appending
 //! (`LOG_COALESCE_INTERVAL_MS`), a long run writes at most ~30 log-chunk rows per second per
 //! active node stream (at most ~90 rows per second across stdout, stderr, and system for one
-//! active node, scaled by `max_concurrency`).
+//! active node, scaled by the nodes running at once).
 //!
 //! The text of coalesced log chunks is stored in the `events` table as well as in the run's
 //! log files under `<workspace>/.prometheon/runs/<run>/logs`, so the table grows by about the

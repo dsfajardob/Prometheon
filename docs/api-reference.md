@@ -23,7 +23,6 @@ cargo run -p flow-daemon -- [OPTIONS]
 | `--data-dir <PATH>` | `FLOW_DATA_DIR` | `PathBuf` | `.flow-data` | Isolated root directory for `state.db`, CAS blobs (`cas/`), Git worktrees (`worktrees/`), and run scratch/log files (`runs/`). Created automatically if missing. |
 | `--host <ADDR>` | — | `String` | `127.0.0.1` | Local TCP bind host address. |
 | `--port <PORT>` | — | `u16` | `3000` | Local TCP bind port. Pass `0` to bind an OS-assigned ephemeral port (`127.0.0.1:0`). |
-| `--max-concurrency <N>` | — | `usize` | `4` | Maximum concurrent harness executions per run (semaphore-bounded; values `< 1` are clamped to `1`). |
 | `--static-dir <PATH>` | — | `PathBuf` (optional) | `None` | Optional directory containing built frontend SPA assets (e.g., `packages/canvas/dist`). When the directory exists, non-`/api/*` routes serve static files with SPA fallback to `{static_dir}/index.html`. |
 | `-h`, `--help` | — | — | — | Prints CLI usage information. |
 | `-V`, `--version` | — | — | — | Prints crate version (`0.1.0`). |
@@ -54,7 +53,7 @@ flow_daemon=info,flow_engine=info,flow_git_cas=info,flow_harnesses=info,tower_ht
 
 Source: `crates/flow-tauri/src/lib.rs`, `crates/flow-tauri/tauri.conf.json`, `packages/canvas/src/origin.ts`
 
-`flow-tauri` is a thin Tauri v2 native WebView wrapper containing **zero** orchestration IPC commands. On boot it starts `flow-daemon` in-process on `127.0.0.1:0` (ephemeral loopback port, `max_concurrency = 4`), opens a resizable `1440x900` window (`label = "main"`), and shuts down the embedded daemon cleanly on `RunEvent::Exit`.
+`flow-tauri` is a thin Tauri v2 native WebView wrapper containing **zero** orchestration IPC commands. On boot it starts `flow-daemon` in-process on `127.0.0.1:0` (ephemeral loopback port), opens a resizable `1440x900` window (`label = "main"`), and shuts down the embedded daemon cleanly on `RunEvent::Exit`.
 
 #### Environment Variables & Globals
 

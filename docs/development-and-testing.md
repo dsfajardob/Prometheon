@@ -59,8 +59,7 @@ cargo check --workspace
 cargo run -p flow-daemon -- \
   --data-dir /tmp/prometheon-dev-a \
   --host 127.0.0.1 \
-  --port 3000 \
-  --max-concurrency 4
+  --port 3000
 
 # Instance B (isolated port 4100 and separate SQLite/CAS/worktree root)
 FLOW_DATA_DIR=/tmp/prometheon-dev-b \

@@ -20,12 +20,16 @@ use flow_contracts::{
     PromptPartOrigin, QuotaStatus, RunDetailsResponse, RunEvent, RunEventSink, RunId, RunStatus,
     StartRunResponse, StoredEvent, TokenUsage, ToolEndpoint, ToolGrantSet, TrialRunView,
     ValidationDiagnostic, ValidationError, WorkspacePaths, WorktreeDriver, is_safe_relative_path,
-    session_runtime::InvocationKind,
+    session_runtime::{ExecutionLane, InvocationKind, PermitBypassReason},
+    traits::ExecutionPermitPool,
 };
 use flow_engine::{
     CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, LOCAL_MODEL_PREFIX,
     LibraryInjectionItem, ValidationContext, assemble_library_injection, bind_flow_config,
-    bind_flow_graph, compose_system_prompt_with_skills,
+    bind_flow_graph,
+    branch_gate::QueueWaits,
+    compose_system_prompt_with_skills,
+    coordinator::{NodePermitFacts, PermitGatedHarness},
     executors::{NodeKindKey, is_visual_only_kind},
     find_agents_blocked_by_local_server,
     library_scan::scan_library_tree,
@@ -50,6 +54,7 @@ use crate::{
         talk_lines,
     },
     code_executor::CodeExecutor,
+    concurrency_pool::GlobalConcurrencyPool,
     db::{DaemonDb, WorkspaceDb, now_unix_ms},
     error::{DaemonError, Spec002ApiError},
     event_store::WorkspaceEventStore,
@@ -790,7 +795,7 @@ struct RunRegistry {
 /// Manages active flow runs, per-workspace store resolution, event replay buffers, 30 Hz
 /// coalescing sinks, and cancellation.
 pub struct RunManager {
-    max_concurrency: usize,
+    permits: Arc<GlobalConcurrencyPool>,
     daemon_db: DaemonDb,
     workspaces: Arc<WorkspaceStores>,
     invocation_runner: InvocationRunner,
@@ -931,7 +936,7 @@ impl RunManager {
     /// (per-workspace SQLite, CAS, and Git worktree stores).
     #[must_use]
     pub fn new(
-        max_concurrency: usize,
+        permits: Arc<GlobalConcurrencyPool>,
         daemon_db: DaemonDb,
         workspaces: Arc<WorkspaceStores>,
         invocation_runner: InvocationRunner,
@@ -939,7 +944,7 @@ impl RunManager {
         detection_cache: HarnessDetectionCache,
     ) -> Self {
         Self {
-            max_concurrency: max_concurrency.max(1),
+            permits,
             daemon_db,
             workspaces,
             invocation_runner,
@@ -1430,9 +1435,15 @@ impl RunManager {
         let (done_tx, done_rx) = watch::channel(false);
         let active = Arc::new(AtomicBool::new(true));
 
+        let session_id = session.as_ref().map(|ctx| ctx.session_id.clone());
+        let queue_watch = session_id.clone().map(|sid| {
+            let events = Arc::clone(db.event_store()) as Arc<dyn EventStore>;
+            self.permits.watch_run(run_id.clone(), sid, events)
+        });
+        let permit_facts = node_permit_facts(&planned);
         let sink = Arc::new(DaemonEventSink::new(
             run_id.clone(),
-            session.as_ref().map(|ctx| ctx.session_id.clone()),
+            session_id.clone(),
             &flow,
             db.clone(),
             cancel.clone(),
@@ -1457,6 +1468,16 @@ impl RunManager {
                 .with_session(session)
                 .with_talk(talk),
         );
+        // Every agent process takes a place from the daemon-wide pool right before it starts.
+        let queue_waits = Arc::new(QueueWaits::default());
+        let gated: Arc<dyn HarnessAdapter> = Arc::new(PermitGatedHarness {
+            inner: bridge,
+            pool: Arc::clone(&self.permits) as Arc<dyn ExecutionPermitPool>,
+            session_id,
+            bypass: is_trial.then_some(PermitBypassReason::Trial),
+            nodes: permit_facts,
+            waits: Arc::clone(&queue_waits),
+        });
         let agent_workspace = (
             is_git_workspace,
             workspace_git_head.clone(),
@@ -1465,11 +1486,9 @@ impl RunManager {
 
         let coordinator = FlowCoordinator::with_custom_executors(
             CoordinatorConfig {
-                max_concurrency: if is_git_workspace {
-                    self.max_concurrency
-                } else {
-                    1
-                },
+                // Plain folders run one node at a time; a Git workspace's branches stay under
+                // the live global cap (below), which also bounds worktrees and code nodes.
+                max_concurrency: 1,
                 workspace_is_git: is_git_workspace,
                 workspace_git_head: workspace_git_head.clone(),
                 node_output_subdirs,
@@ -1477,14 +1496,14 @@ impl RunManager {
             CoordinatorServices {
                 worktree_driver: Arc::clone(&worktree_driver),
                 asset_store: Arc::clone(&asset_store) as Arc<dyn AssetStore>,
-                harness_adapter: Arc::clone(&bridge) as Arc<dyn HarnessAdapter>,
+                harness_adapter: Arc::clone(&gated),
                 event_sink: Arc::clone(&sink) as Arc<dyn RunEventSink>,
             },
             |registry, lease_tracker| {
                 registry.register(
                     NodeKindKey::Agent,
                     Arc::new(AgentExecutor::new(
-                        bridge,
+                        gated,
                         Arc::clone(&lease_tracker),
                         Arc::clone(&asset_store) as Arc<dyn AssetStore>,
                         Arc::clone(&sink) as Arc<dyn RunEventSink>,
@@ -1502,7 +1521,13 @@ impl RunManager {
                     )),
                 );
             },
-        );
+        )
+        .with_queue_waits(queue_waits);
+        let coordinator = if is_git_workspace {
+            coordinator.with_live_branch_cap(self.permits.branch_cap())
+        } else {
+            coordinator
+        };
 
         match coordinator.validate_graph(&flow) {
             Ok(()) => {}
@@ -1563,6 +1588,7 @@ impl RunManager {
         tokio::spawn(async move {
             let _done_guard = DoneGuard { done_tx, active };
             let _run_guard = run_guard;
+            let _queue_watch = queue_watch;
             let flusher_stop = CancellationToken::new();
             let flusher_handle = sink.spawn_coalesce_flusher(flusher_stop.clone());
 
@@ -1996,6 +2022,25 @@ fn compose_agent_and_skills_without_project(
         .collect::<Vec<_>>()
         .join("\n\n");
     Some(ComposedSystemPrompt { parts, rendered })
+}
+
+/// What the permit pool needs of each agent node: a judge (verdict output) goes first, and a
+/// local model counts against the local cap.
+fn node_permit_facts(planned: &BTreeMap<NodeId, PlannedNode>) -> BTreeMap<NodeId, NodePermitFacts> {
+    (planned.iter())
+        .map(|(id, node)| {
+            let judge = node.snapshot.output_contract.kind() == OutputKind::Verdict;
+            let facts = NodePermitFacts {
+                lane: if judge {
+                    ExecutionLane::Judge
+                } else {
+                    ExecutionLane::Normal
+                },
+                local_model: node.snapshot.model.starts_with(LOCAL_MODEL_PREFIX),
+            };
+            (id.clone(), facts)
+        })
+        .collect()
 }
 
 /// Points every agent on a `local/<id>` model at the local model server of the app settings:

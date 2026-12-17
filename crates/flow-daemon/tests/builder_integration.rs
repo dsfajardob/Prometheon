@@ -361,7 +361,6 @@ async fn run_e2e_child() -> TestResult {
         DaemonConfig {
             data_dir: data_dir.clone(),
             port: 0,
-            max_concurrency: 2,
             ..DaemonConfig::default()
         },
         Arc::new(AllInstalledDetector),

@@ -124,7 +124,6 @@ async fn boot_validation_daemon(data_dir: &Path) -> TestResult<(RunningDaemon, A
         DaemonConfig {
             data_dir: data_dir.to_path_buf(),
             port: 0,
-            max_concurrency: 2,
             ..DaemonConfig::default()
         },
         detector,

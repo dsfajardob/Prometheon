@@ -188,7 +188,6 @@ async fn custom_agent_import_hash_gate_prepare_trial_and_library_sync() -> TestR
         DaemonConfig {
             data_dir: data_dir.clone(),
             port: 0,
-            max_concurrency: 2,
             ..DaemonConfig::default()
         },
         Arc::new(EmptyDetector),

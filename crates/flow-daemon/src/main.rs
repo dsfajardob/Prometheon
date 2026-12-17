@@ -30,10 +30,6 @@ struct Cli {
     #[arg(long, default_value_t = 3000)]
     port: u16,
 
-    /// Maximum number of concurrent harness executions per run.
-    #[arg(long, default_value_t = 4)]
-    max_concurrency: usize,
-
     /// Optional directory containing built frontend static assets (SPA fallback).
     #[arg(long)]
     static_dir: Option<PathBuf>,
@@ -63,7 +59,6 @@ async fn main() -> ExitCode {
         data_dir: cli.data_dir,
         host: cli.host,
         port: cli.port,
-        max_concurrency: cli.max_concurrency.max(1),
         static_dir: cli.static_dir,
         allowed_origins: cli.allowed_origins,
     };
