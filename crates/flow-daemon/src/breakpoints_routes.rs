@@ -182,16 +182,18 @@ impl HeldBreakpoints {
         })
     }
 
-    /// Takes the holds of `sid` out: those a pause kept and, with `live_too`, those waiting
-    /// now (their runs are being cut). Returns what was taken.
+    /// Takes the holds of `sid` that `ends` names (by node and card) out: those a pause kept
+    /// and, with `live_too`, those waiting now (their runs are being cut). Returns them.
     fn forget_session(
         &self,
         sid: &SessionId,
         live_too: bool,
+        ends: &impl Fn(&NodeId, Option<&CardId>) -> bool,
     ) -> Vec<(BreakpointId, RunId, NodeId)> {
         let mut all = self.lock();
         let gone: Vec<BreakpointId> = (all.iter())
             .filter(|(_, h)| &h.state.session_id == sid && (live_too || h.decide.is_none()))
+            .filter(|(_, h)| ends(&h.state.node_id, h.plan.card_id.as_ref()))
             .map(|(id, _)| id.clone())
             .collect();
         let taken = gone.into_iter().filter_map(|id| {
@@ -283,10 +285,21 @@ pub async fn release_holds(
     held: &HeldBreakpoints,
     db: &WorkspaceDb,
     sid: &SessionId,
-    (release, by, live_too): (BreakpointRelease, Actor, bool),
+    release: (BreakpointRelease, Actor, bool),
 ) {
-    let mut gone: BTreeMap<BreakpointId, (RunId, NodeId)> = (held.forget_session(sid, live_too))
-        .into_iter()
+    release_where(held, db, sid, release, |_, _| true).await;
+}
+
+/// [`release_holds`] of the holds that `ends` names by node and card.
+async fn release_where(
+    held: &HeldBreakpoints,
+    db: &WorkspaceDb,
+    sid: &SessionId,
+    (release, by, live_too): (BreakpointRelease, Actor, bool),
+    ends: impl Fn(&NodeId, Option<&CardId>) -> bool + Send + Sync,
+) {
+    let taken = held.forget_session(sid, live_too, &ends);
+    let mut gone: BTreeMap<BreakpointId, (RunId, NodeId)> = (taken.into_iter())
         .map(|(id, run, node)| (id, (run, node)))
         .collect();
     match db.event_store().breakpoint_events(sid).await {
@@ -295,10 +308,14 @@ pub async fn release_holds(
                 .filter(|(_, h)| &h.state.session_id == sid)
                 .map(|(id, _)| id.clone())
                 .collect();
-            for open in unresolved(events)
+            let card = |t: &BreakpointTarget| match t {
+                BreakpointTarget::Card { card_id } => Some(card_id.clone()),
+                BreakpointTarget::Node { .. } => None,
+            };
+            let open = unresolved(events)
                 .into_iter()
-                .filter(|u| !still.contains(&u.id))
-            {
+                .filter(|u| !still.contains(&u.id) && ends(&u.node_id, card(&u.target).as_ref()));
+            for open in open {
                 gone.entry(open.id).or_insert((open.run_id, open.node_id));
             }
         }
@@ -309,10 +326,7 @@ pub async fn release_holds(
             breakpoint_id,
             run_id: run_id.clone(),
             node_id,
-            action: BreakpointActionRequest::Run {
-                brief: None,
-                named_values: None,
-            },
+            action: None,
             by: by.clone(),
             override_audit: None,
             released: Some(release),
@@ -539,9 +553,19 @@ async fn set_breakpoints(
     })
     .await?;
     let saved = store.db().get_session(&sid, None).await?;
-    saved
-        .map(Json)
-        .ok_or_else(|| Spec002ApiError::not_found(format!("Session '{sid}' not found")))
+    let saved =
+        saved.ok_or_else(|| Spec002ApiError::not_found(format!("Session '{sid}' not found")))?;
+    // A hold a pause kept where the session no longer holds is closed, never taken up again.
+    let (targets, step_mode) = (
+        saved.breakpoints.clone().unwrap_or_default(),
+        saved.step_mode,
+    );
+    let ends = |node: &NodeId, card: Option<&CardId>| {
+        !holds(&targets, step_mode == Some(true), card, node)
+    };
+    let removed = (BreakpointRelease::Removed, Actor::User, false);
+    release_where(&state.session_drivers.held, store.db(), &sid, removed, ends).await;
+    Ok(Json(saved))
 }
 
 async fn list_held(
@@ -579,7 +603,7 @@ async fn resolve(
         breakpoint_id: bp_id,
         run_id: held.run_id.clone(),
         node_id: held.state.node_id.clone(),
-        action: action.clone(),
+        action: Some(action.clone()),
         by: Actor::User,
         override_audit: held.audit.clone(),
         released: None,

@@ -10,7 +10,8 @@
 //! trigger's session starts with none; a held node shows in "Needs you", refuses an invalid
 //! manual output (422, still held), runs with an edited brief under an override mark, and a
 //! Step holds the next node; a pause completes while a node is held and keeps the hold; a
-//! restart keeps the hold's id and a stop releases a hold a pause kept, in the log too.
+//! restart keeps the hold's id; a stop, or removing the breakpoint, releases a hold a pause
+//! kept, in the log too.
 
 use std::{os::unix::fs::PermissionsExt, path::PathBuf, sync::Arc, time::Duration};
 
@@ -148,7 +149,7 @@ fn ended(s: &Value) -> bool {
 }
 
 /// The breakpoint holds and releases of session `sid` in the log of the workspace `ws`, as
-/// (breakpoint id, released).
+/// (breakpoint id, released); a release carries no action, a decision always does.
 async fn breakpoint_log(
     d: &RunningDaemon,
     ws: &TempDir,
@@ -175,8 +176,12 @@ async fn breakpoint_log(
             EventPayload::Session(SessionEvent::BreakpointResolved {
                 breakpoint_id,
                 released,
+                action,
                 ..
-            }) => Some((breakpoint_id, Some(released))),
+            }) => {
+                assert_eq!(action.is_none(), released.is_some(), "{breakpoint_id}");
+                Some((breakpoint_id, Some(released)))
+            }
             EventPayload::Session(_) | EventPayload::Run(_) => None,
         })
         .collect())
@@ -371,27 +376,65 @@ async fn a_pause_completes_while_held_and_the_hold_waits_through_resume() -> Tes
     Ok(())
 }
 
+/// A session launched with a breakpoint at `a` carried over, once `a` holds: its id and
+/// the id of the hold.
+async fn held_at_a(d: &RunningDaemon, ws: &TempDir) -> TestResult<(String, Value)> {
+    let body = json!({"name": "P", "description": "", "root_path": ws.path()});
+    let project = call(d, Method::POST, "/api/projects", body).await?.1;
+    let launch = json!({"project_id": project["id"], "flow_id": "flw_bp", "title": "bp", "brief": "Goal",
+        "yolo_enabled": false, "turns": [], "max_rounds": 1});
+    let first = call(d, Method::POST, "/api/sessions", launch.clone())
+        .await?
+        .1;
+    let first_uri = format!("/api/sessions/{}", first["id"].as_str().unwrap_or_default());
+    until(d, &first_uri, ended).await?;
+    let body = json!({"breakpoints": [{"target": "node", "node_id": "a"}]});
+    call(d, Method::PUT, &format!("{first_uri}/breakpoints"), body).await?;
+    let sid = call(d, Method::POST, "/api/sessions", launch).await?.1["id"].clone();
+    let sid = sid.as_str().unwrap_or_default().to_owned();
+    let held_uri = format!("/api/sessions/{sid}/breakpoints/held");
+    let held = until(d, &held_uri, |h| h[0]["held"]["node_id"] == "a").await?;
+    Ok((sid, held[0]["breakpoint_id"].clone()))
+}
+
+#[tokio::test]
+async fn removing_the_breakpoint_of_a_paused_hold_closes_it() -> TestResult {
+    let (data, ws, bin) = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let d = boot(&data, &bin).await?;
+    let (sid, id) = held_at_a(&d, &ws).await?;
+    let uri = format!("/api/sessions/{sid}");
+    call(&d, Method::POST, &format!("{uri}/pause"), json!({})).await?;
+    until(&d, &uri, |s| s["status"] == "Paused").await?;
+    let body = json!({"breakpoints": []});
+    let (status, _) = call(&d, Method::PUT, &format!("{uri}/breakpoints"), body).await?;
+    assert_eq!(status, StatusCode::OK);
+    let held_uri = format!("{uri}/breakpoints/held");
+    assert_eq!(
+        call(&d, Method::GET, &held_uri, Value::Null).await?.1,
+        json!([])
+    );
+    let id = BreakpointId::new(id.as_str().unwrap_or_default());
+    let closed = [
+        (id.clone(), None),
+        (id, Some(Some(BreakpointRelease::Removed))),
+    ];
+    assert_eq!(breakpoint_log(&d, &ws, &sid).await?, closed);
+    // Resumed, `a` runs without holding and the session ends; the log has no new hold.
+    call(&d, Method::POST, &format!("{uri}/resume"), json!({})).await?;
+    until(&d, &uri, ended).await?;
+    assert_eq!(breakpoint_log(&d, &ws, &sid).await?, closed);
+    d.shutdown().await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_restart_keeps_the_hold_id_and_a_stop_releases_a_paused_hold() -> TestResult {
     let (data, ws, bin) = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
     let d = boot(&data, &bin).await?;
-    let body = json!({"name": "P", "description": "", "root_path": ws.path()});
-    let project = call(&d, Method::POST, "/api/projects", body).await?.1;
-    let launch = json!({"project_id": project["id"], "flow_id": "flw_bp", "title": "bp", "brief": "Goal",
-        "yolo_enabled": false, "turns": [], "max_rounds": 1});
-    let first = call(&d, Method::POST, "/api/sessions", launch.clone())
-        .await?
-        .1;
-    let first_uri = format!("/api/sessions/{}", first["id"].as_str().unwrap_or_default());
-    until(&d, &first_uri, ended).await?;
-    let body = json!({"breakpoints": [{"target": "node", "node_id": "a"}]});
-    call(&d, Method::PUT, &format!("{first_uri}/breakpoints"), body).await?;
-    let sid = call(&d, Method::POST, "/api/sessions", launch).await?.1["id"].clone();
-    let sid = sid.as_str().unwrap_or_default().to_owned();
+    let (sid, id) = held_at_a(&d, &ws).await?;
     let uri = format!("/api/sessions/{sid}");
     let held_uri = format!("{uri}/breakpoints/held");
     let held_a = |h: &Value| h[0]["held"]["node_id"] == "a";
-    let id = until(&d, &held_uri, held_a).await?[0]["breakpoint_id"].clone();
 
     // Restarted, the paused session holds `a` again under the same id once resumed.
     d.shutdown().await;
