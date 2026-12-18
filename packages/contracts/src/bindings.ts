@@ -535,10 +535,11 @@ export type BreakpointActionRequest =
 export type BreakpointId = string;
 
 /**
- *  Why a hold ended without a decision: the session was stopped, cancelled or finished, or
- *  its breakpoint (or step mode) was removed while the session was paused.
+ *  Why a hold ended without a decision: the session was stopped, cancelled or finished, its
+ *  breakpoint (or step mode) was removed while the session was paused, or its run ended
+ *  without the session (a sibling node failed, a time or token limit, a cancel of the run).
  */
-export type BreakpointRelease = "stopped" | "cancelled" | "finished" | "removed";
+export type BreakpointRelease = "stopped" | "cancelled" | "finished" | "removed" | "run_ended";
 
 /**  Where a session holds before work starts: a node of its flow graph, or one card. */
 export type BreakpointTarget = { target: "node"; node_id: NodeId } | { target: "card"; card_id: CardId };
@@ -3537,12 +3538,20 @@ cost_usd?: number | null } |
  *  A node holds at a breakpoint before it runs, until the person decides. Recorded
  *  before the hold waits.
  */
-{ type: "breakpoint_reached"; breakpoint_id: BreakpointId; run_id: RunId; node_id: NodeId; target: BreakpointTarget; turn_id?: TurnId | null } | 
+{ type: "breakpoint_reached"; breakpoint_id: BreakpointId; run_id: RunId; node_id: NodeId; target: BreakpointTarget; turn_id?: TurnId | null; 
+/**  The session round the hold was in; `None` on a hold logged before rounds were kept. */
+round?: number | null; 
+/**
+ *  The attempt of its unit the hold was in, the first one where a pause, stop now or
+ *  restart cut the run and its next attempt goes on with it; `None` on a hold logged
+ *  before attempts were kept.
+ */
+attempt?: number | null } | 
 /**
  *  A hold ended. With `action` the person decided (`override_audit` is set when they
  *  changed the node's brief, inputs or output); without it nobody decided and `released`
- *  says why the hold ended: the session was stopped, cancelled or finished, or the
- *  breakpoint was removed while the session was paused.
+ *  says why the hold ended: the session was stopped, cancelled or finished, the
+ *  breakpoint was removed while the session was paused, or the hold's run ended.
  */
 { type: "breakpoint_resolved"; breakpoint_id: BreakpointId; run_id: RunId; node_id: NodeId; action?: BreakpointActionRequest | null; by: Actor; override_audit?: RunOverrideAudit | null; released?: BreakpointRelease | null };
 
