@@ -353,6 +353,8 @@ const SNAP_GRID: [number, number] = [20, 20];
 const MULTI_SELECTION_KEYS: string[] = ['Shift', 'Meta', 'Control'];
 const TURN_BG_PREFIX = 'turn-bg-';
 const VISUAL_PREFIX = '__visual_';
+/** How long the several-nodes delete toast and its Undo stay. */
+const MULTI_DELETE_TOAST_MS = 4500;
 const VISUAL_INPUTS_GROUP_ID = '__visual_inputs_group__';
 const VISUAL_LOOP_ROUTER_PREFIX = '__visual_loop_router__';
 const VISUAL_SPINE_PREFIX = '__visual_spine__';
@@ -4799,7 +4801,31 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       if (askFirst && shouldConfirm('delete_nodes', useAppSettingsStore.getState().settings)) { setPendingMultiDeleteIds(ids); return; }
       setPendingMultiDeleteIds([]); clearMultiSelection();
       const count = removeNodes(ids);
-      if (count > 0) toast.info(`${String(count)} ${count === 1 ? 'node' : 'nodes'} deleted`, { action: { label: 'Undo', onClick: (): void => { useFlowGraphStore.getState().undoGraphMutation(); } } });
+      if (count === 0) return;
+      // The toast's Undo reverts this delete only: once the flow changes, or another edit or an
+      // undo moves the history, the toast closes and its Undo does nothing.
+      const atDelete = useFlowGraphStore.getState();
+      const flowAtDelete = atDelete.flowId;
+      const depthAtDelete = atDelete.undoStack.length;
+      const snapshotAtDelete = atDelete.undoStack[depthAtDelete - 1];
+      const stillThisDelete = (state: typeof atDelete): boolean =>
+        state.flowId === flowAtDelete && state.undoStack.length === depthAtDelete && state.undoStack[depthAtDelete - 1] === snapshotAtDelete;
+      let stopWatching = (): void => undefined;
+      const toastId = toast.info(`${String(count)} ${count === 1 ? 'node' : 'nodes'} deleted`, {
+        durationMs: MULTI_DELETE_TOAST_MS,
+        action: {
+          label: 'Undo',
+          onClick: (): void => {
+            stopWatching();
+            if (stillThisDelete(useFlowGraphStore.getState())) useFlowGraphStore.getState().undoGraphMutation();
+          },
+        },
+      });
+      const unsubscribe = useFlowGraphStore.subscribe((state) => {
+        if (!stillThisDelete(state)) { stopWatching(); toast.dismiss(toastId); }
+      });
+      const expiry = setTimeout(() => { stopWatching(); }, MULTI_DELETE_TOAST_MS);
+      stopWatching = (): void => { unsubscribe(); clearTimeout(expiry); };
     },
     [removeNodes, clearMultiSelection],
   );

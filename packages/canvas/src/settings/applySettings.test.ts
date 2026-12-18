@@ -12,18 +12,35 @@ import {
 import type { DateTimeFormat } from '../session/sessionFormatters';
 import { PREFS_STORAGE_KEY, motionDuration, readPrefsCopy, startApplyingSettings } from './applySettings';
 
-function fakeClient(file: AppSettings) {
+/** RFC 7396 merge patch, as the daemon applies it: objects merge key by key, null removes a key. */
+function mergePatch(target: unknown, patch: unknown): unknown {
+  if (typeof patch !== 'object' || patch === null || Array.isArray(patch)) return patch;
+  const base: Record<string, unknown> = typeof target === 'object' && target !== null && !Array.isArray(target) ? { ...target } : {};
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === null) delete base[key];
+    else base[key] = mergePatch(base[key], value);
+  }
+  return base;
+}
+
+function inForce(settings: AppSettings): EffectivePreferences {
+  return { settings, sources: {}, default_cli: { status: 'not_set', source: 'app_default', can_run_builder: true } };
+}
+
+function fakeClient(file: AppSettings, effectiveSettings: AppSettings = {}) {
   let saved = file;
-  const effective: EffectivePreferences = {
-    settings: {}, sources: {}, default_cli: { status: 'not_set', source: 'app_default', can_run_builder: true },
+  const apply = (patch: AppSettings): AppSettings => {
+    const merged: AppSettings = { ...saved };
+    for (const [key, value] of Object.entries(patch)) Reflect.set(merged, key, mergePatch(Reflect.get(saved, key), value));
+    saved = merged;
+    return saved;
   };
   return {
     getSettings: vi.fn(() => Promise.resolve(saved)),
-    getEffectivePreferences: vi.fn(() => Promise.resolve(effective)),
-    patchSettings: vi.fn((patch: AppSettings) => {
-      saved = { ...saved, ...patch };
-      return Promise.resolve(saved);
-    }),
+    getEffectivePreferences: vi.fn(() => Promise.resolve(inForce(effectiveSettings))),
+    patchSettings: vi.fn((patch: AppSettings) => Promise.resolve(apply(patch))),
+    apply,
+    current: (): AppSettings => saved,
   };
 }
 
@@ -44,12 +61,12 @@ afterEach(() => {
 
 describe('startApplyingSettings', () => {
   it.each([
-    ['the file wins over the copy', { appearance: { theme: 'dark', density: 'compact' }, start_page: 'flows' }, 'dark', 'compact', 'flows'],
-    ['a key the file lacks keeps the copy', {}, 'system', 'comfortable', 'library'],
-  ] as const)('%s', async (_name, file, theme, density, startPage) => {
+    ['the file wins over the copy', { appearance: { theme: 'dark', density: 'compact' }, start_page: 'flows' }, {}, 'dark', 'compact', 'flows'],
+    ['a key reset on another device (absent from the file) takes the value in force', {}, { appearance: { density: 'compact' }, start_page: 'home' }, 'system', 'compact', 'home'],
+  ] as const)('%s', async (_name, file, effective, theme, density, startPage) => {
     localStorage.setItem(THEME_STORAGE_KEY, 'system');
     localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify({ density: 'comfortable', start_page: 'library' }));
-    const client = fakeClient(file);
+    const client = fakeClient(file, effective);
     stop = startApplyingSettings(client);
     expect(document.documentElement.dataset['density']).toBe('comfortable');
     expect(useNavigationStore.getState().activePage).toBe('library');
@@ -60,6 +77,14 @@ describe('startApplyingSettings', () => {
     // The start screen came from the copy before the first render: a later load never navigates.
     expect(useNavigationStore.getState().activePage).toBe('library');
     expect(client.patchSettings).not.toHaveBeenCalled();
+  });
+
+  it('a key the file lacks keeps the copy while the values in force are unknown', () => {
+    localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify({ density: 'comfortable', start_page: 'library' }));
+    stop = startApplyingSettings(fakeClient({}));
+    useAppSettingsStore.setState({ settings: { start_page: 'flows' }, effective: null });
+    expect(document.documentElement.dataset['density']).toBe('comfortable');
+    expect(readPrefsCopy()).toMatchObject({ density: 'comfortable', start_page: 'flows' });
   });
 
   it('takes the start screen from the first load only when there is no copy and nobody navigated', async () => {
@@ -79,7 +104,29 @@ describe('startApplyingSettings', () => {
     setThemePreference('dark');
     await vi.waitFor(() => expect(useAppSettingsStore.getState().settings.appearance?.theme).toBe('dark'));
     expect(client.patchSettings).toHaveBeenCalledTimes(1);
-    expect(client.patchSettings).toHaveBeenCalledWith({ appearance: { density: 'compact', theme: 'dark' } });
+    expect(client.patchSettings).toHaveBeenCalledWith({ appearance: { theme: 'dark' } });
+  });
+
+  it('a theme picked while a density change is in flight never restores the old density', async () => {
+    const client = fakeClient({ appearance: { density: 'comfortable', theme: 'light' } });
+    stop = startApplyingSettings(client);
+    await useAppSettingsStore.getState().load(client);
+    // The daemon saves the density at once; its answer reaches the app later.
+    let answerDensity: () => void = () => undefined;
+    client.patchSettings.mockImplementationOnce((patch: AppSettings) => {
+      client.apply(patch);
+      return new Promise<AppSettings>((resolve) => { answerDensity = (): void => { resolve(client.current()); }; });
+    });
+    const densityChange = useAppSettingsStore.getState().patch(client, { appearance: { density: 'compact' } });
+    setThemePreference('dark');
+    await vi.waitFor(() => expect(client.patchSettings).toHaveBeenCalledTimes(2));
+    expect(client.patchSettings).toHaveBeenLastCalledWith({ appearance: { theme: 'dark' } });
+    answerDensity();
+    await densityChange;
+    await useAppSettingsStore.getState().load(client);
+    expect(client.current().appearance).toEqual({ density: 'compact', theme: 'dark' });
+    expect(document.documentElement.dataset['density']).toBe('compact');
+    expect(getStoredThemePreference()).toBe('dark');
   });
 
   it('keeps a theme picked while a slower first load is in flight', async () => {

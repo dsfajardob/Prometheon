@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentProfile, NotificationKind, NotificationPreferences } from '@prometheon/contracts';
-import { createDesktopNotifier, planNotifications } from './desktopNotifications';
+import { browserNotificationPort, createDesktopNotifier, planNotifications, startDesktopNotifications } from './desktopNotifications';
 import type { NotificationPermissionState, NotificationPort, NotificationSnapshot } from './desktopNotifications';
 import { createStarterAgents } from './sessionRules';
 import { makeCard, makeSession } from './testing/sessionFixtures';
+import { useAppSettingsStore } from './settingsStore';
+import { useSessionStore } from './sessionStore';
 
 const ON: NotificationPreferences = { enabled: true };
 const running = makeSession({ id: 'ses_a', title: 'Build the API', status: 'Running' });
@@ -80,6 +82,30 @@ describe('createDesktopNotifier', () => {
       const port = fakePort(state, false);
       await createDesktopNotifier(port).requestPermission();
       expect(port.requestPermission).toHaveBeenCalledTimes(asks);
+    }
+  });
+
+  it('a browser that throws on showing or chiming never breaks the session store update', () => {
+    class ThrowingNotification {
+      static readonly permission = 'granted';
+      constructor() { throw new TypeError('Illegal constructor'); }
+    }
+    class ThrowingAudioContext {
+      constructor() { throw new Error('Autoplay blocked'); }
+    }
+    vi.stubGlobal('Notification', ThrowingNotification);
+    vi.stubGlobal('AudioContext', ThrowingAudioContext);
+    useAppSettingsStore.setState({ settings: { notifications: { enabled: true, sound: true } } });
+    useSessionStore.setState({ sessions: [running], loading: false });
+    const stop = startDesktopNotifications(createDesktopNotifier(browserNotificationPort()));
+    try {
+      expect(() => { useSessionStore.setState({ sessions: [waiting] }); }).not.toThrow();
+      expect(useSessionStore.getState().sessions).toEqual([waiting]);
+    } finally {
+      stop();
+      vi.unstubAllGlobals();
+      useAppSettingsStore.setState({ settings: {} });
+      useSessionStore.setState({ sessions: [] });
     }
   });
 });

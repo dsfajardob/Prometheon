@@ -98,7 +98,7 @@ export function motionDuration(ms: number): number {
   return systemReduces ? 0 : ms;
 }
 
-/** The file wins (D-067): each value it holds replaces the copy's; a key it lacks keeps the copy's. */
+/** Before the values in force are known: each value the file holds replaces the copy's; a key it lacks keeps the copy's. */
 function mergeFileIntoCopy(copy: PrefsCopy, file: AppSettings): PrefsCopy {
   return {
     density: file.appearance?.density ?? copy.density,
@@ -109,7 +109,7 @@ function mergeFileIntoCopy(copy: PrefsCopy, file: AppSettings): PrefsCopy {
   };
 }
 
-/** After a user change the file is the whole truth: a key it lacks takes the value in force (D-066). */
+/** The file wins (D-067): a key it lacks takes the value in force, so a reset elsewhere shows here too (D-066). */
 function fileOverEffective(file: AppSettings, effective: AppSettings | undefined): PrefsCopy {
   return {
     density: file.appearance?.density ?? effective?.appearance?.density ?? undefined,
@@ -155,23 +155,23 @@ export function startApplyingSettings(client: SettingsClient): () => void {
     const store = useAppSettingsStore.getState();
     if (store.settings.appearance?.theme === theme) return;
     picksSaving += 1;
-    void store.patch(client, { appearance: { ...store.settings.appearance, theme } }).finally(() => {
+    // A merge patch of the theme alone: resending the rest of the group could restore a value
+    // another change saved meanwhile.
+    void store.patch(client, { appearance: { theme } }).finally(() => {
       picksSaving -= 1;
     });
   });
 
-  // A write (the settings changing outside a load) is a user change; from then on a key the
-  // file lacks follows the values in force, so a Reset shows at once. Before it, a load keeps
-  // the copy's value for a key an older file lacks.
-  let userChanged = false;
+  // The file wins on every load and write (D-067): a key it lacks takes the value in force, so a
+  // Reset here or on another device shows at once. Only while the values in force are unknown
+  // does a key the file lacks keep the copy's value.
   const stopSettings = useAppSettingsStore.subscribe((state, prev) => {
     if (state.loading && !prev.loading) {
       loadPicks = picks;
       loadBeganWhileSaving = picksSaving > 0;
     }
     const settingsChanged = state.settings !== prev.settings;
-    if (settingsChanged && !state.loading) userChanged = true;
-    if (!settingsChanged && !(userChanged && state.effective !== prev.effective)) return;
+    if (!settingsChanged && state.effective === prev.effective) return;
     const file = state.settings;
     const fileTheme = file.appearance?.theme;
     const themeIsStale = picksSaving > 0 || (state.loading && (loadBeganWhileSaving || loadPicks !== picks));
@@ -179,7 +179,7 @@ export function startApplyingSettings(client: SettingsClient): () => void {
       lastTheme = fileTheme;
       setThemePreference(fileTheme);
     }
-    copy = userChanged ? fileOverEffective(file, state.effective?.settings) : mergeFileIntoCopy(copy, file);
+    copy = state.effective !== null ? fileOverEffective(file, state.effective.settings) : mergeFileIntoCopy(copy, file);
     writePrefsCopy(copy);
     applyPrefsCopy(copy);
     if (startScreenPending && copy.start_page !== undefined) {
