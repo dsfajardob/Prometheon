@@ -40,7 +40,9 @@ use tokio::{sync::oneshot, task::JoinSet};
 
 use crate::{
     agent_executor::SessionRunContext,
-    breakpoints_routes::{HeldBreakpoints, SessionBreakpoints, release_run},
+    breakpoints_routes::{
+        HeldBreakpoints, HoldUnit, SessionBreakpoints, hold_attempt, release_run,
+    },
     db::WorkspaceDb,
     error::DaemonError,
     gates_routes::{Taken, decide_or_take_winner},
@@ -1457,12 +1459,21 @@ impl Driver {
                         .await?;
                     }
                 }
-                let unit = (&key.turn_id, key.card_id.as_ref());
                 context.breakpoints = match session.as_ref() {
                     Some(s) => {
+                        // An attempt that goes on from one a pause, stop now or restart cut
+                        // holds as that one: a card decided there is not held again.
+                        let checkpoints = self.store.db().list_checkpoints(&self.sid).await?;
+                        let slot = (&key.turn_id, key.card_id.as_ref());
+                        let unit = HoldUnit {
+                            turn_id: &key.turn_id,
+                            card_id: key.card_id.as_ref(),
+                            round: self.state.round,
+                            attempt: hold_attempt(&checkpoints, slot, key.attempt),
+                        };
                         let (nodes, kind) = (&slice.graph.nodes, step.output_kind);
                         let on = (&self.held, &self.store);
-                        SessionBreakpoints::for_step(s, unit, nodes, kind, on).await
+                        SessionBreakpoints::for_step(s, &unit, nodes, kind, on).await
                     }
                     None => None,
                 };

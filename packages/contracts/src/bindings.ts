@@ -3538,7 +3538,15 @@ cost_usd?: number | null } |
  *  A node holds at a breakpoint before it runs, until the person decides. Recorded
  *  before the hold waits.
  */
-{ type: "breakpoint_reached"; breakpoint_id: BreakpointId; run_id: RunId; node_id: NodeId; target: BreakpointTarget; turn_id?: TurnId | null } | 
+{ type: "breakpoint_reached"; breakpoint_id: BreakpointId; run_id: RunId; node_id: NodeId; target: BreakpointTarget; turn_id?: TurnId | null; 
+/**  The session round the hold was in; `None` on a hold logged before rounds were kept. */
+round?: number | null; 
+/**
+ *  The attempt of its unit the hold was in, the first one where a pause, stop now or
+ *  restart cut the run and its next attempt goes on with it; `None` on a hold logged
+ *  before attempts were kept.
+ */
+attempt?: number | null } | 
 /**
  *  A hold ended. With `action` the person decided (`override_audit` is set when they
  *  changed the node's brief, inputs or output); without it nobody decided and `released`

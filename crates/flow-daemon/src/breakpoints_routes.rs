@@ -10,6 +10,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
+    num::NonZeroU32,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
@@ -22,8 +23,9 @@ use axum::{
 };
 use flow_contracts::{
     AttentionItem, AttentionKind, CardId, EventPayload, EventStore, FlowId, FlowNode, NewEvent,
-    NodeId, NodeKind, OutputKind, ProjectId, RunId, Session, SessionEvent, SessionId,
-    SessionTimelineSpan, StoredEvent, TimelineSpanKind, TurnId, generate_prefixed_ulid, now_utc_ms,
+    NodeId, NodeKind, OutputKind, ProjectId, RunId, Session, SessionCheckpoint, SessionEvent,
+    SessionId, SessionTimelineSpan, StoredEvent, TimelineSpanKind, TurnId, generate_prefixed_ulid,
+    now_utc_ms,
     session_runtime::{
         Actor, BreakpointActionRequest, BreakpointId, BreakpointRelease, BreakpointTarget,
         HeldBreakpoint, HeldBreakpointState, RunOverrideAudit, SetBreakpointsRequest,
@@ -113,6 +115,7 @@ fn unresolved(events: Vec<StoredEvent>) -> Vec<Unresolved> {
                 node_id,
                 target,
                 turn_id,
+                ..
             }) => open.push(Unresolved {
                 id: breakpoint_id,
                 held_at_utc_ms: event.ts_utc_ms,
@@ -130,9 +133,44 @@ fn unresolved(events: Vec<StoredEvent>) -> Vec<Unresolved> {
     open
 }
 
-/// Whether a person already decided at a hold of the card `card` in the turn `turn`, in
-/// `events` (oldest first).
-fn card_decided(events: &[StoredEvent], turn: &TurnId, card: &CardId) -> bool {
+/// Where a run holds: its turn, card, session round and attempt (the first attempt of those
+/// that a pause, stop now or restart cut and the next one goes on with).
+#[derive(Clone, Debug)]
+pub struct HoldUnit<'a> {
+    pub turn_id: &'a TurnId,
+    pub card_id: Option<&'a CardId>,
+    pub round: u32,
+    pub attempt: NonZeroU32,
+}
+
+/// The attempt a hold of attempt `attempt` of the unit (`turn`, `card`) belongs to: an
+/// attempt that runs on from one a pause, stop now or restart cut is that one's.
+#[must_use]
+pub fn hold_attempt(
+    checkpoints: &[SessionCheckpoint],
+    (turn, card): (&TurnId, Option<&CardId>),
+    attempt: NonZeroU32,
+) -> NonZeroU32 {
+    let mut at = attempt;
+    loop {
+        let Some(before) = at.get().checked_sub(1).and_then(NonZeroU32::new) else {
+            return at;
+        };
+        let cut = checkpoints.iter().any(|c| {
+            (&c.turn_id == turn && c.card_id.as_ref() == card && c.attempt == before)
+                && c.ended_by.is_some()
+        });
+        if !cut {
+            return at;
+        }
+        at = before;
+    }
+}
+
+/// Whether a person already decided at a hold of the card `card` in the same turn, round and
+/// attempt as `unit`, in `events` (oldest first). A hold logged with no round or attempt
+/// never counts.
+fn card_decided(events: &[StoredEvent], unit: &HoldUnit<'_>, card: &CardId) -> bool {
     let mut of_card = BTreeSet::new();
     for event in events {
         match &event.payload {
@@ -140,9 +178,13 @@ fn card_decided(events: &[StoredEvent], turn: &TurnId, card: &CardId) -> bool {
                 breakpoint_id,
                 target: BreakpointTarget::Card { card_id },
                 turn_id,
+                round,
+                attempt,
                 ..
             }) => {
-                if card_id == card && turn_id.as_ref() == Some(turn) {
+                let same = (card_id == card && turn_id.as_ref() == Some(unit.turn_id))
+                    && (*round == Some(unit.round) && *attempt == Some(unit.attempt));
+                if same {
                     of_card.insert(breakpoint_id);
                 }
             }
@@ -492,6 +534,8 @@ async fn release_where(
 #[derive(Clone)]
 pub struct SessionBreakpoints {
     plan: BreakpointPlan,
+    /// The session round and the attempt (see [`HoldUnit`]) a hold is logged under.
+    at: (u32, NonZeroU32),
     held: Arc<HeldBreakpoints>,
     store: Arc<WorkspaceStore>,
 }
@@ -508,8 +552,13 @@ impl fmt::Debug for SessionBreakpoints {
 /// Takes the card target out of `plan` when a person already decided at a hold of that card
 /// in the plan's turn, unless the decision was sent just before a pause and waits for this
 /// run to take it.
-async fn drop_decided_card(held: &HeldBreakpoints, db: &WorkspaceDb, plan: &mut BreakpointPlan) {
-    let (Some(card_id), Some(turn)) = (plan.card_id.clone(), plan.turn_id.clone()) else {
+async fn drop_decided_card(
+    held: &HeldBreakpoints,
+    db: &WorkspaceDb,
+    plan: &mut BreakpointPlan,
+    unit: &HoldUnit<'_>,
+) {
+    let Some(card_id) = plan.card_id.clone() else {
         return;
     };
     let target = BreakpointTarget::Card {
@@ -519,7 +568,7 @@ async fn drop_decided_card(held: &HeldBreakpoints, db: &WorkspaceDb, plan: &mut 
         return;
     }
     match db.event_store().breakpoint_events(&plan.session_id).await {
-        Ok(events) if card_decided(&events, &turn, &card_id) => {
+        Ok(events) if card_decided(&events, unit, &card_id) => {
             plan.targets.retain(|t| t != &target);
         }
         Ok(_) => {}
@@ -533,11 +582,12 @@ async fn drop_decided_card(held: &HeldBreakpoints, db: &WorkspaceDb, plan: &mut 
 impl SessionBreakpoints {
     /// Where a step run of `session` over `nodes` holds, or `None` when it holds nowhere. A
     /// node skipped by hand gives an output of its own declared kind, else of the step's. A
-    /// card a person already decided at in this turn is not held again by a later run of it
-    /// (after a pause or a restart), unless that decision waits for this run to take it.
+    /// card a person already decided at in this turn, round and attempt is not held again by
+    /// a later run of it (after a pause, stop now or restart), unless that decision waits for
+    /// this run to take it; a new round or a retry holds there again.
     pub async fn for_step(
         session: &Session,
-        (turn_id, card_id): (&TurnId, Option<&CardId>),
+        unit: &HoldUnit<'_>,
         nodes: &[FlowNode],
         step_kind: Option<OutputKind>,
         (held, store): (&Arc<HeldBreakpoints>, &Arc<WorkspaceStore>),
@@ -546,15 +596,15 @@ impl SessionBreakpoints {
         let step_mode = session.step_mode == Some(true);
         let mut plan = BreakpointPlan {
             session_id: session.id.clone(),
-            turn_id: Some(turn_id.clone()),
-            card_id: card_id.cloned(),
+            turn_id: Some(unit.turn_id.clone()),
+            card_id: unit.card_id.cloned(),
             targets,
             step_mode,
             output_contracts: BTreeMap::new(),
             unrequired_outputs: BTreeSet::new(),
             pause_next: false,
         };
-        drop_decided_card(held, store.db(), &mut plan).await;
+        drop_decided_card(held, store.db(), &mut plan, unit).await;
         held.drop_parked(&plan);
         if plan.targets.is_empty() && !step_mode {
             return None;
@@ -579,7 +629,13 @@ impl SessionBreakpoints {
             .collect();
         plan.output_contracts = output_contracts;
         let (held, store) = (Arc::clone(held), Arc::clone(store));
-        Some(Self { plan, held, store })
+        let at = (unit.round, unit.attempt);
+        Some(Self {
+            plan,
+            at,
+            held,
+            store,
+        })
     }
 
     /// The breakpoints of the run `run_id`.
@@ -688,6 +744,8 @@ impl Holder {
             node_id: held.node_id.clone(),
             target: held.target.clone(),
             turn_id: held.turn_id.clone(),
+            round: Some(self.bp.at.0),
+            attempt: Some(self.bp.at.1),
         };
         let run = Some(self.run_id.clone());
         let event = NewEvent::session(held.session_id.clone(), run, reached);
@@ -968,6 +1026,8 @@ mod tests {
             node_id: NodeId::new("a"),
             target: target.clone(),
             turn_id: Some(TurnId::new("one")),
+            round: Some(1),
+            attempt: Some(NonZeroU32::MIN),
         }
     }
 
@@ -1126,28 +1186,51 @@ mod tests {
         assert_eq!(mark, Some(audit(both, 2)));
     }
 
+    /// Whether a run of the card `crd_1` in turn `turn`, round `round` and attempt `attempt`
+    /// still holds at the card.
+    async fn card_holds(
+        register: &HeldBreakpoints,
+        db: &WorkspaceDb,
+        (turn, round, attempt): (&str, u32, u32),
+    ) -> Result<bool, Box<dyn std::error::Error>> {
+        let card = BreakpointTarget::Card {
+            card_id: CardId::new("crd_1"),
+        };
+        let mut plan = plan(&SessionId::new("ses_a"), Some("crd_1"), &card);
+        let (turn, card_id) = (TurnId::new(turn), CardId::new("crd_1"));
+        plan.turn_id = Some(turn.clone());
+        let unit = HoldUnit {
+            turn_id: &turn,
+            card_id: Some(&card_id),
+            round,
+            attempt: NonZeroU32::new(attempt).ok_or("attempt 0")?,
+        };
+        drop_decided_card(register, db, &mut plan, &unit).await;
+        Ok(plan.targets.contains(&card))
+    }
+
     #[tokio::test]
-    async fn a_card_decided_before_a_pause_is_not_held_again_once_resumed() -> TestResult {
+    async fn a_decided_card_holds_again_only_in_a_new_round_or_attempt() -> TestResult {
         let (_dir, db) = store().await?;
         let sid = SessionId::new("ses_a");
         let card = BreakpointTarget::Card {
             card_id: CardId::new("crd_1"),
         };
-        let id = BreakpointId::new("bkp_a");
-        // Held at the card, then paused: the resumed run holds there again. Decided, then
-        // paused: the resumed run of the turn and card plans anew and runs straight on.
-        let steps = [(reached(&id, &card), true), (decided(&id), false)];
-        let register = HeldBreakpoints::default();
-        for (event, holds) in steps {
-            log(&db, &sid, event).await?;
-            let mut resumed = plan(&sid, Some("crd_1"), &card);
-            drop_decided_card(&register, &db, &mut resumed).await;
-            assert_eq!(resumed.targets.contains(&card), holds);
-            // Another turn still holds at the card.
-            let mut other = plan(&sid, Some("crd_1"), &card);
-            other.turn_id = Some(TurnId::new("two"));
-            drop_decided_card(&register, &db, &mut other).await;
-            assert!(other.targets.contains(&card));
+        let (id, register) = (BreakpointId::new("bkp_a"), HeldBreakpoints::default());
+        // Held at the card in round 1, attempt 1, then paused: the resumed run holds again.
+        log(&db, &sid, reached(&id, &card)).await?;
+        assert!(card_holds(&register, &db, ("one", 1, 1)).await?);
+        // Decided, then paused: the resumed run of that round and attempt runs straight on;
+        // round 2 of the turn, a retry (attempt 2) and another turn hold there again.
+        log(&db, &sid, decided(&id)).await?;
+        let cases = [
+            (("one", 1, 1), false),
+            (("one", 2, 1), true),
+            (("one", 1, 2), true),
+            (("two", 1, 1), true),
+        ];
+        for (unit, holds) in cases {
+            assert_eq!(card_holds(&register, &db, unit).await?, holds, "{unit:?}");
         }
         // A decision the pause kept for the resumed run to take keeps the card held, so the
         // run meets the hold and takes the decision.
@@ -1162,9 +1245,64 @@ mod tests {
             }),
         };
         register.lock().insert(id, entry);
-        let mut resumed = plan(&sid, Some("crd_1"), &card);
-        drop_decided_card(&register, &db, &mut resumed).await;
-        assert!(resumed.targets.contains(&card));
+        assert!(card_holds(&register, &db, ("one", 1, 1)).await?);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_card_decided_at_a_hold_logged_without_its_round_holds_again() -> TestResult {
+        let (_dir, db) = store().await?;
+        let sid = SessionId::new("ses_a");
+        let card = BreakpointTarget::Card {
+            card_id: CardId::new("crd_1"),
+        };
+        let id = BreakpointId::new("bkp_a");
+        let mut old = reached(&id, &card);
+        if let SessionEvent::BreakpointReached { round, attempt, .. } = &mut old {
+            (*round, *attempt) = (None, None);
+        }
+        log(&db, &sid, old).await?;
+        log(&db, &sid, decided(&id)).await?;
+        let register = HeldBreakpoints::default();
+        assert!(card_holds(&register, &db, ("one", 1, 1)).await?);
+        Ok(())
+    }
+
+    #[test]
+    fn an_attempt_after_a_pause_holds_as_the_one_it_goes_on_from() -> Result<(), String> {
+        let (turn, card) = (TurnId::new("one"), CardId::new("crd_1"));
+        let checkpoint = |attempt: u32, ended_by| -> Result<SessionCheckpoint, String> {
+            Ok(SessionCheckpoint {
+                session_id: SessionId::new("ses_a"),
+                turn_id: turn.clone(),
+                card_id: Some(card.clone()),
+                attempt: NonZeroU32::new(attempt).ok_or("attempt 0")?,
+                state: flow_contracts::CardExecutionState::Failed,
+                run_id: None,
+                output_validation: Vec::new(),
+                error: None,
+                verdict_approved: None,
+                ended_by,
+                round: Some(1),
+                updated_at_utc_ms: 1,
+            })
+        };
+        // 1 drained by a pause, 2 cut by stop now, 3 failed (a retry follows), 4.
+        let cps = [
+            checkpoint(1, Some(flow_contracts::AttemptEnd::Drained))?,
+            checkpoint(2, Some(flow_contracts::AttemptEnd::StopNow))?,
+            checkpoint(3, None)?,
+        ];
+        let at = |n: u32| -> Result<u32, String> {
+            let n = NonZeroU32::new(n).ok_or("attempt 0")?;
+            Ok(hold_attempt(&cps, (&turn, Some(&card)), n).get())
+        };
+        assert_eq!((at(1)?, at(2)?, at(3)?, at(4)?), (1, 1, 1, 4));
+        // Another card's checkpoints never count.
+        assert_eq!(
+            hold_attempt(&cps, (&turn, None), NonZeroU32::MIN.saturating_add(1)).get(),
+            2
+        );
         Ok(())
     }
 }

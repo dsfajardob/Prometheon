@@ -941,6 +941,14 @@ pub enum SessionEvent {
         target: BreakpointTarget,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         turn_id: Option<TurnId>,
+        /// The session round the hold was in; `None` on a hold logged before rounds were kept.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        round: Option<u32>,
+        /// The attempt of its unit the hold was in, the first one where a pause, stop now or
+        /// restart cut the run and its next attempt goes on with it; `None` on a hold logged
+        /// before attempts were kept.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        attempt: Option<NonZeroU32>,
     },
     /// A hold ended. With `action` the person decided (`override_audit` is set when they
     /// changed the node's brief, inputs or output); without it nobody decided and `released`
