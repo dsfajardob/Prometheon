@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import type { ChangeEvent, Dispatch, ReactElement, ReactNode, SetStateAction } from 'react';
 import type {
   AgentConfigFileDocument,
@@ -106,6 +107,9 @@ export function ModelSection(props: ModelSectionProps): ReactElement {
     clearLocalErrors,
     onRunPersonalizedCommand,
   } = props;
+  // The fallback note speaks of the CLI the form started on; once a person picks one, it is gone.
+  const [noteDismissed, setNoteDismissed] = useState(false);
+  const showNote = providerNote !== undefined && !noteDismissed;
 
   const providerOptions: readonly NativeSelectOption[] = harnesses.map(
     (entry) => {
@@ -184,6 +188,7 @@ export function ModelSection(props: ModelSectionProps): ReactElement {
   const quotaWindowsToRender: readonly PlanQuotaWindow[] = values.quotaWindows;
 
   function handleProviderChange(raw: string): void {
+    setNoteDismissed(true);
     const nextProvider = parseHarnessId(raw);
     const nextHarness =
       nextProvider !== ''
@@ -314,9 +319,10 @@ export function ModelSection(props: ModelSectionProps): ReactElement {
             hint="Inherits active host CLI login — no API keys stored."
             error={providerError}
             onChange={handleProviderChange}
+            describedById={showNote ? 'agent-provider-fallback-note' : undefined}
           />
-          {providerNote !== undefined ? (
-            <p data-testid="agent-provider-fallback-note" className="text-[11px] leading-snug text-status-warning">
+          {showNote ? (
+            <p id="agent-provider-fallback-note" data-testid="agent-provider-fallback-note" className="text-[11px] leading-snug text-status-warning">
               {providerNote}
             </p>
           ) : null}

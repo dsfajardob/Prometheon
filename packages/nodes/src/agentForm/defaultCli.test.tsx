@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render } from '@testing-library/react';
+import { cleanup, fireEvent, render } from '@testing-library/react';
 import type { AgentProfile, DefaultCli, HarnessCapabilities, HarnessOverview } from '@prometheon/contracts';
 import { InsideAgentEditor } from '../InsideAgentEditor';
 import { createInitialFormValues } from './helpers';
@@ -71,6 +71,18 @@ describe('a new agent starts from the default CLI (1440x900)', () => {
         <InsideAgentEditor agent={agent} harnesses={HARNESSES} defaultCliNote={defaultCliNote} existingAgents={[]} onSubmit={vi.fn()} onCancel={vi.fn()} />,
       );
       expect(note(container)).toBe(expected);
+    });
+
+    it('is read with the CLI select and goes once a person picks a CLI', () => {
+      const { container } = render(
+        <InsideAgentEditor agent={null} harnesses={HARNESSES} defaultCliNote={NOTE} existingAgents={[]} onSubmit={vi.fn()} onCancel={vi.fn()} />,
+      );
+      const select = container.querySelector<HTMLSelectElement>('#agent-provider');
+      expect(select?.getAttribute('aria-describedby')?.split(' ')).toContain('agent-provider-fallback-note');
+      if (select === null) throw new Error('no CLI select');
+      fireEvent.change(select, { target: { value: select.value } });
+      expect(note(container)).toBeNull();
+      expect(select.getAttribute('aria-describedby') ?? '').not.toContain('agent-provider-fallback-note');
     });
   });
 });

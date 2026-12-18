@@ -84,12 +84,19 @@ export const useAppSettingsStore: UseBoundStore<StoreApi<AppSettingsState>> = cr
     // The projects already loaded are read again too, as after a saved write.
     const projectIds = Object.keys(get().projectEffective);
     try {
-      const [settings, effective, ...projects] = await Promise.all([
+      // A project that fails to load (deleted meanwhile) keeps its last value and never
+      // stops the user layer from refreshing.
+      const [settings, effective, projects] = await Promise.all([
         client.getSettings(),
         client.getEffectivePreferences(null),
-        ...projectIds.map((id) => client.getEffectivePreferences(id)),
+        Promise.allSettled(projectIds.map((id) => client.getEffectivePreferences(id))),
       ]);
-      set({ settings, effective, projectEffective: projectEffectiveById(projectIds, projects) });
+      const loaded = projectIds.flatMap((id, i) => { const r = projects[i]; return r?.status === 'fulfilled' ? [{ id, value: r.value }] : []; });
+      set((state) => ({
+        settings,
+        effective,
+        projectEffective: { ...state.projectEffective, ...projectEffectiveById(loaded.map((l) => l.id), loaded.map((l) => l.value)) },
+      }));
     } finally {
       set({ loading: false });
     }
