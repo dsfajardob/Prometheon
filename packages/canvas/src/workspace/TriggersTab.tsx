@@ -12,7 +12,7 @@ import type {
   TriggerRunOutcome,
   TriggerRunRecord,
 } from '@prometheon/contracts';
-import { canEnableTrigger } from '@prometheon/domain';
+import { canEnableTrigger, useProjectStore } from '@prometheon/domain';
 import type { Spec003ApiClient } from '@prometheon/domain';
 import {
   ActionMenu,
@@ -95,6 +95,17 @@ export function TriggersTab(props: TriggersTabProps): ReactElement {
   const [editing, setEditing] = useState<TriggerConfig | 'new' | null>(null);
   const [deleting, setDeleting] = useState<TriggerConfig | null>(null);
   const [now, setNow] = useState(Date.now());
+  // A trigger opened from Home or a session: scrolled into view, focused and marked once it is listed.
+  const focusedTriggerId = useProjectStore((s) => s.focusedTriggerId);
+  const [highlighted, setHighlighted] = useState<TriggerId | null>(null);
+  useEffect(() => {
+    if (focusedTriggerId === null || !triggers.some((t) => t.id === focusedTriggerId)) return;
+    const card = document.getElementById(`trigger-card-${focusedTriggerId}`);
+    card?.scrollIntoView({ block: 'center' });
+    card?.focus();
+    setHighlighted(focusedTriggerId);
+    useProjectStore.getState().focusTrigger(null);
+  }, [focusedTriggerId, triggers]);
 
   useEffect(() => {
     const timer = setInterval(() => { setNow(Date.now()); }, 15_000);
@@ -162,7 +173,7 @@ export function TriggersTab(props: TriggersTabProps): ReactElement {
           const allowed = canEnableTrigger(t);
           const first = next[0];
           return (
-            <section key={t.id} data-testid={`trigger-${t.id}`} className="flex flex-col gap-2 rounded-lg border border-border bg-card p-4 text-xs">
+            <section key={t.id} id={`trigger-card-${t.id}`} tabIndex={-1} data-testid={`trigger-${t.id}`} data-highlighted={highlighted === t.id ? 'true' : undefined} className={`flex flex-col gap-2 rounded-lg border bg-card p-4 text-xs focus-visible:outline-none ${highlighted === t.id ? 'border-primary ring-2 ring-ring/40' : 'border-border'}`}>
               <div className="flex flex-wrap items-center gap-3">
                 <label className="inline-flex items-center gap-2" title={allowed ? undefined : 'Set a daily ceiling of at least 1 to turn it on.'}>
                   <input

@@ -33,6 +33,7 @@ import type {
   SessionViewProps,
   SessionViewTab,
   SpecId,
+  TriggerId,
   TurnId,
 } from '@prometheon/contracts';
 import { sessionYoloSwitches, useFlowGraphStore, useNavigationStore, useProjectStore, useSessionStore, withYoloFlips } from '@prometheon/domain';
@@ -474,12 +475,12 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   };
 
   // Opens the Triggers tab of the session's project, where the trigger is set up and turned on.
-  const openProjectTriggers = (): void => {
+  const openProjectTriggers = (triggerId: TriggerId): void => {
     if (session.project_id == null) return;
     const projectStore = useProjectStore.getState();
     if (spec002Client !== undefined) void projectStore.selectProject(spec002Client, session.project_id);
     else useProjectStore.setState({ activeProjectId: session.project_id });
-    projectStore.setActiveTab('triggers');
+    projectStore.focusTrigger(triggerId);
     useNavigationStore.getState().closeSession();
     useNavigationStore.getState().setActivePage('home');
   };
@@ -495,7 +496,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
       launch: launchOf(session),
       overlap: 'queue',
       daily_ceiling: 1,
-    }).then(() => { openProjectTriggers(); })
+    }).then((made) => { openProjectTriggers(made.id); })
       .catch((err: unknown) => { setControlError(err instanceof Error ? err.message : 'The trigger could not be made.'); });
   };
 
@@ -642,7 +643,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
             {session.trigger_attribution != null ? (
               <>
                 <span aria-hidden="true">·</span>
-                <button type="button" data-testid="session-trigger-attribution" onClick={openProjectTriggers} title="Open the trigger" className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-sm bg-secondary px-1.5 py-0.5 text-[11px] font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
+                <button type="button" data-testid="session-trigger-attribution" onClick={() => { if (session.trigger_attribution != null) openProjectTriggers(session.trigger_attribution.trigger_id); }} title="Open the trigger" className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-sm bg-secondary px-1.5 py-0.5 text-[11px] font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
                   <Zap className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
                   <span className="truncate">{`Started by ${session.trigger_attribution.trigger_name}, `}</span>
                   <span className="tabular-nums">{new Date(session.trigger_attribution.fired_at_utc_ms).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>

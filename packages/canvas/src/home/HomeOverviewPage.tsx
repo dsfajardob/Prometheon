@@ -344,16 +344,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
   };
 
   // Triggers that fired but did not start their session are known only to the daemon.
-  const attentionClient = useSessionStore((state) => state.client);
-  const [blockedTriggers, setBlockedTriggers] = useState<readonly AttentionItem[]>([]);
-  useEffect(() => {
-    if (attentionClient === null) return undefined;
-    let cancelled = false;
-    attentionClient.listAttention()
-      .then((items): void => { if (!cancelled) setBlockedTriggers(items.filter((item) => item.kind === 'BlockedTrigger')); })
-      .catch((): void => undefined);
-    return (): void => { cancelled = true; };
-  }, [attentionClient]);
+  const blockedTriggers = useSessionStore((state) => state.blockedTriggers);
 
   const attentionItems = useMemo<readonly AttentionItem[]>(
     () => [...computeAttentionItems(sessions, agents), ...blockedTriggers],
@@ -919,6 +910,8 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                 const isResolving = resolvingAttentionId === item.id;
                 const hasSessionTarget = item.session_id.trim().length > 0;
                 const triggerProjectId = item.kind === 'BlockedTrigger' ? (item.project_id ?? null) : null;
+                // The daemon names a held trigger's item `att_trigger_<trigger id>`.
+                const triggerId = item.id.startsWith('att_trigger_') ? item.id.slice('att_trigger_'.length) : null;
 
                 return (
                   <li
@@ -967,7 +960,8 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                           size="sm"
                           testId={`attention-open-trigger-${item.id}`}
                           onClick={(): void => {
-                            useProjectStore.getState().setActiveTab('triggers');
+                            if (triggerId !== null) useProjectStore.getState().focusTrigger(triggerId);
+                            else useProjectStore.getState().setActiveTab('triggers');
                             void onOpenProject(triggerProjectId);
                           }}
                         >

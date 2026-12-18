@@ -175,6 +175,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
   const activeProjectId = useProjectStore((state) => state.activeProjectId);
   const allAgents = useAgentRosterStore((state) => state.agents);
   const sessions = useSessionStore((state) => state.sessions);
+  const blockedTriggers = useSessionStore((state) => state.blockedTriggers);
 
   const resolvedSpec002Client = useMemo<Spec002ApiClient>(
     () => spec002Client ?? createSpec002ApiClient(resolveApiBaseUrl()),
@@ -182,8 +183,8 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
   );
 
   const attentionCount = useMemo<number>(
-    () => computeAttentionItems(sessions, allAgents).length,
-    [sessions, allAgents],
+    () => computeAttentionItems(sessions, allAgents).length + blockedTriggers.length,
+    [sessions, allAgents, blockedTriggers],
   );
 
   const sortedWorkspaceProjects = useMemo<readonly Project[]>(

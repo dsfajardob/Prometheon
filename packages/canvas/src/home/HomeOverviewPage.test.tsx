@@ -606,22 +606,28 @@ describe('Trigger starts: session action, attribution, Needs you and keeping awa
       launch: expect.objectContaining({ flow_id: 'flw_nightly', turns: [], title: session.title }),
     }));
     expect(useProjectStore.getState().activeProjectId).toBe('prj_01JCALCULADORA');
+    expect(useProjectStore.getState().focusedTriggerId).toBe('trg_2');
   });
 
-  it('lists a held trigger under Needs you and opens it in its project', async () => {
+  it('keeps held triggers from the one attention read: nav count, Home item, and Open trigger', async () => {
     const held: AttentionItem = {
       id: 'att_trigger_trg_1', kind: 'BlockedTrigger', session_id: '', session_title: '', project_id: 'prj_01JCALCULADORA',
       project_name: 'calculadora', sentence: "Trigger 'Nightly build' did not start its session.", action_label: 'Open trigger', waiting_since_utc_ms: Date.now(),
     };
     useSessionStore.getState().setClient({ ...createSpec003ApiClient('http://127.0.0.1:1'), listAttention: async () => [held] });
-    const onOpenProject = vi.fn();
-    render(<HomeOverviewPage sessions={[]} agents={[]} projects={[]} onOpenSession={vi.fn()} onOpenProject={onOpenProject} onCreateProject={vi.fn().mockResolvedValue(null)} onDeleteProject={vi.fn()} />);
-    const open = await screen.findByTestId('attention-open-trigger-att_trigger_trg_1');
+    await useSessionStore.getState().loadGates();
+    expect(useSessionStore.getState().blockedTriggers).toEqual([held]);
+    const workbench = render(<FlowWorkbench apiBaseUrl="http://127.0.0.1:4310" />);
+    expect(screen.getByTestId('nav-home-attention-count').textContent).toBe('1');
     expect(screen.getByTestId('attention-item-att_trigger_trg_1').textContent).toContain('calculadora · ');
     expect(screen.queryByTestId('attention-open-session-att_trigger_trg_1')).toBeNull();
-    fireEvent.click(open);
+    workbench.unmount();
+    const onOpenProject = vi.fn();
+    render(<HomeOverviewPage sessions={[]} agents={[]} projects={[]} onOpenSession={vi.fn()} onOpenProject={onOpenProject} onCreateProject={vi.fn().mockResolvedValue(null)} onDeleteProject={vi.fn()} />);
+    fireEvent.click(screen.getByTestId('attention-open-trigger-att_trigger_trg_1'));
     expect(onOpenProject).toHaveBeenCalledWith('prj_01JCALCULADORA');
     expect(useProjectStore.getState().activeTab).toBe('triggers');
+    expect(useProjectStore.getState().focusedTriggerId).toBe('trg_1');
   });
 
   it('keeps the machine awake only once switched on, off by default', async () => {
