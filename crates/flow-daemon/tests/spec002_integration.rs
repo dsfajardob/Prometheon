@@ -3841,6 +3841,7 @@ async fn ac_spec02_multidoc_import_diff_progress_and_folder_copy() -> TestResult
         trigger_attribution: None,
         after_restart: None,
         yolo: None,
+        launch_yolo: None,
         id: sid.clone(),
         project_id: Some(project.id.clone()),
         flow_id: None,

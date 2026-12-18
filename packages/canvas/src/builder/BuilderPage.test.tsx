@@ -15,8 +15,10 @@ import type {
   BuilderMessage,
   BuilderSavePreview,
   DefaultCliResolution,
+  EffectivePreferences,
   FlowConfigFile,
   HarnessOverview,
+  ProjectId,
 } from '@prometheon/contracts';
 import {
   createBuilderApiClient,
@@ -32,6 +34,7 @@ import {
 import type { BuilderApiClient } from '@prometheon/domain';
 import { createDefaultPluginRegistry } from '../registry';
 import { BuilderPage } from './BuilderPage';
+import type { BuilderSettingsClient } from './BuilderPage';
 
 function makeAgentConfigFixture(name = 'Planner Specialist'): AgentConfigFile {
   return {
@@ -577,6 +580,50 @@ describe('BuilderPage & BuilderDraftPreview', () => {
       expect(screen.getByTestId('builder-composer-input')).toHaveProperty('disabled', true);
       fireEvent.click(screen.getByTestId('builder-default-cli-settings'));
       expect(useNavigationStore.getState().settingsSectionId).toBe('defaults');
+    });
+
+    describe('in a project', () => {
+      const GAMMA: HarnessOverview = {
+        ...ALPHA,
+        descriptor: { ...ALPHA.descriptor, harness_id: 'Gamma', harness_class: 'GammaHarness', display_name: 'Gamma CLI', binary_name: 'gamma', models: [{ id: 'gamma-m1', label: 'Gamma M1', efforts: [] }] },
+        detection: { harness_id: 'Gamma', installed: true, login: 'unknown' },
+      };
+      const projectPrefs: EffectivePreferences = {
+        settings: {}, sources: {},
+        default_cli: { status: 'ready', source: 'project', can_run_builder: true, effective: { harness_id: 'Gamma', model: 'gamma-m1' } },
+      };
+      const settingsClientWith = (projectAnswer: Promise<EffectivePreferences>): BuilderSettingsClient => ({
+        getSettings: vi.fn(async () => ({})),
+        patchSettings: vi.fn(async () => ({})),
+        getEffectivePreferences: vi.fn(async (id: ProjectId | null) => {
+          if (id === null) throw new Error('user layer is not read here');
+          return projectAnswer;
+        }),
+      });
+      const renderInProject = (settingsClient: BuilderSettingsClient): void => {
+        // The user's default cannot run Builder; the project's can.
+        setDefaultCli({ status: 'not_installed', can_run_builder: false, chosen: { harness_id: 'Beta' } });
+        useAgentRosterStore.setState({ harnesses: [ALPHA, GAMMA] });
+        const { client } = createMockBuilderClient({ chats: [] });
+        render(<BuilderPage registry={createDefaultPluginRegistry()} builderClient={client} settingsClient={settingsClient} projectId="prj_1" skipInitialLoad />);
+      };
+
+      it("loads the project's settings and uses its default CLI over the user's", async () => {
+        const settingsClient = settingsClientWith(Promise.resolve(projectPrefs));
+        renderInProject(settingsClient);
+        const select = screen.getByTestId('builder-orchestrator-select');
+        if (!(select instanceof HTMLSelectElement)) throw new Error('select expected');
+        await waitFor(() => { expect(select.options[0]?.textContent).toBe('Default CLI (Gamma CLI · Gamma M1)'); });
+        expect(settingsClient.getEffectivePreferences).toHaveBeenCalledWith('prj_1');
+        expect(screen.queryByTestId('builder-default-cli-blocked')).toBeNull();
+        expect(screen.getByTestId('builder-composer-input')).toHaveProperty('disabled', false);
+      });
+
+      it('does not block on the user layer before the project is loaded', () => {
+        renderInProject(settingsClientWith(new Promise<EffectivePreferences>(() => undefined)));
+        expect(screen.queryByTestId('builder-default-cli-blocked')).toBeNull();
+        expect(screen.getByTestId('builder-composer-input')).toHaveProperty('disabled', false);
+      });
     });
 
     it('shows the daemon refusal on default_cli on the same line and parses cli_conversation_harness_id', async () => {

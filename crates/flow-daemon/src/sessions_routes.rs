@@ -1454,6 +1454,8 @@ async fn create_session(
         trigger_attribution: None,
         after_restart: None,
         yolo: yolo_in_force(&yolo).filter(|_| req.yolo_enabled),
+        // A session without a launch snapshot keeps its launch-time switches here (D-066).
+        launch_yolo: launch_snapshot.is_none().then(|| yolo.clone()),
         id: session_id.clone(),
         project_id: Some(project_id.clone()),
         flow_id: req.flow_id.clone(),
@@ -1693,9 +1695,11 @@ async fn update_session(
             Some(yolo) => Some(yolo),
             None => {
                 let snap = session.launch_snapshot.as_ref();
-                // The switches resolved at launch; a session from before they were stored
-                // resolves them now, without the user's settings, as it always did (D-066).
-                let yolo = match snap.and_then(|s| s.resolved_yolo.clone()) {
+                // The switches resolved at launch (in the snapshot, else on a session without
+                // one); a session from before they were stored resolves them now, without the
+                // user's settings, as it always did (D-066).
+                let resolved = snap.and_then(|s| s.resolved_yolo.clone());
+                let yolo = match resolved.or_else(|| session.launch_yolo.clone()) {
                     Some(resolved) => resolved,
                     None => {
                         let record = store.db().get_workspace_project().await?;

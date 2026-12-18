@@ -1117,6 +1117,7 @@ function WorkspacePageSwitch(props: WorkspacePagesProps): ReactElement {
         >
           <BuilderPage
             registry={registry}
+            settingsClient={workerClient}
             projectId={props.activeProject?.id}
             savedFlows={props.savedFlows}
             onBrowseDirectory={onBrowseDirectory}

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render } from '@testing-library/react';
-import type { DefaultCli, HarnessCapabilities, HarnessOverview } from '@prometheon/contracts';
+import type { AgentProfile, DefaultCli, HarnessCapabilities, HarnessOverview } from '@prometheon/contracts';
 import { InsideAgentEditor } from '../InsideAgentEditor';
 import { createInitialFormValues } from './helpers';
 
@@ -41,5 +41,36 @@ describe('a new agent starts from the default CLI (1440x900)', () => {
     const { container } = render(<InsideAgentEditor harnesses={HARNESSES} defaultCli={cli} existingAgents={[]} onSubmit={vi.fn()} onCancel={vi.fn()} />);
     expect(container.querySelector<HTMLSelectElement>('#agent-provider')?.value).toBe('Beta');
     expect(container.querySelector<HTMLSelectElement>('#agent-model')?.value).toBe('Beta-m2');
+  });
+
+  describe('the fallback note under the CLI select (D-065)', () => {
+    const NOTE = 'Gamma CLI is not installed. This agent starts from Alpha CLI · its default model instead.';
+    const existing: AgentProfile = {
+      id: 'agt_note_01', project_id: null, name: 'Reviewer', role: 'Reviews', avatar_cas_hash: null,
+      runtime: {
+        runtime_kind: 'cli_harness', provider: 'Alpha', model: 'Alpha-m1', effort: null, system_prompt: '', main_prompt: '',
+        tools: { read: true, edit: false, shell: false, web: false, library_item_ids: [] },
+      },
+      output_contract: { kind: 'any' },
+      budgets: { timeout_secs: 300, max_turns: 10, max_consults: 2 },
+      ui_meta: {
+        category: 'Research', archived: false, icon_glyph: null, icon_color: 'blue', brain_write: false, stop_on_repeat: true,
+        fallback_models: [], fallback_when_judging: false, quota_windows: [], context_mode: 'fresh', env_names: [], avatar_file: null,
+      },
+      created_at_utc_ms: 1700000000000,
+      updated_at_utc_ms: 1700000000000,
+    };
+    const note = (container: HTMLElement): string | null => container.querySelector('[data-testid="agent-provider-fallback-note"]')?.textContent ?? null;
+
+    it.each([
+      ['a new agent shows it', null, NOTE, NOTE],
+      ['a new agent without a fallback shows none', null, undefined, null],
+      ['an agent being edited never shows it', existing, NOTE, null],
+    ] as const)('%s', (_name, agent, defaultCliNote, expected) => {
+      const { container } = render(
+        <InsideAgentEditor agent={agent} harnesses={HARNESSES} defaultCliNote={defaultCliNote} existingAgents={[]} onSubmit={vi.fn()} onCancel={vi.fn()} />,
+      );
+      expect(note(container)).toBe(expected);
+    });
   });
 });

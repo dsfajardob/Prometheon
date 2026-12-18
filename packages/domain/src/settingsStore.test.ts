@@ -54,6 +54,12 @@ describe('useAppSettingsStore', () => {
     expect(state.effective?.sources['appearance.theme']).toBe('user');
     expect(Object.keys(state.projectEffective)).toEqual(['prj_1']);
     expect(client.getEffectivePreferences).toHaveBeenCalledWith('prj_1');
+
+    // Check again (a second load) reads the loaded project again too.
+    client.getEffectivePreferences.mockClear();
+    await useAppSettingsStore.getState().load(client);
+    expect(client.getEffectivePreferences.mock.calls).toEqual([[null], ['prj_1']]);
+    expect(Object.keys(useAppSettingsStore.getState().projectEffective)).toEqual(['prj_1']);
   });
 
   it.each([

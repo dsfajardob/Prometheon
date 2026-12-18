@@ -64,10 +64,31 @@ function describeCli(harnesses: readonly HarnessOverview[], cli: DefaultCli): st
     .join(' · ');
 }
 
+/** What is wrong with the chosen default CLI, when the daemon falls back from it; null otherwise. */
+function chosenProblem(resolution: DefaultCliResolution, harnesses: readonly HarnessOverview[]): string | null {
+  const chosen = resolution.chosen ?? null;
+  const name = chosen !== null ? cliDisplayName(harnesses, chosen.harness_id) : 'The chosen CLI';
+  switch (resolution.status) {
+    case 'not_installed': return `${name} is not installed.`;
+    case 'model_unavailable': return `${name} no longer offers ${chosen?.model ?? 'the chosen model'}.`;
+    case 'ready':
+    case 'not_set':
+    case 'none_installed': return null;
+    default: return resolution.status satisfies never;
+  }
+}
+
+/** The note under a new agent's CLI select when the form falls back from the default CLI (D-065); null when it does not. */
+export function newAgentFallbackNote(resolution: DefaultCliResolution | null, harnesses: readonly HarnessOverview[]): string | null {
+  if (resolution === null) return null;
+  const problem = chosenProblem(resolution, harnesses);
+  const effective = resolution.effective ?? null;
+  return problem !== null && effective !== null ? `${problem} This agent starts from ${describeCli(harnesses, effective)} instead.` : null;
+}
+
 /** The line under the Default CLI row, from the daemon's resolution. */
 export function defaultCliStatusLine(resolution: DefaultCliResolution, harnesses: readonly HarnessOverview[]): DefaultCliStatusLine {
   const effective = resolution.effective ?? null;
-  const chosen = resolution.chosen ?? null;
   // D-065: Builder chat never runs on another CLI; new agents and templates fall back to the effective one.
   const meanwhile = (until: string): string => (effective !== null
     ? `Builder chat will not run until ${until}; new agents and templates start from ${describeCli(harnesses, effective)} meanwhile.`
@@ -81,9 +102,9 @@ export function defaultCliStatusLine(resolution: DefaultCliResolution, harnesses
         ? { ...base, tone: 'error', text: `${USERS} cannot run until a CLI is installed.` }
         : { ...base, tone: 'muted', text: `${USERS} use ${describeCli(harnesses, effective)}${resolution.status === 'not_set' ? ', the first installed CLI' : ''}.` };
     case 'not_installed':
-      return { ...base, tone: 'warning', checkAgain: true, text: `${chosen !== null ? cliDisplayName(harnesses, chosen.harness_id) : 'The chosen CLI'} is not installed. ${meanwhile('it is installed or you choose another')}` };
+      return { ...base, tone: 'warning', checkAgain: true, text: `${chosenProblem(resolution, harnesses) ?? ''} ${meanwhile('it is installed or you choose another')}` };
     case 'model_unavailable':
-      return { ...base, tone: 'warning', text: `${chosen !== null ? cliDisplayName(harnesses, chosen.harness_id) : 'The chosen CLI'} no longer offers ${chosen?.model ?? 'the chosen model'}. ${meanwhile('you choose another model or CLI')}` };
+      return { ...base, tone: 'warning', text: `${chosenProblem(resolution, harnesses) ?? ''} ${meanwhile('you choose another model or CLI')}` };
     case 'none_installed':
       return {
         ...base,
