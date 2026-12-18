@@ -28,6 +28,7 @@ pub mod db;
 pub mod definition_history;
 pub mod definition_trash;
 pub mod definitions;
+pub mod emergency_stop;
 pub mod error;
 pub mod event_store;
 pub mod flow_configs;
@@ -303,7 +304,18 @@ async fn start_daemon_inner(
         tool_service,
         limit_holds,
         session_drivers: session_driver::SessionDrivers::default(),
+        emergency_stop: Arc::default(),
     };
+    state.emergency_stop.register(|state| {
+        Arc::new(emergency_stop::SessionsStopHook {
+            state: state.clone(),
+        })
+    });
+    state.emergency_stop.register(|state| {
+        Arc::new(emergency_stop::RunsStopHook {
+            state: state.clone(),
+        })
+    });
 
     // Only the restart policy starts the stopped sessions again before the person does; their
     // stores open for writing before the first request reads them.
@@ -314,6 +326,11 @@ async fn start_daemon_inner(
     let server_shutdown = shutdown_token.clone();
     let serve_router = router.clone();
 
+    // `flow-daemon stop` finds this daemon at the address it records in its lock owner file,
+    // before the server accepts a request.
+    if let Err(err) = emergency_stop::record_origin(&config.data_dir, addr).await {
+        tracing::warn!(error = %err, "daemon address not recorded for `flow-daemon stop`");
+    }
     let server_handle = tokio::spawn(async move {
         axum::serve(listener, serve_router)
             .with_graceful_shutdown(async move {

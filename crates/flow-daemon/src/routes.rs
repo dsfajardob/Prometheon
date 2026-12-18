@@ -551,6 +551,8 @@ pub struct AppState {
     pub limit_holds: crate::limit_holds::LimitHoldScheduler,
     /// One driver task per active session.
     pub session_drivers: crate::session_driver::SessionDrivers,
+    /// The parts the emergency stop halts, and the app-wide hold on triggers.
+    pub emergency_stop: Arc<crate::emergency_stop::EmergencyStopCoordinator>,
 }
 
 #[derive(Serialize)]
@@ -588,6 +590,7 @@ pub fn build_router(
         .merge(sessions_router())
         .merge(settings_router())
         .merge(crate::recovery::recovery_router())
+        .merge(crate::emergency_stop::emergency_stop_router())
         .merge(local_models_router())
         .merge(crate::catalog_routes::catalog_router())
         .merge(avatar_router())

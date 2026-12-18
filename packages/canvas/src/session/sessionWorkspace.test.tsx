@@ -1171,6 +1171,7 @@ describe('Session-wide pause banner and header controls', () => {
     [{ reason: 'user' } as const, 'because you paused it.'],
     [{ reason: 'limit', kind: 'token_budget' } as const, 'because it used up its token budget.'],
     [{ reason: 'failure', message: 'disk full' } as const, 'because something failed: disk full.'],
+    [{ reason: 'emergency_stop' } as const, 'because you stopped everything.'],
   ])('shows Paused since its local time because of %o, keeps the turn line, and Resume posts /resume', async (pause_reason, because) => {
     const paused = makeSession({ id: 'ses_pause', status: 'Paused', pause_reason, paused_at_utc_ms: pausedAt, turns });
     const fetchSpy = stubDaemon({ resume: { ...paused, status: 'Running', pause_reason: null, paused_at_utc_ms: null } });
@@ -1186,6 +1187,13 @@ describe('Session-wide pause banner and header controls', () => {
     fireEvent.click(screen.getByTestId('session-pause-resume'));
     await waitFor(() => expect(screen.queryByTestId('session-pause-banner')).toBeNull());
     expect(sentControls(fetchSpy)).toEqual(['POST http://127.0.0.1:4310/api/sessions/ses_pause/resume']);
+  });
+
+  it('reads a session the emergency stop paused from the daemon', async () => {
+    const stopped = makeSession({ id: 'ses_stop', status: 'Paused', pause_reason: { reason: 'emergency_stop' }, paused_at_utc_ms: pausedAt, turns });
+    stubDaemon({ ses_stop: stopped });
+    const read = await useSessionStore.getState().client?.getSession('ses_stop');
+    expect(read?.pause_reason).toEqual({ reason: 'emergency_stop' });
   });
 
   it('header Pause posts /pause from NeedsYou, and a 409 shows the daemon sentence until the next success', async () => {

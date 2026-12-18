@@ -1870,6 +1870,25 @@ pub(crate) async fn open_gates_state(
 /// them); then the driver is woken. Answers 202, or
 /// 409 when the session's status does not allow it; asking again changes nothing.
 async fn control_session(state: &AppState, sid: SessionId, control: SessionControl) -> Controlled {
+    control_session_as(state, sid, control, PauseReason::User).await
+}
+
+/// The person's stop now, paused with `reason` (the emergency stop's own). A pause already
+/// under way keeps its own reason, read under the lock.
+pub(crate) async fn stop_session_now_as(
+    state: &AppState,
+    sid: SessionId,
+    reason: PauseReason,
+) -> Controlled {
+    control_session_as(state, sid, SessionControl::StopNow, reason).await
+}
+
+async fn control_session_as(
+    state: &AppState,
+    sid: SessionId,
+    control: SessionControl,
+    reason: PauseReason,
+) -> Controlled {
     let (store, _) = find_session_store_for_write(state, &sid).await?;
     let db = store.db();
     let lock = state.session_drivers.control(&sid);
@@ -1879,7 +1898,6 @@ async fn control_session(state: &AppState, sid: SessionId, control: SessionContr
     // (Pausing, then Paused once every run is recorded) and the turns a finish leaves going.
     let driven = state.session_drivers.driving(&sid);
     let gates = open_gates_state(db, &sid).await?;
-    let reason = PauseReason::User;
     let request = match control {
         SessionControl::Pause => Some(LifecycleRequest::Pause {
             reason: reason.clone(),
@@ -1906,6 +1924,18 @@ async fn control_session(state: &AppState, sid: SessionId, control: SessionContr
             status: session.status,
             pause_reason: session.pause_reason.clone(),
             finishing_runs: session.finishing_runs_count.unwrap_or(0),
+        };
+        let request = match (&request, current.status, &current.pause_reason) {
+            (
+                Some(LifecycleRequest::StopNow {
+                    reason: PauseReason::EmergencyStop,
+                }),
+                SessionStatus::Pausing,
+                Some(theirs),
+            ) => Some(LifecycleRequest::StopNow {
+                reason: theirs.clone(),
+            }),
+            _ => request.clone(),
         };
         let next = match &request {
             Some(request) => transition(&current, request, &gates),
@@ -1980,7 +2010,9 @@ async fn control_session(state: &AppState, sid: SessionId, control: SessionContr
                 finishing_runs_count: next.finishing_runs,
             }
         }
-        SessionControl::Pause | SessionControl::StopNow => SessionEvent::SessionPaused { reason },
+        SessionControl::Pause | SessionControl::StopNow => SessionEvent::SessionPaused {
+            reason: next.pause_reason.clone().unwrap_or(reason),
+        },
         SessionControl::Resume => SessionEvent::SessionResumed { by: Actor::User },
         SessionControl::Cancel | SessionControl::Finish => SessionEvent::SessionFinished {
             status: next.status,

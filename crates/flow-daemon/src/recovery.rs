@@ -327,27 +327,46 @@ async fn reconcile(db: &WorkspaceDb, with_runs: bool) -> Result<(), DaemonError>
         (db.event_store())
             .append(NewEvent::session(sid.clone(), None, paused))
             .await?;
-        if reason != PauseReason::Restart {
-            continue;
+        if reason == PauseReason::Restart {
+            record_notice(db, sid, &reason, now).await?;
         }
-        sqlx::query(
-            "INSERT INTO recovery_notices (session_id, pause_reason_json, stopped_at_utc_ms,
-                triggers_suspended, resolved_at_utc_ms) VALUES (?1, ?2, ?3, 1, NULL)
-             ON CONFLICT(session_id) DO UPDATE SET pause_reason_json = excluded.pause_reason_json,
-                stopped_at_utc_ms = excluded.stopped_at_utc_ms, triggers_suspended = 1,
-                resolved_at_utc_ms = NULL",
-        )
-        .bind(sid.as_str())
-        .bind(serde_json::to_string(&reason)?)
-        .bind(now)
-        .execute(db.pool())
-        .await?;
     }
     Ok(())
 }
 
-/// A session the banner lists: paused for the restart, its notice neither resolved nor
-/// dismissed. A session the person paused is never listed.
+/// Lists `sid` on the recovery banner, stopped at `now` for `reason`, its triggers held back.
+pub(crate) async fn record_notice(
+    db: &WorkspaceDb,
+    sid: &SessionId,
+    reason: &PauseReason,
+    now: i64,
+) -> Result<(), DaemonError> {
+    sqlx::query(
+        "INSERT INTO recovery_notices (session_id, pause_reason_json, stopped_at_utc_ms,
+                triggers_suspended, resolved_at_utc_ms) VALUES (?1, ?2, ?3, 1, NULL)
+             ON CONFLICT(session_id) DO UPDATE SET pause_reason_json = excluded.pause_reason_json,
+                stopped_at_utc_ms = excluded.stopped_at_utc_ms, triggers_suspended = 1,
+                resolved_at_utc_ms = NULL",
+    )
+    .bind(sid.as_str())
+    .bind(serde_json::to_string(reason)?)
+    .bind(now)
+    .execute(db.pool())
+    .await?;
+    Ok(())
+}
+
+/// Whether the banner lists a session paused for `reason` and resume-all resumes it: a restart
+/// or an emergency stop paused it, never the person.
+fn listed_reason(reason: Option<&PauseReason>) -> bool {
+    matches!(
+        reason,
+        Some(PauseReason::Restart | PauseReason::EmergencyStop)
+    )
+}
+
+/// A session the banner lists: paused for the restart or by an emergency stop, its notice
+/// neither resolved nor dismissed. A session the person paused is never listed.
 struct Stopped {
     root: PathBuf,
     notice: StoppedSessionNotice,
@@ -378,17 +397,18 @@ async fn list_stopped(state: &AppState) -> Vec<Stopped> {
             let Ok(Some(session)) = store.db().get_session(&sid, None).await else {
                 continue;
             };
-            if session.status != SessionStatus::Paused
-                || session.pause_reason != Some(PauseReason::Restart)
-            {
+            let Some(pause_reason) = session.pause_reason.clone().filter(|_| {
+                session.status == SessionStatus::Paused
+                    && listed_reason(session.pause_reason.as_ref())
+            }) else {
                 continue;
-            }
+            };
             listed.push(Stopped {
                 root: entry.root_path.clone(),
                 notice: StoppedSessionNotice {
                     session_id: sid,
                     title: session.title,
-                    pause_reason: PauseReason::Restart,
+                    pause_reason,
                     stopped_at_utc_ms,
                     workspace: Some(entry.name.clone()),
                 },
@@ -400,8 +420,15 @@ async fn list_stopped(state: &AppState) -> Vec<Stopped> {
     listed
 }
 
-fn banner_of(listed: Vec<Stopped>) -> RecoveryBannerSummary {
-    let triggers_suspended = listed.iter().any(|s| s.triggers_suspended);
+/// What the banner shows now: its listed sessions, and whether triggers are held back by them
+/// or by an emergency stop.
+pub(crate) async fn banner(state: &AppState) -> RecoveryBannerSummary {
+    let held = state.emergency_stop.triggers_suspended();
+    banner_of(list_stopped(state).await, held)
+}
+
+fn banner_of(listed: Vec<Stopped>, held: bool) -> RecoveryBannerSummary {
+    let triggers_suspended = held || listed.iter().any(|s| s.triggers_suspended);
     let sessions = listed.into_iter().map(|s| s.notice).collect();
     RecoveryBannerSummary {
         sessions,
@@ -424,11 +451,13 @@ async fn resume_each(state: &AppState, by: Actor, listed: &[Stopped]) {
     }
 }
 
-/// After the start: each listed session whose own `after_restart`, else the app's, says
-/// [`AfterRestartPolicy::AutoResume`] resumes on its own. The others wait for the person.
+/// After the start: each session the restart paused whose own `after_restart`, else the
+/// app's, says [`AfterRestartPolicy::AutoResume`] resumes on its own. The others, and every
+/// session an emergency stop paused, wait for the person.
 pub async fn auto_resume_at_boot(state: &AppState) {
     let app = app_policy(&state.data_dir).await;
     let auto: Vec<_> = (list_stopped(state).await.into_iter())
+        .filter(|s| s.notice.pause_reason == PauseReason::Restart)
         .filter(|s| s.after_restart.unwrap_or(app) == AfterRestartPolicy::AutoResume)
         .collect();
     // The look opened stores read-only: only a workspace with a session to resume stays open.
@@ -462,8 +491,7 @@ async fn resume(
     let Some(mut session) = db.get_session(sid, None).await? else {
         return Ok(());
     };
-    if session.status != SessionStatus::Paused || session.pause_reason != Some(PauseReason::Restart)
-    {
+    if session.status != SessionStatus::Paused || !listed_reason(session.pause_reason.as_ref()) {
         return Ok(());
     }
     let read = session.updated_at_utc_ms;
@@ -511,14 +539,14 @@ pub fn recovery_router() -> Router<AppState> {
 }
 
 async fn get_banner(State(state): State<AppState>) -> Json<RecoveryBannerSummary> {
-    Json(banner_of(list_stopped(&state).await))
+    Json(banner(&state).await)
 }
 
 /// Resumes every listed session as the person's resume would, and answers 202 with what the
 /// banner still lists.
 async fn resume_all(State(state): State<AppState>) -> (StatusCode, Json<RecoveryBannerSummary>) {
     resume_each(&state, Actor::User, &list_stopped(&state).await).await;
-    let left = banner_of(list_stopped(&state).await);
+    let left = banner(&state).await;
     (StatusCode::ACCEPTED, Json(left))
 }
 
@@ -531,7 +559,21 @@ async fn dismiss(
         let store = state.workspaces.open(&stopped.root).await?;
         resolve_notice(store.db(), &stopped.notice.session_id, now).await?;
     }
-    Ok(Json(banner_of(list_stopped(&state).await)))
+    Ok(Json(banner(&state).await))
+}
+
+/// Turns triggers on again until the next emergency stop: no listed session holds them back
+/// any more.
+pub(crate) async fn release_triggers(state: &AppState) -> Result<(), DaemonError> {
+    state.emergency_stop.resume_triggers();
+    for stopped in list_stopped(state).await {
+        let store = state.workspaces.open(&stopped.root).await?;
+        sqlx::query("UPDATE recovery_notices SET triggers_suspended = 0 WHERE session_id = ?1")
+            .bind(stopped.notice.session_id.as_str())
+            .execute(store.db().pool())
+            .await?;
+    }
+    Ok(())
 }
 
 async fn get_general_settings(State(state): State<AppState>) -> Json<GeneralSettings> {
