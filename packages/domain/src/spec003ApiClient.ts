@@ -18,6 +18,7 @@ import type {
   CreateSessionRequest,
   CreateSessionTurnInput,
   DeliveryPolicy,
+  EmergencyStopReport,
   FsDirectoryEntry,
   FsShortcut,
   GateConflict,
@@ -173,6 +174,10 @@ export interface Spec003ApiClient {
   resumeAllStopped?: () => Promise<RecoveryBannerSummary>;
   /** Hides the strip without changing any session; answers with what still waits. */
   dismissRecoveryBanner?: () => Promise<RecoveryBannerSummary>;
+  /** Stops everything at once, with no confirmation (`POST /api/emergency-stop`). */
+  emergencyStop?: () => Promise<EmergencyStopReport>;
+  /** Turns triggers on again after an emergency stop; answers with what still waits. */
+  resumeTriggers?: () => Promise<RecoveryBannerSummary>;
   getGeneralSettings?: () => Promise<GeneralSettings>;
   updateGeneralSettings?: (settings: GeneralSettings) => Promise<GeneralSettings>;
 }
@@ -1010,6 +1015,21 @@ export function parseRecoveryBannerSummary(value: unknown, field: string = 'Reco
   };
 }
 
+export function parseEmergencyStopReport(value: unknown, field: string = 'EmergencyStopReport'): EmergencyStopReport {
+  const rec = expectRecord(value, field);
+  return {
+    stopped_session_ids: expectStringArray(rec['stopped_session_ids'], `${field}.stopped_session_ids`),
+    cut_run_count: expectNumber(rec['cut_run_count'], `${field}.cut_run_count`),
+    triggers_suspended: expectBoolean(rec['triggers_suspended'], `${field}.triggers_suspended`),
+    elapsed_ms: expectNumber(rec['elapsed_ms'], `${field}.elapsed_ms`),
+    stopped_at_utc_ms: expectNumber(rec['stopped_at_utc_ms'], `${field}.stopped_at_utc_ms`),
+    ...(rec['workspace_root'] !== undefined ? { workspace_root: expectNullableString(rec['workspace_root'], `${field}.workspace_root`) } : {}),
+    ...(rec['unfinished_hooks'] !== undefined && rec['unfinished_hooks'] !== null
+      ? { unfinished_hooks: expectStringArray(rec['unfinished_hooks'], `${field}.unfinished_hooks`) }
+      : {}),
+  };
+}
+
 const AFTER_RESTART_POLICIES: readonly AfterRestartPolicy[] = ['wait_paused', 'auto_resume'];
 
 export function parseGeneralSettings(value: unknown, field: string = 'GeneralSettings'): GeneralSettings {
@@ -1419,6 +1439,14 @@ export function createSpec003ApiClient(
 
     dismissRecoveryBanner(): Promise<RecoveryBannerSummary> {
       return fetchJson(`${normalizedBase}/api/recovery/dismiss`, { method: 'POST' }, (raw) => parseRecoveryBannerSummary(raw));
+    },
+
+    emergencyStop(): Promise<EmergencyStopReport> {
+      return fetchJson(`${normalizedBase}/api/emergency-stop`, { method: 'POST' }, (raw) => parseEmergencyStopReport(raw));
+    },
+
+    resumeTriggers(): Promise<RecoveryBannerSummary> {
+      return fetchJson(`${normalizedBase}/api/emergency-stop/resume-triggers`, { method: 'POST' }, (raw) => parseRecoveryBannerSummary(raw));
     },
 
     getGeneralSettings(): Promise<GeneralSettings> {

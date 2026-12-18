@@ -6,6 +6,7 @@ import type {
   CreateSessionCardRequest,
   CreateSessionRequest,
   CreateSessionTurnInput,
+  EmergencyStopReport,
   GateDecision,
   OpenGate,
   ProjectId,
@@ -54,14 +55,21 @@ interface SessionStoreData {
   readonly gateNotice: GateNotice | null;
   /** The sessions a restart stopped and that still wait; null until read from the daemon. */
   readonly recoveryBanner: RecoveryBannerSummary | null;
+  /** What the last emergency stop ended; null once nothing waits and triggers are on again. */
+  readonly emergencyStopReport: EmergencyStopReport | null;
   /** Switch flips per session not yet confirmed by the daemon, in click order. */
   readonly yoloFlips: Readonly<Record<SessionId, readonly YoloFlip[]>>;
   /** Why the last switch change of a session failed, in plain words. */
   readonly yoloErrors: Readonly<Record<SessionId, string>>;
 }
 
-/** The part of the daemon client the recovery strip needs. */
-export type RecoveryClient = Pick<Spec003ApiClient, 'getRecoveryBanner' | 'resumeAllStopped' | 'dismissRecoveryBanner'>;
+/** The part of the daemon client the recovery strip and the Stop everything button need. */
+export type RecoveryClient = Pick<
+  Spec003ApiClient,
+  'getRecoveryBanner' | 'resumeAllStopped' | 'dismissRecoveryBanner' | 'emergencyStop' | 'resumeTriggers'
+>;
+
+export type RecoveryAction = 'load' | 'resume-all' | 'dismiss' | 'resume-triggers' | 'emergency-stop';
 
 export interface GateNotice {
   readonly gateId: string;
@@ -187,10 +195,11 @@ export interface SessionStoreState extends SessionStoreData {
   /** Drops the gate notice; the view that showed it calls this when it goes away. */
   readonly clearGateNotice: () => void;
   /**
-   * Reads, resumes all of, or dismisses the sessions a restart stopped. Answers the daemon's
-   * refusal in its own words, or null; the caller shows it, the session error stays untouched.
+   * Reads, resumes all of, or dismisses the sessions a restart or an emergency stop stopped;
+   * turns triggers on again; or stops everything at once. Answers the daemon's refusal in its
+   * own words, or null; the caller shows it, the session error stays untouched.
    */
-  readonly recoveryAction: (action: 'load' | 'resume-all' | 'dismiss', client?: RecoveryClient) => Promise<string | null>;
+  readonly recoveryAction: (action: RecoveryAction, client?: RecoveryClient) => Promise<string | null>;
   readonly clearError: () => void;
   readonly reset: () => void;
 }
@@ -270,6 +279,7 @@ function createInitialData(): SessionStoreData {
     gatesReadFailed: false,
     gateNotice: null,
     recoveryBanner: null,
+    emergencyStopReport: null,
     yoloFlips: {},
     yoloErrors: {},
   };
@@ -1486,12 +1496,36 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       set({ gateNotice: null });
     },
 
-    async recoveryAction(action: 'load' | 'resume-all' | 'dismiss', client?: RecoveryClient): Promise<string | null> {
+    async recoveryAction(action: RecoveryAction, client?: RecoveryClient): Promise<string | null> {
       const c = client ?? get().client ?? undefined;
-      const call = action === 'load' ? c?.getRecoveryBanner : action === 'resume-all' ? c?.resumeAllStopped : c?.dismissRecoveryBanner;
-      if (call === undefined) return null;
+      const refresh = async (call: (() => Promise<RecoveryBannerSummary>) | undefined): Promise<void> => {
+        if (call === undefined) return;
+        const banner = await call();
+        const done = banner.sessions.length === 0 && !banner.triggers_suspended;
+        set((s) => ({ recoveryBanner: banner, emergencyStopReport: done ? null : s.emergencyStopReport }));
+      };
+      if (action === 'emergency-stop') {
+        if (c?.emergencyStop === undefined) return 'The daemon cannot be reached to stop everything.';
+        try {
+          set({ emergencyStopReport: await c.emergencyStop() });
+        } catch (err: unknown) {
+          return extractErrorMessage(err);
+        }
+        // The stop succeeded once the daemon answered: a strip or list that cannot be read
+        // again now keeps its last copy, and the stop is not reported as failed.
+        try {
+          await refresh(c.getRecoveryBanner);
+        } catch {
+          // The strip reads the banner again on its next load.
+        }
+        await get().loadSessions();
+        return null;
+      }
       try {
-        set({ recoveryBanner: await call() });
+        await refresh(action === 'resume-all' ? c?.resumeAllStopped
+          : action === 'dismiss' ? c?.dismissRecoveryBanner
+          : action === 'resume-triggers' ? c?.resumeTriggers
+          : c?.getRecoveryBanner);
       } catch (err: unknown) {
         return extractErrorMessage(err);
       }

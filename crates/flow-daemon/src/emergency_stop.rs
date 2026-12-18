@@ -227,8 +227,16 @@ impl EmergencyStopHook for RunsStopHook {
     async fn stop_within(&self, _deadline: Instant) -> ContractResult<EmergencyStopCounts> {
         let runs = &self.state.run_manager;
         let ids = runs.runs_outside_sessions().await;
-        join_all(ids.iter().map(|id| runs.cancel_run(id))).await;
-        Ok(EmergencyStopCounts::default())
+        let answers = join_all(ids.iter().map(|id| runs.cancel_run(id))).await;
+        // A run that ended on its own before the cancel reached it was not cut by the stop.
+        let cut = answers
+            .iter()
+            .filter(|answer| answer.as_ref().is_ok_and(|a| a.cancelled))
+            .count();
+        Ok(EmergencyStopCounts {
+            cut_run_count: u32::try_from(cut).unwrap_or(u32::MAX),
+            ..EmergencyStopCounts::default()
+        })
     }
 }
 
