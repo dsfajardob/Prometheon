@@ -12,6 +12,7 @@ import type {
   TurnStatus,
 } from '@prometheon/contracts';
 import { isWaitingToResume, useAgentRosterStore, useSessionStore } from '@prometheon/domain';
+import type { QueuedNode } from '@prometheon/domain';
 import { getOfflineBundledAgents } from '../offlineDefinitions';
 import {
   ConversationCounter,
@@ -114,6 +115,8 @@ export type GraphTurnNodeData = {
   readonly needsYou: boolean;
   /** The session paused while this turn ran; it goes on when the session resumes. */
   readonly waitingToResume: boolean;
+  /** Agents of this turn waiting for a place to run: how many wait before each, by agent key. */
+  readonly queueAhead?: Readonly<Record<string, number>> | undefined;
   readonly selectedAgentKey: string | null;
   readonly globalSelectedAgentKey?: string | null | undefined;
   readonly globalSelectedAgentName?: string | null | undefined;
@@ -611,6 +614,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
       globalSelectedAgentName = null,
       verdictAgentKeys,
       consultConversations = [],
+      queueAhead,
     } = data;
     const labelFor = buildConversationLabeler(turn.agents);
     const totalTokens = turn.tokens.input_tokens + turn.tokens.output_tokens;
@@ -690,6 +694,12 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
               ? ` · ${formatDurationCompact(exec.duration_ms)}`
               : ''}
           </div>
+          {queueAhead?.[agentKey] !== undefined ? (
+            <div data-testid={`graph-agent-queue-${turn.id}-${agentKey}`} className="mt-0.5 flex items-center gap-1 text-[9px] text-muted-foreground">
+              <Clock className="h-2.5 w-2.5 shrink-0" />
+              <span className="truncate">Waiting for a place, <span className="tabular-nums">{queueAhead[agentKey]}</span> before it</span>
+            </div>
+          ) : null}
           {showCanTalkFooter ? (
             <div
               data-testid={`graph-agent-can-talk-${turn.id}-${agentKey}`}
@@ -958,6 +968,31 @@ function findTurnForConsultTarget(
   return null;
 }
 
+/**
+ * Which agents of a running turn wait for a place to run, and how many wait before each. A
+ * queued node is found through the session's launched flow: its binding names the agent and
+ * the step it belongs to.
+ */
+export function computeQueueAhead(
+  session: Session,
+  turn: SessionTurn,
+  queued: readonly QueuedNode[],
+): Readonly<Record<string, number>> | undefined {
+  if (turn.status !== 'Running' || queued.length === 0) return undefined;
+  const bindings = session.launch_snapshot?.flow.agents ?? [];
+  const ahead: Record<string, number> = {};
+  for (const q of queued) {
+    const binding = bindings.find((b) => b.node_id === q.nodeId);
+    if (binding === undefined) continue;
+    if ((binding.turn_id ?? null) !== null && (turn.step_id ?? null) !== null && binding.turn_id !== turn.step_id) continue;
+    const exec = turn.agents.find((e) =>
+      (binding.agent_id ?? null) !== null ? e.agent_id === binding.agent_id : e.agent_name === binding.label,
+    );
+    if (exec !== undefined) ahead[resolveTurnAgentKey(exec)] = Math.max(0, q.position - 1);
+  }
+  return Object.keys(ahead).length > 0 ? ahead : undefined;
+}
+
 export function buildSessionGraphTopology(params: {
   readonly session: Session;
   readonly filterMode: GraphFilterMode;
@@ -973,6 +1008,8 @@ export function buildSessionGraphTopology(params: {
   readonly selectedTurnConversations?: readonly ConversationRecord[] | undefined;
   /** The open gates of the daemon; a turn one waits on shows "Needs you". */
   readonly gates?: readonly OpenGate[] | null | undefined;
+  /** Nodes of the session waiting for a place to run, from its live events. */
+  readonly queued?: readonly QueuedNode[] | undefined;
   readonly onInspect: (turnId: TurnId) => void;
   readonly onInspectAgent: (turnId: TurnId, agentKey: string) => void;
   readonly onJumpToConsultTarget?:
@@ -989,6 +1026,7 @@ export function buildSessionGraphTopology(params: {
     agents,
     selectedTurnConversations,
     gates,
+    queued = [],
     onInspect,
     onInspectAgent,
     onJumpToConsultTarget,
@@ -1115,6 +1153,7 @@ export function buildSessionGraphTopology(params: {
         showTalkLines,
         needsYou: (gates ?? []).some((g) => g.session_id === session.id && g.turn_id === turn.id),
         waitingToResume: isWaitingToResume(session, turn),
+        queueAhead: computeQueueAhead(session, turn, queued),
         selectedAgentKey: activeAgentKeyForTurn,
         globalSelectedAgentKey,
         globalSelectedAgentName,
@@ -1747,6 +1786,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
   const storeAgents = useAgentRosterStore((state) => state.agents);
   const sessionClient = useSessionStore((state) => state.client);
   const gates = useSessionStore((state) => state.gates);
+  const queued = useSessionStore((state) => state.queuedNodes[session.id]);
   useEffect(() => {
     void useSessionStore.getState().loadGates();
   }, []);
@@ -1772,6 +1812,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
         agents: resolvedAgents,
         selectedTurnConversations,
         gates,
+        queued,
         onInspect: handleInspectTurn,
         onInspectAgent: handleInspectAgent,
         onJumpToConsultTarget: handleJumpToConsultTarget,
@@ -1779,6 +1820,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
     [
       selectedTurnConversations,
       gates,
+      queued,
       session,
       filterMode,
       selectedTurnId,

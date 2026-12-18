@@ -11,6 +11,7 @@ import type {
   CardSize,
   CheckDirectoryResponse,
   CommitAuthorMode,
+  ConcurrencySettings,
   CopySessionDocsRequest,
   CopySessionDocsResponse,
   CreateDirectoryRequest,
@@ -25,12 +26,14 @@ import type {
   GeneralSettings,
   GateDecisionRequest,
   LimitKind,
+  NodeId,
   OpenGate,
   PauseReason,
   ProjectId,
   RecoveryBannerSummary,
   ReviseSessionSpecRequest,
   ReviseSessionSpecResponse,
+  RunId,
   Session,
   SessionAssetRecord,
   SessionCard,
@@ -91,6 +94,34 @@ export interface SessionEventFrame {
   readonly seq: number;
   readonly stream: 'run' | 'session';
   readonly type: string;
+  /** Set when the event moves a node in, along or out of the line for a place to run. */
+  readonly queue?: SessionQueueChange | undefined;
+}
+
+/** A change to the line of nodes waiting for a place to run. */
+export interface SessionQueueChange {
+  readonly runId: RunId;
+  /** `null`: every node of the run left the line (the run ended or was cut). */
+  readonly nodeId: NodeId | null;
+  /** The node's place in line, 1 is next; `null` once it left the line. */
+  readonly position: number | null;
+}
+
+function parseQueueChange(type: string, event: Record<string, unknown>): SessionQueueChange | undefined {
+  const runId = (): RunId => expectString(event['run_id'], 'StoredEvent.payload.event.run_id');
+  const nodeId = (): NodeId => expectString(event['node_id'], 'StoredEvent.payload.event.node_id');
+  switch (type) {
+    case 'node_queue_updated':
+      return { runId: runId(), nodeId: nodeId(), position: expectNumber(event['position'], 'StoredEvent.payload.event.position') };
+    case 'node_queue_admitted':
+      return { runId: runId(), nodeId: nodeId(), position: null };
+    case 'run_cut':
+      return { runId: runId(), nodeId: expectNullableString(event['node_id'], 'StoredEvent.payload.event.node_id'), position: null };
+    case 'step_run_finished':
+      return { runId: runId(), nodeId: null, position: null };
+    default:
+      return undefined;
+  }
 }
 
 export interface SessionEventHandlers {
@@ -180,6 +211,10 @@ export interface Spec003ApiClient {
   resumeTriggers?: () => Promise<RecoveryBannerSummary>;
   getGeneralSettings?: () => Promise<GeneralSettings>;
   updateGeneralSettings?: (settings: GeneralSettings) => Promise<GeneralSettings>;
+  /** The app-wide caps on agent invocations running at once (`GET /api/settings/concurrency`). */
+  getConcurrencySettings?: () => Promise<ConcurrencySettings>;
+  /** Changes only the caps the patch names; answers with every cap. */
+  updateConcurrencySettings?: (patch: ConcurrencySettings) => Promise<ConcurrencySettings>;
 }
 
 const RECONNECT_BASE_MS = 250;
@@ -199,7 +234,8 @@ export function parseSessionEventFrame(value: unknown): SessionEventFrame {
   }
   const event = expectRecord(payload['event'], 'StoredEvent.payload.event');
   const type = stream === 'session' ? expectString(event['type'], 'StoredEvent.payload.event.type') : 'run';
-  return { seq, stream, type };
+  const queue = stream === 'session' ? parseQueueChange(type, event) : undefined;
+  return queue === undefined ? { seq, stream, type } : { seq, stream, type, queue };
 }
 
 function connectSessionEventStream(
@@ -1039,6 +1075,25 @@ export function parseGeneralSettings(value: unknown, field: string = 'GeneralSet
   return { after_restart_policy: policy };
 }
 
+function parseCap(value: unknown, field: string): number | undefined {
+  return value === undefined || value === null ? undefined : expectNumber(value, field);
+}
+
+export function parseConcurrencySettings(value: unknown, field: string = 'ConcurrencySettings'): ConcurrencySettings {
+  const rec = expectRecord(value, field);
+  const global = parseCap(rec['global_max_workers'], `${field}.global_max_workers`);
+  const local = parseCap(rec['local_model_max_workers'], `${field}.local_model_max_workers`);
+  const caps = rec['per_harness_caps'] === undefined || rec['per_harness_caps'] === null
+    ? undefined
+    : Object.fromEntries(Object.entries(expectRecord(rec['per_harness_caps'], `${field}.per_harness_caps`))
+      .map(([id, cap]) => [id, expectNumber(cap, `${field}.per_harness_caps.${id}`)]));
+  return {
+    ...(global !== undefined ? { global_max_workers: global } : {}),
+    ...(local !== undefined ? { local_model_max_workers: local } : {}),
+    ...(caps !== undefined ? { per_harness_caps: caps } : {}),
+  };
+}
+
 /** A gate decision the daemon refused with 409: stale, closed or of the wrong kind. */
 export class GateConflictError extends Error {
   readonly conflict: GateConflict;
@@ -1458,6 +1513,18 @@ export function createSpec003ApiClient(
         `${normalizedBase}/api/settings/general`,
         { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(settings) },
         (raw) => parseGeneralSettings(raw),
+      );
+    },
+
+    getConcurrencySettings(): Promise<ConcurrencySettings> {
+      return fetchJson(`${normalizedBase}/api/settings/concurrency`, { method: 'GET' }, (raw) => parseConcurrencySettings(raw));
+    },
+
+    updateConcurrencySettings(patch: ConcurrencySettings): Promise<ConcurrencySettings> {
+      return fetchJson(
+        `${normalizedBase}/api/settings/concurrency`,
+        { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch) },
+        (raw) => parseConcurrencySettings(raw),
       );
     },
   };

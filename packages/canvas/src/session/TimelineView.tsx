@@ -39,11 +39,12 @@ function getSpanPresentation(kind: TimelineSpanKind): {
     case 'CodeNode':
       return { label: 'Code node', tone: 'neutral', swatchClass: 'bg-status-idle/75', barClass: 'bg-status-idle/75 hover:bg-status-idle/90' };
     case 'GateWait':
-      return { label: 'Gate, Wait between rounds, In line for a place', tone: 'neutral', swatchClass: 'bg-border-strong', barClass: 'bg-border-strong hover:bg-accent' };
+      return { label: 'Gate, Wait between rounds', tone: 'neutral', swatchClass: 'bg-border-strong', barClass: 'bg-border-strong hover:bg-accent' };
     case 'InstructionUpdated':
       return { label: 'Instruction updated', tone: 'accent', swatchClass: 'bg-status-accent/80', barClass: 'bg-status-accent/80 hover:bg-status-accent' };
     case 'QueueWait':
-      return { label: 'In line for a place', tone: 'neutral', swatchClass: 'bg-border-strong', barClass: 'bg-border-strong hover:bg-accent' };
+      // A hollow bar: waiting for a place is not working time.
+      return { label: 'In line for a place', tone: 'neutral', swatchClass: 'bg-status-idle/20 ring-1 ring-inset ring-status-idle', barClass: 'bg-status-idle/15 ring-1 ring-inset ring-status-idle hover:bg-status-idle/30' };
     default:
       return kind satisfies never;
   }
