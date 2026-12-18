@@ -21,8 +21,8 @@ use flow_contracts::{
 use flow_engine::{DocumentFileFacts, document_target_path};
 
 use crate::delivery::{
-    GitOut, common_dir, git, git_paths, git_raw, git_raw_env, missing_identity, nul_paths,
-    require_head,
+    GitOut, busy, common_dir, git, git_bytes, git_raw, git_raw_env, git_with_hooks,
+    missing_identity, nul_paths, require_head, worktree_branches,
 };
 
 /// Content hash of a document, the same for the session's copy and the folder's.
@@ -76,9 +76,10 @@ fn unsafe_path(path: &str) -> ContractError {
 
 /// What `folder` (a checkout of a Git repository) holds at the place of each session document
 /// (`documents`: path as declared to content), for `flow_engine::plan_document_sync`: content
-/// hashes, uncommitted changes (staged, unstaged or untracked), whether Git ignores the target,
-/// and where a symbolic link on the way leads. Reads only; a target behind a link is neither
-/// read nor asked of Git.
+/// hashes, uncommitted changes (any `git status` entry), whether Git ignores the target, and
+/// where a symbolic link on the way leads. A target that is itself a link is asked of Git as the
+/// link; one below a linked folder is never read nor asked of Git and counts as dirty, so it is
+/// skipped. Reads only.
 ///
 /// # Errors
 /// A document path that leaves the folder, or Git or the file system failing.
@@ -102,6 +103,11 @@ pub async fn probe_documents(
         let at = folder.join(&target);
         if let Some(link) = first_link(folder, &target).await? {
             fact.symlink_target = Some(link_destination(folder, &link, &at).await?);
+            if link == at {
+                plain.push((facts.len(), target));
+            } else {
+                fact.dirty = true;
+            }
         } else {
             let is_file = tokio::fs::symlink_metadata(&at)
                 .await
@@ -117,26 +123,30 @@ pub async fn probe_documents(
         return Ok(facts);
     }
     let paths: Vec<&str> = plain.iter().map(|(_, target)| target.as_str()).collect();
-    let mut dirty = Vec::new();
-    // A repository without commits has no HEAD: everything in it is untracked.
-    if git_raw(folder, ["rev-parse", "--verify", "--quiet", "HEAD"])
-        .await?
-        .code
-        == Some(0)
-    {
-        let diff = [
-            "--no-optional-locks",
-            "diff",
-            "--name-only",
-            "-z",
-            "--relative",
-        ];
-        dirty.extend(
-            git_paths_literal(folder, &[&diff[..], &["HEAD", "--"], &paths].concat()).await?,
-        );
+    let status = [
+        "--no-optional-locks",
+        "status",
+        "--porcelain",
+        "-z",
+        "--untracked-files=all",
+        "--no-renames",
+        "--",
+    ];
+    let out = git_bytes(folder, [&status[..], &paths].concat(), &literal()).await?;
+    if out.code != Some(0) {
+        return Err(ContractError::Git(format!(
+            "git status in '{}' failed: {}",
+            folder.display(),
+            out.stderr
+        )));
     }
-    let others = ["ls-files", "-z", "--others", "--exclude-standard", "--"];
-    dirty.extend(git_paths_literal(folder, &[&others[..], &paths].concat()).await?);
+    // Entries are `XY <path>`, relative to the folder.
+    let dirty: Vec<String> = out
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter_map(|entry| entry.get(3..))
+        .map(|path| String::from_utf8_lossy(path).into_owned())
+        .collect();
     let ignored = ignored_paths(folder, &paths).await?;
     for (index, target) in plain {
         if let Some(fact) = facts.get_mut(index) {
@@ -159,30 +169,24 @@ async fn git_paths_literal(cwd: &Path, args: &[&str]) -> ContractResult<Vec<Stri
     Ok(nul_paths(&out.stdout).collect())
 }
 
-/// Those of `paths` (relative to `cwd`) that Git ignores; tracked files are never ignored.
-/// One path per call: `check-ignore` quotes unusual names unless it reads them from stdin.
+/// Those of `paths` (relative to `cwd`) that are ignored files on disk; tracked files are
+/// never ignored.
 pub(crate) async fn ignored_paths(cwd: &Path, paths: &[&str]) -> ContractResult<Vec<String>> {
-    let mut ignored = Vec::new();
-    for path in paths {
-        let out = git_raw(cwd, ["check-ignore", "-q", "--", path]).await?;
-        match out.code {
-            Some(0) => ignored.push((*path).to_owned()),
-            Some(1) => {}
-            _ => {
-                return Err(ContractError::Git(format!(
-                    "git check-ignore in '{}' failed: {}",
-                    cwd.display(),
-                    out.stderr
-                )));
-            }
-        }
-    }
-    Ok(ignored)
+    let args = [
+        "ls-files",
+        "-z",
+        "--others",
+        "--ignored",
+        "--exclude-standard",
+        "--",
+    ];
+    git_paths_literal(cwd, &[&args[..], paths].concat()).await
 }
 
 /// Of the `declared` documents (as `flow_contracts::documents_of_record_paths` gives them),
 /// those whose place in `repo` (see `flow_engine::document_target_path`) `merge_commit` changed
-/// against its first parent: the documents a card merge brings back into the session.
+/// against its first parent, with their content in `merge_commit` (`None`: deleted): the
+/// documents a card merge brings back into the session.
 ///
 /// # Errors
 /// A commit that is not one, has no parent, or Git failing.
@@ -191,18 +195,18 @@ pub async fn extract_changed_documents(
     merge_commit: &str,
     settings: &ProjectDocumentsSettings,
     declared: &[String],
-) -> ContractResult<Vec<String>> {
+) -> ContractResult<Vec<(String, Option<Vec<u8>>)>> {
     if merge_commit.starts_with('-') {
         return Err(ContractError::InvalidInput(format!(
             "'{merge_commit}' is not a commit"
         )));
     }
     let first_parent = format!("{merge_commit}^1");
-    let changed = git_paths(
+    let listing = git(
         repo,
-        &[
+        [
             "diff",
-            "--name-only",
+            "--name-status",
             "-z",
             "--no-renames",
             "--relative",
@@ -212,11 +216,33 @@ pub async fn extract_changed_documents(
         ],
     )
     .await?;
-    Ok(declared
-        .iter()
-        .filter(|document| changed.contains(&document_target_path(settings, document)))
-        .cloned()
-        .collect())
+    // `<status>\0<path>\0` pairs.
+    let fields: Vec<&str> = listing.split('\0').collect();
+    let mut changed = Vec::new();
+    for document in declared {
+        let target = document_target_path(settings, document);
+        let Some(pair) = fields
+            .chunks(2)
+            .find(|pair| pair.get(1) == Some(&target.as_str()))
+        else {
+            continue;
+        };
+        if pair.first().is_some_and(|status| status.trim() == "D") {
+            changed.push((document.clone(), None));
+            continue;
+        }
+        let blob = format!("{merge_commit}:./{target}");
+        let out = git_bytes(repo, ["cat-file", "blob", blob.as_str()], &[]).await?;
+        if out.code != Some(0) {
+            return Err(ContractError::Git(format!(
+                "git cat-file of '{target}' in '{}' failed: {}",
+                repo.display(),
+                out.stderr
+            )));
+        }
+        changed.push((document.clone(), Some(out.stdout)));
+    }
+    Ok(changed)
 }
 
 /// Removes the documents worktree at `dest` and anything left in it.
@@ -237,6 +263,40 @@ async fn discard_worktree(repo: &Path, dest: &Path) {
     let _ = git_raw(repo, ["worktree", "prune"]).await;
 }
 
+/// Removes the documents worktree when the call ends early (dropped, or a panic).
+struct WorktreeGuard {
+    repo: PathBuf,
+    dest: Option<PathBuf>,
+}
+
+impl Drop for WorktreeGuard {
+    fn drop(&mut self) {
+        let Some(dest) = self.dest.take() else {
+            return;
+        };
+        let repo = self.repo.clone();
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move { discard_worktree(&repo, &dest).await });
+        }
+    }
+}
+
+/// A worktree name no other call or daemon uses: process id and a random number.
+fn unique_worktree_name() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+    hasher.write_u128(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_nanos()),
+    );
+    format!(
+        "prometheon-documents-{}-{:016x}",
+        std::process::id(),
+        hasher.finish()
+    )
+}
+
 /// `DeliveryDriver::commit_documents_to_session_branch` for the Git driver; the caller holds
 /// the repository's lock and has checked `session_ref` is a plain app branch.
 pub(crate) async fn commit_documents(
@@ -254,9 +314,11 @@ pub(crate) async fn commit_documents(
         }
     }
     let previous = require_head(repo, session_ref).await?;
-    let dest = common_dir(repo).await?.join("prometheon-documents");
-    // A daemon that stopped midway may have left one behind.
-    discard_worktree(repo, &dest).await;
+    let dest = common_dir(repo).await?.join(unique_worktree_name());
+    let mut guard = WorktreeGuard {
+        repo: repo.to_path_buf(),
+        dest: Some(dest.clone()),
+    };
     let add = [
         OsStr::new("worktree"),
         OsStr::new("add"),
@@ -270,10 +332,16 @@ pub(crate) async fn commit_documents(
     git(repo, [&add[..], &place[..]].concat()).await?;
     // A refused commit leaves HEAD where it was; removing the worktree drops what was written.
     let made = commit_in(repo, &dest, documents, message).await;
+    guard.dest = None;
     discard_worktree(repo, &dest).await;
     let Some(commit) = made? else {
         return Ok(None);
     };
+    if let Some(reason) = busy(repo, session_ref, &worktree_branches(repo).await?).await? {
+        return Err(ContractError::InvalidInput(format!(
+            "{reason}; the documents were not committed"
+        )));
+    }
     git(
         repo,
         ["update-ref", "--no-deref", session_ref, &commit, &previous],
@@ -313,9 +381,20 @@ async fn commit_in(
     }
     // `useConfigOnly` (a flag, never a config write): no identity made up from the host name.
     let message = format!("--message={message}");
-    let out = git_raw(
+    // Hooks run here; Git starts no background maintenance afterwards.
+    let out = git_with_hooks(
         dest,
-        ["-c", "user.useConfigOnly=true", "commit", "-q", &message],
+        [
+            "-c",
+            "user.useConfigOnly=true",
+            "-c",
+            "maintenance.auto=false",
+            "-c",
+            "gc.auto=0",
+            "commit",
+            "-q",
+            &message,
+        ],
     )
     .await?;
     if out.code != Some(0) {

@@ -114,7 +114,78 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
+    Ok(git_exec(cwd, args, envs, timeout, false).await?.trimmed())
+}
+
+/// How a git process ended, with its stdout exactly as written.
+pub(crate) struct GitBytes {
+    pub(crate) code: Option<i32>,
+    pub(crate) stdout: Vec<u8>,
+    pub(crate) stderr: String,
+}
+
+impl GitBytes {
+    fn trimmed(self) -> GitOut {
+        GitOut {
+            code: self.code,
+            stdout: String::from_utf8_lossy(&self.stdout).trim().to_owned(),
+            stderr: self.stderr,
+        }
+    }
+}
+
+/// [`git_raw_env`] with stdout untouched (not trimmed, not decoded).
+pub(crate) async fn git_bytes<I, S>(
+    cwd: &Path,
+    args: I,
+    envs: &[(&str, Option<&OsStr>)],
+) -> ContractResult<GitBytes>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    git_exec(cwd, args, envs, GIT_TIMEOUT, false).await
+}
+
+/// [`git_raw`] for a git that runs the user's hooks: on Unix it gets a process group of its
+/// own, and the whole group is ended when it runs too long or the call is dropped.
+pub(crate) async fn git_with_hooks<I, S>(cwd: &Path, args: I) -> ContractResult<GitOut>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    Ok(git_exec(cwd, args, &[], GIT_TIMEOUT, true).await?.trimmed())
+}
+
+/// Kills a process group when dropped, unless disarmed once its leader ended normally.
+#[cfg(unix)]
+struct GroupGuard(Option<rustix::process::Pid>);
+
+#[cfg(unix)]
+impl Drop for GroupGuard {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0 {
+            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+        }
+    }
+}
+
+async fn git_exec<I, S>(
+    cwd: &Path,
+    args: I,
+    envs: &[(&str, Option<&OsStr>)],
+    timeout: Duration,
+    own_group: bool,
+) -> ContractResult<GitBytes>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
     let mut cmd = Command::new("git");
+    #[cfg(unix)]
+    if own_group {
+        cmd.process_group(0);
+    }
     cmd.arg("-C")
         .arg(cwd)
         .args(args)
@@ -137,9 +208,24 @@ where
         .map_err(|err| {
             ContractError::Git(format!("failed to spawn git in '{}': {err}", cwd.display()))
         })?;
+    #[cfg(unix)]
+    let mut group = GroupGuard(
+        child
+            .id()
+            .filter(|_| own_group)
+            .and_then(|id| i32::try_from(id).ok())
+            .and_then(rustix::process::Pid::from_raw),
+    );
+    #[cfg(not(unix))]
+    let _ = own_group;
     let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
     let finished = async { tokio::try_join!(child.wait(), read_pipe(stdout), read_pipe(stderr)) };
     let Ok(finished) = tokio::time::timeout(timeout, finished).await else {
+        #[cfg(unix)]
+        if let Some(pid) = group.0 {
+            // The hooks too: SIGTERM to the group; the guard kills what is left.
+            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::TERM);
+        }
         stop(&mut child).await;
         return Err(ContractError::Git(format!(
             "git in '{}' took longer than {} s and was stopped{}",
@@ -149,9 +235,13 @@ where
         )));
     };
     let (status, stdout, stderr) = finished?;
-    Ok(GitOut {
+    #[cfg(unix)]
+    {
+        group.0 = None;
+    }
+    Ok(GitBytes {
         code: status.code(),
-        stdout: String::from_utf8_lossy(&stdout).trim().to_owned(),
+        stdout,
         stderr: String::from_utf8_lossy(&stderr).trim().to_owned(),
     })
 }
@@ -522,7 +612,7 @@ async fn untracked(checkout: &Path, paths: &[String]) -> ContractResult<Vec<Stri
     let mut files = Vec::new();
     for chunk in paths.chunks(500) {
         let args = [
-            &["ls-files", "-z", "--others", "--"][..],
+            &["ls-files", "-z", "--others", "--directory", "--"][..],
             &chunk.iter().map(String::as_str).collect::<Vec<_>>(),
         ]
         .concat();
@@ -540,7 +630,7 @@ async fn untracked(checkout: &Path, paths: &[String]) -> ContractResult<Vec<Stri
 }
 
 /// The full refs that the worktrees of `repo` have open, whether their folders exist or not.
-async fn worktree_branches(repo: &Path) -> ContractResult<Vec<String>> {
+pub(crate) async fn worktree_branches(repo: &Path) -> ContractResult<Vec<String>> {
     let listing = git(repo, ["worktree", "list", "--porcelain", "-z"]).await?;
     Ok(listing
         .split('\0')
@@ -551,7 +641,11 @@ async fn worktree_branches(repo: &Path) -> ContractResult<Vec<String>> {
 
 /// Why `full_ref` must not be written or deleted now, if it must not: a worktree has it open
 /// (`open`, from [`worktree_branches`]), or one is rebasing or bisecting it.
-async fn busy(repo: &Path, full_ref: &str, open: &[String]) -> ContractResult<Option<String>> {
+pub(crate) async fn busy(
+    repo: &Path,
+    full_ref: &str,
+    open: &[String],
+) -> ContractResult<Option<String>> {
     if open.iter().any(|branch| branch == full_ref) {
         return Ok(Some(format!(
             "branch '{}' is checked out in a worktree",

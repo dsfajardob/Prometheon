@@ -511,32 +511,64 @@ async fn probe_finds_dirty_ignored_and_linked_targets() -> TestResult {
     }
     let fx = Fixture::new().await?;
     tokio::fs::create_dir_all(fx.repo.join("docs")).await?;
-    commit(
-        &fx.repo,
-        &[("docs/same.md", "s\n"), ("docs/edited.md", "e\n")],
-        "docs",
-    )
-    .await?;
-    tokio::fs::write(fx.repo.join("docs/edited.md"), "mine\n").await?;
-    tokio::fs::write(fx.repo.join("docs/notes.log"), "n\n").await?;
+    tokio::fs::create_dir_all(fx.repo.join("../elsewhere")).await?;
+    tokio::fs::write(fx.repo.join("../elsewhere/x.md"), "e\n").await?;
     tokio::fs::write(fx.repo.join("../outside.md"), "o\n").await?;
-    std::os::unix::fs::symlink("../../outside.md", fx.repo.join("docs/out.md"))?;
     std::os::unix::fs::symlink("same.md", fx.repo.join("docs/in.md"))?;
-    let session = docs(&[
-        ("same.md", "s\n"),
-        ("edited.md", "new\n"),
-        ("notes.log", "n2\n"),
-        ("out.md", "x\n"),
-        ("in.md", "x\n"),
-    ]);
+    git(&fx.repo, &["add", "--", "docs/in.md"]).await?;
+    let committed = ["same", "edited", "staged", "undone"].map(|n| (format!("docs/{n}.md"), "a\n"));
+    let committed: Vec<(&str, &str)> = committed.iter().map(|(p, t)| (p.as_str(), *t)).collect();
+    commit(&fx.repo, &committed, "docs").await?;
+    tokio::fs::write(fx.repo.join("docs/edited.md"), "mine\n").await?;
+    // Staged only, and staged then undone on disk.
+    for name in ["staged", "undone"] {
+        tokio::fs::write(fx.repo.join(format!("docs/{name}.md")), "b\n").await?;
+        git(&fx.repo, &["add", "--", &format!("docs/{name}.md")]).await?;
+    }
+    tokio::fs::write(fx.repo.join("docs/undone.md"), "a\n").await?;
+    tokio::fs::write(fx.repo.join("docs/notes.log"), "n\n").await?;
+    std::os::unix::fs::symlink("../../outside.md", fx.repo.join("docs/out.md"))?;
+    std::os::unix::fs::symlink("../../elsewhere", fx.repo.join("docs/sub"))?;
+    let names = [
+        "edited",
+        "in",
+        "notes.log",
+        "out",
+        "same",
+        "staged",
+        "sub/x",
+        "undone",
+    ];
+    let entries: Vec<(String, &str)> = names
+        .iter()
+        .map(|n| {
+            (
+                if n.contains('.') {
+                    (*n).to_owned()
+                } else {
+                    format!("{n}.md")
+                },
+                "a\n",
+            )
+        })
+        .collect();
+    let session = docs(
+        &entries
+            .iter()
+            .map(|(p, t)| (p.as_str(), *t))
+            .collect::<Vec<_>>(),
+    );
     let facts = probe_documents(&fx.repo, &docs_settings(), &session).await?;
     // (document, unchanged, dirty, ignored, link: None | Some(stays inside))
     let expected = [
         ("edited.md", false, true, false, None),
         ("in.md", false, false, false, Some(true)),
         ("notes.log", false, false, true, None),
-        ("out.md", false, false, false, Some(false)),
+        ("out.md", false, true, false, Some(false)),
         ("same.md", true, false, false, None),
+        ("staged.md", false, true, false, None),
+        ("sub/x.md", false, true, false, Some(false)),
+        ("undone.md", true, true, false, None),
     ];
     assert_eq!(facts.len(), expected.len());
     for (fact, (path, unchanged, dirty, ignored, inside)) in facts.iter().zip(expected) {
@@ -549,6 +581,20 @@ async fn probe_finds_dirty_ignored_and_linked_targets() -> TestResult {
             .map(|t| t.starts_with(&fx.repo));
         assert_eq!(link, inside, "{fact:?}");
     }
+    // A repository without commits: new files, staged or not, are dirty.
+    let fresh = fx.repo.join("../fresh");
+    tokio::fs::create_dir_all(fresh.join("docs")).await?;
+    git(&fresh, &["init", "-q"]).await?;
+    tokio::fs::write(fresh.join("docs/new.md"), "n\n").await?;
+    tokio::fs::write(fresh.join("docs/added.md"), "n\n").await?;
+    git(&fresh, &["add", "--", "docs/added.md"]).await?;
+    let session = docs(&[("added.md", "x"), ("absent.md", "x"), ("new.md", "x")]);
+    let dirty: Vec<bool> = probe_documents(&fresh, &docs_settings(), &session)
+        .await?
+        .iter()
+        .map(|fact| fact.dirty)
+        .collect();
+    assert_eq!(dirty, [false, true, true]);
     Ok(())
 }
 
@@ -559,14 +605,22 @@ async fn documents_commit_on_the_session_branch_or_change_nothing() -> TestResul
     if !in_isolated_home("documents_commit_on_the_session_branch_or_change_nothing").await? {
         return Ok(());
     }
-    // (pre-commit hook refuses, a second commit of the same documents)
-    for refuse in [false, true] {
+    // Committed (then nothing to commit again), a pre-commit hook refuses, or the session
+    // branch is open in another worktree.
+    for case in ["commit", "hook", "open"] {
         let fx = Fixture::new().await?;
         tokio::fs::create_dir_all(fx.repo.join("docs")).await?;
         std::os::unix::fs::symlink("../../outside.md", fx.repo.join("docs/link.md"))?;
         fx.on_session(&["add", "--", "docs/link.md"]).await?;
         tokio::fs::write(fx.repo.join("../outside.md"), "o\n").await?;
-        if refuse {
+        if case == "open" {
+            git(
+                &fx.repo,
+                &["worktree", "add", "-q", "../other", &fx.session],
+            )
+            .await?;
+        }
+        if case == "hook" {
             let hook = fx.repo.join(".git/hooks/pre-commit");
             tokio::fs::write(&hook, "#!/bin/sh\necho refused by hook >&2\nexit 1\n").await?;
             tokio::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).await?;
@@ -579,12 +633,22 @@ async fn documents_commit_on_the_session_branch_or_change_nothing() -> TestResul
             .driver
             .commit_documents_to_session_branch(&fx.repo, &branch, &documents, "Docs")
             .await;
-        if refuse {
+        if case == "hook" {
             let Err(ContractError::GitHookRejected { output, .. }) = made else {
                 return Err(format!("not refused: {made:?}").into());
             };
             assert!(output.contains("refused by hook"), "{output}");
             assert_eq!(fx.head(&fx.session).await?, before);
+        } else if case == "open" {
+            let Err(ContractError::InvalidInput(reason)) = made else {
+                return Err(format!("not refused: {made:?}").into());
+            };
+            assert!(reason.contains("checked out"), "{reason}");
+            assert_eq!(fx.head(&fx.session).await?, before);
+            let other = fx.repo.join("../other");
+            assert_eq!(git(&other, &["rev-parse", "HEAD"]).await?, before);
+            assert_eq!(git(&other, &["status", "--porcelain"]).await?, "");
+            assert!(!tokio::fs::try_exists(other.join("docs/spec.md")).await?);
         } else {
             let commit = made?.ok_or("no commit")?;
             assert_eq!(fx.head(&fx.session).await?, commit);
@@ -612,7 +676,12 @@ async fn documents_commit_on_the_session_branch_or_change_nothing() -> TestResul
         let after = git(&fx.repo, &["status", "--porcelain", "--ignored"]).await?;
         assert_eq!(after, status);
         let worktrees = git(&fx.repo, &["worktree", "list", "--porcelain"]).await?;
-        assert_eq!(worktrees.matches("worktree ").count(), 1, "{worktrees}");
+        let expected = if case == "open" { 2 } else { 1 };
+        assert_eq!(
+            worktrees.matches("worktree ").count(),
+            expected,
+            "{worktrees}"
+        );
     }
     Ok(())
 }
@@ -623,14 +692,19 @@ async fn a_card_merge_brings_back_only_its_declared_documents() -> TestResult {
         return Ok(());
     }
     let fx = Fixture::new().await?;
+    tokio::fs::create_dir_all(fx.repo.join("docs")).await?;
+    tokio::fs::write(fx.repo.join("docs/plan.md"), "plan\n").await?;
+    fx.on_session(&["add", "--", "docs/plan.md"]).await?;
     let card = fx.card("C1", &fx.session).await?;
     git(&fx.repo, &["switch", "-q", &card]).await?;
     tokio::fs::create_dir_all(fx.repo.join("docs")).await?;
     let files = [
-        ("docs/spec.md", "spec\n"),
+        ("docs/spec.md", "spec\n\n"),
         ("docs/scratch.md", "x\n"),
         ("code.txt", "c\n"),
     ];
+    git(&fx.repo, &["rm", "-q", "--", "docs/plan.md"]).await?;
+    tokio::fs::create_dir_all(fx.repo.join("docs")).await?;
     commit(&fx.repo, &files, "card work").await?;
     git(&fx.repo, &["switch", "-q", "main"]).await?;
     let req = MergeCardRequest {
@@ -644,8 +718,13 @@ async fn a_card_merge_brings_back_only_its_declared_documents() -> TestResult {
     let MergeOutcome::Merged { commit } = fx.driver.merge_card(&req).await? else {
         return Err("not merged".into());
     };
-    let declared = ["plan.md".to_owned(), "spec.md".to_owned()];
+    let declared = ["plan.md", "spec.md", "notes.md"].map(str::to_owned);
     let changed = extract_changed_documents(&fx.repo, &commit, &docs_settings(), &declared).await?;
-    assert_eq!(changed, vec!["spec.md".to_owned()]);
+    // Deleted, and read byte for byte (the trailing blank line kept).
+    let expected = vec![
+        ("plan.md".to_owned(), None),
+        ("spec.md".to_owned(), Some(b"spec\n\n".to_vec())),
+    ];
+    assert_eq!(changed, expected);
     Ok(())
 }
