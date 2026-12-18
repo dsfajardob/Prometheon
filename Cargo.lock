@@ -1169,6 +1169,7 @@ dependencies = [
  "flow-contracts",
  "flow-engine",
  "reflink-copy",
+ "rustix",
  "sqlx",
  "tempfile",
  "thiserror 2.0.21",

@@ -123,6 +123,15 @@ impl Fixture {
         Ok(self.driver.deliver(&req).await?)
     }
 
+    /// Runs `args` with the session branch open, then commits.
+    async fn on_session(&self, args: &[&str]) -> TestResult {
+        git(&self.repo, &["switch", "-q", &self.session]).await?;
+        git(&self.repo, args).await?;
+        git(&self.repo, &["commit", "-q", "--no-verify", "-m", "more"]).await?;
+        git(&self.repo, &["switch", "-q", "main"]).await?;
+        Ok(())
+    }
+
     async fn head(&self, branch: &str) -> TestResult<String> {
         git(&self.repo, &["rev-parse", branch]).await
     }
@@ -232,5 +241,85 @@ async fn a_conflict_names_its_files_and_changes_nothing() -> TestResult {
     );
     assert_eq!(fx.head("main").await?, old);
     assert_eq!(git(&fx.repo, &["status", "--porcelain"]).await?, "");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_case_only_rename_is_not_in_the_way() -> TestResult {
+    if !in_isolated_home("a_case_only_rename_is_not_in_the_way").await? {
+        return Ok(());
+    }
+    let fx = Fixture::new().await?;
+    fx.on_session(&["mv", "a.txt", "A.txt"]).await?;
+    let outcome = fx.deliver("main").await?;
+    assert!(
+        matches!(outcome, DeliveryOutcome::Delivered { .. }),
+        "{outcome:?}"
+    );
+    assert!(git(&fx.repo, &["ls-files"]).await?.contains("A.txt"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_ignored_file_blocking_an_added_folder_is_kept() -> TestResult {
+    if !in_isolated_home("an_ignored_file_blocking_an_added_folder_is_kept").await? {
+        return Ok(());
+    }
+    let fx = Fixture::new().await?;
+    tokio::fs::create_dir_all(fx.repo.join("out.log")).await?;
+    tokio::fs::write(fx.repo.join("out.log/f.txt"), "f\n").await?;
+    fx.on_session(&["add", "-f", "--", "out.log/f.txt"]).await?;
+    // An ignored file where the update needs a folder.
+    tokio::fs::write(fx.repo.join("out.log"), "mine\n").await?;
+    let old = fx.head("main").await?;
+    let outcome = fx.deliver("main").await?;
+    assert!(
+        matches!(outcome, DeliveryOutcome::Refused { files: None, .. }),
+        "{outcome:?}"
+    );
+    assert_eq!(fx.head("main").await?, old);
+    assert_eq!(
+        tokio::fs::read_to_string(fx.repo.join("out.log")).await?,
+        "mine\n"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_bisect_or_an_unreachable_locked_worktree_refuses() -> TestResult {
+    if !in_isolated_home("a_bisect_or_an_unreachable_locked_worktree_refuses").await? {
+        return Ok(());
+    }
+    // (target, setup, refused)
+    let cases: [(&str, &[&[&str]], bool); 3] = [
+        ("main", &[&["bisect", "start", "main"]], true),
+        (
+            "release",
+            &[
+                &["worktree", "add", "-q", "../wt", "release"],
+                &["worktree", "lock", "../wt"],
+            ],
+            true,
+        ),
+        (
+            "release",
+            &[&["worktree", "add", "-q", "../wt", "release"]],
+            false,
+        ),
+    ];
+    for (target, setup, refused) in cases {
+        let fx = Fixture::new().await?;
+        for args in setup {
+            git(&fx.repo, args).await?;
+        }
+        if target == "release" {
+            tokio::fs::remove_dir_all(fx.repo.join("../wt")).await?;
+        }
+        let old = fx.head(target).await?;
+        let outcome = fx.deliver(target).await?;
+        let was_refused = matches!(outcome, DeliveryOutcome::Refused { files: None, .. });
+        assert_eq!(was_refused, refused, "{target} {setup:?}: {outcome:?}");
+        assert_eq!(fx.head(target).await? == old, refused);
+    }
     Ok(())
 }

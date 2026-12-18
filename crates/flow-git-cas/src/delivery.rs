@@ -23,7 +23,7 @@ use flow_contracts::{
     MergeCardRequest, MergeOutcome, SessionBranch, SessionId, TakeBackOutcome, TakeBackPreview,
     TakeBackRequest, session_branch_name,
 };
-use tokio::{process::Command, sync::Mutex};
+use tokio::{io::AsyncReadExt, process::Command, sync::Mutex};
 
 use crate::worktree::{ISOLATED_GIT_ENV_KEYS, SharedRepoLocks, validate_branch_ref};
 
@@ -33,6 +33,9 @@ const GIT_TIMEOUT: Duration = Duration::from_secs(120);
 /// The longest the `git merge --ff-only` that advances the user's open checkout may run: it
 /// writes the user's files, which in a large repository takes long.
 const CHECKOUT_FF_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
+/// How long a git process that ran too long gets to end after SIGTERM before it is killed.
+const STOP_GRACE: Duration = Duration::from_secs(5);
 
 /// [`DeliveryDriver`] over the local `git` CLI. Shares its per-repository locks with
 /// [`crate::GitWorktreeDriver`] so ref writes of both never interleave.
@@ -124,23 +127,85 @@ where
             None => cmd.env_remove(key),
         };
     }
-    let out = tokio::time::timeout(timeout, cmd.output())
-        .await
-        .map_err(|_| {
-            ContractError::Git(format!(
-                "git in '{}' took longer than {} s and was stopped",
-                cwd.display(),
-                timeout.as_secs()
-            ))
-        })?
+    let mut child = cmd
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|err| {
             ContractError::Git(format!("failed to spawn git in '{}': {err}", cwd.display()))
         })?;
+    let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+    let finished = async { tokio::try_join!(child.wait(), read_pipe(stdout), read_pipe(stderr)) };
+    let Ok(finished) = tokio::time::timeout(timeout, finished).await else {
+        stop(&mut child).await;
+        return Err(ContractError::Git(format!(
+            "git in '{}' took longer than {} s and was stopped{}",
+            cwd.display(),
+            timeout.as_secs(),
+            leftover_index_lock(cwd).await
+        )));
+    };
+    let (status, stdout, stderr) = finished?;
     Ok(GitOut {
-        code: out.status.code(),
-        stdout: String::from_utf8_lossy(&out.stdout).trim().to_owned(),
-        stderr: String::from_utf8_lossy(&out.stderr).trim().to_owned(),
+        code: status.code(),
+        stdout: String::from_utf8_lossy(&stdout).trim().to_owned(),
+        stderr: String::from_utf8_lossy(&stderr).trim().to_owned(),
     })
+}
+
+async fn read_pipe<R: tokio::io::AsyncRead + Unpin>(pipe: Option<R>) -> std::io::Result<Vec<u8>> {
+    let mut buf = Vec::new();
+    if let Some(mut pipe) = pipe {
+        pipe.read_to_end(&mut buf).await?;
+    }
+    Ok(buf)
+}
+
+/// Stops a git process that ran too long: SIGTERM first, so git removes its lock files, then a
+/// kill when it has not ended after [`STOP_GRACE`].
+async fn stop(child: &mut tokio::process::Child) {
+    #[cfg(unix)]
+    if let Some(pid) = child
+        .id()
+        .and_then(|id| i32::try_from(id).ok())
+        .and_then(rustix::process::Pid::from_raw)
+    {
+        let _ = rustix::process::kill_process(pid, rustix::process::Signal::TERM);
+        if tokio::time::timeout(STOP_GRACE, child.wait()).await.is_ok() {
+            return;
+        }
+    }
+    let _ = child.kill().await;
+}
+
+/// Names the index lock a stopped git left behind in `cwd`'s checkout, if there is one.
+async fn leftover_index_lock(cwd: &Path) -> String {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C")
+        .arg(cwd)
+        .args([
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "index.lock",
+        ])
+        .stdin(Stdio::null())
+        .kill_on_drop(true);
+    for key in ISOLATED_GIT_ENV_KEYS {
+        cmd.env_remove(key);
+    }
+    let Ok(Ok(out)) = tokio::time::timeout(STOP_GRACE, cmd.output()).await else {
+        return String::new();
+    };
+    let lock = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+    if out.status.success() && tokio::fs::try_exists(&lock).await.unwrap_or(false) {
+        format!(
+            "; it left '{}' behind, which must be removed before Git can work there",
+            lock.display()
+        )
+    } else {
+        String::new()
+    }
 }
 
 /// Runs git and returns its trimmed stdout, or an error when it exits non-zero.
@@ -322,28 +387,75 @@ async fn commit_tree(
     }))
 }
 
-/// The checkout of `repo` (any worktree) that has `full_ref` open, if one does.
-async fn open_checkout(repo: &Path, full_ref: &str) -> ContractResult<Option<PathBuf>> {
-    let listing = git(repo, ["worktree", "list", "--porcelain", "-z"]).await?;
-    let mut path = None;
-    for field in listing.split('\0') {
-        if let Some(dir) = field.strip_prefix("worktree ") {
-            path = Some(PathBuf::from(dir));
-        } else if field.strip_prefix("branch ") == Some(full_ref) {
-            // A worktree whose folder is gone has no files to keep in step.
-            if let Some(dir) = path.take()
-                && tokio::fs::try_exists(&dir).await?
-            {
-                return Ok(Some(dir));
+/// The checkout of `repo` (any worktree) that has `full_ref` open, if one does; `Err` with the
+/// reason when the branch must not be written now: a worktree is rebasing or bisecting it, or
+/// a locked worktree whose folder is gone (a removable disk) has it open.
+async fn open_checkout(
+    repo: &Path,
+    full_ref: &str,
+) -> ContractResult<Result<Option<PathBuf>, String>> {
+    let common = common_dir(repo).await?;
+    let mut git_dirs = vec![common.clone()];
+    if let Ok(mut entries) = tokio::fs::read_dir(common.join("worktrees")).await {
+        while let Some(entry) = entries.next_entry().await? {
+            git_dirs.push(entry.path());
+        }
+    }
+    let branch = short_name(full_ref);
+    for dir in git_dirs {
+        for (file, names) in [
+            ("rebase-merge/head-name", full_ref),
+            ("rebase-apply/head-name", full_ref),
+            ("BISECT_START", branch),
+        ] {
+            let text = tokio::fs::read_to_string(dir.join(file))
+                .await
+                .unwrap_or_default();
+            if text.trim() == names {
+                return Ok(Err(format!(
+                    "branch '{branch}' is being rebased or bisected ('{}'); finish or abort \
+                     that first",
+                    dir.join(file).display()
+                )));
             }
         }
     }
-    Ok(None)
+
+    let listing = git(repo, ["worktree", "list", "--porcelain", "-z"]).await?;
+    // Records are separated by an empty field.
+    for record in listing.split("\0\0") {
+        let fields: Vec<&str> = record.split('\0').collect();
+        if !fields
+            .iter()
+            .any(|f| f.strip_prefix("branch ") == Some(full_ref))
+        {
+            continue;
+        }
+        let Some(dir) = fields.iter().find_map(|f| f.strip_prefix("worktree ")) else {
+            continue;
+        };
+        let dir = PathBuf::from(dir);
+        if tokio::fs::try_exists(&dir).await? {
+            return Ok(Ok(Some(dir)));
+        }
+        if fields
+            .iter()
+            .any(|f| *f == "locked" || f.starts_with("locked "))
+        {
+            return Ok(Err(format!(
+                "branch '{branch}' is open in the locked worktree '{}', which cannot be \
+                 reached now",
+                dir.display()
+            )));
+        }
+        // An unlocked worktree whose folder is gone has no files to keep in step.
+    }
+    Ok(Ok(None))
 }
 
 /// The files in `checkout` (which has `old` open) that advancing it to `new` would overwrite:
-/// uncommitted changes, staged or not, to a file the update changes, and anything on disk
-/// (untracked or ignored) at a path the update adds.
+/// uncommitted changes, staged or not, to a file the update changes, and untracked or ignored
+/// files at a path the update adds.
 async fn in_the_way(checkout: &Path, old: &str, new: &str) -> ContractResult<Vec<String>> {
     let diff = [
         "--no-optional-locks",
@@ -362,13 +474,24 @@ async fn in_the_way(checkout: &Path, old: &str, new: &str) -> ContractResult<Vec
     dirty.extend(git_paths(checkout, &[&diff[..], &["--cached", old, "--"]].concat()).await?);
     let mut files = std::collections::BTreeSet::new();
     files.extend(changed.into_iter().filter(|path| dirty.contains(path)));
-    for path in added {
-        if tokio::fs::symlink_metadata(checkout.join(&path))
-            .await
-            .is_ok()
-        {
-            files.insert(path);
+    // Untracked and ignored files at added paths, asked of Git: a file system that ignores
+    // case would otherwise report the old name of a case-only rename.
+    let literal = [("GIT_LITERAL_PATHSPECS", Some(OsStr::new("1")))];
+    for chunk in added.chunks(500) {
+        let args = [
+            &["ls-files", "-z", "--others", "--"][..],
+            &chunk.iter().map(String::as_str).collect::<Vec<_>>(),
+        ]
+        .concat();
+        let out = git_raw_env(checkout, &args, &literal).await?;
+        if out.code != Some(0) {
+            return Err(ContractError::Git(format!(
+                "git ls-files in '{}' failed: {}",
+                checkout.display(),
+                out.stderr
+            )));
         }
+        files.extend(nul_paths(&out.stdout));
     }
     Ok(files.into_iter().collect())
 }
@@ -602,7 +725,15 @@ impl DeliveryDriver for GitDeliveryDriver {
             }
         };
 
-        let Some(checkout) = open_checkout(repo, &target_ref).await? else {
+        let refused = |reason: String| DeliveryOutcome::Refused {
+            reason,
+            files: None,
+        };
+        let checkout = match open_checkout(repo, &target_ref).await? {
+            Ok(checkout) => checkout,
+            Err(reason) => return Ok(refused(reason)),
+        };
+        let Some(checkout) = checkout else {
             let moved = git_raw(repo, ["update-ref", target_ref.as_str(), &new, &old]).await?;
             if moved.code != Some(0) {
                 return Ok(DeliveryOutcome::Refused {
@@ -628,24 +759,41 @@ impl DeliveryDriver for GitDeliveryDriver {
                 files: Some(files),
             });
         }
-        let ff = git_run(
-            &checkout,
-            ["merge", "--ff-only", "--quiet", new.as_str()],
-            &[],
-            CHECKOUT_FF_TIMEOUT,
-        )
-        .await?;
+        // Compare-and-swap: the checkout must still have the target open at `old`.
+        let open = git_raw(&checkout, ["symbolic-ref", "-q", "HEAD"]).await?;
+        let head = git_raw(&checkout, ["rev-parse", "HEAD"]).await?;
+        if open.stdout != target_ref || head.stdout != old {
+            return Ok(refused(format!(
+                "'{}' no longer has branch '{}' open at {old}; nothing was changed",
+                checkout.display(),
+                req.target_branch
+            )));
+        }
+        // Never overwrite ignored files, never stash and re-apply the user's edits.
+        let args = [
+            "merge",
+            "--ff-only",
+            "--no-overwrite-ignore",
+            "--no-autostash",
+            "--quiet",
+            new.as_str(),
+        ];
+        let ff = git_run(&checkout, args, &[], CHECKOUT_FF_TIMEOUT).await?;
         if ff.code != Some(0) {
-            return Ok(DeliveryOutcome::Refused {
-                reason: format!(
-                    "git merge --ff-only in '{}' refused to advance branch '{}'; nothing was \
-                     changed: {}",
-                    checkout.display(),
-                    req.target_branch,
-                    ff.stderr
-                ),
-                files: None,
-            });
+            return Ok(refused(format!(
+                "git merge --ff-only in '{}' refused to advance branch '{}'; nothing was \
+                 changed: {}",
+                checkout.display(),
+                req.target_branch,
+                ff.stderr
+            )));
+        }
+        let after = git(&checkout, ["rev-parse", "HEAD"]).await?;
+        if after != new {
+            return Err(ContractError::Git(format!(
+                "after advancing '{}' to {new}, its HEAD is {after}: something else wrote it",
+                checkout.display()
+            )));
         }
         Ok(delivered(new))
     }
