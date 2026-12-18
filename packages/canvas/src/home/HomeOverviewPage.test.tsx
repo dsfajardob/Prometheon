@@ -616,7 +616,7 @@ describe('Trigger starts: session action, attribution, Needs you and keeping awa
     };
     useSessionStore.getState().setClient({ ...createSpec003ApiClient('http://127.0.0.1:1'), listAttention: async () => [held] });
     await useSessionStore.getState().loadGates();
-    expect(useSessionStore.getState().blockedTriggers).toEqual([held]);
+    expect(useSessionStore.getState().daemonAttention).toEqual([held]);
     const workbench = render(<FlowWorkbench apiBaseUrl="http://127.0.0.1:4310" />);
     expect(screen.getByTestId('nav-home-attention-count').textContent).toBe('1');
     expect(screen.getByTestId('attention-item-att_trigger_trg_1').textContent).toContain('calculadora · ');

@@ -344,11 +344,11 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
   };
 
   // Triggers that fired but did not start their session are known only to the daemon.
-  const blockedTriggers = useSessionStore((state) => state.blockedTriggers);
+  const daemonAttention = useSessionStore((state) => state.daemonAttention);
 
   const attentionItems = useMemo<readonly AttentionItem[]>(
-    () => [...computeAttentionItems(sessions, agents), ...blockedTriggers],
-    [sessions, agents, blockedTriggers],
+    () => [...computeAttentionItems(sessions, agents), ...daemonAttention],
+    [sessions, agents, daemonAttention],
   );
 
   // A session stopped at a gate does not go on, so it is not offered under Continue.
