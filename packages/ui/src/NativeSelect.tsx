@@ -22,6 +22,8 @@ export interface NativeSelectProps {
   readonly className?: string | undefined;
   readonly name?: string | undefined;
   readonly testId?: string | undefined;
+  /** Id of another element that also describes the select (read after the hint). */
+  readonly describedById?: string | undefined;
 }
 
 export function NativeSelect(props: NativeSelectProps): ReactElement {
@@ -39,6 +41,7 @@ export function NativeSelect(props: NativeSelectProps): ReactElement {
     className,
     name,
     testId,
+    describedById,
   } = props;
 
   const trimmedError = error?.trim() ?? '';
@@ -52,6 +55,9 @@ export function NativeSelect(props: NativeSelectProps): ReactElement {
   const describedByParts: string[] = [];
   if (hasHint) {
     describedByParts.push(hintId);
+  }
+  if (describedById !== undefined) {
+    describedByParts.push(describedById);
   }
   if (hasError) {
     describedByParts.push(errorId);

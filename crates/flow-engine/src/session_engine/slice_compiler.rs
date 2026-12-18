@@ -12,7 +12,7 @@ use flow_contracts::{
 
 use crate::{
     conditions::ConditionError,
-    session_engine::decide::DEFAULT_MAX_PARALLEL_CARDS,
+    session_engine::decide::cards_at_once,
     validator::{validate_conditions, validate_flow},
 };
 
@@ -23,7 +23,7 @@ pub struct TurnSlice {
     /// The Step's nodes with overrides applied, the flow's Start anchor and its entry inputs.
     pub graph: FlowGraph,
     pub step_mode: StepMode,
-    /// How many cards of a `PerCardLoop` step run at once ([`DEFAULT_MAX_PARALLEL_CARDS`] when the step leaves it out).
+    /// How many cards of a `PerCardLoop` step run at once ([`cards_at_once`]).
     pub max_parallel_cards: NonZeroU32,
 }
 
@@ -60,6 +60,7 @@ pub fn compile_turn_slice(
     step: &FlowTurnDef,
     overrides: &[SessionNodeOverride],
     entry: &EntryInputs,
+    default_max_parallel_cards: Option<NonZeroU32>,
 ) -> Result<TurnSlice, SliceError> {
     let in_step = |n: &FlowNode| {
         n.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref()) == Some(&step.id)
@@ -156,9 +157,7 @@ pub fn compile_turn_slice(
         step_id: step.id.clone(),
         graph: slice,
         step_mode: step.step_mode.unwrap_or_default(),
-        max_parallel_cards: (step.max_parallel_cards)
-            .or(NonZeroU32::new(DEFAULT_MAX_PARALLEL_CARDS))
-            .unwrap_or(NonZeroU32::MIN),
+        max_parallel_cards: cards_at_once(step.max_parallel_cards, default_max_parallel_cards),
     })
 }
 
@@ -333,6 +332,7 @@ mod tests {
             &step("s_build", Some(StepMode::PerCardLoop))?,
             &[ov],
             &entry,
+            NonZeroU32::new(5),
         );
         let Ok(slice) = slice else {
             panic!("slice: {slice:?}");
@@ -364,20 +364,27 @@ mod tests {
         };
         assert_eq!(ov.model.as_deref(), Some("session-model"));
         assert_eq!(ov.main_prompt.as_deref(), Some("from the flow"));
+        // The step's own cap wins over the session's launch default.
         assert_eq!(
             (slice.step_mode, slice.max_parallel_cards.get()),
             (StepMode::PerCardLoop, 2)
         );
 
         // The first step pulls the flow's own entry Input; an unknown step is empty.
-        let first = compile_turn_slice(&graph, &step("s_plan", None)?, &[], &EntryInputs::new());
+        let first = compile_turn_slice(
+            &graph,
+            &step("s_plan", None)?,
+            &[],
+            &EntryInputs::new(),
+            None,
+        );
         let first_nodes = first.map(|s| ids(&s.graph.nodes, |n| n.id.to_string()));
         assert_eq!(
             first_nodes,
             Ok(vec!["start".into(), "plan".into(), "brief".into()])
         );
         assert!(matches!(
-            compile_turn_slice(&graph, &step("nope", None)?, &[], &entry),
+            compile_turn_slice(&graph, &step("nope", None)?, &[], &entry, None),
             Err(SliceError::EmptyStep { .. })
         ));
         let on_start = SessionNodeOverride {
@@ -385,7 +392,7 @@ mod tests {
             changes: AgentOverride::default(),
         };
         assert_eq!(
-            compile_turn_slice(&graph, &step("s_build", None)?, &[on_start], &entry),
+            compile_turn_slice(&graph, &step("s_build", None)?, &[on_start], &entry, None),
             Err(SliceError::OverrideOnNonAgent {
                 node_id: NodeId::from("start")
             })
@@ -393,7 +400,7 @@ mod tests {
         let mut bad = graph.clone();
         bad.edges[5].when = Some("shell('ls')".to_owned());
         assert!(matches!(
-            compile_turn_slice(&bad, &step("s_build", None)?, &[], &entry),
+            compile_turn_slice(&bad, &step("s_build", None)?, &[], &entry, None),
             Err(SliceError::InvalidCondition { at, .. }) if at == "e5"
         ));
         Ok(())

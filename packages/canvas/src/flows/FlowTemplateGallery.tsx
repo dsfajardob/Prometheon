@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { FlowGraph, FlowId } from '@prometheon/contracts';
-import { getFlowTemplatePrerequisites, sortFlowTemplates, turnRoundFlowEngine } from '@prometheon/domain';
+import { getFlowTemplatePrerequisites, shouldConfirm, sortFlowTemplates, turnRoundFlowEngine, useAppSettingsStore } from '@prometheon/domain';
 import { ActionMenu, Badge, Button, DropdownMenuItem, DropdownMenuSeparator } from '@prometheon/ui';
 import { Copy, FileCode2, Trash2 } from 'lucide-react';
 import { FlowConfirmModal } from './FlowConfirmModal';
@@ -56,6 +56,7 @@ export function FlowTemplateGallery(props: FlowTemplateGalleryProps): ReactEleme
   } = props;
   const [confirmState, setConfirmState] = useState<PendingTemplateConfirm>({ open: false });
   const [isConfirmPending, setIsConfirmPending] = useState<boolean>(false);
+  const settings = useAppSettingsStore((s) => s.settings);
   const sortedTemplates = useMemo<readonly FlowGraph[]>(() => sortFlowTemplates(templates), [templates]);
   const hasActions = onDuplicateTemplate !== undefined || onExportTemplate !== undefined || onDeleteTemplate !== undefined;
 
@@ -99,7 +100,11 @@ export function FlowTemplateGallery(props: FlowTemplateGalleryProps): ReactEleme
                 {hasActions ? (
                   <ActionMenu ariaLabel={`More actions for ${tpl.name}`} testId={`flow-template-menu-${tpl.id}`}>
                     {onDuplicateTemplate !== undefined ? (
-                      <DropdownMenuItem testId={`duplicate-flow-template-${tpl.id}`} onSelect={(): void => { setConfirmState({ open: true, action: 'duplicate', template: tpl }); }}>
+                      <DropdownMenuItem testId={`duplicate-flow-template-${tpl.id}`} onSelect={(): void => {
+                        // A copy can be deleted again, so its confirmation may be off; a deleted template is not kept and always asks.
+                        if (shouldConfirm('duplicate_flow', settings)) setConfirmState({ open: true, action: 'duplicate', template: tpl });
+                        else void onDuplicateTemplate(tpl);
+                      }}>
                         <span className="inline-flex items-center gap-2"><Copy aria-hidden="true" /><span>Duplicate</span></span>
                       </DropdownMenuItem>
                     ) : null}

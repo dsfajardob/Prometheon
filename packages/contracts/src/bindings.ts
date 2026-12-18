@@ -3591,6 +3591,12 @@ export type Session = {
 	 *  and never changed; kept in the workspace store.
 	 */
 	first_version_at_utc_ms?: number | null,
+	/**
+	 *  The YOLO switches resolved when a session without a launch snapshot (a custom
+	 *  session) was created, the user's settings included; turning YOLO on later uses them,
+	 *  so a later change in Settings never changes a session that already started (D-066).
+	 */
+	launch_yolo?: YoloConfig | null,
 	turns: SessionTurn[],
 	cards: SessionCard[],
 	timeline: SessionTimelineSpan[],
@@ -3946,6 +3952,11 @@ export type SessionLaunchSnapshot = {
 	attachments?: SessionAttachment[] | null,
 	/**  How many cards run at once, resolved at launch from the project and the user. */
 	default_max_parallel_cards?: number | null,
+	/**
+	 *  The YOLO switches resolved at launch (chosen, project, flow, user); turning YOLO on
+	 *  later with none logged uses these. Absent on sessions launched before it was stored.
+	 */
+	resolved_yolo?: YoloConfig | null,
 	launched_at_utc_ms: number,
 };
 

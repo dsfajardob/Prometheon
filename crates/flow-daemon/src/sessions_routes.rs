@@ -988,14 +988,16 @@ async fn store_launch_blobs(
 
 /// The YOLO switches a session puts in force, worked out alike for preflight, create, start
 /// and a session turned on again: the chosen ones (the request's, else the last launch's),
-/// else the project's, else the flow's default (its graph's, then its settings'). A legacy
-/// "YOLO on" with no switches chosen therefore means the flow's defaults.
+/// else the project's, else the flow's default (its graph's, then its settings'), else the
+/// user's `default_yolo`. A legacy "YOLO on" with no switches chosen therefore means the
+/// flow's defaults.
 async fn launch_yolo(
     state: &AppState,
     chosen: Option<&YoloConfig>,
     project: Option<&YoloConfig>,
     flow_id: Option<&FlowId>,
     flow: Option<&FlowConfigFile>,
+    user: Option<&YoloConfig>,
 ) -> YoloConfig {
     let graph = match flow_id {
         Some(id) => resolve_flow_graph_for_lookup(state, id).await,
@@ -1006,8 +1008,18 @@ async fn launch_yolo(
         auto_resolve_gates: s.auto_resolve_gates.clone(),
         auto_answer_questions: s.auto_answer_questions,
     });
-    let flow_default = resolve_yolo_config(None, graph_yolo.as_ref(), settings_yolo.as_ref());
-    resolve_yolo_config(chosen, project, Some(&flow_default))
+    let flow_default = resolve_yolo_config(None, graph_yolo.as_ref(), settings_yolo.as_ref(), None);
+    resolve_yolo_config(chosen, project, Some(&flow_default), user)
+}
+
+/// The user's settings file; an unreadable one sets nothing, so a launch never fails on it.
+async fn user_settings(state: &AppState) -> flow_contracts::AppSettings {
+    crate::settings::read_user_settings(&state.data_dir)
+        .await
+        .unwrap_or_else(|err| {
+            tracing::warn!(error = ?err, "user settings unreadable; launch ignores them");
+            flow_contracts::AppSettings::default()
+        })
 }
 
 /// `yolo` with both switches spelled out, when one of them is on: YOLO is on exactly then.
@@ -1150,12 +1162,14 @@ pub(crate) async fn preflight_session(
     );
     let chosen = defaults.yolo.take();
     let flow = Some(&launch.flow);
+    let user_yolo = user_settings(&state).await.default_yolo;
     let yolo = launch_yolo(
         &state,
         chosen.as_ref(),
         project_yolo.as_ref(),
         Some(flow_id),
         flow,
+        user_yolo.as_ref(),
     );
     defaults.yolo = Some(yolo.await);
     Ok(Json(SessionPreflightResponse {
@@ -1408,12 +1422,14 @@ pub(crate) async fn create_session_as(
     };
     let project_yolo =
         (workspace_record.as_ref().and_then(|r| r.settings.as_ref())).and_then(|s| s.yolo.as_ref());
+    let user_yolo = user_settings(&state).await.default_yolo;
     let yolo = launch_yolo(
         &state,
         req.yolo.as_ref().or(last.as_ref()),
         project_yolo,
         req.flow_id.as_ref(),
         launch.as_ref().map(|l| &l.flow),
+        user_yolo.as_ref(),
     )
     .await;
     // A launch starts with the breakpoints of the last one of this flow unless the person
@@ -1423,6 +1439,14 @@ pub(crate) async fn create_session_as(
             crate::breakpoints_routes::carried_over(store.db(), &project_id, flow_id).await?
         }
         (Some(_) | None, _) => None,
+    };
+    // Cards at once: the project's preference, else the user's, resolved once here (D-066).
+    let project_cards = (workspace_record.as_ref().and_then(|r| r.settings.as_ref()))
+        .and_then(|s| s.preferences.as_ref())
+        .and_then(|p| p.default_max_parallel_cards);
+    let cards_at_once_default = match project_cards {
+        Some(cards) => Some(cards),
+        None => user_settings(&state).await.default_max_parallel_cards,
     };
     let launch_snapshot = launch.as_ref().map(|l| SessionLaunchSnapshot {
         flow: l.flow.clone(),
@@ -1437,7 +1461,8 @@ pub(crate) async fn create_session_as(
         disabled_node_ids: Some(l.disabled.iter().cloned().collect()),
         chosen_disabled_node_ids: req.disabled_node_ids.clone(),
         attachments: None,
-        default_max_parallel_cards: None,
+        default_max_parallel_cards: cards_at_once_default,
+        resolved_yolo: Some(yolo.clone()),
         launched_at_utc_ms: now,
     });
     let mut session = Session {
@@ -1448,6 +1473,8 @@ pub(crate) async fn create_session_as(
         trigger_attribution,
         after_restart: None,
         yolo: yolo_in_force(&yolo).filter(|_| req.yolo_enabled),
+        // A session without a launch snapshot keeps its launch-time switches here (D-066).
+        launch_yolo: launch_snapshot.is_none().then(|| yolo.clone()),
         id: session_id.clone(),
         project_id: Some(project_id.clone()),
         flow_id: req.flow_id.clone(),
@@ -1686,13 +1713,22 @@ async fn update_session(
         session.yolo = match logged {
             Some(yolo) => Some(yolo),
             None => {
-                let record = store.db().get_workspace_project().await?;
-                let project = record.and_then(|r| r.settings).and_then(|s| s.yolo);
                 let snap = session.launch_snapshot.as_ref();
-                let flow_id = session.flow_id.as_ref();
-                let chosen = snap.and_then(|s| s.yolo.as_ref());
-                let flow = snap.map(|s| &s.flow);
-                let yolo = launch_yolo(&state, chosen, project.as_ref(), flow_id, flow).await;
+                // The switches resolved at launch (in the snapshot, else on a session without
+                // one); a session from before they were stored resolves them now, without the
+                // user's settings, as it always did (D-066).
+                let resolved = snap.and_then(|s| s.resolved_yolo.clone());
+                let yolo = match resolved.or_else(|| session.launch_yolo.clone()) {
+                    Some(resolved) => resolved,
+                    None => {
+                        let record = store.db().get_workspace_project().await?;
+                        let project = record.and_then(|r| r.settings).and_then(|s| s.yolo);
+                        let flow_id = session.flow_id.as_ref();
+                        let chosen = snap.and_then(|s| s.yolo.as_ref());
+                        let flow = snap.map(|s| &s.flow);
+                        launch_yolo(&state, chosen, project.as_ref(), flow_id, flow, None).await
+                    }
+                };
                 let yolo = yolo_in_force(&yolo);
                 if yolo.is_some() {
                     log_yolo(events, &session, yolo.as_ref()).await?;

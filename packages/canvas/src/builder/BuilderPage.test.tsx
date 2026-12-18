@@ -14,19 +14,27 @@ import type {
   BuilderDraft,
   BuilderMessage,
   BuilderSavePreview,
+  DefaultCliResolution,
+  EffectivePreferences,
   FlowConfigFile,
+  HarnessOverview,
+  ProjectId,
 } from '@prometheon/contracts';
 import {
+  createBuilderApiClient,
   createStarterAgents,
   findBuiltInFlowGraphTemplate,
   turnRoundFlowEngine,
   useAgentRosterStore,
+  useAppSettingsStore,
   useBuilderStore,
   useFlowGraphStore,
+  useNavigationStore,
 } from '@prometheon/domain';
 import type { BuilderApiClient } from '@prometheon/domain';
 import { createDefaultPluginRegistry } from '../registry';
 import { BuilderPage } from './BuilderPage';
+import type { BuilderSettingsClient } from './BuilderPage';
 
 function makeAgentConfigFixture(name = 'Planner Specialist'): AgentConfigFile {
   return {
@@ -515,6 +523,128 @@ describe('BuilderPage & BuilderDraftPreview', () => {
     fireEvent.click(screen.getByTestId('builder-back-to-builder-btn'));
     await waitFor(() => {
       expect(screen.getByTestId('builder-page')).toBeTruthy();
+    });
+  });
+
+  describe('4) Default CLI', () => {
+    const ALPHA: HarnessOverview = {
+      descriptor: {
+        harness_id: 'Alpha', harness_class: 'AlphaHarness', display_name: 'Alpha CLI', binary_name: 'alpha', commands: [],
+        capabilities: {
+          structured_stream: true, system_prompt: true, resume: false, fork: false, reasoning_stream: false, mcp: true, sub_agents: false,
+          plan_windows: false, list_models: false, asset_generation: false, reasoning: false, session_resume: false, session_fork: false,
+          cost_reporting: false, web_tools: false, permission_rules: false, local_model_server: false,
+        },
+        models: [{ id: 'alpha-m1', label: 'Alpha M1', efforts: [] }],
+      },
+      detection: { harness_id: 'Alpha', installed: true, login: 'unknown' },
+    };
+    const setDefaultCli = (cli: Partial<DefaultCliResolution>): void => {
+      useAgentRosterStore.setState({ harnesses: [ALPHA] });
+      useAppSettingsStore.setState({
+        projectEffective: {},
+        effective: { settings: {}, sources: {}, default_cli: { status: 'ready', source: 'user', can_run_builder: true, effective: { harness_id: 'Alpha', model: 'alpha-m1' }, ...cli } },
+      });
+    };
+    const FORBIDDEN = /#[0-9a-f]{3,8}\b|\b(bg|text|border)-(zinc|slate|gray|neutral)-\d|\bbg-(black|white)\b|\bdark:|transition-all/i;
+
+    it('lists Default CLI first, starts a new chat on it and clears a picked agent', async () => {
+      setDefaultCli({});
+      const agentId = createStarterAgents()[0]?.id ?? '';
+      const { client, updateChatSpy } = createMockBuilderClient({ chats: [makeChatFixture({ orchestrator_agent_id: agentId })] });
+      const createChatSpy = vi.spyOn(client, 'createChat');
+      render(<BuilderPage registry={createDefaultPluginRegistry()} builderClient={client} />);
+      const select = screen.getByTestId('builder-orchestrator-select');
+      if (!(select instanceof HTMLSelectElement)) throw new Error('select expected');
+      expect(select.options[0]?.textContent).toBe('Default CLI (Alpha CLI · Alpha M1)');
+      expect(select.value).toBe('');
+
+      fireEvent.click(screen.getByTestId('builder-new-chat-btn'));
+      await waitFor(() => { expect(createChatSpy).toHaveBeenCalledWith({ title: 'New builder chat' }); });
+
+      await waitFor(() => { expect(screen.getByTestId('builder-chat-item-bchat_1')).toBeTruthy(); });
+      fireEvent.click(within(screen.getByTestId('builder-chat-item-bchat_1')).getByText('Release Pipeline Team'));
+      await waitFor(() => { expect(select.value).toBe(agentId); });
+      fireEvent.change(select, { target: { value: '' } });
+      expect(select.value).toBe('');
+      await waitFor(() => { expect(updateChatSpy).toHaveBeenCalledWith('bchat_1', { orchestrator_agent_id: null }); });
+      const classes = Array.from(document.querySelectorAll('[class]')).flatMap((el) => (el.getAttribute('class') ?? '').split(/\s+/));
+      expect(classes.filter((c) => FORBIDDEN.test(c))).toEqual([]);
+    });
+
+    it('disables the composer with its reason and a Change in Settings action when the default CLI cannot run Builder', () => {
+      setDefaultCli({ status: 'not_installed', can_run_builder: false, chosen: { harness_id: 'Beta' } });
+      const { client } = createMockBuilderClient({ chats: [] });
+      render(<BuilderPage registry={createDefaultPluginRegistry()} builderClient={client} skipInitialLoad />);
+      expect(screen.getByTestId('builder-default-cli-blocked').textContent).toContain('Builder chat cannot run: the default CLI Beta is not installed.');
+      expect(screen.getByTestId('builder-composer-input')).toHaveProperty('disabled', true);
+      fireEvent.click(screen.getByTestId('builder-default-cli-settings'));
+      expect(useNavigationStore.getState().settingsSectionId).toBe('defaults');
+    });
+
+    describe('in a project', () => {
+      const GAMMA: HarnessOverview = {
+        ...ALPHA,
+        descriptor: { ...ALPHA.descriptor, harness_id: 'Gamma', harness_class: 'GammaHarness', display_name: 'Gamma CLI', binary_name: 'gamma', models: [{ id: 'gamma-m1', label: 'Gamma M1', efforts: [] }] },
+        detection: { harness_id: 'Gamma', installed: true, login: 'unknown' },
+      };
+      const projectPrefs: EffectivePreferences = {
+        settings: {}, sources: {},
+        default_cli: { status: 'ready', source: 'project', can_run_builder: true, effective: { harness_id: 'Gamma', model: 'gamma-m1' } },
+      };
+      const settingsClientWith = (projectAnswer: Promise<EffectivePreferences>): BuilderSettingsClient => ({
+        getSettings: vi.fn(async () => ({})),
+        patchSettings: vi.fn(async () => ({})),
+        getEffectivePreferences: vi.fn(async (id: ProjectId | null) => {
+          if (id === null) throw new Error('user layer is not read here');
+          return projectAnswer;
+        }),
+      });
+      const renderInProject = (settingsClient: BuilderSettingsClient): void => {
+        // The user's default cannot run Builder; the project's can.
+        setDefaultCli({ status: 'not_installed', can_run_builder: false, chosen: { harness_id: 'Beta' } });
+        useAgentRosterStore.setState({ harnesses: [ALPHA, GAMMA] });
+        const { client } = createMockBuilderClient({ chats: [] });
+        render(<BuilderPage registry={createDefaultPluginRegistry()} builderClient={client} settingsClient={settingsClient} projectId="prj_1" skipInitialLoad />);
+      };
+
+      it("loads the project's settings and uses its default CLI over the user's", async () => {
+        const settingsClient = settingsClientWith(Promise.resolve(projectPrefs));
+        renderInProject(settingsClient);
+        const select = screen.getByTestId('builder-orchestrator-select');
+        if (!(select instanceof HTMLSelectElement)) throw new Error('select expected');
+        await waitFor(() => { expect(select.options[0]?.textContent).toBe('Default CLI (Gamma CLI · Gamma M1)'); });
+        expect(settingsClient.getEffectivePreferences).toHaveBeenCalledWith('prj_1');
+        expect(screen.queryByTestId('builder-default-cli-blocked')).toBeNull();
+        expect(screen.getByTestId('builder-composer-input')).toHaveProperty('disabled', false);
+      });
+
+      it('does not block on the user layer before the project is loaded', () => {
+        renderInProject(settingsClientWith(new Promise<EffectivePreferences>(() => undefined)));
+        expect(screen.queryByTestId('builder-default-cli-blocked')).toBeNull();
+        expect(screen.getByTestId('builder-composer-input')).toHaveProperty('disabled', false);
+      });
+    });
+
+    it('shows the daemon refusal on default_cli on the same line and parses cli_conversation_harness_id', async () => {
+      setDefaultCli({});
+      const detail = 'The default CLI Alpha CLI is not installed. Choose another default CLI in Settings, or pick an agent for this chat.';
+      const chat = { ...makeChatFixture(), cli_conversation_harness_id: 'Alpha' };
+      const fetchImpl = vi.fn<typeof fetch>(async (_url, init) => (init?.method === 'POST'
+        ? new Response(JSON.stringify({ status: 422, detail, fields: [{ field: 'default_cli', code: 'not_installed', message: detail }] }), { status: 422 })
+        : new Response(JSON.stringify([chat]), { status: 200 })));
+      const real = createBuilderApiClient({ baseUrl: 'http://127.0.0.1:1', fetchImpl });
+      expect((await real.listChats())[0]?.cli_conversation_harness_id).toBe('Alpha');
+      const { client } = createMockBuilderClient();
+      render(<BuilderPage registry={createDefaultPluginRegistry()} builderClient={{ ...client, sendMessage: (id, req) => real.sendMessage(id, req) }} />);
+      await waitFor(() => { expect(screen.getByTestId('builder-chat-item-bchat_1')).toBeTruthy(); });
+      fireEvent.click(within(screen.getByTestId('builder-chat-item-bchat_1')).getByText('Release Pipeline Team'));
+      await waitFor(() => { expect(screen.getByTestId('builder-message-bmsg_1')).toBeTruthy(); });
+      fireEvent.change(screen.getByTestId('builder-composer-input'), { target: { value: 'Hello' } });
+      fireEvent.click(screen.getByTestId('builder-send-btn'));
+      await waitFor(() => { expect(screen.getByTestId('builder-default-cli-blocked').textContent).toContain(detail); });
+      expect(screen.queryByTestId('builder-error-banner')).toBeNull();
+      expect(screen.getByTestId('builder-default-cli-settings')).toBeTruthy();
     });
   });
 });

@@ -963,6 +963,7 @@ impl Driver {
         let flow_rounds = snap.flow.settings.as_ref().and_then(|s| s.max_rounds);
         let max_rounds = snap.max_rounds.or(flow_rounds).unwrap_or(NonZeroU32::MIN);
         let mut state = SessionState::new(planned, max_rounds);
+        state.default_max_parallel_cards = snap.default_max_parallel_cards;
         // The output of a step that no turn runs (skipped, or its turn removed) counts as
         // delivered (absent but satisfied): it never blocks a later step that requires it.
         let runs_step = |id| state.turns.iter().any(|t| &t.step.id == id);
@@ -1419,7 +1420,13 @@ impl Driver {
             resume: self.resume.remove(&slot),
             breakpoints: None,
         };
-        let started = match compile_turn_slice(&self.graph, &step, &self.overrides, &self.entry) {
+        let started = match compile_turn_slice(
+            &self.graph,
+            &step,
+            &self.overrides,
+            &self.entry,
+            self.state.default_max_parallel_cards,
+        ) {
             Ok(mut slice) => {
                 // The slice is checked as a flow of its own: only its step, earlier ones done.
                 if let Some(meta) = slice.graph.ui_meta.as_mut() {

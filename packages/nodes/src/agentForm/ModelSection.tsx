@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import type { ChangeEvent, Dispatch, ReactElement, ReactNode, SetStateAction } from 'react';
 import type {
   AgentConfigFileDocument,
@@ -42,6 +43,8 @@ export interface ModelSectionProps {
   readonly customModelEfforts: readonly EffortId[];
   readonly resolvedEffortValue: EffortId | null;
   readonly providerError: string | undefined;
+  /** A one-line note under the provider select, e.g. why a new agent does not start from the default CLI. */
+  readonly providerNote?: string | undefined;
   readonly modelError: string | undefined;
   readonly effortError: string | undefined;
   /** The "If it runs out" fallback editor, rendered after the plan windows. */
@@ -82,6 +85,7 @@ export function ModelSection(props: ModelSectionProps): ReactElement {
     customModelEfforts,
     resolvedEffortValue,
     providerError,
+    providerNote,
     modelError,
     effortError,
     fallbackSlot,
@@ -103,6 +107,9 @@ export function ModelSection(props: ModelSectionProps): ReactElement {
     clearLocalErrors,
     onRunPersonalizedCommand,
   } = props;
+  // The fallback note speaks of the CLI the form started on; once a person picks one, it is gone.
+  const [noteDismissed, setNoteDismissed] = useState(false);
+  const showNote = providerNote !== undefined && !noteDismissed;
 
   const providerOptions: readonly NativeSelectOption[] = harnesses.map(
     (entry) => {
@@ -181,6 +188,7 @@ export function ModelSection(props: ModelSectionProps): ReactElement {
   const quotaWindowsToRender: readonly PlanQuotaWindow[] = values.quotaWindows;
 
   function handleProviderChange(raw: string): void {
+    setNoteDismissed(true);
     const nextProvider = parseHarnessId(raw);
     const nextHarness =
       nextProvider !== ''
@@ -298,19 +306,27 @@ export function ModelSection(props: ModelSectionProps): ReactElement {
       </div>
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-        <NativeSelect
-          id="agent-provider"
-          name="runtime.provider"
-          label="Provider"
-          required
-          disabled={submitting}
-          value={values.provider}
-          placeholder="Select an installed CLI provider"
-          options={providerOptions}
-          hint="Inherits active host CLI login — no API keys stored."
-          error={providerError}
-          onChange={handleProviderChange}
-        />
+        <div className="flex flex-col gap-2">
+          <NativeSelect
+            id="agent-provider"
+            name="runtime.provider"
+            label="Provider"
+            required
+            disabled={submitting}
+            value={values.provider}
+            placeholder="Select an installed CLI provider"
+            options={providerOptions}
+            hint="Inherits active host CLI login — no API keys stored."
+            error={providerError}
+            onChange={handleProviderChange}
+            describedById={showNote ? 'agent-provider-fallback-note' : undefined}
+          />
+          {showNote ? (
+            <p id="agent-provider-fallback-note" data-testid="agent-provider-fallback-note" className="text-[11px] leading-snug text-status-warning">
+              {providerNote}
+            </p>
+          ) : null}
+        </div>
 
         <div className="flex flex-col gap-2">
           <NativeSelect

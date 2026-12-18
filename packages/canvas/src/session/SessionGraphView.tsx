@@ -79,6 +79,7 @@ import {
   formatTurnOutputExpectation,
   formatTurnStatusLabel,
 } from './sessionFormatters';
+import { motionDuration } from '../settings/applySettings';
 
 const BreakpointInspectorDrawer = lazy(() => import('./BreakpointInspectorDrawer'));
 const NO_HOLDS: readonly HeldBreakpoint[] = [];
@@ -1544,7 +1545,7 @@ function SessionGraphCanvasInner(props: {
     void reactFlow.fitView({
       nodes: [{ id: `graph-turn-${activeFollowTurn.id}` }],
       padding: 0.35,
-      duration: 240,
+      duration: motionDuration(240),
     });
   }, [followActive, activeFollowTurn, reactFlow]);
 
@@ -1558,7 +1559,7 @@ function SessionGraphCanvasInner(props: {
           padding: GRAPH_FIT_PADDING,
           minZoom: GRAPH_FIT_MIN_ZOOM,
           maxZoom: GRAPH_FIT_MAX_ZOOM,
-          duration: 240,
+          duration: motionDuration(240),
         });
         return;
       case 'turn':
@@ -1567,7 +1568,7 @@ function SessionGraphCanvasInner(props: {
           padding: 0.25,
           minZoom: GRAPH_FIT_MIN_ZOOM,
           maxZoom: GRAPH_FIT_MAX_ZOOM,
-          duration: 240,
+          duration: motionDuration(240),
         });
         return;
       case 'round': {
@@ -1580,7 +1581,7 @@ function SessionGraphCanvasInner(props: {
             padding: 0.25,
             minZoom: GRAPH_FIT_MIN_ZOOM,
             maxZoom: GRAPH_FIT_MAX_ZOOM,
-            duration: 240,
+            duration: motionDuration(240),
           });
         }
         return;
@@ -1599,7 +1600,7 @@ function SessionGraphCanvasInner(props: {
         padding: GRAPH_FIT_PADDING,
         minZoom: GRAPH_FIT_MIN_ZOOM,
         maxZoom: GRAPH_FIT_MAX_ZOOM,
-        duration: 240,
+        duration: motionDuration(240),
       });
     }
   }, [reactFlow]);
@@ -1647,7 +1648,7 @@ function SessionGraphCanvasInner(props: {
                 padding: GRAPH_FIT_PADDING,
                 minZoom: GRAPH_FIT_MIN_ZOOM,
                 maxZoom: GRAPH_FIT_MAX_ZOOM,
-                duration: 240,
+                duration: motionDuration(240),
               });
             }
           }}
@@ -1664,7 +1665,7 @@ function SessionGraphCanvasInner(props: {
           title="Zoom out"
           onClick={() => {
             if (typeof reactFlow.zoomOut === 'function') {
-              void reactFlow.zoomOut({ duration: 160 });
+              void reactFlow.zoomOut({ duration: motionDuration(160) });
             }
           }}
           className={HUD_ICON_BUTTON_CLASS}
@@ -1678,7 +1679,7 @@ function SessionGraphCanvasInner(props: {
           title="Reset zoom to 100%"
           onClick={() => {
             if (typeof reactFlow.zoomTo === 'function') {
-              void reactFlow.zoomTo(1, { duration: 180 });
+              void reactFlow.zoomTo(1, { duration: motionDuration(180) });
             }
             setZoomPercent(100);
           }}
@@ -1693,7 +1694,7 @@ function SessionGraphCanvasInner(props: {
           title="Zoom in"
           onClick={() => {
             if (typeof reactFlow.zoomIn === 'function') {
-              void reactFlow.zoomIn({ duration: 160 });
+              void reactFlow.zoomIn({ duration: motionDuration(160) });
             }
           }}
           className={HUD_ICON_BUTTON_CLASS}

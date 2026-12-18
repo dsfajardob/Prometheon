@@ -11,6 +11,7 @@ import type {
   AgentUiMetadata,
   CreateAgentProfileRequest,
   DataFieldDef,
+  DefaultCli,
   EffortId,
   HarnessId,
   HarnessOverview,
@@ -139,8 +140,14 @@ export function createInitialFormValues(
   initialAgent: AgentProfile | null | undefined,
   projectId: ProjectId | null | undefined,
   harnesses: readonly HarnessOverview[],
+  defaultCli?: DefaultCli | null,
 ): AgentFormValues {
   const firstInstalled = harnesses.find((entry) => entry.detection.installed);
+  // A new agent starts from the default CLI when it is installed, else from the first installed CLI.
+  const installedDefault =
+    defaultCli != null
+      ? harnesses.find((entry) => entry.detection.installed && entry.descriptor.harness_id === defaultCli.harness_id)
+      : undefined;
   const hasProjectContext =
     projectId !== undefined &&
     projectId !== null &&
@@ -149,11 +156,13 @@ export function createInitialFormValues(
   const defaultUi = createDefaultAgentUiMetadata();
 
   if (initialAgent === undefined || initialAgent === null) {
+    const start = installedDefault ?? firstInstalled;
     const initialProvider: HarnessId =
-      firstInstalled !== undefined ? firstInstalled.descriptor.harness_id : '';
+      start !== undefined ? start.descriptor.harness_id : '';
     const firstModel =
-      firstInstalled !== undefined
-        ? pickDefaultHarnessModel(firstInstalled.descriptor)
+      start !== undefined
+        ? (installedDefault !== undefined ? start.descriptor.models.find((m) => m.id === defaultCli?.model) : undefined) ??
+          pickDefaultHarnessModel(start.descriptor)
         : undefined;
 
     return {
@@ -178,7 +187,7 @@ export function createInitialFormValues(
       isCustomModel: firstModel === undefined,
       catalogModelId: firstModel !== undefined ? firstModel.id : '',
       customModel: '',
-      effort: null,
+      effort: installedDefault !== undefined ? (defaultCli?.effort ?? null) : null,
       systemPrompt: '',
       mainPrompt: '',
       tools: createDefaultTools(),
