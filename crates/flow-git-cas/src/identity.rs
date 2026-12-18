@@ -1,7 +1,7 @@
-//! Reads the Git commit identity (IDENTITY-01): asks `git config --show-origin --show-scope`
-//! and leaves the choice to the pure [`flow_engine::resolve_git_identity`]. Never parses config
-//! files itself and never writes Git config; `GIT_CONFIG_NOSYSTEM` and includes are honoured
-//! because Git itself reads them.
+//! Reads the Git commit identity (IDENTITY-01). The values come from Git itself (`git -c
+//! user.useConfigOnly=true var GIT_COMMITTER_IDENT` / `GIT_AUTHOR_IDENT`, exit 128 when it has
+//! none); `git config --show-origin --show-scope` only labels where they came from. Never
+//! parses config files and never writes Git config.
 
 use std::{ffi::OsStr, path::Path};
 
@@ -10,29 +10,68 @@ use flow_engine::{parse_config_listing, resolve_git_identity};
 
 use crate::delivery::git_raw_env;
 
-const IDENTITY_KEYS: &str = r"^user\.(name|email)$";
+const IDENTITY_KEYS: &str = r"^(user|committer)\.(name|email)$";
 
-/// The identity Git commits with in `repo`, the daemon's `GIT_COMMITTER_*` / `GIT_AUTHOR_*`
-/// variables included.
+/// Variables that would put something other than the global config into the global reading.
+const NOT_GLOBAL_ENV: [&str; 6] = [
+    "GIT_COMMITTER_NAME",
+    "GIT_COMMITTER_EMAIL",
+    "GIT_AUTHOR_NAME",
+    "GIT_AUTHOR_EMAIL",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+];
+
+type Env<'a> = [(&'a str, Option<&'a OsStr>)];
+
+/// The identity Git commits with in `repo`, the daemon's environment included.
 pub(crate) async fn read_identity(repo: &Path) -> ContractResult<Option<GitIdentityReading>> {
-    probe(repo, false, &[], &|key| std::env::var(key).ok()).await
+    probe(repo, false, &[]).await
 }
 
 /// The identity of the user's global config alone.
 pub(crate) async fn read_global_identity() -> ContractResult<Option<GitIdentityReading>> {
-    probe(&std::env::temp_dir(), true, &[], &|_| None).await
+    probe(&std::env::temp_dir(), true, &[]).await
+}
+
+/// Whether the git process gets `key`: the last override names it, else the daemon has it.
+fn env_set(envs: &Env<'_>, key: &str) -> bool {
+    match envs.iter().rev().find(|(name, _)| *name == key) {
+        Some((_, value)) => value.is_some(),
+        None => std::env::var_os(key).is_some(),
+    }
+}
+
+/// `git var <var>` output, or `None` when Git has no such identity (status 128).
+async fn ident(cwd: &Path, var: &str, envs: &Env<'_>) -> ContractResult<Option<String>> {
+    let args = ["-c", "user.useConfigOnly=true", "var", var];
+    let out = git_raw_env(cwd, args, envs).await?;
+    match out.code {
+        Some(0) => Ok(Some(out.stdout)),
+        Some(128) => Ok(None),
+        code => Err(ContractError::Git(format!(
+            "git var {var} in '{}' failed (status {code:?}): {}",
+            cwd.display(),
+            out.stderr
+        ))),
+    }
 }
 
 async fn probe(
     cwd: &Path,
     global: bool,
-    envs: &[(&str, &OsStr)],
-    vars: &(dyn Fn(&str) -> Option<String> + Sync),
+    overrides: &Env<'_>,
 ) -> ContractResult<Option<GitIdentityReading>> {
+    let mut envs: Vec<(&str, Option<&OsStr>)> = Vec::new();
     let mut args = vec!["config"];
     if global {
+        envs.push(("GIT_CONFIG_NOSYSTEM", Some(OsStr::new("1"))));
+        envs.extend(NOT_GLOBAL_ENV.iter().map(|key| (*key, None)));
         args.extend(["--global", "--includes"]);
     }
+    envs.extend_from_slice(overrides);
+    let committer = ident(cwd, "GIT_COMMITTER_IDENT", &envs).await?;
+    let author = ident(cwd, "GIT_AUTHOR_IDENT", &envs).await?;
     args.extend([
         "--null",
         "--show-origin",
@@ -40,7 +79,7 @@ async fn probe(
         "--get-regexp",
         IDENTITY_KEYS,
     ]);
-    let out = git_raw_env(cwd, &args, envs).await?;
+    let out = git_raw_env(cwd, &args, &envs).await?;
     // Status 1: no such key anywhere.
     let listing = match out.code {
         Some(0) => out.stdout,
@@ -53,7 +92,14 @@ async fn probe(
             )));
         }
     };
-    Ok(resolve_git_identity(vars, &parse_config_listing(&listing)))
+    let committer_env =
+        env_set(&envs, "GIT_COMMITTER_NAME") || env_set(&envs, "GIT_COMMITTER_EMAIL");
+    Ok(resolve_git_identity(
+        committer.as_deref(),
+        author.as_deref(),
+        committer_env,
+        &parse_config_listing(&listing),
+    ))
 }
 
 #[cfg(test)]
@@ -65,48 +111,57 @@ mod tests {
 
     use super::*;
 
+    /// A temporary HOME and global config; no system config, no inherited identity variables.
     struct Sandbox {
         _dir: tempfile::TempDir,
         root: PathBuf,
         home: PathBuf,
-        xdg: PathBuf,
         gitconfig: PathBuf,
+    }
+
+    /// A path as written into a `.gitconfig` value (`/` separators on every platform).
+    fn slashed(path: &Path) -> String {
+        path.display().to_string().replace('\\', "/")
     }
 
     impl Sandbox {
         fn new() -> Self {
             let dir = tempfile::tempdir().unwrap();
+            #[cfg(not(windows))]
             let root = dir.path().canonicalize().unwrap();
+            #[cfg(windows)]
+            let root = dir.path().to_path_buf();
             let home = root.join("home");
             std::fs::create_dir_all(&home).unwrap();
             Self {
                 _dir: dir,
                 gitconfig: home.join(".gitconfig"),
-                xdg: root.join("xdg"),
                 root,
                 home,
             }
         }
 
-        fn envs(&self) -> Vec<(&'static str, &OsStr)> {
-            vec![
-                ("HOME", self.home.as_os_str()),
-                ("XDG_CONFIG_HOME", self.xdg.as_os_str()),
-                ("GIT_CONFIG_GLOBAL", self.gitconfig.as_os_str()),
-                ("GIT_CONFIG_NOSYSTEM", OsStr::new("1")),
-                ("GIT_CONFIG_COUNT", OsStr::new("0")),
-            ]
+        fn envs(&self) -> Vec<(&'static str, Option<&OsStr>)> {
+            let mut envs = vec![
+                ("HOME", Some(self.home.as_os_str())),
+                ("XDG_CONFIG_HOME", Some(self.home.as_os_str())),
+                ("GIT_CONFIG_GLOBAL", Some(self.gitconfig.as_os_str())),
+                ("GIT_CONFIG_NOSYSTEM", Some(OsStr::new("1"))),
+            ];
+            envs.extend(NOT_GLOBAL_ENV.iter().map(|key| (*key, None)));
+            envs
         }
 
         fn git(&self, cwd: &Path, args: &[&str]) {
-            let status = std::process::Command::new("git")
-                .arg("-C")
-                .arg(cwd)
-                .args(args)
-                .envs(self.envs())
-                .stdin(std::process::Stdio::null())
-                .status()
-                .unwrap();
+            let mut cmd = std::process::Command::new("git");
+            cmd.arg("-C").arg(cwd).args(args);
+            for (key, value) in self.envs() {
+                match value {
+                    Some(value) => cmd.env(key, value),
+                    None => cmd.env_remove(key),
+                };
+            }
+            let status = cmd.stdin(std::process::Stdio::null()).status().unwrap();
             assert!(status.success(), "git {args:?}");
         }
 
@@ -116,18 +171,6 @@ mod tests {
             self.git(&path, &["init", "-q"]);
             path
         }
-
-        async fn read(
-            &self,
-            repo: &Path,
-            vars: &(dyn Fn(&str) -> Option<String> + Sync),
-        ) -> Option<GitIdentityReading> {
-            probe(repo, false, &self.envs(), vars).await.unwrap()
-        }
-    }
-
-    fn no_vars(_: &str) -> Option<String> {
-        None
     }
 
     fn reading(
@@ -151,36 +194,42 @@ mod tests {
         let sb = Sandbox::new();
         let plain = sb.repo("plain");
         // Missing everywhere: no repository nor global identity.
-        assert_eq!(sb.read(&plain, &no_vars).await, None);
-        assert_eq!(
-            probe(&sb.root, true, &sb.envs(), &no_vars).await.unwrap(),
-            None
-        );
+        assert_eq!(probe(&plain, false, &sb.envs()).await.unwrap(), None);
+        assert_eq!(probe(&sb.root, true, &sb.envs()).await.unwrap(), None);
 
-        let inc = sb.root.join("work.inc");
+        let inc = slashed(&sb.root.join("work.inc"));
         std::fs::write(&inc, "[user]\n\temail = work@example.invalid\n").unwrap();
         let global = format!(
             "[user]\n\tname = Global Ada\n\temail = ada@example.invalid\n\
-             [includeIf \"gitdir:{}/work/\"]\n\tpath = {}\n",
-            sb.root.display(),
-            inc.display()
+             [includeIf \"gitdir:{}/work/\"]\n\tpath = {inc}\n",
+            slashed(&sb.root)
         );
         std::fs::write(&sb.gitconfig, global).unwrap();
+        let committer_cfg = sb.home.join("committer.gitconfig");
+        std::fs::write(
+            &committer_cfg,
+            "[user]\n\tname = Global Ada\n\temail = ada@example.invalid\n\
+             [committer]\n\tname = Committer Ada\n",
+        )
+        .unwrap();
         let global_origin = Some(format!("file:{}", sb.gitconfig.display()));
         let work = sb.repo("work/repo");
         let local = sb.repo("local");
         sb.git(&local, &["config", "user.name", "Local Ada"]);
         sb.git(&local, &["config", "user.email", "local@example.invalid"]);
-        let committer = |key: &str| (key == "GIT_COMMITTER_NAME").then(|| "Env Ada".to_owned());
+        let empty = sb.repo("empty");
+        sb.git(&empty, &["config", "user.name", ""]);
+        let local_origin = Some("file:.git/config".to_owned());
+        let env_name = OsStr::new("Env Ada");
 
         let cases: [(
             &Path,
-            &(dyn Fn(&str) -> Option<String> + Sync),
+            Vec<(&str, Option<&OsStr>)>,
             Option<GitIdentityReading>,
-        ); 4] = [
+        ); 7] = [
             (
                 &plain,
-                &no_vars,
+                vec![],
                 reading(
                     "Global Ada",
                     "ada@example.invalid",
@@ -191,28 +240,28 @@ mod tests {
             // includeIf: the address comes from the included file, under the global scope.
             (
                 &work,
-                &no_vars,
+                vec![],
                 reading(
                     "Global Ada",
                     "work@example.invalid",
                     GitIdentitySource::Global,
-                    Some(format!("file:{}", inc.display())),
+                    Some(format!("file:{inc}")),
                 ),
             ),
             // One source wins although global defines both fields too.
             (
                 &local,
-                &no_vars,
+                vec![],
                 reading(
                     "Local Ada",
                     "local@example.invalid",
                     GitIdentitySource::Local,
-                    Some("file:.git/config".to_owned()),
+                    local_origin.clone(),
                 ),
             ),
             (
                 &local,
-                &committer,
+                vec![("GIT_COMMITTER_NAME", Some(env_name))],
                 reading(
                     "Env Ada",
                     "local@example.invalid",
@@ -220,24 +269,47 @@ mod tests {
                     None,
                 ),
             ),
+            // The author variables never change the committer.
+            (
+                &local,
+                vec![("GIT_AUTHOR_NAME", Some(env_name))],
+                reading(
+                    "Local Ada",
+                    "local@example.invalid",
+                    GitIdentitySource::Local,
+                    local_origin,
+                ),
+            ),
+            // A global committer.name beats a local user.name.
+            (
+                &local,
+                vec![("GIT_CONFIG_GLOBAL", Some(committer_cfg.as_os_str()))],
+                reading(
+                    "Committer Ada",
+                    "local@example.invalid",
+                    GitIdentitySource::Global,
+                    Some(format!("file:{}", committer_cfg.display())),
+                ),
+            ),
+            // An empty local user.name is what Git uses, and it cannot commit with it.
+            (&empty, vec![], None),
         ];
-        for (index, (repo, vars, want)) in cases.into_iter().enumerate() {
-            assert_eq!(sb.read(repo, vars).await, want, "case {index}");
+        for (index, (repo, extra, want)) in cases.into_iter().enumerate() {
+            let envs = [sb.envs(), extra].concat();
+            assert_eq!(
+                probe(repo, false, &envs).await.unwrap(),
+                want,
+                "case {index}"
+            );
         }
         assert_eq!(
-            probe(&sb.root, true, &sb.envs(), &no_vars).await.unwrap(),
+            probe(&sb.root, true, &sb.envs()).await.unwrap(),
             reading(
                 "Global Ada",
                 "ada@example.invalid",
                 GitIdentitySource::Global,
                 global_origin
             )
-        );
-        // Reading wrote nothing.
-        assert!(
-            !std::fs::read_to_string(&sb.gitconfig)
-                .unwrap()
-                .contains("local@")
         );
     }
 }

@@ -77,11 +77,12 @@ where
     git_raw_env(cwd, args, &[]).await
 }
 
-/// [`git_raw`] with extra environment variables for the git process.
+/// [`git_raw`] with environment changes for the git process: `Some` sets a variable, `None`
+/// removes it.
 pub(crate) async fn git_raw_env<I, S>(
     cwd: &Path,
     args: I,
-    envs: &[(&str, &OsStr)],
+    envs: &[(&str, Option<&OsStr>)],
 ) -> ContractResult<GitOut>
 where
     I: IntoIterator<Item = S>,
@@ -97,7 +98,12 @@ where
     for key in ISOLATED_GIT_ENV_KEYS {
         cmd.env_remove(key);
     }
-    cmd.envs(envs.iter().copied());
+    for (key, value) in envs {
+        match value {
+            Some(value) => cmd.env(key, value),
+            None => cmd.env_remove(key),
+        };
+    }
     let out = tokio::time::timeout(GIT_TIMEOUT, cmd.output())
         .await
         .map_err(|_| {
