@@ -18,7 +18,6 @@ use crate::{
     projects_db::*,
     projects_routes::*,
     routes::AppState,
-    settings::settings_file_path,
     workspace_stores::WorkspaceLookup,
 };
 use axum::{
@@ -202,10 +201,7 @@ async fn create_templates(st: &AppState, tpls: &[String]) -> Res<()> {
         st.harness_registry.descriptors(),
         st.detection_cache.get().await,
     );
-    let set_r = std::fs::read_to_string(settings_file_path(&st.data_dir)).ok();
-    let set_h = set_r
-        .and_then(|r| serde_json::from_str::<AppSettings>(&r).ok())
-        .and_then(|s| s.default_orchestrator_harness);
+    let set_h = crate::preferences_routes::chosen_default_harness(st).await;
     let inst = |x: &&HarnessDescriptor| {
         det.iter()
             .any(|k| k.installed && k.harness_id == x.harness_id)

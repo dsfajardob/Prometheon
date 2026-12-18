@@ -493,3 +493,27 @@ body {
     scroll-behavior: auto !important;
   }
 }
+
+/* Motion "Reduced" applies the same rules; the system's request above keeps applying in every mode. */
+:root[data-motion='reduced'],
+:root[data-motion='reduced'] *,
+:root[data-motion='reduced'] *::before,
+:root[data-motion='reduced'] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+
+/*
+ * Compact density lowers Tailwind's spacing unit inside page columns only, so paddings, gaps
+ * and control heights shrink together while text sizes stay. Flow canvases, terminals and
+ * status dots inside a page keep the normal unit; the flow canvas screens are not page columns.
+ */
+:root[data-density='compact'] .prometheon-page {
+  --spacing: 0.2rem;
+}
+
+:root[data-density='compact'] .prometheon-page :is(.react-flow, .xterm, .rounded-full.size-2, .rounded-full.h-2) {
+  --spacing: 0.25rem;
+}

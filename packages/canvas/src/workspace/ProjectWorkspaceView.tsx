@@ -33,6 +33,7 @@ import {
   MessageSquare,
   Settings,
   Sparkles,
+  Timer,
   Workflow,
 } from 'lucide-react';
 import { AgentsTab } from './AgentsTab';
@@ -48,6 +49,7 @@ import { ProjectAgentsOverridesView } from './ProjectAgentsOverridesView';
 import { ProjectSessionsTab } from './ProjectSessionsTab';
 import { ProjectSettingsTab } from './ProjectSettingsTab';
 import { SpecsTab } from './SpecsTab';
+import { TriggersTab } from './TriggersTab';
 import type { SpecsTabProps } from './SpecsTab';
 import { getPrimaryFolder } from './shared';
 
@@ -120,6 +122,11 @@ function getWorkspaceTabMeta(tab: ProjectWorkspaceTab): WorkspaceTabMeta {
         icon: (
           <MessageSquare className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
         ),
+      };
+    case 'triggers':
+      return {
+        label: 'Triggers',
+        icon: <Timer className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
       };
     case 'flows':
       return {
@@ -241,6 +248,15 @@ export function ProjectWorkspaceView(
             spec003Client={spec003Client}
             onOpenSession={onOpenSession}
             onStartSession={onOpenNewSessionModal}
+          />
+        );
+      case 'triggers':
+        return (
+          <TriggersTab
+            project={project}
+            flows={flows ?? []}
+            spec003Client={spec003Client}
+            onOpenSession={onOpenSession}
           />
         );
       case 'flows':
@@ -427,7 +443,7 @@ export function ProjectWorkspaceView(
             </span>
           </div>
 
-          {/* 7 Focused Workspace Tabs */}
+          {/* Focused Workspace Tabs */}
           <nav
             role="tablist"
             aria-label="Project workspace sections"

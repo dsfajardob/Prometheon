@@ -11,7 +11,7 @@ use std::{
 
 use axum::{Json, Router, extract::State, routing::get};
 use flow_contracts::{AppSettings, FieldValidationError, HarnessId};
-use flow_engine::validate_local_server_url;
+use flow_engine::{validate_local_server_url, validate_preferences};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
@@ -21,7 +21,7 @@ use crate::{
     routes::AppState,
 };
 
-const KNOWN_KEYS: [&str; 19] = [
+pub(crate) const KNOWN_KEYS: [&str; 19] = [
     "default_orchestrator_harness",
     "workspace_root",
     "default_max_parallel_cards",
@@ -191,13 +191,17 @@ async fn read_settings_raw(path: &Path) -> Result<Option<String>, Spec002ApiErro
 }
 
 async fn get_settings(State(state): State<AppState>) -> Result<Json<AppSettings>, Spec002ApiError> {
-    let Some(raw) = read_settings_raw(&settings_file_path(&state.data_dir)).await? else {
-        return Ok(Json(AppSettings::default()));
+    read_user_settings(&state.data_dir).await.map(Json)
+}
+
+/// The user's settings as stored, read key by key; the defaults when no file exists. Writes
+/// nothing.
+pub(crate) async fn read_user_settings(data_dir: &Path) -> Result<AppSettings, Spec002ApiError> {
+    let Some(raw) = read_settings_raw(&settings_file_path(data_dir)).await? else {
+        return Ok(AppSettings::default());
     };
-    let settings = parse_settings_lenient(&raw).map_err(|err| {
-        Spec002ApiError::internal(format!("Failed to parse settings file: {err}"))
-    })?;
-    Ok(Json(settings))
+    parse_settings_lenient(&raw)
+        .map_err(|err| Spec002ApiError::internal(format!("Failed to parse settings file: {err}")))
 }
 
 /// Reads the settings file key by key: a key whose value does not parse (an enum value a newer
@@ -272,21 +276,30 @@ fn merge_patch(target: &mut Value, patch: &Value) {
 /// The dotted path of the first key `patch` sets that the typed settings dropped, which is a
 /// key no setting has (`appearance.theem`).
 fn dropped_patch_key(prefix: &str, patch: &Map<String, Value>, typed: &Value) -> Option<String> {
-    patch.iter().find_map(|(key, value)| {
-        if value.is_null() {
-            return None;
-        }
+    let mut dropped = Vec::new();
+    dropped_patch_keys(prefix, patch, typed, &mut dropped);
+    dropped.into_iter().next()
+}
+
+/// Every dotted path `patch` sets that the typed settings dropped, in the order of the patch.
+fn dropped_patch_keys(
+    prefix: &str,
+    patch: &Map<String, Value>,
+    typed: &Value,
+    out: &mut Vec<String>,
+) {
+    for (key, value) in patch.iter().filter(|(_, v)| !v.is_null()) {
         let path = if prefix.is_empty() {
             key.clone()
         } else {
             format!("{prefix}.{key}")
         };
         match (typed.get(key), value.as_object()) {
-            (None, _) => Some(path),
-            (Some(child), Some(nested)) => dropped_patch_key(&path, nested, child),
-            (Some(_), None) => None,
+            (None, _) => out.push(path),
+            (Some(child), Some(nested)) => dropped_patch_keys(&path, nested, child, out),
+            (Some(_), None) => {}
         }
-    })
+    }
 }
 
 async fn put_settings(
@@ -294,18 +307,21 @@ async fn put_settings(
     Json(raw): Json<Value>,
 ) -> Result<Json<AppSettings>, Spec002ApiError> {
     let _writing = state.settings_writes.lock().await;
-    write_settings(&state, &raw, Map::new()).await
+    write_settings(&state, &raw, Map::new(), None).await
 }
 
 /// Saves `raw` as the whole settings and applies its concurrency caps to the live pool. The
 /// caller holds `settings_writes`, so no two writes interleave. `kept` holds stored values that
-/// do not parse and were not changed; they are written back as they were.
+/// do not parse and were not changed; they are written back as they were. `changed` names the
+/// top-level keys a patch sets: only they pass the preference rule, so a stored value the write
+/// does not change never refuses it (D-065); `None` checks the whole body.
 async fn write_settings(
     state: &AppState,
     raw: &Value,
     kept: Map<String, Value>,
+    changed: Option<&Map<String, Value>>,
 ) -> Result<Json<AppSettings>, Spec002ApiError> {
-    let settings = parse_settings_object(raw)?;
+    let settings = validate_settings(state, raw, changed)?;
     let path = settings_file_path(&state.data_dir);
     let mut merged = match read_settings_raw(&path).await? {
         None => Map::new(),
@@ -348,6 +364,34 @@ async fn write_settings(
     Ok(Json(settings))
 }
 
+/// Parses `raw` as the whole settings and checks the preference rule on the keys `changed`
+/// names (the whole body when `None`), as every write does before touching the file.
+fn validate_settings(
+    state: &AppState,
+    raw: &Value,
+    changed: Option<&Map<String, Value>>,
+) -> Result<AppSettings, Spec002ApiError> {
+    let settings = parse_settings_object(raw)?;
+    let errors = match (changed, serde_json::to_value(&settings)) {
+        (Some(patch), Ok(Value::Object(mut typed))) => {
+            typed.retain(|key, _| patch.contains_key(key));
+            let named =
+                serde_json::from_value::<AppSettings>(Value::Object(typed)).unwrap_or_default();
+            validate_preferences(&named, &state.harness_registry.descriptors())
+        }
+        (Some(_) | None, _) => {
+            validate_preferences(&settings, &state.harness_registry.descriptors())
+        }
+    };
+    if let Some(first) = errors.first() {
+        return Err(Spec002ApiError::unprocessable(
+            first.message.clone(),
+            errors,
+        ));
+    }
+    Ok(settings)
+}
+
 /// Changes only the keys the body names, as a JSON merge patch (RFC 7396): nested objects
 /// merge, a `null` at any depth removes its key, and a key no setting has is refused.
 async fn patch_settings(
@@ -373,8 +417,35 @@ async fn apply_settings_patch(
     nested_merge: bool,
 ) -> Result<Json<AppSettings>, Spec002ApiError> {
     let Some(patch) = raw.as_object() else {
-        return write_settings(state, &raw, Map::new()).await;
+        return write_settings(state, &raw, Map::new(), None).await;
     };
+    let (merged, kept) = patched_file(state, patch, nested_merge).await?;
+    write_settings(state, &merged, kept, Some(patch)).await
+}
+
+/// Checks, without writing, what `patch_settings_locked` would write for `patch`: the whole
+/// settings the file would hold and the dotted paths of the patch no setting has (they are not
+/// written), or the refusal naming each field. The caller holds `settings_writes`.
+pub(crate) async fn check_settings_patch_locked(
+    state: &AppState,
+    patch: &Map<String, Value>,
+) -> Result<(AppSettings, Vec<String>), Spec002ApiError> {
+    let (merged, _) = patched_file(state, patch, false).await?;
+    let settings = validate_settings(state, &merged, Some(patch))?;
+    let typed = serde_json::to_value(&settings)
+        .map_err(|err| Spec002ApiError::internal(format!("Failed to serialize settings: {err}")))?;
+    let mut dropped = Vec::new();
+    dropped_patch_keys("", patch, &typed, &mut dropped);
+    Ok((settings, dropped))
+}
+
+/// The settings file with `patch` applied, and the stored values that do not parse and that the
+/// patch leaves alone (written back as they were).
+async fn patched_file(
+    state: &AppState,
+    patch: &Map<String, Value>,
+    nested_merge: bool,
+) -> Result<(Value, Map<String, Value>), Spec002ApiError> {
     if let Some(key) = patch.keys().find(|k| !KNOWN_KEYS.contains(&k.as_str())) {
         return Err(invalid_field(
             key,
@@ -408,7 +479,7 @@ async fn apply_settings_patch(
             return Err(invalid_field(&path, "unknown_setting", message));
         }
     }
-    write_settings(state, &merged, kept).await
+    Ok((merged, kept))
 }
 
 #[cfg(test)]

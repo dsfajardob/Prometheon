@@ -907,3 +907,242 @@ async fn direct_flow_run_with_unchosen_agent_returns_422_naming_node() -> TestRe
     daemon.shutdown().await;
     Ok(())
 }
+
+/// A canvas save (graph PUT) over a flow file keeps the settings the graph does not carry
+/// (rounds cap, delivery, commit author) and takes the YOLO switches from the graph.
+#[tokio::test]
+async fn canvas_save_keeps_the_flow_files_settings_and_takes_yolo_from_the_graph() -> TestResult {
+    use flow_contracts::{FlowConfigFile, FlowEngineBackend as _, FlowSettings};
+
+    let data_dir = TempDir::new()?;
+    let daemon = start_spec005_daemon(data_dir.path()).await?;
+    let file: FlowConfigFile = serde_json::from_value(serde_json::json!({
+        "schema_version": 1, "flow_id": "flw_settings", "name": "Settings", "description": "",
+        "is_template": false, "engine_class": "TurnRoundFlowEngine",
+        "start_node": {"node_id": "node_start", "label": "Start", "position": {"x": 0.0, "y": 0.0}},
+        "end_node": {"node_id": "node_end", "label": "End", "position": {"x": 600.0, "y": 0.0}},
+        "turns": [{"id": "turn_exec", "order_index": 0, "title": "Execute", "description": ""}],
+        "inputs": [], "loops": [], "connections": [],
+        "agents": [{"node_id": "node_worker", "label": "Worker", "agent_id": "agt_cli_claude",
+            "turn_id": "turn_exec", "position": {"x": 300.0, "y": 0.0}}],
+        "settings": {"auto_resolve_gates": ["approve_card"], "auto_answer_questions": true,
+            "max_rounds": 3, "delivery_policy": "Manual", "commit_author_mode": "UseGitConfig"}
+    }))?;
+    let path = flow_config_path(data_dir.path(), &file.flow_id);
+    std::fs::create_dir_all(path.parent().ok_or("flows dir")?)?;
+    std::fs::write(&path, serde_json::to_string_pretty(&file)?)?;
+
+    // The canvas turns off "agents answer questions" and keeps the auto-approved gates.
+    let mut graph =
+        serde_json::to_value(flow_engine::TurnRoundFlowEngine.compile_config_to_graph(&file)?)?;
+    graph["ui_meta"]["default_yolo"] = serde_json::json!({"auto_resolve_gates": ["approve_card"]});
+    let (status, _) =
+        send_raw(&daemon, Method::PUT, "/api/flows/flw_settings", Some(graph)).await?;
+    assert_eq!(status, StatusCode::OK);
+
+    let saved: FlowConfigFile = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
+    let expected: FlowSettings = serde_json::from_value(serde_json::json!({
+        "auto_resolve_gates": ["approve_card"],
+        "max_rounds": 3, "delivery_policy": "Manual", "commit_author_mode": "UseGitConfig"
+    }))?;
+    assert_eq!(saved.settings, Some(expected));
+    daemon.shutdown().await;
+    Ok(())
+}
+
+/// Importing a flow file keeps all its settings, and duplicating the flow copies them.
+#[tokio::test]
+async fn import_and_duplicate_keep_every_flow_setting() -> TestResult {
+    use flow_contracts::FlowConfigFile;
+
+    let data_dir = TempDir::new()?;
+    let daemon = start_spec005_daemon(data_dir.path()).await?;
+    let settings = serde_json::json!({"auto_resolve_gates": ["approve_card"],
+        "max_rounds": 4, "delivery_policy": "AfterFinalTurn", "commit_author_mode": "KeepAgentName"});
+    let file = serde_json::json!({
+        "schema_version": 1, "flow_id": "flw_imported", "name": "Imported", "description": "",
+        "is_template": false, "engine_class": "TurnRoundFlowEngine",
+        "start_node": {"node_id": "node_start", "label": "Start", "position": {"x": 0.0, "y": 0.0}},
+        "end_node": {"node_id": "node_end", "label": "End", "position": {"x": 600.0, "y": 0.0}},
+        "turns": [{"id": "turn_exec", "order_index": 1, "title": "Execute", "description": ""}],
+        "inputs": [], "loops": [], "connections": [],
+        "agents": [{"node_id": "node_worker", "label": "Worker", "agent_id": "agt_cli_claude",
+            "turn_id": "turn_exec", "position": {"x": 300.0, "y": 0.0}}],
+        "settings": settings
+    });
+    let (status, imported): (_, FlowGraph) =
+        send_json(&daemon, Method::POST, "/api/flows/import", Some(file)).await?;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, copy): (_, FlowGraph) = send_json(
+        &daemon,
+        Method::POST,
+        &format!("/api/flows/{}/duplicate", imported.id),
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CREATED);
+    for id in [&imported.id, &copy.id] {
+        let path = flow_config_path(data_dir.path(), id);
+        let saved: FlowConfigFile = serde_json::from_str(&std::fs::read_to_string(path)?)?;
+        assert_eq!(
+            serde_json::to_value(&saved.settings)?,
+            settings,
+            "flow {id}"
+        );
+    }
+    daemon.shutdown().await;
+    Ok(())
+}
+
+/// A small flow file with `settings`, for the settings tests below.
+fn settings_flow_file(flow_id: &str, settings: &serde_json::Value) -> serde_json::Value {
+    serde_json::json!({
+        "schema_version": 1, "flow_id": flow_id, "name": flow_id, "description": "",
+        "is_template": false, "engine_class": "TurnRoundFlowEngine",
+        "start_node": {"node_id": "node_start", "label": "Start", "position": {"x": 0.0, "y": 0.0}},
+        "end_node": {"node_id": "node_end", "label": "End", "position": {"x": 600.0, "y": 0.0}},
+        "turns": [{"id": "turn_exec", "order_index": 1, "title": "Execute", "description": ""}],
+        "inputs": [], "loops": [], "connections": [],
+        "agents": [{"node_id": "node_worker", "label": "Worker", "agent_id": "agt_cli_claude",
+            "turn_id": "turn_exec", "position": {"x": 300.0, "y": 0.0}}],
+        "settings": settings
+    })
+}
+
+fn saved_settings(data_dir: &Path, id: &FlowId) -> TestResult<serde_json::Value> {
+    let text = std::fs::read_to_string(flow_config_path(data_dir, id))?;
+    let file: serde_json::Value = serde_json::from_str(&text)?;
+    Ok(file
+        .get("settings")
+        .cloned()
+        .unwrap_or(serde_json::Value::Null))
+}
+
+/// Restoring a version brings back all its settings as the version had them, not the YOLO
+/// part of the version mixed with the settings the file has today.
+#[tokio::test]
+async fn restoring_a_flow_version_brings_back_every_setting_it_had() -> TestResult {
+    let data_dir = TempDir::new()?;
+    let daemon = start_spec005_daemon(data_dir.path()).await?;
+    let first = serde_json::json!({"auto_resolve_gates": ["approve_card"],
+        "max_rounds": 4, "delivery_policy": "AfterFinalTurn", "commit_author_mode": "KeepAgentName"});
+    let (status, imported): (_, FlowGraph) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/flows/import",
+        Some(settings_flow_file("flw_restore", &first)),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CREATED);
+
+    // The file is edited to other settings, then the canvas saves over it: a second version.
+    let later = serde_json::json!({"auto_answer_questions": true,
+        "max_rounds": 9, "delivery_policy": "Manual", "commit_author_mode": "UseGitConfig"});
+    let path = flow_config_path(data_dir.path(), &imported.id);
+    std::fs::write(
+        &path,
+        serde_json::to_string_pretty(&settings_flow_file("flw_restore", &later))?,
+    )?;
+    let mut graph = serde_json::to_value(&imported)?;
+    graph["ui_meta"]["default_yolo"] = serde_json::json!({"auto_answer_questions": true});
+    let (status, _) = send_raw(&daemon, Method::PUT, "/api/flows/flw_restore", Some(graph)).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(saved_settings(data_dir.path(), &imported.id)?, later);
+
+    let (status, _) = send_raw(
+        &daemon,
+        Method::POST,
+        "/api/flows/flw_restore/versions/1/restore",
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(saved_settings(data_dir.path(), &imported.id)?, first);
+    daemon.shutdown().await;
+    Ok(())
+}
+
+/// A flow made from a template keeps every setting of the template, not only its YOLO part.
+#[tokio::test]
+async fn instantiating_a_template_keeps_every_setting_of_the_template() -> TestResult {
+    let data_dir = TempDir::new()?;
+    let daemon = start_spec005_daemon(data_dir.path()).await?;
+    let settings = serde_json::json!({"auto_resolve_gates": ["approve_output"],
+        "max_rounds": 5, "delivery_policy": "Manual", "commit_author_mode": "UseGitConfig"});
+    let shipped =
+        flow_template_config_path(data_dir.path(), &FlowId::from("tpl_direct_cli_harness"));
+    let mut template: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(shipped)?)?;
+    template["flow_id"] = serde_json::json!("tpl_settings");
+    template["settings"] = settings.clone();
+    std::fs::write(
+        flow_template_config_path(data_dir.path(), &FlowId::from("tpl_settings")),
+        serde_json::to_string_pretty(&template)?,
+    )?;
+
+    let (status, created): (_, serde_json::Value) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/flow-graph-templates/tpl_settings/instantiate",
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let flow_id = created["flow"]["id"].as_str().ok_or("flow id")?;
+    assert_eq!(
+        saved_settings(data_dir.path(), &FlowId::from(flow_id))?,
+        settings
+    );
+    daemon.shutdown().await;
+    Ok(())
+}
+
+/// A row indexed before graphs carried the default YOLO switches gets them from its file at the
+/// next start, so the next canvas save keeps the file's YOLO settings.
+#[tokio::test]
+async fn an_index_row_from_before_default_yolo_gets_it_at_start() -> TestResult {
+    let data_dir = TempDir::new()?;
+    let settings = serde_json::json!({"auto_resolve_gates": ["approve_card"], "max_rounds": 2});
+    let daemon = start_spec005_daemon(data_dir.path()).await?;
+    let (status, imported): (_, FlowGraph) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/flows/import",
+        Some(settings_flow_file("flw_stale", &settings)),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CREATED);
+
+    // What an older daemon left: the row without the YOLO switches, hashed from the bare file.
+    let file_text = std::fs::read_to_string(flow_config_path(data_dir.path(), &imported.id))?;
+    let mut stale = imported.clone();
+    if let Some(meta) = stale.ui_meta.as_mut() {
+        meta.default_yolo = None;
+    }
+    sqlx::query("UPDATE flows SET graph_json = ?1, content_hash = ?2 WHERE id = 'flw_stale'")
+        .bind(serde_json::to_string(&stale)?)
+        .bind(flow_daemon::definitions::content_hash(&file_text))
+        .execute(daemon.state().db.pool())
+        .await?;
+    daemon.shutdown().await;
+
+    let daemon = start_spec005_daemon(data_dir.path()).await?;
+    let (status, graph): (_, FlowGraph) =
+        send_json(&daemon, Method::GET, "/api/flows/flw_stale", None).await?;
+    assert_eq!(status, StatusCode::OK);
+    let yolo = graph.ui_meta.as_ref().and_then(|m| m.default_yolo.clone());
+    assert_eq!(
+        serde_json::to_value(yolo)?,
+        serde_json::json!({"auto_resolve_gates": ["approve_card"]})
+    );
+    let (status, _) = send_raw(
+        &daemon,
+        Method::PUT,
+        "/api/flows/flw_stale",
+        Some(serde_json::to_value(&graph)?),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(saved_settings(data_dir.path(), &imported.id)?, settings);
+    daemon.shutdown().await;
+    Ok(())
+}

@@ -10,7 +10,7 @@ import type {
   SessionPreflightResponse,
   StepSkipCondition,
 } from '@prometheon/contracts';
-import { createSpec003ApiClient } from '@prometheon/domain';
+import { createSpec003ApiClient, useAppSettingsStore } from '@prometheon/domain';
 import { NewSessionModal } from './NewSessionModal';
 
 function agentNode(id: string, label: string, step: string): FlowNode {
@@ -95,6 +95,19 @@ describe('NewSessionModal flow launch', () => {
     expect(screen.getByText('Goal')).toBeTruthy();
     expect(screen.getByTestId('new-session-yolo').textContent).toContain('YOLO on');
     expect(screen.getByTestId('new-session-launch-summary').textContent).toContain('Stops after 3 rounds');
+  });
+
+  it('starts YOLO from the user default when neither the project nor the flow sets it', async () => {
+    useAppSettingsStore.setState({ settings: { default_yolo: { auto_resolve_gates: ['approve_card'] } } });
+    try {
+      renderLaunch(preflightOf([]));
+      expect(screen.getByTestId('new-session-yolo').textContent).toContain('YOLO on');
+      await waitFor(() => expect(screen.getByTestId('new-session-input-in_goal')).toHaveProperty('value', 'flow goal'));
+      fireEvent.click(screen.getByTestId('new-session-yolo'));
+      expect(checkbox('new-session-yolo-switch-approve_card').checked).toBe(true);
+    } finally {
+      useAppSettingsStore.setState({ settings: {} });
+    }
   });
 
   it('shows only the toggles the flow steps declare', async () => {

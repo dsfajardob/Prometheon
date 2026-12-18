@@ -21,6 +21,7 @@ import type {
   BuilderStreamFrame,
   CreateBuilderChatRequest,
 } from './builderApiClient';
+import { Spec002ApiError } from './wireHelpers';
 
 export interface BuilderStoreData {
   readonly chats: readonly BuilderChat[];
@@ -34,6 +35,8 @@ export interface BuilderStoreData {
   readonly isStreaming: boolean;
   readonly loading: boolean;
   readonly error: string | null;
+  /** Why the daemon refused to run Builder chat on the default CLI (a 422 on `default_cli`). */
+  readonly defaultCliRefusal: string | null;
   readonly includeArchived: boolean;
 }
 
@@ -49,6 +52,8 @@ export interface BuilderStoreState extends BuilderStoreData {
   readonly renameChat: (client: BuilderApiClient, chatId: BuilderChatId, title: string, projectId?: ProjectId) => Promise<BuilderChat | null>;
   readonly archiveChat: (client: BuilderApiClient, chatId: BuilderChatId, archived: boolean, projectId?: ProjectId) => Promise<BuilderChat | null>;
   readonly deleteChat: (client: BuilderApiClient, chatId: BuilderChatId, projectId?: ProjectId) => Promise<boolean>;
+  /** Picks the agent a chat runs on; null runs it on the default CLI. */
+  readonly setChatOrchestrator: (client: BuilderApiClient, chatId: BuilderChatId, agentId: AgentId | null, projectId?: ProjectId) => Promise<BuilderChat | null>;
   readonly sendChatMessage: (client: BuilderApiClient, chatId: BuilderChatId, content: string, options?: SendChatMessageOptions) => Promise<BuilderMessage | null>;
   readonly applyStreamFrame: (frame: BuilderStreamFrame) => void;
   readonly revertToStep: (client: BuilderApiClient, draftId: BuilderDraftId, stepId: BuilderStepId, projectId?: ProjectId) => Promise<BuilderDraft | null>;
@@ -76,12 +81,20 @@ function createInitialBuilderData(): BuilderStoreData {
     ...STREAM_RESET,
     loading: false,
     error: null,
+    defaultCliRefusal: null,
     includeArchived: false,
   };
 }
 
 function formatError(err: unknown): string {
   return err instanceof Error ? err.message : 'An unexpected error occurred.';
+}
+
+/** A refusal of the default CLI is shown on its own line, not as a Builder error. */
+function failurePatch(err: unknown): Partial<BuilderStoreData> {
+  return err instanceof Spec002ApiError && err.status === 422 && err.fields.some((f) => f.field === 'default_cli')
+    ? { defaultCliRefusal: err.detail }
+    : { error: formatError(err) };
 }
 
 function upsertMessage(messages: readonly BuilderMessage[], msg: BuilderMessage): readonly BuilderMessage[] {
@@ -124,7 +137,7 @@ export function createBuilderStore(): UseBoundStore<StoreApi<BuilderStoreState>>
       try {
         return await work();
       } catch (err: unknown) {
-        set({ loading: false, isStreaming: false, error: formatError(err) });
+        set({ loading: false, isStreaming: false, ...failurePatch(err) });
         return fallback;
       }
     };
@@ -184,6 +197,15 @@ export function createBuilderStore(): UseBoundStore<StoreApi<BuilderStoreState>>
         return true;
       }, false, { error: null }),
 
+      setChatOrchestrator: (client, chatId, agentId, projectId) => {
+        set({ chats: get().chats.map((c) => (c.id === chatId ? { ...c, orchestrator_agent_id: agentId } : c)) });
+        return runTask(async () => {
+          const updated = await client.updateChat(chatId, { orchestrator_agent_id: agentId, ...(projectId !== undefined ? { project_id: projectId } : {}) });
+          set({ chats: get().chats.map((c) => (c.id === chatId ? updated : c)) });
+          return updated;
+        }, null, { error: null, defaultCliRefusal: null });
+      },
+
       sendChatMessage: (client, chatId, content, options) => runTask(async () => {
         const res = await client.sendMessage(chatId, {
           content,
@@ -193,7 +215,7 @@ export function createBuilderStore(): UseBoundStore<StoreApi<BuilderStoreState>>
         const merged = upsertMessage(upsertMessage(get().messages, res.user_message), res.assistant_message);
         set({ messages: merged, activeDraft: res.draft, savePreview: null, ...STREAM_RESET });
         return res.assistant_message;
-      }, null, { isStreaming: true, error: null, streamingText: '', streamingToolSummaries: [], streamingTokens: null }),
+      }, null, { isStreaming: true, error: null, defaultCliRefusal: null, streamingText: '', streamingToolSummaries: [], streamingTokens: null }),
 
       applyStreamFrame: (frame): void => { set((state) => reduceBuilderStreamFrame(state, frame)); },
 
