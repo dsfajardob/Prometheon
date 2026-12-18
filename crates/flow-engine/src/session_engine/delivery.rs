@@ -3,18 +3,24 @@
 //! ([`delivery_status`]), what follows bringing the target in after a conflict
 //! ([`bring_target_in`]) and which app branches a tidy-up may delete ([`plan_tidy`]). The
 //! daemon does the Git work and feeds the facts back.
+//!
+//! Until the flows have an Integration step (EPC-008) the daemon sends
+//! `RoundIntegrated { clean: true }` at the end of each round and passes `regression: false`,
+//! `verified: false` and `has_integration: false`. Nothing here is derived from agent or step
+//! names.
 
 use std::collections::BTreeSet;
 
 use flow_contracts::{
     APP_BRANCH_PREFIX, BoardColumn, CardId, DeliveryOutcome, DeliveryPolicy, GateKind,
-    MergeOutcome, SessionId, SessionStatus, TurnId, card_branch_name, session_branch_name,
+    MergeOutcome, SessionEvent, SessionId, SessionStatus, TurnId, card_branch_name,
+    session_branch_name,
 };
 
 use super::{
     decide::EngineCommand,
     gates::declared_gates,
-    state::{EngineCard, SessionState},
+    state::{ApplyError, EngineCard, EngineEvent, SessionState, apply},
 };
 
 /// What the delivery rules know of one `Done` card of the folder. Cards taken back are left
@@ -103,7 +109,9 @@ pub fn decide_delivery(view: &DeliveryView, trigger: DeliveryTrigger) -> Deliver
     let undelivered = view.cards.iter().any(|c| !c.delivered);
     let deliver = match (view.policy, trigger) {
         (DeliveryPolicy::Manual, _) => false,
-        (DeliveryPolicy::AfterEachCard, DeliveryTrigger::CardMerged { regression }) => !regression,
+        (DeliveryPolicy::AfterEachCard, DeliveryTrigger::CardMerged { regression }) => {
+            !regression && !regression_waits(view)
+        }
         (
             DeliveryPolicy::AfterEachCard | DeliveryPolicy::AfterEachRoundIntegration,
             DeliveryTrigger::RoundIntegrated { clean },
@@ -127,18 +135,26 @@ pub fn decide_delivery(view: &DeliveryView, trigger: DeliveryTrigger) -> Deliver
     }
 }
 
+/// Whether Integration has nothing left to check on the card: a clean pass covered it, or the
+/// flow has no Integration step.
+fn verified(view: &DeliveryView, card: &DeliveryCard) -> bool {
+    card.verified || !view.has_integration
+}
+
+/// A delivery takes the whole session branch, so an undelivered regression fix that no clean
+/// Integration pass covered holds every delivery back.
+fn regression_waits(view: &DeliveryView) -> bool {
+    (view.cards.iter()).any(|c| !c.delivered && c.regression && !verified(view, c))
+}
+
 /// Why one undelivered card waits under `policy`, before anything blocks it.
 fn card_wait(view: &DeliveryView, card: &DeliveryCard) -> DeliveryWait {
     match view.policy {
         DeliveryPolicy::Manual => DeliveryWait::You,
         DeliveryPolicy::AfterFinalTurn if view.completed => DeliveryWait::Due,
         DeliveryPolicy::AfterFinalTurn => DeliveryWait::FinalTurn,
-        DeliveryPolicy::AfterEachCard if !card.regression => DeliveryWait::Due,
-        DeliveryPolicy::AfterEachCard | DeliveryPolicy::AfterEachRoundIntegration
-            if card.verified =>
-        {
-            DeliveryWait::Due
-        }
+        DeliveryPolicy::AfterEachCard if !regression_waits(view) => DeliveryWait::Due,
+        DeliveryPolicy::AfterEachRoundIntegration if verified(view, card) => DeliveryWait::Due,
         DeliveryPolicy::AfterEachCard | DeliveryPolicy::AfterEachRoundIntegration => {
             DeliveryWait::RoundIntegration
         }
@@ -189,30 +205,30 @@ pub enum BringTargetStep {
 }
 
 /// The pure transition after `bring_target_in`: on a conflict, adds the card `card_id` / `code`
-/// (made by the driver) to the Backlog, selected, and reopens the selection gate of a
-/// completed session on the turn that chose the cards.
-#[must_use]
+/// (made by the driver) to the Backlog through `apply`, selects it with [`select_fix_card`],
+/// and reopens the selection gate of a completed session on the turn that chose the cards.
 pub fn bring_target_in(
-    mut state: SessionState,
+    state: SessionState,
     outcome: &MergeOutcome,
     status: SessionStatus,
     card_id: CardId,
     code: String,
-) -> (SessionState, BringTargetStep) {
+) -> Result<(SessionState, BringTargetStep), ApplyError> {
     let files = match outcome {
         MergeOutcome::Conflict { files } => files.clone(),
         MergeOutcome::Merged { .. } | MergeOutcome::NothingToMerge => {
-            return (state, BringTargetStep::DeliverAgain);
+            return Ok((state, BringTargetStep::DeliverAgain));
         }
     };
-    // Pushed directly: a card added through `apply` after a selection is left unselected.
-    state.cards.push(EngineCard {
-        id: card_id,
+    let card = EngineCard {
+        id: card_id.clone(),
         code,
         depends_on_codes: Vec::new(),
         column: BoardColumn::Backlog,
         selected: true,
-    });
+    };
+    let state = apply(state, &EngineEvent::CardAdded { card })?;
+    let state = select_fix_card(state, &card_id)?;
     let reopen = (status == SessionStatus::Completed)
         .then(|| selection_turn(&state))
         .flatten()
@@ -220,7 +236,47 @@ pub fn bring_target_in(
             turn_id,
             kind: GateKind::SelectItems,
         });
-    (state, BringTargetStep::FixConflicts { files, reopen })
+    Ok((state, BringTargetStep::FixConflicts { files, reopen }))
+}
+
+/// Selects a conflict-fix card already on the board: `apply` leaves a card added after a
+/// selection unselected, and a fix card goes on without the user choosing it again.
+pub fn select_fix_card(
+    mut state: SessionState,
+    card_id: &CardId,
+) -> Result<SessionState, ApplyError> {
+    let card = state.cards.iter_mut().find(|c| &c.id == card_id);
+    card.ok_or_else(|| ApplyError::UnknownCard(card_id.clone()))?
+        .selected = true;
+    Ok(state)
+}
+
+/// The conflict-fix cards of `log` to select again when a session is rebuilt: each
+/// `ConflictFixCardAdded` that no later decision on a selection gate replaced. The driver
+/// applies [`select_fix_card`] to them after replaying the log's gates.
+#[must_use]
+pub fn fix_cards_to_select(log: &[SessionEvent]) -> Vec<CardId> {
+    let mut selection_gates = Vec::new();
+    let mut cards = Vec::new();
+    for event in log {
+        if let SessionEvent::GateOpened {
+            gate_id,
+            kind: GateKind::SelectItems,
+            ..
+        } = event
+        {
+            selection_gates.push(gate_id);
+        }
+        if let SessionEvent::GateResolved { gate_id, .. } = event
+            && selection_gates.contains(&gate_id)
+        {
+            cards.clear();
+        }
+        if let SessionEvent::ConflictFixCardAdded { card_id, .. } = event {
+            cards.push(card_id.clone());
+        }
+    }
+    cards
 }
 
 /// The turn of the latest selection gate, else the first turn that declares one.
@@ -303,7 +359,11 @@ pub fn plan_tidy(candidates: &[TidyCandidate], in_use: &BTreeSet<String>) -> Tid
 mod tests {
     use serde_json::json;
 
-    use super::super::decide::tests::{Res, opened, run, sess, turn};
+    use std::num::NonZeroU32;
+
+    use flow_contracts::session_runtime::{Actor, GateDecision, GateId};
+
+    use super::super::decide::tests::{Res, card, opened, run, sess, turn};
     use super::*;
 
     fn c(id: &str, delivered: bool, regression: bool, verified: bool) -> DeliveryCard {
@@ -370,6 +430,15 @@ mod tests {
         ] {
             assert_eq!(decide_delivery(&view(policy, cards), TimingChanged), want);
         }
+        // An unverified regression fix holds back the next card's delivery, unless the flow
+        // has no Integration step.
+        let mut v = view(
+            AfterEachCard,
+            vec![c("r", false, true, false), c("a", false, false, false)],
+        );
+        assert_eq!(decide_delivery(&v, merged), Wait);
+        v.has_integration = false;
+        assert_eq!(decide_delivery(&v, merged), Deliver);
     }
 
     #[test]
@@ -389,6 +458,12 @@ mod tests {
         for (policy, last, completed, want) in [
             (
                 DeliveryPolicy::AfterEachCard,
+                None,
+                false,
+                DeliveryWait::RoundIntegration,
+            ),
+            (
+                DeliveryPolicy::AfterEachRoundIntegration,
                 None,
                 false,
                 DeliveryWait::Due,
@@ -440,6 +515,11 @@ mod tests {
             delivery_status(&v).waiting,
             Some(DeliveryWait::RoundIntegration)
         );
+        v.has_integration = false;
+        assert_eq!(delivery_status(&v).waiting, Some(DeliveryWait::Due));
+        v.has_integration = true;
+        v.cards = vec![c("a", false, false, false)];
+        assert_eq!(delivery_status(&v).waiting, Some(DeliveryWait::Due));
         v.cards = vec![c("a", true, false, true)];
         let done = delivery_status(&v);
         assert_eq!(
@@ -466,7 +546,8 @@ mod tests {
             SessionStatus::Completed,
             CardId::new("crd_fix"),
             "FIX-1".to_owned(),
-        );
+        )
+        .map_err(|e| format!("{e:?}"))?;
         assert_eq!((same, step), (s.clone(), BringTargetStep::DeliverAgain));
         let conflict = MergeOutcome::Conflict {
             files: vec!["x.rs".to_owned()],
@@ -487,12 +568,86 @@ mod tests {
                 status,
                 CardId::new("crd_fix"),
                 "FIX-1".to_owned(),
-            );
+            )
+            .map_err(|e| format!("{e:?}"))?;
             let card = next.cards.last().ok_or("no card")?;
             assert_eq!((card.column, card.selected), (BoardColumn::Backlog, true));
             let files = vec!["x.rs".to_owned()];
             assert_eq!(step, BringTargetStep::FixConflicts { files, reopen });
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_fix_card_stays_selected_live_and_when_replayed() -> Res<()> {
+        let plan = vec![turn(
+            "plan",
+            1,
+            json!({ "gate": { "kind": "select_items" } }),
+        )?];
+        let select = GateDecision::Select {
+            item_ids: vec!["crd_a".to_owned()],
+        };
+        let decided = EngineEvent::GateDecided {
+            gate_id: GateId::new("g1"),
+            version: NonZeroU32::MIN,
+            decision: select.clone(),
+        };
+        let gate = [opened("g1", "plan", GateKind::SelectItems)?, decided];
+        let s = run(sess(plan, &[card("a", &[])])?, &gate)?;
+        let conflict = MergeOutcome::Conflict {
+            files: vec!["x.rs".to_owned()],
+        };
+        let fix = CardId::new("crd_fix");
+        let (live, _) = bring_target_in(
+            s.clone(),
+            &conflict,
+            SessionStatus::Running,
+            fix.clone(),
+            "FIX-1".to_owned(),
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        let added = EngineCard {
+            id: fix.clone(),
+            code: "FIX-1".to_owned(),
+            depends_on_codes: Vec::new(),
+            column: BoardColumn::Backlog,
+            selected: true,
+        };
+        let mut rebuilt = run(s, &[EngineEvent::CardAdded { card: added }])?;
+        let opened_ev = SessionEvent::GateOpened {
+            gate_id: GateId::new("g1"),
+            kind: GateKind::SelectItems,
+            turn_id: None,
+            card_id: None,
+            prompt: String::new(),
+        };
+        let resolved = SessionEvent::GateResolved {
+            gate_id: GateId::new("g1"),
+            decision: select,
+            by: Actor::User,
+            turn_id: None,
+            version: None,
+        };
+        let fixed = SessionEvent::ConflictFixCardAdded {
+            card_id: fix.clone(),
+            folder_id: "fld_1".to_owned(),
+            files: Vec::new(),
+        };
+        let log = [opened_ev, resolved.clone(), fixed];
+        for id in fix_cards_to_select(&log) {
+            rebuilt = select_fix_card(rebuilt, &id).map_err(|e| format!("{e:?}"))?;
+        }
+        assert_eq!(live, rebuilt);
+        assert!(live.cards.iter().any(|c| c.id == fix && c.selected));
+        // A later decision on the selection gate replaces the pre-selection.
+        let later = [log[0].clone(), log[2].clone(), resolved];
+        assert_eq!(fix_cards_to_select(&later), Vec::<CardId>::new());
+        let missing = select_fix_card(live, &CardId::new("crd_none"));
+        assert_eq!(
+            missing.err(),
+            Some(ApplyError::UnknownCard(CardId::new("crd_none")))
+        );
         Ok(())
     }
 
