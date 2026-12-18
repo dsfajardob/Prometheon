@@ -117,17 +117,17 @@ describe('SettingsPage & RuntimeSection (1440x900)', () => {
     const patchSettings = vi
       .fn<(settings: AppSettings) => Promise<AppSettings>>()
       .mockResolvedValueOnce({
-        default_orchestrator_harness: 'Codex',
+        default_orchestrator_harness: 'ClaudeCode',
         workspace_root: '/Users/dev/repos',
-        default_max_parallel_cards: 4,
+        default_max_parallel_cards: 2,
         legacy_code_check_command: 'cargo test',
       })
       .mockRejectedValueOnce(
         new Spec002ApiError(422, 'Settings validation failed', [
           {
-            field: 'default_max_parallel_cards',
+            field: 'workspace_root',
             code: 'invalid_field',
-            message: 'Daemon rejected parallel card cap',
+            message: 'Daemon rejected the folder',
           },
         ]),
       );
@@ -199,7 +199,8 @@ describe('SettingsPage & RuntimeSection (1440x900)', () => {
     fireEvent.click(settingsBtn);
 
     expect(screen.getByTestId('page-settings')).toBeDefined();
-    expect(await screen.findByText('Defaults used when a flow or a project does not set its own.')).toBeDefined();
+    fireEvent.click(screen.getByTestId('settings-nav-runtime'));
+    expect(await screen.findByText(/The folder new projects are proposed in\./)).toBeDefined();
     expect(screen.queryByText(/settings\.json/i)).toBeNull();
     expect(screen.queryByRole('button', { name: /cancel/i })).toBeNull();
 
@@ -210,7 +211,7 @@ describe('SettingsPage & RuntimeSection (1440x900)', () => {
     });
     expect(screen.queryByText('cargo test')).toBeNull();
     // Focus moves to first field when the page loads.
-    await waitFor(() => { expect(document.activeElement?.id).toBe('settings-default-orchestrator'); });
+    await waitFor(() => { expect(document.activeElement?.id).toBe('settings-workspace-root'); });
     // Discard changes is hidden when nothing changed.
     expect(screen.queryByTestId('runtime-settings-discard')).toBeNull();
 
@@ -232,28 +233,20 @@ describe('SettingsPage & RuntimeSection (1440x900)', () => {
     // Edit again and save.
     fireEvent.click(screen.getByTestId('settings-workspace-root-browse'));
     fireEvent.click(await screen.findByRole('button', { name: /select folder/i }));
-    fireEvent.change(screen.getByLabelText('Default orchestrator harness'), {
-      target: { value: 'Codex' },
-    });
-    fireEvent.change(screen.getByTestId('settings-max-parallel-input'), {
-      target: { value: '4' },
-    });
     fireEvent.click(screen.getByTestId('runtime-settings-save'));
 
     await waitFor(() => {
       expect(patchSettings).toHaveBeenCalledTimes(1);
     });
     expect(patchSettings.mock.calls[0]?.[0]).toEqual({
-      default_orchestrator_harness: 'Codex',
       workspace_root: '/Users/dev/repos',
-      default_max_parallel_cards: 4,
       legacy_code_check_command: 'cargo test',
     });
     expect(screen.getByTestId('runtime-settings-status').textContent).toBe('Settings saved.');
 
     // Trigger 422 error from daemon on second save and verify inline error.
     fireEvent.click(screen.getByTestId('runtime-settings-save'));
-    expect(await screen.findByText('Daemon rejected parallel card cap')).toBeDefined();
+    expect(await screen.findByText('Daemon rejected the folder')).toBeDefined();
   });
 
   it('keeps Save disabled on failed load, offers Try again, and asks once when leaving with unsaved edits', async () => {
@@ -276,7 +269,7 @@ describe('SettingsPage & RuntimeSection (1440x900)', () => {
       agentAvatarUrl: (id) => `http://127.0.0.1:4321/api/agents/${id}/avatar`,
     };
 
-    useNavigationStore.getState().setActivePage('settings');
+    useNavigationStore.getState().openSettings('runtime');
     render(<SettingsPage registry={REGISTRY} harnesses={HARNESSES} workerClient={workerClient} catalogClient={CATALOG_CLIENT} />);
 
     expect(await screen.findByText('Daemon offline')).toBeDefined();
@@ -291,9 +284,7 @@ describe('SettingsPage & RuntimeSection (1440x900)', () => {
     });
 
     // Make an edit, try to leave -> prompts once; Stay keeps us on settings; Leave proceeds.
-    fireEvent.change(screen.getByTestId('settings-max-parallel-input'), {
-      target: { value: '5' },
-    });
+    fireEvent.click(screen.getByTestId('settings-workspace-root-clear'));
     act(() => {
       useNavigationStore.getState().setActivePage('agents');
     });
@@ -389,9 +380,9 @@ describe('SettingsPage & RuntimeSection (1440x900)', () => {
     useNavigationStore.getState().openSettings('runtime');
     render(<SettingsPage registry={registry} harnesses={HARNESSES} workerClient={workerClient} catalogClient={CATALOG_CLIENT} />);
     await waitFor(() => { expect(screen.getByTestId('settings-workspace-root-input').getAttribute('value')).toBe('/w'); });
-    fireEvent.change(screen.getByTestId('settings-max-parallel-input'), { target: { value: '5' } });
+    fireEvent.click(screen.getByTestId('settings-workspace-root-clear'));
     fireEvent.click(screen.getByTestId('runtime-settings-save'));
-    await waitFor(() => { expect(useAppSettingsStore.getState().settings.default_max_parallel_cards).toBe(5); });
+    await waitFor(() => { expect(useAppSettingsStore.getState().settings.workspace_root).toBeNull(); });
     const state = useAppSettingsStore.getState();
     expect(state.settings).toEqual(current);
     expect(state.effective?.settings).toEqual(current);
@@ -421,7 +412,7 @@ describe('SettingsPage & RuntimeSection (1440x900)', () => {
     useNavigationStore.getState().openSettings('runtime');
     render(<SettingsPage registry={registry} harnesses={HARNESSES} workerClient={fakeWorker()} catalogClient={CATALOG_CLIENT} />);
     await waitFor(() => { expect(screen.getByTestId('settings-workspace-root-input').getAttribute('value')).toBe('/w'); });
-    fireEvent.change(screen.getByTestId('settings-max-parallel-input'), { target: { value: '5' } });
+    fireEvent.click(screen.getByTestId('settings-workspace-root-clear'));
     fireEvent.click(screen.getByTestId('settings-nav-personal'));
     fireEvent.click(screen.getByTestId('settings-leave-stay'));
     expect(screen.getByTestId('settings-nav-runtime').getAttribute('aria-current')).toBe('page');

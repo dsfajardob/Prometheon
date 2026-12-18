@@ -87,7 +87,7 @@ export default function RuntimeLimitsSection(props: SettingsSectionProps): React
       {workerClient != null ? (
         <PanelSlot id="runtime" focused={focusedEntryId === 'runtime'}>
           <RuntimeSection
-            harnesses={resolvedHarnesses} workerClient={workerClient}
+            workerClient={workerClient}
             onBrowseDirectory={onBrowseDirectory} onCheckDirectory={onCheckDirectory}
             onCreateDirectory={onCreateDirectory} onDirtyChange={onRuntimeDirty}
           />
