@@ -30,9 +30,17 @@ use tokio::{
 };
 
 use crate::{
-    error::Spec002ApiError, lock::LOCK_OWNER_FILE_NAME, recovery, routes::AppState,
-    sessions_routes::stop_session_now_as, workspace_stores::WorkspaceStore,
+    db::DaemonDb,
+    error::{DaemonError, Spec002ApiError},
+    lock::LOCK_OWNER_FILE_NAME,
+    recovery,
+    routes::AppState,
+    sessions_routes::stop_session_now_as,
+    workspace_stores::WorkspaceStore,
 };
+
+/// The row of `app_holds` (state.db) kept while the emergency stop holds triggers back.
+const TRIGGERS_HOLD: &str = "triggers";
 
 /// How long the stop may take before it answers; a part still stopping then is named in the
 /// answer and keeps stopping.
@@ -67,15 +75,54 @@ impl EmergencyStopCoordinator {
         self.triggers_suspended.load(Ordering::SeqCst)
     }
 
-    pub fn resume_triggers(&self) {
+    /// Takes back the hold a stopped daemon left in the app's state: called at boot, before
+    /// any trigger can fire.
+    pub async fn restore(&self, db: &DaemonDb) {
+        let held: Result<Option<i64>, _> =
+            sqlx::query_scalar("SELECT 1 FROM app_holds WHERE name = ?1")
+                .bind(TRIGGERS_HOLD)
+                .fetch_optional(db.pool())
+                .await;
+        match held {
+            Ok(held) => {
+                if held.is_some() {
+                    self.triggers_suspended.store(true, Ordering::SeqCst);
+                    tracing::info!("triggers stay held back since an emergency stop");
+                }
+            }
+            Err(err) => tracing::warn!(error = %err, "the triggers hold could not be read"),
+        }
+    }
+
+    /// Lets triggers fire again; the stored hold goes first, so a failed write keeps them held.
+    ///
+    /// # Errors
+    /// The app's state cannot be written.
+    pub async fn resume_triggers(&self, db: &DaemonDb) -> Result<(), DaemonError> {
+        sqlx::query("DELETE FROM app_holds WHERE name = ?1")
+            .bind(TRIGGERS_HOLD)
+            .execute(db.pool())
+            .await?;
         self.triggers_suspended.store(false, Ordering::SeqCst);
+        Ok(())
     }
 
     /// Holds triggers back, then runs every hook at once and answers by the deadline with what
-    /// they ended; a hook still running (or failed) is named in `unfinished_hooks`.
+    /// they ended; a hook still running (or failed) is named in `unfinished_hooks`. The hold is
+    /// kept in the app's state, so a restart keeps it.
     pub async fn stop(&self, state: &AppState) -> EmergencyStopReport {
         let started = Instant::now();
         self.triggers_suspended.store(true, Ordering::SeqCst);
+        let kept = sqlx::query(
+            "INSERT INTO app_holds (name, since_utc_ms) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
+        )
+        .bind(TRIGGERS_HOLD)
+        .bind(now_utc_ms())
+        .execute(state.db.pool())
+        .await;
+        if let Err(err) = kept {
+            tracing::warn!(error = %err, "the triggers hold is not kept across a restart");
+        }
         let deadline = started + STOP_DEADLINE;
         let hooks = self
             .hooks
@@ -227,8 +274,16 @@ impl EmergencyStopHook for RunsStopHook {
     async fn stop_within(&self, _deadline: Instant) -> ContractResult<EmergencyStopCounts> {
         let runs = &self.state.run_manager;
         let ids = runs.runs_outside_sessions().await;
-        join_all(ids.iter().map(|id| runs.cancel_run(id))).await;
-        Ok(EmergencyStopCounts::default())
+        let answers = join_all(ids.iter().map(|id| runs.cancel_run(id))).await;
+        // A run that ended on its own before the cancel reached it was not cut by the stop.
+        let cut = answers
+            .iter()
+            .filter(|answer| answer.as_ref().is_ok_and(|a| a.cancelled))
+            .count();
+        Ok(EmergencyStopCounts {
+            cut_run_count: u32::try_from(cut).unwrap_or(u32::MAX),
+            ..EmergencyStopCounts::default()
+        })
     }
 }
 

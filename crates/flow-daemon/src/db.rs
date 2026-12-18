@@ -210,7 +210,7 @@ async fn connect_wal_pool(
 }
 
 /// App-level SQLite WAL index rooted at `{data_dir}/state.db`, holding only the list of known
-/// workspaces and the indexes of flow and global agent definitions.
+/// workspaces, the indexes of flow and global agent definitions and the app-wide holds.
 #[derive(Clone, Debug)]
 pub struct DaemonDb {
     pool: SqlitePool,
@@ -1046,6 +1046,15 @@ async fn run_daemon_migrations(pool: &SqlitePool) -> Result<(), DaemonError> {
         }
     }
     apply_additive_migration(pool, MIGRATION_0018_AGENT_LOOP_GUARD).await?;
+    // App-wide holds that outlive a restart: `triggers` while the emergency stop holds them.
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS app_holds (
+            name TEXT PRIMARY KEY,
+            since_utc_ms INTEGER NOT NULL
+        )",
+    )
+    .execute(pool)
+    .await?;
 
     Ok(())
 }

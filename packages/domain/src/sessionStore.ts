@@ -6,6 +6,7 @@ import type {
   CreateSessionCardRequest,
   CreateSessionRequest,
   CreateSessionTurnInput,
+  EmergencyStopReport,
   GateDecision,
   OpenGate,
   ProjectId,
@@ -35,7 +36,7 @@ import {
 } from './sessionRules';
 import type { ArtifactsApiClient } from './artifactsApiClient';
 import { GateConflictError } from './spec003ApiClient';
-import type { SessionControlAction, Spec003ApiClient } from './spec003ApiClient';
+import type { SessionControlAction, SessionQueueChange, Spec003ApiClient } from './spec003ApiClient';
 import { Spec002ApiError } from './spec002ApiClient';
 import { isYoloOn, sessionYoloSwitches, withYoloFlips } from './sessionYolo';
 import type { YoloFlip } from './sessionYolo';
@@ -48,20 +49,49 @@ interface SessionStoreData {
   readonly artifactsClient: ArtifactsApiClient | null;
   /** The open gates the daemon reported with its attention items; null until first read. */
   readonly gates: readonly OpenGate[] | null;
+  /** Triggers whose latest firing was held back, from the same attention read as the gates. */
+  readonly blockedTriggers: readonly AttentionItem[];
   /** True when the last read of the open gates failed; `gates` still holds the last good list. */
   readonly gatesReadFailed: boolean;
   /** One calm line about a gate whose decision was refused because the gate moved on. */
   readonly gateNotice: GateNotice | null;
   /** The sessions a restart stopped and that still wait; null until read from the daemon. */
   readonly recoveryBanner: RecoveryBannerSummary | null;
+  /** What the last emergency stop ended; null once nothing waits and triggers are on again. */
+  readonly emergencyStopReport: EmergencyStopReport | null;
   /** Switch flips per session not yet confirmed by the daemon, in click order. */
   readonly yoloFlips: Readonly<Record<SessionId, readonly YoloFlip[]>>;
   /** Why the last switch change of a session failed, in plain words. */
   readonly yoloErrors: Readonly<Record<SessionId, string>>;
+  /** Nodes of each watched session waiting for a place to run, from its live events. */
+  readonly queuedNodes: Readonly<Record<SessionId, readonly QueuedNode[]>>;
 }
 
-/** The part of the daemon client the recovery strip needs. */
-export type RecoveryClient = Pick<Spec003ApiClient, 'getRecoveryBanner' | 'resumeAllStopped' | 'dismissRecoveryBanner'>;
+/** A node waiting for a place to run; `position` 1 is next. */
+export interface QueuedNode {
+  readonly runId: string;
+  readonly nodeId: string;
+  readonly position: number;
+}
+
+/** The line after one change: a node moves to its new place or leaves; a run's end empties its part. */
+export function applyQueueChange(line: readonly QueuedNode[], change: SessionQueueChange): readonly QueuedNode[] {
+  const rest = line.filter((q) => q.runId !== change.runId || (change.nodeId !== null && q.nodeId !== change.nodeId));
+  return change.nodeId !== null && change.position !== null
+    ? [...rest, { runId: change.runId, nodeId: change.nodeId, position: change.position }]
+    : rest;
+}
+
+/** Session events after which no node of the session waits in line (asking for a pause drains the line). */
+const QUEUE_CLEARING_EVENT_TYPES: ReadonlySet<string> = new Set(['session_pausing', 'session_paused', 'session_finished']);
+
+/** The part of the daemon client the recovery strip and the Stop everything button need. */
+export type RecoveryClient = Pick<
+  Spec003ApiClient,
+  'getRecoveryBanner' | 'resumeAllStopped' | 'dismissRecoveryBanner' | 'emergencyStop' | 'resumeTriggers'
+>;
+
+export type RecoveryAction = 'load' | 'resume-all' | 'dismiss' | 'resume-triggers' | 'emergency-stop';
 
 export interface GateNotice {
   readonly gateId: string;
@@ -187,10 +217,11 @@ export interface SessionStoreState extends SessionStoreData {
   /** Drops the gate notice; the view that showed it calls this when it goes away. */
   readonly clearGateNotice: () => void;
   /**
-   * Reads, resumes all of, or dismisses the sessions a restart stopped. Answers the daemon's
-   * refusal in its own words, or null; the caller shows it, the session error stays untouched.
+   * Reads, resumes all of, or dismisses the sessions a restart or an emergency stop stopped;
+   * turns triggers on again; or stops everything at once. Answers the daemon's refusal in its
+   * own words, or null; the caller shows it, the session error stays untouched.
    */
-  readonly recoveryAction: (action: 'load' | 'resume-all' | 'dismiss', client?: RecoveryClient) => Promise<string | null>;
+  readonly recoveryAction: (action: RecoveryAction, client?: RecoveryClient) => Promise<string | null>;
   readonly clearError: () => void;
   readonly reset: () => void;
 }
@@ -267,11 +298,14 @@ function createInitialData(): SessionStoreData {
     client: null,
     artifactsClient: null,
     gates: null,
+    blockedTriggers: [],
     gatesReadFailed: false,
     gateNotice: null,
     recoveryBanner: null,
+    emergencyStopReport: null,
     yoloFlips: {},
     yoloErrors: {},
+    queuedNodes: {},
   };
 }
 
@@ -1416,6 +1450,17 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       const stop = client.connectSessionEvents(sessionId, {
         onEvent: (frame) => {
           if (frame.stream !== 'session') return;
+          const change = frame.queue;
+          if (change !== undefined || QUEUE_CLEARING_EVENT_TYPES.has(frame.type)) {
+            set((state) => ({
+              queuedNodes: {
+                ...state.queuedNodes,
+                [sessionId]: change === undefined ? [] : applyQueueChange(state.queuedNodes[sessionId] ?? [], change),
+              },
+            }));
+          }
+          // A move in line changes nothing else of the session; every other event may.
+          if (frame.type === 'node_queue_updated') return;
           void refresh();
           if (GATE_EVENT_TYPES.has(frame.type)) void get().loadGates(client);
         },
@@ -1435,6 +1480,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
         // A notice about a gate that is no longer open has nothing left to explain.
         set((state) => ({
           gates,
+          blockedTriggers: items.filter((item) => item.kind === 'BlockedTrigger'),
           gatesReadFailed: false,
           gateNotice: state.gateNotice !== null && gates.some((g) => g.gate_id === state.gateNotice?.gateId) ? state.gateNotice : null,
         }));
@@ -1486,12 +1532,36 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       set({ gateNotice: null });
     },
 
-    async recoveryAction(action: 'load' | 'resume-all' | 'dismiss', client?: RecoveryClient): Promise<string | null> {
+    async recoveryAction(action: RecoveryAction, client?: RecoveryClient): Promise<string | null> {
       const c = client ?? get().client ?? undefined;
-      const call = action === 'load' ? c?.getRecoveryBanner : action === 'resume-all' ? c?.resumeAllStopped : c?.dismissRecoveryBanner;
-      if (call === undefined) return null;
+      const refresh = async (call: (() => Promise<RecoveryBannerSummary>) | undefined): Promise<void> => {
+        if (call === undefined) return;
+        const banner = await call();
+        const done = banner.sessions.length === 0 && !banner.triggers_suspended;
+        set((s) => ({ recoveryBanner: banner, emergencyStopReport: done ? null : s.emergencyStopReport }));
+      };
+      if (action === 'emergency-stop') {
+        if (c?.emergencyStop === undefined) return 'The daemon cannot be reached to stop everything.';
+        try {
+          set({ emergencyStopReport: await c.emergencyStop() });
+        } catch (err: unknown) {
+          return extractErrorMessage(err);
+        }
+        // The stop succeeded once the daemon answered: a strip or list that cannot be read
+        // again now keeps its last copy, and the stop is not reported as failed.
+        try {
+          await refresh(c.getRecoveryBanner);
+        } catch {
+          // The strip reads the banner again on its next load.
+        }
+        await get().loadSessions();
+        return null;
+      }
       try {
-        set({ recoveryBanner: await call() });
+        await refresh(action === 'resume-all' ? c?.resumeAllStopped
+          : action === 'dismiss' ? c?.dismissRecoveryBanner
+          : action === 'resume-triggers' ? c?.resumeTriggers
+          : c?.getRecoveryBanner);
       } catch (err: unknown) {
         return extractErrorMessage(err);
       }

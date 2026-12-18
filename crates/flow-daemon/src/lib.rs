@@ -337,6 +337,8 @@ async fn start_daemon_inner(
         settings_writes: Arc::default(),
         triggers: Arc::default(),
     };
+    // An emergency stop's hold on triggers outlives the daemon that made it.
+    state.emergency_stop.restore(&state.db).await;
     state.emergency_stop.register(|state| {
         Arc::new(emergency_stop::SessionsStopHook {
             state: state.clone(),
@@ -370,7 +372,9 @@ async fn start_daemon_inner(
     let trigger_stop = CancellationToken::new();
     let trigger_ticks = triggers_service::spawn(state.clone(), trigger_stop.clone());
     let server_handle = tokio::spawn(async move {
-        axum::serve(listener, serve_router)
+        // The peer address lets the trigger run routes answer only this computer.
+        let service = serve_router.into_make_service_with_connect_info::<SocketAddr>();
+        axum::serve(listener, service)
             .with_graceful_shutdown(async move {
                 server_shutdown.cancelled().await;
             })

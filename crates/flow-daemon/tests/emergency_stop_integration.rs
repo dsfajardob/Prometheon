@@ -171,9 +171,10 @@ async fn stop_everything_pauses_three_sessions_and_kills_their_clis() -> TestRes
     stopped.sort();
     let mut want = sids.clone();
     want.sort();
+    // Three session runs and the plain run outside any session are cut.
     assert_eq!(
         (stopped, report.cut_run_count, report.triggers_suspended),
-        (want, 3, true)
+        (want, 4, true)
     );
     assert_eq!(report.unfinished_hooks, None);
     for pid in &pids {

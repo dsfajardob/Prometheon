@@ -47,6 +47,8 @@ const TICK: Duration = Duration::from_secs(1);
 /// A schedule slot older than this when the daemon looks is logged as missed, not started.
 const MISSED_GRACE_MS: i64 = 120_000;
 const STABLE_MS: i64 = FILE_WATCH_STABLE_SECONDS as i64 * 1000;
+/// How long a file its ceiling or its checks held back waits before it is tried again.
+const HELD_RETRY_MS: i64 = 60_000;
 /// Ticks between two looks at whether the computer should be kept awake.
 const AWAKE_EVERY_TICKS: u32 = 15;
 
@@ -56,7 +58,7 @@ pub struct TriggerService {
     /// Per trigger: the last time its schedule was looked at.
     last_tick: Mutex<HashMap<TriggerId, i64>>,
     /// Per watched file: its size, its modified time and since when both are unchanged
-    /// (`i64::MAX` once it fired).
+    /// (`i64::MAX` once it fired; moved on when it was held, so it is tried again later).
     files: Mutex<HashMap<(TriggerId, PathBuf), FileSeen>>,
     /// One firing at a time, so a check and its record cannot interleave with another's.
     firing: tokio::sync::Mutex<()>,
@@ -326,6 +328,20 @@ pub async fn fire(
     ctx: &TriggerRenderContext<'_>,
     now: i64,
 ) -> Result<Option<TriggerRunRecord>, DaemonError> {
+    fire_as(state, store, config, (key, None), ctx, now).await
+}
+
+/// [`fire`], where a firing its daily ceiling or its launch checks hold back is recorded under
+/// `held_key` when there is one: `key` stays free to fire later, and `held_key` records the
+/// hold once.
+async fn fire_as(
+    state: &AppState,
+    store: &WorkspaceStore,
+    config: &TriggerConfig,
+    (key, held_key): (String, Option<String>),
+    ctx: &TriggerRenderContext<'_>,
+    now: i64,
+) -> Result<Option<TriggerRunRecord>, DaemonError> {
     let _one = state.triggers.firing.lock().await;
     if state.emergency_stop.triggers_suspended() {
         return Ok(None);
@@ -335,6 +351,14 @@ pub async fn fire(
         decide(state, store, config, (&key, false), &launch, now).await?
     else {
         return Ok(None);
+    };
+    let held = matches!(
+        outcome,
+        TriggerRunOutcome::BlockedCeiling | TriggerRunOutcome::BlockedPreflight
+    );
+    let key = match held_key {
+        Some(held_key) if held => held_key,
+        Some(_) | None => key,
     };
     let record = TriggerRunRecord {
         detail,
@@ -402,16 +426,21 @@ async fn drain_queue(
 fn slot_key(schedule: &TriggerSchedule, slot: i64, utc_offset_minutes: i32) -> String {
     match schedule {
         TriggerSchedule::Daily { .. } => {
-            let ctx = TriggerRenderContext {
-                now_utc_ms: slot,
-                utc_offset_minutes,
-                ..TriggerRenderContext::default()
-            };
-            let local = render_trigger_input("{time}", &ctx);
-            format!("schedule:daily:{}", local.get(..10).unwrap_or(&local))
+            format!("schedule:daily:{}", local_date(slot, utc_offset_minutes))
         }
         TriggerSchedule::Interval { .. } => schedule_idempotency_key(slot),
     }
+}
+
+/// The local date at `at` (`YYYY-MM-DD`).
+fn local_date(at: i64, utc_offset_minutes: i32) -> String {
+    let ctx = TriggerRenderContext {
+        now_utc_ms: at,
+        utc_offset_minutes,
+        ..TriggerRenderContext::default()
+    };
+    let local = render_trigger_input("{time}", &ctx);
+    local.get(..10).unwrap_or(&local).to_owned()
 }
 
 async fn tick_schedule(
@@ -554,17 +583,14 @@ async fn tick_files(
             if (seen.0, seen.1) != (size, modified) {
                 *seen = (size, modified, now);
             }
-            let ready = now.saturating_sub(seen.2) >= STABLE_MS;
-            if ready {
-                seen.2 = i64::MAX;
-            }
-            ready
+            now.saturating_sub(seen.2) >= STABLE_MS
         };
         if !ready {
             continue;
         }
         // The content's hash keys the firing, so the same file never fires twice, also after
-        // a restart or a touch; a changed file does.
+        // a restart or a touch; a changed file does. A file its ceiling or its checks hold back
+        // is not fired: it is tried again, its hold recorded once a local day.
         let hashed = path.clone();
         let hash = tokio::task::spawn_blocking(move || -> std::io::Result<String> {
             let mut hasher = blake3::Hasher::new();
@@ -580,15 +606,43 @@ async fn tick_files(
         } else {
             None
         };
+        let offset = utc_offset_minutes(state, now).await;
+        let held_key = format!("file-held:{rel}:{hash}:{}", local_date(now, offset));
         let ctx = TriggerRenderContext {
             now_utc_ms: now,
-            utc_offset_minutes: utc_offset_minutes(state, now).await,
+            utc_offset_minutes: offset,
             file_name: Some(&name),
             file_path: Some(&rel),
             file_text: text.as_deref(),
             call: None,
         };
-        fire(state, store, config, key, &ctx, now).await?;
+        fire_as(
+            state,
+            store,
+            config,
+            (key.clone(), Some(held_key)),
+            &ctx,
+            now,
+        )
+        .await?;
+        let fired: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM trigger_runs WHERE trigger_id = ?1 AND idempotency_key = ?2",
+        )
+        .bind(config.id.as_str())
+        .bind(&key)
+        .fetch_optional(store.db().pool())
+        .await?;
+        let mut files = locked(&state.triggers.files);
+        if let Some(seen) = files.get_mut(&(config.id.clone(), path))
+            && (seen.0, seen.1) == (size, modified)
+        {
+            // Done once fired; a held file is looked at again a while later.
+            seen.2 = if fired.is_some() {
+                i64::MAX
+            } else {
+                now.saturating_sub(STABLE_MS).saturating_add(HELD_RETRY_MS)
+            };
+        }
     }
     Ok(())
 }
@@ -699,7 +753,8 @@ pub fn spawn(state: AppState, stop: CancellationToken) -> tokio::task::JoinHandl
     })
 }
 
-/// Needs you: a trigger whose latest firing was held by its checks or its daily ceiling.
+/// Needs you: a trigger that is on and whose latest firing was held by its checks or its daily
+/// ceiling.
 pub async fn blocked_trigger_items(state: &AppState) -> Vec<AttentionItem> {
     let mut items = Vec::new();
     let Ok(entries) = state.db.list_workspaces().await else {
@@ -710,7 +765,9 @@ pub async fn blocked_trigger_items(state: &AppState) -> Vec<AttentionItem> {
         else {
             continue;
         };
-        for config in list_triggers(store.db()).await.unwrap_or_default() {
+        let configs = list_triggers(store.db()).await.unwrap_or_default();
+        // A trigger turned off asks nothing of the person.
+        for config in configs.into_iter().filter(|c| c.enabled) {
             // The newest run that started or was held decides: a later start clears it.
             let runs = list_runs(store.db(), &config.id, 30)
                 .await
@@ -746,6 +803,7 @@ pub async fn blocked_trigger_items(state: &AppState) -> Vec<AttentionItem> {
                 action_label: "Open trigger".to_owned(),
                 waiting_since_utc_ms: run.fired_at_utc_ms,
                 gate: None,
+                trigger_id: Some(config.id.clone()),
             });
         }
     }

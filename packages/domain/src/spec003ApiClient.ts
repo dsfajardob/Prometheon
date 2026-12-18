@@ -11,6 +11,7 @@ import type {
   CardSize,
   CheckDirectoryResponse,
   CommitAuthorMode,
+  ConcurrencySettings,
   CopySessionDocsRequest,
   CopySessionDocsResponse,
   CreateDirectoryRequest,
@@ -18,18 +19,21 @@ import type {
   CreateSessionRequest,
   CreateSessionTurnInput,
   DeliveryPolicy,
+  EmergencyStopReport,
   FsDirectoryEntry,
   FsShortcut,
   GateConflict,
   GeneralSettings,
   GateDecisionRequest,
   LimitKind,
+  NodeId,
   OpenGate,
   PauseReason,
   ProjectId,
   RecoveryBannerSummary,
   ReviseSessionSpecRequest,
   ReviseSessionSpecResponse,
+  RunId,
   Session,
   SessionAssetRecord,
   SessionAttachment,
@@ -56,6 +60,7 @@ import type {
   TriggerRunOutcome,
   TriggerRunRecord,
   RunTriggerRequest,
+  SessionToTriggerRequest,
   TurnActivityItem,
   TurnAgentExecution,
   TurnConversationItem,
@@ -69,11 +74,10 @@ import type {
   UpdateSessionTurnRequest,
   UpdateSessionYoloRequest,
   Weekday,
-  YoloConfig,
 } from '@prometheon/contracts';
 import { toWebSocketBaseUrl } from './builderApiClient';
 import type { BuilderWebSocketLike } from './builderApiClient';
-import { parseAgentOverride, parseGateKind, parseQuotaStatus } from './apiClient';
+import { parseAgentOverride, parseGateKind, parseQuotaStatus, parseYoloConfig } from './apiClient';
 import { parseSessionTemplateDocument } from './definitionRegistry';
 import { parseFlowInputBindingDef } from './harnessApiClient';
 import type { WebSocketConnectionState } from './runTelemetryStore';
@@ -100,6 +104,34 @@ export interface SessionEventFrame {
   readonly seq: number;
   readonly stream: 'run' | 'session';
   readonly type: string;
+  /** Set when the event moves a node in, along or out of the line for a place to run. */
+  readonly queue?: SessionQueueChange | undefined;
+}
+
+/** A change to the line of nodes waiting for a place to run. */
+export interface SessionQueueChange {
+  readonly runId: RunId;
+  /** `null`: every node of the run left the line (the run ended or was cut). */
+  readonly nodeId: NodeId | null;
+  /** The node's place in line, 1 is next; `null` once it left the line. */
+  readonly position: number | null;
+}
+
+function parseQueueChange(type: string, event: Record<string, unknown>): SessionQueueChange | undefined {
+  const runId = (): RunId => expectString(event['run_id'], 'StoredEvent.payload.event.run_id');
+  const nodeId = (): NodeId => expectString(event['node_id'], 'StoredEvent.payload.event.node_id');
+  switch (type) {
+    case 'node_queue_updated':
+      return { runId: runId(), nodeId: nodeId(), position: expectNumber(event['position'], 'StoredEvent.payload.event.position') };
+    case 'node_queue_admitted':
+      return { runId: runId(), nodeId: nodeId(), position: null };
+    case 'run_cut':
+      return { runId: runId(), nodeId: expectNullableString(event['node_id'], 'StoredEvent.payload.event.node_id'), position: null };
+    case 'step_run_finished':
+      return { runId: runId(), nodeId: null, position: null };
+    default:
+      return undefined;
+  }
 }
 
 export interface SessionEventHandlers {
@@ -183,11 +215,21 @@ export interface Spec003ApiClient {
   resumeAllStopped?: () => Promise<RecoveryBannerSummary>;
   /** Hides the strip without changing any session; answers with what still waits. */
   dismissRecoveryBanner?: () => Promise<RecoveryBannerSummary>;
+  /** Stops everything at once, with no confirmation (`POST /api/emergency-stop`). */
+  emergencyStop?: () => Promise<EmergencyStopReport>;
+  /** Turns triggers on again after an emergency stop; answers with what still waits. */
+  resumeTriggers?: () => Promise<RecoveryBannerSummary>;
   getGeneralSettings?: () => Promise<GeneralSettings>;
   updateGeneralSettings?: (settings: GeneralSettings) => Promise<GeneralSettings>;
+  /** The app-wide caps on agent invocations running at once (`GET /api/settings/concurrency`). */
+  getConcurrencySettings?: () => Promise<ConcurrencySettings>;
+  /** Changes only the caps the patch names; answers with every cap. */
+  updateConcurrencySettings?: (patch: ConcurrencySettings) => Promise<ConcurrencySettings>;
   listProjectTriggers?: (projectId: ProjectId) => Promise<TriggerConfig[]>;
   createTrigger?: (projectId: ProjectId, draft: TriggerDraft) => Promise<TriggerConfig>;
   updateTrigger?: (triggerId: TriggerId, draft: TriggerDraft) => Promise<TriggerConfig>;
+  /** A trigger, saved off, that starts this session's launch again (`POST /api/sessions/{id}/to-trigger`). */
+  sessionToTrigger?: (sessionId: SessionId, req: SessionToTriggerRequest) => Promise<TriggerConfig>;
   /** Fires the trigger now; the same caller key never starts a second session. */
   runTrigger?: (triggerId: TriggerId, req: RunTriggerRequest) => Promise<TriggerRunRecord>;
   /** What a firing now would do, without recording or starting anything. */
@@ -214,7 +256,8 @@ export function parseSessionEventFrame(value: unknown): SessionEventFrame {
   }
   const event = expectRecord(payload['event'], 'StoredEvent.payload.event');
   const type = stream === 'session' ? expectString(event['type'], 'StoredEvent.payload.event.type') : 'run';
-  return { seq, stream, type };
+  const queue = stream === 'session' ? parseQueueChange(type, event) : undefined;
+  return queue === undefined ? { seq, stream, type } : { seq, stream, type, queue };
 }
 
 function connectSessionEventStream(
@@ -820,17 +863,6 @@ function parseNullableBoolean(value: unknown, field: string): boolean | null {
   return value === undefined || value === null ? null : expectBoolean(value, field);
 }
 
-function parseYoloConfig(value: unknown, field: string): YoloConfig {
-  const rec = expectRecord(value, field);
-  const gates = rec['auto_resolve_gates'];
-  return {
-    ...(gates !== undefined
-      ? { auto_resolve_gates: gates === null ? null : expectArray(gates, `${field}.auto_resolve_gates`).map((g, i) => parseGateKind(g, `${field}.auto_resolve_gates[${String(i)}]`)) }
-      : {}),
-    ...(rec['auto_answer_questions'] !== undefined ? { auto_answer_questions: parseNullableBoolean(rec['auto_answer_questions'], `${field}.auto_answer_questions`) } : {}),
-  };
-}
-
 function parseNodeOverride(value: unknown, field: string): SessionNodeOverride {
   const rec = expectRecord(value, field);
   return {
@@ -1053,6 +1085,21 @@ export function parseRecoveryBannerSummary(value: unknown, field: string = 'Reco
   };
 }
 
+export function parseEmergencyStopReport(value: unknown, field: string = 'EmergencyStopReport'): EmergencyStopReport {
+  const rec = expectRecord(value, field);
+  return {
+    stopped_session_ids: expectStringArray(rec['stopped_session_ids'], `${field}.stopped_session_ids`),
+    cut_run_count: expectNumber(rec['cut_run_count'], `${field}.cut_run_count`),
+    triggers_suspended: expectBoolean(rec['triggers_suspended'], `${field}.triggers_suspended`),
+    elapsed_ms: expectNumber(rec['elapsed_ms'], `${field}.elapsed_ms`),
+    stopped_at_utc_ms: expectNumber(rec['stopped_at_utc_ms'], `${field}.stopped_at_utc_ms`),
+    ...(rec['workspace_root'] !== undefined ? { workspace_root: expectNullableString(rec['workspace_root'], `${field}.workspace_root`) } : {}),
+    ...(rec['unfinished_hooks'] !== undefined && rec['unfinished_hooks'] !== null
+      ? { unfinished_hooks: expectStringArray(rec['unfinished_hooks'], `${field}.unfinished_hooks`) }
+      : {}),
+  };
+}
+
 const AFTER_RESTART_POLICIES: readonly AfterRestartPolicy[] = ['wait_paused', 'auto_resume'];
 
 export function parseGeneralSettings(value: unknown, field: string = 'GeneralSettings'): GeneralSettings {
@@ -1060,6 +1107,25 @@ export function parseGeneralSettings(value: unknown, field: string = 'GeneralSet
   const policy = AFTER_RESTART_POLICIES.find((p) => p === rec['after_restart_policy']);
   if (policy === undefined) throw new Error(`Invalid AfterRestartPolicy for ${field}.after_restart_policy`);
   return { after_restart_policy: policy };
+}
+
+function parseCap(value: unknown, field: string): number | undefined {
+  return value === undefined || value === null ? undefined : expectNumber(value, field);
+}
+
+export function parseConcurrencySettings(value: unknown, field: string = 'ConcurrencySettings'): ConcurrencySettings {
+  const rec = expectRecord(value, field);
+  const global = parseCap(rec['global_max_workers'], `${field}.global_max_workers`);
+  const local = parseCap(rec['local_model_max_workers'], `${field}.local_model_max_workers`);
+  const caps = rec['per_harness_caps'] === undefined || rec['per_harness_caps'] === null
+    ? undefined
+    : Object.fromEntries(Object.entries(expectRecord(rec['per_harness_caps'], `${field}.per_harness_caps`))
+      .map(([id, cap]) => [id, expectNumber(cap, `${field}.per_harness_caps.${id}`)]));
+  return {
+    ...(global !== undefined ? { global_max_workers: global } : {}),
+    ...(local !== undefined ? { local_model_max_workers: local } : {}),
+    ...(caps !== undefined ? { per_harness_caps: caps } : {}),
+  };
 }
 
 const TRIGGER_OUTCOMES: readonly TriggerRunOutcome[] = ['started', 'queued', 'skipped_overlap', 'blocked_ceiling', 'blocked_preflight', 'failed', 'missed'];
@@ -1219,6 +1285,7 @@ export function parseAttentionItem(
     ...(rec['gate'] !== undefined && rec['gate'] !== null
       ? { gate: parseOpenGate(rec['gate'], `${field}.gate`) }
       : {}),
+    ...(typeof rec['trigger_id'] === 'string' ? { trigger_id: rec['trigger_id'] } : {}),
   };
 }
 
@@ -1540,6 +1607,14 @@ export function createSpec003ApiClient(
       return fetchJson(`${normalizedBase}/api/recovery/dismiss`, { method: 'POST' }, (raw) => parseRecoveryBannerSummary(raw));
     },
 
+    emergencyStop(): Promise<EmergencyStopReport> {
+      return fetchJson(`${normalizedBase}/api/emergency-stop`, { method: 'POST' }, (raw) => parseEmergencyStopReport(raw));
+    },
+
+    resumeTriggers(): Promise<RecoveryBannerSummary> {
+      return fetchJson(`${normalizedBase}/api/emergency-stop/resume-triggers`, { method: 'POST' }, (raw) => parseRecoveryBannerSummary(raw));
+    },
+
     getGeneralSettings(): Promise<GeneralSettings> {
       return fetchJson(`${normalizedBase}/api/settings/general`, { method: 'GET' }, (raw) => parseGeneralSettings(raw));
     },
@@ -1549,6 +1624,18 @@ export function createSpec003ApiClient(
         `${normalizedBase}/api/settings/general`,
         { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(settings) },
         (raw) => parseGeneralSettings(raw),
+      );
+    },
+
+    getConcurrencySettings(): Promise<ConcurrencySettings> {
+      return fetchJson(`${normalizedBase}/api/settings/concurrency`, { method: 'GET' }, (raw) => parseConcurrencySettings(raw));
+    },
+
+    updateConcurrencySettings(patch: ConcurrencySettings): Promise<ConcurrencySettings> {
+      return fetchJson(
+        `${normalizedBase}/api/settings/concurrency`,
+        { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch) },
+        (raw) => parseConcurrencySettings(raw),
       );
     },
 
@@ -1570,6 +1657,14 @@ export function createSpec003ApiClient(
       return fetchJson(
         `${normalizedBase}/api/triggers/${encodeURIComponent(triggerId)}`,
         { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(draft) },
+        (raw) => parseTriggerConfig(raw),
+      );
+    },
+
+    sessionToTrigger(sessionId: SessionId, req: SessionToTriggerRequest): Promise<TriggerConfig> {
+      return fetchJson(
+        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/to-trigger`,
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(req) },
         (raw) => parseTriggerConfig(raw),
       );
     },

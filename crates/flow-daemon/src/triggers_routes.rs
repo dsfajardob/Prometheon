@@ -1,17 +1,19 @@
 //! Trigger routes (nested under `/api`): a project's triggers, running one now with the
-//! caller's idempotency key, a dry run, its last runs, and turning a session into a trigger.
+//! caller's idempotency key (from this computer only), a dry run, its last runs, and turning a
+//! session into a trigger.
 //! Also `flow-daemon trigger-run`, which calls the run route of the daemon over its data folder.
 
-use std::{path::Path, sync::Arc};
+use std::{net::SocketAddr, path::Path, sync::Arc};
 
 use axum::{
     Json, Router,
-    extract::{Path as AxumPath, Query, State},
+    extract::{ConnectInfo, Path as AxumPath, Query, State, rejection::ExtensionRejection},
     http::StatusCode,
     routing::{get, post},
 };
 use flow_contracts::{
-    CreateSessionRequest, FieldValidationError, ProjectId, RunTriggerRequest, SessionId,
+    CreateSessionRequest, CreateSessionTurnInput, FieldValidationError, ProjectId,
+    RunTriggerRequest, Session, SessionAttachment, SessionFolderBinding, SessionId,
     SessionToTriggerRequest, TriggerConfig, TriggerDraft, TriggerDryRun, TriggerId, TriggerKind,
     TriggerRunRecord, generate_prefixed_ulid, now_utc_ms,
 };
@@ -190,11 +192,33 @@ async fn call_context<'a>(
     Ok((key, ctx))
 }
 
+/// The address the request came from, as the server saw it; none when it was not served over
+/// a socket (a router called directly), which counts as not this computer.
+type Peer = Result<ConnectInfo<SocketAddr>, ExtensionRejection>;
+
+/// Running a trigger is for programs on this computer only: any other peer gets 403.
+fn only_this_computer(peer: &Peer) -> Result<(), Spec002ApiError> {
+    if peer
+        .as_ref()
+        .is_ok_and(|ConnectInfo(addr)| addr.ip().is_loopback())
+    {
+        return Ok(());
+    }
+    let only = "A trigger is run only from this computer.";
+    Err(Spec002ApiError::new(
+        StatusCode::FORBIDDEN,
+        only,
+        Vec::new(),
+    ))
+}
+
 async fn run_trigger(
     State(state): State<AppState>,
+    peer: Peer,
     AxumPath(id): AxumPath<TriggerId>,
     Json(req): Json<RunTriggerRequest>,
 ) -> Result<Json<TriggerRunRecord>, Spec002ApiError> {
+    only_this_computer(&peer)?;
     if state.emergency_stop.triggers_suspended() {
         let held = "Triggers are held back since the emergency stop; turn them on again first.";
         return Err(Spec002ApiError::conflict(held, Vec::new()));
@@ -218,9 +242,11 @@ async fn run_trigger(
 
 async fn dry_run_trigger(
     State(state): State<AppState>,
+    peer: Peer,
     AxumPath(id): AxumPath<TriggerId>,
     Json(req): Json<RunTriggerRequest>,
 ) -> Result<Json<TriggerDryRun>, Spec002ApiError> {
+    only_this_computer(&peer)?;
     let (store, config) = find_trigger(&state, &id, false).await?;
     let now = now_utc_ms();
     let (key, ctx) = call_context(&state, &req, now).await?;
@@ -264,40 +290,101 @@ async fn trigger_runs(
     Ok(Json(list_runs(store.db(), &id, i64::from(limit)).await?))
 }
 
+/// The launch a trigger made from `session` starts: its flow (or its hand-written turns), brief
+/// and choices. What belonged to that one session stays behind: its own branches (each firing
+/// gets new ones) and the files stored for it (an attachment the launch cannot read again).
+fn launch_of(
+    session: &Session,
+    project_id: ProjectId,
+) -> Result<CreateSessionRequest, Spec002ApiError> {
+    let snap = session.launch_snapshot.as_ref();
+    let turns: Vec<CreateSessionTurnInput> = if session.flow_id.is_some() {
+        Vec::new()
+    } else {
+        (session.turns.iter())
+            .map(|t| CreateSessionTurnInput {
+                title: t.title.clone(),
+                round: t.round,
+                requires: t.requires.clone(),
+                output_spec: t.output_spec.clone(),
+                human_gate: t.human_gate,
+                loop_label: t.loop_label.clone(),
+                agent_names: t.agents.iter().map(|a| a.agent_name.clone()).collect(),
+            })
+            .collect()
+    };
+    if session.flow_id.is_none() && turns.is_empty() {
+        let only = "Only a session started from a flow or with its own turns can become a trigger.";
+        return Err(invalid("session_id", only.to_owned()));
+    }
+    let folder_bindings = session.folder_bindings.as_ref().map(|list| {
+        (list.iter())
+            .map(|b| SessionFolderBinding {
+                session_branch: None,
+                ..b.clone()
+            })
+            .collect()
+    });
+    let attachments: Option<Vec<SessionAttachment>> = snap
+        .and_then(|s| s.attachments.as_ref())
+        .map(|list| {
+            list.iter()
+                .filter(|a| !is_stored_file(a))
+                .cloned()
+                .collect()
+        })
+        .filter(|list: &Vec<SessionAttachment>| !list.is_empty());
+    Ok(CreateSessionRequest {
+        project_id: Some(project_id),
+        flow_id: session.flow_id.clone(),
+        project_name: Some(session.project_name.clone()),
+        title: session.title.clone(),
+        brief: session.brief.clone(),
+        yolo_enabled: session.yolo_enabled,
+        turns,
+        delivery_policy: Some(session.delivery_policy),
+        commit_author_mode: Some(session.commit_author_mode),
+        spec_id: session.spec_id.clone(),
+        skip_spec_turn: session.skip_spec_turn,
+        skip_optional_steps: session.skip_optional_steps,
+        folder_bindings,
+        yolo: session
+            .yolo
+            .clone()
+            .or_else(|| snap.and_then(|s| s.yolo.clone())),
+        disabled_node_ids: snap.and_then(|s| s.chosen_disabled_node_ids.clone()),
+        max_rounds: snap.and_then(|s| s.max_rounds),
+        cards_by: snap.and_then(|s| s.cards_by),
+        input_is_spec: snap.and_then(|s| s.input_is_spec),
+        selected_folder_ids: snap.and_then(|s| s.selected_folder_ids.clone()),
+        named_inputs: snap.and_then(|s| s.named_inputs.clone()),
+        node_overrides: snap.and_then(|s| s.node_overrides.clone()),
+        attachments,
+        ..CreateSessionRequest::default()
+    })
+}
+
+/// A file a launch stored in the workspace: the snapshot names it by its asset address, which a
+/// new launch cannot read as content.
+fn is_stored_file(file: &SessionAttachment) -> bool {
+    file.hash.is_some() || file.path.starts_with("/api/assets/")
+}
+
 async fn session_to_trigger(
     State(state): State<AppState>,
     AxumPath(sid): AxumPath<SessionId>,
     Json(req): Json<SessionToTriggerRequest>,
 ) -> Result<(StatusCode, Json<TriggerConfig>), Spec002ApiError> {
     let (store, session) = find_session_store_for_write(&state, &sid).await?;
-    let (Some(project_id), Some(snap)) = (session.project_id.clone(), &session.launch_snapshot)
-    else {
-        let only = "Only a session started from a flow can become a trigger.";
+    let Some(project_id) = session.project_id.clone() else {
+        let only = "Only a session of a project can become a trigger.";
         return Err(invalid("session_id", only.to_owned()));
-    };
-    let launch = CreateSessionRequest {
-        project_id: Some(project_id.clone()),
-        flow_id: session.flow_id.clone(),
-        title: session.title.clone(),
-        brief: session.brief.clone(),
-        yolo_enabled: session.yolo_enabled,
-        delivery_policy: Some(session.delivery_policy),
-        commit_author_mode: Some(session.commit_author_mode),
-        disabled_node_ids: snap.chosen_disabled_node_ids.clone(),
-        yolo: snap.yolo.clone(),
-        max_rounds: snap.max_rounds,
-        cards_by: snap.cards_by,
-        input_is_spec: snap.input_is_spec,
-        selected_folder_ids: snap.selected_folder_ids.clone(),
-        named_inputs: snap.named_inputs.clone(),
-        node_overrides: snap.node_overrides.clone(),
-        ..CreateSessionRequest::default()
     };
     let draft = TriggerDraft {
         name: req.name.unwrap_or_else(|| session.title.clone()),
         enabled: false,
         kind: req.kind,
-        launch,
+        launch: launch_of(&session, project_id.clone())?,
         overlap: req.overlap,
         daily_ceiling: req.daily_ceiling,
     };

@@ -15,8 +15,9 @@ use flow_contracts::{
     NodeKind, NodeRunStatus, OutputCheckContext, OutputContract, OutputEvidence, OutputFinding,
     OutputKind, OutputValidationRecord, RunDetailsResponse, RunId, RunStatus, Session,
     SessionAssetRecord, SessionCard, SessionCheckpoint, SessionEvent, SessionId,
-    SessionNodeOverride, SessionStatus, SessionTurn, StepGateDef, TokenUsage, TurnId,
-    TurnOutputRecord, TurnStatus, YoloConfig, generate_prefixed_ulid, now_utc_ms,
+    SessionNodeOverride, SessionStatus, SessionTimelineSpan, SessionTurn, StepGateDef,
+    TimelineSpanKind, TokenUsage, TurnId, TurnOutputRecord, TurnStatus, YoloConfig,
+    generate_prefixed_ulid, now_utc_ms,
     session_runtime::{GateDecision, GateId, OpenGate},
 };
 use flow_engine::{
@@ -1832,8 +1833,49 @@ impl Driver {
             preview_url_or_path: Some(a.relative_path),
             created_at_utc_ms: a.created_at_utc_ms,
         }));
+        // The time each agent of the step waited in line for a place to run, kept apart from
+        // its working time on the timeline.
+        let filter = EventFilter {
+            session_id: Some(self.sid.clone()),
+            run_id: Some(details.summary.run_id.clone()),
+        };
+        let events = self.store.db().event_store();
+        let waits: Vec<_> = (events.replay(&filter, 0, u32::MAX).await?.into_iter())
+            .filter_map(|e| {
+                let EventPayload::Session(SessionEvent::NodeQueueAdmitted {
+                    node_id,
+                    waited_ms,
+                    ..
+                }) = e.payload
+                else {
+                    return None;
+                };
+                let waited = i64::try_from(waited_ms).ok().filter(|w| *w > 0)?;
+                Some((agent_of(&node_id)?, node_id, e.ts_utc_ms, waited))
+            })
+            .collect();
         let turn_id = &key.turn_id;
+        let card_id = key.card_id.as_ref();
         self.edit(|s| {
+            let card_code = (s.cards.iter())
+                .find(|c| Some(&c.id) == card_id)
+                .map(|c| c.code.clone());
+            let names = (s.turns.iter().find(|t| &t.id == turn_id)).map(|t| t.agents.as_slice());
+            for (agent_id, node_id, admitted_at, waited) in &waits {
+                let named = (names.unwrap_or_default().iter())
+                    .find(|a| agent_id.is_some() && &a.agent_id == agent_id);
+                s.timeline.push(SessionTimelineSpan {
+                    id: generate_prefixed_ulid("spn"),
+                    agent_name: named.map_or_else(|| node_id.to_string(), |a| a.agent_name.clone()),
+                    turn_id: Some(turn_id.clone()),
+                    card_code: card_code.clone(),
+                    kind: TimelineSpanKind::QueueWait,
+                    label: "In line for a place".to_owned(),
+                    start_utc_ms: admitted_at.saturating_sub(*waited),
+                    end_utc_ms: *admitted_at,
+                    override_audit: None,
+                });
+            }
             for asset in &assets {
                 if !s.assets.iter().any(|a| a.id == asset.id) {
                     s.assets.push(asset.clone());
@@ -2073,6 +2115,7 @@ impl Driver {
             &self.sid,
             self.ended,
             Some(&self.blocked),
+            !self.finished,
             change,
         )
         .await
@@ -2103,17 +2146,21 @@ pub(crate) async fn edit_session(
     ended: Option<SessionStatus>,
     change: impl FnMut(&mut Session) -> Result<bool, DaemonError>,
 ) -> Result<(), DaemonError> {
-    edit_session_as(db, sid, ended, None, change).await
+    edit_session_as(db, sid, ended, None, false, change).await
 }
 
 /// [`edit_session`] that also writes the cards YOLO stopped on (`block`, the driver's view;
 /// `None` leaves `blocked_by` as stored). A pause, a cancel or an end outranks the block, and
-/// the block outranks the status the turns and cards give.
+/// the block outranks the status the turns and cards give. While the driver still drives
+/// (`driving`: it has not finished the session), all turns done do not make it `Completed`
+/// yet: cards may still move and only the driver's finish completes it, so it reads `Running`
+/// until then (a status of `Completed` is never seen before the session finished).
 async fn edit_session_as(
     db: &WorkspaceDb,
     sid: &SessionId,
     ended: Option<SessionStatus>,
     block: Option<&Option<Vec<CardId>>>,
+    driving: bool,
     mut change: impl FnMut(&mut Session) -> Result<bool, DaemonError>,
 ) -> Result<(), DaemonError> {
     for _ in 0..EDIT_TRIES {
@@ -2138,6 +2185,7 @@ async fn edit_session_as(
             Some(ended) => ended,
             None if held => session.status,
             None if blocked && !is_ended(session.status) => SessionStatus::BlockedNeedsYou,
+            None if driving && computed == SessionStatus::Completed => SessionStatus::Running,
             None => computed,
         };
         let active = [

@@ -12,7 +12,10 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_CORE_INSTRUCTION } from '@prometheon/contracts';
 import type {
+  AppSettings,
+  AttentionItem,
   BrowseDirectoryResponse,
+  GeneralSettings,
   CreateProjectRequest,
   LinkedFolder,
   Project,
@@ -23,8 +26,10 @@ import {
   createSpec003ApiClient,
   createStarterAgents,
   useNavigationStore,
+  useProjectStore,
   useSessionStore,
 } from '@prometheon/domain';
+import type { Spec003ApiClient } from '@prometheon/domain';
 import {
   makeCard,
   makeExec,
@@ -33,6 +38,8 @@ import {
 } from '@prometheon/domain/testing';
 import { FlowWorkbench } from '../FlowWorkbench';
 import { FlowsTab, FoldersTab, ProjectHomePage } from '../workspace';
+import { SettingsGeneralPanel } from '../pages/SettingsGeneralPanel';
+import { SessionWorkspace } from '../session/SessionWorkspace';
 import { HomeOverviewPage } from './HomeOverviewPage';
 
 function makeProject(overrides: Partial<Project> = {}): Project {
@@ -569,5 +576,70 @@ describe('HomeOverviewPage & FolderPickerModal Integration', () => {
     expect(screen.getByTestId('run-single-agent-button').hasAttribute('disabled')).toBe(true);
     expect(screen.getByTestId('single-agent-unavailable-hint').textContent).toBe('Folder unavailable');
     expect(onDeleteProject).not.toHaveBeenCalled();
+  });
+});
+
+describe('Trigger starts: session action, attribution, Needs you and keeping awake', () => {
+  afterEach(() => {
+    cleanup();
+    useSessionStore.getState().reset();
+    useProjectStore.getState().reset();
+    useNavigationStore.getState().resetNavigation();
+  });
+
+  it('makes an off trigger from a session, shows who started it, and opens the Triggers tab', async () => {
+    const sessionToTrigger = vi.fn<NonNullable<Spec003ApiClient['sessionToTrigger']>>(async (_sessionId, req) => ({
+      id: 'trg_2', project_id: 'prj_01JCALCULADORA', name: req.name ?? '', enabled: false, kind: req.kind, overlap: 'queue',
+      daily_ceiling: req.daily_ceiling, created_at_utc_ms: 0, updated_at_utc_ms: 0,
+      launch: { project_id: 'prj_01JCALCULADORA', project_name: null, flow_id: 'flw_nightly', title: 'T', brief: '', yolo_enabled: false, turns: [] },
+    }));
+    const session = makeSession({
+      id: 'ses_trig', project_id: 'prj_01JCALCULADORA', flow_id: 'flw_nightly', status: 'Completed',
+      trigger_attribution: { trigger_id: 'trg_1', trigger_name: 'Nightly build', idempotency_key: 'k', fired_at_utc_ms: Date.UTC(2026, 11, 18, 2, 0) },
+    });
+    render(<SessionWorkspace session={session} activeTab="summary" agents={[]} spec003Client={{ ...createSpec003ApiClient('http://127.0.0.1:1'), sessionToTrigger }} onChangeTab={vi.fn()} onBackToHome={vi.fn()} />);
+    expect(screen.getByTestId('session-trigger-attribution').textContent).toMatch(/^Started by Nightly build, \S/);
+    fireEvent.click(screen.getByTestId('session-controls-trigger'));
+    expect(screen.queryByTestId('session-control-finish')).toBeNull();
+    fireEvent.click(screen.getByTestId('session-make-trigger'));
+    await waitFor(() => { expect(useProjectStore.getState().activeTab).toBe('triggers'); });
+    // The daemon copies the launch from what the session stored.
+    expect(sessionToTrigger).toHaveBeenCalledWith('ses_trig', { name: session.title, kind: { kind: 'local_call' }, overlap: 'queue', daily_ceiling: 1 });
+    expect(useProjectStore.getState().activeProjectId).toBe('prj_01JCALCULADORA');
+    expect(useProjectStore.getState().focusedTriggerId).toBe('trg_2');
+  });
+
+  it('keeps held triggers from the one attention read: nav count, Home item, and Open trigger', async () => {
+    const held: AttentionItem = {
+      id: 'att_trigger_trg_1', trigger_id: 'trg_1', kind: 'BlockedTrigger', session_id: '', session_title: '', project_id: 'prj_01JCALCULADORA',
+      project_name: 'calculadora', sentence: "Trigger 'Nightly build' did not start its session.", action_label: 'Open trigger', waiting_since_utc_ms: Date.now(),
+    };
+    useSessionStore.getState().setClient({ ...createSpec003ApiClient('http://127.0.0.1:1'), listAttention: async () => [held] });
+    await useSessionStore.getState().loadGates();
+    expect(useSessionStore.getState().blockedTriggers).toEqual([held]);
+    const workbench = render(<FlowWorkbench apiBaseUrl="http://127.0.0.1:4310" />);
+    expect(screen.getByTestId('nav-home-attention-count').textContent).toBe('1');
+    expect(screen.getByTestId('attention-item-att_trigger_trg_1').textContent).toContain('calculadora · ');
+    expect(screen.queryByTestId('attention-open-session-att_trigger_trg_1')).toBeNull();
+    workbench.unmount();
+    const onOpenProject = vi.fn();
+    render(<HomeOverviewPage sessions={[]} agents={[]} projects={[]} onOpenSession={vi.fn()} onOpenProject={onOpenProject} onCreateProject={vi.fn().mockResolvedValue(null)} onDeleteProject={vi.fn()} />);
+    fireEvent.click(screen.getByTestId('attention-open-trigger-att_trigger_trg_1'));
+    expect(onOpenProject).toHaveBeenCalledWith('prj_01JCALCULADORA');
+    expect(useProjectStore.getState().activeTab).toBe('triggers');
+    expect(useProjectStore.getState().focusedTriggerId).toBe('trg_1');
+  });
+
+  it('keeps the machine awake only once switched on, off by default', async () => {
+    const patchSettings = vi.fn(async (patch: AppSettings) => patch);
+    const general = { getGeneralSettings: async () => ({ after_restart_policy: 'wait_paused' as const }), updateGeneralSettings: async (s: GeneralSettings) => s };
+    render(<SettingsGeneralPanel client={general} harnesses={[]} settingsClient={{ getSettings: async () => ({}), patchSettings }} />);
+    const toggle = screen.getByTestId('settings-keep-awake');
+    if (!(toggle instanceof HTMLInputElement)) throw new Error('the switch is a checkbox');
+    await waitFor(() => { expect(toggle.hasAttribute('disabled')).toBe(false); });
+    expect(toggle.checked).toBe(false);
+    fireEvent.click(toggle);
+    await waitFor(() => { expect(patchSettings).toHaveBeenCalledWith({ keep_awake_while_running: true }); });
+    await waitFor(() => { expect(toggle.checked).toBe(true); });
   });
 });
