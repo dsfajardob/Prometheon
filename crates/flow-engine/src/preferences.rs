@@ -330,8 +330,14 @@ mod tests {
         assert_eq!(effective.settings.default_cli, Some(cli("b")));
         // What runs is the project's CLI on its own default model, never the user's.
         let runs = effective.default_cli.effective;
-        assert_eq!(runs.as_ref().map(|c| c.harness_id.clone()), Some("b".into()));
-        assert_eq!(runs.as_ref().and_then(|c| c.model.as_deref()), Some("m-default"));
+        assert_eq!(
+            runs.as_ref().map(|c| c.harness_id.clone()),
+            Some("b".into())
+        );
+        assert_eq!(
+            runs.as_ref().and_then(|c| c.model.as_deref()),
+            Some("m-default")
+        );
         assert_eq!(runs.and_then(|c| c.effort), None);
     }
 
