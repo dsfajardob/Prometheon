@@ -2,12 +2,15 @@ import { create } from 'zustand';
 import type { StoreApi, UseBoundStore } from 'zustand';
 import type {
   AttentionItem,
+  BreakpointActionRequest,
+  BreakpointTarget,
   CardId,
   CreateSessionCardRequest,
   CreateSessionRequest,
   CreateSessionTurnInput,
   EmergencyStopReport,
   GateDecision,
+  HeldBreakpoint,
   OpenGate,
   ProjectId,
   RecoveryBannerSummary,
@@ -65,6 +68,12 @@ interface SessionStoreData {
   readonly yoloErrors: Readonly<Record<SessionId, string>>;
   /** Nodes of each watched session waiting for a place to run, from its live events. */
   readonly queuedNodes: Readonly<Record<SessionId, readonly QueuedNode[]>>;
+  /** Nodes of each session paused at a breakpoint now. */
+  readonly heldBreakpoints: Readonly<Record<SessionId, readonly HeldBreakpoint[]>>;
+  /** One calm line about a decision that came too late: the hold no longer waits. */
+  readonly breakpointNotice: string | null;
+  /** The held breakpoint a view should open (a Needs you item, or the person's click). */
+  readonly focusedBreakpointId: string | null;
 }
 
 /** A node waiting for a place to run; `position` 1 is next. */
@@ -222,6 +231,15 @@ export interface SessionStoreState extends SessionStoreData {
    * own words, or null; the caller shows it, the session error stays untouched.
    */
   readonly recoveryAction: (action: RecoveryAction, client?: RecoveryClient) => Promise<string | null>;
+  /** Replaces where the session pauses; `stepMode` left out keeps it. Without a daemon it changes here. */
+  readonly setBreakpoints: (sessionId: SessionId, targets: readonly BreakpointTarget[], stepMode?: boolean, client?: Spec003ApiClient) => Promise<boolean>;
+  readonly loadHeldBreakpoints: (sessionId: SessionId, client?: Spec003ApiClient) => Promise<void>;
+  /**
+   * Sends a decision at a held breakpoint. Answers the daemon's refusal in its own words (an
+   * invalid manual output), or null; a hold that no longer waits sets the calm notice instead.
+   */
+  readonly resolveBreakpoint: (sessionId: SessionId, breakpointId: string, action: BreakpointActionRequest, client?: Spec003ApiClient) => Promise<string | null>;
+  readonly focusBreakpoint: (breakpointId: string | null) => void;
   readonly clearError: () => void;
   readonly reset: () => void;
 }
@@ -306,6 +324,9 @@ function createInitialData(): SessionStoreData {
     yoloFlips: {},
     yoloErrors: {},
     queuedNodes: {},
+    heldBreakpoints: {},
+    breakpointNotice: null,
+    focusedBreakpointId: null,
   };
 }
 
@@ -1462,6 +1483,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
           // A move in line changes nothing else of the session; every other event may.
           if (frame.type === 'node_queue_updated') return;
           void refresh();
+          if (frame.type.startsWith('breakpoint_') || frame.type === 'session_finished') void get().loadHeldBreakpoints(sessionId, client);
           if (GATE_EVENT_TYPES.has(frame.type)) void get().loadGates(client);
         },
       });
@@ -1568,6 +1590,56 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       // Resumed sessions changed status: the lists everywhere show them again.
       if (action === 'resume-all') await get().loadSessions();
       return null;
+    },
+
+    async setBreakpoints(sessionId: SessionId, targets: readonly BreakpointTarget[], stepMode?: boolean, client?: Spec003ApiClient): Promise<boolean> {
+      const activeClient = client ?? get().client ?? undefined;
+      const step = stepMode === undefined ? {} : { step_mode: stepMode };
+      set({ errorMessage: null });
+      if (activeClient?.setSessionBreakpoints === undefined) {
+        set((state) => ({ sessions: state.sessions.map((s) => (s.id === sessionId ? { ...s, breakpoints: [...targets], ...step } : s)) }));
+        return true;
+      }
+      try {
+        const fresh = await activeClient.setSessionBreakpoints(sessionId, { breakpoints: [...targets], ...step });
+        set((state) => ({ sessions: upsertSessionInList(state.sessions, fresh) }));
+        return true;
+      } catch (err: unknown) {
+        set({ errorMessage: extractErrorMessage(err) });
+        return false;
+      }
+    },
+
+    async loadHeldBreakpoints(sessionId: SessionId, client?: Spec003ApiClient): Promise<void> {
+      const activeClient = client ?? get().client ?? undefined;
+      if (activeClient?.listHeldBreakpoints === undefined) return;
+      try {
+        const held = await activeClient.listHeldBreakpoints(sessionId);
+        set((state) => ({ heldBreakpoints: { ...state.heldBreakpoints, [sessionId]: held } }));
+      } catch {
+        // A failed read keeps the holds shown; a late decision answers 409 and reads again.
+      }
+    },
+
+    async resolveBreakpoint(sessionId: SessionId, breakpointId: string, action: BreakpointActionRequest, client?: Spec003ApiClient): Promise<string | null> {
+      const activeClient = client ?? get().client ?? undefined;
+      if (activeClient?.resolveBreakpoint === undefined) return 'Deciding at a pause needs the Prometheon daemon.';
+      set({ breakpointNotice: null });
+      try {
+        await activeClient.resolveBreakpoint(sessionId, breakpointId, action);
+        set((state) => ({
+          heldBreakpoints: { ...state.heldBreakpoints, [sessionId]: (state.heldBreakpoints[sessionId] ?? []).filter((h) => h.breakpoint_id !== breakpointId) },
+        }));
+      } catch (err: unknown) {
+        if (!(err instanceof Spec002ApiError) || err.status !== 409) return extractErrorMessage(err);
+        set({ breakpointNotice: 'This step is no longer waiting here. Resume the session to decide, or look again below.' });
+      }
+      await get().loadHeldBreakpoints(sessionId, activeClient);
+      return null;
+    },
+
+    focusBreakpoint(breakpointId: string | null): void {
+      set({ focusedBreakpointId: breakpointId });
     },
 
     clearError(): void {

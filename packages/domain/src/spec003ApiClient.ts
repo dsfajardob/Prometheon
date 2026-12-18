@@ -5,6 +5,8 @@ import type {
   AttentionItem,
   AttentionKind,
   BoardColumn,
+  BreakpointActionRequest,
+  BreakpointTarget,
   BrowseDirectoryResponse,
   CardId,
   CardsBy,
@@ -25,6 +27,7 @@ import type {
   GateConflict,
   GeneralSettings,
   GateDecisionRequest,
+  HeldBreakpoint,
   LimitKind,
   NodeId,
   OpenGate,
@@ -40,6 +43,7 @@ import type {
   SessionCard,
   SessionFolderBinding,
   SessionId,
+  SessionLaunchSnapshot,
   SessionNodeOverride,
   SessionPreflightCheck,
   SessionPreflightResponse,
@@ -49,6 +53,7 @@ import type {
   SessionTimelineSpan,
   SessionTurn,
   SelectCardsRequest,
+  SetBreakpointsRequest,
   SyncTurnCardsRequest,
   TimelineSpanKind,
   TokenUsage,
@@ -79,7 +84,7 @@ import { toWebSocketBaseUrl } from './builderApiClient';
 import type { BuilderWebSocketLike } from './builderApiClient';
 import { parseAgentOverride, parseGateKind, parseQuotaStatus, parseYoloConfig } from './apiClient';
 import { parseSessionTemplateDocument } from './definitionRegistry';
-import { parseFlowInputBindingDef } from './harnessApiClient';
+import { parseFlowConfigFile, parseFlowInputBindingDef } from './harnessApiClient';
 import type { WebSocketConnectionState } from './runTelemetryStore';
 import {
   expectArray,
@@ -237,6 +242,12 @@ export interface Spec003ApiClient {
   /** The latest firings, newest first (`GET /api/triggers/{id}/runs?limit=`). */
   listTriggerRuns?: (triggerId: TriggerId, limit: number) => Promise<TriggerRunRecord[]>;
   deleteTrigger?: (triggerId: TriggerId) => Promise<void>;
+  /** Replaces where the session pauses (`PUT /api/sessions/{id}/breakpoints`); answers with it. */
+  setSessionBreakpoints?: (sessionId: SessionId, req: SetBreakpointsRequest) => Promise<Session>;
+  /** The nodes of the session paused at a breakpoint now. */
+  listHeldBreakpoints?: (sessionId: SessionId) => Promise<HeldBreakpoint[]>;
+  /** Decides at a held breakpoint; 409 when it no longer waits, 422 when the decision is refused. */
+  resolveBreakpoint?: (sessionId: SessionId, breakpointId: string, action: BreakpointActionRequest) => Promise<void>;
 }
 
 const RECONNECT_BASE_MS = 250;
@@ -1043,6 +1054,9 @@ export function parseSession(
     ...(rec['finished_by_user_at_utc_ms'] !== undefined ? { finished_by_user_at_utc_ms: expectNullableNumber(rec['finished_by_user_at_utc_ms'], `${field}.finished_by_user_at_utc_ms`) } : {}),
     ...(rec['yolo'] !== undefined ? { yolo: rec['yolo'] === null ? null : parseYoloConfig(rec['yolo'], `${field}.yolo`) } : {}),
     ...(rec['blocked_by'] !== undefined ? { blocked_by: rec['blocked_by'] === null ? null : expectStringArray(rec['blocked_by'], `${field}.blocked_by`) } : {}),
+    ...(Array.isArray(rec['breakpoints']) ? { breakpoints: rec['breakpoints'].map((t, i) => parseBreakpointTarget(t, `${field}.breakpoints[${String(i)}]`)) } : {}),
+    ...(typeof rec['step_mode'] === 'boolean' ? { step_mode: rec['step_mode'] } : {}),
+    ...(rec['launch_snapshot'] !== undefined && rec['launch_snapshot'] !== null ? parseLaunchSnapshot(rec['launch_snapshot'], `${field}.launch_snapshot`) : {}),
     turns: expectArray(rec['turns'], `${field}.turns`).map((item, idx) =>
       parseSessionTurn(item, `${field}.turns[${String(idx)}]`),
     ),
@@ -1064,6 +1078,64 @@ export function parseSession(
       rec['updated_at_utc_ms'],
       `${field}.updated_at_utc_ms`,
     ),
+  };
+}
+
+export function parseBreakpointTarget(value: unknown, field: string): BreakpointTarget {
+  const rec = expectRecord(value, field);
+  if (rec['target'] === 'node') return { target: 'node', node_id: expectString(rec['node_id'], `${field}.node_id`) };
+  if (rec['target'] === 'card') return { target: 'card', card_id: expectString(rec['card_id'], `${field}.card_id`) };
+  throw new Error(`${field}.target must be 'node' or 'card'`);
+}
+
+/** The flow the session launched with; a snapshot this client cannot read is left out, never fatal. */
+function parseLaunchSnapshot(value: unknown, field: string): { launch_snapshot?: SessionLaunchSnapshot } {
+  try {
+    const rec = expectRecord(value, field);
+    // Each optional field is kept as sent (null included) and left out only when missing.
+    const list = <T,>(parse: (v: unknown, f: string) => T) => (v: unknown, f: string): T[] =>
+      expectArray(v, f).map((item, i) => parse(item, `${f}[${String(i)}]`));
+    return {
+      launch_snapshot: {
+        flow: parseFlowConfigFile(rec['flow'], `${field}.flow`),
+        skipped_step_ids: expectStringArray(rec['skipped_step_ids'], `${field}.skipped_step_ids`),
+        ...(rec['yolo'] === undefined ? {} : { yolo: rec['yolo'] === null ? null : parseYoloConfig(rec['yolo'], `${field}.yolo`) }),
+        ...(rec['max_rounds'] === undefined ? {} : { max_rounds: expectNullableNumber(rec['max_rounds'], `${field}.max_rounds`) }),
+        ...(rec['cards_by'] === undefined ? {} : { cards_by: rec['cards_by'] === null ? null : parseCardsBy(rec['cards_by'], `${field}.cards_by`) }),
+        ...(rec['input_is_spec'] === undefined ? {} : { input_is_spec: parseNullableBoolean(rec['input_is_spec'], `${field}.input_is_spec`) }),
+        ...(rec['selected_folder_ids'] === undefined ? {} : { selected_folder_ids: rec['selected_folder_ids'] === null ? null : expectStringArray(rec['selected_folder_ids'], `${field}.selected_folder_ids`) }),
+        ...(rec['named_inputs'] === undefined ? {} : { named_inputs: rec['named_inputs'] === null ? null : parseNamedInputs(rec['named_inputs'], `${field}.named_inputs`) }),
+        ...(rec['node_overrides'] === undefined ? {} : { node_overrides: rec['node_overrides'] === null ? null : list(parseNodeOverride)(rec['node_overrides'], `${field}.node_overrides`) }),
+        ...(rec['disabled_node_ids'] === undefined ? {} : { disabled_node_ids: rec['disabled_node_ids'] === null ? null : expectStringArray(rec['disabled_node_ids'], `${field}.disabled_node_ids`) }),
+        ...(rec['chosen_disabled_node_ids'] === undefined ? {} : { chosen_disabled_node_ids: rec['chosen_disabled_node_ids'] === null ? null : expectStringArray(rec['chosen_disabled_node_ids'], `${field}.chosen_disabled_node_ids`) }),
+        ...(rec['attachments'] === undefined ? {} : { attachments: rec['attachments'] === null ? null : list(parseSessionAttachment)(rec['attachments'], `${field}.attachments`) }),
+        launched_at_utc_ms: expectNumber(rec['launched_at_utc_ms'], `${field}.launched_at_utc_ms`),
+      },
+    };
+  } catch {
+    return {};
+  }
+}
+
+export function parseHeldBreakpoint(value: unknown, field: string = 'HeldBreakpoint'): HeldBreakpoint {
+  const rec = expectRecord(value, field);
+  const held = expectRecord(rec['held'], `${field}.held`);
+  const named = expectRecord(held['named_values'], `${field}.held.named_values`);
+  return {
+    breakpoint_id: expectString(rec['breakpoint_id'], `${field}.breakpoint_id`),
+    run_id: expectString(rec['run_id'], `${field}.run_id`),
+    held: {
+      session_id: expectString(held['session_id'], `${field}.held.session_id`),
+      target: parseBreakpointTarget(held['target'], `${field}.held.target`),
+      node_id: expectString(held['node_id'], `${field}.held.node_id`),
+      turn_id: expectNullableString(held['turn_id'] ?? null, `${field}.held.turn_id`),
+      brief: expectString(held['brief'], `${field}.held.brief`),
+      named_values: Object.fromEntries(Object.entries(named).map(([k, v]) => [k, expectString(v, `${field}.held.named_values.${k}`)])),
+      resolved_prompt: expectString(held['resolved_prompt'], `${field}.held.resolved_prompt`),
+      expected_output_kind: parseOutputKind(held['expected_output_kind'], `${field}.held.expected_output_kind`),
+      can_manual_replace: expectBoolean(held['can_manual_replace'], `${field}.held.can_manual_replace`),
+      held_at_utc_ms: expectNumber(held['held_at_utc_ms'], `${field}.held.held_at_utc_ms`),
+    },
   };
 }
 
@@ -1692,6 +1764,27 @@ export function createSpec003ApiClient(
     listTriggerRuns(triggerId: TriggerId, limit: number): Promise<TriggerRunRecord[]> {
       return fetchJson(`${normalizedBase}/api/triggers/${encodeURIComponent(triggerId)}/runs?limit=${String(limit)}`, { method: 'GET' }, (raw) =>
         expectArray(raw, 'TriggerRunRecord[]').map((r, i) => parseTriggerRunRecord(r, `TriggerRunRecord[${String(i)}]`)),
+      );
+    },
+
+    setSessionBreakpoints(sessionId: SessionId, req: SetBreakpointsRequest): Promise<Session> {
+      return fetchJson(
+        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/breakpoints`,
+        { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(req) },
+        (raw) => parseSession(raw),
+      );
+    },
+
+    listHeldBreakpoints(sessionId: SessionId): Promise<HeldBreakpoint[]> {
+      return fetchJson(`${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/breakpoints/held`, { method: 'GET' }, (raw) =>
+        expectArray(raw, 'HeldBreakpoint[]').map((h, i) => parseHeldBreakpoint(h, `HeldBreakpoint[${String(i)}]`)),
+      );
+    },
+
+    resolveBreakpoint(sessionId: SessionId, breakpointId: string, action: BreakpointActionRequest): Promise<void> {
+      return fetchVoid(
+        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/breakpoints/${encodeURIComponent(breakpointId)}/resolve`,
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(action) },
       );
     },
   };

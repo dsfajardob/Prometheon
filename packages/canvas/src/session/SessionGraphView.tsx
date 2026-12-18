@@ -1,8 +1,10 @@
-import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { Suspense, lazy, memo, useCallback, useEffect, useMemo, useState } from 'react';
 import type { CSSProperties, ComponentType, ReactElement } from 'react';
 import type {
   AgentProfile,
+  BreakpointTarget,
   ConversationRecord,
+  HeldBreakpoint,
   OpenGate,
   Session,
   SessionTurn,
@@ -61,6 +63,7 @@ import {
   MessageCircle,
   Minus,
   Network,
+  PauseCircle,
   Play,
   Plus,
   Repeat,
@@ -76,6 +79,119 @@ import {
   formatTurnOutputExpectation,
   formatTurnStatusLabel,
 } from './sessionFormatters';
+
+const BreakpointInspectorDrawer = lazy(() => import('./BreakpointInspectorDrawer'));
+const NO_HOLDS: readonly HeldBreakpoint[] = [];
+
+interface PauseRow {
+  readonly key: string;
+  readonly target: BreakpointTarget;
+  readonly label: string;
+}
+
+function sameTarget(a: BreakpointTarget, b: BreakpointTarget): boolean {
+  return a.target === 'node' ? b.target === 'node' && a.node_id === b.node_id : b.target === 'card' && a.card_id === b.card_id;
+}
+
+/** The session's graph nodes (from the flow it launched) and its cards: where it can pause. */
+function pauseRows(session: Session): { readonly nodes: readonly PauseRow[]; readonly cards: readonly PauseRow[] } {
+  return {
+    nodes: (session.launch_snapshot?.flow.agents ?? []).map((b) => ({ key: `node-${b.node_id}`, target: { target: 'node', node_id: b.node_id }, label: b.label })),
+    cards: session.cards.map((c) => ({ key: `card-${c.id}`, target: { target: 'card', card_id: c.id }, label: `${c.code} ${c.title}` })),
+  };
+}
+
+const PAUSE_ROW_CLASS = 'flex cursor-pointer items-center gap-2 rounded-sm px-1.5 py-1 text-xs text-popover-foreground hover:bg-accent';
+
+/** A checklist of where the session pauses, before launch of a step or mid-run. */
+function PauseChecklist(props: { readonly session: Session }): ReactElement {
+  const { session } = props;
+  const targets = session.breakpoints ?? [];
+  const stepMode = session.step_mode === true;
+  const { nodes, cards } = pauseRows(session);
+  const set = (next: readonly BreakpointTarget[], step?: boolean): void => {
+    void useSessionStore.getState().setBreakpoints(session.id, next, step);
+  };
+  const toggle = (t: BreakpointTarget): void => {
+    set(targets.some((x) => sameTarget(x, t)) ? targets.filter((x) => !sameTarget(x, t)) : [...targets, t]);
+  };
+  const section = (title: string, rows: readonly PauseRow[]): ReactElement | null => rows.length === 0 ? null : (
+    <div className="space-y-0.5">
+      <div className="px-1.5 text-[11px] font-medium text-muted-foreground">{title}</div>
+      {rows.map((row) => (
+        <label key={row.key} className={PAUSE_ROW_CLASS}>
+          <input type="checkbox" data-testid={`graph-pause-${row.key}`} checked={targets.some((t) => sameTarget(t, row.target))} onChange={() => { toggle(row.target); }} className="size-3.5 accent-primary" />
+          <span className="truncate">{row.label}</span>
+        </label>
+      ))}
+    </div>
+  );
+  return (
+    <Popover>
+      <PopoverTrigger testId="graph-pauses" ariaLabel="Choose where the session pauses" variant="ghost">
+        <PauseCircle className="size-3" />
+        <span className="tabular-nums">{targets.length > 0 || stepMode ? `Pauses · ${stepMode ? 'every step' : String(targets.length)}` : 'Pauses'}</span>
+      </PopoverTrigger>
+      <PopoverContent align="end" className="w-64 space-y-2 p-2.5">
+        <p className="px-1.5 text-[11px] text-muted-foreground">Pause before a step or card to read and edit what it gets (a breakpoint).</p>
+        <label className={PAUSE_ROW_CLASS}>
+          <input type="checkbox" data-testid="graph-pause-every-step" checked={stepMode} onChange={() => { set(targets, !stepMode); }} className="size-3.5 accent-primary" />
+          <span>Pause before every step</span>
+        </label>
+        {section('Pause before this step', nodes)}
+        {section('Pause before this card', cards)}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+/** The nodes paused now, each opening the inspector drawer; a Needs you item opens its own. */
+function HeldPauses(props: { readonly session: Session }): ReactElement | null {
+  const { session } = props;
+  const held = useSessionStore((s) => s.heldBreakpoints[session.id]) ?? NO_HOLDS;
+  const notice = useSessionStore((s) => s.breakpointNotice);
+  const focused = useSessionStore((s) => s.focusedBreakpointId);
+  const [openId, setOpenId] = useState<string | null>(null);
+  // Only a session that pauses somewhere can hold; the others never ask.
+  const pauses = (session.breakpoints?.length ?? 0) > 0 || session.step_mode === true;
+  useEffect(() => {
+    if (pauses) void useSessionStore.getState().loadHeldBreakpoints(session.id);
+  }, [session.id, pauses]);
+  if (held.length === 0) return null;
+  const { nodes, cards } = pauseRows(session);
+  const labelOf = (h: HeldBreakpoint): string =>
+    [...cards, ...nodes].find((r) => sameTarget(r.target, h.held.target))?.label ??
+    nodes.find((r) => r.target.target === 'node' && r.target.node_id === h.held.node_id)?.label ??
+    h.held.node_id;
+  const open = held.find((h) => h.breakpoint_id === (openId ?? focused));
+  return (
+    <div className="space-y-1">
+      {held.map((h) => (
+        <div key={h.breakpoint_id} data-testid={`graph-held-${h.breakpoint_id}`} className="flex items-center justify-between gap-2 rounded-md bg-status-warning/10 px-3 py-1.5 text-xs text-foreground">
+          <span className="flex min-w-0 items-center gap-2">
+            <PauseCircle aria-hidden="true" className="size-3.5 shrink-0 text-status-warning" />
+            <span className="truncate">{`Paused before ${labelOf(h)}`}</span>
+          </span>
+          <Button variant="ghost" size="sm" testId={`graph-held-inspect-${h.breakpoint_id}`} onClick={() => { setOpenId(h.breakpoint_id); }}>Inspect</Button>
+        </div>
+      ))}
+      {open !== undefined ? (
+        <div className="fixed inset-y-0 right-0 z-40 flex">
+          <Suspense fallback={null}>
+            <BreakpointInspectorDrawer
+              key={open.breakpoint_id}
+              held={open}
+              label={labelOf(open)}
+              notice={notice}
+              onResolve={(action) => useSessionStore.getState().resolveBreakpoint(session.id, open.breakpoint_id, action)}
+              onClose={() => { setOpenId(null); useSessionStore.getState().focusBreakpoint(null); }}
+            />
+          </Suspense>
+        </div>
+      ) : null}
+    </div>
+  );
+}
 
 export interface SessionGraphViewProps {
   readonly session: Session;
@@ -1942,6 +2058,8 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
           </div>
         </div>
 
+        <div className="flex items-center gap-2">
+        <PauseChecklist session={session} />
         <div
           role="group"
           aria-label="Graph or list"
@@ -1974,7 +2092,10 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
             List
           </button>
         </div>
+        </div>
       </div>
+
+      <HeldPauses session={session} />
 
       {/* Main Graph or List */}
       {viewMode === 'graph' ? (
