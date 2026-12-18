@@ -2154,6 +2154,36 @@ async fn control_session_as(
         SessionControl::Cancel => Some(LifecycleRequest::Cancel),
         SessionControl::Finish => None,
     };
+    // A stop, cancel or finish ends the session's breakpoint holds (one already paused also
+    // when the session stays as it is); the runs it cuts take their waiting holds along.
+    let release = match control {
+        SessionControl::StopNow => {
+            Some(flow_contracts::session_runtime::BreakpointRelease::Stopped)
+        }
+        SessionControl::Cancel => {
+            Some(flow_contracts::session_runtime::BreakpointRelease::Cancelled)
+        }
+        SessionControl::Finish => {
+            Some(flow_contracts::session_runtime::BreakpointRelease::Finished)
+        }
+        SessionControl::Pause | SessionControl::Resume => None,
+    };
+    let by = match reason {
+        PauseReason::User | PauseReason::EmergencyStop => Actor::User,
+        PauseReason::Restart
+        | PauseReason::Quota { .. }
+        | PauseReason::Limit { .. }
+        | PauseReason::Failure { .. } => Actor::System,
+    };
+    let release_holds = |live_too: bool| {
+        let (held, sid) = (&state.session_drivers.held, &sid);
+        let release = release.map(|r| (r, by.clone(), live_too));
+        async move {
+            if let Some(release) = release {
+                crate::breakpoints_routes::release_holds(held, db, sid, release).await;
+            }
+        }
+    };
     let mut saved = None;
     for _ in 0..8 {
         let Some(mut session) = db.get_session(&sid, None).await? else {
@@ -2202,6 +2232,7 @@ async fn control_session_as(
             Spec002ApiError::conflict(detail, Vec::new())
         })?;
         if next == current {
+            release_holds(false).await;
             return Ok((
                 StatusCode::ACCEPTED,
                 Json(with_stopped_by(&store, session).await?),
@@ -2274,6 +2305,7 @@ async fn control_session_as(
     // The tokens fire under the lock, so a resume right after cannot meet a late cancel; a
     // finish lets the runs going run to the end of their step.
     let cancels = matches!(control, SessionControl::StopNow | SessionControl::Cancel);
+    release_holds(cancels).await;
     for run_id in &live {
         match control {
             SessionControl::Pause => state.run_manager.drain_run(run_id).await,

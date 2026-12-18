@@ -524,6 +524,12 @@ export type BreakpointActionRequest =
 
 export type BreakpointId = string;
 
+/**
+ *  Why a hold ended without a decision: the session was stopped, cancelled or finished, or
+ *  its breakpoint (or step mode) was removed while the session was paused.
+ */
+export type BreakpointRelease = "stopped" | "cancelled" | "finished" | "removed";
+
 /**  Where a session holds before work starts: a node of its flow graph, or one card. */
 export type BreakpointTarget = { target: "node"; node_id: NodeId } | { target: "card"; card_id: CardId };
 
@@ -3523,10 +3529,12 @@ cost_usd?: number | null } |
  */
 { type: "breakpoint_reached"; breakpoint_id: BreakpointId; run_id: RunId; node_id: NodeId; target: BreakpointTarget; turn_id?: TurnId | null } | 
 /**
- *  The person decided at a held breakpoint; `override_audit` is set when they changed
- *  the node's brief, inputs or output.
+ *  A hold ended. With `action` the person decided (`override_audit` is set when they
+ *  changed the node's brief, inputs or output); without it nobody decided and `released`
+ *  says why the hold ended: the session was stopped, cancelled or finished, or the
+ *  breakpoint was removed while the session was paused.
  */
-{ type: "breakpoint_resolved"; breakpoint_id: BreakpointId; run_id: RunId; node_id: NodeId; action: BreakpointActionRequest; by: Actor; override_audit?: RunOverrideAudit | null };
+{ type: "breakpoint_resolved"; breakpoint_id: BreakpointId; run_id: RunId; node_id: NodeId; action?: BreakpointActionRequest | null; by: Actor; override_audit?: RunOverrideAudit | null; released?: BreakpointRelease | null };
 
 export type SessionFolderBinding = {
 	folder_id: string,
