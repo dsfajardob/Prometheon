@@ -275,8 +275,9 @@ describe('YOLO marks across the session views', () => {
     const session = makeSession({
       cards: [makeCard({ code: 'C-1', auto_approved: true, column: 'Done' }), makeCard({ code: 'C-2', column: 'Done' })],
       timeline: [
-        { id: 'sp1', agent_name: 'Dev', card_code: 'C-1', kind: 'Work', label: 'Parser', start_utc_ms: 1_700_000_000_000, end_utc_ms: 1_700_000_030_000 },
-        { id: 'sp2', agent_name: 'Dev', card_code: 'C-2', kind: 'Work', label: 'Plotter', start_utc_ms: 1_700_000_030_000, end_utc_ms: 1_700_000_060_000 },
+        { id: 'sp0', agent_name: 'Dev', card_code: 'C-1', kind: 'Work', label: 'Parser', start_utc_ms: 1_700_000_000_000, end_utc_ms: 1_700_000_020_000 },
+        { id: 'sp1', agent_name: 'Dev', card_code: 'C-1', kind: 'GateWait', label: 'Review', start_utc_ms: 1_700_000_020_000, end_utc_ms: 1_700_000_030_000 },
+        { id: 'sp2', agent_name: 'Dev', card_code: 'C-2', kind: 'GateWait', label: 'Review', start_utc_ms: 1_700_000_030_000, end_utc_ms: 1_700_000_060_000 },
       ],
     });
     const props = { session, agents: [], flows: [], selectedTurnId: null, visibleViewIds: ['board', 'timeline'] as const, onSelectTurn: vi.fn(), onAddTurn: vi.fn(), onOpenView: vi.fn() };
@@ -296,7 +297,10 @@ describe('YOLO marks across the session views', () => {
     }
     render(<TimelineView {...props} />);
     expect(screen.getByTestId('timeline-span-sp1').getAttribute('data-auto-approved')).toBe('true');
+    // Only the gate wait of the approved card: not its work, not another card's gate wait.
+    expect(screen.getByTestId('timeline-span-sp0').getAttribute('data-auto-approved')).toBeNull();
     expect(screen.getByTestId('timeline-span-sp2').getAttribute('data-auto-approved')).toBeNull();
+    expect(screen.queryByTestId('timeline-table-auto-approved-sp0')).toBeNull();
     fireEvent.click(screen.getByTestId('timeline-span-sp1'));
     expect(screen.getByTestId('timeline-selected-auto-approved').textContent).toContain('Auto-approved');
   });

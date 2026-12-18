@@ -108,13 +108,13 @@ export function TimelineView(props: SessionViewProps): ReactElement {
   }, [session]);
 
   const totalRangeMs = Math.max(1, maxMs - minMs);
-  // Spans of cards YOLO approved carry the mark wherever the span shows.
+  // The gate wait of a card YOLO approved is where the decision happened: only it carries the mark.
   const autoApprovedCodes = useMemo(
     () => new Set(session.cards.filter((c) => c.auto_approved === true).map((c) => c.code)),
     [session.cards],
   );
   const isAutoApproved = (span: SessionTimelineSpan): boolean =>
-    span.card_code !== null && span.card_code !== undefined && autoApprovedCodes.has(span.card_code);
+    span.kind === 'GateWait' && span.card_code !== null && span.card_code !== undefined && autoApprovedCodes.has(span.card_code);
 
   return (
     <div
