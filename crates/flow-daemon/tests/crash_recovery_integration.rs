@@ -42,15 +42,18 @@ struct FakeHermes(std::path::PathBuf);
 #[async_trait]
 impl CliProviderDetector for FakeHermes {
     async fn detect(&self) -> Vec<HarnessDetection> {
-        vec![HarnessDetection {
-            harness_id: HarnessId::new("Hermes"),
-            installed: true,
-            version: Some("1.0.0-fake".to_owned()),
-            resolved_path: Some(self.0.clone()),
-            login: LoginState::SignedIn,
-            checked_versions: None,
-            checked_version_notice: None,
-        }]
+        // The same fake answers as Hermes (no resume) and as Codex (resumes its own sessions).
+        ["Hermes", "Codex"]
+            .map(|id| HarnessDetection {
+                harness_id: HarnessId::new(id),
+                installed: true,
+                version: Some("1.0.0-fake".to_owned()),
+                resolved_path: Some(self.0.clone()),
+                login: LoginState::SignedIn,
+                checked_versions: None,
+                checked_version_notice: None,
+            })
+            .into()
     }
 }
 
@@ -77,7 +80,7 @@ fn count(dirs: &Dirs, file: &str) -> usize {
 async fn boot(dirs: &Dirs) -> TestResult<RunningDaemon> {
     let cli = dirs.2.path().join("hermes");
     let script = format!(
-        "#!/bin/sh\nb='{}'\necho x >> \"$b/calls\"\n[ -f dirty.txt ] && echo y >> \"$b/replayed\"\n[ -f committed.txt ] && echo y >> \"$b/committed\"\nwc -l < \"$b/calls\" > round.txt\n\
+        "#!/bin/sh\nb='{}'\necho x >> \"$b/calls\"\necho \"$1 $2\" >> \"$b/argv\"\n[ -f dirty.txt ] && echo y >> \"$b/replayed\"\n[ -f committed.txt ] && echo y >> \"$b/committed\"\nwc -l < \"$b/calls\" > round.txt\n\
          if [ -f \"$b/slow\" ] && [ \"$(wc -l < \"$b/calls\")\" -ge 2 ]; then echo c > committed.txt; git add committed.txt; \
          git -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -qm c; echo d > dirty.txt; sleep 30 & echo $! > \"$b/pid\"; wait; fi\necho done\n",
         dirs.2.path().display()
@@ -94,8 +97,12 @@ async fn boot(dirs: &Dirs) -> TestResult<RunningDaemon> {
 
 /// Launches a one-step session of two chained nodes and waits until the second one sleeps.
 async fn launch_until_cut(dirs: &Dirs) -> TestResult<(RunningDaemon, Session)> {
-    launch_nodes_until_cut(dirs, &["n_a", "n_b"], None).await
+    launch_nodes_until_cut(dirs, &["n_a", "n_b"], None, HERMES).await
 }
+
+/// The harness and model of the launched nodes.
+type Provider = (&'static str, &'static str);
+const HERMES: Provider = ("Hermes", "hermes-default");
 
 /// Launches a one-step session of `nodes` chained, inside one loop of `rounds` rounds when
 /// given, and waits until the CLI sleeps.
@@ -103,6 +110,7 @@ async fn launch_nodes_until_cut(
     dirs: &Dirs,
     nodes: &[&str],
     rounds: Option<u32>,
+    (provider, model): Provider,
 ) -> TestResult<(RunningDaemon, Session)> {
     let ws = dirs.1.path();
     for args in [
@@ -137,7 +145,7 @@ async fn launch_nodes_until_cut(
     for (i, &node) in nodes.iter().enumerate() {
         let agent: AgentProfile = serde_json::from_value(json!({
             "id": format!("agt_{node}"), "project_id": null, "name": node, "role": "worker", "avatar_cas_hash": null,
-            "runtime": {"runtime_kind": "cli_harness", "provider": "Hermes", "model": "hermes-default", "effort": null,
+            "runtime": {"runtime_kind": "cli_harness", "provider": provider, "model": model, "effort": null,
                 "system_prompt": "", "main_prompt": "Go", "tools": {"read": true, "edit": true, "shell": true, "web": false, "library_item_ids": []}},
             "output_contract": {"kind": "any"}, "budgets": {"timeout_secs": 60, "max_turns": null, "max_consults": null},
             "created_at_utc_ms": 1, "updated_at_utc_ms": 1,
@@ -407,7 +415,7 @@ async fn cut_work_that_no_longer_applies_fails_the_node_with_the_reason() -> Tes
 async fn work_cut_in_a_later_round_reruns_the_loop_fresh() -> TestResult {
     let dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
     // Round 1 writes `round.txt`; round 2 rewrites it and is cut there.
-    let (d, s) = launch_nodes_until_cut(&dirs, &["n_l"], Some(2)).await?;
+    let (d, s) = launch_nodes_until_cut(&dirs, &["n_l"], Some(2), HERMES).await?;
     d.shutdown().await;
     let db = WorkspaceDb::connect(&WorkspacePaths::of(dirs.1.path()).store_db).await?;
     let cuts = db.list_cut_runs(&s.id).await?;
@@ -568,6 +576,81 @@ async fn general_settings_read_and_persist_the_restart_policy() -> TestResult {
         "{refused}"
     );
     assert_eq!(std::fs::read_to_string(&settings)?, planted);
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_cut_node_whose_cli_resumes_still_replays_its_patch_and_runs_once_more() -> TestResult {
+    let dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let (d, s) = launch_nodes_until_cut(&dirs, &["n_a", "n_b"], None, ("Codex", "gpt-5.4")).await?;
+    d.shutdown().await;
+    // The CLI reported its own session before the cut: until a resume reaches the CLI, the
+    // node still starts afresh with its cut work replayed, never a resume that drops it.
+    let db = WorkspaceDb::connect(&WorkspacePaths::of(dirs.1.path()).store_db).await?;
+    sqlx::query("UPDATE cut_runs SET cli_session_id = 'thr_cut'")
+        .execute(db.pool())
+        .await?;
+    db.pool().close().await;
+    std::fs::remove_file(dirs.2.path().join("slow"))?;
+    let d = boot(&dirs).await?;
+    resume(&d, &s).await?;
+    wait_status(&d, &s, SessionStatus::Completed).await?;
+    let counts = (
+        count(&dirs, "calls"),
+        count(&dirs, "replayed"),
+        count(&dirs, "committed"),
+    );
+    assert_eq!(counts, (3, 1, 1));
+    let argv = std::fs::read_to_string(dirs.2.path().join("argv"))?;
+    assert!(argv.lines().all(|l| l.starts_with("exec --json")), "{argv}");
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_session_waiting_for_the_person_with_work_going_pauses_for_the_restart() -> TestResult {
+    let dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let (d, s) = launch_until_cut(&dirs).await?;
+    // Another card waits for the person while this one's node still works.
+    let store = d.state().workspaces.open(dirs.1.path()).await?;
+    let mut waiting = store
+        .db()
+        .get_session(&s.id, None)
+        .await?
+        .ok_or("no session")?;
+    waiting.status = SessionStatus::NeedsYou;
+    store
+        .db()
+        .update_session(&waiting, waiting.updated_at_utc_ms)
+        .await?;
+    drop(store);
+    d.shutdown().await;
+    let db = WorkspaceDb::connect(&WorkspacePaths::of(dirs.1.path()).store_db).await?;
+    let paused = db.get_session(&s.id, None).await?.ok_or("no session")?;
+    assert_eq!(
+        (paused.status, paused.pause_reason),
+        (SessionStatus::Paused, Some(PauseReason::Restart))
+    );
+    let cuts = db.list_cut_runs(&s.id).await?;
+    assert_eq!(
+        cuts.iter().map(|c| c.cut_reason).collect::<Vec<_>>(),
+        [CutRunReason::Shutdown]
+    );
+    db.pool().close().await;
+    std::fs::remove_file(dirs.2.path().join("slow"))?;
+    let d = boot(&dirs).await?;
+    let banner = call(&d, Method::GET, "/api/recovery/banner", Value::Null).await?;
+    assert_eq!(
+        banner["sessions"][0]["session_id"],
+        s.id.as_str(),
+        "{banner}"
+    );
+    let (status, _) = post_status(&d, "/api/recovery/resume-all").await?;
+    assert_eq!(status, 202);
+    wait_status(&d, &s, SessionStatus::Completed).await?;
+    // The finished node never reran; the cut one ran once more with its work replayed.
+    assert_eq!((count(&dirs, "calls"), count(&dirs, "replayed")), (3, 1));
     d.shutdown().await;
     Ok(())
 }

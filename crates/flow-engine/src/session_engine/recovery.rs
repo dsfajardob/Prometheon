@@ -2,10 +2,10 @@
 //! cut node continues its work. Pure rules (HC7): the daemon reads the workspace store, keeps
 //! the clock and applies the plan.
 
-use std::num::NonZeroU32;
+use std::{collections::BTreeSet, num::NonZeroU32};
 
 use flow_contracts::{
-    HarnessCapabilities, NodeId, RunId, RunStatus, SessionId, SessionStatus,
+    NodeId, RunId, RunStatus, SessionId, SessionStatus,
     session_runtime::{CutRunReason, CutRunRecord, NodeContinuationMode, PauseReason},
 };
 
@@ -52,11 +52,14 @@ pub struct ReconciliationPlan {
 
 /// Plans what a restart (or a clean shutdown) does with interrupted work. Runs still queued
 /// or running are stopped and their running nodes kept as cut runs; sessions that were running
-/// or pausing are paused. Runs that ended (a user cancel included) and sessions waiting at a
-/// gate, paused or ended are left untouched. Planning again over the result changes nothing.
+/// or pausing are paused, and so are sessions waiting for the person (`NeedsYou`,
+/// `BlockedNeedsYou`) that had work going (`working`: a card or turn still running beside the
+/// one that waits). Runs that ended (a user cancel included), sessions waiting with nothing
+/// going, paused or ended are left untouched. Planning again over the result changes nothing.
 #[must_use]
 pub fn plan_startup_reconciliation(
     sessions: &[(SessionId, Lifecycle)],
+    working: &BTreeSet<SessionId>,
     runs: &[StoredRun],
     now_utc_ms: i64,
 ) -> ReconciliationPlan {
@@ -95,7 +98,8 @@ pub fn plan_startup_reconciliation(
     for (session_id, lifecycle) in sessions {
         match lifecycle.status {
             SessionStatus::Running | SessionStatus::Pausing => {}
-            // A blocked session waits for the person like NeedsYou: nothing of it was running.
+            SessionStatus::NeedsYou | SessionStatus::BlockedNeedsYou
+                if working.contains(session_id) => {}
             SessionStatus::NeedsYou
             | SessionStatus::BlockedNeedsYou
             | SessionStatus::Paused
@@ -112,49 +116,23 @@ pub fn plan_startup_reconciliation(
     plan
 }
 
-/// How `node_id` continues after its cut runs: the CLI's own conversation when the harness
-/// can resume one (descriptor data, never a harness name), otherwise a fresh start from
-/// `base_checkpoint_ref` with the patch of the cut work replayed. The latest cut decides, so
-/// a node stopped again and again still gets one continuation; `None` reruns it from scratch.
+/// How `node_id` continues after its cut runs: a fresh start from `base_checkpoint_ref` with
+/// the patch of the cut work replayed. The latest cut decides, so a node stopped again and
+/// again still gets one continuation; `None` (no patch kept) reruns it from scratch.
 #[must_use]
 pub fn plan_cut_run_continuation(
     cuts: &[CutRunRecord],
     node_id: &NodeId,
-    capabilities: &HarnessCapabilities,
     base_checkpoint_ref: &str,
 ) -> Option<NodeContinuationMode> {
-    let mut mine: Vec<&CutRunRecord> = cuts.iter().filter(|c| &c.node_id == node_id).collect();
-    mine.sort_by_key(|c| (c.attempt, c.cut_at_utc_ms));
-    let latest = mine.last()?;
-    let cli_session = mine.iter().rev().find_map(|c| c.cli_session_id.clone());
-    match (capabilities.resume, cli_session, &latest.patch_asset_hash) {
-        (true, Some(cli_session_id), _) => Some(NodeContinuationMode::ResumeCliSession {
-            cli_session_id,
-            recovery_brief: recovery_brief(latest.cut_reason),
-        }),
-        (_, _, Some(patch)) => Some(NodeContinuationMode::ReplayFromPatch {
-            patch_asset_hash: patch.clone(),
-            base_checkpoint_ref: base_checkpoint_ref.to_owned(),
-        }),
-        (_, _, None) => None,
-    }
-}
-
-fn recovery_brief(reason: CutRunReason) -> String {
-    let why = match reason {
-        CutRunReason::UserStop => "the user stopped it",
-        CutRunReason::Pause => "the session was paused",
-        CutRunReason::Timeout => "it reached its time limit",
-        CutRunReason::TokenBudget => "it reached its token budget",
-        CutRunReason::Quota => "the subscription quota ran out",
-        CutRunReason::Superseded => "its result was no longer wanted",
-        CutRunReason::Shutdown => "the app stopped",
-    };
-    format!(
-        "Your previous attempt at this task ended before it finished because {why}. Continue \
-         from where you left off; check the working folder first, since changes you had not \
-         committed may be missing."
-    )
+    // TODO(resume-cli-continuation): plan ResumeCliSession once the node's command line is rebuilt with the CLI's resume flag and each CLI is checked to find its session from another folder.
+    let latest = (cuts.iter().filter(|c| &c.node_id == node_id))
+        .max_by_key(|c| (c.attempt, c.cut_at_utc_ms))?;
+    let patch = latest.patch_asset_hash.clone()?;
+    Some(NodeContinuationMode::ReplayFromPatch {
+        patch_asset_hash: patch,
+        base_checkpoint_ref: base_checkpoint_ref.to_owned(),
+    })
 }
 
 #[cfg(test)]
@@ -221,12 +199,18 @@ mod tests {
             ),
             run("run_done", RunStatus::Succeeded, Vec::new(), Vec::new()),
         ];
-        use SessionStatus::{Cancelled, NeedsYou, Paused, Pausing, Running};
-        let sessions: Vec<_> = [Running, Pausing, NeedsYou, Paused, Cancelled]
+        use SessionStatus::{BlockedNeedsYou, Cancelled, NeedsYou, Paused, Pausing, Running};
+        let mut sessions: Vec<_> = [Running, Pausing, NeedsYou, Paused, Cancelled]
             .into_iter()
             .map(|s| (SessionId::new(format!("{s:?}")), lc(s)))
             .collect();
-        let plan = plan_startup_reconciliation(&sessions, &runs, 42);
+        // Waiting for the person with a card or turn still going: paused like a running one.
+        let working: BTreeSet<_> = ["NeedsYouWorking", "BlockedWorking", "Paused"]
+            .map(SessionId::new)
+            .into();
+        sessions.push((SessionId::new("NeedsYouWorking"), lc(NeedsYou)));
+        sessions.push((SessionId::new("BlockedWorking"), lc(BlockedNeedsYou)));
+        let plan = plan_startup_reconciliation(&sessions, &working, &runs, 42);
         assert_eq!(plan.stopped_runs, [RunId::from("run_1")]);
         // Only `a` is new: `b` was already recorded by a clean shutdown.
         let cuts: Vec<_> = plan
@@ -256,7 +240,9 @@ mod tests {
             paused,
             [
                 ("Running", Paused, restart.clone()),
-                ("Pausing", Paused, restart)
+                ("Pausing", Paused, restart.clone()),
+                ("NeedsYouWorking", Paused, restart.clone()),
+                ("BlockedWorking", Paused, restart)
             ]
         );
         // Planning again over the stored result changes nothing.
@@ -282,82 +268,39 @@ mod tests {
             })
             .collect();
         assert_eq!(
-            plan_startup_reconciliation(&again_sessions, &after, 43),
+            plan_startup_reconciliation(&again_sessions, &working, &after, 43),
             ReconciliationPlan::default()
         );
     }
 
     #[test]
-    fn continuation_resumes_the_cli_session_or_replays_the_patch() {
-        let resumes = HarnessCapabilities {
-            resume: true,
-            ..HarnessCapabilities::default()
+    fn continuation_replays_the_patch_even_when_a_cli_session_was_kept() {
+        let replay = |p: &str| {
+            Some(NodeContinuationMode::ReplayFromPatch {
+                patch_asset_hash: Blake3Hash(p.repeat(64)),
+                base_checkpoint_ref: "refs/flows/run_1/a/iter_1".to_owned(),
+            })
         };
-        let fresh = HarnessCapabilities::default();
-        let patch = || Blake3Hash("p".repeat(64));
-        let replay = Some(NodeContinuationMode::ReplayFromPatch {
-            patch_asset_hash: patch(),
-            base_checkpoint_ref: "refs/flows/run_1/a/iter_1".to_owned(),
-        });
-        // (cuts, capabilities, expected mode: Some(cli session) resumes, else as given)
+        // (cuts, expected): a CLI session id never makes it a CLI resume until that reaches
+        // the CLI; with no patch the node reruns from scratch.
         let cases = [
-            (vec![cut("a", 1, Some("s1"), Some("p"))], resumes, Ok("s1")),
-            (
-                vec![cut("a", 1, Some("s1"), Some("p"))],
-                fresh,
-                Err(replay.clone()),
-            ),
-            (
-                vec![cut("a", 1, None, Some("p"))],
-                resumes,
-                Err(replay.clone()),
-            ),
-            (vec![cut("a", 1, None, None)], fresh, Err(None)),
-            (vec![cut("b", 1, Some("s1"), Some("p"))], resumes, Err(None)),
-            // Stopped again: the latest cut decides, and the CLI session carries over.
+            (vec![cut("a", 1, Some("s1"), Some("p"))], replay("p")),
+            (vec![cut("a", 1, None, Some("p"))], replay("p")),
+            (vec![cut("a", 1, Some("s1"), None)], None),
+            (vec![cut("b", 1, Some("s1"), Some("p"))], None),
+            // Stopped again: the latest cut decides.
             (
                 vec![
                     cut("a", 2, None, Some("p")),
                     cut("a", 1, Some("s1"), Some("q")),
                 ],
-                resumes,
-                Ok("s1"),
-            ),
-            (
-                vec![cut("a", 1, None, Some("q")), cut("a", 2, None, Some("p"))],
-                fresh,
-                Err(replay),
+                replay("p"),
             ),
         ];
-        for (cuts, caps, want) in cases {
-            let got = plan_cut_run_continuation(
-                &cuts,
-                &NodeId::from("a"),
-                &caps,
-                "refs/flows/run_1/a/iter_1",
-            );
-            match want {
-                Ok(session) => {
-                    let Some(NodeContinuationMode::ResumeCliSession {
-                        cli_session_id,
-                        recovery_brief,
-                    }) = &got
-                    else {
-                        panic!("expected a CLI resume for {cuts:?}, got {got:?}");
-                    };
-                    assert_eq!(cli_session_id, session);
-                    assert!(recovery_brief.contains("the app stopped"));
-                }
-                Err(mode) => assert_eq!(got, mode, "{cuts:?}"),
-            }
-            // The same cuts always give the same continuation.
-            let again = plan_cut_run_continuation(
-                &cuts,
-                &NodeId::from("a"),
-                &caps,
-                "refs/flows/run_1/a/iter_1",
-            );
-            assert_eq!(got, again);
+        for (cuts, want) in cases {
+            let got =
+                plan_cut_run_continuation(&cuts, &NodeId::from("a"), "refs/flows/run_1/a/iter_1");
+            assert_eq!(got, want, "{cuts:?}");
         }
     }
 }
