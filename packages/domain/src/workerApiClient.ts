@@ -1,7 +1,7 @@
 import type { AgentId, AgentProfile, AppSettings, LocalServerProbe } from '@prometheon/contracts';
 import { parseAgentProfile } from './spec002ApiClient';
 import {
-  expectNullableNumber, expectNullableString, expectRecord, expectString, expectStringArray,
+  expectBoolean, expectNullableNumber, expectNullableString, expectRecord, expectString, expectStringArray,
   fetchJson, fetchVoid, normalizeBaseUrl,
 } from './wireHelpers';
 
@@ -39,6 +39,9 @@ export function parseAppSettings(value: unknown, field: string): AppSettings {
     ...(rec['local_model_server_url'] !== undefined ? { local_model_server_url: optStr('local_model_server_url') } : {}),
     ...(rec['stall_warn_minutes'] !== undefined ? { stall_warn_minutes: expectNullableNumber(rec['stall_warn_minutes'], `${field}.stall_warn_minutes`) } : {}),
     ...(rec['stall_stop_minutes'] !== undefined ? { stall_stop_minutes: expectNullableNumber(rec['stall_stop_minutes'], `${field}.stall_stop_minutes`) } : {}),
+    ...(rec['keep_awake_while_running'] !== undefined
+      ? { keep_awake_while_running: rec['keep_awake_while_running'] === null ? null : expectBoolean(rec['keep_awake_while_running'], `${field}.keep_awake_while_running`) }
+      : {}),
   };
 }
 

@@ -1135,7 +1135,8 @@ describe('Session-wide pause banner and header controls', () => {
   const sentControls = (fetchSpy: Mock<FetchStub>): string[] =>
     fetchSpy.mock.calls
       .map(([input, init]) => `${init?.method ?? 'GET'} ${typeof input === 'string' ? input : ''}`)
-      .filter((call) => call.includes('/sessions/'));
+      // Reads (the Graph view reads the held pauses on mount) send no control.
+      .filter((call) => call.includes('/sessions/') && !call.startsWith('GET '));
 
   afterEach(() => {
     cleanup();
@@ -1217,6 +1218,29 @@ describe('Session-wide pause banner and header controls', () => {
     await waitFor(() => expect(screen.queryByTestId('session-control-error')).toBeNull());
     expect(sentControls(fetchSpy)).toEqual(['POST http://127.0.0.1:4310/api/sessions/ses_pause/pause', 'POST http://127.0.0.1:4310/api/sessions/ses_pause/finish']);
     expect(screen.queryByTestId('session-pause-resume-toggle')).toBeNull();
+  });
+
+  it('makes a trigger through the daemon, which copies the launch, and opens it', async () => {
+    const done = makeSession({ id: 'ses_trig', project_id: 'prj_trig', status: 'Completed', turns });
+    const made = {
+      id: 'trg_made', project_id: done.project_id, name: done.title, enabled: false, kind: { kind: 'local_call' },
+      launch: { project_id: done.project_id, project_name: null, title: done.title, brief: '', yolo_enabled: false, turns: [] },
+      overlap: 'queue', daily_ceiling: 1, created_at_utc_ms: 1, updated_at_utc_ms: 1,
+    };
+    const fetchSpy = stubDaemon({ 'to-trigger': new Response(JSON.stringify(made), { status: 201, headers: { 'Content-Type': 'application/json' } }) });
+    useSessionStore.getState().setSessions([done]);
+    render(<Harness initialSessionId="ses_trig" />);
+
+    fireEvent.click(screen.getByTestId('session-controls-trigger'));
+    fireEvent.click(screen.getByTestId('session-make-trigger'));
+    await waitFor(() => expect(useProjectStore.getState().focusedTriggerId).toBe('trg_made'));
+    const sent = fetchSpy.mock.calls.find(([input]) => typeof input === 'string' && input.endsWith('/to-trigger'));
+    expect(sent?.[0]).toBe('http://127.0.0.1:4310/api/sessions/ses_trig/to-trigger');
+    const body: unknown = JSON.parse(typeof sent?.[1]?.body === 'string' ? sent[1].body : '{}');
+    // Only the choices go; the daemon builds the launch from what the session stored.
+    expect(body).toEqual({ name: done.title, kind: { kind: 'local_call' }, overlap: 'queue', daily_ceiling: 1 });
+    expect(fetchSpy.mock.calls.some(([input]) => typeof input === 'string' && input.endsWith('/triggers'))).toBe(false);
+    useProjectStore.getState().focusTrigger(null);
   });
 
   it('shows no banner for a Paused session that nothing paused (between turns)', () => {

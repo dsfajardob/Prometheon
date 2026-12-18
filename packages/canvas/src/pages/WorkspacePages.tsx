@@ -82,6 +82,7 @@ import { HomeOverviewPage } from '../home';
 import { LibraryPage } from '../library/LibraryPage';
 import { SettingsPage } from '../settings/SettingsPage';
 import { SettingsGeneralPanel } from './SettingsGeneralPanel';
+import type { SettingsGeneralPanelProps } from './SettingsGeneralPanel';
 import { AgentsTab, ProjectWorkspaceView } from '../workspace';
 import { LocalChatModelsProvider } from '@prometheon/nodes';
 
@@ -1030,6 +1031,20 @@ function AgentsPage(props: {
   );
 }
 
+/** Settings > General with one concurrency cap row per harness the daemon knows. */
+function SettingsGeneralSection(props: {
+  readonly client: SettingsGeneralPanelProps['client'];
+  readonly harnessClient: HarnessConfigApiClient | undefined;
+  readonly settingsClient: SettingsGeneralPanelProps['settingsClient'];
+}): ReactElement {
+  const { client, harnessClient, settingsClient } = props;
+  const harnesses = useAgentRosterStore((state) => state.harnesses);
+  useEffect((): void => {
+    if (harnessClient !== undefined) void useAgentRosterStore.getState().loadHarnesses(harnessClient);
+  }, [harnessClient]);
+  return <SettingsGeneralPanel client={client} harnesses={harnesses} settingsClient={settingsClient} />;
+}
+
 /** Offers the local server's chat models to every agent form; checks the saved address once when a client is injected. */
 export function WorkspacePages(props: WorkspacePagesProps): ReactElement {
   const { workerClient } = props;
@@ -1137,7 +1152,7 @@ function WorkspacePageSwitch(props: WorkspacePagesProps): ReactElement {
           leadingSections={spec003Client === undefined ? [] : [{
             id: 'general',
             title: 'General',
-            render: (): ReactElement => <SettingsGeneralPanel client={spec003Client} />,
+            render: (): ReactElement => <SettingsGeneralSection client={spec003Client} harnessClient={harnessClient} settingsClient={workerClient} />,
           }]}
         />
       );

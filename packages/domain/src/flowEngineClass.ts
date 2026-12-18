@@ -13,6 +13,7 @@ import type {
   FlowEndpointNodeDef,
   FlowGraph,
   FlowGraphUiMeta,
+  FlowSettings,
   FlowInputBindingDef,
   FlowInputMediaKind,
   FlowLoopBindingDef,
@@ -1654,6 +1655,36 @@ function resolveFlowConfigPath(flowId: string, isTemplate: boolean): string {
     : `flows/${flowId}.json`;
 }
 
+/** The YOLO switches a flow's settings turn on by default, carried on its graph as the daemon does. */
+function flowDefaultYolo(settings: FlowSettings | null | undefined): Pick<FlowGraphUiMeta, 'default_yolo'> {
+  const gates = settings?.auto_resolve_gates ?? null;
+  const answer = settings?.auto_answer_questions ?? null;
+  if (gates === null && answer === null) return {};
+  return {
+    default_yolo: {
+      ...(gates !== null ? { auto_resolve_gates: [...gates] } : {}),
+      ...(answer !== null ? { auto_answer_questions: answer } : {}),
+    },
+  };
+}
+
+/**
+ * The settings a graph carries back into its flow file: only the YOLO switches
+ * (`ui_meta.default_yolo`), as the daemon's engine extracts them. The daemon keeps the other
+ * settings of a stored file when it writes over it.
+ */
+function graphFlowSettings(uiMeta: FlowGraphUiMeta | null | undefined): Pick<FlowConfigFile, 'settings'> {
+  const gates = uiMeta?.default_yolo?.auto_resolve_gates ?? null;
+  const answer = uiMeta?.default_yolo?.auto_answer_questions ?? null;
+  if (gates === null && answer === null) return {};
+  return {
+    settings: {
+      ...(gates !== null ? { auto_resolve_gates: [...gates] } : {}),
+      ...(answer !== null ? { auto_answer_questions: answer } : {}),
+    },
+  };
+}
+
 export class TurnRoundFlowEngineClass implements FlowEngineBackendInterface {
   readonly className: string = 'TurnRoundFlowEngine';
 
@@ -1876,6 +1907,7 @@ export class TurnRoundFlowEngineClass implements FlowEngineBackendInterface {
       ...(codeNodes.length > 0 ? { code_nodes: codeNodes } : {}),
       connections,
       ...extractGraphMetaExtras(normalized.ui_meta),
+      ...graphFlowSettings(normalized.ui_meta),
     };
   }
 
@@ -2031,6 +2063,7 @@ export class TurnRoundFlowEngineClass implements FlowEngineBackendInterface {
         config.is_template,
       ),
       ...compileConfigMetaExtras(config),
+      ...flowDefaultYolo(config.settings),
     };
 
     return {

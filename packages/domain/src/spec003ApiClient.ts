@@ -5,12 +5,15 @@ import type {
   AttentionItem,
   AttentionKind,
   BoardColumn,
+  BreakpointActionRequest,
+  BreakpointTarget,
   BrowseDirectoryResponse,
   CardId,
   CardsBy,
   CardSize,
   CheckDirectoryResponse,
   CommitAuthorMode,
+  ConcurrencySettings,
   CopySessionDocsRequest,
   CopySessionDocsResponse,
   CreateDirectoryRequest,
@@ -18,23 +21,29 @@ import type {
   CreateSessionRequest,
   CreateSessionTurnInput,
   DeliveryPolicy,
+  EmergencyStopReport,
   FsDirectoryEntry,
   FsShortcut,
   GateConflict,
   GeneralSettings,
   GateDecisionRequest,
+  HeldBreakpoint,
   LimitKind,
+  NodeId,
   OpenGate,
   PauseReason,
   ProjectId,
   RecoveryBannerSummary,
   ReviseSessionSpecRequest,
   ReviseSessionSpecResponse,
+  RunId,
   Session,
   SessionAssetRecord,
+  SessionAttachment,
   SessionCard,
   SessionFolderBinding,
   SessionId,
+  SessionLaunchSnapshot,
   SessionNodeOverride,
   SessionPreflightCheck,
   SessionPreflightResponse,
@@ -44,9 +53,19 @@ import type {
   SessionTimelineSpan,
   SessionTurn,
   SelectCardsRequest,
+  SetBreakpointsRequest,
   SyncTurnCardsRequest,
   TimelineSpanKind,
   TokenUsage,
+  TriggerConfig,
+  TriggerDraft,
+  TriggerDryRun,
+  TriggerId,
+  TriggerKind,
+  TriggerRunOutcome,
+  TriggerRunRecord,
+  RunTriggerRequest,
+  SessionToTriggerRequest,
   TurnActivityItem,
   TurnAgentExecution,
   TurnConversationItem,
@@ -59,13 +78,13 @@ import type {
   UpdateSessionRequest,
   UpdateSessionTurnRequest,
   UpdateSessionYoloRequest,
-  YoloConfig,
+  Weekday,
 } from '@prometheon/contracts';
 import { toWebSocketBaseUrl } from './builderApiClient';
 import type { BuilderWebSocketLike } from './builderApiClient';
-import { parseAgentOverride, parseGateKind, parseQuotaStatus } from './apiClient';
+import { parseAgentOverride, parseGateKind, parseQuotaStatus, parseYoloConfig } from './apiClient';
 import { parseSessionTemplateDocument } from './definitionRegistry';
-import { parseFlowInputBindingDef } from './harnessApiClient';
+import { parseFlowConfigFile, parseFlowInputBindingDef } from './harnessApiClient';
 import type { WebSocketConnectionState } from './runTelemetryStore';
 import {
   expectArray,
@@ -90,6 +109,34 @@ export interface SessionEventFrame {
   readonly seq: number;
   readonly stream: 'run' | 'session';
   readonly type: string;
+  /** Set when the event moves a node in, along or out of the line for a place to run. */
+  readonly queue?: SessionQueueChange | undefined;
+}
+
+/** A change to the line of nodes waiting for a place to run. */
+export interface SessionQueueChange {
+  readonly runId: RunId;
+  /** `null`: every node of the run left the line (the run ended or was cut). */
+  readonly nodeId: NodeId | null;
+  /** The node's place in line, 1 is next; `null` once it left the line. */
+  readonly position: number | null;
+}
+
+function parseQueueChange(type: string, event: Record<string, unknown>): SessionQueueChange | undefined {
+  const runId = (): RunId => expectString(event['run_id'], 'StoredEvent.payload.event.run_id');
+  const nodeId = (): NodeId => expectString(event['node_id'], 'StoredEvent.payload.event.node_id');
+  switch (type) {
+    case 'node_queue_updated':
+      return { runId: runId(), nodeId: nodeId(), position: expectNumber(event['position'], 'StoredEvent.payload.event.position') };
+    case 'node_queue_admitted':
+      return { runId: runId(), nodeId: nodeId(), position: null };
+    case 'run_cut':
+      return { runId: runId(), nodeId: expectNullableString(event['node_id'], 'StoredEvent.payload.event.node_id'), position: null };
+    case 'step_run_finished':
+      return { runId: runId(), nodeId: null, position: null };
+    default:
+      return undefined;
+  }
 }
 
 export interface SessionEventHandlers {
@@ -173,8 +220,34 @@ export interface Spec003ApiClient {
   resumeAllStopped?: () => Promise<RecoveryBannerSummary>;
   /** Hides the strip without changing any session; answers with what still waits. */
   dismissRecoveryBanner?: () => Promise<RecoveryBannerSummary>;
+  /** Stops everything at once, with no confirmation (`POST /api/emergency-stop`). */
+  emergencyStop?: () => Promise<EmergencyStopReport>;
+  /** Turns triggers on again after an emergency stop; answers with what still waits. */
+  resumeTriggers?: () => Promise<RecoveryBannerSummary>;
   getGeneralSettings?: () => Promise<GeneralSettings>;
   updateGeneralSettings?: (settings: GeneralSettings) => Promise<GeneralSettings>;
+  /** The app-wide caps on agent invocations running at once (`GET /api/settings/concurrency`). */
+  getConcurrencySettings?: () => Promise<ConcurrencySettings>;
+  /** Changes only the caps the patch names; answers with every cap. */
+  updateConcurrencySettings?: (patch: ConcurrencySettings) => Promise<ConcurrencySettings>;
+  listProjectTriggers?: (projectId: ProjectId) => Promise<TriggerConfig[]>;
+  createTrigger?: (projectId: ProjectId, draft: TriggerDraft) => Promise<TriggerConfig>;
+  updateTrigger?: (triggerId: TriggerId, draft: TriggerDraft) => Promise<TriggerConfig>;
+  /** A trigger, saved off, that starts this session's launch again (`POST /api/sessions/{id}/to-trigger`). */
+  sessionToTrigger?: (sessionId: SessionId, req: SessionToTriggerRequest) => Promise<TriggerConfig>;
+  /** Fires the trigger now; the same caller key never starts a second session. */
+  runTrigger?: (triggerId: TriggerId, req: RunTriggerRequest) => Promise<TriggerRunRecord>;
+  /** What a firing now would do, without recording or starting anything. */
+  dryRunTrigger?: (triggerId: TriggerId, req: RunTriggerRequest) => Promise<TriggerDryRun>;
+  /** The latest firings, newest first (`GET /api/triggers/{id}/runs?limit=`). */
+  listTriggerRuns?: (triggerId: TriggerId, limit: number) => Promise<TriggerRunRecord[]>;
+  deleteTrigger?: (triggerId: TriggerId) => Promise<void>;
+  /** Replaces where the session pauses (`PUT /api/sessions/{id}/breakpoints`); answers with it. */
+  setSessionBreakpoints?: (sessionId: SessionId, req: SetBreakpointsRequest) => Promise<Session>;
+  /** The nodes of the session paused at a breakpoint now. */
+  listHeldBreakpoints?: (sessionId: SessionId) => Promise<HeldBreakpoint[]>;
+  /** Decides at a held breakpoint; 409 when it no longer waits, 422 when the decision is refused. */
+  resolveBreakpoint?: (sessionId: SessionId, breakpointId: string, action: BreakpointActionRequest) => Promise<void>;
 }
 
 const RECONNECT_BASE_MS = 250;
@@ -194,7 +267,8 @@ export function parseSessionEventFrame(value: unknown): SessionEventFrame {
   }
   const event = expectRecord(payload['event'], 'StoredEvent.payload.event');
   const type = stream === 'session' ? expectString(event['type'], 'StoredEvent.payload.event.type') : 'run';
-  return { seq, stream, type };
+  const queue = stream === 'session' ? parseQueueChange(type, event) : undefined;
+  return queue === undefined ? { seq, stream, type } : { seq, stream, type, queue };
 }
 
 function connectSessionEventStream(
@@ -801,17 +875,6 @@ function parseNullableBoolean(value: unknown, field: string): boolean | null {
   return value === undefined || value === null ? null : expectBoolean(value, field);
 }
 
-function parseYoloConfig(value: unknown, field: string): YoloConfig {
-  const rec = expectRecord(value, field);
-  const gates = rec['auto_resolve_gates'];
-  return {
-    ...(gates !== undefined
-      ? { auto_resolve_gates: gates === null ? null : expectArray(gates, `${field}.auto_resolve_gates`).map((g, i) => parseGateKind(g, `${field}.auto_resolve_gates[${String(i)}]`)) }
-      : {}),
-    ...(rec['auto_answer_questions'] !== undefined ? { auto_answer_questions: parseNullableBoolean(rec['auto_answer_questions'], `${field}.auto_answer_questions`) } : {}),
-  };
-}
-
 function parseNodeOverride(value: unknown, field: string): SessionNodeOverride {
   const rec = expectRecord(value, field);
   return {
@@ -838,6 +901,16 @@ function parseCreateSessionTurnInput(value: unknown, field: string): CreateSessi
   };
 }
 
+function parseSessionAttachment(value: unknown, field: string): SessionAttachment {
+  const rec = expectRecord(value, field);
+  return {
+    name: expectString(rec['name'], `${field}.name`),
+    path: expectString(rec['path'], `${field}.path`),
+    kind: parseAssetKind(rec['kind'], `${field}.kind`),
+    ...(rec['hash'] !== undefined ? { hash: expectNullableString(rec['hash'], `${field}.hash`) } : {}),
+  };
+}
+
 /** Parses the launch choices the daemon prefills; fields it never sends stay absent. */
 function parseCreateSessionRequest(value: unknown, field: string): CreateSessionRequest {
   const rec = expectRecord(value, field);
@@ -847,9 +920,22 @@ function parseCreateSessionRequest(value: unknown, field: string): CreateSession
   const named = rec['named_inputs'];
   const overrides = rec['node_overrides'];
   const disabled = rec['disabled_node_ids'];
+  const bindings = rec['folder_bindings'];
+  const attachments = rec['attachments'];
   return {
     ...(has('project_id') ? { project_id: expectNullableString(rec['project_id'], `${field}.project_id`) } : {}),
     ...(has('flow_id') ? { flow_id: expectNullableString(rec['flow_id'], `${field}.flow_id`) } : {}),
+    ...(has('project_name') ? { project_name: expectNullableString(rec['project_name'], `${field}.project_name`) } : {}),
+    ...(has('spec_id') ? { spec_id: expectNullableString(rec['spec_id'], `${field}.spec_id`) } : {}),
+    ...(has('spec_version') ? { spec_version: expectNullableNumber(rec['spec_version'], `${field}.spec_version`) } : {}),
+    ...(has('skip_spec_turn') ? { skip_spec_turn: parseNullableBoolean(rec['skip_spec_turn'], `${field}.skip_spec_turn`) } : {}),
+    ...(has('skip_optional_steps') ? { skip_optional_steps: parseNullableBoolean(rec['skip_optional_steps'], `${field}.skip_optional_steps`) } : {}),
+    ...(bindings !== undefined
+      ? { folder_bindings: bindings === null ? null : expectArray(bindings, `${field}.folder_bindings`).map((b, i) => parseSessionFolderBinding(b, `${field}.folder_bindings[${String(i)}]`)) }
+      : {}),
+    ...(attachments !== undefined
+      ? { attachments: attachments === null ? null : expectArray(attachments, `${field}.attachments`).map((a, i) => parseSessionAttachment(a, `${field}.attachments[${String(i)}]`)) }
+      : {}),
     title: expectString(rec['title'], `${field}.title`),
     brief: expectString(rec['brief'], `${field}.brief`),
     yolo_enabled: expectBoolean(rec['yolo_enabled'], `${field}.yolo_enabled`),
@@ -969,6 +1055,9 @@ export function parseSession(
     ...(rec['finished_by_user_at_utc_ms'] !== undefined ? { finished_by_user_at_utc_ms: expectNullableNumber(rec['finished_by_user_at_utc_ms'], `${field}.finished_by_user_at_utc_ms`) } : {}),
     ...(rec['yolo'] !== undefined ? { yolo: rec['yolo'] === null ? null : parseYoloConfig(rec['yolo'], `${field}.yolo`) } : {}),
     ...(rec['blocked_by'] !== undefined ? { blocked_by: rec['blocked_by'] === null ? null : expectStringArray(rec['blocked_by'], `${field}.blocked_by`) } : {}),
+    ...(Array.isArray(rec['breakpoints']) ? { breakpoints: rec['breakpoints'].map((t, i) => parseBreakpointTarget(t, `${field}.breakpoints[${String(i)}]`)) } : {}),
+    ...(typeof rec['step_mode'] === 'boolean' ? { step_mode: rec['step_mode'] } : {}),
+    ...(rec['launch_snapshot'] !== undefined && rec['launch_snapshot'] !== null ? parseLaunchSnapshot(rec['launch_snapshot'], `${field}.launch_snapshot`) : {}),
     turns: expectArray(rec['turns'], `${field}.turns`).map((item, idx) =>
       parseSessionTurn(item, `${field}.turns[${String(idx)}]`),
     ),
@@ -993,6 +1082,64 @@ export function parseSession(
   };
 }
 
+export function parseBreakpointTarget(value: unknown, field: string): BreakpointTarget {
+  const rec = expectRecord(value, field);
+  if (rec['target'] === 'node') return { target: 'node', node_id: expectString(rec['node_id'], `${field}.node_id`) };
+  if (rec['target'] === 'card') return { target: 'card', card_id: expectString(rec['card_id'], `${field}.card_id`) };
+  throw new Error(`${field}.target must be 'node' or 'card'`);
+}
+
+/** The flow the session launched with; a snapshot this client cannot read is left out, never fatal. */
+function parseLaunchSnapshot(value: unknown, field: string): { launch_snapshot?: SessionLaunchSnapshot } {
+  try {
+    const rec = expectRecord(value, field);
+    // Each optional field is kept as sent (null included) and left out only when missing.
+    const list = <T,>(parse: (v: unknown, f: string) => T) => (v: unknown, f: string): T[] =>
+      expectArray(v, f).map((item, i) => parse(item, `${f}[${String(i)}]`));
+    return {
+      launch_snapshot: {
+        flow: parseFlowConfigFile(rec['flow'], `${field}.flow`),
+        skipped_step_ids: expectStringArray(rec['skipped_step_ids'], `${field}.skipped_step_ids`),
+        ...(rec['yolo'] === undefined ? {} : { yolo: rec['yolo'] === null ? null : parseYoloConfig(rec['yolo'], `${field}.yolo`) }),
+        ...(rec['max_rounds'] === undefined ? {} : { max_rounds: expectNullableNumber(rec['max_rounds'], `${field}.max_rounds`) }),
+        ...(rec['cards_by'] === undefined ? {} : { cards_by: rec['cards_by'] === null ? null : parseCardsBy(rec['cards_by'], `${field}.cards_by`) }),
+        ...(rec['input_is_spec'] === undefined ? {} : { input_is_spec: parseNullableBoolean(rec['input_is_spec'], `${field}.input_is_spec`) }),
+        ...(rec['selected_folder_ids'] === undefined ? {} : { selected_folder_ids: rec['selected_folder_ids'] === null ? null : expectStringArray(rec['selected_folder_ids'], `${field}.selected_folder_ids`) }),
+        ...(rec['named_inputs'] === undefined ? {} : { named_inputs: rec['named_inputs'] === null ? null : parseNamedInputs(rec['named_inputs'], `${field}.named_inputs`) }),
+        ...(rec['node_overrides'] === undefined ? {} : { node_overrides: rec['node_overrides'] === null ? null : list(parseNodeOverride)(rec['node_overrides'], `${field}.node_overrides`) }),
+        ...(rec['disabled_node_ids'] === undefined ? {} : { disabled_node_ids: rec['disabled_node_ids'] === null ? null : expectStringArray(rec['disabled_node_ids'], `${field}.disabled_node_ids`) }),
+        ...(rec['chosen_disabled_node_ids'] === undefined ? {} : { chosen_disabled_node_ids: rec['chosen_disabled_node_ids'] === null ? null : expectStringArray(rec['chosen_disabled_node_ids'], `${field}.chosen_disabled_node_ids`) }),
+        ...(rec['attachments'] === undefined ? {} : { attachments: rec['attachments'] === null ? null : list(parseSessionAttachment)(rec['attachments'], `${field}.attachments`) }),
+        launched_at_utc_ms: expectNumber(rec['launched_at_utc_ms'], `${field}.launched_at_utc_ms`),
+      },
+    };
+  } catch {
+    return {};
+  }
+}
+
+export function parseHeldBreakpoint(value: unknown, field: string = 'HeldBreakpoint'): HeldBreakpoint {
+  const rec = expectRecord(value, field);
+  const held = expectRecord(rec['held'], `${field}.held`);
+  const named = expectRecord(held['named_values'], `${field}.held.named_values`);
+  return {
+    breakpoint_id: expectString(rec['breakpoint_id'], `${field}.breakpoint_id`),
+    run_id: expectString(rec['run_id'], `${field}.run_id`),
+    held: {
+      session_id: expectString(held['session_id'], `${field}.held.session_id`),
+      target: parseBreakpointTarget(held['target'], `${field}.held.target`),
+      node_id: expectString(held['node_id'], `${field}.held.node_id`),
+      turn_id: expectNullableString(held['turn_id'] ?? null, `${field}.held.turn_id`),
+      brief: expectString(held['brief'], `${field}.held.brief`),
+      named_values: Object.fromEntries(Object.entries(named).map(([k, v]) => [k, expectString(v, `${field}.held.named_values.${k}`)])),
+      resolved_prompt: expectString(held['resolved_prompt'], `${field}.held.resolved_prompt`),
+      expected_output_kind: parseOutputKind(held['expected_output_kind'], `${field}.held.expected_output_kind`),
+      can_manual_replace: expectBoolean(held['can_manual_replace'], `${field}.held.can_manual_replace`),
+      held_at_utc_ms: expectNumber(held['held_at_utc_ms'], `${field}.held.held_at_utc_ms`),
+    },
+  };
+}
+
 export function parseRecoveryBannerSummary(value: unknown, field: string = 'RecoveryBannerSummary'): RecoveryBannerSummary {
   const rec = expectRecord(value, field);
   return {
@@ -1011,6 +1158,21 @@ export function parseRecoveryBannerSummary(value: unknown, field: string = 'Reco
   };
 }
 
+export function parseEmergencyStopReport(value: unknown, field: string = 'EmergencyStopReport'): EmergencyStopReport {
+  const rec = expectRecord(value, field);
+  return {
+    stopped_session_ids: expectStringArray(rec['stopped_session_ids'], `${field}.stopped_session_ids`),
+    cut_run_count: expectNumber(rec['cut_run_count'], `${field}.cut_run_count`),
+    triggers_suspended: expectBoolean(rec['triggers_suspended'], `${field}.triggers_suspended`),
+    elapsed_ms: expectNumber(rec['elapsed_ms'], `${field}.elapsed_ms`),
+    stopped_at_utc_ms: expectNumber(rec['stopped_at_utc_ms'], `${field}.stopped_at_utc_ms`),
+    ...(rec['workspace_root'] !== undefined ? { workspace_root: expectNullableString(rec['workspace_root'], `${field}.workspace_root`) } : {}),
+    ...(rec['unfinished_hooks'] !== undefined && rec['unfinished_hooks'] !== null
+      ? { unfinished_hooks: expectStringArray(rec['unfinished_hooks'], `${field}.unfinished_hooks`) }
+      : {}),
+  };
+}
+
 const AFTER_RESTART_POLICIES: readonly AfterRestartPolicy[] = ['wait_paused', 'auto_resume'];
 
 export function parseGeneralSettings(value: unknown, field: string = 'GeneralSettings'): GeneralSettings {
@@ -1018,6 +1180,101 @@ export function parseGeneralSettings(value: unknown, field: string = 'GeneralSet
   const policy = AFTER_RESTART_POLICIES.find((p) => p === rec['after_restart_policy']);
   if (policy === undefined) throw new Error(`Invalid AfterRestartPolicy for ${field}.after_restart_policy`);
   return { after_restart_policy: policy };
+}
+
+function parseCap(value: unknown, field: string): number | undefined {
+  return value === undefined || value === null ? undefined : expectNumber(value, field);
+}
+
+export function parseConcurrencySettings(value: unknown, field: string = 'ConcurrencySettings'): ConcurrencySettings {
+  const rec = expectRecord(value, field);
+  const global = parseCap(rec['global_max_workers'], `${field}.global_max_workers`);
+  const local = parseCap(rec['local_model_max_workers'], `${field}.local_model_max_workers`);
+  const caps = rec['per_harness_caps'] === undefined || rec['per_harness_caps'] === null
+    ? undefined
+    : Object.fromEntries(Object.entries(expectRecord(rec['per_harness_caps'], `${field}.per_harness_caps`))
+      .map(([id, cap]) => [id, expectNumber(cap, `${field}.per_harness_caps.${id}`)]));
+  return {
+    ...(global !== undefined ? { global_max_workers: global } : {}),
+    ...(local !== undefined ? { local_model_max_workers: local } : {}),
+    ...(caps !== undefined ? { per_harness_caps: caps } : {}),
+  };
+}
+
+const TRIGGER_OUTCOMES: readonly TriggerRunOutcome[] = ['started', 'queued', 'skipped_overlap', 'blocked_ceiling', 'blocked_preflight', 'failed', 'missed'];
+const WEEKDAYS: readonly Weekday[] = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+
+function parseTriggerOutcome(value: unknown, field: string): TriggerRunOutcome {
+  const outcome = TRIGGER_OUTCOMES.find((o) => o === value);
+  if (outcome === undefined) throw new Error(`Invalid TriggerRunOutcome for ${field}`);
+  return outcome;
+}
+
+function parseTriggerKind(value: unknown, field: string): TriggerKind {
+  const rec = expectRecord(value, field);
+  switch (rec['kind']) {
+    case 'local_call':
+      return { kind: 'local_call' };
+    case 'file_watch':
+      return {
+        kind: 'file_watch',
+        folder: expectString(rec['folder'], `${field}.folder`),
+        pattern: expectNullableString(rec['pattern'] ?? null, `${field}.pattern`),
+        include_existing: rec['include_existing'] === true,
+      };
+    case 'schedule': {
+      const s = expectRecord(rec['schedule'], `${field}.schedule`);
+      if (s['every'] === 'interval') {
+        return { kind: 'schedule', schedule: { every: 'interval', minutes: expectNumber(s['minutes'], `${field}.schedule.minutes`) } };
+      }
+      const days = expectArray(s['weekdays'] ?? [], `${field}.schedule.weekdays`);
+      return {
+        kind: 'schedule',
+        schedule: { every: 'daily', at_local: expectString(s['at_local'], `${field}.schedule.at_local`), weekdays: WEEKDAYS.filter((d) => days.includes(d)) },
+      };
+    }
+    default:
+      throw new Error(`Invalid TriggerKind for ${field}.kind`);
+  }
+}
+
+function parseTriggerConfig(value: unknown, field: string = 'TriggerConfig'): TriggerConfig {
+  const rec = expectRecord(value, field);
+  return {
+    id: expectString(rec['id'], `${field}.id`),
+    project_id: expectString(rec['project_id'], `${field}.project_id`),
+    name: expectString(rec['name'], `${field}.name`),
+    enabled: expectBoolean(rec['enabled'], `${field}.enabled`),
+    kind: parseTriggerKind(rec['kind'], `${field}.kind`),
+    launch: parseCreateSessionRequest(rec['launch'], `${field}.launch`),
+    overlap: rec['overlap'] === 'skip' ? 'skip' : 'queue',
+    daily_ceiling: expectNumber(rec['daily_ceiling'], `${field}.daily_ceiling`),
+    created_at_utc_ms: expectNumber(rec['created_at_utc_ms'], `${field}.created_at_utc_ms`),
+    updated_at_utc_ms: expectNumber(rec['updated_at_utc_ms'], `${field}.updated_at_utc_ms`),
+  };
+}
+
+function parseTriggerRunRecord(value: unknown, field: string = 'TriggerRunRecord'): TriggerRunRecord {
+  const rec = expectRecord(value, field);
+  return {
+    trigger_id: expectString(rec['trigger_id'], `${field}.trigger_id`),
+    idempotency_key: expectString(rec['idempotency_key'], `${field}.idempotency_key`),
+    outcome: parseTriggerOutcome(rec['outcome'], `${field}.outcome`),
+    session_id: expectNullableString(rec['session_id'] ?? null, `${field}.session_id`),
+    detail: expectNullableString(rec['detail'] ?? null, `${field}.detail`),
+    fired_at_utc_ms: expectNumber(rec['fired_at_utc_ms'], `${field}.fired_at_utc_ms`),
+  };
+}
+
+function parseTriggerDryRun(value: unknown, field: string = 'TriggerDryRun'): TriggerDryRun {
+  const rec = expectRecord(value, field);
+  const outcome = rec['outcome'];
+  return {
+    next_fire_utc_ms: expectArray(rec['next_fire_utc_ms'], `${field}.next_fire_utc_ms`).map((n, i) => expectNumber(n, `${field}.next_fire_utc_ms[${String(i)}]`)),
+    launch: parseCreateSessionRequest(rec['launch'], `${field}.launch`),
+    outcome: outcome === undefined || outcome === null ? null : parseTriggerOutcome(outcome, `${field}.outcome`),
+    detail: expectNullableString(rec['detail'] ?? null, `${field}.detail`),
+  };
 }
 
 /** A gate decision the daemon refused with 409: stale, closed or of the wrong kind. */
@@ -1101,6 +1358,8 @@ export function parseAttentionItem(
     ...(rec['gate'] !== undefined && rec['gate'] !== null
       ? { gate: parseOpenGate(rec['gate'], `${field}.gate`) }
       : {}),
+    ...(typeof rec['trigger_id'] === 'string' ? { trigger_id: rec['trigger_id'] } : {}),
+    ...(typeof rec['breakpoint_id'] === 'string' ? { breakpoint_id: rec['breakpoint_id'] } : {}),
   };
 }
 
@@ -1422,6 +1681,14 @@ export function createSpec003ApiClient(
       return fetchJson(`${normalizedBase}/api/recovery/dismiss`, { method: 'POST' }, (raw) => parseRecoveryBannerSummary(raw));
     },
 
+    emergencyStop(): Promise<EmergencyStopReport> {
+      return fetchJson(`${normalizedBase}/api/emergency-stop`, { method: 'POST' }, (raw) => parseEmergencyStopReport(raw));
+    },
+
+    resumeTriggers(): Promise<RecoveryBannerSummary> {
+      return fetchJson(`${normalizedBase}/api/emergency-stop/resume-triggers`, { method: 'POST' }, (raw) => parseRecoveryBannerSummary(raw));
+    },
+
     getGeneralSettings(): Promise<GeneralSettings> {
       return fetchJson(`${normalizedBase}/api/settings/general`, { method: 'GET' }, (raw) => parseGeneralSettings(raw));
     },
@@ -1431,6 +1698,95 @@ export function createSpec003ApiClient(
         `${normalizedBase}/api/settings/general`,
         { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(settings) },
         (raw) => parseGeneralSettings(raw),
+      );
+    },
+
+    getConcurrencySettings(): Promise<ConcurrencySettings> {
+      return fetchJson(`${normalizedBase}/api/settings/concurrency`, { method: 'GET' }, (raw) => parseConcurrencySettings(raw));
+    },
+
+    updateConcurrencySettings(patch: ConcurrencySettings): Promise<ConcurrencySettings> {
+      return fetchJson(
+        `${normalizedBase}/api/settings/concurrency`,
+        { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch) },
+        (raw) => parseConcurrencySettings(raw),
+      );
+    },
+
+    listProjectTriggers(projectId: ProjectId): Promise<TriggerConfig[]> {
+      return fetchJson(`${normalizedBase}/api/projects/${encodeURIComponent(projectId)}/triggers`, { method: 'GET' }, (raw) =>
+        expectArray(raw, 'TriggerConfig[]').map((t, i) => parseTriggerConfig(t, `TriggerConfig[${String(i)}]`)),
+      );
+    },
+
+    createTrigger(projectId: ProjectId, draft: TriggerDraft): Promise<TriggerConfig> {
+      return fetchJson(
+        `${normalizedBase}/api/projects/${encodeURIComponent(projectId)}/triggers`,
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(draft) },
+        (raw) => parseTriggerConfig(raw),
+      );
+    },
+
+    updateTrigger(triggerId: TriggerId, draft: TriggerDraft): Promise<TriggerConfig> {
+      return fetchJson(
+        `${normalizedBase}/api/triggers/${encodeURIComponent(triggerId)}`,
+        { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(draft) },
+        (raw) => parseTriggerConfig(raw),
+      );
+    },
+
+    sessionToTrigger(sessionId: SessionId, req: SessionToTriggerRequest): Promise<TriggerConfig> {
+      return fetchJson(
+        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/to-trigger`,
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(req) },
+        (raw) => parseTriggerConfig(raw),
+      );
+    },
+
+    deleteTrigger(triggerId: TriggerId): Promise<void> {
+      return fetchVoid(`${normalizedBase}/api/triggers/${encodeURIComponent(triggerId)}`, { method: 'DELETE' });
+    },
+
+    runTrigger(triggerId: TriggerId, req: RunTriggerRequest): Promise<TriggerRunRecord> {
+      return fetchJson(
+        `${normalizedBase}/api/triggers/${encodeURIComponent(triggerId)}/run`,
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(req) },
+        (raw) => parseTriggerRunRecord(raw),
+      );
+    },
+
+    dryRunTrigger(triggerId: TriggerId, req: RunTriggerRequest): Promise<TriggerDryRun> {
+      return fetchJson(
+        `${normalizedBase}/api/triggers/${encodeURIComponent(triggerId)}/dry-run`,
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(req) },
+        (raw) => parseTriggerDryRun(raw),
+      );
+    },
+
+    listTriggerRuns(triggerId: TriggerId, limit: number): Promise<TriggerRunRecord[]> {
+      return fetchJson(`${normalizedBase}/api/triggers/${encodeURIComponent(triggerId)}/runs?limit=${String(limit)}`, { method: 'GET' }, (raw) =>
+        expectArray(raw, 'TriggerRunRecord[]').map((r, i) => parseTriggerRunRecord(r, `TriggerRunRecord[${String(i)}]`)),
+      );
+    },
+
+    setSessionBreakpoints(sessionId: SessionId, req: SetBreakpointsRequest): Promise<Session> {
+      return fetchJson(
+        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/breakpoints`,
+        { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(req) },
+        (raw) => parseSession(raw),
+      );
+    },
+
+    listHeldBreakpoints(sessionId: SessionId): Promise<HeldBreakpoint[]> {
+      return fetchJson(`${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/breakpoints/held`, { method: 'GET' }, (raw) =>
+        expectArray(raw, 'HeldBreakpoint[]').map((h, i) => parseHeldBreakpoint(h, `HeldBreakpoint[${String(i)}]`)),
+      );
+    },
+
+    resolveBreakpoint(sessionId: SessionId, breakpointId: string, action: BreakpointActionRequest): Promise<void> {
+      return fetchVoid(
+        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/breakpoints/${encodeURIComponent(breakpointId)}/resolve`,
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(action) },
       );
     },
   };

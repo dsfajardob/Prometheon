@@ -14,6 +14,7 @@ import {
   buildSessionSummaryText,
   formatDateTimeStamp,
 } from './sessionFormatters';
+import { OverrideBadges } from './TimelineView';
 
 export function SummaryView(props: SessionViewProps): ReactElement {
   const { session } = props;
@@ -275,6 +276,9 @@ export function SummaryView(props: SessionViewProps): ReactElement {
                       Completed (no output required)
                     </span>
                   )}
+                  <span className="ml-1.5 inline-flex gap-1.5 align-middle">
+                    <OverrideBadges overrides={turn.agents.flatMap((agent) => agent.override_audit?.overrides ?? [])} testId={`summary-override-${turn.id}`} />
+                  </span>
                 </span>
               </li>
             ))}

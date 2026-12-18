@@ -1,11 +1,12 @@
 import { useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
+  RunOverrideKind,
   SessionTimelineSpan,
   SessionViewProps,
   TimelineSpanKind,
 } from '@prometheon/contracts';
-import { ZoomIn, ZoomOut } from 'lucide-react';
+import { Zap, ZoomIn, ZoomOut } from 'lucide-react';
 import { Badge, Button } from '@prometheon/ui';
 import type { BadgeTone } from '@prometheon/ui';
 import {
@@ -18,6 +19,42 @@ const ZOOM_LEVELS: readonly number[] = [0.5, 1, 2, 4];
 const LEGEND_KINDS: readonly TimelineSpanKind[] = [
   'Work', 'QuestionAnswer', 'Retry', 'FallbackModel', 'Stuck', 'CodeNode', 'GateWait', 'InstructionUpdated', 'QueueWait',
 ];
+
+function AutoApprovedBadge(props: { readonly testId: string }): ReactElement {
+  return (
+    <Badge tone="warning" variant="outline" testId={props.testId} title="YOLO approved this card" className="gap-1">
+      <Zap className="size-2.5" aria-hidden="true" />
+      Auto-approved
+    </Badge>
+  );
+}
+
+function overrideLabel(kind: RunOverrideKind): string {
+  switch (kind) {
+    case 'edited_brief':
+    case 'edited_inputs':
+      return 'Edited inputs';
+    case 'manual_output':
+      return 'Manual output';
+    default:
+      return kind satisfies never;
+  }
+}
+
+/** What a person changed at a breakpoint; a hold released without a decision carries no audit. */
+export function OverrideBadges(props: { readonly overrides: readonly RunOverrideKind[]; readonly testId: string }): ReactElement | null {
+  const labels = [...new Set(props.overrides.map(overrideLabel))];
+  if (labels.length === 0) return null;
+  return (
+    <>
+      {labels.map((label) => (
+        <Badge key={label} variant="outline" testId={`${props.testId}-${label.toLowerCase().replace(' ', '-')}`} title="Changed by a person at a breakpoint">
+          {label}
+        </Badge>
+      ))}
+    </>
+  );
+}
 
 function getSpanPresentation(kind: TimelineSpanKind): {
   readonly label: string;
@@ -39,11 +76,12 @@ function getSpanPresentation(kind: TimelineSpanKind): {
     case 'CodeNode':
       return { label: 'Code node', tone: 'neutral', swatchClass: 'bg-status-idle/75', barClass: 'bg-status-idle/75 hover:bg-status-idle/90' };
     case 'GateWait':
-      return { label: 'Gate, Wait between rounds, In line for a place', tone: 'neutral', swatchClass: 'bg-border-strong', barClass: 'bg-border-strong hover:bg-accent' };
+      return { label: 'Gate, Wait between rounds', tone: 'neutral', swatchClass: 'bg-border-strong', barClass: 'bg-border-strong hover:bg-accent' };
     case 'InstructionUpdated':
       return { label: 'Instruction updated', tone: 'accent', swatchClass: 'bg-status-accent/80', barClass: 'bg-status-accent/80 hover:bg-status-accent' };
     case 'QueueWait':
-      return { label: 'In line for a place', tone: 'neutral', swatchClass: 'bg-border-strong', barClass: 'bg-border-strong hover:bg-accent' };
+      // A hollow bar: waiting for a place is not working time.
+      return { label: 'In line for a place', tone: 'neutral', swatchClass: 'bg-status-idle/20 ring-1 ring-inset ring-status-idle', barClass: 'bg-status-idle/15 ring-1 ring-inset ring-status-idle hover:bg-status-idle/30' };
     default:
       return kind satisfies never;
   }
@@ -98,6 +136,13 @@ export function TimelineView(props: SessionViewProps): ReactElement {
   }, [session]);
 
   const totalRangeMs = Math.max(1, maxMs - minMs);
+  // The gate wait of a card YOLO approved is where the decision happened: only it carries the mark.
+  const autoApprovedCodes = useMemo(
+    () => new Set(session.cards.filter((c) => c.auto_approved === true).map((c) => c.code)),
+    [session.cards],
+  );
+  const isAutoApproved = (span: SessionTimelineSpan): boolean =>
+    span.kind === 'GateWait' && span.card_code !== null && span.card_code !== undefined && autoApprovedCodes.has(span.card_code);
 
   return (
     <div
@@ -205,13 +250,15 @@ export function TimelineView(props: SessionViewProps): ReactElement {
                       );
                       const isSelected = selectedSpan?.id === span.id;
                       const pres = getSpanPresentation(span.kind);
+                      const auto = isAutoApproved(span);
                       return (
                         <button
                           key={span.id}
                           type="button"
                           data-testid={`timeline-span-${span.id}`}
                           data-span-kind={span.kind}
-                          aria-label={`${span.agent_name} · ${pres.label} · ${span.label}`}
+                          data-auto-approved={auto ? 'true' : undefined}
+                          aria-label={`${span.agent_name} · ${pres.label} · ${span.label}${auto ? ' · Auto-approved' : ''}`}
                           title={`${span.agent_name}: ${span.label} (${formatDurationCompact(span.end_utc_ms - span.start_utc_ms)})`}
                           onClick={() => {
                             setSelectedSpan(span);
@@ -220,8 +267,10 @@ export function TimelineView(props: SessionViewProps): ReactElement {
                             left: `${leftPct.toFixed(2)}%`,
                             width: `${widthPct.toFixed(2)}%`,
                           }}
-                          className={`absolute top-1 h-4 rounded-sm transition-[left,width,box-shadow,background-color] ${pres.barClass} ${isSelected ? 'ring-2 ring-ring' : ''}`}
-                        />
+                          className={`absolute top-1 flex h-4 items-center justify-end overflow-hidden rounded-sm pr-0.5 transition-[left,width,box-shadow,background-color] ${pres.barClass} ${isSelected ? 'ring-2 ring-ring' : ''}`}
+                        >
+                          {auto ? <Zap aria-hidden="true" className="size-2.5 shrink-0 text-foreground" /> : null}
+                        </button>
                       );
                     })}
                   </div>
@@ -245,6 +294,8 @@ export function TimelineView(props: SessionViewProps): ReactElement {
               </Badge>
               <span>Duration: {formatDurationCompact(selectedSpan.end_utc_ms - selectedSpan.start_utc_ms)}</span>
               {selectedSpan.card_code !== null && selectedSpan.card_code !== undefined ? ` · Card ${selectedSpan.card_code}` : ''}
+              {isAutoApproved(selectedSpan) ? <AutoApprovedBadge testId="timeline-selected-auto-approved" /> : null}
+              <OverrideBadges overrides={selectedSpan.override_audit?.overrides ?? []} testId="timeline-selected-override" />
             </div>
           </div>
           {selectedSpan.turn_id !== null &&
@@ -296,9 +347,17 @@ export function TimelineView(props: SessionViewProps): ReactElement {
                       {getSpanPresentation(span.kind).label}
                     </Badge>
                   </td>
-                  <td className="py-1.5 pr-3">{span.label}</td>
+                  <td className="py-1.5 pr-3">
+                    <span className="inline-flex flex-wrap items-center gap-1.5">
+                      {span.label}
+                      <OverrideBadges overrides={span.override_audit?.overrides ?? []} testId={`timeline-table-override-${span.id}`} />
+                    </span>
+                  </td>
                   <td className="py-1.5 pr-3 font-mono text-muted-foreground">
-                    {span.card_code ?? '—'}
+                    <span className="inline-flex items-center gap-1.5">
+                      {span.card_code ?? '—'}
+                      {isAutoApproved(span) ? <AutoApprovedBadge testId={`timeline-table-auto-approved-${span.id}`} /> : null}
+                    </span>
                   </td>
                   <td className="py-1.5 pr-3 tabular-nums text-muted-foreground">
                     {formatTimelineTick(span.start_utc_ms)}

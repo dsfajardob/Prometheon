@@ -133,8 +133,9 @@ pub use traits::{
 };
 pub use trials::{StartTrialRunRequest, TrialRunSummary, TrialRunView};
 pub use triggers::{
-    FILE_WATCH_STABLE_SECONDS, TriggerAttribution, TriggerConfig, TriggerId, TriggerKind,
-    TriggerOverlapPolicy, TriggerRunOutcome, TriggerRunRecord, TriggerSchedule, Weekday,
+    FILE_WATCH_STABLE_SECONDS, RunTriggerRequest, SessionToTriggerRequest, TriggerAttribution,
+    TriggerConfig, TriggerDraft, TriggerDryRun, TriggerId, TriggerKind, TriggerOverlapPolicy,
+    TriggerRunOutcome, TriggerRunRecord, TriggerSchedule, Weekday,
 };
 pub use versions::{
     ConcurrencyConflictPayload, EntityVersionDetail, EntityVersionSummary, MAX_KEPT_VERSIONS,

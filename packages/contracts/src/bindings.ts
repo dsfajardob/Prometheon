@@ -514,6 +514,16 @@ export type AttentionItem = {
 	waiting_since_utc_ms: number,
 	/**  The open gate the item waits on, with the version a decision is sent against. */
 	gate?: OpenGate | null,
+	/**
+	 *  The held trigger a `BlockedTrigger` item is about, so the UI opens it without
+	 *  reading the item's id.
+	 */
+	trigger_id?: TriggerId | null,
+	/**
+	 *  The held breakpoint a `BreakpointReached` item is about, so the UI opens its
+	 *  inspector without reading the item's id.
+	 */
+	breakpoint_id?: BreakpointId | null,
 };
 
 export type AttentionKind = "HumanReviewGate" | "TurnWaitingForYou" | "BlockedCard" | "FailedTurn" | "AgentQuestion" | "QuotaWarning" | 
@@ -547,6 +557,15 @@ export type BreakpointActionRequest =
 { action: "skip_with_manual_output"; output: FlowValue } | 
 /**  Remove the breakpoint and run on. */
 { action: "continue_removing_breakpoint" };
+
+export type BreakpointId = string;
+
+/**
+ *  Why a hold ended without a decision: the session was stopped, cancelled or finished, its
+ *  breakpoint (or step mode) was removed while the session was paused, or its run ended
+ *  without the session (a sibling node failed, a time or token limit, a cancel of the run).
+ */
+export type BreakpointRelease = "stopped" | "cancelled" | "finished" | "removed" | "run_ended";
 
 /**  Where a session holds before work starts: a node of its flow graph, or one card. */
 export type BreakpointTarget = { target: "node"; node_id: NodeId } | { target: "card"; card_id: CardId };
@@ -1044,6 +1063,11 @@ export type CreateSessionRequest = {
 	named_inputs?: { [key in string]: string } | null,
 	node_overrides?: SessionNodeOverride[] | null,
 	attachments?: SessionAttachment[] | null,
+	/**
+	 *  Start with the breakpoints of the latest earlier session of this project and flow;
+	 *  missing means yes. A session a trigger starts never has any.
+	 */
+	carry_over_breakpoints?: boolean | null,
 };
 
 export type CreateSessionTurnInput = {
@@ -2291,6 +2315,16 @@ export type HarnessStreamEvent =
 ({ type: "unknown_event"; kind: string; raw?: string | null }) & { call_id?: never; conversation_id?: never; json?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never; text?: never };
 
 /**
+ *  A node held at a breakpoint now (`GET /api/sessions/{id}/breakpoints/held`), with the id
+ *  a decision on it is sent to.
+ */
+export type HeldBreakpoint = {
+	breakpoint_id: BreakpointId,
+	run_id: RunId,
+	held: HeldBreakpointState,
+};
+
+/**
  *  A node held at a breakpoint before it runs: what it would run with, for the user to read
  *  and edit before deciding with a [`BreakpointActionRequest`].
  */
@@ -3470,6 +3504,15 @@ export type RunSummary = {
 	total_tokens: TokenUsage,
 };
 
+/**
+ *  `POST /api/triggers/{id}/run` and `/dry-run`: a local call. The caller's key makes a
+ *  retried call start nothing new; `input` fills `{call}` in the launch.
+ */
+export type RunTriggerRequest = {
+	idempotency_key?: string | null,
+	input?: string | null,
+};
+
 /**  A summary metric paired with the number of real samples that contributed to it. */
 export type SampledMetric = {
 	value: number,
@@ -3829,7 +3872,27 @@ cost_usd?: number | null } |
  *  A node got its place (or ran without one, for `bypass`) after waiting `waited_ms`. The
  *  wait is shown as a queue span and left out of the node's working time.
  */
-{ type: "node_queue_admitted"; run_id: RunId; node_id: NodeId; lane: ExecutionLane; waited_ms: number; bypass?: PermitBypassReason | null };
+{ type: "node_queue_admitted"; run_id: RunId; node_id: NodeId; lane: ExecutionLane; waited_ms: number; bypass?: PermitBypassReason | null } | 
+/**
+ *  A node holds at a breakpoint before it runs, until the person decides. Recorded
+ *  before the hold waits.
+ */
+{ type: "breakpoint_reached"; breakpoint_id: BreakpointId; run_id: RunId; node_id: NodeId; target: BreakpointTarget; turn_id?: TurnId | null; 
+/**  The session round the hold was in; `None` on a hold logged before rounds were kept. */
+round?: number | null; 
+/**
+ *  The attempt of its unit the hold was in, the first one where a pause, stop now or
+ *  restart cut the run and its next attempt goes on with it; `None` on a hold logged
+ *  before attempts were kept.
+ */
+attempt?: number | null } | 
+/**
+ *  A hold ended. With `action` the person decided (`override_audit` is set when they
+ *  changed the node's brief, inputs or output); without it nobody decided and `released`
+ *  says why the hold ended: the session was stopped, cancelled or finished, the
+ *  breakpoint was removed while the session was paused, or the hold's run ended.
+ */
+{ type: "breakpoint_resolved"; breakpoint_id: BreakpointId; run_id: RunId; node_id: NodeId; action?: BreakpointActionRequest | null; by: Actor; override_audit?: RunOverrideAudit | null; released?: BreakpointRelease | null };
 
 /**
  *  One linked folder of a session and where its work goes: the session folder target, kept in
@@ -3990,6 +4053,17 @@ export type SessionTimelineSpan = {
 	override_audit?: RunOverrideAudit | null,
 };
 
+/**
+ *  `POST /api/sessions/{id}/to-trigger`: a trigger that starts the session's launch again,
+ *  saved off for the person to check and turn on.
+ */
+export type SessionToTriggerRequest = {
+	name?: string | null,
+	kind: TriggerKind,
+	daily_ceiling: number,
+	overlap?: TriggerOverlapPolicy | null,
+};
+
 export type SessionTurn = {
 	id: TurnId,
 	session_id: SessionId,
@@ -4016,6 +4090,15 @@ export type SessionTurn = {
 	 *  session read fills it from the turn's checkpoints.
 	 */
 	stopped_by?: AttemptEnd | null,
+};
+
+/**
+ *  Where a session holds (`PUT /api/sessions/{id}/breakpoints`): `breakpoints` replaces the
+ *  earlier ones in full; a missing `step_mode` is left as it is.
+ */
+export type SetBreakpointsRequest = {
+	breakpoints: BreakpointTarget[],
+	step_mode?: boolean | null,
 };
 
 /**
@@ -4460,6 +4543,29 @@ export type TriggerConfig = {
 	updated_at_utc_ms: number,
 };
 
+/**
+ *  A trigger as the editor sends it to create or replace one; the id, project and times are
+ *  the daemon's.
+ */
+export type TriggerDraft = {
+	name: string,
+	enabled: boolean,
+	kind: TriggerKind,
+	launch: CreateSessionRequest,
+	overlap?: TriggerOverlapPolicy | null,
+	daily_ceiling: number,
+};
+
+/**  What a firing now would do, without recording or starting anything. */
+export type TriggerDryRun = {
+	/**  The next starts of a schedule; empty for the other kinds. */
+	next_fire_utc_ms: number[],
+	launch: CreateSessionRequest,
+	/**  None when the trigger is off or the key already fired (`detail` says which). */
+	outcome?: TriggerRunOutcome | null,
+	detail?: string | null,
+};
+
 export type TriggerId = string;
 
 /**  What starts a trigger. Local sources only: no mail and no outside webhook. */
@@ -4468,7 +4574,12 @@ export type TriggerKind = { kind: "schedule"; schedule: TriggerSchedule } |
  *  A file dropped in `folder` (relative to the workspace) that matches `pattern` (a glob on
  *  the file name; none means every file).
  */
-{ kind: "file_watch"; folder: string; pattern?: string | null } | 
+{ kind: "file_watch"; folder: string; pattern?: string | null; 
+/**
+ *  Also start for files already in the folder when the trigger was saved; by default
+ *  only files dropped later count.
+ */
+include_existing?: boolean | null } | 
 /**  A call to the daemon's local API or to the `prometheon` command line. */
 { kind: "local_call" };
 
@@ -4488,7 +4599,12 @@ export type TriggerRunOutcome = "started" |
 /**  The daily ceiling was reached. */
 "blocked_ceiling" | 
 /**  The checks before launch failed; the user is asked in Needs you. */
-"blocked_preflight" | "failed";
+"blocked_preflight" | "failed" | 
+/**
+ *  Schedule starts that passed while the computer slept or the app was closed: one record
+ *  per wake, never started.
+ */
+"missed";
 
 /**
  *  One firing of a trigger. A firing is recorded once per `(trigger_id, idempotency_key)`, also
