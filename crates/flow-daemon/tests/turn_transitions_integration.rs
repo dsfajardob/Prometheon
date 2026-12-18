@@ -23,8 +23,11 @@ use axum::{
 };
 use flow_contracts::{
     AgentProfile, BoardColumn, CardExecutionState, CliProviderDetector, EventFilter, EventPayload,
-    EventStore, FlowConfigFile, FlowEngineBackend, HarnessDetection, HarnessId, LoginState, RunId,
-    Session, SessionCheckpoint, SessionEvent, SessionStatus, SessionTurn, TurnStatus,
+    EventStore, FlowConfigFile, FlowEngineBackend, HarnessDetection, HarnessId, LoginState, NodeId,
+    RunId, Session, SessionCheckpoint, SessionEvent, SessionStatus, SessionTurn, TimelineSpanKind,
+    TurnStatus,
+    session_runtime::{ConcurrencySettings, ExecutionLane},
+    traits::{ExecutionPermitPool, ExecutionPermitRequest},
 };
 use flow_daemon::{
     DaemonConfig, RunningDaemon, WorkspaceLookup,
@@ -1104,6 +1107,55 @@ async fn a_session_whose_turns_name_no_step_pairs_them_by_position() -> TestResu
     let (_, cps) = log_and_checkpoints(&d, ws.path(), &s).await?;
     let ran = |i: usize| cps.iter().filter(|c| c.turn_id == s.turns[i].id).count();
     assert_eq!([ran(0), ran(1)], [1, 1]);
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_node_held_in_line_gets_a_queue_wait_span_of_its_waited_time() -> TestResult {
+    let (data, ws) = (TempDir::new()?, TempDir::new()?);
+    let flows = vec![flow("flw_line", &[("s1", "agt_ok", json!({}))])?];
+    let (d, project) = boot(data.path(), ws.path(), flows).await?;
+    // One place in all, taken by someone else: the session's node waits in line for it.
+    let pool = Arc::clone(&d.state().concurrency);
+    pool.set_settings(ConcurrencySettings {
+        global_max_workers: NonZeroU32::MIN,
+        ..ConcurrencySettings::default()
+    });
+    let other = pool
+        .acquire(ExecutionPermitRequest {
+            run_id: RunId::new("run-other"),
+            node_id: NodeId::new("n_other"),
+            session_id: None,
+            harness_id: HarnessId::new("Hermes"),
+            local_model: false,
+            lane: ExecutionLane::Normal,
+            bypass: None,
+        })
+        .await?;
+    let s = launch(&d, &project, "flw_line").await?;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    drop(other);
+    let done = wait_turns(&d, &s, &[TurnStatus::Done]).await?;
+    let (events, _) = log_and_checkpoints(&d, ws.path(), &s).await?;
+    let waited: Vec<i64> = events
+        .iter()
+        .filter_map(|e| {
+            let SessionEvent::NodeQueueAdmitted { waited_ms, .. } = e else {
+                return None;
+            };
+            i64::try_from(*waited_ms).ok()
+        })
+        .collect();
+    let spans: Vec<_> = (done.timeline.iter())
+        .filter(|t| t.kind == TimelineSpanKind::QueueWait)
+        .collect();
+    assert_eq!(spans.len(), 1, "{:?}", done.timeline);
+    let span = spans.first().ok_or("no span")?;
+    assert_eq!(waited, [span.end_utc_ms - span.start_utc_ms]);
+    assert!(waited.iter().all(|w| *w >= 600), "{waited:?}");
+    assert_eq!(span.turn_id.as_ref(), done.turns.first().map(|t| &t.id));
+    assert_eq!(span.agent_name, "agt_ok");
     d.shutdown().await;
     Ok(())
 }
