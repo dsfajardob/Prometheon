@@ -1,0 +1,170 @@
+import type {
+  AppSettings,
+  DateStyle,
+  DensityPreference,
+  HourCycle,
+  MotionPreference,
+  StartPage,
+} from '@prometheon/contracts';
+import { getLocalStorage, useAppSettingsStore, useNavigationStore } from '@prometheon/domain';
+import type { WorkerApiClient } from '@prometheon/domain';
+import {
+  getStoredThemePreference,
+  setThemePreference,
+  subscribeTheme,
+  syncThemeFromStorage,
+} from '@prometheon/ui';
+import { setDateTimeFormat } from '../session/sessionFormatters';
+import type { DateTimeFormat } from '../session/sessionFormatters';
+
+/** The first-paint copy of the settings file; index.html reads density and motion from it too. */
+export const PREFS_STORAGE_KEY = 'prometheon.prefs.v1';
+
+/** What the app needs before the first settings load. The theme has its own copy. */
+export interface PrefsCopy {
+  readonly density?: DensityPreference | undefined;
+  readonly motion?: MotionPreference | undefined;
+  readonly start_page?: StartPage | undefined;
+  readonly hour_cycle?: HourCycle | undefined;
+  readonly date_style?: DateStyle | undefined;
+}
+
+type SettingsClient = Pick<WorkerApiClient, 'getSettings' | 'patchSettings' | 'getEffectivePreferences'>;
+
+const DENSITIES: readonly DensityPreference[] = ['comfortable', 'compact'];
+const MOTIONS: readonly MotionPreference[] = ['system', 'reduced'];
+const START_PAGES: readonly StartPage[] = ['home', 'flows', 'builder', 'agents', 'library', 'watch', 'dashboard'];
+const HOUR_CYCLES: readonly HourCycle[] = ['system', 'h24', 'h12'];
+const DATE_STYLES: readonly DateStyle[] = ['system', 'day_month_year', 'month_day_year', 'iso'];
+
+function pick<T extends string>(raw: object, key: string, values: readonly T[]): T | undefined {
+  const value: unknown = key in raw ? Reflect.get(raw, key) : undefined;
+  return values.find((v) => v === value);
+}
+
+export function readPrefsCopy(): PrefsCopy {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(getLocalStorage()?.getItem(PREFS_STORAGE_KEY) ?? '{}');
+  } catch {
+    return {};
+  }
+  if (typeof raw !== 'object' || raw === null) return {};
+  return {
+    density: pick(raw, 'density', DENSITIES),
+    motion: pick(raw, 'motion', MOTIONS),
+    start_page: pick(raw, 'start_page', START_PAGES),
+    hour_cycle: pick(raw, 'hour_cycle', HOUR_CYCLES),
+    date_style: pick(raw, 'date_style', DATE_STYLES),
+  };
+}
+
+function writePrefsCopy(copy: PrefsCopy): void {
+  try {
+    getLocalStorage()?.setItem(PREFS_STORAGE_KEY, JSON.stringify(copy));
+  } catch {
+    // A full or blocked storage only costs the first-paint copy.
+  }
+}
+
+/** `system`, the app default, follows the browser's locale; so does a value neither copy holds. */
+function resolveDateTimeFormat(copy: PrefsCopy): DateTimeFormat {
+  const hourCycle = (copy.hour_cycle ?? 'system') === 'system'
+    ? (['h11', 'h12'].includes(new Intl.DateTimeFormat(undefined, { hour: 'numeric' }).resolvedOptions().hourCycle ?? '') ? 'h12' : 'h24')
+    : copy.hour_cycle === 'h12' ? 'h12' : 'h24';
+  if (copy.date_style !== undefined && copy.date_style !== 'system') {
+    return { hourCycle, dateStyle: copy.date_style };
+  }
+  const order = new Intl.DateTimeFormat(undefined).formatToParts(new Date(2000, 11, 31)).map((p) => p.type);
+  const dateStyle = order.indexOf('year') < order.indexOf('month')
+    ? 'iso'
+    : order.indexOf('month') < order.indexOf('day') ? 'month_day_year' : 'day_month_year';
+  return { hourCycle, dateStyle };
+}
+
+function applyPrefsCopy(copy: PrefsCopy): void {
+  const root = document.documentElement;
+  if (copy.density !== undefined) root.dataset['density'] = copy.density;
+  if (copy.motion !== undefined) root.dataset['motion'] = copy.motion;
+  setDateTimeFormat(resolveDateTimeFormat(copy));
+}
+
+/** The file wins (D-067): each value it holds replaces the copy's; a key it lacks keeps the copy's. */
+function mergeFileIntoCopy(copy: PrefsCopy, file: AppSettings): PrefsCopy {
+  return {
+    density: file.appearance?.density ?? copy.density,
+    motion: file.appearance?.motion ?? copy.motion,
+    start_page: file.start_page ?? copy.start_page,
+    hour_cycle: file.locale?.hour_cycle ?? copy.hour_cycle,
+    date_style: file.locale?.date_style ?? copy.date_style,
+  };
+}
+
+/**
+ * Applies the first-paint copy at once, then follows the settings store: every load or change
+ * of the settings file is applied and rewrites both copies. A theme the user picks anywhere is
+ * saved with one PATCH; a theme that came from the file sends none. Returns the stop function.
+ */
+export function startApplyingSettings(client: SettingsClient): () => void {
+  syncThemeFromStorage();
+  let copy = readPrefsCopy();
+  applyPrefsCopy(copy);
+  // The start screen applies once, when the app starts: from the copy now, or from the first
+  // load when there is no copy and the user has not navigated meanwhile.
+  let startScreenPending = copy.start_page === undefined;
+  if (copy.start_page !== undefined) useNavigationStore.getState().setActivePage(copy.start_page);
+  const stopNavigation = useNavigationStore.subscribe((state, prev) => {
+    if (state.activePage !== prev.activePage || state.activeSessionId !== prev.activeSessionId) {
+      startScreenPending = false;
+    }
+  });
+
+  // A theme the user picks is never replaced by a load that began before the pick was saved:
+  // `picks` counts the picks, and a load (the store's `loading` turning on) remembers how many
+  // there were when it began and whether one was still being saved.
+  let lastTheme = getStoredThemePreference();
+  let picks = 0;
+  let picksSaving = 0;
+  let loadPicks = 0;
+  let loadBeganWhileSaving = false;
+  const stopTheme = subscribeTheme(() => {
+    const theme = getStoredThemePreference();
+    if (theme === lastTheme) return;
+    lastTheme = theme;
+    picks += 1;
+    const store = useAppSettingsStore.getState();
+    if (store.settings.appearance?.theme === theme) return;
+    picksSaving += 1;
+    void store.patch(client, { appearance: { ...store.settings.appearance, theme } }).finally(() => {
+      picksSaving -= 1;
+    });
+  });
+
+  const stopSettings = useAppSettingsStore.subscribe((state, prev) => {
+    if (state.loading && !prev.loading) {
+      loadPicks = picks;
+      loadBeganWhileSaving = picksSaving > 0;
+    }
+    if (state.settings === prev.settings) return;
+    const file = state.settings;
+    const fileTheme = file.appearance?.theme;
+    const themeIsStale = picksSaving > 0 || (state.loading && (loadBeganWhileSaving || loadPicks !== picks));
+    if (fileTheme !== undefined && fileTheme !== null && !themeIsStale) {
+      lastTheme = fileTheme;
+      setThemePreference(fileTheme);
+    }
+    copy = mergeFileIntoCopy(copy, file);
+    writePrefsCopy(copy);
+    applyPrefsCopy(copy);
+    if (startScreenPending && copy.start_page !== undefined) {
+      useNavigationStore.getState().setActivePage(copy.start_page);
+    }
+    startScreenPending = false;
+  });
+
+  return (): void => {
+    stopNavigation();
+    stopTheme();
+    stopSettings();
+  };
+}
