@@ -33,6 +33,7 @@ import type {
 
 export type ProjectWorkspaceTab =
   | 'sessions'
+  | 'triggers'
   | 'flows'
   | 'agents'
   | 'specs'
@@ -42,6 +43,7 @@ export type ProjectWorkspaceTab =
 
 export const PROJECT_WORKSPACE_TABS: readonly ProjectWorkspaceTab[] = [
   'sessions',
+  'triggers',
   'flows',
   'agents',
   'specs',
@@ -49,6 +51,11 @@ export const PROJECT_WORKSPACE_TABS: readonly ProjectWorkspaceTab[] = [
   'folders',
   'settings',
 ];
+
+/** A trigger turns on only with a daily ceiling of at least one start: it never runs unbounded. */
+export function canEnableTrigger(trigger: { readonly daily_ceiling: number }): boolean {
+  return Number.isInteger(trigger.daily_ceiling) && trigger.daily_ceiling >= 1;
+}
 
 interface ProjectStoreData {
   readonly projects: readonly Project[];
