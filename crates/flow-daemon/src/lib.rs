@@ -50,6 +50,7 @@ pub mod node_review_gates;
 pub mod output_probe;
 pub mod overrides_db;
 pub mod overrides_routes;
+pub mod preferences_routes;
 pub mod projects_db;
 pub mod projects_routes;
 pub mod recovery;

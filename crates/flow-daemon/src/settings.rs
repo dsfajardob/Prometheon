@@ -11,7 +11,7 @@ use std::{
 
 use axum::{Json, Router, extract::State, routing::get};
 use flow_contracts::{AppSettings, FieldValidationError, HarnessId};
-use flow_engine::validate_local_server_url;
+use flow_engine::{validate_local_server_url, validate_preferences};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
@@ -191,13 +191,17 @@ async fn read_settings_raw(path: &Path) -> Result<Option<String>, Spec002ApiErro
 }
 
 async fn get_settings(State(state): State<AppState>) -> Result<Json<AppSettings>, Spec002ApiError> {
-    let Some(raw) = read_settings_raw(&settings_file_path(&state.data_dir)).await? else {
-        return Ok(Json(AppSettings::default()));
+    read_user_settings(&state.data_dir).await.map(Json)
+}
+
+/// The user's settings as stored, read key by key; the defaults when no file exists. Writes
+/// nothing.
+pub(crate) async fn read_user_settings(data_dir: &Path) -> Result<AppSettings, Spec002ApiError> {
+    let Some(raw) = read_settings_raw(&settings_file_path(data_dir)).await? else {
+        return Ok(AppSettings::default());
     };
-    let settings = parse_settings_lenient(&raw).map_err(|err| {
-        Spec002ApiError::internal(format!("Failed to parse settings file: {err}"))
-    })?;
-    Ok(Json(settings))
+    parse_settings_lenient(&raw)
+        .map_err(|err| Spec002ApiError::internal(format!("Failed to parse settings file: {err}")))
 }
 
 /// Reads the settings file key by key: a key whose value does not parse (an enum value a newer
@@ -294,18 +298,38 @@ async fn put_settings(
     Json(raw): Json<Value>,
 ) -> Result<Json<AppSettings>, Spec002ApiError> {
     let _writing = state.settings_writes.lock().await;
-    write_settings(&state, &raw, Map::new()).await
+    write_settings(&state, &raw, Map::new(), None).await
 }
 
 /// Saves `raw` as the whole settings and applies its concurrency caps to the live pool. The
 /// caller holds `settings_writes`, so no two writes interleave. `kept` holds stored values that
-/// do not parse and were not changed; they are written back as they were.
+/// do not parse and were not changed; they are written back as they were. `changed` names the
+/// top-level keys a patch sets: only they pass the preference rule, so a stored value the write
+/// does not change never refuses it (D-065); `None` checks the whole body.
 async fn write_settings(
     state: &AppState,
     raw: &Value,
     kept: Map<String, Value>,
+    changed: Option<&Map<String, Value>>,
 ) -> Result<Json<AppSettings>, Spec002ApiError> {
     let settings = parse_settings_object(raw)?;
+    let errors = match (changed, serde_json::to_value(&settings)) {
+        (Some(patch), Ok(Value::Object(mut typed))) => {
+            typed.retain(|key, _| patch.contains_key(key));
+            let named =
+                serde_json::from_value::<AppSettings>(Value::Object(typed)).unwrap_or_default();
+            validate_preferences(&named, &state.harness_registry.descriptors())
+        }
+        (Some(_) | None, _) => {
+            validate_preferences(&settings, &state.harness_registry.descriptors())
+        }
+    };
+    if let Some(first) = errors.first() {
+        return Err(Spec002ApiError::unprocessable(
+            first.message.clone(),
+            errors,
+        ));
+    }
     let path = settings_file_path(&state.data_dir);
     let mut merged = match read_settings_raw(&path).await? {
         None => Map::new(),
@@ -373,7 +397,7 @@ async fn apply_settings_patch(
     nested_merge: bool,
 ) -> Result<Json<AppSettings>, Spec002ApiError> {
     let Some(patch) = raw.as_object() else {
-        return write_settings(state, &raw, Map::new()).await;
+        return write_settings(state, &raw, Map::new(), None).await;
     };
     if let Some(key) = patch.keys().find(|k| !KNOWN_KEYS.contains(&k.as_str())) {
         return Err(invalid_field(
@@ -408,7 +432,7 @@ async fn apply_settings_patch(
             return Err(invalid_field(&path, "unknown_setting", message));
         }
     }
-    write_settings(state, &merged, kept).await
+    write_settings(state, &merged, kept, Some(patch)).await
 }
 
 #[cfg(test)]

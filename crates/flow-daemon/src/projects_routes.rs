@@ -594,6 +594,22 @@ async fn update_project(
         if let Err(mut settings_errors) = validate_project_settings(&settings) {
             errors.append(&mut settings_errors);
         }
+        if let Some(prefs) = &settings.preferences {
+            let wrapped = flow_contracts::AppSettings {
+                default_cli: prefs.default_cli.clone(),
+                default_max_parallel_cards: prefs.default_max_parallel_cards,
+                ..flow_contracts::AppSettings::default()
+            };
+            let descriptors = state.harness_registry.descriptors();
+            errors.extend(
+                flow_engine::validate_preferences(&wrapped, &descriptors)
+                    .into_iter()
+                    .map(|mut err| {
+                        err.field = format!("preferences.{}", err.field);
+                        err
+                    }),
+            );
+        }
         if let Err(secret_err) = ensure_no_secret(&settings)
             && !errors
                 .iter()
