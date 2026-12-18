@@ -4,8 +4,8 @@ use flow_contracts::{
     AssetKind, ContractError, ContractResult, FlowAgentBindingDef, FlowCodeBindingDef,
     FlowConfigFile, FlowConnectionDef, FlowEndpointNodeDef, FlowEngineBackend, FlowGraph,
     FlowGraphUiMeta, FlowInputBindingDef, FlowInputMediaKind, FlowLoopBindingDef, FlowNode,
-    FlowNodeUiMeta, FlowRouterBindingDef, FlowValue, NodeId, NodeKind, NodePosition, YoloConfig,
-    default_ports_for_kind,
+    FlowNodeUiMeta, FlowRouterBindingDef, FlowSettings, FlowValue, NodeId, NodeKind, NodePosition,
+    YoloConfig, default_ports_for_kind,
 };
 
 /// The YOLO switches a flow's settings turn on by default, carried on its graph
@@ -17,6 +17,18 @@ fn flow_default_yolo(config: &FlowConfigFile) -> Option<YoloConfig> {
         auto_answer_questions: settings.auto_answer_questions,
     };
     (yolo != YoloConfig::default()).then_some(yolo)
+}
+
+/// The settings a graph carries back into its flow file: only the YOLO switches
+/// (`FlowGraphUiMeta::default_yolo`). The other settings are not on the graph; whoever writes
+/// the file over a stored one keeps them from it.
+fn graph_flow_settings(meta: Option<&FlowGraphUiMeta>) -> Option<FlowSettings> {
+    let yolo = meta?.default_yolo.as_ref()?;
+    (*yolo != YoloConfig::default()).then(|| FlowSettings {
+        auto_resolve_gates: yolo.auto_resolve_gates.clone(),
+        auto_answer_questions: yolo.auto_answer_questions,
+        ..FlowSettings::default()
+    })
 }
 
 const ENGINE_CLASS_NAME: &str = "TurnRoundFlowEngine";
@@ -360,7 +372,7 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
             connections,
             talk_lines: graph_ui.and_then(|meta| meta.talk_lines.clone()),
             prerequisites: graph_ui.and_then(|meta| meta.prerequisites.clone()),
-            settings: None,
+            settings: graph_flow_settings(graph_ui),
             sort_index: graph_ui.and_then(|meta| meta.sort_index),
         })
     }
@@ -1307,7 +1319,18 @@ mod tests {
         }
         assert_eq!(
             yolo(&config)?.and_then(|y| y.auto_resolve_gates),
-            Some(gates)
+            Some(gates.clone())
+        );
+        // Extracting the graph gives back only the YOLO part of the settings.
+        let graph = default_flow_engine().compile_config_to_graph(&config)?;
+        assert_eq!(
+            default_flow_engine()
+                .extract_config_file(&graph, false)?
+                .settings,
+            Some(flow_contracts::FlowSettings {
+                auto_resolve_gates: Some(gates),
+                ..Default::default()
+            })
         );
         Ok(())
     }

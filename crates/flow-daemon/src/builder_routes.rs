@@ -710,15 +710,14 @@ async fn save_draft(
     for f in plan.flows {
         let g = flow_engine::authored_graph(f.graph);
         validate_flow_for_write(&g)?;
-        let cfg = TurnRoundFlowEngine
-            .extract_config_file(&g, false)
-            .map_err(DaemonError::from)?;
+        let path = flow_config_path(&st.data_dir, &g.id);
+        let stored = tokio::fs::read_to_string(&path).await.ok();
+        let cfg = flow_config_for_save(&g, stored.as_deref())?;
         let body = format!(
             "{}\n",
             serde_json::to_string_pretty(&cfg).map_err(DaemonError::from)?
         );
         let hash = content_hash(&body);
-        let path = flow_config_path(&st.data_dir, &g.id);
         flows.push(SavedFlowWrite {
             graph: g,
             config: cfg,

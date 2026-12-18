@@ -20,10 +20,11 @@ use axum::{
 use flow_contracts::{
     AgentConfigFile, AgentId, AgentProfile, AppSettings, FieldValidationError, FlowConfigFile,
     FlowConfigFileDocument, FlowEngineBackend, FlowGraph, FlowGraphUiMeta, FlowId, FlowNode,
-    FlowRoundDef, FlowTurnDef, FlowValue, HarnessDescriptor, HarnessId, ImportFlowResponse,
-    ImportQuarantineReport, InstantiateTemplateRequest, InstantiateTemplateResponse, NodeId,
-    NodeKind, NodePosition, ProjectSettingsFile, StepId, ValidateFlowResponse, ValidationError,
-    WorkspacePaths, default_ports_for_kind, generate_prefixed_ulid, now_utc_ms,
+    FlowRoundDef, FlowSettings, FlowTurnDef, FlowValue, HarnessDescriptor, HarnessId,
+    ImportFlowResponse, ImportQuarantineReport, InstantiateTemplateRequest,
+    InstantiateTemplateResponse, NodeId, NodeKind, NodePosition, ProjectSettingsFile, StepId,
+    ValidateFlowResponse, ValidationError, WorkspacePaths, default_ports_for_kind,
+    generate_prefixed_ulid, now_utc_ms,
 };
 use flow_engine::{
     TemplateInstantiateError, TemplateInstantiationInput, TurnRoundFlowEngine, ValidationContext,
@@ -259,17 +260,44 @@ pub(crate) async fn validate_flow_graph_with_state(
     Ok(validate_flow_diagnostics(graph, &ctx))
 }
 
-fn build_flow_config(graph: &FlowGraph) -> Result<(FlowConfigFile, String), DaemonError> {
+/// The flow file to write for `graph` over `stored_file` (the file's current text, if any).
+/// A graph carries only the YOLO part of the flow's settings, so the other settings (rounds cap,
+/// delivery, commit author) stay as the stored file has them; the YOLO switches are the graph's.
+pub(crate) fn flow_config_for_save(
+    graph: &FlowGraph,
+    stored_file: Option<&str>,
+) -> Result<FlowConfigFile, DaemonError> {
+    let mut config = TurnRoundFlowEngine.extract_config_file(graph, false)?;
+    let stored = stored_file
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+        .and_then(|mut value| value.get_mut("settings").map(serde_json::Value::take))
+        .and_then(|value| serde_json::from_value::<FlowSettings>(value).ok());
+    if let Some(stored) = stored {
+        let from_graph = config.settings.take().unwrap_or_default();
+        let merged = FlowSettings {
+            auto_resolve_gates: from_graph.auto_resolve_gates,
+            auto_answer_questions: from_graph.auto_answer_questions,
+            ..stored
+        };
+        config.settings = (merged != FlowSettings::default()).then_some(merged);
+    }
+    Ok(config)
+}
+
+fn build_flow_config(
+    graph: &FlowGraph,
+    stored_file: Option<&str>,
+) -> Result<(FlowConfigFile, String), DaemonError> {
     let _ = validate_safe_flow_id(&graph.id).map_err(map_safe_id_err)?;
     ensure_no_secret(graph)?;
     ensure_flow_graph_cli_ids(graph)?;
-    let config = TurnRoundFlowEngine.extract_config_file(graph, false)?;
+    let config = flow_config_for_save(graph, stored_file)?;
     let body = format!("{}\n", serde_json::to_string_pretty(&config)?);
     Ok((config, body))
 }
 
 fn render_flow_config_json(graph: &FlowGraph) -> Result<String, DaemonError> {
-    Ok(build_flow_config(graph)?.1)
+    Ok(build_flow_config(graph, None)?.1)
 }
 
 /// Writes `{data_dir}/flows/{flow_id}.json` first, upserts the SQLite index row (rolling back on
@@ -280,10 +308,10 @@ pub async fn persist_flow_file_first(
     graph: &FlowGraph,
     restored_from: Option<u32>,
 ) -> Result<u32, DaemonError> {
-    let (config, body) = build_flow_config(graph)?;
-    let hash = content_hash(&body);
     let path = flow_config_path(data_dir, &graph.id);
     let previous = tokio::fs::read_to_string(&path).await.ok();
+    let (config, body) = build_flow_config(graph, previous.as_deref())?;
+    let hash = content_hash(&body);
     atomic_write_file(&path, &body).await?;
     if let Err(err) = db.upsert_flow_with_hash(graph, &hash).await {
         rollback_file(&path, previous.as_deref()).await;

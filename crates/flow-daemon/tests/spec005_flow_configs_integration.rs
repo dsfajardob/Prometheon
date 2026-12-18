@@ -907,3 +907,45 @@ async fn direct_flow_run_with_unchosen_agent_returns_422_naming_node() -> TestRe
     daemon.shutdown().await;
     Ok(())
 }
+
+/// A canvas save (graph PUT) over a flow file keeps the settings the graph does not carry
+/// (rounds cap, delivery, commit author) and takes the YOLO switches from the graph.
+#[tokio::test]
+async fn canvas_save_keeps_the_flow_files_settings_and_takes_yolo_from_the_graph() -> TestResult {
+    use flow_contracts::{FlowConfigFile, FlowEngineBackend as _, FlowSettings};
+
+    let data_dir = TempDir::new()?;
+    let daemon = start_spec005_daemon(data_dir.path()).await?;
+    let file: FlowConfigFile = serde_json::from_value(serde_json::json!({
+        "schema_version": 1, "flow_id": "flw_settings", "name": "Settings", "description": "",
+        "is_template": false, "engine_class": "TurnRoundFlowEngine",
+        "start_node": {"node_id": "node_start", "label": "Start", "position": {"x": 0.0, "y": 0.0}},
+        "end_node": {"node_id": "node_end", "label": "End", "position": {"x": 600.0, "y": 0.0}},
+        "turns": [{"id": "turn_exec", "order_index": 0, "title": "Execute", "description": ""}],
+        "inputs": [], "loops": [], "connections": [],
+        "agents": [{"node_id": "node_worker", "label": "Worker", "agent_id": "agt_cli_claude",
+            "turn_id": "turn_exec", "position": {"x": 300.0, "y": 0.0}}],
+        "settings": {"auto_resolve_gates": ["approve_card"], "auto_answer_questions": true,
+            "max_rounds": 3, "delivery_policy": "Manual", "commit_author_mode": "UseGitConfig"}
+    }))?;
+    let path = flow_config_path(data_dir.path(), &file.flow_id);
+    std::fs::create_dir_all(path.parent().ok_or("flows dir")?)?;
+    std::fs::write(&path, serde_json::to_string_pretty(&file)?)?;
+
+    // The canvas turns off "agents answer questions" and keeps the auto-approved gates.
+    let mut graph =
+        serde_json::to_value(flow_engine::TurnRoundFlowEngine.compile_config_to_graph(&file)?)?;
+    graph["ui_meta"]["default_yolo"] = serde_json::json!({"auto_resolve_gates": ["approve_card"]});
+    let (status, _) =
+        send_raw(&daemon, Method::PUT, "/api/flows/flw_settings", Some(graph)).await?;
+    assert_eq!(status, StatusCode::OK);
+
+    let saved: FlowConfigFile = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
+    let expected: FlowSettings = serde_json::from_value(serde_json::json!({
+        "auto_resolve_gates": ["approve_card"],
+        "max_rounds": 3, "delivery_policy": "Manual", "commit_author_mode": "UseGitConfig"
+    }))?;
+    assert_eq!(saved.settings, Some(expected));
+    daemon.shutdown().await;
+    Ok(())
+}
