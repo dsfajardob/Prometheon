@@ -31,6 +31,7 @@ pub mod flow_overview;
 pub mod flow_portability;
 pub mod flow_validation;
 pub mod folder_rules;
+pub mod git_identity;
 pub mod invocation_rules;
 pub mod library_inject;
 pub mod library_scan;
@@ -116,6 +117,10 @@ pub use folder_rules::{
     EXCESSIVE_PATH_LEN, FolderPreflightFacts, LOW_DISK_FAIL_MB, LOW_DISK_WARN_MB,
     PartialGroupSelectionWarning, evaluate_folder_preflight, find_partial_group_selections,
     validate_card_folder_scope, validate_ignored_files_to_copy, validate_linked_card_groups,
+};
+pub use git_identity::{
+    GitConfigEntry, differs_from_global, identity_source, missing_git_identity,
+    parse_config_listing, parse_ident, resolve_git_identity,
 };
 pub use library_inject::{
     AssembledLibraryInjection, LibraryInjectionItem, assemble_library_injection,
