@@ -369,6 +369,7 @@ pub fn derive_attention_items(sessions: &[Session]) -> Vec<AttentionItem> {
                             .unwrap_or(session.updated_at_utc_ms),
                         gate: None,
                         trigger_id: None,
+                        breakpoint_id: None,
                     });
                 }
                 TurnStatus::Failed => {
@@ -388,6 +389,7 @@ pub fn derive_attention_items(sessions: &[Session]) -> Vec<AttentionItem> {
                             .unwrap_or(session.updated_at_utc_ms),
                         gate: None,
                         trigger_id: None,
+                        breakpoint_id: None,
                     });
                 }
                 TurnStatus::Pending
@@ -417,6 +419,7 @@ pub fn derive_attention_items(sessions: &[Session]) -> Vec<AttentionItem> {
                         waiting_since_utc_ms: card.updated_at_utc_ms,
                         gate: None,
                         trigger_id: None,
+                        breakpoint_id: None,
                     });
                 }
                 BoardColumn::Blocked => {
@@ -434,6 +437,7 @@ pub fn derive_attention_items(sessions: &[Session]) -> Vec<AttentionItem> {
                         waiting_since_utc_ms: card.updated_at_utc_ms,
                         gate: None,
                         trigger_id: None,
+                        breakpoint_id: None,
                     });
                 }
                 BoardColumn::Backlog
@@ -1174,6 +1178,7 @@ pub fn attach_open_gates(
                 waiting_since_utc_ms: gate.opened_at_utc_ms,
                 gate: None,
                 trigger_id: None,
+                breakpoint_id: None,
             });
         }
         let Some(item) = items.get_mut(at) else {
