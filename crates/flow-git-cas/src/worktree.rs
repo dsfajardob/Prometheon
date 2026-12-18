@@ -371,7 +371,7 @@ pub async fn probe_git_workspace(dir: &Path) -> Option<GitWorkspaceInfo> {
         .flatten()
 }
 
-pub(crate) async fn resolve_git_workspace(dir: &Path) -> ContractResult<GitWorkspaceInfo> {
+async fn resolve_git_workspace(dir: &Path) -> ContractResult<GitWorkspaceInfo> {
     let out = run_git(dir, REV_PARSE_WORKSPACE_ARGS).await?;
     parse_git_workspace_output(dir, &out.stdout)
         .await?

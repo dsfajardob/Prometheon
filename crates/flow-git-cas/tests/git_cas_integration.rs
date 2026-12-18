@@ -1214,6 +1214,19 @@ async fn parallel_card_worktrees_never_overwrite_each_other_or_user_edits() -> T
         path: a.clone(),
         branch: card_branch_name(&sid, "C-1").unwrap_or_default(),
     };
+    // A checkout the user made on another branch is refused and left alone.
+    let user_wt = tmp.path().join("user-wt");
+    let user_path = user_wt.to_str().ok_or("path")?;
+    run_git_test(&repo, &["worktree", "add", "-b", "user-feature", user_path]).await?;
+    let foreign = flow_contracts::CardWorktree {
+        path: user_wt.clone(),
+        branch: card_a.branch.clone(),
+    };
+    assert!(matches!(
+        driver.remove_card_worktree(&repo, &foreign).await,
+        Err(ContractError::InvalidInput(_))
+    ));
+    assert!(user_wt.join("src/lib.rs").exists());
     driver.remove_card_worktree(&repo, &card_a).await?;
     assert!(!a.exists());
     run_git_test(&repo, &["rev-parse", "--verify", &card_a.branch]).await?;
@@ -1278,6 +1291,95 @@ async fn merge_card_keeps_agent_commits_with_no_ff_or_squashes_as_the_repo_ident
     assert_eq!(
         run_git_test(&repo, &["symbolic-ref", "--short", "HEAD"]).await?,
         "main"
+    );
+    Ok(())
+}
+
+const NO_IDENTITY_CHILD: &str = "PROMETHEON_TEST_NO_IDENTITY_CHILD";
+
+/// Runs itself again with no Git identity anywhere (isolated HOME, no system config, no
+/// identity variables), since the test process may not change its own environment.
+#[tokio::test]
+async fn merge_card_without_a_repo_identity_fails_and_changes_nothing() -> TestResult {
+    let tmp = TempDir::new()?;
+    if std::env::var_os(NO_IDENTITY_CHILD).is_none() {
+        let mut child = Command::new(std::env::current_exe()?);
+        child
+            .args([
+                "--exact",
+                "merge_card_without_a_repo_identity_fails_and_changes_nothing",
+            ])
+            .env(NO_IDENTITY_CHILD, "1")
+            .env("HOME", tmp.path())
+            .env("XDG_CONFIG_HOME", tmp.path())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .stdin(std::process::Stdio::null());
+        for key in [
+            "GIT_AUTHOR_NAME",
+            "GIT_AUTHOR_EMAIL",
+            "GIT_COMMITTER_NAME",
+            "GIT_COMMITTER_EMAIL",
+            "EMAIL",
+            "GIT_CONFIG_GLOBAL",
+            "GIT_CONFIG_PARAMETERS",
+            "GIT_CONFIG_COUNT",
+        ] {
+            child.env_remove(key);
+        }
+        let out = child.output().await?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && text.contains("1 passed"), "{text}");
+        return Ok(());
+    }
+    let repo = tmp.path().join("repo");
+    tokio::fs::create_dir_all(&repo).await?;
+    let id = [
+        "-c",
+        "user.name=Setup",
+        "-c",
+        "user.email=setup@example.invalid",
+    ];
+    run_git_test(&repo, &["init", "-b", "main"]).await?;
+    tokio::fs::write(repo.join("a.txt"), "a\n").await?;
+    run_git_test(&repo, &["add", "-A"]).await?;
+    run_git_test(
+        &repo,
+        &[&id[..], &["commit", "--no-verify", "-m", "init"]].concat(),
+    )
+    .await?;
+    let driver = GitDeliveryDriver::new(SharedRepoLocks::default());
+    let sid = SessionId::new("ses_no_identity");
+    let session = driver
+        .ensure_session_branch(&repo, &sid, "main", None)
+        .await?;
+    let card = card_branch_name(&sid, "C-9").ok_or("no branch")?;
+    run_git_test(&repo, &["switch", "-c", &card]).await?;
+    tokio::fs::write(repo.join("b.txt"), "b\n").await?;
+    run_git_test(&repo, &["add", "-A"]).await?;
+    run_git_test(
+        &repo,
+        &[&id[..], &["commit", "--no-verify", "-m", "C-9"]].concat(),
+    )
+    .await?;
+    run_git_test(&repo, &["switch", "main"]).await?;
+
+    let req = MergeCardRequest {
+        repo: repo.clone(),
+        session_branch: session.name.clone(),
+        card_branch: card,
+        message: "C-9: title".to_owned(),
+        author_mode: CommitAuthorMode::UseGitConfig,
+        agent_name: None,
+    };
+    let err = driver
+        .merge_card(&req)
+        .await
+        .err()
+        .ok_or("merged without an identity")?;
+    assert!(err.to_string().contains("missing Git identity"), "{err}");
+    assert_eq!(
+        run_git_test(&repo, &["rev-parse", &session.name]).await?,
+        session.head_commit
     );
     Ok(())
 }

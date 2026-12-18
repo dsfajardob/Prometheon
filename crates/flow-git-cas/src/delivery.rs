@@ -6,7 +6,13 @@
 //! identity: the driver never writes Git config and has no identity of its own. The clean-code
 //! check before a merge runs in the daemon.
 
-use std::{ffi::OsStr, path::Path, process::Stdio, sync::Arc};
+use std::{
+    ffi::OsStr,
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::Arc,
+    time::Duration,
+};
 
 use async_trait::async_trait;
 use flow_contracts::{
@@ -17,10 +23,10 @@ use flow_contracts::{
 };
 use tokio::{process::Command, sync::Mutex};
 
-use crate::worktree::{
-    ISOLATED_GIT_ENV_KEYS, SharedRepoLocks, resolve_git_workspace, run_git, run_git_stdout_trimmed,
-    validate_branch_ref,
-};
+use crate::worktree::{ISOLATED_GIT_ENV_KEYS, SharedRepoLocks, validate_branch_ref};
+
+/// The longest any one git process may run; past it the process is killed.
+const GIT_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// [`DeliveryDriver`] over the local `git` CLI. Shares its per-repository locks with
 /// [`crate::GitWorktreeDriver`] so ref writes of both never interleave.
@@ -35,7 +41,7 @@ impl GitDeliveryDriver {
     }
 
     async fn repo_lock(&self, repo: &Path) -> ContractResult<Arc<Mutex<()>>> {
-        let common_dir = resolve_git_workspace(repo).await?.common_dir;
+        let common_dir = common_dir(repo).await?;
         let mut locks = self.repo_locks.lock().await;
         Ok(Arc::clone(locks.entry(common_dir).or_default()))
     }
@@ -55,9 +61,15 @@ fn short_name(full_ref: &str) -> &str {
     full_ref.strip_prefix("refs/heads/").unwrap_or(full_ref)
 }
 
-/// Runs git and returns its exit code and trimmed stdout, for commands whose non-zero exit is
-/// an answer rather than a failure.
-async fn git_status<I, S>(cwd: &Path, args: I) -> ContractResult<(Option<i32>, String)>
+struct GitOut {
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+/// Runs one git process, bounded by [`GIT_TIMEOUT`], and returns how it ended; a non-zero exit
+/// is an answer for the caller to read.
+async fn git_raw<I, S>(cwd: &Path, args: I) -> ContractResult<GitOut>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
@@ -67,26 +79,82 @@ where
         .arg(cwd)
         .args(args)
         .stdin(Stdio::null())
-        .stderr(Stdio::null())
         .kill_on_drop(true)
         .env("GIT_TERMINAL_PROMPT", "0");
     for key in ISOLATED_GIT_ENV_KEYS {
         cmd.env_remove(key);
     }
-    let out = cmd.output().await.map_err(|err| {
-        ContractError::Git(format!("failed to spawn git in '{}': {err}", cwd.display()))
-    })?;
-    Ok((
-        out.status.code(),
-        String::from_utf8_lossy(&out.stdout).trim().to_owned(),
-    ))
+    let out = tokio::time::timeout(GIT_TIMEOUT, cmd.output())
+        .await
+        .map_err(|_| {
+            ContractError::Git(format!(
+                "git in '{}' took longer than {} s and was stopped",
+                cwd.display(),
+                GIT_TIMEOUT.as_secs()
+            ))
+        })?
+        .map_err(|err| {
+            ContractError::Git(format!("failed to spawn git in '{}': {err}", cwd.display()))
+        })?;
+    Ok(GitOut {
+        code: out.status.code(),
+        stdout: String::from_utf8_lossy(&out.stdout).trim().to_owned(),
+        stderr: String::from_utf8_lossy(&out.stderr).trim().to_owned(),
+    })
+}
+
+/// Runs git and returns its trimmed stdout, or an error when it exits non-zero.
+async fn git<I, S>(cwd: &Path, args: I) -> ContractResult<String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let out = git_raw(cwd, args).await?;
+    if out.code == Some(0) {
+        return Ok(out.stdout);
+    }
+    Err(ContractError::Git(format!(
+        "git in '{}' failed (status {:?}): {}",
+        cwd.display(),
+        out.code,
+        out.stderr
+    )))
+}
+
+/// The canonical common Git directory of a checkout: one key per repository for the locks.
+async fn common_dir(dir: &Path) -> ContractResult<PathBuf> {
+    let raw = git(
+        dir,
+        ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )
+    .await?;
+    Ok(tokio::fs::canonicalize(raw).await?)
+}
+
+/// Refuses unless `path` is a checkout of `repo` with `branch` open.
+async fn ensure_card_checkout(repo: &Path, path: &Path, branch: &str) -> ContractResult<()> {
+    let open = if tokio::fs::try_exists(path.join(".git")).await? {
+        let head = git_raw(path, ["symbolic-ref", "--short", "HEAD"]).await?;
+        common_dir(path).await? == common_dir(repo).await?
+            && head.code == Some(0)
+            && head.stdout == branch
+    } else {
+        false
+    };
+    if open {
+        return Ok(());
+    }
+    Err(ContractError::InvalidInput(format!(
+        "'{}' is not the checkout of card branch '{branch}' in this repository",
+        path.display()
+    )))
 }
 
 /// The commit a full ref points at, or `None` when the ref does not exist.
 async fn ref_head(repo: &Path, full_ref: &str) -> ContractResult<Option<String>> {
     let spec = format!("{full_ref}^{{commit}}");
-    let (code, out) = git_status(repo, ["rev-parse", "--verify", "--quiet", spec.as_str()]).await?;
-    Ok((code == Some(0) && !out.is_empty()).then_some(out))
+    let out = git_raw(repo, ["rev-parse", "--verify", "--quiet", spec.as_str()]).await?;
+    Ok((out.code == Some(0) && !out.stdout.is_empty()).then_some(out.stdout))
 }
 
 async fn require_head(repo: &Path, full_ref: &str) -> ContractResult<String> {
@@ -139,7 +207,7 @@ impl DeliveryDriver for GitDeliveryDriver {
         }
         let head_commit = require_head(repo, &base_ref).await?;
         // An empty old value makes Git refuse when the branch appeared meanwhile.
-        run_git(
+        git(
             repo,
             ["update-ref", full.as_str(), head_commit.as_str(), ""],
         )
@@ -165,15 +233,7 @@ impl DeliveryDriver for GitDeliveryDriver {
         let _guard = lock.lock().await;
 
         if tokio::fs::try_exists(dest.join(".git")).await? {
-            let same_repo = resolve_git_workspace(dest).await?.common_dir
-                == resolve_git_workspace(repo).await?.common_dir;
-            let current = run_git_stdout_trimmed(dest, ["symbolic-ref", "--short", "HEAD"]).await?;
-            if !same_repo || current != name {
-                return Err(ContractError::InvalidInput(format!(
-                    "'{}' holds another checkout than card branch '{name}'",
-                    dest.display()
-                )));
-            }
+            ensure_card_checkout(repo, dest, &name).await?;
             return Ok(CardWorktree {
                 path: dest.to_path_buf(),
                 branch: name,
@@ -184,20 +244,27 @@ impl DeliveryDriver for GitDeliveryDriver {
         }
         let add = OsStr::new("worktree");
         if ref_head(repo, &full).await?.is_some() {
-            run_git(
+            git(
                 repo,
-                [add, OsStr::new("add"), dest.as_os_str(), name.as_ref()],
+                [
+                    add,
+                    OsStr::new("add"),
+                    OsStr::new("--"),
+                    dest.as_os_str(),
+                    name.as_ref(),
+                ],
             )
             .await?;
         } else {
             let start = require_head(repo, &session_ref).await?;
-            run_git(
+            git(
                 repo,
                 [
                     add,
                     OsStr::new("add"),
                     OsStr::new("-b"),
                     name.as_ref(),
+                    OsStr::new("--"),
                     dest.as_os_str(),
                     start.as_ref(),
                 ],
@@ -215,15 +282,17 @@ impl DeliveryDriver for GitDeliveryDriver {
         repo: &Path,
         worktree: &CardWorktree,
     ) -> ContractResult<()> {
-        app_branch_ref(&worktree.branch)?;
+        let full = app_branch_ref(&worktree.branch)?;
         let lock = self.repo_lock(repo).await?;
         let _guard = lock.lock().await;
-        run_git(
+        ensure_card_checkout(repo, &worktree.path, short_name(&full)).await?;
+        git(
             repo,
             [
                 OsStr::new("worktree"),
                 OsStr::new("remove"),
                 OsStr::new("--force"),
+                OsStr::new("--"),
                 worktree.path.as_os_str(),
             ],
         )
@@ -248,15 +317,15 @@ impl DeliveryDriver for GitDeliveryDriver {
 
         let session_head = require_head(repo, &session_ref).await?;
         let card_head = require_head(repo, &card_ref).await?;
-        let (contained, _) = git_status(
+        let contained = git_raw(
             repo,
             ["merge-base", "--is-ancestor", &card_head, &session_head],
         )
         .await?;
-        if contained == Some(0) {
+        if contained.code == Some(0) {
             return Ok(MergeOutcome::NothingToMerge);
         }
-        let (code, out) = git_status(
+        let GitOut { code, stdout, .. } = git_raw(
             repo,
             [
                 "merge-tree",
@@ -268,7 +337,10 @@ impl DeliveryDriver for GitDeliveryDriver {
             ],
         )
         .await?;
-        let mut lines = out.lines().map(str::trim).filter(|line| !line.is_empty());
+        let mut lines = stdout
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty());
         let tree = lines.next().unwrap_or_default().to_owned();
         match code {
             Some(0) if !tree.is_empty() => {}
@@ -287,17 +359,50 @@ impl DeliveryDriver for GitDeliveryDriver {
         // A squashed card is not an ancestor of the session branch, so a repeated merge is
         // recognised by a result that changes no file.
         let session_tree = format!("{session_head}^{{tree}}");
-        if run_git_stdout_trimmed(repo, ["rev-parse", session_tree.as_str()]).await? == tree {
+        if git(repo, ["rev-parse", session_tree.as_str()]).await? == tree {
             return Ok(MergeOutcome::NothingToMerge);
         }
-        let mut args = vec!["commit-tree", tree.as_str(), "-p", session_head.as_str()];
+        // `useConfigOnly` (a flag, never a config write) stops Git from making up an identity
+        // from the account and host name when the repository has none.
+        let mut args = vec![
+            "-c",
+            "user.useConfigOnly=true",
+            "commit-tree",
+            tree.as_str(),
+            "-p",
+            session_head.as_str(),
+        ];
         match req.author_mode {
             CommitAuthorMode::KeepAgentName => args.extend(["-p", card_head.as_str()]),
             CommitAuthorMode::UseGitConfig => {}
         }
         args.extend(["-m", req.message.as_str()]);
-        let commit = run_git_stdout_trimmed(repo, &args).await?;
-        run_git(
+        let made = git_raw(repo, &args).await?;
+        if made.code != Some(0) {
+            let missing = [
+                "auto-detection is disabled",
+                "identity unknown",
+                "empty ident",
+            ]
+            .iter()
+            .any(|hint| made.stderr.contains(hint));
+            return Err(ContractError::Git(if missing {
+                format!(
+                    "missing Git identity: '{}' has no user.name and user.email to commit with; \
+                     run git config user.name \"<your name>\" and git config user.email \
+                     \"<your email>\" there",
+                    repo.display()
+                )
+            } else {
+                format!(
+                    "git commit-tree in '{}' failed: {}",
+                    repo.display(),
+                    made.stderr
+                )
+            }));
+        }
+        let commit = made.stdout;
+        git(
             repo,
             [
                 "update-ref",
