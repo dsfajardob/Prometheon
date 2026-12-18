@@ -8,7 +8,8 @@
 
 //! A project's read-only folders reach every node: Claude's command line as a deny rule, never
 //! Codex's (its CLI has no write-deny form), and a folder Claude's rules cannot hold fails the
-//! Claude node by name. Fake CLIs only.
+//! Claude node by name. Session cards run on their own branches in their own worktrees and never
+//! touch the user's checkout. Fake CLIs only.
 
 use std::{
     num::NonZeroU32,
@@ -17,18 +18,24 @@ use std::{
     time::{Duration, Instant},
 };
 
+use async_trait::async_trait;
 use axum::{
     body::{Body, to_bytes},
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    AgentProfile, AgentRuntimeConfig, CreateAgentProfileRequest, EdgeKind, FlowEdge, FlowGraph,
-    FlowId, FlowNode, HarnessId, InvocationBudgets, NodeId, NodeKind, NodePosition, OutputContract,
-    PortId, Project, RunDetailsResponse, RunStatus, ToolPermissions, default_ports_for_kind, ports,
+    AgentProfile, AgentRuntimeConfig, CardExecutionState, CliProviderDetector,
+    CreateAgentProfileRequest, EdgeKind, FlowConfigFile, FlowEdge, FlowEngineBackend, FlowGraph,
+    FlowId, FlowNode, HarnessDetection, HarnessId, InvocationBudgets, LoginState, NodeId, NodeKind,
+    NodePosition, OutputContract, PortId, Project, RunDetailsResponse, RunStatus, Session,
+    SessionCheckpoint, ToolPermissions, card_branch_name, default_ports_for_kind, ports,
+    session_branch_name,
 };
 use flow_daemon::{
-    DaemonConfig, RunningDaemon, run_manager::RunLaunch, start_daemon_with_detector,
+    DaemonConfig, RunningDaemon, WorkspaceLookup, WorkspaceStore, run_manager::RunLaunch,
+    start_daemon_with_detector,
 };
+use flow_engine::TurnRoundFlowEngine;
 use flow_harnesses::HostCliProviderDetector;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -70,7 +77,12 @@ async fn send(
     Ok((status, serde_json::from_slice(&bytes)?))
 }
 
-async fn agent(daemon: &RunningDaemon, provider: &str, model: &str) -> TestResult<FlowNode> {
+async fn agent(
+    daemon: &RunningDaemon,
+    provider: &str,
+    model: &str,
+    name: &str,
+) -> TestResult<FlowNode> {
     let tools = ToolPermissions {
         read: true,
         edit: true,
@@ -80,7 +92,7 @@ async fn agent(daemon: &RunningDaemon, provider: &str, model: &str) -> TestResul
     };
     let request = CreateAgentProfileRequest {
         project_id: None,
-        name: format!("{provider} worker"),
+        name: name.to_owned(),
         role: "Worker".to_owned(),
         avatar_cas_hash: None,
         runtime: AgentRuntimeConfig::CliHarness {
@@ -238,8 +250,8 @@ async fn read_only_folders_reach_claude_as_deny_rules_and_never_codex() -> TestR
     )?;
     let folders = format!("/api/projects/{}/folders", project.id);
     let (claude, codex) = (
-        agent(&daemon, "ClaudeCode", "claude-sonnet-4-6").await?,
-        agent(&daemon, "Codex", "gpt-5.4").await?,
+        agent(&daemon, "ClaudeCode", "claude-sonnet-4-6", "Claude worker").await?,
+        agent(&daemon, "Codex", "gpt-5.4", "Codex worker").await?,
     );
 
     // (folder linked read-only, nodes run, expected outcome)
@@ -276,5 +288,411 @@ async fn read_only_folders_reach_claude_as_deny_rules_and_never_codex() -> TestR
         );
     }
     daemon.shutdown().await;
+    Ok(())
+}
+
+/// Detects Hermes at the given script.
+struct FakeHermes(PathBuf);
+
+#[async_trait]
+impl CliProviderDetector for FakeHermes {
+    async fn detect(&self) -> Vec<HarnessDetection> {
+        vec![HarnessDetection {
+            harness_id: HarnessId::new("Hermes"),
+            installed: true,
+            version: Some("1.0.0-fake".to_owned()),
+            resolved_path: Some(self.0.clone()),
+            login: LoginState::SignedIn,
+            checked_versions: None,
+            checked_version_notice: None,
+        }]
+    }
+}
+
+/// Git in `dir` with no global or system config: the identity is the test repository's own.
+fn git(dir: &Path, args: &[&str]) -> TestResult<String> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .stdin(std::process::Stdio::null())
+        .output()?;
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    let err = String::from_utf8_lossy(&out.stderr);
+    out.status
+        .success()
+        .then_some(text)
+        .ok_or_else(|| format!("git {args:?}: {err}").into())
+}
+
+/// HEAD, the open branch, the index, the status and the files of the user's checkout.
+fn checkout_state(ws: &Path) -> TestResult<Vec<String>> {
+    let mut state = Vec::new();
+    for args in [
+        &["rev-parse", "HEAD"][..],
+        &["symbolic-ref", "HEAD"],
+        &["ls-files", "-s"],
+        &["status", "--porcelain", "-uall"],
+    ] {
+        state.push(git(ws, args)?);
+    }
+    for file in ["README.md", "staged.txt", "notes.txt", "shared.txt"] {
+        state.push(std::fs::read_to_string(ws.join(file)).unwrap_or_default());
+    }
+    Ok(state)
+}
+
+/// A daemon whose Hermes runs `arms` (shell `case` arms on its arguments; anything else prints
+/// cards K-1 and K-2), and a session over `ws` of a Cards step and a per-card step of the
+/// agent nodes `builders`, each fed by the Cards step (`b<a`: by builder `a`'s text). With `target`, the workspace folder's
+/// binding names that branch.
+async fn cards_session(
+    root: &Path,
+    ws: &Path,
+    arms: &str,
+    builders: &[&str],
+    target: Option<&str>,
+) -> TestResult<(RunningDaemon, Session, Project, Arc<WorkspaceStore>)> {
+    use std::os::unix::fs::PermissionsExt;
+    let cli = root.join("hermes");
+    let cards = r#"[{"code":"K-1","title":"One","brief":"First"},{"code":"K-2","title":"Two","brief":"Second"}]"#;
+    let script = format!("#!/bin/sh\ncase \"$*\" in {arms} *) printf '%s\\n' '{cards}' ;; esac\n");
+    std::fs::write(&cli, script)?;
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
+    let config = DaemonConfig {
+        data_dir: root.join("data"),
+        port: 0,
+        ..DaemonConfig::default()
+    };
+    let d = start_daemon_with_detector(config, Arc::new(FakeHermes(cli))).await?;
+    let link = |from: &str, port: &str, to: &str| json!({"id": to, "from_node": from, "from_port": port, "to_node": to, "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"});
+    let (mut agents, mut links) = (Vec::new(), Vec::new());
+    // One agent per node: a step names each of its agents once.
+    for (id, step) in
+        std::iter::once(("plan", "plan")).chain(builders.iter().map(|b| (*b, "build")))
+    {
+        let (id, from) = id.split_once('<').unwrap_or((id, "plan"));
+        let worker = agent(&d, "Hermes", "hermes-default", id).await?;
+        let NodeKind::Agent {
+            agent_id: Some(agent_id),
+            ..
+        } = worker.kind
+        else {
+            return Err("no agent".into());
+        };
+        agents.push(json!({"node_id": id, "label": id, "agent_id": agent_id, "turn_id": step, "position": {"x": 1, "y": 0}}));
+        links.push(if step == "plan" {
+            link("start", "out", id)
+        } else {
+            link(from, "text", id)
+        });
+    }
+    let flow: FlowConfigFile = serde_json::from_value(json!({
+        "schema_version": 1, "flow_id": "flw_cards", "name": "cards", "description": "", "is_template": false,
+        "engine_class": "TurnRoundFlowEngine",
+        "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
+        "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
+        "turns": [{"id": "plan", "order_index": 1, "title": "plan", "description": "", "output_kind": "Cards"},
+            {"id": "build", "order_index": 2, "title": "build", "description": "", "output_kind": "Any", "step_mode": "per_card_loop"}],
+        "inputs": [], "loops": [], "agents": agents, "connections": links,
+    }))?;
+    let graph = serde_json::to_value(TurnRoundFlowEngine.compile_config_to_graph(&flow)?)?;
+    let (status, body) = send(&d, Method::POST, "/api/flows", Some(graph)).await?;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let project = json!({"name": "P", "description": "", "root_path": ws});
+    let project: Project = serde_json::from_value(
+        send(&d, Method::POST, "/api/projects", Some(project))
+            .await?
+            .1,
+    )?;
+    let folder = &project.linked_folders.first().ok_or("no folder")?.id;
+    let mut req = json!({"project_id": project.id, "flow_id": "flw_cards", "title": "c", "brief": "Goal", "yolo_enabled": false, "turns": []});
+    if let Some(target) = target {
+        req["folder_bindings"] = json!([{"folder_id": folder, "target_branch": target}]);
+    }
+    let (status, body) = send(&d, Method::POST, "/api/sessions", Some(req)).await?;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(ws).await? else {
+        return Err("workspace not open".into());
+    };
+    Ok((d, serde_json::from_value(body)?, project, store))
+}
+
+/// The session's per-card attempts once both cards' runs ended, with the session then.
+async fn cards_ended(
+    d: &RunningDaemon,
+    s: &Session,
+    store: &WorkspaceStore,
+) -> TestResult<(Vec<SessionCheckpoint>, Session)> {
+    let ended = [CardExecutionState::Succeeded, CardExecutionState::Failed];
+    let mut per_card = Vec::new();
+    for _ in 0..300 {
+        per_card = store.db().list_checkpoints(&s.id).await?;
+        per_card.retain(|c| c.card_id.is_some());
+        if per_card.len() == 2 && per_card.iter().all(|c| ended.contains(&c.state)) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let (_, body) = send(d, Method::GET, &format!("/api/sessions/{}", s.id), None).await?;
+    Ok((per_card, serde_json::from_value(body)?))
+}
+
+/// The user's checkout sits on `feature`, one commit past `main`, with work in progress; the
+/// session targets `main`. A Cards step makes K-1 and K-2; a per-card step runs both at once,
+/// each writing `shared.txt`. K-1's work lands on its own branch and worktree; K-2's branch is
+/// moved by someone else while it runs, so its compare-and-swap loses: the card fails and the
+/// branch stays where it was moved. No app branch holds the `feature` commit, and the user's
+/// HEAD, branch, index, edits and files never change.
+#[tokio::test]
+async fn parallel_cards_work_on_their_own_branches_and_never_touch_the_checkout() -> TestResult {
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = root.join("ws");
+    std::fs::create_dir_all(&ws)?;
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["config", "user.name", "T"],
+        &["config", "user.email", "t@example.invalid"],
+    ] {
+        git(&ws, args)?;
+    }
+    std::fs::write(ws.join("README.md"), "base\n")?;
+    git(&ws, &["add", "README.md"])?;
+    git(&ws, &["commit", "-q", "-m", "base"])?;
+    git(&ws, &["checkout", "-q", "-b", "feature"])?;
+    git(
+        &ws,
+        &["commit", "-q", "--allow-empty", "-m", "feature only"],
+    )?;
+    let feature = git(&ws, &["rev-parse", "HEAD"])?;
+    // The user's work in progress: an edit, a staged file and an untracked one.
+    std::fs::write(ws.join("README.md"), "base\nmine\n")?;
+    std::fs::write(ws.join("staged.txt"), "staged\n")?;
+    git(&ws, &["add", "staged.txt"])?;
+    std::fs::write(ws.join("notes.txt"), "notes\n")?;
+    let before = checkout_state(&ws)?;
+
+    let arms =
+        "*First*) echo one > shared.txt; sleep 2 ;; *Second*) echo two > shared.txt; sleep 2 ;;";
+    let (d, s, project, store) = cards_session(&root, &ws, arms, &["build"], Some("main")).await?;
+    let (k1, k2) = (
+        card_branch_name(&s.id, "K-1"),
+        card_branch_name(&s.id, "K-2"),
+    );
+    let (k1, k2) = k1.zip(k2).ok_or("no card branch names")?;
+    // Once both card runs work, someone else moves K-2's branch.
+    let mut moved = String::new();
+    for _ in 0..300 {
+        let cps = store.db().list_checkpoints(&s.id).await?;
+        let working = cps
+            .iter()
+            .filter(|c| c.card_id.is_some() && c.run_id.is_some());
+        if working
+            .filter(|c| c.state == CardExecutionState::Running)
+            .count()
+            == 2
+        {
+            let head = git(&ws, &["rev-parse", &k2])?;
+            let tree = format!("{head}^{{tree}}");
+            moved = git(&ws, &["commit-tree", &tree, "-p", &head, "-m", "moved"])?;
+            git(
+                &ws,
+                &["update-ref", &format!("refs/heads/{k2}"), &moved, &head],
+            )?;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let (per_card, session) = cards_ended(&d, &s, &store).await?;
+    let folder = &project.linked_folders.first().ok_or("no folder")?.id;
+    let session_branch = session_branch_name(&s.id);
+    // (card, its branch, how its run ends, what its branch holds in shared.txt)
+    let cases = [
+        ("K-1", &k1, CardExecutionState::Succeeded, Some("one")),
+        ("K-2", &k2, CardExecutionState::Failed, None),
+    ];
+    for (code, name, state, holds) in cases {
+        let card = (session.cards.iter())
+            .find(|c| c.code == code)
+            .ok_or("no card")?;
+        let cp = (per_card.iter())
+            .find(|c| c.card_id.as_ref() == Some(&card.id))
+            .ok_or("no run")?;
+        assert_eq!(cp.state, state, "{code}: {cp:?}");
+        let wt = store
+            .paths()
+            .card_worktree(&s.id, folder, &card.id)
+            .ok_or("no path")?;
+        assert_eq!(
+            git(&wt, &["symbolic-ref", "--short", "HEAD"])?,
+            *name,
+            "{code}"
+        );
+        git(&ws, &["merge-base", "--is-ancestor", &session_branch, name])?;
+        if let Some(text) = holds {
+            assert_eq!(
+                git(&ws, &["show", &format!("{name}:shared.txt")])?,
+                text,
+                "{code}"
+            );
+            assert_eq!(
+                std::fs::read_to_string(wt.join("shared.txt"))?,
+                format!("{text}\n")
+            );
+            assert_eq!(git(&wt, &["status", "--porcelain"])?, "", "{code}");
+        } else {
+            let error = cp.error.clone().unwrap_or_default();
+            assert!(error.contains("moved while the run worked"), "{error}");
+            assert_eq!(git(&ws, &["rev-parse", name.as_str()])?, moved, "{code}");
+        }
+    }
+    for branch in [&session_branch, &k1, &k2] {
+        let holds_feature = git(&ws, &["merge-base", "--is-ancestor", &feature, branch]);
+        assert!(holds_feature.is_err(), "{branch} holds the feature commit");
+    }
+    assert_eq!(checkout_state(&ws)?, before);
+    d.shutdown().await;
+    Ok(())
+}
+
+/// Two agents of a card's step work side by side, each writing its own file: the card branch
+/// gets both, in one commit whose parents are both snapshots.
+#[tokio::test]
+async fn a_card_keeps_the_work_of_every_agent_of_its_step() -> TestResult {
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = root.join("ws");
+    std::fs::create_dir_all(&ws)?;
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["config", "user.name", "T"],
+        &["config", "user.email", "t@example.invalid"],
+    ] {
+        git(&ws, args)?;
+    }
+    git(&ws, &["commit", "-q", "--allow-empty", "-m", "base"])?;
+    let arms = r#"*First*|*Second*) echo x > "$FLOW_NODE_ID.txt" ;;"#;
+    let (d, s, _, store) = cards_session(&root, &ws, arms, &["b_one", "b_two"], None).await?;
+    let (per_card, _) = cards_ended(&d, &s, &store).await?;
+    for code in ["K-1", "K-2"] {
+        assert!(
+            per_card
+                .iter()
+                .all(|c| c.state == CardExecutionState::Succeeded),
+            "{per_card:?}"
+        );
+        let name = card_branch_name(&s.id, code).ok_or("no name")?;
+        let files = git(&ws, &["ls-tree", "--name-only", &name])?;
+        assert!(
+            files.contains("b_one.txt") && files.contains("b_two.txt"),
+            "{code}: {files}"
+        );
+        assert_eq!(
+            git(&ws, &["rev-list", "--parents", "-n1", &name])?
+                .split(' ')
+                .count(),
+            3
+        );
+    }
+    d.shutdown().await;
+    Ok(())
+}
+
+/// In a folder that is not a Git repository the two cards' agents never work at the same time.
+#[tokio::test]
+async fn cards_in_a_folder_without_git_take_turns() -> TestResult {
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = root.join("ws");
+    std::fs::create_dir_all(&ws)?;
+    let log = root.join("log");
+    let arms = format!(
+        "*First*|*Second*) [ -f '{b}' ] && echo overlap >> '{l}'; touch '{b}'; sleep 1; rm '{b}'; echo ran >> '{l}' ;;",
+        b = root.join("busy").display(),
+        l = log.display()
+    );
+    let (d, s, _, store) = cards_session(&root, &ws, &arms, &["build"], None).await?;
+    let (per_card, _) = cards_ended(&d, &s, &store).await?;
+    assert!(
+        per_card
+            .iter()
+            .all(|c| c.state == CardExecutionState::Succeeded),
+        "{per_card:?}"
+    );
+    assert_eq!(std::fs::read_to_string(&log)?, "ran\nran\n");
+    d.shutdown().await;
+    Ok(())
+}
+
+/// A session whose two builders write `shared.txt` with their node's name, in a repository with
+/// a test identity, and the card runs once both ended.
+async fn shared_file_cards(
+    builders: &[&str],
+) -> TestResult<(
+    TempDir,
+    PathBuf,
+    RunningDaemon,
+    Session,
+    Vec<SessionCheckpoint>,
+)> {
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = root.join("ws");
+    std::fs::create_dir_all(&ws)?;
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["config", "user.name", "T"],
+        &["config", "user.email", "t@example.invalid"],
+    ] {
+        git(&ws, args)?;
+    }
+    std::fs::write(ws.join("shared.txt"), "base\n")?;
+    git(&ws, &["add", "shared.txt"])?;
+    git(&ws, &["commit", "-q", "-m", "base"])?;
+    let arms =
+        r#"*First*|*Second*) echo "$FLOW_NODE_ID" > shared.txt; echo "$FLOW_NODE_ID done" ;;"#;
+    let (d, s, _, store) = cards_session(&root, &ws, arms, builders, None).await?;
+    let (per_card, _) = cards_ended(&d, &s, &store).await?;
+    Ok((tmp, ws, d, s, per_card))
+}
+
+/// Builders chained by their text (no shared folder) write one file: the later one's lines win
+/// on the card branch.
+#[tokio::test]
+async fn chained_agents_writing_one_file_leave_the_later_ones_work() -> TestResult {
+    let (_tmp, ws, d, s, per_card) = shared_file_cards(&["b_one", "b_two<b_one"]).await?;
+    assert!(
+        per_card
+            .iter()
+            .all(|c| c.state == CardExecutionState::Succeeded),
+        "{per_card:?}"
+    );
+    for code in ["K-1", "K-2"] {
+        let name = card_branch_name(&s.id, code).ok_or("no name")?;
+        assert_eq!(git(&ws, &["show", &format!("{name}:shared.txt")])?, "b_two");
+    }
+    d.shutdown().await;
+    Ok(())
+}
+
+/// Builders side by side that write one file conflict: the card fails naming the file, and its
+/// branch stays where it was.
+#[tokio::test]
+async fn parallel_agents_writing_one_file_fail_the_card() -> TestResult {
+    let (_tmp, ws, d, s, per_card) = shared_file_cards(&["b_one", "b_two"]).await?;
+    let session_head = git(&ws, &["rev-parse", &session_branch_name(&s.id)])?;
+    for cp in &per_card {
+        assert_eq!(cp.state, CardExecutionState::Failed, "{cp:?}");
+        let error = cp.error.clone().unwrap_or_default();
+        assert!(error.contains("conflict in shared.txt"), "{error}");
+    }
+    for code in ["K-1", "K-2"] {
+        let name = card_branch_name(&s.id, code).ok_or("no name")?;
+        assert_eq!(git(&ws, &["rev-parse", &name])?, session_head, "{code}");
+    }
+    d.shutdown().await;
     Ok(())
 }

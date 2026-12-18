@@ -75,8 +75,9 @@ fn count(dirs: &Dirs, file: &str) -> usize {
 }
 
 /// Boots a daemon whose fake CLI logs each call, notes when it finds `dirty.txt` and
-/// `committed.txt` already in its folder, writes its call number into `round.txt`, and from its
-/// second call on, while `slow` exists, commits `committed.txt`, leaves `dirty.txt` and sleeps.
+/// `committed.txt` already in its folder, writes its call number into `round.txt` (chained nodes
+/// share that file: the later node's number is kept), and from its second call on, while `slow`
+/// exists, commits `committed.txt`, leaves `dirty.txt` and sleeps.
 async fn boot(dirs: &Dirs) -> TestResult<RunningDaemon> {
     let cli = dirs.2.path().join("hermes");
     let script = format!(

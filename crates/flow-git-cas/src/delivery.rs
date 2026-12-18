@@ -74,7 +74,20 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
+    git_raw_below(cwd, args, None).await
+}
+
+/// [`git_raw`]; with `ceiling`, Git never looks above that folder for a repository, so a
+/// checkout that lost its `.git` is never taken for the one around it.
+async fn git_raw_below<I, S>(cwd: &Path, args: I, ceiling: Option<&Path>) -> ContractResult<GitOut>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
     let mut cmd = Command::new("git");
+    if let Some(ceiling) = ceiling {
+        cmd.env("GIT_CEILING_DIRECTORIES", ceiling);
+    }
     cmd.arg("-C")
         .arg(cwd)
         .args(args)
@@ -131,15 +144,27 @@ async fn common_dir(dir: &Path) -> ContractResult<PathBuf> {
     Ok(tokio::fs::canonicalize(raw).await?)
 }
 
-/// Refuses unless `path` is a checkout of `repo` with `branch` open.
+/// Refuses unless `path` (canonical) is a checkout of `repo`, at its own top level, with
+/// `branch` open (Git never looks above it for a repository).
 async fn ensure_card_checkout(repo: &Path, path: &Path, branch: &str) -> ContractResult<()> {
-    let open = if tokio::fs::try_exists(path.join(".git")).await? {
-        let head = git_raw(path, ["symbolic-ref", "--short", "HEAD"]).await?;
-        common_dir(path).await? == common_dir(repo).await?
-            && head.code == Some(0)
-            && head.stdout == branch
-    } else {
-        false
+    let open = match tokio::fs::canonicalize(path).await {
+        Ok(wt) if tokio::fs::try_exists(wt.join(".git")).await? => {
+            let ceiling = wt.parent();
+            let common = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+            let theirs = git_raw_below(&wt, common, ceiling).await?;
+            let head = git_raw_below(&wt, ["symbolic-ref", "--short", "HEAD"], ceiling).await?;
+            let top = git_raw_below(&wt, ["rev-parse", "--show-toplevel"], ceiling).await?;
+            let real = |out: GitOut| async move {
+                match out.code {
+                    Some(0) => tokio::fs::canonicalize(out.stdout).await.ok(),
+                    _ => None,
+                }
+            };
+            let same_repo = real(theirs).await == Some(common_dir(repo).await?);
+            let own_top = real(top).await.as_deref() == Some(wt.as_path());
+            same_repo && own_top && head.code == Some(0) && head.stdout == branch
+        }
+        Ok(_) | Err(_) => false,
     };
     if open {
         return Ok(());

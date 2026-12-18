@@ -501,6 +501,30 @@ fn apply_session_folder_bindings(
 }
 
 impl WorkspaceDb {
+    /// Names `branch` as the session's branch in `folder_id` (made from `target`) unless its
+    /// binding names one already, and returns the name the binding holds.
+    pub async fn bind_session_branch(
+        &self,
+        session_id: &SessionId,
+        folder_id: &str,
+        target: &str,
+        branch: &str,
+    ) -> Result<String, DaemonError> {
+        let held: String = sqlx::query_scalar(
+            "INSERT INTO session_folders (session_id, folder_id, target_branch, session_branch)
+             VALUES (?1, ?2, ?3, ?4) ON CONFLICT(session_id, folder_id) DO UPDATE SET
+             session_branch = COALESCE(session_folders.session_branch, excluded.session_branch)
+             RETURNING session_branch",
+        )
+        .bind(session_id.as_str())
+        .bind(folder_id)
+        .bind(target)
+        .bind(branch)
+        .fetch_one(self.pool())
+        .await?;
+        Ok(held)
+    }
+
     /// Writes one attempt's checkpoint, replacing the row of the same key. A whole-step
     /// checkpoint is keyed with an empty `card_id`, never NULL.
     pub async fn save_checkpoint(&self, cp: &SessionCheckpoint) -> Result<(), DaemonError> {

@@ -408,6 +408,12 @@ impl WorkspaceStores {
         self.data_dir.as_deref()
     }
 
+    /// The per-repository locks every workspace's Git drivers share.
+    #[must_use]
+    pub fn repo_locks(&self) -> SharedRepoLocks {
+        Arc::clone(&self.repo_locks)
+    }
+
     fn has_active_runs(&self, workspace_root: &Path) -> bool {
         self.active_runs
             .read()

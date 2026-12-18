@@ -5,19 +5,22 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, hash_map::Entry},
     num::NonZeroU32,
+    path::{Path, PathBuf},
+    process::Stdio,
     sync::{Arc, Mutex, PoisonError},
+    time::Duration,
 };
 
 use flow_contracts::{
     Actor, AgentId, ArtifactFilter, AssetKind, AttemptEnd, CardExecutionState as Cp, CardId,
-    EventFilter, EventPayload, EventStore, FindingSeverity, FlowEngineBackend, FlowGateRole,
-    FlowGraph, FlowSettings, FlowTurnDef, FlowValue, GateKind, HarnessId, NewEvent, NodeId,
-    NodeKind, NodeRunStatus, OutputCheckContext, OutputContract, OutputEvidence, OutputFinding,
-    OutputKind, OutputValidationRecord, RunDetailsResponse, RunId, RunStatus, Session,
-    SessionAssetRecord, SessionCard, SessionCheckpoint, SessionEvent, SessionId,
-    SessionNodeOverride, SessionStatus, SessionTimelineSpan, SessionTurn, StepGateDef,
-    TimelineSpanKind, TokenUsage, TurnId, TurnOutputRecord, TurnStatus, YoloConfig,
-    generate_prefixed_ulid, now_utc_ms,
+    DeliveryDriver, EventFilter, EventPayload, EventStore, FindingSeverity, FlowEngineBackend,
+    FlowGateRole, FlowGraph, FlowSettings, FlowTurnDef, FlowValue, FolderAccessMode, GateKind,
+    HarnessId, NewEvent, NodeId, NodeKind, NodeRunStatus, OutputCheckContext, OutputContract,
+    OutputEvidence, OutputFinding, OutputKind, OutputValidationRecord, RunDetailsResponse, RunId,
+    RunResultBranch, RunStatus, Session, SessionAssetRecord, SessionCard, SessionCheckpoint,
+    SessionEvent, SessionId, SessionNodeOverride, SessionStatus, SessionTimelineSpan, SessionTurn,
+    StepGateDef, TimelineSpanKind, TokenUsage, TurnId, TurnOutputRecord, TurnStatus, YoloConfig,
+    card_branch_name, generate_prefixed_ulid, now_utc_ms, session_branch_name,
     session_runtime::{GateDecision, GateId, OpenGate},
 };
 use flow_engine::{
@@ -36,7 +39,8 @@ use flow_engine::{
         yolo::{YoloContext, auto_decide, delivery_waits},
     },
 };
-use tokio::{sync::oneshot, task::JoinSet};
+use flow_git_cas::GitDeliveryDriver;
+use tokio::{process::Command, sync::oneshot, task::JoinSet};
 
 use crate::{
     agent_executor::SessionRunContext,
@@ -244,6 +248,18 @@ struct Driver {
     gone: BTreeSet<GateId>,
     /// The nodes held at a breakpoint now; a step run's holds are put there.
     held: Arc<HeldBreakpoints>,
+    /// The app branch each unit's run started from in the workspace's own repository (`None`
+    /// when it started on no branch); a re-awaited run has no record.
+    branches: BTreeMap<UnitKey, Option<UnitBranch>>,
+}
+
+/// Where a unit's run started in the workspace's repository: the card branch (the session
+/// branch for a whole step), its head then, and the card's worktree.
+struct UnitBranch {
+    repo: PathBuf,
+    name: String,
+    base: String,
+    worktree: Option<PathBuf>,
 }
 
 /// Why a session starts nothing more.
@@ -1113,6 +1129,7 @@ impl Driver {
             limit_held: false,
             gone: BTreeSet::new(),
             held: Arc::clone(held),
+            branches: BTreeMap::new(),
         };
         for (key, run_id, records) in reawait {
             driver.records.insert(key.clone(), records);
@@ -1419,8 +1436,21 @@ impl Driver {
             resume: self.resume.remove(&slot),
             breakpoints: None,
         };
-        let started = match compile_turn_slice(&self.graph, &step, &self.overrides, &self.entry) {
-            Ok(mut slice) => {
+        // Its node worktrees start from the card's (or session's) branch, never the checkout.
+        let branch = match session.as_ref() {
+            Some(s) => {
+                self.branch_base(&key.turn_id, s, context.card.as_ref())
+                    .await
+            }
+            None => Ok(None),
+        };
+        let compiled = branch.and_then(|branch| {
+            compile_turn_slice(&self.graph, &step, &self.overrides, &self.entry)
+                .map(|slice| (slice, branch))
+                .map_err(|err| format!("The step could not be prepared: {err:?}"))
+        });
+        let started = match compiled {
+            Ok((mut slice, branch)) => {
                 // The slice is checked as a flow of its own: only its step, earlier ones done.
                 if let Some(meta) = slice.graph.ui_meta.as_mut() {
                     meta.turns.retain(|t| t.id == step.id);
@@ -1483,12 +1513,15 @@ impl Driver {
                     workspace_root: root,
                     session: Some(context),
                 };
-                self.runs
-                    .start_run_from(launch, checkpoint)
-                    .await
-                    .map_err(|e| DaemonError::from(e).to_string())
+                let base = branch.as_ref().map(|b| b.base.clone());
+                let started = (self.runs.start_run_from(launch, checkpoint, base).await)
+                    .map_err(|e| DaemonError::from(e).to_string());
+                if started.is_ok() {
+                    self.branches.insert(key.clone(), branch);
+                }
+                started
             }
-            Err(err) => Err(format!("The step could not be prepared: {err:?}")),
+            Err(reason) => Err(reason),
         };
         let run_id = match started {
             Ok(started) => started.run_id,
@@ -1525,10 +1558,107 @@ impl Driver {
         }
     }
 
+    /// Puts the unit on its app branches in every writable Git folder of the session: the
+    /// session branch, made from the folder's target branch, and for a card its own branch,
+    /// checked out at `WorkspacePaths::card_worktree` (an existing checkout is reused). Returns
+    /// the branch the run starts from when the workspace itself is one of those folders; says
+    /// once in the session that a writable folder without Git runs in the folder itself.
+    async fn branch_base(
+        &self,
+        turn_id: &TurnId,
+        session: &Session,
+        card: Option<&SessionCard>,
+    ) -> Result<Option<UnitBranch>, String> {
+        let store = self.store.as_ref();
+        let folders = load_probed_project_folders(store, session.project_id.as_ref(), 0)
+            .await
+            .map_err(|e| e.0.detail)?;
+        let bindings = session.folder_bindings.clone().unwrap_or_default();
+        let root = tokio::fs::canonicalize(&store.paths().workspace_root).await;
+        let delivery = GitDeliveryDriver::new(self.runs.repo_locks());
+        let mut base = None;
+        for folder in folders
+            .iter()
+            .filter(|f| f.access == FolderAccessMode::ReadWrite)
+        {
+            let binding = bindings.iter().find(|b| b.folder_id == folder.id);
+            if binding.is_none() && !bindings.is_empty() {
+                continue;
+            }
+            if folder.is_git_repo != Some(true) {
+                let text = format!(
+                    "{} is not a Git repository: its steps run in the folder itself",
+                    folder.label
+                );
+                let said =
+                    (session.turns.iter()).any(|t| t.activity.iter().any(|a| a.text == text));
+                if !said {
+                    self.edit_turn(turn_id, |t, now| {
+                        t.activity.push(make_turn_activity_item(text.clone(), now))
+                    })
+                    .await
+                    .map_err(|e| e.to_string())?;
+                }
+                continue;
+            }
+            let fail = |e: flow_contracts::ContractError| format!("{}: {e}", folder.label);
+            let target = (binding.and_then(|b| b.target_branch.clone()))
+                .or_else(|| folder.default_target_branch.clone())
+                .or_else(|| folder.git_branch.clone().filter(|b| b != "HEAD"))
+                .ok_or_else(|| {
+                    format!("{} has no branch to start the session from", folder.label)
+                })?;
+            // The binding names the branch before it is made, so a later run adopts it.
+            let known = match binding.and_then(|b| b.session_branch.clone()) {
+                Some(known) => known,
+                None => {
+                    let name = session_branch_name(&self.sid);
+                    let db = store.db();
+                    (db.bind_session_branch(&self.sid, &folder.id, &target, &name)
+                        .await)
+                        .map_err(|e| e.to_string())?
+                }
+            };
+            let repo = folder.path.as_path();
+            let ensured = delivery.ensure_session_branch(repo, &self.sid, &target, Some(&known));
+            let session_branch = ensured.await.map_err(fail)?;
+            let unit = match card {
+                Some(card) => {
+                    let paths = store.paths();
+                    let (name, dest) = card_branch_name(&self.sid, &card.code)
+                        .zip(paths.card_worktree(&self.sid, &folder.id, &card.id))
+                        .ok_or_else(|| format!("Card {} has no usable branch name", card.code))?;
+                    let wt = (delivery.card_worktree(repo, &session_branch, &name, &dest))
+                        .await
+                        .map_err(fail)?;
+                    let head = format!("refs/heads/{name}^{{commit}}");
+                    UnitBranch {
+                        repo: repo.to_path_buf(),
+                        base: git_text(repo, &["rev-parse", "--verify", &head]).await?,
+                        name,
+                        worktree: Some(wt.path),
+                    }
+                }
+                None => UnitBranch {
+                    repo: repo.to_path_buf(),
+                    name: session_branch.name,
+                    base: session_branch.head_commit,
+                    worktree: None,
+                },
+            };
+            let here = tokio::fs::canonicalize(repo).await;
+            if matches!((&here, &root), (Ok(a), Ok(b)) if a == b) {
+                base = Some(unit);
+            }
+        }
+        Ok(base)
+    }
+
     /// Records the end of a run and checks the step's output against its declared kind; a
     /// passing output is added to the turn.
     async fn finish_run(&mut self, key: UnitKey, result: RunResult) -> Result<(), DaemonError> {
         self.repairing.remove(&key);
+        let branch = self.branches.remove(&key);
         if let Some(run_id) = self.run_ids.get(&key) {
             self.live.remove(run_id);
         }
@@ -1555,6 +1685,41 @@ impl Driver {
             self.record_usage_and_assets(&key, details).await?;
             self.event(event, Some(run_id)).await?;
         }
+        // A succeeded run's work goes on its branch; a branch that moved meanwhile fails it.
+        let succeeded = |d: &RunDetailsResponse| d.summary.status == RunStatus::Succeeded;
+        let result = match (result, branch) {
+            (Ok(details), Some(Some(branch))) if succeeded(&details) => {
+                let nodes = details.nodes.iter().rev();
+                let last = nodes.filter(|n| in_step(&n.node_id) && !n.outputs.is_empty());
+                let last = last.map(|n| n.node_id.clone()).next();
+                match move_unit_branch(&branch, &details, last.as_ref(), &self.graph).await {
+                    Ok(note) => {
+                        if let Some(text) = note {
+                            self.edit_turn(&key.turn_id, |t, now| {
+                                t.activity.push(make_turn_activity_item(text.clone(), now))
+                            })
+                            .await?;
+                        }
+                        Ok(details)
+                    }
+                    Err(reason) => Err(reason),
+                }
+            }
+            (Ok(details), None)
+                if succeeded(&details)
+                    && details
+                        .result_branches
+                        .as_ref()
+                        .is_some_and(|b| !b.is_empty()) =>
+            {
+                Err(
+                    "The commit this run started from was not kept across a restart of the \
+                     session driver, so its work was not put on its branch; retry it"
+                        .to_owned(),
+                )
+            }
+            (result, _) => result,
+        };
         let ok = result
             .as_ref()
             .ok()
@@ -2328,9 +2493,345 @@ async fn wait_for_run(runs: &RunManager, run_id: &RunId) -> RunResult {
     }
 }
 
+/// Moves the unit's branch from the commit its run started at to the run's final snapshot with
+/// a compare-and-swap (`--no-deref`). Several snapshots are combined in one commit whose first
+/// parent is the snapshot of `last` (the node that gives the step's output). They are folded in
+/// the order the run's `graph` runs their nodes: where one node is reachable from the other,
+/// the later one's lines win a conflict; a conflict with a node that has no path to it names its
+/// paths and fails the unit. A branch that moved meanwhile, is symbolic, would not move
+/// forward, or is open in another checkout is left as it is and fails the unit. The card's
+/// worktree then shows the new head; when it cannot, the note returned says so. The user's
+/// checkout is never touched.
+async fn move_unit_branch(
+    unit: &UnitBranch,
+    details: &RunDetailsResponse,
+    last: Option<&NodeId>,
+    graph: &FlowGraph,
+) -> Result<Option<String>, String> {
+    let (repo, name, base) = (&unit.repo, &unit.name, unit.base.as_str());
+    let mut snaps: Vec<&RunResultBranch> = details.result_branches.iter().flatten().collect();
+    snaps.sort_by_key(|b| Some(&b.node_id) != last);
+    let mut parents: Vec<&RunResultBranch> = Vec::new();
+    for snap in snaps {
+        if !parents.iter().any(|p| p.commit == snap.commit) {
+            parents.push(snap);
+        }
+    }
+    let target = match parents[..] {
+        [] => return Ok(None),
+        [one] => one.commit.clone(),
+        [..] => {
+            let order = RunOrder::of(graph);
+            let mut fold = parents.clone();
+            fold.sort_by_key(|b| order.rank(&b.node_id));
+            let mut tree = String::new();
+            for (at, snap) in fold.iter().enumerate() {
+                if at == 0 {
+                    tree.clone_from(&snap.commit);
+                    continue;
+                }
+                tree = match merge_trees(repo, base, &tree, &snap.commit, false).await? {
+                    Ok(merged) => merged,
+                    Err(paths) => {
+                        // Only the work of a node with no path to this one makes it a conflict.
+                        let mut apart: Vec<String> = Vec::new();
+                        for other in &fold[..at] {
+                            if order.related(&other.node_id, &snap.node_id) {
+                                continue;
+                            }
+                            let mut args = vec!["diff", "--name-only", base, &other.commit, "--"];
+                            args.extend(paths.iter().map(String::as_str));
+                            let touched = git_text(repo, &args).await?;
+                            apart.extend(touched.lines().map(str::to_owned));
+                        }
+                        apart.sort();
+                        apart.dedup();
+                        let theirs = if apart.is_empty() {
+                            merge_trees(repo, base, &tree, &snap.commit, true).await?
+                        } else {
+                            Err(apart)
+                        };
+                        theirs.map_err(|paths| {
+                            format!(
+                                "The run's snapshots conflict in {}, so its work was not put on {name}",
+                                paths.join(", ")
+                            )
+                        })?
+                    }
+                };
+            }
+            let mut args = vec!["-c", "user.useConfigOnly=true", "commit-tree", &tree];
+            for parent in &parents {
+                args.extend(["-p", &parent.commit]);
+            }
+            let message = format!("Combine the work of the run on {name}");
+            args.extend(["-m", &message]);
+            git_text(repo, &args).await.map_err(|e| {
+                format!("The run's snapshots could not be combined with this repository's Git identity: {e}")
+            })?
+        }
+    };
+    if target == base {
+        return Ok(None);
+    }
+    let full = format!("refs/heads/{name}");
+    if git_text(repo, &["symbolic-ref", "-q", &full]).await.is_ok() {
+        return Err(format!(
+            "{name} is a symbolic ref; the run's work was not put on it"
+        ));
+    }
+    if git_text(repo, &["merge-base", "--is-ancestor", base, &target])
+        .await
+        .is_err()
+    {
+        return Err(format!(
+            "The run's work does not follow {name}, so it was not put on it"
+        ));
+    }
+    let own = match &unit.worktree {
+        Some(wt) => tokio::fs::canonicalize(wt).await.ok(),
+        None => None,
+    };
+    let listed = git_text(repo, &["worktree", "list", "--porcelain"]).await?;
+    for block in listed.split("\n\n") {
+        let path = block.lines().find_map(|l| l.strip_prefix("worktree "));
+        let open = block
+            .lines()
+            .any(|l| l.strip_prefix("branch ") == Some(full.as_str()));
+        let path = path.map(PathBuf::from);
+        let here = match &path {
+            Some(p) => tokio::fs::canonicalize(p).await.ok(),
+            None => None,
+        };
+        if open && (here.is_none() || here != own) {
+            let at = path.unwrap_or_default();
+            return Err(format!(
+                "{name} is checked out at {}; the run's work was not put on it",
+                at.display()
+            ));
+        }
+    }
+    let swap = ["update-ref", "--no-deref", &full, &target, base];
+    git_text(repo, &swap).await.map_err(|e| {
+        format!("{name} moved while the run worked, so its work ({target}) was not put on it: {e}")
+    })?;
+    let Some(wt) = &unit.worktree else {
+        return Ok(None);
+    };
+    // Only a checkout proven to be this card's own is reset: never the user's.
+    let synced = match &own {
+        Some(own) => match card_checkout(repo, own, &full).await {
+            Ok(()) => (git_out(own, &["reset", "--hard", "--quiet"], Some(own)).await).map(|o| o.0),
+            Err(err) => Err(err),
+        },
+        None => Ok(false),
+    };
+    Ok((synced != Ok(true)).then(|| {
+        format!(
+            "{name} holds the run's work, but its worktree {} still shows the earlier files",
+            wt.display()
+        )
+    }))
+}
+
+/// Merges `theirs` into `ours` (trees or commits) over `base` without touching any checkout:
+/// the merged tree, or the conflicting paths. With `prefer_theirs`, `theirs` wins conflicting
+/// lines.
+async fn merge_trees(
+    repo: &Path,
+    base: &str,
+    ours: &str,
+    theirs: &str,
+    prefer_theirs: bool,
+) -> Result<Result<String, Vec<String>>, String> {
+    let mut args = vec!["merge-tree", "--write-tree", "--name-only"];
+    if prefer_theirs {
+        args.extend(["-X", "theirs"]);
+    }
+    args.extend(["--merge-base", base, ours, theirs]);
+    let (ok, out, err) = git_out(repo, &args, None).await?;
+    let mut lines = out.lines();
+    let tree = lines.next().unwrap_or_default().to_owned();
+    if ok {
+        return Ok(Ok(tree));
+    }
+    let paths: Vec<String> = lines
+        .take_while(|l| !l.is_empty())
+        .map(str::to_owned)
+        .collect();
+    if paths.is_empty() {
+        Err(format!("git merge-tree failed: {err}"))
+    } else {
+        Ok(Err(paths))
+    }
+}
+
+/// The order a run's graph runs its nodes in: a topological order of its forward edges (a
+/// loop's members in the order each round runs them), and which nodes reach which by any path.
+struct RunOrder {
+    rank: BTreeMap<NodeId, usize>,
+    reaches: BTreeMap<NodeId, BTreeSet<NodeId>>,
+}
+
+impl RunOrder {
+    fn of(graph: &FlowGraph) -> Self {
+        let mut next: BTreeMap<&NodeId, Vec<&NodeId>> = BTreeMap::new();
+        let mut incoming: BTreeMap<&NodeId, usize> =
+            graph.nodes.iter().map(|n| (&n.id, 0)).collect();
+        // Forward edges only: a LoopBack edge would make two members that run side by side
+        // in one round look related (C, round N -> loop -> B, round N + 1), and their
+        // conflicting lines would then be resolved silently instead of failing the card.
+        for edge in &graph.edges {
+            if edge.kind == flow_contracts::EdgeKind::Forward {
+                next.entry(&edge.source_node)
+                    .or_default()
+                    .push(&edge.target_node);
+                *incoming.entry(&edge.target_node).or_default() += 1;
+            }
+        }
+        let mut rank = BTreeMap::new();
+        let mut ready: Vec<&NodeId> = (graph.nodes.iter().map(|n| &n.id))
+            .filter(|id| incoming.get(id) == Some(&0))
+            .collect();
+        while let Some(id) = ready.pop() {
+            rank.insert(id.clone(), rank.len());
+            let forward = graph
+                .edges
+                .iter()
+                .filter(|e| &e.source_node == id && e.kind == flow_contracts::EdgeKind::Forward);
+            for edge in forward {
+                if let Some(left) = incoming.get_mut(&edge.target_node) {
+                    *left = left.saturating_sub(1);
+                    if *left == 0 {
+                        ready.push(&edge.target_node);
+                    }
+                }
+            }
+        }
+        let reaches = reach_sets(graph.nodes.iter().map(|n| &n.id), &next);
+        Self { rank, reaches }
+    }
+
+    /// Where `node` comes in the run (a node on a cycle of forward edges comes last).
+    fn rank(&self, node: &NodeId) -> usize {
+        self.rank.get(node).copied().unwrap_or(usize::MAX)
+    }
+
+    /// Whether one of the two nodes reaches the other.
+    fn related(&self, a: &NodeId, b: &NodeId) -> bool {
+        let reach =
+            |from: &NodeId, to: &NodeId| self.reaches.get(from).is_some_and(|r| r.contains(to));
+        reach(a, b) || reach(b, a)
+    }
+}
+
+/// Which nodes each node reaches through `next` (its forward edges), by any path.
+fn reach_sets<'a>(
+    nodes: impl Iterator<Item = &'a NodeId>,
+    next: &BTreeMap<&'a NodeId, Vec<&'a NodeId>>,
+) -> BTreeMap<NodeId, BTreeSet<NodeId>> {
+    let mut reaches = BTreeMap::new();
+    for node in nodes {
+        let mut seen = BTreeSet::new();
+        let mut todo = vec![node];
+        while let Some(at) = todo.pop() {
+            for to in next.get(at).into_iter().flatten() {
+                if seen.insert((*to).clone()) {
+                    todo.push(to);
+                }
+            }
+        }
+        reaches.insert(node.clone(), seen);
+    }
+    reaches
+}
+
+/// Refuses unless `wt` (canonical) is a checkout of `repo`, at its own top level, with
+/// `full_ref` open.
+async fn card_checkout(repo: &Path, wt: &Path, full_ref: &str) -> Result<(), String> {
+    let common = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+    let ours = git_text(repo, &common).await?;
+    let (_, theirs, _) = git_out(wt, &common, Some(wt)).await?;
+    let (_, head, _) = git_out(wt, &["symbolic-ref", "HEAD"], Some(wt)).await?;
+    let (_, top, _) = git_out(wt, &["rev-parse", "--show-toplevel"], Some(wt)).await?;
+    let real = |p: String| async move { tokio::fs::canonicalize(p).await.ok() };
+    let ours = real(ours).await;
+    let same_repo = ours.is_some() && ours == real(theirs).await;
+    let own_top = real(top).await.as_deref() == Some(wt);
+    if same_repo && head == full_ref && own_top {
+        return Ok(());
+    }
+    Err(format!(
+        "{} is not the checkout of {full_ref}",
+        wt.display()
+    ))
+}
+
+/// Runs git in `dir` (stdin closed, at most two minutes) and returns whether it succeeded, its
+/// trimmed output and its error text. With `ceiling`, Git never looks above that folder for a
+/// repository, so a checkout that lost its `.git` is never taken for the one around it.
+async fn git_out(
+    dir: &Path,
+    args: &[&str],
+    ceiling: Option<&Path>,
+) -> Result<(bool, String, String), String> {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C")
+        .arg(dir)
+        .args(args)
+        .stdin(Stdio::null())
+        .kill_on_drop(true);
+    for key in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+    ] {
+        cmd.env_remove(key);
+    }
+    if let Some(parent) = ceiling.and_then(Path::parent) {
+        cmd.env("GIT_CEILING_DIRECTORIES", parent);
+    }
+    let out = tokio::time::timeout(Duration::from_secs(120), cmd.output())
+        .await
+        .map_err(|_| format!("git {} took too long", args.join(" ")))?
+        .map_err(|e| e.to_string())?;
+    let text = |b: &[u8]| String::from_utf8_lossy(b).trim().to_owned();
+    Ok((out.status.success(), text(&out.stdout), text(&out.stderr)))
+}
+
+/// [`git_out`] with no ceiling: its output, or why it failed.
+async fn git_text(dir: &Path, args: &[&str]) -> Result<String, String> {
+    match git_out(dir, args, None).await? {
+        (true, out, _) => Ok(out),
+        (false, _, err) => Err(err),
+    }
+}
+
 /// The plainest contract of a step's declared output kind (`OutputKind::Text` is `text`).
 pub(crate) fn contract_for(kind: OutputKind) -> OutputContract {
     let tag = format!("{kind:?}").to_lowercase();
     let plain = serde_json::json!({"kind": tag, "expected_files": [], "accepted_mimes": []});
     serde_json::from_value(plain).unwrap_or(OutputContract::Any)
+}
+
+#[cfg(test)]
+mod run_order_tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use flow_contracts::NodeId;
+
+    use super::reach_sets;
+
+    /// Inside a loop LC -> {B, C} (side by side, LoopBack C -> LC), B and C are not related:
+    /// only forward edges count, so their conflicting lines fail the card.
+    #[test]
+    fn members_side_by_side_in_a_loop_are_not_related() {
+        let [lc, b, c] = ["lc", "b", "c"].map(NodeId::new);
+        let next: BTreeMap<&NodeId, Vec<&NodeId>> = BTreeMap::from([(&lc, vec![&b, &c])]);
+        let reaches = reach_sets([&lc, &b, &c].into_iter(), &next);
+        let of = |n: &NodeId| reaches.get(n).cloned().unwrap_or_default();
+        assert_eq!(of(&lc), BTreeSet::from([b.clone(), c.clone()]));
+        assert!(of(&b).is_empty() && of(&c).is_empty(), "{reaches:?}");
+    }
 }
