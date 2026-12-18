@@ -3197,6 +3197,15 @@ export type RunSummary = {
 	total_tokens: TokenUsage,
 };
 
+/**
+ *  `POST /api/triggers/{id}/run` and `/dry-run`: a local call. The caller's key makes a
+ *  retried call start nothing new; `input` fills `{call}` in the launch.
+ */
+export type RunTriggerRequest = {
+	idempotency_key?: string | null,
+	input?: string | null,
+};
+
 /**  A summary metric paired with the number of real samples that contributed to it. */
 export type SampledMetric = {
 	value: number,
@@ -3643,6 +3652,17 @@ export type SessionTimelineSpan = {
 	override_audit?: RunOverrideAudit | null,
 };
 
+/**
+ *  `POST /api/sessions/{id}/to-trigger`: a trigger that starts the session's launch again,
+ *  saved off for the person to check and turn on.
+ */
+export type SessionToTriggerRequest = {
+	name?: string | null,
+	kind: TriggerKind,
+	daily_ceiling: number,
+	overlap?: TriggerOverlapPolicy | null,
+};
+
 export type SessionTurn = {
 	id: TurnId,
 	session_id: SessionId,
@@ -4034,6 +4054,29 @@ export type TriggerConfig = {
 	updated_at_utc_ms: number,
 };
 
+/**
+ *  A trigger as the editor sends it to create or replace one; the id, project and times are
+ *  the daemon's.
+ */
+export type TriggerDraft = {
+	name: string,
+	enabled: boolean,
+	kind: TriggerKind,
+	launch: CreateSessionRequest,
+	overlap?: TriggerOverlapPolicy | null,
+	daily_ceiling: number,
+};
+
+/**  What a firing now would do, without recording or starting anything. */
+export type TriggerDryRun = {
+	/**  The next starts of a schedule; empty for the other kinds. */
+	next_fire_utc_ms: number[],
+	launch: CreateSessionRequest,
+	/**  None when the trigger is off or the key already fired (`detail` says which). */
+	outcome?: TriggerRunOutcome | null,
+	detail?: string | null,
+};
+
 export type TriggerId = string;
 
 /**  What starts a trigger. Local sources only: no mail and no outside webhook. */
@@ -4042,7 +4085,12 @@ export type TriggerKind = { kind: "schedule"; schedule: TriggerSchedule } |
  *  A file dropped in `folder` (relative to the workspace) that matches `pattern` (a glob on
  *  the file name; none means every file).
  */
-{ kind: "file_watch"; folder: string; pattern?: string | null } | 
+{ kind: "file_watch"; folder: string; pattern?: string | null; 
+/**
+ *  Also start for files already in the folder when the trigger was saved; by default
+ *  only files dropped later count.
+ */
+include_existing?: boolean | null } | 
 /**  A call to the daemon's local API or to the `prometheon` command line. */
 { kind: "local_call" };
 
@@ -4062,7 +4110,12 @@ export type TriggerRunOutcome = "started" |
 /**  The daily ceiling was reached. */
 "blocked_ceiling" | 
 /**  The checks before launch failed; the user is asked in Needs you. */
-"blocked_preflight" | "failed";
+"blocked_preflight" | "failed" | 
+/**
+ *  Schedule starts that passed while the computer slept or the app was closed: one record
+ *  per wake, never started.
+ */
+"missed";
 
 /**
  *  One firing of a trigger. A firing is recorded once per `(trigger_id, idempotency_key)`, also

@@ -66,10 +66,12 @@ const MIGRATION_EPC004_PAUSE_CUT_RUNS: &str =
 const MIGRATION_EPC004_RECOVERY_SETTINGS: &str =
     include_str!("../migrations/epc004_recovery_settings.sql");
 const MIGRATION_EPC004_TRIGGERS: &str = include_str!("../migrations/epc004_triggers.sql");
+const MIGRATION_EPC004_TRIGGER_LAUNCH: &str =
+    include_str!("../migrations/epc004_trigger_launch.sql");
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 24;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 25;
 
 /// Returns the current wall-clock timestamp in Unix epoch milliseconds.
 #[must_use]
@@ -1121,6 +1123,18 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     sqlx::raw_sql(MIGRATION_EPC004_TRIGGERS)
         .execute(pool)
         .await?;
+    let rebuilt: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM pragma_table_info('trigger_runs') WHERE name = 'launch_json'",
+    )
+    .fetch_optional(pool)
+    .await?;
+    if rebuilt.is_none() {
+        let mut tx = pool.begin().await?;
+        sqlx::raw_sql(MIGRATION_EPC004_TRIGGER_LAUNCH)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+    }
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {WORKSPACE_SCHEMA_VERSION}"
@@ -2114,8 +2128,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let ws_tmp = TempDir::new()?;
         let store_db = WorkspacePaths::of(ws_tmp.path()).store_db;
-        let run_1 =
-            "INSERT INTO trigger_runs VALUES ('trg_1', 'slot-1', 'started', 'ses_1', NULL, 9)";
+        let run_1 = "INSERT INTO trigger_runs VALUES ('trg_1', 'slot-1', 'started', 'ses_1', NULL, 9, '{}')";
         {
             let ws_db = WorkspaceDb::connect(&store_db).await?;
             // (statement, expected to succeed): local kinds only, a ceiling of at least 1,
@@ -2135,11 +2148,11 @@ mod tests {
                 ),
                 (run_1, true),
                 (
-                    "INSERT INTO trigger_runs VALUES ('trg_1', 'slot-2', 'blocked_ceiling', NULL, 'ceiling', 10)",
+                    "INSERT INTO trigger_runs VALUES ('trg_1', 'slot-2', 'missed', NULL, 'missed 2', 10, NULL)",
                     true,
                 ),
                 (
-                    "INSERT INTO trigger_runs VALUES ('trg_1', 'slot-3', 'skipped_duplicate', NULL, NULL, 11)",
+                    "INSERT INTO trigger_runs VALUES ('trg_1', 'slot-3', 'skipped_duplicate', NULL, NULL, 11, NULL)",
                     false,
                 ),
             ] {

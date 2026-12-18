@@ -272,6 +272,13 @@ pub async fn record_origin(data_dir: &Path, addr: SocketAddr) -> std::io::Result
     tokio::fs::rename(&tmp, &path).await
 }
 
+/// The address in a recorded origin, only when it is on this computer: the owner file never
+/// sends the CLI's request anywhere else.
+fn loopback_authority(origin: &str) -> Option<SocketAddr> {
+    let addr: SocketAddr = origin.strip_prefix("http://")?.parse().ok()?;
+    addr.ip().is_loopback().then_some(addr)
+}
+
 /// The live daemon holding a data folder, as its lock owner file names it.
 #[derive(Deserialize)]
 struct OwnerAddress {
@@ -286,6 +293,15 @@ struct OwnerAddress {
 /// No live daemon answers for `data_dir` in time, or it did not accept the stop: the reason in
 /// plain words.
 pub async fn request_stop(data_dir: &Path) -> Result<String, String> {
+    request_daemon(data_dir, "/api/emergency-stop", "{}").await
+}
+
+/// Sends `body` (JSON) as a POST to `path` of the live daemon over `data_dir`, at the address
+/// it recorded there, and answers with the body of its 200 answer.
+///
+/// # Errors
+/// No live daemon answers for `data_dir` in time, or it refused: the reason in plain words.
+pub async fn request_daemon(data_dir: &Path, path: &str, body: &str) -> Result<String, String> {
     let silent = || format!("No Prometheon daemon answers for '{}'", data_dir.display());
     let raw = tokio::fs::read_to_string(data_dir.join(LOCK_OWNER_FILE_NAME)).await;
     let owner: OwnerAddress = (raw.ok())
@@ -294,12 +310,14 @@ pub async fn request_stop(data_dir: &Path) -> Result<String, String> {
     let origin = (owner.origin)
         .filter(|_| is_process_alive(owner.pid))
         .ok_or_else(silent)?;
-    let authority = origin.strip_prefix("http://").ok_or_else(silent)?;
+    let authority = loopback_authority(&origin).ok_or_else(silent)?;
     let connect = timeout(CLI_STEP, tokio::net::TcpStream::connect(authority)).await;
     let mut stream = connect.ok().and_then(Result::ok).ok_or_else(silent)?;
     let request = format!(
-        "POST /api/emergency-stop HTTP/1.1\r\nHost: {authority}\r\nOrigin: {origin}\r\n\
-         Content-Length: 0\r\nConnection: close\r\n\r\n"
+        "POST {path} HTTP/1.1\r\nHost: {authority}\r\nOrigin: {origin}\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n\
+         {body}",
+        body.len()
     );
     let sent = timeout(CLI_STEP, stream.write_all(request.as_bytes())).await;
     sent.ok().and_then(Result::ok).ok_or_else(silent)?;
@@ -313,7 +331,7 @@ pub async fn request_stop(data_dir: &Path) -> Result<String, String> {
         Ok(body.to_owned())
     } else {
         Err(format!(
-            "The daemon refused the stop: {}",
+            "The daemon refused: {} {body}",
             head.lines().next().unwrap_or("")
         ))
     }
@@ -322,6 +340,19 @@ pub async fn request_stop(data_dir: &Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_cli_reaches_only_a_daemon_on_this_computer() {
+        for (origin, ok) in [
+            ("http://127.0.0.1:3000", true),
+            ("http://[::1]:3000", true),
+            ("http://10.0.0.7:3000", false),
+            ("http://example.com:80", false),
+            ("https://127.0.0.1:3000", false),
+        ] {
+            assert_eq!(loopback_authority(origin).is_some(), ok, "{origin}");
+        }
+    }
 
     #[test]
     fn stops_sessions_with_work_going_and_leaves_those_waiting_on_the_person() {
