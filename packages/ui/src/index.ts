@@ -232,7 +232,7 @@ export type {
 } from './StatusBadge';
 
 export { SettingRow } from './SettingRow';
-export type { SettingRowProps } from './SettingRow';
+export type { SettingRowControlProps, SettingRowProps } from './SettingRow';
 
 export { TokenChip } from './TokenChip';
 export type { TokenChipProps } from './TokenChip';

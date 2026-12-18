@@ -1,7 +1,8 @@
-import { useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 import type { SettingsSectionProps } from '@prometheon/contracts';
-import { useAgentRosterStore } from '@prometheon/domain';
+import { useAgentRosterStore, useAppSettingsStore } from '@prometheon/domain';
+import type { WorkerApiClient } from '@prometheon/domain';
 import { SettingsGeneralPanel } from '../pages/SettingsGeneralPanel';
 import { GeneralGuardSettings } from './GeneralGuardSettings';
 import { LocalModelServerSettings } from './LocalModelServerSettings';
@@ -40,7 +41,24 @@ function PanelSlot(props: { readonly id: string; readonly focused: boolean; read
 /** Runtime and limits: the panels of the older Settings screen, unchanged, each with its own Save. */
 export default function RuntimeLimitsSection(props: SettingsSectionProps): ReactElement {
   const { onDirtyChange, focusedEntryId } = props;
-  const { harnesses, workerClient, catalogClient, spec003Client, onBrowseDirectory, onCheckDirectory, onCreateDirectory } = useContext(SettingsClientsContext);
+  const { harnesses, workerClient: rawWorkerClient, catalogClient, spec003Client, onBrowseDirectory, onCheckDirectory, onCreateDirectory } = useContext(SettingsClientsContext);
+  // The older panels save through the client directly; reload the settings store after each save so
+  // every screen reads the saved values and the store's next patch compares against them.
+  const workerClient = useMemo((): WorkerApiClient | null => {
+    if (rawWorkerClient == null) return null;
+    return {
+      ...rawWorkerClient,
+      patchSettings: async (patch) => {
+        const saved = await rawWorkerClient.patchSettings(patch);
+        const store = useAppSettingsStore.getState();
+        await Promise.all([
+          store.load(rawWorkerClient),
+          ...Object.keys(store.projectEffective).map((id) => store.loadForProject(rawWorkerClient, id)),
+        ]).catch((): void => undefined);
+        return saved;
+      },
+    };
+  }, [rawWorkerClient]);
   const storeHarnesses = useAgentRosterStore((s) => s.harnesses);
   const resolvedHarnesses = harnesses ?? storeHarnesses;
   const [dirtyPanels, setDirtyPanels] = useState<ReadonlySet<string>>(() => new Set<string>());

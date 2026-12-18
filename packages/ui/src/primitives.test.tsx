@@ -475,14 +475,27 @@ describe('@prometheon/ui primitives (1440x900 desktop baseline)', () => {
     const onReset = vi.fn<() => void>();
     render(
       <SettingRow label="Theme" description="Light or dark" source={source} inProject={inProject} onReset={onReset} error="Not allowed" focused testId="row">
-        <input aria-label="Theme" />
+        {(control) => <input {...control} />}
       </SettingRow>,
     );
+    const describedBy = ['Light or dark', sourceText, 'Not allowed'].filter((text) => text !== null).join(' ');
+    expect(screen.getByRole('textbox', { name: 'Theme', description: describedBy })).toBeDefined();
     expect(screen.queryByTestId('row-source')?.textContent ?? null).toBe(sourceText);
     expect(screen.queryByTestId('row-reset') !== null).toBe(canReset);
     if (canReset) fireEvent.click(screen.getByTestId('row-reset'));
     expect(onReset).toHaveBeenCalledTimes(canReset ? 1 : 0);
     expect(screen.getByRole('alert').textContent).toBe('Not allowed');
     expect(document.activeElement).toBe(screen.getByTestId('row'));
+  });
+
+  it('SettingRow names a plain control by its label and describes it only by the text it shows', () => {
+    render(
+      <SettingRow label="Start page" source="app_default" testId="row">
+        {(control) => <select {...control}><option>Home</option></select>}
+      </SettingRow>,
+    );
+    const select = screen.getByRole('combobox', { name: 'Start page' });
+    expect(select.hasAttribute('aria-describedby')).toBe(false);
+    expect(screen.getByText('Start page').getAttribute('for')).toBe(select.id);
   });
 });

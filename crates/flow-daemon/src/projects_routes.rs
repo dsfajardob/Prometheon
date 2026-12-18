@@ -535,6 +535,25 @@ async fn get_project(
     Ok(Json(hydrate_project_readonly(&state, entry).await?))
 }
 
+/// The preference fields a project write changes, as settings for `validate_preferences`: a
+/// stored value the write leaves as it was never refuses it (D-065).
+fn changed_preferences(
+    stored: Option<&flow_contracts::ProjectPreferenceOverrides>,
+    incoming: &flow_contracts::ProjectPreferenceOverrides,
+) -> flow_contracts::AppSettings {
+    let before = stored.cloned().unwrap_or_default();
+    flow_contracts::AppSettings {
+        default_cli: incoming
+            .default_cli
+            .clone()
+            .filter(|cli| before.default_cli.as_ref() != Some(cli)),
+        default_max_parallel_cards: incoming
+            .default_max_parallel_cards
+            .filter(|cap| before.default_max_parallel_cards != Some(*cap)),
+        ..flow_contracts::AppSettings::default()
+    }
+}
+
 async fn update_project(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
@@ -595,11 +614,11 @@ async fn update_project(
             errors.append(&mut settings_errors);
         }
         if let Some(prefs) = &settings.preferences {
-            let wrapped = flow_contracts::AppSettings {
-                default_cli: prefs.default_cli.clone(),
-                default_max_parallel_cards: prefs.default_max_parallel_cards,
-                ..flow_contracts::AppSettings::default()
-            };
+            let stored = project
+                .settings
+                .as_ref()
+                .and_then(|s| s.preferences.as_ref());
+            let wrapped = changed_preferences(stored, prefs);
             let descriptors = state.harness_registry.descriptors();
             errors.extend(
                 flow_engine::validate_preferences(&wrapped, &descriptors)
