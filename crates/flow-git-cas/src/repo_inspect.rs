@@ -549,6 +549,16 @@ pub async fn confirm_git_init(path: &Path, gitignore: &[String]) -> ContractResu
         )));
     }
     require_git_identity(path).await?;
+    // Claim `.git` before anything is written: only the call that creates the folder goes on
+    // (`git init` fills an empty `.git`), so a second init of the same folder at the same time
+    // is refused and never cleans up the first one's repository.
+    if let Err(err) = std::fs::create_dir(&git_dir) {
+        return Err(if err.kind() == std::io::ErrorKind::AlreadyExists {
+            ContractError::InvalidInput(format!("'{}' already exists", git_dir.display()))
+        } else {
+            ContractError::from(err)
+        });
+    }
     let mut wrote_ignore = false;
     let made = init_and_commit(path, gitignore, &mut wrote_ignore).await;
     if made.is_err() {
