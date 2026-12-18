@@ -25,6 +25,7 @@ import {
   findBuiltInFlowGraphTemplate,
   parseFlowGraph,
   useAgentRosterStore,
+  useAppSettingsStore,
   useFlowGraphStore,
   useNavigationStore,
   useRunTelemetryStore,
@@ -794,5 +795,62 @@ describe('VERSIONS-05 & VERSIONS-07: Concurrency conflict, Undo, and Recently de
 
     fireEvent.click(screen.getByTestId('undo-action-button'));
     await screen.findByTestId(`created-flow-card-${flow.id}`);
+  });
+
+  it.each([
+    ['the daemon deletes it at once and Undo brings it back', false],
+    ['the daemon refuses: its error shows, the flow stays and no Undo is offered', true],
+  ] as const)('deleting a saved, clean flow with "Ask before deleting a flow" off: %s', async (_name, refuse) => {
+    useAppSettingsStore.setState({ settings: { confirmations: { skip: ['delete_flow'] } } });
+    const flow = makeFlowFixture({ id: 'flw_skip_delete', name: 'Nightly Flow' });
+    const summary: FlowSummary = {
+      id: flow.id, name: flow.name, description: flow.description,
+      node_count: flow.nodes.length, edge_count: flow.edges.length, updated_at_ms: 1_760_000_000_000,
+    };
+    let deleted = false;
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = requestUrl(input);
+      const method = init?.method ?? 'GET';
+      if (method === 'GET' && url.endsWith('/api/flows')) return new Response(JSON.stringify(deleted ? [] : [summary]), { status: 200 });
+      if (method === 'POST' && url.endsWith(`/api/deleted-items/flow/${flow.id}/restore`)) { deleted = false; return new Response(JSON.stringify(flow), { status: 200 }); }
+      if (method === 'GET' && (url.endsWith('/api/projects') || url.endsWith('/api/agents') || url.endsWith('/api/sessions'))) return new Response('[]', { status: 200 });
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    }));
+    const deleteFlow = vi.fn(async (): Promise<void> => {
+      if (refuse) throw new Error('Nightly Flow is used by a running session.');
+      deleted = true;
+    });
+    try {
+      render(
+        <FlowWorkbench
+          apiBaseUrl="http://127.0.0.1:4310"
+          apiClient={createFlowApiClient('http://127.0.0.1:4310')}
+          spec002Client={createSpec002ApiClient('http://127.0.0.1:4310')}
+          spec003Client={makeStubSpec003Client()}
+          harnessClient={makeStubHarnessClient(makeHarnessOverviewsFromDefinitions(), { deleteFlow })}
+          versionsClient={createVersionsApiClient('http://127.0.0.1:4310')}
+          registry={createDefaultPluginRegistry()}
+        />,
+      );
+      fireEvent.click(screen.getByTestId('nav-item-flows'));
+      await screen.findByTestId(`created-flow-card-${flow.id}`);
+      fireEvent.click(screen.getByTestId(`created-flow-menu-${flow.id}`));
+      fireEvent.click(screen.getByTestId(`delete-created-flow-${flow.id}`));
+      expect(screen.queryByTestId('flow-confirm-modal')).toBeNull();
+      await waitFor(() => { expect(deleteFlow).toHaveBeenCalledWith(flow.id); });
+
+      if (refuse) {
+        expect((await screen.findByTestId('flows-overview-error-banner')).textContent).toContain('used by a running session');
+        expect(screen.getByTestId(`created-flow-card-${flow.id}`)).toBeTruthy();
+        expect(screen.queryByTestId('versions-undo-banner')).toBeNull();
+        return;
+      }
+      await waitFor(() => { expect(screen.queryByTestId(`created-flow-card-${flow.id}`)).toBeNull(); });
+      expect((await screen.findByTestId('versions-undo-banner')).textContent).toContain('Deleted Nightly Flow.');
+      fireEvent.click(screen.getByTestId('undo-action-button'));
+      await screen.findByTestId(`created-flow-card-${flow.id}`);
+    } finally {
+      useAppSettingsStore.setState({ settings: {} });
+    }
   });
 });

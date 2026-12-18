@@ -487,13 +487,17 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     useAppSettingsStore.setState({ settings: { confirmations: { skip: ['delete_flow'] } } });
     const flow = makeCreatedParallelFlow();
     const restoreDeletedItem = vi.fn(() => Promise.resolve(flow));
+    const savedSummary: FlowSummary = { id: flow.id, name: flow.name, description: flow.description, node_count: flow.nodes.length, edge_count: flow.edges.length, updated_at_ms: 1_760_000_000_000 };
     const versionsClient: VersionsApiClient = {
       listVersions: vi.fn(), getVersion: vi.fn(), diffVersions: vi.fn(), restoreVersion: vi.fn(), listDeletedItems: vi.fn(), restoreDeletedItem, purgeDeletedItem: vi.fn(),
     };
     render(
-      <FlowWorkbench apiBaseUrl="http://127.0.0.1:4310" apiClient={createMockFlowClient()} harnessClient={createMockHarnessClient(createStarterAgents(1_765_000_000_000)).client} versionsClient={versionsClient} />,
+      <FlowWorkbench apiBaseUrl="http://127.0.0.1:4310" apiClient={createMockFlowClient([savedSummary])} harnessClient={createMockHarnessClient(createStarterAgents(1_765_000_000_000)).client} versionsClient={versionsClient} />,
     );
     fireEvent.click(screen.getByTestId('nav-item-flows'));
+    // Only a flow the daemon has (saved, no unsaved edits) skips the question: Undo restores the daemon's copy.
+    await screen.findByTestId('created-flow-card-flow-parallel-fanout');
+    await waitFor(() => { expect(useFlowGraphStore.getState().isDirty).toBe(false); });
     fireEvent.click(screen.getByTestId('created-flow-menu-flow-parallel-fanout'));
     fireEvent.click(screen.getByTestId('delete-created-flow-flow-parallel-fanout'));
     expect(screen.queryByTestId('flow-confirm-modal')).toBeNull();

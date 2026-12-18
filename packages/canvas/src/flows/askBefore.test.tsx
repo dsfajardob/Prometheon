@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AppSettings, FlowGraph, FlowId } from '@prometheon/contracts';
+import type { AppSettings, FlowGraph, FlowId, FlowSummary } from '@prometheon/contracts';
 import { createStarterAgents, findBuiltInFlowGraphTemplate, useAppSettingsStore, useFlowGraphStore } from '@prometheon/domain';
 import { Toaster, clearToasts } from '@prometheon/ui';
 import { createDefaultPluginRegistry } from '../registry';
@@ -18,14 +18,18 @@ function setSkip(settings: AppSettings): void {
   useAppSettingsStore.setState({ settings });
 }
 
-function renderOverview(flow: FlowGraph, template: FlowGraph): {
+function summaryOf(flow: FlowGraph): FlowSummary {
+  return { id: flow.id, name: flow.name, description: flow.description, node_count: flow.nodes.length, edge_count: flow.edges.length, updated_at_ms: 1_760_000_000_000 };
+}
+
+function renderOverview(flow: FlowGraph, template: FlowGraph, savedFlows: readonly FlowSummary[] = [summaryOf(flow)]): {
   onDuplicateFlow: ReturnType<typeof vi.fn>; onDeleteFlow: ReturnType<typeof vi.fn>; onDuplicateTemplate: ReturnType<typeof vi.fn>; onDeleteTemplate: ReturnType<typeof vi.fn>;
 } {
   const fns = { onDuplicateFlow: vi.fn(), onDeleteFlow: vi.fn(), onDuplicateTemplate: vi.fn(), onDeleteTemplate: vi.fn() };
   render(
     <>
       <FlowsOverviewPage
-        savedFlows={[]} createdFlows={[flow]} deletedFlowIds={new Set<FlowId>()} activeFlowGraph={flow} templates={[template]}
+        savedFlows={savedFlows} createdFlows={[flow]} deletedFlowIds={new Set<FlowId>()} activeFlowGraph={flow} templates={[template]}
         onOpenActiveGraph={vi.fn()} onCreateNewFlow={vi.fn()} onOpenCreatedFlow={vi.fn()} onOpenSavedFlow={vi.fn()}
         onDuplicateFlow={fns.onDuplicateFlow} onDeleteFlow={fns.onDeleteFlow} onUseTemplate={vi.fn()}
         onDuplicateTemplate={fns.onDuplicateTemplate} onDeleteTemplate={fns.onDeleteTemplate}
@@ -41,6 +45,7 @@ describe('Ask before: undoable actions may skip their confirmation (1440x900)', 
     Object.defineProperty(window, 'innerWidth', { writable: true, value: 1440 });
     Object.defineProperty(window, 'innerHeight', { writable: true, value: 900 });
     setSkip({});
+    useFlowGraphStore.setState({ isDirty: false });
   });
   afterEach(() => { cleanup(); clearToasts(); vi.restoreAllMocks(); });
 
@@ -74,6 +79,47 @@ describe('Ask before: undoable actions may skip their confirmation (1440x900)', 
 
     const classes = Array.from(document.querySelectorAll('[class]')).flatMap((el) => (el.getAttribute('class') ?? '').split(/\s+/));
     expect(classes.filter((c) => FORBIDDEN_CLASSES.test(c))).toEqual([]);
+  });
+
+  it.each([
+    ['an unsaved flow (the daemon has no copy to restore)', false, false],
+    ['the open flow with unsaved edits (Undo would lose them)', true, true],
+  ] as const)('still asks before deleting %s with that confirmation off', (_name, saved, dirty) => {
+    setSkip({ confirmations: { skip: ['delete_flow'] } });
+    const flow = created();
+    act(() => { useFlowGraphStore.setState({ isDirty: dirty }); });
+    const fns = renderOverview(flow, findBuiltInFlowGraphTemplate('tpl_parallel_fanout'), saved ? [summaryOf(flow)] : []);
+    fireEvent.click(screen.getByTestId('created-flow-menu-flow-a'));
+    fireEvent.click(screen.getByTestId('delete-created-flow-flow-a'));
+    expect(screen.getByTestId('flow-confirm-modal').textContent).toContain('Delete');
+    expect(fns.onDeleteFlow).not.toHaveBeenCalled();
+  });
+
+  it('closes the several-nodes Undo toast once another edit follows, so its Undo never reverts that edit', () => {
+    act(() => { useFlowGraphStore.getState().loadFlow(created()); });
+    setSkip({ confirmations: { skip: ['delete_nodes'] } });
+    render(<><div style={{ width: 1200, height: 800 }}><FlowCanvas registry={createDefaultPluginRegistry()} edgeMode="Forward" paletteAgents={createStarterAgents(1_765_000_000_000)} /></div><Toaster /></>);
+    const working = (): string[] => useFlowGraphStore.getState().nodes.filter((n) => 'Agent' in n.kind || 'Harness' in n.kind).map((n) => n.id);
+    const deleteTwo = (): void => {
+      const [first, second] = working();
+      fireEvent.click(screen.getByTestId(`node-card-${first ?? ''}`));
+      fireEvent.click(screen.getByTestId(`node-card-${second ?? ''}`), { shiftKey: true });
+      fireEvent.keyDown(window, { key: 'Delete' });
+    };
+    const before = useFlowGraphStore.getState().nodes.length;
+
+    deleteTwo();
+    expect(useFlowGraphStore.getState().nodes).toHaveLength(before - 2);
+    fireEvent.click(screen.getByText('Undo'));
+    expect(useFlowGraphStore.getState().nodes).toHaveLength(before);
+
+    deleteTwo();
+    expect(screen.getByText('Undo')).toBeTruthy();
+    act(() => { useFlowGraphStore.getState().addFlowTurn('Added after the delete'); });
+    expect(screen.queryByText('Undo')).toBeNull();
+    const turns = (): string[] => (useFlowGraphStore.getState().flowUiMeta?.turns ?? []).map((t) => t.title);
+    expect(turns()).toContain('Added after the delete');
+    expect(useFlowGraphStore.getState().nodes).toHaveLength(before - 2);
   });
 
   it('deletes several canvas nodes at once with undo when that confirmation is off, and asks when it is on', () => {

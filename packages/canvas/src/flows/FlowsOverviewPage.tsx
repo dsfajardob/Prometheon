@@ -15,6 +15,7 @@ import {
   shouldConfirm,
   turnRoundFlowEngine,
   useAppSettingsStore,
+  useFlowGraphStore,
 } from '@prometheon/domain';
 import type {
   HarnessConfigApiClient,
@@ -172,6 +173,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
   );
 
   const settings = useAppSettingsStore((s) => s.settings);
+  const activeFlowIsDirty = useFlowGraphStore((s) => s.isDirty);
 
   const activeFlowId = activeFlowGraph.id;
   const activeFlowIsTemplate = activeFlowGraph.ui_meta?.is_template === true;
@@ -255,11 +257,17 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
   ]);
 
   /**
-   * Asks first unless the user turned this confirmation off (D-069); then runs it at once. Its undo is
-   * the one every delete already gets from the workbench's undo banner, or deleting the copy.
+   * Asks first unless the user turned this confirmation off (D-069); then runs it at once. A
+   * duplicate's undo is deleting the copy. A delete's undo is the workbench banner, which restores
+   * the daemon's copy: so it skips the question only for a flow the daemon has (in `savedFlows`)
+   * and, for the open flow, only without unsaved edits; otherwise it asks as if the switch were on.
    */
   const requestFlowAction = (action: FlowConfirmAction, item: CreatedFlowCardItem): void => {
-    if (shouldConfirm(action === 'duplicate' ? 'duplicate_flow' : 'delete_flow', settings)) {
+    const undoRestoresIt = action === 'duplicate' || (
+      savedFlows.some((summary) => summary.id === item.id) &&
+      !(item.id === activeFlowId && activeFlowIsDirty)
+    );
+    if (!undoRestoresIt || shouldConfirm(action === 'duplicate' ? 'duplicate_flow' : 'delete_flow', settings)) {
       setConfirmState({ open: true, action, item });
       return;
     }

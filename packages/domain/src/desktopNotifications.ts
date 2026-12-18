@@ -130,23 +130,30 @@ function permissionOf(value: string): NotificationPermissionState {
   return value === 'granted' || value === 'denied' ? value : 'default';
 }
 
-/** A short two-note chime made with WebAudio; no audio file. Silent where WebAudio is missing. */
+/**
+ * A short two-note chime made with WebAudio; no audio file. Silent where WebAudio is missing or
+ * refuses (a blocked autoplay throws), so a failure never reaches the store that triggered it.
+ */
 function playChime(): void {
   if (typeof AudioContext === 'undefined') return;
-  const ctx = new AudioContext();
-  const gain = ctx.createGain();
-  gain.connect(ctx.destination);
-  gain.gain.setValueAtTime(0.0001, ctx.currentTime);
-  gain.gain.exponentialRampToValueAtTime(0.15, ctx.currentTime + 0.02);
-  gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.35);
-  [880, 1320].forEach((frequency, i) => {
-    const osc = ctx.createOscillator();
-    osc.frequency.value = frequency;
-    osc.connect(gain);
-    osc.start(ctx.currentTime + i * 0.09);
-    osc.stop(ctx.currentTime + 0.35);
-  });
-  window.setTimeout(() => { void ctx.close(); }, 500);
+  try {
+    const ctx = new AudioContext();
+    const gain = ctx.createGain();
+    gain.connect(ctx.destination);
+    gain.gain.setValueAtTime(0.0001, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.15, ctx.currentTime + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.35);
+    [880, 1320].forEach((frequency, i) => {
+      const osc = ctx.createOscillator();
+      osc.frequency.value = frequency;
+      osc.connect(gain);
+      osc.start(ctx.currentTime + i * 0.09);
+      osc.stop(ctx.currentTime + 0.35);
+    });
+    window.setTimeout(() => { ctx.close().catch(() => undefined); }, 500);
+  } catch {
+    // No chime this time.
+  }
 }
 
 /** The browser Notification API; where it is missing every call does nothing. */
@@ -157,8 +164,13 @@ export function browserNotificationPort(): NotificationPort {
     requestPermission: async () => (supported() ? permissionOf(await Notification.requestPermission()) : 'unsupported'),
     show: (title, body, onClick) => {
       if (!supported()) return;
-      const notification = new Notification(title, { body });
-      notification.onclick = (): void => { onClick(); notification.close(); };
+      // Some browsers throw here (no service worker, a revoked permission): the notification is skipped.
+      try {
+        const notification = new Notification(title, { body });
+        notification.onclick = (): void => { onClick(); notification.close(); };
+      } catch {
+        // Nothing shown; the session store that triggered it never sees the error.
+      }
     },
     hasFocus: () => document.hasFocus(),
     focusWindow: () => { window.focus(); },
