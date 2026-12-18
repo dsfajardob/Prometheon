@@ -347,17 +347,20 @@ async fn bring_target_in_merges_the_target_as_second_parent() -> TestResult {
     if !in_isolated_home("bring_target_in_merges_the_target_as_second_parent").await? {
         return Ok(());
     }
-    // (main's new file, session open in a worktree, expected outcome kind)
+    // (main's new commit: Some(file) or an empty one, session open in a worktree, outcome)
     let cases = [
-        (Some(("c.txt", "c\n")), false, "merged"),
-        (Some(("a.txt", "uno\n2\n3\n")), false, "conflict"),
+        (Some(Some(("c.txt", "c\n"))), false, "merged"),
+        (Some(None), false, "merged"),
+        (Some(Some(("a.txt", "uno\n2\n3\n"))), false, "conflict"),
         (None, false, "nothing"),
-        (Some(("c.txt", "c\n")), true, "refused"),
+        (Some(Some(("c.txt", "c\n"))), true, "refused"),
     ];
     for (main_change, open, expected) in cases {
         let fx = Fixture::new().await?;
-        if let Some(file) = main_change {
-            commit(&fx.repo, &[file], "main edit").await?;
+        match main_change {
+            Some(Some(file)) => drop(commit(&fx.repo, &[file], "main edit").await?),
+            Some(None) => drop(git(&fx.repo, &["commit", "-q", "--allow-empty", "-m", "e"]).await?),
+            None => {}
         }
         if open {
             git(&fx.repo, &["worktree", "add", "-q", "../wt", &fx.session]).await?;

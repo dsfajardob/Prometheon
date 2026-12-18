@@ -18,6 +18,7 @@ use std::{
 };
 
 use async_trait::async_trait;
+use flow_contracts::delivery::card_branch_prefix_of_session_branch;
 use flow_contracts::{
     APP_BRANCH_PREFIX, CardWorktree, CommitAuthorMode, ContractError, ContractResult,
     DeliverRequest, DeliveryDriver, DeliveryOutcome, DiffSummary, GitIdentityReading,
@@ -824,7 +825,7 @@ impl DeliveryDriver for GitDeliveryDriver {
     /// Works in memory like `merge_card`: the merge commit has the session head as first and
     /// the target head as second parent, whatever the delivery mode, so the next delivery sees
     /// the target as merged. Refused, changing nothing, while a worktree has the session branch
-    /// open. A target already contained in the session branch makes no commit.
+    /// open. Only a target already contained in the session branch makes no commit.
     async fn bring_target_in(
         &self,
         repo: &Path,
@@ -847,9 +848,14 @@ impl DeliveryDriver for GitDeliveryDriver {
         if is_ancestor(repo, &target_head, &session_head).await? {
             return Ok(MergeOutcome::NothingToMerge);
         }
+        // Even a merge that changes no file is committed: the session branch must contain the
+        // target's head for later deliveries to go through.
         let tree = match merge_tree(repo, &session_head, &target_head).await? {
             Merged::Conflict(files) => return Ok(MergeOutcome::Conflict { files }),
-            Merged::Unchanged => return Ok(MergeOutcome::NothingToMerge),
+            Merged::Unchanged => {
+                let session_tree = format!("{session_head}^{{tree}}");
+                git(repo, ["rev-parse", session_tree.as_str()]).await?
+            }
             Merged::Tree(tree) => tree,
         };
         // `KeepAgentName` is what keeps the target as the second parent.
@@ -891,7 +897,6 @@ impl DeliveryDriver for GitDeliveryDriver {
 
         let target_head = require_head(repo, &target_ref).await?;
         let open = worktree_branches(repo).await?;
-        let session_prefix = format!("{APP_BRANCH_PREFIX}session-");
         let mut deleted = Vec::new();
         for branch in branches {
             let Ok(full) = app_branch_ref(branch) else {
@@ -907,9 +912,8 @@ impl DeliveryDriver for GitDeliveryDriver {
             {
                 continue;
             }
-            // A session's card branches share its short hash: `prometheon/card-<hash>-<code>`.
-            if let Some(hash) = name.strip_prefix(&session_prefix) {
-                let cards = format!("refs/heads/{APP_BRANCH_PREFIX}card-{hash}-");
+            if let Some(cards) = card_branch_prefix_of_session_branch(name) {
+                let cards = format!("refs/heads/{cards}");
                 if open.iter().any(|open| open.starts_with(&cards)) {
                     continue;
                 }
