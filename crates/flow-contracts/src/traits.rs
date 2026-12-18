@@ -650,6 +650,14 @@ pub trait CliHarnessBackend: Send + Sync {
         Ok(())
     }
 
+    /// Pure. The arguments that keep the invocation's `read_only_dirs` read-only for this CLI,
+    /// added to a command line prepared without them. Each is one self-contained `--flag=value`
+    /// token, so it can go at any place among the options. The error names a folder this class
+    /// cannot hold. The default passes nothing: its CLI has no write-deny form.
+    fn read_only_args(&self, _invocation: &AgentInvocation) -> Result<Vec<String>, ContractError> {
+        Ok(Vec::new())
+    }
+
     /// Pure. The command line of one agent run. This is the only place that knows this CLI's
     /// flags.
     fn build_invocation(&self, invocation: &AgentInvocation) -> HarnessCommandLine {
