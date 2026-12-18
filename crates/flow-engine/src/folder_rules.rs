@@ -563,6 +563,8 @@ mod tests {
         depends_on: &[&str],
     ) -> SessionCard {
         SessionCard {
+            keep_unfinished_branch: None,
+            taken_back_delivery_id: None,
             auto_approved: None,
             qa_passed: None,
             qa_not_passed_flag: None,

@@ -1225,6 +1225,8 @@ mod tests {
 
     fn sample_card(session_id: &SessionId, code: &str, column: BoardColumn) -> SessionCard {
         SessionCard {
+            keep_unfinished_branch: None,
+            taken_back_delivery_id: None,
             auto_approved: None,
             qa_passed: None,
             qa_not_passed_flag: None,
@@ -1308,6 +1310,7 @@ mod tests {
         card.acceptance_criteria = Some("Passes clippy and all unit tests".to_owned());
 
         let session = Session {
+            first_version_at_utc_ms: None,
             blocked_by: None,
             breakpoints: None,
             step_mode: None,

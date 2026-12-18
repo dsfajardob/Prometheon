@@ -328,6 +328,7 @@ async fn run_on(provider: &str, steps: &[Step], judge: bool) -> TestResult<(Fx, 
         conversation_id: None,
         budgets: agent.budgets.clone(),
         invocation: AgentInvocation {
+            read_only_dirs: None,
             model: None,
             effort: None,
             system_prompt: String::new(),

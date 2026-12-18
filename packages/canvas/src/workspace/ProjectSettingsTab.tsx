@@ -60,6 +60,7 @@ interface LocalErrorState {
 }
 
 const DELIVERY_POLICY_OPTIONS: readonly NativeSelectOption[] = [
+  { value: 'AfterEachCard', label: 'After each card' },
   { value: 'AfterEachRoundIntegration', label: 'After each round (integration)' },
   { value: 'AfterFinalTurn', label: 'After final turn' },
   { value: 'Manual', label: 'Manual' },
@@ -71,7 +72,10 @@ const COMMIT_AUTHOR_OPTIONS: readonly NativeSelectOption[] = [
 ];
 
 function parseDeliveryPolicyValue(raw: string): DeliveryPolicy | null {
-  return raw === 'AfterEachRoundIntegration' || raw === 'AfterFinalTurn' || raw === 'Manual'
+  return raw === 'AfterEachCard' ||
+    raw === 'AfterEachRoundIntegration' ||
+    raw === 'AfterFinalTurn' ||
+    raw === 'Manual'
     ? raw
     : null;
 }
@@ -93,7 +97,7 @@ function createDraftFromProject(project: Project, sourceKey: string): SettingsDr
     gitName: s?.git_name ?? '',
     gitEmail: s?.git_email ?? '',
     yoloDefaults: s?.yolo_defaults ?? false,
-    deliveryPolicy: s?.delivery_policy ?? 'AfterEachRoundIntegration',
+    deliveryPolicy: s?.delivery_policy ?? 'AfterEachCard',
     commitAuthorMode: s?.commit_author_mode ?? 'KeepAgentName',
     cardCommits: s?.card_commits ?? false,
     tidyUp: s?.tidy_up ?? false,

@@ -182,6 +182,7 @@ pub fn preview_invocation(
     prompt: String,
 ) -> AgentInvocation {
     AgentInvocation {
+        read_only_dirs: None,
         model,
         effort,
         system_prompt,

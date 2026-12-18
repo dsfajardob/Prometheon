@@ -2566,6 +2566,7 @@ async fn apply_workspace_library_injection(
             s
         };
         let invocation = AgentInvocation {
+            read_only_dirs: None,
             model: resolved.model.clone(),
             effort: resolved.effort.clone(),
             system_prompt: sys,

@@ -248,6 +248,7 @@ fn plan(fx: &Fx, kind: InvocationKind, dir: &Path, judge: bool) -> TestResult<In
         conversation_id: None,
         budgets: agent.budgets.clone(),
         invocation: AgentInvocation {
+            read_only_dirs: None,
             model: None,
             effort: None,
             system_prompt: String::new(),

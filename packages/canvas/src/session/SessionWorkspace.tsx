@@ -114,6 +114,7 @@ function SessionViewFallback(): ReactElement {
 }
 
 const DELIVERY_POLICY_LABELS: Readonly<Record<DeliveryPolicy, string>> = {
+  AfterEachCard: 'After each card',
   AfterEachRoundIntegration:
     'After each round, once Integration has passed',
   AfterFinalTurn: 'After final turn',
@@ -121,6 +122,7 @@ const DELIVERY_POLICY_LABELS: Readonly<Record<DeliveryPolicy, string>> = {
 };
 
 const ALL_DELIVERY_POLICIES: readonly DeliveryPolicy[] = [
+  'AfterEachCard',
   'AfterEachRoundIntegration',
   'AfterFinalTurn',
   'Manual',
@@ -638,6 +640,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
                     onChange={(e) => {
                       const val = e.target.value;
                       if (
+                        val === 'AfterEachCard' ||
                         val === 'AfterEachRoundIntegration' ||
                         val === 'AfterFinalTurn' ||
                         val === 'Manual'

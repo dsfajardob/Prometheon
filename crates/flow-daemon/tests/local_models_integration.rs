@@ -225,6 +225,7 @@ async fn local_model_check_splits_models_and_reports_a_silent_server() -> TestRe
 fn opencode_writes_the_local_server_into_its_private_run_config() -> TestResult {
     let scratch = Path::new("/ws/.prometheon/runs/r1/scratch/n1");
     let mut cmd = OpenCodeHarness.build_invocation(&AgentInvocation {
+        read_only_dirs: None,
         model: Some("local/qwen3-coder".to_owned()),
         effort: None,
         system_prompt: String::new(),
