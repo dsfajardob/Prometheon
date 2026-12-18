@@ -62,7 +62,7 @@ afterEach(() => {
 describe('startApplyingSettings', () => {
   it.each([
     ['the file wins over the copy', { appearance: { theme: 'dark', density: 'compact' }, start_page: 'flows' }, {}, 'dark', 'compact', 'flows'],
-    ['a key reset on another device (absent from the file) takes the value in force', {}, { appearance: { density: 'compact' }, start_page: 'home' }, 'system', 'compact', 'home'],
+    ['a key reset on another device (absent from the file) takes the value in force', {}, { appearance: { theme: 'dark', density: 'compact' }, start_page: 'home' }, 'dark', 'compact', 'home'],
   ] as const)('%s', async (_name, file, effective, theme, density, startPage) => {
     localStorage.setItem(THEME_STORAGE_KEY, 'system');
     localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify({ density: 'comfortable', start_page: 'library' }));
@@ -143,6 +143,37 @@ describe('startApplyingSettings', () => {
     expect(getStoredThemePreference()).toBe('dark');
     await useAppSettingsStore.getState().load(client);
     expect(getStoredThemePreference()).toBe('dark');
+  });
+
+  it('a reset that leaves the file without a theme shows the app default Light and saves it in the browser', async () => {
+    const client = fakeClient({ appearance: { theme: 'dark' } });
+    stop = startApplyingSettings(client);
+    await useAppSettingsStore.getState().load(client);
+    expect(getStoredThemePreference()).toBe('dark');
+    expect(document.documentElement.classList.contains('dark')).toBe(true);
+    client.getSettings.mockImplementation(() => Promise.resolve({}));
+    await useAppSettingsStore.getState().load(client);
+    expect(getStoredThemePreference()).toBe('light');
+    expect(localStorage.getItem(THEME_STORAGE_KEY)).toBe('light');
+    expect(document.documentElement.classList.contains('dark')).toBe(false);
+    expect(document.documentElement.dataset['theme']).toBe('light');
+    expect(client.patchSettings).not.toHaveBeenCalled();
+  });
+
+  it('a reset that leaves the file without a theme never replaces a theme picked meanwhile', async () => {
+    const client = fakeClient({ appearance: { theme: 'dark' } });
+    stop = startApplyingSettings(client);
+    await useAppSettingsStore.getState().load(client);
+    // The reset's load is slow; the person picks System while it is in flight.
+    let finishLoad: (file: AppSettings) => void = () => undefined;
+    client.getSettings.mockImplementationOnce(() => new Promise<AppSettings>((resolve) => { finishLoad = resolve; }));
+    const resetLoad = useAppSettingsStore.getState().load(client);
+    setThemePreference('system');
+    await vi.waitFor(() => expect(client.patchSettings).toHaveBeenCalledWith({ appearance: { theme: 'system' } }));
+    finishLoad({});
+    await resetLoad;
+    expect(getStoredThemePreference()).toBe('system');
+    expect(localStorage.getItem(THEME_STORAGE_KEY)).toBe('system');
   });
 
   it('follows the browser locale when neither the file nor the copy sets the format', async () => {

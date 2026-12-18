@@ -5,6 +5,7 @@ import type {
   HourCycle,
   MotionPreference,
   StartPage,
+  ThemePreference,
 } from '@prometheon/contracts';
 import { getLocalStorage, useAppSettingsStore, useNavigationStore } from '@prometheon/domain';
 import type { WorkerApiClient } from '@prometheon/domain';
@@ -121,6 +122,18 @@ function fileOverEffective(file: AppSettings, effective: AppSettings | undefined
 }
 
 /**
+ * The theme a settings change puts on screen. The file's own theme wins when the file changed;
+ * a file without one takes the theme in force, or the app default Light, so a reset shows at
+ * once. While the values in force are unknown, a file without a theme keeps the browser's.
+ */
+function themeInForce(file: AppSettings, effective: AppSettings | undefined, fileChanged: boolean): ThemePreference | undefined {
+  const fileTheme = file.appearance?.theme;
+  if (fileTheme !== undefined && fileTheme !== null) return fileChanged ? fileTheme : undefined;
+  if (effective === undefined) return undefined;
+  return effective.appearance?.theme ?? 'light';
+}
+
+/**
  * Applies the first-paint copy at once, then follows the settings store: every load or change
  * of the settings file is applied and rewrites both copies. A theme the user picks anywhere is
  * saved with one PATCH; a theme that came from the file sends none. Returns the stop function.
@@ -173,11 +186,11 @@ export function startApplyingSettings(client: SettingsClient): () => void {
     const settingsChanged = state.settings !== prev.settings;
     if (!settingsChanged && state.effective === prev.effective) return;
     const file = state.settings;
-    const fileTheme = file.appearance?.theme;
     const themeIsStale = picksSaving > 0 || (state.loading && (loadBeganWhileSaving || loadPicks !== picks));
-    if (settingsChanged && fileTheme !== undefined && fileTheme !== null && !themeIsStale) {
-      lastTheme = fileTheme;
-      setThemePreference(fileTheme);
+    const theme = themeInForce(file, state.effective?.settings, settingsChanged);
+    if (theme !== undefined && !themeIsStale) {
+      lastTheme = theme;
+      if (getStoredThemePreference() !== theme) setThemePreference(theme);
     }
     copy = state.effective !== null ? fileOverEffective(file, state.effective.settings) : mergeFileIntoCopy(copy, file);
     writePrefsCopy(copy);
