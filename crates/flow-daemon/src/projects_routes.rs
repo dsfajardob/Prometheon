@@ -36,7 +36,6 @@ use flow_engine::{
     validate_asset_output_subdir, validate_ignored_files_to_copy, validate_project_settings,
     validate_spec_documents,
 };
-use flow_git_cas::{confirm_git_init, preview_git_init};
 use serde::Deserialize;
 
 use crate::{
@@ -55,6 +54,7 @@ use crate::{
         inspect_folder, inspect_folder_for_field, list_branches_readonly, probe_existing_folder,
         probe_folder_preflight_facts_readonly,
     },
+    git_init_routes::{init_folder, preview_folder, refuse_unless_writable},
     projects_db::{WorkspaceListEntry, WorkspaceProjectRecord},
     routes::AppState,
     run_manager::RunLaunch,
@@ -918,7 +918,7 @@ async fn validate_folder_input(
     })
 }
 
-async fn find_folder_across_workspaces(
+pub(crate) async fn find_folder_across_workspaces(
     state: &AppState,
     folder_id: &str,
     for_write: bool,
@@ -940,7 +940,7 @@ async fn find_folder_across_workspaces(
         .await
 }
 
-async fn resolve_folder_write(
+pub(crate) async fn resolve_folder_write(
     state: &AppState,
     project_id: Option<String>,
     folder_id: Option<&str>,
@@ -1003,36 +1003,12 @@ async fn save_folder_in_store(
         ));
     };
     if folder.is_git_repo != Some(true) && (init_git == Some(true) || confirm.is_some()) {
-        if folder.access != FolderAccessMode::ReadWrite || !folder.is_writable_on_disk {
-            return Err(Spec002ApiError::unprocessable(
-                "Folder must be ReadWrite and writable on disk to initialize Git",
-                vec![f_err(
-                    None,
-                    "access",
-                    "folder_not_writable",
-                    "Cannot initialize Git in a ReadOnly or unwritable folder",
-                )],
-            ));
-        }
+        refuse_unless_writable(&folder)?;
         if confirm != Some(true) {
-            let preview = preview_git_init(&folder.path)
-                .await
-                .map_err(DaemonError::Contract)?;
+            let preview = preview_folder(&folder.path).await?;
             return Ok((StatusCode::OK, Json(preview)).into_response());
         }
-        let settings = store
-            .db()
-            .get_workspace_project()
-            .await?
-            .and_then(|r| r.settings);
-        let (gn, ge) = (
-            settings.as_ref().and_then(|s| s.git_name.as_deref()),
-            settings.as_ref().and_then(|s| s.git_email.as_deref()),
-        );
-        confirm_git_init(&folder.path, gn, ge)
-            .await
-            .map_err(DaemonError::Contract)?;
-        probe_existing_folder(&mut folder, true).await;
+        init_folder(&mut folder, None).await?;
     }
     store.db().upsert_linked_folder(&folder).await?;
     Ok((status_on_save, Json(folder)).into_response())

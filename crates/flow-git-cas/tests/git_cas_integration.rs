@@ -930,36 +930,102 @@ async fn worktree_copies_only_named_ignored_files_and_never_commits_them() -> Te
     Ok(())
 }
 
+/// The pure proposal rule as the daemon passes it, kept local so this crate's tests need no
+/// engine: build folders found are proposed, files are not.
+fn propose_build_dirs(paths: &[String]) -> Vec<String> {
+    ["node_modules/", "target/"]
+        .into_iter()
+        .filter(|c| {
+            paths
+                .iter()
+                .any(|p| p == c || p.ends_with(&format!("/{c}")))
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+const NO_GIT_INIT_IDENTITY_CHILD: &str = "PROMETHEON_TEST_NO_GIT_INIT_IDENTITY_CHILD";
+
+/// Runs itself again with no Git identity anywhere (isolated HOME, no system config), so the
+/// missing identity is real and the identity added later lives only in that temporary HOME.
 #[tokio::test]
 async fn preview_and_confirm_git_init_and_list_branches() -> TestResult {
+    let home = TempDir::new()?;
+    if std::env::var_os(NO_GIT_INIT_IDENTITY_CHILD).is_none() {
+        let mut child = Command::new(std::env::current_exe()?);
+        child
+            .args(["--exact", "preview_and_confirm_git_init_and_list_branches"])
+            .env(NO_GIT_INIT_IDENTITY_CHILD, "1")
+            .env("HOME", home.path())
+            .env("XDG_CONFIG_HOME", home.path())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .stdin(std::process::Stdio::null());
+        for key in [
+            "GIT_AUTHOR_NAME",
+            "GIT_AUTHOR_EMAIL",
+            "GIT_COMMITTER_NAME",
+            "GIT_COMMITTER_EMAIL",
+            "EMAIL",
+            "GIT_CONFIG_GLOBAL",
+            "GIT_CONFIG_PARAMETERS",
+            "GIT_CONFIG_COUNT",
+        ] {
+            child.env_remove(key);
+        }
+        let out = child.output().await?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && text.contains("1 passed"), "{text}");
+        return Ok(());
+    }
     let dir = TempDir::new()?;
     tokio::fs::create_dir_all(dir.path().join("src")).await?;
     tokio::fs::create_dir_all(dir.path().join(".prometheon")).await?;
+    tokio::fs::create_dir_all(dir.path().join("web/node_modules/pkg")).await?;
     tokio::fs::write(dir.path().join("README.md"), "# Hello\n").await?;
     tokio::fs::write(dir.path().join("src/main.rs"), "fn main() {}\n").await?;
-    tokio::fs::write(dir.path().join(".gitignore"), "*.log\n").await?;
-    tokio::fs::write(dir.path().join("debug.log"), "noise").await?;
+    tokio::fs::write(dir.path().join("web/node_modules/pkg/i.js"), "x").await?;
 
-    let preview = preview_git_init(dir.path()).await?;
+    let preview = preview_git_init(dir.path(), propose_build_dirs).await?;
     assert!(
         !dir.path().join(".git").exists(),
         "preview must be read-only"
     );
     assert_eq!(preview.proposed_branch, "main");
-    assert_eq!(preview.file_count, 3);
-    assert_eq!(preview.ignored_count, 2);
-    assert_eq!(
-        preview.sample_files,
-        vec![".gitignore", "README.md", "src/main.rs"]
-    );
+    assert_eq!(preview.sample_files, vec!["README.md", "src/main.rs"]);
+    assert_eq!((preview.file_count, preview.ignored_count), (2, 2));
+    let proposal = preview.proposed_gitignore.unwrap_or_default();
+    assert_eq!(proposal, vec!["node_modules/"]);
 
-    let sha = confirm_git_init(dir.path(), Some("Alice"), Some("alice@local")).await?;
+    // No identity anywhere: refused, naming it, before anything is written.
+    let err = confirm_git_init(dir.path(), &proposal)
+        .await
+        .err()
+        .ok_or("initialized without an identity")?;
+    assert!(err.to_string().contains("missing Git identity"), "{err}");
+    assert!(!dir.path().join(".git").exists());
+    assert!(!dir.path().join(".gitignore").exists());
+
+    let id = "[user]\n\tname = Test Author\n\temail = test@example.invalid\n";
+    let child_home = PathBuf::from(std::env::var_os("HOME").ok_or("no HOME")?);
+    tokio::fs::write(child_home.join(".gitconfig"), id).await?;
+    let sha = confirm_git_init(dir.path(), &proposal).await?;
     assert!(!sha.is_empty());
-    assert!(dir.path().join(".git").is_dir());
     let exclude = tokio::fs::read_to_string(dir.path().join(".git/info/exclude")).await?;
     assert!(exclude.contains(".prometheon/"));
-    let gitignore = tokio::fs::read_to_string(dir.path().join(".gitignore")).await?;
-    assert_eq!(gitignore, "*.log\n");
+    let committed = run_git_test(dir.path(), &["ls-files"]).await?;
+    assert_eq!(committed, ".gitignore\nREADME.md\nsrc/main.rs");
+    assert_eq!(
+        run_git_test(dir.path(), &["show", "HEAD:.gitignore"]).await?,
+        "node_modules/"
+    );
+    let repo_config = tokio::fs::read_to_string(dir.path().join(".git/config")).await?;
+    assert!(!repo_config.contains("[user]"), "no Git config is written");
+
+    // An empty folder gets an empty initial commit and no .gitignore.
+    let empty = TempDir::new()?;
+    confirm_git_init(empty.path(), &[]).await?;
+    assert_eq!(run_git_test(empty.path(), &["ls-files"]).await?, "");
+    assert!(!empty.path().join(".gitignore").exists());
 
     run_git_test(dir.path(), &["branch", "feature/alpha"]).await?;
     assert_eq!(
