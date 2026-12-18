@@ -9,6 +9,7 @@
 
 pub mod cas;
 pub mod delivery;
+mod identity;
 pub mod leases;
 pub mod repo_inspect;
 pub mod worktree;

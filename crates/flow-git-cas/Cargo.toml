@@ -8,6 +8,7 @@ license.workspace = true
 async-trait.workspace = true
 blake3.workspace = true
 flow-contracts.workspace = true
+flow-engine.workspace = true
 reflink-copy.workspace = true
 sqlx.workspace = true
 thiserror.workspace = true
