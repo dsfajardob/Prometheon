@@ -36,7 +36,7 @@ function capText(n: number | undefined): string {
 function ConcurrencyCaps(props: { readonly client: CapsClient; readonly harnesses: readonly HarnessOverview[] }): ReactElement | null {
   const { client, harnesses } = props;
   const [caps, setCapsState] = useState<ConcurrencySettings | null>(null);
-  // The newest caps, edits not yet answered included, so a quick second edit builds on the first.
+  // The newest caps once edited, edits not yet answered included, so a quick second edit builds on the first.
   const latest = useRef<ConcurrencySettings | null>(null);
   const saves = useRef<number>(0);
   const setCaps = (next: ConcurrencySettings): void => {
@@ -49,7 +49,7 @@ function ConcurrencyCaps(props: { readonly client: CapsClient; readonly harnesse
   useEffect((): (() => void) => {
     let cancelled = false;
     client.getConcurrencySettings?.()
-      .then((s): void => { if (!cancelled) setCaps(s); })
+      .then((s): void => { if (!cancelled) setCapsState(s); })
       .catch((): void => { if (!cancelled) setError('The limits could not be read.'); });
     return (): void => { cancelled = true; };
   }, [client]);
@@ -66,7 +66,7 @@ function ConcurrencyCaps(props: { readonly client: CapsClient; readonly harnesse
   const save = (key: string): void => {
     const text = drafts[key];
     setDrafts(({ [key]: _left, ...rest }) => rest);
-    const current = latest.current;
+    const current = latest.current ?? caps;
     if (current === null || text === undefined || text === stored(key) || client.updateConcurrencySettings === undefined) return;
     const cap = readCap(text);
     // An empty overall or local field goes back to its default; an empty CLI row leaves only the overall limit.
