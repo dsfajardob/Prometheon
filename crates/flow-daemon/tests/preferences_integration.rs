@@ -22,6 +22,14 @@ use tempfile::TempDir;
 use tower::ServiceExt;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+/// Installed CLIs, uri, default CLI status, effective CLI and the source of the default CLI.
+type Case<'a> = (
+    &'a [&'static str],
+    &'a str,
+    &'a str,
+    Option<&'a str>,
+    &'a str,
+);
 
 /// Reports the CLIs the test names as installed; read again on every refresh.
 struct FakeDetector(Arc<Mutex<Vec<&'static str>>>);
@@ -122,8 +130,7 @@ async fn effective_preferences_and_refused_writes() -> TestResult {
     let settings_file = data_dir.join("settings.json");
     let before = tokio::fs::read(&settings_file).await?;
     let with_project = format!("/api/settings/effective?project_id={}", project.id);
-    // (installed CLIs, uri, status, effective CLI, source of the default CLI)
-    let cases: [(&[&'static str], &str, &str, Option<&str>, &str); 4] = [
+    let cases: [Case<'_>; 4] = [
         (
             &["ClaudeCode", "Codex"],
             "/api/settings/effective",
