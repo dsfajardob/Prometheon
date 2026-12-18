@@ -22,8 +22,8 @@ import {
   useProjectStore,
   useSessionStore,
 } from '@prometheon/domain';
-import { AlertTriangle, ArrowRight, CheckCircle2, CircleDot, Folder, Link2, Play, Plus, RotateCcw, Search } from 'lucide-react';
-import { Button, FIELD_CLASS } from '@prometheon/ui';
+import { AlertTriangle, ArrowRight, CheckCircle2, CircleDot, Folder, Link2, Play, Plus, RotateCcw, Search, Zap } from 'lucide-react';
+import { Badge, Button, FIELD_CLASS } from '@prometheon/ui';
 import {
   formatBoardColumnLabel,
   formatRelativeTime,
@@ -624,6 +624,12 @@ export function BoardView(props: SessionViewProps): ReactElement {
                       ) : null}
 
                       <div className="mt-2 flex flex-wrap gap-1">
+                        {card.auto_approved === true ? (
+                          <Badge tone="warning" variant="outline" testId={`board-card-auto-approved-${card.code}`} title="YOLO approved this card; review it later" className="gap-1">
+                            <Zap className="size-2.5" aria-hidden="true" />
+                            Auto-approved
+                          </Badge>
+                        ) : null}
                         {isWaitingToResume(session, card) ? (
                           <span
                             data-testid={`board-card-waiting-${card.code}`}

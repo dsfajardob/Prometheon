@@ -10,8 +10,10 @@ import type {
   TurnAgentExecution,
   TurnId,
   TurnStatus,
+  YoloConfig,
 } from '@prometheon/contracts';
-import { isWaitingToResume, useAgentRosterStore, useSessionStore } from '@prometheon/domain';
+import { isAutoGate, isWaitingToResume, sessionYoloSwitches, useAgentRosterStore, useSessionStore } from '@prometheon/domain';
+import { turnGateKind, useLiveYolo } from './SessionTurnLine';
 import type { QueuedNode } from '@prometheon/domain';
 import { getOfflineBundledAgents } from '../offlineDefinitions';
 import {
@@ -53,6 +55,7 @@ import {
   CheckCircle2,
   Clock,
   Cpu,
+  Diamond,
   List as ListIcon,
   Maximize2,
   MessageCircle,
@@ -113,6 +116,8 @@ export type GraphTurnNodeData = {
   readonly showTalkLines: boolean;
   /** An open gate of the daemon waits on this turn. */
   readonly needsYou: boolean;
+  /** YOLO decides this turn's gate by itself. */
+  readonly autoGate?: boolean | undefined;
   /** The session paused while this turn ran; it goes on when the session resumes. */
   readonly waitingToResume: boolean;
   /** Agents of this turn waiting for a place to run: how many wait before each, by agent key. */
@@ -838,7 +843,12 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
           {totalTokens > 0 ? ` · ${formatTokensCompact(totalTokens)} tok` : ''}
         </div>
 
-        {turn.human_gate || data.needsYou ? (
+        {data.autoGate === true && !data.needsYou ? (
+          <div data-testid={`graph-auto-gate-${turn.id}`} className="mt-2.5 flex items-center gap-2 rounded-md bg-status-warning/10 px-2.5 py-2 text-[11px] text-status-warning">
+            <Diamond aria-hidden="true" className="h-3.5 w-3.5 fill-status-warning/25" />
+            <span>Auto · YOLO decides</span>
+          </div>
+        ) : turn.human_gate || data.needsYou ? (
           <div data-testid={`graph-gate-${turn.id}`} className="mt-2.5 flex items-center justify-between gap-2 rounded-md bg-secondary/70 px-2.5 py-2 text-[11px] text-secondary-foreground">
             <div className="flex items-center gap-2">
               <User className="h-3.5 w-3.5 text-status-warning" />
@@ -1010,6 +1020,8 @@ export function buildSessionGraphTopology(params: {
   readonly gates?: readonly OpenGate[] | null | undefined;
   /** Nodes of the session waiting for a place to run, from its live events. */
   readonly queued?: readonly QueuedNode[] | undefined;
+  /** The YOLO switches in force; missing means the ones the session keeps. */
+  readonly yolo?: YoloConfig | undefined;
   readonly onInspect: (turnId: TurnId) => void;
   readonly onInspectAgent: (turnId: TurnId, agentKey: string) => void;
   readonly onJumpToConsultTarget?:
@@ -1027,6 +1039,7 @@ export function buildSessionGraphTopology(params: {
     selectedTurnConversations,
     gates,
     queued = [],
+    yolo = sessionYoloSwitches(session),
     onInspect,
     onInspectAgent,
     onJumpToConsultTarget,
@@ -1152,6 +1165,7 @@ export function buildSessionGraphTopology(params: {
         heatRatio,
         showTalkLines,
         needsYou: (gates ?? []).some((g) => g.session_id === session.id && g.turn_id === turn.id),
+        autoGate: isAutoGate(turnGateKind(session, turn), yolo),
         waitingToResume: isWaitingToResume(session, turn),
         queueAhead: computeQueueAhead(session, turn, queued),
         selectedAgentKey: activeAgentKeyForTurn,
@@ -1787,6 +1801,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
   const sessionClient = useSessionStore((state) => state.client);
   const gates = useSessionStore((state) => state.gates);
   const queued = useSessionStore((state) => state.queuedNodes[session.id]);
+  const liveYolo = useLiveYolo(session);
   useEffect(() => {
     void useSessionStore.getState().loadGates();
   }, []);
@@ -1813,6 +1828,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
         selectedTurnConversations,
         gates,
         queued,
+        yolo: liveYolo,
         onInspect: handleInspectTurn,
         onInspectAgent: handleInspectAgent,
         onJumpToConsultTarget: handleJumpToConsultTarget,
@@ -1821,6 +1837,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
       selectedTurnConversations,
       gates,
       queued,
+      liveYolo,
       session,
       filterMode,
       selectedTurnId,

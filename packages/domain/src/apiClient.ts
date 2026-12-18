@@ -65,6 +65,7 @@ import type {
   TalkDirection,
   TalkLineStepOverride,
   TokenUsage, ValidateFlowRequest, ValidateFlowResponse, ValidationDiagnostic, ValidationError, ValidationSeverity, Value,
+  YoloConfig,
 } from '@prometheon/contracts';
 import type { WebSocketConnectionState } from './runTelemetryStore';
 import {
@@ -892,6 +893,17 @@ export function parseTalkDirection(value: unknown, field: string): TalkDirection
   throw new Error(`Invalid TalkDirection for ${field}`);
 }
 
+export function parseYoloConfig(value: unknown, field: string): YoloConfig {
+  const rec = expectRecord(value, field);
+  const gates = rec['auto_resolve_gates'];
+  return {
+    ...(gates !== undefined
+      ? { auto_resolve_gates: gates === null ? null : expectArray(gates, `${field}.auto_resolve_gates`).map((g, i) => parseGateKind(g, `${field}.auto_resolve_gates[${String(i)}]`)) }
+      : {}),
+    ...(rec['auto_answer_questions'] !== undefined ? { auto_answer_questions: expectNullableBoolean(rec['auto_answer_questions'], `${field}.auto_answer_questions`) } : {}),
+  };
+}
+
 export function parseGateKind(value: unknown, field: string): GateKind {
   if (
     value === 'approve_output' ||
@@ -1119,6 +1131,9 @@ function parseFlowGraphUiMeta(value: unknown, field: string): FlowGraphUiMeta {
       ? { prerequisites: rec.prerequisites === null ? null : expectStringArray(rec.prerequisites, `${field}.prerequisites`) }
       : {}),
     ...(rec.sort_index !== undefined ? { sort_index: expectNullableNumber(rec.sort_index, `${field}.sort_index`) } : {}),
+    ...(rec.default_yolo !== undefined
+      ? { default_yolo: rec.default_yolo === null ? null : parseYoloConfig(rec.default_yolo, `${field}.default_yolo`) }
+      : {}),
   };
 }
 
