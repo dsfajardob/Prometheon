@@ -611,7 +611,7 @@ describe('Trigger starts: session action, attribution, Needs you and keeping awa
 
   it('keeps held triggers from the one attention read: nav count, Home item, and Open trigger', async () => {
     const held: AttentionItem = {
-      id: 'att_trigger_trg_1', kind: 'BlockedTrigger', session_id: '', session_title: '', project_id: 'prj_01JCALCULADORA',
+      id: 'att_trigger_trg_1', trigger_id: 'trg_1', kind: 'BlockedTrigger', session_id: '', session_title: '', project_id: 'prj_01JCALCULADORA',
       project_name: 'calculadora', sentence: "Trigger 'Nightly build' did not start its session.", action_label: 'Open trigger', waiting_since_utc_ms: Date.now(),
     };
     useSessionStore.getState().setClient({ ...createSpec003ApiClient('http://127.0.0.1:1'), listAttention: async () => [held] });

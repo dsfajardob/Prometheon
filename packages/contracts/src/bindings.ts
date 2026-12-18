@@ -488,6 +488,11 @@ export type AttentionItem = {
 	waiting_since_utc_ms: number,
 	/**  The open gate the item waits on, with the version a decision is sent against. */
 	gate?: OpenGate | null,
+	/**
+	 *  The held trigger a `BlockedTrigger` item is about, so the UI opens it without
+	 *  reading the item's id.
+	 */
+	trigger_id?: TriggerId | null,
 };
 
 export type AttentionKind = "HumanReviewGate" | "TurnWaitingForYou" | "BlockedCard" | "FailedTurn" | "AgentQuestion" | "QuotaWarning" | 

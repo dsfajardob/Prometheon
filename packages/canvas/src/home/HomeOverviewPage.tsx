@@ -910,8 +910,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                 const isResolving = resolvingAttentionId === item.id;
                 const hasSessionTarget = item.session_id.trim().length > 0;
                 const triggerProjectId = item.kind === 'BlockedTrigger' ? (item.project_id ?? null) : null;
-                // The daemon names a held trigger's item `att_trigger_<trigger id>`.
-                const triggerId = item.id.startsWith('att_trigger_') ? item.id.slice('att_trigger_'.length) : null;
+                const triggerId = item.trigger_id ?? null;
 
                 return (
                   <li

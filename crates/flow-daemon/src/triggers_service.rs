@@ -746,6 +746,7 @@ pub async fn blocked_trigger_items(state: &AppState) -> Vec<AttentionItem> {
                 action_label: "Open trigger".to_owned(),
                 waiting_since_utc_ms: run.fired_at_utc_ms,
                 gate: None,
+                trigger_id: Some(config.id.clone()),
             });
         }
     }

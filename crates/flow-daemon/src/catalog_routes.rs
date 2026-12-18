@@ -355,6 +355,7 @@ pub(crate) async fn removed_model_attention_items(
                     .and_then(|entry| entry.refreshed_at_utc_ms)
                     .unwrap_or(0),
                 gate: None,
+                trigger_id: None,
             }
         })
         .collect();
