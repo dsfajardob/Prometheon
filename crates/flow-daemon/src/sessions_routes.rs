@@ -1440,6 +1440,7 @@ async fn create_session(
         chosen_disabled_node_ids: req.disabled_node_ids.clone(),
         attachments: None,
         default_max_parallel_cards: cards_at_once_default,
+        resolved_yolo: Some(yolo.clone()),
         launched_at_utc_ms: now,
     });
     let mut session = Session {
@@ -1687,13 +1688,20 @@ async fn update_session(
         session.yolo = match logged {
             Some(yolo) => Some(yolo),
             None => {
-                let record = store.db().get_workspace_project().await?;
-                let project = record.and_then(|r| r.settings).and_then(|s| s.yolo);
                 let snap = session.launch_snapshot.as_ref();
-                let flow_id = session.flow_id.as_ref();
-                let chosen = snap.and_then(|s| s.yolo.as_ref());
-                let flow = snap.map(|s| &s.flow);
-                let yolo = launch_yolo(&state, chosen, project.as_ref(), flow_id, flow).await;
+                // The switches resolved at launch; a session from before they were stored
+                // resolves them now.
+                let yolo = match snap.and_then(|s| s.resolved_yolo.clone()) {
+                    Some(resolved) => resolved,
+                    None => {
+                        let record = store.db().get_workspace_project().await?;
+                        let project = record.and_then(|r| r.settings).and_then(|s| s.yolo);
+                        let flow_id = session.flow_id.as_ref();
+                        let chosen = snap.and_then(|s| s.yolo.as_ref());
+                        let flow = snap.map(|s| &s.flow);
+                        launch_yolo(&state, chosen, project.as_ref(), flow_id, flow).await
+                    }
+                };
                 let yolo = yolo_in_force(&yolo);
                 if yolo.is_some() {
                     log_yolo(events, &session, yolo.as_ref()).await?;

@@ -3660,6 +3660,11 @@ export type SessionLaunchSnapshot = {
 	attachments?: SessionAttachment[] | null,
 	/**  How many cards run at once, resolved at launch from the project and the user. */
 	default_max_parallel_cards?: number | null,
+	/**
+	 *  The YOLO switches resolved at launch (chosen, project, flow, user); turning YOLO on
+	 *  later with none logged uses these. Absent on sessions launched before it was stored.
+	 */
+	resolved_yolo?: YoloConfig | null,
 	launched_at_utc_ms: number,
 };
 

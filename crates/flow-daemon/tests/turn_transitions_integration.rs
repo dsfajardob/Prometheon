@@ -1138,8 +1138,8 @@ async fn new_sessions_take_cards_at_once_and_auto_decide_from_the_launch_default
     );
     let project_yolo = json!({"auto_resolve_gates": ["select_items"]});
     let overrides = json!({"settings": {"yolo": project_yolo, "preferences": {"default_max_parallel_cards": 1}}});
-    let launch_opts = json!({"yolo_enabled": true, "max_rounds": 1});
     let mut first = None;
+    // The first launch leaves YOLO off; the second turns it on.
     for (step, want_cards, want_yolo) in [(0, 3, &user_yolo), (1, 1, &project_yolo)] {
         if step == 1 {
             let uri = format!("/api/projects/{}", project.as_str().unwrap_or_default());
@@ -1149,14 +1149,16 @@ async fn new_sessions_take_cards_at_once_and_auto_decide_from_the_launch_default
             );
         }
         std::fs::write(&counts, "")?;
-        let s = launch_with(&d, &project, "flw_defaults", launch_opts.clone()).await?;
-        let yolo = serde_json::to_value(&s.yolo)?;
-        assert_eq!(yolo["auto_resolve_gates"], want_yolo["auto_resolve_gates"]);
-        let snap = s
-            .launch_snapshot
-            .as_ref()
-            .and_then(|l| l.default_max_parallel_cards);
-        assert_eq!(snap.map(NonZeroU32::get), Some(want_cards));
+        let opts = json!({"yolo_enabled": step == 1, "max_rounds": 1});
+        let s = launch_with(&d, &project, "flw_defaults", opts).await?;
+        let snap = s.launch_snapshot.as_ref().ok_or("no snapshot")?;
+        let resolved = serde_json::to_value(&snap.resolved_yolo)?;
+        assert_eq!(
+            resolved["auto_resolve_gates"],
+            want_yolo["auto_resolve_gates"]
+        );
+        let cards = snap.default_max_parallel_cards.map(NonZeroU32::get);
+        assert_eq!(cards, Some(want_cards));
         wait_turns(&d, &s, &[TurnStatus::Done, TurnStatus::Done]).await?;
         let seen = std::fs::read_to_string(&counts)?;
         let most = seen
@@ -1166,15 +1168,22 @@ async fn new_sessions_take_cards_at_once_and_auto_decide_from_the_launch_default
         assert_eq!(most, Some(want_cards), "runs in flight: {seen:?}");
         first.get_or_insert(s);
     }
-    // The settings changed after the first launch: its snapshot keeps what it started with.
+    // The settings changed after the first launch: its snapshot keeps what it started with,
+    // and YOLO turned on now takes the launch-time switches, not the project's or the new
+    // user default.
+    let later = json!({"default_yolo": {"auto_resolve_gates": ["approve_fix"]}});
+    assert_eq!(
+        send(&d, Method::PATCH, "/api/settings", later).await?.0,
+        StatusCode::OK
+    );
     let first = first.ok_or("no session")?;
-    let (_, body) = send(
-        &d,
-        Method::GET,
-        &format!("/api/sessions/{}", first.id),
-        Value::Null,
-    )
-    .await?;
+    let uri = format!("/api/sessions/{}", first.id);
+    let (st, body) = send(&d, Method::PATCH, &uri, json!({"yolo_enabled": true})).await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["yolo"]["auto_resolve_gates"],
+        user_yolo["auto_resolve_gates"]
+    );
     assert_eq!(
         body["launch_snapshot"]["default_max_parallel_cards"],
         json!(3)
