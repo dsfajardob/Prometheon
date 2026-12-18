@@ -163,6 +163,11 @@ pub struct AgentInvocation {
     pub working_dir: PathBuf,
     /// Other folders the agent may read or change, for projects with several linked folders.
     pub extra_dirs: Vec<PathBuf>,
+    /// Folders the agent may read but must not change. A harness class passes a write-deny
+    /// flag for them only where its CLI's own help confirms one (D-058); otherwise it does not
+    /// pass them at all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_only_dirs: Option<Vec<PathBuf>>,
     /// MCP servers to give the CLI for this run. Empty unless the harness's capabilities say
     /// `mcp`. The harness class turns them into its CLI's own flags or config file.
     pub mcp_servers: Vec<McpServerSpec>,

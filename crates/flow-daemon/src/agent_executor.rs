@@ -461,6 +461,7 @@ impl HarnessAdapter for InvocationBridge {
         };
         let snapshot = &node.snapshot;
         let mut invocation = AgentInvocation {
+            read_only_dirs: None,
             model: Some(snapshot.model.clone()).filter(|m| !m.is_empty()),
             effort: snapshot.effort.clone(),
             system_prompt: snapshot.system_prompt.clone(),

@@ -12,15 +12,15 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     AgentInvocation, AgentToolCall, AgentToolName, AgentToolResult, AssetHandle, AssetKind,
-    Blake3Hash, CardId, CardWorktree, DeliverRequest, DeliveryOutcome, DeliveryRecord, DiffSummary,
-    EffortId, EmergencyStopCounts, EnvChanges, EventFilter, FlowConfigFile, FlowGraph, FlowNode,
-    FlowValue, GitIdentity, GitSnapshot, HarnessCapabilities, HarnessCommandLine,
-    HarnessCommandOutput, HarnessCommandSpec, HarnessDescriptor, HarnessDetection, HarnessId,
-    HarnessReportSection, HarnessStreamEvent, LoginState, MergeCardRequest, MergeOutcome, NewEvent,
-    NodeId, NodeKind, OutputCheckContext, OutputCheckResult, OutputKind, PortId, QuotaStatus,
-    RawLogChunk, RunEvent, RunId, RunTicket, SessionBranch, SessionCommand, SessionId, StoredEvent,
-    StreamSource, TakeBackOutcome, TokenUsage, ToolCaller, ToolEndpoint, ToolWiring,
-    WorkspacePaths,
+    Blake3Hash, CardId, CardWorktree, DeliverRequest, DeliveryOutcome, DiffSummary, EffortId,
+    EmergencyStopCounts, EnvChanges, EventFilter, FlowConfigFile, FlowGraph, FlowNode, FlowValue,
+    GitIdentityReading, GitSnapshot, HarnessCapabilities, HarnessCommandLine, HarnessCommandOutput,
+    HarnessCommandSpec, HarnessDescriptor, HarnessDetection, HarnessId, HarnessReportSection,
+    HarnessStreamEvent, LoginState, MergeCardRequest, MergeOutcome, NewEvent, NodeId, NodeKind,
+    OutputCheckContext, OutputCheckResult, OutputKind, PortId, QuotaStatus, RawLogChunk, RunEvent,
+    RunId, RunTicket, SessionBranch, SessionCommand, SessionId, StoredEvent, StreamSource,
+    TakeBackOutcome, TakeBackPreview, TakeBackRequest, TokenUsage, ToolCaller, ToolEndpoint,
+    ToolWiring, WorkspacePaths,
     session_runtime::{ExecutionLane, PermitBypassReason},
 };
 
@@ -437,13 +437,21 @@ pub trait SessionCommandRunner: Send + Sync {
 }
 
 /// Local Git delivery: session branches, card worktrees, merging a card and putting the
-/// session's work into the user's branch. No remotes and no hosting services.
+/// session's work into the user's branch. No remotes and no hosting services. Every branch it
+/// creates is under [`crate::APP_BRANCH_PREFIX`]; only `deliver` and `take_back` write a user
+/// branch. Agent commits carry the agent as author and the repository's identity as committer.
 #[async_trait]
 pub trait DeliveryDriver: Send + Sync {
-    /// The identity Git commits with in this repository, or `None` when none is configured.
-    async fn identity(&self, repo: &Path) -> ContractResult<Option<GitIdentity>>;
+    /// The identity Git commits with in this repository and where it came from (`git config
+    /// --show-origin --show-scope`), or `None` when none is configured. Never writes Git config
+    /// and keeps no copy.
+    async fn identity(&self, repo: &Path) -> ContractResult<Option<GitIdentityReading>>;
 
-    /// Creates the session's branch from `base_branch`, or returns it when it exists.
+    /// The identity of the user's global Git config, read the same way.
+    async fn global_identity(&self) -> ContractResult<Option<GitIdentityReading>>;
+
+    /// Creates the session's branch ([`crate::session_branch_name`]) from the head of
+    /// `base_branch`, or returns it when it exists.
     async fn ensure_session_branch(
         &self,
         repo: &Path,
@@ -451,7 +459,8 @@ pub trait DeliveryDriver: Send + Sync {
         base_branch: &str,
     ) -> ContractResult<SessionBranch>;
 
-    /// The isolated checkout for one card, branched from the session branch, created at
+    /// The isolated checkout for one card on its own branch ([`crate::card_branch_name`]),
+    /// branched from the session branch, created at
     /// `dest`. The caller takes `dest` from `WorkspacePaths::card_worktree`, so the driver
     /// never decides where work is kept. Returns the existing checkout when `dest` has one.
     async fn card_worktree(
@@ -474,11 +483,39 @@ pub trait DeliveryDriver: Send + Sync {
     async fn merge_card(&self, req: &MergeCardRequest) -> ContractResult<MergeOutcome>;
 
     /// Never leaves the target branch half changed: a conflict or a refusal changes nothing.
+    /// How it writes the branch is on [`DeliverRequest`].
     async fn deliver(&self, req: &DeliverRequest) -> ContractResult<DeliveryOutcome>;
 
-    /// Puts the target branch back where it was before this delivery, unless the branch has
-    /// moved since or its checkout has uncommitted changes.
-    async fn take_back(&self, record: &DeliveryRecord) -> ContractResult<TakeBackOutcome>;
+    /// Merges the session branch's target branch into it, so a delivery that conflicted can be
+    /// fixed. A conflict changes nothing and names the files; the session then fixes them on a
+    /// card.
+    async fn bring_target_in(
+        &self,
+        repo: &Path,
+        session_branch: &SessionBranch,
+        message: &str,
+    ) -> ContractResult<MergeOutcome>;
+
+    /// Deletes those of `branches` that are under [`crate::APP_BRANCH_PREFIX`] and that `git
+    /// merge-base --is-ancestor` proves are contained in `target_branch`, and returns their
+    /// names. Never deletes any other branch.
+    async fn tidy_branches(
+        &self,
+        repo: &Path,
+        target_branch: &str,
+        branches: &[String],
+    ) -> ContractResult<Vec<String>>;
+
+    /// What [`DeliveryDriver::take_back`] would do now. Changes nothing: the conflict check
+    /// against later commits runs in memory (`git merge-tree`).
+    async fn preview_take_back(&self, req: &TakeBackRequest) -> ContractResult<TakeBackPreview>;
+
+    /// Takes a delivery back with one new revert commit on the target branch, made as the
+    /// repository's identity, without rewriting history; the same revert goes onto the session
+    /// branch. The target branch is written as in `deliver`. Refused, with nothing changed,
+    /// when its checkout has uncommitted changes in the way, when later commits conflict, or
+    /// when the delivery was already taken back.
+    async fn take_back(&self, req: &TakeBackRequest) -> ContractResult<TakeBackOutcome>;
 }
 
 /// Answers the tool calls agents make while they run.

@@ -563,6 +563,8 @@ mod tests {
         depends_on: &[&str],
     ) -> SessionCard {
         SessionCard {
+            keep_unfinished_branch: None,
+            taken_back_delivery_id: None,
             auto_approved: None,
             qa_passed: None,
             qa_not_passed_flag: None,
@@ -767,11 +769,13 @@ mod tests {
 
         let single_bindings = vec![
             SessionFolderBinding {
+                started_as: None,
                 folder_id: "fld_rw1".to_owned(),
                 target_branch: None,
                 session_branch: None,
             },
             SessionFolderBinding {
+                started_as: None,
                 folder_id: "fld_ro".to_owned(),
                 target_branch: None,
                 session_branch: None,
@@ -791,11 +795,13 @@ mod tests {
 
         let multi_bindings = vec![
             SessionFolderBinding {
+                started_as: None,
                 folder_id: "fld_rw1".to_owned(),
                 target_branch: None,
                 session_branch: None,
             },
             SessionFolderBinding {
+                started_as: None,
                 folder_id: "fld_rw2".to_owned(),
                 target_branch: None,
                 session_branch: None,

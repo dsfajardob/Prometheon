@@ -509,6 +509,7 @@ async fn submitted_decisions_are_kept_in_output_json() -> TestResult {
             conversation_id: None,
             budgets: snapshot.budgets.clone(),
             invocation: AgentInvocation {
+                read_only_dirs: None,
                 model: None,
                 effort: None,
                 system_prompt: String::new(),

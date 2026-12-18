@@ -140,11 +140,17 @@ pub enum SessionStatus {
     BlockedNeedsYou,
 }
 
+/// When a session's work is delivered into the user's target branch. Only a delivery writes a
+/// user branch; until then the work stays on the session branch.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub enum DeliveryPolicy {
+    /// Each card, as soon as it is merged into the session branch.
     #[default]
+    AfterEachCard,
+    /// At the end of each round, once Integration has passed.
     AfterEachRoundIntegration,
     AfterFinalTurn,
+    /// Only when the user asks.
     Manual,
 }
 
@@ -330,6 +336,14 @@ pub struct SessionCard {
     /// session read fills it from the card's checkpoints.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped_by: Option<AttemptEnd>,
+    /// Keep the card's branch when the session ends with the card unfinished (else tidy-up may
+    /// remove it once nothing on it is unmerged). Kept in the workspace store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_unfinished_branch: Option<bool>,
+    /// The delivery that was taken back with this card's work. The card stays in Done, marked;
+    /// the user may put it back on the Backlog. Kept in the workspace store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taken_back_delivery_id: Option<crate::DeliveryId>,
 }
 
 /// Where one unit of a step's work stands: the whole step for `StepMode::Standard`, one card
@@ -439,28 +453,45 @@ pub struct SessionAssetRecord {
     pub created_at_utc_ms: i64,
 }
 
+/// One linked folder of a session and where its work goes: the session folder target, kept in
+/// the workspace store (`session_folders`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct SessionFolderBinding {
     pub folder_id: String,
+    /// The user's branch deliveries go to; the session branch was made from it at launch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_branch: Option<String>,
+    /// `prometheon/session-<8hex>` (`session_branch_name`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_branch: Option<String>,
+    /// Whom Git committed as in this folder when the session started, to notice a change
+    /// before a merge. A record only; never used to commit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_as: Option<crate::GitIdentity>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct CopySessionDocsRequest {
     pub folder_id: String,
+    /// `SessionDocumentItem::relative_path`s to copy; all when missing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relative_paths: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_subdir: Option<String>,
+    /// The user confirmed replacing files that already exist in the folder. Without it a copy
+    /// that would replace any file writes nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overwrite: Option<bool>,
 }
 
+/// A copy is all or nothing; the copied files are left uncommitted for the user.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct CopySessionDocsResponse {
     pub folder_id: String,
     pub written_paths: Vec<String>,
+    /// Files that already exist and need `overwrite`; when present nothing was written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub existing_paths: Option<Vec<String>>,
 }
 
 /// What runs on its own while YOLO is on. Missing fields fall back to the flow's settings.
@@ -636,6 +667,11 @@ pub struct Session {
     /// sessions created before the switches were kept with the session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub yolo: Option<YoloConfig>,
+    /// When the first Done card of this top-level session reached a target branch. Set once
+    /// and never changed; kept in the workspace store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub first_version_at_utc_ms: Option<i64>,
     pub turns: Vec<SessionTurn>,
     pub cards: Vec<SessionCard>,
     pub timeline: Vec<SessionTimelineSpan>,
@@ -815,6 +851,8 @@ pub struct UpdateSessionCardRequest {
     pub depends_on_codes: Option<Vec<String>>,
     pub assigned_agent_name: Option<String>,
     pub size: Option<CardSize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_unfinished_branch: Option<bool>,
 }
 
 // ─── 6. DECLARATIVE SESSION TEMPLATES & STRUCTURED PM CARD SYNC ──────────────
@@ -1088,6 +1126,7 @@ mod tests {
             skip_spec_turn: Some(true),
             skip_optional_steps: Some(true),
             folder_bindings: Some(vec![SessionFolderBinding {
+                started_as: None,
                 folder_id: "fld_01TEST".to_owned(),
                 target_branch: Some("main".to_owned()),
                 session_branch: Some("prometheon/ses-1".to_owned()),
@@ -1292,6 +1331,7 @@ mod tests {
         assert_eq!(legacy_draft.group_id, None);
 
         let req = CopySessionDocsRequest {
+            overwrite: None,
             folder_id: "fld_01TEST".to_owned(),
             relative_paths: Some(vec!["plan.md".to_owned()]),
             target_subdir: Some("docs/session".to_owned()),
@@ -1303,6 +1343,7 @@ mod tests {
         );
 
         let resp = CopySessionDocsResponse {
+            existing_paths: None,
             folder_id: "fld_01TEST".to_owned(),
             written_paths: vec!["docs/session/plan.md".to_owned()],
         };

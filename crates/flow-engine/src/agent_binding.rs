@@ -312,6 +312,7 @@ pub fn bind_agent_nodes(
                     (false, None) => resolved.system_prompt.clone(),
                 };
                 let invocation = AgentInvocation {
+                    read_only_dirs: None,
                     model: resolved.model.clone(),
                     effort: resolved.effort.clone(),
                     system_prompt: combined_sys,

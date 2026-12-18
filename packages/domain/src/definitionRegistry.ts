@@ -690,6 +690,7 @@ export function validateStepTransitionFields(raw: unknown): string[] {
 
 function parseDeliveryPolicy(value: unknown, field: string): DeliveryPolicy {
   switch (value) {
+    case 'AfterEachCard':
     case 'AfterEachRoundIntegration':
     case 'AfterFinalTurn':
     case 'Manual':

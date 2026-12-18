@@ -135,6 +135,12 @@ export type AgentInvocation = {
 	/**  Other folders the agent may read or change, for projects with several linked folders. */
 	extra_dirs: string[],
 	/**
+	 *  Folders the agent may read but must not change. A harness class passes a write-deny
+	 *  flag for them only where its CLI's own help confirms one (D-058); otherwise it does not
+	 *  pass them at all.
+	 */
+	read_only_dirs?: string[] | null,
+	/**
 	 *  MCP servers to give the CLI for this run. Empty unless the harness's capabilities say
 	 *  `mcp`. The harness class turns them into its CLI's own flags or config file.
 	 */
@@ -704,7 +710,10 @@ export type CardId = string;
 
 export type CardSize = "S" | "M" | "L";
 
-/**  The isolated checkout where one card is implemented. */
+/**
+ *  The isolated checkout where one card is implemented, on the branch [`card_branch_name`]
+ *  names, at `WorkspacePaths::card_worktree`.
+ */
 export type CardWorktree = {
 	path: string,
 	branch: string,
@@ -777,6 +786,25 @@ export type CheckDirectoryResponse = {
 	canonical_path: string,
 	is_writable_on_disk: boolean,
 	git_branch?: string | null,
+};
+
+/**
+ *  The clean-code check of one change. The daemon runs it before a card merge; the agent's
+ *  one retry is told the exact paths to remove.
+ */
+export type CleanCodeCheck = {
+	violations: CleanCodeViolation[],
+};
+
+/**
+ *  A file a change added that matches one of the project's `clean_code_patterns`. Only files
+ *  new at the end of the change count; files the repository already had pass.
+ */
+export type CleanCodeViolation = {
+	/**  Relative to the repository root, with `/` separators. */
+	path: string,
+	/**  The pattern it matched (case-insensitive). */
+	pattern: string,
 };
 
 export type CodeLanguage = "Python" | "Shell";
@@ -911,13 +939,22 @@ export type ConversationsResponse = {
 
 export type CopySessionDocsRequest = {
 	folder_id: string,
+	/**  `SessionDocumentItem::relative_path`s to copy; all when missing. */
 	relative_paths?: string[] | null,
 	target_subdir?: string | null,
+	/**
+	 *  The user confirmed replacing files that already exist in the folder. Without it a copy
+	 *  that would replace any file writes nothing.
+	 */
+	overwrite?: boolean | null,
 };
 
+/**  A copy is all or nothing; the copied files are left uncommitted for the user. */
 export type CopySessionDocsResponse = {
 	folder_id: string,
 	written_paths: string[],
+	/**  Files that already exist and need `overwrite`; when present nothing was written. */
+	existing_paths?: string[] | null,
 };
 
 export type CopySpecToProjectRequest = {
@@ -1138,9 +1175,14 @@ export type DefaultCliStatus =
 "none_installed";
 
 /**
- *  A delivery puts the session branch's work into the user's branch. It goes through the
- *  checkout that has the target branch open, so the user's files follow the branch, and it is
- *  refused when that checkout has uncommitted changes.
+ *  A delivery puts the session branch's work into the user's branch; it is the only thing that
+ *  writes a user branch. The driver computes the result without any checkout
+ *  (`git merge-tree --write-tree`, then `git commit-tree` as the repository's identity, with
+ *  the target as first parent). Then, when a checkout has the target branch open, it advances
+ *  that checkout with `git merge --ff-only`, so the user's files follow the branch, and only if
+ *  the checkout is clean; otherwise it moves the branch with a compare-and-swap
+ *  `git update-ref <target> <new> <old>`. A conflict, uncommitted changes in the way or a moved
+ *  target changes nothing.
  */
 export type DeliverRequest = {
 	delivery_id: DeliveryId,
@@ -1149,7 +1191,7 @@ export type DeliverRequest = {
 	target_branch: string,
 	/**
 	 *  Message of the merge commit, used when the target branch has moved on since the session
-	 *  started and a plain fast-forward is not possible.
+	 *  branch was made from it, so the result is not the session branch's head itself.
 	 */
 	message: string,
 	author_mode: CommitAuthorMode,
@@ -1161,12 +1203,30 @@ export type DeliveryId = string;
 export type DeliveryOutcome = { outcome: "delivered"; 
 /**  The commit the target branch pointed at before, so the delivery can be taken back. */
 previous_head: string; delivered_head: string } | { outcome: "conflict"; files: string[] } | 
-/**  Nothing was changed, for the stated reason (uncommitted work in the target, no Git). */
-{ outcome: "refused"; reason: string };
+/**
+ *  Nothing was changed, for the stated reason (uncommitted work in the target's checkout,
+ *  an ignored file in the way, no Git).
+ */
+{ outcome: "refused"; reason: string; 
+/**  The files in the way, when files are the reason. */
+files?: string[] | null };
 
-export type DeliveryPolicy = "AfterEachRoundIntegration" | "AfterFinalTurn" | "Manual";
+/**
+ *  When a session's work is delivered into the user's target branch. Only a delivery writes a
+ *  user branch; until then the work stays on the session branch.
+ */
+export type DeliveryPolicy = 
+/**  Each card, as soon as it is merged into the session branch. */
+"AfterEachCard" | 
+/**  At the end of each round, once Integration has passed. */
+"AfterEachRoundIntegration" | "AfterFinalTurn" | 
+/**  Only when the user asks. */
+"Manual";
 
-/**  A delivery that reached the user's branch, with what is needed to take it back. */
+/**
+ *  A delivery that reached the user's branch, with what is needed to take it back. One row per
+ *  delivery and folder in the workspace store (migration `epc009_git_delivery.sql`).
+ */
 export type DeliveryRecord = {
 	delivery_id: DeliveryId,
 	repo: string,
@@ -1174,6 +1234,14 @@ export type DeliveryRecord = {
 	previous_head: string,
 	delivered_head: string,
 	delivered_at_utc_ms: number,
+	session_id?: SessionId | null,
+	/**  The linked folder delivered to (`LinkedFolder::id`). */
+	folder_id?: string | null,
+	/**  The Done cards whose work this delivery brought. */
+	cards?: CardId[] | null,
+	/**  Whom Git committed the delivery as, read fresh just before it. */
+	merged_as?: GitIdentity | null,
+	taken_back?: TakenBackMark | null,
 };
 
 export type DensityPreference = "comfortable" | "compact";
@@ -1211,6 +1279,13 @@ export type DisabledNodeRef = {
 	flow_id: FlowId,
 	node_id: NodeId,
 };
+
+/**  Which way a session's documents of record were copied. */
+export type DocumentSyncDirection = 
+/**  From the session's documents (`WorkspacePaths::documents`) into the repository. */
+"to_repository" | 
+/**  Changes a card merged into the repository, back into the session's documents. */
+"from_repository";
 
 export type EdgeInteraction = "OutputHandoff" | "Conversation" | "NextRound";
 
@@ -1831,13 +1906,40 @@ export type GitEvidence = {
 };
 
 /**
- *  The name and address Git is configured to commit with in a repository. Read from the
- *  user's Git config when needed; the app does not keep its own copy.
+ *  The name and address Git commits with in a repository. Read from the user's Git config
+ *  when needed; the app never writes Git config and keeps no identity of its own (D-069). A
+ *  stored copy (`DeliveryRecord::merged_as`, `SessionFolderBinding::started_as`) records whom
+ *  Git committed as and is never used to commit.
  */
 export type GitIdentity = {
 	name: string,
 	email: string,
 };
+
+/**
+ *  The identity a repository (or the user's global config) commits with, and where it came
+ *  from. Never stored: read again with `git config --show-origin --show-scope` when needed.
+ */
+export type GitIdentityReading = {
+	identity: GitIdentity,
+	source: GitIdentitySource,
+	/**
+	 *  The config file it was read from, as `--show-origin` names it; `None` for the
+	 *  environment.
+	 */
+	origin?: string | null,
+};
+
+/**
+ *  Where Git found the identity it commits with, in Git's own order of precedence (first
+ *  wins). A config file pulled in by `include` or `includeIf` counts as the scope of the file
+ *  that includes it, as `git config --show-scope` reports it.
+ */
+export type GitIdentitySource = 
+/**  `GIT_AUTHOR_*` / `GIT_COMMITTER_*` in the daemon's environment. */
+"environment" | "worktree" | 
+/**  The repository's own `.git/config`. */
+"local" | "global" | "system";
 
 export type GitInitPreview = {
 	path: string,
@@ -2614,6 +2716,18 @@ export type MergedHarnessCatalog = {
 	suggestions: string[],
 };
 
+/**
+ *  Why a flow that returns code cannot start: a writable Git folder has no identity to commit
+ *  with. The app offers the commands to copy and never runs them.
+ */
+export type MissingGitIdentity = {
+	/**  The linked folder (`LinkedFolder::id`). */
+	folder_id: string,
+	path: string,
+	/**  `git config user.name "…"` and `git config user.email "…"`, to run in that folder. */
+	commands: string[],
+};
+
 /**  Persistent catalog override & CLI snapshot store (`{FLOW_DATA_DIR}/catalog.json`). */
 export type ModelCatalogOverridesFile = {
 	schema_version: number,
@@ -2966,7 +3080,12 @@ export type ProjectPreferenceOverrides = {
 
 export type ProjectSettings = {
 	rag_strategy?: string | null,
+	/**
+	 *  Ignored: still read so older settings load. Commits use the repository's own Git
+	 *  identity; the app keeps none (D-069).
+	 */
 	git_name?: string | null,
+	/**  Ignored, as `git_name`. */
 	git_email?: string | null,
 	/**
 	 *  Legacy on/off seed of a session's YOLO toggle; its switches come from `yolo`, else the
@@ -2979,9 +3098,24 @@ export type ProjectSettings = {
 	commit_author_mode?: CommitAuthorMode | null,
 	card_commits?: boolean | null,
 	tidy_up?: boolean | null,
+	/**
+	 *  Path patterns (case-insensitive globs) a change may not add, such as agent notes or
+	 *  prompt files; checked on the files new at the end of a card's change.
+	 */
 	clean_code_patterns?: string[] | null,
 	note_limit?: number | null,
+	/**  Folder inside the repository for documents of record (`docs` when missing). */
 	documents_folder?: string | null,
+	/**
+	 *  Keep the session's documents of record in the repository too. Off when missing, so a
+	 *  session leaves nothing in the repository but the work itself.
+	 */
+	documents_of_record?: boolean | null,
+	/**
+	 *  The linked folder (`LinkedFolder::id`) those documents go to; the first writable linked
+	 *  folder when missing.
+	 */
+	documents_folder_id?: string | null,
 	env_names?: string[] | null,
 	disabled_node_ids?: NodeId[] | null,
 	/**  What this project changes of the user's preferences. */
@@ -3008,6 +3142,11 @@ export type ProjectSettingsFile = {
 	documents_of_record?: boolean | null,
 	/**  Folder inside the repository for those documents, when they are kept. */
 	documents_folder?: string | null,
+	/**
+	 *  The linked folder (`LinkedFolder::id`) those documents go to; the first writable linked
+	 *  folder when missing.
+	 */
+	documents_folder_id?: string | null,
 	/**
 	 *  Names of environment variables every agent of this project keeps (see
 	 *  `AgentOverride::env_names`), added to each agent's own list. Names only.
@@ -3392,6 +3531,11 @@ export type Session = {
 	 *  sessions created before the switches were kept with the session.
 	 */
 	yolo?: YoloConfig | null,
+	/**
+	 *  When the first Done card of this top-level session reached a target branch. Set once
+	 *  and never changed; kept in the workspace store.
+	 */
+	first_version_at_utc_ms?: number | null,
 	turns: SessionTurn[],
 	cards: SessionCard[],
 	timeline: SessionTimelineSpan[],
@@ -3422,7 +3566,10 @@ export type SessionAttachment = {
 	hash?: Blake3Hash | null,
 };
 
-/**  The branch that collects a session's work in one repository. */
+/**
+ *  The branch that collects a session's work in one repository, named by
+ *  [`session_branch_name`].
+ */
 export type SessionBranch = {
 	name: string,
 	head_commit: string,
@@ -3466,6 +3613,16 @@ export type SessionCard = {
 	 *  session read fills it from the card's checkpoints.
 	 */
 	stopped_by?: AttemptEnd | null,
+	/**
+	 *  Keep the card's branch when the session ends with the card unfinished (else tidy-up may
+	 *  remove it once nothing on it is unmerged). Kept in the workspace store.
+	 */
+	keep_unfinished_branch?: boolean | null,
+	/**
+	 *  The delivery that was taken back with this card's work. The card stays in Done, marked;
+	 *  the user may put it back on the Backlog. Kept in the workspace store.
+	 */
+	taken_back_delivery_id?: DeliveryId | null,
 };
 
 /**
@@ -3513,12 +3670,29 @@ export type SessionCommand =
 { type: "merge_card"; card_id: CardId } | 
 /**  Put the session branch's work into the user's branch of this linked folder. */
 { type: "deliver"; delivery_id: DeliveryId; folder_id: string } | 
+/**  Merge the folder's target branch into the session branch, after a delivery conflicted. */
+{ type: "bring_target_in"; folder_id: string } | 
+/**  Delete the folder's app branches that are proven merged into its target. */
+{ type: "tidy_branches"; folder_id: string } | 
 /**  Hand a question to whoever must answer it. */
 { type: "route_question"; question_id: QuestionId; to: QuestionTarget } | 
 /**  Tell the user that something needs them. */
 { type: "notify"; kind: AttentionKind; text: string } | { type: "pause_runs"; reason: PauseReason } | { type: "resume_runs" } | 
 /**  End every run of the session now. */
 { type: "stop_all" } | { type: "finish_session"; status: SessionStatus };
+
+/**  One document of a session that can be copied into a linked folder. */
+export type SessionDocumentItem = {
+	/**  Relative to the session's documents folder; what `CopySessionDocsRequest` names. */
+	relative_path: string,
+	kind: SessionDocumentKind,
+	title: string,
+};
+
+/**  What a session document is, for picking what to copy to the project. */
+export type SessionDocumentKind = 
+/**  A document of record a step declared (`OutputContract::Text` expected files). */
+"spec" | "card" | "report";
 
 /**
  *  Something that happened in a session. Past tense, never a request. The session it belongs
@@ -3579,7 +3753,37 @@ choices: string[]; turn_id?: TurnId | null } |
  */
 { type: "question_routed"; question_id: QuestionId; to: QuestionTarget } | { type: "question_answered"; question_id: QuestionId; by: Actor; text: string } | { type: "delivery_started"; delivery_id: DeliveryId; 
 /**  The linked folder being delivered to (`LinkedFolder::id`). */
-folder_id: string; target_branch: string } | { type: "delivery_finished"; delivery_id: DeliveryId; outcome: DeliveryOutcome } | { type: "delivery_taken_back"; delivery_id: DeliveryId } | { type: "limit_reached"; kind: LimitKind; detail: string; turn_id?: TurnId | null } | 
+folder_id: string; target_branch: string } | 
+/**
+ *  `Refused` or `Conflict` leaves the work waiting on the session branch; trying again is
+ *  a new delivery.
+ */
+{ type: "delivery_finished"; delivery_id: DeliveryId; outcome: DeliveryOutcome } | { type: "delivery_taken_back"; delivery_id: DeliveryId; revert_commit?: string | null; 
+/**  The cards marked taken back; they stay in Done. */
+cards?: CardId[] | null } | 
+/**  The folder's target branch was merged into the session branch, or could not be. */
+{ type: "target_brought_in"; folder_id: string; outcome: MergeOutcome } | 
+/**
+ *  A card was added to the Backlog, already selected, to fix these conflicting files on
+ *  its own branch. Follows that card's `CardCreated`.
+ */
+{ type: "conflict_fix_card_added"; card_id: CardId; folder_id: string; files: string[] } | 
+/**  App branches proven merged into the folder's target were deleted. */
+{ type: "branches_tidied"; folder_id: string; deleted: string[] } | 
+/**  The first Done card of this top-level session reached a target branch. Recorded once. */
+{ type: "first_version_delivered"; delivery_id: DeliveryId } | 
+/**
+ *  Git commits as someone else in this folder than when the session started; the merge
+ *  went ahead as `merged_as`.
+ */
+{ type: "git_identity_changed"; folder_id: string; started_as: GitIdentity; merged_as: GitIdentity } | 
+/**
+ *  Documents of record were copied between the session and a linked folder. A Git error
+ *  does not fail the turn; it is reported here.
+ */
+{ type: "documents_synced"; folder_id: string; direction: DocumentSyncDirection; written: string[]; 
+/**  Not copied: uncommitted user changes or a link out of the repository in the way. */
+skipped: string[]; commit?: string | null; error?: string | null } | { type: "limit_reached"; kind: LimitKind; detail: string; turn_id?: TurnId | null } | 
 /**
  *  Tokens one agent invocation spent in total, recorded once when it ends. This is the
  *  figure usage views add up; `RunEvent::NodeTelemetry` is live progress and is not added.
@@ -3608,10 +3812,21 @@ cost_usd?: number | null } |
  */
 { type: "node_queue_admitted"; run_id: RunId; node_id: NodeId; lane: ExecutionLane; waited_ms: number; bypass?: PermitBypassReason | null };
 
+/**
+ *  One linked folder of a session and where its work goes: the session folder target, kept in
+ *  the workspace store (`session_folders`).
+ */
 export type SessionFolderBinding = {
 	folder_id: string,
+	/**  The user's branch deliveries go to; the session branch was made from it at launch. */
 	target_branch?: string | null,
+	/**  `prometheon/session-<8hex>` (`session_branch_name`). */
 	session_branch?: string | null,
+	/**
+	 *  Whom Git committed as in this folder when the session started, to notice a change
+	 *  before a merge. A record only; never used to commit.
+	 */
+	started_as?: GitIdentity | null,
 };
 
 /**
@@ -4033,12 +4248,57 @@ export type SyncTurnCardsRequest = {
 	cards: StructuredCardDraft[],
 };
 
-/**  How taking a delivery back ended. */
-export type TakeBackOutcome = { outcome: "taken_back" } | 
-/**  The target branch has new commits since the delivery; nothing was changed. */
-{ outcome: "moved"; current_head: string } | 
-/**  Nothing was changed, for the stated reason (uncommitted work in the target). */
-{ outcome: "refused"; reason: string };
+/**  How taking a delivery back ended. Only `TakenBack` changed anything. */
+export type TakeBackOutcome = 
+/**  One new commit on the target branch reverts the delivery; history is not rewritten. */
+{ outcome: "taken_back"; revert_commit: string } | 
+/**
+ *  Nothing was changed, for the stated reason (uncommitted changes in the target's
+ *  checkout, the target branch is gone).
+ */
+{ outcome: "refused"; reason: string; 
+/**  The uncommitted files in the way, when that is the reason. */
+files?: string[] } | 
+/**  Later commits on the target change the same lines; nothing was changed. */
+{ outcome: "conflict"; files: string[] } | 
+/**  The delivery was taken back before, by this commit. */
+{ outcome: "already_taken_back"; revert_commit: string };
+
+/**  What taking a delivery back would do, worked out without changing anything. */
+export type TakeBackPreview = {
+	delivery_id: DeliveryId,
+	/**  The delivered commits the revert undoes, newest first. */
+	commits: string[],
+	files: DiffFileStat[],
+	/**  The cards whose work goes away; they stay in Done, marked taken back. */
+	cards: CardId[],
+	/**
+	 *  Why taking it back now would change nothing; `None` when it can be taken back. Never
+	 *  `TakenBack`.
+	 */
+	blocked?: TakeBackOutcome | null,
+};
+
+/**  What taking one delivery back asks of the driver. */
+export type TakeBackRequest = {
+	record: DeliveryRecord,
+	/**
+	 *  The session branch of that folder: it gets the same revert, so cards put back on the
+	 *  Backlog start from code without the delivery.
+	 */
+	session_branch: string,
+	/**  Message of the revert commit. */
+	message: string,
+};
+
+/**
+ *  When a delivery was taken back, and by which commit. Kept with its delivery in the
+ *  workspace store.
+ */
+export type TakenBackMark = {
+	revert_commit: string,
+	taken_back_at_utc_ms: number,
+};
 
 /**
  *  Who may ask whom along a talk line. Files may also write `forward` for `one_way` and `both`
@@ -4343,6 +4603,7 @@ export type UpdateSessionCardRequest = {
 	depends_on_codes?: string[] | null,
 	assigned_agent_name?: string | null,
 	size?: CardSize | null,
+	keep_unfinished_branch?: boolean | null,
 };
 
 export type UpdateSessionRequest = {

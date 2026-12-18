@@ -2916,6 +2916,8 @@ async fn epc003_project_settings_sync_folderless_sessions_and_clean_delete() -> 
     .await?;
 
     let valid_settings = ProjectSettings {
+        documents_folder_id: None,
+        documents_of_record: None,
         rag_strategy: Some("fts".to_owned()),
         git_name: Some("Ada Lovelace".to_owned()),
         git_email: Some("ada@prometheon.local".to_owned()),
@@ -3835,6 +3837,7 @@ async fn ac_spec02_multidoc_import_diff_progress_and_folder_copy() -> TestResult
     let sid = SessionId::generate();
     let card_id = CardId::generate();
     let mut session = Session {
+        first_version_at_utc_ms: None,
         blocked_by: None,
         breakpoints: None,
         step_mode: None,
@@ -3868,6 +3871,8 @@ async fn ac_spec02_multidoc_import_diff_progress_and_folder_copy() -> TestResult
         guard_limits: None,
         turns: Vec::new(),
         cards: vec![SessionCard {
+            keep_unfinished_branch: None,
+            taken_back_delivery_id: None,
             auto_approved: None,
             qa_passed: None,
             qa_not_passed_flag: None,

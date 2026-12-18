@@ -16,10 +16,11 @@ use crate::harness::AdapterErrorClass;
 use crate::projects_agents::LoopGuardConfig;
 use crate::{
     AgentConfigFile, AgentId, AgentInvocation, AgentOverride, AssetHandle, AttentionKind,
-    Blake3Hash, BoardColumn, CardId, ComposedPromptBundle, FlowId, FlowSettings, FlowValue,
-    HarnessId, InvocationBudgets, MergeOutcome, NodeId, OutputContract, OutputKind,
-    OutputValidationRecord, ProjectId, QuotaStatus, RunEvent, RunId, RunStatus, SessionId,
-    SessionStatus, StructuredCardDraft, TokenUsage, ToolGrantSet, TurnId, TurnStatus,
+    Blake3Hash, BoardColumn, CardId, ComposedPromptBundle, DocumentSyncDirection, FlowId,
+    FlowSettings, FlowValue, GitIdentity, HarnessId, InvocationBudgets, MergeOutcome, NodeId,
+    OutputContract, OutputKind, OutputValidationRecord, ProjectId, QuotaStatus, RunEvent, RunId,
+    RunStatus, SessionId, SessionStatus, StructuredCardDraft, TokenUsage, ToolGrantSet, TurnId,
+    TurnStatus,
 };
 
 macro_rules! impl_runtime_id {
@@ -649,9 +650,13 @@ pub enum DeliveryOutcome {
     Conflict {
         files: Vec<String>,
     },
-    /// Nothing was changed, for the stated reason (uncommitted work in the target, no Git).
+    /// Nothing was changed, for the stated reason (uncommitted work in the target's checkout,
+    /// an ignored file in the way, no Git).
     Refused {
         reason: String,
+        /// The files in the way, when files are the reason.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        files: Option<Vec<String>>,
     },
 }
 
@@ -825,12 +830,60 @@ pub enum SessionEvent {
         folder_id: String,
         target_branch: String,
     },
+    /// `Refused` or `Conflict` leaves the work waiting on the session branch; trying again is
+    /// a new delivery.
     DeliveryFinished {
         delivery_id: DeliveryId,
         outcome: DeliveryOutcome,
     },
     DeliveryTakenBack {
         delivery_id: DeliveryId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revert_commit: Option<String>,
+        /// The cards marked taken back; they stay in Done.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cards: Option<Vec<CardId>>,
+    },
+    /// The folder's target branch was merged into the session branch, or could not be.
+    TargetBroughtIn {
+        folder_id: String,
+        outcome: MergeOutcome,
+    },
+    /// A card was added to the Backlog, already selected, to fix these conflicting files on
+    /// its own branch. Follows that card's `CardCreated`.
+    ConflictFixCardAdded {
+        card_id: CardId,
+        folder_id: String,
+        files: Vec<String>,
+    },
+    /// App branches proven merged into the folder's target were deleted.
+    BranchesTidied {
+        folder_id: String,
+        deleted: Vec<String>,
+    },
+    /// The first Done card of this top-level session reached a target branch. Recorded once.
+    FirstVersionDelivered {
+        delivery_id: DeliveryId,
+    },
+    /// Git commits as someone else in this folder than when the session started; the merge
+    /// went ahead as `merged_as`.
+    GitIdentityChanged {
+        folder_id: String,
+        started_as: GitIdentity,
+        merged_as: GitIdentity,
+    },
+    /// Documents of record were copied between the session and a linked folder. A Git error
+    /// does not fail the turn; it is reported here.
+    DocumentsSynced {
+        folder_id: String,
+        direction: DocumentSyncDirection,
+        written: Vec<String>,
+        /// Not copied: uncommitted user changes or a link out of the repository in the way.
+        skipped: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        commit: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
     },
     LimitReached {
         kind: LimitKind,
@@ -951,6 +1004,14 @@ pub enum SessionCommand {
     /// Put the session branch's work into the user's branch of this linked folder.
     Deliver {
         delivery_id: DeliveryId,
+        folder_id: String,
+    },
+    /// Merge the folder's target branch into the session branch, after a delivery conflicted.
+    BringTargetIn {
+        folder_id: String,
+    },
+    /// Delete the folder's app branches that are proven merged into its target.
+    TidyBranches {
         folder_id: String,
     },
     /// Hand a question to whoever must answer it.

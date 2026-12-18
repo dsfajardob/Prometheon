@@ -565,6 +565,7 @@ fn resolve_and_validate_session_folders(
                             ));
                         }
                         Some(_) => resolved.push(SessionFolderBinding {
+                            started_as: None,
                             folder_id: fid,
                             target_branch: trim_opt(binding.target_branch),
                             session_branch: trim_opt(binding.session_branch),
@@ -583,6 +584,7 @@ fn resolve_and_validate_session_folders(
                     ));
                 } else {
                     resolved.push(SessionFolderBinding {
+                        started_as: None,
                         folder_id: folder.id.clone(),
                         target_branch: folder.default_target_branch.clone(),
                         session_branch: None,
@@ -1423,6 +1425,7 @@ async fn create_session(
         launched_at_utc_ms: now,
     });
     let mut session = Session {
+        first_version_at_utc_ms: None,
         blocked_by: None,
         breakpoints: None,
         step_mode: None,
@@ -2374,6 +2377,8 @@ async fn create_session_card(
 
     let now = now_utc_ms();
     let card = SessionCard {
+        keep_unfinished_branch: None,
+        taken_back_delivery_id: None,
         auto_approved: None,
         qa_passed: None,
         qa_not_passed_flag: None,
@@ -2985,6 +2990,8 @@ pub(crate) fn apply_card_drafts(
         synced_summaries.push(format!("{code}: {trimmed_title}"));
 
         session.cards.push(SessionCard {
+            keep_unfinished_branch: None,
+            taken_back_delivery_id: None,
             auto_approved: None,
             qa_passed: None,
             qa_not_passed_flag: None,
@@ -3776,6 +3783,7 @@ async fn copy_session_to_project(
     }
 
     Ok(Json(CopySessionDocsResponse {
+        existing_paths: None,
         folder_id: folder.id.clone(),
         written_paths,
     }))

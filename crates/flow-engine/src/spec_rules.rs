@@ -844,6 +844,8 @@ mod tests {
         author_name: &str,
     ) -> SessionCard {
         SessionCard {
+            keep_unfinished_branch: None,
+            taken_back_delivery_id: None,
             auto_approved: None,
             qa_passed: None,
             qa_not_passed_flag: None,
@@ -884,6 +886,7 @@ mod tests {
         updated_at_utc_ms: i64,
     ) -> Session {
         Session {
+            first_version_at_utc_ms: None,
             blocked_by: None,
             breakpoints: None,
             step_mode: None,
