@@ -62,6 +62,7 @@ pub mod session_ws_routes;
 pub mod sessions_db;
 pub mod sessions_routes;
 pub mod settings;
+pub mod settings_portable;
 pub mod settings_routes;
 pub mod tool_service;
 pub mod trial_runs;
