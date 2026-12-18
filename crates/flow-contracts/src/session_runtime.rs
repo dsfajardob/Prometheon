@@ -316,6 +316,15 @@ pub enum BreakpointActionRequest {
     ContinueRemovingBreakpoint,
 }
 
+/// Why a hold ended without a decision: what the person did to the whole session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum BreakpointRelease {
+    Stopped,
+    Cancelled,
+    Finished,
+}
+
 /// What the user changed about one run at a breakpoint.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
@@ -930,7 +939,9 @@ pub enum SessionEvent {
         turn_id: Option<TurnId>,
     },
     /// The person decided at a held breakpoint; `override_audit` is set when they changed
-    /// the node's brief, inputs or output.
+    /// the node's brief, inputs or output. With `released` set nobody decided: the session
+    /// was stopped, cancelled or finished while the node was held, the node did not go on
+    /// and `action` is a plain `run` that says nothing.
     BreakpointResolved {
         breakpoint_id: BreakpointId,
         run_id: RunId,
@@ -939,6 +950,8 @@ pub enum SessionEvent {
         by: Actor,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         override_audit: Option<RunOverrideAudit>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        released: Option<BreakpointRelease>,
     },
 }
 

@@ -145,6 +145,26 @@ impl WorkspaceEventStore {
     }
 }
 
+impl WorkspaceEventStore {
+    /// The session's breakpoint holds and decisions, oldest first.
+    ///
+    /// # Errors
+    /// A database error or a stored payload that does not parse.
+    pub async fn breakpoint_events(&self, sid: &SessionId) -> ContractResult<Vec<StoredEvent>> {
+        let rows = sqlx::query(
+            "SELECT seq, ts_utc_ms, session_id, run_id, payload_json FROM events
+             WHERE session_id = ?1
+             AND kind IN ('session.breakpoint_reached', 'session.breakpoint_resolved')
+             ORDER BY seq ASC",
+        )
+        .bind(sid.as_str())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|err| ContractError::Database(err.to_string()))?;
+        rows.iter().map(row_to_stored_event).collect()
+    }
+}
+
 #[async_trait]
 impl EventStore for WorkspaceEventStore {
     async fn append(&self, event: NewEvent) -> ContractResult<StoredEvent> {
