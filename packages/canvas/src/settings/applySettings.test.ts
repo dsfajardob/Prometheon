@@ -81,6 +81,41 @@ describe('startApplyingSettings', () => {
     expect(client.patchSettings).toHaveBeenCalledTimes(1);
     expect(client.patchSettings).toHaveBeenCalledWith({ appearance: { density: 'compact', theme: 'dark' } });
   });
+
+  it('keeps a theme picked while a slower first load is in flight', async () => {
+    const client = fakeClient({ appearance: { theme: 'light' } });
+    let finishLoad: (file: AppSettings) => void = () => undefined;
+    client.getSettings.mockImplementationOnce(() => new Promise<AppSettings>((resolve) => { finishLoad = resolve; }));
+    stop = startApplyingSettings(client);
+    const firstLoad = useAppSettingsStore.getState().load(client);
+    setThemePreference('dark');
+    await vi.waitFor(() => expect(client.patchSettings).toHaveBeenCalledTimes(1));
+    await Promise.resolve();
+    finishLoad({ appearance: { theme: 'light' } });
+    await firstLoad;
+    expect(getStoredThemePreference()).toBe('dark');
+    await useAppSettingsStore.getState().load(client);
+    expect(getStoredThemePreference()).toBe('dark');
+  });
+
+  it('follows the browser locale when neither the file nor the copy sets the format', async () => {
+    class EnUsDateTimeFormat {
+      resolvedOptions(): { hourCycle: string } { return { hourCycle: 'h12' }; }
+      formatToParts(): { type: string; value: string }[] {
+        return [{ type: 'month', value: '12' }, { type: 'literal', value: '/' }, { type: 'day', value: '31' }, { type: 'literal', value: '/' }, { type: 'year', value: '2000' }];
+      }
+    }
+    const real = Intl.DateTimeFormat;
+    Object.defineProperty(Intl, 'DateTimeFormat', { value: EnUsDateTimeFormat, configurable: true, writable: true });
+    try {
+      const client = fakeClient({});
+      stop = startApplyingSettings(client);
+      await useAppSettingsStore.getState().load(client);
+      expect(formatDateTimeStamp(Date.UTC(2026, 0, 5, 21, 7))).toBe('Jan 5, 2026 at 09:07 PM');
+    } finally {
+      Object.defineProperty(Intl, 'DateTimeFormat', { value: real, configurable: true, writable: true });
+    }
+  });
 });
 
 describe('date and time format', () => {

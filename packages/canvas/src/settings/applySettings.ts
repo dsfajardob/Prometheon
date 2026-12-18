@@ -67,13 +67,13 @@ function writePrefsCopy(copy: PrefsCopy): void {
   }
 }
 
-/** `system` follows the browser's locale; a missing value keeps the format of today. */
+/** `system`, the app default, follows the browser's locale; so does a value neither copy holds. */
 function resolveDateTimeFormat(copy: PrefsCopy): DateTimeFormat {
-  const hourCycle = copy.hour_cycle === 'system'
+  const hourCycle = (copy.hour_cycle ?? 'system') === 'system'
     ? (['h11', 'h12'].includes(new Intl.DateTimeFormat(undefined, { hour: 'numeric' }).resolvedOptions().hourCycle ?? '') ? 'h12' : 'h24')
-    : copy.hour_cycle ?? 'h24';
-  if (copy.date_style !== 'system') {
-    return { hourCycle, dateStyle: copy.date_style ?? 'day_month_year' };
+    : copy.hour_cycle === 'h12' ? 'h12' : 'h24';
+  if (copy.date_style !== undefined && copy.date_style !== 'system') {
+    return { hourCycle, dateStyle: copy.date_style };
   }
   const order = new Intl.DateTimeFormat(undefined).formatToParts(new Date(2000, 11, 31)).map((p) => p.type);
   const dateStyle = order.indexOf('year') < order.indexOf('month')
@@ -119,21 +119,37 @@ export function startApplyingSettings(client: SettingsClient): () => void {
     }
   });
 
+  // A theme the user picks is never replaced by a load that began before the pick was saved:
+  // `picks` counts the picks, and a load (the store's `loading` turning on) remembers how many
+  // there were when it began and whether one was still being saved.
   let lastTheme = getStoredThemePreference();
+  let picks = 0;
+  let picksSaving = 0;
+  let loadPicks = 0;
+  let loadBeganWhileSaving = false;
   const stopTheme = subscribeTheme(() => {
     const theme = getStoredThemePreference();
     if (theme === lastTheme) return;
     lastTheme = theme;
+    picks += 1;
     const store = useAppSettingsStore.getState();
     if (store.settings.appearance?.theme === theme) return;
-    void store.patch(client, { appearance: { ...store.settings.appearance, theme } });
+    picksSaving += 1;
+    void store.patch(client, { appearance: { ...store.settings.appearance, theme } }).finally(() => {
+      picksSaving -= 1;
+    });
   });
 
   const stopSettings = useAppSettingsStore.subscribe((state, prev) => {
+    if (state.loading && !prev.loading) {
+      loadPicks = picks;
+      loadBeganWhileSaving = picksSaving > 0;
+    }
     if (state.settings === prev.settings) return;
     const file = state.settings;
     const fileTheme = file.appearance?.theme;
-    if (fileTheme !== undefined && fileTheme !== null) {
+    const themeIsStale = picksSaving > 0 || (state.loading && (loadBeganWhileSaving || loadPicks !== picks));
+    if (fileTheme !== undefined && fileTheme !== null && !themeIsStale) {
       lastTheme = fileTheme;
       setThemePreference(fileTheme);
     }
