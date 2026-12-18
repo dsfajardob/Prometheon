@@ -165,16 +165,25 @@ async fn cap_two_is_fair_lets_judges_first_never_blocks_consults_and_keeps_waits
     );
 
     // The wait is stored for the timeline: a queue place, then the admission with its wait.
-    let (mut placed, mut waited) = (false, 0);
-    while let Ok(Ok(stored)) = tokio::time::timeout(TICK, live.recv()).await {
+    // The pool stores its events in the background: read them until a4's admission is stored.
+    let (mut placed, mut waited) = (false, None);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while waited.is_none() {
+        let stored = match tokio::time::timeout_at(deadline, live.recv()).await {
+            Ok(Ok(stored)) => stored,
+            Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
+            Ok(Err(err)) => return Err(err.into()),
+            Err(_) => break,
+        };
         match stored.payload {
             EventPayload::Session(SessionEvent::NodeQueueUpdated { .. }) => placed = true,
             EventPayload::Session(SessionEvent::NodeQueueAdmitted {
                 node_id, waited_ms, ..
-            }) if node_id.as_str() == "a4" => waited = waited_ms,
+            }) if node_id.as_str() == "a4" => waited = Some(waited_ms),
             EventPayload::Session(_) | EventPayload::Run(_) => {}
         }
     }
+    let waited = waited.ok_or("a4's admission was never stored")?;
     assert!(
         placed && waited >= 40,
         "queue events stored, waited {waited} ms"

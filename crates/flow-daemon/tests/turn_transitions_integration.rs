@@ -209,6 +209,21 @@ async fn wait_turns(d: &RunningDaemon, s: &Session, want: &[TurnStatus]) -> Test
     Err(format!("turns never reached {want:?}: {}", body["turns"]).into())
 }
 
+/// Polls the session until the driver has ended it `Completed`.
+async fn wait_completed(d: &RunningDaemon, s: &Session) -> TestResult<Session> {
+    let uri = format!("/api/sessions/{}", s.id);
+    let mut status = Value::Null;
+    for _ in 0..300 {
+        let (_, body) = send(d, Method::GET, &uri, Value::Null).await?;
+        status = body["status"].clone();
+        if status == json!(SessionStatus::Completed) {
+            return Ok(serde_json::from_value(body)?);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    Err(format!("the session never completed: {status}").into())
+}
+
 async fn log_and_checkpoints(
     d: &RunningDaemon,
     ws: &Path,
@@ -534,7 +549,9 @@ async fn the_launch_set_decides_which_nodes_run_and_a_stale_write_is_refused() -
     let req = json!({"disabled_node_ids": ["n_a"],
         "node_overrides": [{"node_id": "n_c", "changes": {"enabled": true}}]});
     let s = launch_with(&d, &project, "flw_three", req).await?;
-    let done = wait_turns(&d, &s, &[TurnStatus::Done]).await?;
+    wait_turns(&d, &s, &[TurnStatus::Done]).await?;
+    // The version is read once the driver ended the session: its finish is its last write.
+    let done = wait_completed(&d, &s).await?;
     let runs = run_texts(&d, ws.path(), &s).await?;
     let ran: Vec<&str> = runs
         .iter()
