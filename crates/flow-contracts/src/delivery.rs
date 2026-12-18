@@ -16,7 +16,10 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use crate::{CardId, CommitAuthorMode, DeliveryId, SessionId};
+use crate::{
+    CardId, CommitAuthorMode, ContractError, ContractResult, DeliveryId, OutputContract,
+    ProjectSettings, SessionId, is_safe_relative_path,
+};
 
 /// Every branch the app creates starts with this. Tidy-up never deletes any other branch.
 pub const APP_BRANCH_PREFIX: &str = "prometheon/";
@@ -383,6 +386,71 @@ pub struct SessionDocumentItem {
     pub title: String,
 }
 
+/// Where documents of record go inside a linked folder when the project names no folder.
+pub const DEFAULT_DOCUMENTS_PATH: &str = "docs/";
+
+/// A project's document settings with their defaults applied ([`ProjectSettings::documents`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ProjectDocumentsSettings {
+    /// Copy the declared documents of record into the repository and back. Off unless the
+    /// project turns it on, so a session leaves nothing in the repository but the work itself
+    /// (CON-002).
+    pub sync_documents_to_repo: bool,
+    /// The linked folder (`LinkedFolder::id`) they go to; the first writable one when missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub documents_folder_id: Option<String>,
+    /// Relative to that folder; [`DEFAULT_DOCUMENTS_PATH`] when the project names none.
+    pub documents_path: String,
+}
+
+impl ProjectSettings {
+    /// The project's document settings, defaults applied (`documents_of_record`,
+    /// `documents_folder` and `documents_folder_id` on the wire).
+    ///
+    /// # Errors
+    /// [`ContractError::InvalidInput`] when `documents_folder` is absolute, holds a `..`
+    /// segment or otherwise leaves the folder.
+    pub fn documents(&self) -> ContractResult<ProjectDocumentsSettings> {
+        let documents_path = match &self.documents_folder {
+            Some(path) if !is_safe_relative_path(path) => {
+                return Err(ContractError::InvalidInput(format!(
+                    "documents folder `{path}` must be a relative path inside the folder"
+                )));
+            }
+            Some(path) => path.trim().to_owned(),
+            None => DEFAULT_DOCUMENTS_PATH.to_owned(),
+        };
+        Ok(ProjectDocumentsSettings {
+            sync_documents_to_repo: self.documents_of_record.unwrap_or(false),
+            documents_folder_id: self.documents_folder_id.clone(),
+            documents_path,
+        })
+    }
+}
+
+/// The documents of record the given output contracts declare: every concrete file a
+/// `OutputContract::Text` names in `expected_files`, first seen first, without repeats. Globs
+/// and paths that would leave the folder are not documents of record. Pass the contracts of a
+/// flow's agents and steps; no file name is assumed.
+pub fn documents_of_record_paths<'a>(
+    contracts: impl IntoIterator<Item = &'a OutputContract>,
+) -> Vec<String> {
+    let mut paths: Vec<String> = Vec::new();
+    for contract in contracts {
+        let OutputContract::Text { expected_files } = contract else {
+            continue;
+        };
+        for file in expected_files {
+            let file = file.trim();
+            let concrete = !file.contains(['*', '?', '[', '{']);
+            if concrete && is_safe_relative_path(file) && !paths.iter().any(|p| p == file) {
+                paths.push(file.to_owned());
+            }
+        }
+    }
+    paths
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
@@ -560,6 +628,86 @@ mod tests {
             "prometheon/session-xyz",
         ] {
             assert_eq!(card_branch_prefix_of_session_branch(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn documents_settings_default_off_and_refuse_paths_outside_the_folder() {
+        let with = |folder: Option<&str>, on: Option<bool>| ProjectSettings {
+            documents_folder: folder.map(str::to_owned),
+            documents_of_record: on,
+            documents_folder_id: Some("fld_1".to_owned()),
+            ..ProjectSettings::default()
+        };
+        assert_eq!(
+            ProjectSettings::default().documents().ok(),
+            Some(ProjectDocumentsSettings {
+                sync_documents_to_repo: false,
+                documents_folder_id: None,
+                documents_path: "docs/".to_owned(),
+            })
+        );
+        // (documents_folder, documents_of_record, resolved (sync, path) or refused)
+        type Case = (
+            Option<&'static str>,
+            Option<bool>,
+            Option<(bool, &'static str)>,
+        );
+        let cases: [Case; 6] = [
+            (None, Some(true), Some((true, "docs/"))),
+            (
+                Some("notes/specs"),
+                Some(false),
+                Some((false, "notes/specs")),
+            ),
+            (Some("/etc"), Some(true), None),
+            (Some("../escape"), None, None),
+            (Some("docs/../../x"), None, None),
+            (Some("C:\\docs"), None, None),
+        ];
+        for (folder, on, expected) in cases {
+            let resolved = with(folder, on).documents().ok();
+            let got = resolved
+                .as_ref()
+                .map(|d| (d.sync_documents_to_repo, d.documents_path.as_str()));
+            assert_eq!(got, expected, "{folder:?}");
+            if let Some(d) = resolved {
+                assert_eq!(d.documents_folder_id.as_deref(), Some("fld_1"));
+            }
+        }
+    }
+
+    #[test]
+    fn documents_of_record_come_only_from_declared_text_contracts() {
+        let text = |files: &[&str]| OutputContract::Text {
+            expected_files: files.iter().map(|f| (*f).to_owned()).collect(),
+        };
+        let cases: Vec<(Vec<OutputContract>, Vec<&str>)> = vec![
+            (Vec::new(), Vec::new()),
+            (
+                vec![OutputContract::Any, OutputContract::Verdict, text(&[])],
+                Vec::new(),
+            ),
+            (
+                vec![
+                    text(&["docs/plan.md", "spec.md"]),
+                    text(&["spec.md", "docs/review.md"]),
+                ],
+                vec!["docs/plan.md", "spec.md", "docs/review.md"],
+            ),
+            (
+                vec![text(&[
+                    "../out.md",
+                    "/abs.md",
+                    "docs/*.md",
+                    "notes/{a,b}.md",
+                    "ok.md",
+                ])],
+                vec!["ok.md"],
+            ),
+        ];
+        for (contracts, expected) in cases {
+            assert_eq!(documents_of_record_paths(&contracts), expected);
         }
     }
 }

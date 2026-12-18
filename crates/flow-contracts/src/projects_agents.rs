@@ -255,7 +255,8 @@ pub struct ProjectSettings {
     pub clean_code_patterns: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note_limit: Option<u32>,
-    /// Folder inside the repository for documents of record (`docs` when missing).
+    /// Folder inside the repository for documents of record (`DEFAULT_DOCUMENTS_PATH` when
+    /// missing); resolved and checked by `ProjectSettings::documents`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub documents_folder: Option<String>,
     /// Keep the session's documents of record in the repository too. Off when missing, so a
