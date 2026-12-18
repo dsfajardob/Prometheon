@@ -208,6 +208,44 @@ pub fn render_agent_main_prompt(template: &str, vars: &HashMap<&str, String>) ->
     render_template_with_lookup(template, |key| vars.get(key).map(String::as_str))
 }
 
+/// The variables a node's prompt is rendered with, before the run's own (`iteration`,
+/// `workdir`, ...): its static variables, then its text inputs by port, then `brief` and
+/// `requirement` from the prompt port when no static variable sets them. The executor and a
+/// held breakpoint both use it, so what a person sees is what the CLI gets.
+#[must_use]
+pub fn node_prompt_variables<'a>(
+    static_vars: Option<&'a BTreeMap<String, String>>,
+    inputs: &'a BTreeMap<flow_contracts::PortId, FlowValue>,
+) -> HashMap<&'a str, String> {
+    let mut vars: HashMap<&str, String> = static_vars
+        .into_iter()
+        .flatten()
+        .map(|(key, value)| (key.as_str(), value.clone()))
+        .collect();
+    for (port_id, value) in inputs {
+        if let FlowValue::Text(text) = value {
+            vars.insert(port_id.as_str(), text.clone());
+        }
+    }
+    if let Some(FlowValue::Text(prompt)) =
+        inputs.get(&flow_contracts::PortId::from(ports::HARNESS_IN_PROMPT))
+    {
+        vars.entry("brief").or_insert_with(|| prompt.clone());
+        vars.entry("requirement").or_insert_with(|| prompt.clone());
+    }
+    vars
+}
+
+/// A node's prompt from its template; an empty render falls back to the prompt input.
+#[must_use]
+pub fn render_node_prompt(template: &str, vars: &HashMap<&str, String>) -> String {
+    let rendered = render_agent_main_prompt(template, vars);
+    match vars.get(ports::HARNESS_IN_PROMPT) {
+        Some(prompt) if rendered.is_empty() => prompt.clone(),
+        Some(_) | None => rendered,
+    }
+}
+
 pub(crate) fn render_template_with_lookup<'a>(
     template: &str,
     mut lookup: impl FnMut(&str) -> Option<&'a str>,
