@@ -32,6 +32,7 @@ import type {
   ReviseSessionSpecResponse,
   Session,
   SessionAssetRecord,
+  SessionAttachment,
   SessionCard,
   SessionFolderBinding,
   SessionId,
@@ -193,6 +194,7 @@ export interface Spec003ApiClient {
   dryRunTrigger?: (triggerId: TriggerId, req: RunTriggerRequest) => Promise<TriggerDryRun>;
   /** The latest firings, newest first (`GET /api/triggers/{id}/runs?limit=`). */
   listTriggerRuns?: (triggerId: TriggerId, limit: number) => Promise<TriggerRunRecord[]>;
+  deleteTrigger?: (triggerId: TriggerId) => Promise<void>;
 }
 
 const RECONNECT_BASE_MS = 250;
@@ -855,6 +857,16 @@ function parseCreateSessionTurnInput(value: unknown, field: string): CreateSessi
   };
 }
 
+function parseSessionAttachment(value: unknown, field: string): SessionAttachment {
+  const rec = expectRecord(value, field);
+  return {
+    name: expectString(rec['name'], `${field}.name`),
+    path: expectString(rec['path'], `${field}.path`),
+    kind: parseAssetKind(rec['kind'], `${field}.kind`),
+    ...(rec['hash'] !== undefined ? { hash: expectNullableString(rec['hash'], `${field}.hash`) } : {}),
+  };
+}
+
 /** Parses the launch choices the daemon prefills; fields it never sends stay absent. */
 function parseCreateSessionRequest(value: unknown, field: string): CreateSessionRequest {
   const rec = expectRecord(value, field);
@@ -864,9 +876,22 @@ function parseCreateSessionRequest(value: unknown, field: string): CreateSession
   const named = rec['named_inputs'];
   const overrides = rec['node_overrides'];
   const disabled = rec['disabled_node_ids'];
+  const bindings = rec['folder_bindings'];
+  const attachments = rec['attachments'];
   return {
     ...(has('project_id') ? { project_id: expectNullableString(rec['project_id'], `${field}.project_id`) } : {}),
     ...(has('flow_id') ? { flow_id: expectNullableString(rec['flow_id'], `${field}.flow_id`) } : {}),
+    ...(has('project_name') ? { project_name: expectNullableString(rec['project_name'], `${field}.project_name`) } : {}),
+    ...(has('spec_id') ? { spec_id: expectNullableString(rec['spec_id'], `${field}.spec_id`) } : {}),
+    ...(has('spec_version') ? { spec_version: expectNullableNumber(rec['spec_version'], `${field}.spec_version`) } : {}),
+    ...(has('skip_spec_turn') ? { skip_spec_turn: parseNullableBoolean(rec['skip_spec_turn'], `${field}.skip_spec_turn`) } : {}),
+    ...(has('skip_optional_steps') ? { skip_optional_steps: parseNullableBoolean(rec['skip_optional_steps'], `${field}.skip_optional_steps`) } : {}),
+    ...(bindings !== undefined
+      ? { folder_bindings: bindings === null ? null : expectArray(bindings, `${field}.folder_bindings`).map((b, i) => parseSessionFolderBinding(b, `${field}.folder_bindings[${String(i)}]`)) }
+      : {}),
+    ...(attachments !== undefined
+      ? { attachments: attachments === null ? null : expectArray(attachments, `${field}.attachments`).map((a, i) => parseSessionAttachment(a, `${field}.attachments[${String(i)}]`)) }
+      : {}),
     title: expectString(rec['title'], `${field}.title`),
     brief: expectString(rec['brief'], `${field}.brief`),
     yolo_enabled: expectBoolean(rec['yolo_enabled'], `${field}.yolo_enabled`),
@@ -1547,6 +1572,10 @@ export function createSpec003ApiClient(
         { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(draft) },
         (raw) => parseTriggerConfig(raw),
       );
+    },
+
+    deleteTrigger(triggerId: TriggerId): Promise<void> {
+      return fetchVoid(`${normalizedBase}/api/triggers/${encodeURIComponent(triggerId)}`, { method: 'DELETE' });
     },
 
     runTrigger(triggerId: TriggerId, req: RunTriggerRequest): Promise<TriggerRunRecord> {

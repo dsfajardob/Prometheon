@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { Project, TriggerConfig, TriggerDryRun, TriggerRunRecord } from '@prometheon/contracts';
-import { canEnableTrigger } from '@prometheon/domain';
+import type { CreateSessionRequest, Project, TriggerConfig, TriggerDryRun, TriggerRunRecord } from '@prometheon/contracts';
+import { canEnableTrigger, createSpec003ApiClient } from '@prometheon/domain';
 import { TriggersTab } from './TriggersTab';
 import type { TriggersClient } from './TriggersTab';
 
@@ -45,7 +45,7 @@ function setup(triggers: TriggerConfig[], runs: TriggerRunRecord[] = []) {
   return { client, onOpenSession, view };
 }
 
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe('TriggersTab', () => {
   it('turns a trigger on only with a daily ceiling and shows its next five starts', async () => {
@@ -93,5 +93,42 @@ describe('TriggersTab', () => {
     expect(missed?.className).not.toBe(failed?.className);
     expect(missed?.getAttribute('title')).toContain('Missed');
     expect(screen.getByTestId('trigger-waiting-on')).toBeTruthy();
+  });
+
+  it('an edit keeps every launch field a to-trigger launch had', async () => {
+    const launch: CreateSessionRequest = {
+      project_id: project.id, flow_id: 'flow_1', title: 'Again {time}', brief: 'Same as before', yolo_enabled: false, turns: [],
+      spec_id: 'spec_1', spec_version: 2, skip_optional_steps: true, max_rounds: 3,
+      folder_bindings: [{ folder_id: 'fld_1', target_branch: 'main' }],
+      attachments: [{ name: 'a.md', path: 'inbox/a.md', kind: 'Text', hash: null }],
+    };
+    const saved = { ...trigger('t1', 2, false), kind: { kind: 'local_call' }, launch };
+    const bodies: unknown[] = [];
+    vi.stubGlobal('fetch', vi.fn((url: string, init: RequestInit) => {
+      if (init.method === 'PUT') bodies.push(JSON.parse(String(init.body)));
+      const body = url.endsWith('/triggers') || init.method === 'PUT' ? (init.method === 'PUT' ? saved : [saved]) : [];
+      return Promise.resolve({ ok: true, status: 200, headers: new Headers(), text: () => Promise.resolve(JSON.stringify(body)) });
+    }));
+    render(<TriggersTab project={project} flows={[]} spec003Client={createSpec003ApiClient('http://daemon.test')} />);
+    fireEvent.click(await screen.findByTestId('trigger-menu-t1'));
+    fireEvent.click(screen.getByTestId('trigger-edit-t1'));
+    fireEvent.change(screen.getByTestId('trigger-name-input'), { target: { value: 'Renamed' } });
+    fireEvent.click(screen.getByTestId('trigger-editor-save'));
+    await waitFor(() => { expect(bodies).toHaveLength(1); });
+    expect(bodies[0]).toMatchObject({ name: 'Renamed', launch: { ...launch, yolo: {} } });
+  });
+
+  it('Delete asks first and removes the trigger only after the confirmation', async () => {
+    const t = trigger('on', 3, true);
+    const deleteTrigger = vi.fn().mockResolvedValue(undefined);
+    const client = { listProjectTriggers: vi.fn().mockResolvedValue([t]), listTriggerRuns: vi.fn().mockResolvedValue([]), deleteTrigger } satisfies TriggersClient;
+    render(<TriggersTab project={project} flows={[]} spec003Client={client} />);
+    fireEvent.click(await screen.findByTestId('trigger-menu-on'));
+    fireEvent.click(screen.getByTestId('trigger-delete-on'));
+    expect(screen.getByTestId('trigger-delete-dialog').textContent).toContain('T on');
+    expect(deleteTrigger).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('trigger-delete-confirm'));
+    await waitFor(() => { expect(deleteTrigger).toHaveBeenCalledWith('on'); });
+    expect(client.listProjectTriggers).toHaveBeenCalledTimes(2);
   });
 });

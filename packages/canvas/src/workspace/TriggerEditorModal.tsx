@@ -58,7 +58,7 @@ export function TriggerEditorModal(props: TriggerEditorModalProps): ReactElement
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const ready = name.trim().length > 0 && flowId.length > 0 && canEnableTrigger({ daily_ceiling: ceiling });
+  const ready = name.trim().length > 0 && (trigger !== null || flowId.length > 0) && canEnableTrigger({ daily_ceiling: ceiling });
 
   function buildKind(): TriggerKind {
     switch (choice) {
@@ -76,13 +76,14 @@ export function TriggerEditorModal(props: TriggerEditorModalProps): ReactElement
   async function save(): Promise<void> {
     setSaving(true);
     setError(null);
-    const base = trigger?.launch ?? { title, brief, yolo_enabled: false, turns: [] };
+    // An edit keeps every launch field it had and changes only what this form shows.
+    const base = trigger?.launch ?? { title, brief, yolo_enabled: false, turns: [], flow_id: flowId };
     try {
       await onSave({
         name: name.trim(),
         enabled: trigger?.enabled ?? false,
         kind: buildKind(),
-        launch: { ...base, flow_id: flowId, title, brief, yolo, yolo_enabled: isYoloOn(yolo) },
+        launch: { ...base, title, brief, yolo, yolo_enabled: isYoloOn(yolo) },
         overlap,
         daily_ceiling: ceiling,
       });

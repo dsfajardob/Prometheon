@@ -14,14 +14,30 @@ import type {
 } from '@prometheon/contracts';
 import { canEnableTrigger } from '@prometheon/domain';
 import type { Spec003ApiClient } from '@prometheon/domain';
-import { Button, Empty, EmptyDescription, EmptyHeader, EmptyTitle, PageContainer, SectionHeading } from '@prometheon/ui';
+import {
+  ActionMenu,
+  AlertDialog,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  Button,
+  DropdownMenuItem,
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyTitle,
+  PageContainer,
+  SectionHeading,
+} from '@prometheon/ui';
 import { Hourglass, Play, Plus } from 'lucide-react';
 import { TriggerEditorModal } from './TriggerEditorModal';
 
 /** The trigger calls of the daemon client this tab uses. */
 export type TriggersClient = Pick<
   Spec003ApiClient,
-  'listProjectTriggers' | 'createTrigger' | 'updateTrigger' | 'runTrigger' | 'dryRunTrigger' | 'listTriggerRuns'
+  'listProjectTriggers' | 'createTrigger' | 'updateTrigger' | 'deleteTrigger' | 'runTrigger' | 'dryRunTrigger' | 'listTriggerRuns'
 >;
 
 export interface TriggersTabProps {
@@ -77,6 +93,7 @@ export function TriggersTab(props: TriggersTabProps): ReactElement {
   const [previews, setPreviews] = useState<Readonly<Record<TriggerId, TriggerDryRun>>>({});
   const [notes, setNotes] = useState<Readonly<Record<TriggerId, string>>>({});
   const [editing, setEditing] = useState<TriggerConfig | 'new' | null>(null);
+  const [deleting, setDeleting] = useState<TriggerConfig | null>(null);
   const [now, setNow] = useState(Date.now());
 
   useEffect(() => {
@@ -171,7 +188,10 @@ export function TriggersTab(props: TriggersTabProps): ReactElement {
                     <Play className="size-3" aria-hidden="true" /> Start now
                   </Button>
                   <Button variant="ghost" size="sm" testId={`trigger-try-${t.id}`} onClick={(): void => { void act(t, async () => { const d = await client?.dryRunTrigger?.(t.id, {}); if (d !== undefined) setPreviews((p) => ({ ...p, [t.id]: d })); return undefined; }); }}>Try it</Button>
-                  <Button variant="ghost" size="sm" testId={`trigger-edit-${t.id}`} onClick={(): void => { setEditing(t); }}>Edit</Button>
+                  <ActionMenu ariaLabel={`More actions for ${t.name}`} testId={`trigger-menu-${t.id}`} align="end">
+                    <DropdownMenuItem testId={`trigger-edit-${t.id}`} onSelect={(): void => { setEditing(t); }}>Edit</DropdownMenuItem>
+                    <DropdownMenuItem destructive testId={`trigger-delete-${t.id}`} onSelect={(): void => { setDeleting(t); }}>Delete</DropdownMenuItem>
+                  </ActionMenu>
                 </div>
               </div>
               {first !== undefined && t.enabled ? (
@@ -205,6 +225,18 @@ export function TriggersTab(props: TriggersTabProps): ReactElement {
           );
         })}
       </PageContainer>
+      <AlertDialog open={deleting !== null} onOpenChange={(open): void => { if (!open) setDeleting(null); }}>
+        <AlertDialogContent testId="trigger-delete-dialog">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete this trigger?</AlertDialogTitle>
+            <AlertDialogDescription>{`"${deleting?.name ?? ''}" stops starting sessions. Sessions it already started stay.`}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <Button variant="ghost" size="sm" onClick={(): void => { setDeleting(null); }}>Cancel</Button>
+            <Button variant="destructive" size="sm" testId="trigger-delete-confirm" onClick={(): void => { const t = deleting; setDeleting(null); if (t !== null) void act(t, async () => { await client?.deleteTrigger?.(t.id); await refresh(); return undefined; }); }}>Delete</Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       {editing !== null ? (
         <TriggerEditorModal trigger={editing === 'new' ? null : editing} flows={flows} onSave={save} onClose={(): void => { setEditing(null); }} />
       ) : null}
