@@ -58,7 +58,7 @@ describe('Project settings tab: defaults for this project (1440x900)', () => {
     await waitFor(() => { expect(getEffectivePreferences).toHaveBeenCalledWith('p1'); });
     const select = screen.getByTestId('project-settings-default-cli-select');
     expect(select).toHaveProperty('value', 'Alpha');
-    expect(within(select).getAllByRole('option').map((o) => o.textContent)).toEqual(['Automatic (first installed)', 'Alpha CLI', 'Beta CLI']);
+    expect(within(select).getAllByRole('option').map((o) => o.textContent)).toEqual(['Alpha CLI', 'Beta CLI']);
     expect(screen.getByTestId('project-settings-default-cli-source').textContent).toBe('From your settings');
     expect(screen.getByTestId('project-settings-cards-input')).toHaveProperty('value', '2');
     expect(screen.queryByTestId('project-settings-default-cli-reset')).toBeNull();

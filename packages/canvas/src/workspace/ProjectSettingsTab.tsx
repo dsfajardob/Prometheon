@@ -477,7 +477,9 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
                   onChange={(e): void => { const id = e.currentTarget.value; updateDraft({ cli: id.length > 0 ? { harness_id: id } : null }); }}
                   className={`${FIELD_CLASS} max-w-48`}
                 >
-                  {defaultCliOptions(harnesses, shownCli?.harness_id ?? null).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+                  {defaultCliOptions(harnesses, shownCli?.harness_id ?? null)
+                    // Automatic means "use your settings" here, so it is offered only when you have no default CLI.
+                    .filter((o) => o.value !== '' || userCli.value === null).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
                 </select>
               )}
             </SettingRow>
