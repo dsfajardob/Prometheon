@@ -1123,3 +1123,16 @@ export function createStarterAgents(
 ): readonly AgentProfile[] {
   return loadBuiltInStarterAgents(nowUtcMs);
 }
+
+/**
+ * Whether a turn or card of the session stopped part-way and waits to resume: the session is
+ * `Paused` and the daemon's session read marked the work `stopped_by` a pause, stop now or a
+ * restart. Derived from live state only, so it clears by itself once the session resumes or
+ * the work runs again.
+ */
+export function isWaitingToResume(
+  session: Pick<Session, 'status'>,
+  work: Pick<SessionTurn, 'stopped_by'> | Pick<SessionCard, 'stopped_by'>,
+): boolean {
+  return session.status === 'Paused' && work.stopped_by !== undefined && work.stopped_by !== null;
+}

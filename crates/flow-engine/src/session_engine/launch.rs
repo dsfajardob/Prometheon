@@ -206,6 +206,7 @@ pub fn build_turns_from_flow(
                 conversation: Vec::new(),
                 activity: Vec::new(),
                 step_id: Some(step.id.clone()),
+                stopped_by: None,
             }
         })
         .collect()

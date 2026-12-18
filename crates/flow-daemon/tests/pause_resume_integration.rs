@@ -346,12 +346,32 @@ async fn stop_now_cuts_the_run_and_resume_reruns_it() -> TestResult {
     let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(dirs.1.path()).await? else {
         return Err("workspace not open".into());
     };
-    wait(&d, &s.id, |s| {
+    // The session read marks the cut turn as stopped by stop now while it waits to run again.
+    let cut = wait(&d, &s.id, |s| {
         s.turns
             .first()
-            .is_some_and(|t| t.status == TurnStatus::Pending)
+            .is_some_and(|t| t.status == TurnStatus::Pending && t.stopped_by.is_some())
     })
     .await?;
+    let stopped_by: Vec<_> = cut.turns.iter().map(|t| t.stopped_by).collect();
+    assert_eq!(stopped_by, [Some(AttemptEnd::StopNow), None]);
+    // A board edit while paused answers with the mark too, so the badges stay.
+    let card = json!({"code": null, "title": "Note", "brief": "", "column": "Backlog", "group_name": null,
+        "tags": [], "depends_on_codes": [], "assigned_agent_name": null, "author_name": null,
+        "round": null, "size": null});
+    let created = post_json(&d, &format!("/api/sessions/{}/cards", s.id), card).await?;
+    let card_id = created["cards"][0]["id"]
+        .as_str()
+        .ok_or("no card")?
+        .to_owned();
+    let uri = format!("/api/sessions/{}/cards/{card_id}", s.id);
+    for (method, answer) in [
+        (Method::POST, created),
+        (Method::PATCH, send(&d, Method::PATCH, &uri).await?.1),
+        (Method::DELETE, send(&d, Method::DELETE, &uri).await?.1),
+    ] {
+        assert_eq!(answer["turns"][0]["stopped_by"], "stop_now", "{method}");
+    }
     let cuts = store.db().list_cut_runs(&s.id).await?;
     assert_eq!(
         cuts.iter().map(|c| c.cut_reason).collect::<Vec<_>>(),
@@ -381,7 +401,9 @@ async fn stop_now_cuts_the_run_and_resume_reruns_it() -> TestResult {
     assert!(!states.contains(&CardExecutionState::Running));
     std::fs::remove_file(dirs.2.path().join("slow"))?;
     assert_eq!(control(&d, &s.id, "resume").await?.0, StatusCode::ACCEPTED);
-    wait(&d, &s.id, |s| s.status == SessionStatus::Completed).await?;
+    let done = wait(&d, &s.id, |s| s.status == SessionStatus::Completed).await?;
+    // Once it ran again nothing is marked stopped.
+    assert!(done.turns.iter().all(|t| t.stopped_by.is_none()));
     let log = events(&d, dirs.1.path(), &s.id).await?;
     assert!(log.iter().any(|e| matches!(
         e,

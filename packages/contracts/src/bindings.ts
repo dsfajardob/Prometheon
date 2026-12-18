@@ -3328,6 +3328,11 @@ export type SessionCard = {
 	qa_not_passed_flag?: boolean | null,
 	total_tokens: number,
 	updated_at_utc_ms: number,
+	/**
+	 *  How this card's work stopped part-way, while it waits to run again. Never stored: the
+	 *  session read fills it from the card's checkpoints.
+	 */
+	stopped_by?: AttemptEnd | null,
 };
 
 /**
@@ -3642,6 +3647,11 @@ export type SessionTurn = {
 	activity: TurnActivityItem[],
 	/**  The flow step this turn runs, set at launch; a turn without one runs no step. */
 	step_id?: StepId | null,
+	/**
+	 *  How this turn's work stopped part-way, while it waits to run again. Never stored: the
+	 *  session read fills it from the turn's checkpoints.
+	 */
+	stopped_by?: AttemptEnd | null,
 };
 
 /**

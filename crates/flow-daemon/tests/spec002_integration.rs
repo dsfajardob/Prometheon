@@ -3893,6 +3893,7 @@ async fn ac_spec02_multidoc_import_diff_progress_and_folder_copy() -> TestResult
             sent_back_count: 0,
             total_tokens: 0,
             updated_at_utc_ms: 1000,
+            stopped_by: None,
         }],
         timeline: Vec::new(),
         assets: Vec::new(),

@@ -1,6 +1,7 @@
 import type {
   AfterRestartPolicy,
   AssetKind,
+  AttemptEnd,
   AttentionItem,
   AttentionKind,
   BoardColumn,
@@ -336,6 +337,20 @@ function parseBoardColumn(value: unknown, field: string): BoardColumn {
   }
 }
 
+function parseStoppedBy(value: unknown, field: string): { readonly stopped_by?: AttemptEnd } {
+  switch (value) {
+    case undefined:
+    case null:
+      return {};
+    case 'drained':
+    case 'stop_now':
+    case 'shutdown':
+      return { stopped_by: value };
+    default:
+      throw new Error(`Invalid AttemptEnd for ${field}`);
+  }
+}
+
 function parseCardSize(value: unknown, field: string): CardSize {
   switch (value) {
     case 'S':
@@ -618,6 +633,7 @@ function parseSessionTurn(value: unknown, field: string): SessionTurn {
       (item, idx) =>
         parseTurnActivityItem(item, `${field}.activity[${String(idx)}]`),
     ),
+    ...parseStoppedBy(rec['stopped_by'], `${field}.stopped_by`),
   };
 }
 
@@ -672,6 +688,7 @@ function parseSessionCard(value: unknown, field: string): SessionCard {
       rec['updated_at_utc_ms'],
       `${field}.updated_at_utc_ms`,
     ),
+    ...parseStoppedBy(rec['stopped_by'], `${field}.stopped_by`),
   };
 }
 

@@ -191,7 +191,7 @@ type UnitSlot = (TurnId, Option<CardId>);
 /// Why a stopped daemon's run failed its attempt (at startup, or when the driver rebuilds).
 /// How much of a failed step's reason the turn keeps; the run details keep all of it.
 const MAX_REASON_CHARS: usize = 600;
-const RUN_GONE: &str = "Interrupted: its run is no longer running";
+pub(crate) const RUN_GONE: &str = "Interrupted: its run is no longer running";
 /// Why a pause drained a run: its next attempt takes over the review gates it waited at.
 const PAUSE_DRAINED: &str =
     "Paused before the step finished; it runs again when the session resumes";

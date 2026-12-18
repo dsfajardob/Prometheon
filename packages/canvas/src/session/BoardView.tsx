@@ -18,6 +18,7 @@ import type {
 import {
   computeCardWaves,
   getUnmetCardDependencies,
+  isWaitingToResume,
   useProjectStore,
   useSessionStore,
 } from '@prometheon/domain';
@@ -623,6 +624,14 @@ export function BoardView(props: SessionViewProps): ReactElement {
                       ) : null}
 
                       <div className="mt-2 flex flex-wrap gap-1">
+                        {isWaitingToResume(session, card) ? (
+                          <span
+                            data-testid={`board-card-waiting-${card.code}`}
+                            className={`${PILL_CLASS} bg-status-warning/14 font-medium text-status-warning`}
+                          >
+                            Waiting to resume
+                          </span>
+                        ) : null}
                         {card.column !== 'Done' ? (
                           <span
                             data-testid={`board-card-wave-${card.code}`}

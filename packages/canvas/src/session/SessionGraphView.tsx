@@ -11,7 +11,7 @@ import type {
   TurnId,
   TurnStatus,
 } from '@prometheon/contracts';
-import { useAgentRosterStore, useSessionStore } from '@prometheon/domain';
+import { isWaitingToResume, useAgentRosterStore, useSessionStore } from '@prometheon/domain';
 import { getOfflineBundledAgents } from '../offlineDefinitions';
 import {
   ConversationCounter,
@@ -112,6 +112,8 @@ export type GraphTurnNodeData = {
   readonly showTalkLines: boolean;
   /** An open gate of the daemon waits on this turn. */
   readonly needsYou: boolean;
+  /** The session paused while this turn ran; it goes on when the session resumes. */
+  readonly waitingToResume: boolean;
   readonly selectedAgentKey: string | null;
   readonly globalSelectedAgentKey?: string | null | undefined;
   readonly globalSelectedAgentName?: string | null | undefined;
@@ -802,9 +804,18 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
               {turn.title}
             </span>
           </div>
-          <span className="shrink-0 text-[10px] text-muted-foreground">
-            {formatTurnStatusLabel(turn.status)}
-          </span>
+          {data.waitingToResume ? (
+            <span
+              data-testid={`graph-waiting-${turn.id}`}
+              className="shrink-0 rounded-sm bg-status-warning/14 px-1.5 py-0.5 text-[10px] font-medium text-status-warning"
+            >
+              Waiting to resume
+            </span>
+          ) : (
+            <span className="shrink-0 text-[10px] text-muted-foreground">
+              {formatTurnStatusLabel(turn.status)}
+            </span>
+          )}
         </div>
 
         <div className="mt-1 truncate text-[10px] tabular-nums text-muted-foreground">
@@ -1103,6 +1114,7 @@ export function buildSessionGraphTopology(params: {
         heatRatio,
         showTalkLines,
         needsYou: (gates ?? []).some((g) => g.session_id === session.id && g.turn_id === turn.id),
+        waitingToResume: isWaitingToResume(session, turn),
         selectedAgentKey: activeAgentKeyForTurn,
         globalSelectedAgentKey,
         globalSelectedAgentName,
