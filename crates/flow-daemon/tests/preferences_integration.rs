@@ -225,6 +225,21 @@ async fn effective_preferences_and_refused_writes() -> TestResult {
     let (_, stored) = send(&daemon, Method::GET, &project_uri, None).await?;
     assert_eq!(stored.get("settings"), Some(&project_settings));
 
+    // A stored CLI the registry no longer has never refuses a patch of another key (D-065).
+    let stale = json!({ "default_cli": { "harness_id": "RemovedCli" } });
+    tokio::fs::write(&settings_file, stale.to_string()).await?;
+    let cases = [
+        (json!({ "start_page": "flows" }), StatusCode::OK),
+        (unknown_cli, StatusCode::UNPROCESSABLE_ENTITY),
+    ];
+    for (patch, expected) in cases {
+        let (status, body) = send(&daemon, Method::PATCH, "/api/settings", Some(patch)).await?;
+        assert_eq!(status, expected, "{body}");
+        if expected == StatusCode::UNPROCESSABLE_ENTITY {
+            assert_eq!(refused_field(&body), Some("default_cli.harness_id"));
+        }
+    }
+
     daemon.shutdown().await;
     Ok(())
 }

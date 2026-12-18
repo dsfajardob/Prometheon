@@ -298,19 +298,32 @@ async fn put_settings(
     Json(raw): Json<Value>,
 ) -> Result<Json<AppSettings>, Spec002ApiError> {
     let _writing = state.settings_writes.lock().await;
-    write_settings(&state, &raw, Map::new()).await
+    write_settings(&state, &raw, Map::new(), None).await
 }
 
 /// Saves `raw` as the whole settings and applies its concurrency caps to the live pool. The
 /// caller holds `settings_writes`, so no two writes interleave. `kept` holds stored values that
-/// do not parse and were not changed; they are written back as they were.
+/// do not parse and were not changed; they are written back as they were. `changed` names the
+/// top-level keys a patch sets: only they pass the preference rule, so a stored value the write
+/// does not change never refuses it (D-065); `None` checks the whole body.
 async fn write_settings(
     state: &AppState,
     raw: &Value,
     kept: Map<String, Value>,
+    changed: Option<&Map<String, Value>>,
 ) -> Result<Json<AppSettings>, Spec002ApiError> {
     let settings = parse_settings_object(raw)?;
-    let errors = validate_preferences(&settings, &state.harness_registry.descriptors());
+    let errors = match (changed, serde_json::to_value(&settings)) {
+        (Some(patch), Ok(Value::Object(mut typed))) => {
+            typed.retain(|key, _| patch.contains_key(key));
+            let named =
+                serde_json::from_value::<AppSettings>(Value::Object(typed)).unwrap_or_default();
+            validate_preferences(&named, &state.harness_registry.descriptors())
+        }
+        (Some(_) | None, _) => {
+            validate_preferences(&settings, &state.harness_registry.descriptors())
+        }
+    };
     if let Some(first) = errors.first() {
         return Err(Spec002ApiError::unprocessable(
             first.message.clone(),
@@ -384,7 +397,7 @@ async fn apply_settings_patch(
     nested_merge: bool,
 ) -> Result<Json<AppSettings>, Spec002ApiError> {
     let Some(patch) = raw.as_object() else {
-        return write_settings(state, &raw, Map::new()).await;
+        return write_settings(state, &raw, Map::new(), None).await;
     };
     if let Some(key) = patch.keys().find(|k| !KNOWN_KEYS.contains(&k.as_str())) {
         return Err(invalid_field(
@@ -419,7 +432,7 @@ async fn apply_settings_patch(
             return Err(invalid_field(&path, "unknown_setting", message));
         }
     }
-    write_settings(state, &merged, kept).await
+    write_settings(state, &merged, kept, Some(patch)).await
 }
 
 #[cfg(test)]
