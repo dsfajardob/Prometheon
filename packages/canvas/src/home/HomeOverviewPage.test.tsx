@@ -588,23 +588,23 @@ describe('Trigger starts: session action, attribution, Needs you and keeping awa
   });
 
   it('makes an off trigger from a session, shows who started it, and opens the Triggers tab', async () => {
-    const createTrigger = vi.fn<NonNullable<Spec003ApiClient['createTrigger']>>(async (projectId, draft) => (
-      { ...draft, id: 'trg_2', project_id: projectId, overlap: 'queue', created_at_utc_ms: 0, updated_at_utc_ms: 0 }
-    ));
+    const sessionToTrigger = vi.fn<NonNullable<Spec003ApiClient['sessionToTrigger']>>(async (_sessionId, req) => ({
+      id: 'trg_2', project_id: 'prj_01JCALCULADORA', name: req.name ?? '', enabled: false, kind: req.kind, overlap: 'queue',
+      daily_ceiling: req.daily_ceiling, created_at_utc_ms: 0, updated_at_utc_ms: 0,
+      launch: { project_id: 'prj_01JCALCULADORA', project_name: null, flow_id: 'flw_nightly', title: 'T', brief: '', yolo_enabled: false, turns: [] },
+    }));
     const session = makeSession({
       id: 'ses_trig', project_id: 'prj_01JCALCULADORA', flow_id: 'flw_nightly', status: 'Completed',
       trigger_attribution: { trigger_id: 'trg_1', trigger_name: 'Nightly build', idempotency_key: 'k', fired_at_utc_ms: Date.UTC(2026, 11, 18, 2, 0) },
     });
-    render(<SessionWorkspace session={session} activeTab="summary" agents={[]} spec003Client={{ ...createSpec003ApiClient('http://127.0.0.1:1'), createTrigger }} onChangeTab={vi.fn()} onBackToHome={vi.fn()} />);
+    render(<SessionWorkspace session={session} activeTab="summary" agents={[]} spec003Client={{ ...createSpec003ApiClient('http://127.0.0.1:1'), sessionToTrigger }} onChangeTab={vi.fn()} onBackToHome={vi.fn()} />);
     expect(screen.getByTestId('session-trigger-attribution').textContent).toMatch(/^Started by Nightly build, \S/);
     fireEvent.click(screen.getByTestId('session-controls-trigger'));
     expect(screen.queryByTestId('session-control-finish')).toBeNull();
     fireEvent.click(screen.getByTestId('session-make-trigger'));
     await waitFor(() => { expect(useProjectStore.getState().activeTab).toBe('triggers'); });
-    expect(createTrigger).toHaveBeenCalledWith('prj_01JCALCULADORA', expect.objectContaining({
-      enabled: false, kind: { kind: 'local_call' }, daily_ceiling: 1,
-      launch: expect.objectContaining({ flow_id: 'flw_nightly', turns: [], title: session.title }),
-    }));
+    // The daemon copies the launch from what the session stored.
+    expect(sessionToTrigger).toHaveBeenCalledWith('ses_trig', { name: session.title, kind: { kind: 'local_call' }, overlap: 'queue', daily_ceiling: 1 });
     expect(useProjectStore.getState().activeProjectId).toBe('prj_01JCALCULADORA');
     expect(useProjectStore.getState().focusedTriggerId).toBe('trg_2');
   });

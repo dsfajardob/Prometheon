@@ -15,7 +15,6 @@ import type {
 import type {
   AgentProfile,
   CommitAuthorMode,
-  CreateSessionRequest,
   CreateSessionTurnInput,
   DeliveryPolicy,
   FlowGraph,
@@ -181,44 +180,6 @@ function getSessionStatusDotClass(status: SessionStatus): string {
       return unreachable;
     }
   }
-}
-
-/** What a trigger made from this session launches: the same flow or turns, brief and choices. */
-function launchOf(session: Session): CreateSessionRequest {
-  const snap = session.launch_snapshot;
-  return {
-    project_id: session.project_id ?? null,
-    flow_id: session.flow_id ?? null,
-    project_name: session.project_name,
-    title: session.title,
-    brief: session.brief,
-    yolo_enabled: session.yolo_enabled,
-    // A flow session is launched from its flow again; a session of hand-written turns repeats them.
-    turns: session.flow_id != null ? [] : session.turns.map((t) => ({
-      title: t.title,
-      round: t.round,
-      requires: t.requires,
-      output_spec: t.output_spec,
-      human_gate: t.human_gate,
-      loop_label: t.loop_label ?? null,
-      agent_names: t.agents.map((a) => a.agent_name),
-    })),
-    delivery_policy: session.delivery_policy,
-    commit_author_mode: session.commit_author_mode,
-    spec_id: session.spec_id ?? null,
-    skip_spec_turn: session.skip_spec_turn ?? null,
-    skip_optional_steps: session.skip_optional_steps ?? null,
-    folder_bindings: session.folder_bindings ?? null,
-    yolo: session.yolo ?? snap?.yolo ?? null,
-    max_rounds: snap?.max_rounds ?? null,
-    cards_by: snap?.cards_by ?? null,
-    input_is_spec: snap?.input_is_spec ?? null,
-    selected_folder_ids: snap?.selected_folder_ids ?? null,
-    named_inputs: snap?.named_inputs ?? null,
-    node_overrides: snap?.node_overrides ?? null,
-    disabled_node_ids: snap?.chosen_disabled_node_ids ?? null,
-    attachments: snap?.attachments ?? null,
-  };
 }
 
 export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
@@ -485,15 +446,14 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     useNavigationStore.getState().setActivePage('home');
   };
 
-  const canMakeTrigger = session.project_id != null && effectiveClient?.createTrigger !== undefined;
+  const canMakeTrigger = session.project_id != null && effectiveClient?.sessionToTrigger !== undefined;
   const handleMakeTrigger = (): void => {
-    if (session.project_id == null || effectiveClient?.createTrigger === undefined) return;
-    // Made off, called from this computer only, at most once a day: the person sets it up before it runs.
-    effectiveClient.createTrigger(session.project_id, {
+    if (session.project_id == null || effectiveClient?.sessionToTrigger === undefined) return;
+    // The daemon copies the launch (made off, called from this computer only, at most once a day):
+    // the person sets it up before it runs.
+    effectiveClient.sessionToTrigger(session.id, {
       name: session.title,
-      enabled: false,
       kind: { kind: 'local_call' },
-      launch: launchOf(session),
       overlap: 'queue',
       daily_ceiling: 1,
     }).then((made) => { openProjectTriggers(made.id); })

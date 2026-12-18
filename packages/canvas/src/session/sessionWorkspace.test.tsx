@@ -1219,6 +1219,29 @@ describe('Session-wide pause banner and header controls', () => {
     expect(screen.queryByTestId('session-pause-resume-toggle')).toBeNull();
   });
 
+  it('makes a trigger through the daemon, which copies the launch, and opens it', async () => {
+    const done = makeSession({ id: 'ses_trig', project_id: 'prj_trig', status: 'Completed', turns });
+    const made = {
+      id: 'trg_made', project_id: done.project_id, name: done.title, enabled: false, kind: { kind: 'local_call' },
+      launch: { project_id: done.project_id, project_name: null, title: done.title, brief: '', yolo_enabled: false, turns: [] },
+      overlap: 'queue', daily_ceiling: 1, created_at_utc_ms: 1, updated_at_utc_ms: 1,
+    };
+    const fetchSpy = stubDaemon({ 'to-trigger': new Response(JSON.stringify(made), { status: 201, headers: { 'Content-Type': 'application/json' } }) });
+    useSessionStore.getState().setSessions([done]);
+    render(<Harness initialSessionId="ses_trig" />);
+
+    fireEvent.click(screen.getByTestId('session-controls-trigger'));
+    fireEvent.click(screen.getByTestId('session-make-trigger'));
+    await waitFor(() => expect(useProjectStore.getState().focusedTriggerId).toBe('trg_made'));
+    const sent = fetchSpy.mock.calls.find(([input]) => typeof input === 'string' && input.endsWith('/to-trigger'));
+    expect(sent?.[0]).toBe('http://127.0.0.1:4310/api/sessions/ses_trig/to-trigger');
+    const body: unknown = JSON.parse(typeof sent?.[1]?.body === 'string' ? sent[1].body : '{}');
+    // Only the choices go; the daemon builds the launch from what the session stored.
+    expect(body).toEqual({ name: done.title, kind: { kind: 'local_call' }, overlap: 'queue', daily_ceiling: 1 });
+    expect(fetchSpy.mock.calls.some(([input]) => typeof input === 'string' && input.endsWith('/triggers'))).toBe(false);
+    useProjectStore.getState().focusTrigger(null);
+  });
+
   it('shows no banner for a Paused session that nothing paused (between turns)', () => {
     useSessionStore.getState().setSessions([makeSession({ id: 'ses_pause', status: 'Paused', pause_reason: null, turns })]);
     render(<Harness initialSessionId="ses_pause" />);
