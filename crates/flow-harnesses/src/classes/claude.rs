@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path};
 
 use flow_contracts::{
     AgentInvocation, CliHarnessBackend, ContractError, ConversationMode, EnvChanges,
@@ -86,7 +86,7 @@ impl_cli_harness_backend! {
         fn build_invocation(&self, invocation: &AgentInvocation) -> HarnessCommandLine {
             let read_only = read_only_paths(invocation)
                 .iter()
-                .map(|dir| claude_rule_path(dir).map(|rule| (dir, rule)))
+                .map(|dir| claude_rule_path(dir))
                 .collect::<Result<Vec<_>, _>>();
             let mut args = vec![
                 "--print".to_owned(),
@@ -197,21 +197,26 @@ impl_cli_harness_backend! {
     }
 }
 
-/// Every path is user data, so it only ever travels inside `--flag=value`.
-fn push_read_only_rules(args: &mut Vec<String>, dirs: &[(&PathBuf, String)]) {
-    for (dir, _) in dirs {
-        args.push(format!("--add-dir={}", dir.to_string_lossy()));
+/// Every path is user data, so it only ever travels inside `--flag=value`. `--add-dir` and the
+/// deny rules use the same normalised absolute path, so they always name the same folder.
+fn push_read_only_rules(args: &mut Vec<String>, dirs: &[String]) {
+    for dir in dirs {
+        args.push(format!("--add-dir={dir}"));
     }
-    for (_, rule_path) in dirs {
+    for dir in dirs {
         for tool in ["Edit", "Write"] {
-            args.push(format!("--disallowedTools={tool}({rule_path}/**)"));
+            // `//path` is absolute in Claude's permission rules (a single `/` is project-relative).
+            args.push(format!("--disallowedTools={tool}(/{dir}/**)"));
         }
     }
 }
 
-/// The folder as Claude's permission rules read it (`//path` is absolute; a single `/` is
-/// relative to the project), or why the rule syntax cannot hold it exactly. Windows drive paths
-/// are refused: no help text installed here confirms their rule form.
+/// The folder as one normalised absolute path (`/a/b`, no `.`, `..`, doubled or trailing
+/// slashes), or why Claude's permission rules cannot hold it exactly. A rule that does not match
+/// the path Claude resolves an edit to would leave the folder writable, so anything ambiguous is
+/// refused: relative paths (they resolve against the agent's folder, and `~`, `!` and `#` change
+/// meaning in rules), `.` and `..` segments, Windows drive and UNC paths (no confirmed rule form),
+/// rule syntax characters, quotes, control characters and whitespace other than a plain space.
 fn claude_rule_path(dir: &Path) -> Result<String, String> {
     let refuse = |why: &str| {
         Err(format!(
@@ -219,25 +224,43 @@ fn claude_rule_path(dir: &Path) -> Result<String, String> {
             dir.to_string_lossy()
         ))
     };
-    let Some(path) = dir.to_str() else {
+    let Some(raw) = dir.to_str() else {
         return refuse("its path is not valid UTF-8");
     };
-    let mut chars = path.chars();
+    let mut chars = raw.chars();
     if chars.next().is_some_and(|c| c.is_ascii_alphabetic()) && chars.next() == Some(':') {
         return refuse("a Windows drive path has no confirmed rule form");
     }
-    if let Some(c) = path
-        .chars()
-        .find(|c| c.is_control() || "(),*?[]{}\\".contains(*c))
-    {
+    if let Some(c) = raw.chars().find(|c| {
+        c.is_control() || (c.is_whitespace() && *c != ' ') || "(),*?[]{}\\\"'".contains(*c)
+    }) {
         return refuse(&format!("its path contains {c:?}"));
     }
-    let path = path.trim_end_matches('/');
-    Ok(if dir.to_string_lossy().starts_with('/') {
-        format!("/{path}")
-    } else {
-        path.to_owned()
-    })
+    if !raw.starts_with('/') {
+        return refuse("it is not an absolute path");
+    }
+    let mut parts = Vec::new();
+    for component in dir.components() {
+        match component {
+            Component::RootDir => {}
+            Component::Normal(part) => match part.to_str() {
+                Some(part) => parts.push(part),
+                None => return refuse("its path is not valid UTF-8"),
+            },
+            Component::CurDir | Component::ParentDir => {
+                return refuse("its path has a '.' or '..' segment");
+            }
+            Component::Prefix(_) => return refuse("a Windows path has no confirmed rule form"),
+        }
+    }
+    // `Path::components` drops a `.` in the middle (`/a/./b`); refuse it like `..`.
+    if raw.split('/').any(|seg| seg == "." || seg == "..") {
+        return refuse("its path has a '.' or '..' segment");
+    }
+    if parts.is_empty() {
+        return refuse("the root folder cannot be a read-only folder");
+    }
+    Ok(format!("/{}", parts.join("/")))
 }
 
 fn claude_usage_from_obj(
@@ -568,16 +591,43 @@ mod tests {
     #[test]
     fn read_only_folders_the_rule_syntax_cannot_hold_fail_closed() {
         let held = [
-            ("/srv/shared docs", "//srv/shared docs"),
-            ("/srv/ro/", "//srv/ro"),
-            ("-ro", "-ro"),
+            ("/srv/shared docs", "/srv/shared docs"),
+            ("/srv/ro/", "/srv/ro"),
+            ("/srv//x", "/srv/x"),
+            ("/srv/-ro", "/srv/-ro"),
         ];
-        for (dir, rule) in held {
-            assert_eq!(super::claude_rule_path(Path::new(dir)).as_deref(), Ok(rule));
+        for (dir, path) in held {
+            assert_eq!(super::claude_rule_path(Path::new(dir)).as_deref(), Ok(path));
         }
         let refused = [
-            "/a(b", "/a)b", "/a,b", "/a*b", "/a?b", "/a[b", "/a]b", "/a{b", "/a}b", "/a\nb",
-            "/a\u{7}b", "/a\\b", "C:\\x\\y", "c:/x/y",
+            "/a(b",
+            "/a)b",
+            "/a,b",
+            "/a*b",
+            "/a?b",
+            "/a[b",
+            "/a]b",
+            "/a{b",
+            "/a}b",
+            "/a\nb",
+            "/a\u{7}b",
+            "/a\\b",
+            "C:\\x\\y",
+            "c:/x/y",
+            "/a\tb",
+            "/a\u{a0}b",
+            "/a\u{2028}b",
+            "/a\"b",
+            "/a'b",
+            "-ro",
+            "ro",
+            "~/x",
+            "!x",
+            "#x",
+            "/srv/a/../b",
+            "/srv/./b",
+            "/",
+            "//",
         ];
         for dir in refused {
             let mut inv = preview_invocation(None, None, String::new(), "Go".to_owned());

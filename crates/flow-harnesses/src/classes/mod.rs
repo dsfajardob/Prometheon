@@ -490,7 +490,7 @@ mod tests {
             /// for a class whose CLI help confirms no write-deny form.
             expected_read_only_args: &'static [&'static str],
         }
-        let read_only_dirs = vec![PathBuf::from("-ro"), PathBuf::from("/srv/shared docs")];
+        let read_only_dirs = vec![PathBuf::from("/srv/-ro"), PathBuf::from("/srv/shared docs")];
 
         let cases = [
             GoldenCase {
@@ -568,10 +568,10 @@ mod tests {
                 expected_env_keys: &[],
                 expected_scratch_paths: &[],
                 expected_read_only_args: &[
-                    "--add-dir=-ro",
+                    "--add-dir=/srv/-ro",
                     "--add-dir=/srv/shared docs",
-                    "--disallowedTools=Edit(-ro/**)",
-                    "--disallowedTools=Write(-ro/**)",
+                    "--disallowedTools=Edit(//srv/-ro/**)",
+                    "--disallowedTools=Write(//srv/-ro/**)",
                     "--disallowedTools=Edit(//srv/shared docs/**)",
                     "--disallowedTools=Write(//srv/shared docs/**)",
                 ],
