@@ -62,7 +62,9 @@ struct UpdateReq {
 struct MsgReq {
     content: String,
     project_id: Option<ProjectId>,
-    orchestrator_agent_id: Option<AgentId>,
+    /// An agent for this message; `null` clears the chat's picked agent (the default CLI runs).
+    #[serde(default, deserialize_with = "dbl")]
+    orchestrator_agent_id: Option<Option<AgentId>>,
 }
 fn dbl<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     de: D,
@@ -347,28 +349,28 @@ async fn send_message(
         true,
     )
     .await?;
-    let orch = req
-        .orchestrator_agent_id
-        .or_else(|| chat.orchestrator_agent_id.clone())
-        .ok_or_else(|| {
-            err422(
-                "orchestrator_agent_id",
-                "required",
-                "Select an orchestrator agent",
-            )
-        })?;
-    let agent = match find_agent_location(&st, &orch, false).await? {
-        WorkspaceSearch::Found((_, a)) => a,
-        WorkspaceSearch::NotFound => {
-            return Err(Spec002ApiError::not_found(format!(
-                "Agent '{orch}' not found"
-            )));
-        }
-        WorkspaceSearch::Unavailable(u) => {
-            return Err(WorkspaceUnavailable::many_into_api_error(&u));
-        }
+    let orch = match &req.orchestrator_agent_id {
+        Some(picked) => picked.clone(),
+        None => chat.orchestrator_agent_id.clone(),
     };
-    let _ = resolve_mcp_backend(&st, &agent)?;
+    if req.orchestrator_agent_id == Some(None) && chat.orchestrator_agent_id.is_some() {
+        let _ = s.db().update_chat(&chat.id, None, None, Some(None)).await?;
+    }
+    let cli = match orch {
+        Some(orch) => match find_agent_location(&st, &orch, false).await? {
+            WorkspaceSearch::Found((_, a)) => BuilderCli::from_agent(&a)?,
+            WorkspaceSearch::NotFound => {
+                return Err(Spec002ApiError::not_found(format!(
+                    "Agent '{orch}' not found"
+                )));
+            }
+            WorkspaceSearch::Unavailable(u) => {
+                return Err(WorkspaceUnavailable::many_into_api_error(&u));
+            }
+        },
+        None => default_builder_cli(&st, &s).await?,
+    };
+    let _ = resolve_mcp_backend(&st, &cli)?;
     let draft = s
         .db()
         .ensure_draft_for_chat(&chat.id)
@@ -389,13 +391,15 @@ async fn send_message(
         token_usage: None,
     };
     let u_msg = s.db().append_message(um_p).await?;
-    let turn = run_builder_turn(&st, &s, &chat, &draft.id, &agent, &req.content, ed).await?;
-    if let Some(conv) = turn.conv_id.as_deref() {
-        let _ = s
-            .db()
-            .set_chat_conversation_id(&chat.id, Some(conv))
-            .await?;
-    }
+    let turn = run_builder_turn(&st, &s, &chat, &draft.id, &cli, &req.content, ed).await?;
+    let same_cli = chat.cli_conversation_harness_id.as_ref() == Some(&cli.harness_id);
+    let conv = turn
+        .conv_id
+        .or_else(|| chat.cli_conversation_id.clone().filter(|_| same_cli));
+    let _ = s
+        .db()
+        .set_chat_conversation_id(&chat.id, conv.as_deref(), Some(&cli.harness_id))
+        .await?;
     let latest = s.db().get_draft(&draft.id).await?;
     let changed = latest
         .as_ref()
@@ -426,6 +430,68 @@ async fn send_message(
         .await;
     Ok(Json(
         json!({ "user_message": u_msg, "assistant_message": a_msg, "draft": latest }),
+    ))
+}
+
+/// The default CLI of the chat's project (D-064). One that cannot run Builder chat refuses with
+/// its reason on `default_cli`; nothing ever runs on another CLI instead (D-065).
+async fn default_builder_cli(
+    st: &AppState,
+    store: &WorkspaceStore,
+) -> Result<BuilderCli, Spec002ApiError> {
+    let project = store
+        .db()
+        .get_workspace_project()
+        .await?
+        .and_then(|r| r.settings)
+        .and_then(|s| s.preferences);
+    let res = crate::preferences_routes::effective_preferences(st, project.as_ref())
+        .await?
+        .default_cli;
+    let named = res.chosen.as_ref().or(res.effective.as_ref());
+    let name = named.map_or_else(
+        || "No CLI".to_owned(),
+        |c| {
+            st.harness_registry
+                .get(&c.harness_id)
+                .map_or_else(|| c.harness_id.to_string(), |b| b.display_name().to_owned())
+        },
+    );
+    if res.can_run_builder
+        && let Some(c) = res.effective
+    {
+        return Ok(BuilderCli {
+            harness_id: c.harness_id,
+            model: c.model,
+            effort: c.effort,
+            system_prompt: String::new(),
+        });
+    }
+    let (code, msg) = match res.status {
+        DefaultCliStatus::NotInstalled => (
+            "not_installed",
+            format!("The default CLI {name} is not installed"),
+        ),
+        DefaultCliStatus::ModelUnavailable => (
+            "model_unavailable",
+            format!(
+                "The default CLI {name} no longer offers the model {}",
+                res.chosen.and_then(|c| c.model).unwrap_or_default()
+            ),
+        ),
+        DefaultCliStatus::NoneInstalled => (
+            "none_installed",
+            format!("No CLI is installed, so the default CLI {name} cannot run"),
+        ),
+        DefaultCliStatus::Ready | DefaultCliStatus::NotSet => (
+            "mcp_unsupported",
+            format!("The default CLI {name} cannot run Builder chat: it has no MCP support"),
+        ),
+    };
+    Err(err422(
+        "default_cli",
+        code,
+        format!("{msg}. Choose another default CLI in Settings, or pick an agent for this chat."),
     ))
 }
 
