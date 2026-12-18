@@ -15,6 +15,7 @@ pub mod artifact_rules;
 pub mod branch_gate;
 pub mod builder_draft;
 pub mod catalog_rules;
+pub mod clean_code;
 pub mod code_output;
 pub mod concurrency_queue;
 pub mod conditions;
@@ -72,6 +73,7 @@ pub use catalog_rules::{
     find_agent_profiles_with_removed_models, find_agents_with_removed_models, merge_catalog_layers,
     merge_harness_catalog,
 };
+pub use clean_code::{PathChange, evaluate_added_paths, propose_gitignore};
 pub use code_output::{ParsedCodeOutput, parse_code_output};
 pub use concurrency_queue::{
     Admitted, ConcurrencyQueueState, EnqueueOutcome, QueuePosition, QueueTicket,
