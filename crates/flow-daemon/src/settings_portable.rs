@@ -113,6 +113,53 @@ fn imported_settings(body: &Value) -> Result<&Map<String, Value>, Spec002ApiErro
         })
 }
 
+fn not_a_setting(path: &str) -> FieldValidationError {
+    FieldValidationError {
+        field: path.to_owned(),
+        code: "unknown_setting".to_owned(),
+        message: format!("'{path}' is not a setting."),
+    }
+}
+
+/// The fields of a refusal (422); any other error is passed on.
+fn refusal_fields(err: Spec002ApiError) -> Result<Vec<FieldValidationError>, Spec002ApiError> {
+    if err.0.status == StatusCode::UNPROCESSABLE_ENTITY.as_u16() {
+        Ok(err.0.fields)
+    } else {
+        Err(err)
+    }
+}
+
+/// The accepted top-level keys the refusal names.
+fn carried_keys(
+    fields: &[FieldValidationError],
+    accepted: &Map<String, Value>,
+) -> BTreeSet<String> {
+    fields
+        .iter()
+        .filter_map(|f| f.field.split('.').next())
+        .filter(|key| accepted.contains_key(*key))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The stall warning must come before the stop: a refusal of their order that names the one
+/// the import does not carry names the one it carries instead.
+fn point_at_carried(fields: &mut [FieldValidationError], accepted: &Map<String, Value>) {
+    const STALL_ORDER: [&str; 2] = ["stall_warn_minutes", "stall_stop_minutes"];
+    for field in fields {
+        let Some(other) = STALL_ORDER.iter().find(|k| **k != field.field) else {
+            continue;
+        };
+        if STALL_ORDER.contains(&field.field.as_str())
+            && !accepted.contains_key(&field.field)
+            && accepted.contains_key(*other)
+        {
+            (*other).clone_into(&mut field.field);
+        }
+    }
+}
+
 fn to_object(settings: &AppSettings) -> Result<Map<String, Value>, Spec002ApiError> {
     match serde_json::to_value(settings) {
         Ok(Value::Object(obj)) => Ok(obj),
@@ -169,38 +216,62 @@ async fn import_settings(
         if KNOWN_KEYS.contains(&key.as_str()) {
             accepted.insert(key.clone(), value.clone());
         } else {
-            preview.refused.push(FieldValidationError {
-                field: key.clone(),
-                code: "unknown_setting".to_owned(),
-                message: format!("'{key}' is not a setting."),
-            });
+            preview.refused.push(not_a_setting(key));
         }
     }
     // Checked like a PATCH of the keys still accepted; a key a refusal names is set aside and
-    // the rest checked again, so one bad key never refuses the others.
+    // the rest checked again, so one bad key never refuses the others. Every accepted key ends
+    // in `refused` or in the preview.
     let imported = loop {
         if accepted.is_empty() {
             break Map::new();
         }
-        let err = match check_settings_patch_locked(&state, &accepted).await {
-            Ok(settings) => break to_object(&settings)?,
-            Err(err) if err.0.status == StatusCode::UNPROCESSABLE_ENTITY.as_u16() => err.0,
-            Err(err) => return Err(err),
+        let mut fields = match check_settings_patch_locked(&state, &accepted).await {
+            Ok((settings, dropped)) => {
+                preview
+                    .refused
+                    .extend(dropped.iter().map(|path| not_a_setting(path)));
+                break to_object(&settings)?;
+            }
+            Err(err) => refusal_fields(err)?,
         };
-        let named: BTreeSet<String> = err
-            .fields
-            .iter()
-            .filter_map(|f| f.field.split('.').next())
-            .filter(|key| accepted.contains_key(*key))
-            .map(str::to_owned)
-            .collect();
+        point_at_carried(&mut fields, &accepted);
+        let mut named = carried_keys(&fields, &accepted);
         if named.is_empty() {
-            accepted.clear();
+            // The refusal names only stored keys: each accepted key is checked alone.
+            let together = std::mem::take(&mut fields);
+            for (key, value) in &accepted {
+                let alone = Map::from_iter([(key.clone(), value.clone())]);
+                if let Err(err) = check_settings_patch_locked(&state, &alone).await {
+                    let mut own = refusal_fields(err)?;
+                    for field in &mut own {
+                        if field.field.split('.').next() != Some(key.as_str()) {
+                            field.field.clone_from(key);
+                        }
+                    }
+                    named.insert(key.clone());
+                    fields.extend(own);
+                }
+            }
+            if named.is_empty() {
+                // Each key passes alone but not together: all of them are refused, by name.
+                named = accepted.keys().cloned().collect();
+                fields = together
+                    .iter()
+                    .flat_map(|reason| {
+                        named.iter().map(|key| FieldValidationError {
+                            field: key.clone(),
+                            code: reason.code.clone(),
+                            message: reason.message.clone(),
+                        })
+                    })
+                    .collect();
+            }
         }
-        for key in named {
-            accepted.remove(&key);
+        for key in &named {
+            accepted.remove(key);
         }
-        preview.refused.extend(err.fields);
+        preview.refused.extend(fields);
     };
 
     for key in accepted.keys() {

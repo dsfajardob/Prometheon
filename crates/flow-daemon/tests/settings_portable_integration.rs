@@ -160,3 +160,55 @@ async fn export_import_round_trip_preview_and_refusals() -> TestResult {
     daemon.shutdown().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn import_names_every_refused_key_and_writes_the_rest() -> TestResult {
+    let tmp = TempDir::new()?;
+    let data_dir = tmp.path().join("data");
+    let daemon = start_daemon(DaemonConfig {
+        data_dir: data_dir.clone(),
+        port: 0,
+        ..DaemonConfig::default()
+    })
+    .await?;
+    let stored = json!({ "stall_warn_minutes": 10, "stall_stop_minutes": 60 });
+    let (status, _) = send(&daemon, Method::PUT, "/api/settings", Some(stored)).await?;
+    assert_eq!(status, StatusCode::OK);
+
+    let file = |settings: Value| json!({ "schema_version": 1, "kind": "prometheon_settings", "exported_at_utc_ms": 0, "settings": settings });
+    // (import settings, refused field, its code, changed)
+    let cases = [
+        (
+            json!({ "appearance": { "theme": "dark", "theem": "light" } }),
+            "appearance.theem",
+            "unknown_setting",
+            json!(["appearance.theme"]),
+        ),
+        (
+            json!({ "stall_stop_minutes": 5, "keep_awake_while_running": true }),
+            "stall_stop_minutes",
+            "out_of_range",
+            json!(["keep_awake_while_running"]),
+        ),
+    ];
+    for (settings, field, code, changed) in cases {
+        let (status, preview) = send(
+            &daemon,
+            Method::POST,
+            "/api/settings/import",
+            Some(file(settings)),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{preview}");
+        assert_eq!(preview["refused"][0]["field"], field, "{preview}");
+        assert_eq!(preview["refused"][0]["code"], code, "{preview}");
+        assert_eq!(preview["changed"], changed, "{preview}");
+    }
+    let written: Value =
+        serde_json::from_str(&tokio::fs::read_to_string(data_dir.join("settings.json")).await?)?;
+    assert_eq!(written["appearance"], json!({ "theme": "dark" }));
+    assert_eq!(written["keep_awake_while_running"], true);
+    assert_eq!(written["stall_stop_minutes"], 60);
+    daemon.shutdown().await;
+    Ok(())
+}

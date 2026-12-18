@@ -276,21 +276,30 @@ fn merge_patch(target: &mut Value, patch: &Value) {
 /// The dotted path of the first key `patch` sets that the typed settings dropped, which is a
 /// key no setting has (`appearance.theem`).
 fn dropped_patch_key(prefix: &str, patch: &Map<String, Value>, typed: &Value) -> Option<String> {
-    patch.iter().find_map(|(key, value)| {
-        if value.is_null() {
-            return None;
-        }
+    let mut dropped = Vec::new();
+    dropped_patch_keys(prefix, patch, typed, &mut dropped);
+    dropped.into_iter().next()
+}
+
+/// Every dotted path `patch` sets that the typed settings dropped, in the order of the patch.
+fn dropped_patch_keys(
+    prefix: &str,
+    patch: &Map<String, Value>,
+    typed: &Value,
+    out: &mut Vec<String>,
+) {
+    for (key, value) in patch.iter().filter(|(_, v)| !v.is_null()) {
         let path = if prefix.is_empty() {
             key.clone()
         } else {
             format!("{prefix}.{key}")
         };
         match (typed.get(key), value.as_object()) {
-            (None, _) => Some(path),
-            (Some(child), Some(nested)) => dropped_patch_key(&path, nested, child),
-            (Some(_), None) => None,
+            (None, _) => out.push(path),
+            (Some(child), Some(nested)) => dropped_patch_keys(&path, nested, child, out),
+            (Some(_), None) => {}
         }
-    })
+    }
 }
 
 async fn put_settings(
@@ -415,14 +424,19 @@ async fn apply_settings_patch(
 }
 
 /// Checks, without writing, what `patch_settings_locked` would write for `patch`: the whole
-/// settings the file would hold, or the refusal naming each field. The caller holds
-/// `settings_writes`.
+/// settings the file would hold and the dotted paths of the patch no setting has (they are not
+/// written), or the refusal naming each field. The caller holds `settings_writes`.
 pub(crate) async fn check_settings_patch_locked(
     state: &AppState,
     patch: &Map<String, Value>,
-) -> Result<AppSettings, Spec002ApiError> {
+) -> Result<(AppSettings, Vec<String>), Spec002ApiError> {
     let (merged, _) = patched_file(state, patch, false).await?;
-    validate_settings(state, &merged, Some(patch))
+    let settings = validate_settings(state, &merged, Some(patch))?;
+    let typed = serde_json::to_value(&settings)
+        .map_err(|err| Spec002ApiError::internal(format!("Failed to serialize settings: {err}")))?;
+    let mut dropped = Vec::new();
+    dropped_patch_keys("", patch, &typed, &mut dropped);
+    Ok((settings, dropped))
 }
 
 /// The settings file with `patch` applied, and the stored values that do not parse and that the
