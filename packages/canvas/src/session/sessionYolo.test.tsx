@@ -2,7 +2,7 @@ import type { ReactElement } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FlowConfigFile, GateKind, Session, SessionViewTab, YoloConfig } from '@prometheon/contracts';
-import { createSpec003ApiClient, createStarterAgents, turnRoundFlowEngine, useFlowGraphStore, useSessionStore } from '@prometheon/domain';
+import { createSpec003ApiClient, createStarterAgents, parseFlowGraph, turnRoundFlowEngine, useFlowGraphStore, useSessionStore } from '@prometheon/domain';
 import type { YoloFlip } from '@prometheon/domain';
 import { makeCard, makeSession, makeTurn } from '@prometheon/domain/testing';
 import { FlowCanvas } from '../FlowCanvas';
@@ -261,10 +261,9 @@ describe('YOLO marks across the session views', () => {
     expect(screen.getByTestId('graph-auto-gate-trn_s_pick').textContent).toContain('Auto');
     cleanup();
 
-    const graph = turnRoundFlowEngine.compileConfigToGraph(GATED_FLOW);
-    const meta = graph.ui_meta;
-    if (meta == null) throw new Error('Expected flow ui_meta.');
-    act(() => { useFlowGraphStore.getState().loadFlow({ ...graph, ui_meta: { ...meta, default_yolo: { auto_resolve_gates: ['approve_output'] } } }); });
+    // The flow's settings are its launch defaults; they reach the canvas through the graph the daemon sends.
+    const compiled = turnRoundFlowEngine.compileConfigToGraph({ ...GATED_FLOW, settings: { auto_resolve_gates: ['approve_output'], max_rounds: 2 } });
+    act(() => { useFlowGraphStore.getState().loadFlow(parseFlowGraph(JSON.parse(JSON.stringify(compiled)), 'graph')); });
     render(<div style={{ width: 1440, height: 900 }}><FlowCanvas registry={createDefaultPluginRegistry()} edgeMode="Forward" /></div>);
     expect(screen.getByTestId('flow-step-auto-gate-s_plan').getAttribute('data-gate-kind')).toBe('approve_output');
     expect(screen.queryByTestId('flow-step-auto-gate-s_pick')).toBeNull();

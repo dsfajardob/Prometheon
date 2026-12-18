@@ -4,9 +4,20 @@ use flow_contracts::{
     AssetKind, ContractError, ContractResult, FlowAgentBindingDef, FlowCodeBindingDef,
     FlowConfigFile, FlowConnectionDef, FlowEndpointNodeDef, FlowEngineBackend, FlowGraph,
     FlowGraphUiMeta, FlowInputBindingDef, FlowInputMediaKind, FlowLoopBindingDef, FlowNode,
-    FlowNodeUiMeta, FlowRouterBindingDef, FlowValue, NodeId, NodeKind, NodePosition,
+    FlowNodeUiMeta, FlowRouterBindingDef, FlowValue, NodeId, NodeKind, NodePosition, YoloConfig,
     default_ports_for_kind,
 };
+
+/// The YOLO switches a flow's settings turn on by default, carried on its graph
+/// (`FlowGraphUiMeta::default_yolo`) so every reader of the graph sees the launch defaults.
+fn flow_default_yolo(config: &FlowConfigFile) -> Option<YoloConfig> {
+    let settings = config.settings.as_ref()?;
+    let yolo = YoloConfig {
+        auto_resolve_gates: settings.auto_resolve_gates.clone(),
+        auto_answer_questions: settings.auto_answer_questions,
+    };
+    (yolo != YoloConfig::default()).then_some(yolo)
+}
 
 const ENGINE_CLASS_NAME: &str = "TurnRoundFlowEngine";
 const DEFAULT_START_NODE_ID: &str = "node-start";
@@ -548,7 +559,7 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
             nodes,
             edges,
             ui_meta: Some(FlowGraphUiMeta {
-                default_yolo: None,
+                default_yolo: flow_default_yolo(config),
                 turns: config.turns.clone(),
                 is_template: config.is_template,
                 template_badge: config.template_badge.clone(),
@@ -1270,6 +1281,34 @@ mod tests {
         let re_extracted = default_flow_engine().extract_config_file(&graph, false)?;
         assert_eq!(re_extracted.agents[0].output_kind, Some(OutputKind::Code));
 
+        Ok(())
+    }
+
+    #[test]
+    fn the_compiled_graph_carries_the_flows_default_yolo_switches() -> TestResult {
+        let mut config: FlowConfigFile = serde_json::from_value(serde_json::json!({
+            "schema_version": 1, "flow_id": "flw_yolo", "name": "Y", "description": "", "is_template": false,
+            "engine_class": "TurnRoundFlowEngine",
+            "start_node": { "node_id": "node-start", "label": "Start", "position": { "x": 0.0, "y": 0.0 } },
+            "end_node": { "node_id": "node-end", "label": "End", "position": { "x": 500.0, "y": 0.0 } },
+            "turns": [], "inputs": [], "agents": [], "loops": [], "connections": [],
+            "settings": { "max_rounds": 3 }
+        }))?;
+        let yolo = |c: &FlowConfigFile| -> ContractResult<Option<YoloConfig>> {
+            Ok(default_flow_engine()
+                .compile_config_to_graph(c)?
+                .ui_meta
+                .and_then(|m| m.default_yolo))
+        };
+        assert_eq!(yolo(&config)?, None);
+        let gates = vec![flow_contracts::GateKind::ApproveOutput];
+        if let Some(settings) = config.settings.as_mut() {
+            settings.auto_resolve_gates = Some(gates.clone());
+        }
+        assert_eq!(
+            yolo(&config)?.and_then(|y| y.auto_resolve_gates),
+            Some(gates)
+        );
         Ok(())
     }
 
