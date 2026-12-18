@@ -6,18 +6,13 @@
 )]
 
 //! `GET /api/settings/export`, `POST /api/settings/import` and `GET /api/settings/storage` over a
-//! temporary data folder. The daemon's own router does not serve them yet (the orchestrator
-//! merges `settings_portable_router()` into `build_router`), so a test-local router nests them
-//! under `/api` in front of `daemon.router()`.
+//! temporary data folder, through the daemon's own router.
 
 use axum::{
-    Router,
     body::{Body, to_bytes},
     http::{Method, Request, StatusCode, header},
 };
-use flow_daemon::{
-    DaemonConfig, RunningDaemon, settings_portable::settings_portable_router, start_daemon,
-};
+use flow_daemon::{DaemonConfig, RunningDaemon, start_daemon};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -32,12 +27,8 @@ async fn send(
     uri: &str,
     body: Option<Value>,
 ) -> TestResult<(StatusCode, Value)> {
-    let router = Router::new()
-        .nest(
-            "/api",
-            settings_portable_router().with_state(daemon.state().clone()),
-        )
-        .merge(daemon.router());
+    // The daemon's own router: proves settings_portable_router() is merged into build_router.
+    let router = daemon.router();
     let req = Request::builder()
         .method(method)
         .uri(uri)
