@@ -67,7 +67,7 @@ pub use preferences::{
     DefaultCliResolution, DefaultCliStatus, DensityPreference, EffectivePreferences, HourCycle,
     LocalePreferences, MotionPreference, NotificationKind, NotificationPreferences,
     ProjectPreferenceOverrides, SettingSource, SettingsExportFile, SettingsImportPreview,
-    SettingsStorageInfo, StartPage, ThemePreference, UserProfile,
+    SettingsStorageInfo, StartPage, ThemePreference, UserProfile, preference_app_defaults,
 };
 pub use projects_agents::{
     AgentBackingKind, AgentCategory, AgentConfigFile, AgentConfigFileDocument, AgentId,

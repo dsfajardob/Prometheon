@@ -429,9 +429,9 @@ export type AppSettings = {
 };
 
 export type AppearancePreferences = {
-	theme?: ThemePreference,
-	density?: DensityPreference,
-	motion?: MotionPreference,
+	theme?: ThemePreference | null,
+	density?: DensityPreference | null,
+	motion?: MotionPreference | null,
 };
 
 /**  Query for listing artifacts; at least one field must be set. */
@@ -864,9 +864,9 @@ export type ConcurrencySettings = {
  */
 export type ConfirmableAction = "duplicate_flow" | "delete_flow" | "delete_nodes";
 
-/**  Every action asks by default; `skip` lists the ones that no longer ask. */
+/**  Every action asks unless `skip` names it. */
 export type ConfirmationPreferences = {
-	skip?: ConfirmableAction[],
+	skip?: ConfirmableAction[] | null,
 };
 
 /**  Whether an agent picks up its earlier conversation or starts clean each time it runs. */
@@ -1100,7 +1100,8 @@ export type DataPredicate = ({ Equals: {
 	min: number,
 } }) & { Equals?: never; JsonPointerTruthy?: never };
 
-export type DateStyle = "day_month_year" | "month_day_year" | "iso";
+/**  `system` follows the operating system's or the browser's locale. */
+export type DateStyle = "system" | "day_month_year" | "month_day_year" | "iso";
 
 /**
  *  The CLI the Builder and a flow without its own choice run on. Ids only: the CLI signs in on
@@ -2196,7 +2197,8 @@ export type HeldBreakpointState = {
 	held_at_utc_ms: number,
 };
 
-export type HourCycle = "h24" | "h12";
+/**  `system` follows the operating system's or the browser's locale. */
+export type HourCycle = "system" | "h24" | "h12";
 
 export type ImportCustomAgentRequest = {
 	source_path: string,
@@ -2540,10 +2542,10 @@ export type LocalServerProbe =
 /**  Something answered, but not with an OpenAI-compatible model list. */
 { status: "invalid_response"; message: string };
 
-/**  How times and dates are written. 24-hour clock and day-month-year by default. */
+/**  How times and dates are written. */
 export type LocalePreferences = {
-	hour_cycle?: HourCycle,
-	date_style?: DateStyle,
+	hour_cycle?: HourCycle | null,
+	date_style?: DateStyle | null,
 };
 
 export type LogStream = "Stdout" | "Stderr" | "System";
@@ -2709,11 +2711,11 @@ export type NodeRunStatus = "Pending" | "Running" | "Succeeded" | "Skipped" | "F
 
 export type NotificationKind = "needs_you" | "session_ended" | "quota_exhausted";
 
-/**  Desktop notifications. On, for every kind and with sound, by default. */
+/**  Desktop notifications. */
 export type NotificationPreferences = {
-	enabled?: boolean,
-	kinds?: NotificationKind[],
-	sound?: boolean,
+	enabled?: boolean | null,
+	kinds?: NotificationKind[] | null,
+	sound?: boolean | null,
 };
 
 /**
@@ -3901,7 +3903,7 @@ export type SpecVersionDiff = {
 	total_removed_lines: number,
 };
 
-/**  The screen the app opens on. Home by default. */
+/**  The screen the app opens on. */
 export type StartPage = "home" | "flows" | "builder" | "agents" | "library" | "watch" | "dashboard";
 
 export type StartRunRequest = {
