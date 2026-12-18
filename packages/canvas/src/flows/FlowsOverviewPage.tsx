@@ -12,7 +12,9 @@ import {
   createBlankTurnAwareFlow,
   deriveQuarantineReportFromFlowConfig,
   hasQuarantineItems,
+  shouldConfirm,
   turnRoundFlowEngine,
+  useAppSettingsStore,
 } from '@prometheon/domain';
 import type {
   HarnessConfigApiClient,
@@ -169,6 +171,8 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
     null,
   );
 
+  const settings = useAppSettingsStore((s) => s.settings);
+
   const activeFlowId = activeFlowGraph.id;
   const activeFlowIsTemplate = activeFlowGraph.ui_meta?.is_template === true;
 
@@ -249,6 +253,18 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
     activeFlowGraph,
     activeFlowIsTemplate,
   ]);
+
+  /**
+   * Asks first unless the user turned this confirmation off (D-069); then runs it at once. Its undo is
+   * the one every delete already gets from the workbench's undo banner, or deleting the copy.
+   */
+  const requestFlowAction = (action: FlowConfirmAction, item: CreatedFlowCardItem): void => {
+    if (shouldConfirm(action === 'duplicate' ? 'duplicate_flow' : 'delete_flow', settings)) {
+      setConfirmState({ open: true, action, item });
+      return;
+    }
+    void (action === 'duplicate' ? onDuplicateFlow(item.graph, item.id) : onDeleteFlow(item.id));
+  };
 
   const handleConfirmAccept = async (): Promise<void> => {
     if (!confirmState.open) {
@@ -387,11 +403,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                         <DropdownMenuItem
                           testId={`duplicate-created-flow-${item.id}`}
                           onSelect={(): void => {
-                            setConfirmState({
-                              open: true,
-                              action: 'duplicate',
-                              item,
-                            });
+                            requestFlowAction('duplicate', item);
                           }}
                         >
                           <span className="inline-flex items-center gap-2">
@@ -419,11 +431,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                           destructive
                           testId={`delete-created-flow-${item.id}`}
                           onSelect={(): void => {
-                            setConfirmState({
-                              open: true,
-                              action: 'delete',
-                              item,
-                            });
+                            requestFlowAction('delete', item);
                           }}
                         >
                           <span className="inline-flex items-center gap-2">

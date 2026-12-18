@@ -42,6 +42,7 @@ import {
   scanFlowConfigExportWarnings,
   turnRoundFlowEngine,
   useAgentRosterStore,
+  useAppSettingsStore,
   useFlowGraphStore,
   useNavigationStore,
   useRunTelemetryStore,
@@ -57,6 +58,7 @@ import type {
   HarnessConfigApiClient,
   ImportFlowResult,
   RunEventHandlers,
+  VersionsApiClient,
 } from '@prometheon/domain';
 import { createDefaultPluginRegistry } from '../registry';
 import { FlowWorkbench } from '../FlowWorkbench';
@@ -479,6 +481,28 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     });
 
     expect(container.querySelector('input[type="password"]')).toBeNull();
+  });
+
+  it('1b) a delete without its confirmation shows exactly one undo, the workbench banner, which brings the flow back', async () => {
+    useAppSettingsStore.setState({ settings: { confirmations: { skip: ['delete_flow'] } } });
+    const flow = makeCreatedParallelFlow();
+    const restoreDeletedItem = vi.fn(() => Promise.resolve(flow));
+    const versionsClient: VersionsApiClient = {
+      listVersions: vi.fn(), getVersion: vi.fn(), diffVersions: vi.fn(), restoreVersion: vi.fn(), listDeletedItems: vi.fn(), restoreDeletedItem, purgeDeletedItem: vi.fn(),
+    };
+    render(
+      <FlowWorkbench apiBaseUrl="http://127.0.0.1:4310" apiClient={createMockFlowClient()} harnessClient={createMockHarnessClient(createStarterAgents(1_765_000_000_000)).client} versionsClient={versionsClient} />,
+    );
+    fireEvent.click(screen.getByTestId('nav-item-flows'));
+    fireEvent.click(screen.getByTestId('created-flow-menu-flow-parallel-fanout'));
+    fireEvent.click(screen.getByTestId('delete-created-flow-flow-parallel-fanout'));
+    expect(screen.queryByTestId('flow-confirm-modal')).toBeNull();
+    await waitFor(() => { expect(screen.getByTestId('flows-created-count').textContent).toBe('0'); });
+    expect(screen.getAllByRole('button', { name: /undo/i })).toHaveLength(1);
+    fireEvent.click(screen.getByTestId('undo-action-button'));
+    await waitFor(() => { expect(screen.getByTestId('flows-created-count').textContent).toBe('1'); });
+    expect(restoreDeletedItem).toHaveBeenCalledWith('flow', 'flow-parallel-fanout');
+    useAppSettingsStore.setState({ settings: {} });
   });
 
   it('2) transitions from Use Template (Software Factory) into DedicatedFlowGraphView with Start/End, Upper Timeline, Turn Group Containers, Drag-and-Drop Agent Palette, Hide Talk Lines, Config JSON, and ← Flows back navigation', async () => {
