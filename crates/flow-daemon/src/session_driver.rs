@@ -2100,6 +2100,7 @@ impl Driver {
             &self.sid,
             self.ended,
             Some(&self.blocked),
+            !self.finished,
             change,
         )
         .await
@@ -2130,17 +2131,21 @@ pub(crate) async fn edit_session(
     ended: Option<SessionStatus>,
     change: impl FnMut(&mut Session) -> Result<bool, DaemonError>,
 ) -> Result<(), DaemonError> {
-    edit_session_as(db, sid, ended, None, change).await
+    edit_session_as(db, sid, ended, None, false, change).await
 }
 
 /// [`edit_session`] that also writes the cards YOLO stopped on (`block`, the driver's view;
 /// `None` leaves `blocked_by` as stored). A pause, a cancel or an end outranks the block, and
-/// the block outranks the status the turns and cards give.
+/// the block outranks the status the turns and cards give. While the driver still drives
+/// (`driving`: it has not finished the session), all turns done do not make it `Completed`
+/// yet: cards may still move and only the driver's finish completes it, so it reads `Running`
+/// until then (a status of `Completed` is never seen before the session finished).
 async fn edit_session_as(
     db: &WorkspaceDb,
     sid: &SessionId,
     ended: Option<SessionStatus>,
     block: Option<&Option<Vec<CardId>>>,
+    driving: bool,
     mut change: impl FnMut(&mut Session) -> Result<bool, DaemonError>,
 ) -> Result<(), DaemonError> {
     for _ in 0..EDIT_TRIES {
@@ -2165,6 +2170,7 @@ async fn edit_session_as(
             Some(ended) => ended,
             None if held => session.status,
             None if blocked && !is_ended(session.status) => SessionStatus::BlockedNeedsYou,
+            None if driving && computed == SessionStatus::Completed => SessionStatus::Running,
             None => computed,
         };
         let active = [
