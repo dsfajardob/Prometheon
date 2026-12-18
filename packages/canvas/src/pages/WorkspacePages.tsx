@@ -1137,7 +1137,7 @@ function WorkspacePageSwitch(props: WorkspacePagesProps): ReactElement {
           leadingSections={spec003Client === undefined ? [] : [{
             id: 'general',
             title: 'General',
-            render: (): ReactElement => <SettingsGeneralPanel client={spec003Client} />,
+            render: (): ReactElement => <SettingsGeneralPanel client={spec003Client} settingsClient={workerClient} />,
           }]}
         />
       );

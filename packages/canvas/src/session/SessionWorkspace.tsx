@@ -15,6 +15,7 @@ import type {
 import type {
   AgentProfile,
   CommitAuthorMode,
+  CreateSessionRequest,
   CreateSessionTurnInput,
   DeliveryPolicy,
   FlowGraph,
@@ -37,7 +38,7 @@ import type {
 import { sessionYoloSwitches, useFlowGraphStore, useNavigationStore, useProjectStore, useSessionStore, withYoloFlips } from '@prometheon/domain';
 import type { SessionControlAction, Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
 import { getOfflineBundledFlows } from '../offlineDefinitions';
-import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, FIELD_CLASS, Popover, PopoverContent, PopoverTrigger, Skeleton } from '@prometheon/ui';
+import { ActionMenu, Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DropdownMenuItem, FIELD_CLASS, Popover, PopoverContent, PopoverTrigger, Skeleton } from '@prometheon/ui';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -50,10 +51,10 @@ import {
   Pencil,
   Plus,
   Undo2,
+  Zap,
 } from 'lucide-react';
 import { createDefaultPluginRegistry } from '../registry';
 import { PersonalizedTurnDialog } from './PersonalizedTurnDialog';
-import { SessionControlsMenu } from './SessionControlsMenu';
 import { SessionControlConfirm, SessionPauseBanner } from './SessionPauseBanner';
 import type { ConfirmedSessionControl } from './SessionPauseBanner';
 import { SessionTurnLine } from './SessionTurnLine';
@@ -179,6 +180,44 @@ function getSessionStatusDotClass(status: SessionStatus): string {
       return unreachable;
     }
   }
+}
+
+/** What a trigger made from this session launches: the same flow or turns, brief and choices. */
+function launchOf(session: Session): CreateSessionRequest {
+  const snap = session.launch_snapshot;
+  return {
+    project_id: session.project_id ?? null,
+    flow_id: session.flow_id ?? null,
+    project_name: session.project_name,
+    title: session.title,
+    brief: session.brief,
+    yolo_enabled: session.yolo_enabled,
+    // A flow session is launched from its flow again; a session of hand-written turns repeats them.
+    turns: session.flow_id != null ? [] : session.turns.map((t) => ({
+      title: t.title,
+      round: t.round,
+      requires: t.requires,
+      output_spec: t.output_spec,
+      human_gate: t.human_gate,
+      loop_label: t.loop_label ?? null,
+      agent_names: t.agents.map((a) => a.agent_name),
+    })),
+    delivery_policy: session.delivery_policy,
+    commit_author_mode: session.commit_author_mode,
+    spec_id: session.spec_id ?? null,
+    skip_spec_turn: session.skip_spec_turn ?? null,
+    skip_optional_steps: session.skip_optional_steps ?? null,
+    folder_bindings: session.folder_bindings ?? null,
+    yolo: session.yolo ?? snap?.yolo ?? null,
+    max_rounds: snap?.max_rounds ?? null,
+    cards_by: snap?.cards_by ?? null,
+    input_is_spec: snap?.input_is_spec ?? null,
+    selected_folder_ids: snap?.selected_folder_ids ?? null,
+    named_inputs: snap?.named_inputs ?? null,
+    node_overrides: snap?.node_overrides ?? null,
+    disabled_node_ids: snap?.chosen_disabled_node_ids ?? null,
+    attachments: snap?.attachments ?? null,
+  };
 }
 
 export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
@@ -434,6 +473,32 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     }
   };
 
+  // Opens the Triggers tab of the session's project, where the trigger is set up and turned on.
+  const openProjectTriggers = (): void => {
+    if (session.project_id == null) return;
+    const projectStore = useProjectStore.getState();
+    if (spec002Client !== undefined) void projectStore.selectProject(spec002Client, session.project_id);
+    else useProjectStore.setState({ activeProjectId: session.project_id });
+    projectStore.setActiveTab('triggers');
+    useNavigationStore.getState().closeSession();
+    useNavigationStore.getState().setActivePage('home');
+  };
+
+  const canMakeTrigger = session.project_id != null && effectiveClient?.createTrigger !== undefined;
+  const handleMakeTrigger = (): void => {
+    if (session.project_id == null || effectiveClient?.createTrigger === undefined) return;
+    // Made off, called from this computer only, at most once a day: the person sets it up before it runs.
+    effectiveClient.createTrigger(session.project_id, {
+      name: session.title,
+      enabled: false,
+      kind: { kind: 'local_call' },
+      launch: launchOf(session),
+      overlap: 'queue',
+      daily_ceiling: 1,
+    }).then(() => { openProjectTriggers(); })
+      .catch((err: unknown) => { setControlError(err instanceof Error ? err.message : 'The trigger could not be made.'); });
+  };
+
   const runControl = (action: SessionControlAction): void => {
     setConfirmControl(null);
     setSessionMenuOpen(false);
@@ -574,6 +639,16 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
             <span className="truncate" title={session.project_name}>
               {session.project_name}
             </span>
+            {session.trigger_attribution != null ? (
+              <>
+                <span aria-hidden="true">·</span>
+                <button type="button" data-testid="session-trigger-attribution" onClick={openProjectTriggers} title="Open the trigger" className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-sm bg-secondary px-1.5 py-0.5 text-[11px] font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
+                  <Zap className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <span className="truncate">{`Started by ${session.trigger_attribution.trigger_name}, `}</span>
+                  <span className="tabular-nums">{new Date(session.trigger_attribution.fired_at_utc_ms).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
+                </button>
+              </>
+            ) : null}
             {session.spec_id != null ? (
               <>
                 <span aria-hidden="true">·</span>
@@ -726,12 +801,28 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
             </PopoverContent>
           </Popover>
 
-          {sessionEnded ? null : (
-            <SessionControlsMenu
-              busy={controlBusy}
-              onFinish={() => { setConfirmControl('finish'); }}
-              onCancel={() => { setConfirmControl('cancel'); }}
-            />
+          {sessionEnded && !canMakeTrigger ? null : (
+            <ActionMenu ariaLabel="Session options" testId="session-controls-trigger" contentTestId="session-controls-menu" align="end">
+              {canMakeTrigger ? (
+                <DropdownMenuItem testId="session-make-trigger" onSelect={handleMakeTrigger}>
+                  <Zap className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                  Make a trigger from this session
+                </DropdownMenuItem>
+              ) : null}
+              {sessionEnded ? null : (
+                <>
+                  <DropdownMenuItem testId="session-control-finish" disabled={controlBusy} onSelect={() => { setConfirmControl('finish'); }}>
+                    <span className="flex flex-col">
+                      <span>Finish session</span>
+                      <span className="text-[11px] text-muted-foreground">Steps not done yet are skipped.</span>
+                    </span>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem testId="session-control-cancel" destructive disabled={controlBusy} onSelect={() => { setConfirmControl('cancel'); }}>
+                    Cancel session
+                  </DropdownMenuItem>
+                </>
+              )}
+            </ActionMenu>
           )}
 
           <Button
