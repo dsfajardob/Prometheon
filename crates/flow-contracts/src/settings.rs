@@ -10,7 +10,11 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::{
-    HarnessId,
+    HarnessId, YoloConfig,
+    preferences::{
+        AppearancePreferences, ConfirmationPreferences, DefaultCli, LocalePreferences,
+        NotificationPreferences, StartPage, UserProfile,
+    },
     session_runtime::{AfterRestartPolicy, ConcurrencySettings},
 };
 
@@ -55,8 +59,32 @@ pub struct AppSettings {
     /// when missing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_awake_while_running: Option<bool>,
+    /// How the app names the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<UserProfile>,
+    /// How times and dates are written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locale: Option<LocalePreferences>,
+    /// The screen the app opens on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_page: Option<StartPage>,
+    /// The CLI the Builder and a flow without its own choice run on. Ids only, never a key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_cli: Option<DefaultCli>,
+    /// The YOLO switches a new session starts from, under the project's and the flow's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_yolo: Option<YoloConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appearance: Option<AppearancePreferences>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notifications: Option<NotificationPreferences>,
+    /// The confirmations the user turned off (only those of actions with an undo).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmations: Option<ConfirmationPreferences>,
 }
 
+/// How many cards a per-card turn runs at once when neither its step nor the settings say.
+pub const DEFAULT_MAX_PARALLEL_CARDS: u32 = 2;
 /// Silent minutes before a stall warning when the settings do not say.
 pub const DEFAULT_STALL_WARN_MINUTES: NonZeroU32 = match NonZeroU32::new(5) {
     Some(n) => n,

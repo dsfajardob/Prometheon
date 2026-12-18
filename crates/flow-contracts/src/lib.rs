@@ -15,6 +15,7 @@ pub mod harness;
 pub mod invocations;
 pub mod library;
 pub mod overrides;
+pub mod preferences;
 pub mod projects_agents;
 pub mod session_runtime;
 pub mod sessions_turns;
@@ -60,6 +61,13 @@ pub use overrides::{
     ProjectAgentOverrideRow, ProjectAgentOverrideUpdate, ProjectAgentOverridesResponse,
     ProjectSettingsFile, ResolvedAgent, ResolvedAgentSettings, SettingOrigins,
     UpsertProjectAgentOverridesRequest,
+};
+pub use preferences::{
+    AppearancePreferences, ConfirmableAction, ConfirmationPreferences, DateStyle, DefaultCli,
+    DefaultCliResolution, DefaultCliStatus, DensityPreference, EffectivePreferences, HourCycle,
+    LocalePreferences, MotionPreference, NotificationKind, NotificationPreferences,
+    ProjectPreferenceOverrides, SettingSource, SettingsExportFile, SettingsImportPreview,
+    SettingsStorageInfo, StartPage, ThemePreference, UserProfile, preference_app_defaults,
 };
 pub use projects_agents::{
     AgentBackingKind, AgentCategory, AgentConfigFile, AgentConfigFileDocument, AgentId,

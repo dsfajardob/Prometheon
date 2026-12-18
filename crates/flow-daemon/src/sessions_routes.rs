@@ -1419,6 +1419,7 @@ async fn create_session(
         disabled_node_ids: Some(l.disabled.iter().cloned().collect()),
         chosen_disabled_node_ids: req.disabled_node_ids.clone(),
         attachments: None,
+        default_max_parallel_cards: None,
         launched_at_utc_ms: now,
     });
     let mut session = Session {
