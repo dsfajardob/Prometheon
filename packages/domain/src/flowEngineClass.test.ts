@@ -808,6 +808,29 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
     vi.unstubAllGlobals();
   });
 
+  it('parseFlowConfigFile keeps the flow settings, and extractConfigFile gives back their YOLO part', () => {
+    const sf = findBuiltInFlowGraphTemplate('tpl_software_factory', '/tmp/repo');
+    const base = turnRoundFlowEngine.extractConfigFile(sf);
+    expect(base.settings).toBeUndefined();
+    expect(parseFlowConfigFile(JSON.parse(JSON.stringify(base)) as unknown)).not.toHaveProperty('settings');
+    const settings = {
+      auto_resolve_gates: ['approve_card'],
+      auto_answer_questions: true,
+      max_rounds: 3,
+      delivery_policy: 'Manual',
+      commit_author_mode: 'UseGitConfig',
+    } as const;
+    const parsed = parseFlowConfigFile(JSON.parse(JSON.stringify({ ...base, settings })) as unknown);
+    expect(parsed.settings).toEqual(settings);
+    expect(turnRoundFlowEngine.extractConfigFile(turnRoundFlowEngine.compileConfigToGraph(parsed)).settings).toEqual({
+      auto_resolve_gates: ['approve_card'],
+      auto_answer_questions: true,
+    });
+    expect(() =>
+      parseFlowConfigFile(JSON.parse(JSON.stringify({ ...base, settings: { delivery_policy: 'Never' } })) as unknown),
+    ).toThrow(/DeliveryPolicy/);
+  });
+
   it('parses FlowConfigFile & FlowConfigFileDocument and calls flow/template config, duplicate, and delete endpoints', async () => {
     const sf = findBuiltInFlowGraphTemplate('tpl_software_factory', '/tmp/repo');
     const doc = turnRoundFlowEngine.buildConfigFileDocument(sf);

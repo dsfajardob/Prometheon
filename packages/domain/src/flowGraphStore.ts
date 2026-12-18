@@ -513,6 +513,7 @@ function cloneFlowUiMeta(
     active_round_id: uiMeta.active_round_id ?? null,
     engine_class: uiMeta.engine_class ?? null,
     config_file_path: uiMeta.config_file_path ?? null,
+    ...(uiMeta.default_yolo !== undefined ? { default_yolo: uiMeta.default_yolo } : {}),
     ...extractGraphMetaExtras(uiMeta),
   };
 }

@@ -14,6 +14,7 @@ import type {
   FlowInputBindingDef,
   FlowLoopBindingDef,
   FlowRouterBindingDef,
+  FlowSettings,
   HarnessCapabilities,
   HarnessCommandReport,
   HarnessCommandSpec,
@@ -50,6 +51,7 @@ import {
   parseNodePosition,
   parseNullableFlowGateRole,
   parseRouterBranchRule,
+  parseYoloConfig,
 } from './apiClient';
 import {
   parseAgentBackingKind,
@@ -736,6 +738,37 @@ function parseFlowConnectionDef(
   };
 }
 
+function parseFlowSettings(value: unknown, field: string): FlowSettings {
+  const rec = expectRecord(value, field);
+  const maxRounds = rec['max_rounds'];
+  const delivery = rec['delivery_policy'];
+  const author = rec['commit_author_mode'];
+  return {
+    ...parseYoloConfig(rec, field),
+    ...(maxRounds !== undefined ? { max_rounds: expectNullableNumber(maxRounds, `${field}.max_rounds`) } : {}),
+    ...(delivery !== undefined
+      ? {
+          delivery_policy:
+            delivery === null || delivery === 'AfterEachRoundIntegration' || delivery === 'AfterFinalTurn' || delivery === 'Manual'
+              ? delivery
+              : invalid(`DeliveryPolicy for ${field}.delivery_policy`),
+        }
+      : {}),
+    ...(author !== undefined
+      ? {
+          commit_author_mode:
+            author === null || author === 'KeepAgentName' || author === 'UseGitConfig'
+              ? author
+              : invalid(`CommitAuthorMode for ${field}.commit_author_mode`),
+        }
+      : {}),
+  };
+}
+
+function invalid(what: string): never {
+  throw new Error(`Invalid ${what}`);
+}
+
 export function parseFlowConfigFile(
   value: unknown,
   field: string = 'FlowConfigFile',
@@ -745,6 +778,7 @@ export function parseFlowConfigFile(
   const rawTalkLines = rec['talk_lines'];
   const rawPrerequisites = rec['prerequisites'];
   const rawSortIndex = rec['sort_index'];
+  const rawSettings = rec['settings'];
   return {
     schema_version: expectNumber(rec['schema_version'], `${field}.schema_version`),
     flow_id: expectString(rec['flow_id'], `${field}.flow_id`),
@@ -800,6 +834,9 @@ export function parseFlowConfigFile(
       ? { prerequisites: rawPrerequisites === null ? null : expectStringArray(rawPrerequisites, `${field}.prerequisites`) }
       : {}),
     ...(rawSortIndex !== undefined ? { sort_index: expectNullableNumber(rawSortIndex, `${field}.sort_index`) } : {}),
+    ...(rawSettings !== undefined
+      ? { settings: rawSettings === null ? null : parseFlowSettings(rawSettings, `${field}.settings`) }
+      : {}),
   };
 }
 

@@ -6,6 +6,30 @@ export interface YoloFlip {
   readonly on: boolean;
 }
 
+/** Whether YOLO ever decides a gate of `kind`: delivery and limits always wait for the user (the engine's rule). */
+export function yoloCanDecide(kind: GateKind): boolean {
+  switch (kind) {
+    case 'approve_output':
+    case 'select_items':
+    case 'approve_card':
+    case 'approve_fix':
+    case 'pre_turn_wait_for_me':
+    case 'node_human_review':
+      return true;
+    case 'confirm_delivery':
+    case 'limit_decision':
+      return false;
+    default:
+      return kind satisfies never;
+  }
+}
+
+/** YOLO decides a gate of `kind` by itself: its switch is on and YOLO decides that kind at all. */
+export function isAutoGate(kind: GateKind | null | undefined, yolo: YoloConfig | null | undefined): boolean {
+  if (kind === null || kind === undefined || !yoloCanDecide(kind)) return false;
+  return (yolo?.auto_resolve_gates ?? []).includes(kind);
+}
+
 /** YOLO is on exactly while one of its switches is. */
 export function isYoloOn(value: YoloConfig): boolean {
   return (value.auto_resolve_gates ?? []).length > 0 || value.auto_answer_questions === true;

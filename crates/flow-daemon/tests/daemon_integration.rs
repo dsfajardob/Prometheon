@@ -785,10 +785,11 @@ async fn flow_crud_roundtrip_sqlite_wal_health_and_spa_fallback() -> TestResult 
         vec![
             "agent_profiles".to_owned(),
             "agent_ui_metadata".to_owned(),
+            "app_holds".to_owned(),
             "flows".to_owned(),
             "workspaces".to_owned(),
         ],
-        "state.db in data_dir must hold only the workspace list and definition indexes"
+        "state.db in data_dir must hold only the workspace list, definition indexes and app holds"
     );
 
     // Empty list initially

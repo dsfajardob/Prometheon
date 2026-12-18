@@ -27,7 +27,7 @@ import type {
   OutputKind,
   PluginRegistry,
 } from '@prometheon/contracts';
-import { LOOP_PACKAGE_MIN_HEIGHT, LOOP_PACKAGE_MIN_WIDTH, deriveEndTerminationTurnId, detectLoopExecutionGroups, formatFlowStepOutputBadge, getLoopParentMap, getNodeCardDimensions, isFlowNodeDisabled, isLoopMemberEligible, projectPipelineLayout, resolveFlowStepOutputSpec, selectNodeRuntime, turnRoundFlowEngine, useAgentRosterStore, useFlowGraphStore, useRunTelemetryStore } from '@prometheon/domain';
+import { LOOP_PACKAGE_MIN_HEIGHT, LOOP_PACKAGE_MIN_WIDTH, deriveEndTerminationTurnId, detectLoopExecutionGroups, formatFlowStepOutputBadge, getLoopParentMap, getNodeCardDimensions, isAutoGate, isFlowNodeDisabled, isLoopMemberEligible, projectPipelineLayout, resolveFlowStepOutputSpec, selectNodeRuntime, turnRoundFlowEngine, useAgentRosterStore, useFlowGraphStore, useRunTelemetryStore } from '@prometheon/domain';
 import type {
   ConnectEdgeResult,
   FlowStepOutputSpec,
@@ -1654,6 +1654,11 @@ const PrometheonTurnGroupNode: ComponentType<
   const isPointedAtInTimeline = useStepHoverStore(
     (state) => state.hoveredStepId === layout.turn.id,
   );
+  // The flow's default YOLO switches decide this step's gate without the user.
+  const gateKind = layout.turn.gate?.kind ?? null;
+  const autoGate = useFlowGraphStore(
+    (state) => isAutoGate(gateKind, state.flowUiMeta?.default_yolo),
+  );
 
   const outputSlot =
     stepOutputSpec !== undefined ? (
@@ -1698,6 +1703,17 @@ const PrometheonTurnGroupNode: ComponentType<
         addAgentDisabled={addAgentDisabled}
         onRenameTurn={onRenameTurn}
       />
+      {autoGate && gateKind !== null ? (
+        <span
+          data-testid={`flow-step-auto-gate-${layout.turn.id}`}
+          data-gate-kind={gateKind}
+          title="YOLO decides this step's gate by default"
+          className="pointer-events-none absolute top-1/2 -right-3 flex -translate-y-1/2 flex-col items-center gap-0.5"
+        >
+          <span aria-hidden="true" className="size-3 rotate-45 rounded-[2px] border border-status-warning bg-status-warning/25" />
+          <span className="rounded-sm bg-popover/90 px-1 text-[9px] font-medium text-status-warning">auto</span>
+        </span>
+      ) : null}
       {resolvedConsultNames.length > 0 ? (
         <div
           data-testid={`turn-group-consults-${layout.turn.id}`}

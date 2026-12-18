@@ -32,6 +32,7 @@ import {
   useBuilderStore,
   useFlowGraphStore,
   useNavigationStore,
+  useProjectStore,
   useSessionStore,
 } from '@prometheon/domain';
 import type {
@@ -342,9 +343,12 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
     }
   };
 
+  // Triggers that fired but did not start their session are known only to the daemon.
+  const daemonAttention = useSessionStore((state) => state.daemonAttention);
+
   const attentionItems = useMemo<readonly AttentionItem[]>(
-    () => computeAttentionItems(sessions, agents),
-    [sessions, agents],
+    () => [...computeAttentionItems(sessions, agents), ...daemonAttention],
+    [sessions, agents, daemonAttention],
   );
 
   // A session stopped at a gate does not go on, so it is not offered under Continue.
@@ -905,6 +909,10 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                       : { decision: 'approve' as const, label: gateGoOnLabel(gate.kind) };
                 const isResolving = resolvingAttentionId === item.id;
                 const hasSessionTarget = item.session_id.trim().length > 0;
+                const triggerProjectId = item.kind === 'BlockedTrigger' ? (item.project_id ?? null) : null;
+                const triggerId = item.trigger_id ?? null;
+                // A held breakpoint opens its own inspector in the Graph view, found by its id.
+                const breakpointId = item.kind === 'BreakpointReached' ? (item.breakpoint_id ?? null) : null;
 
                 return (
                   <li
@@ -921,7 +929,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                         {item.sentence}
                       </p>
                       <p className="truncate text-xs text-muted-foreground">
-                        {`${item.project_name} · ${item.session_title} · `}
+                        {`${item.project_name} · ${item.session_title.length > 0 ? `${item.session_title} · ` : ''}`}
                         <span className="tabular-nums">
                           {formatRelativeTime(item.waiting_since_utc_ms)}
                         </span>
@@ -929,7 +937,19 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                     </div>
 
                     <div className="flex shrink-0 items-center gap-1.5">
-                      {hasSessionTarget ? (
+                      {hasSessionTarget && breakpointId !== null ? (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          testId={`attention-inspect-breakpoint-${item.id}`}
+                          onClick={(): void => {
+                            useSessionStore.getState().focusBreakpoint(breakpointId);
+                            onOpenSession(item.session_id, 'graph');
+                          }}
+                        >
+                          {item.action_label}
+                        </Button>
+                      ) : hasSessionTarget ? (
                         <Button
                           variant="ghost"
                           size="sm"
@@ -944,6 +964,21 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                           }}
                         >
                           Open session
+                        </Button>
+                      ) : null}
+
+                      {triggerProjectId !== null ? (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          testId={`attention-open-trigger-${item.id}`}
+                          onClick={(): void => {
+                            if (triggerId !== null) useProjectStore.getState().focusTrigger(triggerId);
+                            else useProjectStore.getState().setActiveTab('triggers');
+                            void onOpenProject(triggerProjectId);
+                          }}
+                        >
+                          {item.action_label}
                         </Button>
                       ) : null}
 
