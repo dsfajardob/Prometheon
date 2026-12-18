@@ -12,7 +12,10 @@ import {
   createBlankTurnAwareFlow,
   deriveQuarantineReportFromFlowConfig,
   hasQuarantineItems,
+  shouldConfirm,
   turnRoundFlowEngine,
+  useAppSettingsStore,
+  useFlowGraphStore,
 } from '@prometheon/domain';
 import type {
   HarnessConfigApiClient,
@@ -169,6 +172,9 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
     null,
   );
 
+  const settings = useAppSettingsStore((s) => s.settings);
+  const activeFlowIsDirty = useFlowGraphStore((s) => s.isDirty);
+
   const activeFlowId = activeFlowGraph.id;
   const activeFlowIsTemplate = activeFlowGraph.ui_meta?.is_template === true;
 
@@ -249,6 +255,24 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
     activeFlowGraph,
     activeFlowIsTemplate,
   ]);
+
+  /**
+   * Asks first unless the user turned this confirmation off (D-069); then runs it at once. A
+   * duplicate's undo is deleting the copy. A delete's undo is the workbench banner, which restores
+   * the daemon's copy: so it skips the question only for a flow the daemon has (in `savedFlows`)
+   * and, for the open flow, only without unsaved edits; otherwise it asks as if the switch were on.
+   */
+  const requestFlowAction = (action: FlowConfirmAction, item: CreatedFlowCardItem): void => {
+    const undoRestoresIt = action === 'duplicate' || (
+      savedFlows.some((summary) => summary.id === item.id) &&
+      !(item.id === activeFlowId && activeFlowIsDirty)
+    );
+    if (!undoRestoresIt || shouldConfirm(action === 'duplicate' ? 'duplicate_flow' : 'delete_flow', settings)) {
+      setConfirmState({ open: true, action, item });
+      return;
+    }
+    void (action === 'duplicate' ? onDuplicateFlow(item.graph, item.id) : onDeleteFlow(item.id));
+  };
 
   const handleConfirmAccept = async (): Promise<void> => {
     if (!confirmState.open) {
@@ -387,11 +411,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                         <DropdownMenuItem
                           testId={`duplicate-created-flow-${item.id}`}
                           onSelect={(): void => {
-                            setConfirmState({
-                              open: true,
-                              action: 'duplicate',
-                              item,
-                            });
+                            requestFlowAction('duplicate', item);
                           }}
                         >
                           <span className="inline-flex items-center gap-2">
@@ -419,11 +439,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                           destructive
                           testId={`delete-created-flow-${item.id}`}
                           onSelect={(): void => {
-                            setConfirmState({
-                              open: true,
-                              action: 'delete',
-                              item,
-                            });
+                            requestFlowAction('delete', item);
                           }}
                         >
                           <span className="inline-flex items-center gap-2">

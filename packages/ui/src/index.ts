@@ -246,6 +246,7 @@ export {
   getStoredThemePreference,
   resolveThemePreference,
   setThemePreference,
+  subscribeTheme,
   syncThemeFromStorage,
   useTheme,
 } from './theme';

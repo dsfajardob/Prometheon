@@ -14,6 +14,7 @@ import type {
 } from '@prometheon/contracts';
 import {
   parseStructuredCardsPayload,
+  useAppSettingsStore,
   useSessionStore,
 } from '@prometheon/domain';
 import { AlertTriangle, Check, FileText, Kanban, Pencil, Play, RotateCcw, Send } from 'lucide-react';
@@ -29,6 +30,12 @@ import {
   formatTurnOutputExpectation,
   formatTurnStatusLabel,
 } from './sessionFormatters';
+
+/** The user's display name when one is set, else You. Recorded in the session only, never passed to Git. */
+function recordedName(): string {
+  const name = useAppSettingsStore.getState().settings.profile?.display_name?.trim() ?? '';
+  return name.length > 0 ? name : 'You';
+}
 
 function getTurnBadgeText(turn: SessionTurn): string {
   const roundMatch = /^(R\d+)\b/i.exec(turn.title.trim());
@@ -311,7 +318,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
     void onUpdateTurn(turn.id, {
       add_conversation: {
         id: `conv_${String(Date.now())}`,
-        speaker: 'You',
+        speaker: recordedName(),
         role: 'Operator',
         text: trimmed,
         timestamp_utc_ms: Date.now(),
