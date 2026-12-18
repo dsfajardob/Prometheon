@@ -1007,6 +1007,22 @@ async fn preview_and_confirm_git_init_and_list_branches() -> TestResult {
 
     let id = "[user]\n\tname = Test Author\n\temail = test@example.invalid\n";
     let child_home = PathBuf::from(std::env::var_os("HOME").ok_or("no HOME")?);
+    // A commit refused by a failing pre-commit hook (the temporary HOME's core.hooksPath) and a
+    // `.gitignore` that already exists in any form both leave the folder exactly as before.
+    let hooks = child_home.join("hooks");
+    write_executable_hook(&hooks, "pre-commit", "#!/bin/sh\nexit 1\n").await?;
+    let with_hook = format!("{id}[core]\n\thooksPath = {}\n", hooks.display());
+    tokio::fs::write(child_home.join(".gitconfig"), with_hook).await?;
+    assert!(confirm_git_init(dir.path(), &proposal).await.is_err());
+    assert!(!dir.path().join(".git").exists() && !dir.path().join(".gitignore").exists());
+    let other = TempDir::new()?;
+    tokio::fs::create_dir(other.path().join(".gitignore")).await?;
+    let err = confirm_git_init(other.path(), &proposal).await.err();
+    assert!(err.is_some_and(|e| e.to_string().contains(".gitignore")));
+    assert!(!other.path().join(".git").exists());
+    let preview = preview_git_init(other.path(), propose_build_dirs).await?;
+    assert_eq!(preview.proposed_gitignore, Some(Vec::new()));
+
     tokio::fs::write(child_home.join(".gitconfig"), id).await?;
     let sha = confirm_git_init(dir.path(), &proposal).await?;
     assert!(!sha.is_empty());
