@@ -996,6 +996,7 @@ async fn launch_yolo(
     project: Option<&YoloConfig>,
     flow_id: Option<&FlowId>,
     flow: Option<&FlowConfigFile>,
+    user: Option<&YoloConfig>,
 ) -> YoloConfig {
     let graph = match flow_id {
         Some(id) => resolve_flow_graph_for_lookup(state, id).await,
@@ -1007,8 +1008,7 @@ async fn launch_yolo(
         auto_answer_questions: s.auto_answer_questions,
     });
     let flow_default = resolve_yolo_config(None, graph_yolo.as_ref(), settings_yolo.as_ref(), None);
-    let user = user_settings(state).await.default_yolo;
-    resolve_yolo_config(chosen, project, Some(&flow_default), user.as_ref())
+    resolve_yolo_config(chosen, project, Some(&flow_default), user)
 }
 
 /// The user's settings file; an unreadable one sets nothing, so a launch never fails on it.
@@ -1161,12 +1161,14 @@ async fn preflight_session(
     );
     let chosen = defaults.yolo.take();
     let flow = Some(&launch.flow);
+    let user_yolo = user_settings(&state).await.default_yolo;
     let yolo = launch_yolo(
         &state,
         chosen.as_ref(),
         project_yolo.as_ref(),
         Some(flow_id),
         flow,
+        user_yolo.as_ref(),
     );
     defaults.yolo = Some(yolo.await);
     Ok(Json(SessionPreflightResponse {
@@ -1410,12 +1412,14 @@ async fn create_session(
     };
     let project_yolo =
         (workspace_record.as_ref().and_then(|r| r.settings.as_ref())).and_then(|s| s.yolo.as_ref());
+    let user_yolo = user_settings(&state).await.default_yolo;
     let yolo = launch_yolo(
         &state,
         req.yolo.as_ref().or(last.as_ref()),
         project_yolo,
         req.flow_id.as_ref(),
         launch.as_ref().map(|l| &l.flow),
+        user_yolo.as_ref(),
     )
     .await;
     // Cards at once: the project's preference, else the user's, resolved once here (D-066).
@@ -1690,7 +1694,7 @@ async fn update_session(
             None => {
                 let snap = session.launch_snapshot.as_ref();
                 // The switches resolved at launch; a session from before they were stored
-                // resolves them now.
+                // resolves them now, without the user's settings, as it always did (D-066).
                 let yolo = match snap.and_then(|s| s.resolved_yolo.clone()) {
                     Some(resolved) => resolved,
                     None => {
@@ -1699,7 +1703,7 @@ async fn update_session(
                         let flow_id = session.flow_id.as_ref();
                         let chosen = snap.and_then(|s| s.yolo.as_ref());
                         let flow = snap.map(|s| &s.flow);
-                        launch_yolo(&state, chosen, project.as_ref(), flow_id, flow).await
+                        launch_yolo(&state, chosen, project.as_ref(), flow_id, flow, None).await
                     }
                 };
                 let yolo = yolo_in_force(&yolo);
