@@ -713,6 +713,14 @@ pub struct AttentionItem {
     /// The open gate the item waits on, with the version a decision is sent against.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate: Option<crate::session_runtime::OpenGate>,
+    /// The held trigger a `BlockedTrigger` item is about, so the UI opens it without
+    /// reading the item's id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger_id: Option<crate::triggers::TriggerId>,
+    /// The held breakpoint a `BreakpointReached` item is about, so the UI opens its
+    /// inspector without reading the item's id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub breakpoint_id: Option<crate::session_runtime::BreakpointId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -771,6 +779,10 @@ pub struct CreateSessionRequest {
     pub node_overrides: Option<Vec<SessionNodeOverride>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachments: Option<Vec<SessionAttachment>>,
+    /// Start with the breakpoints of the latest earlier session of this project and flow;
+    /// missing means yes. A session a trigger starts never has any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carry_over_breakpoints: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

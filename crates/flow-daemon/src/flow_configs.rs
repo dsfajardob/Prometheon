@@ -20,10 +20,11 @@ use axum::{
 use flow_contracts::{
     AgentConfigFile, AgentId, AgentProfile, AppSettings, FieldValidationError, FlowConfigFile,
     FlowConfigFileDocument, FlowEngineBackend, FlowGraph, FlowGraphUiMeta, FlowId, FlowNode,
-    FlowRoundDef, FlowTurnDef, FlowValue, HarnessDescriptor, HarnessId, ImportFlowResponse,
-    ImportQuarantineReport, InstantiateTemplateRequest, InstantiateTemplateResponse, NodeId,
-    NodeKind, NodePosition, ProjectSettingsFile, StepId, ValidateFlowResponse, ValidationError,
-    WorkspacePaths, default_ports_for_kind, generate_prefixed_ulid, now_utc_ms,
+    FlowRoundDef, FlowSettings, FlowTurnDef, FlowValue, HarnessDescriptor, HarnessId,
+    ImportFlowResponse, ImportQuarantineReport, InstantiateTemplateRequest,
+    InstantiateTemplateResponse, NodeId, NodeKind, NodePosition, ProjectSettingsFile, StepId,
+    ValidateFlowResponse, ValidationError, WorkspacePaths, YoloConfig, default_ports_for_kind,
+    generate_prefixed_ulid, now_utc_ms,
 };
 use flow_engine::{
     TemplateInstantiateError, TemplateInstantiationInput, TurnRoundFlowEngine, ValidationContext,
@@ -259,31 +260,128 @@ pub(crate) async fn validate_flow_graph_with_state(
     Ok(validate_flow_diagnostics(graph, &ctx))
 }
 
-fn build_flow_config(graph: &FlowGraph) -> Result<(FlowConfigFile, String), DaemonError> {
+/// The settings of a stored flow file (its current text, if any); None when it has none.
+pub(crate) fn stored_flow_settings(stored_file: Option<&str>) -> Option<FlowSettings> {
+    stored_file
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+        .and_then(|mut value| value.get_mut("settings").map(serde_json::Value::take))
+        .and_then(|value| serde_json::from_value::<FlowSettings>(value).ok())
+}
+
+/// Raise when what the `flows` index keeps of a flow file changes (`2`: the graph carries the
+/// flow's default YOLO switches). It is mixed into the hash stored with each row, so a row indexed
+/// before the change no longer matches its file and is brought up to date once at start.
+const FLOW_INDEX_VERSION: &str = "flow-index-2";
+
+/// The hash the `flows` index keeps for a flow file's text `body`.
+pub(crate) fn flow_index_hash(body: &str) -> String {
+    content_hash(&format!("{FLOW_INDEX_VERSION}\n{body}"))
+}
+
+/// Puts the YOLO switches of `settings` on `graph` (`FlowGraphUiMeta::default_yolo`), the way
+/// compiling a flow file with those settings does.
+pub(crate) fn set_graph_default_yolo(graph: &mut FlowGraph, settings: Option<&FlowSettings>) {
+    let yolo = settings
+        .map(|s| YoloConfig {
+            auto_resolve_gates: s.auto_resolve_gates.clone(),
+            auto_answer_questions: s.auto_answer_questions,
+        })
+        .filter(|yolo| *yolo != YoloConfig::default());
+    match (&mut graph.ui_meta, yolo) {
+        (Some(meta), yolo) => meta.default_yolo = yolo,
+        (None, Some(yolo)) => {
+            graph.ui_meta = Some(FlowGraphUiMeta {
+                default_yolo: Some(yolo),
+                ..FlowGraphUiMeta::default()
+            });
+        }
+        (None, None) => {}
+    }
+}
+
+/// The flow file to write for `graph`. A graph carries only the YOLO part of the flow's
+/// settings, so the other settings (rounds cap, delivery, commit author) come from `base`: the
+/// stored file being written over, or the file a flow is imported or duplicated from. The YOLO
+/// switches are the graph's.
+pub(crate) fn flow_config_for_save(
+    graph: &FlowGraph,
+    base: Option<FlowSettings>,
+) -> Result<FlowConfigFile, DaemonError> {
+    let mut config = TurnRoundFlowEngine.extract_config_file(graph, false)?;
+    if let Some(base) = base {
+        let from_graph = config.settings.take().unwrap_or_default();
+        let merged = FlowSettings {
+            auto_resolve_gates: from_graph.auto_resolve_gates,
+            auto_answer_questions: from_graph.auto_answer_questions,
+            ..base
+        };
+        config.settings = (merged != FlowSettings::default()).then_some(merged);
+    }
+    Ok(config)
+}
+
+/// The flow file a builder draft saves for `graph`. Settings the draft writes (`written`) are
+/// taken as written: its graph carries the same YOLO part. A draft without settings keeps the
+/// stored file's settings (`stored_file`) whole, YOLO included, and `graph` gets that YOLO part.
+pub(crate) fn builder_flow_config_for_save(
+    graph: &mut FlowGraph,
+    written: Option<FlowSettings>,
+    stored_file: Option<&str>,
+) -> Result<FlowConfigFile, DaemonError> {
+    let settings = match written {
+        Some(written) => written,
+        None => {
+            let kept = stored_flow_settings(stored_file).unwrap_or_default();
+            set_graph_default_yolo(graph, Some(&kept));
+            kept
+        }
+    };
+    flow_config_for_save(graph, Some(settings))
+}
+
+fn build_flow_config(
+    graph: &FlowGraph,
+    base: Option<FlowSettings>,
+) -> Result<(FlowConfigFile, String), DaemonError> {
     let _ = validate_safe_flow_id(&graph.id).map_err(map_safe_id_err)?;
     ensure_no_secret(graph)?;
     ensure_flow_graph_cli_ids(graph)?;
-    let config = TurnRoundFlowEngine.extract_config_file(graph, false)?;
+    let config = flow_config_for_save(graph, base)?;
     let body = format!("{}\n", serde_json::to_string_pretty(&config)?);
     Ok((config, body))
 }
 
 fn render_flow_config_json(graph: &FlowGraph) -> Result<String, DaemonError> {
-    Ok(build_flow_config(graph)?.1)
+    Ok(build_flow_config(graph, None)?.1)
 }
 
 /// Writes `{data_dir}/flows/{flow_id}.json` first, upserts the SQLite index row (rolling back on
 /// DB failure), and records an immutable version in `{data_dir}/flows/.history/{flow_id}/`.
+/// The settings the graph does not carry stay as the stored file has them.
 pub async fn persist_flow_file_first(
     db: &DaemonDb,
     data_dir: &Path,
     graph: &FlowGraph,
     restored_from: Option<u32>,
 ) -> Result<u32, DaemonError> {
-    let (config, body) = build_flow_config(graph)?;
-    let hash = content_hash(&body);
+    persist_flow_file_with_settings(db, data_dir, graph, restored_from, None).await
+}
+
+/// [`persist_flow_file_first`] for a flow made from another file (import, duplicate, template,
+/// restored version): the settings the graph does not carry come from `source` instead of the
+/// stored file.
+pub(crate) async fn persist_flow_file_with_settings(
+    db: &DaemonDb,
+    data_dir: &Path,
+    graph: &FlowGraph,
+    restored_from: Option<u32>,
+    source: Option<FlowSettings>,
+) -> Result<u32, DaemonError> {
     let path = flow_config_path(data_dir, &graph.id);
     let previous = tokio::fs::read_to_string(&path).await.ok();
+    let base = source.or_else(|| stored_flow_settings(previous.as_deref()));
+    let (config, body) = build_flow_config(graph, base)?;
+    let hash = flow_index_hash(&body);
     atomic_write_file(&path, &body).await?;
     if let Err(err) = db.upsert_flow_with_hash(graph, &hash).await {
         rollback_file(&path, previous.as_deref()).await;
@@ -814,6 +912,7 @@ pub async fn sync_disk_flows_into_db(db: &DaemonDb, data_dir: &Path) -> Result<(
                     Ok(body) => {
                         write_legacy_export_file(&flow_config_path(data_dir, &flow_id), &body)
                             .await
+                            .map(|_| flow_index_hash(&body))
                             .map_err(DaemonError::Io)
                     }
                     Err(err) => Err(err),
@@ -835,9 +934,21 @@ pub async fn sync_disk_flows_into_db(db: &DaemonDb, data_dir: &Path) -> Result<(
         let Some((label, raw_json)) = source_opt else {
             continue;
         };
-        let hash = content_hash(&raw_json);
-        if existing.get(&stem).and_then(Option::as_deref) == Some(hash.as_str()) {
+        let hash = flow_index_hash(&raw_json);
+        let stored_hash = existing.get(&stem).and_then(Option::as_deref);
+        if stored_hash == Some(hash.as_str()) {
             continue;
+        }
+        // A row indexed from this very text before the index version changed: the row is still
+        // the richer graph (custom ports, active round), so only the default YOLO switches the
+        // older index left off are added, from the file's settings.
+        if stored_hash == Some(content_hash(&raw_json).as_str()) {
+            let flow_id = FlowId::new(stem.clone());
+            if let Some(mut graph) = db.get_flow(&flow_id).await? {
+                set_graph_default_yolo(&mut graph, stored_flow_settings(Some(&raw_json)).as_ref());
+                let _ = db.upsert_flow_with_hash(&graph, &hash).await?;
+                continue;
+            }
         }
         if let Some(graph) = validate_definition_source(
             &stem,
@@ -1035,15 +1146,16 @@ pub fn flow_configs_router() -> Router<AppState> {
         .route("/flow-graph-templates/{id}", delete(delete_flow_template))
 }
 
+/// Compiles a stored version of a flow for a restore: the version's file and its graph.
 pub(crate) fn compile_restored_flow_config(
     flow_id: &FlowId,
     mut raw_value: serde_json::Value,
-) -> Result<FlowGraph, DaemonError> {
+) -> Result<(FlowConfigFile, FlowGraph), DaemonError> {
     if let Some(obj) = raw_value.as_object_mut() {
         obj.insert("flow_id".to_owned(), serde_json::json!(flow_id.as_str()));
     }
-    let (_, graph) = validate_and_compile_imported_flow(raw_value, false, false)?;
-    Ok(flow_engine::authored_graph(graph))
+    let (config, graph) = validate_and_compile_imported_flow(raw_value, false, false)?;
+    Ok((config, flow_engine::authored_graph(graph)))
 }
 
 fn validate_and_compile_imported_flow(
@@ -1244,8 +1356,9 @@ async fn import_flow(
     Json(raw_value): Json<serde_json::Value>,
 ) -> Result<Response, DaemonError> {
     let _write_guard = crate::definition_history::lock_definition_writes().await;
-    let (_config, graph, report) = prepare_imported_flow(&state, raw_value, false).await?;
-    persist_flow_file_first(&state.db, &state.data_dir, &graph, None).await?;
+    let (config, graph, report) = prepare_imported_flow(&state, raw_value, false).await?;
+    let source = config.settings.unwrap_or_default();
+    persist_flow_file_with_settings(&state.db, &state.data_dir, &graph, None, Some(source)).await?;
     Ok(import_flow_http_response(
         graph,
         report,
@@ -1547,7 +1660,17 @@ async fn duplicate_flow(
     }
 
     validate_flow_for_write(&graph)?;
-    persist_flow_file_first(&state.db, &state.data_dir, &graph, None).await?;
+    // The source's file: a created flow, or else a template.
+    let source_file = match tokio::fs::read_to_string(flow_config_path(&state.data_dir, &flow_id))
+        .await
+    {
+        Ok(text) => Some(text),
+        Err(_) => tokio::fs::read_to_string(flow_template_config_path(&state.data_dir, &flow_id))
+            .await
+            .ok(),
+    };
+    let source = stored_flow_settings(source_file.as_deref()).unwrap_or_default();
+    persist_flow_file_with_settings(&state.db, &state.data_dir, &graph, None, Some(source)).await?;
 
     Ok((StatusCode::CREATED, Json(graph)))
 }
@@ -1690,9 +1813,17 @@ async fn instantiate_flow_template(
         created_profiles.push(saved);
     }
 
-    persist_flow_file_first(&state.db, &state.data_dir, &plan.flow, None)
-        .await
-        .map_err(Spec002ApiError::from)?;
+    // The template's settings come along whole, not only the YOLO part its graph carries.
+    let template_settings = template_config.settings.clone().unwrap_or_default();
+    persist_flow_file_with_settings(
+        &state.db,
+        &state.data_dir,
+        &plan.flow,
+        None,
+        Some(template_settings),
+    )
+    .await
+    .map_err(Spec002ApiError::from)?;
 
     Ok((
         StatusCode::CREATED,
@@ -1737,6 +1868,52 @@ mod tests {
             flow_template_config_path(base, &FlowId::from("../escape"))
                 .starts_with(base.join(FLOW_TEMPLATES_SUBDIR))
         );
+    }
+
+    /// A builder save takes the draft's settings as written, and a draft without settings keeps
+    /// the stored file's settings whole, YOLO included (on the file and on the graph).
+    #[test]
+    fn builder_save_takes_written_settings_or_keeps_the_stored_ones_whole()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let file = |settings: serde_json::Value| -> Result<FlowConfigFile, serde_json::Error> {
+            serde_json::from_value(serde_json::json!({
+                "schema_version": 1, "flow_id": "flw_b", "name": "B", "description": "",
+                "is_template": false, "engine_class": "TurnRoundFlowEngine",
+                "start_node": {"node_id": "node_start", "label": "Start", "position": {"x": 0.0, "y": 0.0}},
+                "end_node": {"node_id": "node_end", "label": "End", "position": {"x": 600.0, "y": 0.0}},
+                "turns": [{"id": "turn_exec", "order_index": 1, "title": "Execute", "description": ""}],
+                "inputs": [], "loops": [], "connections": [],
+                "agents": [{"node_id": "node_worker", "label": "Worker", "agent_id": "agt_cli_claude",
+                    "turn_id": "turn_exec", "position": {"x": 300.0, "y": 0.0}}],
+                "settings": settings
+            }))
+        };
+        let stored: FlowSettings = serde_json::from_value(serde_json::json!({
+            "auto_resolve_gates": ["approve_card"], "auto_answer_questions": true,
+            "max_rounds": 3, "delivery_policy": "Manual", "commit_author_mode": "UseGitConfig"
+        }))?;
+        let stored_text = serde_json::to_string(&file(serde_json::to_value(&stored)?)?)?;
+        let written: FlowSettings = serde_json::from_value(serde_json::json!({
+            "auto_resolve_gates": ["approve_output"], "max_rounds": 7
+        }))?;
+
+        let draft = file(serde_json::to_value(&written)?)?;
+        let mut graph = TurnRoundFlowEngine.compile_config_to_graph(&draft)?;
+        let saved =
+            builder_flow_config_for_save(&mut graph, draft.settings.clone(), Some(&stored_text))?;
+        assert_eq!(saved.settings, Some(written));
+
+        let mut draft = file(serde_json::Value::Null)?;
+        draft.settings = None;
+        let mut graph = TurnRoundFlowEngine.compile_config_to_graph(&draft)?;
+        let saved = builder_flow_config_for_save(&mut graph, None, Some(&stored_text))?;
+        assert_eq!(saved.settings, Some(stored));
+        let yolo = graph.ui_meta.and_then(|m| m.default_yolo);
+        assert_eq!(
+            yolo.and_then(|y| y.auto_resolve_gates),
+            Some(vec![flow_contracts::GateKind::ApproveCard])
+        );
+        Ok(())
     }
 
     #[tokio::test]

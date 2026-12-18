@@ -799,6 +799,7 @@ mod tests {
         let watch = |folder: &str| TriggerKind::FileWatch {
             folder: folder.into(),
             pattern: None,
+            include_existing: None,
         };
         for (kind, ok) in [
             (watch("inbox"), true),

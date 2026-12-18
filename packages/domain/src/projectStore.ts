@@ -20,6 +20,7 @@ import type {
   SpecId,
   SpecProgressReport,
   SpecVersionDiff,
+  TriggerId,
   UpdateProjectRequest,
   UpdateProjectSpecRequest,
 } from '@prometheon/contracts';
@@ -33,6 +34,7 @@ import type {
 
 export type ProjectWorkspaceTab =
   | 'sessions'
+  | 'triggers'
   | 'flows'
   | 'agents'
   | 'specs'
@@ -42,6 +44,7 @@ export type ProjectWorkspaceTab =
 
 export const PROJECT_WORKSPACE_TABS: readonly ProjectWorkspaceTab[] = [
   'sessions',
+  'triggers',
   'flows',
   'agents',
   'specs',
@@ -50,10 +53,17 @@ export const PROJECT_WORKSPACE_TABS: readonly ProjectWorkspaceTab[] = [
   'settings',
 ];
 
+/** A trigger turns on only with a daily ceiling of at least one start: it never runs unbounded. */
+export function canEnableTrigger(trigger: { readonly daily_ceiling: number }): boolean {
+  return Number.isInteger(trigger.daily_ceiling) && trigger.daily_ceiling >= 1;
+}
+
 interface ProjectStoreData {
   readonly projects: readonly Project[];
   readonly activeProjectId: ProjectId | null;
   readonly activeTab: ProjectWorkspaceTab;
+  /** The trigger the Triggers tab brings into view once, when opened from Home or a session. */
+  readonly focusedTriggerId: TriggerId | null;
   readonly specs: readonly ProjectSpecSummary[];
   readonly includeArchivedSpecs: boolean;
   readonly activeSpecDetail: ProjectSpecDetail | null;
@@ -82,6 +92,8 @@ export interface ProjectStoreState extends ProjectStoreData {
     projectId: ProjectId | null,
   ) => Promise<void>;
   readonly setActiveTab: (tab: ProjectWorkspaceTab) => void;
+  /** Shows the Triggers tab with this trigger brought into view; null only forgets it. */
+  readonly focusTrigger: (triggerId: TriggerId | null) => void;
   readonly setIncludeArchivedSpecs: (
     client: Spec002ApiClient,
     include: boolean,
@@ -165,6 +177,7 @@ function createInitialData(): ProjectStoreData {
     projects: [],
     activeProjectId: null,
     activeTab: 'flows',
+    focusedTriggerId: null,
     specs: [],
     includeArchivedSpecs: false,
     activeSpecDetail: null,
@@ -305,6 +318,10 @@ export const useProjectStore: UseBoundStore<StoreApi<ProjectStoreState>> =
 
     setActiveTab(tab: ProjectWorkspaceTab): void {
       set({ activeTab: tab });
+    },
+
+    focusTrigger(triggerId: TriggerId | null): void {
+      set(triggerId === null ? { focusedTriggerId: null } : { activeTab: 'triggers', focusedTriggerId: triggerId });
     },
 
     async setIncludeArchivedSpecs(

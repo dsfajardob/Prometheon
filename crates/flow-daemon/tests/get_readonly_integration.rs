@@ -560,6 +560,16 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         (
+            "/api/projects/{id}/triggers",
+            format!("/api/projects/{}/triggers", project.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/triggers/{id}/runs",
+            "/api/triggers/trg_missing/runs".to_owned(),
+            StatusCode::NOT_FOUND,
+        ),
+        (
             "/api/specs/{id}",
             format!("/api/specs/{}", spec.spec.id),
             StatusCode::OK,
@@ -696,6 +706,11 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         (
             "/api/sessions/{id}",
             format!("/api/sessions/{}", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/breakpoints/held",
+            format!("/api/sessions/{}/breakpoints/held", session.id),
             StatusCode::OK,
         ),
         (

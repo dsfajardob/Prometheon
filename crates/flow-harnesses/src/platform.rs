@@ -71,7 +71,10 @@ mod imp {
         }
     }
 
-    fn send_signal_to_group(pgid: libc::pid_t, signal: libc::c_int) -> std::io::Result<()> {
+    pub(super) fn send_signal_to_group(
+        pgid: libc::pid_t,
+        signal: libc::c_int,
+    ) -> std::io::Result<()> {
         if pgid <= 0 {
             return Ok(());
         }
@@ -343,3 +346,57 @@ mod imp {
 }
 
 pub use imp::{ProcessTreeGuard, is_process_alive, terminate_process_tree};
+
+/// Keeps the computer awake while it lives (`caffeinate` on macOS, `systemd-inhibit` on Linux),
+/// in its own process group. Both end by themselves when the daemon ends.
+#[cfg(unix)]
+struct HostKeepAwake(std::process::Child);
+
+#[cfg(unix)]
+impl flow_contracts::KeepAwakeGuard for HostKeepAwake {}
+
+#[cfg(unix)]
+impl Drop for HostKeepAwake {
+    fn drop(&mut self) {
+        if let Ok(pgid) = libc::pid_t::try_from(self.0.id()) {
+            let _ = imp::send_signal_to_group(pgid, libc::SIGKILL);
+        }
+        let _ = self.0.wait();
+    }
+}
+
+/// [`flow_contracts::PlatformServices::keep_awake`] on this computer: the computer may sleep
+/// again once the guard is dropped.
+///
+/// # Errors
+/// The OS has no keep-awake command here, or it could not be started.
+pub fn keep_awake() -> flow_contracts::ContractResult<Box<dyn flow_contracts::KeepAwakeGuard>> {
+    let unsupported = || flow_contracts::ContractError::Other("keep-awake is not supported".into());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let pid = std::process::id().to_string();
+        let mut cmd = if cfg!(target_os = "macos") {
+            let mut cmd = std::process::Command::new("caffeinate");
+            cmd.args(["-i", "-w", &pid]);
+            cmd
+        } else if cfg!(target_os = "linux") {
+            let mut cmd = std::process::Command::new("systemd-inhibit");
+            let why = "--why=A Prometheon session is running";
+            cmd.args(["--what=idle:sleep", "--who=Prometheon", why, "tail"]);
+            cmd.args([format!("--pid={pid}").as_str(), "-f", "/dev/null"]);
+            cmd
+        } else {
+            return Err(unsupported());
+        };
+        cmd.process_group(0).stdin(std::process::Stdio::null());
+        cmd.stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let child = cmd
+            .spawn()
+            .map_err(|err| flow_contracts::ContractError::Other(err.to_string()))?;
+        Ok(Box::new(HostKeepAwake(child)))
+    }
+    #[cfg(not(unix))]
+    Err(unsupported())
+}
