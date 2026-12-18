@@ -27,7 +27,7 @@ import type {
   OutputKind,
   PluginRegistry,
 } from '@prometheon/contracts';
-import { LOOP_PACKAGE_MIN_HEIGHT, LOOP_PACKAGE_MIN_WIDTH, deriveEndTerminationTurnId, detectLoopExecutionGroups, formatFlowStepOutputBadge, getLoopParentMap, getNodeCardDimensions, isFlowNodeDisabled, isLoopMemberEligible, projectPipelineLayout, resolveFlowStepOutputSpec, selectNodeRuntime, turnRoundFlowEngine, useAgentRosterStore, useFlowGraphStore, useRunTelemetryStore } from '@prometheon/domain';
+import { LOOP_PACKAGE_MIN_HEIGHT, LOOP_PACKAGE_MIN_WIDTH, deriveEndTerminationTurnId, detectLoopExecutionGroups, formatFlowStepOutputBadge, getLoopParentMap, getNodeCardDimensions, isFlowNodeDisabled, isLoopMemberEligible, projectPipelineLayout, resolveFlowStepOutputSpec, selectNodeRuntime, shouldConfirm, turnRoundFlowEngine, useAgentRosterStore, useAppSettingsStore, useFlowGraphStore, useRunTelemetryStore } from '@prometheon/domain';
 import type {
   ConnectEdgeResult,
   FlowStepOutputSpec,
@@ -4793,6 +4793,17 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     [removeNode, clearMultiSelection],
   );
 
+  /** Several nodes at once: canvas undo brings them back, so the dialog asks only while that confirmation is on (D-069). */
+  const deleteWorkingNodes = useCallback(
+    (ids: readonly NodeId[], askFirst: boolean): void => {
+      if (askFirst && shouldConfirm('delete_nodes', useAppSettingsStore.getState().settings)) { setPendingMultiDeleteIds(ids); return; }
+      setPendingMultiDeleteIds([]); clearMultiSelection();
+      const count = removeNodes(ids);
+      if (count > 0) toast.info(`${String(count)} ${count === 1 ? 'node' : 'nodes'} deleted`, { action: { label: 'Undo', onClick: (): void => { useFlowGraphStore.getState().undoGraphMutation(); } } });
+    },
+    [removeNodes, clearMultiSelection],
+  );
+
   const currentGraph = useMemo<FlowGraph>(
     () => ({
       id: flowId,
@@ -5587,7 +5598,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
           }
         }
       }
-      if (removedWorkingIds.length >= 2) setPendingMultiDeleteIds([...new Set(removedWorkingIds)]);
+      if (removedWorkingIds.length >= 2) deleteWorkingNodes([...new Set(removedWorkingIds)], true);
       else if (removedTargets.length === 1 && removedTargets[0] !== undefined) {
         deleteSingleWorkingNode(removedTargets[0].nodeId, removedTargets[0].turnId);
       }
@@ -5614,6 +5625,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       updateNodePosition,
       updateNodePositions,
       deleteSingleWorkingNode,
+      deleteWorkingNodes,
     ],
   );
 
@@ -6227,7 +6239,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
 
         if (workingTargets.length >= 2) {
           event.preventDefault();
-          setPendingMultiDeleteIds(workingTargets);
+          deleteWorkingNodes(workingTargets, true);
         } else if (workingTargets.length === 1 && workingTargets[0] !== undefined) {
           event.preventDefault();
           const onlyId = workingTargets[0];
@@ -6260,6 +6272,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     onSave,
     removeEdge,
     deleteSingleWorkingNode,
+    deleteWorkingNodes,
     activeSelectedInstanceTarget,
   ]);
 
@@ -7158,10 +7171,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
               testId={pendingMultiDeleteIds.length >= 2 ? 'flow-multi-delete-accept' : 'flow-last-instance-delete-accept'}
               onClick={(): void => {
                 if (pendingMultiDeleteIds.length >= 2) {
-                  const ids = [...pendingMultiDeleteIds];
-                  setPendingMultiDeleteIds([]); clearMultiSelection();
-                  const count = removeNodes(ids);
-                  if (count > 0) toast.info(`${String(count)} ${count === 1 ? 'node' : 'nodes'} deleted`, { action: { label: 'Undo', onClick: (): void => { useFlowGraphStore.getState().undoGraphMutation(); } } });
+                  deleteWorkingNodes(pendingMultiDeleteIds, false);
                   return;
                 }
                 const target = pendingLastInstanceDelete;

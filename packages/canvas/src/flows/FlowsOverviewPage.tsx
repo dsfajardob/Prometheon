@@ -10,9 +10,12 @@ import type {
 } from '@prometheon/contracts';
 import {
   createBlankTurnAwareFlow,
+  createVersionsApiClient,
   deriveQuarantineReportFromFlowConfig,
   hasQuarantineItems,
+  shouldConfirm,
   turnRoundFlowEngine,
+  useAppSettingsStore,
 } from '@prometheon/domain';
 import type {
   HarnessConfigApiClient,
@@ -30,6 +33,7 @@ import {
   PageHeader,
   SectionHeading,
   cn,
+  toast,
 } from '@prometheon/ui';
 import {
   ArrowUpRight,
@@ -169,6 +173,12 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
     null,
   );
 
+  const settings = useAppSettingsStore((s) => s.settings);
+  const restoreClient = useMemo<VersionsApiClient>(
+    () => versionsClient ?? createVersionsApiClient(apiBaseUrl ?? resolveApiBaseUrl()),
+    [versionsClient, apiBaseUrl],
+  );
+
   const activeFlowId = activeFlowGraph.id;
   const activeFlowIsTemplate = activeFlowGraph.ui_meta?.is_template === true;
 
@@ -249,6 +259,34 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
     activeFlowGraph,
     activeFlowIsTemplate,
   ]);
+
+  /** Undo of a delete made without asking: the flow comes back from Recently deleted, same id and content. */
+  const undoDelete = async (item: CreatedFlowCardItem): Promise<void> => {
+    try {
+      const restored = await restoreClient.restoreDeletedItem('flow', item.id);
+      await onDeletedItemRestored?.({ kind: 'flow', id: item.id, name: item.name, deleted_at_utc_ms: Date.now() }, restored);
+    } catch (err: unknown) {
+      toast.error(`Could not bring back ${item.name}`, { description: err instanceof Error ? err.message : undefined });
+    }
+  };
+
+  /** Asks first unless the user turned this confirmation off (D-069); then runs it at once. */
+  const requestFlowAction = (action: FlowConfirmAction, item: CreatedFlowCardItem): void => {
+    if (shouldConfirm(action === 'duplicate' ? 'duplicate_flow' : 'delete_flow', settings)) {
+      setConfirmState({ open: true, action, item });
+      return;
+    }
+    void (async (): Promise<void> => {
+      if (action === 'duplicate') {
+        await onDuplicateFlow(item.graph, item.id);
+        return;
+      }
+      await onDeleteFlow(item.id);
+      toast.info(`Deleted ${item.name}`, {
+        action: { label: 'Undo', onClick: (): void => { void undoDelete(item); } },
+      });
+    })();
+  };
 
   const handleConfirmAccept = async (): Promise<void> => {
     if (!confirmState.open) {
@@ -387,11 +425,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                         <DropdownMenuItem
                           testId={`duplicate-created-flow-${item.id}`}
                           onSelect={(): void => {
-                            setConfirmState({
-                              open: true,
-                              action: 'duplicate',
-                              item,
-                            });
+                            requestFlowAction('duplicate', item);
                           }}
                         >
                           <span className="inline-flex items-center gap-2">
@@ -419,11 +453,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                           destructive
                           testId={`delete-created-flow-${item.id}`}
                           onSelect={(): void => {
-                            setConfirmState({
-                              open: true,
-                              action: 'delete',
-                              item,
-                            });
+                            requestFlowAction('delete', item);
                           }}
                         >
                           <span className="inline-flex items-center gap-2">

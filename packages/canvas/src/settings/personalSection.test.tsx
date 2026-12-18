@@ -72,6 +72,22 @@ describe('Personal section (1440x900)', () => {
     expect(personalSectionPlugin.order).toBe(10);
   });
 
+  it('lists the three undoable confirmations under Ask before, on by default, each naming its undo', async () => {
+    const patch = setup({});
+    const actions = ['duplicate_flow', 'delete_flow', 'delete_nodes'] as const;
+    for (const action of actions) {
+      const row = screen.getByTestId(`settings-ask-${action}`);
+      expect(row.textContent).toMatch(/undo/i);
+      expect(screen.getByTestId(`settings-ask-${action}-switch`)).toHaveProperty('checked', true);
+    }
+    expect(screen.getByText('Ask before')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('settings-ask-delete_flow-switch'));
+    await waitFor(() => { expect(patch).toHaveBeenLastCalledWith({ confirmations: { skip: ['delete_flow'] } }); });
+    await waitFor(() => { expect(screen.getByTestId('settings-ask-delete_flow-switch')).toHaveProperty('checked', false); });
+    fireEvent.click(screen.getByTestId('settings-ask-delete_flow-reset'));
+    await waitFor(() => { expect(patch).toHaveBeenLastCalledWith({ confirmations: null }); });
+  });
+
   it.each([
     ['the display name', { profile: { display_name: 'Ada' } }, 'Ada'],
     ['You without one', {}, 'You'],

@@ -1,8 +1,8 @@
 import { useContext, useState } from 'react';
 import type { ReactElement } from 'react';
-import type { AppSettings, DateStyle, HourCycle, SettingsSectionProps, StartPage } from '@prometheon/contracts';
-import { useAppSettingsStore } from '@prometheon/domain';
-import { FIELD_CLASS, SettingRow } from '@prometheon/ui';
+import type { AppSettings, ConfirmableAction, DateStyle, HourCycle, SettingsSectionProps, StartPage } from '@prometheon/contracts';
+import { shouldConfirm, useAppSettingsStore, withConfirmation } from '@prometheon/domain';
+import { FIELD_CLASS, SectionHeading, SettingRow } from '@prometheon/ui';
 import type { SettingRowControlProps } from '@prometheon/ui';
 import { SettingsClientsContext } from './SettingsPage';
 
@@ -23,6 +23,13 @@ const START_PAGE_OPTIONS: readonly Choice<StartPage>[] = [
   { value: 'library', label: 'Library' },
   { value: 'flows', label: 'Flows' },
   { value: 'builder', label: 'Builder' },
+];
+
+/** The actions that may go ahead without asking, each with the way to undo it (D-069). */
+const ASK_BEFORE_ROWS: readonly { readonly action: ConfirmableAction; readonly label: string; readonly hint: string }[] = [
+  { action: 'duplicate_flow', label: 'Duplicating a flow', hint: 'To undo, delete the copy.' },
+  { action: 'delete_flow', label: 'Deleting a flow', hint: 'To undo, press Undo on the notice or restore it from Recently deleted.' },
+  { action: 'delete_nodes', label: 'Deleting several nodes', hint: 'To undo, press Undo on the notice or use Undo on the canvas.' },
 ];
 
 /** Each date style written as today's date. */
@@ -143,6 +150,28 @@ export default function PersonalSection(props: SettingsSectionProps): ReactEleme
       <p className="py-3 text-xs text-muted-foreground" data-testid="settings-git-identity-note">
         Commits use each repository&apos;s own Git identity; your display name never reaches Git.
       </p>
+      <SectionHeading title="Ask before" hint="Only actions you can undo are listed; every other action always asks." className="mt-4" />
+      {ASK_BEFORE_ROWS.map((row) => {
+        const ask = shouldConfirm(row.action, settings);
+        const setAsk = (next: boolean): void => {
+          const skip = withConfirmation(settings, row.action, next);
+          save({ confirmations: skip.length > 0 ? { skip } : null });
+        };
+        return (
+          <SettingRow
+            key={row.action} label={row.label} description={row.hint} source={ask ? 'app_default' : 'user'}
+            onReset={(): void => { setAsk(true); }} error={fieldErrors['confirmations']}
+            testId={`settings-ask-${row.action}`} focused={focusedEntryId === `ask-${row.action}`}
+          >
+            {(control) => (
+              <input
+                {...control} type="checkbox" role="switch" data-testid={`settings-ask-${row.action}-switch`} disabled={disabled}
+                checked={ask} onChange={(e): void => { setAsk(e.currentTarget.checked); }} className="size-4 shrink-0 cursor-pointer accent-primary"
+              />
+            )}
+          </SettingRow>
+        );
+      })}
     </div>
   );
 }
