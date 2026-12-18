@@ -736,6 +736,10 @@ pub struct CreateSessionRequest {
     pub node_overrides: Option<Vec<SessionNodeOverride>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachments: Option<Vec<SessionAttachment>>,
+    /// Start with the breakpoints of the latest earlier session of this project and flow;
+    /// missing means yes. A session a trigger starts never has any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carry_over_breakpoints: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

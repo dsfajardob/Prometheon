@@ -68,6 +68,8 @@ pub const fn event_kind_label(payload: &EventPayload) -> &'static str {
             SessionEvent::AgentOverrideChanged { .. } => "session.agent_override_changed",
             SessionEvent::NodeQueueUpdated { .. } => "session.node_queue_updated",
             SessionEvent::NodeQueueAdmitted { .. } => "session.node_queue_admitted",
+            SessionEvent::BreakpointReached { .. } => "session.breakpoint_reached",
+            SessionEvent::BreakpointResolved { .. } => "session.breakpoint_resolved",
         },
     }
 }
