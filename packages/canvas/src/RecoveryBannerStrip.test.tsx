@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { GeneralSettings, RecoveryBannerSummary, StoppedSessionNotice } from '@prometheon/contracts';
+import type { EmergencyStopReport, GeneralSettings, RecoveryBannerSummary, StoppedSessionNotice } from '@prometheon/contracts';
 import { Spec002ApiError, createSpec003ApiClient, useNavigationStore, useSessionStore } from '@prometheon/domain';
 import { makeSession } from '@prometheon/domain/testing';
 import type { RecoveryClient } from '@prometheon/domain';
+import { AppSidebar } from './AppSidebar';
 import { RecoveryBannerStrip } from './RecoveryBannerStrip';
 import { SettingsGeneralPanel } from './pages/SettingsGeneralPanel';
 import type { SettingsGeneralPanelProps } from './pages/SettingsGeneralPanel';
@@ -13,7 +14,10 @@ const WAITING: RecoveryBannerSummary = {
     { session_id: 's-1', title: 'Fix login', pause_reason: { reason: 'restart' }, stopped_at_utc_ms: 1, workspace: 'Alpha' },
     { session_id: 's-2', title: 'Ship docs', pause_reason: { reason: 'restart' }, stopped_at_utc_ms: 2, workspace: 'Beta' },
   ],
-  triggers_suspended: false,
+  triggers_suspended: true,
+};
+const STOPPED: EmergencyStopReport = {
+  stopped_session_ids: ['s-1', 's-2'], cut_run_count: 3, triggers_suspended: true, elapsed_ms: 1240, stopped_at_utc_ms: 5,
 };
 const EMPTY: RecoveryBannerSummary = { sessions: [], triggers_suspended: false };
 
@@ -30,6 +34,8 @@ function fakeClient(overrides: Partial<FakeClient> = {}): FakeClient {
     getRecoveryBanner: vi.fn(async () => WAITING),
     resumeAllStopped: vi.fn(async () => EMPTY),
     dismissRecoveryBanner: vi.fn(async () => EMPTY),
+    emergencyStop: vi.fn(async () => STOPPED),
+    resumeTriggers: vi.fn(async () => EMPTY),
     getGeneralSettings: vi.fn(async () => general),
     updateGeneralSettings: vi.fn(async (next: GeneralSettings) => { general = next; return general; }),
     ...overrides,
@@ -54,6 +60,7 @@ describe('RecoveryBannerStrip', () => {
   it.each([
     ['recovery-banner-resume-all', 'resumeAllStopped'],
     ['recovery-banner-dismiss', 'dismissRecoveryBanner'],
+    ['recovery-banner-resume-triggers', 'resumeTriggers'],
   ] as const)('%s calls the daemon once and hides the strip when nothing waits', async (testId, method) => {
     const client = fakeClient();
     render(<RecoveryBannerStrip client={client} />);
@@ -86,6 +93,28 @@ describe('RecoveryBannerStrip', () => {
     const client = { ...createSpec003ApiClient('http://127.0.0.1:1'), controlSession: async () => makeSession({ id: 's-1', status: 'Running' }) };
     await useSessionStore.getState().controlSession('s-1', 'resume', client);
     expect(useSessionStore.getState().recoveryBanner?.sessions.map((n) => n.session_id)).toEqual(['s-2']);
+  });
+});
+
+describe('Stop everything', () => {
+  it.each([false, true])('stops on a single click with no confirmation (sidebar collapsed: %s) and the strip counts what stopped', async (collapsed) => {
+    useNavigationStore.getState().setSidebarCollapsed(collapsed);
+    let waiting = EMPTY;
+    const client = fakeClient({ getRecoveryBanner: vi.fn(async () => waiting) });
+    render(
+      <>
+        <AppSidebar savedFlows={[]} activeFlowId="flow_1" onSelectFlow={vi.fn()} onCreateNewFlowForProject={vi.fn()} onApplyProjectRepo={vi.fn()} recoveryClient={client} />
+        <RecoveryBannerStrip client={client} />
+      </>,
+    );
+    await waitFor(() => { expect(client.getRecoveryBanner).toHaveBeenCalledTimes(1); });
+    waiting = WAITING;
+    fireEvent.click(screen.getByTestId('sidebar-stop-everything'));
+    expect(client.emergencyStop).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect((await screen.findByTestId('emergency-stop-counts')).textContent).toBe('Stopped everything: 2 sessions paused, 3 runs cut in 1.2 s');
+    expect(screen.getByTestId('recovery-banner-resume-all')).toBeTruthy();
+    expect(screen.getByTestId('recovery-banner-resume-triggers')).toBeTruthy();
   });
 });
 

@@ -11,14 +11,15 @@ import {
   APP_PAGES,
   computeAttentionItems,
   createSpec002ApiClient,
+  createSpec003ApiClient,
   useAgentRosterStore,
   useNavigationStore,
   useProjectStore,
   useRunTelemetryStore,
   useSessionStore,
 } from '@prometheon/domain';
-import type { AppPage, Spec002ApiClient } from '@prometheon/domain';
-import { FolderPickerModal, ThemeToggle } from '@prometheon/ui';
+import type { AppPage, RecoveryClient, Spec002ApiClient } from '@prometheon/domain';
+import { Button, FolderPickerModal, ThemeToggle, Tooltip, TooltipContent, TooltipTrigger } from '@prometheon/ui';
 import {
   BookOpen,
   Bot,
@@ -33,6 +34,7 @@ import {
   HardDrive,
   Home,
   LayoutDashboard,
+  OctagonX,
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
@@ -56,6 +58,8 @@ export interface AppSidebarProps {
   readonly onSelectWorkspaceProject?: (projectId: ProjectId | null) => void;
   readonly onOpenAgentLibrary?: () => void;
   readonly spec002Client?: Spec002ApiClient | undefined;
+  /** Where Stop everything goes; by default the session store's client, else the daemon here. */
+  readonly recoveryClient?: RecoveryClient | undefined;
   readonly onBrowseDirectory?:
     | ((
         path?: string,
@@ -163,6 +167,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
     onSelectWorkspaceProject,
     onOpenAgentLibrary,
     spec002Client,
+    recoveryClient,
     onBrowseDirectory,
     onCreateDirectory,
   } = props;
@@ -180,6 +185,24 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
     () => spec002Client ?? createSpec002ApiClient(resolveApiBaseUrl()),
     [spec002Client],
   );
+
+  const sessionClient = useSessionStore((state) => state.client);
+  const stopClient = useMemo<RecoveryClient>(
+    () => recoveryClient ?? sessionClient ?? createSpec003ApiClient(resolveApiBaseUrl()),
+    [recoveryClient, sessionClient],
+  );
+  const [stopping, setStopping] = useState<boolean>(false);
+  const [stopError, setStopError] = useState<string | null>(null);
+  // No confirmation: one click stops every session, cuts its runs and holds triggers back.
+  const handleStopEverything = (): void => {
+    setStopping(true);
+    setStopError(null);
+    void useSessionStore.getState().recoveryAction('emergency-stop', stopClient).then((error): void => {
+      setStopping(false);
+      setStopError(error);
+    });
+  };
+  const stopHint = stopError !== null ? `Could not stop everything: ${stopError}` : 'Pause every session, cut its runs and hold triggers back';
 
   const attentionCount = useMemo<number>(
     () => computeAttentionItems(sessions, allAgents).length,
@@ -934,11 +957,28 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
         )}
       </section>
 
-      {/* Sidebar Footer: Theme & Settings */}
+      {/* Sidebar Footer: Stop everything, Theme & Settings */}
+      {!sidebarCollapsed && stopError !== null ? (
+        <p role="alert" data-testid="sidebar-stop-everything-error" className="shrink-0 px-3 pt-1 text-xs text-status-error">{stopHint}</p>
+      ) : null}
       <div
         data-testid="sidebar-theme-footer"
         className={sidebarCollapsed ? 'flex shrink-0 flex-col items-center justify-center gap-1 p-2' : 'flex shrink-0 items-center gap-1 px-2 py-2'}
       >
+        <Tooltip>
+          <TooltipTrigger>
+            <Button
+              type="button" variant="ghost" size={sidebarCollapsed ? 'icon' : 'sm'} testId="sidebar-stop-everything"
+              ariaLabel="Stop everything" ariaBusy={stopping} disabled={stopping} onClick={handleStopEverything}
+              className="text-status-error hover:bg-status-error/12 hover:text-status-error"
+            >
+              <OctagonX aria-hidden="true" />
+              {sidebarCollapsed ? null : stopping ? 'Stopping…' : 'Stop everything'}
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent side="top" className="left-0! translate-x-0!">{stopHint}</TooltipContent>
+        </Tooltip>
+        {sidebarCollapsed ? null : <span className="flex-1" />}
         <ThemeToggle compact />
         <button
           type="button" data-testid="nav-item-settings" aria-label="Settings" title="Settings"
