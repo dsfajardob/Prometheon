@@ -4042,7 +4042,12 @@ export type TriggerKind = { kind: "schedule"; schedule: TriggerSchedule } |
  *  A file dropped in `folder` (relative to the workspace) that matches `pattern` (a glob on
  *  the file name; none means every file).
  */
-{ kind: "file_watch"; folder: string; pattern?: string | null } | 
+{ kind: "file_watch"; folder: string; pattern?: string | null; 
+/**
+ *  Also start for files already in the folder when the trigger was saved; by default
+ *  only files dropped later count.
+ */
+include_existing?: boolean | null } | 
 /**  A call to the daemon's local API or to the `prometheon` command line. */
 { kind: "local_call" };
 

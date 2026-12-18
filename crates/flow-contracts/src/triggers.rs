@@ -61,6 +61,10 @@ pub enum TriggerKind {
         folder: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pattern: Option<String>,
+        /// Also start for files already in the folder when the trigger was saved; by default
+        /// only files dropped later count.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_existing: Option<bool>,
     },
     /// A call to the daemon's local API or to the `prometheon` command line.
     LocalCall,

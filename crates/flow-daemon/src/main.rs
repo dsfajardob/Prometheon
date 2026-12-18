@@ -8,7 +8,12 @@
 use std::{path::PathBuf, process::ExitCode};
 
 use clap::{Parser, Subcommand};
-use flow_daemon::{DaemonConfig, emergency_stop::request_stop, start_daemon};
+use flow_daemon::{
+    DaemonConfig,
+    emergency_stop::request_stop,
+    start_daemon,
+    triggers_routes::{RunTriggerRequest, request_trigger_run},
+};
 use tracing_subscriber::{EnvFilter, fmt, layer::SubscriberExt, util::SubscriberInitExt};
 
 #[derive(Debug, Parser)]
@@ -56,6 +61,17 @@ enum Command {
     /// Stop everything the daemon running over --data-dir has going: sessions pause and
     /// triggers are held back.
     Stop,
+    /// Fire a trigger now through the daemon running over --data-dir, as a local call.
+    TriggerRun {
+        /// The trigger's id.
+        id: String,
+        /// Your key for this call: running it again with the same key starts nothing new.
+        #[arg(long)]
+        key: Option<String>,
+        /// Text for the trigger's `{call}` placeholder.
+        #[arg(long)]
+        input: Option<String>,
+    },
 }
 
 #[tokio::main]
@@ -70,8 +86,19 @@ async fn main() -> ExitCode {
         .init();
 
     let cli = Cli::parse();
-    if let Some(Command::Stop) = cli.command {
-        return match request_stop(&cli.data_dir).await {
+    let request = match cli.command {
+        Some(Command::Stop) => Some(request_stop(&cli.data_dir).await),
+        Some(Command::TriggerRun { id, key, input }) => {
+            let req = RunTriggerRequest {
+                idempotency_key: key,
+                input,
+            };
+            Some(request_trigger_run(&cli.data_dir, &id, &req).await)
+        }
+        None => None,
+    };
+    if let Some(answer) = request {
+        return match answer {
             Ok(report) => {
                 println!("{report}");
                 ExitCode::SUCCESS

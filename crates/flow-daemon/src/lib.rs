@@ -64,6 +64,8 @@ pub mod settings;
 pub mod settings_routes;
 pub mod tool_service;
 pub mod trial_runs;
+pub mod triggers_routes;
+pub mod triggers_service;
 pub mod workspace_stores;
 
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
@@ -130,6 +132,7 @@ pub struct RunningDaemon {
     router: Router,
     shutdown_token: CancellationToken,
     server_handle: JoinHandle<Result<(), std::io::Error>>,
+    trigger_ticks: JoinHandle<()>,
 }
 
 impl RunningDaemon {
@@ -165,6 +168,9 @@ impl RunningDaemon {
         recovery::pause_sessions_for_shutdown(&self.state.workspaces).await;
         self.state.limit_holds.shutdown();
         self.shutdown_token.cancel();
+        if let Err(err) = self.trigger_ticks.await {
+            tracing::warn!(error = %err, "trigger ticks panicked or were aborted");
+        }
 
         match self.server_handle.await {
             Ok(Ok(())) => {}
@@ -325,6 +331,7 @@ async fn start_daemon_inner(
         emergency_stop: Arc::default(),
         concurrency,
         settings_writes: Arc::default(),
+        triggers: Arc::default(),
     };
     state.emergency_stop.register(|state| {
         Arc::new(emergency_stop::SessionsStopHook {
@@ -333,6 +340,11 @@ async fn start_daemon_inner(
     });
     state.emergency_stop.register(|state| {
         Arc::new(emergency_stop::RunsStopHook {
+            state: state.clone(),
+        })
+    });
+    state.emergency_stop.register(|state| {
+        Arc::new(triggers_service::TriggersStopHook {
             state: state.clone(),
         })
     });
@@ -351,6 +363,7 @@ async fn start_daemon_inner(
     if let Err(err) = emergency_stop::record_origin(&config.data_dir, addr).await {
         tracing::warn!(error = %err, "daemon address not recorded for `flow-daemon stop`");
     }
+    let trigger_ticks = triggers_service::spawn(state.clone(), shutdown_token.clone());
     let server_handle = tokio::spawn(async move {
         axum::serve(listener, serve_router)
             .with_graceful_shutdown(async move {
@@ -371,5 +384,6 @@ async fn start_daemon_inner(
         router,
         shutdown_token,
         server_handle,
+        trigger_ticks,
     })
 }
