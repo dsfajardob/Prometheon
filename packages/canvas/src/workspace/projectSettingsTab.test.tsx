@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { EffectivePreferences, HarnessCapabilities, HarnessOverview, Project, UpdateProjectRequest } from '@prometheon/contracts';
-import { useAgentRosterStore, useAppSettingsStore } from '@prometheon/domain';
+import { parseProjectSettings, serializeUpdateProjectRequest, useAgentRosterStore, useAppSettingsStore } from '@prometheon/domain';
 import type { WorkerApiClient } from '@prometheon/domain';
 import { ProjectSettingsTab } from './ProjectSettingsTab';
 
@@ -20,7 +20,7 @@ function harness(id: string, installed: boolean): HarnessOverview {
 }
 
 const USER: EffectivePreferences = {
-  settings: { default_cli: { harness_id: 'Alpha' }, default_max_parallel_cards: 2 },
+  settings: { default_cli: { harness_id: 'Alpha', model: 'alpha-model', effort: 'high' }, default_max_parallel_cards: 2 },
   sources: { default_cli: 'user', default_max_parallel_cards: 'user' },
   default_cli: { status: 'ready', source: 'user', can_run_builder: true },
 };
@@ -71,11 +71,12 @@ describe('Project settings tab: defaults for this project (1440x900)', () => {
 
     fireEvent.change(screen.getByTestId('project-settings-cards-input'), { target: { value: '4' } });
     expect(screen.getByTestId('project-settings-cards-at-once-source').textContent).toBe('Set for this project');
+    // A project CLI never carries the user's model or effort across.
+    fireEvent.change(select, { target: { value: 'Beta' } });
     fireEvent.click(screen.getByTestId('project-settings-save'));
     await waitFor(() => { expect(onUpdateProject).toHaveBeenCalledTimes(1); });
-    expect(onUpdateProject.mock.calls[0]?.[0].settings).toMatchObject({
-      yolo: { auto_answer_questions: true }, preferences: { default_cli: null, default_max_parallel_cards: 4 },
-    });
+    expect(onUpdateProject.mock.calls[0]?.[0].settings).toMatchObject({ yolo: { auto_answer_questions: true } });
+    expect(onUpdateProject.mock.calls[0]?.[0].settings?.preferences).toEqual({ default_cli: { harness_id: 'Beta' }, default_max_parallel_cards: 4 });
     const classes = Array.from(document.querySelectorAll('[class]')).flatMap((el) => (el.getAttribute('class') ?? '').split(/\s+/));
     expect(classes.filter((c) => FORBIDDEN_CLASSES.test(c))).toEqual([]);
   });
@@ -89,5 +90,15 @@ describe('Project settings tab: defaults for this project (1440x900)', () => {
     fireEvent.click(screen.getByTestId('project-settings-save'));
     await waitFor(() => { expect(onUpdateProject).toHaveBeenCalledTimes(1); });
     expect(onUpdateProject.mock.calls[0]?.[0].settings?.preferences).toEqual({ default_cli: null, default_max_parallel_cards: null });
+  });
+
+  it('keeps the YOLO switches and preferences read from the daemon when another field is saved', async () => {
+    const wire = { yolo: { auto_resolve_gates: ['approve_card'], auto_answer_questions: true }, preferences: { default_cli: { harness_id: 'Beta', model: null }, default_max_parallel_cards: 3 } };
+    const { onUpdateProject } = setup(parseProjectSettings(wire, 'settings'));
+    fireEvent.change(screen.getByTestId('project-settings-description'), { target: { value: 'Changed' } });
+    fireEvent.click(screen.getByTestId('project-settings-save'));
+    await waitFor(() => { expect(onUpdateProject).toHaveBeenCalledTimes(1); });
+    const req = onUpdateProject.mock.calls[0]?.[0];
+    expect(req !== undefined ? serializeUpdateProjectRequest(req).settings : null).toMatchObject(wire);
   });
 });

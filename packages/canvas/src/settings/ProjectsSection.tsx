@@ -1,10 +1,10 @@
 import { useContext, useEffect, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { Project, ProjectId, SettingsSectionProps } from '@prometheon/contracts';
-import { createSpec002ApiClient, useAppSettingsStore, useNavigationStore, useProjectStore } from '@prometheon/domain';
+import { useAppSettingsStore, useNavigationStore, useProjectStore } from '@prometheon/domain';
+import type { Spec002ApiClient } from '@prometheon/domain';
 import { Button, FIELD_CLASS, FolderPickerModal, SectionHeading, SettingRow } from '@prometheon/ui';
 import { FolderOpen } from 'lucide-react';
-import { resolveApiBaseUrl } from '../origin';
 import { SettingsClientsContext } from './SettingsPage';
 
 /** How many of the three defaults a project sets itself: default CLI, auto-decide and cards at once (D-066). */
@@ -19,17 +19,17 @@ function overridesText(count: number): string {
 }
 
 /** Opens the project's own Settings tab, where its overrides are changed. */
-function openProjectSettings(id: ProjectId): void {
+function openProjectSettings(client: Spec002ApiClient, id: ProjectId): void {
   useNavigationStore.getState().closeSession();
   useNavigationStore.getState().setActivePage('home');
   useProjectStore.getState().setActiveTab('settings');
-  void useProjectStore.getState().selectProject(createSpec002ApiClient(resolveApiBaseUrl()), id).catch((): void => undefined);
+  void useProjectStore.getState().selectProject(client, id).catch((): void => undefined);
 }
 
 /** Projects: the folder new projects are proposed in, and every known project with what it overrides. */
 export default function ProjectsSection(props: SettingsSectionProps): ReactElement {
   const { focusedEntryId } = props;
-  const { workerClient, onBrowseDirectory, onCheckDirectory, onCreateDirectory } = useContext(SettingsClientsContext);
+  const { workerClient, spec002Client, onBrowseDirectory, onCheckDirectory, onCreateDirectory } = useContext(SettingsClientsContext);
   const root = useAppSettingsStore((s) => s.settings.workspace_root ?? null);
   const fieldErrors = useAppSettingsStore((s) => s.fieldErrors);
   const projects = useProjectStore((s) => s.projects);
@@ -83,11 +83,13 @@ export default function ProjectsSection(props: SettingsSectionProps): ReactEleme
           <ul className="flex flex-col divide-y divide-border" data-testid="settings-projects-list">
             {projects.map((project) => {
               const count = projectOverrideCount(project);
+              // Without the app's project client (tests) a row lists the project but does not open it.
               return (
                 <li key={project.id}>
                   <button
-                    type="button" data-testid={`settings-project-${project.id}`} onClick={(): void => { openProjectSettings(project.id); }}
-                    className="flex w-full items-center justify-between gap-6 rounded-md py-3 text-left transition-colors outline-none hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring"
+                    type="button" data-testid={`settings-project-${project.id}`} disabled={spec002Client === undefined}
+                    onClick={(): void => { if (spec002Client !== undefined) openProjectSettings(spec002Client, project.id); }}
+                    className="flex w-full items-center justify-between gap-6 rounded-md py-3 text-left transition-colors outline-none enabled:hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default"
                   >
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-sm font-medium text-foreground">{project.name}</span>

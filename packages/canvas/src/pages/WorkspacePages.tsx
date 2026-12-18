@@ -1136,6 +1136,7 @@ function WorkspacePageSwitch(props: WorkspacePagesProps): ReactElement {
           onCheckDirectory={onCheckDirectory}
           onCreateDirectory={onCreateDirectory}
           spec003Client={spec003Client}
+          spec002Client={spec002Client}
           registry={registry}
         />
       );

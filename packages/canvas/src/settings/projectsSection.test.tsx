@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { AppSettings, BrowseDirectoryResponse, Project } from '@prometheon/contracts';
-import { Spec002ApiError, useAppSettingsStore, useNavigationStore, useProjectStore } from '@prometheon/domain';
+import { Spec002ApiError, createSpec002ApiClient, useAppSettingsStore, useNavigationStore, useProjectStore } from '@prometheon/domain';
 import type { WorkerApiClient } from '@prometheon/domain';
 import ProjectsSection from './ProjectsSection';
 import { BUILTIN_SETTINGS_SECTION_PLUGINS } from './builtinSections';
@@ -47,7 +47,7 @@ describe('Projects section (1440x900)', () => {
     });
     const selectProject = vi.spyOn(useProjectStore.getState(), 'selectProject').mockResolvedValue(undefined);
     render(
-      <SettingsClientsContext.Provider value={{ workerClient, onBrowseDirectory }}>
+      <SettingsClientsContext.Provider value={{ workerClient, onBrowseDirectory, spec002Client: createSpec002ApiClient('http://127.0.0.1:1') }}>
         <ProjectsSection onDirtyChange={vi.fn()} focusedEntryId={null} />
       </SettingsClientsContext.Provider>,
     );
@@ -80,5 +80,16 @@ describe('Projects section (1440x900)', () => {
 
     const classes = Array.from(document.querySelectorAll('[class]')).flatMap((el) => (el.getAttribute('class') ?? '').split(/\s+/));
     expect(classes.filter((c) => FORBIDDEN_CLASSES.test(c))).toEqual([]);
+  });
+
+  it('lists a project without opening it when the app gives no project client', () => {
+    useProjectStore.setState({ projects: [project('p1', true, {})] });
+    const selectProject = vi.spyOn(useProjectStore.getState(), 'selectProject');
+    render(<ProjectsSection onDirtyChange={vi.fn()} focusedEntryId={null} />);
+    const row = screen.getByTestId('settings-project-p1');
+    expect(row.hasAttribute('disabled')).toBe(true);
+    fireEvent.click(row);
+    expect(selectProject).not.toHaveBeenCalled();
+    expect(useProjectStore.getState().activeTab).not.toBe('settings');
   });
 });
