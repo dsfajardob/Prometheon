@@ -36,6 +36,7 @@ Checkout: `epic/EPC-004-session-control` (from the verified EPC-005 tip `a6736f0
 - **Deferred follow-ups:** typed `UnknownEventsReport` on `HarnessOutcome`; `trial_runs.rs` should use the `GitWorktreeDriver` probes; `promptBundle` not passed to the inspector; `opencode models` list command; FTR-CATALOG polish 4 and 7; hermes stdout read fully as text once the daemon tests stop using it as the JSON fake.
 
 ## Tracker
+Roadmap (progress per epic, what is missing, parallel waves): `docs/plan/ROADMAP.md`.
 - **E00 foundation: done** (39 tasks; `docs/plan/E00-VERIFICATION.md`, awaits user merge to `main`).
 - **EPC-001 Workers: done** (all 7 catalog features + `FTR-PLUGINS` / `D-061` verified green).
 - **EPC-002 Flow authoring: done** (all 7 catalog features / 28 tasks verified green).
