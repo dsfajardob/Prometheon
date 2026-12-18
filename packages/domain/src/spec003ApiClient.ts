@@ -1092,10 +1092,23 @@ export function parseBreakpointTarget(value: unknown, field: string): Breakpoint
 function parseLaunchSnapshot(value: unknown, field: string): { launch_snapshot?: SessionLaunchSnapshot } {
   try {
     const rec = expectRecord(value, field);
+    // Each optional field is kept as sent (null included) and left out only when missing.
+    const list = <T,>(parse: (v: unknown, f: string) => T) => (v: unknown, f: string): T[] =>
+      expectArray(v, f).map((item, i) => parse(item, `${f}[${String(i)}]`));
     return {
       launch_snapshot: {
         flow: parseFlowConfigFile(rec['flow'], `${field}.flow`),
-        skipped_step_ids: expectStringArray(rec['skipped_step_ids'] ?? [], `${field}.skipped_step_ids`),
+        skipped_step_ids: expectStringArray(rec['skipped_step_ids'], `${field}.skipped_step_ids`),
+        ...(rec['yolo'] === undefined ? {} : { yolo: rec['yolo'] === null ? null : parseYoloConfig(rec['yolo'], `${field}.yolo`) }),
+        ...(rec['max_rounds'] === undefined ? {} : { max_rounds: expectNullableNumber(rec['max_rounds'], `${field}.max_rounds`) }),
+        ...(rec['cards_by'] === undefined ? {} : { cards_by: rec['cards_by'] === null ? null : parseCardsBy(rec['cards_by'], `${field}.cards_by`) }),
+        ...(rec['input_is_spec'] === undefined ? {} : { input_is_spec: parseNullableBoolean(rec['input_is_spec'], `${field}.input_is_spec`) }),
+        ...(rec['selected_folder_ids'] === undefined ? {} : { selected_folder_ids: rec['selected_folder_ids'] === null ? null : expectStringArray(rec['selected_folder_ids'], `${field}.selected_folder_ids`) }),
+        ...(rec['named_inputs'] === undefined ? {} : { named_inputs: rec['named_inputs'] === null ? null : parseNamedInputs(rec['named_inputs'], `${field}.named_inputs`) }),
+        ...(rec['node_overrides'] === undefined ? {} : { node_overrides: rec['node_overrides'] === null ? null : list(parseNodeOverride)(rec['node_overrides'], `${field}.node_overrides`) }),
+        ...(rec['disabled_node_ids'] === undefined ? {} : { disabled_node_ids: rec['disabled_node_ids'] === null ? null : expectStringArray(rec['disabled_node_ids'], `${field}.disabled_node_ids`) }),
+        ...(rec['chosen_disabled_node_ids'] === undefined ? {} : { chosen_disabled_node_ids: rec['chosen_disabled_node_ids'] === null ? null : expectStringArray(rec['chosen_disabled_node_ids'], `${field}.chosen_disabled_node_ids`) }),
+        ...(rec['attachments'] === undefined ? {} : { attachments: rec['attachments'] === null ? null : list(parseSessionAttachment)(rec['attachments'], `${field}.attachments`) }),
         launched_at_utc_ms: expectNumber(rec['launched_at_utc_ms'], `${field}.launched_at_utc_ms`),
       },
     };

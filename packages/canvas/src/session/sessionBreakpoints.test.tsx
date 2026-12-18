@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ReactElement } from 'react';
 import type { BreakpointActionRequest, FlowConfigFile, FlowGraph, HeldBreakpoint, OutputKind, Project } from '@prometheon/contracts';
-import { createSpec003ApiClient, useSessionStore } from '@prometheon/domain';
+import { createSpec003ApiClient, parseSession, useSessionStore } from '@prometheon/domain';
 import { makeCard, makeSession } from '@prometheon/domain/testing';
 import { BreakpointInspectorDrawer } from './BreakpointInspectorDrawer';
 import { NewSessionModal } from './NewSessionModal';
@@ -41,6 +41,13 @@ function LiveGraph(): ReactElement | null {
 }
 
 describe('session breakpoints', () => {
+  it('keeps every launch snapshot field, YOLO included, when a session is read', () => {
+    const snapshot = { flow: FLOW, skipped_step_ids: ['step_spec'], yolo: { auto_resolve_gates: ['approve_output' as const], auto_answer_questions: true }, max_rounds: 3, cards_by: 'user' as const, input_is_spec: null, named_inputs: { goal: 'ship' }, disabled_node_ids: ['n_off'], launched_at_utc_ms: 1 };
+    const parsed = parseSession(JSON.parse(JSON.stringify(makeSession({ breakpoints: [{ target: 'node', node_id: 'n_dev' }], step_mode: true, launch_snapshot: snapshot }))));
+    expect(parsed.launch_snapshot).toMatchObject(snapshot);
+    expect(parsed.breakpoints).toEqual([{ target: 'node', node_id: 'n_dev' }]);
+  });
+
   it('toggles pauses on graph nodes and cards, and opens a held node in the drawer', async () => {
     const session = makeSession({ id: 'ses_b', launch_snapshot: { flow: FLOW, skipped_step_ids: [], launched_at_utc_ms: 1 }, cards: [makeCard({ code: 'C-1', title: 'Login' })] });
     const puts: unknown[] = [];
