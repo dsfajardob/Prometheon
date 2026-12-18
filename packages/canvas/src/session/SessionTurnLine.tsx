@@ -1,7 +1,7 @@
 import { useEffect, useMemo } from 'react';
 import type { ReactElement } from 'react';
 import type { GateKind, Session, SessionTurn, TurnId, YoloConfig } from '@prometheon/contracts';
-import { isYoloOn, sessionYoloSwitches, useSessionStore, withYoloFlips } from '@prometheon/domain';
+import { isAutoGate, isYoloOn, sessionYoloSwitches, useSessionStore, withYoloFlips } from '@prometheon/domain';
 import { Badge } from '@prometheon/ui';
 import { Diamond, Zap } from 'lucide-react';
 import { formatDurationCompact, formatTokensCompact } from './sessionFormatters';
@@ -16,11 +16,6 @@ export interface SessionTurnLineProps {
 export function turnGateKind(session: Session, turn: SessionTurn): GateKind | null {
   const step = session.launch_snapshot?.flow.turns.find((t) => t.id === turn.step_id);
   return step?.gate?.kind ?? (turn.human_gate ? 'pre_turn_wait_for_me' : null);
-}
-
-/** YOLO decides a gate of `kind` by itself while its switch is on. */
-export function isAutoGate(kind: GateKind | null, yolo: YoloConfig | null | undefined): boolean {
-  return kind !== null && (yolo?.auto_resolve_gates ?? []).includes(kind);
 }
 
 /** The session's YOLO switches as the person sees them: kept ones plus flips still on their way. */

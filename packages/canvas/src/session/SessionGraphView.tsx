@@ -12,8 +12,8 @@ import type {
   TurnStatus,
   YoloConfig,
 } from '@prometheon/contracts';
-import { isWaitingToResume, sessionYoloSwitches, useAgentRosterStore, useSessionStore } from '@prometheon/domain';
-import { isAutoGate, turnGateKind, useLiveYolo } from './SessionTurnLine';
+import { isAutoGate, isWaitingToResume, sessionYoloSwitches, useAgentRosterStore, useSessionStore } from '@prometheon/domain';
+import { turnGateKind, useLiveYolo } from './SessionTurnLine';
 import type { QueuedNode } from '@prometheon/domain';
 import { getOfflineBundledAgents } from '../offlineDefinitions';
 import {
