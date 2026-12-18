@@ -56,6 +56,7 @@ import type {
   TriggerRunOutcome,
   TriggerRunRecord,
   RunTriggerRequest,
+  SessionToTriggerRequest,
   TurnActivityItem,
   TurnAgentExecution,
   TurnConversationItem,
@@ -188,6 +189,8 @@ export interface Spec003ApiClient {
   listProjectTriggers?: (projectId: ProjectId) => Promise<TriggerConfig[]>;
   createTrigger?: (projectId: ProjectId, draft: TriggerDraft) => Promise<TriggerConfig>;
   updateTrigger?: (triggerId: TriggerId, draft: TriggerDraft) => Promise<TriggerConfig>;
+  /** A trigger, saved off, that starts this session's launch again (`POST /api/sessions/{id}/to-trigger`). */
+  sessionToTrigger?: (sessionId: SessionId, req: SessionToTriggerRequest) => Promise<TriggerConfig>;
   /** Fires the trigger now; the same caller key never starts a second session. */
   runTrigger?: (triggerId: TriggerId, req: RunTriggerRequest) => Promise<TriggerRunRecord>;
   /** What a firing now would do, without recording or starting anything. */
@@ -1571,6 +1574,14 @@ export function createSpec003ApiClient(
       return fetchJson(
         `${normalizedBase}/api/triggers/${encodeURIComponent(triggerId)}`,
         { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(draft) },
+        (raw) => parseTriggerConfig(raw),
+      );
+    },
+
+    sessionToTrigger(sessionId: SessionId, req: SessionToTriggerRequest): Promise<TriggerConfig> {
+      return fetchJson(
+        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/to-trigger`,
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(req) },
         (raw) => parseTriggerConfig(raw),
       );
     },
