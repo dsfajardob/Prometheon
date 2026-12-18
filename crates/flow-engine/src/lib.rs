@@ -15,6 +15,7 @@ pub mod artifact_rules;
 pub mod branch_gate;
 pub mod builder_draft;
 pub mod catalog_rules;
+pub mod clean_code;
 pub mod code_output;
 pub mod concurrency_queue;
 pub mod conditions;
@@ -30,6 +31,7 @@ pub mod flow_overview;
 pub mod flow_portability;
 pub mod flow_validation;
 pub mod folder_rules;
+pub mod git_identity;
 pub mod invocation_rules;
 pub mod library_inject;
 pub mod library_scan;
@@ -72,6 +74,7 @@ pub use catalog_rules::{
     find_agent_profiles_with_removed_models, find_agents_with_removed_models, merge_catalog_layers,
     merge_harness_catalog,
 };
+pub use clean_code::{PathChange, evaluate_added_paths, propose_gitignore};
 pub use code_output::{ParsedCodeOutput, parse_code_output};
 pub use concurrency_queue::{
     Admitted, ConcurrencyQueueState, EnqueueOutcome, QueuePosition, QueueTicket,
@@ -114,6 +117,10 @@ pub use folder_rules::{
     EXCESSIVE_PATH_LEN, FolderPreflightFacts, LOW_DISK_FAIL_MB, LOW_DISK_WARN_MB,
     PartialGroupSelectionWarning, evaluate_folder_preflight, find_partial_group_selections,
     validate_card_folder_scope, validate_ignored_files_to_copy, validate_linked_card_groups,
+};
+pub use git_identity::{
+    GitConfigEntry, differs_from_global, identity_source, missing_git_identity,
+    parse_config_listing, parse_ident, resolve_git_identity,
 };
 pub use library_inject::{
     AssembledLibraryInjection, LibraryInjectionItem, assemble_library_injection,

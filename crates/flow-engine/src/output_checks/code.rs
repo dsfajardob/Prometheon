@@ -2,7 +2,7 @@
 //! output passes without any `submit_output` call.
 
 use flow_contracts::{
-    OutputCheck, OutputCheckContext, OutputCheckResult, OutputContract, OutputKind,
+    CleanCodeCheck, OutputCheck, OutputCheckContext, OutputCheckResult, OutputContract, OutputKind,
     is_safe_relative_path,
 };
 
@@ -75,6 +75,28 @@ impl OutputCheck for CodeOutputCheck {
                 findings.push(err(msg, None));
             }
         }
+        OutputCheckResult { findings }
+    }
+}
+
+impl CodeOutputCheck {
+    /// Turns the clean-code check of a change into one error per rejected file, each naming
+    /// its path, so the agent's one retry is told exactly which files to remove.
+    #[must_use]
+    pub fn check_clean_code(&self, check: &CleanCodeCheck) -> OutputCheckResult {
+        let findings = check
+            .violations
+            .iter()
+            .map(|v| {
+                err(
+                    format!(
+                        "Remove this file from your commits: it matches the project's clean-code pattern `{}`.",
+                        v.pattern
+                    ),
+                    Some(v.path.clone()),
+                )
+            })
+            .collect();
         OutputCheckResult { findings }
     }
 }
