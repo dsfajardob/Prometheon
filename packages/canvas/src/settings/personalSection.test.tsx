@@ -19,6 +19,7 @@ function setup(settings: AppSettings): ReturnType<typeof vi.fn> {
   const workerClient: WorkerApiClient = {
     getSettings: vi.fn(() => Promise.resolve(current)), getEffectivePreferences: vi.fn(() => Promise.resolve(effective())), patchSettings,
     checkLocalModels: vi.fn(), uploadAgentAvatar: vi.fn(), deleteAgentAvatar: vi.fn(), agentAvatarUrl: (id) => `/api/agents/${id}/avatar`,
+    exportSettings: vi.fn(), importSettings: vi.fn(), resetSettings: vi.fn(), getSettingsStorage: vi.fn(() => Promise.reject(new Error('offline'))),
   };
   useAppSettingsStore.setState({ settings, effective: effective(), projectEffective: {}, loading: false, fieldErrors: {} });
   render(
