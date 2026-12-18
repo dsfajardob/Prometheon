@@ -75,12 +75,13 @@ fn count(dirs: &Dirs, file: &str) -> usize {
 }
 
 /// Boots a daemon whose fake CLI logs each call, notes when it finds `dirty.txt` and
-/// `committed.txt` already in its folder, writes its call number into `round.txt`, and from its
+/// `committed.txt` already in its folder, writes its call number into `round-<node>.txt` (nodes
+/// side by side never touch one file, so their work combines), and from its
 /// second call on, while `slow` exists, commits `committed.txt`, leaves `dirty.txt` and sleeps.
 async fn boot(dirs: &Dirs) -> TestResult<RunningDaemon> {
     let cli = dirs.2.path().join("hermes");
     let script = format!(
-        "#!/bin/sh\nb='{}'\necho x >> \"$b/calls\"\necho \"$1 $2\" >> \"$b/argv\"\n[ -f dirty.txt ] && echo y >> \"$b/replayed\"\n[ -f committed.txt ] && echo y >> \"$b/committed\"\nwc -l < \"$b/calls\" > round.txt\n\
+        "#!/bin/sh\nb='{}'\necho x >> \"$b/calls\"\necho \"$1 $2\" >> \"$b/argv\"\n[ -f dirty.txt ] && echo y >> \"$b/replayed\"\n[ -f committed.txt ] && echo y >> \"$b/committed\"\nwc -l < \"$b/calls\" > \"round-$FLOW_NODE_ID.txt\"\n\
          if [ -f \"$b/slow\" ] && [ \"$(wc -l < \"$b/calls\")\" -ge 2 ]; then echo c > committed.txt; git add committed.txt; \
          git -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -qm c; echo d > dirty.txt; sleep 30 & echo $! > \"$b/pid\"; wait; fi\necho done\n",
         dirs.2.path().display()
@@ -414,7 +415,7 @@ async fn cut_work_that_no_longer_applies_fails_the_node_with_the_reason() -> Tes
 #[tokio::test]
 async fn work_cut_in_a_later_round_reruns_the_loop_fresh() -> TestResult {
     let dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
-    // Round 1 writes `round.txt`; round 2 rewrites it and is cut there.
+    // Round 1 writes `round-n_l.txt`; round 2 rewrites it and is cut there.
     let (d, s) = launch_nodes_until_cut(&dirs, &["n_l"], Some(2), HERMES).await?;
     d.shutdown().await;
     let db = WorkspaceDb::connect(&WorkspacePaths::of(dirs.1.path()).store_db).await?;

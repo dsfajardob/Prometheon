@@ -94,6 +94,26 @@ async fn stop_everything_pauses_three_sessions_and_kills_their_clis() -> TestRes
     );
     std::fs::write(&cli, script)?;
     std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
+    // A Git workspace: its runs work side by side (a folder without Git takes turns).
+    for args in [
+        &["init", "-q"][..],
+        &[
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "user.name=t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "init",
+        ],
+    ] {
+        let mut git = Command::new("git");
+        git.env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1");
+        git.arg("-C").arg(ws.path()).args(args).status()?;
+    }
     // No daemon runs over a fresh data folder: the command says so and fails.
     assert!(!stop_cli(data.path()).await?.0);
     let config = DaemonConfig {
