@@ -179,8 +179,10 @@ pub fn preference_app_defaults() -> AppSettings {
             density: Some(DensityPreference::Comfortable),
             motion: Some(MotionPreference::System),
         }),
+        // Desktop notifications start off: turning them on asks the browser's permission once.
+        // The sound plays by default once they are on (D-090).
         notifications: Some(NotificationPreferences {
-            enabled: Some(true),
+            enabled: Some(false),
             kinds: Some(vec![
                 NotificationKind::NeedsYou,
                 NotificationKind::SessionEnded,
@@ -297,7 +299,7 @@ mod tests {
         let defaults = preference_app_defaults();
         let notifications = defaults.notifications.unwrap_or_default();
         assert_eq!(notifications.sound, Some(true));
-        assert_eq!(notifications.enabled, Some(true));
+        assert_eq!(notifications.enabled, Some(false));
         assert_eq!(notifications.kinds.map(|k| k.len()), Some(3));
         let locale = defaults.locale.unwrap_or_default();
         assert_eq!(locale.hour_cycle, Some(HourCycle::System));
