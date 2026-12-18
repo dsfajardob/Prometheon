@@ -8,11 +8,13 @@
 //! Content-addressed storage and native Git worktree isolation driver (Phase B2).
 
 pub mod cas;
+pub mod delivery;
 pub mod leases;
 pub mod repo_inspect;
 pub mod worktree;
 
 pub use cas::{FsAssetStore, validate_blake3_hash};
+pub use delivery::GitDeliveryDriver;
 pub use leases::{
     WorktreeLease, delete_lease, delete_lease_by_id, get_lease, init_worktree_leases_schema,
     lease_id_for, list_all_leases, list_expired_leases, list_leases_for_run, now_unix_ms,
