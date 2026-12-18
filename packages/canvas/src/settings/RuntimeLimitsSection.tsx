@@ -1,0 +1,93 @@
+import { useCallback, useContext, useEffect, useRef, useState } from 'react';
+import type { ReactElement, ReactNode } from 'react';
+import type { SettingsSectionProps } from '@prometheon/contracts';
+import { useAgentRosterStore } from '@prometheon/domain';
+import { SettingsGeneralPanel } from '../pages/SettingsGeneralPanel';
+import { GeneralGuardSettings } from './GeneralGuardSettings';
+import { LocalModelServerSettings } from './LocalModelServerSettings';
+import { ModelsCatalogSettings } from './ModelsCatalogSettings';
+import { RuntimeSection } from './RuntimeSection';
+import { SettingsClientsContext } from './SettingsPage';
+
+/** One older panel, kept whole; the search focuses it by its entry id. */
+function PanelSlot(props: { readonly id: string; readonly focused: boolean; readonly children: ReactNode }): ReactElement {
+  const { id, focused, children } = props;
+  const ref = useRef<HTMLElement>(null);
+  useEffect((): (() => void) | undefined => {
+    const slot = ref.current;
+    if (!focused || slot === null) return undefined;
+    const take = (): void => { slot.scrollIntoView?.({ block: 'start' }); slot.focus({ preventScroll: true }); };
+    take();
+    // A panel that finishes loading later focuses its own first field; keep the found row until the person acts.
+    const keep = (event: FocusEvent): void => { if (event.target instanceof Node && !slot.contains(event.target)) take(); };
+    const release = (): void => {
+      document.removeEventListener('focusin', keep);
+      document.removeEventListener('pointerdown', release, true);
+      document.removeEventListener('keydown', release, true);
+    };
+    document.addEventListener('focusin', keep);
+    document.addEventListener('pointerdown', release, true);
+    document.addEventListener('keydown', release, true);
+    return release;
+  }, [focused]);
+  return (
+    <section ref={ref} tabIndex={-1} data-testid={`settings-section-${id}`} aria-labelledby={`settings-section-${id}-heading`} className="rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring">
+      {children}
+    </section>
+  );
+}
+
+/** Runtime and limits: the panels of the older Settings screen, unchanged, each with its own Save. */
+export default function RuntimeLimitsSection(props: SettingsSectionProps): ReactElement {
+  const { onDirtyChange, focusedEntryId } = props;
+  const { harnesses, workerClient, catalogClient, spec003Client, onBrowseDirectory, onCheckDirectory, onCreateDirectory } = useContext(SettingsClientsContext);
+  const storeHarnesses = useAgentRosterStore((s) => s.harnesses);
+  const resolvedHarnesses = harnesses ?? storeHarnesses;
+  const [dirtyPanels, setDirtyPanels] = useState<ReadonlySet<string>>(() => new Set<string>());
+
+  const markDirty = useCallback((id: string, dirty: boolean): void => {
+    setDirtyPanels((prev) => {
+      if (prev.has(id) === dirty) return prev;
+      const next = new Set(prev);
+      if (dirty) next.add(id); else next.delete(id);
+      return next;
+    });
+  }, []);
+  const onRuntimeDirty = useCallback((dirty: boolean): void => { markDirty('runtime', dirty); }, [markDirty]);
+  const onModelsDirty = useCallback((dirty: boolean): void => { markDirty('models', dirty); }, [markDirty]);
+  const onLocalModelsDirty = useCallback((dirty: boolean): void => { markDirty('local-models', dirty); }, [markDirty]);
+  const onStallGuardDirty = useCallback((dirty: boolean): void => { markDirty('stall-guard', dirty); }, [markDirty]);
+
+  const anyDirty = dirtyPanels.size > 0;
+  useEffect((): void => { onDirtyChange(anyDirty); }, [anyDirty, onDirtyChange]);
+
+  return (
+    <div className="flex flex-col gap-10">
+      {spec003Client !== undefined ? (
+        <PanelSlot id="general" focused={focusedEntryId === 'general'}><SettingsGeneralPanel client={spec003Client} /></PanelSlot>
+      ) : null}
+      {workerClient != null ? (
+        <PanelSlot id="runtime" focused={focusedEntryId === 'runtime'}>
+          <RuntimeSection
+            harnesses={resolvedHarnesses} workerClient={workerClient}
+            onBrowseDirectory={onBrowseDirectory} onCheckDirectory={onCheckDirectory}
+            onCreateDirectory={onCreateDirectory} onDirtyChange={onRuntimeDirty}
+          />
+        </PanelSlot>
+      ) : null}
+      <PanelSlot id="models" focused={focusedEntryId === 'models'}>
+        <ModelsCatalogSettings harnesses={resolvedHarnesses} catalogClient={catalogClient} onDirtyChange={onModelsDirty} />
+      </PanelSlot>
+      {workerClient != null ? (
+        <>
+          <PanelSlot id="local-models" focused={focusedEntryId === 'local-models'}>
+            <LocalModelServerSettings workerClient={workerClient} onDirtyChange={onLocalModelsDirty} />
+          </PanelSlot>
+          <PanelSlot id="stall-guard" focused={focusedEntryId === 'stall-guard'}>
+            <GeneralGuardSettings workerClient={workerClient} onDirtyChange={onStallGuardDirty} />
+          </PanelSlot>
+        </>
+      ) : null}
+    </div>
+  );
+}
