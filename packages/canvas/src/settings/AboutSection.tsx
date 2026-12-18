@@ -1,0 +1,34 @@
+import { useContext, useEffect, useState } from 'react';
+import type { ReactElement } from 'react';
+import type { SettingsSectionProps } from '@prometheon/contracts';
+import { SettingRow } from '@prometheon/ui';
+import { resolveApiBaseUrl } from '../origin';
+import { SettingsClientsContext } from './SettingsPage';
+
+/** About: the product, the daemon's version and where the app talks to it. */
+export default function AboutSection(props: SettingsSectionProps): ReactElement {
+  const { focusedEntryId } = props;
+  const { workerClient } = useContext(SettingsClientsContext);
+  const [version, setVersion] = useState<string | null>(null);
+
+  useEffect((): (() => void) => {
+    let live = true;
+    void workerClient?.getSettingsStorage().then((info): void => { if (live) setVersion(info.daemon_version); }).catch((): void => undefined);
+    return (): void => { live = false; };
+  }, [workerClient]);
+
+  return (
+    <div className="flex max-w-2xl flex-col" data-testid="settings-section-about">
+      <div className="py-3" data-testid="settings-about-product">
+        <p className="text-sm font-medium text-foreground">Prometheon</p>
+        <p className="mt-0.5 text-xs text-muted-foreground">Runs flows of AI agents on the CLIs you already use.</p>
+      </div>
+      <SettingRow label="Daemon version" source="app_default" testId="settings-about-version" focused={focusedEntryId === 'about-version'}>
+        <span className="text-sm text-foreground tabular-nums" data-testid="settings-about-version-value">{version ?? '…'}</span>
+      </SettingRow>
+      <SettingRow label="Daemon address" source="app_default" testId="settings-about-address" focused={focusedEntryId === 'about-address'}>
+        <span className="font-mono text-xs text-foreground" data-testid="settings-about-address-value">{resolveApiBaseUrl()}</span>
+      </SettingRow>
+    </div>
+  );
+}
