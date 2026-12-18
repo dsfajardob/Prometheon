@@ -18,6 +18,7 @@ use std::{os::unix::fs::PermissionsExt, path::PathBuf, sync::Arc, time::Duration
 use async_trait::async_trait;
 use axum::{
     body::{Body, to_bytes},
+    extract::connect_info::MockConnectInfo,
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
@@ -66,7 +67,13 @@ async fn call(
         .header(header::ORIGIN, d.origin())
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(serde_json::to_vec(&body)?))?;
-    let resp = d.router().oneshot(req).await?;
+    // Trigger runs answer only callers on this machine; the test is one.
+    let loopback = std::net::SocketAddr::from(([127, 0, 0, 1], 50_000));
+    let resp = d
+        .router()
+        .layer(MockConnectInfo(loopback))
+        .oneshot(req)
+        .await?;
     let status = resp.status();
     let bytes = to_bytes(resp.into_body(), 4 << 20).await?;
     Ok((
