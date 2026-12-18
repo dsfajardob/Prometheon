@@ -643,6 +643,13 @@ pub trait CliHarnessBackend: Send + Sync {
         HarnessCapabilities::default()
     }
 
+    /// Pure. Refuses an invocation this class cannot pass faithfully, such as a read-only folder
+    /// its CLI's write-deny form cannot hold exactly; the error names what it refused. Callers
+    /// check it before `build_invocation`. The default accepts every invocation.
+    fn validate_invocation(&self, _invocation: &AgentInvocation) -> Result<(), ContractError> {
+        Ok(())
+    }
+
     /// Pure. The command line of one agent run. This is the only place that knows this CLI's
     /// flags.
     fn build_invocation(&self, invocation: &AgentInvocation) -> HarnessCommandLine {

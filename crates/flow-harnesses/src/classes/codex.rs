@@ -12,6 +12,11 @@ use super::{
 use crate::parser::{error_events, first_non_empty_str, parse_generic_json_events, value_summary};
 
 /// Concrete `CliHarnessBackend` implementation for Codex (`codex`).
+///
+/// Read-only folders (`read_only_dirs`) are never passed: `codex exec --help` has `--add-dir` only
+/// to make a folder writable, and no write-deny form, so the class does not advertise read-only
+/// folders. A shell tool can still write there unless the `--sandbox` mode already keeps the
+/// folder out of the writable ones.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CodexHarness;
 
