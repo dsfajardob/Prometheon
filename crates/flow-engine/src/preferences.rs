@@ -311,6 +311,37 @@ mod tests {
     }
 
     #[test]
+    fn a_project_cli_never_takes_the_users_model_or_effort() {
+        let user = AppSettings {
+            default_cli: Some(DefaultCli {
+                harness_id: "a".into(),
+                model: Some("a-model".to_owned()),
+                effort: Some("high".into()),
+            }),
+            ..AppSettings::default()
+        };
+        let project = ProjectPreferenceOverrides {
+            default_cli: Some(cli("b")),
+            default_max_parallel_cards: None,
+        };
+        let descriptors = [descriptor("a", true), descriptor("b", true)];
+        let installed = ["a".into(), "b".into()];
+        let effective = resolve_preferences(&user, Some(&project), &descriptors, &installed);
+        assert_eq!(effective.settings.default_cli, Some(cli("b")));
+        // What runs is the project's CLI on its own default model, never the user's.
+        let runs = effective.default_cli.effective;
+        assert_eq!(
+            runs.as_ref().map(|c| c.harness_id.clone()),
+            Some("b".into())
+        );
+        assert_eq!(
+            runs.as_ref().and_then(|c| c.model.as_deref()),
+            Some("m-default")
+        );
+        assert_eq!(runs.and_then(|c| c.effort), None);
+    }
+
+    #[test]
     fn legacy_orchestrator_harness_is_a_user_default_cli() {
         let cases = [(None, Some(cli("a"))), (Some(cli("b")), Some(cli("b")))];
         for (stored, expected) in cases {

@@ -1207,3 +1207,14 @@ describe('useAgentRosterStore', () => {
     );
   });
 });
+
+describe('project settings wire (SCOPES-01)', () => {
+  it('reads and writes preferences and YOLO switches, and refuses a wrong type', async () => {
+    const { parseProjectSettings, serializeProjectSettings } = await import('./spec002ApiClient');
+    const wire = { preferences: { default_cli: { harness_id: 'Codex', model: null, effort: 'High' }, default_max_parallel_cards: 3 }, yolo: { auto_resolve_gates: ['approve_card'], auto_answer_questions: true } };
+    const parsed = parseProjectSettings(wire, 'settings');
+    expect(parsed).toEqual({ ...wire, preferences: { ...wire.preferences, default_cli: { harness_id: 'Codex', model: null, effort: 'high' } } });
+    expect(serializeProjectSettings(parsed)).toEqual(parsed);
+    expect(() => parseProjectSettings({ preferences: { default_max_parallel_cards: 'three' } }, 'settings')).toThrow();
+  });
+});

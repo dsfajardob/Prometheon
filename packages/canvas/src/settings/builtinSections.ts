@@ -3,7 +3,6 @@ import type { SettingsSearchEntry, SettingsSectionPlugin } from '@prometheon/con
 /** The rows of Runtime and limits the search finds; each id names one panel of the section. */
 export const RUNTIME_LIMITS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { id: 'general', label: 'After a restart', keywords: ['restart', 'resume', 'paused', 'interrupted sessions'] },
-  { id: 'runtime', label: 'Default workspace root', keywords: ['workspace root', 'folder'] },
   { id: 'models', label: 'Models', keywords: ['model list', 'catalog', 'labels', 'refresh'] },
   { id: 'local-models', label: 'Local model server', keywords: ['local', 'server', 'address', 'url', 'openai-compatible'] },
   { id: 'stall-guard', label: 'Stall guard', keywords: ['stall', 'warn', 'stop', 'minutes', 'quiet', 'limits'] },
@@ -88,6 +87,21 @@ export const notificationsSectionPlugin: SettingsSectionPlugin = {
   searchEntries: () => NOTIFICATIONS_SEARCH_ENTRIES,
 };
 
+/** The rows of Projects the search finds. */
+export const PROJECTS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
+  { id: 'workspace-root', label: 'Default folder for new projects', keywords: ['workspace root', 'folder', 'new projects', 'picker'] },
+  { id: 'known-projects', label: 'Projects', keywords: ['projects', 'workspaces', 'overrides', 'folder not found'] },
+];
+
+export const projectsSectionPlugin: SettingsSectionPlugin = {
+  id: 'projects',
+  label: 'Projects',
+  order: 50,
+  loadComponent: () => import('./ProjectsSection'),
+  isAvailable: (context) => context.hasDaemon,
+  searchEntries: () => PROJECTS_SEARCH_ENTRIES,
+};
+
 /** The rows of Data and storage the search finds. */
 export const DATA_STORAGE_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { id: 'data-projects', label: 'Project work', keywords: ['storage', 'folder', '.prometheon', 'projects', 'where'] },
@@ -124,6 +138,7 @@ export const BUILTIN_SETTINGS_SECTION_PLUGINS: readonly SettingsSectionPlugin[] 
   defaultsSectionPlugin,
   appearanceSectionPlugin,
   notificationsSectionPlugin,
+  projectsSectionPlugin,
   runtimeLimitsSectionPlugin,
   dataStorageSectionPlugin,
   aboutSectionPlugin,
