@@ -1,13 +1,14 @@
 import type {
   AfterRestartPolicy, AgentId, AgentProfile, AppSettings, ConcurrencySettings, ConfirmableAction, DateStyle, DefaultCli,
   DefaultCliResolution, DefaultCliStatus, DensityPreference, EffectivePreferences, HourCycle, LocalServerProbe,
-  MotionPreference, NotificationKind, ProjectId, SettingSource, StartPage, ThemePreference, YoloConfig,
+  MotionPreference, NotificationKind, ProjectId, SettingSource, SettingsExportFile, SettingsImportPreview,
+  SettingsStorageInfo, StartPage, ThemePreference, YoloConfig,
 } from '@prometheon/contracts';
 import { parseGateKind } from './apiClient';
 import { parseAgentProfile, parseEffortId, parseHarnessId } from './spec002ApiClient';
 import {
   expectArray, expectBoolean, expectNumber, expectRecord, expectString, expectStringArray,
-  fetchJson, fetchVoid, normalizeBaseUrl,
+  fetchJson, fetchVoid, normalizeBaseUrl, parseFieldValidationError,
 } from './wireHelpers';
 
 export interface WorkerApiClient {
@@ -21,6 +22,13 @@ export interface WorkerApiClient {
   uploadAgentAvatar(agentId: AgentId, file: Blob): Promise<AgentProfile>;
   deleteAgentAvatar(agentId: AgentId): Promise<void>;
   agentAvatarUrl(agentId: AgentId): string;
+  /** The user's settings file as `prometheon-settings.json` carries it. */
+  exportSettings(): Promise<SettingsExportFile>;
+  /** Sends an export file as it is; with `dryRun` nothing is written and the answer is the preview. */
+  importSettings(file: Blob, dryRun: boolean): Promise<SettingsImportPreview>;
+  /** Puts every setting back to its app default; projects, agents and flows are untouched. */
+  resetSettings(): Promise<AppSettings>;
+  getSettingsStorage(): Promise<SettingsStorageInfo>;
 }
 
 export function versionedAgentAvatarUrl(
@@ -185,6 +193,35 @@ export function parseLocalServerProbe(value: unknown, field: string): LocalServe
   }
 }
 
+export function parseSettingsExportFile(value: unknown, field: string): SettingsExportFile {
+  const rec = expectRecord(value, field);
+  return {
+    schema_version: expectNumber(rec['schema_version'], `${field}.schema_version`),
+    kind: expectString(rec['kind'], `${field}.kind`),
+    exported_at_utc_ms: expectNumber(rec['exported_at_utc_ms'], `${field}.exported_at_utc_ms`),
+    settings: parseAppSettings(rec['settings'], `${field}.settings`),
+  };
+}
+
+export function parseSettingsImportPreview(value: unknown, field: string): SettingsImportPreview {
+  const rec = expectRecord(value, field);
+  return {
+    changed: expectStringArray(rec['changed'], `${field}.changed`),
+    unchanged: expectStringArray(rec['unchanged'], `${field}.unchanged`),
+    refused: listOf(parseFieldValidationError)(rec['refused'], `${field}.refused`),
+  };
+}
+
+export function parseSettingsStorageInfo(value: unknown, field: string): SettingsStorageInfo {
+  const rec = expectRecord(value, field);
+  return {
+    data_dir: expectString(rec['data_dir'], `${field}.data_dir`),
+    settings_file: expectString(rec['settings_file'], `${field}.settings_file`),
+    daemon_version: expectString(rec['daemon_version'], `${field}.daemon_version`),
+    known_workspace_count: expectNumber(rec['known_workspace_count'], `${field}.known_workspace_count`),
+  };
+}
+
 export function createWorkerApiClient(baseUrl: string): WorkerApiClient {
   const base = normalizeBaseUrl(baseUrl);
   const avatarPath = (id: AgentId): string => `${base}/api/agents/${encodeURIComponent(id)}/avatar`;
@@ -216,5 +253,19 @@ export function createWorkerApiClient(baseUrl: string): WorkerApiClient {
       ),
     deleteAgentAvatar: (agentId) => fetchVoid(avatarPath(agentId), { method: 'DELETE' }),
     agentAvatarUrl: avatarPath,
+    exportSettings: () => fetchJson(`${base}/api/settings/export`, { method: 'GET' }, (raw) => parseSettingsExportFile(raw, 'export')),
+    importSettings: (file, dryRun) =>
+      fetchJson(
+        `${base}/api/settings/import?dry_run=${String(dryRun)}`,
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: file },
+        (raw) => parseSettingsImportPreview(raw, 'preview'),
+      ),
+    resetSettings: () =>
+      fetchJson(
+        `${base}/api/settings`,
+        { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: '{}' },
+        (raw) => parseAppSettings(raw, 'settings'),
+      ),
+    getSettingsStorage: () => fetchJson(`${base}/api/settings/storage`, { method: 'GET' }, (raw) => parseSettingsStorageInfo(raw, 'storage')),
   };
 }

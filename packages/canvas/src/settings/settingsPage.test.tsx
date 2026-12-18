@@ -114,6 +114,7 @@ describe('SettingsPage (1440x900)', () => {
       uploadAgentAvatar: vi.fn(),
       deleteAgentAvatar: vi.fn(),
       agentAvatarUrl: (id) => `http://127.0.0.1:4321/api/agents/${id}/avatar`,
+      exportSettings: vi.fn(), importSettings: vi.fn(), resetSettings: vi.fn(), getSettingsStorage: vi.fn(() => Promise.reject(new Error('offline'))),
     };
 
     function SettingsShell() {
@@ -187,6 +188,7 @@ describe('SettingsPage (1440x900)', () => {
       getSettings: vi.fn<() => Promise<AppSettings>>().mockResolvedValue({ default_orchestrator_harness: 'ClaudeCode', workspace_root: '/w', default_max_parallel_cards: 2 }),
       patchSettings: vi.fn(), getEffectivePreferences: vi.fn(), checkLocalModels: vi.fn(),
       uploadAgentAvatar: vi.fn(), deleteAgentAvatar: vi.fn(), agentAvatarUrl: (id) => `/api/agents/${id}/avatar`,
+      exportSettings: vi.fn(), importSettings: vi.fn(), resetSettings: vi.fn(), getSettingsStorage: vi.fn(() => Promise.reject(new Error('offline'))),
     };
   }
   const navLabels = (): string[] => Array.from(screen.getByTestId('settings-section-list').querySelectorAll('button')).map((b) => b.textContent ?? '');
@@ -341,6 +343,7 @@ describe('SettingsPage (1440x900)', () => {
       uploadAgentAvatar,
       deleteAgentAvatar: vi.fn(),
       agentAvatarUrl: (id) => `http://127.0.0.1:4321/api/agents/${id}/avatar`,
+      exportSettings: vi.fn(), importSettings: vi.fn(), resetSettings: vi.fn(), getSettingsStorage: vi.fn(() => Promise.reject(new Error('offline'))),
     };
     function StoreBoundAgentsTab() {
       const storeAgents = useAgentRosterStore((s) => s.agents);

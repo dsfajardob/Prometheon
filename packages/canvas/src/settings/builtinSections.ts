@@ -102,6 +102,36 @@ export const projectsSectionPlugin: SettingsSectionPlugin = {
   searchEntries: () => PROJECTS_SEARCH_ENTRIES,
 };
 
+/** The rows of Data and storage the search finds. */
+export const DATA_STORAGE_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
+  { id: 'data-projects', label: 'Project work', keywords: ['storage', 'folder', '.prometheon', 'projects', 'where'] },
+  { id: 'data-export', label: 'Export settings', keywords: ['export', 'backup', 'save', 'file', 'move'] },
+  { id: 'data-import', label: 'Import settings', keywords: ['import', 'restore', 'load', 'file', 'reset', 'defaults'] },
+];
+
+export const dataStorageSectionPlugin: SettingsSectionPlugin = {
+  id: 'data',
+  label: 'Data and storage',
+  order: 70,
+  loadComponent: () => import('./DataStorageSection'),
+  isAvailable: (context) => context.hasDaemon,
+  searchEntries: () => DATA_STORAGE_SEARCH_ENTRIES,
+};
+
+/** The rows of About the search finds. */
+export const ABOUT_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
+  { id: 'about-version', label: 'Daemon version', keywords: ['version', 'about', 'release'] },
+  { id: 'about-address', label: 'Daemon address', keywords: ['address', 'url', 'port', 'daemon', 'server'] },
+];
+
+export const aboutSectionPlugin: SettingsSectionPlugin = {
+  id: 'about',
+  label: 'About',
+  order: 90,
+  loadComponent: () => import('./AboutSection'),
+  searchEntries: () => ABOUT_SEARCH_ENTRIES,
+};
+
 /** The built-in Settings sections; each section task adds its entry here. */
 export const BUILTIN_SETTINGS_SECTION_PLUGINS: readonly SettingsSectionPlugin[] = [
   personalSectionPlugin,
@@ -110,4 +140,6 @@ export const BUILTIN_SETTINGS_SECTION_PLUGINS: readonly SettingsSectionPlugin[] 
   notificationsSectionPlugin,
   projectsSectionPlugin,
   runtimeLimitsSectionPlugin,
+  dataStorageSectionPlugin,
+  aboutSectionPlugin,
 ];

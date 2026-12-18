@@ -35,6 +35,7 @@ describe('Projects section (1440x900)', () => {
       getSettings: vi.fn(() => Promise.resolve(current)), patchSettings,
       getEffectivePreferences: vi.fn(() => Promise.resolve({ settings: current, sources: {}, default_cli: { status: 'not_set' as const, source: 'app_default' as const, can_run_builder: true } })),
       checkLocalModels: vi.fn(), uploadAgentAvatar: vi.fn(), deleteAgentAvatar: vi.fn(), agentAvatarUrl: (id) => `/api/agents/${id}/avatar`,
+      exportSettings: vi.fn(), importSettings: vi.fn(), resetSettings: vi.fn(), getSettingsStorage: vi.fn(() => Promise.reject(new Error('offline'))),
     };
     let browsed = '/Users/dev/repos';
     const onBrowseDirectory = vi.fn((): Promise<BrowseDirectoryResponse> => Promise.resolve({ current_path: browsed, parent_path: '/Users/dev', is_writable_on_disk: true, entries: [], shortcuts: [] }));

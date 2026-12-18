@@ -5,6 +5,7 @@ import type {
   HourCycle,
   MotionPreference,
   StartPage,
+  ThemePreference,
 } from '@prometheon/contracts';
 import { getLocalStorage, useAppSettingsStore, useNavigationStore } from '@prometheon/domain';
 import type { WorkerApiClient } from '@prometheon/domain';
@@ -120,6 +121,10 @@ function fileOverEffective(file: AppSettings, effective: AppSettings | undefined
   };
 }
 
+function fileTheme(file: AppSettings): ThemePreference | undefined {
+  return file.appearance?.theme ?? undefined;
+}
+
 /**
  * Applies the first-paint copy at once, then follows the settings store: every load or change
  * of the settings file is applied and rewrites both copies. A theme the user picks anywhere is
@@ -147,6 +152,10 @@ export function startApplyingSettings(client: SettingsClient): () => void {
   let picksSaving = 0;
   let loadPicks = 0;
   let loadBeganWhileSaving = false;
+  // Set when this tab saw the file lose its theme (a Reset): the next values in force that
+  // arrive then decide the theme. A file that never had a theme keeps the browser's saved one,
+  // such as a theme picked before the settings file existed, and nothing is sent for it.
+  let themeLost = false;
   const stopTheme = subscribeTheme(() => {
     const theme = getStoredThemePreference();
     if (theme === lastTheme) return;
@@ -173,11 +182,22 @@ export function startApplyingSettings(client: SettingsClient): () => void {
     const settingsChanged = state.settings !== prev.settings;
     if (!settingsChanged && state.effective === prev.effective) return;
     const file = state.settings;
-    const fileTheme = file.appearance?.theme;
     const themeIsStale = picksSaving > 0 || (state.loading && (loadBeganWhileSaving || loadPicks !== picks));
-    if (settingsChanged && fileTheme !== undefined && fileTheme !== null && !themeIsStale) {
-      lastTheme = fileTheme;
-      setThemePreference(fileTheme);
+    const theme = fileTheme(file);
+    if (theme !== undefined) themeLost = false;
+    else if (settingsChanged && fileTheme(prev.settings) !== undefined) themeLost = true;
+    let next: ThemePreference | undefined;
+    if (theme !== undefined) {
+      if (settingsChanged) next = theme;
+    } else if (themeLost && state.effective !== null && state.effective !== prev.effective) {
+      // The values in force read after the loss: their theme, or the app default Light.
+      next = state.effective.settings.appearance?.theme ?? 'light';
+      themeLost = false;
+    }
+    if (themeIsStale) themeLost = false;
+    if (next !== undefined && !themeIsStale) {
+      lastTheme = next;
+      if (getStoredThemePreference() !== next) setThemePreference(next);
     }
     copy = state.effective !== null ? fileOverEffective(file, state.effective.settings) : mergeFileIntoCopy(copy, file);
     writePrefsCopy(copy);

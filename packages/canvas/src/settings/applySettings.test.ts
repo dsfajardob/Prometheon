@@ -145,6 +145,52 @@ describe('startApplyingSettings', () => {
     expect(getStoredThemePreference()).toBe('dark');
   });
 
+  it('a first load whose file has no theme keeps the theme the browser saved, never flashing to Light', async () => {
+    setThemePreference('dark');
+    const client = fakeClient({}, { appearance: { theme: 'light' } });
+    stop = startApplyingSettings(client);
+    const seen: string[] = [];
+    const stopWatching = useAppSettingsStore.subscribe(() => { seen.push(getStoredThemePreference(), document.documentElement.dataset['theme'] ?? ''); });
+    await useAppSettingsStore.getState().load(client);
+    stopWatching();
+    expect(seen).not.toContain('light');
+    expect(getStoredThemePreference()).toBe('dark');
+    expect(localStorage.getItem(THEME_STORAGE_KEY)).toBe('dark');
+    expect(document.documentElement.dataset['theme']).toBe('dark');
+    expect(client.patchSettings).not.toHaveBeenCalled();
+  });
+
+  it('a reset that leaves the file without a theme shows the app default Light and saves it in the browser', async () => {
+    const client = fakeClient({ appearance: { theme: 'dark' } });
+    stop = startApplyingSettings(client);
+    await useAppSettingsStore.getState().load(client);
+    expect(getStoredThemePreference()).toBe('dark');
+    expect(document.documentElement.classList.contains('dark')).toBe(true);
+    client.getSettings.mockImplementation(() => Promise.resolve({}));
+    await useAppSettingsStore.getState().load(client);
+    expect(getStoredThemePreference()).toBe('light');
+    expect(localStorage.getItem(THEME_STORAGE_KEY)).toBe('light');
+    expect(document.documentElement.classList.contains('dark')).toBe(false);
+    expect(document.documentElement.dataset['theme']).toBe('light');
+    expect(client.patchSettings).not.toHaveBeenCalled();
+  });
+
+  it('a reset that leaves the file without a theme never replaces a theme picked meanwhile', async () => {
+    const client = fakeClient({ appearance: { theme: 'dark' } });
+    stop = startApplyingSettings(client);
+    await useAppSettingsStore.getState().load(client);
+    // The reset's load is slow; the person picks System while it is in flight.
+    let finishLoad: (file: AppSettings) => void = () => undefined;
+    client.getSettings.mockImplementationOnce(() => new Promise<AppSettings>((resolve) => { finishLoad = resolve; }));
+    const resetLoad = useAppSettingsStore.getState().load(client);
+    setThemePreference('system');
+    await vi.waitFor(() => expect(client.patchSettings).toHaveBeenCalledWith({ appearance: { theme: 'system' } }));
+    finishLoad({});
+    await resetLoad;
+    expect(getStoredThemePreference()).toBe('system');
+    expect(localStorage.getItem(THEME_STORAGE_KEY)).toBe('system');
+  });
+
   it('follows the browser locale when neither the file nor the copy sets the format', async () => {
     class EnUsDateTimeFormat {
       resolvedOptions(): { hourCycle: string } { return { hourCycle: 'h12' }; }
