@@ -175,7 +175,7 @@ pub fn preference_app_defaults() -> AppSettings {
             auto_answer_questions: Some(false),
         }),
         appearance: Some(AppearancePreferences {
-            theme: Some(ThemePreference::System),
+            theme: Some(ThemePreference::Light),
             density: Some(DensityPreference::Comfortable),
             motion: Some(MotionPreference::System),
         }),
@@ -297,6 +297,8 @@ mod tests {
             serde_json::json!({"appearance":{"theme":"dark"},"notifications":{},"locale":{},"confirmations":{}})
         );
         let defaults = preference_app_defaults();
+        let theme = defaults.appearance.and_then(|a| a.theme);
+        assert_eq!(theme, Some(ThemePreference::Light));
         let notifications = defaults.notifications.unwrap_or_default();
         assert_eq!(notifications.sound, Some(true));
         assert_eq!(notifications.enabled, Some(false));

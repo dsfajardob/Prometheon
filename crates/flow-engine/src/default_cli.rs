@@ -50,43 +50,39 @@ pub fn resolve_default_cli(
     }
 }
 
-/// Ready when the descriptor lists the chosen model (a missing model becomes its default);
-/// otherwise the harness's default model runs, with the chosen effort only if that model
-/// accepts it.
+/// Ready when the descriptor lists the chosen model, or lists none to check against (a
+/// missing model becomes its default); otherwise the harness's default model runs. The chosen
+/// effort is kept only if the model that runs accepts it.
 fn resolve_model(
     choice: &DefaultCli,
     descriptor: &HarnessDescriptor,
 ) -> (DefaultCliStatus, Option<DefaultCli>) {
-    match &choice.model {
-        Some(model) if descriptor.models.iter().any(|m| &m.id == model) => {
-            (DefaultCliStatus::Ready, Some(choice.clone()))
+    let listed = |id: &String| descriptor.models.iter().find(|m| &m.id == id);
+    let (status, model) = match &choice.model {
+        Some(model) if descriptor.models.is_empty() || listed(model).is_some() => {
+            (DefaultCliStatus::Ready, Some(model.clone()))
         }
-        None => (
-            DefaultCliStatus::Ready,
-            Some(DefaultCli {
-                model: descriptor.default_model.clone(),
-                ..choice.clone()
-            }),
+        None => (DefaultCliStatus::Ready, descriptor.default_model.clone()),
+        Some(_) => (
+            DefaultCliStatus::ModelUnavailable,
+            descriptor.default_model.clone(),
         ),
-        Some(_) => {
-            let default_model = descriptor
-                .models
-                .iter()
-                .find(|m| Some(&m.id) == descriptor.default_model.as_ref());
-            let effort = choice
-                .effort
-                .clone()
-                .filter(|e| default_model.is_some_and(|m| m.efforts.contains(e)));
-            (
-                DefaultCliStatus::ModelUnavailable,
-                Some(DefaultCli {
-                    harness_id: choice.harness_id.clone(),
-                    model: descriptor.default_model.clone(),
-                    effort,
-                }),
-            )
-        }
-    }
+    };
+    let effort = choice
+        .effort
+        .clone()
+        .filter(|e| match model.as_ref().and_then(listed) {
+            Some(def) => def.efforts.contains(e),
+            None => descriptor.models.is_empty(),
+        });
+    (
+        status,
+        Some(DefaultCli {
+            harness_id: choice.harness_id.clone(),
+            model,
+            effort,
+        }),
+    )
 }
 
 #[cfg(test)]
@@ -110,7 +106,11 @@ pub(crate) mod tests {
                 .map(|m| HarnessModelDef {
                     id: m.to_owned(),
                     label: m.to_owned(),
-                    efforts: vec!["high".into()],
+                    // `m-other` takes no effort.
+                    efforts: (m == "m-default")
+                        .then(|| "high".into())
+                        .into_iter()
+                        .collect(),
                     default_effort: None,
                     price_per_mtok: None,
                 })
@@ -132,7 +132,12 @@ pub(crate) mod tests {
 
     #[test]
     fn statuses_effective_value_and_builder_rule() {
-        let descriptors = [descriptor("a", true), descriptor("b", false)];
+        let unlisted = HarnessDescriptor {
+            models: Vec::new(),
+            default_model: None,
+            ..descriptor("p", true)
+        };
+        let descriptors = [descriptor("a", true), descriptor("b", false), unlisted];
         let ids = |ids: &[&str]| ids.iter().map(|i| HarnessId::from(*i)).collect::<Vec<_>>();
         let first = |h: &str| {
             Some(DefaultCli {
@@ -146,7 +151,17 @@ pub(crate) mod tests {
                 Some(cli("a", Some("m-other"))),
                 ids(&["a", "b"]),
                 DefaultCliStatus::Ready,
-                Some(cli("a", Some("m-other"))),
+                Some(DefaultCli {
+                    effort: None,
+                    ..cli("a", Some("m-other"))
+                }),
+                true,
+            ),
+            (
+                Some(cli("p", Some("any-model"))),
+                ids(&["p"]),
+                DefaultCliStatus::Ready,
+                Some(cli("p", Some("any-model"))),
                 true,
             ),
             (
