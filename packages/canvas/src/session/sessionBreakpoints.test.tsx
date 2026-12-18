@@ -1,12 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ReactElement } from 'react';
-import type { BreakpointActionRequest, FlowConfigFile, FlowGraph, HeldBreakpoint, OutputKind, Project } from '@prometheon/contracts';
+import type { AttentionItem, BreakpointActionRequest, FlowConfigFile, FlowGraph, HeldBreakpoint, OutputKind, Project, RunOverrideAudit, SessionViewProps } from '@prometheon/contracts';
 import { createSpec003ApiClient, parseSession, useSessionStore } from '@prometheon/domain';
-import { makeCard, makeSession } from '@prometheon/domain/testing';
+import { makeCard, makeExec, makeSession, makeTurn } from '@prometheon/domain/testing';
+import { HomeOverviewPage } from '../home/HomeOverviewPage';
 import { BreakpointInspectorDrawer } from './BreakpointInspectorDrawer';
 import { NewSessionModal } from './NewSessionModal';
 import { SessionGraphView } from './SessionGraphView';
+import { SummaryView } from './SummaryView';
+import { TimelineView } from './TimelineView';
 
 afterEach(() => {
   cleanup();
@@ -145,5 +148,45 @@ describe('session breakpoints', () => {
     fireEvent.click(screen.getByTestId('new-session-submit'));
     await waitFor(() => { expect(created).toHaveLength(1); });
     expect(created[0]).toMatchObject({ flow_id: 'flw_b', carry_over_breakpoints: false });
+  });
+
+  it('opens a held step from Needs you in the Graph view inspector', async () => {
+    const item: AttentionItem = {
+      id: 'att_bkp_1', kind: 'BreakpointReached', breakpoint_id: 'bkp_1', session_id: 'ses_b', session_title: 'B', project_id: null,
+      project_name: 'A', sentence: 'Paused before Dev', action_label: 'Inspect', waiting_since_utc_ms: Date.now(),
+    };
+    vi.stubGlobal('fetch', (url: string): Promise<Response> =>
+      Promise.resolve(new Response(url.endsWith('/breakpoints/held') ? JSON.stringify([heldAt('Text')]) : '[]')));
+    useSessionStore.getState().setClient({ ...createSpec003ApiClient('http://127.0.0.1:4999'), listAttention: async () => [item] });
+    await useSessionStore.getState().loadGates();
+    const onOpenSession = vi.fn();
+    render(<HomeOverviewPage sessions={[]} agents={[]} projects={[]} onOpenSession={onOpenSession} onOpenProject={vi.fn()} onCreateProject={vi.fn().mockResolvedValue(null)} onDeleteProject={vi.fn()} />);
+    expect(screen.queryByTestId('attention-open-session-att_bkp_1')).toBeNull();
+    fireEvent.click(screen.getByTestId('attention-inspect-breakpoint-att_bkp_1'));
+    expect(onOpenSession).toHaveBeenCalledWith('ses_b', 'graph');
+    cleanup();
+    useSessionStore.setState({ sessions: [makeSession({ id: 'ses_b', breakpoints: [{ target: 'node', node_id: 'n_dev' }], launch_snapshot: { flow: FLOW, skipped_step_ids: [], launched_at_utc_ms: 1 } })] });
+    render(<LiveGraph />);
+    expect((await screen.findByTestId('breakpoint-drawer')).textContent).toContain('Paused before Dev');
+  });
+
+  it('marks runs a person changed at a breakpoint, and never a released hold', () => {
+    const audit = (...overrides: RunOverrideAudit['overrides']): RunOverrideAudit => ({ overrides, by: { kind: 'user' }, at_utc_ms: 1 });
+    const span = (override_audit: RunOverrideAudit | null) => ({ id: 's1', agent_name: 'Dev', kind: 'Work' as const, label: 'Build', start_utc_ms: 1, end_utc_ms: 2, override_audit });
+    const turn = (override_audit: RunOverrideAudit | null) => makeTurn({ id: 't1', agents: [makeExec({ override_audit })] });
+    const view = (session: SessionViewProps['session']): SessionViewProps => ({ session, agents: [], flows: [], selectedTurnId: null, onSelectTurn: vi.fn(), onOpenView: vi.fn(), visibleViewIds: [], onAddTurn: vi.fn() });
+    const cases: ReadonlyArray<[ReactElement, string, readonly string[]]> = [
+      [<TimelineView {...view(makeSession({ timeline: [span(audit('edited_brief', 'manual_output'))] }))} />, 'timeline-table-override-s1', ['edited-inputs', 'manual-output']],
+      [<TimelineView {...view(makeSession({ timeline: [span(null)] }))} />, 'timeline-table-override-s1', []],
+      [<SummaryView {...view(makeSession({ turns: [turn(audit('edited_inputs'))] }))} />, 'summary-override-t1', ['edited-inputs']],
+      [<SummaryView {...view(makeSession({ turns: [turn(audit())] }))} />, 'summary-override-t1', []],
+    ];
+    for (const [element, prefix, shown] of cases) {
+      const { container } = render(element);
+      const badges = [...container.querySelectorAll(`[data-testid^="${prefix}-"]`)];
+      expect(badges.map((b) => b.getAttribute('data-testid'))).toEqual(shown.map((s) => `${prefix}-${s}`));
+      for (const b of badges) expect(b.className).not.toMatch(/#[0-9a-f]{3,6}|-(zinc|slate|gray|neutral)-|-(black|white)\b|transition-all/);
+      cleanup();
+    }
   });
 });
