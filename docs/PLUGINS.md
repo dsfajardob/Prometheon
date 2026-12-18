@@ -136,3 +136,44 @@ Before sharing your repository on GitHub:
   3. `brain_open` (`{ note }`): Resolves case-insensitively by id, path, title, or alias. Enforces the per-run `note_limit` budget (default `15`): re-opening an already-read note is free and adds no duplicate step, while exceeding `note_limit` returns `notes_left: 0` instructing the agent to synthesize. Each new open appends `{ step, note_id, title, path, via_note, via_link, opened_at_utc_ms }` (linking back to the most recently opened connected note).
   4. `brain_neighbors` (`{ note, depth?: 1 | 2 }`): Previews 1-hop and optional 2-hop neighbors and link counts without consuming `notes_left`.
 - **Inspector Trace (`paths/<run_id>.json`):** Every newly opened note atomically updates `${PROMETHEON_PLUGIN_DATA_DIR}/paths/${PROMETHEON_RUN_ID}.json`, matched by `"inspector_trace": { "label": "Knowledge path", "relative_glob": "paths/*.json" }` so users can inspect the exact hop-by-hop Knowledge Path in Prometheon's Inspector drawer.
+
+## 6. Planned: Manifest Schema v2 and the Plugin Platform (EPC-024) — NOT BUILT YET
+
+> **Status: planned, not built.** Sections 1–5 describe what exists today (schema v1). This section summarizes what `IMPLEMENTATION_PLAN.md` plans in **EPC-024 Plugin platform**, **EPC-010 Knowledge plugin** and **EPC-014 Prompt Lab plugin** (decisions D-070 to D-089). Nothing here can be used yet, and names may still change until the contract task (`PLUGMAN-01`) is merged. Task `PLUGSDK-01` replaces this section with the guide for v2 as built.
+
+### 6.1 What Stays True
+- **v1 manifests stay valid.** Schema v2 only adds optional fields (D-077); a v1 plugin keeps working unchanged.
+- **Zero credentials, workspace-only data, stdio transport, no Docker** (section 1) are unchanged. The secret scan also covers every v2 field, plugin settings and anything written through plugin routes.
+- **Off means nothing:** a plugin that is not installed, not approved, not compatible or not turned on adds no process, no watcher, no prompt token, no route that answers and no screen element (D-076). With no plugin installed, the only trace of plugins in the product is the **Plugins** section of Settings.
+
+### 6.2 Planned v2 Manifest Fields (all optional)
+| Field | Planned meaning |
+| --- | --- |
+| `schema_version: 2` | Opts in to the fields below. |
+| `host_api` | `{ "min": n, "max": n }`: the range of the host's plugin API the plugin supports (an integer the app raises only on a breaking change). Outside the range the plugin is listed as not compatible, with the reason, and cannot be turned on. |
+| `permissions` | What the plugin declares and the user approves: `runs` (commands), `reads_env` (env var **names**), `writes` (its data folder; named workspace folders), `network_hosts`, `uses_grants` (host grants such as `brain_write`), `spends_quota` (it starts CLI runs). Shown as a trust review before install. |
+| `contributes.surfaces` | Screens the **host** draws from typed data the plugin writes as JSON in its data folder (view kinds: table, key and value list, cards, text, diff, trace, graph), each placed in one of five slots: an app page, a project section, a section inside one of the nine session views, an inspector panel, an agent section. |
+| `contributes.actions` | Tools the user can run from a surface by an explicit click (a `POST`); bounded and logged. |
+| `contributes.context_providers` | Tools the host may call at run start to pin context into a prompt, only for agents or steps that chose it, cut to a token budget, and shown as a prompt source of their own. |
+| `contributes.data_globs` | The JSON files under the data folder that the host may read for surfaces. A `GET` reads these files only and never starts the plugin. |
+| `contributes.agents` / `flows` / `session_templates` | Definition files the plugin brings as a read-only layer between the shipped definitions and the user's (a user file wins by id), present while the plugin is on. |
+| `host_module`, `ui_module` | First-party only: the name of a feature compiled into the daemon, and of a screen module compiled into the app. A community manifest that names an unknown `host_module` is not compatible; an unknown `ui_module` falls back to the declared surfaces. |
+| `settings_schema[]` additions | `field_type` `number` and `enum` with `options` (documented in section 2 but **not accepted by the v1 validator today**), `scopes` (`app`, `project`, `agent`) and `permission` (a setting that starts at its safe value and is forced safe on consult and trial runs). |
+
+### 6.3 Planned Rules for Authors
+- **No UI code from a plugin is ever loaded at run time** (D-071): no iframe, no remote module, no script evaluated from a plugin folder. A community plugin gets screens through declared surfaces; if it needs a view kind the host cannot draw, the view kind is added to the host.
+- **The host starts a plugin only in three cases** (D-078): an action the user clicks, a context provider an agent or step opted into, and a tool call relayed for a CLI without MCP support or a Code node (planned helper form: `prometheon-tool plugin <plugin_id> <tool> [json]`). Each is bounded (30 s by default, 600 s at most, 1 MiB of output) and killed as a process tree. Never on a `GET`, a timer, an install, an update check or app start. There are no post-install scripts.
+- **Install and trust** (D-075, D-080): from a local folder or a Git URL at a pinned commit, after a trust review computed from the manifest and the scanned files. An update that widens what the plugin may do needs a new approval; the previous pin is kept for rollback; uninstalling shows the plugin's data folder before deleting it. A community listing, signing and automatic updates come later and are not planned yet.
+- **Enablement layers** (D-076): installed plugins are off; the app, a project, an agent, a flow node or a session can turn one on, and the deciding layer is shown. Plugins are managed in **Settings → Plugins** (which replaces the Library and Project Settings paths named in section 4, steps 3–4).
+- **Run environment:** the five variables of section 3 stay. Planned additions (names fixed by `PLUGMAN-01` / `PLUGON-01`): node, agent, session and turn ids, the invocation kind, the host API version and the host grants as JSON.
+- **Check offline:** planned command `flow-daemon plugin check <folder> [--smoke]`, and a starter plugin in `docs/plugin-template/`.
+
+### 6.4 Known Gaps in v1 That the Plan Closes
+- Plugin tools reach only CLIs with MCP support today (`claude`, `pi`); the other harnesses get nothing from a plugin's tools (`PLUGHOST-05`).
+- `inspector_trace` and the `commands` capability are accepted in a manifest, but no route or panel reads them yet (`PLUGHOST-02`, `PLUGUI-05`).
+- `PROMETHEON_WORKSPACE_ROOT` is always the project folder today, also for a node that works in a Git worktree of a parallel branch (`PLUGON-02`).
+- Removing a plugin leaves `<workspace>/.prometheon/plugins/<plugin_id>/` behind (`PLUGLIFE-02`).
+
+### 6.5 Planned First-Party Plugins
+- **`knowledge`** (EPC-010): `plugins/graph-rag/` is planned to move to `plugins/knowledge/` with the plugin id `knowledge` (nothing was released under the old id). It adds incremental re-indexing by file hash, ranked and budgeted retrieval, optional vector retrieval through the **user's own** embedding endpoint and vector database (env var names only; Prometheon installs, hosts and stores none of it), and the Brain (state and notes written under the `brain_write` grant, with history and undo).
+- **`prompt-lab`** (EPC-014): versioned prompts, experiments behind a stated and confirmed run count, side-by-side scoring, and improvement proposals as diffs to accept, edit or refuse. It is a host module, which community plugins cannot be.
