@@ -186,6 +186,8 @@ export interface AgentProfileFormProps extends CustomAgentActionsContextValue {
   readonly harnesses: readonly HarnessOverview[];
   /** The CLI, model and effort a new agent starts from; ignored when its CLI is not installed. */
   readonly defaultCli?: DefaultCli | null | undefined;
+  /** Shown under the CLI select of a new agent (never when editing) when it starts from another CLI than the chosen default. */
+  readonly defaultCliNote?: string | undefined;
   readonly existingAgents: readonly AgentProfile[];
   readonly templateAgents?: readonly AgentProfile[] | undefined;
   readonly serverErrors?: Readonly<Record<string, string>> | undefined;
@@ -228,6 +230,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     projectId,
     harnesses: shippedHarnesses,
     defaultCli,
+    defaultCliNote,
     existingAgents,
     templateAgents,
     serverErrors,
@@ -777,6 +780,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
           customModelEfforts={customModelEfforts}
           resolvedEffortValue={resolvedEffortValue}
           providerError={providerError}
+          providerNote={isEditing ? undefined : defaultCliNote}
           modelError={modelError}
           effortError={effortError}
           configDocument={configDocument}

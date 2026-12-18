@@ -3392,6 +3392,12 @@ export type Session = {
 	 *  sessions created before the switches were kept with the session.
 	 */
 	yolo?: YoloConfig | null,
+	/**
+	 *  The YOLO switches resolved when a session without a launch snapshot (a custom
+	 *  session) was created, the user's settings included; turning YOLO on later uses them,
+	 *  so a later change in Settings never changes a session that already started (D-066).
+	 */
+	launch_yolo?: YoloConfig | null,
 	turns: SessionTurn[],
 	cards: SessionCard[],
 	timeline: SessionTimelineSpan[],

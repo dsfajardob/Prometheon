@@ -1191,3 +1191,44 @@ async fn new_sessions_take_cards_at_once_and_auto_decide_from_the_launch_default
     d.shutdown().await;
     Ok(())
 }
+
+/// A custom session (no flow, so no launch snapshot) keeps the YOLO switches resolved at its
+/// launch, the user's included: YOLO turned on after the user default changed uses the old ones.
+#[tokio::test]
+async fn a_custom_session_turns_yolo_on_with_the_launch_time_user_switches() -> TestResult {
+    let (data, ws) = (TempDir::new()?, TempDir::new()?);
+    let (d, project) = boot(data.path(), ws.path(), Vec::new()).await?;
+    let user_yolo = json!({"auto_resolve_gates": ["approve_card"]});
+    let user = json!({"default_yolo": user_yolo});
+    assert_eq!(
+        send(&d, Method::PATCH, "/api/settings", user).await?.0,
+        StatusCode::OK
+    );
+    let req = json!({"project_id": project, "title": "custom", "brief": "Goal", "yolo_enabled": false, "turns": []});
+    let (st, body) = send(&d, Method::POST, "/api/sessions", req).await?;
+    assert_eq!(st, StatusCode::CREATED, "{body}");
+    let s: Session = serde_json::from_value(body)?;
+    assert!(s.launch_snapshot.is_none());
+    assert!(!s.yolo_enabled);
+    let launch_yolo = serde_json::to_value(&s.launch_yolo)?;
+    assert_eq!(
+        launch_yolo["auto_resolve_gates"],
+        user_yolo["auto_resolve_gates"]
+    );
+
+    let later = json!({"default_yolo": {"auto_resolve_gates": ["approve_fix"]}});
+    assert_eq!(
+        send(&d, Method::PATCH, "/api/settings", later).await?.0,
+        StatusCode::OK
+    );
+    let uri = format!("/api/sessions/{}", s.id);
+    let (st, body) = send(&d, Method::PATCH, &uri, json!({"yolo_enabled": true})).await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["yolo_enabled"], json!(true));
+    assert_eq!(
+        body["yolo"]["auto_resolve_gates"],
+        user_yolo["auto_resolve_gates"]
+    );
+    d.shutdown().await;
+    Ok(())
+}

@@ -6,10 +6,10 @@ import type {
   CheckDirectoryResponse, DefaultCliResolution, EdgeInteraction, EdgeKind, FlowSummary, HarnessOverview, PluginRegistry, ProjectId,
 } from '@prometheon/contracts';
 import {
-  builderBlockedReason, cliDisplayName, createBuilderApiClient, createVersionsApiClient, defaultCliModelOptions, turnRoundFlowEngine,
+  builderBlockedReason, cliDisplayName, createBuilderApiClient, createVersionsApiClient, createWorkerApiClient, defaultCliModelOptions, turnRoundFlowEngine,
   useAgentRosterStore, useAppSettingsStore, useBuilderStore, useFlowGraphStore, useNavigationStore,
 } from '@prometheon/domain';
-import type { BuilderApiClient, VersionsApiClient } from '@prometheon/domain';
+import type { BuilderApiClient, VersionsApiClient, WorkerApiClient } from '@prometheon/domain';
 import {
   ActionMenu, Badge, Button, DropdownMenuItem, ErrorBanner, TokenChip, cn, toast,
 } from '@prometheon/ui';
@@ -20,11 +20,15 @@ import { UndoBanner } from '../versions/UndoBanner';
 import { BuilderDraftPreview } from './BuilderDraftPreview';
 import { BuilderSaveDialog } from './BuilderSaveDialog';
 
+export type BuilderSettingsClient = Pick<WorkerApiClient, 'getSettings' | 'patchSettings' | 'getEffectivePreferences'>;
+
 export interface BuilderPageProps {
   readonly registry: PluginRegistry;
   readonly apiBaseUrl?: string | undefined;
   readonly builderClient?: BuilderApiClient | undefined;
   readonly versionsClient?: VersionsApiClient | undefined;
+  /** Reads the project's settings; built from the same base URL as the other clients when absent. */
+  readonly settingsClient?: BuilderSettingsClient | undefined;
   readonly projectId?: ProjectId | undefined;
   readonly savedFlows?: readonly FlowSummary[] | undefined;
   readonly hideChatSidebar?: boolean | undefined;
@@ -106,13 +110,14 @@ function BuilderMessageCard(props: {
 
 export function BuilderPage(props: BuilderPageProps): ReactElement {
   const {
-    registry, apiBaseUrl, builderClient, versionsClient, projectId, savedFlows = [],
+    registry, apiBaseUrl, builderClient, versionsClient, settingsClient, projectId, savedFlows = [],
     hideChatSidebar = false, skipInitialLoad = false, onOpenInEditor, onOpenSaveDialog, onSaved,
     onBrowseDirectory, onCheckDirectory, onCreateDirectory,
   } = props;
   const resolvedBaseUrl = useMemo<string>(() => apiBaseUrl ?? resolveApiBaseUrl(), [apiBaseUrl]);
   const client = useMemo<BuilderApiClient>(() => builderClient ?? createBuilderApiClient(resolvedBaseUrl), [builderClient, resolvedBaseUrl]);
   const resolvedVersionsClient = useMemo<VersionsApiClient>(() => versionsClient ?? createVersionsApiClient(resolvedBaseUrl), [resolvedBaseUrl, versionsClient]);
+  const resolvedSettingsClient = useMemo<BuilderSettingsClient>(() => settingsClient ?? createWorkerApiClient(resolvedBaseUrl), [resolvedBaseUrl, settingsClient]);
 
   const chats = useBuilderStore((s) => s.chats);
   const activeChatId = useBuilderStore((s) => s.activeChatId);
@@ -129,7 +134,8 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
   const defaultCliRefusal = useBuilderStore((s) => s.defaultCliRefusal);
   const rosterAgents: readonly AgentProfile[] = useAgentRosterStore((s) => s.agents);
   const harnesses = useAgentRosterStore((s) => s.harnesses);
-  const defaultCli = useAppSettingsStore((s) => (projectId !== undefined ? s.projectEffective[projectId]?.default_cli : undefined) ?? s.effective?.default_cli ?? null);
+  // D-066: in a project the project's layer decides; until it is loaded nothing is blocked here (the daemon's 422 still is).
+  const defaultCli = useAppSettingsStore((s) => (projectId !== undefined ? s.projectEffective[projectId]?.default_cli ?? null : s.effective?.default_cli ?? null));
   const selectedNodeId = useFlowGraphStore((s) => s.selectedNodeId);
   const flowNodes = useFlowGraphStore((s) => s.nodes);
 
@@ -162,6 +168,11 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
     if (skipInitialLoad) return;
     void useBuilderStore.getState().loadChats(client, projectId, includeArchived);
   }, [client, projectId, includeArchived, skipInitialLoad]);
+
+  useEffect((): void => {
+    if (projectId === undefined) return;
+    void useAppSettingsStore.getState().loadForProject(resolvedSettingsClient, projectId).catch((): void => undefined);
+  }, [projectId, resolvedSettingsClient]);
 
   useEffect(() => {
     if (activeChatId === null) return undefined;

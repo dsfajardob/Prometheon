@@ -24,6 +24,7 @@ import {
   exportAgentProfileJson,
   extractConcurrencyConflict,
   mapApiErrorsToFields,
+  newAgentFallbackNote,
   parseAndValidateAgentConfigJson,
   useAgentRosterStore,
   useAppSettingsStore,
@@ -794,6 +795,12 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
   const userDefaultCli = useAppSettingsStore((s) => s.effective?.default_cli.effective ?? null);
   const projectDefaultCli = useAppSettingsStore((s) => (isProjectContext ? s.projectEffective[projectId]?.default_cli.effective : undefined));
   const newAgentDefaultCli = projectDefaultCli ?? userDefaultCli;
+  // D-065: the form says so when it starts from another CLI than the chosen default.
+  const defaultCliResolution = useAppSettingsStore((s) => (isProjectContext ? s.projectEffective[projectId]?.default_cli : undefined) ?? s.effective?.default_cli ?? null);
+  const newAgentCliNote = useMemo<string | undefined>(
+    () => newAgentFallbackNote(defaultCliResolution, resolvedHarnesses) ?? undefined,
+    [defaultCliResolution, resolvedHarnesses],
+  );
   const hasSettingsClient = workerClient !== undefined || harnessClient !== undefined;
   useEffect((): void => {
     if (!isProjectContext || !hasSettingsClient) return;
@@ -1736,6 +1743,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
             projectId={isProjectContext ? projectId : null}
             harnesses={resolvedHarnesses}
             defaultCli={newAgentDefaultCli}
+            defaultCliNote={newAgentCliNote}
             existingAgents={effectiveAgents}
             templateAgents={templateAgents}
             serverErrors={editorServerErrors}

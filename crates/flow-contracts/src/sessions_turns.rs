@@ -640,6 +640,11 @@ pub struct Session {
     /// sessions created before the switches were kept with the session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub yolo: Option<YoloConfig>,
+    /// The YOLO switches resolved when a session without a launch snapshot (a custom
+    /// session) was created, the user's settings included; turning YOLO on later uses them,
+    /// so a later change in Settings never changes a session that already started (D-066).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_yolo: Option<YoloConfig>,
     pub turns: Vec<SessionTurn>,
     pub cards: Vec<SessionCard>,
     pub timeline: Vec<SessionTimelineSpan>,
