@@ -38,11 +38,12 @@ pub use catalog::{
     ModelPrice,
 };
 pub use delivery::{
-    APP_BRANCH_PREFIX, CardWorktree, CleanCodeCheck, CleanCodeViolation, DeliverRequest,
-    DeliveryRecord, DiffFileStat, DiffFileStatus, DiffSummary, DocumentSyncDirection, GitIdentity,
-    GitIdentityReading, GitIdentitySource, MergeCardRequest, MergeOutcome, MissingGitIdentity,
-    SessionBranch, SessionDocumentItem, SessionDocumentKind, TakeBackBlocked, TakeBackOutcome,
-    TakeBackPreview, TakeBackRequest, TakenBackMark, card_branch_name, session_branch_name,
+    APP_BRANCH_PREFIX, CardWorktree, CleanCodeCheck, CleanCodeViolation, DEFAULT_DOCUMENTS_PATH,
+    DeliverRequest, DeliveryRecord, DiffFileStat, DiffFileStatus, DiffSummary,
+    DocumentSyncDirection, GitIdentity, GitIdentityReading, GitIdentitySource, MergeCardRequest,
+    MergeOutcome, MissingGitIdentity, ProjectDocumentsSettings, SessionBranch, SessionDocumentItem,
+    SessionDocumentKind, TakeBackBlocked, TakeBackOutcome, TakeBackPreview, TakeBackRequest,
+    TakenBackMark, card_branch_name, documents_of_record_paths, session_branch_name,
     session_short_hash,
 };
 pub use flow_schema::{

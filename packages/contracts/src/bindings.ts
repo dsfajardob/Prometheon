@@ -3099,6 +3099,20 @@ export type ProjectAgentOverridesResponse = {
 	resolved_agents?: ResolvedAgentSettings[],
 };
 
+/**  A project's document settings with their defaults applied ([`ProjectSettings::documents`]). */
+export type ProjectDocumentsSettings = {
+	/**
+	 *  Copy the declared documents of record into the repository and back. Off unless the
+	 *  project turns it on, so a session leaves nothing in the repository but the work itself
+	 *  (CON-002).
+	 */
+	sync_documents_to_repo: boolean,
+	/**  The linked folder (`LinkedFolder::id`) they go to; the first writable one when missing. */
+	documents_folder_id?: string | null,
+	/**  Relative to that folder; [`DEFAULT_DOCUMENTS_PATH`] when the project names none. */
+	documents_path: string,
+};
+
 export type ProjectFlowBinding = {
 	project_id: ProjectId,
 	flow_template_id: FlowTemplateId,
@@ -3150,7 +3164,10 @@ export type ProjectSettings = {
 	 */
 	clean_code_patterns?: string[] | null,
 	note_limit?: number | null,
-	/**  Folder inside the repository for documents of record (`docs` when missing). */
+	/**
+	 *  Folder inside the repository for documents of record (`DEFAULT_DOCUMENTS_PATH` when
+	 *  missing); resolved and checked by `ProjectSettings::documents`.
+	 */
 	documents_folder?: string | null,
 	/**
 	 *  Keep the session's documents of record in the repository too. Off when missing, so a

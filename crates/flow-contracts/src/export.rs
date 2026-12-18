@@ -389,6 +389,7 @@ pub fn collect_types() -> Types {
         .register::<crate::DocumentSyncDirection>()
         .register::<crate::SessionDocumentKind>()
         .register::<crate::SessionDocumentItem>()
+        .register::<crate::ProjectDocumentsSettings>()
         .register::<McpServerSpec>()
         .register::<ScratchFile>()
         .register::<AgentToolName>()
