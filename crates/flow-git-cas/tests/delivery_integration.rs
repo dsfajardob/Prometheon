@@ -1,17 +1,21 @@
 #![forbid(unsafe_code)]
 
-//! DELIVERY-03 and DELIVERY-04: `DeliveryDriver::deliver`, `bring_target_in`,
-//! `list_local_branches`, `tidy_branches` and `ensure_session_branch` on temporary local
+//! DELIVERY-03, DELIVERY-04 and DOCUMENTS-03: `DeliveryDriver::deliver`, `bring_target_in`,
+//! `list_local_branches`, `tidy_branches`, `ensure_session_branch`, documents of record
+//! (probe, commit onto the session branch, changed by a card merge) on temporary local
 //! repositories. Every test runs in a
 //! child process with an isolated HOME and no system Git config.
 
 use std::{error::Error, path::Path};
 
 use flow_contracts::{
-    CommitAuthorMode, DeliverRequest, DeliveryDriver, DeliveryId, DeliveryOutcome, MergeOutcome,
-    SessionBranch, SessionId, card_branch_name,
+    CommitAuthorMode, ContractError, DeliverRequest, DeliveryDriver, DeliveryId, DeliveryOutcome,
+    MergeCardRequest, MergeOutcome, ProjectDocumentsSettings, SessionBranch, SessionId,
+    card_branch_name,
 };
-use flow_git_cas::{GitDeliveryDriver, SharedRepoLocks};
+use flow_git_cas::{
+    GitDeliveryDriver, SharedRepoLocks, extract_changed_documents, probe_documents,
+};
 use tempfile::TempDir;
 use tokio::process::Command;
 
@@ -32,12 +36,9 @@ async fn in_isolated_home(name: &str) -> TestResult<bool> {
         .env("HOME", home.path())
         .env("XDG_CONFIG_HOME", home.path())
         .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", home.path().join("gitconfig"))
         .stdin(std::process::Stdio::null());
-    for key in [
-        "GIT_CONFIG_GLOBAL",
-        "GIT_CONFIG_PARAMETERS",
-        "GIT_CONFIG_COUNT",
-    ] {
+    for key in ["GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"] {
         child.env_remove(key);
     }
     let out = child.output().await?;
@@ -290,11 +291,11 @@ async fn an_ignored_file_blocking_an_added_folder_is_kept() -> TestResult {
     // An ignored file where the update needs a folder.
     tokio::fs::write(fx.repo.join("out.log"), "mine\n").await?;
     let old = fx.head("main").await?;
-    let outcome = fx.deliver("main").await?;
-    assert!(
-        matches!(outcome, DeliveryOutcome::Refused { files: None, .. }),
-        "{outcome:?}"
-    );
+    let DeliveryOutcome::Refused { reason, files } = fx.deliver("main").await? else {
+        return Err("not refused".into());
+    };
+    assert_eq!(files, Some(vec!["out.log".to_owned()]));
+    assert!(reason.contains("Git ignores out.log"), "{reason}");
     assert_eq!(fx.head("main").await?, old);
     assert_eq!(
         tokio::fs::read_to_string(fx.repo.join("out.log")).await?,
@@ -484,5 +485,167 @@ async fn a_tidied_session_branch_is_recreated_from_the_target() -> TestResult {
         (fx.session.clone(), main.clone())
     );
     assert_eq!(fx.head(&fx.session).await?, main);
+    Ok(())
+}
+
+fn docs_settings() -> ProjectDocumentsSettings {
+    ProjectDocumentsSettings {
+        sync_documents_to_repo: true,
+        documents_folder_id: None,
+        documents_path: "docs".to_owned(),
+    }
+}
+
+fn docs(entries: &[(&str, &str)]) -> std::collections::BTreeMap<String, Vec<u8>> {
+    entries
+        .iter()
+        .map(|(path, text)| ((*path).to_owned(), text.as_bytes().to_vec()))
+        .collect()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn probe_finds_dirty_ignored_and_linked_targets() -> TestResult {
+    if !in_isolated_home("probe_finds_dirty_ignored_and_linked_targets").await? {
+        return Ok(());
+    }
+    let fx = Fixture::new().await?;
+    tokio::fs::create_dir_all(fx.repo.join("docs")).await?;
+    commit(
+        &fx.repo,
+        &[("docs/same.md", "s\n"), ("docs/edited.md", "e\n")],
+        "docs",
+    )
+    .await?;
+    tokio::fs::write(fx.repo.join("docs/edited.md"), "mine\n").await?;
+    tokio::fs::write(fx.repo.join("docs/notes.log"), "n\n").await?;
+    tokio::fs::write(fx.repo.join("../outside.md"), "o\n").await?;
+    std::os::unix::fs::symlink("../../outside.md", fx.repo.join("docs/out.md"))?;
+    std::os::unix::fs::symlink("same.md", fx.repo.join("docs/in.md"))?;
+    let session = docs(&[
+        ("same.md", "s\n"),
+        ("edited.md", "new\n"),
+        ("notes.log", "n2\n"),
+        ("out.md", "x\n"),
+        ("in.md", "x\n"),
+    ]);
+    let facts = probe_documents(&fx.repo, &docs_settings(), &session).await?;
+    // (document, unchanged, dirty, ignored, link: None | Some(stays inside))
+    let expected = [
+        ("edited.md", false, true, false, None),
+        ("in.md", false, false, false, Some(true)),
+        ("notes.log", false, false, true, None),
+        ("out.md", false, false, false, Some(false)),
+        ("same.md", true, false, false, None),
+    ];
+    assert_eq!(facts.len(), expected.len());
+    for (fact, (path, unchanged, dirty, ignored, inside)) in facts.iter().zip(expected) {
+        assert_eq!(fact.path, path);
+        assert_eq!(fact.repo_hash == fact.session_hash, unchanged, "{fact:?}");
+        assert_eq!((fact.dirty, fact.ignored), (dirty, ignored), "{fact:?}");
+        let link = fact
+            .symlink_target
+            .as_ref()
+            .map(|t| t.starts_with(&fx.repo));
+        assert_eq!(link, inside, "{fact:?}");
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn documents_commit_on_the_session_branch_or_change_nothing() -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+    if !in_isolated_home("documents_commit_on_the_session_branch_or_change_nothing").await? {
+        return Ok(());
+    }
+    // (pre-commit hook refuses, a second commit of the same documents)
+    for refuse in [false, true] {
+        let fx = Fixture::new().await?;
+        tokio::fs::create_dir_all(fx.repo.join("docs")).await?;
+        std::os::unix::fs::symlink("../../outside.md", fx.repo.join("docs/link.md"))?;
+        fx.on_session(&["add", "--", "docs/link.md"]).await?;
+        tokio::fs::write(fx.repo.join("../outside.md"), "o\n").await?;
+        if refuse {
+            let hook = fx.repo.join(".git/hooks/pre-commit");
+            tokio::fs::write(&hook, "#!/bin/sh\necho refused by hook >&2\nexit 1\n").await?;
+            tokio::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).await?;
+        }
+        let (before, main) = (fx.head(&fx.session).await?, fx.head("main").await?);
+        let status = git(&fx.repo, &["status", "--porcelain", "--ignored"]).await?;
+        let documents = docs(&[("docs/spec.md", "spec\n"), ("docs/link.md", "doc\n")]);
+        let branch = fx.session_branch();
+        let made = fx
+            .driver
+            .commit_documents_to_session_branch(&fx.repo, &branch, &documents, "Docs")
+            .await;
+        if refuse {
+            let Err(ContractError::GitHookRejected { output, .. }) = made else {
+                return Err(format!("not refused: {made:?}").into());
+            };
+            assert!(output.contains("refused by hook"), "{output}");
+            assert_eq!(fx.head(&fx.session).await?, before);
+        } else {
+            let commit = made?.ok_or("no commit")?;
+            assert_eq!(fx.head(&fx.session).await?, commit);
+            let show = |path: &str| format!("{commit}:{path}");
+            assert_eq!(
+                git(&fx.repo, &["show", &show("docs/spec.md")]).await?,
+                "spec"
+            );
+            assert_eq!(
+                git(&fx.repo, &["show", &show("docs/link.md")]).await?,
+                "doc"
+            );
+            let author = git(&fx.repo, &["log", "-1", "--format=%an <%ae>", &commit]).await?;
+            assert_eq!(author, "Repo Owner <owner@example.invalid>");
+            let again = fx
+                .driver
+                .commit_documents_to_session_branch(&fx.repo, &branch, &documents, "Docs")
+                .await?;
+            assert_eq!(again, None);
+        }
+        // The link's target, the user's branch and checkout are untouched; no worktree is left.
+        let outside = tokio::fs::read_to_string(fx.repo.join("../outside.md")).await?;
+        assert_eq!(outside, "o\n");
+        assert_eq!(fx.head("main").await?, main);
+        let after = git(&fx.repo, &["status", "--porcelain", "--ignored"]).await?;
+        assert_eq!(after, status);
+        let worktrees = git(&fx.repo, &["worktree", "list", "--porcelain"]).await?;
+        assert_eq!(worktrees.matches("worktree ").count(), 1, "{worktrees}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_card_merge_brings_back_only_its_declared_documents() -> TestResult {
+    if !in_isolated_home("a_card_merge_brings_back_only_its_declared_documents").await? {
+        return Ok(());
+    }
+    let fx = Fixture::new().await?;
+    let card = fx.card("C1", &fx.session).await?;
+    git(&fx.repo, &["switch", "-q", &card]).await?;
+    tokio::fs::create_dir_all(fx.repo.join("docs")).await?;
+    let files = [
+        ("docs/spec.md", "spec\n"),
+        ("docs/scratch.md", "x\n"),
+        ("code.txt", "c\n"),
+    ];
+    commit(&fx.repo, &files, "card work").await?;
+    git(&fx.repo, &["switch", "-q", "main"]).await?;
+    let req = MergeCardRequest {
+        repo: fx.repo.clone(),
+        session_branch: fx.session.clone(),
+        card_branch: card,
+        message: "Merge C1: card".to_owned(),
+        author_mode: CommitAuthorMode::KeepAgentName,
+        agent_name: None,
+    };
+    let MergeOutcome::Merged { commit } = fx.driver.merge_card(&req).await? else {
+        return Err("not merged".into());
+    };
+    let declared = ["plan.md".to_owned(), "spec.md".to_owned()];
+    let changed = extract_changed_documents(&fx.repo, &commit, &docs_settings(), &declared).await?;
+    assert_eq!(changed, vec!["spec.md".to_owned()]);
     Ok(())
 }

@@ -10,6 +10,7 @@
 //! check before a merge runs in the daemon.
 
 use std::{
+    collections::BTreeMap,
     ffi::OsStr,
     path::{Path, PathBuf},
     process::Stdio,
@@ -80,7 +81,7 @@ pub(crate) struct GitOut {
 
 /// Runs one git process, bounded by [`GIT_TIMEOUT`], and returns how it ended; a non-zero exit
 /// is an answer for the caller to read.
-async fn git_raw<I, S>(cwd: &Path, args: I) -> ContractResult<GitOut>
+pub(crate) async fn git_raw<I, S>(cwd: &Path, args: I) -> ContractResult<GitOut>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
@@ -211,7 +212,7 @@ async fn leftover_index_lock(cwd: &Path) -> String {
 }
 
 /// Runs git and returns its trimmed stdout, or an error when it exits non-zero.
-async fn git<I, S>(cwd: &Path, args: I) -> ContractResult<String>
+pub(crate) async fn git<I, S>(cwd: &Path, args: I) -> ContractResult<String>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
@@ -229,7 +230,7 @@ where
 }
 
 /// The canonical common Git directory of a checkout: one key per repository for the locks.
-async fn common_dir(dir: &Path) -> ContractResult<PathBuf> {
+pub(crate) async fn common_dir(dir: &Path) -> ContractResult<PathBuf> {
     let raw = git(
         dir,
         ["rev-parse", "--path-format=absolute", "--git-common-dir"],
@@ -264,7 +265,7 @@ async fn ref_head(repo: &Path, full_ref: &str) -> ContractResult<Option<String>>
     Ok((out.code == Some(0) && !out.stdout.is_empty()).then_some(out.stdout))
 }
 
-async fn require_head(repo: &Path, full_ref: &str) -> ContractResult<String> {
+pub(crate) async fn require_head(repo: &Path, full_ref: &str) -> ContractResult<String> {
     ref_head(repo, full_ref).await?.ok_or_else(|| {
         ContractError::InvalidInput(format!("branch '{}' does not exist", short_name(full_ref)))
     })
@@ -289,7 +290,7 @@ async fn is_ancestor(repo: &Path, ancestor: &str, of: &str) -> ContractResult<bo
 }
 
 /// The NUL-separated paths git printed with `-z`.
-fn nul_paths(out: &str) -> impl Iterator<Item = String> + '_ {
+pub(crate) fn nul_paths(out: &str) -> impl Iterator<Item = String> + '_ {
     out.split('\0')
         .map(str::trim)
         .filter(|path| !path.is_empty())
@@ -297,7 +298,7 @@ fn nul_paths(out: &str) -> impl Iterator<Item = String> + '_ {
 }
 
 /// Git's output when it exits 0, as NUL-separated paths.
-async fn git_paths(cwd: &Path, args: &[&str]) -> ContractResult<Vec<String>> {
+pub(crate) async fn git_paths(cwd: &Path, args: &[&str]) -> ContractResult<Vec<String>> {
     Ok(nul_paths(&git(cwd, args).await?).collect())
 }
 
@@ -379,27 +380,32 @@ async fn commit_tree(
     if made.code == Some(0) {
         return Ok(made.stdout);
     }
+    Err(missing_identity(repo, &made.stderr).unwrap_or_else(|| {
+        ContractError::Git(format!(
+            "git commit-tree in '{}' failed: {}",
+            repo.display(),
+            made.stderr
+        ))
+    }))
+}
+
+/// The missing-identity error when `stderr` of a commit in `repo` says it had none.
+pub(crate) fn missing_identity(repo: &Path, stderr: &str) -> Option<ContractError> {
     let missing = [
         "auto-detection is disabled",
         "identity unknown",
         "empty ident",
     ]
     .iter()
-    .any(|hint| made.stderr.contains(hint));
-    Err(ContractError::Git(if missing {
-        format!(
+    .any(|hint| stderr.contains(hint));
+    missing.then(|| {
+        ContractError::Git(format!(
             "missing Git identity: '{}' has no user.name and user.email to commit with; \
              run git config user.name \"<your name>\" and git config user.email \
              \"<your email>\" there",
             repo.display()
-        )
-    } else {
-        format!(
-            "git commit-tree in '{}' failed: {}",
-            repo.display(),
-            made.stderr
-        )
-    }))
+        ))
+    })
 }
 
 /// The checkout of `repo` (any worktree) that has `full_ref` open, if one does; `Err` with the
@@ -470,7 +476,7 @@ async fn open_checkout(
 
 /// The files in `checkout` (which has `old` open) that advancing it to `new` would overwrite:
 /// uncommitted changes, staged or not, to a file the update changes, and untracked or ignored
-/// files at a path the update adds.
+/// files at a path the update adds or where it needs a folder.
 async fn in_the_way(checkout: &Path, old: &str, new: &str) -> ContractResult<Vec<String>> {
     let diff = [
         "--no-optional-locks",
@@ -491,8 +497,30 @@ async fn in_the_way(checkout: &Path, old: &str, new: &str) -> ContractResult<Vec
     files.extend(changed.into_iter().filter(|path| dirty.contains(path)));
     // Untracked and ignored files at added paths, asked of Git: a file system that ignores
     // case would otherwise report the old name of a case-only rename.
+    files.extend(untracked(checkout, &added).await?);
+    // A file where an added path needs a folder (`out.log` for `out.log/f.txt`).
+    let folders: std::collections::BTreeSet<String> = added
+        .iter()
+        .flat_map(|path| {
+            path.match_indices('/')
+                .map(|(end, _)| path[..end].to_owned())
+        })
+        .collect();
+    let folders: Vec<String> = folders.into_iter().collect();
+    files.extend(
+        untracked(checkout, &folders)
+            .await?
+            .into_iter()
+            .filter(|path| folders.contains(path)),
+    );
+    Ok(files.into_iter().collect())
+}
+
+/// The untracked and ignored files in `checkout` that `paths` match.
+async fn untracked(checkout: &Path, paths: &[String]) -> ContractResult<Vec<String>> {
     let literal = [("GIT_LITERAL_PATHSPECS", Some(OsStr::new("1")))];
-    for chunk in added.chunks(500) {
+    let mut files = Vec::new();
+    for chunk in paths.chunks(500) {
         let args = [
             &["ls-files", "-z", "--others", "--"][..],
             &chunk.iter().map(String::as_str).collect::<Vec<_>>(),
@@ -508,7 +536,7 @@ async fn in_the_way(checkout: &Path, old: &str, new: &str) -> ContractResult<Vec
         }
         files.extend(nul_paths(&out.stdout));
     }
-    Ok(files.into_iter().collect())
+    Ok(files)
 }
 
 /// The full refs that the worktrees of `repo` have open, whether their folders exist or not.
@@ -795,10 +823,18 @@ impl DeliveryDriver for GitDeliveryDriver {
         };
         let files = in_the_way(&checkout, &old, &new).await?;
         if !files.is_empty() {
+            // Ignored files are named: `git status` does not show them to the person.
+            let names: Vec<&str> = files.iter().map(String::as_str).collect();
+            let ignored = crate::documents::ignored_paths(&checkout, &names).await?;
+            let ignored = if ignored.is_empty() {
+                String::new()
+            } else {
+                format!("; Git ignores {}, so move them away", ignored.join(", "))
+            };
             return Ok(DeliveryOutcome::Refused {
                 reason: format!(
                     "uncommitted changes in '{}', which has branch '{}' open, would be \
-                     overwritten; commit, stash or move these files, then deliver again",
+                     overwritten; commit, stash or move these files, then deliver again{ignored}",
                     checkout.display(),
                     req.target_branch
                 ),
@@ -979,5 +1015,21 @@ impl DeliveryDriver for GitDeliveryDriver {
 
     async fn take_back(&self, _req: &TakeBackRequest) -> ContractResult<TakeBackOutcome> {
         unsupported("take deliveries back")
+    }
+
+    /// Commits in a throwaway worktree detached at the session head (hooks run there), then
+    /// moves the session branch with a compare-and-swap `update-ref`; see `crate::documents`.
+    async fn commit_documents_to_session_branch(
+        &self,
+        repo: &Path,
+        session_branch: &SessionBranch,
+        documents: &BTreeMap<String, Vec<u8>>,
+        message: &str,
+    ) -> ContractResult<Option<String>> {
+        let session_ref = app_branch_ref(&session_branch.name)?;
+        let lock = self.repo_lock(repo).await?;
+        let _guard = lock.lock().await;
+        require_plain_ref(repo, &session_ref).await?;
+        crate::documents::commit_documents(repo, &session_ref, documents, message).await
     }
 }
