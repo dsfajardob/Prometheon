@@ -534,6 +534,10 @@ pub struct SessionLaunchSnapshot {
     /// How many cards run at once, resolved at launch from the project and the user.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_max_parallel_cards: Option<NonZeroU32>,
+    /// The YOLO switches resolved at launch (chosen, project, flow, user); turning YOLO on
+    /// later with none logged uses these. Absent on sessions launched before it was stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_yolo: Option<YoloConfig>,
     #[specta(type = specta_typescript::Number)]
     pub launched_at_utc_ms: i64,
 }

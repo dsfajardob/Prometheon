@@ -107,6 +107,8 @@ pub struct SessionState {
     pub stopped: bool,
     /// What the verdict of a reviewing attempt said: `true` approves.
     pub verdicts: BTreeMap<UnitKey, bool>,
+    /// The cards a per-card step runs at once when it sets none, from the launch snapshot.
+    pub default_max_parallel_cards: Option<NonZeroU32>,
 }
 
 /// Something that happened, as the engine needs to know it.
@@ -197,6 +199,7 @@ impl SessionState {
             gates: Vec::new(),
             stopped: false,
             verdicts: BTreeMap::new(),
+            default_max_parallel_cards: None,
         }
     }
 
