@@ -15,6 +15,7 @@ import {
   PortPill,
   QuotaStatusBadge,
   RunStatusBadge,
+  SettingRow,
   THEME_STORAGE_KEY,
   Tabs,
   TabsContent,
@@ -463,5 +464,25 @@ describe('@prometheon/ui primitives (1440x900 desktop baseline)', () => {
     });
     fireEvent.click(screen.getByTestId(`toast-action-${id}`));
     expect(onUndo).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['app default', 'app_default', false, null, false],
+    ['changed by the user', 'user', false, null, true],
+    ['from your settings in a project', 'user', true, 'From your settings', false],
+    ['set for this project', 'project', true, 'Set for this project', true],
+  ] as const)('SettingRow shows its source when %s', (_name, source, inProject, sourceText, canReset) => {
+    const onReset = vi.fn<() => void>();
+    render(
+      <SettingRow label="Theme" description="Light or dark" source={source} inProject={inProject} onReset={onReset} error="Not allowed" focused testId="row">
+        <input aria-label="Theme" />
+      </SettingRow>,
+    );
+    expect(screen.queryByTestId('row-source')?.textContent ?? null).toBe(sourceText);
+    expect(screen.queryByTestId('row-reset') !== null).toBe(canReset);
+    if (canReset) fireEvent.click(screen.getByTestId('row-reset'));
+    expect(onReset).toHaveBeenCalledTimes(canReset ? 1 : 0);
+    expect(screen.getByRole('alert').textContent).toBe('Not allowed');
+    expect(document.activeElement).toBe(screen.getByTestId('row'));
   });
 });
