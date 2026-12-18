@@ -2,7 +2,7 @@ import type { ReactElement } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FlowConfigFile, GateKind, Session, SessionViewTab, YoloConfig } from '@prometheon/contracts';
-import { createSpec003ApiClient, createStarterAgents, parseFlowGraph, turnRoundFlowEngine, useFlowGraphStore, useSessionStore } from '@prometheon/domain';
+import { createSpec003ApiClient, createStarterAgents, isAutoGate, parseFlowGraph, turnRoundFlowEngine, useFlowGraphStore, useSessionStore } from '@prometheon/domain';
 import type { YoloFlip } from '@prometheon/domain';
 import { makeCard, makeSession, makeTurn } from '@prometheon/domain/testing';
 import { FlowCanvas } from '../FlowCanvas';
@@ -268,6 +268,38 @@ describe('YOLO marks across the session views', () => {
     expect(screen.getByTestId('flow-step-auto-gate-s_plan').getAttribute('data-gate-kind')).toBe('approve_output');
     expect(screen.queryByTestId('flow-step-auto-gate-s_pick')).toBeNull();
     expect(screen.queryByTestId('flow-step-auto-gate-s_ship')).toBeNull();
+  });
+
+  it('never marks delivery or limit gates as auto: YOLO always leaves them to the user', () => {
+    const flow: FlowConfigFile = {
+      ...GATED_FLOW,
+      turns: [
+        { id: 's_plan', order_index: 1, title: 'Plan', description: '', gate: { kind: 'confirm_delivery' } },
+        { id: 's_pick', order_index: 2, title: 'Pick', description: '', gate: { kind: 'limit_decision' } },
+        { id: 's_ship', order_index: 3, title: 'Ship', description: '', gate: { kind: 'approve_output' } },
+      ],
+    };
+    const everyGate: GateKind[] = ['confirm_delivery', 'limit_decision', 'approve_output'];
+    expect(everyGate.map((kind) => isAutoGate(kind, { auto_resolve_gates: everyGate }))).toEqual([false, false, true]);
+
+    const compiled = turnRoundFlowEngine.compileConfigToGraph({ ...flow, settings: { auto_resolve_gates: everyGate } });
+    act(() => { useFlowGraphStore.getState().loadFlow(parseFlowGraph(JSON.parse(JSON.stringify(compiled)), 'graph')); });
+    render(<div style={{ width: 1440, height: 900 }}><FlowCanvas registry={createDefaultPluginRegistry()} edgeMode="Forward" /></div>);
+    expect(screen.queryByTestId('flow-step-auto-gate-s_plan')).toBeNull();
+    expect(screen.queryByTestId('flow-step-auto-gate-s_pick')).toBeNull();
+    expect(screen.getByTestId('flow-step-auto-gate-s_ship').getAttribute('data-gate-kind')).toBe('approve_output');
+    cleanup();
+
+    const session = makeSession({
+      id: 'ses_gated', yolo_enabled: true, yolo: { auto_resolve_gates: everyGate },
+      launch_snapshot: { flow, skipped_step_ids: [], launched_at_utc_ms: 1 },
+      turns: flow.turns.map((t, i) => makeTurn({ id: `trn_${t.id}`, session_id: 'ses_gated', step_id: t.id, title: t.title, order_index: i })),
+    });
+    render(<SessionTurnLine session={session} selectedTurnId={null} onSelectTurn={() => {}} />);
+    expect(screen.getByTestId('turn-line-gate-trn_s_pick').getAttribute('data-gate-kind')).toBe('confirm_delivery');
+    expect(screen.getByTestId('turn-line-gate-trn_s_pick').getAttribute('data-auto')).toBe('false');
+    expect(screen.getByTestId('turn-line-gate-trn_s_ship').getAttribute('data-gate-kind')).toBe('limit_decision');
+    expect(screen.getByTestId('turn-line-gate-trn_s_ship').getAttribute('data-auto')).toBe('false');
   });
 
   it('shows Auto-approved on the Board cards and the Timeline spans of cards YOLO approved', () => {

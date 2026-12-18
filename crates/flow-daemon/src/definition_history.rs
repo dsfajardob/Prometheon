@@ -24,7 +24,9 @@ use crate::{
     agent_configs::{agent_profile_from_config_file, validate_safe_agent_id},
     definitions::{atomic_write_file, ensure_no_secret},
     error::{DaemonError, Spec002ApiError},
-    flow_configs::{compile_restored_flow_config, persist_flow_file_first, validate_safe_flow_id},
+    flow_configs::{
+        compile_restored_flow_config, persist_flow_file_with_settings, validate_safe_flow_id,
+    },
     projects_db::WorkspaceListEntry,
     projects_routes::{find_agent_location, save_agent},
     routes::AppState,
@@ -456,9 +458,16 @@ async fn restore_flow_version(
     }
     let target = stored_version(&dir, revision)
         .ok_or_else(|| DaemonError::NotFound(format!("version {revision} not found")))?;
-    let graph = compile_restored_flow_config(&flow_id, target.definition)?;
-    let new_rev =
-        persist_flow_file_first(&state.db, &state.data_dir, &graph, Some(revision)).await?;
+    let (config, graph) = compile_restored_flow_config(&flow_id, target.definition)?;
+    // Every setting comes back as the version had it, not only the YOLO part its graph carries.
+    let new_rev = persist_flow_file_with_settings(
+        &state.db,
+        &state.data_dir,
+        &graph,
+        Some(revision),
+        Some(config.settings.unwrap_or_default()),
+    )
+    .await?;
     let detail = detail_at(
         VersionedEntityKind::Flow,
         &read_versions_ascending(&dir),

@@ -27,7 +27,7 @@ import type {
   OutputKind,
   PluginRegistry,
 } from '@prometheon/contracts';
-import { LOOP_PACKAGE_MIN_HEIGHT, LOOP_PACKAGE_MIN_WIDTH, deriveEndTerminationTurnId, detectLoopExecutionGroups, formatFlowStepOutputBadge, getLoopParentMap, getNodeCardDimensions, isFlowNodeDisabled, isLoopMemberEligible, projectPipelineLayout, resolveFlowStepOutputSpec, selectNodeRuntime, turnRoundFlowEngine, useAgentRosterStore, useFlowGraphStore, useRunTelemetryStore } from '@prometheon/domain';
+import { LOOP_PACKAGE_MIN_HEIGHT, LOOP_PACKAGE_MIN_WIDTH, deriveEndTerminationTurnId, detectLoopExecutionGroups, formatFlowStepOutputBadge, getLoopParentMap, getNodeCardDimensions, isAutoGate, isFlowNodeDisabled, isLoopMemberEligible, projectPipelineLayout, resolveFlowStepOutputSpec, selectNodeRuntime, turnRoundFlowEngine, useAgentRosterStore, useFlowGraphStore, useRunTelemetryStore } from '@prometheon/domain';
 import type {
   ConnectEdgeResult,
   FlowStepOutputSpec,
@@ -1657,7 +1657,7 @@ const PrometheonTurnGroupNode: ComponentType<
   // The flow's default YOLO switches decide this step's gate without the user.
   const gateKind = layout.turn.gate?.kind ?? null;
   const autoGate = useFlowGraphStore(
-    (state) => gateKind !== null && (state.flowUiMeta?.default_yolo?.auto_resolve_gates ?? []).includes(gateKind),
+    (state) => isAutoGate(gateKind, state.flowUiMeta?.default_yolo),
   );
 
   const outputSlot =
