@@ -65,6 +65,8 @@ export interface NodeCardShellProps {
   readonly disabled?: boolean | undefined;
   readonly zoomTier?: ZoomDetailTier | undefined;
   readonly middleSlot?: ReactNode | undefined;
+  /** The node's place in the line for a place to run (1 is next), from live session events. */
+  readonly queuePosition?: number | null | undefined;
 }
 
 interface StatusDotPresentation {
@@ -237,6 +239,7 @@ export function NodeCardShell(props: NodeCardShellProps): ReactElement {
     disabled,
     zoomTier = 'near',
     middleSlot,
+    queuePosition,
   } = props;
 
   const isDisabled =
@@ -334,6 +337,12 @@ export function NodeCardShell(props: NodeCardShellProps): ReactElement {
         <div data-testid={`node-middle-summary-${nodeId}`} className="min-w-0 text-[11px] leading-4 text-muted-foreground">
           {middleSlot ?? <Badge tone={kindBadgeTone} className="px-1.5 py-0 text-[11px]">{kindLabel}</Badge>}
         </div>
+      ) : null}
+
+      {zoomTier !== 'far' && queuePosition !== undefined && queuePosition !== null ? (
+        <p data-testid={`node-queue-${nodeId}`} className="text-[11px] leading-4 text-muted-foreground">
+          Waiting for a place, <span className="tabular-nums">{Math.max(0, queuePosition - 1)}</span> before it
+        </p>
       ) : null}
 
       {zoomTier === 'near' ? (

@@ -42,6 +42,8 @@ function fakeClient(overrides: Partial<FakeClient> = {}): FakeClient {
     resumeTriggers: vi.fn(async () => EMPTY),
     getGeneralSettings: vi.fn(async () => general),
     updateGeneralSettings: vi.fn(async (next: GeneralSettings) => { general = next; return general; }),
+    getConcurrencySettings: vi.fn(async () => ({})),
+    updateConcurrencySettings: vi.fn(async () => ({})),
     ...overrides,
   };
 }
