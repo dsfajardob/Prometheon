@@ -534,6 +534,12 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         ("/api/projects", "/api/projects".to_owned(), StatusCode::OK),
+        // Global identity only: the boot reading, no git process.
+        (
+            "/api/git/identity",
+            "/api/git/identity".to_owned(),
+            StatusCode::OK,
+        ),
         (
             "/api/projects/{id}",
             format!("/api/projects/{}", project.id),

@@ -622,6 +622,42 @@ fn resolve_and_validate_session_folders(
     Ok(resolved)
 }
 
+/// Who the session starts as in each writable Git folder in scope; a folder without a Git
+/// identity blocks the start with the `git config` commands to copy (never run by the app).
+async fn check_git_identity(
+    state: &AppState,
+    bindings: &[SessionFolderBinding],
+    folders: &[LinkedFolder],
+) -> Result<Vec<(String, flow_contracts::GitIdentity)>, Spec002ApiError> {
+    let scoped: Vec<&LinkedFolder> = bindings
+        .iter()
+        .filter_map(|b| folders.iter().find(|f| f.id == b.folder_id))
+        .collect();
+    state
+        .git_identity
+        .check_launch(&scoped)
+        .await
+        .map_err(|missing| {
+            let fields = missing
+            .into_iter()
+            .map(|m| {
+                let idx = bindings.iter().position(|b| b.folder_id == m.folder_id);
+                field_err(
+                    format!("folder_bindings.{}.folder_id", idx.unwrap_or_default()),
+                    "missing_git_identity",
+                    format!(
+                        "Git has no name and email to commit with in '{}'. Set them, then start \
+                         again:\n{}",
+                        m.path.display(),
+                        m.commands.join("\n")
+                    ),
+                )
+            })
+            .collect();
+            Spec002ApiError::unprocessable("A folder has no Git identity", fields)
+        })
+}
+
 fn validate_and_resolve_cards(
     cards: &mut [SessionCard],
     folder_bindings: Option<&[SessionFolderBinding]>,
@@ -1378,6 +1414,11 @@ pub(crate) async fn create_session_as(
         &linked_folders,
         flow_returns_code,
     )?;
+    let started_as = if flow_returns_code {
+        check_git_identity(&state, &resolved_bindings, &linked_folders).await?
+    } else {
+        Vec::new()
+    };
 
     let session_id = SessionId::generate();
     let turns: Vec<_> = if let Some(launch) = &launch {
@@ -1569,6 +1610,7 @@ pub(crate) async fn create_session_as(
             return Err(err.into());
         }
     };
+    state.git_identity.record_started(&created.id, started_as);
     if let (Some(l), Some(blobs)) = (&launch, blobs) {
         start_launched_session(&state, &store, &created, &l.flow, &req, &yolo, blobs).await;
     }
