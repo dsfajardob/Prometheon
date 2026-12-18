@@ -4,6 +4,7 @@ import type {
   AgentId,
   AgentProfile,
   CreateAgentProfileRequest,
+  DefaultCli,
   HarnessCommandReport,
   HarnessId,
   HarnessOverview,
@@ -22,6 +23,10 @@ export interface InsideAgentEditorProps {
   readonly agent?: AgentProfile | null | undefined;
   readonly projectId?: ProjectId | null | undefined;
   readonly harnesses: readonly HarnessOverview[];
+  /** The CLI, model and effort a new agent starts from. */
+  readonly defaultCli?: DefaultCli | null | undefined;
+  /** Shown under a new agent's CLI select when it starts from another CLI than the chosen default. */
+  readonly defaultCliNote?: string | undefined;
   readonly existingAgents: readonly AgentProfile[];
   readonly templateAgents?: readonly AgentProfile[] | undefined;
   readonly serverErrors?: Readonly<Record<string, string>> | undefined;
@@ -64,6 +69,8 @@ export function InsideAgentEditor(
     agent,
     projectId,
     harnesses,
+    defaultCli,
+    defaultCliNote,
     existingAgents,
     templateAgents,
     serverErrors,
@@ -101,6 +108,8 @@ export function InsideAgentEditor(
           initialAgent={agent}
           projectId={projectId}
           harnesses={harnesses}
+          defaultCli={defaultCli}
+          defaultCliNote={defaultCliNote}
           existingAgents={existingAgents}
           templateAgents={templateAgents}
           serverErrors={serverErrors}

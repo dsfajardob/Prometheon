@@ -2942,7 +2942,7 @@ Legend: `[ ]` not started · `[~]` in progress (branch exists) · `[r]` in revie
 | EPC-002 Flow authoring | `epic/EPC-002-flow-authoring` | not started |
 | EPC-003 Project context | `epic/EPC-003-project-context` | not started |
 | EPC-005 Worker runtime | `epic/EPC-005-worker-runtime` | not started |
-| EPC-004 Session control | `epic/EPC-004-session-control` | not started |
+| EPC-004 Session control | `epic/EPC-004-session-control` | complete, merged into dev (eacca64) |
 | EPC-023 Settings and preferences | `epic/EPC-023-settings-and-preferences` | not started |
 | EPC-009 Git delivery | `epic/EPC-009-git-delivery` | not started |
 | EPC-007 Specification and planning | `epic/EPC-007-specification-and-planning` | not started |
@@ -3013,26 +3013,26 @@ Legend: `[ ]` not started · `[~]` in progress (branch exists) · `[r]` in revie
 - GUARD: [ ]GUARD-01 [ ]GUARD-02 [ ]GUARD-03 [ ]GUARD-04
 
 **EPC-004**
-- START: [ ]START-01 [ ]START-02 [ ]START-03 [ ]START-04 [ ]START-05
-- TURN: [ ]TURN-01 [ ]TURN-02 [ ]TURN-03 [ ]TURN-04 [ ]TURN-05 [ ]TURN-06
-- GATE: [ ]GATE-01 [ ]GATE-02 [ ]GATE-03 [ ]GATE-04
-- PAUSE: [ ]PAUSE-01 [ ]PAUSE-02 [ ]PAUSE-03 [ ]PAUSE-04
-- RECOVERY: [ ]RECOVERY-01 [ ]RECOVERY-02 [ ]RECOVERY-03 [ ]RECOVERY-04 [ ]RECOVERY-05 [ ]RECOVERY-06
-- STOP: [ ]STOP-01 [ ]STOP-02 [ ]STOP-03
-- QUEUE: [ ]QUEUE-01 [ ]QUEUE-02 [ ]QUEUE-03 [ ]QUEUE-04
-- AUTO: [ ]AUTO-01 [ ]AUTO-02 [ ]AUTO-03 [ ]AUTO-04 [ ]AUTO-05
-- TRIGGER: [ ]TRIGGER-01 [ ]TRIGGER-02 [ ]TRIGGER-03 [ ]TRIGGER-04 [ ]TRIGGER-05
-- BREAKPOINT: [ ]BREAKPOINT-01 [ ]BREAKPOINT-02 [ ]BREAKPOINT-03 [ ]BREAKPOINT-04 [ ]BREAKPOINT-05
+- START: [x]START-01 [x]START-02 [x]START-03 [x]START-04 [x]START-05
+- TURN: [x]TURN-01 [x]TURN-02 [x]TURN-03 [x]TURN-04 [x]TURN-05 [x]TURN-06
+- GATE: [x]GATE-01 [x]GATE-02 [x]GATE-03 [x]GATE-04
+- PAUSE: [x]PAUSE-01 [x]PAUSE-02 [x]PAUSE-03 [x]PAUSE-04
+- RECOVERY: [x]RECOVERY-01 [x]RECOVERY-02 [x]RECOVERY-03 [x]RECOVERY-04 [x]RECOVERY-05 [x]RECOVERY-06
+- STOP: [x]STOP-01 [x]STOP-02 [x]STOP-03
+- QUEUE: [x]QUEUE-01 [x]QUEUE-02 [x]QUEUE-03 [x]QUEUE-04
+- AUTO: [x]AUTO-01 [x]AUTO-02 [x]AUTO-03 [x]AUTO-04 [x]AUTO-05
+- TRIGGER: [x]TRIGGER-01 [x]TRIGGER-02 [x]TRIGGER-03 [x]TRIGGER-04 [x]TRIGGER-05
+- BREAKPOINT: [x]BREAKPOINT-01 [x]BREAKPOINT-02 [x]BREAKPOINT-03 [x]BREAKPOINT-04 [x]BREAKPOINT-05
 
 **EPC-023**
-- SETTINGS: [ ]SETTINGS-01 [ ]SETTINGS-02 [ ]SETTINGS-03 [ ]SETTINGS-04 [ ]SETTINGS-05
-- DEFAULTS: [ ]DEFAULTS-01 [ ]DEFAULTS-02 [ ]DEFAULTS-03 [ ]DEFAULTS-04
-- PREFS: [ ]PREFS-01 [ ]PREFS-02 [ ]PREFS-03 [ ]PREFS-04
-- SCOPES: [ ]SCOPES-01
-- PORTABLE: [ ]PORTABLE-01 [ ]PORTABLE-02
+- SETTINGS: [x]SETTINGS-01 [x]SETTINGS-02 [x]SETTINGS-03 [x]SETTINGS-04 [x]SETTINGS-05
+- DEFAULTS: [x]DEFAULTS-01 [x]DEFAULTS-02 [x]DEFAULTS-03 [x]DEFAULTS-04
+- PREFS: [x]PREFS-01 [x]PREFS-02 [x]PREFS-03 [x]PREFS-04
+- SCOPES: [x]SCOPES-01
+- PORTABLE: [x]PORTABLE-01 [x]PORTABLE-02
 
 **EPC-009**
-- GIT: [ ]GIT-01 [ ]GIT-02 [ ]GIT-03 [x]GIT-04A [ ]GIT-04B [ ]GIT-04C [ ]GIT-04D [x]GIT-04E [ ]GIT-05 (GIT-04 split 2026-12-18)
+- GIT: [ ]GIT-01 [ ]GIT-02 [ ]GIT-03 [x]GIT-04A [x]GIT-04B [ ]GIT-04C [ ]GIT-04D [x]GIT-04E [ ]GIT-05 (GIT-04 split 2026-12-18)
 - IDENTITY: [ ]IDENTITY-01 [ ]IDENTITY-02 [ ]IDENTITY-03
 - DELIVERY: [ ]DELIVERY-01 [ ]DELIVERY-02 [ ]DELIVERY-03 [ ]DELIVERY-04 [ ]DELIVERY-05 [ ]DELIVERY-06 [ ]DELIVERY-07
 - DOCUMENTS: [ ]DOCUMENTS-01 [ ]DOCUMENTS-02 [ ]DOCUMENTS-03 [ ]DOCUMENTS-04 [ ]DOCUMENTS-05

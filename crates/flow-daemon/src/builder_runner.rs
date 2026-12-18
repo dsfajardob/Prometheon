@@ -86,17 +86,44 @@ pub(crate) fn err422(f: &str, c: &str, m: impl Into<String>) -> Spec002ApiError 
     )
 }
 
+/// The CLI a Builder turn runs on: from the agent picked for the chat or from the default CLI.
+pub(crate) struct BuilderCli {
+    pub harness_id: HarnessId,
+    pub model: Option<String>,
+    pub effort: Option<EffortId>,
+    pub system_prompt: String,
+}
+
+impl BuilderCli {
+    pub(crate) fn from_agent(agent: &AgentProfile) -> Result<Self, Spec002ApiError> {
+        let AgentRuntimeConfig::CliHarness {
+            provider,
+            model,
+            effort,
+            system_prompt,
+            ..
+        } = &agent.runtime
+        else {
+            return Err(err422(
+                "orchestrator_agent_id",
+                "unsupported_agent_kind",
+                "Builder orchestrator must be a CLI harness agent",
+            ));
+        };
+        Ok(Self {
+            harness_id: provider.clone(),
+            model: (!model.trim().is_empty()).then(|| model.clone()),
+            effort: effort.clone(),
+            system_prompt: system_prompt.clone(),
+        })
+    }
+}
+
 pub(crate) fn resolve_mcp_backend(
     st: &AppState,
-    agent: &AgentProfile,
-) -> Result<(Arc<dyn CliHarnessBackend>, HarnessId), Spec002ApiError> {
-    let AgentRuntimeConfig::CliHarness { provider, .. } = &agent.runtime else {
-        return Err(err422(
-            "orchestrator_agent_id",
-            "unsupported_agent_kind",
-            "Builder orchestrator must be a CLI harness agent",
-        ));
-    };
+    cli: &BuilderCli,
+) -> Result<Arc<dyn CliHarnessBackend>, Spec002ApiError> {
+    let provider = &cli.harness_id;
     let b = st.harness_registry.get(provider).ok_or_else(|| {
         err422(
             "orchestrator_agent_id",
@@ -111,7 +138,7 @@ pub(crate) fn resolve_mcp_backend(
             format!("Harness '{}' does not support MCP", b.display_name()),
         ));
     }
-    Ok((b, provider.clone()))
+    Ok(b)
 }
 
 async fn emit_log(es: &WorkspaceEventStore, rid: &RunId, stream: LogStream, text: String) {
@@ -277,20 +304,11 @@ pub(crate) async fn run_builder_turn(
     store: &Arc<WorkspaceStore>,
     chat: &BuilderChat,
     did: &BuilderDraftId,
-    agent: &AgentProfile,
+    cli: &BuilderCli,
     user: &str,
     edited: bool,
 ) -> Result<TurnOut, Spec002ApiError> {
-    let (backend, provider) = resolve_mcp_backend(st, agent)?;
-    let AgentRuntimeConfig::CliHarness {
-        model,
-        effort,
-        system_prompt,
-        ..
-    } = &agent.runtime
-    else {
-        unreachable!()
-    };
+    let backend = resolve_mcp_backend(st, cli)?;
     let root = std::env::temp_dir().join(format!(
         "prometheon-builder-{}",
         uuid::Uuid::new_v4().simple()
@@ -314,11 +332,15 @@ pub(crate) async fn run_builder_turn(
         .await;
     let mut tg = TicketGuard(st.builder_tokens.clone(), tok.clone(), false);
     let mcp_url = format!("http://{}/api/builder/mcp", st.listen_addr);
-    let conversation =
-        select_conversation_mode(backend.as_ref(), chat.cli_conversation_id.as_deref());
+    // An id recorded by another CLI is never resumed: that turn starts a new conversation.
+    let prior = chat
+        .cli_conversation_id
+        .as_deref()
+        .filter(|_| chat.cli_conversation_harness_id.as_ref() == Some(&cli.harness_id));
+    let conversation = select_conversation_mode(backend.as_ref(), prior);
     let mut sys = vec!["You are Prometheon Builder. Use only prometheon_builder MCP tools (list_agents, get_agent, list_flows, get_flow, list_templates, list_models, list_library, read_draft, draft_agent, draft_flow, validate_draft).".to_owned()];
-    if !system_prompt.trim().is_empty() {
-        sys.insert(0, system_prompt.trim().to_owned());
+    if !cli.system_prompt.trim().is_empty() {
+        sys.insert(0, cli.system_prompt.trim().to_owned());
     }
     if let Some(f) = &chat.target_flow_id {
         sys.push(format!("Target flow scope: {f}"));
@@ -351,8 +373,8 @@ pub(crate) async fn run_builder_turn(
     };
     let mut cmd = backend.build_invocation(&AgentInvocation {
         read_only_dirs: None,
-        model: (!model.trim().is_empty()).then(|| model.clone()),
-        effort: effort.clone(),
+        model: cli.model.clone(),
+        effort: cli.effort.clone(),
         system_prompt: sys.join("\n\n"),
         prompt,
         conversation,
@@ -392,7 +414,7 @@ pub(crate) async fn run_builder_turn(
         run_id: rid,
         node_id: NodeId::from("builder_orchestrator"),
         iteration: 1,
-        harness_id: Some(provider),
+        harness_id: Some(cli.harness_id.clone()),
         command_line: cmd,
         output_globs: Vec::new(),
         workdir,

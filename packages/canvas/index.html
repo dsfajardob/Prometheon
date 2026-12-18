@@ -21,6 +21,17 @@
         } catch (_err) {
           document.documentElement.style.colorScheme = 'light';
         }
+        try {
+          var prefs = JSON.parse(localStorage.getItem('prometheon.prefs.v1') || '{}') || {};
+          if (prefs.density === 'comfortable' || prefs.density === 'compact') {
+            document.documentElement.dataset.density = prefs.density;
+          }
+          if (prefs.motion === 'system' || prefs.motion === 'reduced') {
+            document.documentElement.dataset.motion = prefs.motion;
+          }
+        } catch (_err) {
+          // No copy yet: the settings load sets both.
+        }
       })();
     </script>
   </head>

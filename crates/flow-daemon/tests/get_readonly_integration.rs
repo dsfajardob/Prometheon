@@ -672,8 +672,23 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         ),
         ("/api/settings", "/api/settings".to_owned(), StatusCode::OK),
         (
+            "/api/settings/effective",
+            format!("/api/settings/effective?project_id={}", project.id),
+            StatusCode::OK,
+        ),
+        (
             "/api/settings/general",
             "/api/settings/general".to_owned(),
+            StatusCode::OK,
+        ),
+        (
+            "/api/settings/export",
+            "/api/settings/export".to_owned(),
+            StatusCode::OK,
+        ),
+        (
+            "/api/settings/storage",
+            "/api/settings/storage".to_owned(),
             StatusCode::OK,
         ),
         (

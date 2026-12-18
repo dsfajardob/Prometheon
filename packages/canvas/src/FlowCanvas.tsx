@@ -27,7 +27,7 @@ import type {
   OutputKind,
   PluginRegistry,
 } from '@prometheon/contracts';
-import { LOOP_PACKAGE_MIN_HEIGHT, LOOP_PACKAGE_MIN_WIDTH, deriveEndTerminationTurnId, detectLoopExecutionGroups, formatFlowStepOutputBadge, getLoopParentMap, getNodeCardDimensions, isAutoGate, isFlowNodeDisabled, isLoopMemberEligible, projectPipelineLayout, resolveFlowStepOutputSpec, selectNodeRuntime, turnRoundFlowEngine, useAgentRosterStore, useFlowGraphStore, useRunTelemetryStore } from '@prometheon/domain';
+import { LOOP_PACKAGE_MIN_HEIGHT, LOOP_PACKAGE_MIN_WIDTH, deriveEndTerminationTurnId, detectLoopExecutionGroups, formatFlowStepOutputBadge, getLoopParentMap, getNodeCardDimensions, isAutoGate, isFlowNodeDisabled, isLoopMemberEligible, projectPipelineLayout, resolveFlowStepOutputSpec, selectNodeRuntime, turnRoundFlowEngine, useAgentRosterStore, useFlowGraphStore, useRunTelemetryStore, shouldConfirm, useAppSettingsStore } from '@prometheon/domain';
 import type {
   ConnectEdgeResult,
   FlowStepOutputSpec,
@@ -122,6 +122,7 @@ import {
   parseFlowPaletteDropPayload,
 } from './flows/paletteHelpers';
 import { useStepHoverStore } from './flows/stepHoverStore';
+import { motionDuration } from './settings/applySettings';
 
 export type FlowCanvasHeatMode = 'none' | 'tokens' | 'iterations';
 export type CardPopoverKind = 'consult' | 'data-in' | 'data-feeds';
@@ -352,6 +353,8 @@ const SNAP_GRID: [number, number] = [20, 20];
 const MULTI_SELECTION_KEYS: string[] = ['Shift', 'Meta', 'Control'];
 const TURN_BG_PREFIX = 'turn-bg-';
 const VISUAL_PREFIX = '__visual_';
+/** How long the several-nodes delete toast and its Undo stay. */
+const MULTI_DELETE_TOAST_MS = 4500;
 const VISUAL_INPUTS_GROUP_ID = '__visual_inputs_group__';
 const VISUAL_LOOP_ROUTER_PREFIX = '__visual_loop_router__';
 const VISUAL_SPINE_PREFIX = '__visual_spine__';
@@ -4808,6 +4811,41 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     [removeNode, clearMultiSelection],
   );
 
+  /** Several nodes at once: canvas undo brings them back, so the dialog asks only while that confirmation is on (D-069). */
+  const deleteWorkingNodes = useCallback(
+    (ids: readonly NodeId[], askFirst: boolean): void => {
+      if (askFirst && shouldConfirm('delete_nodes', useAppSettingsStore.getState().settings)) { setPendingMultiDeleteIds(ids); return; }
+      setPendingMultiDeleteIds([]); clearMultiSelection();
+      const count = removeNodes(ids);
+      if (count === 0) return;
+      // The toast's Undo reverts this delete only: once the flow changes, or another edit or an
+      // undo moves the history, the toast closes and its Undo does nothing.
+      const atDelete = useFlowGraphStore.getState();
+      const flowAtDelete = atDelete.flowId;
+      const depthAtDelete = atDelete.undoStack.length;
+      const snapshotAtDelete = atDelete.undoStack[depthAtDelete - 1];
+      const stillThisDelete = (state: typeof atDelete): boolean =>
+        state.flowId === flowAtDelete && state.undoStack.length === depthAtDelete && state.undoStack[depthAtDelete - 1] === snapshotAtDelete;
+      let stopWatching = (): void => undefined;
+      const toastId = toast.info(`${String(count)} ${count === 1 ? 'node' : 'nodes'} deleted`, {
+        durationMs: MULTI_DELETE_TOAST_MS,
+        action: {
+          label: 'Undo',
+          onClick: (): void => {
+            stopWatching();
+            if (stillThisDelete(useFlowGraphStore.getState())) useFlowGraphStore.getState().undoGraphMutation();
+          },
+        },
+      });
+      const unsubscribe = useFlowGraphStore.subscribe((state) => {
+        if (!stillThisDelete(state)) { stopWatching(); toast.dismiss(toastId); }
+      });
+      const expiry = setTimeout(() => { stopWatching(); }, MULTI_DELETE_TOAST_MS);
+      stopWatching = (): void => { unsubscribe(); clearTimeout(expiry); };
+    },
+    [removeNodes, clearMultiSelection],
+  );
+
   const currentGraph = useMemo<FlowGraph>(
     () => ({
       id: flowId,
@@ -4872,7 +4910,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     ) {
       return;
     }
-    void rfInstance.fitView({ padding: 0.16, duration: 220 });
+    void rfInstance.fitView({ padding: 0.16, duration: motionDuration(220) });
   }, [rfInstance, flowId]);
 
   // Auto-frame viewport when effectiveTurnFilter changes
@@ -4888,14 +4926,14 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       void rfInstance.fitView({
         nodes: [{ id: `${TURN_BG_PREFIX}${effectiveTurnFilter}` }],
         padding: 0.25,
-        duration: 240,
+        duration: motionDuration(240),
       });
     } else if (
       previous !== undefined &&
       previous !== null &&
       activeRound === null
     ) {
-      void rfInstance.fitView({ padding: 0.16, duration: 220 });
+      void rfInstance.fitView({ padding: 0.16, duration: motionDuration(220) });
     }
   }, [rfInstance, effectiveTurnFilter, activeRound]);
 
@@ -4920,7 +4958,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         void rfInstance.fitView({
           nodes: targetNodes,
           padding: 0.24,
-          duration: 240,
+          duration: motionDuration(240),
         });
       }
     } else if (
@@ -4928,7 +4966,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       previous !== null &&
       (effectiveTurnFilter === undefined || effectiveTurnFilter === null)
     ) {
-      void rfInstance.fitView({ padding: 0.16, duration: 220 });
+      void rfInstance.fitView({ padding: 0.16, duration: motionDuration(220) });
     }
   }, [rfInstance, activeRoundFilter, activeRound, effectiveTurnFilter]);
 
@@ -5010,7 +5048,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         void rfInstance.fitView({
           nodes: [{ id: `${TURN_BG_PREFIX}${turnId}` }],
           padding: 0.25,
-          duration: 240,
+          duration: motionDuration(240),
         });
       }
     },
@@ -5230,7 +5268,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
           void rfInstance.fitView({
             nodes: [...focusIds].map((id) => ({ id })),
             padding: 0.25,
-            duration: 240,
+            duration: motionDuration(240),
           });
         }
       }
@@ -5602,7 +5640,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
           }
         }
       }
-      if (removedWorkingIds.length >= 2) setPendingMultiDeleteIds([...new Set(removedWorkingIds)]);
+      if (removedWorkingIds.length >= 2) deleteWorkingNodes([...new Set(removedWorkingIds)], true);
       else if (removedTargets.length === 1 && removedTargets[0] !== undefined) {
         deleteSingleWorkingNode(removedTargets[0].nodeId, removedTargets[0].turnId);
       }
@@ -5629,6 +5667,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       updateNodePosition,
       updateNodePositions,
       deleteSingleWorkingNode,
+      deleteWorkingNodes,
     ],
   );
 
@@ -5822,7 +5861,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                 { id: `${TURN_BG_PREFIX}${initialTurnContainer.turn.id}` },
               ],
               padding: 0.24,
-              duration: 260,
+              duration: motionDuration(260),
             });
           }
           setFlowCheckNotice({
@@ -6029,13 +6068,13 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
   const handleTidyLayout = useCallback((): void => {
     useFlowGraphStore.getState().autoLayoutGraph();
     if (rfInstance !== null && typeof rfInstance.fitView === 'function') {
-      void rfInstance.fitView({ padding: 0.16, duration: 240 });
+      void rfInstance.fitView({ padding: 0.16, duration: motionDuration(240) });
     }
   }, [rfInstance]);
 
   const handleFitView = useCallback((): void => {
     if (rfInstance !== null && typeof rfInstance.fitView === 'function') {
-      void rfInstance.fitView({ padding: 0.16, duration: 240 });
+      void rfInstance.fitView({ padding: 0.16, duration: motionDuration(240) });
     }
   }, [rfInstance]);
 
@@ -6050,7 +6089,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
 
   const handleZoomReset = useCallback((): void => {
     if (rfInstance !== null && typeof rfInstance.zoomTo === 'function') {
-      void rfInstance.zoomTo(1, { duration: 180 });
+      void rfInstance.zoomTo(1, { duration: motionDuration(180) });
     }
     setZoomPercent(100);
   }, [rfInstance]);
@@ -6242,7 +6281,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
 
         if (workingTargets.length >= 2) {
           event.preventDefault();
-          setPendingMultiDeleteIds(workingTargets);
+          deleteWorkingNodes(workingTargets, true);
         } else if (workingTargets.length === 1 && workingTargets[0] !== undefined) {
           event.preventDefault();
           const onlyId = workingTargets[0];
@@ -6275,6 +6314,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     onSave,
     removeEdge,
     deleteSingleWorkingNode,
+    deleteWorkingNodes,
     activeSelectedInstanceTarget,
   ]);
 
@@ -7173,10 +7213,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
               testId={pendingMultiDeleteIds.length >= 2 ? 'flow-multi-delete-accept' : 'flow-last-instance-delete-accept'}
               onClick={(): void => {
                 if (pendingMultiDeleteIds.length >= 2) {
-                  const ids = [...pendingMultiDeleteIds];
-                  setPendingMultiDeleteIds([]); clearMultiSelection();
-                  const count = removeNodes(ids);
-                  if (count > 0) toast.info(`${String(count)} ${count === 1 ? 'node' : 'nodes'} deleted`, { action: { label: 'Undo', onClick: (): void => { useFlowGraphStore.getState().undoGraphMutation(); } } });
+                  deleteWorkingNodes(pendingMultiDeleteIds, false);
                   return;
                 }
                 const target = pendingLastInstanceDelete;

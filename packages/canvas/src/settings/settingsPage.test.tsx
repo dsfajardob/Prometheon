@@ -1,21 +1,30 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { createPluginRegistry } from '@prometheon/contracts';
 import type {
   AgentProfile,
   AppSettings,
-  BrowseDirectoryResponse,
+  EffectivePreferences,
   HarnessCapabilities,
   HarnessOverview,
+  SettingsSectionPlugin,
+  SettingsSectionProps,
 } from '@prometheon/contracts';
+import { STARTER_NODE_PLUGINS } from '@prometheon/nodes';
 import {
-  Spec002ApiError,
   useAgentRosterStore,
+  useAppSettingsStore,
   useNavigationStore,
 } from '@prometheon/domain';
 import type { CatalogApiClient, WorkerApiClient } from '@prometheon/domain';
 import { AppSidebar } from '../AppSidebar';
 import { AgentsTab } from '../workspace/AgentsTab';
+import { createDefaultPluginRegistry } from '../registry';
+import { runtimeLimitsSectionPlugin } from './builtinSections';
 import { SettingsPage } from './SettingsPage';
+
+const REGISTRY = createDefaultPluginRegistry();
+const FORBIDDEN_CLASSES = /#[0-9a-f]{3,8}\b|\b(bg|text|border)-(zinc|slate|gray|neutral)-\d|\bbg-(black|white)\b|\bdark:|transition-all/i;
 
 const EMPTY_CAPS: HarnessCapabilities = {
   structured_stream: true,
@@ -82,7 +91,7 @@ const CATALOG_CLIENT: CatalogApiClient = {
   refreshCatalog: () => Promise.resolve([]),
 };
 
-describe('SettingsPage & RuntimeSection (1440x900)', () => {
+describe('SettingsPage (1440x900)', () => {
   beforeEach(() => {
     Object.defineProperty(window, 'innerWidth', { writable: true, value: 1440 });
     Object.defineProperty(window, 'innerHeight', { writable: true, value: 900 });
@@ -96,49 +105,17 @@ describe('SettingsPage & RuntimeSection (1440x900)', () => {
     vi.restoreAllMocks();
   });
 
-  it('opens Settings from sidebar footer, loads/saves Runtime section, supports Discard, Focus, FolderPicker, and 422 errors', async () => {
-    const initialSettings: AppSettings = {
-      default_orchestrator_harness: 'ClaudeCode',
-      workspace_root: '/Users/dev/old',
-      default_max_parallel_cards: 2,
-      legacy_code_check_command: 'cargo test',
-    };
-    const patchSettings = vi
-      .fn<(settings: AppSettings) => Promise<AppSettings>>()
-      .mockResolvedValueOnce({
-        default_orchestrator_harness: 'Codex',
-        workspace_root: '/Users/dev/repos',
-        default_max_parallel_cards: 4,
-        legacy_code_check_command: 'cargo test',
-      })
-      .mockRejectedValueOnce(
-        new Spec002ApiError(422, 'Settings validation failed', [
-          {
-            field: 'default_max_parallel_cards',
-            code: 'invalid_field',
-            message: 'Daemon rejected parallel card cap',
-          },
-        ]),
-      );
-
+  it('opens Settings from sidebar footer, shows Runtime and limits without the moved folder control, and asks once when leaving with unsaved edits', async () => {
     const workerClient: WorkerApiClient = {
-      getSettings: vi.fn<() => Promise<AppSettings>>().mockResolvedValue(initialSettings),
-      patchSettings,
+      getSettings: vi.fn<() => Promise<AppSettings>>().mockResolvedValue({ workspace_root: '/Users/dev/old', legacy_code_check_command: 'cargo test' }),
+      patchSettings: vi.fn<(settings: AppSettings) => Promise<AppSettings>>(),
+      getEffectivePreferences: vi.fn(),
       checkLocalModels: vi.fn(),
       uploadAgentAvatar: vi.fn(),
       deleteAgentAvatar: vi.fn(),
       agentAvatarUrl: (id) => `http://127.0.0.1:4321/api/agents/${id}/avatar`,
+      exportSettings: vi.fn(), importSettings: vi.fn(), resetSettings: vi.fn(), getSettingsStorage: vi.fn(() => Promise.reject(new Error('offline'))),
     };
-
-    const onBrowseDirectory = vi
-      .fn<(path?: string, includeHidden?: boolean) => Promise<BrowseDirectoryResponse>>()
-      .mockResolvedValue({
-        current_path: '/Users/dev/repos',
-        parent_path: '/Users/dev',
-        is_writable_on_disk: true,
-        entries: [],
-        shortcuts: [],
-      });
 
     function SettingsShell() {
       const activePage = useNavigationStore((s) => s.activePage);
@@ -152,12 +129,7 @@ describe('SettingsPage & RuntimeSection (1440x900)', () => {
             onApplyProjectRepo={vi.fn()}
           />
           {activePage === 'settings' ? (
-            <SettingsPage
-              harnesses={HARNESSES}
-              workerClient={workerClient}
-              catalogClient={CATALOG_CLIENT}
-              onBrowseDirectory={onBrowseDirectory}
-            />
+            <SettingsPage registry={REGISTRY} harnesses={HARNESSES} workerClient={workerClient} catalogClient={CATALOG_CLIENT} />
           ) : (
             <AgentsTab
               projectId={null}
@@ -181,131 +153,143 @@ describe('SettingsPage & RuntimeSection (1440x900)', () => {
     fireEvent.click(screen.getByTestId('agents-more-actions'));
     expect(screen.queryByTestId('agents-runtime-settings-button')).toBeNull();
 
-    // Open Settings from sidebar footer icon button.
-    const settingsBtn = screen.getByRole('button', { name: 'Settings' });
-    fireEvent.click(settingsBtn);
-
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
     expect(screen.getByTestId('page-settings')).toBeDefined();
-    expect(screen.getByText('Defaults used when a flow or a project does not set its own.')).toBeDefined();
+    fireEvent.click(screen.getByTestId('settings-nav-runtime'));
+    expect(await screen.findByTestId('settings-section-stall-guard')).toBeDefined();
+    expect(screen.queryByTestId('settings-workspace-root-input')).toBeNull();
     expect(screen.queryByText(/settings\.json/i)).toBeNull();
-    expect(screen.queryByRole('button', { name: /cancel/i })).toBeNull();
-
-    await waitFor(() => {
-      expect(
-        screen.getByTestId('settings-workspace-root-input').getAttribute('value'),
-      ).toBe('/Users/dev/old');
-    });
     expect(screen.queryByText('cargo test')).toBeNull();
-    // Focus moves to first field when the page loads.
-    await waitFor(() => { expect(document.activeElement?.id).toBe('settings-default-orchestrator'); });
-    // Discard changes is hidden when nothing changed.
-    expect(screen.queryByTestId('runtime-settings-discard')).toBeNull();
 
-    // Pick workspace_root via FolderPickerModal -> Discard changes appears.
-    fireEvent.click(screen.getByTestId('settings-workspace-root-browse'));
-    fireEvent.click(await screen.findByRole('button', { name: /select folder/i }));
-    await waitFor(() => {
-      expect(
-        screen.getByTestId('settings-workspace-root-input').getAttribute('value'),
-      ).toBe('/Users/dev/repos');
-    });
-    expect(screen.getByTestId('runtime-settings-discard')).toBeDefined();
-
-    // Discard restores loaded values and hides itself.
-    fireEvent.click(screen.getByTestId('runtime-settings-discard'));
-    expect(screen.getByTestId('settings-workspace-root-input').getAttribute('value')).toBe('/Users/dev/old');
-    expect(screen.queryByTestId('runtime-settings-discard')).toBeNull();
-
-    // Edit again and save.
-    fireEvent.click(screen.getByTestId('settings-workspace-root-browse'));
-    fireEvent.click(await screen.findByRole('button', { name: /select folder/i }));
-    fireEvent.change(screen.getByLabelText('Default orchestrator harness'), {
-      target: { value: 'Codex' },
-    });
-    fireEvent.change(screen.getByTestId('settings-max-parallel-input'), {
-      target: { value: '4' },
-    });
-    fireEvent.click(screen.getByTestId('runtime-settings-save'));
-
-    await waitFor(() => {
-      expect(patchSettings).toHaveBeenCalledTimes(1);
-    });
-    expect(patchSettings.mock.calls[0]?.[0]).toEqual({
-      default_orchestrator_harness: 'Codex',
-      workspace_root: '/Users/dev/repos',
-      default_max_parallel_cards: 4,
-      legacy_code_check_command: 'cargo test',
-    });
-    expect(screen.getByTestId('runtime-settings-status').textContent).toBe('Settings saved.');
-
-    // Trigger 422 error from daemon on second save and verify inline error.
-    fireEvent.click(screen.getByTestId('runtime-settings-save'));
-    expect(await screen.findByText('Daemon rejected parallel card cap')).toBeDefined();
-  });
-
-  it('keeps Save disabled on failed load, offers Try again, and asks once when leaving with unsaved edits', async () => {
-    const getSettings = vi
-      .fn<() => Promise<AppSettings>>()
-      .mockRejectedValueOnce(new Error('Daemon offline'))
-      .mockResolvedValue({
-        default_orchestrator_harness: 'ClaudeCode',
-        workspace_root: '/Users/dev/work',
-        default_max_parallel_cards: 2,
-      });
-    const patchSettings = vi.fn<(settings: AppSettings) => Promise<AppSettings>>();
-    const workerClient: WorkerApiClient = {
-      getSettings,
-      patchSettings,
-      checkLocalModels: vi.fn(),
-      uploadAgentAvatar: vi.fn(),
-      deleteAgentAvatar: vi.fn(),
-      agentAvatarUrl: (id) => `http://127.0.0.1:4321/api/agents/${id}/avatar`,
-    };
-
-    useNavigationStore.getState().setActivePage('settings');
-    render(<SettingsPage harnesses={HARNESSES} workerClient={workerClient} catalogClient={CATALOG_CLIENT} />);
-
-    expect(await screen.findByText('Daemon offline')).toBeDefined();
-    expect(screen.getByTestId('runtime-settings-save').hasAttribute('disabled')).toBe(true);
-    fireEvent.submit(screen.getByTestId('runtime-settings-form'));
-    expect(patchSettings).not.toHaveBeenCalled();
-
-    // Retry succeeds and unlocks Save.
-    fireEvent.click(screen.getByTestId('runtime-settings-retry'));
-    await waitFor(() => {
-      expect(screen.getByTestId('runtime-settings-save').hasAttribute('disabled')).toBe(false);
-    });
-
-    // Make an edit, try to leave -> prompts once; Stay keeps us on settings; Leave proceeds.
-    fireEvent.change(screen.getByTestId('settings-max-parallel-input'), {
-      target: { value: '5' },
-    });
-    act(() => {
-      useNavigationStore.getState().setActivePage('agents');
-    });
+    // An unsaved edit asks once on leaving; Stay keeps Settings, Leave proceeds.
+    fireEvent.change(screen.getByTestId('stall-warn-minutes'), { target: { value: '7' } });
+    act(() => { useNavigationStore.getState().setActivePage('agents'); });
     expect(useNavigationStore.getState().activePage).toBe('settings');
-    expect(screen.getByTestId('settings-leave-dialog')).toBeDefined();
-
     fireEvent.click(screen.getByTestId('settings-leave-stay'));
     expect(screen.queryByTestId('settings-leave-dialog')).toBeNull();
-    expect(useNavigationStore.getState().activePage).toBe('settings');
-
-    act(() => {
-      useNavigationStore.getState().setActivePage('agents');
-    });
+    act(() => { useNavigationStore.getState().setActivePage('agents'); });
     fireEvent.click(screen.getByTestId('settings-leave-confirm'));
     expect(useNavigationStore.getState().activePage).toBe('agents');
   });
 
-  it('fetches nothing and hides the worker-backed sections without a worker client', () => {
-    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+  function sectionsRegistry(runtimeLoad: SettingsSectionPlugin['loadComponent'], personalLoad: SettingsSectionPlugin['loadComponent']) {
+    const personal: SettingsSectionPlugin = {
+      id: 'personal', label: 'Personal', order: 10, loadComponent: personalLoad,
+      searchEntries: () => [{ id: 'theme', label: 'Theme', keywords: ['dark', 'light'] }],
+    };
+    const hidden: SettingsSectionPlugin = { id: 'hidden', label: 'Hidden', order: 20, loadComponent: personalLoad, isAvailable: () => false };
+    return createPluginRegistry(STARTER_NODE_PLUGINS, [], {
+      settingsSections: [{ ...runtimeLimitsSectionPlugin, loadComponent: runtimeLoad }, hidden, personal],
+    });
+  }
+  const personalModule = { default: (p: SettingsSectionProps) => <p data-testid="personal-body">{p.focusedEntryId ?? 'none'}</p> };
+  function fakeWorker(): WorkerApiClient {
+    return {
+      getSettings: vi.fn<() => Promise<AppSettings>>().mockResolvedValue({ default_orchestrator_harness: 'ClaudeCode', workspace_root: '/w', default_max_parallel_cards: 2 }),
+      patchSettings: vi.fn(), getEffectivePreferences: vi.fn(), checkLocalModels: vi.fn(),
+      uploadAgentAvatar: vi.fn(), deleteAgentAvatar: vi.fn(), agentAvatarUrl: (id) => `/api/agents/${id}/avatar`,
+      exportSettings: vi.fn(), importSettings: vi.fn(), resetSettings: vi.fn(), getSettingsStorage: vi.fn(() => Promise.reject(new Error('offline'))),
+    };
+  }
+  const navLabels = (): string[] => Array.from(screen.getByTestId('settings-section-list').querySelectorAll('button')).map((b) => b.textContent ?? '');
+
+  it('lists sections by order, loads only the open one, hides unavailable ones and worker-backed ones without a client', async () => {
+    const runtimeLoad = vi.fn(runtimeLimitsSectionPlugin.loadComponent);
+    const personalLoad = vi.fn(() => Promise.resolve(personalModule));
+    const registry = sectionsRegistry(runtimeLoad, personalLoad);
     useNavigationStore.getState().setActivePage('settings');
-    render(<SettingsPage harnesses={HARNESSES} catalogClient={null} />);
+    const view = render(<SettingsPage registry={registry} harnesses={HARNESSES} workerClient={fakeWorker()} catalogClient={CATALOG_CLIENT} />);
+    expect(navLabels()).toEqual(['Personal', 'Runtime and limits']);
+    expect(screen.getByTestId('settings-nav-personal').getAttribute('aria-current')).toBe('page');
+    expect(await screen.findByTestId('personal-body')).toBeDefined();
+    expect(runtimeLoad).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('settings-nav-runtime'));
+    expect(await screen.findByTestId('settings-section-stall-guard')).toBeDefined();
     expect(screen.getByTestId('settings-section-models')).toBeDefined();
-    expect(screen.queryByTestId('settings-section-runtime')).toBeNull();
-    expect(screen.queryByTestId('settings-section-stall-guard')).toBeNull();
+    expect(screen.getByTestId('settings-nav-runtime').getAttribute('aria-current')).toBe('page');
+    expect(runtimeLoad).toHaveBeenCalledTimes(1);
+    const classes = Array.from(document.querySelectorAll('[class]')).flatMap((el) => (el.getAttribute('class') ?? '').split(/\s+/));
+    expect(classes.filter((c) => FORBIDDEN_CLASSES.test(c))).toEqual([]);
+    view.unmount();
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    render(<SettingsPage registry={registry} harnesses={HARNESSES} catalogClient={null} />);
+    expect(navLabels()).toEqual(['Personal']);
     expect(fetchSpy).not.toHaveBeenCalled();
-    fetchSpy.mockRestore();
+  });
+
+  it('search replaces the list, Escape clears it, and a hit opens its section and focuses its row', async () => {
+    const registry = sectionsRegistry(runtimeLimitsSectionPlugin.loadComponent, () => Promise.resolve(personalModule));
+    useNavigationStore.getState().setActivePage('settings');
+    render(<SettingsPage registry={registry} harnesses={HARNESSES} workerClient={fakeWorker()} catalogClient={CATALOG_CLIENT} />);
+    const search = screen.getByTestId('settings-search');
+    fireEvent.change(search, { target: { value: 'STALL' } });
+    expect(screen.queryByTestId('settings-section-list')).toBeNull();
+    fireEvent.keyDown(search, { key: 'Escape' });
+    expect(navLabels()).toEqual(['Personal', 'Runtime and limits']);
+    fireEvent.change(search, { target: { value: 'stall minutes' } });
+    fireEvent.click(screen.getByTestId('settings-search-hit-runtime-stall-guard'));
+    expect(screen.getByTestId('settings-nav-runtime').getAttribute('aria-current')).toBe('page');
+    const row = await screen.findByTestId('settings-section-stall-guard');
+    await waitFor(() => { expect(document.activeElement).toBe(row); });
+  });
+
+  it('a Runtime panel save reloads the settings store, so settings and effective match the saved values', async () => {
+    let current: AppSettings = { default_orchestrator_harness: 'ClaudeCode', workspace_root: '/w', default_max_parallel_cards: 2 };
+    const effective = (settings: AppSettings): EffectivePreferences => ({
+      settings, sources: {}, default_cli: { status: 'not_set', source: 'app_default', can_run_builder: true },
+    });
+    const workerClient: WorkerApiClient = {
+      ...fakeWorker(),
+      getSettings: vi.fn(() => Promise.resolve(current)),
+      getEffectivePreferences: vi.fn(() => Promise.resolve(effective(current))),
+      patchSettings: vi.fn((patch: AppSettings) => { current = { ...current, ...patch }; return Promise.resolve(current); }),
+    };
+    useAppSettingsStore.setState({ settings: current, effective: effective(current), projectEffective: {}, loading: false, fieldErrors: {} });
+    const registry = sectionsRegistry(runtimeLimitsSectionPlugin.loadComponent, () => Promise.resolve(personalModule));
+    useNavigationStore.getState().openSettings('runtime');
+    render(<SettingsPage registry={registry} harnesses={HARNESSES} workerClient={workerClient} catalogClient={CATALOG_CLIENT} />);
+    await waitFor(() => { expect(screen.getByTestId('stall-warn-minutes').getAttribute('value')).toBe('5'); });
+    fireEvent.change(screen.getByTestId('stall-warn-minutes'), { target: { value: '7' } });
+    fireEvent.click(screen.getByTestId('stall-guard-save'));
+    await waitFor(() => { expect(useAppSettingsStore.getState().settings.stall_warn_minutes).toBe(7); });
+    const state = useAppSettingsStore.getState();
+    expect(state.settings).toEqual(current);
+    expect(state.effective?.settings).toEqual(current);
+  });
+
+  it('announces the result count, and a section hit moves focus to that section in the list', async () => {
+    const registry = sectionsRegistry(runtimeLimitsSectionPlugin.loadComponent, () => Promise.resolve(personalModule));
+    useNavigationStore.getState().setActivePage('settings');
+    render(<SettingsPage registry={registry} harnesses={HARNESSES} workerClient={fakeWorker()} catalogClient={CATALOG_CLIENT} />);
+    const status = screen.getByRole('status');
+    expect(status.getAttribute('aria-live')).toBe('polite');
+    const search = screen.getByTestId('settings-search');
+    fireEvent.change(search, { target: { value: 'nothing like this' } });
+    expect(status.textContent).toBe('No setting matches.');
+    fireEvent.change(search, { target: { value: 'theme' } });
+    expect(status.textContent).toBe('1 setting found.');
+    fireEvent.change(search, { target: { value: 'runtime and' } });
+    search.focus();
+    fireEvent.click(screen.getByTestId('settings-search-hit-runtime-section'));
+    expect(status.textContent).toBe('');
+    await waitFor(() => { expect(document.activeElement).toBe(screen.getByTestId('settings-nav-runtime')); });
+    expect(screen.getByTestId('settings-nav-runtime').getAttribute('aria-current')).toBe('page');
+  });
+
+  it('asks once before switching section with unsaved changes', async () => {
+    const registry = sectionsRegistry(runtimeLimitsSectionPlugin.loadComponent, () => Promise.resolve(personalModule));
+    useNavigationStore.getState().openSettings('runtime');
+    render(<SettingsPage registry={registry} harnesses={HARNESSES} workerClient={fakeWorker()} catalogClient={CATALOG_CLIENT} />);
+    await waitFor(() => { expect(screen.getByTestId('stall-warn-minutes').getAttribute('value')).toBe('5'); });
+    fireEvent.change(screen.getByTestId('stall-warn-minutes'), { target: { value: '7' } });
+    fireEvent.click(screen.getByTestId('settings-nav-personal'));
+    fireEvent.click(screen.getByTestId('settings-leave-stay'));
+    expect(screen.getByTestId('settings-nav-runtime').getAttribute('aria-current')).toBe('page');
+    fireEvent.click(screen.getByTestId('settings-nav-personal'));
+    fireEvent.click(screen.getByTestId('settings-leave-confirm'));
+    expect(await screen.findByTestId('personal-body')).toBeDefined();
+    expect(screen.queryByTestId('settings-leave-dialog')).toBeNull();
   });
 
   it('routes avatar upload through roster store + workerClient without raw fetch and shows versioned URL on card', async () => {
@@ -354,10 +338,12 @@ describe('SettingsPage & RuntimeSection (1440x900)', () => {
     const workerClient: WorkerApiClient = {
       getSettings: vi.fn<() => Promise<AppSettings>>().mockResolvedValue({}),
       patchSettings: vi.fn(),
+      getEffectivePreferences: vi.fn(),
       checkLocalModels: vi.fn(),
       uploadAgentAvatar,
       deleteAgentAvatar: vi.fn(),
       agentAvatarUrl: (id) => `http://127.0.0.1:4321/api/agents/${id}/avatar`,
+      exportSettings: vi.fn(), importSettings: vi.fn(), resetSettings: vi.fn(), getSettingsStorage: vi.fn(() => Promise.reject(new Error('offline'))),
     };
     function StoreBoundAgentsTab() {
       const storeAgents = useAgentRosterStore((s) => s.agents);
