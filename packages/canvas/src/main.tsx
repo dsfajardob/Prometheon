@@ -7,6 +7,7 @@ import {
   createInvocationsApiClient,
   createLimitsApiClient,
   createWorkerApiClient,
+  useAppSettingsStore,
 } from '@prometheon/domain';
 import { syncThemeFromStorage } from '@prometheon/ui';
 import { FlowWorkbench } from './FlowWorkbench';
@@ -15,6 +16,11 @@ import { ConversationsClientContext } from './session/ConversationThreadsPanel';
 import './styles.css';
 
 syncThemeFromStorage();
+
+// One worker client for the app; the preferences load before the first render so every screen
+// can read them without opening Settings. A failed read leaves the app defaults in place.
+const workerClient = createWorkerApiClient(resolveApiBaseUrl());
+void useAppSettingsStore.getState().load(workerClient).catch(() => undefined);
 
 const rootElement = document.getElementById('root');
 if (rootElement === null) {
@@ -29,7 +35,7 @@ createRoot(rootElement).render(
         catalogClient={createCatalogApiClient(resolveApiBaseUrl())}
         invocationsClient={createInvocationsApiClient(resolveApiBaseUrl())}
         limitsClient={createLimitsApiClient(resolveApiBaseUrl())}
-        workerClient={createWorkerApiClient(resolveApiBaseUrl())}
+        workerClient={workerClient}
       />
     </ConversationsClientContext>
   </StrictMode>,
