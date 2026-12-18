@@ -695,6 +695,7 @@ pub fn attention_items(held: &HeldBreakpoints, sessions: &[Session]) -> Vec<Atte
             action_label: "Inspect".to_owned(),
             waiting_since_utc_ms: h.state.held_at_utc_ms,
             gate: None,
+            trigger_id: None,
         })
     };
     held.iter().filter_map(item).collect()
