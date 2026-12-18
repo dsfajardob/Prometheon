@@ -97,7 +97,7 @@ pub fn validate_hidden_ref(hidden_ref: &str) -> ContractResult<()> {
     Ok(())
 }
 
-fn validate_branch_ref(branch_name: &str) -> ContractResult<String> {
+pub(crate) fn validate_branch_ref(branch_name: &str) -> ContractResult<String> {
     let trimmed = branch_name.trim();
     if trimmed.is_empty() || trimmed.starts_with('/') || trimmed.starts_with('-') {
         return Err(ContractError::InvalidInput(format!(
@@ -371,7 +371,7 @@ pub async fn probe_git_workspace(dir: &Path) -> Option<GitWorkspaceInfo> {
         .flatten()
 }
 
-async fn resolve_git_workspace(dir: &Path) -> ContractResult<GitWorkspaceInfo> {
+pub(crate) async fn resolve_git_workspace(dir: &Path) -> ContractResult<GitWorkspaceInfo> {
     let out = run_git(dir, REV_PARSE_WORKSPACE_ARGS).await?;
     parse_git_workspace_output(dir, &out.stdout)
         .await?
