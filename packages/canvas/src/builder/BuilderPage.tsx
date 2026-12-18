@@ -6,7 +6,7 @@ import type {
   CheckDirectoryResponse, DefaultCliResolution, EdgeInteraction, EdgeKind, FlowSummary, HarnessOverview, PluginRegistry, ProjectId,
 } from '@prometheon/contracts';
 import {
-  cliDisplayName, createBuilderApiClient, createVersionsApiClient, defaultCliModelOptions, defaultCliStatusLine, turnRoundFlowEngine,
+  builderBlockedReason, cliDisplayName, createBuilderApiClient, createVersionsApiClient, defaultCliModelOptions, turnRoundFlowEngine,
   useAgentRosterStore, useAppSettingsStore, useBuilderStore, useFlowGraphStore, useNavigationStore,
 } from '@prometheon/domain';
 import type { BuilderApiClient, VersionsApiClient } from '@prometheon/domain';
@@ -46,20 +46,6 @@ function defaultCliLabel(res: DefaultCliResolution | null, harnesses: readonly H
   if (cli === null) return 'Default CLI (none installed)';
   const model = defaultCliModelOptions(harnesses, cli).find((o) => o.value === (cli.model ?? ''))?.label ?? cli.model ?? null;
   return `Default CLI (${[cliDisplayName(harnesses, cli.harness_id), model].filter((p): p is string => p !== null).join(' · ')})`;
-}
-
-/** Why Builder chat cannot run on the default CLI (D-065: it never runs on another CLI instead). */
-function builderBlockedReason(res: DefaultCliResolution, harnesses: readonly HarnessOverview[]): string {
-  const named = res.chosen ?? res.effective ?? null;
-  const name = named !== null ? cliDisplayName(harnesses, named.harness_id) : 'the default CLI';
-  switch (res.status) {
-    case 'not_installed': return `Builder chat cannot run: the default CLI ${name} is not installed.`;
-    case 'model_unavailable': return `Builder chat cannot run: ${name} no longer offers ${res.chosen?.model ?? 'the chosen model'}.`;
-    case 'none_installed': return defaultCliStatusLine(res, harnesses).text;
-    case 'ready':
-    case 'not_set': return `Builder chat cannot run on ${name}: it cannot use tools.`;
-    default: return res.status satisfies never;
-  }
 }
 
 const defaultBrowseDirectory = (): Promise<BrowseDirectoryResponse> => Promise.resolve({ current_path: '/', parent_path: null, is_writable_on_disk: false, shortcuts: [], entries: [] });
