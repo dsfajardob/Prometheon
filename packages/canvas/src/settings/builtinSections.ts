@@ -69,10 +69,27 @@ export const appearanceSectionPlugin: SettingsSectionPlugin = {
   searchEntries: () => APPEARANCE_SEARCH_ENTRIES,
 };
 
+/** The rows of Notifications the search finds. */
+export const NOTIFICATIONS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
+  { id: 'notifications-enabled', label: 'Desktop notifications', keywords: ['notify', 'alert', 'desktop', 'permission', 'browser'] },
+  { id: 'notifications-kinds', label: 'Notify me when', keywords: ['needs you', 'session ended', 'quota', 'waiting'] },
+  { id: 'notifications-sound', label: 'Sound', keywords: ['sound', 'chime', 'audio', 'mute'] },
+];
+
+export const notificationsSectionPlugin: SettingsSectionPlugin = {
+  id: 'notifications',
+  label: 'Notifications',
+  order: 40,
+  loadComponent: () => import('./NotificationsSection'),
+  isAvailable: (context) => context.hasDaemon,
+  searchEntries: () => NOTIFICATIONS_SEARCH_ENTRIES,
+};
+
 /** The built-in Settings sections; each section task adds its entry here. */
 export const BUILTIN_SETTINGS_SECTION_PLUGINS: readonly SettingsSectionPlugin[] = [
   personalSectionPlugin,
   defaultsSectionPlugin,
   appearanceSectionPlugin,
+  notificationsSectionPlugin,
   runtimeLimitsSectionPlugin,
 ];
