@@ -10,7 +10,8 @@ use flow_contracts::{ContractError, ContractResult, GitInitPreview};
 use tokio::process::Command;
 
 use crate::worktree::{
-    ensure_workspace_git_exclude, run_git, run_git_bytes, run_git_probe, run_git_stdout_trimmed,
+    ISOLATED_GIT_ENV_KEYS, ensure_workspace_git_exclude, run_git_bytes, run_git_probe,
+    run_git_stdout_trimmed,
 };
 
 static WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -377,52 +378,70 @@ pub async fn list_branches(path: &Path) -> ContractResult<Vec<String>> {
 }
 
 /// Builds a strictly read-only summary of files in `path` before explicit Git initialization.
-pub async fn preview_git_init(path: &Path) -> ContractResult<GitInitPreview> {
+///
+/// `propose` is the pure `.gitignore` proposal rule (given paths, folders ending with `/`). It is
+/// used only when the folder has no `.gitignore` yet, since an existing one is never edited; an
+/// entry it proposes to ignore is counted as ignored and not walked into.
+pub async fn preview_git_init(
+    path: &Path,
+    propose: impl Fn(&[String]) -> Vec<String>,
+) -> ContractResult<GitInitPreview> {
     if !std::fs::metadata(path)?.is_dir() {
         return Err(ContractError::InvalidInput(format!(
             "cannot preview git init for non-directory '{}'",
             path.display()
         )));
     }
-    let pats: Vec<String> = std::fs::read_to_string(path.join(".gitignore"))
-        .map(|s| {
-            s.lines()
-                .map(str::trim)
-                .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with('!'))
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default();
+    // A `.gitignore` in any form (even unreadable or a folder) is the user's: never proposed over.
+    let has_gitignore = path.join(".gitignore").symlink_metadata().is_ok();
+    let existing = std::fs::read_to_string(path.join(".gitignore")).ok();
+    let pats: Vec<String> = existing
+        .iter()
+        .flat_map(|s| s.lines())
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with('!'))
+        .map(str::to_owned)
+        .collect();
     let is_ignored = |n: &str| {
-        matches!(
-            n,
-            ".git" | ".prometheon" | ".DS_Store" | "node_modules" | "target"
-        ) || pats.iter().any(|p| {
-            let c = p.trim_matches('/');
-            c.strip_prefix("*.")
-                .map_or_else(|| n == c, |e| n.ends_with(&format!(".{e}")))
-        })
+        matches!(n, ".git" | ".prometheon")
+            || pats.iter().any(|p| {
+                let c = p.trim_matches('/');
+                c.strip_prefix("*.")
+                    .map_or_else(|| n == c, |e| n.ends_with(&format!(".{e}")))
+            })
     };
     let (mut stack, mut files, mut ignored_count) = (vec![path.to_path_buf()], Vec::new(), 0u32);
+    let mut proposed_for = Vec::new();
     while let Some(dir) = stack.pop() {
         let mut children: Vec<_> = std::fs::read_dir(&dir)?.collect::<Result<Vec<_>, _>>()?;
         children.sort_by_key(|e| e.file_name());
         for ent in children {
             let name = ent.file_name().to_string_lossy().into_owned();
             let ft = ent.file_type()?;
+            let is_dir = ft.is_dir() && !ft.is_symlink();
+            let rel = ent
+                .path()
+                .strip_prefix(path)
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_else(|_| name.clone());
+            let rel_key = if is_dir {
+                format!("{rel}/")
+            } else {
+                rel.clone()
+            };
             if is_ignored(&name) {
                 ignored_count = ignored_count.saturating_add(1);
                 continue;
             }
-            if ft.is_dir() && !ft.is_symlink() {
+            if !has_gitignore && !propose(std::slice::from_ref(&rel_key)).is_empty() {
+                ignored_count = ignored_count.saturating_add(1);
+                proposed_for.push(rel_key);
+                continue;
+            }
+            if is_dir {
                 stack.push(ent.path());
             } else if ft.is_file() {
-                files.push(
-                    ent.path()
-                        .strip_prefix(path)
-                        .map(|p| p.to_string_lossy().replace('\\', "/"))
-                        .unwrap_or(name),
-                );
+                files.push(rel);
             }
         }
     }
@@ -435,48 +454,159 @@ pub async fn preview_git_init(path: &Path) -> ContractResult<GitInitPreview> {
         sample_files: files,
         ignored_count,
         proposed_branch: "main".to_owned(),
+        proposed_gitignore: Some(if has_gitignore {
+            Vec::new()
+        } else {
+            propose(&proposed_for)
+        }),
     })
 }
 
+/// Fails, naming what is missing, when Git has no configured identity to commit with in `path`.
+/// `user.useConfigOnly` (a flag, never a config write) stops Git from making one up.
+async fn require_git_identity(path: &Path) -> ContractResult<()> {
+    for var in ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"] {
+        if run_git_probe(path, &["-c", "user.useConfigOnly=true", "var", var])
+            .await
+            .is_none()
+        {
+            return Err(ContractError::InvalidInput(format!(
+                "missing Git identity: no user.name and user.email to make the initial commit in \
+                 '{}' with; run git config --global user.name \"<your name>\" and git config \
+                 --global user.email \"<your email>\"",
+                path.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+const INIT_STEP_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Runs one step of the initial Git setup bounded in time (a gpg pinentry or a hook cannot hang
+/// the request), with no terminal prompt and the process killed when it is dropped.
+async fn init_step(path: &Path, step: &str, args: &[&str]) -> ContractResult<String> {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C")
+        .arg(path)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .env("GIT_TERMINAL_PROMPT", "0");
+    for key in ISOLATED_GIT_ENV_KEYS {
+        cmd.env_remove(key);
+    }
+    let out = tokio::time::timeout(INIT_STEP_TIMEOUT, cmd.output())
+        .await
+        .map_err(|_| {
+            ContractError::Git(format!(
+                "git {step} in '{}' took longer than {} s and was stopped",
+                path.display(),
+                INIT_STEP_TIMEOUT.as_secs()
+            ))
+        })?
+        .map_err(|err| ContractError::Git(format!("failed to spawn git {step}: {err}")))?;
+    if !out.status.success() {
+        return Err(ContractError::Git(format!(
+            "git {step} in '{}' failed: {}",
+            path.display(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
 /// Initializes a Git repository on branch `main`, excludes `.prometheon/` in `.git/info/exclude`,
-/// and creates an initial commit. Only call after explicit user confirmation.
-pub async fn confirm_git_init(
-    path: &Path,
-    git_name: Option<&str>,
-    git_email: Option<&str>,
-) -> ContractResult<String> {
+/// writes `gitignore` (the accepted proposal) as a new `.gitignore` when it is not empty, and
+/// makes the initial commit (empty when the folder is) as the user's own Git identity. Writes no
+/// Git config. On any failure after `git init`, removes the `.git` and `.gitignore` this call
+/// made, leaving the folder as it was. Only call after explicit user confirmation.
+pub async fn confirm_git_init(path: &Path, gitignore: &[String]) -> ContractResult<String> {
     if !std::fs::metadata(path)?.is_dir() {
         return Err(ContractError::InvalidInput(format!(
             "cannot initialize git in non-directory '{}'",
             path.display()
         )));
     }
-    if run_git(path, ["init", "-b", "main"]).await.is_err() {
-        run_git(path, ["init"]).await?;
-        run_git(path, ["checkout", "-b", "main"]).await?;
+    if gitignore.iter().any(|l| l.contains(['\n', '\r'])) {
+        return Err(ContractError::InvalidInput(
+            "a .gitignore line cannot hold a line break".to_owned(),
+        ));
+    }
+    let (git_dir, ignore_file) = (path.join(".git"), path.join(".gitignore"));
+    if git_dir.symlink_metadata().is_ok() {
+        return Err(ContractError::InvalidInput(format!(
+            "'{}' already exists",
+            git_dir.display()
+        )));
+    }
+    if !gitignore.is_empty() && ignore_file.symlink_metadata().is_ok() {
+        return Err(ContractError::InvalidInput(format!(
+            "'{}' already exists and is never edited; accept no .gitignore lines",
+            ignore_file.display()
+        )));
+    }
+    require_git_identity(path).await?;
+    // Claim `.git` before anything is written: only the call that creates the folder goes on
+    // (`git init` fills an empty `.git`), so a second init of the same folder at the same time
+    // is refused and never cleans up the first one's repository.
+    if let Err(err) = std::fs::create_dir(&git_dir) {
+        return Err(if err.kind() == std::io::ErrorKind::AlreadyExists {
+            ContractError::InvalidInput(format!("'{}' already exists", git_dir.display()))
+        } else {
+            ContractError::from(err)
+        });
+    }
+    let mut wrote_ignore = false;
+    let made = init_and_commit(path, gitignore, &mut wrote_ignore).await;
+    if made.is_err() {
+        let _ = std::fs::remove_dir_all(&git_dir);
+        if wrote_ignore {
+            let _ = std::fs::remove_file(&ignore_file);
+        }
+    }
+    made
+}
+
+async fn init_and_commit(
+    path: &Path,
+    gitignore: &[String],
+    wrote_ignore: &mut bool,
+) -> ContractResult<String> {
+    if init_step(path, "init", &["init", "-b", "main"])
+        .await
+        .is_err()
+    {
+        // Git older than 2.28 has no `init -b`.
+        init_step(path, "init", &["init"]).await?;
+        init_step(
+            path,
+            "symbolic-ref",
+            &["symbolic-ref", "HEAD", "refs/heads/main"],
+        )
+        .await?;
     }
     ensure_workspace_git_exclude(path).await?;
-    if let Some(name) = git_name.map(str::trim).filter(|s| !s.is_empty()) {
-        run_git(path, ["config", "user.name", name]).await?;
+    if !gitignore.is_empty() {
+        use std::io::Write as _;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path.join(".gitignore"))?;
+        *wrote_ignore = true;
+        file.write_all(format!("{}\n", gitignore.join("\n")).as_bytes())?;
     }
-    if let Some(email) = git_email.map(str::trim).filter(|s| !s.is_empty()) {
-        run_git(path, ["config", "user.email", email]).await?;
-    }
-    run_git(path, ["add", "-A"]).await?;
-    let mut args = Vec::new();
-    if run_git_probe(path, &["config", "--get", "user.name"])
-        .await
-        .is_none()
-    {
-        args.extend(["-c", "user.name=Prometheon"]);
-    }
-    if run_git_probe(path, &["config", "--get", "user.email"])
-        .await
-        .is_none()
-    {
-        args.extend(["-c", "user.email=prometheon@local"]);
-    }
-    args.extend(["commit", "--allow-empty", "-m", "Initial commit"]);
-    run_git(path, args).await?;
-    run_git_stdout_trimmed(path, ["rev-parse", "HEAD"]).await
+    init_step(path, "add", &["add", "-A"]).await?;
+    let commit = [
+        "-c",
+        "user.useConfigOnly=true",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "Initial commit",
+    ];
+    init_step(path, "commit", &commit).await?;
+    init_step(path, "rev-parse", &["rev-parse", "HEAD"]).await
 }

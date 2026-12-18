@@ -1956,6 +1956,12 @@ export type GitInitPreview = {
 	sample_files: string[],
 	ignored_count: number,
 	proposed_branch: string,
+	/**
+	 *  `.gitignore` lines proposed for the build and environment folders found, written before
+	 *  the initial commit when accepted. Empty when the folder already has a `.gitignore`, which
+	 *  is never edited.
+	 */
+	proposed_gitignore?: string[] | null,
 };
 
 export type GitSnapshot = {

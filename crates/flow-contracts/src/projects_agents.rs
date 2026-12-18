@@ -221,6 +221,11 @@ pub struct GitInitPreview {
     pub sample_files: Vec<String>,
     pub ignored_count: u32,
     pub proposed_branch: String,
+    /// `.gitignore` lines proposed for the build and environment folders found, written before
+    /// the initial commit when accepted. Empty when the folder already has a `.gitignore`, which
+    /// is never edited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposed_gitignore: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1546,6 +1551,7 @@ mod tests {
             sample_files: vec!["README.md".to_owned()],
             ignored_count: 2,
             proposed_branch: "main".to_owned(),
+            proposed_gitignore: Some(vec!["node_modules/".to_owned()]),
         };
         let preview_json = serde_json::to_string(&preview)?;
         assert_eq!(

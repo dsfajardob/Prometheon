@@ -3318,6 +3318,9 @@ async fn folder_links_crud_git_init_branches_preflight_and_missing_dirs() -> Tes
         "preview must not create .git"
     );
 
+    // The confirmed init itself needs a Git identity, so it is tested hermetically in
+    // git_init_integration.rs; here the folder becomes a repository with a test-only identity.
+    init_git_repo(&init_dir, "main").await?;
     let (init_st, git_folder): (StatusCode, LinkedFolder) = send_json(
         &daemon,
         Method::POST,
@@ -3328,8 +3331,6 @@ async fn folder_links_crud_git_init_branches_preflight_and_missing_dirs() -> Tes
             "is_primary_output": false,
             "access": "ReadWrite",
             "description": "Backend service",
-            "init_git": true,
-            "confirm_git_init": true,
             "ignored_files_to_copy": ["./.env.local"]
         })),
     )
