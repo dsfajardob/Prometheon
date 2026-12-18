@@ -1815,6 +1815,21 @@ export type FlowValue = ({ Text: string }) & { Asset?: never; Json?: never; Work
 
 export type FolderAccessMode = "ReadWrite" | "ReadOnly";
 
+/**
+ *  One linked Git folder in `GET /api/git/identity`: who Git commits as there and where that
+ *  came from. Read when asked for, never stored.
+ */
+export type FolderIdentity = {
+	/**  The linked folder (`LinkedFolder::id`). */
+	folder_id: string,
+	path: string,
+	/**  `None`: Git has no identity there, or it was not read yet (`stale`). */
+	reading?: GitIdentityReading | null,
+	differs_from_global: boolean,
+	/**  Not read in the last minute, or never: `POST /api/git/identity/read` reads it again. */
+	stale: boolean,
+};
+
 export type FolderLinkStatus = "Ready" | "NotFound" | "NotWritable" | "NonGit";
 
 export type FolderPreflightCategory = "Layout" | "State" | "Rules" | "Names" | "Place";
@@ -2344,6 +2359,17 @@ export type HeldBreakpointState = {
 
 /**  `system` follows the operating system's or the browser's locale. */
 export type HourCycle = "system" | "h24" | "h12";
+
+/**
+ *  `GET /api/git/identity` and `POST /api/git/identity/read`: the global identity and, for a
+ *  project, each of its linked Git folders.
+ */
+export type IdentityOverview = {
+	global?: GitIdentityReading | null,
+	/**  As [`FolderIdentity::stale`], for the global reading. */
+	stale: boolean,
+	folders: FolderIdentity[],
+};
 
 export type ImportCustomAgentRequest = {
 	source_path: string,
@@ -3994,6 +4020,11 @@ export type SessionPreflightResponse = {
 	report: SessionPreflightReport,
 	defaults: CreateSessionRequest,
 	inputs: FlowInputBindingDef[],
+	/**
+	 *  The writable Git folders without a Git identity: a launch of this code flow answers 422
+	 *  `missing_git_identity` with the same commands to copy.
+	 */
+	missing_git_identity?: MissingGitIdentity[] | null,
 };
 
 export type SessionStatus = "Running" | "NeedsYou" | 

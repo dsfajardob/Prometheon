@@ -8,6 +8,8 @@
 //! `GET /api/settings/effective` and the preference checks of both write paths, with a fake
 //! detector only: no CLI is ever started.
 
+mod support;
+
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -93,6 +95,7 @@ async fn effective_preferences_and_refused_writes() -> TestResult {
         DaemonConfig {
             data_dir: data_dir.clone(),
             port: 0,
+            git_config_global: support::test_git_config(),
             ..DaemonConfig::default()
         },
         Arc::new(FakeDetector(Arc::clone(&installed))),

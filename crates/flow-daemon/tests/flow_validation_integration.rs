@@ -5,6 +5,8 @@
     clippy::wildcard_enum_match_arm
 )]
 
+mod support;
+
 use std::{
     num::NonZeroU32,
     path::{Path, PathBuf},
@@ -124,6 +126,7 @@ async fn boot_validation_daemon(data_dir: &Path) -> TestResult<(RunningDaemon, A
         DaemonConfig {
             data_dir: data_dir.to_path_buf(),
             port: 0,
+            git_config_global: support::test_git_config(),
             ..DaemonConfig::default()
         },
         detector,

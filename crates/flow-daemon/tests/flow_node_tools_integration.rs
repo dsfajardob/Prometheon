@@ -11,6 +11,8 @@
 //! MCP, the helper on `PATH` otherwise, and neither without a line, when its budget allows no
 //! consult, or in a trial run. Fake CLIs only.
 
+mod support;
+
 use std::{
     num::NonZeroU32,
     path::{Path, PathBuf},
@@ -254,6 +256,7 @@ async fn fixture() -> TestResult<Fixture> {
             port: 0,
             static_dir: None,
             allowed_origins: Vec::new(),
+            git_config_global: support::test_git_config(),
         },
         detector,
     )

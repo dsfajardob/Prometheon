@@ -69,6 +69,7 @@ use crate::{
     },
     folder_probe::{atomic_write_spec_documents_to_folder, probe_existing_folder},
     gates_routes::GateRouteError,
+    git_identity_cache::LaunchBlocker,
     overrides_routes::agent_override_option_errors,
     projects_db::WorkspaceListEntry,
     projects_routes::{
@@ -637,13 +638,16 @@ async fn check_git_identity(
         .git_identity
         .check_launch(&scoped)
         .await
-        .map_err(|missing| {
-            let fields = missing
+        .map_err(|blocked| {
+            let field = |folder_id: &str| {
+                let idx = bindings.iter().position(|b| b.folder_id == folder_id);
+                format!("folder_bindings.{}.folder_id", idx.unwrap_or_default())
+            };
+            let fields = blocked
             .into_iter()
-            .map(|m| {
-                let idx = bindings.iter().position(|b| b.folder_id == m.folder_id);
-                field_err(
-                    format!("folder_bindings.{}.folder_id", idx.unwrap_or_default()),
+            .map(|blocker| match blocker {
+                LaunchBlocker::Missing(m) => field_err(
+                    field(&m.folder_id),
                     "missing_git_identity",
                     format!(
                         "Git has no name and email to commit with in '{}'. Set them, then start \
@@ -651,11 +655,48 @@ async fn check_git_identity(
                         m.path.display(),
                         m.commands.join("\n")
                     ),
-                )
+                ),
+                LaunchBlocker::Unreadable { folder_id, path } => field_err(
+                    field(&folder_id),
+                    "git_identity_unreadable",
+                    format!(
+                        "Git could not be read in '{}' to find who commits there. Check that Git \
+                         is installed and the folder is reachable, then start again.",
+                        path.display()
+                    ),
+                ),
             })
             .collect();
-            Spec002ApiError::unprocessable("A folder has no Git identity", fields)
+            Spec002ApiError::unprocessable("A folder cannot commit with Git", fields)
         })
+}
+
+/// The writable Git folders a code flow could not commit in, as a launch would answer them.
+async fn preflight_missing_identity(
+    state: &AppState,
+    flow_id: &FlowId,
+    launch: &FlowLaunch,
+    folders: &[LinkedFolder],
+) -> Option<Vec<flow_contracts::MissingGitIdentity>> {
+    let graph = resolve_flow_graph_for_lookup(state, flow_id).await?;
+    let agents: BTreeMap<AgentId, AgentProfile> = launch
+        .agents
+        .iter()
+        .map(|a| (a.id.clone(), a.clone()))
+        .collect();
+    if !flow_outputs_code(&graph, &agents, &launch.disabled) {
+        return None;
+    }
+    let scoped: Vec<&LinkedFolder> = folders.iter().collect();
+    let blocked = state.git_identity.check_launch(&scoped).await.err()?;
+    let missing: Vec<_> = blocked
+        .into_iter()
+        .filter_map(|b| match b {
+            LaunchBlocker::Missing(m) => Some(m),
+            LaunchBlocker::Unreadable { .. } => None,
+        })
+        .collect();
+    (!missing.is_empty()).then_some(missing)
 }
 
 fn validate_and_resolve_cards(
@@ -1183,12 +1224,12 @@ pub(crate) async fn preflight_session(
         || default_workspace_record(&entry.root_path, now_utc_ms(), project_id).linked_folders,
         |r| r.linked_folders,
     );
-    let existing: Vec<String> = probe_linked_folders(folders)
+    let present: Vec<LinkedFolder> = probe_linked_folders(folders)
         .await
         .into_iter()
         .filter(|f| f.link_status != Some(FolderLinkStatus::NotFound))
-        .map(|f| f.id)
         .collect();
+    let existing: Vec<String> = present.iter().map(|f| f.id.clone()).collect();
     let mut defaults = compute_launch_defaults(
         &prior,
         Some(project_id),
@@ -1208,7 +1249,9 @@ pub(crate) async fn preflight_session(
         user_yolo.as_ref(),
     );
     defaults.yolo = Some(yolo.await);
+    let missing_git_identity = preflight_missing_identity(&state, flow_id, &launch, &present).await;
     Ok(Json(SessionPreflightResponse {
+        missing_git_identity,
         defaults,
         inputs: launch.flow.inputs,
         report: launch.report,

@@ -5,6 +5,8 @@
     clippy::wildcard_enum_match_arm
 )]
 
+mod support;
+
 use std::{path::Path, sync::Arc};
 
 use async_trait::async_trait;
@@ -89,6 +91,7 @@ async fn start_test_daemon(data_dir: &Path) -> TestResult<RunningDaemon> {
         DaemonConfig {
             data_dir: data_dir.to_path_buf(),
             port: 0,
+            git_config_global: support::test_git_config(),
             ..DaemonConfig::default()
         },
         Arc::new(FakeInstalledDetector),

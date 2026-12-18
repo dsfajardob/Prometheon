@@ -22,7 +22,8 @@ const NOT_GLOBAL_ENV: [&str; 6] = [
     "GIT_CONFIG_COUNT",
 ];
 
-type Env<'a> = [(&'a str, Option<&'a OsStr>)];
+/// Variables for a git process: `Some` sets one, `None` removes it.
+pub type Env<'a> = [(&'a str, Option<&'a OsStr>)];
 
 /// The identity Git commits with in `repo`, the daemon's environment included.
 pub(crate) async fn read_identity(repo: &Path) -> ContractResult<Option<GitIdentityReading>> {
@@ -32,6 +33,22 @@ pub(crate) async fn read_identity(repo: &Path) -> ContractResult<Option<GitIdent
 /// The identity of the user's global config alone.
 pub(crate) async fn read_global_identity() -> ContractResult<Option<GitIdentityReading>> {
     probe(&std::env::temp_dir(), true, &[]).await
+}
+
+/// [`read_identity`] with `envs` set (`None` removes a variable) on every git call, e.g. a
+/// sandboxed `HOME` and `GIT_CONFIG_GLOBAL`.
+pub async fn read_identity_with_env(
+    repo: &Path,
+    envs: &Env<'_>,
+) -> ContractResult<Option<GitIdentityReading>> {
+    probe(repo, false, envs).await
+}
+
+/// [`read_global_identity`] with `envs` set on every git call.
+pub async fn read_global_identity_with_env(
+    envs: &Env<'_>,
+) -> ContractResult<Option<GitIdentityReading>> {
+    probe(&std::env::temp_dir(), true, envs).await
 }
 
 /// Whether the git process gets `key`: the last override names it, else the daemon has it.

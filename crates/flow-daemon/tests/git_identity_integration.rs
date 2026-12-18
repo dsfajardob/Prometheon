@@ -5,14 +5,10 @@
     clippy::wildcard_enum_match_arm
 )]
 
-//! IDENTITY-02 over the daemon's router, with fixed identity readings: no test reads the
-//! developer's own Git identity.
+//! IDENTITY-02 over the daemon's router, with real git and a sandboxed global config: no test
+//! reads the developer's own Git identity.
 
-use std::{
-    path::Path,
-    process::Stdio,
-    sync::{Arc, Mutex},
-};
+use std::{path::Path, process::Stdio, sync::Arc};
 
 use async_trait::async_trait;
 use axum::{
@@ -20,13 +16,10 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    ApiErrorEnvelope, CliProviderDetector, ContractResult, GitIdentity, GitIdentityReading,
-    GitIdentitySource, HarnessDetection, Project,
+    ApiErrorEnvelope, CliProviderDetector, HarnessDetection, IdentityOverview, Project,
+    SessionPreflightResponse,
 };
-use flow_daemon::{
-    DaemonConfig, RunningDaemon, git_identity_cache::IdentityProbe,
-    start_daemon_with_identity_probe,
-};
+use flow_daemon::{DaemonConfig, RunningDaemon, start_daemon_with_detector};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -42,51 +35,19 @@ impl CliProviderDetector for NoClis {
     }
 }
 
-/// The global identity is "Ada"; every folder commits as `folder` (`None`: no identity).
-struct Fixed {
-    folder: Mutex<Option<&'static str>>,
-}
-
-fn reading(name: &str, source: GitIdentitySource) -> GitIdentityReading {
-    GitIdentityReading {
-        identity: GitIdentity {
-            name: name.to_owned(),
-            email: format!("{}@example.invalid", name.to_lowercase()),
-        },
-        source,
-        origin: None,
-    }
-}
-
-#[async_trait]
-impl IdentityProbe for Fixed {
-    async fn global(&self) -> ContractResult<Option<GitIdentityReading>> {
-        Ok(Some(reading("Ada", GitIdentitySource::Global)))
-    }
-
-    async fn folder(&self, _repo: &Path) -> ContractResult<Option<GitIdentityReading>> {
-        let name = *self
-            .folder
-            .lock()
-            .map_err(|_| flow_contracts::ContractError::Other("lock".into()))?;
-        Ok(name.map(|n| reading(n, GitIdentitySource::Local)))
-    }
-}
-
-/// `git init` with a sandboxed HOME and global config, never the developer's.
-fn git_init(dir: &Path, home: &Path) -> TestResult {
-    std::fs::create_dir_all(dir)?;
+/// git with the sandbox as HOME and global config, never the developer's.
+fn git(dir: &Path, home: &Path, args: &[&str]) -> TestResult {
     let status = std::process::Command::new("git")
         .arg("-C")
         .arg(dir)
-        .args(["init", "-q"])
+        .args(args)
         .env("HOME", home)
         .env("XDG_CONFIG_HOME", home)
         .env("GIT_CONFIG_GLOBAL", home.join(".gitconfig"))
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .stdin(Stdio::null())
         .status()?;
-    assert!(status.success());
+    assert!(status.success(), "git {args:?}");
     Ok(())
 }
 
@@ -96,14 +57,14 @@ async fn send(
     uri: &str,
     body: Option<Value>,
 ) -> TestResult<(StatusCode, Value)> {
-    let builder = Request::builder()
+    let request = Request::builder()
         .method(method)
         .uri(uri)
         .header(header::HOST, daemon.addr().to_string())
         .header(header::ORIGIN, daemon.origin())
-        .header(header::CONTENT_TYPE, "application/json");
-    let body = body.map_or_else(Body::empty, |b| Body::from(b.to_string()));
-    let response = daemon.router().oneshot(builder.body(body)?).await?;
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(body.map_or_else(Body::empty, |b| Body::from(b.to_string())))?;
+    let response = daemon.router().oneshot(request).await?;
     let status = response.status();
     let bytes = to_bytes(response.into_body(), 1 << 22).await?;
     Ok((
@@ -112,21 +73,31 @@ async fn send(
     ))
 }
 
+fn folder_name(view: &IdentityOverview) -> Option<&str> {
+    let folder = view.folders.first()?;
+    folder.reading.as_ref().map(|r| r.identity.name.as_str())
+}
+
 #[tokio::test]
 async fn identity_routes_and_launch_guard() -> TestResult {
     let tmp = TempDir::new()?;
     let (home, repo) = (tmp.path().join("home"), tmp.path().join("repo"));
     std::fs::create_dir_all(&home)?;
-    git_init(&repo, &home)?;
-    let probe = Arc::new(Fixed {
-        folder: Mutex::new(Some("Bob")),
-    });
+    std::fs::create_dir_all(&repo)?;
+    let gitconfig = home.join(".gitconfig");
+    std::fs::write(
+        &gitconfig,
+        "[user]\n\tname = Ada\n\temail = ada@example.invalid\n",
+    )?;
+    git(&repo, &home, &["init", "-q"])?;
+    git(&repo, &home, &["config", "user.name", "Bob"])?;
     let config = DaemonConfig {
         data_dir: tmp.path().join("data"),
         port: 0,
+        git_config_global: Some(gitconfig.clone()),
         ..DaemonConfig::default()
     };
-    let daemon = start_daemon_with_identity_probe(config, Arc::new(NoClis), probe.clone()).await?;
+    let daemon = start_daemon_with_detector(config, Arc::new(NoClis)).await?;
     let (st, project) = send(
         &daemon,
         Method::POST,
@@ -136,63 +107,66 @@ async fn identity_routes_and_launch_guard() -> TestResult {
     .await?;
     assert_eq!(st, StatusCode::CREATED);
     let project: Project = serde_json::from_value(project)?;
-    let uri = format!("/api/git/identity?project_id={}", project.id);
+    let get = format!("/api/git/identity?project_id={}", project.id);
+    let post = get.replace("identity?", "identity/read?");
 
-    // (method, folder identity Git has now, folder name answered): a GET keeps a fresh reading,
-    // the POST reads again.
-    for (method, now, want) in [
-        (Method::GET, "Bob", "Bob"),
-        (Method::GET, "Cy", "Bob"),
-        (Method::POST, "Cy", "Cy"),
+    // (method, local user.name now, folder name answered, stale): a GET only looks, so a folder
+    // never read is stale and a change shows only after the POST reads it again.
+    for (method, now, want, stale) in [
+        (Method::GET, "Bob", None, true),
+        (Method::POST, "Bob", Some("Bob"), false),
+        (Method::GET, "Cy", Some("Bob"), false),
+        (Method::POST, "Cy", Some("Cy"), false),
     ] {
-        *probe.folder.lock().map_err(|_| "lock")? = Some(now);
-        let path = if method == Method::POST {
-            uri.replace("identity?", "identity/read?")
-        } else {
-            uri.clone()
-        };
-        let (st, view) = send(&daemon, method, &path, None).await?;
+        git(&repo, &home, &["config", "user.name", now])?;
+        let uri = if method == Method::POST { &post } else { &get };
+        let (st, view) = send(&daemon, method, uri, None).await?;
         assert_eq!(st, StatusCode::OK, "{view}");
-        assert_eq!(view["global"]["identity"]["name"], "Ada");
-        assert_eq!(view["folders"][0]["reading"]["identity"]["name"], want);
-        assert_eq!(view["folders"][0]["reading"]["source"], "local");
-        assert_eq!(view["folders"][0]["differs_from_global"], true);
+        let view: IdentityOverview = serde_json::from_value(view)?;
+        assert_eq!(
+            view.global.as_ref().map(|g| g.identity.name.as_str()),
+            Some("Ada")
+        );
+        assert_eq!((folder_name(&view), view.folders[0].stale), (want, stale));
+        assert!(view.folders[0].differs_from_global);
     }
 
-    // A code flow cannot start in a Git folder without an identity; a non-code one can.
-    *probe.folder.lock().map_err(|_| "lock")? = None;
-    let read = uri.replace("identity?", "identity/read?");
-    let (_, view) = send(&daemon, Method::POST, &read, None).await?;
-    assert_eq!(view["folders"][0].get("reading"), None);
-    let turn = json!({ "title": "Work", "round": 1, "requires": "", "human_gate": false,
-        "agent_names": [], "loop_label": null,
-        "output_spec": { "requirement": "Optional", "expected_kind": "Text", "description": "" } });
+    // Without any identity a code flow cannot start (and its preflight says so); a non-code
+    // flow can.
+    std::fs::write(&gitconfig, "")?;
+    git(&repo, &home, &["config", "--unset", "user.name"])?;
+    let (_, view) = send(&daemon, Method::POST, &post, None).await?;
+    assert_eq!(folder_name(&serde_json::from_value(view)?), None);
+    let launch = |flow: &str| {
+        json!({ "project_id": project.id, "flow_id": flow, "title": "S", "brief": "b",
+            "yolo_enabled": false, "turns": [{ "title": "Work", "round": 1, "requires": "",
+            "human_gate": false, "agent_names": [], "loop_label": null,
+            "output_spec": { "requirement": "Optional", "expected_kind": "Text",
+                "description": "" } }] })
+    };
+    let (st, body) = send(
+        &daemon,
+        Method::POST,
+        "/api/sessions/preflight",
+        Some(launch("tpl_software_factory")),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let preflight: SessionPreflightResponse = serde_json::from_value(body)?;
+    assert_eq!(preflight.missing_git_identity.map(|m| m.len()), Some(1));
     for (flow, want) in [
         ("tpl_software_factory", StatusCode::UNPROCESSABLE_ENTITY),
         ("tpl_research_report", StatusCode::CREATED),
     ] {
-        let (st, body) = send(
-            &daemon,
-            Method::POST,
-            "/api/sessions",
-            Some(
-                json!({ "project_id": project.id, "flow_id": flow, "title": "S", "brief": "b",
-                "yolo_enabled": false, "turns": [turn] }),
-            ),
-        )
-        .await?;
+        let (st, body) = send(&daemon, Method::POST, "/api/sessions", Some(launch(flow))).await?;
         assert_eq!(st, want, "{flow}: {body}");
         if st == StatusCode::UNPROCESSABLE_ENTITY {
             let err: ApiErrorEnvelope = serde_json::from_value(body)?;
-            let field = err
-                .fields
-                .iter()
-                .find(|f| f.code == "missing_git_identity")
-                .ok_or("no blocker")?;
+            let field = err.fields.iter().find(|f| f.code == "missing_git_identity");
+            let message = field.map(|f| f.message.as_str()).unwrap_or_default();
             assert!(
-                field.message.contains("config user.email '<your email>'"),
-                "{}",
-                field.message
+                message.contains("config user.email '<your email>'"),
+                "{err:?}"
             );
         }
     }

@@ -210,6 +210,7 @@ pub fn build_daemon_config(
         port: 0,
         static_dir,
         allowed_origins,
+        git_config_global: None,
     }
 }
 

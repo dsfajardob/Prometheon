@@ -1,17 +1,16 @@
 //! `GET /api/git/identity` and `POST /api/git/identity/read` (IDENTITY-02): the global Git
 //! commit identity and, with `?project_id=`, the identity of each of that project's linked Git
-//! folders, from the in-memory cache. The POST reads them all again.
-
-use std::path::PathBuf;
+//! folders. The GET only looks at the in-memory cache (no git, nothing changes); the POST reads
+//! them all again.
 
 use axum::{
     Json, Router,
     extract::{Query, State},
     routing::{get, post},
 };
-use flow_contracts::{GitIdentityReading, LinkedFolder, ProjectId};
+use flow_contracts::{FolderIdentity, IdentityOverview, LinkedFolder, ProjectId};
 use flow_engine::differs_from_global;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use crate::{
     error::Spec002ApiError, routes::AppState, sessions_routes::load_probed_project_folders,
@@ -22,26 +21,6 @@ use crate::{
 pub struct IdentityQuery {
     #[serde(default)]
     pub project_id: Option<String>,
-}
-
-/// One linked Git folder: who Git commits as there and where that came from.
-#[derive(Debug, Serialize)]
-pub struct FolderIdentity {
-    pub folder_id: String,
-    pub path: PathBuf,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reading: Option<GitIdentityReading>,
-    pub differs_from_global: bool,
-    /// The last reading, kept because Git could not be read again.
-    pub stale: bool,
-}
-
-#[derive(Debug, Serialize)]
-pub struct IdentityOverview {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub global: Option<GitIdentityReading>,
-    pub stale: bool,
-    pub folders: Vec<FolderIdentity>,
 }
 
 pub fn git_identity_router() -> Router<AppState> {
@@ -80,14 +59,22 @@ async fn git_folders(
 async fn overview(
     state: &AppState,
     query: IdentityQuery,
-    force: bool,
+    reread: bool,
 ) -> Result<Json<IdentityOverview>, Spec002ApiError> {
     let folders = git_folders(state, query.project_id).await?;
     let cache = &state.git_identity;
-    let global = cache.read(None, force).await;
+    let global = if reread {
+        cache.reread(None).await
+    } else {
+        cache.peek(None)
+    };
     let mut out = Vec::with_capacity(folders.len());
     for folder in folders {
-        let read = cache.read(Some(&folder.path), force).await;
+        let read = if reread {
+            cache.reread(Some(&folder.path)).await
+        } else {
+            cache.peek(Some(&folder.path))
+        };
         out.push(FolderIdentity {
             differs_from_global: differs_from_global(
                 read.reading.as_ref().map(|r| &r.identity),

@@ -116,6 +116,9 @@ pub struct DaemonConfig {
     pub static_dir: Option<PathBuf>,
     /// Additional allowed browser origins (e.g., Tauri app origins or a configured local dev server).
     pub allowed_origins: Vec<String>,
+    /// When set, every Git identity read uses this file as the global Git config, its folder
+    /// as `HOME` and no system config: tests point it at a sandbox, never the user's identity.
+    pub git_config_global: Option<PathBuf>,
 }
 
 impl Default for DaemonConfig {
@@ -126,6 +129,7 @@ impl Default for DaemonConfig {
             port: 3000,
             static_dir: None,
             allowed_origins: Vec::new(),
+            git_config_global: None,
         }
     }
 }
@@ -205,7 +209,7 @@ pub async fn start_daemon(config: DaemonConfig) -> Result<RunningDaemon, DaemonE
     let detector = Arc::new(HostCliProviderDetector::from_registry(Arc::clone(
         &harness_registry,
     )));
-    start_daemon_inner(config, harness_registry, detector, git_identity_probe()).await
+    start_daemon_inner(config, harness_registry, detector).await
 }
 
 /// Same as [`start_daemon`], running the identical startup definition reconciliation while
@@ -215,35 +219,13 @@ pub async fn start_daemon_with_detector(
     provider_detector: Arc<dyn CliProviderDetector>,
 ) -> Result<RunningDaemon, DaemonError> {
     let harness_registry = definitions::build_harness_registry(Some(&config.data_dir));
-    start_daemon_inner(
-        config,
-        harness_registry,
-        provider_detector,
-        git_identity_probe(),
-    )
-    .await
-}
-
-/// Same as [`start_daemon_with_detector`], reading Git commit identities through `probe`
-/// (fixed readings in tests, so no test reads the developer's own Git identity).
-pub async fn start_daemon_with_identity_probe(
-    config: DaemonConfig,
-    provider_detector: Arc<dyn CliProviderDetector>,
-    probe: Arc<dyn git_identity_cache::IdentityProbe>,
-) -> Result<RunningDaemon, DaemonError> {
-    let harness_registry = definitions::build_harness_registry(Some(&config.data_dir));
-    start_daemon_inner(config, harness_registry, provider_detector, probe).await
-}
-
-fn git_identity_probe() -> Arc<dyn git_identity_cache::IdentityProbe> {
-    Arc::new(flow_git_cas::GitDeliveryDriver::new(Arc::default()))
+    start_daemon_inner(config, harness_registry, provider_detector).await
 }
 
 async fn start_daemon_inner(
     config: DaemonConfig,
     harness_registry: Arc<dyn HarnessRegistry>,
     provider_detector: Arc<dyn CliProviderDetector>,
-    identity_probe: Arc<dyn git_identity_cache::IdentityProbe>,
 ) -> Result<RunningDaemon, DaemonError> {
     tokio::fs::create_dir_all(&config.data_dir).await?;
 
@@ -363,7 +345,12 @@ async fn start_daemon_inner(
         settings_writes: Arc::default(),
         triggers: Arc::default(),
         // Read before the first request, so it finds the global identity.
-        git_identity: git_identity_cache::GitIdentityCache::boot(identity_probe).await,
+        git_identity: git_identity_cache::GitIdentityCache::boot(Arc::new(
+            git_identity_cache::GitProbe {
+                global_config: config.git_config_global.clone(),
+            },
+        ))
+        .await,
     };
     // An emergency stop's hold on triggers outlives the daemon that made it.
     state.emergency_stop.restore(&state.db).await;

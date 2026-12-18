@@ -1073,7 +1073,7 @@ async fn save_folder_in_store(
     store.db().upsert_linked_folder(&folder).await?;
     // A linked Git folder is read again: its identity may differ from the global one.
     if folder.is_git_repo == Some(true) {
-        identity.read(Some(&folder.path), true).await;
+        identity.reread(Some(&folder.path)).await;
     }
     Ok((status_on_save, Json(folder)).into_response())
 }
