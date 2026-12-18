@@ -10,6 +10,7 @@
 //! check before a merge runs in the daemon.
 
 use std::{
+    collections::BTreeMap,
     ffi::OsStr,
     path::{Path, PathBuf},
     process::Stdio,
@@ -80,7 +81,7 @@ pub(crate) struct GitOut {
 
 /// Runs one git process, bounded by [`GIT_TIMEOUT`], and returns how it ended; a non-zero exit
 /// is an answer for the caller to read.
-async fn git_raw<I, S>(cwd: &Path, args: I) -> ContractResult<GitOut>
+pub(crate) async fn git_raw<I, S>(cwd: &Path, args: I) -> ContractResult<GitOut>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
@@ -113,7 +114,78 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
+    Ok(git_exec(cwd, args, envs, timeout, false).await?.trimmed())
+}
+
+/// How a git process ended, with its stdout exactly as written.
+pub(crate) struct GitBytes {
+    pub(crate) code: Option<i32>,
+    pub(crate) stdout: Vec<u8>,
+    pub(crate) stderr: String,
+}
+
+impl GitBytes {
+    fn trimmed(self) -> GitOut {
+        GitOut {
+            code: self.code,
+            stdout: String::from_utf8_lossy(&self.stdout).trim().to_owned(),
+            stderr: self.stderr,
+        }
+    }
+}
+
+/// [`git_raw_env`] with stdout untouched (not trimmed, not decoded).
+pub(crate) async fn git_bytes<I, S>(
+    cwd: &Path,
+    args: I,
+    envs: &[(&str, Option<&OsStr>)],
+) -> ContractResult<GitBytes>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    git_exec(cwd, args, envs, GIT_TIMEOUT, false).await
+}
+
+/// [`git_raw`] for a git that runs the user's hooks: on Unix it gets a process group of its
+/// own, and the whole group is ended when it runs too long or the call is dropped.
+pub(crate) async fn git_with_hooks<I, S>(cwd: &Path, args: I) -> ContractResult<GitOut>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    Ok(git_exec(cwd, args, &[], GIT_TIMEOUT, true).await?.trimmed())
+}
+
+/// Kills a process group when dropped, unless disarmed once its leader ended normally.
+#[cfg(unix)]
+struct GroupGuard(Option<rustix::process::Pid>);
+
+#[cfg(unix)]
+impl Drop for GroupGuard {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0 {
+            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+        }
+    }
+}
+
+async fn git_exec<I, S>(
+    cwd: &Path,
+    args: I,
+    envs: &[(&str, Option<&OsStr>)],
+    timeout: Duration,
+    own_group: bool,
+) -> ContractResult<GitBytes>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
     let mut cmd = Command::new("git");
+    #[cfg(unix)]
+    if own_group {
+        cmd.process_group(0);
+    }
     cmd.arg("-C")
         .arg(cwd)
         .args(args)
@@ -136,9 +208,24 @@ where
         .map_err(|err| {
             ContractError::Git(format!("failed to spawn git in '{}': {err}", cwd.display()))
         })?;
+    #[cfg(unix)]
+    let mut group = GroupGuard(
+        child
+            .id()
+            .filter(|_| own_group)
+            .and_then(|id| i32::try_from(id).ok())
+            .and_then(rustix::process::Pid::from_raw),
+    );
+    #[cfg(not(unix))]
+    let _ = own_group;
     let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
     let finished = async { tokio::try_join!(child.wait(), read_pipe(stdout), read_pipe(stderr)) };
     let Ok(finished) = tokio::time::timeout(timeout, finished).await else {
+        #[cfg(unix)]
+        if let Some(pid) = group.0 {
+            // The hooks too: SIGTERM to the group; the guard kills what is left.
+            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::TERM);
+        }
         stop(&mut child).await;
         return Err(ContractError::Git(format!(
             "git in '{}' took longer than {} s and was stopped{}",
@@ -148,9 +235,13 @@ where
         )));
     };
     let (status, stdout, stderr) = finished?;
-    Ok(GitOut {
+    #[cfg(unix)]
+    {
+        group.0 = None;
+    }
+    Ok(GitBytes {
         code: status.code(),
-        stdout: String::from_utf8_lossy(&stdout).trim().to_owned(),
+        stdout,
         stderr: String::from_utf8_lossy(&stderr).trim().to_owned(),
     })
 }
@@ -211,7 +302,7 @@ async fn leftover_index_lock(cwd: &Path) -> String {
 }
 
 /// Runs git and returns its trimmed stdout, or an error when it exits non-zero.
-async fn git<I, S>(cwd: &Path, args: I) -> ContractResult<String>
+pub(crate) async fn git<I, S>(cwd: &Path, args: I) -> ContractResult<String>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
@@ -229,7 +320,7 @@ where
 }
 
 /// The canonical common Git directory of a checkout: one key per repository for the locks.
-async fn common_dir(dir: &Path) -> ContractResult<PathBuf> {
+pub(crate) async fn common_dir(dir: &Path) -> ContractResult<PathBuf> {
     let raw = git(
         dir,
         ["rev-parse", "--path-format=absolute", "--git-common-dir"],
@@ -264,7 +355,7 @@ async fn ref_head(repo: &Path, full_ref: &str) -> ContractResult<Option<String>>
     Ok((out.code == Some(0) && !out.stdout.is_empty()).then_some(out.stdout))
 }
 
-async fn require_head(repo: &Path, full_ref: &str) -> ContractResult<String> {
+pub(crate) async fn require_head(repo: &Path, full_ref: &str) -> ContractResult<String> {
     ref_head(repo, full_ref).await?.ok_or_else(|| {
         ContractError::InvalidInput(format!("branch '{}' does not exist", short_name(full_ref)))
     })
@@ -289,7 +380,7 @@ async fn is_ancestor(repo: &Path, ancestor: &str, of: &str) -> ContractResult<bo
 }
 
 /// The NUL-separated paths git printed with `-z`.
-fn nul_paths(out: &str) -> impl Iterator<Item = String> + '_ {
+pub(crate) fn nul_paths(out: &str) -> impl Iterator<Item = String> + '_ {
     out.split('\0')
         .map(str::trim)
         .filter(|path| !path.is_empty())
@@ -297,7 +388,7 @@ fn nul_paths(out: &str) -> impl Iterator<Item = String> + '_ {
 }
 
 /// Git's output when it exits 0, as NUL-separated paths.
-async fn git_paths(cwd: &Path, args: &[&str]) -> ContractResult<Vec<String>> {
+pub(crate) async fn git_paths(cwd: &Path, args: &[&str]) -> ContractResult<Vec<String>> {
     Ok(nul_paths(&git(cwd, args).await?).collect())
 }
 
@@ -379,27 +470,32 @@ async fn commit_tree(
     if made.code == Some(0) {
         return Ok(made.stdout);
     }
+    Err(missing_identity(repo, &made.stderr).unwrap_or_else(|| {
+        ContractError::Git(format!(
+            "git commit-tree in '{}' failed: {}",
+            repo.display(),
+            made.stderr
+        ))
+    }))
+}
+
+/// The missing-identity error when `stderr` of a commit in `repo` says it had none.
+pub(crate) fn missing_identity(repo: &Path, stderr: &str) -> Option<ContractError> {
     let missing = [
         "auto-detection is disabled",
         "identity unknown",
         "empty ident",
     ]
     .iter()
-    .any(|hint| made.stderr.contains(hint));
-    Err(ContractError::Git(if missing {
-        format!(
+    .any(|hint| stderr.contains(hint));
+    missing.then(|| {
+        ContractError::Git(format!(
             "missing Git identity: '{}' has no user.name and user.email to commit with; \
              run git config user.name \"<your name>\" and git config user.email \
              \"<your email>\" there",
             repo.display()
-        )
-    } else {
-        format!(
-            "git commit-tree in '{}' failed: {}",
-            repo.display(),
-            made.stderr
-        )
-    }))
+        ))
+    })
 }
 
 /// The checkout of `repo` (any worktree) that has `full_ref` open, if one does; `Err` with the
@@ -470,7 +566,7 @@ async fn open_checkout(
 
 /// The files in `checkout` (which has `old` open) that advancing it to `new` would overwrite:
 /// uncommitted changes, staged or not, to a file the update changes, and untracked or ignored
-/// files at a path the update adds.
+/// files at a path the update adds or where it needs a folder.
 async fn in_the_way(checkout: &Path, old: &str, new: &str) -> ContractResult<Vec<String>> {
     let diff = [
         "--no-optional-locks",
@@ -491,10 +587,32 @@ async fn in_the_way(checkout: &Path, old: &str, new: &str) -> ContractResult<Vec
     files.extend(changed.into_iter().filter(|path| dirty.contains(path)));
     // Untracked and ignored files at added paths, asked of Git: a file system that ignores
     // case would otherwise report the old name of a case-only rename.
+    files.extend(untracked(checkout, &added).await?);
+    // A file where an added path needs a folder (`out.log` for `out.log/f.txt`).
+    let folders: std::collections::BTreeSet<String> = added
+        .iter()
+        .flat_map(|path| {
+            path.match_indices('/')
+                .map(|(end, _)| path[..end].to_owned())
+        })
+        .collect();
+    let folders: Vec<String> = folders.into_iter().collect();
+    files.extend(
+        untracked(checkout, &folders)
+            .await?
+            .into_iter()
+            .filter(|path| folders.contains(path)),
+    );
+    Ok(files.into_iter().collect())
+}
+
+/// The untracked and ignored files in `checkout` that `paths` match.
+async fn untracked(checkout: &Path, paths: &[String]) -> ContractResult<Vec<String>> {
     let literal = [("GIT_LITERAL_PATHSPECS", Some(OsStr::new("1")))];
-    for chunk in added.chunks(500) {
+    let mut files = Vec::new();
+    for chunk in paths.chunks(500) {
         let args = [
-            &["ls-files", "-z", "--others", "--"][..],
+            &["ls-files", "-z", "--others", "--directory", "--"][..],
             &chunk.iter().map(String::as_str).collect::<Vec<_>>(),
         ]
         .concat();
@@ -508,11 +626,11 @@ async fn in_the_way(checkout: &Path, old: &str, new: &str) -> ContractResult<Vec
         }
         files.extend(nul_paths(&out.stdout));
     }
-    Ok(files.into_iter().collect())
+    Ok(files)
 }
 
 /// The full refs that the worktrees of `repo` have open, whether their folders exist or not.
-async fn worktree_branches(repo: &Path) -> ContractResult<Vec<String>> {
+pub(crate) async fn worktree_branches(repo: &Path) -> ContractResult<Vec<String>> {
     let listing = git(repo, ["worktree", "list", "--porcelain", "-z"]).await?;
     Ok(listing
         .split('\0')
@@ -523,7 +641,11 @@ async fn worktree_branches(repo: &Path) -> ContractResult<Vec<String>> {
 
 /// Why `full_ref` must not be written or deleted now, if it must not: a worktree has it open
 /// (`open`, from [`worktree_branches`]), or one is rebasing or bisecting it.
-async fn busy(repo: &Path, full_ref: &str, open: &[String]) -> ContractResult<Option<String>> {
+pub(crate) async fn busy(
+    repo: &Path,
+    full_ref: &str,
+    open: &[String],
+) -> ContractResult<Option<String>> {
     if open.iter().any(|branch| branch == full_ref) {
         return Ok(Some(format!(
             "branch '{}' is checked out in a worktree",
@@ -795,10 +917,18 @@ impl DeliveryDriver for GitDeliveryDriver {
         };
         let files = in_the_way(&checkout, &old, &new).await?;
         if !files.is_empty() {
+            // Ignored files are named: `git status` does not show them to the person.
+            let names: Vec<&str> = files.iter().map(String::as_str).collect();
+            let ignored = crate::documents::ignored_paths(&checkout, &names).await?;
+            let ignored = if ignored.is_empty() {
+                String::new()
+            } else {
+                format!("; Git ignores {}, so move them away", ignored.join(", "))
+            };
             return Ok(DeliveryOutcome::Refused {
                 reason: format!(
                     "uncommitted changes in '{}', which has branch '{}' open, would be \
-                     overwritten; commit, stash or move these files, then deliver again",
+                     overwritten; commit, stash or move these files, then deliver again{ignored}",
                     checkout.display(),
                     req.target_branch
                 ),
@@ -979,5 +1109,21 @@ impl DeliveryDriver for GitDeliveryDriver {
 
     async fn take_back(&self, _req: &TakeBackRequest) -> ContractResult<TakeBackOutcome> {
         unsupported("take deliveries back")
+    }
+
+    /// Commits in a throwaway worktree detached at the session head (hooks run there), then
+    /// moves the session branch with a compare-and-swap `update-ref`; see `crate::documents`.
+    async fn commit_documents_to_session_branch(
+        &self,
+        repo: &Path,
+        session_branch: &SessionBranch,
+        documents: &BTreeMap<String, Vec<u8>>,
+        message: &str,
+    ) -> ContractResult<Option<String>> {
+        let session_ref = app_branch_ref(&session_branch.name)?;
+        let lock = self.repo_lock(repo).await?;
+        let _guard = lock.lock().await;
+        require_plain_ref(repo, &session_ref).await?;
+        crate::documents::commit_documents(repo, &session_ref, documents, message).await
     }
 }
