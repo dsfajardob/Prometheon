@@ -10,7 +10,7 @@ import {
   setDateTimeFormat,
 } from '../session/sessionFormatters';
 import type { DateTimeFormat } from '../session/sessionFormatters';
-import { PREFS_STORAGE_KEY, readPrefsCopy, startApplyingSettings } from './applySettings';
+import { PREFS_STORAGE_KEY, motionDuration, readPrefsCopy, startApplyingSettings } from './applySettings';
 
 function fakeClient(file: AppSettings) {
   let saved = file;
@@ -114,6 +114,42 @@ describe('startApplyingSettings', () => {
       expect(formatDateTimeStamp(Date.UTC(2026, 0, 5, 21, 7))).toBe('Jan 5, 2026 at 09:07 PM');
     } finally {
       Object.defineProperty(Intl, 'DateTimeFormat', { value: real, configurable: true, writable: true });
+    }
+  });
+});
+
+describe('after a user change', () => {
+  it('shows a reset density at once and writes the value in force to the copy', async () => {
+    let saved: AppSettings = { appearance: { density: 'compact' } };
+    const effective = (): EffectivePreferences => ({
+      settings: { appearance: { density: saved.appearance?.density ?? 'comfortable' } }, sources: {},
+      default_cli: { status: 'not_set', source: 'app_default', can_run_builder: true },
+    });
+    const client = {
+      getSettings: vi.fn(() => Promise.resolve(saved)),
+      getEffectivePreferences: vi.fn(() => Promise.resolve(effective())),
+      patchSettings: vi.fn((patch: AppSettings) => { saved = patch.appearance?.density === null ? {} : { ...saved, ...patch }; return Promise.resolve(saved); }),
+    };
+    stop = startApplyingSettings(client);
+    await useAppSettingsStore.getState().load(client);
+    expect(document.documentElement.dataset['density']).toBe('compact');
+    await useAppSettingsStore.getState().patch(client, { appearance: { density: null } });
+    expect(document.documentElement.dataset['density']).toBe('comfortable');
+    expect(readPrefsCopy().density).toBe('comfortable');
+  });
+
+  it.each([
+    ['motion in force', 'system', false, 240],
+    ['Reduced chosen here', 'reduced', false, 0],
+    ['the system asks for less motion', 'system', true, 0],
+  ] as const)('motionDuration: %s', (_name, motion, systemReduces, expected) => {
+    document.documentElement.dataset['motion'] = motion;
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: systemReduces && query.includes('reduce') }));
+    try {
+      expect(motionDuration(240)).toBe(expected);
+    } finally {
+      vi.unstubAllGlobals();
+      delete document.documentElement.dataset['motion'];
     }
   });
 });

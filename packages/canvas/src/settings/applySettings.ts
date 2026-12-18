@@ -85,8 +85,17 @@ function resolveDateTimeFormat(copy: PrefsCopy): DateTimeFormat {
 function applyPrefsCopy(copy: PrefsCopy): void {
   const root = document.documentElement;
   if (copy.density !== undefined) root.dataset['density'] = copy.density;
+  else delete root.dataset['density'];
   if (copy.motion !== undefined) root.dataset['motion'] = copy.motion;
+  else delete root.dataset['motion'];
   setDateTimeFormat(resolveDateTimeFormat(copy));
+}
+
+/** A JS-driven animation's duration: 0 when motion is reduced here or by the system. */
+export function motionDuration(ms: number): number {
+  if (document.documentElement.dataset['motion'] === 'reduced') return 0;
+  const systemReduces = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  return systemReduces ? 0 : ms;
 }
 
 /** The file wins (D-067): each value it holds replaces the copy's; a key it lacks keeps the copy's. */
@@ -97,6 +106,17 @@ function mergeFileIntoCopy(copy: PrefsCopy, file: AppSettings): PrefsCopy {
     start_page: file.start_page ?? copy.start_page,
     hour_cycle: file.locale?.hour_cycle ?? copy.hour_cycle,
     date_style: file.locale?.date_style ?? copy.date_style,
+  };
+}
+
+/** After a user change the file is the whole truth: a key it lacks takes the value in force (D-066). */
+function fileOverEffective(file: AppSettings, effective: AppSettings | undefined): PrefsCopy {
+  return {
+    density: file.appearance?.density ?? effective?.appearance?.density ?? undefined,
+    motion: file.appearance?.motion ?? effective?.appearance?.motion ?? undefined,
+    start_page: file.start_page ?? effective?.start_page ?? undefined,
+    hour_cycle: file.locale?.hour_cycle ?? effective?.locale?.hour_cycle ?? undefined,
+    date_style: file.locale?.date_style ?? effective?.locale?.date_style ?? undefined,
   };
 }
 
@@ -140,20 +160,26 @@ export function startApplyingSettings(client: SettingsClient): () => void {
     });
   });
 
+  // A write (the settings changing outside a load) is a user change; from then on a key the
+  // file lacks follows the values in force, so a Reset shows at once. Before it, a load keeps
+  // the copy's value for a key an older file lacks.
+  let userChanged = false;
   const stopSettings = useAppSettingsStore.subscribe((state, prev) => {
     if (state.loading && !prev.loading) {
       loadPicks = picks;
       loadBeganWhileSaving = picksSaving > 0;
     }
-    if (state.settings === prev.settings) return;
+    const settingsChanged = state.settings !== prev.settings;
+    if (settingsChanged && !state.loading) userChanged = true;
+    if (!settingsChanged && !(userChanged && state.effective !== prev.effective)) return;
     const file = state.settings;
     const fileTheme = file.appearance?.theme;
     const themeIsStale = picksSaving > 0 || (state.loading && (loadBeganWhileSaving || loadPicks !== picks));
-    if (fileTheme !== undefined && fileTheme !== null && !themeIsStale) {
+    if (settingsChanged && fileTheme !== undefined && fileTheme !== null && !themeIsStale) {
       lastTheme = fileTheme;
       setThemePreference(fileTheme);
     }
-    copy = mergeFileIntoCopy(copy, file);
+    copy = userChanged ? fileOverEffective(file, state.effective?.settings) : mergeFileIntoCopy(copy, file);
     writePrefsCopy(copy);
     applyPrefsCopy(copy);
     if (startScreenPending && copy.start_page !== undefined) {
