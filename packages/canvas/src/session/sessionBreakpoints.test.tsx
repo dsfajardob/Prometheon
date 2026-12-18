@@ -123,7 +123,14 @@ describe('session breakpoints', () => {
   it('offers to reuse the previous session pauses at launch and sends the choice', async () => {
     const project: Project = { id: 'prj_a', name: 'A', description: '', root_path: '/a', asset_output_subdir: 'assets', linked_folders: [], core_instruction: '', created_at_utc_ms: 0, updated_at_utc_ms: 0 };
     const flow: FlowGraph = { id: 'flw_b', name: 'B', description: '', nodes: [], edges: [], ui_meta: { is_template: false, turns: [] } };
-    useSessionStore.setState({ sessions: [makeSession({ project_id: 'prj_a', flow_id: 'flw_b', breakpoints: [{ target: 'node', node_id: 'n_dev' }] })] });
+    // Only the step pauses of the latest session a person started carry over: never its cards,
+    // never a later trigger's session.
+    const trigger = { trigger_id: 'trg_a', trigger_name: 'Nightly', idempotency_key: 'k', fired_at_utc_ms: 3 };
+    useSessionStore.setState({ sessions: [
+      makeSession({ id: 'ses_old', project_id: 'prj_a', flow_id: 'flw_b', created_at_utc_ms: 1, breakpoints: [{ target: 'node', node_id: 'n_a' }, { target: 'node', node_id: 'n_b' }] }),
+      makeSession({ id: 'ses_mine', project_id: 'prj_a', flow_id: 'flw_b', created_at_utc_ms: 2, breakpoints: [{ target: 'node', node_id: 'n_dev' }, { target: 'card', card_id: 'crd_1' }] }),
+      makeSession({ id: 'ses_trg', project_id: 'prj_a', flow_id: 'flw_b', created_at_utc_ms: 3, trigger_attribution: trigger, breakpoints: [{ target: 'node', node_id: 'n_a' }, { target: 'node', node_id: 'n_b' }] }),
+    ] });
     const created: unknown[] = [];
     vi.stubGlobal('fetch', (url: string, init?: RequestInit): Promise<Response> => {
       if (url.endsWith('/api/sessions/preflight')) {
@@ -176,7 +183,9 @@ describe('session breakpoints', () => {
     await waitFor(() => { expect(screen.queryByTestId('attention-item-att_bkp_1')).toBeNull(); });
     stop();
     cleanup();
-    useSessionStore.setState({ sessions: [makeSession({ id: 'ses_b', breakpoints: [{ target: 'node', node_id: 'n_dev' }], launch_snapshot: { flow: FLOW, skipped_step_ids: [], launched_at_utc_ms: 1 } })] });
+    // The session no longer pauses anywhere (its breakpoint was removed while the node was
+    // held), yet the held node still opens.
+    useSessionStore.setState({ heldBreakpoints: {}, sessions: [makeSession({ id: 'ses_b', launch_snapshot: { flow: FLOW, skipped_step_ids: [], launched_at_utc_ms: 1 } })] });
     render(<LiveGraph />);
     expect((await screen.findByTestId('breakpoint-drawer')).textContent).toContain('Paused before Dev');
   });

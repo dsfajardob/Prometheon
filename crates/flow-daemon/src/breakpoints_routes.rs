@@ -4,7 +4,8 @@
 //! (`POST .../breakpoints/{bp_id}/resolve`). A hold lives as long as its run: the nodes held
 //! now are kept in memory and their facts in the event log, so after a pause or a restart the
 //! resumed run holds again under the same id; a stop, cancel or finish logs the hold as
-//! released.
+//! released, and so does the driver when the hold's run ends on its own (a sibling failed, a
+//! limit, a cancel of the run).
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -58,7 +59,20 @@ pub fn breakpoints_router() -> Router<AppState> {
 
 /// The nodes held at a breakpoint now, across sessions.
 #[derive(Default)]
-pub struct HeldBreakpoints(Mutex<BTreeMap<BreakpointId, Held>>);
+pub struct HeldBreakpoints {
+    now: Mutex<BTreeMap<BreakpointId, Held>>,
+    /// Holds whose run ended under them (a sibling failed, a limit, a cancel of the run): the
+    /// driver logs their release once it reads how the run ended. Locked after `now`.
+    ended: Mutex<BTreeMap<BreakpointId, Ended>>,
+}
+
+/// A hold whose run ended under it, waiting for its release to be logged.
+struct Ended {
+    session_id: SessionId,
+    run_id: RunId,
+    node_id: NodeId,
+    card_id: Option<CardId>,
+}
 
 struct Held {
     run_id: RunId,
@@ -116,6 +130,58 @@ fn unresolved(events: Vec<StoredEvent>) -> Vec<Unresolved> {
     open
 }
 
+/// Whether a person already decided at a hold of the card `card` in the turn `turn`, in
+/// `events` (oldest first).
+fn card_decided(events: &[StoredEvent], turn: &TurnId, card: &CardId) -> bool {
+    let mut of_card = BTreeSet::new();
+    for event in events {
+        match &event.payload {
+            EventPayload::Session(SessionEvent::BreakpointReached {
+                breakpoint_id,
+                target: BreakpointTarget::Card { card_id },
+                turn_id,
+                ..
+            }) => {
+                if card_id == card && turn_id.as_ref() == Some(turn) {
+                    of_card.insert(breakpoint_id);
+                }
+            }
+            EventPayload::Session(SessionEvent::BreakpointResolved {
+                breakpoint_id,
+                action: Some(_),
+                by: Actor::User,
+                ..
+            }) => {
+                if of_card.contains(breakpoint_id) {
+                    return true;
+                }
+            }
+            EventPayload::Session(_) | EventPayload::Run(_) => {}
+        }
+    }
+    false
+}
+
+/// Keeps what an override mark says when a later decision on the same agent changes nothing:
+/// the overrides of `new` join those already there, never twice.
+fn merge_audit(slot: &mut Option<RunOverrideAudit>, new: Option<&RunOverrideAudit>) {
+    let Some(new) = new else {
+        return;
+    };
+    match slot {
+        Some(old) => {
+            for kind in &new.overrides {
+                if !old.overrides.contains(kind) {
+                    old.overrides.push(*kind);
+                }
+            }
+            old.by = new.by.clone();
+            old.at_utc_ms = new.at_utc_ms;
+        }
+        None => *slot = Some(new.clone()),
+    }
+}
+
 /// Whether a plan of `targets` and `step_mode` for the card `card` holds `node`.
 fn holds(
     targets: &[BreakpointTarget],
@@ -132,7 +198,36 @@ fn holds(
 
 impl HeldBreakpoints {
     fn lock(&self) -> MutexGuard<'_, BTreeMap<BreakpointId, Held>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.now.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn ended(&self) -> MutexGuard<'_, BTreeMap<BreakpointId, Ended>> {
+        self.ended.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The hold `id` of `all` (the locked holds) whose run ended under it: kept until the
+    /// driver logs its release. One that already took a decision has nothing left to log.
+    fn run_cut(&self, all: &mut BTreeMap<BreakpointId, Held>, id: &BreakpointId) {
+        let Some(gone) = all.remove(id).filter(|h| h.decided.is_none()) else {
+            return;
+        };
+        let ended = Ended {
+            session_id: gone.state.session_id,
+            run_id: gone.run_id,
+            node_id: gone.state.node_id,
+            card_id: gone.plan.card_id,
+        };
+        self.ended().insert(id.clone(), ended);
+    }
+
+    /// Whether a decision sent just before a pause waits for the resumed run of `plan`'s
+    /// session, turn and card at a hold of `target`.
+    fn decided_while_parked(&self, plan: &BreakpointPlan, target: &BreakpointTarget) -> bool {
+        self.lock().values().any(|h| {
+            h.decided.is_some()
+                && (h.state.session_id == plan.session_id && h.state.turn_id == plan.turn_id)
+                && (h.plan.card_id == plan.card_id && &h.state.target == target)
+        })
     }
 
     /// Checks the person's decision on the hold `bp_id` of `sid` against its run's plan,
@@ -182,25 +277,52 @@ impl HeldBreakpoints {
         })
     }
 
-    /// Takes the holds of `sid` that `ends` names (by node and card) out: those a pause kept
-    /// and, with `live_too`, those waiting now (their runs are being cut). Returns them.
+    /// Takes the holds of `sid` that `ends` names (by run, node and card) out: those a pause
+    /// kept, those whose run ended under them and, with `live_too`, those waiting now (their
+    /// runs are being cut). Returns those left to log: a hold that took a decision just
+    /// before a pause was logged as decided already and goes without a word.
     fn forget_session(
         &self,
         sid: &SessionId,
         live_too: bool,
-        ends: &impl Fn(&NodeId, Option<&CardId>) -> bool,
+        ends: &impl Fn(&RunId, &NodeId, Option<&CardId>) -> bool,
     ) -> Vec<(BreakpointId, RunId, NodeId)> {
         let mut all = self.lock();
         let gone: Vec<BreakpointId> = (all.iter())
             .filter(|(_, h)| &h.state.session_id == sid && (live_too || h.decide.is_none()))
-            .filter(|(_, h)| ends(&h.state.node_id, h.plan.card_id.as_ref()))
+            .filter(|(_, h)| ends(&h.run_id, &h.state.node_id, h.plan.card_id.as_ref()))
             .map(|(id, _)| id.clone())
             .collect();
-        let taken = gone.into_iter().filter_map(|id| {
-            let held = all.remove(&id)?;
-            Some((id, held.run_id, held.state.node_id))
-        });
-        taken.collect()
+        let mut taken: Vec<_> = (gone.into_iter())
+            .filter_map(|id| {
+                let held = all.remove(&id).filter(|h| h.decided.is_none())?;
+                Some((id, held.run_id, held.state.node_id))
+            })
+            .collect();
+        let mut ended = self.ended();
+        let over: Vec<BreakpointId> = (ended.iter())
+            .filter(|(_, e)| &e.session_id == sid)
+            .filter(|(_, e)| ends(&e.run_id, &e.node_id, e.card_id.as_ref()))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in over {
+            if let Some(e) = ended.remove(&id) {
+                taken.push((id, e.run_id, e.node_id));
+            }
+        }
+        taken
+    }
+
+    /// The ids of `sid`'s holds this register still knows: held now, kept by a pause, or
+    /// waiting for their run's end to be logged.
+    fn known(&self, sid: &SessionId) -> BTreeSet<BreakpointId> {
+        let all = self.lock();
+        let now = (all.iter()).filter(|(_, h)| &h.state.session_id == sid);
+        let ended = self.ended();
+        let cut = (ended.iter()).filter(|(_, e)| &e.session_id == sid);
+        (now.map(|(id, _)| id.clone()))
+            .chain(cut.map(|(id, _)| id.clone()))
+            .collect()
     }
 
     /// Drops the holds a pause kept for `plan`'s session, turn and card at nodes the plan no
@@ -238,16 +360,32 @@ impl HeldBreakpoints {
         Some(Ok((id, entry.state.held_at_utc_ms)))
     }
 
-    /// Whether `id` belongs to a hold waiting now, or to one a pause kept for another card.
+    /// The holds of `sid` the person decides at: a hold that took a decision just before a
+    /// pause is no longer theirs to decide.
+    fn of_session(&self, sid: &SessionId) -> Vec<HeldBreakpoint> {
+        let held = self.lock();
+        let open = (held.iter()).filter(|(_, h)| &h.state.session_id == sid && h.decided.is_none());
+        open.map(|(id, h)| HeldBreakpoint {
+            breakpoint_id: id.clone(),
+            run_id: h.run_id.clone(),
+            held: h.state.clone(),
+        })
+        .collect()
+    }
+
+    /// Whether `id` belongs to a hold waiting now, to one a pause kept for another card, or to
+    /// one whose run ended under it (a new hold is logged anew).
     fn taken(&self, id: &BreakpointId, card: Option<&CardId>) -> bool {
         let all = self.lock();
-        all.get(id)
-            .is_some_and(|h| h.decide.is_some() || h.plan.card_id.as_ref() != card)
+        let held =
+            (all.get(id)).is_some_and(|h| h.decide.is_some() || h.plan.card_id.as_ref() != card);
+        held || self.ended().contains_key(id)
     }
 }
 
 /// Ends the wait of a hold: a pause keeps the hold for the resumed run (with a decision sent
-/// just before the pause cut the wait), anything else takes it out.
+/// just before the pause cut the wait), anything else takes it out; a hold still waiting
+/// when its run ended is kept for the driver to log as released.
 struct Waiting<'a> {
     holder: &'a Holder,
     id: BreakpointId,
@@ -273,7 +411,7 @@ impl Drop for Waiting<'_> {
                 };
                 all.insert(self.id.clone(), entry);
             }
-            (Some(_) | None, _) => drop(all.remove(&self.id)),
+            (Some(_) | None, _) => self.holder.bp.held.run_cut(&mut all, &self.id),
         }
     }
 }
@@ -287,16 +425,30 @@ pub async fn release_holds(
     sid: &SessionId,
     release: (BreakpointRelease, Actor, bool),
 ) {
-    release_where(held, db, sid, release, |_, _| true).await;
+    release_where(held, db, sid, release, |_, _, _| true).await;
 }
 
-/// [`release_holds`] of the holds that `ends` names by node and card.
+/// Logs that the holds of the run `run_id` of `sid` ended with it, as the run's end was read:
+/// a sibling failed, a time or token limit, or a cancel of the run cut it while a node held.
+/// A stop, cancel or finish of the session logged them before; a stopping daemon never
+/// comes here, so a restart takes its holds up again.
+pub async fn release_run(
+    held: &HeldBreakpoints,
+    db: &WorkspaceDb,
+    sid: &SessionId,
+    run_id: &RunId,
+) {
+    let ended = (BreakpointRelease::RunEnded, Actor::System, true);
+    release_where(held, db, sid, ended, |run, _, _| run == run_id).await;
+}
+
+/// [`release_holds`] of the holds that `ends` names by run, node and card.
 async fn release_where(
     held: &HeldBreakpoints,
     db: &WorkspaceDb,
     sid: &SessionId,
     (release, by, live_too): (BreakpointRelease, Actor, bool),
-    ends: impl Fn(&NodeId, Option<&CardId>) -> bool + Send + Sync,
+    ends: impl Fn(&RunId, &NodeId, Option<&CardId>) -> bool + Send + Sync,
 ) {
     let taken = held.forget_session(sid, live_too, &ends);
     let mut gone: BTreeMap<BreakpointId, (RunId, NodeId)> = (taken.into_iter())
@@ -304,17 +456,15 @@ async fn release_where(
         .collect();
     match db.event_store().breakpoint_events(sid).await {
         Ok(events) => {
-            let still: BTreeSet<BreakpointId> = (held.lock().iter())
-                .filter(|(_, h)| &h.state.session_id == sid)
-                .map(|(id, _)| id.clone())
-                .collect();
+            let still = held.known(sid);
             let card = |t: &BreakpointTarget| match t {
                 BreakpointTarget::Card { card_id } => Some(card_id.clone()),
                 BreakpointTarget::Node { .. } => None,
             };
             let open = unresolved(events)
                 .into_iter()
-                .filter(|u| !still.contains(&u.id) && ends(&u.node_id, card(&u.target).as_ref()));
+                .filter(|u| !still.contains(&u.id))
+                .filter(|u| ends(&u.run_id, &u.node_id, card(&u.target).as_ref()));
             for open in open {
                 gone.entry(open.id).or_insert((open.run_id, open.node_id));
             }
@@ -355,11 +505,37 @@ impl fmt::Debug for SessionBreakpoints {
     }
 }
 
+/// Takes the card target out of `plan` when a person already decided at a hold of that card
+/// in the plan's turn, unless the decision was sent just before a pause and waits for this
+/// run to take it.
+async fn drop_decided_card(held: &HeldBreakpoints, db: &WorkspaceDb, plan: &mut BreakpointPlan) {
+    let (Some(card_id), Some(turn)) = (plan.card_id.clone(), plan.turn_id.clone()) else {
+        return;
+    };
+    let target = BreakpointTarget::Card {
+        card_id: card_id.clone(),
+    };
+    if !plan.targets.contains(&target) || held.decided_while_parked(plan, &target) {
+        return;
+    }
+    match db.event_store().breakpoint_events(&plan.session_id).await {
+        Ok(events) if card_decided(&events, &turn, &card_id) => {
+            plan.targets.retain(|t| t != &target);
+        }
+        Ok(_) => {}
+        Err(err) => {
+            let sid = &plan.session_id;
+            tracing::warn!(session = %sid, error = %err, "breakpoint decisions not read");
+        }
+    }
+}
+
 impl SessionBreakpoints {
     /// Where a step run of `session` over `nodes` holds, or `None` when it holds nowhere. A
-    /// node skipped by hand gives an output of its own declared kind, else of the step's.
-    #[must_use]
-    pub fn for_step(
+    /// node skipped by hand gives an output of its own declared kind, else of the step's. A
+    /// card a person already decided at in this turn is not held again by a later run of it
+    /// (after a pause or a restart), unless that decision waits for this run to take it.
+    pub async fn for_step(
         session: &Session,
         (turn_id, card_id): (&TurnId, Option<&CardId>),
         nodes: &[FlowNode],
@@ -378,6 +554,7 @@ impl SessionBreakpoints {
             unrequired_outputs: BTreeSet::new(),
             pause_next: false,
         };
+        drop_decided_card(held, store.db(), &mut plan).await;
         held.drop_parked(&plan);
         if plan.targets.is_empty() && !step_mode {
             return None;
@@ -564,6 +741,7 @@ async fn set_breakpoints(
         !holds(&targets, step_mode == Some(true), card, node)
     };
     let removed = (BreakpointRelease::Removed, Actor::User, false);
+    let ends = |_: &RunId, node: &NodeId, card: Option<&CardId>| ends(node, card);
     release_where(&state.session_drivers.held, store.db(), &sid, removed, ends).await;
     Ok(Json(saved))
 }
@@ -572,18 +750,7 @@ async fn list_held(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Json<Vec<HeldBreakpoint>> {
-    let sid = SessionId::new(id);
-    let held = state.session_drivers.held.lock();
-    let of_session = held.iter().filter(|(_, h)| h.state.session_id == sid);
-    Json(
-        of_session
-            .map(|(id, h)| HeldBreakpoint {
-                breakpoint_id: id.clone(),
-                run_id: h.run_id.clone(),
-                held: h.state.clone(),
-            })
-            .collect(),
-    )
+    Json(state.session_drivers.held.of_session(&SessionId::new(id)))
 }
 
 /// Checks the decision (secrets, then the node's output contract: a refused one answers 422
@@ -637,8 +804,9 @@ async fn record(
         let turn = (s.turns.iter_mut()).find(|t| Some(&t.id) == held.turn_id.as_ref());
         if let (Some(turn), Some(agent_id)) = (turn, agent_id) {
             let agents = turn.agents.iter_mut();
+            // A later decision that changes nothing keeps the mark of an earlier one.
             for agent in agents.filter(|a| a.agent_id.as_ref() == Some(&agent_id)) {
-                agent.override_audit.clone_from(&audit);
+                merge_audit(&mut agent.override_audit, audit.as_ref());
             }
         }
         s.timeline.push(SessionTimelineSpan {
@@ -679,6 +847,10 @@ fn card_code(session: &Session, target: &BreakpointTarget) -> Option<String> {
 pub fn attention_items(held: &HeldBreakpoints, sessions: &[Session]) -> Vec<AttentionItem> {
     let held = held.lock();
     let item = |(id, h): (&BreakpointId, &Held)| {
+        // A hold that took a decision just before a pause needs nobody.
+        if h.decided.is_some() {
+            return None;
+        }
         let s = sessions.iter().find(|s| s.id == h.state.session_id);
         let s = s.filter(|s| !is_ended(s.status))?;
         let (_, label) = node_agent(s, &h.state.node_id);
@@ -731,17 +903,18 @@ pub async fn carried_over(
 mod tests {
     use std::collections::BTreeMap;
 
-    use flow_contracts::{NodeId, OutputKind, SessionId, TurnId};
+    use flow_contracts::{
+        NodeId, OutputKind, SessionId, TurnId,
+        session_runtime::{RunOverrideKind, SessionEvent},
+    };
+    use tempfile::TempDir;
 
     use super::*;
 
-    #[test]
-    fn a_decision_whose_wait_has_ended_keeps_the_hold() -> Result<(), String> {
-        let sid = SessionId::new("ses_a");
-        let target = BreakpointTarget::Node {
-            node_id: NodeId::new("a"),
-        };
-        let state = HeldBreakpointState {
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn state(sid: &SessionId, target: &BreakpointTarget) -> HeldBreakpointState {
+        HeldBreakpointState {
             session_id: sid.clone(),
             target: target.clone(),
             node_id: NodeId::new("a"),
@@ -752,17 +925,89 @@ mod tests {
             expected_output_kind: OutputKind::Any,
             can_manual_replace: false,
             held_at_utc_ms: 1,
-        };
-        let plan = BreakpointPlan {
+        }
+    }
+
+    fn plan(sid: &SessionId, card: Option<&str>, target: &BreakpointTarget) -> BreakpointPlan {
+        BreakpointPlan {
             session_id: sid.clone(),
             turn_id: Some(TurnId::new("one")),
-            card_id: None,
-            targets: vec![target],
+            card_id: card.map(CardId::new),
+            targets: vec![target.clone()],
             step_mode: false,
             output_contracts: BTreeMap::new(),
             unrequired_outputs: BTreeSet::new(),
             pause_next: false,
-        };
+        }
+    }
+
+    fn node_a() -> BreakpointTarget {
+        BreakpointTarget::Node {
+            node_id: NodeId::new("a"),
+        }
+    }
+
+    async fn store() -> Result<(TempDir, WorkspaceDb), Box<dyn std::error::Error>> {
+        let dir = TempDir::new()?;
+        let db = WorkspaceDb::connect(&dir.path().join("store.db")).await?;
+        Ok((dir, db))
+    }
+
+    async fn log(db: &WorkspaceDb, sid: &SessionId, event: SessionEvent) -> TestResult {
+        let run = Some(RunId::new("run_a"));
+        db.event_store()
+            .append(NewEvent::session(sid.clone(), run, event))
+            .await?;
+        Ok(())
+    }
+
+    fn reached(id: &BreakpointId, target: &BreakpointTarget) -> SessionEvent {
+        SessionEvent::BreakpointReached {
+            breakpoint_id: id.clone(),
+            run_id: RunId::new("run_a"),
+            node_id: NodeId::new("a"),
+            target: target.clone(),
+            turn_id: Some(TurnId::new("one")),
+        }
+    }
+
+    fn decided(id: &BreakpointId) -> SessionEvent {
+        SessionEvent::BreakpointResolved {
+            breakpoint_id: id.clone(),
+            run_id: RunId::new("run_a"),
+            node_id: NodeId::new("a"),
+            action: Some(BreakpointActionRequest::Run {
+                brief: None,
+                named_values: None,
+            }),
+            by: Actor::User,
+            override_audit: None,
+            released: None,
+        }
+    }
+
+    /// The resolutions of `sid` in the log, as (id, released).
+    async fn resolutions(
+        db: &WorkspaceDb,
+        sid: &SessionId,
+    ) -> Result<Vec<(BreakpointId, Option<BreakpointRelease>)>, Box<dyn std::error::Error>> {
+        let events = db.event_store().breakpoint_events(sid).await?;
+        Ok((events.into_iter())
+            .filter_map(|e| match e.payload {
+                EventPayload::Session(SessionEvent::BreakpointResolved {
+                    breakpoint_id,
+                    released,
+                    ..
+                }) => Some((breakpoint_id, released)),
+                EventPayload::Session(_) | EventPayload::Run(_) => None,
+            })
+            .collect())
+    }
+
+    #[test]
+    fn a_decision_whose_wait_has_ended_keeps_the_hold() -> Result<(), String> {
+        let sid = SessionId::new("ses_a");
+        let target = node_a();
         let register = HeldBreakpoints::default();
         let id = BreakpointId::new("bkp_a");
         // The run's wait ended (a pause or a stop cut it) before the decision was sent.
@@ -770,8 +1015,8 @@ mod tests {
         drop(decided);
         let entry = Held {
             run_id: RunId::new("run_a"),
-            state,
-            plan,
+            state: state(&sid, &target),
+            plan: plan(&sid, None, &target),
             decide: Some(decide),
             decided: None,
         };
@@ -783,6 +1028,143 @@ mod tests {
         let refused = register.decide(&sid, &id, &run, 2).err();
         assert_eq!(refused.map(|e| e.0.status), Some(409));
         assert!(register.lock().contains_key(&id));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_decision_sent_just_before_a_pause_is_resolved_once_and_never_listed() -> TestResult {
+        let (_dir, db) = store().await?;
+        let (sid, target, id) = (
+            SessionId::new("ses_a"),
+            node_a(),
+            BreakpointId::new("bkp_a"),
+        );
+        log(&db, &sid, reached(&id, &target)).await?;
+        log(&db, &sid, decided(&id)).await?;
+        // The pause cut the wait after the decision was sent: the hold is kept with it.
+        let register = HeldBreakpoints::default();
+        let entry = Held {
+            run_id: RunId::new("run_a"),
+            state: state(&sid, &target),
+            plan: plan(&sid, None, &target),
+            decide: None,
+            decided: Some(BreakpointDecision {
+                action: BreakpointActionRequest::ContinueRemovingBreakpoint,
+                by: Actor::User,
+            }),
+        };
+        register.lock().insert(id.clone(), entry);
+        assert!(register.of_session(&sid).is_empty());
+        assert!(attention_items(&register, &[]).is_empty());
+        let stop = (BreakpointRelease::Stopped, Actor::User, true);
+        release_holds(&register, &db, &sid, stop).await;
+        assert_eq!(resolutions(&db, &sid).await?, [(id, None)]);
+        assert!(register.lock().is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_hold_whose_run_ended_is_released_once_and_held_anew() -> TestResult {
+        let (_dir, db) = store().await?;
+        let (sid, target, id) = (
+            SessionId::new("ses_a"),
+            node_a(),
+            BreakpointId::new("bkp_a"),
+        );
+        log(&db, &sid, reached(&id, &target)).await?;
+        let register = HeldBreakpoints::default();
+        let (decide, _waiting) = oneshot::channel();
+        let entry = Held {
+            run_id: RunId::new("run_a"),
+            state: state(&sid, &target),
+            plan: plan(&sid, None, &target),
+            decide: Some(decide),
+            decided: None,
+        };
+        register.lock().insert(id.clone(), entry);
+        // A sibling failed and the run ended under the hold: nothing shows it, and a retry
+        // never takes its id up while its release waits to be logged.
+        {
+            let mut all = register.lock();
+            register.run_cut(&mut all, &id);
+        }
+        assert!(register.of_session(&sid).is_empty());
+        assert!(register.taken(&id, None));
+        let run_ended = (id.clone(), Some(BreakpointRelease::RunEnded));
+        release_run(&register, &db, &sid, &RunId::new("run_a")).await;
+        assert_eq!(
+            resolutions(&db, &sid).await?,
+            std::slice::from_ref(&run_ended)
+        );
+        // The session ending afterwards logs nothing more, and the hold is closed in the log:
+        // the next run of the node logs a hold of its own.
+        let finish = (BreakpointRelease::Finished, Actor::User, true);
+        release_holds(&register, &db, &sid, finish).await;
+        release_run(&register, &db, &sid, &RunId::new("run_a")).await;
+        assert_eq!(resolutions(&db, &sid).await?, [run_ended]);
+        let events = db.event_store().breakpoint_events(&sid).await?;
+        assert!(unresolved(events).is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn a_later_decision_without_edits_keeps_the_override_mark() {
+        let audit = |overrides: Vec<RunOverrideKind>, at| RunOverrideAudit {
+            overrides,
+            by: Actor::User,
+            at_utc_ms: at,
+        };
+        let mut mark = None;
+        merge_audit(
+            &mut mark,
+            Some(&audit(vec![RunOverrideKind::EditedBrief], 1)),
+        );
+        merge_audit(&mut mark, None);
+        assert_eq!(mark, Some(audit(vec![RunOverrideKind::EditedBrief], 1)));
+        let both = vec![RunOverrideKind::EditedBrief, RunOverrideKind::EditedInputs];
+        merge_audit(&mut mark, Some(&audit(both.clone(), 2)));
+        assert_eq!(mark, Some(audit(both, 2)));
+    }
+
+    #[tokio::test]
+    async fn a_card_decided_before_a_pause_is_not_held_again_once_resumed() -> TestResult {
+        let (_dir, db) = store().await?;
+        let sid = SessionId::new("ses_a");
+        let card = BreakpointTarget::Card {
+            card_id: CardId::new("crd_1"),
+        };
+        let id = BreakpointId::new("bkp_a");
+        // Held at the card, then paused: the resumed run holds there again. Decided, then
+        // paused: the resumed run of the turn and card plans anew and runs straight on.
+        let steps = [(reached(&id, &card), true), (decided(&id), false)];
+        let register = HeldBreakpoints::default();
+        for (event, holds) in steps {
+            log(&db, &sid, event).await?;
+            let mut resumed = plan(&sid, Some("crd_1"), &card);
+            drop_decided_card(&register, &db, &mut resumed).await;
+            assert_eq!(resumed.targets.contains(&card), holds);
+            // Another turn still holds at the card.
+            let mut other = plan(&sid, Some("crd_1"), &card);
+            other.turn_id = Some(TurnId::new("two"));
+            drop_decided_card(&register, &db, &mut other).await;
+            assert!(other.targets.contains(&card));
+        }
+        // A decision the pause kept for the resumed run to take keeps the card held, so the
+        // run meets the hold and takes the decision.
+        let entry = Held {
+            run_id: RunId::new("run_a"),
+            state: state(&sid, &card),
+            plan: plan(&sid, Some("crd_1"), &card),
+            decide: None,
+            decided: Some(BreakpointDecision {
+                action: BreakpointActionRequest::ContinueRemovingBreakpoint,
+                by: Actor::User,
+            }),
+        };
+        register.lock().insert(id, entry);
+        let mut resumed = plan(&sid, Some("crd_1"), &card);
+        drop_decided_card(&register, &db, &mut resumed).await;
+        assert!(resumed.targets.contains(&card));
         Ok(())
     }
 }

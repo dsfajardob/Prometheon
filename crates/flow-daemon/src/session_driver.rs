@@ -40,7 +40,7 @@ use tokio::{sync::oneshot, task::JoinSet};
 
 use crate::{
     agent_executor::SessionRunContext,
-    breakpoints_routes::{HeldBreakpoints, SessionBreakpoints},
+    breakpoints_routes::{HeldBreakpoints, SessionBreakpoints, release_run},
     db::WorkspaceDb,
     error::DaemonError,
     gates_routes::{Taken, decide_or_take_winner},
@@ -330,6 +330,13 @@ impl Driver {
             }
             self.sync_node_gates().await?;
             if cut.is_none() {
+                // A node still held when its run ended on its own (a sibling failed, a limit, a
+                // cancel of the run) is released in the log, so no hold stays open.
+                let ok = matches!(&result, Ok(d) if d.summary.status == RunStatus::Succeeded);
+                if let Some(run_id) = self.run_ids.get(&key).filter(|_| !ok) {
+                    let db = self.store.db();
+                    release_run(&self.held, db, &self.sid, run_id).await;
+                }
                 self.finish_run(key.clone(), result).await?;
                 // Paused before its output passed: the unit runs again once resumed.
                 let unit = self.state.current_unit(&key.turn_id, key.card_id.as_ref());
@@ -1451,10 +1458,14 @@ impl Driver {
                     }
                 }
                 let unit = (&key.turn_id, key.card_id.as_ref());
-                context.breakpoints = session.as_ref().and_then(|s| {
-                    let (nodes, kind) = (&slice.graph.nodes, step.output_kind);
-                    SessionBreakpoints::for_step(s, unit, nodes, kind, (&self.held, &self.store))
-                });
+                context.breakpoints = match session.as_ref() {
+                    Some(s) => {
+                        let (nodes, kind) = (&slice.graph.nodes, step.output_kind);
+                        let on = (&self.held, &self.store);
+                        SessionBreakpoints::for_step(s, unit, nodes, kind, on).await
+                    }
+                    None => None,
+                };
                 let root = Some(self.store.paths().workspace_root.clone());
                 let launch = RunLaunch::Graph {
                     flow: slice.graph,

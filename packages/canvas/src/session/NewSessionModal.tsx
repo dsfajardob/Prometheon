@@ -715,12 +715,13 @@ function NewSessionModalBody(
     };
   }, [preflightKey, spec003Client]);
 
-  // What a launch carries over: the pauses of the latest session of this project and flow.
+  // What a launch carries over, as the daemon does: the step pauses (never the cards) of the
+  // latest session a person started of this project and flow.
   const knownSessions = useSessionStore((s) => s.sessions);
   const carriedPauses = knownSessions
-    .filter((s) => s.project_id === chosenProject?.id && s.flow_id === selectedFlowId)
+    .filter((s) => s.project_id === chosenProject?.id && s.flow_id === selectedFlowId && s.trigger_attribution == null)
     .reduce<Session | null>((latest, s) => (latest === null || s.created_at_utc_ms > latest.created_at_utc_ms ? s : latest), null)
-    ?.breakpoints?.length ?? 0;
+    ?.breakpoints?.filter((t) => t.target === 'node').length ?? 0;
   const inputFields = extractInputFields(preflight?.inputs ?? [], choices.named_inputs).filter((f) => f.mediaKind !== 'Workspace');
   const hasSpecStep = flowSteps.some((s) => s.skippable_when === 'input_is_spec');
   const hasCardsStep = flowSteps.some((s) => s.skippable_when === 'user_authored_cards' || s.output_kind === 'Cards');

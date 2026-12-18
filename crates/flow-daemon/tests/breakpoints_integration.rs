@@ -11,7 +11,7 @@
 //! manual output (422, still held), runs with an edited brief under an override mark, and a
 //! Step holds the next node; a pause completes while a node is held and keeps the hold; a
 //! restart keeps the hold's id; a stop, or removing the breakpoint, releases a hold a pause
-//! kept, in the log too.
+//! kept, in the log too; a run cancelled under a hold closes it in the log once.
 
 use std::{os::unix::fs::PermissionsExt, path::PathBuf, sync::Arc, time::Duration};
 
@@ -482,6 +482,56 @@ async fn a_restart_keeps_the_hold_id_and_a_stop_releases_a_paused_hold() -> Test
             (id, Some(Some(BreakpointRelease::Stopped)))
         ]
     );
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_run_cancelled_while_held_releases_its_hold_once() -> TestResult {
+    let (data, ws, bin) = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let d = boot(&data, &bin).await?;
+    let (sid, id) = held_at_a(&d, &ws).await?;
+    let uri = format!("/api/sessions/{sid}");
+    let held = call(
+        &d,
+        Method::GET,
+        &format!("{uri}/breakpoints/held"),
+        Value::Null,
+    )
+    .await?
+    .1;
+    let run_id = held[0]["run_id"].as_str().unwrap_or_default().to_owned();
+    // Cancelled through the API (not by the session): the turn fails, nothing holds, and
+    // the log closes the hold as ended with its run, once.
+    let (status, _) = call(
+        &d,
+        Method::POST,
+        &format!("/api/runs/{run_id}/cancel"),
+        json!({}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    let id = BreakpointId::new(id.as_str().unwrap_or_default());
+    let closed = [
+        (id.clone(), None),
+        (id, Some(Some(BreakpointRelease::RunEnded))),
+    ];
+    for _ in 0..100 {
+        if breakpoint_log(&d, &ws, &sid).await? == closed {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(breakpoint_log(&d, &ws, &sid).await?, closed);
+    let held_uri = format!("{uri}/breakpoints/held");
+    assert_eq!(
+        call(&d, Method::GET, &held_uri, Value::Null).await?.1,
+        json!([])
+    );
+    // Ending the session afterwards (if it has not ended already) logs nothing more.
+    call(&d, Method::POST, &format!("{uri}/cancel"), json!({})).await?;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(breakpoint_log(&d, &ws, &sid).await?, closed);
     d.shutdown().await;
     Ok(())
 }

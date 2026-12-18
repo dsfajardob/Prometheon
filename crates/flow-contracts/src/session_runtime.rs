@@ -316,8 +316,9 @@ pub enum BreakpointActionRequest {
     ContinueRemovingBreakpoint,
 }
 
-/// Why a hold ended without a decision: the session was stopped, cancelled or finished, or
-/// its breakpoint (or step mode) was removed while the session was paused.
+/// Why a hold ended without a decision: the session was stopped, cancelled or finished, its
+/// breakpoint (or step mode) was removed while the session was paused, or its run ended
+/// without the session (a sibling node failed, a time or token limit, a cancel of the run).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum BreakpointRelease {
@@ -325,6 +326,7 @@ pub enum BreakpointRelease {
     Cancelled,
     Finished,
     Removed,
+    RunEnded,
 }
 
 /// What the user changed about one run at a breakpoint.
@@ -942,8 +944,8 @@ pub enum SessionEvent {
     },
     /// A hold ended. With `action` the person decided (`override_audit` is set when they
     /// changed the node's brief, inputs or output); without it nobody decided and `released`
-    /// says why the hold ended: the session was stopped, cancelled or finished, or the
-    /// breakpoint was removed while the session was paused.
+    /// says why the hold ended: the session was stopped, cancelled or finished, the
+    /// breakpoint was removed while the session was paused, or the hold's run ended.
     BreakpointResolved {
         breakpoint_id: BreakpointId,
         run_id: RunId,
