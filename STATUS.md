@@ -4,7 +4,7 @@ Updated 2026-12-18. Rules: `docs/plan/RULES.md`. Archive: `IMPLEMENTATION_PLAN.m
 
 ## User directives active (2026-12-16)
 1. **Continuous execution quota policy:** No daily slice pauses (`AGY_MAX_DAILY_WEEKLY_BURN_PCT=100`). Pause to wait only if 5-hour session usage reaches **90%** (`<= 10%` remaining) or weekly usage reaches **95%** (`<= 5%` remaining); hard stop only if weekly runs totally dry (`0%` remaining).
-2. **Open Plugin Architecture & Optional Graph RAG (`D-061`):** Open `prometheon-plugin.json` v1 capability for user & community plugins (opt-in, zero overhead when disabled, bare `env_names` only per HC2, all runtime data under `<workspace>/.prometheon/plugins/<plugin_id>/` per HC8), shipped with optional `plugins/graph-rag/` MCP stdio + skill reference plugin and `docs/PLUGINS.md` SDK & authoring guide.
+2. **Open Plugin Architecture & Optional Graph RAG (`D-070`):** Open `prometheon-plugin.json` v1 capability for user & community plugins (opt-in, zero overhead when disabled, bare `env_names` only per HC2, all runtime data under `<workspace>/.prometheon/plugins/<plugin_id>/` per HC8), shipped with optional `plugins/graph-rag/` MCP stdio + skill reference plugin and `docs/PLUGINS.md` SDK & authoring guide.
 
 3. **No Antigravity from 2026-12-16 08:45 (user):** Fable orchestrates and Opus sub-agents implement and review (`Agent` tool, one task worktree each, brief from `brief.py`, at most 3 in parallel). Do not wait for the Antigravity reset. Spend the Claude quota on as much autonomous work as possible, watching the weekly one; when a session limit stops the work, resume in the next window. Claude usage cannot be read from the shell.
 
@@ -38,7 +38,7 @@ Checkout: `epic/EPC-004-session-control` (from the verified EPC-005 tip `a6736f0
 ## Tracker
 Roadmap (progress per epic, what is missing, parallel waves): `docs/plan/ROADMAP.md`.
 - **E00 foundation: done** (39 tasks; `docs/plan/E00-VERIFICATION.md`, awaits user merge to `main`).
-- **EPC-001 Workers: done** (all 7 catalog features + `FTR-PLUGINS` / `D-061` verified green).
+- **EPC-001 Workers: done** (all 7 catalog features + `FTR-PLUGINS` / `D-070` verified green).
 - **EPC-002 Flow authoring: done** (all 7 catalog features / 28 tasks verified green).
 - **EPC-003 Project context: done** (all 4 catalog features / 20 tasks verified green).
 - **EPC-005 Worker runtime: done** (46 tasks; `docs/plan/EPC-005-VERIFICATION.md`, awaits user merge to `main`).

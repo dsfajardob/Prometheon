@@ -1,6 +1,6 @@
 # Roadmap — progress, what is missing, what can run in parallel
 
-Updated 2026-12-18. High level only: epics, not tasks. Task rows live in `IMPLEMENTATION_PLAN.md` §6
+Updated 2026-12-18 (settings and plugins replan). High level only: epics, not tasks. Task rows live in `IMPLEMENTATION_PLAN.md` §6
 (read through `scripts/orchestration/brief.py`); the live state is `STATUS.md`. Branches: all work is on
 `dev`; `main` mirrors origin/main until a PR from `dev`.
 
@@ -28,14 +28,14 @@ Progress counts the plan's task rows merged on `dev`. "Missing" names the featur
 | EPC-018 Local trust and durability | T0 | Not started (0/27) | Run environment, single writer, backup and restore; disclaimer, process cleanup, request boundary, storage compatibility and retention are partial | 004 |
 | EPC-016 Workspace navigation | T2 | Not started (0/22) | Language selection, contextual help; keyboard access, home/navigation and adaptive layout are partial | 003 |
 | EPC-015 Asset production | T1 | Not started (0/25) | Art direction, studio examples; asset collection, asset workers and media review are partial | 001, 003, 006, 008, 009 |
-| EPC-010 Retrieval and project memory | T1 | Not started (0/8) | Context files, brain state | 003, 004 (light), 005 |
-| EPC-014 Team improvement | T3 | Not started (0/10) | Prompt lab, improvement review of past runs | 001, 012 |
+| EPC-010 Knowledge plugin: Graph RAG and Brain | T1 | Not started (0/19) | Optional `knowledge` plugin: graph retrieval first, vector retrieval only with the user's own embedding model and vector DB (nothing hosted by Prometheon), the Brain (shared project memory with history and undo), what was retrieved and why; context files stay core | 024 |
+| EPC-014 Prompt Lab plugin | T2 | Not started (0/15) | Optional `prompt-lab` plugin: versioned prompts, experiments of prompt variants (only on a click, bounded, cost shown first), side-by-side scoring, improvement agents that propose reviewable diffs, rollback; the run retrospective moves here | 001, 024 |
 | EPC-019 Distribution and assurance | T2 | Not started (0/8) | Local installation and model-free verification (both partial) | 018 |
 | EPC-020 Runtime portability | T2 | Not started (0/5), proposed | Platform services (partial) | 005, 009, 019 |
 | EPC-021 Connected knowledge | T2 | Not started (0/3), proposed | Context inspection | 001, 003, 008, 010, 015 |
 | EPC-022 Assisted oversight | T2 | Not started (0/3), proposed | Breaker (monitored automation) | 004, 005, 008, 011, 020, 021 |
-
-Totals: 5 of 23 epics done (E00, 001, 002, 003, 005); 221 of 581 planned task rows merged (38%), counting EPC-004's 38 of 47.
+| EPC-023 Settings and preferences | T1 | Not started (0/16) | One Settings screen: personal, the default CLI (Builder chat, new agents and sessions), appearance and notifications, confirmations, project overrides, export/import/reset; today's runtime settings move in | 004 |\n| EPC-024 Plugin platform | T1 | Not started (0/19) | Install from a folder or Git URL with a trust review, update, remove; on/off per app, project and agent with zero cost when off; plugin surfaces in the product drawn by the host; contributed agents, flows and templates; a check command and guide | 023 |\n
+Totals: 5 of 23 epics done (E00, 001, 002, 003, 005); 221 of 627 planned tasks merged (35%), counting EPC-004's 38 of 47. EPC-017 Learning (the scripted demo) was dropped on 2026-12-18 (D-061).
 
 ## What can run in parallel
 
@@ -44,12 +44,13 @@ when the epics it needs are merged on `dev`.
 
 | Wave | Epics, in parallel | Can start | Why this grouping |
 |---|---|---|---|
-| A — now | Finish **EPC-004**; **013** Consumption; **016** Workspace navigation; **010** Retrieval and memory | Now | Each needs only finished epics (010 has one light link to 004). |
+| A — now | Finish **EPC-004**; **023** Settings; **013** Consumption; **016** Workspace navigation | Now | Each needs only what is on `dev` (023 uses EPC-004's settings lock, already merged). |
 | B | **018** Local trust; **011** Human coordination; **007** Spec and planning | After EPC-004 (007 also after 013) | All three lean on session control. |
+| Plugins (own track) | **024** Plugin platform, then **010** Knowledge plugin and **014** Prompt Lab plugin in parallel | 024 after 023; 010 and 014 after 024 | The plugin track touches its own folders (`plugins/`, the Library code, Settings > Plugins) and runs beside waves B to E. |\n| C | **009** Git delivery + **008** Card completion | After 007 | They depend on each other: one team builds them together, delivery first. |
 | C | **009** Git delivery + **008** Card completion | After 007 | They depend on each other: one team builds them together, delivery first. |
-| D | **006** Custom and composite work; **019** Distribution | After 008 and 010 (019 after 018) | 006 needs cards and memory; 019 needs local trust. |
+| D | **006** Custom and composite work; **019** Distribution | After 008 and FTR-FILES of 010 (context files stay core; 019 after 018) | 006 needs cards and context files; 019 needs local trust. |
 | E | **012** Run visibility; **015** Asset production; **020** Runtime portability | After 006 (020 after 019) | 012 and 015 build on composite work. |
-| F | **014** Team improvement; **021** Connected knowledge | After 012 (021 after 015) | Both read the records the earlier waves produce. |
+| F | **021** Connected knowledge (what a prompt contained; stays core) | After 012 and 015 | Reads the records the earlier waves produce. |
 | G | **022** Assisted oversight | After 011, 020 and 021 | Last, since it depends on the most. |
 
 Limits on running in parallel:
