@@ -394,9 +394,16 @@ pub fn apply_session_context(
             vars.insert("card.brief".to_owned(), card.brief.clone());
             vars.insert("card.acceptance_criteria".to_owned(), criteria);
         }
-        let text: Vec<_> = extra.iter().map(|p| p.content.as_str()).collect();
+        // The brief goes in by its own slot, so a brief edited at a breakpoint is what runs.
+        let brief_part = |p: &&ComposedPromptPart| p.origin == PromptPartOrigin::HandoffBrief;
+        let slots_brief = extra.iter().any(|p| brief_part(&p));
+        let rest = extra.iter().filter(|p| !brief_part(p));
+        let text: Vec<_> = rest.map(|p| p.content.as_str()).collect();
         vars.insert(SESSION_CONTEXT_VAR.to_owned(), text.join("\n\n"));
         let prompt_in = has_prompt_in.contains(&node.id);
+        if slots_brief {
+            *prompt_template = with_slot(prompt_template, "brief", prompt_in);
+        }
         *prompt_template = with_slot(prompt_template, SESSION_CONTEXT_VAR, prompt_in);
         plan.prompt.main_parts.extend(extra);
     }

@@ -1527,7 +1527,8 @@ impl RunManager {
             cut_probe: Some(Arc::new(CasCutProbe {
                 store: Arc::clone(&store),
             }) as Arc<dyn CutRunProbe>),
-            breakpoints: (ctx.breakpoints.as_ref()).map(|b| b.for_run(&run_id)),
+            breakpoints: (ctx.breakpoints.as_ref())
+                .map(|b| b.for_run(&run_id, (pause_drain.clone(), cancel.clone()))),
         });
         set_system_prompts(&mut planned, &composed_prompts);
         // A session step run's human review nodes wait at a gate the person decides.

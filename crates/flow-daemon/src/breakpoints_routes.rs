@@ -35,6 +35,7 @@ use flow_engine::{
     },
 };
 use tokio::sync::oneshot;
+use tokio_util::sync::CancellationToken;
 
 use crate::{
     db::WorkspaceDb,
@@ -63,7 +64,8 @@ struct Held {
     state: HeldBreakpointState,
     /// The run's plan as it started: a decision is checked against it before it is sent.
     plan: BreakpointPlan,
-    decide: oneshot::Sender<BreakpointDecision>,
+    /// `None` while the session is paused: the hold waits for the resumed run to hold again.
+    decide: Option<oneshot::Sender<BreakpointDecision>>,
 }
 
 impl HeldBreakpoints {
@@ -72,12 +74,18 @@ impl HeldBreakpoints {
     }
 }
 
-/// Takes a hold out of the nodes held now when its wait ends, also when its run is cut.
-struct Forget<'a>(&'a HeldBreakpoints, BreakpointId);
+/// Takes a hold out of the nodes held now when its wait ends or its run is stopped; a pause
+/// keeps it, waiting for the resumed run.
+struct Forget<'a>(&'a Holder, BreakpointId);
 
 impl Drop for Forget<'_> {
     fn drop(&mut self) {
-        self.0.lock().remove(&self.1);
+        let (drain, stop) = &self.0.cut;
+        let mut held = self.0.bp.held.lock();
+        match held.get_mut(&self.1) {
+            Some(entry) if drain.is_cancelled() && !stop.is_cancelled() => entry.decide = None,
+            Some(_) | None => drop(held.remove(&self.1)),
+        }
     }
 }
 
@@ -147,12 +155,18 @@ impl SessionBreakpoints {
     }
 
     /// The breakpoints of the run `run_id`.
+    /// `cut` is the run's pause drain and stop: a pause keeps its holds, a stop ends them.
     #[must_use]
-    pub fn for_run(&self, run_id: &RunId) -> RunBreakpoints {
+    pub fn for_run(
+        &self,
+        run_id: &RunId,
+        cut: (CancellationToken, CancellationToken),
+    ) -> RunBreakpoints {
         let run_id = run_id.clone();
         let holder = Holder {
             bp: self.clone(),
             run_id,
+            cut,
         };
         RunBreakpoints {
             plan: self.plan.clone(),
@@ -164,6 +178,7 @@ impl SessionBreakpoints {
 struct Holder {
     bp: SessionBreakpoints,
     run_id: RunId,
+    cut: (CancellationToken, CancellationToken),
 }
 
 #[async_trait]
@@ -176,6 +191,42 @@ impl BreakpointHandler for Holder {
         if let Some(refusal) = refusal {
             tracing::warn!(node = %held.node_id, refusal, "breakpoint decision refused; held again");
         }
+        let card = self.bp.plan.card_id.as_ref();
+        // The hold a pause kept for this node goes on under its id; else a new one is logged.
+        let parked = self.bp.held.lock().iter().find_map(|(id, h)| {
+            let same = (h.decide.is_none() && h.plan.card_id.as_ref() == card)
+                && (h.state.session_id == held.session_id && h.state.node_id == held.node_id)
+                && h.state.turn_id == held.turn_id;
+            same.then(|| (id.clone(), h.state.held_at_utc_ms))
+        });
+        let mut state = held.clone();
+        let id = match parked {
+            Some((id, since)) => {
+                state.held_at_utc_ms = since;
+                id
+            }
+            None => self.reached(held).await,
+        };
+        let (decide, decided) = oneshot::channel();
+        let entry = Held {
+            run_id: self.run_id.clone(),
+            state,
+            plan: self.bp.plan.clone(),
+            decide: Some(decide),
+        };
+        self.bp.held.lock().insert(id.clone(), entry);
+        let _forget = Forget(self, id);
+        match decided.await {
+            Ok(decision) => decision,
+            // Only a cancelled run takes the hold away; its wait ends with the run.
+            Err(_) => std::future::pending().await,
+        }
+    }
+}
+
+impl Holder {
+    /// Logs a new hold before it waits.
+    async fn reached(&self, held: &HeldBreakpointState) -> BreakpointId {
         let id = BreakpointId::new(generate_prefixed_ulid("bkp"));
         let reached = SessionEvent::BreakpointReached {
             breakpoint_id: id.clone(),
@@ -189,20 +240,7 @@ impl BreakpointHandler for Holder {
         if let Err(err) = self.bp.store.db().event_store().append(event).await {
             tracing::warn!(node = %held.node_id, error = %err, "breakpoint hold not logged");
         }
-        let (decide, decided) = oneshot::channel();
-        let entry = Held {
-            run_id: self.run_id.clone(),
-            state: held.clone(),
-            plan: self.bp.plan.clone(),
-            decide,
-        };
-        self.bp.held.lock().insert(id.clone(), entry);
-        let _forget = Forget(&self.bp.held, id);
-        match decided.await {
-            Ok(decision) => decision,
-            // Only a cancelled run takes the hold away; its wait ends with the run.
-            Err(_) => std::future::pending().await,
-        }
+        id
     }
 }
 
@@ -280,6 +318,10 @@ async fn resolve(
             let detail = format!("Breakpoint '{bp_id}' is not held");
             return Err(Spec002ApiError::not_found(detail));
         };
+        if entry.decide.is_none() {
+            let detail = "The session is paused; resume it to decide at this breakpoint";
+            return Err(Spec002ApiError::conflict(detail, Vec::new()));
+        }
         let mut plan = entry.plan.clone();
         let resolved = plan.resolve(&entry.state, action.clone(), Actor::User, now);
         let audit = match resolved.map_err(|m| Spec002ApiError::unprocessable(m, Vec::new()))? {
@@ -306,7 +348,9 @@ async fn resolve(
         by: Actor::User,
     };
     // A run cut meanwhile has nothing left to go on with.
-    let _ = held.decide.send(decision);
+    if let Some(decide) = held.decide {
+        let _ = decide.send(decision);
+    }
     let ended = Some(session.status).filter(|s| is_ended(*s));
     record(store.db(), &held.state, &action, audit, (ended, now)).await?;
     Ok(StatusCode::NO_CONTENT)
@@ -373,7 +417,8 @@ fn card_code(session: &Session, target: &BreakpointTarget) -> Option<String> {
 pub fn attention_items(held: &HeldBreakpoints, sessions: &[Session]) -> Vec<AttentionItem> {
     let held = held.lock();
     let item = |(id, h): (&BreakpointId, &Held)| {
-        let s = sessions.iter().find(|s| s.id == h.state.session_id)?;
+        let s = sessions.iter().find(|s| s.id == h.state.session_id);
+        let s = s.filter(|s| !is_ended(s.status))?;
         let (_, label) = node_agent(s, &h.state.node_id);
         Some(AttentionItem {
             id: format!("att_bkp_{id}"),

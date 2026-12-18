@@ -9,7 +9,7 @@
 //! Breakpoints over a fake CLI: a launch carries the last session's breakpoints over and a
 //! trigger's session starts with none; a held node shows in "Needs you", refuses an invalid
 //! manual output (422, still held), runs with an edited brief under an override mark, and a
-//! Step holds the next node.
+//! Step holds the next node; a pause completes while a node is held and keeps the hold.
 
 use std::{os::unix::fs::PermissionsExt, path::PathBuf, sync::Arc, time::Duration};
 
@@ -249,9 +249,76 @@ async fn carry_over_needs_you_invalid_skip_edit_and_step() -> TestResult {
     let marks: Vec<&Value> = marks.iter().map(|m| &m["overrides"]).collect();
     assert_eq!(marks, [&json!(["edited_brief"]), &json!(["edited_inputs"])]);
     let calls = std::fs::read_to_string(bin.path().join("calls"))?;
-    assert!(calls.contains("Edited input"), "{calls}");
+    assert!(
+        calls.contains("Edited input") && calls.contains("Edited plan"),
+        "{calls}"
+    );
     let held_now = call(&d, Method::GET, &held_uri, Value::Null).await?.1;
     assert_eq!(held_now, json!([]));
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_pause_completes_while_held_and_the_hold_waits_through_resume() -> TestResult {
+    let (data, ws, bin) = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let d = boot(&data, &bin).await?;
+    let body = json!({"name": "P", "description": "", "root_path": ws.path()});
+    let project = call(&d, Method::POST, "/api/projects", body).await?.1;
+    let launch = json!({"project_id": project["id"], "flow_id": "flw_bp", "title": "bp", "brief": "Goal",
+        "yolo_enabled": false, "turns": [], "max_rounds": 1});
+    let first = call(&d, Method::POST, "/api/sessions", launch.clone())
+        .await?
+        .1;
+    let first_uri = format!("/api/sessions/{}", first["id"].as_str().unwrap_or_default());
+    until(&d, &first_uri, ended).await?;
+    let body = json!({"breakpoints": [{"target": "node", "node_id": "a"}]});
+    call(&d, Method::PUT, &format!("{first_uri}/breakpoints"), body).await?;
+    let sid = call(&d, Method::POST, "/api/sessions", launch).await?.1["id"].clone();
+    let uri = format!("/api/sessions/{}", sid.as_str().unwrap_or_default());
+    let held_uri = format!("{uri}/breakpoints/held");
+    let held_a = |h: &Value| h[0]["held"]["node_id"] == "a";
+    let held = until(&d, &held_uri, held_a).await?;
+    let id = held[0]["breakpoint_id"].clone();
+    let resolve = format!(
+        "{uri}/breakpoints/{}/resolve",
+        id.as_str().unwrap_or_default()
+    );
+
+    // Paused with `a` still held and in "Needs you"; a decision waits for the resume.
+    call(&d, Method::POST, &format!("{uri}/pause"), json!({})).await?;
+    until(&d, &uri, |s| s["status"] == "Paused").await?;
+    assert_eq!(
+        call(&d, Method::GET, &held_uri, Value::Null).await?.1[0]["breakpoint_id"],
+        id
+    );
+    let attention = call(&d, Method::GET, "/api/attention", Value::Null)
+        .await?
+        .1;
+    let items = attention.as_array().into_iter().flatten();
+    assert!(
+        items
+            .into_iter()
+            .any(|i| i["kind"] == "BreakpointReached" && i["session_id"] == sid)
+    );
+    let run = json!({"action": "run"});
+    assert_eq!(
+        call(&d, Method::POST, &resolve, run.clone()).await?.0,
+        StatusCode::CONFLICT
+    );
+
+    // Resumed, the same hold waits for the person; deciding runs `a` and the session ends.
+    call(&d, Method::POST, &format!("{uri}/resume"), json!({})).await?;
+    until(&d, &uri, |s| s["status"] != "Paused").await?;
+    for _ in 0..100 {
+        if call(&d, Method::POST, &resolve, run.clone()).await?.0 == StatusCode::NO_CONTENT {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    until(&d, &uri, ended).await?;
+    let calls = std::fs::read_to_string(bin.path().join("calls"))?;
+    assert_eq!(calls.matches("--model").count(), 4, "{calls}");
     d.shutdown().await;
     Ok(())
 }
