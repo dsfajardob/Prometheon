@@ -139,6 +139,8 @@ pub struct RunControls {
     pub guard_limits: SessionGuardLimits,
     /// Reads what a cut node left to resume from; without it the cut runs carry nothing.
     pub cut_probe: Option<Arc<dyn CutRunProbe>>,
+    /// Where the run holds before nodes start; `None` holds nowhere.
+    pub breakpoints: Option<RunBreakpoints>,
 }
 
 /// A node whose run a stop cut.
@@ -394,6 +396,7 @@ pub trait BreakpointHandler: Send + Sync {
 }
 
 /// Breakpoints of one run: where it holds and who decides.
+#[derive(Clone)]
 pub struct RunBreakpoints {
     pub plan: BreakpointPlan,
     pub handler: Arc<dyn BreakpointHandler>,
@@ -551,8 +554,17 @@ impl FlowCoordinator {
         controls: &RunControls,
     ) -> Result<RunEnd, EngineError> {
         let cancel = controls.stop_now.clone();
-        self.run(run_id, workspace, graph, cancel, Some(controls), None, None)
-            .await
+        let breakpoints = controls.breakpoints.clone();
+        self.run(
+            run_id,
+            workspace,
+            graph,
+            cancel,
+            Some(controls),
+            None,
+            breakpoints,
+        )
+        .await
     }
 
     /// Runs a session's flow again from `checkpoint`: finished nodes are not run again and the
@@ -573,7 +585,7 @@ impl FlowCoordinator {
             cancel,
             Some(controls),
             Some(checkpoint),
-            None,
+            controls.breakpoints.clone(),
         )
         .await
     }
@@ -5972,6 +5984,7 @@ mod tests {
             pause_drain: CancellationToken::new(),
             guard_limits: limits,
             cut_probe: probe,
+            breakpoints: None,
         }
     }
 

@@ -493,6 +493,11 @@ export type AttentionItem = {
 	 *  reading the item's id.
 	 */
 	trigger_id?: TriggerId | null,
+	/**
+	 *  The held breakpoint a `BreakpointReached` item is about, so the UI opens its
+	 *  inspector without reading the item's id.
+	 */
+	breakpoint_id?: BreakpointId | null,
 };
 
 export type AttentionKind = "HumanReviewGate" | "TurnWaitingForYou" | "BlockedCard" | "FailedTurn" | "AgentQuestion" | "QuotaWarning" | 
@@ -526,6 +531,15 @@ export type BreakpointActionRequest =
 { action: "skip_with_manual_output"; output: FlowValue } | 
 /**  Remove the breakpoint and run on. */
 { action: "continue_removing_breakpoint" };
+
+export type BreakpointId = string;
+
+/**
+ *  Why a hold ended without a decision: the session was stopped, cancelled or finished, its
+ *  breakpoint (or step mode) was removed while the session was paused, or its run ended
+ *  without the session (a sibling node failed, a time or token limit, a cancel of the run).
+ */
+export type BreakpointRelease = "stopped" | "cancelled" | "finished" | "removed" | "run_ended";
 
 /**  Where a session holds before work starts: a node of its flow graph, or one card. */
 export type BreakpointTarget = { target: "node"; node_id: NodeId } | { target: "card"; card_id: CardId };
@@ -979,6 +993,11 @@ export type CreateSessionRequest = {
 	named_inputs?: { [key in string]: string } | null,
 	node_overrides?: SessionNodeOverride[] | null,
 	attachments?: SessionAttachment[] | null,
+	/**
+	 *  Start with the breakpoints of the latest earlier session of this project and flow;
+	 *  missing means yes. A session a trigger starts never has any.
+	 */
+	carry_over_breakpoints?: boolean | null,
 };
 
 export type CreateSessionTurnInput = {
@@ -2096,6 +2115,16 @@ export type HarnessStreamEvent =
 ({ type: "unknown"; kind: string }) & { call_id?: never; conversation_id?: never; json?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never; text?: never } | 
 /**  An unrecognized stream event preserved with its optional raw payload. */
 ({ type: "unknown_event"; kind: string; raw?: string | null }) & { call_id?: never; conversation_id?: never; json?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never; text?: never };
+
+/**
+ *  A node held at a breakpoint now (`GET /api/sessions/{id}/breakpoints/held`), with the id
+ *  a decision on it is sent to.
+ */
+export type HeldBreakpoint = {
+	breakpoint_id: BreakpointId,
+	run_id: RunId,
+	held: HeldBreakpointState,
+};
 
 /**
  *  A node held at a breakpoint before it runs: what it would run with, for the user to read
@@ -3504,7 +3533,27 @@ cost_usd?: number | null } |
  *  A node got its place (or ran without one, for `bypass`) after waiting `waited_ms`. The
  *  wait is shown as a queue span and left out of the node's working time.
  */
-{ type: "node_queue_admitted"; run_id: RunId; node_id: NodeId; lane: ExecutionLane; waited_ms: number; bypass?: PermitBypassReason | null };
+{ type: "node_queue_admitted"; run_id: RunId; node_id: NodeId; lane: ExecutionLane; waited_ms: number; bypass?: PermitBypassReason | null } | 
+/**
+ *  A node holds at a breakpoint before it runs, until the person decides. Recorded
+ *  before the hold waits.
+ */
+{ type: "breakpoint_reached"; breakpoint_id: BreakpointId; run_id: RunId; node_id: NodeId; target: BreakpointTarget; turn_id?: TurnId | null; 
+/**  The session round the hold was in; `None` on a hold logged before rounds were kept. */
+round?: number | null; 
+/**
+ *  The attempt of its unit the hold was in, the first one where a pause, stop now or
+ *  restart cut the run and its next attempt goes on with it; `None` on a hold logged
+ *  before attempts were kept.
+ */
+attempt?: number | null } | 
+/**
+ *  A hold ended. With `action` the person decided (`override_audit` is set when they
+ *  changed the node's brief, inputs or output); without it nobody decided and `released`
+ *  says why the hold ended: the session was stopped, cancelled or finished, the
+ *  breakpoint was removed while the session was paused, or the hold's run ended.
+ */
+{ type: "breakpoint_resolved"; breakpoint_id: BreakpointId; run_id: RunId; node_id: NodeId; action?: BreakpointActionRequest | null; by: Actor; override_audit?: RunOverrideAudit | null; released?: BreakpointRelease | null };
 
 export type SessionFolderBinding = {
 	folder_id: string,
@@ -3694,6 +3743,15 @@ export type SessionTurn = {
 	 *  session read fills it from the turn's checkpoints.
 	 */
 	stopped_by?: AttemptEnd | null,
+};
+
+/**
+ *  Where a session holds (`PUT /api/sessions/{id}/breakpoints`): `breakpoints` replaces the
+ *  earlier ones in full; a missing `step_mode` is left as it is.
+ */
+export type SetBreakpointsRequest = {
+	breakpoints: BreakpointTarget[],
+	step_mode?: boolean | null,
 };
 
 /**

@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
+  RunOverrideKind,
   SessionTimelineSpan,
   SessionViewProps,
   TimelineSpanKind,
@@ -25,6 +26,33 @@ function AutoApprovedBadge(props: { readonly testId: string }): ReactElement {
       <Zap className="size-2.5" aria-hidden="true" />
       Auto-approved
     </Badge>
+  );
+}
+
+function overrideLabel(kind: RunOverrideKind): string {
+  switch (kind) {
+    case 'edited_brief':
+    case 'edited_inputs':
+      return 'Edited inputs';
+    case 'manual_output':
+      return 'Manual output';
+    default:
+      return kind satisfies never;
+  }
+}
+
+/** What a person changed at a breakpoint; a hold released without a decision carries no audit. */
+export function OverrideBadges(props: { readonly overrides: readonly RunOverrideKind[]; readonly testId: string }): ReactElement | null {
+  const labels = [...new Set(props.overrides.map(overrideLabel))];
+  if (labels.length === 0) return null;
+  return (
+    <>
+      {labels.map((label) => (
+        <Badge key={label} variant="outline" testId={`${props.testId}-${label.toLowerCase().replace(' ', '-')}`} title="Changed by a person at a breakpoint">
+          {label}
+        </Badge>
+      ))}
+    </>
   );
 }
 
@@ -267,6 +295,7 @@ export function TimelineView(props: SessionViewProps): ReactElement {
               <span>Duration: {formatDurationCompact(selectedSpan.end_utc_ms - selectedSpan.start_utc_ms)}</span>
               {selectedSpan.card_code !== null && selectedSpan.card_code !== undefined ? ` · Card ${selectedSpan.card_code}` : ''}
               {isAutoApproved(selectedSpan) ? <AutoApprovedBadge testId="timeline-selected-auto-approved" /> : null}
+              <OverrideBadges overrides={selectedSpan.override_audit?.overrides ?? []} testId="timeline-selected-override" />
             </div>
           </div>
           {selectedSpan.turn_id !== null &&
@@ -318,7 +347,12 @@ export function TimelineView(props: SessionViewProps): ReactElement {
                       {getSpanPresentation(span.kind).label}
                     </Badge>
                   </td>
-                  <td className="py-1.5 pr-3">{span.label}</td>
+                  <td className="py-1.5 pr-3">
+                    <span className="inline-flex flex-wrap items-center gap-1.5">
+                      {span.label}
+                      <OverrideBadges overrides={span.override_audit?.overrides ?? []} testId={`timeline-table-override-${span.id}`} />
+                    </span>
+                  </td>
                   <td className="py-1.5 pr-3 font-mono text-muted-foreground">
                     <span className="inline-flex items-center gap-1.5">
                       {span.card_code ?? '—'}

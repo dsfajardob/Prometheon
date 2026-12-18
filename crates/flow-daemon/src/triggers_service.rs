@@ -804,6 +804,7 @@ pub async fn blocked_trigger_items(state: &AppState) -> Vec<AttentionItem> {
                 waiting_since_utc_ms: run.fired_at_utc_ms,
                 gate: None,
                 trigger_id: Some(config.id.clone()),
+                breakpoint_id: None,
             });
         }
     }

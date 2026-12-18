@@ -1135,7 +1135,8 @@ describe('Session-wide pause banner and header controls', () => {
   const sentControls = (fetchSpy: Mock<FetchStub>): string[] =>
     fetchSpy.mock.calls
       .map(([input, init]) => `${init?.method ?? 'GET'} ${typeof input === 'string' ? input : ''}`)
-      .filter((call) => call.includes('/sessions/'));
+      // Reads (the Graph view reads the held pauses on mount) send no control.
+      .filter((call) => call.includes('/sessions/') && !call.startsWith('GET '));
 
   afterEach(() => {
     cleanup();

@@ -80,6 +80,11 @@ impl_runtime_id!(QuestionId);
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
 #[serde(transparent)]
+pub struct BreakpointId(pub String);
+impl_runtime_id!(BreakpointId);
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
+#[serde(transparent)]
 pub struct DeliveryId(pub String);
 impl_runtime_id!(DeliveryId);
 
@@ -268,6 +273,24 @@ pub struct HeldBreakpointState {
     pub held_at_utc_ms: i64,
 }
 
+/// A node held at a breakpoint now (`GET /api/sessions/{id}/breakpoints/held`), with the id
+/// a decision on it is sent to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct HeldBreakpoint {
+    pub breakpoint_id: BreakpointId,
+    pub run_id: RunId,
+    pub held: HeldBreakpointState,
+}
+
+/// Where a session holds (`PUT /api/sessions/{id}/breakpoints`): `breakpoints` replaces the
+/// earlier ones in full; a missing `step_mode` is left as it is.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SetBreakpointsRequest {
+    pub breakpoints: Vec<BreakpointTarget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_mode: Option<bool>,
+}
+
 /// What the user decides at a held breakpoint. `brief` and `named_values` replace the held
 /// ones when given; the run then carries a [`RunOverrideAudit`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -291,6 +314,19 @@ pub enum BreakpointActionRequest {
     SkipWithManualOutput { output: FlowValue },
     /// Remove the breakpoint and run on.
     ContinueRemovingBreakpoint,
+}
+
+/// Why a hold ended without a decision: the session was stopped, cancelled or finished, its
+/// breakpoint (or step mode) was removed while the session was paused, or its run ended
+/// without the session (a sibling node failed, a time or token limit, a cancel of the run).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum BreakpointRelease {
+    Stopped,
+    Cancelled,
+    Finished,
+    Removed,
+    RunEnded,
 }
 
 /// What the user changed about one run at a breakpoint.
@@ -895,6 +931,40 @@ pub enum SessionEvent {
         waited_ms: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         bypass: Option<PermitBypassReason>,
+    },
+    /// A node holds at a breakpoint before it runs, until the person decides. Recorded
+    /// before the hold waits.
+    BreakpointReached {
+        breakpoint_id: BreakpointId,
+        run_id: RunId,
+        node_id: NodeId,
+        target: BreakpointTarget,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn_id: Option<TurnId>,
+        /// The session round the hold was in; `None` on a hold logged before rounds were kept.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        round: Option<u32>,
+        /// The attempt of its unit the hold was in, the first one where a pause, stop now or
+        /// restart cut the run and its next attempt goes on with it; `None` on a hold logged
+        /// before attempts were kept.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        attempt: Option<NonZeroU32>,
+    },
+    /// A hold ended. With `action` the person decided (`override_audit` is set when they
+    /// changed the node's brief, inputs or output); without it nobody decided and `released`
+    /// says why the hold ended: the session was stopped, cancelled or finished, the
+    /// breakpoint was removed while the session was paused, or the hold's run ended.
+    BreakpointResolved {
+        breakpoint_id: BreakpointId,
+        run_id: RunId,
+        node_id: NodeId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        action: Option<BreakpointActionRequest>,
+        by: Actor,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        override_audit: Option<RunOverrideAudit>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        released: Option<BreakpointRelease>,
     },
 }
 

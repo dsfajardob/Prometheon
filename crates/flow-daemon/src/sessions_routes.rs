@@ -148,6 +148,7 @@ pub fn sessions_router() -> Router<AppState> {
         .route("/sessions/{id}/finish", post(finish_session))
         .route("/attention", get(list_attention_items))
         .merge(crate::gates_routes::gates_router())
+        .merge(crate::breakpoints_routes::breakpoints_router())
 }
 
 /// Recomputes the session's status after a route write. A status the driver set when it
@@ -1415,6 +1416,14 @@ pub(crate) async fn create_session_as(
         launch.as_ref().map(|l| &l.flow),
     )
     .await;
+    // A launch starts with the breakpoints of the last one of this flow unless the person
+    // says not to; a trigger's session starts with none.
+    let breakpoints = match (&req.flow_id, &trigger_attribution) {
+        (Some(flow_id), None) if req.carry_over_breakpoints != Some(false) => {
+            crate::breakpoints_routes::carried_over(store.db(), &project_id, flow_id).await?
+        }
+        (Some(_) | None, _) => None,
+    };
     let launch_snapshot = launch.as_ref().map(|l| SessionLaunchSnapshot {
         flow: l.flow.clone(),
         skipped_step_ids: l.report.skipped_step_ids.clone(),
@@ -1432,7 +1441,7 @@ pub(crate) async fn create_session_as(
     });
     let mut session = Session {
         blocked_by: None,
-        breakpoints: None,
+        breakpoints,
         step_mode: None,
         trigger_attribution,
         after_restart: None,
@@ -2145,6 +2154,36 @@ async fn control_session_as(
         SessionControl::Cancel => Some(LifecycleRequest::Cancel),
         SessionControl::Finish => None,
     };
+    // A stop, cancel or finish ends the session's breakpoint holds (one already paused also
+    // when the session stays as it is); the runs it cuts take their waiting holds along.
+    let release = match control {
+        SessionControl::StopNow => {
+            Some(flow_contracts::session_runtime::BreakpointRelease::Stopped)
+        }
+        SessionControl::Cancel => {
+            Some(flow_contracts::session_runtime::BreakpointRelease::Cancelled)
+        }
+        SessionControl::Finish => {
+            Some(flow_contracts::session_runtime::BreakpointRelease::Finished)
+        }
+        SessionControl::Pause | SessionControl::Resume => None,
+    };
+    let by = match reason {
+        PauseReason::User | PauseReason::EmergencyStop => Actor::User,
+        PauseReason::Restart
+        | PauseReason::Quota { .. }
+        | PauseReason::Limit { .. }
+        | PauseReason::Failure { .. } => Actor::System,
+    };
+    let release_holds = |live_too: bool| {
+        let (held, sid) = (&state.session_drivers.held, &sid);
+        let release = release.map(|r| (r, by.clone(), live_too));
+        async move {
+            if let Some(release) = release {
+                crate::breakpoints_routes::release_holds(held, db, sid, release).await;
+            }
+        }
+    };
     let mut saved = None;
     for _ in 0..8 {
         let Some(mut session) = db.get_session(&sid, None).await? else {
@@ -2193,6 +2232,7 @@ async fn control_session_as(
             Spec002ApiError::conflict(detail, Vec::new())
         })?;
         if next == current {
+            release_holds(false).await;
             return Ok((
                 StatusCode::ACCEPTED,
                 Json(with_stopped_by(&store, session).await?),
@@ -2265,6 +2305,7 @@ async fn control_session_as(
     // The tokens fire under the lock, so a resume right after cannot meet a late cancel; a
     // finish lets the runs going run to the end of their step.
     let cancels = matches!(control, SessionControl::StopNow | SessionControl::Cancel);
+    release_holds(cancels).await;
     for run_id in &live {
         match control {
             SessionControl::Pause => state.run_manager.drain_run(run_id).await,
@@ -3513,6 +3554,8 @@ async fn list_attention_items(
     });
     let mut items = derive_attention_items(&sessions);
     attach_open_gates(&mut items, &sessions, gates);
+    let held = &state.session_drivers.held;
+    items.extend(crate::breakpoints_routes::attention_items(held, &sessions));
     items.extend(crate::triggers_service::blocked_trigger_items(&state).await);
     // A broken catalog.json must not hide the rest of "Needs you".
     match crate::catalog_routes::removed_model_attention_items(&state).await {

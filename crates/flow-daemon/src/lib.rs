@@ -13,6 +13,7 @@ pub mod agent_executor;
 pub mod artifacts_db;
 pub mod artifacts_routes;
 pub mod avatar;
+pub mod breakpoints_routes;
 pub mod builder_db;
 pub mod builder_mcp;
 pub mod builder_routes;

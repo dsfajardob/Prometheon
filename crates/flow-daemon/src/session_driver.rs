@@ -40,6 +40,9 @@ use tokio::{sync::oneshot, task::JoinSet};
 
 use crate::{
     agent_executor::SessionRunContext,
+    breakpoints_routes::{
+        HeldBreakpoints, HoldUnit, SessionBreakpoints, hold_attempt, release_run,
+    },
     db::WorkspaceDb,
     error::DaemonError,
     gates_routes::{Taken, decide_or_take_winner},
@@ -65,6 +68,8 @@ pub struct SessionDrivers {
     controls: Arc<Mutex<HashMap<SessionId, Arc<tokio::sync::Mutex<()>>>>>,
     /// Sessions whose last pass stopped on a plan limit, and how many times holds cleared.
     parked: Arc<Mutex<(HashMap<SessionId, Parked>, u64)>>,
+    /// The nodes held at a breakpoint now, across sessions.
+    pub held: Arc<HeldBreakpoints>,
 }
 
 type Parked = (Arc<WorkspaceStore>, Arc<RunManager>);
@@ -100,7 +105,8 @@ impl SessionDrivers {
                 let again = if runs.stopping() {
                     false
                 } else {
-                    match drive(&store, &runs, &sid, &control, &mut ready).await {
+                    let held = &drivers.held;
+                    match drive(&store, (&runs, held), &sid, &control, &mut ready).await {
                         Ok(held) => held && !drivers.park(&sid, (&store, &runs), cleared),
                         Err(err) => {
                             tracing::warn!(session = %sid, error = %err, "session driver stopped");
@@ -236,6 +242,8 @@ struct Driver {
     /// Gates the store closed with no decision while this pass saw them open: YOLO leaves
     /// them; the next rebuild drops them.
     gone: BTreeSet<GateId>,
+    /// The nodes held at a breakpoint now; a step run's holds are put there.
+    held: Arc<HeldBreakpoints>,
 }
 
 /// Why a session starts nothing more.
@@ -265,12 +273,12 @@ const STOP_NOW_CUT: &str = "Cut by stop now; it runs again when the session resu
 /// `true` when YOLO stopped on a plan limit.
 async fn drive(
     store: &Arc<WorkspaceStore>,
-    runs: &Arc<RunManager>,
+    (runs, held): (&Arc<RunManager>, &Arc<HeldBreakpoints>),
     sid: &SessionId,
     control: &Arc<tokio::sync::Mutex<()>>,
     ready: &mut Option<oneshot::Sender<()>>,
 ) -> Result<bool, DaemonError> {
-    let Some(mut d) = Driver::rebuild(store, runs, sid, control).await? else {
+    let Some(mut d) = Driver::rebuild(store, (runs, held), sid, control).await? else {
         return Ok(false);
     };
     let passed = d.pass(ready).await;
@@ -324,6 +332,13 @@ impl Driver {
             }
             self.sync_node_gates().await?;
             if cut.is_none() {
+                // A node still held when its run ended on its own (a sibling failed, a limit, a
+                // cancel of the run) is released in the log, so no hold stays open.
+                let ok = matches!(&result, Ok(d) if d.summary.status == RunStatus::Succeeded);
+                if let Some(run_id) = self.run_ids.get(&key).filter(|_| !ok) {
+                    let db = self.store.db();
+                    release_run(&self.held, db, &self.sid, run_id).await;
+                }
                 self.finish_run(key.clone(), result).await?;
                 // Paused before its output passed: the unit runs again once resumed.
                 let unit = self.state.current_unit(&key.turn_id, key.card_id.as_ref());
@@ -871,7 +886,7 @@ impl Driver {
     /// counts as failed; a `pending` one is a retry asked for.
     async fn rebuild(
         store: &Arc<WorkspaceStore>,
-        runs: &Arc<RunManager>,
+        (runs, held): (&Arc<RunManager>, &Arc<HeldBreakpoints>),
         sid: &SessionId,
         control: &Arc<tokio::sync::Mutex<()>>,
     ) -> Result<Option<Self>, DaemonError> {
@@ -1097,6 +1112,7 @@ impl Driver {
             harness_of: None,
             limit_held: false,
             gone: BTreeSet::new(),
+            held: Arc::clone(held),
         };
         for (key, run_id, records) in reawait {
             driver.records.insert(key.clone(), records);
@@ -1371,7 +1387,9 @@ impl Driver {
     async fn start_run(&mut self, key: UnitKey, repair: Option<String>) -> Result<(), DaemonError> {
         let step = self.step(&key.turn_id)?;
         let session = self.store.db().get_session(&self.sid, None).await?;
-        let (brief, cards) = session.map(|s| (s.brief, s.cards)).unwrap_or_default();
+        let (brief, cards) = (session.as_ref())
+            .map(|s| (s.brief.clone(), s.cards.clone()))
+            .unwrap_or_default();
         let card = cards
             .into_iter()
             .find(|c| Some(&c.id) == key.card_id.as_ref());
@@ -1390,7 +1408,7 @@ impl Driver {
             .map(|n| n.id.clone())
             .collect();
         let slot = (key.turn_id.clone(), key.card_id.clone());
-        let context = SessionRunContext {
+        let mut context = SessionRunContext {
             session_id: self.sid.clone(),
             turn_id: key.turn_id.clone(),
             brief,
@@ -1399,6 +1417,7 @@ impl Driver {
             feedback,
             no_send_back,
             resume: self.resume.remove(&slot),
+            breakpoints: None,
         };
         let started = match compile_turn_slice(&self.graph, &step, &self.overrides, &self.entry) {
             Ok(mut slice) => {
@@ -1440,6 +1459,24 @@ impl Driver {
                         .await?;
                     }
                 }
+                context.breakpoints = match session.as_ref() {
+                    Some(s) => {
+                        // An attempt that goes on from one a pause, stop now or restart cut
+                        // holds as that one: a card decided there is not held again.
+                        let checkpoints = self.store.db().list_checkpoints(&self.sid).await?;
+                        let slot = (&key.turn_id, key.card_id.as_ref());
+                        let unit = HoldUnit {
+                            turn_id: &key.turn_id,
+                            card_id: key.card_id.as_ref(),
+                            round: self.state.round,
+                            attempt: hold_attempt(&checkpoints, slot, key.attempt),
+                        };
+                        let (nodes, kind) = (&slice.graph.nodes, step.output_kind);
+                        let on = (&self.held, &self.store);
+                        SessionBreakpoints::for_step(s, &unit, nodes, kind, on).await
+                    }
+                    None => None,
+                };
                 let root = Some(self.store.paths().workspace_root.clone());
                 let launch = RunLaunch::Graph {
                     flow: slice.graph,
@@ -2292,7 +2329,7 @@ async fn wait_for_run(runs: &RunManager, run_id: &RunId) -> RunResult {
 }
 
 /// The plainest contract of a step's declared output kind (`OutputKind::Text` is `text`).
-fn contract_for(kind: OutputKind) -> OutputContract {
+pub(crate) fn contract_for(kind: OutputKind) -> OutputContract {
     let tag = format!("{kind:?}").to_lowercase();
     let plain = serde_json::json!({"kind": tag, "expected_files": [], "accepted_mimes": []});
     serde_json::from_value(plain).unwrap_or(OutputContract::Any)
