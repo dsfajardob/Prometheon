@@ -24,6 +24,7 @@ Cross-platform desktop and web orchestrator for CLI-based LLM harnesses (`agy`, 
 - **TypeScript Toolchain:** **TypeScript 7 (`typescript@^7.1`, native Go compiler)** using parallel `tsc --build --checkers 4` + **`oxlint` with `oxlint-tsgolint@7`** (`oxlint --type-aware`) for Go-powered type-aware linting.
 - **Frontend (`packages/`):** **React 19**, **Vite 7**, **`@xyflow/react` (v12)**, **Zustand**, **Tailwind CSS v4**, **`shadcn/ui` (`@prometheon/ui` / `components.json`)**, and the **OKLCH Dual-Theme Design System ([`DESIGN.md`](DESIGN.md))**.
 - **Asset Viewers (Inspector-only):** `@xterm/xterm` and HTML5 media today; CodeMirror 6 and React Three Fiber are not installed yet (add them with the task that first needs them).
+- **Optional Plugins:** installable, off until enabled, zero processes and zero prompt tokens when off (`docs/PLUGINS.md`, plan EPC-024). A plugin never stores credentials and keeps its data in `<workspace>/.prometheon/plugins/<id>/`. No plugin UI code loads at run time: community plugins declare their views as data that the host draws; first-party plugin screens are compiled into `packages/canvas/src/plugins/<id>/`.
 - **Coded Agent Workers (not built yet):** Local **Bun** (TypeScript) and **`uv`** (Python) JSON-RPC worker processes.
 
 ---
@@ -75,6 +76,7 @@ Cross-platform desktop and web orchestrator for CLI-based LLM harnesses (`agy`, 
 ├── DESIGN.md                 # Canonical OKLCH Dual-Theme & shadcn/ui Design System spec
 ├── components.json           # shadcn/ui (nova + Tailwind v4) workspace configuration
 ├── tsconfig.base.json        # TypeScript 7 (Go native compiler) strict config
+├── plugins/                  # Optional plugins (prometheon-plugin.json + stdio MCP server each); SDK guide in docs/PLUGINS.md
 ├── definitions/              # Versioned external JSON definitions (synced + runtime-loaded)
 │   ├── agents/               # Built-in raw CLI & role agent config JSONs (*.json)
 │   ├── flows/                # Built-in FlowConfigFile template JSONs (*.json)
@@ -96,7 +98,7 @@ Cross-platform desktop and web orchestrator for CLI-based LLM harnesses (`agy`, 
 │   ├── contracts/            # specta-generated TS types + UI plugin interfaces
 │   ├── domain/               # Daemon API clients, DefinitionRegistry, generatedDefinitions (bundle for tests) & Zustand stores
 │   ├── ui/                   # Reusable stateless UI primitives & folder picker modal
-│   ├── canvas/               # Home, 9-view Sessions, Flows directory/turn-graph, Workspaces & per-harness screens (src/harness/)
+│   ├── canvas/               # Home, 9-view Sessions, Flows directory/turn-graph, Workspaces, per-harness screens (src/harness/), Settings (src/settings/) & first-party plugin screens (src/plugins/<id>/, mounted only while that plugin is on)
 │   ├── nodes/                # [Start, Input, Agent, Loop, End] node plugins + AgentCard & InsideAgentEditor
 │   └── inspectors/           # Lazy-loaded log terminal, asset/diff panels and typed output renderers
 └── tests/
@@ -115,7 +117,7 @@ All frontend work across `packages/{ui,nodes,inspectors,canvas}` MUST follow **[
    - Speak in clear workflow terms:
      - **Home:** `Needs you` (human-in-the-loop gates), `Continue` (active/resumable runs), `The last 30 days` (health & usage), and `Projects` (native folder-picker backed).
      - **Sessions:** Personalized user-authored **Turns** (with `None`, `Optional`, or `Required` outputs) across 9 focused views (`Summary`, `Turn`, `Board`, `Plan`, `Graph`, `Usage`, `Assets`, `Timeline`, `Replay` — never `Retrospective`).
-     - **Flows:** Keep the **Flows Directory Page** strictly focused on **Created Flows** (at the beginning, `+ New Flow`) and **Templates** (at the end) with miniature graph previews and confirmation modals on every `Duplicate` and `Delete` action; open the **Dedicated Flow Graph View** as a separate screen featuring an upper **Step DAG** timeline (showing each Step's named & typed output), a left drag-and-drop Agents & Nodes palette, `▷ Start`, framed Entry `Inputs`, visual **Step** containers (each with an editable `Out: <name> · <Kind>` popover and optional `Conversation · N turns` badge), inner-Step `Loop` packages (`Rounds`), `□ End`, and floating matte HUD chrome (`bg-popover/90 backdrop-blur-md`).
+     - **Flows:** Keep the **Flows Directory Page** strictly focused on **Created Flows** (at the beginning, `+ New Flow`) and **Templates** (at the end) with miniature graph previews and confirmation modals on every `Duplicate` and `Delete` action by default (the user may turn off in Settings only the confirmations of actions that can be undone, D-069); open the **Dedicated Flow Graph View** as a separate screen featuring an upper **Step DAG** timeline (showing each Step's named & typed output), a left drag-and-drop Agents & Nodes palette, `▷ Start`, framed Entry `Inputs`, visual **Step** containers (each with an editable `Out: <name> · <Kind>` popover and optional `Conversation · N turns` badge), inner-Step `Loop` packages (`Rounds`), `□ End`, and floating matte HUD chrome (`bg-popover/90 backdrop-blur-md`).
 3. **Visible Capabilities, Commands & Outputs:**
    - Every Agent page MUST surface its backing CLI harness class, interactive personalized commands (`/status`, `/usage`, etc.), and—for non-raw agents—its declarative config JSON (`agents/<id>.json`).
    - Every Agent node on a flow graph MUST visibly display its assigned **Step** and declared **Output Type** (`code`, `asset`, `any`, `cards`, `verdict`, `text`, `data`), an `8px` semantic status dot (pulsing only when `Running`), `>= 14px` `.prometheon-port-handle` hit targets with live drag-time port compatibility feedback (`data-port-compatible`), Step-output-aware wireless **`⇥ In` / `⇢ Feeds` data portal chips** (referencing upstream named & typed Step outputs like `spec · Text` or `cards · Cards`, paired with matching payload pills on Step-to-Step DAG spine arrows and zero `"Data wires"` toggle clutter), and a self-contained `--status-accent` **On-Card `"Can talk"` footer chip** with a 1-click `Popover` peer checklist (never detached floor chips or synthetic hover/consult wires).
