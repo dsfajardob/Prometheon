@@ -41,3 +41,4 @@ export * from './catalogStore';
 export * from './limitsApiClient';
 export * from './settingsStore';
 export * from './defaultCliRules';
+export * from './desktopNotifications';

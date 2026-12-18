@@ -7,6 +7,7 @@ import {
   createInvocationsApiClient,
   createLimitsApiClient,
   createWorkerApiClient,
+  startDesktopNotifications,
   useAppSettingsStore,
 } from '@prometheon/domain';
 import { FlowWorkbench } from './FlowWorkbench';
@@ -20,6 +21,8 @@ import './styles.css';
 const workerClient = createWorkerApiClient(resolveApiBaseUrl());
 startApplyingSettings(workerClient);
 void useAppSettingsStore.getState().load(workerClient).catch(() => undefined);
+// Desktop notifications stay silent until the user turns them on in Settings.
+startDesktopNotifications();
 
 const rootElement = document.getElementById('root');
 if (rootElement === null) {
