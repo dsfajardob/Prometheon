@@ -534,6 +534,10 @@ pub struct SessionLaunchSnapshot {
     /// How many cards run at once, resolved at launch from the project and the user.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_max_parallel_cards: Option<NonZeroU32>,
+    /// The YOLO switches resolved at launch (chosen, project, flow, user); turning YOLO on
+    /// later with none logged uses these. Absent on sessions launched before it was stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_yolo: Option<YoloConfig>,
     #[specta(type = specta_typescript::Number)]
     pub launched_at_utc_ms: i64,
 }
@@ -636,6 +640,11 @@ pub struct Session {
     /// sessions created before the switches were kept with the session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub yolo: Option<YoloConfig>,
+    /// The YOLO switches resolved when a session without a launch snapshot (a custom
+    /// session) was created, the user's settings included; turning YOLO on later uses them,
+    /// so a later change in Settings never changes a session that already started (D-066).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_yolo: Option<YoloConfig>,
     pub turns: Vec<SessionTurn>,
     pub cards: Vec<SessionCard>,
     pub timeline: Vec<SessionTimelineSpan>,

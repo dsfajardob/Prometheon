@@ -20,14 +20,15 @@ use super::{
 pub const DEFAULT_YOLO_MAX_ROUNDS: NonZeroU32 = NonZeroU32::MIN.saturating_add(4);
 
 /// The YOLO switches of the most specific scope that sets any (session, then project, then
-/// flow), taken whole: switches are never mixed across scopes.
+/// flow, then the user's default), taken whole: switches are never mixed across scopes.
 #[must_use]
 pub fn resolve_yolo_config(
     session: Option<&YoloConfig>,
     project: Option<&YoloConfig>,
     flow: Option<&YoloConfig>,
+    user: Option<&YoloConfig>,
 ) -> YoloConfig {
-    [session, project, flow]
+    [session, project, flow, user]
         .into_iter()
         .flatten()
         .find(|c| **c != YoloConfig::default())
@@ -253,21 +254,27 @@ mod tests {
 
     #[test]
     fn resolve_yolo_config_takes_the_most_specific_non_empty_scope_whole() {
-        let (s, p, f) = (
+        let (s, p, f, u) = (
             yolo(&[GateKind::ApproveCard]),
             yolo(&[GateKind::SelectItems]),
             yolo(&[]),
+            yolo(&[GateKind::ApproveFix]),
         );
         let empty = YoloConfig::default();
-        for (session, project, want) in [
-            (Some(&s), Some(&p), &s),
-            (Some(&empty), Some(&p), &p),
-            (None, None, &f),
-            (None, Some(&empty), &f),
+        for (session, project, flow, want) in [
+            (Some(&s), Some(&p), Some(&f), &s),
+            (Some(&empty), Some(&p), Some(&f), &p),
+            (None, None, Some(&f), &f),
+            (None, Some(&empty), Some(&f), &f),
+            // The user's default only when the launch, the project and the flow set none.
+            (None, None, None, &u),
+            (Some(&empty), Some(&empty), Some(&empty), &u),
+            (None, Some(&p), None, &p),
         ] {
-            assert_eq!(&resolve_yolo_config(session, project, Some(&f)), want);
+            let got = resolve_yolo_config(session, project, flow, Some(&u));
+            assert_eq!(&got, want);
         }
-        assert_eq!(resolve_yolo_config(None, None, None), empty);
+        assert_eq!(resolve_yolo_config(None, None, None, None), empty);
     }
 
     #[test]

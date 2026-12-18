@@ -61,6 +61,10 @@ function changedKeys(saved: AppSettings, changes: AppSettings): AppSettings {
   );
 }
 
+function projectEffectiveById(ids: readonly ProjectId[], values: readonly EffectivePreferences[]): Record<ProjectId, EffectivePreferences> {
+  return Object.fromEntries(ids.flatMap((id, i) => { const p = values[i]; return p === undefined ? [] : [[id, p]]; }));
+}
+
 function refusalByField(err: unknown, keys: readonly string[]): Record<string, string> {
   if (err instanceof Spec002ApiError && err.fields.length > 0) {
     return Object.fromEntries(err.fields.map((f) => [f.field, f.message]));
@@ -77,9 +81,22 @@ export const useAppSettingsStore: UseBoundStore<StoreApi<AppSettingsState>> = cr
   fieldErrors: {},
   load: async (client) => {
     set({ loading: true });
+    // The projects already loaded are read again too, as after a saved write.
+    const projectIds = Object.keys(get().projectEffective);
     try {
-      const [settings, effective] = await Promise.all([client.getSettings(), client.getEffectivePreferences(null)]);
-      set({ settings, effective });
+      // A project that fails to load (deleted meanwhile) keeps its last value and never
+      // stops the user layer from refreshing.
+      const [settings, effective, projects] = await Promise.all([
+        client.getSettings(),
+        client.getEffectivePreferences(null),
+        Promise.allSettled(projectIds.map((id) => client.getEffectivePreferences(id))),
+      ]);
+      const loaded = projectIds.flatMap((id, i) => { const r = projects[i]; return r?.status === 'fulfilled' ? [{ id, value: r.value }] : []; });
+      set((state) => ({
+        settings,
+        effective,
+        projectEffective: { ...state.projectEffective, ...projectEffectiveById(loaded.map((l) => l.id), loaded.map((l) => l.value)) },
+      }));
     } finally {
       set({ loading: false });
     }
@@ -106,7 +123,7 @@ export const useAppSettingsStore: UseBoundStore<StoreApi<AppSettingsState>> = cr
         client.getEffectivePreferences(null),
         ...projectIds.map((id) => client.getEffectivePreferences(id)),
       ]);
-      set({ effective, projectEffective: Object.fromEntries(projectIds.flatMap((id, i) => { const p = projects[i]; return p === undefined ? [] : [[id, p]]; })) });
+      set({ effective, projectEffective: projectEffectiveById(projectIds, projects) });
     } catch {
       // The write is saved; the values in force refresh on the next load.
     }

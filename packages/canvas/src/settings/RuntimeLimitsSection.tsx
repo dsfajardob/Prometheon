@@ -50,11 +50,8 @@ export default function RuntimeLimitsSection(props: SettingsSectionProps): React
       ...rawWorkerClient,
       patchSettings: async (patch) => {
         const saved = await rawWorkerClient.patchSettings(patch);
-        const store = useAppSettingsStore.getState();
-        await Promise.all([
-          store.load(rawWorkerClient),
-          ...Object.keys(store.projectEffective).map((id) => store.loadForProject(rawWorkerClient, id)),
-        ]).catch((): void => undefined);
+        // load also re-reads every project it holds.
+        await useAppSettingsStore.getState().load(rawWorkerClient).catch((): void => undefined);
         return saved;
       },
     };
@@ -87,7 +84,7 @@ export default function RuntimeLimitsSection(props: SettingsSectionProps): React
       {workerClient != null ? (
         <PanelSlot id="runtime" focused={focusedEntryId === 'runtime'}>
           <RuntimeSection
-            harnesses={resolvedHarnesses} workerClient={workerClient}
+            workerClient={workerClient}
             onBrowseDirectory={onBrowseDirectory} onCheckDirectory={onCheckDirectory}
             onCreateDirectory={onCreateDirectory} onDirtyChange={onRuntimeDirty}
           />

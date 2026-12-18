@@ -14,7 +14,7 @@
 use flow_contracts::{
     AgentId, BuilderChat, BuilderChatId, BuilderDraft, BuilderDraftId, BuilderDraftSnapshot,
     BuilderDraftStep, BuilderMessage, BuilderMessageId, BuilderMessageRole, BuilderStepId,
-    BuilderToolCallSummary, FlowId, TokenUsage, now_utc_ms,
+    BuilderToolCallSummary, FlowId, HarnessId, TokenUsage, now_utc_ms,
 };
 use sqlx::{Executor, Row, Sqlite, sqlite::SqliteRow};
 
@@ -78,7 +78,9 @@ fn row_to_chat(row: &SqliteRow) -> Result<BuilderChat, DaemonError> {
         archived: archived_raw != 0,
         orchestrator_agent_id: orchestrator_raw.map(AgentId::new),
         cli_conversation_id: row.try_get("cli_conversation_id")?,
-        cli_conversation_harness_id: None,
+        cli_conversation_harness_id: row
+            .try_get::<Option<String>, _>("cli_conversation_harness_id")?
+            .map(HarnessId::new),
         target_flow_id: target_flow_raw.map(FlowId::new),
         target_agent_id: target_agent_raw.map(AgentId::new),
         draft_id: draft_raw.map(BuilderDraftId::new),
@@ -136,7 +138,8 @@ where
 {
     let row = sqlx::query(
         "SELECT id, title, summary, archived, orchestrator_agent_id, cli_conversation_id,
-                target_flow_id, target_agent_id, draft_id, created_at_utc_ms, updated_at_utc_ms
+                cli_conversation_harness_id, target_flow_id, target_agent_id, draft_id,
+                created_at_utc_ms, updated_at_utc_ms
          FROM builder_chats
          WHERE id = ?1",
     )
@@ -272,12 +275,14 @@ impl WorkspaceDb {
     ) -> Result<Vec<BuilderChat>, DaemonError> {
         let query = if include_archived {
             "SELECT id, title, summary, archived, orchestrator_agent_id, cli_conversation_id,
-                    target_flow_id, target_agent_id, draft_id, created_at_utc_ms, updated_at_utc_ms
+                    cli_conversation_harness_id, target_flow_id, target_agent_id, draft_id,
+                    created_at_utc_ms, updated_at_utc_ms
              FROM builder_chats
              ORDER BY updated_at_utc_ms DESC, id ASC"
         } else {
             "SELECT id, title, summary, archived, orchestrator_agent_id, cli_conversation_id,
-                    target_flow_id, target_agent_id, draft_id, created_at_utc_ms, updated_at_utc_ms
+                    cli_conversation_harness_id, target_flow_id, target_agent_id, draft_id,
+                    created_at_utc_ms, updated_at_utc_ms
              FROM builder_chats
              WHERE archived = 0
              ORDER BY updated_at_utc_ms DESC, id ASC"
@@ -376,20 +381,24 @@ impl WorkspaceDb {
         Ok(Some(chat))
     }
 
-    /// Updates `cli_conversation_id` on a [`BuilderChat`], returning the updated record or `None`.
+    /// Records the CLI conversation of a [`BuilderChat`] and the harness it belongs to,
+    /// returning the updated record or `None`.
     pub async fn set_chat_conversation_id(
         &self,
         chat_id: &BuilderChatId,
         cli_conversation_id: Option<&str>,
+        harness_id: Option<&HarnessId>,
     ) -> Result<Option<BuilderChat>, DaemonError> {
         let now = now_utc_ms();
         let mut tx = self.pool().begin().await?;
         let res = sqlx::query(
             "UPDATE builder_chats
-             SET cli_conversation_id = ?1, updated_at_utc_ms = ?2
-             WHERE id = ?3",
+             SET cli_conversation_id = ?1, cli_conversation_harness_id = ?2,
+                 updated_at_utc_ms = ?3
+             WHERE id = ?4",
         )
         .bind(cli_conversation_id)
+        .bind(harness_id.map(HarnessId::as_str))
         .bind(now)
         .bind(chat_id.as_str())
         .execute(&mut *tx)
@@ -823,12 +832,20 @@ mod tests {
         assert_eq!(renamed.title, "Renamed flow");
 
         let with_conv = db
-            .set_chat_conversation_id(&chat1.id, Some("conv-xyz-123"))
+            .set_chat_conversation_id(
+                &chat1.id,
+                Some("conv-xyz-123"),
+                Some(&HarnessId::new("ClaudeCode")),
+            )
             .await?
             .ok_or("conversation id update should succeed")?;
         assert_eq!(
             with_conv.cli_conversation_id.as_deref(),
             Some("conv-xyz-123")
+        );
+        assert_eq!(
+            with_conv.cli_conversation_harness_id,
+            Some(HarnessId::new("ClaudeCode"))
         );
 
         let archived = db
