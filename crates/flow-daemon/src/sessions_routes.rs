@@ -987,8 +987,9 @@ async fn store_launch_blobs(
 
 /// The YOLO switches a session puts in force, worked out alike for preflight, create, start
 /// and a session turned on again: the chosen ones (the request's, else the last launch's),
-/// else the project's, else the flow's default (its graph's, then its settings'). A legacy
-/// "YOLO on" with no switches chosen therefore means the flow's defaults.
+/// else the project's, else the flow's default (its graph's, then its settings'), else the
+/// user's `default_yolo`. A legacy "YOLO on" with no switches chosen therefore means the
+/// flow's defaults.
 async fn launch_yolo(
     state: &AppState,
     chosen: Option<&YoloConfig>,
@@ -1005,8 +1006,19 @@ async fn launch_yolo(
         auto_resolve_gates: s.auto_resolve_gates.clone(),
         auto_answer_questions: s.auto_answer_questions,
     });
-    let flow_default = resolve_yolo_config(None, graph_yolo.as_ref(), settings_yolo.as_ref());
-    resolve_yolo_config(chosen, project, Some(&flow_default))
+    let flow_default = resolve_yolo_config(None, graph_yolo.as_ref(), settings_yolo.as_ref(), None);
+    let user = user_settings(state).await.default_yolo;
+    resolve_yolo_config(chosen, project, Some(&flow_default), user.as_ref())
+}
+
+/// The user's settings file; an unreadable one sets nothing, so a launch never fails on it.
+async fn user_settings(state: &AppState) -> flow_contracts::AppSettings {
+    crate::settings::read_user_settings(&state.data_dir)
+        .await
+        .unwrap_or_else(|err| {
+            tracing::warn!(error = ?err, "user settings unreadable; launch ignores them");
+            flow_contracts::AppSettings::default()
+        })
 }
 
 /// `yolo` with both switches spelled out, when one of them is on: YOLO is on exactly then.
@@ -1406,6 +1418,14 @@ async fn create_session(
         launch.as_ref().map(|l| &l.flow),
     )
     .await;
+    // Cards at once: the project's preference, else the user's, resolved once here (D-066).
+    let project_cards = (workspace_record.as_ref().and_then(|r| r.settings.as_ref()))
+        .and_then(|s| s.preferences.as_ref())
+        .and_then(|p| p.default_max_parallel_cards);
+    let cards_at_once_default = match project_cards {
+        Some(cards) => Some(cards),
+        None => user_settings(&state).await.default_max_parallel_cards,
+    };
     let launch_snapshot = launch.as_ref().map(|l| SessionLaunchSnapshot {
         flow: l.flow.clone(),
         skipped_step_ids: l.report.skipped_step_ids.clone(),
@@ -1419,7 +1439,7 @@ async fn create_session(
         disabled_node_ids: Some(l.disabled.iter().cloned().collect()),
         chosen_disabled_node_ids: req.disabled_node_ids.clone(),
         attachments: None,
-        default_max_parallel_cards: None,
+        default_max_parallel_cards: cards_at_once_default,
         launched_at_utc_ms: now,
     });
     let mut session = Session {

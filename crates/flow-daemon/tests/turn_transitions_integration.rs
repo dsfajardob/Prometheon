@@ -1107,3 +1107,78 @@ async fn a_session_whose_turns_name_no_step_pairs_them_by_position() -> TestResu
     d.shutdown().await;
     Ok(())
 }
+
+/// New-session defaults are resolved once at launch: the user's cards at once (3) and
+/// auto-decide default when the project and the flow set none, then the project's (1 card,
+/// its own switches) once it sets them; a session already launched keeps what it started with.
+#[cfg(unix)]
+#[tokio::test]
+async fn new_sessions_take_cards_at_once_and_auto_decide_from_the_launch_defaults() -> TestResult {
+    let (data, ws, bin) = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let (marks, counts) = (bin.path().join("marks"), bin.path().join("counts"));
+    std::fs::create_dir(&marks)?;
+    // Each card run counts the runs in flight while it works.
+    let (m, c) = (marks.display(), counts.display());
+    let others = format!("touch {m}/$$; sleep 1; ls {m} | wc -l >> {c}; rm {m}/$$;");
+    let cards = r#"[{"code":"K-1","title":"One","brief":"1"},{"code":"K-2","title":"Two","brief":"2"},{"code":"K-3","title":"Three","brief":"3"}]"#;
+    let cli = factory_cli(bin.path(), cards, "approved", &others)?;
+    let flows = vec![flow(
+        "flw_defaults",
+        &[
+            ("plan", "agt_cards", json!({"output_kind": "Cards"})),
+            ("build", "agt_ok", json!({"step_mode": "per_card_loop"})),
+        ],
+    )?];
+    let (d, project) = boot_with(data.path(), ws.path(), flows, Some(cli)).await?;
+    let user_yolo = json!({"auto_resolve_gates": ["approve_card"]});
+    let user = json!({"default_max_parallel_cards": 3, "default_yolo": user_yolo});
+    assert_eq!(
+        send(&d, Method::PATCH, "/api/settings", user).await?.0,
+        StatusCode::OK
+    );
+    let project_yolo = json!({"auto_resolve_gates": ["select_items"]});
+    let overrides = json!({"settings": {"yolo": project_yolo, "preferences": {"default_max_parallel_cards": 1}}});
+    let launch_opts = json!({"yolo_enabled": true, "max_rounds": 1});
+    let mut first = None;
+    for (step, want_cards, want_yolo) in [(0, 3, &user_yolo), (1, 1, &project_yolo)] {
+        if step == 1 {
+            let uri = format!("/api/projects/{}", project.as_str().unwrap_or_default());
+            assert_eq!(
+                send(&d, Method::PATCH, &uri, overrides.clone()).await?.0,
+                StatusCode::OK
+            );
+        }
+        std::fs::write(&counts, "")?;
+        let s = launch_with(&d, &project, "flw_defaults", launch_opts.clone()).await?;
+        let yolo = serde_json::to_value(&s.yolo)?;
+        assert_eq!(yolo["auto_resolve_gates"], want_yolo["auto_resolve_gates"]);
+        let snap = s
+            .launch_snapshot
+            .as_ref()
+            .and_then(|l| l.default_max_parallel_cards);
+        assert_eq!(snap.map(NonZeroU32::get), Some(want_cards));
+        wait_turns(&d, &s, &[TurnStatus::Done, TurnStatus::Done]).await?;
+        let seen = std::fs::read_to_string(&counts)?;
+        let most = seen
+            .split_whitespace()
+            .filter_map(|n| n.parse::<u32>().ok())
+            .max();
+        assert_eq!(most, Some(want_cards), "runs in flight: {seen:?}");
+        first.get_or_insert(s);
+    }
+    // The settings changed after the first launch: its snapshot keeps what it started with.
+    let first = first.ok_or("no session")?;
+    let (_, body) = send(
+        &d,
+        Method::GET,
+        &format!("/api/sessions/{}", first.id),
+        Value::Null,
+    )
+    .await?;
+    assert_eq!(
+        body["launch_snapshot"]["default_max_parallel_cards"],
+        json!(3)
+    );
+    d.shutdown().await;
+    Ok(())
+}
