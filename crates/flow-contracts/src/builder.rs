@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::{
-    AgentConfigFile, AgentId, FlowConfigFile, FlowId, TokenUsage, generate_prefixed_ulid,
-    impl_branded_id,
+    AgentConfigFile, AgentId, FlowConfigFile, FlowId, HarnessId, TokenUsage,
+    generate_prefixed_ulid, impl_branded_id,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
@@ -160,6 +160,9 @@ pub struct BuilderChat {
     pub orchestrator_agent_id: Option<AgentId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cli_conversation_id: Option<String>,
+    /// The CLI that `cli_conversation_id` belongs to; another CLI starts a new conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli_conversation_harness_id: Option<HarnessId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_flow_id: Option<FlowId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

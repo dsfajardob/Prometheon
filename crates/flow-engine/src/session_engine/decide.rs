@@ -21,7 +21,7 @@ use super::{
 };
 
 /// How many cards a per-card turn runs at once when its step leaves it out.
-pub const DEFAULT_MAX_PARALLEL_CARDS: u32 = 2;
+pub use flow_contracts::settings::DEFAULT_MAX_PARALLEL_CARDS;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EngineCommand {

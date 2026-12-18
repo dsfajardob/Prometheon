@@ -21,7 +21,7 @@ use crate::{
     routes::AppState,
 };
 
-const KNOWN_KEYS: [&str; 11] = [
+const KNOWN_KEYS: [&str; 19] = [
     "default_orchestrator_harness",
     "workspace_root",
     "default_max_parallel_cards",
@@ -33,6 +33,14 @@ const KNOWN_KEYS: [&str; 11] = [
     "after_restart",
     "concurrency",
     "keep_awake_while_running",
+    "profile",
+    "locale",
+    "start_page",
+    "default_cli",
+    "default_yolo",
+    "appearance",
+    "notifications",
+    "confirmations",
 ];
 
 /// Returns `{data_dir}/settings.json`.
@@ -125,6 +133,14 @@ fn parse_settings_object(raw: &Value) -> Result<AppSettings, Spec002ApiError> {
         after_restart: parse_opt(obj, "after_restart", &mut errors),
         concurrency: parse_opt(obj, "concurrency", &mut errors),
         keep_awake_while_running: parse_opt(obj, "keep_awake_while_running", &mut errors),
+        profile: parse_opt(obj, "profile", &mut errors),
+        locale: parse_opt(obj, "locale", &mut errors),
+        start_page: parse_opt(obj, "start_page", &mut errors),
+        default_cli: parse_opt(obj, "default_cli", &mut errors),
+        default_yolo: parse_opt(obj, "default_yolo", &mut errors),
+        appearance: parse_opt(obj, "appearance", &mut errors),
+        notifications: parse_opt(obj, "notifications", &mut errors),
+        confirmations: parse_opt(obj, "confirmations", &mut errors),
     };
     if let Some(raw_url) = settings.local_model_server_url.take() {
         match validate_local_server_url(&raw_url) {
@@ -178,10 +194,99 @@ async fn get_settings(State(state): State<AppState>) -> Result<Json<AppSettings>
     let Some(raw) = read_settings_raw(&settings_file_path(&state.data_dir)).await? else {
         return Ok(Json(AppSettings::default()));
     };
-    let settings: AppSettings = serde_json::from_str(&raw).map_err(|err| {
+    let settings = parse_settings_lenient(&raw).map_err(|err| {
         Spec002ApiError::internal(format!("Failed to parse settings file: {err}"))
     })?;
     Ok(Json(settings))
+}
+
+/// Reads the settings file key by key: a key whose value does not parse (an enum value a newer
+/// version wrote, say) is skipped and logged, so one bad key never fails the whole read.
+fn parse_settings_lenient(text: &str) -> Result<AppSettings, serde_json::Error> {
+    let file: Map<String, Value> = serde_json::from_str(text)?;
+    let mut kept = Map::new();
+    for (key, value) in file {
+        if !KNOWN_KEYS.contains(&key.as_str()) {
+            continue;
+        }
+        let single = Value::Object(Map::from_iter([(key.clone(), value.clone())]));
+        match serde_json::from_value::<AppSettings>(single) {
+            Ok(_) => {
+                kept.insert(key, value);
+            }
+            Err(err) => {
+                tracing::warn!(setting = %key, error = %err, "skipped a setting that does not parse");
+            }
+        }
+    }
+    serde_json::from_value(Value::Object(kept))
+}
+
+/// Takes out of `stored` every known key the patch does not name whose value does not parse on
+/// its own (a value a newer version wrote): it is neither checked nor lost, and is written back
+/// as it was.
+fn set_aside_unparsed(
+    stored: &mut Map<String, Value>,
+    patch: &Map<String, Value>,
+) -> Map<String, Value> {
+    let unparsed: Vec<String> = stored
+        .iter()
+        .filter(|(key, value)| {
+            !patch.contains_key(key.as_str())
+                && KNOWN_KEYS.contains(&key.as_str())
+                && serde_json::from_value::<AppSettings>(Value::Object(Map::from_iter([(
+                    (*key).clone(),
+                    (*value).clone(),
+                )])))
+                .is_err()
+        })
+        .map(|(key, _)| key.clone())
+        .collect();
+    unparsed
+        .into_iter()
+        .filter_map(|key| stored.remove(&key).map(|value| (key, value)))
+        .collect()
+}
+
+/// Applies `patch` to `target` as a JSON merge patch (RFC 7396): objects merge key by key, a
+/// `null` removes its key, anything else replaces.
+fn merge_patch(target: &mut Value, patch: &Value) {
+    let Value::Object(patch) = patch else {
+        *target = patch.clone();
+        return;
+    };
+    if !target.is_object() {
+        *target = Value::Object(Map::new());
+    }
+    if let Value::Object(target) = target {
+        for (key, value) in patch {
+            if value.is_null() {
+                target.remove(key);
+            } else {
+                merge_patch(target.entry(key.clone()).or_insert(Value::Null), value);
+            }
+        }
+    }
+}
+
+/// The dotted path of the first key `patch` sets that the typed settings dropped, which is a
+/// key no setting has (`appearance.theem`).
+fn dropped_patch_key(prefix: &str, patch: &Map<String, Value>, typed: &Value) -> Option<String> {
+    patch.iter().find_map(|(key, value)| {
+        if value.is_null() {
+            return None;
+        }
+        let path = if prefix.is_empty() {
+            key.clone()
+        } else {
+            format!("{prefix}.{key}")
+        };
+        match (typed.get(key), value.as_object()) {
+            (None, _) => Some(path),
+            (Some(child), Some(nested)) => dropped_patch_key(&path, nested, child),
+            (Some(_), None) => None,
+        }
+    })
 }
 
 async fn put_settings(
@@ -189,14 +294,16 @@ async fn put_settings(
     Json(raw): Json<Value>,
 ) -> Result<Json<AppSettings>, Spec002ApiError> {
     let _writing = state.settings_writes.lock().await;
-    write_settings(&state, &raw).await
+    write_settings(&state, &raw, Map::new()).await
 }
 
 /// Saves `raw` as the whole settings and applies its concurrency caps to the live pool. The
-/// caller holds `settings_writes`, so no two writes interleave.
+/// caller holds `settings_writes`, so no two writes interleave. `kept` holds stored values that
+/// do not parse and were not changed; they are written back as they were.
 async fn write_settings(
     state: &AppState,
     raw: &Value,
+    kept: Map<String, Value>,
 ) -> Result<Json<AppSettings>, Spec002ApiError> {
     let settings = parse_settings_object(raw)?;
     let path = settings_file_path(&state.data_dir);
@@ -220,6 +327,9 @@ async fn write_settings(
     {
         merged.extend(known);
     }
+    for (key, value) in kept {
+        merged.entry(key).or_insert(value);
+    }
     // The keys kept from the existing file are written again: a secret someone put there by hand
     // must not be stored a second time by the app (hard constraint 2).
     let merged = Value::Object(merged);
@@ -238,22 +348,32 @@ async fn write_settings(
     Ok(Json(settings))
 }
 
-/// Changes only the keys the body names; a key set to `null` is removed.
+/// Changes only the keys the body names, as a JSON merge patch (RFC 7396): nested objects
+/// merge, a `null` at any depth removes its key, and a key no setting has is refused.
 async fn patch_settings(
     State(state): State<AppState>,
     Json(raw): Json<Value>,
 ) -> Result<Json<AppSettings>, Spec002ApiError> {
     let _writing = state.settings_writes.lock().await;
-    patch_settings_locked(&state, raw).await
+    apply_settings_patch(&state, raw, true).await
 }
 
-/// [`patch_settings`] for a caller that already holds `settings_writes`.
+/// Replaces the top-level keys the body names (a key set to `null` is removed), for a caller
+/// that already holds `settings_writes` and sends whole values.
 pub(crate) async fn patch_settings_locked(
     state: &AppState,
     raw: Value,
 ) -> Result<Json<AppSettings>, Spec002ApiError> {
+    apply_settings_patch(state, raw, false).await
+}
+
+async fn apply_settings_patch(
+    state: &AppState,
+    raw: Value,
+    nested_merge: bool,
+) -> Result<Json<AppSettings>, Spec002ApiError> {
     let Some(patch) = raw.as_object() else {
-        return write_settings(state, &raw).await;
+        return write_settings(state, &raw, Map::new()).await;
     };
     if let Some(key) = patch.keys().find(|k| !KNOWN_KEYS.contains(&k.as_str())) {
         return Err(invalid_field(
@@ -268,14 +388,27 @@ pub(crate) async fn patch_settings_locked(
             Spec002ApiError::internal(format!("Failed to parse existing settings file: {err}"))
         })?,
     };
+    let kept = set_aside_unparsed(&mut merged, patch);
     for (key, value) in patch {
         if value.is_null() {
             merged.remove(key);
+        } else if nested_merge {
+            merge_patch(merged.entry(key.clone()).or_insert(Value::Null), value);
         } else {
             merged.insert(key.clone(), value.clone());
         }
     }
-    write_settings(state, &Value::Object(merged)).await
+    let merged = Value::Object(merged);
+    if nested_merge {
+        let typed = serde_json::to_value(parse_settings_object(&merged)?).map_err(|err| {
+            Spec002ApiError::internal(format!("Failed to serialize settings: {err}"))
+        })?;
+        if let Some(path) = dropped_patch_key("", patch, &typed) {
+            let message = format!("'{path}' is not a setting.");
+            return Err(invalid_field(&path, "unknown_setting", message));
+        }
+    }
+    write_settings(state, &merged, kept).await
 }
 
 #[cfg(test)]
@@ -298,6 +431,20 @@ mod tests {
             after_restart: Some(flow_contracts::session_runtime::AfterRestartPolicy::AutoResume),
             concurrency: Some(flow_contracts::session_runtime::ConcurrencySettings::default()),
             keep_awake_while_running: Some(true),
+            profile: Some(flow_contracts::UserProfile {
+                display_name: Some("Ada".to_owned()),
+            }),
+            locale: Some(flow_contracts::LocalePreferences::default()),
+            start_page: Some(flow_contracts::StartPage::Flows),
+            default_cli: Some(flow_contracts::DefaultCli {
+                harness_id: HarnessId::new("ClaudeCode"),
+                model: None,
+                effort: None,
+            }),
+            default_yolo: Some(flow_contracts::YoloConfig::default()),
+            appearance: Some(flow_contracts::AppearancePreferences::default()),
+            notifications: Some(flow_contracts::NotificationPreferences::default()),
+            confirmations: Some(flow_contracts::ConfirmationPreferences::default()),
         };
         let value = serde_json::to_value(&full)?;
         let obj = value
@@ -306,6 +453,104 @@ mod tests {
         let serialized_keys: BTreeSet<&str> = obj.keys().map(String::as_str).collect();
         let known_keys: BTreeSet<&str> = KNOWN_KEYS.into_iter().collect();
         assert_eq!(serialized_keys, known_keys);
+        // Every setting has an app default or is one of those documented to have none.
+        let defaults = serde_json::to_value(flow_contracts::preference_app_defaults())?;
+        let mut covered: BTreeSet<&str> = defaults
+            .as_object()
+            .map(|o| o.keys().map(String::as_str).collect())
+            .unwrap_or_default();
+        covered.extend([
+            "profile",
+            "default_cli",
+            "workspace_root",
+            "skill_library_path",
+            "local_model_server_url",
+            "legacy_code_check_command",
+            "default_orchestrator_harness",
+        ]);
+        assert_eq!(covered, known_keys);
+        Ok(())
+    }
+
+    #[test]
+    fn patch_merges_nested_groups_and_names_keys_no_setting_has()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut file = serde_json::json!({"appearance": {"theme": "dark", "motion": "reduced"}});
+        merge_patch(
+            &mut file,
+            &serde_json::json!({"appearance": {"density": "compact", "motion": null}}),
+        );
+        assert_eq!(
+            file,
+            serde_json::json!({"appearance": {"theme": "dark", "density": "compact"}})
+        );
+
+        let cases = [
+            (
+                serde_json::json!({"appearance": {"density": "compact"}}),
+                None,
+            ),
+            (
+                serde_json::json!({"appearance": {"theem": "dark"}}),
+                Some("appearance.theem"),
+            ),
+            (
+                serde_json::json!({"notifications": {"sound": false, "volume": 3}}),
+                Some("notifications.volume"),
+            ),
+            (serde_json::json!({"appearance": {"theme": null}}), None),
+        ];
+        for (patch, expected) in cases {
+            let parsed = parse_settings_object(&patch).map_err(|_| "the patch must parse")?;
+            let typed = serde_json::to_value(parsed)?;
+            let obj = patch.as_object().ok_or("patch is an object")?;
+            assert_eq!(
+                dropped_patch_key("", obj, &typed).as_deref(),
+                expected,
+                "{patch}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_patch_keeps_a_stored_value_a_newer_version_wrote() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let mut stored = serde_json::from_value::<Map<String, Value>>(serde_json::json!({
+            "appearance": { "theme": "aurora" },
+            "default_max_parallel_cards": 3
+        }))?;
+        let patch = serde_json::from_value::<Map<String, Value>>(
+            serde_json::json!({ "default_max_parallel_cards": 4 }),
+        )?;
+        let kept = set_aside_unparsed(&mut stored, &patch);
+        assert_eq!(
+            kept.get("appearance"),
+            Some(&serde_json::json!({ "theme": "aurora" }))
+        );
+        assert!(!stored.contains_key("appearance"));
+        assert!(stored.contains_key("default_max_parallel_cards"));
+        // A key the patch names is checked as usual, never set aside.
+        let mut stored_again = Map::from_iter([(
+            "appearance".to_owned(),
+            serde_json::json!({ "theme": "aurora" }),
+        )]);
+        let named = Map::from_iter([(
+            "appearance".to_owned(),
+            serde_json::json!({ "theme": "dark" }),
+        )]);
+        assert!(set_aside_unparsed(&mut stored_again, &named).is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn read_skips_a_key_that_does_not_parse() -> Result<(), Box<dyn std::error::Error>> {
+        let settings = parse_settings_lenient(
+            r#"{"appearance":{"theme":"sepia"},"start_page":"flows","keep_awake_while_running":true,"future_key":1}"#,
+        )?;
+        assert_eq!(settings.appearance, None);
+        assert_eq!(settings.start_page, Some(flow_contracts::StartPage::Flows));
+        assert_eq!(settings.keep_awake_while_running, Some(true));
         Ok(())
     }
 }

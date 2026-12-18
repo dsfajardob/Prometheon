@@ -531,6 +531,9 @@ pub struct SessionLaunchSnapshot {
     pub chosen_disabled_node_ids: Option<Vec<NodeId>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachments: Option<Vec<SessionAttachment>>,
+    /// How many cards run at once, resolved at launch from the project and the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_max_parallel_cards: Option<NonZeroU32>,
     #[specta(type = specta_typescript::Number)]
     pub launched_at_utc_ms: i64,
 }

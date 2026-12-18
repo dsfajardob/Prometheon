@@ -23,6 +23,7 @@ import type {
   OutputKind,
   PortDataType,
   PortSpec,
+  ProjectId,
   QuotaStatus,
   Session,
   TokenUsage,
@@ -229,6 +230,45 @@ export interface OutputRendererPlugin {
   }>;
 }
 
+// ── Settings sections ───────────────────────────────────────────────────────────────────
+// The Settings screen is one quiet list of sections; a section enters only through this
+// interface (D-063). Sections read and write through the settings store of the domain
+// package; nothing that fetches is passed in here.
+
+/** What decides whether a section is listed. */
+export interface SettingsSectionContext {
+  /** False when the app runs without a daemon (tests, offline bundle). */
+  readonly hasDaemon: boolean;
+  readonly activeProjectId: ProjectId | null;
+}
+
+export interface SettingsSectionProps {
+  /** A section whose rows keep their own Save reports unsaved edits here. */
+  readonly onDirtyChange: (dirty: boolean) => void;
+  /** The search entry the user picked, so the section can scroll to and focus its row. */
+  readonly focusedEntryId: string | null;
+}
+
+/** One row the Settings search finds without loading the section. */
+export interface SettingsSearchEntry {
+  readonly id: string;
+  readonly label: string;
+  readonly keywords: readonly string[];
+}
+
+export interface SettingsSectionPlugin {
+  readonly id: string;
+  readonly label: string;
+  /** Position in the list, lowest first (Personal 10 … About 90). */
+  readonly order: number;
+  readonly loadComponent: () => Promise<{
+    readonly default: ComponentType<SettingsSectionProps>;
+  }>;
+  /** Listed always when left out. */
+  readonly isAvailable?: ((context: SettingsSectionContext) => boolean) | undefined;
+  readonly searchEntries?: (() => readonly SettingsSearchEntry[]) | undefined;
+}
+
 /** The extension points beyond nodes and inspectors. Every list may be left out. */
 export interface PluginRegistryExtensions {
   readonly harnessScreens?: readonly HarnessScreenPlugin[] | undefined;
@@ -239,6 +279,8 @@ export interface PluginRegistryExtensions {
   readonly outputRenderers?: readonly OutputRendererPlugin[] | undefined;
   /** Used for an output kind that has no renderer of its own. */
   readonly defaultOutputRenderer?: OutputRendererPlugin | undefined;
+  /** At most one plugin per section id; a second one is an error. */
+  readonly settingsSections?: readonly SettingsSectionPlugin[] | undefined;
 }
 
 export interface PluginRegistry {
@@ -258,6 +300,8 @@ export interface PluginRegistry {
    * was registered.
    */
   readonly getOutputRenderer: (kind: OutputKind) => OutputRendererPlugin | undefined;
+  /** The registered settings sections by `order`, then by `id`. */
+  readonly listSettingsSections: () => readonly SettingsSectionPlugin[];
 }
 
 export const CANONICAL_PORTS = {
@@ -610,6 +654,15 @@ export function createPluginRegistry(
     return matches;
   });
 
+  const settingsSections = [...(extensions.settingsSections ?? [])].sort(
+    (a, b) => a.order - b.order || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+  );
+  settingsSections.forEach((section, index) => {
+    if (settingsSections.findIndex((other) => other.id === section.id) !== index) {
+      throw new Error(`Settings section "${section.id}" is registered more than once.`);
+    }
+  });
+
   return {
     nodes,
     inspectors: inspectorPlugins,
@@ -633,6 +686,9 @@ export function createPluginRegistry(
         outputRenderers.find((renderer) => renderer.kind === kind) ??
         extensions.defaultOutputRenderer
       );
+    },
+    listSettingsSections(): readonly SettingsSectionPlugin[] {
+      return settingsSections;
     },
   };
 }

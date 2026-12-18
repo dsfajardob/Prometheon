@@ -2930,6 +2930,7 @@ async fn epc003_project_settings_sync_folderless_sessions_and_clean_delete() -> 
         documents_folder: Some("docs/notes".to_owned()),
         env_names: Some(vec!["CARGO_HOME".to_owned(), "OPENAI_API_KEY".to_owned()]),
         disabled_node_ids: None,
+        preferences: None,
     };
 
     let (patch_st, patched): (StatusCode, Project) = send_json(

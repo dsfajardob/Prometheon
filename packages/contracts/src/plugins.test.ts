@@ -13,6 +13,7 @@ import type {
   OutputRendererPlugin,
   SessionViewId,
   SessionViewPlugin,
+  SettingsSectionPlugin,
 } from './plugins';
 
 function nodePlugin(kind: NodeKindTag): NodePlugin {
@@ -57,6 +58,15 @@ function sessionView(id: SessionViewId): SessionViewPlugin {
 function outputRenderer(kind: OutputRendererPlugin['kind']): OutputRendererPlugin {
   return {
     kind,
+    loadComponent: () => Promise.resolve({ default: () => null }),
+  };
+}
+
+function settingsSection(id: string, order: number): SettingsSectionPlugin {
+  return {
+    id,
+    label: id,
+    order,
     loadComponent: () => Promise.resolve({ default: () => null }),
   };
 }
@@ -129,11 +139,40 @@ describe('plugin registry extension points', () => {
     ).toThrow('board');
   });
 
+  it('lists settings sections by order, then by id', () => {
+    const registry = createPluginRegistry(NODE_PLUGINS, [], {
+      settingsSections: [
+        settingsSection('about', 90),
+        settingsSection('plugins', 65),
+        settingsSection('defaults', 20),
+        settingsSection('appearance', 20),
+        settingsSection('personal', 10),
+      ],
+    });
+
+    expect(registry.listSettingsSections().map((section) => section.id)).toEqual([
+      'personal',
+      'appearance',
+      'defaults',
+      'plugins',
+      'about',
+    ]);
+  });
+
+  it('refuses two settings sections with the same id', () => {
+    expect(() =>
+      createPluginRegistry(NODE_PLUGINS, [], {
+        settingsSections: [settingsSection('personal', 10), settingsSection('personal', 30)],
+      }),
+    ).toThrow('personal');
+  });
+
   it('has no extension plugins when none are registered', () => {
     const registry = createPluginRegistry(NODE_PLUGINS, []);
 
     expect(registry.getHarnessScreen('AnyHarness')).toBeUndefined();
     expect(registry.listSessionViews()).toEqual([]);
+    expect(registry.listSettingsSections()).toEqual([]);
     expect(registry.getOutputRenderer('Text')).toBeUndefined();
   });
 });
