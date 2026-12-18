@@ -464,10 +464,6 @@ pub struct SessionFolderBinding {
     /// `prometheon/session-<8hex>` (`session_branch_name`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_branch: Option<String>,
-    /// Whom Git committed as in this folder when the session started, to notice a change
-    /// before a merge. A record only; never used to commit.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub started_as: Option<crate::GitIdentity>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1126,7 +1122,6 @@ mod tests {
             skip_spec_turn: Some(true),
             skip_optional_steps: Some(true),
             folder_bindings: Some(vec![SessionFolderBinding {
-                started_as: None,
                 folder_id: "fld_01TEST".to_owned(),
                 target_branch: Some("main".to_owned()),
                 session_branch: Some("prometheon/ses-1".to_owned()),

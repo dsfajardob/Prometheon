@@ -71,9 +71,9 @@ pub fn card_branch_name(session_id: &SessionId, card_code: &str) -> Option<Strin
 }
 
 /// The name and address Git commits with in a repository. Read from the user's Git config
-/// when needed; the app never writes Git config and keeps no identity of its own (D-069). A
-/// stored copy (`DeliveryRecord::merged_as`, `SessionFolderBinding::started_as`) records whom
-/// Git committed as and is never used to commit.
+/// when needed and never persisted: not in the workspace store, records or events. The app
+/// never writes Git config and keeps no identity of its own (D-069); the commits themselves
+/// record author and committer.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct GitIdentity {
     pub name: String,
@@ -108,13 +108,14 @@ pub struct GitIdentityReading {
 }
 
 /// Why a flow that returns code cannot start: a writable Git folder has no identity to commit
-/// with. The app offers the commands to copy and never runs them.
+/// with. The app offers the commands to copy and never runs them. Holds no name or address.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct MissingGitIdentity {
     /// The linked folder (`LinkedFolder::id`).
     pub folder_id: String,
     pub path: PathBuf,
-    /// `git config user.name "…"` and `git config user.email "…"`, to run in that folder.
+    /// `git config user.name "<your name>"` and `git config user.email "<your email>"`, with
+    /// placeholders, never values, to run in that folder.
     pub commands: Vec<String>,
 }
 
@@ -304,9 +305,10 @@ pub struct DeliveryRecord {
     /// The Done cards whose work this delivery brought.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cards: Option<Vec<CardId>>,
-    /// Whom Git committed the delivery as, read fresh just before it.
+    /// Where the identity the delivery was committed as came from, read fresh just before
+    /// it. Never the name or address: the commit records those.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub merged_as: Option<GitIdentity>,
+    pub identity_source: Option<GitIdentitySource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub taken_back: Option<TakenBackMark>,
 }
@@ -374,7 +376,7 @@ mod tests {
             session_id: Some(SessionId::new("ses_1")),
             folder_id: Some("fld_1".to_owned()),
             cards: Some(vec![CardId::new("crd_1")]),
-            merged_as: Some(me.clone()),
+            identity_source: Some(GitIdentitySource::Local),
             taken_back: Some(TakenBackMark {
                 revert_commit: "c3".to_owned(),
                 taken_back_at_utc_ms: 9,
@@ -383,7 +385,7 @@ mod tests {
         let cases: Vec<(Value, Value)> = vec![
             (
                 round_trip(&GitIdentityReading {
-                    identity: me.clone(),
+                    identity: me,
                     source: GitIdentitySource::Environment,
                     origin: None,
                 })?,
@@ -469,12 +471,11 @@ mod tests {
         round_trip(&MissingGitIdentity {
             folder_id: "fld_1".to_owned(),
             path: PathBuf::from("/repo"),
-            commands: vec!["git config user.name \"Your Name\"".to_owned()],
+            commands: vec!["git config user.name \"<your name>\"".to_owned()],
         })?;
         round_trip(&SessionEvent::GitIdentityChanged {
             folder_id: "fld_1".to_owned(),
-            started_as: me.clone(),
-            merged_as: me,
+            source: GitIdentitySource::Global,
         })?;
 
         // A record written before these fields existed still loads.

@@ -1239,8 +1239,11 @@ export type DeliveryRecord = {
 	folder_id?: string | null,
 	/**  The Done cards whose work this delivery brought. */
 	cards?: CardId[] | null,
-	/**  Whom Git committed the delivery as, read fresh just before it. */
-	merged_as?: GitIdentity | null,
+	/**
+	 *  Where the identity the delivery was committed as came from, read fresh just before
+	 *  it. Never the name or address: the commit records those.
+	 */
+	identity_source?: GitIdentitySource | null,
 	taken_back?: TakenBackMark | null,
 };
 
@@ -1907,9 +1910,9 @@ export type GitEvidence = {
 
 /**
  *  The name and address Git commits with in a repository. Read from the user's Git config
- *  when needed; the app never writes Git config and keeps no identity of its own (D-069). A
- *  stored copy (`DeliveryRecord::merged_as`, `SessionFolderBinding::started_as`) records whom
- *  Git committed as and is never used to commit.
+ *  when needed and never persisted: not in the workspace store, records or events. The app
+ *  never writes Git config and keeps no identity of its own (D-069); the commits themselves
+ *  record author and committer.
  */
 export type GitIdentity = {
 	name: string,
@@ -2718,13 +2721,16 @@ export type MergedHarnessCatalog = {
 
 /**
  *  Why a flow that returns code cannot start: a writable Git folder has no identity to commit
- *  with. The app offers the commands to copy and never runs them.
+ *  with. The app offers the commands to copy and never runs them. Holds no name or address.
  */
 export type MissingGitIdentity = {
 	/**  The linked folder (`LinkedFolder::id`). */
 	folder_id: string,
 	path: string,
-	/**  `git config user.name "…"` and `git config user.email "…"`, to run in that folder. */
+	/**
+	 *  `git config user.name "<your name>"` and `git config user.email "<your email>"`, with
+	 *  placeholders, never values, to run in that folder.
+	 */
 	commands: string[],
 };
 
@@ -3773,10 +3779,11 @@ cards?: CardId[] | null } |
 /**  The first Done card of this top-level session reached a target branch. Recorded once. */
 { type: "first_version_delivered"; delivery_id: DeliveryId } | 
 /**
- *  Git commits as someone else in this folder than when the session started; the merge
- *  went ahead as `merged_as`.
+ *  Git commits as someone else in this folder than when the session started (noticed in
+ *  memory, never stored); the merge went ahead with the identity from `source`. Carries no
+ *  name or address: the commit records those.
  */
-{ type: "git_identity_changed"; folder_id: string; started_as: GitIdentity; merged_as: GitIdentity } | 
+{ type: "git_identity_changed"; folder_id: string; source: GitIdentitySource } | 
 /**
  *  Documents of record were copied between the session and a linked folder. A Git error
  *  does not fail the turn; it is reported here.
@@ -3822,11 +3829,6 @@ export type SessionFolderBinding = {
 	target_branch?: string | null,
 	/**  `prometheon/session-<8hex>` (`session_branch_name`). */
 	session_branch?: string | null,
-	/**
-	 *  Whom Git committed as in this folder when the session started, to notice a change
-	 *  before a merge. A record only; never used to commit.
-	 */
-	started_as?: GitIdentity | null,
 };
 
 /**

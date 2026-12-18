@@ -565,7 +565,6 @@ fn resolve_and_validate_session_folders(
                             ));
                         }
                         Some(_) => resolved.push(SessionFolderBinding {
-                            started_as: None,
                             folder_id: fid,
                             target_branch: trim_opt(binding.target_branch),
                             session_branch: trim_opt(binding.session_branch),
@@ -584,7 +583,6 @@ fn resolve_and_validate_session_folders(
                     ));
                 } else {
                     resolved.push(SessionFolderBinding {
-                        started_as: None,
                         folder_id: folder.id.clone(),
                         target_branch: folder.default_target_branch.clone(),
                         session_branch: None,

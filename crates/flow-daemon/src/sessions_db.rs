@@ -597,7 +597,6 @@ impl WorkspaceDb {
                 .entry(sid)
                 .or_default()
                 .push(SessionFolderBinding {
-                    started_as: None,
                     folder_id,
                     target_branch,
                     session_branch,
@@ -645,7 +644,6 @@ impl WorkspaceDb {
             .into_iter()
             .map(
                 |(folder_id, target_branch, session_branch)| SessionFolderBinding {
-                    started_as: None,
                     folder_id,
                     target_branch,
                     session_branch,
@@ -1338,7 +1336,6 @@ mod tests {
             skip_spec_turn: None,
             skip_optional_steps: None,
             folder_bindings: Some(vec![SessionFolderBinding {
-                started_as: None,
                 folder_id: "fld_01TEST".to_owned(),
                 target_branch: Some("main".to_owned()),
                 session_branch: Some("prometheon/ses-test".to_owned()),

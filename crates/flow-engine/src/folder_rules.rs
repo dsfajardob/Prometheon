@@ -769,13 +769,11 @@ mod tests {
 
         let single_bindings = vec![
             SessionFolderBinding {
-                started_as: None,
                 folder_id: "fld_rw1".to_owned(),
                 target_branch: None,
                 session_branch: None,
             },
             SessionFolderBinding {
-                started_as: None,
                 folder_id: "fld_ro".to_owned(),
                 target_branch: None,
                 session_branch: None,
@@ -795,13 +793,11 @@ mod tests {
 
         let multi_bindings = vec![
             SessionFolderBinding {
-                started_as: None,
                 folder_id: "fld_rw1".to_owned(),
                 target_branch: None,
                 session_branch: None,
             },
             SessionFolderBinding {
-                started_as: None,
                 folder_id: "fld_rw2".to_owned(),
                 target_branch: None,
                 session_branch: None,

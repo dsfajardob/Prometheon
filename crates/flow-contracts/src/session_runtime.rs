@@ -17,7 +17,7 @@ use crate::projects_agents::LoopGuardConfig;
 use crate::{
     AgentConfigFile, AgentId, AgentInvocation, AgentOverride, AssetHandle, AttentionKind,
     Blake3Hash, BoardColumn, CardId, ComposedPromptBundle, DocumentSyncDirection, FlowId,
-    FlowSettings, FlowValue, GitIdentity, HarnessId, InvocationBudgets, MergeOutcome, NodeId,
+    FlowSettings, FlowValue, GitIdentitySource, HarnessId, InvocationBudgets, MergeOutcome, NodeId,
     OutputContract, OutputKind, OutputValidationRecord, ProjectId, QuotaStatus, RunEvent, RunId,
     RunStatus, SessionId, SessionStatus, StructuredCardDraft, TokenUsage, ToolGrantSet, TurnId,
     TurnStatus,
@@ -865,12 +865,12 @@ pub enum SessionEvent {
     FirstVersionDelivered {
         delivery_id: DeliveryId,
     },
-    /// Git commits as someone else in this folder than when the session started; the merge
-    /// went ahead as `merged_as`.
+    /// Git commits as someone else in this folder than when the session started (noticed in
+    /// memory, never stored); the merge went ahead with the identity from `source`. Carries no
+    /// name or address: the commit records those.
     GitIdentityChanged {
         folder_id: String,
-        started_as: GitIdentity,
-        merged_as: GitIdentity,
+        source: GitIdentitySource,
     },
     /// Documents of record were copied between the session and a linked folder. A Git error
     /// does not fail the turn; it is reported here.

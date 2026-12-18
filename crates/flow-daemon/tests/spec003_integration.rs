@@ -1438,7 +1438,6 @@ async fn folder_scoped_session_launch_validation_and_persistence() -> TestResult
     assert_eq!(
         ng_ses.folder_bindings,
         Some(vec![SessionFolderBinding {
-            started_as: None,
             folder_id: non_git.id.clone(),
             target_branch: None,
             session_branch: None,
@@ -1482,25 +1481,21 @@ async fn folder_scoped_session_launch_validation_and_persistence() -> TestResult
     assert_eq!(def_st, StatusCode::CREATED);
     let expected_bindings = vec![
         SessionFolderBinding {
-            started_as: None,
             folder_id: root_folder_id.clone(),
             target_branch: Some("main".to_owned()),
             session_branch: None,
         },
         SessionFolderBinding {
-            started_as: None,
             folder_id: git_rw2.id.clone(),
             target_branch: Some("develop".to_owned()),
             session_branch: None,
         },
         SessionFolderBinding {
-            started_as: None,
             folder_id: non_git.id.clone(),
             target_branch: None,
             session_branch: None,
         },
         SessionFolderBinding {
-            started_as: None,
             folder_id: docs_ro.id.clone(),
             target_branch: None,
             session_branch: None,
@@ -1642,19 +1637,16 @@ async fn session_cards_folder_scope_linked_groups_and_copy_to_project() -> TestR
             skip_optional_steps: None,
             folder_bindings: Some(vec![
                 SessionFolderBinding {
-                    started_as: None,
                     folder_id: fld_a.clone(),
                     target_branch: Some("main".to_owned()),
                     session_branch: None,
                 },
                 SessionFolderBinding {
-                    started_as: None,
                     folder_id: fld_b.id.clone(),
                     target_branch: Some("main".to_owned()),
                     session_branch: None,
                 },
                 SessionFolderBinding {
-                    started_as: None,
                     folder_id: fld_ro.id.clone(),
                     target_branch: None,
                     session_branch: None,
