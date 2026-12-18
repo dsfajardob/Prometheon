@@ -310,6 +310,8 @@ pub struct SessionRunContext {
     pub no_send_back: BTreeSet<NodeId>,
     /// The interrupted run this one replaces, whose review gates carry over.
     pub resume: Option<RunId>,
+    /// Where the run holds before nodes start; `None` holds nowhere.
+    pub breakpoints: Option<crate::breakpoints_routes::SessionBreakpoints>,
 }
 
 /// The session side of a step run's invocations: their ids.

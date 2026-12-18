@@ -709,6 +709,11 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         (
+            "/api/sessions/{id}/breakpoints/held",
+            format!("/api/sessions/{}/breakpoints/held", session.id),
+            StatusCode::OK,
+        ),
+        (
             "/api/sessions/{id}/turns/{turn_id}",
             format!("/api/sessions/{}/turns/trn_missing", session.id),
             StatusCode::NOT_FOUND,

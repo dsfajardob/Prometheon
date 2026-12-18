@@ -80,6 +80,11 @@ impl_runtime_id!(QuestionId);
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
 #[serde(transparent)]
+pub struct BreakpointId(pub String);
+impl_runtime_id!(BreakpointId);
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
+#[serde(transparent)]
 pub struct DeliveryId(pub String);
 impl_runtime_id!(DeliveryId);
 
@@ -266,6 +271,24 @@ pub struct HeldBreakpointState {
     pub can_manual_replace: bool,
     #[specta(type = specta_typescript::Number)]
     pub held_at_utc_ms: i64,
+}
+
+/// A node held at a breakpoint now (`GET /api/sessions/{id}/breakpoints/held`), with the id
+/// a decision on it is sent to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct HeldBreakpoint {
+    pub breakpoint_id: BreakpointId,
+    pub run_id: RunId,
+    pub held: HeldBreakpointState,
+}
+
+/// Where a session holds (`PUT /api/sessions/{id}/breakpoints`): `breakpoints` replaces the
+/// earlier ones in full; a missing `step_mode` is left as it is.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SetBreakpointsRequest {
+    pub breakpoints: Vec<BreakpointTarget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_mode: Option<bool>,
 }
 
 /// What the user decides at a held breakpoint. `brief` and `named_values` replace the held
@@ -895,6 +918,27 @@ pub enum SessionEvent {
         waited_ms: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         bypass: Option<PermitBypassReason>,
+    },
+    /// A node holds at a breakpoint before it runs, until the person decides. Recorded
+    /// before the hold waits.
+    BreakpointReached {
+        breakpoint_id: BreakpointId,
+        run_id: RunId,
+        node_id: NodeId,
+        target: BreakpointTarget,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn_id: Option<TurnId>,
+    },
+    /// The person decided at a held breakpoint; `override_audit` is set when they changed
+    /// the node's brief, inputs or output.
+    BreakpointResolved {
+        breakpoint_id: BreakpointId,
+        run_id: RunId,
+        node_id: NodeId,
+        action: BreakpointActionRequest,
+        by: Actor,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        override_audit: Option<RunOverrideAudit>,
     },
 }
 
