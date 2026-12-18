@@ -30,7 +30,6 @@ Progress counts the plan's task rows merged on `dev`. "Missing" names the featur
 | EPC-015 Asset production | T1 | Not started (0/25) | Art direction, studio examples; asset collection, asset workers and media review are partial | 001, 003, 006, 008, 009 |
 | EPC-010 Retrieval and project memory | T1 | Not started (0/8) | Context files, brain state | 003, 004 (light), 005 |
 | EPC-014 Team improvement | T3 | Not started (0/10) | Prompt lab, improvement review of past runs | 001, 012 |
-| EPC-017 Learning | T3 | Not started (0/5) | Scripted demo: a disposable demo project that replays a config-defined story through real worktrees, cards, reviews and delivery with no CLI or model (zero quota) | 002; its story also needs features from 004, 006, 007, 008, 009, 011, 012, 013 |
 | EPC-019 Distribution and assurance | T2 | Not started (0/8) | Local installation and model-free verification (both partial) | 018 |
 | EPC-020 Runtime portability | T2 | Not started (0/5), proposed | Platform services (partial) | 005, 009, 019 |
 | EPC-021 Connected knowledge | T2 | Not started (0/3), proposed | Context inspection | 001, 003, 008, 010, 015 |
@@ -50,7 +49,7 @@ when the epics it needs are merged on `dev`.
 | C | **009** Git delivery + **008** Card completion | After 007 | They depend on each other: one team builds them together, delivery first. |
 | D | **006** Custom and composite work; **019** Distribution | After 008 and 010 (019 after 018) | 006 needs cards and memory; 019 needs local trust. |
 | E | **012** Run visibility; **015** Asset production; **020** Runtime portability | After 006 (020 after 019) | 012 and 015 build on composite work. |
-| F | **014** Team improvement; **021** Connected knowledge; **017** Learning (scripted demo) | After 012 (021 after 015) | Both read the records the earlier waves produce; the demo's story exercises cards, questions, QA, delivery and usage, so it lands once those exist (its contract and scripted harness, DEMO-01/02, can start any time). |
+| F | **014** Team improvement; **021** Connected knowledge | After 012 (021 after 015) | Both read the records the earlier waves produce. |
 | G | **022** Assisted oversight | After 011, 020 and 021 | Last, since it depends on the most. |
 
 Limits on running in parallel:
