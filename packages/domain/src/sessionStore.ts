@@ -80,8 +80,8 @@ export function applyQueueChange(line: readonly QueuedNode[], change: SessionQue
     : rest;
 }
 
-/** Session events after which no node of the session waits in line (a pause drain empties it). */
-const QUEUE_CLEARING_EVENT_TYPES: ReadonlySet<string> = new Set(['session_paused', 'session_finished']);
+/** Session events after which no node of the session waits in line (asking for a pause drains the line). */
+const QUEUE_CLEARING_EVENT_TYPES: ReadonlySet<string> = new Set(['session_pausing', 'session_paused', 'session_finished']);
 
 /** The part of the daemon client the recovery strip and the Stop everything button need. */
 export type RecoveryClient = Pick<

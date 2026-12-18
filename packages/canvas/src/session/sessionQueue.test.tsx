@@ -1,10 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ConcurrencySettings, FlowConfigFile, Session } from '@prometheon/contracts';
-import { createSpec003ApiClient, defaultDefinitionRegistry, parseSessionEventFrame, useSessionStore } from '@prometheon/domain';
+import { createSpec003ApiClient, parseSessionEventFrame, useSessionStore } from '@prometheon/domain';
 import type { SessionEventHandlers } from '@prometheon/domain';
-import { makeExec, makeSession, makeTurn } from '@prometheon/domain/testing';
-import { NodeCardShell } from '@prometheon/nodes';
+import { makeExec, makeHarnessOverviewsFromDefinitions, makeSession, makeTurn } from '@prometheon/domain/testing';
 import { SettingsGeneralPanel } from '../pages/SettingsGeneralPanel';
 import { SessionGraphView } from './SessionGraphView';
 import { TimelineView } from './TimelineView';
@@ -34,22 +33,27 @@ function sessionEvent(seq: number, event: Record<string, unknown>): ReturnType<t
   return parseSessionEventFrame({ seq, payload: { stream: 'session', event } });
 }
 
+function capsClient(answer: (stored: ConcurrencySettings) => Promise<ConcurrencySettings> = async (s) => s) {
+  let stored: ConcurrencySettings = {};
+  return {
+    getGeneralSettings: vi.fn(async () => ({ after_restart_policy: 'wait_paused' as const })),
+    updateGeneralSettings: vi.fn(async () => ({ after_restart_policy: 'wait_paused' as const })),
+    getConcurrencySettings: vi.fn(async () => stored),
+    updateConcurrencySettings: vi.fn(async (patch: ConcurrencySettings) => { stored = { ...stored, ...patch }; return answer(stored); }),
+  };
+}
+
+const HARNESSES = makeHarnessOverviewsFromDefinitions().slice(0, 2);
+
 describe('concurrency settings', () => {
-  it('shows the defaults, a row per harness definition, and keeps a saved cap across a reload', async () => {
-    let stored: ConcurrencySettings = {};
-    const client = {
-      getGeneralSettings: vi.fn(async () => ({ after_restart_policy: 'wait_paused' as const })),
-      updateGeneralSettings: vi.fn(async () => ({ after_restart_policy: 'wait_paused' as const })),
-      getConcurrencySettings: vi.fn(async () => stored),
-      updateConcurrencySettings: vi.fn(async (patch: ConcurrencySettings) => { stored = { ...stored, ...patch }; return stored; }),
-    };
-    const harnesses = defaultDefinitionRegistry.listHarnesses();
-    const first = render(<SettingsGeneralPanel client={client} />);
+  it('shows the defaults, a row per harness the daemon knows, and keeps a saved cap across a reload', async () => {
+    const client = capsClient();
+    const first = render(<SettingsGeneralPanel client={client} harnesses={HARNESSES} />);
     const global = await screen.findByTestId<HTMLInputElement>('settings-cap-global');
     await waitFor(() => { expect(global.value).toBe('4'); });
     expect((screen.getByTestId<HTMLInputElement>('settings-cap-local')).value).toBe('1');
-    for (const h of harnesses) expect(screen.getByTestId(`settings-cap-harness:${h.harness_id}`)).toBeDefined();
-    const harnessId = harnesses[0]?.harness_id ?? '';
+    expect(screen.getAllByTestId(/^settings-cap-harness:/).map((e) => e.getAttribute('data-testid'))).toEqual(HARNESSES.map((h) => `settings-cap-harness:${h.descriptor.harness_id}`));
+    const harnessId = HARNESSES[0]?.descriptor.harness_id ?? '';
     for (const [testId, value, patch] of [
       ['settings-cap-global', '6', { global_max_workers: 6 }],
       [`settings-cap-harness:${harnessId}`, '2', { per_harness_caps: { [harnessId]: 2 } }],
@@ -61,10 +65,26 @@ describe('concurrency settings', () => {
       await waitFor(() => { expect(client.updateConcurrencySettings).toHaveBeenLastCalledWith(patch); });
     }
     first.unmount();
-    render(<SettingsGeneralPanel client={client} />);
+    render(<SettingsGeneralPanel client={client} harnesses={HARNESSES} />);
     await waitFor(() => { expect((screen.getByTestId<HTMLInputElement>('settings-cap-global')).value).toBe('6'); });
     expect((screen.getByTestId<HTMLInputElement>(`settings-cap-harness:${harnessId}`)).value).toBe('2');
     expect((screen.getByTestId<HTMLInputElement>('settings-cap-local')).value).toBe('3');
+  });
+
+  it('keeps the first of two quick CLI caps when the second is saved before the first is answered', async () => {
+    const answers: (() => void)[] = [];
+    const client = capsClient((s) => new Promise((resolve) => { answers.push(() => { resolve(s); }); }));
+    render(<SettingsGeneralPanel client={client} harnesses={HARNESSES} />);
+    await waitFor(() => { expect(screen.getByTestId<HTMLInputElement>('settings-cap-global').value).toBe('4'); });
+    const [a, b] = HARNESSES.map((h) => h.descriptor.harness_id);
+    for (const [id, value] of [[a, '2'], [b, '3']] as const) {
+      const input = screen.getByTestId(`settings-cap-harness:${id ?? ''}`);
+      fireEvent.change(input, { target: { value } });
+      fireEvent.blur(input);
+    }
+    expect(client.updateConcurrencySettings).toHaveBeenLastCalledWith({ per_harness_caps: { [a ?? '']: 2, [b ?? '']: 3 } });
+    await act(async () => { for (const answer of answers) answer(); });
+    expect(screen.getByTestId<HTMLInputElement>(`settings-cap-harness:${a ?? ''}`).value).toBe('2');
   });
 });
 
@@ -91,10 +111,12 @@ describe('live queue places', () => {
     }
     send(3, { type: 'node_queue_admitted', run_id: 'run_1', node_id: 'n_dev', lane: 'normal', waited_ms: 900 });
     expect(badge()).toBeNull();
+    send(4, { type: 'node_queue_updated', run_id: 'run_1', node_id: 'n_dev', position: 2, lane: 'normal' });
+    expect(badge()?.textContent).toBe('Waiting for a place, 1 before it');
+    // Asking for a pause takes every waiting node out of the line, with no event per node.
+    send(5, { type: 'session_pausing', reason: { reason: 'user' }, finishing_runs_count: 0 });
+    expect(badge()).toBeNull();
     stop();
-
-    render(<NodeCardShell nodeId="n_dev" title="Dev" kindLabel="Agent" kindBadgeTone="neutral" accentClass="" icon={null} selected={false} runtime={undefined} inputs={[]} outputs={[]} queuePosition={4}>{null}</NodeCardShell>);
-    expect(screen.getByTestId('node-queue-n_dev').textContent).toBe('Waiting for a place, 3 before it');
   });
 });
 

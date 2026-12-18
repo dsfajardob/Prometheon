@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
-import type { AfterRestartPolicy, ConcurrencySettings } from '@prometheon/contracts';
-import { Spec002ApiError, defaultDefinitionRegistry } from '@prometheon/domain';
+import type { AfterRestartPolicy, ConcurrencySettings, HarnessOverview } from '@prometheon/contracts';
+import { Spec002ApiError } from '@prometheon/domain';
 import type { Spec003ApiClient } from '@prometheon/domain';
 import { Input, ToggleGroup, ToggleGroupItem } from '@prometheon/ui';
 
@@ -10,6 +10,8 @@ export interface SettingsGeneralPanelProps {
     Spec003ApiClient,
     'getGeneralSettings' | 'updateGeneralSettings' | 'getConcurrencySettings' | 'updateConcurrencySettings'
   >;
+  /** The CLI harnesses the daemon knows (`GET /api/harnesses`): one cap row each. */
+  readonly harnesses: readonly HarnessOverview[];
 }
 
 /** The daemon's defaults for a cap the settings file leaves out. */
@@ -30,11 +32,17 @@ function capText(n: number | undefined): string {
   return n === undefined ? '' : String(n);
 }
 
-/** How many agents run at once: over everything, per CLI (one row per harness definition) and on a local model. Saved when a field is left. */
-function ConcurrencyCaps(props: { readonly client: CapsClient }): ReactElement | null {
-  const { client } = props;
-  const harnesses = defaultDefinitionRegistry.listHarnesses();
-  const [caps, setCaps] = useState<ConcurrencySettings | null>(null);
+/** How many agents run at once: over everything, per CLI harness and on a local model. Saved when a field is left. */
+function ConcurrencyCaps(props: { readonly client: CapsClient; readonly harnesses: readonly HarnessOverview[] }): ReactElement | null {
+  const { client, harnesses } = props;
+  const [caps, setCapsState] = useState<ConcurrencySettings | null>(null);
+  // The newest caps, edits not yet answered included, so a quick second edit builds on the first.
+  const latest = useRef<ConcurrencySettings | null>(null);
+  const saves = useRef<number>(0);
+  const setCaps = (next: ConcurrencySettings): void => {
+    latest.current = next;
+    setCapsState(next);
+  };
   const [drafts, setDrafts] = useState<Readonly<Record<string, string>>>({});
   const [error, setError] = useState<string | null>(null);
 
@@ -58,7 +66,8 @@ function ConcurrencyCaps(props: { readonly client: CapsClient }): ReactElement |
   const save = (key: string): void => {
     const text = drafts[key];
     setDrafts(({ [key]: _left, ...rest }) => rest);
-    if (caps === null || text === undefined || text === stored(key) || client.updateConcurrencySettings === undefined) return;
+    const current = latest.current;
+    if (current === null || text === undefined || text === stored(key) || client.updateConcurrencySettings === undefined) return;
     const cap = readCap(text);
     // An empty overall or local field goes back to its default; an empty CLI row leaves only the overall limit.
     if (cap === undefined) {
@@ -69,14 +78,19 @@ function ConcurrencyCaps(props: { readonly client: CapsClient }): ReactElement |
     if (key === 'global') patch = { global_max_workers: cap ?? DEFAULT_GLOBAL_CAP };
     else if (key === 'local') patch = { local_model_max_workers: cap ?? DEFAULT_LOCAL_MODEL_CAP };
     else {
-      const { [key.slice('harness:'.length)]: _old, ...others } = caps.per_harness_caps ?? {};
+      const { [key.slice('harness:'.length)]: _old, ...others } = current.per_harness_caps ?? {};
       patch = { per_harness_caps: cap === null ? others : { ...others, [key.slice('harness:'.length)]: cap } };
     }
     setError(null);
+    setCaps({ ...current, ...patch });
+    saves.current += 1;
+    const ticket = saves.current;
     client.updateConcurrencySettings(patch)
-      .then((s): void => { setCaps(s); })
+      // Only the answer to the newest save is taken: an older one lacks the later edits.
+      .then((s): void => { if (ticket === saves.current) setCaps(s); })
       .catch((err: unknown): void => {
         setError(`The limit could not be saved${err instanceof Spec002ApiError ? `: ${err.detail}` : '.'}`);
+        void client.getConcurrencySettings?.().then(setCaps).catch((): void => {});
       });
   };
 
@@ -104,7 +118,7 @@ function ConcurrencyCaps(props: { readonly client: CapsClient }): ReactElement |
     <div className="flex flex-col gap-2" data-testid="settings-concurrency">
       <p className="text-xs leading-relaxed text-muted-foreground">How many agents run at once. The others wait in line for a place.</p>
       {row('global', 'All agents')}
-      {harnesses.map((h) => row(`harness:${h.harness_id}`, h.display_name, 'No own limit'))}
+      {harnesses.map((h) => row(`harness:${h.descriptor.harness_id}`, h.descriptor.display_name, 'No own limit'))}
       {row('local', 'Local model')}
       {error !== null ? <p role="alert" className="text-xs text-status-error">{error}</p> : null}
     </div>
@@ -121,7 +135,7 @@ const CHOICES: readonly { readonly value: AfterRestartPolicy; readonly label: st
  * choice), and how many agents run at once.
  */
 export function SettingsGeneralPanel(props: SettingsGeneralPanelProps): ReactElement {
-  const { client } = props;
+  const { client, harnesses } = props;
   const [policy, setPolicy] = useState<AfterRestartPolicy>('wait_paused');
   const [error, setError] = useState<string | null>(null);
   // The choice is locked until the stored one is read and while a save is on its way, so a late
@@ -169,7 +183,7 @@ export function SettingsGeneralPanel(props: SettingsGeneralPanelProps): ReactEle
         </ToggleGroup>
       </div>
       {error !== null ? <p role="alert" className="text-xs text-status-error">{error}</p> : null}
-      <ConcurrencyCaps client={client} />
+      <ConcurrencyCaps client={client} harnesses={harnesses} />
     </div>
   );
 }
