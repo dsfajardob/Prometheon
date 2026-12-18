@@ -2678,11 +2678,14 @@ impl RunOrder {
         let mut next: BTreeMap<&NodeId, Vec<&NodeId>> = BTreeMap::new();
         let mut incoming: BTreeMap<&NodeId, usize> =
             graph.nodes.iter().map(|n| (&n.id, 0)).collect();
+        // Forward edges only: a LoopBack edge would make two members that run side by side
+        // in one round look related (C, round N -> loop -> B, round N + 1), and their
+        // conflicting lines would then be resolved silently instead of failing the card.
         for edge in &graph.edges {
-            next.entry(&edge.source_node)
-                .or_default()
-                .push(&edge.target_node);
             if edge.kind == flow_contracts::EdgeKind::Forward {
+                next.entry(&edge.source_node)
+                    .or_default()
+                    .push(&edge.target_node);
                 *incoming.entry(&edge.target_node).or_default() += 1;
             }
         }
@@ -2705,19 +2708,7 @@ impl RunOrder {
                 }
             }
         }
-        let mut reaches = BTreeMap::new();
-        for node in &graph.nodes {
-            let mut seen = BTreeSet::new();
-            let mut todo = vec![&node.id];
-            while let Some(at) = todo.pop() {
-                for to in next.get(at).into_iter().flatten() {
-                    if seen.insert((*to).clone()) {
-                        todo.push(to);
-                    }
-                }
-            }
-            reaches.insert(node.id.clone(), seen);
-        }
+        let reaches = reach_sets(graph.nodes.iter().map(|n| &n.id), &next);
         Self { rank, reaches }
     }
 
@@ -2732,6 +2723,27 @@ impl RunOrder {
             |from: &NodeId, to: &NodeId| self.reaches.get(from).is_some_and(|r| r.contains(to));
         reach(a, b) || reach(b, a)
     }
+}
+
+/// Which nodes each node reaches through `next` (its forward edges), by any path.
+fn reach_sets<'a>(
+    nodes: impl Iterator<Item = &'a NodeId>,
+    next: &BTreeMap<&'a NodeId, Vec<&'a NodeId>>,
+) -> BTreeMap<NodeId, BTreeSet<NodeId>> {
+    let mut reaches = BTreeMap::new();
+    for node in nodes {
+        let mut seen = BTreeSet::new();
+        let mut todo = vec![node];
+        while let Some(at) = todo.pop() {
+            for to in next.get(at).into_iter().flatten() {
+                if seen.insert((*to).clone()) {
+                    todo.push(to);
+                }
+            }
+        }
+        reaches.insert(node.clone(), seen);
+    }
+    reaches
 }
 
 /// Refuses unless `wt` (canonical) is a checkout of `repo`, at its own top level, with
@@ -2801,4 +2813,25 @@ pub(crate) fn contract_for(kind: OutputKind) -> OutputContract {
     let tag = format!("{kind:?}").to_lowercase();
     let plain = serde_json::json!({"kind": tag, "expected_files": [], "accepted_mimes": []});
     serde_json::from_value(plain).unwrap_or(OutputContract::Any)
+}
+
+#[cfg(test)]
+mod run_order_tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use flow_contracts::NodeId;
+
+    use super::reach_sets;
+
+    /// Inside a loop LC -> {B, C} (side by side, LoopBack C -> LC), B and C are not related:
+    /// only forward edges count, so their conflicting lines fail the card.
+    #[test]
+    fn members_side_by_side_in_a_loop_are_not_related() {
+        let [lc, b, c] = ["lc", "b", "c"].map(NodeId::new);
+        let next: BTreeMap<&NodeId, Vec<&NodeId>> = BTreeMap::from([(&lc, vec![&b, &c])]);
+        let reaches = reach_sets([&lc, &b, &c].into_iter(), &next);
+        let of = |n: &NodeId| reaches.get(n).cloned().unwrap_or_default();
+        assert_eq!(of(&lc), BTreeSet::from([b.clone(), c.clone()]));
+        assert!(of(&b).is_empty() && of(&c).is_empty(), "{reaches:?}");
+    }
 }
