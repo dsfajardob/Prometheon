@@ -1692,7 +1692,7 @@ impl Driver {
                 let nodes = details.nodes.iter().rev();
                 let last = nodes.filter(|n| in_step(&n.node_id) && !n.outputs.is_empty());
                 let last = last.map(|n| n.node_id.clone()).next();
-                match move_unit_branch(&branch, &details, last.as_ref()).await {
+                match move_unit_branch(&branch, &details, last.as_ref(), &self.graph).await {
                     Ok(note) => {
                         if let Some(text) = note {
                             self.edit_turn(&key.turn_id, |t, now| {
@@ -2494,57 +2494,75 @@ async fn wait_for_run(runs: &RunManager, run_id: &RunId) -> RunResult {
 }
 
 /// Moves the unit's branch from the commit its run started at to the run's final snapshot with
-/// a compare-and-swap (`--no-deref`). Several snapshots are combined in one commit, the one of
-/// `last` (the node that gives the step's output) first; a conflict names its paths. A branch
-/// that moved meanwhile, is symbolic, would not move forward, or is open in another checkout
-/// is left as it is and fails the unit. The card's worktree then shows the new head; when it
-/// cannot, the note returned says so. The user's checkout is never touched.
+/// a compare-and-swap (`--no-deref`). Several snapshots are combined in one commit whose first
+/// parent is the snapshot of `last` (the node that gives the step's output). They are folded in
+/// the order the run's `graph` runs their nodes: where one node is reachable from the other,
+/// the later one's lines win a conflict; a conflict with a node that has no path to it names its
+/// paths and fails the unit. A branch that moved meanwhile, is symbolic, would not move
+/// forward, or is open in another checkout is left as it is and fails the unit. The card's
+/// worktree then shows the new head; when it cannot, the note returned says so. The user's
+/// checkout is never touched.
 async fn move_unit_branch(
     unit: &UnitBranch,
     details: &RunDetailsResponse,
     last: Option<&NodeId>,
+    graph: &FlowGraph,
 ) -> Result<Option<String>, String> {
     let (repo, name, base) = (&unit.repo, &unit.name, unit.base.as_str());
     let mut snaps: Vec<&RunResultBranch> = details.result_branches.iter().flatten().collect();
     snaps.sort_by_key(|b| Some(&b.node_id) != last);
-    let mut parents: Vec<&str> = Vec::new();
+    let mut parents: Vec<&RunResultBranch> = Vec::new();
     for snap in snaps {
-        if !parents.contains(&snap.commit.as_str()) {
-            parents.push(&snap.commit);
+        if !parents.iter().any(|p| p.commit == snap.commit) {
+            parents.push(snap);
         }
     }
     let target = match parents[..] {
         [] => return Ok(None),
-        [one] => one.to_owned(),
-        [first, ..] => {
-            let mut tree = first.to_owned();
-            for other in &parents[1..] {
-                let args = [
-                    "merge-tree",
-                    "--write-tree",
-                    "--name-only",
-                    "--merge-base",
-                    base,
-                ];
-                let (ok, out, err) =
-                    git_out(repo, &[&args[..], &[&tree, other]].concat(), None).await?;
-                let mut lines = out.lines();
-                tree = lines.next().unwrap_or_default().to_owned();
-                if !ok {
-                    let paths: Vec<_> = lines.take_while(|l| !l.is_empty()).collect();
-                    let paths = if paths.is_empty() {
-                        err
-                    } else {
-                        paths.join(", ")
-                    };
-                    return Err(format!(
-                        "The run's snapshots conflict in {paths}, so its work was not put on {name}"
-                    ));
+        [one] => one.commit.clone(),
+        [..] => {
+            let order = RunOrder::of(graph);
+            let mut fold = parents.clone();
+            fold.sort_by_key(|b| order.rank(&b.node_id));
+            let mut tree = String::new();
+            for (at, snap) in fold.iter().enumerate() {
+                if at == 0 {
+                    tree.clone_from(&snap.commit);
+                    continue;
                 }
+                tree = match merge_trees(repo, base, &tree, &snap.commit, false).await? {
+                    Ok(merged) => merged,
+                    Err(paths) => {
+                        // Only the work of a node with no path to this one makes it a conflict.
+                        let mut apart: Vec<String> = Vec::new();
+                        for other in &fold[..at] {
+                            if order.related(&other.node_id, &snap.node_id) {
+                                continue;
+                            }
+                            let mut args = vec!["diff", "--name-only", base, &other.commit, "--"];
+                            args.extend(paths.iter().map(String::as_str));
+                            let touched = git_text(repo, &args).await?;
+                            apart.extend(touched.lines().map(str::to_owned));
+                        }
+                        apart.sort();
+                        apart.dedup();
+                        let theirs = if apart.is_empty() {
+                            merge_trees(repo, base, &tree, &snap.commit, true).await?
+                        } else {
+                            Err(apart)
+                        };
+                        theirs.map_err(|paths| {
+                            format!(
+                                "The run's snapshots conflict in {}, so its work was not put on {name}",
+                                paths.join(", ")
+                            )
+                        })?
+                    }
+                };
             }
             let mut args = vec!["-c", "user.useConfigOnly=true", "commit-tree", &tree];
             for parent in &parents {
-                args.extend(["-p", parent]);
+                args.extend(["-p", &parent.commit]);
             }
             let message = format!("Combine the work of the run on {name}");
             args.extend(["-m", &message]);
@@ -2614,6 +2632,106 @@ async fn move_unit_branch(
             wt.display()
         )
     }))
+}
+
+/// Merges `theirs` into `ours` (trees or commits) over `base` without touching any checkout:
+/// the merged tree, or the conflicting paths. With `prefer_theirs`, `theirs` wins conflicting
+/// lines.
+async fn merge_trees(
+    repo: &Path,
+    base: &str,
+    ours: &str,
+    theirs: &str,
+    prefer_theirs: bool,
+) -> Result<Result<String, Vec<String>>, String> {
+    let mut args = vec!["merge-tree", "--write-tree", "--name-only"];
+    if prefer_theirs {
+        args.extend(["-X", "theirs"]);
+    }
+    args.extend(["--merge-base", base, ours, theirs]);
+    let (ok, out, err) = git_out(repo, &args, None).await?;
+    let mut lines = out.lines();
+    let tree = lines.next().unwrap_or_default().to_owned();
+    if ok {
+        return Ok(Ok(tree));
+    }
+    let paths: Vec<String> = lines
+        .take_while(|l| !l.is_empty())
+        .map(str::to_owned)
+        .collect();
+    if paths.is_empty() {
+        Err(format!("git merge-tree failed: {err}"))
+    } else {
+        Ok(Err(paths))
+    }
+}
+
+/// The order a run's graph runs its nodes in: a topological order of its forward edges (a
+/// loop's members in the order each round runs them), and which nodes reach which by any path.
+struct RunOrder {
+    rank: BTreeMap<NodeId, usize>,
+    reaches: BTreeMap<NodeId, BTreeSet<NodeId>>,
+}
+
+impl RunOrder {
+    fn of(graph: &FlowGraph) -> Self {
+        let mut next: BTreeMap<&NodeId, Vec<&NodeId>> = BTreeMap::new();
+        let mut incoming: BTreeMap<&NodeId, usize> =
+            graph.nodes.iter().map(|n| (&n.id, 0)).collect();
+        for edge in &graph.edges {
+            next.entry(&edge.source_node)
+                .or_default()
+                .push(&edge.target_node);
+            if edge.kind == flow_contracts::EdgeKind::Forward {
+                *incoming.entry(&edge.target_node).or_default() += 1;
+            }
+        }
+        let mut rank = BTreeMap::new();
+        let mut ready: Vec<&NodeId> = (graph.nodes.iter().map(|n| &n.id))
+            .filter(|id| incoming.get(id) == Some(&0))
+            .collect();
+        while let Some(id) = ready.pop() {
+            rank.insert(id.clone(), rank.len());
+            let forward = graph
+                .edges
+                .iter()
+                .filter(|e| &e.source_node == id && e.kind == flow_contracts::EdgeKind::Forward);
+            for edge in forward {
+                if let Some(left) = incoming.get_mut(&edge.target_node) {
+                    *left = left.saturating_sub(1);
+                    if *left == 0 {
+                        ready.push(&edge.target_node);
+                    }
+                }
+            }
+        }
+        let mut reaches = BTreeMap::new();
+        for node in &graph.nodes {
+            let mut seen = BTreeSet::new();
+            let mut todo = vec![&node.id];
+            while let Some(at) = todo.pop() {
+                for to in next.get(at).into_iter().flatten() {
+                    if seen.insert((*to).clone()) {
+                        todo.push(to);
+                    }
+                }
+            }
+            reaches.insert(node.id.clone(), seen);
+        }
+        Self { rank, reaches }
+    }
+
+    /// Where `node` comes in the run (a node on a cycle of forward edges comes last).
+    fn rank(&self, node: &NodeId) -> usize {
+        self.rank.get(node).copied().unwrap_or(usize::MAX)
+    }
+
+    /// Whether one of the two nodes reaches the other.
+    fn related(&self, a: &NodeId, b: &NodeId) -> bool {
+        let reach =
+            |from: &NodeId, to: &NodeId| self.reaches.get(from).is_some_and(|r| r.contains(to));
+        reach(a, b) || reach(b, a)
+    }
 }
 
 /// Refuses unless `wt` (canonical) is a checkout of `repo`, at its own top level, with

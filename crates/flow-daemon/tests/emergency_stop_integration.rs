@@ -25,7 +25,7 @@ use axum::{
 };
 use flow_contracts::{
     AgentProfile, CliProviderDetector, FlowConfigFile, FlowEngineBackend, HarnessDetection,
-    HarnessId, LoginState, Session, SessionStatus,
+    HarnessId, LoginState, Session, SessionStatus, TurnStatus,
     session_runtime::{EmergencyStopReport, PauseReason, RecoveryBannerSummary},
 };
 use flow_daemon::{
@@ -84,6 +84,40 @@ async fn stop_cli(dir: &std::path::Path) -> TestResult<(bool, String)> {
     Ok((out.status.success(), String::from_utf8(out.stdout)?))
 }
 
+/// Saves the agent `agt_slow` of Hermes, the one-step flow `flw_stop` running it and a project
+/// over `ws`, and returns the project.
+async fn slow_flow(
+    d: &RunningDaemon,
+    data: &std::path::Path,
+    ws: &std::path::Path,
+) -> TestResult<Value> {
+    let agent: AgentProfile = serde_json::from_value(json!({
+        "id": "agt_slow", "project_id": null, "name": "agt_slow", "role": "worker", "avatar_cas_hash": null,
+        "runtime": {"runtime_kind": "cli_harness", "provider": "Hermes", "model": "hermes-default", "effort": null,
+            "system_prompt": "", "main_prompt": "Go", "tools": {"read": true, "edit": true, "shell": true, "web": false, "library_item_ids": []}},
+        "output_contract": {"kind": "any"}, "budgets": {"timeout_secs": 120, "max_turns": null, "max_consults": null},
+        "created_at_utc_ms": 1, "updated_at_utc_ms": 1,
+    }))?;
+    let registry = d.state().harness_registry.as_ref();
+    persist_global_agent_profile_file_first(&d.state().db, data, &agent, registry, false, None)
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    let flow: FlowConfigFile = serde_json::from_value(json!({
+        "schema_version": 1, "flow_id": "flw_stop", "name": "stop", "description": "", "is_template": false,
+        "engine_class": "TurnRoundFlowEngine",
+        "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
+        "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
+        "turns": [{"id": "one", "order_index": 1, "title": "one", "description": "", "output_kind": "Any"}],
+        "inputs": [], "loops": [],
+        "agents": [{"node_id": "n_one", "label": "n_one", "agent_id": "agt_slow", "turn_id": "one", "parent_loop_id": null, "position": {"x": 1, "y": 0}}],
+        "connections": [{"id": "e_one", "from_node": "start", "from_port": "out", "to_node": "n_one", "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"}],
+    }))?;
+    let graph = serde_json::to_value(TurnRoundFlowEngine.compile_config_to_graph(&flow)?)?;
+    call(d, Method::POST, "/api/flows", graph).await?;
+    let project = json!({"name": "P", "description": "", "root_path": ws});
+    call(d, Method::POST, "/api/projects", project).await
+}
+
 #[tokio::test]
 async fn stop_everything_pauses_three_sessions_and_kills_their_clis() -> TestResult {
     let (data, ws, bin) = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
@@ -122,38 +156,7 @@ async fn stop_everything_pauses_three_sessions_and_kills_their_clis() -> TestRes
         ..DaemonConfig::default()
     };
     let d = start_daemon_with_detector(config, Arc::new(FakeHermes(cli))).await?;
-    let agent: AgentProfile = serde_json::from_value(json!({
-        "id": "agt_slow", "project_id": null, "name": "agt_slow", "role": "worker", "avatar_cas_hash": null,
-        "runtime": {"runtime_kind": "cli_harness", "provider": "Hermes", "model": "hermes-default", "effort": null,
-            "system_prompt": "", "main_prompt": "Go", "tools": {"read": true, "edit": true, "shell": true, "web": false, "library_item_ids": []}},
-        "output_contract": {"kind": "any"}, "budgets": {"timeout_secs": 120, "max_turns": null, "max_consults": null},
-        "created_at_utc_ms": 1, "updated_at_utc_ms": 1,
-    }))?;
-    let registry = d.state().harness_registry.as_ref();
-    persist_global_agent_profile_file_first(
-        &d.state().db,
-        data.path(),
-        &agent,
-        registry,
-        false,
-        None,
-    )
-    .await
-    .map_err(|e| format!("{e:?}"))?;
-    let flow: FlowConfigFile = serde_json::from_value(json!({
-        "schema_version": 1, "flow_id": "flw_stop", "name": "stop", "description": "", "is_template": false,
-        "engine_class": "TurnRoundFlowEngine",
-        "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
-        "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
-        "turns": [{"id": "one", "order_index": 1, "title": "one", "description": "", "output_kind": "Any"}],
-        "inputs": [], "loops": [],
-        "agents": [{"node_id": "n_one", "label": "n_one", "agent_id": "agt_slow", "turn_id": "one", "parent_loop_id": null, "position": {"x": 1, "y": 0}}],
-        "connections": [{"id": "e_one", "from_node": "start", "from_port": "out", "to_node": "n_one", "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"}],
-    }))?;
-    let graph = serde_json::to_value(TurnRoundFlowEngine.compile_config_to_graph(&flow)?)?;
-    call(&d, Method::POST, "/api/flows", graph).await?;
-    let project = json!({"name": "P", "description": "", "root_path": ws.path()});
-    let project = call(&d, Method::POST, "/api/projects", project).await?;
+    let project = slow_flow(&d, data.path(), ws.path()).await?;
     let mut sids = Vec::new();
     for title in ["a", "b", "c"] {
         let req = json!({"project_id": project["id"], "flow_id": "flw_stop", "title": title, "brief": "Goal",
@@ -270,5 +273,115 @@ async fn stop_says_no_daemon_answers_for_a_dead_owner_or_a_silent_address() -> T
     }
     assert!(started.elapsed() < Duration::from_secs(10), "the stop hung");
     drop(listener);
+    Ok(())
+}
+
+/// The session's state, polled until `done` holds (for at most five seconds), and how long that
+/// took.
+async fn until(
+    d: &RunningDaemon,
+    sid: &str,
+    done: impl Fn(&Session) -> bool,
+) -> TestResult<(Session, Duration)> {
+    let started = Instant::now();
+    loop {
+        let uri = format!("/api/sessions/{sid}");
+        let session: Session =
+            serde_json::from_value(call(d, Method::GET, &uri, Value::Null).await?)?;
+        if done(&session) || started.elapsed() > Duration::from_secs(5) {
+            return Ok((session, started.elapsed()));
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// In a folder without Git one CLI works at a time. While one sleeps, a session waiting for its
+/// turn pauses at once with its step neither started nor failed, and stop now ends another
+/// waiting session at once.
+#[tokio::test]
+async fn sessions_waiting_their_turn_without_git_pause_and_stop_at_once() -> TestResult {
+    let (data, ws, bin) = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let cli = bin.path().join("hermes");
+    let pids_file = bin.path().join("pids");
+    let script = format!(
+        "#!/bin/sh\nsleep 60 & echo $! >> '{}'; wait\necho done\n",
+        pids_file.display()
+    );
+    std::fs::write(&cli, script)?;
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
+    let config = DaemonConfig {
+        data_dir: data.path().to_path_buf(),
+        port: 0,
+        ..DaemonConfig::default()
+    };
+    let d = start_daemon_with_detector(config, Arc::new(FakeHermes(cli))).await?;
+    let project = slow_flow(&d, data.path(), ws.path()).await?;
+    let pids = || {
+        let raw = std::fs::read_to_string(&pids_file).unwrap_or_default();
+        raw.lines().map(str::to_owned).collect::<Vec<_>>()
+    };
+    let mut sids = Vec::new();
+    for title in ["a", "b", "c"] {
+        let req = json!({"project_id": project["id"], "flow_id": "flw_stop", "title": title, "brief": "Goal",
+            "yolo_enabled": false, "turns": [], "max_rounds": 1});
+        let session: Session =
+            serde_json::from_value(call(&d, Method::POST, "/api/sessions", req).await?)?;
+        sids.push(session.id.to_string());
+        // The first session's CLI holds the folder before the others ask for it.
+        for _ in 0..100 {
+            if !pids().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+    let [_, waits, stops] = &sids[..] else {
+        return Err("three sessions".into());
+    };
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(pids().len(), 1, "one CLI works at a time");
+
+    let paused = |s: &Session| s.status == SessionStatus::Paused;
+    call(
+        &d,
+        Method::POST,
+        &format!("/api/sessions/{waits}/pause"),
+        json!({}),
+    )
+    .await?;
+    let (session, took) = until(&d, waits, paused).await?;
+    assert!(
+        paused(&session) && took < Duration::from_secs(3),
+        "{took:?}: {session:?}"
+    );
+    assert!(
+        session
+            .turns
+            .iter()
+            .all(|t| t.status == TurnStatus::Pending),
+        "{:?}",
+        session.turns
+    );
+
+    call(
+        &d,
+        Method::POST,
+        &format!("/api/sessions/{stops}/stop-now"),
+        json!({}),
+    )
+    .await?;
+    let (session, took) = until(&d, stops, paused).await?;
+    assert!(
+        paused(&session) && took < Duration::from_secs(3),
+        "{took:?}: {session:?}"
+    );
+    assert_eq!(pids().len(), 1, "a waiting session never started its CLI");
+    d.shutdown().await;
+    for pid in pids() {
+        let _ = Command::new("kill")
+            .arg(&pid)
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
     Ok(())
 }

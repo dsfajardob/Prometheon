@@ -346,7 +346,7 @@ fn checkout_state(ws: &Path) -> TestResult<Vec<String>> {
 
 /// A daemon whose Hermes runs `arms` (shell `case` arms on its arguments; anything else prints
 /// cards K-1 and K-2), and a session over `ws` of a Cards step and a per-card step of the
-/// agent nodes `builders`, all fed by the Cards step. With `target`, the workspace folder's
+/// agent nodes `builders`, each fed by the Cards step (`b<a`: by builder `a`'s text). With `target`, the workspace folder's
 /// binding names that branch.
 async fn cards_session(
     root: &Path,
@@ -373,6 +373,7 @@ async fn cards_session(
     for (id, step) in
         std::iter::once(("plan", "plan")).chain(builders.iter().map(|b| (*b, "build")))
     {
+        let (id, from) = id.split_once('<').unwrap_or((id, "plan"));
         let worker = agent(&d, "Hermes", "hermes-default", id).await?;
         let NodeKind::Agent {
             agent_id: Some(agent_id),
@@ -385,7 +386,7 @@ async fn cards_session(
         links.push(if step == "plan" {
             link("start", "out", id)
         } else {
-            link("plan", "text", id)
+            link(from, "text", id)
         });
     }
     let flow: FlowConfigFile = serde_json::from_value(json!({
@@ -622,6 +623,76 @@ async fn cards_in_a_folder_without_git_take_turns() -> TestResult {
         "{per_card:?}"
     );
     assert_eq!(std::fs::read_to_string(&log)?, "ran\nran\n");
+    d.shutdown().await;
+    Ok(())
+}
+
+/// A session whose two builders write `shared.txt` with their node's name, in a repository with
+/// a test identity, and the card runs once both ended.
+async fn shared_file_cards(
+    builders: &[&str],
+) -> TestResult<(
+    TempDir,
+    PathBuf,
+    RunningDaemon,
+    Session,
+    Vec<SessionCheckpoint>,
+)> {
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = root.join("ws");
+    std::fs::create_dir_all(&ws)?;
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["config", "user.name", "T"],
+        &["config", "user.email", "t@example.invalid"],
+    ] {
+        git(&ws, args)?;
+    }
+    std::fs::write(ws.join("shared.txt"), "base\n")?;
+    git(&ws, &["add", "shared.txt"])?;
+    git(&ws, &["commit", "-q", "-m", "base"])?;
+    let arms =
+        r#"*First*|*Second*) echo "$FLOW_NODE_ID" > shared.txt; echo "$FLOW_NODE_ID done" ;;"#;
+    let (d, s, _, store) = cards_session(&root, &ws, arms, builders, None).await?;
+    let (per_card, _) = cards_ended(&d, &s, &store).await?;
+    Ok((tmp, ws, d, s, per_card))
+}
+
+/// Builders chained by their text (no shared folder) write one file: the later one's lines win
+/// on the card branch.
+#[tokio::test]
+async fn chained_agents_writing_one_file_leave_the_later_ones_work() -> TestResult {
+    let (_tmp, ws, d, s, per_card) = shared_file_cards(&["b_one", "b_two<b_one"]).await?;
+    assert!(
+        per_card
+            .iter()
+            .all(|c| c.state == CardExecutionState::Succeeded),
+        "{per_card:?}"
+    );
+    for code in ["K-1", "K-2"] {
+        let name = card_branch_name(&s.id, code).ok_or("no name")?;
+        assert_eq!(git(&ws, &["show", &format!("{name}:shared.txt")])?, "b_two");
+    }
+    d.shutdown().await;
+    Ok(())
+}
+
+/// Builders side by side that write one file conflict: the card fails naming the file, and its
+/// branch stays where it was.
+#[tokio::test]
+async fn parallel_agents_writing_one_file_fail_the_card() -> TestResult {
+    let (_tmp, ws, d, s, per_card) = shared_file_cards(&["b_one", "b_two"]).await?;
+    let session_head = git(&ws, &["rev-parse", &session_branch_name(&s.id)])?;
+    for cp in &per_card {
+        assert_eq!(cp.state, CardExecutionState::Failed, "{cp:?}");
+        let error = cp.error.clone().unwrap_or_default();
+        assert!(error.contains("conflict in shared.txt"), "{error}");
+    }
+    for code in ["K-1", "K-2"] {
+        let name = card_branch_name(&s.id, code).ok_or("no name")?;
+        assert_eq!(git(&ws, &["rev-parse", &name])?, session_head, "{code}");
+    }
     d.shutdown().await;
     Ok(())
 }

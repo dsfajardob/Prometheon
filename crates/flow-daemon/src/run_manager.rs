@@ -840,15 +840,35 @@ pub struct RunManager {
 }
 
 /// Lets one agent process or code node of a workspace that is not a Git repository work at a
-/// time, across all of its runs; gates and holds take no place.
+/// time, across all of its runs; gates and holds take no place. Like a wait for a permit, a
+/// stop or a pause drain takes a node out of the line before it starts (it never ran, so it is
+/// not cut), and the time it waited does not count toward its loop's timeout.
 struct Serial<T: ?Sized> {
     inner: Arc<T>,
     lane: Arc<tokio::sync::Semaphore>,
+    waits: Arc<QueueWaits>,
 }
 
 impl<T: ?Sized> Serial<T> {
-    async fn turn(&self) -> ContractResult<tokio::sync::SemaphorePermit<'_>> {
-        (self.lane.acquire().await).map_err(|e| ContractError::Other(e.to_string()))
+    async fn turn(
+        &self,
+        node: &NodeId,
+        cancel: &CancellationToken,
+    ) -> ContractResult<tokio::sync::SemaphorePermit<'_>> {
+        let asked = std::time::Instant::now();
+        let turn = tokio::select! {
+            biased;
+            () = cancel.cancelled() => None,
+            () = self.waits.drained() => None,
+            turn = self.lane.acquire() => Some(turn),
+        };
+        let Some(turn) = turn else {
+            self.waits.leave_line(node);
+            return Err(ContractError::Cancelled);
+        };
+        let turn = turn.map_err(|e| ContractError::Other(e.to_string()))?;
+        self.waits.record(node, asked, std::time::Instant::now());
+        Ok(turn)
     }
 }
 
@@ -860,11 +880,7 @@ impl HarnessAdapter for Serial<dyn HarnessAdapter> {
         log_tx: tokio::sync::mpsc::Sender<flow_contracts::RawLogChunk>,
         cancel: CancellationToken,
     ) -> ContractResult<flow_contracts::HarnessOutcome> {
-        let _turn = tokio::select! {
-            biased;
-            () = cancel.cancelled() => return Err(ContractError::Cancelled),
-            turn = self.turn() => turn?,
-        };
+        let _turn = self.turn(&req.node_id, &cancel).await?;
         self.inner.execute(req, log_tx, cancel).await
     }
 }
@@ -875,7 +891,7 @@ impl flow_contracts::NodeExecutor for Serial<dyn flow_contracts::NodeExecutor> {
         &self,
         req: flow_contracts::NodeExecutionRequest,
     ) -> ContractResult<flow_contracts::NodeExecutionResult> {
-        let _turn = self.turn().await?;
+        let _turn = self.turn(&req.node.id, &req.cancel).await?;
         self.inner.execute(req).await
     }
 }
@@ -1651,9 +1667,11 @@ impl RunManager {
             Some(lane) => Arc::new(Serial {
                 inner: gated,
                 lane: Arc::clone(lane),
+                waits: Arc::clone(&queue_waits),
             }),
             None => gated,
         };
+        let code_waits = Arc::clone(&queue_waits);
         let agent_workspace = (
             is_git_workspace,
             workspace_git_head.clone(),
@@ -1694,7 +1712,11 @@ impl RunManager {
                     workspace_git_head,
                 ));
                 let code = match lane {
-                    Some(lane) => Arc::new(Serial { inner: code, lane }),
+                    Some(lane) => Arc::new(Serial {
+                        inner: code,
+                        lane,
+                        waits: code_waits,
+                    }),
                     None => code,
                 };
                 registry.register(NodeKindKey::Code, code);
