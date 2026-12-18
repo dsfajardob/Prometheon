@@ -18,7 +18,7 @@ use flow_contracts::{
     EmergencyStopCounts, FILE_WATCH_STABLE_SECONDS, KeepAwakeGuard, SessionId,
     SessionPreflightReport, SessionStatus, TriggerAttribution, TriggerConfig, TriggerId,
     TriggerKind, TriggerRunOutcome, TriggerRunRecord, TriggerSchedule, now_utc_ms,
-    traits::EmergencyStopHook,
+    session_runtime::PauseReason, traits::EmergencyStopHook,
 };
 use flow_engine::{
     TriggerFireDecision, TriggerFireFacts, TriggerRenderContext, detect_missed_runs,
@@ -31,8 +31,9 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     db::WorkspaceDb,
     error::DaemonError,
+    recovery,
     routes::AppState,
-    sessions_routes::{create_session_as, preflight_session},
+    sessions_routes::{create_session_as, preflight_session, stop_session_now_as},
     settings::settings_file_path,
     workspace_stores::{WorkspaceLookup, WorkspaceStore},
 };
@@ -57,8 +58,6 @@ pub struct TriggerService {
     /// Per watched file: its size, its modified time and since when both are unchanged
     /// (`i64::MAX` once it fired).
     files: Mutex<HashMap<(TriggerId, PathBuf), FileSeen>>,
-    /// The launch of a firing waiting for an earlier session (lost on restart: re-rendered).
-    queued: Mutex<HashMap<TriggerId, CreateSessionRequest>>,
     /// One firing at a time, so a check and its record cannot interleave with another's.
     firing: tokio::sync::Mutex<()>,
     awake: Mutex<Option<Box<dyn KeepAwakeGuard>>>,
@@ -167,18 +166,22 @@ fn run(c: &TriggerConfig, key: String, outcome: TriggerRunOutcome, at: i64) -> T
     }
 }
 
-/// Records a firing, `false` when this trigger and key already fired; `update` instead
-/// replaces what became of a recorded one.
+/// Records a firing with the launch it waits to start, `false` when this trigger and key
+/// already fired; `update` instead replaces what became of a recorded one.
 async fn write_run(
     db: &WorkspaceDb,
     r: &TriggerRunRecord,
+    launch: Option<&CreateSessionRequest>,
     update: bool,
 ) -> Result<bool, DaemonError> {
     let sql = if update {
-        "INSERT INTO trigger_runs VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+        "INSERT INTO trigger_runs (trigger_id, idempotency_key, outcome, session_id, detail,
+             fired_at_utc_ms, launch_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
          ON CONFLICT DO UPDATE SET outcome = ?3, session_id = ?4, detail = ?5"
     } else {
-        "INSERT INTO trigger_runs VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT DO NOTHING"
+        "INSERT INTO trigger_runs (trigger_id, idempotency_key, outcome, session_id, detail,
+             fired_at_utc_ms, launch_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT DO NOTHING"
     };
     let done = sqlx::query(sql)
         .bind(r.trigger_id.as_str())
@@ -187,6 +190,7 @@ async fn write_run(
         .bind(r.session_id.as_ref().map(SessionId::as_str))
         .bind(&r.detail)
         .bind(r.fired_at_utc_ms)
+        .bind(launch.map(serde_json::to_string).transpose()?)
         .execute(db.pool())
         .await?;
     Ok(done.rows_affected() == 1)
@@ -215,17 +219,35 @@ async fn active_sessions(store: &WorkspaceStore, id: &TriggerId) -> Result<u32, 
 // ─── FIRING ─────────────────────────────────────────────────────────────────
 
 /// What the rules say of a firing now: the store's history, the trigger's sessions still
-/// going and the launch checks of the session it would start.
+/// going and the launch checks of the session it would start. A `waiting` firing is the
+/// queued one under `key`, checked again before it starts.
 pub(crate) async fn decide(
     state: &AppState,
     store: &WorkspaceStore,
     config: &TriggerConfig,
-    key: &str,
+    (key, waiting): (&str, bool),
     launch: &CreateSessionRequest,
     now: i64,
 ) -> Result<TriggerFireDecision, DaemonError> {
-    let history = list_runs(store.db(), &config.id, 1000).await?;
-    let active_sessions = active_sessions(store, &config.id).await?;
+    let fired: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM trigger_runs WHERE trigger_id = ?1 AND idempotency_key = ?2",
+    )
+    .bind(config.id.as_str())
+    .bind(key)
+    .fetch_optional(store.db().pool())
+    .await?;
+    if !config.enabled {
+        return Ok(TriggerFireDecision::Disabled);
+    } else if fired.is_some() && !waiting {
+        return Ok(TriggerFireDecision::AlreadyFired);
+    }
+    let mut history = list_runs(store.db(), &config.id, 1000).await?;
+    history.retain(|r| r.idempotency_key != key);
+    let active_sessions = if waiting {
+        0
+    } else {
+        active_sessions(store, &config.id).await?
+    };
     let mut report = SessionPreflightReport {
         can_launch: true,
         skipped_step_ids: Vec::new(),
@@ -258,7 +280,8 @@ pub(crate) async fn decide(
     Ok(decision)
 }
 
-/// Starts the session of a recorded firing and records what became of it.
+/// Starts the session of a recorded firing and records what became of it. A session started
+/// while an emergency stop began is paused for it at once.
 async fn start(
     state: &AppState,
     store: &WorkspaceStore,
@@ -277,15 +300,24 @@ async fn start(
     match create_session_as(state.clone(), launch, Some(attribution)).await {
         Ok((_, Json(session))) => record.session_id = Some(session.id),
         Err(err) => {
-            (record.outcome, record.detail) = (TriggerRunOutcome::Failed, Some(err.0.detail))
+            (record.outcome, record.detail) = (TriggerRunOutcome::Failed, Some(err.0.detail));
         }
     }
-    write_run(store.db(), &record, true).await?;
+    write_run(store.db(), &record, None, true).await?;
+    if let Some(sid) = record.session_id.clone()
+        && state.emergency_stop.triggers_suspended()
+    {
+        let reason = PauseReason::EmergencyStop;
+        match stop_session_now_as(state, sid.clone(), reason.clone()).await {
+            Ok(_) => recovery::record_notice(store.db(), &sid, &reason, now_utc_ms()).await?,
+            Err(err) => tracing::warn!(session = %sid, error = %err.0.detail, "not paused"),
+        }
+    }
     Ok(record)
 }
 
 /// Fires a trigger once under `key`: records the outcome and starts or queues its session.
-/// `None` when it is off or this key already fired (nothing is recorded).
+/// `None` when it is off, held back, or this key already fired (nothing is recorded).
 pub async fn fire(
     state: &AppState,
     store: &WorkspaceStore,
@@ -295,9 +327,12 @@ pub async fn fire(
     now: i64,
 ) -> Result<Option<TriggerRunRecord>, DaemonError> {
     let _one = state.triggers.firing.lock().await;
+    if state.emergency_stop.triggers_suspended() {
+        return Ok(None);
+    }
     let launch = render_trigger_launch(&config.launch, ctx);
     let TriggerFireDecision::Record { outcome, detail } =
-        decide(state, store, config, &key, &launch, now).await?
+        decide(state, store, config, (&key, false), &launch, now).await?
     else {
         return Ok(None);
     };
@@ -305,28 +340,20 @@ pub async fn fire(
         detail,
         ..run(config, key, outcome, now)
     };
-    if !write_run(store.db(), &record, false).await? {
+    let queued = outcome == TriggerRunOutcome::Queued;
+    if !write_run(store.db(), &record, queued.then_some(&launch), false).await? {
         return Ok(None);
     }
-    match outcome {
-        TriggerRunOutcome::Started => {
-            let started = start(state, store, config, record.idempotency_key, launch, now);
-            return started.await.map(Some);
-        }
-        TriggerRunOutcome::Queued => {
-            locked(&state.triggers.queued).insert(config.id.clone(), launch);
-        }
-        TriggerRunOutcome::SkippedOverlap
-        | TriggerRunOutcome::BlockedCeiling
-        | TriggerRunOutcome::BlockedPreflight
-        | TriggerRunOutcome::Failed => {
-            tracing::info!(trigger = %config.id, ?outcome, "trigger fired without a session");
-        }
+    if outcome == TriggerRunOutcome::Started {
+        let started = start(state, store, config, record.idempotency_key, launch, now);
+        return started.await.map(Some);
     }
+    tracing::info!(trigger = %config.id, ?outcome, "trigger fired without starting a session");
     Ok(Some(record))
 }
 
-/// Starts the waiting firing once the trigger's earlier session has ended.
+/// Starts the waiting firing once the trigger's earlier session has ended, after checking it
+/// again; a launch a restart lost is recorded as failed.
 async fn drain_queue(
     state: &AppState,
     store: &WorkspaceStore,
@@ -334,30 +361,57 @@ async fn drain_queue(
     now: i64,
 ) -> Result<(), DaemonError> {
     let _one = state.triggers.firing.lock().await;
-    let sql = "SELECT idempotency_key, fired_at_utc_ms FROM trigger_runs
+    let sql = "SELECT idempotency_key, fired_at_utc_ms, launch_json FROM trigger_runs
                WHERE trigger_id = ?1 AND outcome = 'queued' ORDER BY rowid LIMIT 1";
-    let queued: Option<(String, i64)> = sqlx::query_as(sql)
+    let queued: Option<(String, i64, Option<String>)> = sqlx::query_as(sql)
         .bind(config.id.as_str())
         .fetch_optional(store.db().pool())
         .await?;
-    let Some((key, fired_at)) = queued else {
+    let Some((key, fired_at, launch)) = queued else {
         return Ok(());
     };
-    if active_sessions(store, &config.id).await? > 0 {
+    if state.emergency_stop.triggers_suspended() || active_sessions(store, &config.id).await? > 0 {
         return Ok(());
     }
-    let ctx = TriggerRenderContext {
-        now_utc_ms: fired_at,
-        utc_offset_minutes: utc_offset_minutes(state, now).await,
-        ..TriggerRenderContext::default()
+    let mut record = run(config, key.clone(), TriggerRunOutcome::Failed, fired_at);
+    let Some(launch) = launch else {
+        record.detail = Some("The waiting start was lost at a restart.".to_owned());
+        return write_run(store.db(), &record, None, true).await.map(|_| ());
     };
-    let waiting = locked(&state.triggers.queued).remove(&config.id);
-    let launch = waiting.unwrap_or_else(|| render_trigger_launch(&config.launch, &ctx));
-    start(state, store, config, key, launch, fired_at).await?;
-    Ok(())
+    let launch: CreateSessionRequest = serde_json::from_str(&launch)?;
+    match decide(state, store, config, (&key, true), &launch, now).await? {
+        TriggerFireDecision::Record {
+            outcome: TriggerRunOutcome::Started,
+            ..
+        } => start(state, store, config, key, launch, fired_at)
+            .await
+            .map(|_| ()),
+        TriggerFireDecision::Record { outcome, detail } => {
+            (record.outcome, record.detail) = (outcome, detail);
+            write_run(store.db(), &record, None, true).await.map(|_| ())
+        }
+        TriggerFireDecision::Disabled | TriggerFireDecision::AlreadyFired => Ok(()),
+    }
 }
 
 // ─── TICKS ──────────────────────────────────────────────────────────────────
+
+/// The key of a schedule slot: a daily start by its local date, so the hour that repeats when
+/// summer time ends fires once and the one skipped when it begins still fires.
+fn slot_key(schedule: &TriggerSchedule, slot: i64, utc_offset_minutes: i32) -> String {
+    match schedule {
+        TriggerSchedule::Daily { .. } => {
+            let ctx = TriggerRenderContext {
+                now_utc_ms: slot,
+                utc_offset_minutes,
+                ..TriggerRenderContext::default()
+            };
+            let local = render_trigger_input("{time}", &ctx);
+            format!("schedule:daily:{}", local.get(..10).unwrap_or(&local))
+        }
+        TriggerSchedule::Interval { .. } => schedule_idempotency_key(slot),
+    }
+}
 
 async fn tick_schedule(
     state: &AppState,
@@ -382,31 +436,71 @@ async fn tick_schedule(
         return Ok(());
     }
     locked(&state.triggers.last_tick).insert(config.id.clone(), now);
-    let offset = utc_offset_minutes(state, now).await;
-    let anchor = config.updated_at_utc_ms;
-    let slots = detect_missed_runs(schedule, anchor, last, now, offset, 0)
-        .map_err(|err| DaemonError::Unprocessable(err.to_string()))?;
-    for slot in slots {
-        let key = schedule_idempotency_key(slot);
+    let (offset, anchor) = (
+        utc_offset_minutes(state, now).await,
+        config.updated_at_utc_ms,
+    );
+    let bad = |err: flow_engine::TriggerRuleError| DaemonError::Unprocessable(err.to_string());
+    // Slots older than the grace were missed: one record per wake, at their own times.
+    let missed =
+        detect_missed_runs(schedule, anchor, last, now, offset, MISSED_GRACE_MS).map_err(bad)?;
+    let due_from = last.max(now - MISSED_GRACE_MS);
+    let due = detect_missed_runs(schedule, anchor, due_from, now, offset, 0).map_err(bad)?;
+    if let (Some(&first), Some(&latest)) = (missed.first(), missed.last()) {
+        let at = |t| {
+            let ctx = TriggerRenderContext {
+                now_utc_ms: t,
+                utc_offset_minutes: offset,
+                ..TriggerRenderContext::default()
+            };
+            render_trigger_input("{time}", &ctx)
+        };
+        let key = format!("missed:{first}:{latest}");
+        let mut record = run(config, key, TriggerRunOutcome::Missed, latest);
+        record.detail = Some(format!(
+            "Missed {} starts, {} to {}: the computer slept or Prometheon was closed.",
+            missed.len(),
+            at(first),
+            at(latest)
+        ));
+        if write_run(store.db(), &record, None, false).await? {
+            tracing::info!(trigger = %config.id, count = missed.len(), "missed trigger starts logged");
+        }
+    }
+    for slot in due {
+        let offset = utc_offset_minutes(state, slot).await;
         let ctx = TriggerRenderContext {
             now_utc_ms: slot,
             utc_offset_minutes: offset,
             ..TriggerRenderContext::default()
         };
-        if now - slot <= MISSED_GRACE_MS {
-            fire(state, store, config, key, &ctx, now).await?;
-            continue;
-        }
-        let when = render_trigger_input("{time}", &ctx);
-        let mut missed = run(config, key, TriggerRunOutcome::Failed, now);
-        missed.detail = Some(format!(
-            "Missed the start of {when}: the computer slept or Prometheon was closed."
-        ));
-        if write_run(store.db(), &missed, false).await? {
-            tracing::info!(trigger = %config.id, slot, "missed trigger start logged");
-        }
+        fire(
+            state,
+            store,
+            config,
+            slot_key(schedule, slot, offset),
+            &ctx,
+            now,
+        )
+        .await?;
     }
     Ok(())
+}
+
+#[cfg(unix)]
+fn changed_ms(meta: &std::fs::Metadata) -> i64 {
+    use std::os::unix::fs::MetadataExt;
+    meta.ctime()
+        .saturating_mul(1000)
+        .saturating_add(meta.ctime_nsec() / 1_000_000)
+}
+
+#[cfg(not(unix))]
+fn changed_ms(meta: &std::fs::Metadata) -> i64 {
+    (meta.created().ok())
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .and_then(|d| i64::try_from(d.as_millis()).ok())
+        .unwrap_or(0)
 }
 
 /// `*` and `?` on a file name.
@@ -447,7 +541,8 @@ async fn tick_files(
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
             .and_then(|d| i64::try_from(d.as_millis()).ok())
             .unwrap_or(0);
-        if modified <= config.updated_at_utc_ms && !include_existing {
+        // A copy (Finder, `cp -p`, `mv`) keeps an old modified time: the status change shows it.
+        if modified.max(changed_ms(&meta)) <= config.updated_at_utc_ms && !include_existing {
             continue;
         }
         let (path, size) = (entry.path(), meta.len());
@@ -615,15 +710,22 @@ pub async fn blocked_trigger_items(state: &AppState) -> Vec<AttentionItem> {
             continue;
         };
         for config in list_triggers(store.db()).await.unwrap_or_default() {
-            let latest = list_runs(store.db(), &config.id, 1)
+            // The newest run that started or was held decides: a later start clears it.
+            let runs = list_runs(store.db(), &config.id, 30)
                 .await
                 .unwrap_or_default();
-            let Some(run) = latest.into_iter().next().filter(|r| {
-                matches!(
-                    r.outcome,
-                    TriggerRunOutcome::BlockedPreflight | TriggerRunOutcome::BlockedCeiling
-                )
-            }) else {
+            let Some(run) = runs
+                .into_iter()
+                .find(|r| {
+                    matches!(
+                        r.outcome,
+                        TriggerRunOutcome::Started
+                            | TriggerRunOutcome::BlockedPreflight
+                            | TriggerRunOutcome::BlockedCeiling
+                    )
+                })
+                .filter(|r| r.outcome != TriggerRunOutcome::Started)
+            else {
                 continue;
             };
             items.push(AttentionItem {
@@ -662,6 +764,8 @@ impl EmergencyStopHook for TriggersStopHook {
     }
 
     async fn stop_within(&self, _deadline: Instant) -> ContractResult<EmergencyStopCounts> {
+        // The flag is already set: a firing under way finishes (its session paused) first.
+        drop(self.state.triggers.firing.lock().await);
         let mut held = 0_u32;
         for store in self.state.workspaces.open_stores_snapshot().await {
             let configs = list_triggers(store.db()).await;
@@ -674,5 +778,30 @@ impl EmergencyStopHook for TriggersStopHook {
             triggers_suspended: held,
             ..EmergencyStopCounts::default()
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroU32;
+
+    use super::*;
+
+    #[test]
+    fn daily_slots_are_keyed_by_local_date_across_summer_time_changes() {
+        let daily = TriggerSchedule::Daily {
+            at_local: "02:30".into(),
+            weekdays: Vec::new(),
+        };
+        let every = TriggerSchedule::Interval {
+            minutes: NonZeroU32::MIN,
+        };
+        // 2026-10-25: 02:30 local happens twice in Berlin, once at UTC+2 and once at UTC+1.
+        let (first, again) = (1_792_888_200_000, 1_792_891_800_000);
+        let next_day = first + 86_400_000;
+        assert_eq!(slot_key(&daily, first, 120), slot_key(&daily, again, 60));
+        assert_eq!(slot_key(&daily, first, 120), "schedule:daily:2026-10-25");
+        assert_ne!(slot_key(&daily, first, 120), slot_key(&daily, next_day, 60));
+        assert_ne!(slot_key(&every, first, 120), slot_key(&every, again, 60));
     }
 }

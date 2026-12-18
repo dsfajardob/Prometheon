@@ -20,8 +20,10 @@ use axum::{
 };
 use flow_contracts::{CliProviderDetector, HarnessDetection, TriggerConfig, now_utc_ms};
 use flow_daemon::{
-    DaemonConfig, RunningDaemon, start_daemon_with_detector, triggers_service::tick,
+    DaemonConfig, RunningDaemon, start_daemon_with_detector,
+    triggers_service::{fire, tick},
 };
+use flow_engine::TriggerRenderContext;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -173,7 +175,7 @@ async fn schedules_fire_queue_log_missed_starts_and_hold_at_the_ceiling() -> Tes
     .await?;
     tick(d.state(), at(5, 1)).await;
     assert_eq!(runs(&d, &t).await?[4].0, "blocked_ceiling");
-    // Twenty minutes on: the slots older than the grace are logged as missed, not started.
+    // Twenty minutes on: slots 6 to 18 (two minutes old or more) are one missed record.
     tick(d.state(), at(20, 0)).await;
     let all = call(
         &d,
@@ -182,16 +184,17 @@ async fn schedules_fire_queue_log_missed_starts_and_hold_at_the_ceiling() -> Tes
         Value::Null,
     )
     .await?;
-    let missed = all.as_array().map_or(0, |a| {
-        a.iter()
-            .filter(|r| {
-                r["detail"]
-                    .as_str()
-                    .is_some_and(|s| s.starts_with("Missed"))
-            })
-            .count()
-    });
-    assert_eq!(missed, 12, "slots 6 to 17 missed");
+    let missed: Vec<&Value> = (all.as_array().into_iter().flatten())
+        .filter(|r| r["outcome"] == "missed")
+        .collect();
+    assert_eq!(missed.len(), 1, "one record per wake");
+    let detail = missed[0]["detail"].as_str().unwrap_or_default();
+    assert!(detail.starts_with("Missed 13 starts"), "{detail}");
+    assert_eq!(
+        missed[0]["fired_at_utc_ms"],
+        at(18, 0),
+        "stamped with its slots"
+    );
     d.shutdown().await;
     Ok(())
 }
@@ -254,6 +257,12 @@ async fn calls_and_files_fire_once_across_restarts_and_blocked_launches_need_you
     )
     .await?;
     assert_eq!(held["outcome"], "blocked_preflight");
+    // A repeated key answers the first firing without checking the launch again.
+    let blocked_uri = format!("/api/triggers/{}/run", blocked.id);
+    let key = json!({"idempotency_key": "b1"});
+    let once = call(&d, Method::POST, &blocked_uri, key.clone()).await?;
+    assert_eq!(call(&d, Method::POST, &blocked_uri, key).await?, once);
+    assert_eq!(runs(&d, &blocked).await?.len(), 2);
     let attention = call(&d, Method::GET, "/api/attention", Value::Null).await?;
     let needs_you = attention
         .as_array()
@@ -273,11 +282,18 @@ async fn calls_and_files_fire_once_across_restarts_and_blocked_launches_need_you
     .await?;
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     std::fs::write(ws.path().join("inbox/new.txt"), "new")?;
+    // A copy keeps its old modified time (`cp -p`, Finder): it is still a new file.
+    std::fs::write(ws.path().join("inbox/copied.txt"), "copied")?;
+    let an_hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    let copied = std::fs::File::options()
+        .write(true)
+        .open(ws.path().join("inbox/copied.txt"))?;
+    copied.set_modified(an_hour_ago)?;
     let now = now_utc_ms() + 60_000;
     for s in [0, 6_000] {
         tick(d.state(), now + s).await;
     }
-    assert_eq!(runs(&d, &watch).await?.len(), 1);
+    assert_eq!(runs(&d, &watch).await?.len(), 2);
     d.shutdown().await;
     // After a restart the same file, by its content, does not fire again.
     let d = boot(data.path()).await?;
@@ -285,7 +301,120 @@ async fn calls_and_files_fire_once_across_restarts_and_blocked_launches_need_you
     for s in [0, 6_000] {
         tick(d.state(), now + s).await;
     }
-    assert_eq!(runs(&d, &watch).await?.len(), 1);
+    assert_eq!(runs(&d, &watch).await?.len(), 2);
+    // After an emergency stop nothing fires, also a firing that got past the route's check.
+    call(&d, Method::POST, "/api/emergency-stop", json!({})).await?;
+    let store = d.state().workspaces.open(ws.path()).await?;
+    let ctx = TriggerRenderContext::default();
+    let late = fire(d.state(), &store, &local, "call:key:late".into(), &ctx, now).await?;
+    let refused = call(&d, Method::POST, &uri, json!({"idempotency_key": "k9"})).await?;
+    assert_eq!((late, refused["status"].as_u64()), (None, Some(409)));
+    assert_eq!(runs(&d, &local).await?.len(), 1);
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn queued_launches_survive_a_restart_and_are_checked_again_before_they_start() -> TestResult {
+    let (data, ws) = (TempDir::new()?, TempDir::new()?);
+    let mut d = boot(data.path()).await?;
+    let project = call(
+        &d,
+        Method::POST,
+        "/api/projects",
+        json!({"name": "P", "description": "", "root_path": ws.path()}),
+    )
+    .await?;
+    let local = trigger(&d, &project, json!({"kind": "local_call"}), 9, None).await?;
+    let uri = format!("/api/triggers/{}/run", local.id);
+    let missing_flow = json!({"project_id": project["id"], "project_name": null, "flow_id": "flw_missing",
+        "title": "t", "brief": "", "yolo_enabled": false, "turns": []});
+    // (launch the queued run is left with, outcome once the session before it ends): the one
+    // rendered when it queued (across a restart), one whose checks now fail, none.
+    for (round, (stored, want)) in [
+        (None, "started"),
+        (Some(missing_flow), "blocked_preflight"),
+        (Some(Value::Null), "failed"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let first = call(
+            &d,
+            Method::POST,
+            &uri,
+            json!({"idempotency_key": format!("a{round}")}),
+        )
+        .await?;
+        let session = first["session_id"].as_str().unwrap_or_default().to_owned();
+        let key = format!("q{round}");
+        let queued = call(
+            &d,
+            Method::POST,
+            &uri,
+            json!({"idempotency_key": key, "input": "second"}),
+        )
+        .await?;
+        assert_eq!(queued["outcome"], "queued");
+        match &stored {
+            None => {
+                d.shutdown().await;
+                d = boot(data.path()).await?;
+            }
+            Some(launch) => {
+                let raw = (!launch.is_null()).then(|| launch.to_string());
+                let store = d.state().workspaces.open(ws.path()).await?;
+                sqlx::query("UPDATE trigger_runs SET launch_json = ?1 WHERE idempotency_key = ?2")
+                    .bind(raw)
+                    .bind(format!("call:key:{key}"))
+                    .execute(store.db().pool())
+                    .await?;
+            }
+        }
+        call(
+            &d,
+            Method::POST,
+            &format!("/api/sessions/{session}/cancel"),
+            json!({}),
+        )
+        .await?;
+        tick(d.state(), now_utc_ms()).await;
+        let all = call(
+            &d,
+            Method::GET,
+            &format!("/api/triggers/{}/runs", local.id),
+            Value::Null,
+        )
+        .await?;
+        let run = (all.as_array().into_iter().flatten())
+            .find(|r| r["idempotency_key"] == format!("call:key:{key}"));
+        let run = run.cloned().unwrap_or_default();
+        assert_eq!(run["outcome"], want, "{run}");
+        if want == "started" {
+            let sid = run["session_id"].as_str().unwrap_or_default();
+            let started = call(
+                &d,
+                Method::GET,
+                &format!("/api/sessions/{sid}"),
+                Value::Null,
+            )
+            .await?;
+            assert_eq!(started["brief"], "second");
+            call(
+                &d,
+                Method::POST,
+                &format!("/api/sessions/{sid}/cancel"),
+                json!({}),
+            )
+            .await?;
+        } else if want == "blocked_preflight" {
+            let attention = call(&d, Method::GET, "/api/attention", Value::Null).await?;
+            let needs_you = attention
+                .as_array()
+                .is_some_and(|a| a.iter().any(|i| i["kind"] == "BlockedTrigger"));
+            assert!(needs_you, "{attention}");
+        }
+    }
     d.shutdown().await;
     Ok(())
 }

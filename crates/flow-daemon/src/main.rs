@@ -8,11 +8,9 @@
 use std::{path::PathBuf, process::ExitCode};
 
 use clap::{Parser, Subcommand};
+use flow_contracts::RunTriggerRequest;
 use flow_daemon::{
-    DaemonConfig,
-    emergency_stop::request_stop,
-    start_daemon,
-    triggers_routes::{RunTriggerRequest, request_trigger_run},
+    DaemonConfig, emergency_stop::request_stop, start_daemon, triggers_routes::request_trigger_run,
 };
 use tracing_subscriber::{EnvFilter, fmt, layer::SubscriberExt, util::SubscriberInitExt};
 

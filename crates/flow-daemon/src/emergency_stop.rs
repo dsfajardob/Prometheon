@@ -272,6 +272,13 @@ pub async fn record_origin(data_dir: &Path, addr: SocketAddr) -> std::io::Result
     tokio::fs::rename(&tmp, &path).await
 }
 
+/// The address in a recorded origin, only when it is on this computer: the owner file never
+/// sends the CLI's request anywhere else.
+fn loopback_authority(origin: &str) -> Option<SocketAddr> {
+    let addr: SocketAddr = origin.strip_prefix("http://")?.parse().ok()?;
+    addr.ip().is_loopback().then_some(addr)
+}
+
 /// The live daemon holding a data folder, as its lock owner file names it.
 #[derive(Deserialize)]
 struct OwnerAddress {
@@ -303,7 +310,7 @@ pub async fn request_daemon(data_dir: &Path, path: &str, body: &str) -> Result<S
     let origin = (owner.origin)
         .filter(|_| is_process_alive(owner.pid))
         .ok_or_else(silent)?;
-    let authority = origin.strip_prefix("http://").ok_or_else(silent)?;
+    let authority = loopback_authority(&origin).ok_or_else(silent)?;
     let connect = timeout(CLI_STEP, tokio::net::TcpStream::connect(authority)).await;
     let mut stream = connect.ok().and_then(Result::ok).ok_or_else(silent)?;
     let request = format!(
@@ -333,6 +340,19 @@ pub async fn request_daemon(data_dir: &Path, path: &str, body: &str) -> Result<S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_cli_reaches_only_a_daemon_on_this_computer() {
+        for (origin, ok) in [
+            ("http://127.0.0.1:3000", true),
+            ("http://[::1]:3000", true),
+            ("http://10.0.0.7:3000", false),
+            ("http://example.com:80", false),
+            ("https://127.0.0.1:3000", false),
+        ] {
+            assert_eq!(loopback_authority(origin).is_some(), ok, "{origin}");
+        }
+    }
 
     #[test]
     fn stops_sessions_with_work_going_and_leaves_those_waiting_on_the_person() {

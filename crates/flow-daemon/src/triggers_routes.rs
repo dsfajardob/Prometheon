@@ -2,7 +2,7 @@
 //! caller's idempotency key, a dry run, its last runs, and turning a session into a trigger.
 //! Also `flow-daemon trigger-run`, which calls the run route of the daemon over its data folder.
 
-use std::{num::NonZeroU32, path::Path, sync::Arc};
+use std::{path::Path, sync::Arc};
 
 use axum::{
     Json, Router,
@@ -11,15 +11,15 @@ use axum::{
     routing::{get, post},
 };
 use flow_contracts::{
-    CreateSessionRequest, FieldValidationError, ProjectId, SessionId, TriggerConfig, TriggerId,
-    TriggerKind, TriggerOverlapPolicy, TriggerRunOutcome, TriggerRunRecord, generate_prefixed_ulid,
-    now_utc_ms,
+    CreateSessionRequest, FieldValidationError, ProjectId, RunTriggerRequest, SessionId,
+    SessionToTriggerRequest, TriggerConfig, TriggerDraft, TriggerDryRun, TriggerId, TriggerKind,
+    TriggerRunRecord, generate_prefixed_ulid, now_utc_ms,
 };
 use flow_engine::{
     TriggerFireDecision, TriggerRenderContext, call_idempotency_key, compute_next_fire_times,
     render_trigger_launch, validate_trigger_config,
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use crate::{
     error::Spec002ApiError,
@@ -49,18 +49,6 @@ pub fn triggers_router() -> Router<AppState> {
         .route("/sessions/{id}/to-trigger", post(session_to_trigger))
 }
 
-/// A trigger as the editor sends it; the id, project and times are the daemon's.
-#[derive(Debug, Deserialize)]
-pub struct TriggerDraft {
-    pub name: String,
-    pub enabled: bool,
-    pub kind: TriggerKind,
-    pub launch: CreateSessionRequest,
-    #[serde(default)]
-    pub overlap: TriggerOverlapPolicy,
-    pub daily_ceiling: NonZeroU32,
-}
-
 fn invalid(field: &str, message: String) -> Spec002ApiError {
     let field = FieldValidationError {
         field: field.to_owned(),
@@ -85,7 +73,7 @@ fn build_config(
         enabled: draft.enabled,
         kind: draft.kind,
         launch,
-        overlap: draft.overlap,
+        overlap: draft.overlap.unwrap_or_default(),
         daily_ceiling: draft.daily_ceiling,
         created_at_utc_ms,
         updated_at_utc_ms: now_utc_ms(),
@@ -186,16 +174,6 @@ async fn remove_trigger(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// A local call: the caller's key makes a retried call start nothing new; `input` fills
-/// `{call}` in the launch.
-#[derive(Debug, Default, Deserialize, Serialize)]
-pub struct RunTriggerRequest {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub idempotency_key: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub input: Option<String>,
-}
-
 async fn call_context<'a>(
     state: &AppState,
     req: &'a RunTriggerRequest,
@@ -238,15 +216,6 @@ async fn run_trigger(
         .ok_or_else(|| Spec002ApiError::conflict("The trigger did not fire.", Vec::new()))
 }
 
-/// What a firing now would do, without recording or starting anything.
-#[derive(Debug, Serialize, Deserialize)]
-pub struct TriggerDryRun {
-    pub next_fire_utc_ms: Vec<i64>,
-    pub launch: CreateSessionRequest,
-    pub outcome: Option<TriggerRunOutcome>,
-    pub detail: Option<String>,
-}
-
 async fn dry_run_trigger(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<TriggerId>,
@@ -266,11 +235,12 @@ async fn dry_run_trigger(
         .map_err(|err| invalid("kind", err.to_string()))?,
         TriggerKind::FileWatch { .. } | TriggerKind::LocalCall => Vec::new(),
     };
-    let (outcome, detail) = match decide(&state, &store, &config, &key, &launch, now).await? {
-        TriggerFireDecision::Record { outcome, detail } => (Some(outcome), detail),
-        TriggerFireDecision::Disabled => (None, Some("The trigger is off.".to_owned())),
-        TriggerFireDecision::AlreadyFired => (None, Some("This key already fired.".to_owned())),
-    };
+    let (outcome, detail) =
+        match decide(&state, &store, &config, (&key, false), &launch, now).await? {
+            TriggerFireDecision::Record { outcome, detail } => (Some(outcome), detail),
+            TriggerFireDecision::Disabled => (None, Some("The trigger is off.".to_owned())),
+            TriggerFireDecision::AlreadyFired => (None, Some("This key already fired.".to_owned())),
+        };
     Ok(Json(TriggerDryRun {
         next_fire_utc_ms,
         launch,
@@ -292,18 +262,6 @@ async fn trigger_runs(
     let (store, _) = find_trigger(&state, &id, false).await?;
     let limit = query.limit.unwrap_or(30).clamp(1, 200);
     Ok(Json(list_runs(store.db(), &id, i64::from(limit)).await?))
-}
-
-/// Turns a session started from a flow into a trigger that starts the same launch; it is
-/// saved off, for the person to check and turn on.
-#[derive(Debug, Deserialize)]
-pub struct SessionToTriggerRequest {
-    #[serde(default)]
-    pub name: Option<String>,
-    pub kind: TriggerKind,
-    pub daily_ceiling: NonZeroU32,
-    #[serde(default)]
-    pub overlap: TriggerOverlapPolicy,
 }
 
 async fn session_to_trigger(

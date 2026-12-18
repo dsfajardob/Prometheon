@@ -133,6 +133,7 @@ pub struct RunningDaemon {
     shutdown_token: CancellationToken,
     server_handle: JoinHandle<Result<(), std::io::Error>>,
     trigger_ticks: JoinHandle<()>,
+    trigger_stop: CancellationToken,
 }
 
 impl RunningDaemon {
@@ -164,13 +165,15 @@ impl RunningDaemon {
     /// lists them on the recovery banner, stops the HTTP/WS listener, awaits server task exit,
     /// closes the SQLite connection pool, and releases the data-directory lock.
     pub async fn shutdown(self) {
+        // Triggers first, so no session starts while the others are being stopped.
+        self.trigger_stop.cancel();
+        if let Err(err) = self.trigger_ticks.await {
+            tracing::warn!(error = %err, "trigger ticks panicked or were aborted");
+        }
         self.state.run_manager.cancel_all_active().await;
         recovery::pause_sessions_for_shutdown(&self.state.workspaces).await;
         self.state.limit_holds.shutdown();
         self.shutdown_token.cancel();
-        if let Err(err) = self.trigger_ticks.await {
-            tracing::warn!(error = %err, "trigger ticks panicked or were aborted");
-        }
 
         match self.server_handle.await {
             Ok(Ok(())) => {}
@@ -363,7 +366,8 @@ async fn start_daemon_inner(
     if let Err(err) = emergency_stop::record_origin(&config.data_dir, addr).await {
         tracing::warn!(error = %err, "daemon address not recorded for `flow-daemon stop`");
     }
-    let trigger_ticks = triggers_service::spawn(state.clone(), shutdown_token.clone());
+    let trigger_stop = CancellationToken::new();
+    let trigger_ticks = triggers_service::spawn(state.clone(), trigger_stop.clone());
     let server_handle = tokio::spawn(async move {
         axum::serve(listener, serve_router)
             .with_graceful_shutdown(async move {
@@ -385,5 +389,6 @@ async fn start_daemon_inner(
         shutdown_token,
         server_handle,
         trigger_ticks,
+        trigger_stop,
     })
 }
