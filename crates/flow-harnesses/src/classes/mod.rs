@@ -43,6 +43,11 @@ pub(crate) fn trimmed_effort(invocation: &AgentInvocation) -> Option<&str> {
     safe_cli_id("effort", invocation.effort.as_ref().map(EffortId::as_str))
 }
 
+/// The folders the agent may read but must not change; empty when the run names none.
+pub(crate) fn read_only_paths(invocation: &AgentInvocation) -> &[PathBuf] {
+    invocation.read_only_dirs.as_deref().unwrap_or_default()
+}
+
 pub(crate) fn resolve_resume_id(
     invocation: &AgentInvocation,
     allow_fork_conversation: bool,
@@ -481,7 +486,11 @@ mod tests {
             expected_stdin: Option<&'static str>,
             expected_env_keys: &'static [&'static str],
             expected_scratch_paths: &'static [&'static str],
+            /// Appended to the full args when the run names the read-only folders below; empty
+            /// for a class whose CLI help confirms no write-deny form.
+            expected_read_only_args: &'static [&'static str],
         }
+        let read_only_dirs = vec![PathBuf::from("-ro"), PathBuf::from("/srv/shared docs")];
 
         let cases = [
             GoldenCase {
@@ -510,6 +519,7 @@ mod tests {
                 expected_stdin: None,
                 expected_env_keys: &[],
                 expected_scratch_paths: &[],
+                expected_read_only_args: &[],
             },
             GoldenCase {
                 backend: Arc::new(ClaudeCodeHarness),
@@ -557,6 +567,14 @@ mod tests {
                 expected_stdin: Some("Generate a concise summary deliverable."),
                 expected_env_keys: &[],
                 expected_scratch_paths: &[],
+                expected_read_only_args: &[
+                    "--add-dir=-ro",
+                    "--add-dir=/srv/shared docs",
+                    "--disallowedTools=Edit(-ro/**)",
+                    "--disallowedTools=Write(-ro/**)",
+                    "--disallowedTools=Edit(//srv/shared docs/**)",
+                    "--disallowedTools=Write(//srv/shared docs/**)",
+                ],
             },
             GoldenCase {
                 backend: Arc::new(CodexHarness),
@@ -581,6 +599,7 @@ mod tests {
                 expected_stdin: None,
                 expected_env_keys: &[],
                 expected_scratch_paths: &[],
+                expected_read_only_args: &[],
             },
             GoldenCase {
                 backend: Arc::new(PiHarness),
@@ -624,6 +643,7 @@ mod tests {
                 expected_stdin: Some("Audit module."),
                 expected_env_keys: &[],
                 expected_scratch_paths: &[],
+                expected_read_only_args: &[],
             },
             GoldenCase {
                 backend: Arc::new(OpenCodeHarness),
@@ -647,6 +667,7 @@ mod tests {
                 expected_stdin: None,
                 expected_env_keys: &["OPENCODE_CONFIG"],
                 expected_scratch_paths: &["opencode.json"],
+                expected_read_only_args: &[],
             },
             GoldenCase {
                 backend: Arc::new(HermesHarness),
@@ -671,6 +692,7 @@ mod tests {
                 expected_stdin: None,
                 expected_env_keys: &[],
                 expected_scratch_paths: &[],
+                expected_read_only_args: &[],
             },
         ];
 
@@ -713,6 +735,29 @@ mod tests {
                     .collect::<Vec<_>>(),
                 case.expected_scratch_paths
             );
+
+            let mut read_only = preview_invocation(
+                Some(case.model.to_owned()),
+                Some(EffortId::new(case.effort)),
+                case.system_prompt.to_owned(),
+                case.prompt.to_owned(),
+            );
+            read_only.read_only_dirs = Some(read_only_dirs.clone());
+            let read_only_cmd = case.backend.build_invocation(&read_only);
+            let expected_read_only: Vec<String> = case
+                .expected_full_args
+                .iter()
+                .chain(case.expected_read_only_args)
+                .map(|arg| (*arg).to_owned())
+                .collect();
+            assert_eq!(
+                read_only_cmd.args,
+                expected_read_only,
+                "read-only golden args mismatch for {}",
+                case.backend.class_name()
+            );
+            assert_eq!(read_only_cmd.env, full_cmd.env);
+            assert_eq!(read_only_cmd.scratch_files, full_cmd.scratch_files);
 
             let minimal_cmd = case.backend.build_invocation(&preview_invocation(
                 Some(case.blank_model.to_owned()),

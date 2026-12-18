@@ -3,12 +3,14 @@ use flow_contracts::{
     HarnessCommandLine, HarnessCommandOutput, HarnessId, HarnessStreamEvent, LoginState,
     StreamSource, UsageScope,
 };
+use std::path::PathBuf;
+
 use serde_json::{Map, Value};
 
 use super::{
     build_mcp_json_scratch_file, build_usage_event, ev_session_started, ev_unknown_event,
     finalize_result_events, impl_cli_harness_backend, parse_structured_or_text_line,
-    push_optional_flags, resolve_resume_id,
+    push_optional_flags, read_only_paths, resolve_resume_id,
 };
 use crate::parser::{
     detect_quota_in_text, first_non_empty_str, parse_generic_json_events, value_summary,
@@ -17,6 +19,11 @@ use crate::parser::{
 const CLAUDE_MCP_TOOL_TIMEOUT_MS: &str = "300000";
 
 /// Concrete `CliHarnessBackend` implementation for Claude Code (`claude`).
+///
+/// Read-only folders (`read_only_dirs`) are passed as `--add-dir=<dir>` plus one
+/// `--disallowedTools=Edit(<dir>/**)` and `--disallowedTools=Write(<dir>/**)` deny rule each, the
+/// forms `claude --help` documents at the checked version. They bind Claude's file tools only: a
+/// shell tool (`Bash`) can still write there.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ClaudeCodeHarness;
 
@@ -44,6 +51,7 @@ impl_cli_harness_backend! {
                 "slash-commands".to_owned(),
                 "mcp".to_owned(),
                 "worktree-aware".to_owned(),
+                "read-only-folders".to_owned(),
             ]
         }
 
@@ -101,6 +109,7 @@ impl_cli_harness_backend! {
             }
             args.push("--tools".to_owned());
             args.push(tools.join(","));
+            push_read_only_rules(&mut args, read_only_paths(invocation));
 
             let is_fork = invocation.fork_session == Some(true)
                 || matches!(invocation.conversation, ConversationMode::Fork { .. });
@@ -170,6 +179,26 @@ impl_cli_harness_backend! {
                 Some(false) => LoginState::SignedOut,
                 None => LoginState::Unknown,
             }
+        }
+    }
+}
+
+/// Every path is user data, so it only ever travels inside `--flag=value`. Claude's permission
+/// rules read `//path` as an absolute path (a single `/` is relative to the project).
+fn push_read_only_rules(args: &mut Vec<String>, dirs: &[PathBuf]) {
+    for dir in dirs {
+        args.push(format!("--add-dir={}", dir.to_string_lossy()));
+    }
+    for dir in dirs {
+        let path = dir.to_string_lossy();
+        let path = path.trim_end_matches('/');
+        let rule_path = if dir.is_absolute() {
+            format!("/{path}")
+        } else {
+            path.to_owned()
+        };
+        for tool in ["Edit", "Write"] {
+            args.push(format!("--disallowedTools={tool}({rule_path}/**)"));
         }
     }
 }
