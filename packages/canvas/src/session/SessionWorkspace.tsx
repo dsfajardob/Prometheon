@@ -32,12 +32,13 @@ import type {
   SessionViewProps,
   SessionViewTab,
   SpecId,
+  TriggerId,
   TurnId,
 } from '@prometheon/contracts';
 import { sessionYoloSwitches, useFlowGraphStore, useNavigationStore, useProjectStore, useSessionStore, withYoloFlips } from '@prometheon/domain';
 import type { SessionControlAction, Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
 import { getOfflineBundledFlows } from '../offlineDefinitions';
-import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, FIELD_CLASS, Popover, PopoverContent, PopoverTrigger, Skeleton } from '@prometheon/ui';
+import { ActionMenu, Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DropdownMenuItem, FIELD_CLASS, Popover, PopoverContent, PopoverTrigger, Skeleton } from '@prometheon/ui';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -50,10 +51,10 @@ import {
   Pencil,
   Plus,
   Undo2,
+  Zap,
 } from 'lucide-react';
 import { createDefaultPluginRegistry } from '../registry';
 import { PersonalizedTurnDialog } from './PersonalizedTurnDialog';
-import { SessionControlsMenu } from './SessionControlsMenu';
 import { SessionControlConfirm, SessionPauseBanner } from './SessionPauseBanner';
 import type { ConfirmedSessionControl } from './SessionPauseBanner';
 import { SessionTurnLine } from './SessionTurnLine';
@@ -434,6 +435,31 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     }
   };
 
+  // Opens the Triggers tab of the session's project, where the trigger is set up and turned on.
+  const openProjectTriggers = (triggerId: TriggerId): void => {
+    if (session.project_id == null) return;
+    const projectStore = useProjectStore.getState();
+    if (spec002Client !== undefined) void projectStore.selectProject(spec002Client, session.project_id);
+    else useProjectStore.setState({ activeProjectId: session.project_id });
+    projectStore.focusTrigger(triggerId);
+    useNavigationStore.getState().closeSession();
+    useNavigationStore.getState().setActivePage('home');
+  };
+
+  const canMakeTrigger = session.project_id != null && effectiveClient?.sessionToTrigger !== undefined;
+  const handleMakeTrigger = (): void => {
+    if (session.project_id == null || effectiveClient?.sessionToTrigger === undefined) return;
+    // The daemon copies the launch (made off, called from this computer only, at most once a day):
+    // the person sets it up before it runs.
+    effectiveClient.sessionToTrigger(session.id, {
+      name: session.title,
+      kind: { kind: 'local_call' },
+      overlap: 'queue',
+      daily_ceiling: 1,
+    }).then((made) => { openProjectTriggers(made.id); })
+      .catch((err: unknown) => { setControlError(err instanceof Error ? err.message : 'The trigger could not be made.'); });
+  };
+
   const runControl = (action: SessionControlAction): void => {
     setConfirmControl(null);
     setSessionMenuOpen(false);
@@ -574,6 +600,16 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
             <span className="truncate" title={session.project_name}>
               {session.project_name}
             </span>
+            {session.trigger_attribution != null ? (
+              <>
+                <span aria-hidden="true">·</span>
+                <button type="button" data-testid="session-trigger-attribution" onClick={() => { if (session.trigger_attribution != null) openProjectTriggers(session.trigger_attribution.trigger_id); }} title="Open the trigger" className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-sm bg-secondary px-1.5 py-0.5 text-[11px] font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
+                  <Zap className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <span className="truncate">{`Started by ${session.trigger_attribution.trigger_name}, `}</span>
+                  <span className="tabular-nums">{new Date(session.trigger_attribution.fired_at_utc_ms).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
+                </button>
+              </>
+            ) : null}
             {session.spec_id != null ? (
               <>
                 <span aria-hidden="true">·</span>
@@ -726,12 +762,28 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
             </PopoverContent>
           </Popover>
 
-          {sessionEnded ? null : (
-            <SessionControlsMenu
-              busy={controlBusy}
-              onFinish={() => { setConfirmControl('finish'); }}
-              onCancel={() => { setConfirmControl('cancel'); }}
-            />
+          {sessionEnded && !canMakeTrigger ? null : (
+            <ActionMenu ariaLabel="Session options" testId="session-controls-trigger" contentTestId="session-controls-menu" align="end">
+              {canMakeTrigger ? (
+                <DropdownMenuItem testId="session-make-trigger" onSelect={handleMakeTrigger}>
+                  <Zap className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                  Make a trigger from this session
+                </DropdownMenuItem>
+              ) : null}
+              {sessionEnded ? null : (
+                <>
+                  <DropdownMenuItem testId="session-control-finish" disabled={controlBusy} onSelect={() => { setConfirmControl('finish'); }}>
+                    <span className="flex flex-col">
+                      <span>Finish session</span>
+                      <span className="text-[11px] text-muted-foreground">Steps not done yet are skipped.</span>
+                    </span>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem testId="session-control-cancel" destructive disabled={controlBusy} onSelect={() => { setConfirmControl('cancel'); }}>
+                    Cancel session
+                  </DropdownMenuItem>
+                </>
+              )}
+            </ActionMenu>
           )}
 
           <Button

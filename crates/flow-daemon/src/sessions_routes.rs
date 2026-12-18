@@ -32,8 +32,8 @@ use flow_contracts::{
     ReviseSessionSpecResponse, Session, SessionAttachment, SessionCard, SessionCheckpoint,
     SessionEvent, SessionFolderBinding, SessionId, SessionLaunchSnapshot, SessionPreflightReport,
     SessionPreflightResponse, SessionStatus, SessionTemplateConfigFile, SessionTemplateDocument,
-    SessionTurn, SpecDocument, SyncTurnCardsRequest, TurnConversationItem, TurnId,
-    TurnOutputRecord, TurnStatus, UpdateSessionCardRequest, UpdateSessionRequest,
+    SessionTurn, SpecDocument, SyncTurnCardsRequest, TriggerAttribution, TurnConversationItem,
+    TurnId, TurnOutputRecord, TurnStatus, UpdateSessionCardRequest, UpdateSessionRequest,
     UpdateSessionTurnRequest, UpdateSessionYoloRequest, WorkspacePaths, YoloConfig,
     generate_prefixed_ulid, is_safe_relative_path, now_utc_ms,
 };
@@ -1088,7 +1088,7 @@ async fn start_launched_session(
     wake_driver(state, store, &session.id).await;
 }
 
-async fn preflight_session(
+pub(crate) async fn preflight_session(
     State(state): State<AppState>,
     Json(req): Json<CreateSessionRequest>,
 ) -> Result<Json<SessionPreflightResponse>, Spec002ApiError> {
@@ -1183,7 +1183,16 @@ async fn list_sessions(
 
 async fn create_session(
     State(state): State<AppState>,
-    Json(mut req): Json<CreateSessionRequest>,
+    Json(req): Json<CreateSessionRequest>,
+) -> Result<(StatusCode, Json<Session>), Spec002ApiError> {
+    create_session_as(state, req, None).await
+}
+
+/// Creates (and for a flow launch starts) a session, marked with the trigger that started it.
+pub(crate) async fn create_session_as(
+    state: AppState,
+    mut req: CreateSessionRequest,
+    trigger_attribution: Option<TriggerAttribution>,
 ) -> Result<(StatusCode, Json<Session>), Spec002ApiError> {
     let mut errors = Vec::new();
     let flow_launch = req.turns.is_empty() && req.flow_id.is_some();
@@ -1425,7 +1434,7 @@ async fn create_session(
         blocked_by: None,
         breakpoints: None,
         step_mode: None,
-        trigger_attribution: None,
+        trigger_attribution,
         after_restart: None,
         yolo: yolo_in_force(&yolo).filter(|_| req.yolo_enabled),
         id: session_id.clone(),
@@ -3504,6 +3513,7 @@ async fn list_attention_items(
     });
     let mut items = derive_attention_items(&sessions);
     attach_open_gates(&mut items, &sessions, gates);
+    items.extend(crate::triggers_service::blocked_trigger_items(&state).await);
     // A broken catalog.json must not hide the rest of "Needs you".
     match crate::catalog_routes::removed_model_attention_items(&state).await {
         Ok(removed) => items.extend(removed),

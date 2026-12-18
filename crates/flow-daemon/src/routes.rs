@@ -557,6 +557,8 @@ pub struct AppState {
     pub concurrency: Arc<crate::concurrency_pool::GlobalConcurrencyPool>,
     /// Held by every write of `settings.json`, so concurrent read-modify-writes cannot lose one.
     pub settings_writes: Arc<tokio::sync::Mutex<()>>,
+    /// What the trigger ticks keep between them: schedules looked at, files settling, queues.
+    pub triggers: Arc<crate::triggers_service::TriggerService>,
 }
 
 #[derive(Serialize)]
@@ -595,6 +597,7 @@ pub fn build_router(
         .merge(settings_router())
         .merge(crate::recovery::recovery_router())
         .merge(crate::emergency_stop::emergency_stop_router())
+        .merge(crate::triggers_routes::triggers_router())
         .merge(crate::concurrency_pool::concurrency_router())
         .merge(local_models_router())
         .merge(crate::catalog_routes::catalog_router())

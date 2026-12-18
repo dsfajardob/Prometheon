@@ -49,6 +49,8 @@ interface SessionStoreData {
   readonly artifactsClient: ArtifactsApiClient | null;
   /** The open gates the daemon reported with its attention items; null until first read. */
   readonly gates: readonly OpenGate[] | null;
+  /** Triggers whose latest firing was held back, from the same attention read as the gates. */
+  readonly blockedTriggers: readonly AttentionItem[];
   /** True when the last read of the open gates failed; `gates` still holds the last good list. */
   readonly gatesReadFailed: boolean;
   /** One calm line about a gate whose decision was refused because the gate moved on. */
@@ -296,6 +298,7 @@ function createInitialData(): SessionStoreData {
     client: null,
     artifactsClient: null,
     gates: null,
+    blockedTriggers: [],
     gatesReadFailed: false,
     gateNotice: null,
     recoveryBanner: null,
@@ -1477,6 +1480,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
         // A notice about a gate that is no longer open has nothing left to explain.
         set((state) => ({
           gates,
+          blockedTriggers: items.filter((item) => item.kind === 'BlockedTrigger'),
           gatesReadFailed: false,
           gateNotice: state.gateNotice !== null && gates.some((g) => g.gate_id === state.gateNotice?.gateId) ? state.gateNotice : null,
         }));
