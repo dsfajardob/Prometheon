@@ -25,7 +25,7 @@ function getWidthClass(width: PageContainerWidth): string {
 
 /**
  * Centered page column with one shared gutter so every top-level page lines up
- * on the same left edge and rhythm.
+ * on the same left edge and rhythm. `prometheon-page` is what compact density targets.
  */
 export function PageContainer(props: PageContainerProps): ReactElement {
   const { width = 'default', className, testId, children } = props;
@@ -33,7 +33,7 @@ export function PageContainer(props: PageContainerProps): ReactElement {
     <div
       {...(testId !== undefined ? { 'data-testid': testId } : {})}
       className={cn(
-        'mx-auto flex w-full flex-col gap-8 px-8 pt-8 pb-12',
+        'prometheon-page mx-auto flex w-full flex-col gap-8 px-8 pt-8 pb-12',
         getWidthClass(width),
         className,
       )}

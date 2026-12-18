@@ -19,6 +19,7 @@ import {
   computeCardWaves,
   getUnmetCardDependencies,
   isWaitingToResume,
+  useAppSettingsStore,
   useProjectStore,
   useSessionStore,
 } from '@prometheon/domain';
@@ -29,6 +30,12 @@ import {
   formatRelativeTime,
   formatTokensCompact,
 } from './sessionFormatters';
+
+/** The user's display name when one is set, else You. Recorded in the session only, never passed to Git. */
+function recordedName(): string {
+  const name = useAppSettingsStore.getState().settings.profile?.display_name?.trim() ?? '';
+  return name.length > 0 ? name : 'You';
+}
 
 const CARD_SIZES: readonly CardSize[] = ['S', 'M', 'L'];
 
@@ -251,7 +258,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
       tags,
       depends_on_codes: dependsOnCodes,
       assigned_agent_name: newAgent.length > 0 ? newAgent : null,
-      author_name: 'You',
+      author_name: recordedName(),
       round: session.current_round,
       size: newSize,
     };

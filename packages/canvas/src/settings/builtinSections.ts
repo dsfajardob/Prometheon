@@ -36,8 +36,43 @@ export const defaultsSectionPlugin: SettingsSectionPlugin = {
   searchEntries: () => DEFAULTS_SEARCH_ENTRIES,
 };
 
+/** The rows of Personal the search finds. */
+export const PERSONAL_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
+  { id: 'display-name', label: 'Display name', keywords: ['name', 'profile', 'author', 'you'] },
+  { id: 'time-format', label: 'Time format', keywords: ['time', 'clock', '12-hour', '24-hour'] },
+  { id: 'date-format', label: 'Date format', keywords: ['date', 'day', 'month', 'iso'] },
+  { id: 'start-screen', label: 'Start screen', keywords: ['start', 'open', 'home', 'first screen'] },
+];
+
+export const personalSectionPlugin: SettingsSectionPlugin = {
+  id: 'personal',
+  label: 'Personal',
+  order: 10,
+  loadComponent: () => import('./PersonalSection'),
+  isAvailable: (context) => context.hasDaemon,
+  searchEntries: () => PERSONAL_SEARCH_ENTRIES,
+};
+
+/** The rows of Appearance the search finds. */
+export const APPEARANCE_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
+  { id: 'theme', label: 'Theme', keywords: ['dark', 'light', 'color', 'mode'] },
+  { id: 'density', label: 'Density', keywords: ['compact', 'comfortable', 'spacing'] },
+  { id: 'motion', label: 'Motion', keywords: ['animation', 'reduced motion', 'reduce'] },
+];
+
+export const appearanceSectionPlugin: SettingsSectionPlugin = {
+  id: 'appearance',
+  label: 'Appearance',
+  order: 30,
+  loadComponent: () => import('./AppearanceSection'),
+  isAvailable: (context) => context.hasDaemon,
+  searchEntries: () => APPEARANCE_SEARCH_ENTRIES,
+};
+
 /** The built-in Settings sections; each section task adds its entry here. */
 export const BUILTIN_SETTINGS_SECTION_PLUGINS: readonly SettingsSectionPlugin[] = [
+  personalSectionPlugin,
   defaultsSectionPlugin,
+  appearanceSectionPlugin,
   runtimeLimitsSectionPlugin,
 ];

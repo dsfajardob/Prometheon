@@ -122,6 +122,7 @@ import {
   parseFlowPaletteDropPayload,
 } from './flows/paletteHelpers';
 import { useStepHoverStore } from './flows/stepHoverStore';
+import { motionDuration } from './settings/applySettings';
 
 export type FlowCanvasHeatMode = 'none' | 'tokens' | 'iterations';
 export type CardPopoverKind = 'consult' | 'data-in' | 'data-feeds';
@@ -4856,7 +4857,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     ) {
       return;
     }
-    void rfInstance.fitView({ padding: 0.16, duration: 220 });
+    void rfInstance.fitView({ padding: 0.16, duration: motionDuration(220) });
   }, [rfInstance, flowId]);
 
   // Auto-frame viewport when effectiveTurnFilter changes
@@ -4872,14 +4873,14 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       void rfInstance.fitView({
         nodes: [{ id: `${TURN_BG_PREFIX}${effectiveTurnFilter}` }],
         padding: 0.25,
-        duration: 240,
+        duration: motionDuration(240),
       });
     } else if (
       previous !== undefined &&
       previous !== null &&
       activeRound === null
     ) {
-      void rfInstance.fitView({ padding: 0.16, duration: 220 });
+      void rfInstance.fitView({ padding: 0.16, duration: motionDuration(220) });
     }
   }, [rfInstance, effectiveTurnFilter, activeRound]);
 
@@ -4904,7 +4905,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         void rfInstance.fitView({
           nodes: targetNodes,
           padding: 0.24,
-          duration: 240,
+          duration: motionDuration(240),
         });
       }
     } else if (
@@ -4912,7 +4913,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       previous !== null &&
       (effectiveTurnFilter === undefined || effectiveTurnFilter === null)
     ) {
-      void rfInstance.fitView({ padding: 0.16, duration: 220 });
+      void rfInstance.fitView({ padding: 0.16, duration: motionDuration(220) });
     }
   }, [rfInstance, activeRoundFilter, activeRound, effectiveTurnFilter]);
 
@@ -4994,7 +4995,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         void rfInstance.fitView({
           nodes: [{ id: `${TURN_BG_PREFIX}${turnId}` }],
           padding: 0.25,
-          duration: 240,
+          duration: motionDuration(240),
         });
       }
     },
@@ -5214,7 +5215,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
           void rfInstance.fitView({
             nodes: [...focusIds].map((id) => ({ id })),
             padding: 0.25,
-            duration: 240,
+            duration: motionDuration(240),
           });
         }
       }
@@ -5806,7 +5807,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                 { id: `${TURN_BG_PREFIX}${initialTurnContainer.turn.id}` },
               ],
               padding: 0.24,
-              duration: 260,
+              duration: motionDuration(260),
             });
           }
           setFlowCheckNotice({
@@ -6013,13 +6014,13 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
   const handleTidyLayout = useCallback((): void => {
     useFlowGraphStore.getState().autoLayoutGraph();
     if (rfInstance !== null && typeof rfInstance.fitView === 'function') {
-      void rfInstance.fitView({ padding: 0.16, duration: 240 });
+      void rfInstance.fitView({ padding: 0.16, duration: motionDuration(240) });
     }
   }, [rfInstance]);
 
   const handleFitView = useCallback((): void => {
     if (rfInstance !== null && typeof rfInstance.fitView === 'function') {
-      void rfInstance.fitView({ padding: 0.16, duration: 240 });
+      void rfInstance.fitView({ padding: 0.16, duration: motionDuration(240) });
     }
   }, [rfInstance]);
 
@@ -6034,7 +6035,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
 
   const handleZoomReset = useCallback((): void => {
     if (rfInstance !== null && typeof rfInstance.zoomTo === 'function') {
-      void rfInstance.zoomTo(1, { duration: 180 });
+      void rfInstance.zoomTo(1, { duration: motionDuration(180) });
     }
     setZoomPercent(100);
   }, [rfInstance]);
