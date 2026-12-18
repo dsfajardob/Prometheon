@@ -1,14 +1,54 @@
-import { useEffect } from 'react';
+import { useEffect, useMemo } from 'react';
 import type { ReactElement } from 'react';
-import type { Session, SessionTurn, TurnId } from '@prometheon/contracts';
-import { useSessionStore } from '@prometheon/domain';
-import { Diamond } from 'lucide-react';
+import type { GateKind, Session, SessionTurn, TurnId, YoloConfig } from '@prometheon/contracts';
+import { isYoloOn, sessionYoloSwitches, useSessionStore, withYoloFlips } from '@prometheon/domain';
+import { Badge } from '@prometheon/ui';
+import { Diamond, Zap } from 'lucide-react';
 import { formatDurationCompact, formatTokensCompact } from './sessionFormatters';
 
 export interface SessionTurnLineProps {
   readonly session: Session;
   readonly selectedTurnId: TurnId | null;
   readonly onSelectTurn: (turnId: TurnId) => void;
+}
+
+/** The gate a turn waits for: its launched step's, else "wait for me" when the turn asks for it. */
+export function turnGateKind(session: Session, turn: SessionTurn): GateKind | null {
+  const step = session.launch_snapshot?.flow.turns.find((t) => t.id === turn.step_id);
+  return step?.gate?.kind ?? (turn.human_gate ? 'pre_turn_wait_for_me' : null);
+}
+
+/** YOLO decides a gate of `kind` by itself while its switch is on. */
+export function isAutoGate(kind: GateKind | null, yolo: YoloConfig | null | undefined): boolean {
+  return kind !== null && (yolo?.auto_resolve_gates ?? []).includes(kind);
+}
+
+/** The session's YOLO switches as the person sees them: kept ones plus flips still on their way. */
+export function useLiveYolo(session: Session): YoloConfig {
+  const flips = useSessionStore((s) => s.yoloFlips[session.id]);
+  return useMemo(() => withYoloFlips(sessionYoloSwitches(session), flips ?? []), [session, flips]);
+}
+
+/** The gate between two turns: the one `prev` waits for after it, else the one `next` waits for before it. */
+function gateBetween(session: Session, prev: SessionTurn | undefined, next: SessionTurn): GateKind | null {
+  const after = prev === undefined ? null : turnGateKind(session, prev);
+  const before = turnGateKind(session, next);
+  if (after !== null && after !== 'pre_turn_wait_for_me') return after;
+  return before === 'pre_turn_wait_for_me' ? before : null;
+}
+
+function GateConnector(props: { readonly kind: GateKind | null; readonly auto: boolean; readonly testId: string }): ReactElement {
+  const { kind, auto, testId } = props;
+  if (kind === null) return <span className="h-px w-4 shrink-0 bg-border" />;
+  const title = auto ? 'YOLO decides this stop by itself' : 'Waits for you';
+  return (
+    <span data-testid={testId} data-gate-kind={kind} data-auto={auto ? 'true' : 'false'} title={title} className="flex shrink-0 items-center gap-1 px-1">
+      <span className="h-px w-3 bg-border" />
+      <Diamond aria-hidden="true" className={auto ? 'size-2.5 fill-status-warning/25 text-status-warning' : 'size-2.5 text-muted-foreground'} />
+      {auto ? <span className="text-[10px] font-medium text-status-warning">auto</span> : <span className="sr-only">{title}</span>}
+      <span className="h-px w-3 bg-border" />
+    </span>
+  );
 }
 
 function deriveTurnCircleBadge(turn: SessionTurn, index: number): string {
@@ -130,6 +170,11 @@ function groupTurnsForDisplay(turns: readonly SessionTurn[]): readonly TurnGroup
 export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
   const { session, selectedTurnId, onSelectTurn } = props;
   const groups = groupTurnsForDisplay(session.turns);
+  const yolo = useLiveYolo(session);
+  const connector = (prev: SessionTurn | undefined, next: SessionTurn): ReactElement => {
+    const kind = gateBetween(session, prev, next);
+    return <GateConnector kind={kind} auto={isAutoGate(kind, yolo)} testId={`turn-line-gate-${next.id}`} />;
+  };
   // Keep the turn line, and every view under it, live while the session is open.
   useEffect(
     () => useSessionStore.getState().watchSession(session.id),
@@ -179,18 +224,9 @@ export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
     >
       <div className="flex flex-1 items-center gap-1.5">
         {groups.map((group, groupIndex) => {
-          const connector =
-            groupIndex > 0 ? (
-              <div
-                key={`conn-grp-${String(groupIndex)}`}
-                className="flex shrink-0 items-center gap-1 px-1 text-muted-foreground"
-              >
-                <span className="h-px w-4 bg-border" />
-                <Diamond className="h-2.5 w-2.5 text-muted-foreground" />
-                <span className="text-[10px] text-muted-foreground">auto</span>
-                <span className="h-px w-4 bg-border" />
-              </div>
-            ) : null;
+          const first = group.entries[0];
+          const prevTurn = groups[groupIndex - 1]?.entries.at(-1)?.turn;
+          const lead = groupIndex > 0 && first !== undefined ? connector(prevTurn, first.turn) : null;
 
           if (group.roundGroup !== null) {
             return (
@@ -198,16 +234,14 @@ export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
                 key={`grp-${String(groupIndex)}`}
                 className="flex shrink-0 items-center"
               >
-                {connector}
+                {lead}
                 <div className="flex items-center gap-1">
                   <span className="mr-1 shrink-0 text-[11px] font-medium tabular-nums text-muted-foreground">
                     Round {String(group.roundGroup)}
                   </span>
                   {group.entries.map((entry, innerIdx) => (
                     <div key={entry.turn.id} className="flex items-center gap-1">
-                      {innerIdx > 0 ? (
-                        <span className="h-px w-3 bg-border-strong" />
-                      ) : null}
+                      {innerIdx > 0 ? connector(group.entries[innerIdx - 1]?.turn, entry.turn) : null}
                       {renderTurnNode(entry.turn, entry.index)}
                     </div>
                   ))}
@@ -216,21 +250,26 @@ export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
             );
           }
 
-          const single = group.entries[0];
-          if (single === undefined) {
+          if (first === undefined) {
             return null;
           }
           return (
             <div
-              key={single.turn.id}
+              key={first.turn.id}
               className="flex shrink-0 items-center"
             >
-              {connector}
-              {renderTurnNode(single.turn, single.index)}
+              {lead}
+              {renderTurnNode(first.turn, first.index)}
             </div>
           );
         })}
       </div>
+      {isYoloOn(yolo) ? (
+        <Badge tone="warning" variant="outline" testId="turn-line-yolo-badge" title="YOLO decides the stops marked auto" className="ml-2 shrink-0 gap-1">
+          <Zap className="size-3" aria-hidden="true" />
+          YOLO
+        </Badge>
+      ) : null}
     </div>
   );
 }

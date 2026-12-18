@@ -63,11 +63,10 @@ import type {
   UpdateSessionRequest,
   UpdateSessionTurnRequest,
   UpdateSessionYoloRequest,
-  YoloConfig,
 } from '@prometheon/contracts';
 import { toWebSocketBaseUrl } from './builderApiClient';
 import type { BuilderWebSocketLike } from './builderApiClient';
-import { parseAgentOverride, parseGateKind, parseQuotaStatus } from './apiClient';
+import { parseAgentOverride, parseGateKind, parseQuotaStatus, parseYoloConfig } from './apiClient';
 import { parseSessionTemplateDocument } from './definitionRegistry';
 import { parseFlowInputBindingDef } from './harnessApiClient';
 import type { WebSocketConnectionState } from './runTelemetryStore';
@@ -839,17 +838,6 @@ function parseFolderPreflightStatus(value: unknown, field: string): SessionPrefl
 
 function parseNullableBoolean(value: unknown, field: string): boolean | null {
   return value === undefined || value === null ? null : expectBoolean(value, field);
-}
-
-function parseYoloConfig(value: unknown, field: string): YoloConfig {
-  const rec = expectRecord(value, field);
-  const gates = rec['auto_resolve_gates'];
-  return {
-    ...(gates !== undefined
-      ? { auto_resolve_gates: gates === null ? null : expectArray(gates, `${field}.auto_resolve_gates`).map((g, i) => parseGateKind(g, `${field}.auto_resolve_gates[${String(i)}]`)) }
-      : {}),
-    ...(rec['auto_answer_questions'] !== undefined ? { auto_answer_questions: parseNullableBoolean(rec['auto_answer_questions'], `${field}.auto_answer_questions`) } : {}),
-  };
 }
 
 function parseNodeOverride(value: unknown, field: string): SessionNodeOverride {

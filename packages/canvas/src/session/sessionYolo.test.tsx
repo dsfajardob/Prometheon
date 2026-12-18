@@ -1,9 +1,16 @@
 import type { ReactElement } from 'react';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { GateKind, Session, SessionViewTab, YoloConfig } from '@prometheon/contracts';
-import { createSpec003ApiClient, createStarterAgents, useSessionStore } from '@prometheon/domain';
-import { makeCard, makeSession } from '@prometheon/domain/testing';
+import type { FlowConfigFile, GateKind, Session, SessionViewTab, YoloConfig } from '@prometheon/contracts';
+import { createSpec003ApiClient, createStarterAgents, parseFlowGraph, turnRoundFlowEngine, useFlowGraphStore, useSessionStore } from '@prometheon/domain';
+import type { YoloFlip } from '@prometheon/domain';
+import { makeCard, makeSession, makeTurn } from '@prometheon/domain/testing';
+import { FlowCanvas } from '../FlowCanvas';
+import { createDefaultPluginRegistry } from '../registry';
+import { BoardView } from './BoardView';
+import { SessionGraphView } from './SessionGraphView';
+import { SessionTurnLine } from './SessionTurnLine';
+import { TimelineView } from './TimelineView';
 import { SessionWorkspace } from './index';
 
 function Live(props: { readonly fallback: Session; readonly onChangeTab: (tab: SessionViewTab) => void }): ReactElement {
@@ -196,5 +203,104 @@ describe('session YOLO controls', () => {
     expect(within(banner).queryByTestId('session-blocked-card-C-4')).toBeNull();
     fireEvent.click(within(banner).getByTestId('session-blocked-card-C-3'));
     expect(onChangeTab).toHaveBeenCalledWith('board');
+  });
+});
+
+const FORBIDDEN_TOKEN_RE = /\b(?:bg|text|border|ring|fill)-(?:zinc|slate|gray|neutral|black|white)\b|#[0-9a-fA-F]{3,8}\b|\bdark:|transition-all/;
+
+/** Plan waits for its output to be approved, Pick for the cards to build, Ship goes on. */
+const GATED_FLOW: FlowConfigFile = {
+  schema_version: 1, flow_id: 'flw_gated', name: 'Gated', description: '', is_template: false, engine_class: turnRoundFlowEngine.className,
+  start_node: { node_id: 'start', label: 'Start', position: { x: 0, y: 0 } },
+  end_node: { node_id: 'end', label: 'End', position: { x: 900, y: 0 } },
+  turns: [
+    { id: 's_plan', order_index: 1, title: 'Plan', description: '', gate: { kind: 'approve_output' } },
+    { id: 's_pick', order_index: 2, title: 'Pick', description: '', gate: { kind: 'select_items' } },
+    { id: 's_ship', order_index: 3, title: 'Ship', description: '' },
+  ],
+  inputs: [], agents: [], loops: [], connections: [],
+};
+
+function gatedSession(yolo: YoloConfig | null): Session {
+  return makeSession({
+    id: 'ses_gated',
+    yolo_enabled: yolo !== null,
+    ...(yolo !== null ? { yolo } : {}),
+    launch_snapshot: { flow: GATED_FLOW, skipped_step_ids: [], launched_at_utc_ms: 1 },
+    turns: GATED_FLOW.turns.map((t, i) => makeTurn({ id: `trn_${t.id}`, session_id: 'ses_gated', step_id: t.id, title: t.title, order_index: i, human_gate: t.gate != null })),
+  });
+}
+
+describe('YOLO marks across the session views', () => {
+  afterEach(() => { cleanup(); useSessionStore.getState().reset(); });
+
+  it('draws the turn line diamonds and the YOLO badge from the live switches', () => {
+    const rows: readonly { readonly yolo: YoloConfig | null; readonly flips?: readonly YoloFlip[]; readonly badge: boolean; readonly auto: readonly [string, string] }[] = [
+      { yolo: null, badge: false, auto: ['false', 'false'] },
+      { yolo: { auto_resolve_gates: ['approve_output'] }, badge: true, auto: ['true', 'false'] },
+      { yolo: { auto_answer_questions: true }, badge: true, auto: ['false', 'false'] },
+      // A flip still on its way already shows.
+      { yolo: { auto_resolve_gates: ['approve_output'] }, flips: [{ kind: 'select_items', on: true }, { kind: 'approve_output', on: false }], badge: true, auto: ['false', 'true'] },
+    ];
+    for (const row of rows) {
+      useSessionStore.setState({ yoloFlips: { ses_gated: row.flips ?? [] } });
+      const { container, unmount } = render(<SessionTurnLine session={gatedSession(row.yolo)} selectedTurnId={null} onSelectTurn={() => {}} />);
+      expect(screen.queryByTestId('turn-line-yolo-badge') !== null).toBe(row.badge);
+      expect(screen.getByTestId('turn-line-gate-trn_s_pick').getAttribute('data-gate-kind')).toBe('approve_output');
+      expect(screen.getByTestId('turn-line-gate-trn_s_pick').getAttribute('data-auto')).toBe(row.auto[0]);
+      expect(screen.getByTestId('turn-line-gate-trn_s_ship').getAttribute('data-auto')).toBe(row.auto[1]);
+      expect(container.textContent?.includes('auto')).toBe(row.auto.includes('true'));
+      unmount();
+    }
+  });
+
+  it('marks automated gates as auto diamonds on the session graph and on the flow graph', () => {
+    render(<SessionGraphView session={gatedSession({ auto_resolve_gates: ['select_items'] })} agents={[]} selectedTurnId={null} onSelectTurn={vi.fn()} onOpenTurnTab={vi.fn()} onOpenAddTurn={vi.fn()} />);
+    expect(screen.queryByTestId('graph-auto-gate-trn_s_plan')).toBeNull();
+    expect(screen.getByTestId('graph-gate-trn_s_plan').textContent).toContain('Waits for you');
+    expect(screen.getByTestId('graph-auto-gate-trn_s_pick').textContent).toContain('Auto');
+    cleanup();
+
+    // The flow's settings are its launch defaults; they reach the canvas through the graph the daemon sends.
+    const compiled = turnRoundFlowEngine.compileConfigToGraph({ ...GATED_FLOW, settings: { auto_resolve_gates: ['approve_output'], max_rounds: 2 } });
+    act(() => { useFlowGraphStore.getState().loadFlow(parseFlowGraph(JSON.parse(JSON.stringify(compiled)), 'graph')); });
+    render(<div style={{ width: 1440, height: 900 }}><FlowCanvas registry={createDefaultPluginRegistry()} edgeMode="Forward" /></div>);
+    expect(screen.getByTestId('flow-step-auto-gate-s_plan').getAttribute('data-gate-kind')).toBe('approve_output');
+    expect(screen.queryByTestId('flow-step-auto-gate-s_pick')).toBeNull();
+    expect(screen.queryByTestId('flow-step-auto-gate-s_ship')).toBeNull();
+  });
+
+  it('shows Auto-approved on the Board cards and the Timeline spans of cards YOLO approved', () => {
+    const session = makeSession({
+      cards: [makeCard({ code: 'C-1', auto_approved: true, column: 'Done' }), makeCard({ code: 'C-2', column: 'Done' })],
+      timeline: [
+        { id: 'sp0', agent_name: 'Dev', card_code: 'C-1', kind: 'Work', label: 'Parser', start_utc_ms: 1_700_000_000_000, end_utc_ms: 1_700_000_020_000 },
+        { id: 'sp1', agent_name: 'Dev', card_code: 'C-1', kind: 'GateWait', label: 'Review', start_utc_ms: 1_700_000_020_000, end_utc_ms: 1_700_000_030_000 },
+        { id: 'sp2', agent_name: 'Dev', card_code: 'C-2', kind: 'GateWait', label: 'Review', start_utc_ms: 1_700_000_030_000, end_utc_ms: 1_700_000_060_000 },
+      ],
+    });
+    const props = { session, agents: [], flows: [], selectedTurnId: null, visibleViewIds: ['board', 'timeline'] as const, onSelectTurn: vi.fn(), onAddTurn: vi.fn(), onOpenView: vi.fn() };
+    const rows = [
+      { View: BoardView, marked: 'board-card-auto-approved-C-1', unmarked: 'board-card-auto-approved-C-2' },
+      { View: TimelineView, marked: 'timeline-table-auto-approved-sp1', unmarked: 'timeline-table-auto-approved-sp2' },
+    ];
+    for (const { View, marked, unmarked } of rows) {
+      const { unmount } = render(<View {...props} />);
+      const badge = screen.getByTestId(marked);
+      expect(badge.textContent).toContain('Auto-approved');
+      expect(screen.queryByTestId(unmarked)).toBeNull();
+      for (const el of [badge, ...Array.from(badge.querySelectorAll('[class]'))]) {
+        expect(el.getAttribute('class') ?? '').not.toMatch(FORBIDDEN_TOKEN_RE);
+      }
+      unmount();
+    }
+    render(<TimelineView {...props} />);
+    expect(screen.getByTestId('timeline-span-sp1').getAttribute('data-auto-approved')).toBe('true');
+    // Only the gate wait of the approved card: not its work, not another card's gate wait.
+    expect(screen.getByTestId('timeline-span-sp0').getAttribute('data-auto-approved')).toBeNull();
+    expect(screen.getByTestId('timeline-span-sp2').getAttribute('data-auto-approved')).toBeNull();
+    expect(screen.queryByTestId('timeline-table-auto-approved-sp0')).toBeNull();
+    fireEvent.click(screen.getByTestId('timeline-span-sp1'));
+    expect(screen.getByTestId('timeline-selected-auto-approved').textContent).toContain('Auto-approved');
   });
 });
