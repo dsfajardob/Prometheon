@@ -23,6 +23,15 @@ use super::{
 /// How many cards a per-card turn runs at once when its step leaves it out.
 pub use flow_contracts::settings::DEFAULT_MAX_PARALLEL_CARDS;
 
+/// How many cards a per-card step runs at once: the step's own `max_parallel_cards`, else the
+/// session's launch default, else [`DEFAULT_MAX_PARALLEL_CARDS`].
+#[must_use]
+pub fn cards_at_once(step: Option<NonZeroU32>, session: Option<NonZeroU32>) -> NonZeroU32 {
+    step.or(session)
+        .or(NonZeroU32::new(DEFAULT_MAX_PARALLEL_CARDS))
+        .unwrap_or(NonZeroU32::MIN)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EngineCommand {
     StartRound {
@@ -255,7 +264,7 @@ fn open_turns(state: &SessionState) -> Vec<&PlannedTurn> {
 
 /// Starts the units of `turn` that may run now: the whole step once, or each selected card
 /// whose dependencies are `Done` (and that `previous`, the per-card turn before it, approved),
-/// up to the step's `max_parallel_cards` at once.
+/// up to [`cards_at_once`] at once.
 fn dispatch(
     state: &SessionState,
     turn: &PlannedTurn,
@@ -263,9 +272,11 @@ fn dispatch(
     out: &mut Vec<EngineCommand>,
 ) {
     let cap = if turn.per_card() {
-        turn.step
-            .max_parallel_cards
-            .map_or(DEFAULT_MAX_PARALLEL_CARDS, NonZeroU32::get)
+        cards_at_once(
+            turn.step.max_parallel_cards,
+            state.default_max_parallel_cards,
+        )
+        .get()
     } else {
         1
     };
@@ -527,22 +538,28 @@ pub(super) mod tests {
             card("C3", &[]),
             card("C4", &[]),
         ];
-        for (cap, first_wave) in [
-            (json!(null), vec!["C1", "C3"]),
-            (json!(3), vec!["C1", "C3", "C4"]),
+        // The step's own cap, else the session's launch default, else the app's 2.
+        for (cap, session, first_wave) in [
+            (json!(null), None, vec!["C1", "C3"]),
+            (json!(3), None, vec!["C1", "C3", "C4"]),
+            (json!(null), NonZeroU32::new(3), vec!["C1", "C3", "C4"]),
+            (json!(null), NonZeroU32::new(1), vec!["C1"]),
+            (json!(1), NonZeroU32::new(3), vec!["C1"]),
+            (json!(3), NonZeroU32::new(1), vec!["C1", "C3", "C4"]),
         ] {
             let impl_turn = turn(
                 "impl",
                 1,
                 json!({ "step_mode": "per_card_loop", "max_parallel_cards": cap }),
             )?;
-            let s = sess(vec![impl_turn], &cards)?;
+            let mut s = sess(vec![impl_turn], &cards)?;
+            s.default_max_parallel_cards = session;
             let wave: Vec<_> = started(&decide(&s))
                 .into_iter()
                 .filter_map(|(_, c, _)| c)
                 .collect();
             let want: Vec<String> = first_wave.iter().map(|c| format!("crd_{c}")).collect();
-            assert_eq!(wave, want, "cap {cap}");
+            assert_eq!(wave, want, "cap {cap}, session {session:?}");
         }
         // Overlap: a card passing implementation goes to review while others still implement.
         let plan = vec![

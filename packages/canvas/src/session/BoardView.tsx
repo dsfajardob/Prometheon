@@ -19,16 +19,23 @@ import {
   computeCardWaves,
   getUnmetCardDependencies,
   isWaitingToResume,
+  useAppSettingsStore,
   useProjectStore,
   useSessionStore,
 } from '@prometheon/domain';
-import { AlertTriangle, ArrowRight, CheckCircle2, CircleDot, Folder, Link2, Play, Plus, RotateCcw, Search } from 'lucide-react';
-import { Button, FIELD_CLASS } from '@prometheon/ui';
+import { AlertTriangle, ArrowRight, CheckCircle2, CircleDot, Folder, Link2, Play, Plus, RotateCcw, Search, Zap } from 'lucide-react';
+import { Badge, Button, FIELD_CLASS } from '@prometheon/ui';
 import {
   formatBoardColumnLabel,
   formatRelativeTime,
   formatTokensCompact,
 } from './sessionFormatters';
+
+/** The user's display name when one is set, else You. Recorded in the session only, never passed to Git. */
+function recordedName(): string {
+  const name = useAppSettingsStore.getState().settings.profile?.display_name?.trim() ?? '';
+  return name.length > 0 ? name : 'You';
+}
 
 const CARD_SIZES: readonly CardSize[] = ['S', 'M', 'L'];
 
@@ -251,7 +258,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
       tags,
       depends_on_codes: dependsOnCodes,
       assigned_agent_name: newAgent.length > 0 ? newAgent : null,
-      author_name: 'You',
+      author_name: recordedName(),
       round: session.current_round,
       size: newSize,
     };
@@ -624,6 +631,12 @@ export function BoardView(props: SessionViewProps): ReactElement {
                       ) : null}
 
                       <div className="mt-2 flex flex-wrap gap-1">
+                        {card.auto_approved === true ? (
+                          <Badge tone="warning" variant="outline" testId={`board-card-auto-approved-${card.code}`} title="YOLO approved this card; review it later" className="gap-1">
+                            <Zap className="size-2.5" aria-hidden="true" />
+                            Auto-approved
+                          </Badge>
+                        ) : null}
                         {isWaitingToResume(session, card) ? (
                           <span
                             data-testid={`board-card-waiting-${card.code}`}

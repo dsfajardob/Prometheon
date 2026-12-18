@@ -32,8 +32,8 @@ use flow_contracts::{
     ReviseSessionSpecResponse, Session, SessionAttachment, SessionCard, SessionCheckpoint,
     SessionEvent, SessionFolderBinding, SessionId, SessionLaunchSnapshot, SessionPreflightReport,
     SessionPreflightResponse, SessionStatus, SessionTemplateConfigFile, SessionTemplateDocument,
-    SessionTurn, SpecDocument, SyncTurnCardsRequest, TurnConversationItem, TurnId,
-    TurnOutputRecord, TurnStatus, UpdateSessionCardRequest, UpdateSessionRequest,
+    SessionTurn, SpecDocument, SyncTurnCardsRequest, TriggerAttribution, TurnConversationItem,
+    TurnId, TurnOutputRecord, TurnStatus, UpdateSessionCardRequest, UpdateSessionRequest,
     UpdateSessionTurnRequest, UpdateSessionYoloRequest, WorkspacePaths, YoloConfig,
     generate_prefixed_ulid, is_safe_relative_path, now_utc_ms,
 };
@@ -148,6 +148,7 @@ pub fn sessions_router() -> Router<AppState> {
         .route("/sessions/{id}/finish", post(finish_session))
         .route("/attention", get(list_attention_items))
         .merge(crate::gates_routes::gates_router())
+        .merge(crate::breakpoints_routes::breakpoints_router())
 }
 
 /// Recomputes the session's status after a route write. A status the driver set when it
@@ -987,14 +988,16 @@ async fn store_launch_blobs(
 
 /// The YOLO switches a session puts in force, worked out alike for preflight, create, start
 /// and a session turned on again: the chosen ones (the request's, else the last launch's),
-/// else the project's, else the flow's default (its graph's, then its settings'). A legacy
-/// "YOLO on" with no switches chosen therefore means the flow's defaults.
+/// else the project's, else the flow's default (its graph's, then its settings'), else the
+/// user's `default_yolo`. A legacy "YOLO on" with no switches chosen therefore means the
+/// flow's defaults.
 async fn launch_yolo(
     state: &AppState,
     chosen: Option<&YoloConfig>,
     project: Option<&YoloConfig>,
     flow_id: Option<&FlowId>,
     flow: Option<&FlowConfigFile>,
+    user: Option<&YoloConfig>,
 ) -> YoloConfig {
     let graph = match flow_id {
         Some(id) => resolve_flow_graph_for_lookup(state, id).await,
@@ -1005,8 +1008,18 @@ async fn launch_yolo(
         auto_resolve_gates: s.auto_resolve_gates.clone(),
         auto_answer_questions: s.auto_answer_questions,
     });
-    let flow_default = resolve_yolo_config(None, graph_yolo.as_ref(), settings_yolo.as_ref());
-    resolve_yolo_config(chosen, project, Some(&flow_default))
+    let flow_default = resolve_yolo_config(None, graph_yolo.as_ref(), settings_yolo.as_ref(), None);
+    resolve_yolo_config(chosen, project, Some(&flow_default), user)
+}
+
+/// The user's settings file; an unreadable one sets nothing, so a launch never fails on it.
+async fn user_settings(state: &AppState) -> flow_contracts::AppSettings {
+    crate::settings::read_user_settings(&state.data_dir)
+        .await
+        .unwrap_or_else(|err| {
+            tracing::warn!(error = ?err, "user settings unreadable; launch ignores them");
+            flow_contracts::AppSettings::default()
+        })
 }
 
 /// `yolo` with both switches spelled out, when one of them is on: YOLO is on exactly then.
@@ -1088,7 +1101,7 @@ async fn start_launched_session(
     wake_driver(state, store, &session.id).await;
 }
 
-async fn preflight_session(
+pub(crate) async fn preflight_session(
     State(state): State<AppState>,
     Json(req): Json<CreateSessionRequest>,
 ) -> Result<Json<SessionPreflightResponse>, Spec002ApiError> {
@@ -1149,12 +1162,14 @@ async fn preflight_session(
     );
     let chosen = defaults.yolo.take();
     let flow = Some(&launch.flow);
+    let user_yolo = user_settings(&state).await.default_yolo;
     let yolo = launch_yolo(
         &state,
         chosen.as_ref(),
         project_yolo.as_ref(),
         Some(flow_id),
         flow,
+        user_yolo.as_ref(),
     );
     defaults.yolo = Some(yolo.await);
     Ok(Json(SessionPreflightResponse {
@@ -1183,7 +1198,16 @@ async fn list_sessions(
 
 async fn create_session(
     State(state): State<AppState>,
-    Json(mut req): Json<CreateSessionRequest>,
+    Json(req): Json<CreateSessionRequest>,
+) -> Result<(StatusCode, Json<Session>), Spec002ApiError> {
+    create_session_as(state, req, None).await
+}
+
+/// Creates (and for a flow launch starts) a session, marked with the trigger that started it.
+pub(crate) async fn create_session_as(
+    state: AppState,
+    mut req: CreateSessionRequest,
+    trigger_attribution: Option<TriggerAttribution>,
 ) -> Result<(StatusCode, Json<Session>), Spec002ApiError> {
     let mut errors = Vec::new();
     let flow_launch = req.turns.is_empty() && req.flow_id.is_some();
@@ -1398,14 +1422,32 @@ async fn create_session(
     };
     let project_yolo =
         (workspace_record.as_ref().and_then(|r| r.settings.as_ref())).and_then(|s| s.yolo.as_ref());
+    let user_yolo = user_settings(&state).await.default_yolo;
     let yolo = launch_yolo(
         &state,
         req.yolo.as_ref().or(last.as_ref()),
         project_yolo,
         req.flow_id.as_ref(),
         launch.as_ref().map(|l| &l.flow),
+        user_yolo.as_ref(),
     )
     .await;
+    // A launch starts with the breakpoints of the last one of this flow unless the person
+    // says not to; a trigger's session starts with none.
+    let breakpoints = match (&req.flow_id, &trigger_attribution) {
+        (Some(flow_id), None) if req.carry_over_breakpoints != Some(false) => {
+            crate::breakpoints_routes::carried_over(store.db(), &project_id, flow_id).await?
+        }
+        (Some(_) | None, _) => None,
+    };
+    // Cards at once: the project's preference, else the user's, resolved once here (D-066).
+    let project_cards = (workspace_record.as_ref().and_then(|r| r.settings.as_ref()))
+        .and_then(|s| s.preferences.as_ref())
+        .and_then(|p| p.default_max_parallel_cards);
+    let cards_at_once_default = match project_cards {
+        Some(cards) => Some(cards),
+        None => user_settings(&state).await.default_max_parallel_cards,
+    };
     let launch_snapshot = launch.as_ref().map(|l| SessionLaunchSnapshot {
         flow: l.flow.clone(),
         skipped_step_ids: l.report.skipped_step_ids.clone(),
@@ -1419,17 +1461,20 @@ async fn create_session(
         disabled_node_ids: Some(l.disabled.iter().cloned().collect()),
         chosen_disabled_node_ids: req.disabled_node_ids.clone(),
         attachments: None,
-        default_max_parallel_cards: None,
+        default_max_parallel_cards: cards_at_once_default,
+        resolved_yolo: Some(yolo.clone()),
         launched_at_utc_ms: now,
     });
     let mut session = Session {
         first_version_at_utc_ms: None,
         blocked_by: None,
-        breakpoints: None,
+        breakpoints,
         step_mode: None,
-        trigger_attribution: None,
+        trigger_attribution,
         after_restart: None,
         yolo: yolo_in_force(&yolo).filter(|_| req.yolo_enabled),
+        // A session without a launch snapshot keeps its launch-time switches here (D-066).
+        launch_yolo: launch_snapshot.is_none().then(|| yolo.clone()),
         id: session_id.clone(),
         project_id: Some(project_id.clone()),
         flow_id: req.flow_id.clone(),
@@ -1668,13 +1713,22 @@ async fn update_session(
         session.yolo = match logged {
             Some(yolo) => Some(yolo),
             None => {
-                let record = store.db().get_workspace_project().await?;
-                let project = record.and_then(|r| r.settings).and_then(|s| s.yolo);
                 let snap = session.launch_snapshot.as_ref();
-                let flow_id = session.flow_id.as_ref();
-                let chosen = snap.and_then(|s| s.yolo.as_ref());
-                let flow = snap.map(|s| &s.flow);
-                let yolo = launch_yolo(&state, chosen, project.as_ref(), flow_id, flow).await;
+                // The switches resolved at launch (in the snapshot, else on a session without
+                // one); a session from before they were stored resolves them now, without the
+                // user's settings, as it always did (D-066).
+                let resolved = snap.and_then(|s| s.resolved_yolo.clone());
+                let yolo = match resolved.or_else(|| session.launch_yolo.clone()) {
+                    Some(resolved) => resolved,
+                    None => {
+                        let record = store.db().get_workspace_project().await?;
+                        let project = record.and_then(|r| r.settings).and_then(|s| s.yolo);
+                        let flow_id = session.flow_id.as_ref();
+                        let chosen = snap.and_then(|s| s.yolo.as_ref());
+                        let flow = snap.map(|s| &s.flow);
+                        launch_yolo(&state, chosen, project.as_ref(), flow_id, flow, None).await
+                    }
+                };
                 let yolo = yolo_in_force(&yolo);
                 if yolo.is_some() {
                     log_yolo(events, &session, yolo.as_ref()).await?;
@@ -2138,6 +2192,36 @@ async fn control_session_as(
         SessionControl::Cancel => Some(LifecycleRequest::Cancel),
         SessionControl::Finish => None,
     };
+    // A stop, cancel or finish ends the session's breakpoint holds (one already paused also
+    // when the session stays as it is); the runs it cuts take their waiting holds along.
+    let release = match control {
+        SessionControl::StopNow => {
+            Some(flow_contracts::session_runtime::BreakpointRelease::Stopped)
+        }
+        SessionControl::Cancel => {
+            Some(flow_contracts::session_runtime::BreakpointRelease::Cancelled)
+        }
+        SessionControl::Finish => {
+            Some(flow_contracts::session_runtime::BreakpointRelease::Finished)
+        }
+        SessionControl::Pause | SessionControl::Resume => None,
+    };
+    let by = match reason {
+        PauseReason::User | PauseReason::EmergencyStop => Actor::User,
+        PauseReason::Restart
+        | PauseReason::Quota { .. }
+        | PauseReason::Limit { .. }
+        | PauseReason::Failure { .. } => Actor::System,
+    };
+    let release_holds = |live_too: bool| {
+        let (held, sid) = (&state.session_drivers.held, &sid);
+        let release = release.map(|r| (r, by.clone(), live_too));
+        async move {
+            if let Some(release) = release {
+                crate::breakpoints_routes::release_holds(held, db, sid, release).await;
+            }
+        }
+    };
     let mut saved = None;
     for _ in 0..8 {
         let Some(mut session) = db.get_session(&sid, None).await? else {
@@ -2186,6 +2270,7 @@ async fn control_session_as(
             Spec002ApiError::conflict(detail, Vec::new())
         })?;
         if next == current {
+            release_holds(false).await;
             return Ok((
                 StatusCode::ACCEPTED,
                 Json(with_stopped_by(&store, session).await?),
@@ -2258,6 +2343,7 @@ async fn control_session_as(
     // The tokens fire under the lock, so a resume right after cannot meet a late cancel; a
     // finish lets the runs going run to the end of their step.
     let cancels = matches!(control, SessionControl::StopNow | SessionControl::Cancel);
+    release_holds(cancels).await;
     for run_id in &live {
         match control {
             SessionControl::Pause => state.run_manager.drain_run(run_id).await,
@@ -3510,6 +3596,9 @@ async fn list_attention_items(
     });
     let mut items = derive_attention_items(&sessions);
     attach_open_gates(&mut items, &sessions, gates);
+    let held = &state.session_drivers.held;
+    items.extend(crate::breakpoints_routes::attention_items(held, &sessions));
+    items.extend(crate::triggers_service::blocked_trigger_items(&state).await);
     // A broken catalog.json must not hide the rest of "Needs you".
     match crate::catalog_routes::removed_model_attention_items(&state).await {
         Ok(removed) => items.extend(removed),

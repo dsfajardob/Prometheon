@@ -3,13 +3,13 @@ import type { KeyboardEvent, ReactElement } from 'react';
 import type {
   AgentId, AgentProfile, BrowseDirectoryResponse, BuilderChat, BuilderChatId,
   BuilderDraft, BuilderMessage, BuilderSaveRequest, BuilderSaveResponse,
-  CheckDirectoryResponse, EdgeInteraction, EdgeKind, FlowSummary, PluginRegistry, ProjectId,
+  CheckDirectoryResponse, DefaultCliResolution, EdgeInteraction, EdgeKind, FlowSummary, HarnessOverview, PluginRegistry, ProjectId,
 } from '@prometheon/contracts';
 import {
-  createBuilderApiClient, createVersionsApiClient, turnRoundFlowEngine,
-  useAgentRosterStore, useBuilderStore, useFlowGraphStore,
+  builderBlockedReason, cliDisplayName, createBuilderApiClient, createVersionsApiClient, createWorkerApiClient, defaultCliModelOptions, turnRoundFlowEngine,
+  useAgentRosterStore, useAppSettingsStore, useBuilderStore, useFlowGraphStore, useNavigationStore,
 } from '@prometheon/domain';
-import type { BuilderApiClient, VersionsApiClient } from '@prometheon/domain';
+import type { BuilderApiClient, VersionsApiClient, WorkerApiClient } from '@prometheon/domain';
 import {
   ActionMenu, Badge, Button, DropdownMenuItem, ErrorBanner, TokenChip, cn, toast,
 } from '@prometheon/ui';
@@ -20,11 +20,15 @@ import { UndoBanner } from '../versions/UndoBanner';
 import { BuilderDraftPreview } from './BuilderDraftPreview';
 import { BuilderSaveDialog } from './BuilderSaveDialog';
 
+export type BuilderSettingsClient = Pick<WorkerApiClient, 'getSettings' | 'patchSettings' | 'getEffectivePreferences'>;
+
 export interface BuilderPageProps {
   readonly registry: PluginRegistry;
   readonly apiBaseUrl?: string | undefined;
   readonly builderClient?: BuilderApiClient | undefined;
   readonly versionsClient?: VersionsApiClient | undefined;
+  /** Reads the project's settings; built from the same base URL as the other clients when absent. */
+  readonly settingsClient?: BuilderSettingsClient | undefined;
   readonly projectId?: ProjectId | undefined;
   readonly savedFlows?: readonly FlowSummary[] | undefined;
   readonly hideChatSidebar?: boolean | undefined;
@@ -39,6 +43,15 @@ export interface BuilderPageProps {
 const isSaveItIntent = (text: string): boolean => /^save\s+it[.!]?$/i.test(text.trim());
 const TIME_FORMATTER = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 const formatTimestamp = (utcMs: number): string => (!Number.isFinite(utcMs) || utcMs <= 0 ? '—' : TIME_FORMATTER.format(new Date(utcMs)));
+/** The picker's first option: the CLI and model a chat without an agent runs on. */
+function defaultCliLabel(res: DefaultCliResolution | null, harnesses: readonly HarnessOverview[]): string {
+  const cli = res?.effective ?? null;
+  if (res === null) return 'Default CLI';
+  if (cli === null) return 'Default CLI (none installed)';
+  const model = defaultCliModelOptions(harnesses, cli).find((o) => o.value === (cli.model ?? ''))?.label ?? cli.model ?? null;
+  return `Default CLI (${[cliDisplayName(harnesses, cli.harness_id), model].filter((p): p is string => p !== null).join(' · ')})`;
+}
+
 const defaultBrowseDirectory = (): Promise<BrowseDirectoryResponse> => Promise.resolve({ current_path: '/', parent_path: null, is_writable_on_disk: false, shortcuts: [], entries: [] });
 
 function BuilderMessageCard(props: {
@@ -97,13 +110,14 @@ function BuilderMessageCard(props: {
 
 export function BuilderPage(props: BuilderPageProps): ReactElement {
   const {
-    registry, apiBaseUrl, builderClient, versionsClient, projectId, savedFlows = [],
+    registry, apiBaseUrl, builderClient, versionsClient, settingsClient, projectId, savedFlows = [],
     hideChatSidebar = false, skipInitialLoad = false, onOpenInEditor, onOpenSaveDialog, onSaved,
     onBrowseDirectory, onCheckDirectory, onCreateDirectory,
   } = props;
   const resolvedBaseUrl = useMemo<string>(() => apiBaseUrl ?? resolveApiBaseUrl(), [apiBaseUrl]);
   const client = useMemo<BuilderApiClient>(() => builderClient ?? createBuilderApiClient(resolvedBaseUrl), [builderClient, resolvedBaseUrl]);
   const resolvedVersionsClient = useMemo<VersionsApiClient>(() => versionsClient ?? createVersionsApiClient(resolvedBaseUrl), [resolvedBaseUrl, versionsClient]);
+  const resolvedSettingsClient = useMemo<BuilderSettingsClient>(() => settingsClient ?? createWorkerApiClient(resolvedBaseUrl), [resolvedBaseUrl, settingsClient]);
 
   const chats = useBuilderStore((s) => s.chats);
   const activeChatId = useBuilderStore((s) => s.activeChatId);
@@ -117,12 +131,17 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
   const loading = useBuilderStore((s) => s.loading);
   const error = useBuilderStore((s) => s.error);
   const includeArchived = useBuilderStore((s) => s.includeArchived);
+  const defaultCliRefusal = useBuilderStore((s) => s.defaultCliRefusal);
   const rosterAgents: readonly AgentProfile[] = useAgentRosterStore((s) => s.agents);
+  const harnesses = useAgentRosterStore((s) => s.harnesses);
+  // D-066: in a project the project's layer decides; until it is loaded nothing is blocked here (the daemon's 422 still is).
+  const defaultCli = useAppSettingsStore((s) => (projectId !== undefined ? s.projectEffective[projectId]?.default_cli ?? null : s.effective?.default_cli ?? null));
   const selectedNodeId = useFlowGraphStore((s) => s.selectedNodeId);
   const flowNodes = useFlowGraphStore((s) => s.nodes);
 
   const [composerText, setComposerText] = useState<string>('');
-  const [selectedOrchestratorId, setSelectedOrchestratorId] = useState<AgentId>('');
+  // The agent a chat not started yet will run on; empty runs it on the default CLI.
+  const [newChatOrchestratorId, setNewChatOrchestratorId] = useState<AgentId>('');
   const [renamingChatId, setRenamingChatId] = useState<BuilderChatId | null>(null);
   const [renameDraftTitle, setRenameDraftTitle] = useState<string>('');
   const [isEditingInGraph, setIsEditingInGraph] = useState<boolean>(false);
@@ -140,13 +159,20 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
   const [undoBusy, setUndoBusy] = useState<boolean>(false);
 
   const activeChat: BuilderChat | null = useMemo(() => chats.find((c) => c.id === activeChatId) ?? null, [chats, activeChatId]);
-  const effectiveOrchestratorId = selectedOrchestratorId.length > 0 ? selectedOrchestratorId : (activeChat?.orchestrator_agent_id ?? rosterAgents[0]?.id ?? '');
+  const effectiveOrchestratorId = activeChat !== null ? (activeChat.orchestrator_agent_id ?? '') : newChatOrchestratorId;
+  const composerBlocked = effectiveOrchestratorId.length === 0 && defaultCli !== null && !defaultCli.can_run_builder;
+  const blockedReason = composerBlocked ? builderBlockedReason(defaultCli, harnesses) : defaultCliRefusal;
   const primaryFlow = activeDraft?.current.flows?.[0] ?? null;
 
   useEffect(() => {
     if (skipInitialLoad) return;
     void useBuilderStore.getState().loadChats(client, projectId, includeArchived);
   }, [client, projectId, includeArchived, skipInitialLoad]);
+
+  useEffect((): void => {
+    if (projectId === undefined) return;
+    void useAppSettingsStore.getState().loadForProject(resolvedSettingsClient, projectId).catch((): void => undefined);
+  }, [projectId, resolvedSettingsClient]);
 
   useEffect(() => {
     if (activeChatId === null) return undefined;
@@ -159,9 +185,9 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
     await useBuilderStore.getState().startChat(client, {
       title: 'New builder chat',
       ...(projectId !== undefined ? { project_id: projectId } : {}),
-      ...(effectiveOrchestratorId.length > 0 ? { orchestrator_agent_id: effectiveOrchestratorId } : {}),
+      ...(newChatOrchestratorId.length > 0 ? { orchestrator_agent_id: newChatOrchestratorId } : {}),
     });
-  }, [client, effectiveOrchestratorId, projectId]);
+  }, [client, newChatOrchestratorId, projectId]);
 
   const openSaveDialogForDraft = useCallback((draftId: string): void => {
     if (onOpenSaveDialog !== undefined) { onOpenSaveDialog(); return; }
@@ -172,7 +198,7 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
 
   const handleSend = useCallback(async (): Promise<void> => {
     const trimmed = composerText.trim();
-    if (trimmed.length === 0 || isStreaming) return;
+    if (trimmed.length === 0 || isStreaming || composerBlocked) return;
     const saveIntent = isSaveItIntent(trimmed);
     const store = useBuilderStore.getState();
     let targetChatId = store.activeChatId;
@@ -196,7 +222,7 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
       const latestDraft = useBuilderStore.getState().activeDraft;
       if (latestDraft !== null) openSaveDialogForDraft(latestDraft.id);
     }
-  }, [client, composerText, effectiveOrchestratorId, isStreaming, openSaveDialogForDraft, projectId]);
+  }, [client, composerBlocked, composerText, effectiveOrchestratorId, isStreaming, openSaveDialogForDraft, projectId]);
 
   const commitRename = useCallback(async (chatId: BuilderChatId): Promise<void> => {
     const trimmed = renameDraftTitle.trim();
@@ -372,14 +398,17 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
               value={effectiveOrchestratorId}
               onChange={(event): void => {
                 const nextId = event.currentTarget.value;
-                setSelectedOrchestratorId(nextId);
                 if (activeChat !== null) {
-                  void client.updateChat(activeChat.id, { orchestrator_agent_id: nextId.length > 0 ? nextId : null, ...(projectId !== undefined ? { project_id: projectId } : {}) });
+                  void useBuilderStore.getState().setChatOrchestrator(client, activeChat.id, nextId.length > 0 ? nextId : null, projectId);
+                } else {
+                  setNewChatOrchestratorId(nextId);
+                  useBuilderStore.setState({ defaultCliRefusal: null });
                 }
               }}
               className="h-8 rounded-md border border-input bg-field px-2 text-xs text-foreground focus:border-ring focus:ring-2 focus:ring-ring/25 focus:outline-none"
             >
-              {rosterAgents.length === 0 ? <option value="">Default orchestrator</option> : rosterAgents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+              <option value="">{defaultCliLabel(defaultCli, harnesses)}</option>
+              {rosterAgents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
             </select>
           </label>
         </header>
@@ -426,20 +455,29 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
         </div>
 
         <footer className="border-t border-border bg-card p-3">
+          {blockedReason !== null ? (
+            <div data-testid="builder-default-cli-blocked" className="mb-2 flex items-center justify-between gap-3 text-xs">
+              <p role="status" className="text-status-warning">{blockedReason}</p>
+              <Button variant="secondary" size="xs" testId="builder-default-cli-settings" onClick={(): void => { useNavigationStore.getState().openSettings('defaults'); }}>
+                Change in Settings
+              </Button>
+            </div>
+          ) : null}
           <div className="flex items-end gap-2">
             <textarea
               data-testid="builder-composer-input"
               aria-label="Message Builder"
               rows={3}
+              disabled={composerBlocked}
               value={composerText}
               onChange={(event): void => { setComposerText(event.currentTarget.value); }}
               onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>): void => {
                 if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void handleSend(); }
               }}
               placeholder="Describe the agents or workflow you want to build..."
-              className="min-h-[68px] flex-1 resize-none rounded-md border border-input bg-field px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:border-ring focus:ring-2 focus:ring-ring/25 focus:outline-none"
+              className="min-h-[68px] flex-1 resize-none rounded-md border border-input bg-field px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:border-ring focus:ring-2 focus:ring-ring/25 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
             />
-            <Button variant="primary" size="md" testId="builder-send-btn" disabled={isStreaming || composerText.trim().length === 0} onClick={(): void => { void handleSend(); }}>
+            <Button variant="primary" size="md" testId="builder-send-btn" disabled={isStreaming || composerBlocked || composerText.trim().length === 0} onClick={(): void => { void handleSend(); }}>
               <Send aria-hidden="true" />
               <span>Send</span>
             </Button>

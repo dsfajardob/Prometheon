@@ -61,6 +61,10 @@ pub enum TriggerKind {
         folder: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pattern: Option<String>,
+        /// Also start for files already in the folder when the trigger was saved; by default
+        /// only files dropped later count.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_existing: Option<bool>,
     },
     /// A call to the daemon's local API or to the `prometheon` command line.
     LocalCall,
@@ -112,6 +116,9 @@ pub enum TriggerRunOutcome {
     /// The checks before launch failed; the user is asked in Needs you.
     BlockedPreflight,
     Failed,
+    /// Schedule starts that passed while the computer slept or the app was closed: one record
+    /// per wake, never started.
+    Missed,
 }
 
 /// One firing of a trigger. A firing is recorded once per `(trigger_id, idempotency_key)`, also
@@ -130,6 +137,55 @@ pub struct TriggerRunRecord {
     pub detail: Option<String>,
     #[specta(type = specta_typescript::Number)]
     pub fired_at_utc_ms: i64,
+}
+
+/// A trigger as the editor sends it to create or replace one; the id, project and times are
+/// the daemon's.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct TriggerDraft {
+    pub name: String,
+    pub enabled: bool,
+    pub kind: TriggerKind,
+    pub launch: CreateSessionRequest,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlap: Option<TriggerOverlapPolicy>,
+    pub daily_ceiling: NonZeroU32,
+}
+
+/// `POST /api/triggers/{id}/run` and `/dry-run`: a local call. The caller's key makes a
+/// retried call start nothing new; `input` fills `{call}` in the launch.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct RunTriggerRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idempotency_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<String>,
+}
+
+/// What a firing now would do, without recording or starting anything.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct TriggerDryRun {
+    /// The next starts of a schedule; empty for the other kinds.
+    #[specta(type = Vec<specta_typescript::Number>)]
+    pub next_fire_utc_ms: Vec<i64>,
+    pub launch: CreateSessionRequest,
+    /// None when the trigger is off or the key already fired (`detail` says which).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<TriggerRunOutcome>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// `POST /api/sessions/{id}/to-trigger`: a trigger that starts the session's launch again,
+/// saved off for the person to check and turn on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SessionToTriggerRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub kind: TriggerKind,
+    pub daily_ceiling: NonZeroU32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlap: Option<TriggerOverlapPolicy>,
 }
 
 /// The mark on a session a trigger started (`Session::trigger_attribution`).

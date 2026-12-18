@@ -3,14 +3,14 @@ import type {
   BuilderDraftId, BuilderDraftSnapshot, BuilderDraftStep, BuilderElementRationale, BuilderMessage,
   BuilderMessageRole, BuilderPermissionKind, BuilderProposedPermission, BuilderSaveConflict,
   BuilderSavePreview, BuilderSaveRequest, BuilderSaveResponse, BuilderStepId,
-  BuilderToolCallSummary, FlowId, ProjectId, TokenUsage,
+  BuilderToolCallSummary, FieldValidationError, FlowId, ProjectId, TokenUsage,
 } from '@prometheon/contracts';
 import { parseAgentConfigFile, parseFlowConfigFile } from './harnessApiClient';
 import type { WebSocketConnectionState } from './runTelemetryStore';
 import {
   Spec002ApiError, expectArray, expectBoolean, expectNullableNumber, expectNullableString,
   expectNumber, expectRecord, expectString, expectStringArray, fetchJson, fetchVoid,
-  isRecord, normalizeBaseUrl,
+  isRecord, normalizeBaseUrl, parseFieldValidationError,
 } from './wireHelpers';
 
 export interface CreateBuilderApiClientOptions { readonly baseUrl: string; readonly fetchImpl?: typeof fetch | undefined }
@@ -93,7 +93,7 @@ function parseBuilderChat(value: unknown, f: string): BuilderChat {
   return {
     id: expectString(r['id'], `${f}.id`), title: expectString(r['title'], `${f}.title`), ...optStr(r, 'summary', f),
     archived: expectBoolean(r['archived'], `${f}.archived`), ...optStr(r, 'orchestrator_agent_id', f),
-    ...optStr(r, 'cli_conversation_id', f), ...optStr(r, 'target_flow_id', f), ...optStr(r, 'target_agent_id', f),
+    ...optStr(r, 'cli_conversation_id', f), ...optStr(r, 'cli_conversation_harness_id', f), ...optStr(r, 'target_flow_id', f), ...optStr(r, 'target_agent_id', f),
     ...optStr(r, 'draft_id', f), created_at_utc_ms: expectNumber(r['created_at_utc_ms'], `${f}.created_at_utc_ms`),
     updated_at_utc_ms: expectNumber(r['updated_at_utc_ms'], `${f}.updated_at_utc_ms`),
   };
@@ -218,13 +218,15 @@ export function toWebSocketBaseUrl(normalizedBaseUrl: string): string {
 async function readErrorResponse(res: Response): Promise<never> {
   const text = await res.text().catch(() => '');
   let detail = res.statusText || `HTTP ${String(res.status)}`;
+  let fields: FieldValidationError[] = [];
   try {
     const parsed: unknown = JSON.parse(text);
+    if (isRecord(parsed) && parsed['fields'] !== undefined) fields = expectArray(parsed['fields'], 'fields').map((item, i) => parseFieldValidationError(item, `fields[${String(i)}]`));
     if (isRecord(parsed) && typeof parsed['detail'] === 'string') detail = parsed['detail'];
     else if (isRecord(parsed) && typeof parsed['message'] === 'string') detail = parsed['message'];
     else if (text.trim().length > 0) detail = text;
   } catch { if (text.trim().length > 0) detail = text; }
-  throw new Spec002ApiError(res.status, detail, []);
+  throw new Spec002ApiError(res.status, detail, fields);
 }
 
 async function requestJson<T>(fetchImpl: typeof fetch | undefined, url: string, init: RequestInit, parser: (raw: unknown) => T): Promise<T> {

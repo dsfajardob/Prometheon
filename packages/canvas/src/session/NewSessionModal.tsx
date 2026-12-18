@@ -39,6 +39,7 @@ import {
   isFlowNodeDisabled,
   isYoloOn,
   parseAndValidateSessionTemplateJson,
+  useAppSettingsStore,
   useProjectStore,
   useSessionStore,
   withYoloSwitch,
@@ -70,6 +71,14 @@ import { RemovedModelWarnings } from '../settings/ModelsCatalogSettings';
 import { DisableImpactConfirmModal } from '../flows/DisableImpactConfirmModal';
 import { extractInputFields, formatLaunchSummary, setNodeEnabled } from './launchFormHelpers';
 import { YoloSwitchesPopover } from './YoloSwitchesPopover';
+
+/**
+ * Whether YOLO starts on, in the daemon's order: the project's, else the flow's default, else the
+ * user's `default_yolo` (read when the form seeds, so the person sees the default before launch).
+ */
+function seedYoloEnabled(project: boolean | null | undefined, flowDefault: boolean): boolean {
+  return project ?? (flowDefault || isYoloOn(useAppSettingsStore.getState().settings.default_yolo ?? {}));
+}
 
 export interface NewSessionModalProps {
   readonly isOpen: boolean;
@@ -291,6 +300,7 @@ function NewSessionModalBody(
   }, [projectId]);
 
   const storeSpecs = useProjectStore((s) => s.specs);
+  const userYolo = useAppSettingsStore((s) => s.settings.default_yolo ?? null);
   const initialMatchedSpec = defaultSpecId != null ? (propSpecs ?? storeSpecs).find((s) => s.id === defaultSpecId && s.status !== 'Archived') : undefined;
   const [title, setTitle] = useState<string>(initialMatchedSpec?.title ?? '');
   const [brief, setBrief] = useState<string>('');
@@ -306,8 +316,7 @@ function NewSessionModalBody(
     firstTemplate !== undefined ? (firstTemplate.config.flow_id ?? null) : null,
   );
   const [yoloEnabled, setYoloEnabled] = useState<boolean>(
-    initialMatchedProject?.settings?.yolo_defaults ??
-      (firstTemplate !== undefined ? firstTemplate.config.yolo_default : false),
+    () => seedYoloEnabled(initialMatchedProject?.settings?.yolo_defaults, firstTemplate?.config.yolo_default ?? false),
   );
   const [turns, setTurns] = useState<readonly EditableTurnDraft[]>(() =>
     firstTemplate !== undefined
@@ -379,7 +388,7 @@ function NewSessionModalBody(
             setSelectedTemplateId(first.template_id);
             setSelectedFlowId(first.config.flow_id ?? null);
             if (!userToggledYoloRef.current) {
-              setYoloEnabled(projectYolo ?? first.config.yolo_default);
+              setYoloEnabled(seedYoloEnabled(projectYolo, first.config.yolo_default));
             }
             setTurns(
               mapTemplateConfigToTurnDrafts(
@@ -392,7 +401,7 @@ function NewSessionModalBody(
             setSelectedTemplateId(CUSTOM_PRESET_ID);
             setSelectedFlowId(null);
             if (!userToggledYoloRef.current) {
-              setYoloEnabled(projectYolo ?? false);
+              setYoloEnabled(seedYoloEnabled(projectYolo, false));
             }
             setTurns([buildCustomBlankTurnDraft()]);
           }
@@ -416,7 +425,7 @@ function NewSessionModalBody(
     userPickedTemplateRef.current = true;
     setSelectedTemplateId(doc.template_id);
     setSelectedFlowId(doc.config.flow_id ?? null);
-    if (!userToggledYoloRef.current) setYoloEnabled(doc.config.yolo_default);
+    if (!userToggledYoloRef.current) setYoloEnabled(seedYoloEnabled(chosenProject?.settings?.yolo_defaults, doc.config.yolo_default));
     setTurns(mapTemplateConfigToTurnDrafts(doc.config, agents, spec003Client));
   };
 
@@ -424,7 +433,7 @@ function NewSessionModalBody(
     userPickedTemplateRef.current = true;
     setSelectedTemplateId(CUSTOM_PRESET_ID);
     setSelectedFlowId(null);
-    if (!userToggledYoloRef.current) setYoloEnabled(false);
+    if (!userToggledYoloRef.current) setYoloEnabled(seedYoloEnabled(chosenProject?.settings?.yolo_defaults, false));
     setTurns([buildCustomBlankTurnDraft()]);
   };
 
@@ -603,8 +612,9 @@ function NewSessionModalBody(
   const offNodes = flowLaunch ? agentNodes.filter(isNodeOff) : [];
 
   // The switches shown and launched: the chosen ones, else the project's, else the flow's
-  // default; none while YOLO is off.
-  const knownYolo = choices.yolo ?? chosenProject?.settings?.yolo ?? selectedFlow?.ui_meta?.default_yolo ?? null;
+  // default, else the user's default; none while YOLO is off.
+  const knownYolo = choices.yolo ?? chosenProject?.settings?.yolo ?? selectedFlow?.ui_meta?.default_yolo ??
+    (userYolo !== null && isYoloOn(userYolo) ? userYolo : null);
   const yoloSwitches: YoloConfig = yoloEnabled ? knownYolo ?? {} : {};
   // A legacy "YOLO on" whose switches are not known here yet: the daemon puts the flow's
   // defaults in force.
@@ -715,6 +725,13 @@ function NewSessionModalBody(
     };
   }, [preflightKey, spec003Client]);
 
+  // What a launch carries over, as the daemon does: the step pauses (never the cards) of the
+  // latest session a person started of this project and flow.
+  const knownSessions = useSessionStore((s) => s.sessions);
+  const carriedPauses = knownSessions
+    .filter((s) => s.project_id === chosenProject?.id && s.flow_id === selectedFlowId && s.trigger_attribution == null)
+    .reduce<Session | null>((latest, s) => (latest === null || s.created_at_utc_ms > latest.created_at_utc_ms ? s : latest), null)
+    ?.breakpoints?.filter((t) => t.target === 'node').length ?? 0;
   const inputFields = extractInputFields(preflight?.inputs ?? [], choices.named_inputs).filter((f) => f.mediaKind !== 'Workspace');
   const hasSpecStep = flowSteps.some((s) => s.skippable_when === 'input_is_spec');
   const hasCardsStep = flowSteps.some((s) => s.skippable_when === 'user_authored_cards' || s.output_kind === 'Cards');
@@ -983,6 +1000,11 @@ function NewSessionModalBody(
                     ) : null}
                   </div>
                 ) : null}
+                <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-foreground" title="Starts with the breakpoints of the latest session of this project and flow.">
+                  <input type="checkbox" data-testid="new-session-reuse-breakpoints" checked={choices.carry_over_breakpoints !== false} onChange={(e) => { const on = e.target.checked; setChoices((c) => ({ ...c, carry_over_breakpoints: on })); }} className="size-3.5 accent-primary" />
+                  Reuse pauses from the previous session
+                  {carriedPauses > 0 ? <span className="tabular-nums text-muted-foreground">{`· ${String(carriedPauses)}`}</span> : null}
+                </label>
                 {(preflight?.report.checks ?? []).filter((c) => c.status !== 'Pass').map((c) => (
                   <Alert key={c.id} variant={c.status === 'Fail' ? 'destructive' : 'warning'} testId={`new-session-preflight-${c.id}`}>
                     <AlertTitle>{c.summary}</AlertTitle>

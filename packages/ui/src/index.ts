@@ -231,6 +231,9 @@ export type {
   UiRunStatus,
 } from './StatusBadge';
 
+export { SettingRow } from './SettingRow';
+export type { SettingRowControlProps, SettingRowProps } from './SettingRow';
+
 export { TokenChip } from './TokenChip';
 export type { TokenChipProps } from './TokenChip';
 
@@ -243,6 +246,7 @@ export {
   getStoredThemePreference,
   resolveThemePreference,
   setThemePreference,
+  subscribeTheme,
   syncThemeFromStorage,
   useTheme,
 } from './theme';

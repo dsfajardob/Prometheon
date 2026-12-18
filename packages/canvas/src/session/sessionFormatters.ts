@@ -85,46 +85,83 @@ export function formatByteSize(bytes: number): string {
   return `${(bytes / (1_024 * 1_024)).toFixed(1)} MB`;
 }
 
-export function formatDateTimeStamp(utcMs: number | null | undefined): string {
+/** How times and dates are written; `system` is resolved by the caller before it gets here. */
+export interface DateTimeFormat {
+  readonly hourCycle: 'h24' | 'h12';
+  readonly dateStyle: 'day_month_year' | 'month_day_year' | 'iso';
+}
+
+let dateTimeFormat: DateTimeFormat = { hourCycle: 'h24', dateStyle: 'day_month_year' };
+
+/** Sets the one format every stamp below follows. */
+export function setDateTimeFormat(next: DateTimeFormat): void {
+  dateTimeFormat = next;
+}
+
+interface StampParts {
+  readonly year: number;
+  readonly month: number;
+  readonly day: number;
+  readonly hours: number;
+  readonly minutes: number;
+  readonly seconds: number;
+}
+
+function stampParts(utcMs: number, local: boolean): StampParts {
+  const d = new Date(utcMs);
+  return local
+    ? { year: d.getFullYear(), month: d.getMonth(), day: d.getDate(), hours: d.getHours(), minutes: d.getMinutes(), seconds: d.getSeconds() }
+    : { year: d.getUTCFullYear(), month: d.getUTCMonth(), day: d.getUTCDate(), hours: d.getUTCHours(), minutes: d.getUTCMinutes(), seconds: d.getUTCSeconds() };
+}
+
+const pad2 = (n: number): string => String(n).padStart(2, '0');
+
+function formatTime(p: StampParts, withSeconds: boolean): string {
+  const tail = `${pad2(p.minutes)}${withSeconds ? `:${pad2(p.seconds)}` : ''}`;
+  if (dateTimeFormat.hourCycle === 'h24') {
+    return `${pad2(p.hours)}:${tail}`;
+  }
+  const hours12 = p.hours % 12 === 0 ? 12 : p.hours % 12;
+  return `${pad2(hours12)}:${tail} ${p.hours >= 12 ? 'PM' : 'AM'}`;
+}
+
+function formatDate(p: StampParts): string {
+  const month = MONTH_SHORT_NAMES[p.month] ?? 'Jan';
+  switch (dateTimeFormat.dateStyle) {
+    case 'day_month_year':
+      return `${String(p.day)} ${month} ${String(p.year)}`;
+    case 'month_day_year':
+      return `${month} ${String(p.day)}, ${String(p.year)}`;
+    case 'iso':
+      return `${String(p.year)}-${pad2(p.month + 1)}-${pad2(p.day)}`;
+    default:
+      return dateTimeFormat.dateStyle satisfies never;
+  }
+}
+
+function formatStamp(utcMs: number | null | undefined, local: boolean): string {
   if (utcMs === null || utcMs === undefined || !Number.isFinite(utcMs)) {
     return '—';
   }
-  const date = new Date(utcMs);
-  const day = date.getUTCDate();
-  const month = MONTH_SHORT_NAMES[date.getUTCMonth()] ?? 'Jan';
-  const year = date.getUTCFullYear();
-  const hh = String(date.getUTCHours()).padStart(2, '0');
-  const mm = String(date.getUTCMinutes()).padStart(2, '0');
-  return `${String(day)} ${month} ${String(year)} at ${hh}:${mm}`;
+  const p = stampParts(utcMs, local);
+  return `${formatDate(p)} at ${formatTime(p, false)}`;
+}
+
+export function formatDateTimeStamp(utcMs: number | null | undefined): string {
+  return formatStamp(utcMs, false);
 }
 
 /** The same stamp in the person's own time zone. */
 export function formatLocalDateTimeStamp(utcMs: number | null | undefined): string {
-  if (utcMs === null || utcMs === undefined || !Number.isFinite(utcMs)) {
-    return '—';
-  }
-  const date = new Date(utcMs);
-  const month = MONTH_SHORT_NAMES[date.getMonth()] ?? 'Jan';
-  const hh = String(date.getHours()).padStart(2, '0');
-  const mm = String(date.getMinutes()).padStart(2, '0');
-  return `${String(date.getDate())} ${month} ${String(date.getFullYear())} at ${hh}:${mm}`;
+  return formatStamp(utcMs, true);
 }
 
 export function formatClockTime(utcMs: number): string {
-  const date = new Date(utcMs);
-  const hh = String(date.getUTCHours()).padStart(2, '0');
-  const mm = String(date.getUTCMinutes()).padStart(2, '0');
-  const ss = String(date.getUTCSeconds()).padStart(2, '0');
-  return `${hh}:${mm}:${ss}`;
+  return formatTime(stampParts(utcMs, false), true);
 }
 
 export function formatTimelineTick(utcMs: number): string {
-  const date = new Date(utcMs);
-  const rawHours = date.getUTCHours();
-  const ampm = rawHours >= 12 ? 'PM' : 'AM';
-  const hours12 = rawHours % 12 === 0 ? 12 : rawHours % 12;
-  const mm = String(date.getUTCMinutes()).padStart(2, '0');
-  return `${String(hours12).padStart(2, '0')}:${mm} ${ampm}`;
+  return formatTime(stampParts(utcMs, false), false);
 }
 
 export function formatRelativeTime(

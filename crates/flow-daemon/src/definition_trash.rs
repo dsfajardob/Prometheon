@@ -512,7 +512,7 @@ async fn restore_trashed_flow(state: &AppState, id: String) -> Result<Response, 
 
     if let Err(err) = state
         .db
-        .upsert_flow_with_hash(&graph, &content_hash(&raw_json))
+        .upsert_flow_with_hash(&graph, &crate::flow_configs::flow_index_hash(&raw_json))
         .await
     {
         let _ = tokio::fs::rename(&dest_def, &trash_def).await;

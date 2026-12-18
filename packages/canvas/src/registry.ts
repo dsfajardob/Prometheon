@@ -12,6 +12,7 @@ import {
 import { STARTER_NODE_PLUGINS } from '@prometheon/nodes';
 import { defaultHarnessScreenModule } from './harness/DefaultHarnessScreen';
 import { STARTER_SESSION_VIEW_PLUGINS } from './session/sessionViews';
+import { BUILTIN_SETTINGS_SECTION_PLUGINS } from './settings/builtinSections';
 
 export const claudeCodeHarnessScreenPlugin: HarnessScreenPlugin = {
   harnessClass: 'ClaudeCodeHarness',
@@ -83,5 +84,6 @@ export function createDefaultPluginRegistry(): PluginRegistry {
     sessionViews: STARTER_SESSION_VIEW_PLUGINS,
     outputRenderers: STARTER_OUTPUT_RENDERER_PLUGINS,
     defaultOutputRenderer: defaultOutputRendererPlugin,
+    settingsSections: BUILTIN_SETTINGS_SECTION_PLUGINS,
   });
 }

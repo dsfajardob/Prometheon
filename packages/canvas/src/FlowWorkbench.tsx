@@ -632,11 +632,19 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
         createdFlows.find((item) => item.id === targetFlowId)?.name ??
         savedFlows.find((item) => item.id === targetFlowId)?.name ??
         targetFlowId;
+      // A delete the daemon refuses offers no Undo (the banner restores the daemon's copy): a
+      // flow the daemon has stays and its error shows; a flow only this window knows still goes.
+      const onDaemon = savedFlows.some((item) => item.id === targetFlowId);
+      let refused = false;
       if (resolvedHarnessClient.deleteFlow !== undefined) {
         try {
           await resolvedHarnessClient.deleteFlow(targetFlowId);
-        } catch {
-          // Ignore offline network error when removing local flow item.
+        } catch (err: unknown) {
+          if (onDaemon) {
+            setApiErrors(formatApiErrorMessages(err, `Failed to delete ${targetName}.`));
+            return;
+          }
+          refused = true;
         }
       }
       setDeletedFlowIds((prev) => {
@@ -646,7 +654,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
       });
       setCreatedFlows((prev) => prev.filter((item) => item.id !== targetFlowId));
       setSavedFlows((prev) => prev.filter((item) => item.id !== targetFlowId));
-      setFlowUndo({ kind: 'delete', id: targetFlowId, name: targetName });
+      if (!refused) setFlowUndo({ kind: 'delete', id: targetFlowId, name: targetName });
     },
     [createdFlows, resolvedHarnessClient, savedFlows],
   );

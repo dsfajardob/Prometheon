@@ -89,6 +89,14 @@ describe('useNavigationStore', () => {
     expect(useNavigationStore.getState().activeSessionId).toBeNull();
   });
 
+  it('opens one Settings section and keeps it when Settings is opened again', () => {
+    useNavigationStore.getState().openSettings('appearance');
+    expect(useNavigationStore.getState()).toMatchObject({ activePage: 'settings', settingsSectionId: 'appearance' });
+    useNavigationStore.getState().setActivePage('home');
+    useNavigationStore.getState().setActivePage('settings');
+    expect(useNavigationStore.getState().settingsSectionId).toBe('appearance');
+  });
+
   it('opens and closes harness screens under Agents and clears activeHarnessId on Agents or reset', () => {
     expect(useNavigationStore.getState().activeHarnessId).toBeNull();
 

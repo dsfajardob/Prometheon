@@ -1693,6 +1693,7 @@ describe('Project 7-tab workspace, ProjectSessionsTab & ProjectSettingsTab', () 
 
     expect(PROJECT_WORKSPACE_TABS).toEqual([
       'sessions',
+      'triggers',
       'flows',
       'agents',
       'specs',
@@ -1705,6 +1706,7 @@ describe('Project 7-tab workspace, ProjectSessionsTab & ProjectSettingsTab', () 
     const tabs = within(tablist).getAllByRole('tab');
     expect(tabs.map((el) => el.textContent)).toEqual([
       'Sessions',
+      'Triggers',
       'Flows',
       'Agents',
       'Specs',

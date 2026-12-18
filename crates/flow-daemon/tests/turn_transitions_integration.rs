@@ -23,8 +23,11 @@ use axum::{
 };
 use flow_contracts::{
     AgentProfile, BoardColumn, CardExecutionState, CliProviderDetector, EventFilter, EventPayload,
-    EventStore, FlowConfigFile, FlowEngineBackend, HarnessDetection, HarnessId, LoginState, RunId,
-    Session, SessionCheckpoint, SessionEvent, SessionStatus, SessionTurn, TurnStatus,
+    EventStore, FlowConfigFile, FlowEngineBackend, HarnessDetection, HarnessId, LoginState, NodeId,
+    RunId, Session, SessionCheckpoint, SessionEvent, SessionStatus, SessionTurn, TimelineSpanKind,
+    TurnStatus,
+    session_runtime::{ConcurrencySettings, ExecutionLane},
+    traits::{ExecutionPermitPool, ExecutionPermitRequest},
 };
 use flow_daemon::{
     DaemonConfig, RunningDaemon, WorkspaceLookup,
@@ -204,6 +207,21 @@ async fn wait_turns(d: &RunningDaemon, s: &Session, want: &[TurnStatus]) -> Test
     )
     .await?;
     Err(format!("turns never reached {want:?}: {}", body["turns"]).into())
+}
+
+/// Polls the session until the driver has ended it `Completed`.
+async fn wait_completed(d: &RunningDaemon, s: &Session) -> TestResult<Session> {
+    let uri = format!("/api/sessions/{}", s.id);
+    let mut status = Value::Null;
+    for _ in 0..300 {
+        let (_, body) = send(d, Method::GET, &uri, Value::Null).await?;
+        status = body["status"].clone();
+        if status == json!(SessionStatus::Completed) {
+            return Ok(serde_json::from_value(body)?);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    Err(format!("the session never completed: {status}").into())
 }
 
 async fn log_and_checkpoints(
@@ -531,7 +549,9 @@ async fn the_launch_set_decides_which_nodes_run_and_a_stale_write_is_refused() -
     let req = json!({"disabled_node_ids": ["n_a"],
         "node_overrides": [{"node_id": "n_c", "changes": {"enabled": true}}]});
     let s = launch_with(&d, &project, "flw_three", req).await?;
-    let done = wait_turns(&d, &s, &[TurnStatus::Done]).await?;
+    wait_turns(&d, &s, &[TurnStatus::Done]).await?;
+    // The version is read once the driver ended the session: its finish is its last write.
+    let done = wait_completed(&d, &s).await?;
     let runs = run_texts(&d, ws.path(), &s).await?;
     let ran: Vec<&str> = runs
         .iter()
@@ -1104,6 +1124,180 @@ async fn a_session_whose_turns_name_no_step_pairs_them_by_position() -> TestResu
     let (_, cps) = log_and_checkpoints(&d, ws.path(), &s).await?;
     let ran = |i: usize| cps.iter().filter(|c| c.turn_id == s.turns[i].id).count();
     assert_eq!([ran(0), ran(1)], [1, 1]);
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_node_held_in_line_gets_a_queue_wait_span_of_its_waited_time() -> TestResult {
+    let (data, ws) = (TempDir::new()?, TempDir::new()?);
+    let flows = vec![flow("flw_line", &[("s1", "agt_ok", json!({}))])?];
+    let (d, project) = boot(data.path(), ws.path(), flows).await?;
+    // One place in all, taken by someone else: the session's node waits in line for it.
+    let pool = Arc::clone(&d.state().concurrency);
+    pool.set_settings(ConcurrencySettings {
+        global_max_workers: NonZeroU32::MIN,
+        ..ConcurrencySettings::default()
+    });
+    let other = pool
+        .acquire(ExecutionPermitRequest {
+            run_id: RunId::new("run-other"),
+            node_id: NodeId::new("n_other"),
+            session_id: None,
+            harness_id: HarnessId::new("Hermes"),
+            local_model: false,
+            lane: ExecutionLane::Normal,
+            bypass: None,
+        })
+        .await?;
+    let s = launch(&d, &project, "flw_line").await?;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    drop(other);
+    let done = wait_turns(&d, &s, &[TurnStatus::Done]).await?;
+    let (events, _) = log_and_checkpoints(&d, ws.path(), &s).await?;
+    let waited: Vec<i64> = events
+        .iter()
+        .filter_map(|e| {
+            let SessionEvent::NodeQueueAdmitted { waited_ms, .. } = e else {
+                return None;
+            };
+            i64::try_from(*waited_ms).ok()
+        })
+        .collect();
+    let spans: Vec<_> = (done.timeline.iter())
+        .filter(|t| t.kind == TimelineSpanKind::QueueWait)
+        .collect();
+    assert_eq!(spans.len(), 1, "{:?}", done.timeline);
+    let span = spans.first().ok_or("no span")?;
+    assert_eq!(waited, [span.end_utc_ms - span.start_utc_ms]);
+    assert!(waited.iter().all(|w| *w >= 600), "{waited:?}");
+    assert_eq!(span.turn_id.as_ref(), done.turns.first().map(|t| &t.id));
+    assert_eq!(span.agent_name, "agt_ok");
+    d.shutdown().await;
+    Ok(())
+}
+
+/// New-session defaults are resolved once at launch: the user's cards at once (3) and
+/// auto-decide default when the project and the flow set none, then the project's (1 card,
+/// its own switches) once it sets them; a session already launched keeps what it started with.
+#[cfg(unix)]
+#[tokio::test]
+async fn new_sessions_take_cards_at_once_and_auto_decide_from_the_launch_defaults() -> TestResult {
+    let (data, ws, bin) = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let (marks, counts) = (bin.path().join("marks"), bin.path().join("counts"));
+    std::fs::create_dir(&marks)?;
+    // Each card run counts the runs in flight while it works.
+    let (m, c) = (marks.display(), counts.display());
+    let others = format!("touch {m}/$$; sleep 1; ls {m} | wc -l >> {c}; rm {m}/$$;");
+    let cards = r#"[{"code":"K-1","title":"One","brief":"1"},{"code":"K-2","title":"Two","brief":"2"},{"code":"K-3","title":"Three","brief":"3"}]"#;
+    let cli = factory_cli(bin.path(), cards, "approved", &others)?;
+    let flows = vec![flow(
+        "flw_defaults",
+        &[
+            ("plan", "agt_cards", json!({"output_kind": "Cards"})),
+            ("build", "agt_ok", json!({"step_mode": "per_card_loop"})),
+        ],
+    )?];
+    let (d, project) = boot_with(data.path(), ws.path(), flows, Some(cli)).await?;
+    let user_yolo = json!({"auto_resolve_gates": ["approve_card"]});
+    let user = json!({"default_max_parallel_cards": 3, "default_yolo": user_yolo});
+    assert_eq!(
+        send(&d, Method::PATCH, "/api/settings", user).await?.0,
+        StatusCode::OK
+    );
+    let project_yolo = json!({"auto_resolve_gates": ["select_items"]});
+    let overrides = json!({"settings": {"yolo": project_yolo, "preferences": {"default_max_parallel_cards": 1}}});
+    let mut first = None;
+    // The first launch leaves YOLO off; the second turns it on.
+    for (step, want_cards, want_yolo) in [(0, 3, &user_yolo), (1, 1, &project_yolo)] {
+        if step == 1 {
+            let uri = format!("/api/projects/{}", project.as_str().unwrap_or_default());
+            assert_eq!(
+                send(&d, Method::PATCH, &uri, overrides.clone()).await?.0,
+                StatusCode::OK
+            );
+        }
+        std::fs::write(&counts, "")?;
+        let opts = json!({"yolo_enabled": step == 1, "max_rounds": 1});
+        let s = launch_with(&d, &project, "flw_defaults", opts).await?;
+        let snap = s.launch_snapshot.as_ref().ok_or("no snapshot")?;
+        let resolved = serde_json::to_value(&snap.resolved_yolo)?;
+        assert_eq!(
+            resolved["auto_resolve_gates"],
+            want_yolo["auto_resolve_gates"]
+        );
+        let cards = snap.default_max_parallel_cards.map(NonZeroU32::get);
+        assert_eq!(cards, Some(want_cards));
+        wait_turns(&d, &s, &[TurnStatus::Done, TurnStatus::Done]).await?;
+        let seen = std::fs::read_to_string(&counts)?;
+        let most = seen
+            .split_whitespace()
+            .filter_map(|n| n.parse::<u32>().ok())
+            .max();
+        assert_eq!(most, Some(want_cards), "runs in flight: {seen:?}");
+        first.get_or_insert(s);
+    }
+    // The settings changed after the first launch: its snapshot keeps what it started with,
+    // and YOLO turned on now takes the launch-time switches, not the project's or the new
+    // user default.
+    let later = json!({"default_yolo": {"auto_resolve_gates": ["approve_fix"]}});
+    assert_eq!(
+        send(&d, Method::PATCH, "/api/settings", later).await?.0,
+        StatusCode::OK
+    );
+    let first = first.ok_or("no session")?;
+    let uri = format!("/api/sessions/{}", first.id);
+    let (st, body) = send(&d, Method::PATCH, &uri, json!({"yolo_enabled": true})).await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["yolo"]["auto_resolve_gates"],
+        user_yolo["auto_resolve_gates"]
+    );
+    assert_eq!(
+        body["launch_snapshot"]["default_max_parallel_cards"],
+        json!(3)
+    );
+    d.shutdown().await;
+    Ok(())
+}
+
+/// A custom session (no flow, so no launch snapshot) keeps the YOLO switches resolved at its
+/// launch, the user's included: YOLO turned on after the user default changed uses the old ones.
+#[tokio::test]
+async fn a_custom_session_turns_yolo_on_with_the_launch_time_user_switches() -> TestResult {
+    let (data, ws) = (TempDir::new()?, TempDir::new()?);
+    let (d, project) = boot(data.path(), ws.path(), Vec::new()).await?;
+    let user_yolo = json!({"auto_resolve_gates": ["approve_card"]});
+    let user = json!({"default_yolo": user_yolo});
+    assert_eq!(
+        send(&d, Method::PATCH, "/api/settings", user).await?.0,
+        StatusCode::OK
+    );
+    let req = json!({"project_id": project, "title": "custom", "brief": "Goal", "yolo_enabled": false, "turns": []});
+    let (st, body) = send(&d, Method::POST, "/api/sessions", req).await?;
+    assert_eq!(st, StatusCode::CREATED, "{body}");
+    let s: Session = serde_json::from_value(body)?;
+    assert!(s.launch_snapshot.is_none());
+    assert!(!s.yolo_enabled);
+    let launch_yolo = serde_json::to_value(&s.launch_yolo)?;
+    assert_eq!(
+        launch_yolo["auto_resolve_gates"],
+        user_yolo["auto_resolve_gates"]
+    );
+
+    let later = json!({"default_yolo": {"auto_resolve_gates": ["approve_fix"]}});
+    assert_eq!(
+        send(&d, Method::PATCH, "/api/settings", later).await?.0,
+        StatusCode::OK
+    );
+    let uri = format!("/api/sessions/{}", s.id);
+    let (st, body) = send(&d, Method::PATCH, &uri, json!({"yolo_enabled": true})).await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["yolo_enabled"], json!(true));
+    assert_eq!(
+        body["yolo"]["auto_resolve_gates"],
+        user_yolo["auto_resolve_gates"]
+    );
     d.shutdown().await;
     Ok(())
 }

@@ -30,9 +30,17 @@ use tokio::{
 };
 
 use crate::{
-    error::Spec002ApiError, lock::LOCK_OWNER_FILE_NAME, recovery, routes::AppState,
-    sessions_routes::stop_session_now_as, workspace_stores::WorkspaceStore,
+    db::DaemonDb,
+    error::{DaemonError, Spec002ApiError},
+    lock::LOCK_OWNER_FILE_NAME,
+    recovery,
+    routes::AppState,
+    sessions_routes::stop_session_now_as,
+    workspace_stores::WorkspaceStore,
 };
+
+/// The row of `app_holds` (state.db) kept while the emergency stop holds triggers back.
+const TRIGGERS_HOLD: &str = "triggers";
 
 /// How long the stop may take before it answers; a part still stopping then is named in the
 /// answer and keeps stopping.
@@ -67,15 +75,54 @@ impl EmergencyStopCoordinator {
         self.triggers_suspended.load(Ordering::SeqCst)
     }
 
-    pub fn resume_triggers(&self) {
+    /// Takes back the hold a stopped daemon left in the app's state: called at boot, before
+    /// any trigger can fire.
+    pub async fn restore(&self, db: &DaemonDb) {
+        let held: Result<Option<i64>, _> =
+            sqlx::query_scalar("SELECT 1 FROM app_holds WHERE name = ?1")
+                .bind(TRIGGERS_HOLD)
+                .fetch_optional(db.pool())
+                .await;
+        match held {
+            Ok(held) => {
+                if held.is_some() {
+                    self.triggers_suspended.store(true, Ordering::SeqCst);
+                    tracing::info!("triggers stay held back since an emergency stop");
+                }
+            }
+            Err(err) => tracing::warn!(error = %err, "the triggers hold could not be read"),
+        }
+    }
+
+    /// Lets triggers fire again; the stored hold goes first, so a failed write keeps them held.
+    ///
+    /// # Errors
+    /// The app's state cannot be written.
+    pub async fn resume_triggers(&self, db: &DaemonDb) -> Result<(), DaemonError> {
+        sqlx::query("DELETE FROM app_holds WHERE name = ?1")
+            .bind(TRIGGERS_HOLD)
+            .execute(db.pool())
+            .await?;
         self.triggers_suspended.store(false, Ordering::SeqCst);
+        Ok(())
     }
 
     /// Holds triggers back, then runs every hook at once and answers by the deadline with what
-    /// they ended; a hook still running (or failed) is named in `unfinished_hooks`.
+    /// they ended; a hook still running (or failed) is named in `unfinished_hooks`. The hold is
+    /// kept in the app's state, so a restart keeps it.
     pub async fn stop(&self, state: &AppState) -> EmergencyStopReport {
         let started = Instant::now();
         self.triggers_suspended.store(true, Ordering::SeqCst);
+        let kept = sqlx::query(
+            "INSERT INTO app_holds (name, since_utc_ms) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
+        )
+        .bind(TRIGGERS_HOLD)
+        .bind(now_utc_ms())
+        .execute(state.db.pool())
+        .await;
+        if let Err(err) = kept {
+            tracing::warn!(error = %err, "the triggers hold is not kept across a restart");
+        }
         let deadline = started + STOP_DEADLINE;
         let hooks = self
             .hooks
@@ -227,8 +274,16 @@ impl EmergencyStopHook for RunsStopHook {
     async fn stop_within(&self, _deadline: Instant) -> ContractResult<EmergencyStopCounts> {
         let runs = &self.state.run_manager;
         let ids = runs.runs_outside_sessions().await;
-        join_all(ids.iter().map(|id| runs.cancel_run(id))).await;
-        Ok(EmergencyStopCounts::default())
+        let answers = join_all(ids.iter().map(|id| runs.cancel_run(id))).await;
+        // A run that ended on its own before the cancel reached it was not cut by the stop.
+        let cut = answers
+            .iter()
+            .filter(|answer| answer.as_ref().is_ok_and(|a| a.cancelled))
+            .count();
+        Ok(EmergencyStopCounts {
+            cut_run_count: u32::try_from(cut).unwrap_or(u32::MAX),
+            ..EmergencyStopCounts::default()
+        })
     }
 }
 
@@ -272,6 +327,13 @@ pub async fn record_origin(data_dir: &Path, addr: SocketAddr) -> std::io::Result
     tokio::fs::rename(&tmp, &path).await
 }
 
+/// The address in a recorded origin, only when it is on this computer: the owner file never
+/// sends the CLI's request anywhere else.
+fn loopback_authority(origin: &str) -> Option<SocketAddr> {
+    let addr: SocketAddr = origin.strip_prefix("http://")?.parse().ok()?;
+    addr.ip().is_loopback().then_some(addr)
+}
+
 /// The live daemon holding a data folder, as its lock owner file names it.
 #[derive(Deserialize)]
 struct OwnerAddress {
@@ -286,6 +348,15 @@ struct OwnerAddress {
 /// No live daemon answers for `data_dir` in time, or it did not accept the stop: the reason in
 /// plain words.
 pub async fn request_stop(data_dir: &Path) -> Result<String, String> {
+    request_daemon(data_dir, "/api/emergency-stop", "{}").await
+}
+
+/// Sends `body` (JSON) as a POST to `path` of the live daemon over `data_dir`, at the address
+/// it recorded there, and answers with the body of its 200 answer.
+///
+/// # Errors
+/// No live daemon answers for `data_dir` in time, or it refused: the reason in plain words.
+pub async fn request_daemon(data_dir: &Path, path: &str, body: &str) -> Result<String, String> {
     let silent = || format!("No Prometheon daemon answers for '{}'", data_dir.display());
     let raw = tokio::fs::read_to_string(data_dir.join(LOCK_OWNER_FILE_NAME)).await;
     let owner: OwnerAddress = (raw.ok())
@@ -294,12 +365,14 @@ pub async fn request_stop(data_dir: &Path) -> Result<String, String> {
     let origin = (owner.origin)
         .filter(|_| is_process_alive(owner.pid))
         .ok_or_else(silent)?;
-    let authority = origin.strip_prefix("http://").ok_or_else(silent)?;
+    let authority = loopback_authority(&origin).ok_or_else(silent)?;
     let connect = timeout(CLI_STEP, tokio::net::TcpStream::connect(authority)).await;
     let mut stream = connect.ok().and_then(Result::ok).ok_or_else(silent)?;
     let request = format!(
-        "POST /api/emergency-stop HTTP/1.1\r\nHost: {authority}\r\nOrigin: {origin}\r\n\
-         Content-Length: 0\r\nConnection: close\r\n\r\n"
+        "POST {path} HTTP/1.1\r\nHost: {authority}\r\nOrigin: {origin}\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n\
+         {body}",
+        body.len()
     );
     let sent = timeout(CLI_STEP, stream.write_all(request.as_bytes())).await;
     sent.ok().and_then(Result::ok).ok_or_else(silent)?;
@@ -313,7 +386,7 @@ pub async fn request_stop(data_dir: &Path) -> Result<String, String> {
         Ok(body.to_owned())
     } else {
         Err(format!(
-            "The daemon refused the stop: {}",
+            "The daemon refused: {} {body}",
             head.lines().next().unwrap_or("")
         ))
     }
@@ -322,6 +395,19 @@ pub async fn request_stop(data_dir: &Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_cli_reaches_only_a_daemon_on_this_computer() {
+        for (origin, ok) in [
+            ("http://127.0.0.1:3000", true),
+            ("http://[::1]:3000", true),
+            ("http://10.0.0.7:3000", false),
+            ("http://example.com:80", false),
+            ("https://127.0.0.1:3000", false),
+        ] {
+            assert_eq!(loopback_authority(origin).is_some(), ok, "{origin}");
+        }
+    }
 
     #[test]
     fn stops_sessions_with_work_going_and_leaves_those_waiting_on_the_person() {

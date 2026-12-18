@@ -1,8 +1,10 @@
-import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { Suspense, lazy, memo, useCallback, useEffect, useMemo, useState } from 'react';
 import type { CSSProperties, ComponentType, ReactElement } from 'react';
 import type {
   AgentProfile,
+  BreakpointTarget,
   ConversationRecord,
+  HeldBreakpoint,
   OpenGate,
   Session,
   SessionTurn,
@@ -10,8 +12,11 @@ import type {
   TurnAgentExecution,
   TurnId,
   TurnStatus,
+  YoloConfig,
 } from '@prometheon/contracts';
-import { isWaitingToResume, useAgentRosterStore, useSessionStore } from '@prometheon/domain';
+import { isAutoGate, isWaitingToResume, sessionYoloSwitches, useAgentRosterStore, useSessionStore } from '@prometheon/domain';
+import { turnGateKind, useLiveYolo } from './SessionTurnLine';
+import type { QueuedNode } from '@prometheon/domain';
 import { getOfflineBundledAgents } from '../offlineDefinitions';
 import {
   ConversationCounter,
@@ -52,11 +57,13 @@ import {
   CheckCircle2,
   Clock,
   Cpu,
+  Diamond,
   List as ListIcon,
   Maximize2,
   MessageCircle,
   Minus,
   Network,
+  PauseCircle,
   Play,
   Plus,
   Repeat,
@@ -72,6 +79,121 @@ import {
   formatTurnOutputExpectation,
   formatTurnStatusLabel,
 } from './sessionFormatters';
+import { motionDuration } from '../settings/applySettings';
+
+const BreakpointInspectorDrawer = lazy(() => import('./BreakpointInspectorDrawer'));
+const NO_HOLDS: readonly HeldBreakpoint[] = [];
+
+interface PauseRow {
+  readonly key: string;
+  readonly target: BreakpointTarget;
+  readonly label: string;
+}
+
+function sameTarget(a: BreakpointTarget, b: BreakpointTarget): boolean {
+  return a.target === 'node' ? b.target === 'node' && a.node_id === b.node_id : b.target === 'card' && a.card_id === b.card_id;
+}
+
+/** The session's graph nodes (from the flow it launched) and its cards: where it can pause. */
+function pauseRows(session: Session): { readonly nodes: readonly PauseRow[]; readonly cards: readonly PauseRow[] } {
+  return {
+    nodes: (session.launch_snapshot?.flow.agents ?? []).map((b) => ({ key: `node-${b.node_id}`, target: { target: 'node', node_id: b.node_id }, label: b.label })),
+    cards: session.cards.map((c) => ({ key: `card-${c.id}`, target: { target: 'card', card_id: c.id }, label: `${c.code} ${c.title}` })),
+  };
+}
+
+const PAUSE_ROW_CLASS = 'flex cursor-pointer items-center gap-2 rounded-sm px-1.5 py-1 text-xs text-popover-foreground hover:bg-accent';
+
+/** A checklist of where the session pauses, before launch of a step or mid-run. */
+function PauseChecklist(props: { readonly session: Session }): ReactElement {
+  const { session } = props;
+  const targets = session.breakpoints ?? [];
+  const stepMode = session.step_mode === true;
+  const { nodes, cards } = pauseRows(session);
+  const set = (next: readonly BreakpointTarget[], step?: boolean): void => {
+    void useSessionStore.getState().setBreakpoints(session.id, next, step);
+  };
+  const toggle = (t: BreakpointTarget): void => {
+    set(targets.some((x) => sameTarget(x, t)) ? targets.filter((x) => !sameTarget(x, t)) : [...targets, t]);
+  };
+  const section = (title: string, rows: readonly PauseRow[]): ReactElement | null => rows.length === 0 ? null : (
+    <div className="space-y-0.5">
+      <div className="px-1.5 text-[11px] font-medium text-muted-foreground">{title}</div>
+      {rows.map((row) => (
+        <label key={row.key} className={PAUSE_ROW_CLASS}>
+          <input type="checkbox" data-testid={`graph-pause-${row.key}`} checked={targets.some((t) => sameTarget(t, row.target))} onChange={() => { toggle(row.target); }} className="size-3.5 accent-primary" />
+          <span className="truncate">{row.label}</span>
+        </label>
+      ))}
+    </div>
+  );
+  return (
+    <Popover>
+      <PopoverTrigger testId="graph-pauses" ariaLabel="Choose where the session pauses" variant="ghost">
+        <PauseCircle className="size-3" />
+        <span className="tabular-nums">{targets.length > 0 || stepMode ? `Pauses · ${stepMode ? 'every step' : String(targets.length)}` : 'Pauses'}</span>
+      </PopoverTrigger>
+      <PopoverContent align="end" className="w-64 space-y-2 p-2.5">
+        <p className="px-1.5 text-[11px] text-muted-foreground">Pause before a step or card to read and edit what it gets (a breakpoint).</p>
+        <label className={PAUSE_ROW_CLASS}>
+          <input type="checkbox" data-testid="graph-pause-every-step" checked={stepMode} onChange={() => { set(targets, !stepMode); }} className="size-3.5 accent-primary" />
+          <span>Pause before every step</span>
+        </label>
+        {section('Pause before this step', nodes)}
+        {section('Pause before this card', cards)}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+/** The nodes paused now, each opening the inspector drawer; a Needs you item opens its own. */
+function HeldPauses(props: { readonly session: Session }): ReactElement | null {
+  const { session } = props;
+  const held = useSessionStore((s) => s.heldBreakpoints[session.id]) ?? NO_HOLDS;
+  const notice = useSessionStore((s) => s.breakpointNotice);
+  const focused = useSessionStore((s) => s.focusedBreakpointId);
+  const [openId, setOpenId] = useState<string | null>(null);
+  // A node can stay held after its pause was taken away (a breakpoint removed, or Continue
+  // without pausing on a sibling), so the list is read whatever the session pauses at now:
+  // on mount and whenever a Needs you item asks for a hold. Breakpoint events read it again.
+  useEffect(() => {
+    void useSessionStore.getState().loadHeldBreakpoints(session.id);
+  }, [session.id, focused]);
+  if (held.length === 0) return null;
+  const { nodes, cards } = pauseRows(session);
+  const labelOf = (h: HeldBreakpoint): string =>
+    [...cards, ...nodes].find((r) => sameTarget(r.target, h.held.target))?.label ??
+    nodes.find((r) => r.target.target === 'node' && r.target.node_id === h.held.node_id)?.label ??
+    h.held.node_id;
+  const open = held.find((h) => h.breakpoint_id === (openId ?? focused));
+  return (
+    <div className="space-y-1">
+      {held.map((h) => (
+        <div key={h.breakpoint_id} data-testid={`graph-held-${h.breakpoint_id}`} className="flex items-center justify-between gap-2 rounded-md bg-status-warning/10 px-3 py-1.5 text-xs text-foreground">
+          <span className="flex min-w-0 items-center gap-2">
+            <PauseCircle aria-hidden="true" className="size-3.5 shrink-0 text-status-warning" />
+            <span className="truncate">{`Paused before ${labelOf(h)}`}</span>
+          </span>
+          <Button variant="ghost" size="sm" testId={`graph-held-inspect-${h.breakpoint_id}`} onClick={() => { setOpenId(h.breakpoint_id); }}>Inspect</Button>
+        </div>
+      ))}
+      {open !== undefined ? (
+        <div className="fixed inset-y-0 right-0 z-40 flex">
+          <Suspense fallback={null}>
+            <BreakpointInspectorDrawer
+              key={open.breakpoint_id}
+              held={open}
+              label={labelOf(open)}
+              notice={notice}
+              onResolve={(action) => useSessionStore.getState().resolveBreakpoint(session.id, open.breakpoint_id, action)}
+              onClose={() => { setOpenId(null); useSessionStore.getState().focusBreakpoint(null); }}
+            />
+          </Suspense>
+        </div>
+      ) : null}
+    </div>
+  );
+}
 
 export interface SessionGraphViewProps {
   readonly session: Session;
@@ -112,8 +234,12 @@ export type GraphTurnNodeData = {
   readonly showTalkLines: boolean;
   /** An open gate of the daemon waits on this turn. */
   readonly needsYou: boolean;
+  /** YOLO decides this turn's gate by itself. */
+  readonly autoGate?: boolean | undefined;
   /** The session paused while this turn ran; it goes on when the session resumes. */
   readonly waitingToResume: boolean;
+  /** Agents of this turn waiting for a place to run: how many wait before each, by agent key. */
+  readonly queueAhead?: Readonly<Record<string, number>> | undefined;
   readonly selectedAgentKey: string | null;
   readonly globalSelectedAgentKey?: string | null | undefined;
   readonly globalSelectedAgentName?: string | null | undefined;
@@ -611,6 +737,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
       globalSelectedAgentName = null,
       verdictAgentKeys,
       consultConversations = [],
+      queueAhead,
     } = data;
     const labelFor = buildConversationLabeler(turn.agents);
     const totalTokens = turn.tokens.input_tokens + turn.tokens.output_tokens;
@@ -690,6 +817,12 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
               ? ` · ${formatDurationCompact(exec.duration_ms)}`
               : ''}
           </div>
+          {queueAhead?.[agentKey] !== undefined ? (
+            <div data-testid={`graph-agent-queue-${turn.id}-${agentKey}`} className="mt-0.5 flex items-center gap-1 text-[9px] text-muted-foreground">
+              <Clock className="h-2.5 w-2.5 shrink-0" />
+              <span className="truncate">Waiting for a place, <span className="tabular-nums">{queueAhead[agentKey]}</span> before it</span>
+            </div>
+          ) : null}
           {showCanTalkFooter ? (
             <div
               data-testid={`graph-agent-can-talk-${turn.id}-${agentKey}`}
@@ -828,7 +961,12 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
           {totalTokens > 0 ? ` · ${formatTokensCompact(totalTokens)} tok` : ''}
         </div>
 
-        {turn.human_gate || data.needsYou ? (
+        {data.autoGate === true && !data.needsYou ? (
+          <div data-testid={`graph-auto-gate-${turn.id}`} className="mt-2.5 flex items-center gap-2 rounded-md bg-status-warning/10 px-2.5 py-2 text-[11px] text-status-warning">
+            <Diamond aria-hidden="true" className="h-3.5 w-3.5 fill-status-warning/25" />
+            <span>Auto · YOLO decides</span>
+          </div>
+        ) : turn.human_gate || data.needsYou ? (
           <div data-testid={`graph-gate-${turn.id}`} className="mt-2.5 flex items-center justify-between gap-2 rounded-md bg-secondary/70 px-2.5 py-2 text-[11px] text-secondary-foreground">
             <div className="flex items-center gap-2">
               <User className="h-3.5 w-3.5 text-status-warning" />
@@ -958,6 +1096,31 @@ function findTurnForConsultTarget(
   return null;
 }
 
+/**
+ * Which agents of a running turn wait for a place to run, and how many wait before each. A
+ * queued node is found through the session's launched flow: its binding names the agent and
+ * the step it belongs to.
+ */
+export function computeQueueAhead(
+  session: Session,
+  turn: SessionTurn,
+  queued: readonly QueuedNode[],
+): Readonly<Record<string, number>> | undefined {
+  if (turn.status !== 'Running' || queued.length === 0) return undefined;
+  const bindings = session.launch_snapshot?.flow.agents ?? [];
+  const ahead: Record<string, number> = {};
+  for (const q of queued) {
+    const binding = bindings.find((b) => b.node_id === q.nodeId);
+    if (binding === undefined) continue;
+    if ((binding.turn_id ?? null) !== null && (turn.step_id ?? null) !== null && binding.turn_id !== turn.step_id) continue;
+    const exec = turn.agents.find((e) =>
+      (binding.agent_id ?? null) !== null ? e.agent_id === binding.agent_id : e.agent_name === binding.label,
+    );
+    if (exec !== undefined) ahead[resolveTurnAgentKey(exec)] = Math.max(0, q.position - 1);
+  }
+  return Object.keys(ahead).length > 0 ? ahead : undefined;
+}
+
 export function buildSessionGraphTopology(params: {
   readonly session: Session;
   readonly filterMode: GraphFilterMode;
@@ -973,6 +1136,10 @@ export function buildSessionGraphTopology(params: {
   readonly selectedTurnConversations?: readonly ConversationRecord[] | undefined;
   /** The open gates of the daemon; a turn one waits on shows "Needs you". */
   readonly gates?: readonly OpenGate[] | null | undefined;
+  /** Nodes of the session waiting for a place to run, from its live events. */
+  readonly queued?: readonly QueuedNode[] | undefined;
+  /** The YOLO switches in force; missing means the ones the session keeps. */
+  readonly yolo?: YoloConfig | undefined;
   readonly onInspect: (turnId: TurnId) => void;
   readonly onInspectAgent: (turnId: TurnId, agentKey: string) => void;
   readonly onJumpToConsultTarget?:
@@ -989,6 +1156,8 @@ export function buildSessionGraphTopology(params: {
     agents,
     selectedTurnConversations,
     gates,
+    queued = [],
+    yolo = sessionYoloSwitches(session),
     onInspect,
     onInspectAgent,
     onJumpToConsultTarget,
@@ -1114,7 +1283,9 @@ export function buildSessionGraphTopology(params: {
         heatRatio,
         showTalkLines,
         needsYou: (gates ?? []).some((g) => g.session_id === session.id && g.turn_id === turn.id),
+        autoGate: isAutoGate(turnGateKind(session, turn), yolo),
         waitingToResume: isWaitingToResume(session, turn),
+        queueAhead: computeQueueAhead(session, turn, queued),
         selectedAgentKey: activeAgentKeyForTurn,
         globalSelectedAgentKey,
         globalSelectedAgentName,
@@ -1374,7 +1545,7 @@ function SessionGraphCanvasInner(props: {
     void reactFlow.fitView({
       nodes: [{ id: `graph-turn-${activeFollowTurn.id}` }],
       padding: 0.35,
-      duration: 240,
+      duration: motionDuration(240),
     });
   }, [followActive, activeFollowTurn, reactFlow]);
 
@@ -1388,7 +1559,7 @@ function SessionGraphCanvasInner(props: {
           padding: GRAPH_FIT_PADDING,
           minZoom: GRAPH_FIT_MIN_ZOOM,
           maxZoom: GRAPH_FIT_MAX_ZOOM,
-          duration: 240,
+          duration: motionDuration(240),
         });
         return;
       case 'turn':
@@ -1397,7 +1568,7 @@ function SessionGraphCanvasInner(props: {
           padding: 0.25,
           minZoom: GRAPH_FIT_MIN_ZOOM,
           maxZoom: GRAPH_FIT_MAX_ZOOM,
-          duration: 240,
+          duration: motionDuration(240),
         });
         return;
       case 'round': {
@@ -1410,7 +1581,7 @@ function SessionGraphCanvasInner(props: {
             padding: 0.25,
             minZoom: GRAPH_FIT_MIN_ZOOM,
             maxZoom: GRAPH_FIT_MAX_ZOOM,
-            duration: 240,
+            duration: motionDuration(240),
           });
         }
         return;
@@ -1429,7 +1600,7 @@ function SessionGraphCanvasInner(props: {
         padding: GRAPH_FIT_PADDING,
         minZoom: GRAPH_FIT_MIN_ZOOM,
         maxZoom: GRAPH_FIT_MAX_ZOOM,
-        duration: 240,
+        duration: motionDuration(240),
       });
     }
   }, [reactFlow]);
@@ -1477,7 +1648,7 @@ function SessionGraphCanvasInner(props: {
                 padding: GRAPH_FIT_PADDING,
                 minZoom: GRAPH_FIT_MIN_ZOOM,
                 maxZoom: GRAPH_FIT_MAX_ZOOM,
-                duration: 240,
+                duration: motionDuration(240),
               });
             }
           }}
@@ -1494,7 +1665,7 @@ function SessionGraphCanvasInner(props: {
           title="Zoom out"
           onClick={() => {
             if (typeof reactFlow.zoomOut === 'function') {
-              void reactFlow.zoomOut({ duration: 160 });
+              void reactFlow.zoomOut({ duration: motionDuration(160) });
             }
           }}
           className={HUD_ICON_BUTTON_CLASS}
@@ -1508,7 +1679,7 @@ function SessionGraphCanvasInner(props: {
           title="Reset zoom to 100%"
           onClick={() => {
             if (typeof reactFlow.zoomTo === 'function') {
-              void reactFlow.zoomTo(1, { duration: 180 });
+              void reactFlow.zoomTo(1, { duration: motionDuration(180) });
             }
             setZoomPercent(100);
           }}
@@ -1523,7 +1694,7 @@ function SessionGraphCanvasInner(props: {
           title="Zoom in"
           onClick={() => {
             if (typeof reactFlow.zoomIn === 'function') {
-              void reactFlow.zoomIn({ duration: 160 });
+              void reactFlow.zoomIn({ duration: motionDuration(160) });
             }
           }}
           className={HUD_ICON_BUTTON_CLASS}
@@ -1747,6 +1918,8 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
   const storeAgents = useAgentRosterStore((state) => state.agents);
   const sessionClient = useSessionStore((state) => state.client);
   const gates = useSessionStore((state) => state.gates);
+  const queued = useSessionStore((state) => state.queuedNodes[session.id]);
+  const liveYolo = useLiveYolo(session);
   useEffect(() => {
     void useSessionStore.getState().loadGates();
   }, []);
@@ -1772,6 +1945,8 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
         agents: resolvedAgents,
         selectedTurnConversations,
         gates,
+        queued,
+        yolo: liveYolo,
         onInspect: handleInspectTurn,
         onInspectAgent: handleInspectAgent,
         onJumpToConsultTarget: handleJumpToConsultTarget,
@@ -1779,6 +1954,8 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
     [
       selectedTurnConversations,
       gates,
+      queued,
+      liveYolo,
       session,
       filterMode,
       selectedTurnId,
@@ -1883,6 +2060,8 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
           </div>
         </div>
 
+        <div className="flex items-center gap-2">
+        <PauseChecklist session={session} />
         <div
           role="group"
           aria-label="Graph or list"
@@ -1915,7 +2094,10 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
             List
           </button>
         </div>
+        </div>
       </div>
+
+      <HeldPauses session={session} />
 
       {/* Main Graph or List */}
       {viewMode === 'graph' ? (
