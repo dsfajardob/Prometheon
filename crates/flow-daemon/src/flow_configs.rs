@@ -18,7 +18,7 @@ use axum::{
     routing::{delete, get, post},
 };
 use flow_contracts::{
-    AgentConfigFile, AgentId, AgentProfile, AppSettings, FieldValidationError, FlowConfigFile,
+    AgentConfigFile, AgentId, AgentProfile, FieldValidationError, FlowConfigFile,
     FlowConfigFileDocument, FlowEngineBackend, FlowGraph, FlowGraphUiMeta, FlowId, FlowNode,
     FlowRoundDef, FlowTurnDef, FlowValue, HarnessDescriptor, HarnessId, ImportFlowResponse,
     ImportQuarantineReport, InstantiateTemplateRequest, InstantiateTemplateResponse, NodeId,
@@ -46,7 +46,6 @@ use crate::{
     },
     error::{DaemonError, Spec002ApiError},
     routes::AppState,
-    settings::settings_file_path,
     workspace_stores::{WorkspaceLookup, is_blank_or_relative_path},
 };
 
@@ -1620,11 +1619,7 @@ async fn instantiate_flow_template(
         ensure_no_secret(name)?;
     }
 
-    let default_harness_id = tokio::fs::read_to_string(settings_file_path(&state.data_dir))
-        .await
-        .ok()
-        .and_then(|raw| serde_json::from_str::<AppSettings>(&raw).ok())
-        .and_then(|settings| settings.default_orchestrator_harness);
+    let default_harness_id = crate::preferences_routes::chosen_default_harness(&state).await;
 
     let harness_descriptors = state.harness_registry.descriptors();
     let installed_harnesses: BTreeSet<HarnessId> = state
