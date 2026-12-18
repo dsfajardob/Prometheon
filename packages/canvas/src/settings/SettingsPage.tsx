@@ -1,4 +1,4 @@
-import { Suspense, createContext, lazy, useEffect, useMemo, useState } from 'react';
+import { Suspense, createContext, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import type { ComponentType, Context, LazyExoticComponent, ReactElement } from 'react';
 import type {
   BrowseDirectoryResponse, CheckDirectoryResponse, HarnessOverview, PluginRegistry,
@@ -64,7 +64,19 @@ export function SettingsPage(props: SettingsPageProps): ReactElement {
   const [focusedEntryId, setFocusedEntryId] = useState<string | null>(null);
   const [dirty, setDirty] = useState<boolean>(false);
   const [pendingLeave, setPendingLeave] = useState<(() => void) | null>(null);
+  /** A section-level hit was chosen: its nav button takes focus once the list is back. */
+  const focusNavId = useRef<string | null>(null);
+  const navRef = useRef<HTMLElement>(null);
   const hits = searchSettings(sections, query);
+  const searching = query.trim() !== '';
+
+  useEffect((): void => {
+    const target = focusNavId.current;
+    if (target === null || searching) return;
+    focusNavId.current = null;
+    const buttons = navRef.current?.querySelectorAll<HTMLButtonElement>('[data-section-nav]') ?? [];
+    Array.from(buttons).find((button) => button.dataset['sectionNav'] === target)?.focus();
+  });
 
   useEffect((): (() => void) => {
     const nav = useNavigationStore.getState();
@@ -79,6 +91,7 @@ export function SettingsPage(props: SettingsPageProps): ReactElement {
     setQuery('');
     const go = (): void => {
       setFocusedEntryId(entryId);
+      if (entryId === null) focusNavId.current = sectionId;
       if (sectionId === open?.id) return;
       setDirty(false);
       useNavigationStore.getState().openSettings(sectionId);
@@ -93,15 +106,20 @@ export function SettingsPage(props: SettingsPageProps): ReactElement {
       <PageContainer width="default">
         <PageHeader title="Settings" titleTestId="settings-page-title" />
         <div className="grid grid-cols-[13rem_minmax(0,1fr)] items-start gap-10">
-          <nav aria-label="Settings sections" className="flex flex-col gap-3">
+          <nav ref={navRef} aria-label="Settings sections" className="flex flex-col gap-3">
             <Input
               type="search" value={query} placeholder="Search settings" ariaLabel="Search settings" testId="settings-search"
               onChange={(e): void => { setQuery(e.currentTarget.value); }}
               onKeyDown={(e): void => { if (e.key === 'Escape') { e.stopPropagation(); setQuery(''); } }}
             />
-            {query.trim() !== '' ? (
+            <p
+              role="status" aria-live="polite" data-testid="settings-search-status"
+              className={searching && hits.length === 0 ? 'px-2 text-xs text-muted-foreground' : 'sr-only'}
+            >
+              {!searching ? '' : hits.length === 0 ? 'No setting matches.' : `${hits.length} ${hits.length === 1 ? 'setting' : 'settings'} found.`}
+            </p>
+            {searching ? (
               <ul className="flex flex-col gap-0.5" data-testid="settings-search-results">
-                {hits.length === 0 ? <li className="px-2 py-1.5 text-xs text-muted-foreground">No setting matches.</li> : null}
                 {hits.map((hit) => (
                   <li key={`${hit.sectionId}:${hit.entryId ?? ''}`}>
                     <button
@@ -121,7 +139,7 @@ export function SettingsPage(props: SettingsPageProps): ReactElement {
                   <li key={section.id}>
                     <button
                       type="button" aria-current={section.id === open?.id ? 'page' : undefined}
-                      data-testid={`settings-nav-${section.id}`}
+                      data-testid={`settings-nav-${section.id}`} data-section-nav={section.id}
                       className={cn(LIST_ITEM, 'w-full', section.id === open?.id ? 'font-medium text-foreground' : 'text-muted-foreground hover:text-foreground')}
                       onClick={(): void => { openSection(section.id, null); }}
                     >

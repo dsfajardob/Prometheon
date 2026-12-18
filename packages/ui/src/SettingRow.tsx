@@ -4,11 +4,18 @@ import type { SettingSource } from '@prometheon/contracts';
 import { Button } from './Button';
 import { FieldErrorText } from './FieldErrorText';
 
+/** Spread onto the row's control so it takes the row's label as its name and the row's text as its description. */
+export interface SettingRowControlProps {
+  readonly id: string;
+  readonly 'aria-labelledby': string;
+  readonly 'aria-describedby': string | undefined;
+}
+
 export interface SettingRowProps {
   readonly label: string;
   readonly description?: string | undefined;
-  /** The one control of the row. */
-  readonly children: ReactNode;
+  /** The one control of the row; as a function it receives the ids that link it to the row's label and text. */
+  readonly children: ReactNode | ((control: SettingRowControlProps) => ReactNode);
   /** Where the value in force comes from. */
   readonly source: SettingSource;
   /** True when the row edits a project's value; the row then names its source. */
@@ -25,7 +32,9 @@ export interface SettingRowProps {
 export function SettingRow(props: SettingRowProps): ReactElement {
   const { label, description, children, source, inProject = false, onReset, error, focused = false, testId } = props;
   const rowRef = useRef<HTMLDivElement>(null);
-  const labelId = useId();
+  const baseId = useId();
+  const labelId = `${baseId}-label`;
+  const controlId = `${baseId}-control`;
 
   useEffect(() => {
     const row = rowRef.current;
@@ -37,6 +46,17 @@ export function SettingRow(props: SettingRowProps): ReactElement {
   const sourceText = !inProject || source === 'app_default' ? null : source === 'project' ? 'Set for this project' : 'From your settings';
   const ownLayer = inProject ? 'project' : 'user';
   const canReset = onReset !== undefined && source === ownLayer;
+  const hasError = error !== undefined && error !== null && error.trim().length > 0;
+  const describedBy = [
+    description !== undefined ? `${baseId}-description` : null,
+    sourceText !== null ? `${baseId}-source` : null,
+    hasError ? `${baseId}-error` : null,
+  ].filter((id): id is string => id !== null).join(' ');
+  const control: SettingRowControlProps = {
+    id: controlId,
+    'aria-labelledby': labelId,
+    'aria-describedby': describedBy.length > 0 ? describedBy : undefined,
+  };
 
   return (
     <div
@@ -49,22 +69,22 @@ export function SettingRow(props: SettingRowProps): ReactElement {
       className="flex items-start justify-between gap-6 rounded-md py-3 outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
       <div className="min-w-0 flex-1">
-        <p id={labelId} className="text-sm font-medium text-foreground">{label}</p>
-        {description !== undefined ? <p className="mt-0.5 text-xs text-muted-foreground">{description}</p> : null}
+        <label id={labelId} htmlFor={controlId} className="block text-sm font-medium text-foreground">{label}</label>
+        {description !== undefined ? <p id={`${baseId}-description`} className="mt-0.5 text-xs text-muted-foreground">{description}</p> : null}
         {sourceText !== null ? (
-          <p className="mt-1 text-xs text-muted-foreground" data-testid={`${testId}-source`}>{sourceText}</p>
+          <p id={`${baseId}-source`} className="mt-1 text-xs text-muted-foreground" data-testid={`${testId}-source`}>{sourceText}</p>
         ) : null}
       </div>
       <div className="flex shrink-0 flex-col items-end">
         <div className="flex items-center gap-2">
-          {children}
+          {typeof children === 'function' ? children(control) : children}
           {canReset ? (
             <Button variant="ghost" size="xs" onClick={onReset} testId={`${testId}-reset`} ariaLabel={`Reset ${label}`}>
               Reset
             </Button>
           ) : null}
         </div>
-        <FieldErrorText message={error} testId={`${testId}-error`} />
+        <FieldErrorText id={`${baseId}-error`} message={error} testId={`${testId}-error`} />
       </div>
     </div>
   );

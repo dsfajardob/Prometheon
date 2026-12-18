@@ -230,7 +230,7 @@ async fn effective_preferences_and_refused_writes() -> TestResult {
     tokio::fs::write(&settings_file, stale.to_string()).await?;
     let cases = [
         (json!({ "start_page": "flows" }), StatusCode::OK),
-        (unknown_cli, StatusCode::UNPROCESSABLE_ENTITY),
+        (unknown_cli.clone(), StatusCode::UNPROCESSABLE_ENTITY),
     ];
     for (patch, expected) in cases {
         let (status, body) = send(&daemon, Method::PATCH, "/api/settings", Some(patch)).await?;
@@ -239,6 +239,52 @@ async fn effective_preferences_and_refused_writes() -> TestResult {
             assert_eq!(refused_field(&body), Some("default_cli.harness_id"));
         }
     }
+
+    // The same rule on the project write path: a stored CLI the registry no longer has never
+    // refuses a write that leaves it as it was; a new unknown CLI still names the field.
+    let stale_project = json!({ "preferences": stale });
+    let store = sqlx::SqlitePool::connect(&format!(
+        "sqlite://{}",
+        ws.join(".prometheon").join("store.db").display()
+    ))
+    .await?;
+    sqlx::query("UPDATE workspace_project SET settings_json = ?1 WHERE singleton = 1")
+        .bind(stale_project.to_string())
+        .execute(&store)
+        .await?;
+    store.close().await;
+    let cases = [
+        (
+            json!({ "preferences": stale, "tidy_up": true }),
+            StatusCode::OK,
+        ),
+        (
+            json!({ "preferences": unknown_cli, "tidy_up": true }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+    ];
+    for (settings, expected) in cases {
+        let (status, body) = send(
+            &daemon,
+            Method::PATCH,
+            &project_uri,
+            Some(json!({ "settings": settings })),
+        )
+        .await?;
+        assert_eq!(status, expected, "{body}");
+        if expected == StatusCode::UNPROCESSABLE_ENTITY {
+            assert_eq!(
+                refused_field(&body),
+                Some("preferences.default_cli.harness_id")
+            );
+        }
+    }
+    let (_, stored) = send(&daemon, Method::GET, &project_uri, None).await?;
+    assert_eq!(stored.pointer("/settings/tidy_up"), Some(&json!(true)));
+    assert_eq!(
+        stored.pointer("/settings/preferences/default_cli/harness_id"),
+        Some(&json!("RemovedCli"))
+    );
 
     daemon.shutdown().await;
     Ok(())

@@ -4,6 +4,7 @@ import { createPluginRegistry } from '@prometheon/contracts';
 import type {
   AgentProfile,
   AppSettings,
+  EffectivePreferences,
   BrowseDirectoryResponse,
   HarnessCapabilities,
   HarnessOverview,
@@ -14,6 +15,7 @@ import { STARTER_NODE_PLUGINS } from '@prometheon/nodes';
 import {
   Spec002ApiError,
   useAgentRosterStore,
+  useAppSettingsStore,
   useNavigationStore,
 } from '@prometheon/domain';
 import type { CatalogApiClient, WorkerApiClient } from '@prometheon/domain';
@@ -369,6 +371,49 @@ describe('SettingsPage & RuntimeSection (1440x900)', () => {
     const row = await screen.findByTestId('settings-section-stall-guard');
     await waitFor(() => { expect(screen.getByTestId('settings-workspace-root-input').getAttribute('value')).toBe('/w'); });
     await waitFor(() => { expect(document.activeElement).toBe(row); });
+  });
+
+  it('a Runtime panel save reloads the settings store, so settings and effective match the saved values', async () => {
+    let current: AppSettings = { default_orchestrator_harness: 'ClaudeCode', workspace_root: '/w', default_max_parallel_cards: 2 };
+    const effective = (settings: AppSettings): EffectivePreferences => ({
+      settings, sources: {}, default_cli: { status: 'not_set', source: 'app_default', can_run_builder: true },
+    });
+    const workerClient: WorkerApiClient = {
+      ...fakeWorker(),
+      getSettings: vi.fn(() => Promise.resolve(current)),
+      getEffectivePreferences: vi.fn(() => Promise.resolve(effective(current))),
+      patchSettings: vi.fn((patch: AppSettings) => { current = { ...current, ...patch }; return Promise.resolve(current); }),
+    };
+    useAppSettingsStore.setState({ settings: current, effective: effective(current), projectEffective: {}, loading: false, fieldErrors: {} });
+    const registry = sectionsRegistry(runtimeLimitsSectionPlugin.loadComponent, () => Promise.resolve(personalModule));
+    useNavigationStore.getState().openSettings('runtime');
+    render(<SettingsPage registry={registry} harnesses={HARNESSES} workerClient={workerClient} catalogClient={CATALOG_CLIENT} />);
+    await waitFor(() => { expect(screen.getByTestId('settings-workspace-root-input').getAttribute('value')).toBe('/w'); });
+    fireEvent.change(screen.getByTestId('settings-max-parallel-input'), { target: { value: '5' } });
+    fireEvent.click(screen.getByTestId('runtime-settings-save'));
+    await waitFor(() => { expect(useAppSettingsStore.getState().settings.default_max_parallel_cards).toBe(5); });
+    const state = useAppSettingsStore.getState();
+    expect(state.settings).toEqual(current);
+    expect(state.effective?.settings).toEqual(current);
+  });
+
+  it('announces the result count, and a section hit moves focus to that section in the list', async () => {
+    const registry = sectionsRegistry(runtimeLimitsSectionPlugin.loadComponent, () => Promise.resolve(personalModule));
+    useNavigationStore.getState().setActivePage('settings');
+    render(<SettingsPage registry={registry} harnesses={HARNESSES} workerClient={fakeWorker()} catalogClient={CATALOG_CLIENT} />);
+    const status = screen.getByRole('status');
+    expect(status.getAttribute('aria-live')).toBe('polite');
+    const search = screen.getByTestId('settings-search');
+    fireEvent.change(search, { target: { value: 'nothing like this' } });
+    expect(status.textContent).toBe('No setting matches.');
+    fireEvent.change(search, { target: { value: 'theme' } });
+    expect(status.textContent).toBe('1 setting found.');
+    fireEvent.change(search, { target: { value: 'runtime and' } });
+    search.focus();
+    fireEvent.click(screen.getByTestId('settings-search-hit-runtime-section'));
+    expect(status.textContent).toBe('');
+    await waitFor(() => { expect(document.activeElement).toBe(screen.getByTestId('settings-nav-runtime')); });
+    expect(screen.getByTestId('settings-nav-runtime').getAttribute('aria-current')).toBe('page');
   });
 
   it('asks once before switching section with unsaved changes', async () => {
