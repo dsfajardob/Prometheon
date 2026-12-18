@@ -350,6 +350,7 @@ pub(crate) async fn run_builder_turn(
         library_item_ids: Vec::new(),
     };
     let mut cmd = backend.build_invocation(&AgentInvocation {
+        read_only_dirs: None,
         model: (!model.trim().is_empty()).then(|| model.clone()),
         effort: effort.clone(),
         system_prompt: sys.join("\n\n"),

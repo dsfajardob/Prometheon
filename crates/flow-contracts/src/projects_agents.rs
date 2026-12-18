@@ -227,8 +227,11 @@ pub struct GitInitPreview {
 pub struct ProjectSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rag_strategy: Option<String>,
+    /// Ignored: still read so older settings load. Commits use the repository's own Git
+    /// identity; the app keeps none (D-069).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git_name: Option<String>,
+    /// Ignored, as `git_name`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git_email: Option<String>,
     /// Legacy on/off seed of a session's YOLO toggle; its switches come from `yolo`, else the
@@ -246,12 +249,23 @@ pub struct ProjectSettings {
     pub card_commits: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tidy_up: Option<bool>,
+    /// Path patterns (case-insensitive globs) a change may not add, such as agent notes or
+    /// prompt files; checked on the files new at the end of a card's change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clean_code_patterns: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note_limit: Option<u32>,
+    /// Folder inside the repository for documents of record (`docs` when missing).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub documents_folder: Option<String>,
+    /// Keep the session's documents of record in the repository too. Off when missing, so a
+    /// session leaves nothing in the repository but the work itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub documents_of_record: Option<bool>,
+    /// The linked folder (`LinkedFolder::id`) those documents go to; the first writable linked
+    /// folder when missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub documents_folder_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env_names: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1413,6 +1427,8 @@ mod tests {
         assert_eq!(legacy_update.settings, None);
 
         let settings = ProjectSettings {
+            documents_folder_id: None,
+            documents_of_record: None,
             rag_strategy: Some("bm25".to_owned()),
             git_name: Some("Prometheon Bot".to_owned()),
             git_email: Some("bot@example.com".to_owned()),

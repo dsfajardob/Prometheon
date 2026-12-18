@@ -320,7 +320,14 @@ function parseOpt<T>(value: unknown, parser: (v: unknown) => T): T | null {
 }
 
 function parseDeliveryPolicyField(value: unknown, field: string): DeliveryPolicy {
-  if (value === 'AfterEachRoundIntegration' || value === 'AfterFinalTurn' || value === 'Manual') return value;
+  if (
+    value === 'AfterEachCard' ||
+    value === 'AfterEachRoundIntegration' ||
+    value === 'AfterFinalTurn' ||
+    value === 'Manual'
+  ) {
+    return value;
+  }
   throw new Error(`Invalid DeliveryPolicy for ${field}`);
 }
 

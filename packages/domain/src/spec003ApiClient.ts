@@ -276,6 +276,7 @@ function parseSessionStatus(value: unknown, field: string): SessionStatus {
 
 function parseDeliveryPolicy(value: unknown, field: string): DeliveryPolicy {
   switch (value) {
+    case 'AfterEachCard':
     case 'AfterEachRoundIntegration':
     case 'AfterFinalTurn':
     case 'Manual':

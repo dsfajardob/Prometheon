@@ -170,6 +170,10 @@ pub struct ProjectSettingsFile {
     /// Folder inside the repository for those documents, when they are kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub documents_folder: Option<String>,
+    /// The linked folder (`LinkedFolder::id`) those documents go to; the first writable linked
+    /// folder when missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub documents_folder_id: Option<String>,
     /// Names of environment variables every agent of this project keeps (see
     /// `AgentOverride::env_names`), added to each agent's own list. Names only.
     #[serde(default, skip_serializing_if = "Option::is_none")]

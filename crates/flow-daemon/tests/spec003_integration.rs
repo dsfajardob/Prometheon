@@ -834,6 +834,7 @@ async fn personalized_sessions_turns_cards_and_attention_lifecycle() -> TestResu
         Method::PATCH,
         &format!("/api/sessions/{}/cards/{}", session.id, card_id),
         Some(serde_json::to_value(UpdateSessionCardRequest {
+            keep_unfinished_branch: None,
             title: None,
             brief: None,
             acceptance_criteria: None,
@@ -1883,6 +1884,7 @@ async fn session_cards_folder_scope_linked_groups_and_copy_to_project() -> TestR
             Method::POST,
             &format!("/api/sessions/{}/copy-to-project", session.id),
             Some(serde_json::to_value(CopySessionDocsRequest {
+                overwrite: None,
                 folder_id: bad_fid.to_owned(),
                 relative_paths: bad_paths,
                 target_subdir: Some("docs/session".to_owned()),
@@ -1901,6 +1903,7 @@ async fn session_cards_folder_scope_linked_groups_and_copy_to_project() -> TestR
         Method::POST,
         &format!("/api/sessions/{}/copy-to-project", session.id),
         Some(serde_json::to_value(CopySessionDocsRequest {
+            overwrite: None,
             folder_id: fld_b.id.clone(),
             relative_paths: Some(vec!["plan.md".to_owned(), "decision-log.md".to_owned()]),
             target_subdir: Some("docs/session".to_owned()),
@@ -2424,6 +2427,7 @@ async fn spec_linked_session_materialization_skip_turn_and_revision_lifecycle() 
         Method::PATCH,
         &format!("/api/sessions/{}/cards/{}", ses1.id, started_card_id),
         Some(serde_json::to_value(UpdateSessionCardRequest {
+            keep_unfinished_branch: None,
             title: None,
             brief: None,
             acceptance_criteria: None,

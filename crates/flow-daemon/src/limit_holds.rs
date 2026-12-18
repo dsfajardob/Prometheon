@@ -66,6 +66,7 @@ impl LimitProbe for AdapterProbe {
             return held;
         }
         let invocation = AgentInvocation {
+            read_only_dirs: None,
             model: None,
             effort: None,
             system_prompt: String::new(),

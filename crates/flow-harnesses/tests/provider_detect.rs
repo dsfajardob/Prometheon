@@ -305,6 +305,7 @@ async fn single_agent_invocation_against_fake_cli_writes_deliverable_and_reports
     )?;
 
     let invocation = AgentInvocation {
+        read_only_dirs: None,
         model: Some("claude-sonnet-4-6".to_owned()),
         effort: Some(EffortId::new("high")),
         system_prompt: "You are a disciplined Rust engineer.".to_owned(),
@@ -630,6 +631,7 @@ async fn runner_pipes_stdin_prompt_and_fast_fails_when_a_tool_server_does_not_at
         std::fs::create_dir_all(&workdir)?;
         let claude_bin = install_fake_cli_shim(&bin_dir, "claude", extra_args)?;
         let invocation = AgentInvocation {
+            read_only_dirs: None,
             model: None,
             effort: None,
             system_prompt: String::new(),

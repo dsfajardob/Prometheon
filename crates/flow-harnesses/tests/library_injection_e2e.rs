@@ -178,6 +178,7 @@ async fn e2e_stages_mcp_and_skills_strictly_in_scratch_dir_keeping_workdir_clean
         .ok_or("missing ClaudeCode")?;
 
     let mut cmd = claude.build_invocation(&AgentInvocation {
+        read_only_dirs: None,
         model: None,
         effort: None,
         system_prompt: include_str!("../../../plugins/graph-rag/SKILL.md").to_owned(),
@@ -311,6 +312,7 @@ async fn e2e_stages_mcp_and_skills_strictly_in_scratch_dir_keeping_workdir_clean
         .get(&HarnessId::new("Codex"))
         .ok_or("missing Codex")?;
     let codex_cmd = codex.build_invocation(&AgentInvocation {
+        read_only_dirs: None,
         model: None,
         effort: None,
         system_prompt: String::new(),
@@ -348,6 +350,7 @@ async fn e2e_stages_mcp_and_skills_strictly_in_scratch_dir_keeping_workdir_clean
 
     // Verify Consult stripped permissions produce read-only args & zero MCP flags
     let consult_cmd = claude.build_invocation(&AgentInvocation {
+        read_only_dirs: None,
         model: None,
         effort: None,
         system_prompt: String::new(),

@@ -1,27 +1,150 @@
 //! Git delivery contracts (IMPLEMENTATION_PLAN.md §2.3): the types of [`crate::DeliveryDriver`].
 //!
-//! Agents work in worktrees on branches the app owns. Their work reaches the user's own branch
-//! only through a delivery, which records where that branch was so it can be taken back.
-//! Everything here is local Git: no remotes, no hosting services.
+//! Agents work in worktrees on branches the app owns (`prometheon/*`). Their work reaches the
+//! user's own branch only through a delivery, which records where that branch was so it can be
+//! taken back. Everything here is local Git: no remotes, no hosting services.
 //!
-//! This module holds types only. No logic, no I/O.
+//! Storage boundary: every record here that is kept (deliveries, session folder targets,
+//! taken-back marks) lives in the workspace store (`<workspace>/.prometheon/store.db`), and
+//! every branch and worktree in the workspace's own Git repository. Nothing goes to the app's
+//! data folder, and the app never keeps a copy of code.
+//!
+//! This module holds types and branch-name rules only. No I/O.
 
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use crate::{CommitAuthorMode, DeliveryId};
+use crate::{CardId, CommitAuthorMode, DeliveryId, SessionId};
 
-/// The name and address Git is configured to commit with in a repository. Read from the
-/// user's Git config when needed; the app does not keep its own copy.
+/// Every branch the app creates starts with this. Tidy-up never deletes any other branch.
+pub const APP_BRANCH_PREFIX: &str = "prometheon/";
+
+/// Eight lowercase hex digits naming a session in its branches: FNV-1a (32 bit) of the session
+/// id. Session ids start with their creation time, so their first characters would collide.
+#[must_use]
+pub fn session_short_hash(session_id: &SessionId) -> String {
+    let hash = session_id
+        .as_str()
+        .bytes()
+        .fold(0x811c_9dc5_u32, |acc, byte| {
+            (acc ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+        });
+    format!("{hash:08x}")
+}
+
+/// `prometheon/session-<8hex>`: the one branch per Git repository that collects a session's
+/// work. Made from the folder's target branch at launch; every step or card run starts from it.
+#[must_use]
+pub fn session_branch_name(session_id: &SessionId) -> String {
+    format!(
+        "{APP_BRANCH_PREFIX}session-{}",
+        session_short_hash(session_id)
+    )
+}
+
+/// `prometheon/card-<8hex>-<code>`: the branch of one card. Not nested under the session
+/// branch, because Git cannot hold a ref that is both a file and a folder. Characters of the
+/// code other than ASCII letters, digits, `-` and `_` become `-`; `None` when nothing of the
+/// code is left.
+#[must_use]
+pub fn card_branch_name(session_id: &SessionId, card_code: &str) -> Option<String> {
+    let code: String = card_code
+        .trim()
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+                ch
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let code = code.trim_matches('-');
+    (!code.is_empty()).then(|| {
+        format!(
+            "{APP_BRANCH_PREFIX}card-{}-{code}",
+            session_short_hash(session_id)
+        )
+    })
+}
+
+/// The name and address Git commits with in a repository. Read from the user's Git config
+/// when needed and never persisted: not in the workspace store, records or events. The app
+/// never writes Git config and keeps no identity of its own (D-069); the commits themselves
+/// record author and committer.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct GitIdentity {
     pub name: String,
     pub email: String,
 }
 
-/// The branch that collects a session's work in one repository.
+/// Where Git found the identity it commits with, in Git's own order of precedence (first
+/// wins). A config file pulled in by `include` or `includeIf` counts as the scope of the file
+/// that includes it, as `git config --show-scope` reports it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum GitIdentitySource {
+    /// `GIT_AUTHOR_*` / `GIT_COMMITTER_*` in the daemon's environment.
+    Environment,
+    Worktree,
+    /// The repository's own `.git/config`.
+    Local,
+    Global,
+    System,
+}
+
+/// The identity a repository (or the user's global config) commits with, and where it came
+/// from. Never stored: read again with `git config --show-origin --show-scope` when needed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct GitIdentityReading {
+    pub identity: GitIdentity,
+    pub source: GitIdentitySource,
+    /// The config file it was read from, as `--show-origin` names it; `None` for the
+    /// environment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+}
+
+/// Why a flow that returns code cannot start: a writable Git folder has no identity to commit
+/// with. The app offers the commands to copy and never runs them. Holds no name or address.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct MissingGitIdentity {
+    /// The linked folder (`LinkedFolder::id`).
+    pub folder_id: String,
+    pub path: PathBuf,
+    /// `git config user.name "<your name>"` and `git config user.email "<your email>"`, with
+    /// placeholders, never values, to run in that folder.
+    pub commands: Vec<String>,
+}
+
+/// A file a change added that matches one of the project's `clean_code_patterns`. Only files
+/// new at the end of the change count; files the repository already had pass.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct CleanCodeViolation {
+    /// Relative to the repository root, with `/` separators.
+    pub path: String,
+    /// The pattern it matched (case-insensitive).
+    pub pattern: String,
+}
+
+/// The clean-code check of one change. The daemon runs it before a card merge; the agent's
+/// one retry is told the exact paths to remove.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct CleanCodeCheck {
+    pub violations: Vec<CleanCodeViolation>,
+}
+
+impl CleanCodeCheck {
+    #[must_use]
+    pub fn passed(&self) -> bool {
+        self.violations.is_empty()
+    }
+}
+
+/// The branch that collects a session's work in one repository, named by
+/// [`session_branch_name`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct SessionBranch {
     pub name: String,
@@ -30,7 +153,8 @@ pub struct SessionBranch {
     pub base_branch: String,
 }
 
-/// The isolated checkout where one card is implemented.
+/// The isolated checkout where one card is implemented, on the branch [`card_branch_name`]
+/// names, at `WorkspacePaths::card_worktree`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct CardWorktree {
     pub path: PathBuf,
@@ -87,9 +211,20 @@ pub enum MergeOutcome {
     NothingToMerge,
 }
 
-/// A delivery puts the session branch's work into the user's branch. It goes through the
-/// checkout that has the target branch open, so the user's files follow the branch, and it is
-/// refused when that checkout has uncommitted changes.
+/// A delivery puts the session branch's work into the user's branch; it is the only thing that
+/// writes a user branch. The driver computes the result without any checkout
+/// (`git merge-tree --write-tree`, then `git commit-tree` as the repository's identity, with
+/// the target as first parent), then writes the target branch in one of two ways:
+///
+/// - When a worktree of the repository (`git worktree list`) has the target branch open, only
+///   `git merge --ff-only` in that checkout advances it, so the user's files follow the branch.
+///   Changes in the way refuse it: uncommitted changes (staged, unstaged, or untracked and not
+///   ignored) to a file the update changes, or an ignored file at a path the update adds. The
+///   refusal is `Refused` naming those files.
+/// - When no worktree has the target open, a compare-and-swap
+///   `git update-ref refs/heads/<target> <new> <old>` moves it.
+///
+/// A conflict, changes in the way or a target that moved meanwhile changes nothing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct DeliverRequest {
     pub delivery_id: DeliveryId,
@@ -97,27 +232,85 @@ pub struct DeliverRequest {
     pub session_branch: String,
     pub target_branch: String,
     /// Message of the merge commit, used when the target branch has moved on since the session
-    /// started and a plain fast-forward is not possible.
+    /// branch was made from it, so the result is not the session branch's head itself.
     pub message: String,
     pub author_mode: CommitAuthorMode,
 }
 
-/// How taking a delivery back ended.
+/// How taking a delivery back ended. Only `TakenBack` changed anything.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum TakeBackOutcome {
-    TakenBack,
-    /// The target branch has new commits since the delivery; nothing was changed.
-    Moved {
-        current_head: String,
-    },
-    /// Nothing was changed, for the stated reason (uncommitted work in the target).
+    /// One new commit on the target branch reverts the delivery; history is not rewritten.
+    TakenBack { revert_commit: String },
+    /// Nothing was changed, for the stated reason (changes in the way in the checkout that has
+    /// the target open, as defined on [`DeliverRequest`]; the target branch is gone).
     Refused {
         reason: String,
+        /// The files in the way, when that is the reason.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<String>,
+    },
+    /// Later commits on the target change the same lines; nothing was changed.
+    Conflict { files: Vec<String> },
+    /// The delivery was taken back before, by this commit.
+    AlreadyTakenBack { revert_commit: String },
+}
+
+/// What taking one delivery back asks of the driver.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct TakeBackRequest {
+    pub record: DeliveryRecord,
+    /// The session branch of that folder: it gets the same revert, so cards put back on the
+    /// Backlog start from code without the delivery.
+    pub session_branch: String,
+    /// Message of the revert commit.
+    pub message: String,
+}
+
+/// What taking a delivery back would do, worked out without changing anything.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct TakeBackPreview {
+    pub delivery_id: DeliveryId,
+    /// The delivered commits the revert undoes, newest first.
+    pub commits: Vec<String>,
+    pub files: Vec<DiffFileStat>,
+    /// The cards whose work goes away; they stay in Done, marked taken back.
+    pub cards: Vec<CardId>,
+    /// Why taking it back now would change nothing; `None` when it can be taken back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<TakeBackBlocked>,
+}
+
+/// Why a delivery cannot be taken back now; the same cases as the refusals of
+/// [`TakeBackOutcome`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum TakeBackBlocked {
+    Refused {
+        reason: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<String>,
+    },
+    Conflict {
+        files: Vec<String>,
+    },
+    AlreadyTakenBack {
+        revert_commit: String,
     },
 }
 
-/// A delivery that reached the user's branch, with what is needed to take it back.
+/// When a delivery was taken back, and by which commit. Kept with its delivery in the
+/// workspace store.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct TakenBackMark {
+    pub revert_commit: String,
+    #[specta(type = specta_typescript::Number)]
+    pub taken_back_at_utc_ms: i64,
+}
+
+/// A delivery that reached the user's branch, with what is needed to take it back. One row per
+/// delivery and folder in the workspace store (migration `epc009_git_delivery.sql`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct DeliveryRecord {
     pub delivery_id: DeliveryId,
@@ -127,4 +320,213 @@ pub struct DeliveryRecord {
     pub delivered_head: String,
     #[specta(type = specta_typescript::Number)]
     pub delivered_at_utc_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<SessionId>,
+    /// The linked folder delivered to (`LinkedFolder::id`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_id: Option<String>,
+    /// The Done cards whose work this delivery brought.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cards: Option<Vec<CardId>>,
+    /// Where the identity the delivery was committed as came from, read fresh just before
+    /// it. Never the name or address: the commit records those.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_source: Option<GitIdentitySource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taken_back: Option<TakenBackMark>,
+}
+
+/// Which way a session's documents of record were copied.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum DocumentSyncDirection {
+    /// From the session's documents (`WorkspacePaths::documents`) into the repository.
+    ToRepository,
+    /// Changes a card merged into the repository, back into the session's documents.
+    FromRepository,
+}
+
+/// What a session document is, for picking what to copy to the project.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionDocumentKind {
+    /// A document of record a step declared (`OutputContract::Text` expected files).
+    Spec,
+    Card,
+    Report,
+}
+
+/// One document of a session that can be copied into a linked folder.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SessionDocumentItem {
+    /// Relative to the session's documents folder; what `CopySessionDocsRequest` names.
+    pub relative_path: String,
+    pub kind: SessionDocumentKind,
+    pub title: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::{DeliveryOutcome, DeliveryPolicy, SessionCommand, SessionEvent};
+
+    fn round_trip<T>(value: &T) -> Result<Value, serde_json::Error>
+    where
+        T: Serialize + for<'de> Deserialize<'de> + PartialEq + std::fmt::Debug,
+    {
+        let wire = serde_json::to_value(value)?;
+        let back: T = serde_json::from_value(wire.clone())?;
+        assert_eq!(&back, value);
+        Ok(wire)
+    }
+
+    #[test]
+    fn new_delivery_contracts_round_trip_in_snake_case() -> Result<(), serde_json::Error> {
+        let me = GitIdentity {
+            name: "Ada".to_owned(),
+            email: "ada@example.invalid".to_owned(),
+        };
+        let delivery_id = DeliveryId::new("dlv_1");
+        let record = DeliveryRecord {
+            delivery_id: delivery_id.clone(),
+            repo: PathBuf::from("/repo"),
+            target_branch: "main".to_owned(),
+            previous_head: "a1".to_owned(),
+            delivered_head: "b2".to_owned(),
+            delivered_at_utc_ms: 7,
+            session_id: Some(SessionId::new("ses_1")),
+            folder_id: Some("fld_1".to_owned()),
+            cards: Some(vec![CardId::new("crd_1")]),
+            identity_source: Some(GitIdentitySource::Local),
+            taken_back: Some(TakenBackMark {
+                revert_commit: "c3".to_owned(),
+                taken_back_at_utc_ms: 9,
+            }),
+        };
+        let cases: Vec<(Value, Value)> = vec![
+            (
+                round_trip(&GitIdentityReading {
+                    identity: me,
+                    source: GitIdentitySource::Environment,
+                    origin: None,
+                })?,
+                json!({"identity": {"name": "Ada", "email": "ada@example.invalid"}, "source": "environment"}),
+            ),
+            (
+                round_trip(&TakeBackOutcome::AlreadyTakenBack {
+                    revert_commit: "c3".to_owned(),
+                })?,
+                json!({"outcome": "already_taken_back", "revert_commit": "c3"}),
+            ),
+            (
+                round_trip(&TakeBackOutcome::Refused {
+                    reason: "dirty".to_owned(),
+                    files: Vec::new(),
+                })?,
+                json!({"outcome": "refused", "reason": "dirty"}),
+            ),
+            (
+                round_trip(&DeliveryOutcome::Refused {
+                    reason: "dirty".to_owned(),
+                    files: Some(vec!["a.rs".to_owned()]),
+                })?,
+                json!({"outcome": "refused", "reason": "dirty", "files": ["a.rs"]}),
+            ),
+            (
+                round_trip(&SessionEvent::DocumentsSynced {
+                    folder_id: "fld_1".to_owned(),
+                    direction: DocumentSyncDirection::ToRepository,
+                    written: vec!["docs/spec.md".to_owned()],
+                    skipped: Vec::new(),
+                    commit: None,
+                    error: None,
+                })?,
+                json!({"type": "documents_synced", "folder_id": "fld_1", "direction": "to_repository", "written": ["docs/spec.md"], "skipped": []}),
+            ),
+            (
+                round_trip(&SessionCommand::TidyBranches {
+                    folder_id: "fld_1".to_owned(),
+                })?,
+                json!({"type": "tidy_branches", "folder_id": "fld_1"}),
+            ),
+            (
+                round_trip(&SessionDocumentItem {
+                    relative_path: "spec.md".to_owned(),
+                    kind: SessionDocumentKind::Spec,
+                    title: "Spec".to_owned(),
+                })?,
+                json!({"relative_path": "spec.md", "kind": "spec", "title": "Spec"}),
+            ),
+            (
+                round_trip(&CleanCodeCheck {
+                    violations: vec![CleanCodeViolation {
+                        path: "NOTES.md".to_owned(),
+                        pattern: "notes*.md".to_owned(),
+                    }],
+                })?,
+                json!({"violations": [{"path": "NOTES.md", "pattern": "notes*.md"}]}),
+            ),
+            (
+                round_trip(&DeliveryPolicy::default())?,
+                json!("AfterEachCard"),
+            ),
+        ];
+        for (wire, expected) in cases {
+            assert_eq!(wire, expected);
+        }
+
+        round_trip(&TakeBackPreview {
+            delivery_id: delivery_id.clone(),
+            commits: vec!["b2".to_owned()],
+            files: Vec::new(),
+            cards: vec![CardId::new("crd_1")],
+            blocked: Some(TakeBackBlocked::Conflict {
+                files: vec!["a.rs".to_owned()],
+            }),
+        })?;
+        round_trip(&TakeBackRequest {
+            record: record.clone(),
+            session_branch: "prometheon/session-0".to_owned(),
+            message: "Take back".to_owned(),
+        })?;
+        round_trip(&MissingGitIdentity {
+            folder_id: "fld_1".to_owned(),
+            path: PathBuf::from("/repo"),
+            commands: vec!["git config user.name \"<your name>\"".to_owned()],
+        })?;
+        round_trip(&SessionEvent::GitIdentityChanged {
+            folder_id: "fld_1".to_owned(),
+            source: GitIdentitySource::Global,
+        })?;
+
+        // A record written before these fields existed still loads.
+        let old = json!({"delivery_id": "dlv_1", "repo": "/repo", "target_branch": "main",
+            "previous_head": "a1", "delivered_head": "b2", "delivered_at_utc_ms": 7});
+        let old: DeliveryRecord = serde_json::from_value(old)?;
+        assert_eq!((old.session_id, old.taken_back), (None, None));
+        Ok(())
+    }
+
+    #[test]
+    fn branch_names_are_flat_and_stable_per_session() {
+        let session = SessionId::new("ses_01JABCDEFGHJKMNPQRSTVWXYZ0");
+        let short = session_short_hash(&session);
+        assert_eq!(short.len(), 8);
+        assert!(short.chars().all(|ch| ch.is_ascii_hexdigit()));
+        assert_ne!(
+            short,
+            session_short_hash(&SessionId::new("ses_01JABCDEFGHJKMNPQRSTVWXYZ1"))
+        );
+        assert_eq!(
+            session_branch_name(&session),
+            format!("prometheon/session-{short}")
+        );
+        assert_eq!(
+            card_branch_name(&session, " C-7 fix/it "),
+            Some(format!("prometheon/card-{short}-C-7-fix-it"))
+        );
+        assert_eq!(card_branch_name(&session, "  //  "), None);
+    }
 }
