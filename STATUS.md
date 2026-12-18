@@ -40,7 +40,7 @@ Checkout: `epic/EPC-004-session-control` (from the verified EPC-005 tip `a6736f0
 - **EPC-002 Flow authoring: done** (all 7 catalog features / 28 tasks verified green).
 - **EPC-003 Project context: done** (all 4 catalog features / 20 tasks verified green).
 - **EPC-005 Worker runtime: done** (46 tasks; `docs/plan/EPC-005-VERIFICATION.md`, awaits user merge to `main`).
-- **EPC-004 Session control: in progress** (38 of 47 tasks merged; 7 of 10 features on the epic or complete: START, TURN, GATE, PAUSE, RECOVERY on the epic; STOP and AUTO partial).
+- **EPC-004 Session control: in progress** (38 of 47 tasks merged; 5 of 10 features on the epic: START, TURN, GATE, PAUSE, RECOVERY; STOP, AUTO, QUEUE, TRIGGER, BREAKPOINT partial).
 - Remaining epic stack after EPC-004: `009 007 008 012 011 013 006 018 016 015 010 014 017 019 020 021 022`.
 
 ## Quota ledger
