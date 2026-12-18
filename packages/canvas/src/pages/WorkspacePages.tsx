@@ -81,7 +81,6 @@ import { HarnessesPage } from '../harness/HarnessesPage';
 import { HomeOverviewPage } from '../home';
 import { LibraryPage } from '../library/LibraryPage';
 import { SettingsPage } from '../settings/SettingsPage';
-import { SettingsGeneralPanel } from './SettingsGeneralPanel';
 import { AgentsTab, ProjectWorkspaceView } from '../workspace';
 import { LocalChatModelsProvider } from '@prometheon/nodes';
 
@@ -1134,11 +1133,8 @@ function WorkspacePageSwitch(props: WorkspacePagesProps): ReactElement {
           onBrowseDirectory={onBrowseDirectory}
           onCheckDirectory={onCheckDirectory}
           onCreateDirectory={onCreateDirectory}
-          leadingSections={spec003Client === undefined ? [] : [{
-            id: 'general',
-            title: 'General',
-            render: (): ReactElement => <SettingsGeneralPanel client={spec003Client} />,
-          }]}
+          spec003Client={spec003Client}
+          registry={registry}
         />
       );
     default:

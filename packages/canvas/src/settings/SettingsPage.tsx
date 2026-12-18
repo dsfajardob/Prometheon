@@ -1,105 +1,149 @@
-import { useCallback, useEffect, useState } from 'react';
-import type { ReactElement } from 'react';
-import type { BrowseDirectoryResponse, CheckDirectoryResponse, HarnessOverview } from '@prometheon/contracts';
-import { useAgentRosterStore, useNavigationStore } from '@prometheon/domain';
-import type { CatalogApiClient, WorkerApiClient } from '@prometheon/domain';
+import { Suspense, createContext, lazy, useEffect, useMemo, useState } from 'react';
+import type { ComponentType, Context, LazyExoticComponent, ReactElement } from 'react';
+import type {
+  BrowseDirectoryResponse, CheckDirectoryResponse, HarnessOverview, PluginRegistry,
+  SettingsSectionPlugin, SettingsSectionProps,
+} from '@prometheon/contracts';
+import { useNavigationStore, useProjectStore } from '@prometheon/domain';
+import type { CatalogApiClient, Spec003ApiClient, WorkerApiClient } from '@prometheon/domain';
 import {
   AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter,
-  AlertDialogHeader, AlertDialogTitle, Button, PageContainer, PageHeader,
+  AlertDialogHeader, AlertDialogTitle, Button, Input, PageContainer, PageHeader, Skeleton, cn,
 } from '@prometheon/ui';
-import { RuntimeSection } from './RuntimeSection';
-import { ModelsCatalogSettings } from './ModelsCatalogSettings';
-import { LocalModelServerSettings } from './LocalModelServerSettings';
-import { GeneralGuardSettings } from './GeneralGuardSettings';
+import { searchSettings } from './settingsSearch';
 
-export interface SettingsSectionDefinition {
-  readonly id: string;
-  readonly title: string;
-  readonly render: () => ReactElement;
-}
-
-export interface SettingsPageProps {
+/** The clients and folder callbacks the host holds; sections read them from `SettingsClientsContext`. */
+export interface SettingsClients {
   readonly harnesses?: readonly HarnessOverview[] | undefined;
-  /** The daemon's worker client, created in `main.tsx`. Without one the sections it backs are not shown and nothing is fetched. */
+  /** The daemon's worker client. Without one only sections that need none are listed and nothing is fetched. */
   readonly workerClient?: WorkerApiClient | null | undefined;
   readonly catalogClient?: CatalogApiClient | null | undefined;
+  readonly spec003Client?: Pick<Spec003ApiClient, 'getGeneralSettings' | 'updateGeneralSettings'> | undefined;
   readonly onBrowseDirectory?: ((path?: string, includeHidden?: boolean) => Promise<BrowseDirectoryResponse>) | undefined;
   readonly onCheckDirectory?: ((path: string) => Promise<CheckDirectoryResponse>) | undefined;
   readonly onCreateDirectory?: ((parentPath: string, name: string) => Promise<BrowseDirectoryResponse>) | undefined;
-  /** Sections the host puts first, such as General, whose clients this page does not hold. */
-  readonly leadingSections?: readonly SettingsSectionDefinition[] | undefined;
 }
 
+export const SettingsClientsContext: Context<SettingsClients> = createContext<SettingsClients>({});
+
+export interface SettingsPageProps extends SettingsClients {
+  readonly registry: PluginRegistry;
+}
+
+const lazySectionCache = new WeakMap<SettingsSectionPlugin, LazyExoticComponent<ComponentType<SettingsSectionProps>>>();
+
+function getLazySection(plugin: SettingsSectionPlugin): LazyExoticComponent<ComponentType<SettingsSectionProps>> {
+  const cached = lazySectionCache.get(plugin);
+  if (cached !== undefined) return cached;
+  const created = lazy(() => plugin.loadComponent());
+  lazySectionCache.set(plugin, created);
+  return created;
+}
+
+function SectionSlot(props: { readonly Component: ComponentType<SettingsSectionProps>; readonly sectionProps: SettingsSectionProps }): ReactElement {
+  const { Component, sectionProps } = props;
+  return <Component {...sectionProps} />;
+}
+
+const LIST_ITEM = 'rounded-md px-2 py-1.5 text-left text-sm transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring';
+
 export function SettingsPage(props: SettingsPageProps): ReactElement {
-  const { harnesses, workerClient, catalogClient, onBrowseDirectory, onCheckDirectory, onCreateDirectory, leadingSections = [] } = props;
-  const storeHarnesses = useAgentRosterStore((s) => s.harnesses);
-  const resolvedHarnesses = harnesses ?? storeHarnesses;
-  const [dirtySections, setDirtySections] = useState<ReadonlySet<string>>(() => new Set<string>());
+  const { registry, harnesses, workerClient, catalogClient, spec003Client, onBrowseDirectory, onCheckDirectory, onCreateDirectory } = props;
+  const clients = useMemo<SettingsClients>(
+    () => ({ harnesses, workerClient, catalogClient, spec003Client, onBrowseDirectory, onCheckDirectory, onCreateDirectory }),
+    [harnesses, workerClient, catalogClient, spec003Client, onBrowseDirectory, onCheckDirectory, onCreateDirectory],
+  );
+  const activeProjectId = useProjectStore((s) => s.activeProjectId);
+  const requestedId = useNavigationStore((s) => s.settingsSectionId);
+  const hasDaemon = workerClient != null;
+  const sections = registry.listSettingsSections()
+    .filter((section) => section.isAvailable?.({ hasDaemon, activeProjectId }) ?? true);
+  const open = sections.find((section) => section.id === requestedId) ?? sections[0];
+
+  const [query, setQuery] = useState<string>('');
+  const [focusedEntryId, setFocusedEntryId] = useState<string | null>(null);
+  const [dirty, setDirty] = useState<boolean>(false);
   const [pendingLeave, setPendingLeave] = useState<(() => void) | null>(null);
+  const hits = searchSettings(sections, query);
 
-  const markDirty = useCallback((id: string, dirty: boolean): void => {
-    setDirtySections((prev) => {
-      if (prev.has(id) === dirty) return prev;
-      const next = new Set(prev);
-      if (dirty) next.add(id); else next.delete(id);
-      return next;
-    });
-  }, []);
-  const handleRuntimeDirty = useCallback((dirty: boolean): void => { markDirty('runtime', dirty); }, [markDirty]);
-  const handleModelsDirty = useCallback((dirty: boolean): void => { markDirty('models', dirty); }, [markDirty]);
-  const handleLocalModelsDirty = useCallback((dirty: boolean): void => { markDirty('local-models', dirty); }, [markDirty]);
-  const handleStallGuardDirty = useCallback((dirty: boolean): void => { markDirty('stall-guard', dirty); }, [markDirty]);
-
-  const hasUnsaved = dirtySections.size > 0;
   useEffect((): (() => void) => {
     const nav = useNavigationStore.getState();
-    if (!hasUnsaved) { nav.setBeforeLeaveGuard(null); return (): void => {}; }
+    if (!dirty) { nav.setBeforeLeaveGuard(null); return (): void => {}; }
     nav.setBeforeLeaveGuard((proceed: () => void): boolean => { setPendingLeave(() => proceed); return false; });
     const onBeforeUnload = (e: BeforeUnloadEvent): void => { e.preventDefault(); e.returnValue = ''; };
     window.addEventListener('beforeunload', onBeforeUnload);
     return (): void => { useNavigationStore.getState().setBeforeLeaveGuard(null); window.removeEventListener('beforeunload', onBeforeUnload); };
-  }, [hasUnsaved]);
+  }, [dirty]);
 
-  const models: SettingsSectionDefinition = {
-    id: 'models',
-    title: 'Models',
-    render: (): ReactElement => (
-      <ModelsCatalogSettings harnesses={resolvedHarnesses} catalogClient={catalogClient} onDirtyChange={handleModelsDirty} />
-    ),
+  const openSection = (sectionId: string, entryId: string | null): void => {
+    setQuery('');
+    const go = (): void => {
+      setFocusedEntryId(entryId);
+      if (sectionId === open?.id) return;
+      setDirty(false);
+      useNavigationStore.getState().openSettings(sectionId);
+    };
+    if (dirty && sectionId !== open?.id) setPendingLeave(() => go); else go();
   };
-  const sections: readonly SettingsSectionDefinition[] = workerClient == null ? [models] : [{
-    id: 'runtime',
-    title: 'Runtime',
-    render: (): ReactElement => (
-      <RuntimeSection
-        harnesses={resolvedHarnesses} workerClient={workerClient}
-        onBrowseDirectory={onBrowseDirectory} onCheckDirectory={onCheckDirectory}
-        onCreateDirectory={onCreateDirectory} onDirtyChange={handleRuntimeDirty}
-      />
-    ),
-  }, models, {
-    id: 'local-models',
-    title: 'Local model server',
-    render: (): ReactElement => <LocalModelServerSettings workerClient={workerClient} onDirtyChange={handleLocalModelsDirty} />,
-  }, {
-    id: 'stall-guard',
-    title: 'Stall guard',
-    render: (): ReactElement => <GeneralGuardSettings workerClient={workerClient} onDirtyChange={handleStallGuardDirty} />,
-  }];
+
+  const Section = open === undefined ? null : getLazySection(open);
 
   return (
     <main data-testid="page-settings" className="min-h-0 flex-1 overflow-y-auto text-foreground">
       <PageContainer width="default">
         <PageHeader title="Settings" titleTestId="settings-page-title" />
-        <div className="flex flex-col gap-10">
-          {[...leadingSections, ...sections].map((section) => (
-            <section key={section.id} data-testid={`settings-section-${section.id}`} aria-labelledby={`settings-section-${section.id}-heading`}>
-              {section.render()}
+        <div className="grid grid-cols-[13rem_minmax(0,1fr)] items-start gap-10">
+          <nav aria-label="Settings sections" className="flex flex-col gap-3">
+            <Input
+              type="search" value={query} placeholder="Search settings" ariaLabel="Search settings" testId="settings-search"
+              onChange={(e): void => { setQuery(e.currentTarget.value); }}
+              onKeyDown={(e): void => { if (e.key === 'Escape') { e.stopPropagation(); setQuery(''); } }}
+            />
+            {query.trim() !== '' ? (
+              <ul className="flex flex-col gap-0.5" data-testid="settings-search-results">
+                {hits.length === 0 ? <li className="px-2 py-1.5 text-xs text-muted-foreground">No setting matches.</li> : null}
+                {hits.map((hit) => (
+                  <li key={`${hit.sectionId}:${hit.entryId ?? ''}`}>
+                    <button
+                      type="button" className={cn(LIST_ITEM, 'flex w-full flex-col text-foreground hover:text-primary')}
+                      data-testid={`settings-search-hit-${hit.sectionId}-${hit.entryId ?? 'section'}`}
+                      onClick={(): void => { openSection(hit.sectionId, hit.entryId); }}
+                    >
+                      <span>{hit.label}</span>
+                      {hit.entryId !== null ? <span className="text-xs text-muted-foreground">{hit.sectionLabel}</span> : null}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <ul className="flex flex-col gap-0.5" data-testid="settings-section-list">
+                {sections.map((section) => (
+                  <li key={section.id}>
+                    <button
+                      type="button" aria-current={section.id === open?.id ? 'page' : undefined}
+                      data-testid={`settings-nav-${section.id}`}
+                      className={cn(LIST_ITEM, 'w-full', section.id === open?.id ? 'font-medium text-foreground' : 'text-muted-foreground hover:text-foreground')}
+                      onClick={(): void => { openSection(section.id, null); }}
+                    >
+                      {section.label}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </nav>
+          {open !== undefined && Section !== null ? (
+            <section data-testid="settings-open-section" data-section-id={open.id} aria-label={open.label} className="min-w-0">
+              <SettingsClientsContext.Provider value={clients}>
+                <Suspense fallback={<Skeleton className="h-40 w-full" />}>
+                  <SectionSlot key={open.id} Component={Section} sectionProps={{ onDirtyChange: setDirty, focusedEntryId }} />
+                </Suspense>
+              </SettingsClientsContext.Provider>
             </section>
-          ))}
+          ) : null}
         </div>
       </PageContainer>
-      <AlertDialog open={pendingLeave !== null} onOpenChange={(open): void => { if (!open) setPendingLeave(null); }}>
+      <AlertDialog open={pendingLeave !== null} onOpenChange={(isOpen): void => { if (!isOpen) setPendingLeave(null); }}>
         <AlertDialogContent testId="settings-leave-dialog">
           <AlertDialogHeader>
             <AlertDialogTitle>Leave without saving?</AlertDialogTitle>
