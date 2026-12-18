@@ -481,7 +481,12 @@ async fn default_builder_cli(
         ),
         DefaultCliStatus::NoneInstalled => (
             "none_installed",
-            format!("No CLI is installed, so the default CLI {name} cannot run"),
+            if named.is_some() {
+                format!("No CLI is installed, so the default CLI {name} cannot run")
+            } else {
+                "No CLI is installed. Install one, then choose it as the default CLI in Settings"
+                    .to_owned()
+            },
         ),
         DefaultCliStatus::Ready | DefaultCliStatus::NotSet => (
             "mcp_unsupported",
