@@ -26,10 +26,12 @@ export interface SettingsPageProps {
   readonly onBrowseDirectory?: ((path?: string, includeHidden?: boolean) => Promise<BrowseDirectoryResponse>) | undefined;
   readonly onCheckDirectory?: ((path: string) => Promise<CheckDirectoryResponse>) | undefined;
   readonly onCreateDirectory?: ((parentPath: string, name: string) => Promise<BrowseDirectoryResponse>) | undefined;
+  /** Sections the host puts first, such as General, whose clients this page does not hold. */
+  readonly leadingSections?: readonly SettingsSectionDefinition[] | undefined;
 }
 
 export function SettingsPage(props: SettingsPageProps): ReactElement {
-  const { harnesses, workerClient, catalogClient, onBrowseDirectory, onCheckDirectory, onCreateDirectory } = props;
+  const { harnesses, workerClient, catalogClient, onBrowseDirectory, onCheckDirectory, onCreateDirectory, leadingSections = [] } = props;
   const storeHarnesses = useAgentRosterStore((s) => s.harnesses);
   const resolvedHarnesses = harnesses ?? storeHarnesses;
   const [dirtySections, setDirtySections] = useState<ReadonlySet<string>>(() => new Set<string>());
@@ -90,7 +92,7 @@ export function SettingsPage(props: SettingsPageProps): ReactElement {
       <PageContainer width="default">
         <PageHeader title="Settings" titleTestId="settings-page-title" />
         <div className="flex flex-col gap-10">
-          {sections.map((section) => (
+          {[...leadingSections, ...sections].map((section) => (
             <section key={section.id} data-testid={`settings-section-${section.id}`} aria-labelledby={`settings-section-${section.id}-heading`}>
               {section.render()}
             </section>

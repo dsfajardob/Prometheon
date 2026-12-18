@@ -137,6 +137,28 @@ pub fn transition(
     Ok(next)
 }
 
+/// A resumed session whose YOLO block still holds (`blocked`: `Session::blocked_by` names
+/// cards) waits for the person as `BlockedNeedsYou`: a resume never drops the block.
+#[must_use]
+pub fn keep_block(resumed: Lifecycle, blocked: bool) -> Lifecycle {
+    match resumed.status {
+        SessionStatus::Running | SessionStatus::NeedsYou if blocked => Lifecycle {
+            status: SessionStatus::BlockedNeedsYou,
+            ..resumed
+        },
+        SessionStatus::Running
+        | SessionStatus::NeedsYou
+        | SessionStatus::BlockedNeedsYou
+        | SessionStatus::Pausing
+        | SessionStatus::Paused
+        | SessionStatus::Completed
+        | SessionStatus::Failed
+        | SessionStatus::Stopped
+        | SessionStatus::StoppedAtLimit
+        | SessionStatus::Cancelled => resumed,
+    }
+}
+
 const fn pending(request: &LifecycleRequest) -> u32 {
     match request {
         LifecycleRequest::Pause { finishing_runs, .. } => *finishing_runs,
@@ -372,6 +394,14 @@ mod tests {
         let resumed = transition(&lc(Paused, 0), &LifecycleRequest::Resume, &open);
         assert_eq!(resumed.map(|l| l.status), Ok(NeedsYou));
         assert!(open.gates.iter().all(|g| g.decision.is_none()));
+        // A YOLO block that still holds comes back as it was, gates or not.
+        for gates in [&open, &decided] {
+            let resumed = transition(&lc(Paused, 0), &LifecycleRequest::Resume, gates);
+            let kept = resumed.map(|l| keep_block(l, true).status);
+            assert_eq!(kept, Ok(SessionStatus::BlockedNeedsYou));
+        }
+        let free = transition(&lc(Paused, 0), &LifecycleRequest::Resume, &decided);
+        assert_eq!(free.map(|l| keep_block(l, false).status), Ok(Running));
     }
 
     #[test]

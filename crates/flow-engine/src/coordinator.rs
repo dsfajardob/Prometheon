@@ -17,7 +17,9 @@ use flow_contracts::{
     NodeKind, NodeRunStatus, PortId, QuotaStatus, RunEvent, RunEventSink, RunId, RunResultBranch,
     RunStatus, SessionId, TokenUsage, ValidationError, WorkspacePaths, WorktreeDriver,
     default_ports_for_kind, ports,
-    session_runtime::{CutRunReason, CutRunRecord, LimitKind, SessionGuardLimits},
+    session_runtime::{
+        CutRunReason, CutRunRecord, LimitKind, NodeContinuationMode, SessionGuardLimits,
+    },
     traits::NodeExecutionFailure,
 };
 use serde::{Deserialize, Serialize};
@@ -32,7 +34,10 @@ use crate::{
         validate_registered_executors,
     },
     loop_eval::evaluate_loop_break,
-    session_engine::lifecycle::{GuardUsage, guard_breach, guard_cut},
+    session_engine::{
+        lifecycle::{GuardUsage, guard_breach, guard_cut},
+        recovery::CONTINUATION_PORT,
+    },
     validator::validate_flow,
 };
 
@@ -127,6 +132,8 @@ pub struct CutNode {
     pub iteration: u32,
     /// The worktree the node worked in, still leased.
     pub worktree: Option<PathBuf>,
+    /// The commit the cut attempt started from, when known.
+    pub start_commit: Option<String>,
 }
 
 /// What a cut run left to resume from.
@@ -159,6 +166,67 @@ pub enum RunEnd {
         total_tokens: TokenUsage,
         limit: Option<LimitKind>,
     },
+}
+
+/// Where an interrupted session run picks up again.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RunCheckpoint {
+    /// Nodes the interrupted run finished, as it left them: they never run again, and their
+    /// outputs feed the nodes after them.
+    pub completed: BTreeMap<NodeId, NodeExecutionSnapshot>,
+    /// How each cut node continues; it reaches the node's next start as JSON on
+    /// [`CONTINUATION_PORT`].
+    pub continuations: BTreeMap<NodeId, NodeContinuationMode>,
+}
+
+/// Whether a node an earlier run left behind counts as finished.
+fn finished_snapshot(snap: &NodeExecutionSnapshot) -> bool {
+    match snap.status {
+        NodeRunStatus::Succeeded | NodeRunStatus::Skipped => true,
+        NodeRunStatus::Pending
+        | NodeRunStatus::Running
+        | NodeRunStatus::Failed
+        | NodeRunStatus::Cancelled
+        | NodeRunStatus::RolledBack => false,
+    }
+}
+
+/// The cut nodes of `checkpoint` that start fresh because they rerun with an unfinished loop
+/// from round 1, so the caller can say so where the person reads it.
+pub fn continuations_restarting_with_loop(
+    graph: &FlowGraph,
+    checkpoint: &RunCheckpoint,
+) -> Vec<NodeId> {
+    let carried = carried_continuations(&GraphTopology::from_graph(graph), checkpoint);
+    (checkpoint.continuations.keys())
+        .filter(|id| !carried.contains_key(*id))
+        .cloned()
+        .collect()
+}
+
+/// The continuations a resumed run hands on. A node inside a loop the earlier run had not
+/// finished reruns with that loop from round 1, so it starts fresh: work cut in a later round
+/// was made against that round's base and never carries over to round 1.
+fn carried_continuations(
+    topology: &GraphTopology,
+    checkpoint: &RunCheckpoint,
+) -> BTreeMap<NodeId, NodeContinuationMode> {
+    let loop_finished =
+        |loop_id: &NodeId| (checkpoint.completed.get(loop_id)).is_some_and(finished_snapshot);
+    let mut carried = BTreeMap::new();
+    for (node_id, mode) in &checkpoint.continuations {
+        let reruns_with_loop = (topology.loop_body_nodes.iter())
+            .any(|(loop_id, body)| body.contains(node_id) && !loop_finished(loop_id));
+        if reruns_with_loop {
+            tracing::info!(
+                node = %node_id,
+                "the node reruns with its loop from round 1, so its cut work starts afresh"
+            );
+            continue;
+        }
+        carried.insert(node_id.clone(), mode.clone());
+    }
+    carried
 }
 
 const TASK_PENDING: u8 = 0;
@@ -306,7 +374,10 @@ impl FlowCoordinator {
         graph: FlowGraph,
         cancel: CancellationToken,
     ) -> Result<RunExecutionReport, EngineError> {
-        match self.run(run_id, workspace, graph, cancel, None).await? {
+        match self
+            .run(run_id, workspace, graph, cancel, None, None)
+            .await?
+        {
             RunEnd::Finished(report) => Ok(report),
             RunEnd::Drained { .. } | RunEnd::Cut { .. } => Err(EngineError::Cancelled),
         }
@@ -322,8 +393,30 @@ impl FlowCoordinator {
         controls: &RunControls,
     ) -> Result<RunEnd, EngineError> {
         let cancel = controls.stop_now.clone();
-        self.run(run_id, workspace, graph, cancel, Some(controls))
+        self.run(run_id, workspace, graph, cancel, Some(controls), None)
             .await
+    }
+
+    /// Runs a session's flow again from `checkpoint`: finished nodes are not run again and the
+    /// cut nodes start with their continuation.
+    pub async fn execute_flow_from_checkpoint(
+        &self,
+        run_id: RunId,
+        workspace: WorkspacePaths,
+        graph: FlowGraph,
+        controls: &RunControls,
+        checkpoint: &RunCheckpoint,
+    ) -> Result<RunEnd, EngineError> {
+        let cancel = controls.stop_now.clone();
+        self.run(
+            run_id,
+            workspace,
+            graph,
+            cancel,
+            Some(controls),
+            Some(checkpoint),
+        )
+        .await
     }
 
     #[allow(clippy::too_many_lines)]
@@ -334,11 +427,17 @@ impl FlowCoordinator {
         graph: FlowGraph,
         cancel: CancellationToken,
         controls: Option<&RunControls>,
+        checkpoint: Option<&RunCheckpoint>,
     ) -> Result<RunEnd, EngineError> {
         self.validate_graph(&graph)?;
 
         let topology = GraphTopology::from_graph(&graph);
         let mut scheduler = SchedulerState::new(&topology);
+        let mut continuations = BTreeMap::new();
+        if let Some(checkpoint) = checkpoint {
+            scheduler.seed_completed(&topology, &checkpoint.completed);
+            continuations = carried_continuations(&topology, checkpoint);
+        }
         let mut total_tokens = TokenUsage::default();
         let gates = self
             .gate_hook
@@ -412,6 +511,7 @@ impl FlowCoordinator {
                         gates.as_ref(),
                         max_round,
                         &mut starts,
+                        &mut continuations,
                     )
                     .await
                 {
@@ -488,6 +588,7 @@ impl FlowCoordinator {
                 let node = CutNode {
                     run_id: run_id.clone(),
                     worktree: worktrees.get(&node_id).cloned(),
+                    start_commit: self.lease_tracker.start_commit(&run_id, &node_id).await,
                     node_id,
                     iteration,
                 };
@@ -649,6 +750,7 @@ impl FlowCoordinator {
         gates: Option<&RunGates>,
         max_round: Option<u32>,
         starts: &mut BTreeMap<NodeId, TaskStart>,
+        continuations: &mut BTreeMap<NodeId, NodeContinuationMode>,
     ) -> Result<bool, EngineError> {
         let mut capped = false;
         loop {
@@ -741,12 +843,19 @@ impl FlowCoordinator {
                             None => executor,
                         };
 
+                        let mut inputs = exec_step.inputs;
+                        if let Some(mode) = continuations.remove(&exec_step.node_id) {
+                            let value = serde_json::to_value(&mode).map_err(|err| {
+                                EngineError::Execution(format!("continuation: {err}"))
+                            })?;
+                            inputs.insert(PortId::from(CONTINUATION_PORT), FlowValue::Json(value));
+                        }
                         let req = NodeExecutionRequest::new(
                             run_id.clone(),
                             workspace.clone(),
                             node.clone(),
                             exec_step.iteration,
-                            exec_step.inputs,
+                            inputs,
                             start.cancel.clone(),
                             exec_step.prev_clean_snapshot,
                         )
@@ -1544,6 +1653,64 @@ impl SchedulerState {
             edge_generation_counter,
             last_consumed_generation,
             in_flight: BTreeSet::new(),
+        }
+    }
+
+    /// Takes over the nodes an earlier run finished: their snapshots and outputs stand and they
+    /// are not scheduled again. Nodes inside a loop that had not finished run again with it.
+    fn seed_completed(
+        &mut self,
+        topology: &GraphTopology,
+        completed: &BTreeMap<NodeId, NodeExecutionSnapshot>,
+    ) {
+        let finished = finished_snapshot;
+        let done: BTreeSet<&NodeId> = completed
+            .iter()
+            .filter(|(id, snap)| topology.nodes.contains_key(*id) && finished(snap))
+            .map(|(id, _)| id)
+            .collect();
+        let seeded: Vec<&NodeExecutionSnapshot> = completed
+            .iter()
+            .filter(|(id, _)| {
+                done.contains(id)
+                    && topology
+                        .loop_body_nodes
+                        .iter()
+                        .all(|(loop_id, body)| !body.contains(*id) || done.contains(loop_id))
+            })
+            .map(|(_, snap)| snap)
+            .collect();
+        for snap in &seeded {
+            let id = &snap.node_id;
+            self.snapshots.insert(id.clone(), (*snap).clone());
+            let rt = self.node_runtime.entry(id.clone()).or_default();
+            rt.exec_count = snap.iteration.max(1);
+            if let Some(FlowValue::Workspace(ws)) = snap
+                .outputs
+                .get(&PortId::from(ports::HARNESS_OUT_WORKSPACE))
+            {
+                rt.last_clean_snapshot = Some(ws.clone());
+            }
+            let skipped = snap.status == NodeRunStatus::Skipped;
+            if let Some(state) = self.loop_states.get_mut(id).filter(|_| !skipped) {
+                state.phase = LoopPhase::Exited;
+                let port = |p: &str| {
+                    snap.outputs
+                        .get(&PortId::from(p))
+                        .cloned()
+                        .unwrap_or(FlowValue::Skip)
+                };
+                let (exit, reason) = (port(ports::LOOP_EXIT), port(ports::LOOP_BREAK_REASON));
+                self.publish_loop_exit_step(topology, id, exit, reason);
+            } else {
+                if let Some(state) = self.loop_states.get_mut(id) {
+                    state.phase = LoopPhase::Skipped;
+                }
+                self.publish_node_outputs(topology, id, &snap.outputs);
+            }
+        }
+        for snap in seeded {
+            self.mark_forward_inputs_consumed(topology, &snap.node_id);
         }
     }
 
@@ -5658,6 +5825,88 @@ mod tests {
             let reasons: Vec<_> = cut_runs.iter().map(|c| c.cut_reason).collect();
             assert_eq!(reasons, want_cuts, "{want_limit:?}");
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn checkpoint_resume_skips_finished_nodes_and_hands_cut_nodes_their_continuation()
+    -> TestResult {
+        let tmp = TempDir::new()?;
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&seen);
+        let harness = Arc::new(ScriptedHarnessAdapter::new(move |req, _, _| {
+            let log = Arc::clone(&log);
+            async move {
+                let continuation = req.inputs.get(&PortId::from(CONTINUATION_PORT)).cloned();
+                log.lock().await.push((req.node_id.clone(), continuation));
+                Ok(HarnessOutcome {
+                    exit_code: 0,
+                    token_usage: TokenUsage::default(),
+                    quota_status: QuotaStatus::Healthy,
+                    stdout_json: None,
+                    stdout_text: String::new(),
+                    captured_files: Vec::new(),
+                })
+            }
+        }));
+        let (coordinator, graph) = session_setup(tmp.path(), harness, 2);
+        let done = |id: &str, port: &str| NodeExecutionSnapshot {
+            node_id: NodeId::from(id),
+            status: NodeRunStatus::Succeeded,
+            iteration: 1,
+            token_usage: TokenUsage::default(),
+            quota_status: QuotaStatus::Healthy,
+            break_reason: None,
+            outputs: BTreeMap::from([(
+                PortId::from(port),
+                FlowValue::Workspace(base_workspace_snapshot(tmp.path())),
+            )]),
+            log_asset: None,
+            error: None,
+            composed_prompt: None,
+        };
+        let resume = NodeContinuationMode::ResumeCliSession {
+            cli_session_id: "cli-c".to_owned(),
+            recovery_brief: "continue".to_owned(),
+        };
+        // `input_ws` and `a` finished before the stop; `c` was cut; `b` never started.
+        let checkpoint = RunCheckpoint {
+            completed: BTreeMap::from([
+                (NodeId::from("input_ws"), done("input_ws", ports::INPUT_OUT)),
+                (NodeId::from("a"), done("a", ports::HARNESS_OUT_WORKSPACE)),
+            ]),
+            continuations: BTreeMap::from([(NodeId::from("c"), resume.clone())]),
+        };
+        let end = coordinator
+            .execute_flow_from_checkpoint(
+                RunId::from("run-resume"),
+                WorkspacePaths::of(tmp.path()),
+                graph,
+                &controls(SessionGuardLimits::default(), None),
+                &checkpoint,
+            )
+            .await?;
+        let RunEnd::Finished(report) = end else {
+            panic!("expected a finished run, got {end:?}");
+        };
+        let mut ran = seen.lock().await.clone();
+        ran.sort_by(|x, y| x.0.cmp(&y.0));
+        assert_eq!(
+            ran,
+            [
+                (NodeId::from("b"), None),
+                (
+                    NodeId::from("c"),
+                    Some(FlowValue::Json(serde_json::to_value(&resume)?))
+                ),
+            ]
+        );
+        assert!(
+            report
+                .nodes
+                .values()
+                .all(|n| n.status == NodeRunStatus::Succeeded)
+        );
         Ok(())
     }
 }

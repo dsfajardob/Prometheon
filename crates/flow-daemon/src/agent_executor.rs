@@ -460,7 +460,7 @@ impl HarnessAdapter for InvocationBridge {
             return Err(ContractError::InvalidInput(msg));
         };
         let snapshot = &node.snapshot;
-        let invocation = AgentInvocation {
+        let mut invocation = AgentInvocation {
             model: Some(snapshot.model.clone()).filter(|m| !m.is_empty()),
             effort: snapshot.effort.clone(),
             system_prompt: snapshot.system_prompt.clone(),
@@ -476,6 +476,10 @@ impl HarnessAdapter for InvocationBridge {
             stdin_prompt: None,
             workspace_root: Some(self.store.paths().workspace_root.clone()),
         };
+        // A cut node picks up its work: its CLI conversation, or its patch replayed.
+        crate::recovery::continue_cut_work(&self.store, &req.inputs, &req.workdir, &mut invocation)
+            .await
+            .map_err(ContractError::Other)?;
         let session = self.session.as_ref();
         let lines = self.talk.get(&req.node_id).cloned().unwrap_or_default();
         let peers: BTreeMap<NodeId, PlannedNode> = (lines.iter())

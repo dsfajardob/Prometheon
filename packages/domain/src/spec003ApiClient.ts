@@ -1,5 +1,7 @@
 import type {
+  AfterRestartPolicy,
   AssetKind,
+  AttemptEnd,
   AttentionItem,
   AttentionKind,
   BoardColumn,
@@ -19,11 +21,13 @@ import type {
   FsDirectoryEntry,
   FsShortcut,
   GateConflict,
+  GeneralSettings,
   GateDecisionRequest,
   LimitKind,
   OpenGate,
   PauseReason,
   ProjectId,
+  RecoveryBannerSummary,
   ReviseSessionSpecRequest,
   ReviseSessionSpecResponse,
   Session,
@@ -160,6 +164,14 @@ export interface Spec003ApiClient {
   controlSession?: (sessionId: SessionId, action: SessionControlAction) => Promise<Session>;
   /** Streams the session's events; after a dropped connection it asks only for what it missed. */
   connectSessionEvents?: (sessionId: SessionId, handlers: SessionEventHandlers) => () => void;
+  /** The sessions a restart stopped and that still wait (`GET /api/recovery/banner`). */
+  getRecoveryBanner?: () => Promise<RecoveryBannerSummary>;
+  /** Resumes every waiting session the person did not pause; answers with what still waits. */
+  resumeAllStopped?: () => Promise<RecoveryBannerSummary>;
+  /** Hides the strip without changing any session; answers with what still waits. */
+  dismissRecoveryBanner?: () => Promise<RecoveryBannerSummary>;
+  getGeneralSettings?: () => Promise<GeneralSettings>;
+  updateGeneralSettings?: (settings: GeneralSettings) => Promise<GeneralSettings>;
 }
 
 const RECONNECT_BASE_MS = 250;
@@ -322,6 +334,20 @@ function parseBoardColumn(value: unknown, field: string): BoardColumn {
       return value;
     default:
       throw new Error(`Invalid BoardColumn for ${field}`);
+  }
+}
+
+function parseStoppedBy(value: unknown, field: string): { readonly stopped_by?: AttemptEnd } {
+  switch (value) {
+    case undefined:
+    case null:
+      return {};
+    case 'drained':
+    case 'stop_now':
+    case 'shutdown':
+      return { stopped_by: value };
+    default:
+      throw new Error(`Invalid AttemptEnd for ${field}`);
   }
 }
 
@@ -607,6 +633,7 @@ function parseSessionTurn(value: unknown, field: string): SessionTurn {
       (item, idx) =>
         parseTurnActivityItem(item, `${field}.activity[${String(idx)}]`),
     ),
+    ...parseStoppedBy(rec['stopped_by'], `${field}.stopped_by`),
   };
 }
 
@@ -661,6 +688,7 @@ function parseSessionCard(value: unknown, field: string): SessionCard {
       rec['updated_at_utc_ms'],
       `${field}.updated_at_utc_ms`,
     ),
+    ...parseStoppedBy(rec['stopped_by'], `${field}.stopped_by`),
   };
 }
 
@@ -953,6 +981,33 @@ export function parseSession(
       `${field}.updated_at_utc_ms`,
     ),
   };
+}
+
+export function parseRecoveryBannerSummary(value: unknown, field: string = 'RecoveryBannerSummary'): RecoveryBannerSummary {
+  const rec = expectRecord(value, field);
+  return {
+    sessions: expectArray(rec['sessions'], `${field}.sessions`).map((item, idx) => {
+      const at = `${field}.sessions[${String(idx)}]`;
+      const notice = expectRecord(item, at);
+      return {
+        session_id: expectString(notice['session_id'], `${at}.session_id`),
+        title: expectString(notice['title'], `${at}.title`),
+        pause_reason: parsePauseReason(notice['pause_reason'], `${at}.pause_reason`),
+        stopped_at_utc_ms: expectNumber(notice['stopped_at_utc_ms'], `${at}.stopped_at_utc_ms`),
+        ...(notice['workspace'] !== undefined ? { workspace: expectNullableString(notice['workspace'], `${at}.workspace`) } : {}),
+      };
+    }),
+    triggers_suspended: expectBoolean(rec['triggers_suspended'], `${field}.triggers_suspended`),
+  };
+}
+
+const AFTER_RESTART_POLICIES: readonly AfterRestartPolicy[] = ['wait_paused', 'auto_resume'];
+
+export function parseGeneralSettings(value: unknown, field: string = 'GeneralSettings'): GeneralSettings {
+  const rec = expectRecord(value, field);
+  const policy = AFTER_RESTART_POLICIES.find((p) => p === rec['after_restart_policy']);
+  if (policy === undefined) throw new Error(`Invalid AfterRestartPolicy for ${field}.after_restart_policy`);
+  return { after_restart_policy: policy };
 }
 
 /** A gate decision the daemon refused with 409: stale, closed or of the wrong kind. */
@@ -1335,6 +1390,30 @@ export function createSpec003ApiClient(
 
     connectSessionEvents(sessionId: SessionId, handlers: SessionEventHandlers): () => void {
       return connectSessionEventStream(wsBase, socketFactory, sessionId, handlers);
+    },
+
+    getRecoveryBanner(): Promise<RecoveryBannerSummary> {
+      return fetchJson(`${normalizedBase}/api/recovery/banner`, { method: 'GET' }, (raw) => parseRecoveryBannerSummary(raw));
+    },
+
+    resumeAllStopped(): Promise<RecoveryBannerSummary> {
+      return fetchJson(`${normalizedBase}/api/recovery/resume-all`, { method: 'POST' }, (raw) => parseRecoveryBannerSummary(raw));
+    },
+
+    dismissRecoveryBanner(): Promise<RecoveryBannerSummary> {
+      return fetchJson(`${normalizedBase}/api/recovery/dismiss`, { method: 'POST' }, (raw) => parseRecoveryBannerSummary(raw));
+    },
+
+    getGeneralSettings(): Promise<GeneralSettings> {
+      return fetchJson(`${normalizedBase}/api/settings/general`, { method: 'GET' }, (raw) => parseGeneralSettings(raw));
+    },
+
+    updateGeneralSettings(settings: GeneralSettings): Promise<GeneralSettings> {
+      return fetchJson(
+        `${normalizedBase}/api/settings/general`,
+        { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(settings) },
+        (raw) => parseGeneralSettings(raw),
+      );
     },
   };
 }

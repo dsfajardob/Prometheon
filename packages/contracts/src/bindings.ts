@@ -1725,6 +1725,14 @@ export type GateKind =
 /**  A human review node of the flow graph asks the user. */
 "node_human_review";
 
+/**
+ *  The general section of the app settings (`GET` and `PATCH /api/settings/general`), kept in
+ *  `AppSettings::after_restart`.
+ */
+export type GeneralSettings = {
+	after_restart_policy: AfterRestartPolicy,
+};
+
 /**  Arguments of the `get_artifact` tool. */
 export type GetArtifactToolArgs = {
 	/**  Path relative to the workspace. */
@@ -2541,7 +2549,12 @@ export type NodeContinuationMode =
 /**  Continue the CLI's own conversation, told what happened meanwhile. */
 { mode: "resume_cli_session"; cli_session_id: string; recovery_brief: string } | 
 /**  Start fresh from the checkpoint and apply the patch of the cut run's changes. */
-{ mode: "replay_from_patch"; patch_asset_hash: Blake3Hash; base_checkpoint_ref: string };
+{ mode: "replay_from_patch"; patch_asset_hash: Blake3Hash; 
+/**
+ *  Which checkpoint the fresh start comes from: the id of the cut run, whose finished
+ *  nodes seed the new run. The patch is taken against the cut attempt's start commit.
+ */
+base_checkpoint_ref: string };
 
 export type NodeExecutionSnapshot = {
 	node_id: NodeId,
@@ -3244,6 +3257,8 @@ export type Session = {
 	step_mode?: boolean | null,
 	/**  The trigger that started the session; missing when a person started it. */
 	trigger_attribution?: TriggerAttribution | null,
+	/**  What a restart does to this session; missing means the app's `after_restart` setting. */
+	after_restart?: AfterRestartPolicy | null,
 	turns: SessionTurn[],
 	cards: SessionCard[],
 	timeline: SessionTimelineSpan[],
@@ -3313,6 +3328,11 @@ export type SessionCard = {
 	qa_not_passed_flag?: boolean | null,
 	total_tokens: number,
 	updated_at_utc_ms: number,
+	/**
+	 *  How this card's work stopped part-way, while it waits to run again. Never stored: the
+	 *  session read fills it from the card's checkpoints.
+	 */
+	stopped_by?: AttemptEnd | null,
 };
 
 /**
@@ -3627,6 +3647,11 @@ export type SessionTurn = {
 	activity: TurnActivityItem[],
 	/**  The flow step this turn runs, set at launch; a turn without one runs no step. */
 	step_id?: StepId | null,
+	/**
+	 *  How this turn's work stopped part-way, while it waits to run again. Never stored: the
+	 *  session read fills it from the turn's checkpoints.
+	 */
+	stopped_by?: AttemptEnd | null,
 };
 
 /**
@@ -3772,6 +3797,8 @@ export type StoppedSessionNotice = {
 	title: string,
 	pause_reason: PauseReason,
 	stopped_at_utc_ms: number,
+	/**  The name of the project (workspace) the session belongs to. */
+	workspace?: string | null,
 };
 
 /**
@@ -4162,6 +4189,8 @@ export type UpdateSessionRequest = {
 	delivery_policy?: DeliveryPolicy | null,
 	commit_author_mode?: CommitAuthorMode | null,
 	active_turn_id?: TurnId | null,
+	/**  What a restart does to this session, over the app's `after_restart` setting. */
+	after_restart?: AfterRestartPolicy | null,
 };
 
 export type UpdateSessionTurnRequest = {

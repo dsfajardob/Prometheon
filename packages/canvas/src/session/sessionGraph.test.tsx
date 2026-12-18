@@ -5,7 +5,9 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type {
   AgentProfile,
+  AttemptEnd,
   Session,
+  SessionStatus,
   TurnId,
 } from '@prometheon/contracts';
 import {
@@ -13,10 +15,12 @@ import {
   useAgentRosterStore,
 } from '@prometheon/domain';
 import {
+  makeCard,
   makeExec,
   makeSession,
   makeTurn,
 } from '@prometheon/domain/testing';
+import { BoardView } from './BoardView';
 import {
   GRAPH_COLUMN_SPACING,
   GRAPH_FIT_MAX_ZOOM,
@@ -899,5 +903,48 @@ describe('SessionGraphView layout & interactivity (1440x900)', () => {
     );
     expect(r2Workers.textContent).toContain('Backend Dev');
     expect(r2Verifiers.textContent).toContain('Release Gatekeeper');
+  });
+});
+
+describe('waiting to resume after a pause or restart (RECOVERY-06)', () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  // Work the daemon marks stopped_by waits only while its session is Paused; a resume or the
+  // next attempt starting clears the mark, and with it the badge.
+  it.each<[SessionStatus, AttemptEnd | null, boolean]>([
+    ['Paused', 'shutdown', true],
+    ['Paused', 'stop_now', true],
+    ['Paused', 'drained', true],
+    ['Paused', null, false],
+    ['Running', 'stop_now', false],
+    ['Pausing', null, false],
+  ])('session %s, stopped by %s: waiting %s', async (status, stoppedBy, waiting) => {
+    vi.stubGlobal('fetch', vi.fn(async (): Promise<Response> => new Response('[]', { status: 200 })));
+    const session = makeSession({
+      id: 'ses_wait',
+      status,
+      turns: [makeTurn({ id: 'trn_wait', session_id: 'ses_wait', title: 'Build', status: 'Pending', stopped_by: stoppedBy })],
+      cards: [makeCard({ code: 'W-1', session_id: 'ses_wait', column: 'InProgress', stopped_by: stoppedBy })],
+    });
+    render(<GraphHarness session={session} />);
+    const badge = screen.queryByTestId('graph-waiting-trn_wait');
+    expect(badge !== null).toBe(waiting);
+    render(
+      <BoardView
+        session={session} agents={[]} flows={[]} selectedTurnId={null} onSelectTurn={() => {}}
+        onOpenView={() => {}} visibleViewIds={['board']} onAddTurn={() => {}}
+      />,
+    );
+    const pill = screen.queryByTestId('board-card-waiting-W-1');
+    expect(pill !== null).toBe(waiting);
+    for (const el of [badge, pill]) {
+      if (el === null) continue;
+      expect(el.textContent).toBe('Waiting to resume');
+      expect(el.className).toContain('text-status-warning');
+      expect(el.className).not.toContain('animate-pulse');
+    }
   });
 });

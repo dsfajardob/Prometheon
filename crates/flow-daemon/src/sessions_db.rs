@@ -227,6 +227,7 @@ pub fn build_session_turn(
         conversation: Vec::new(),
         activity: Vec::new(),
         step_id: None,
+        stopped_by: None,
     }
 }
 
@@ -1218,6 +1219,7 @@ mod tests {
             conversation: Vec::new(),
             activity: Vec::new(),
             step_id: None,
+            stopped_by: None,
         }
     }
 
@@ -1250,6 +1252,7 @@ mod tests {
             sent_back_count: 0,
             total_tokens: 0,
             updated_at_utc_ms: 2_000,
+            stopped_by: None,
         }
     }
 
@@ -1309,6 +1312,7 @@ mod tests {
             breakpoints: None,
             step_mode: None,
             trigger_attribution: None,
+            after_restart: None,
             id: sid.clone(),
             project_id: None,
             flow_id: Some(flow_contracts::FlowId::from("tpl_software_factory")),

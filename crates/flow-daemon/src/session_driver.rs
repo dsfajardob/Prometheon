@@ -11,16 +11,18 @@ use std::{
 use flow_contracts::{
     Actor, ArtifactFilter, AssetKind, AttemptEnd, CardExecutionState as Cp, CardId, EventFilter,
     EventPayload, EventStore, FindingSeverity, FlowEngineBackend, FlowGateRole, FlowGraph,
-    FlowTurnDef, FlowValue, GateKind, NewEvent, NodeId, NodeKind, OutputCheckContext,
-    OutputContract, OutputEvidence, OutputFinding, OutputKind, OutputValidationRecord,
-    RunDetailsResponse, RunId, RunStatus, Session, SessionAssetRecord, SessionCard,
-    SessionCheckpoint, SessionEvent, SessionId, SessionNodeOverride, SessionStatus, SessionTurn,
-    StepGateDef, TokenUsage, TurnId, TurnOutputRecord, TurnStatus, generate_prefixed_ulid,
-    now_utc_ms,
+    FlowTurnDef, FlowValue, GateKind, NewEvent, NodeId, NodeKind, NodeRunStatus,
+    OutputCheckContext, OutputContract, OutputEvidence, OutputFinding, OutputKind,
+    OutputValidationRecord, RunDetailsResponse, RunId, RunStatus, Session, SessionAssetRecord,
+    SessionCard, SessionCheckpoint, SessionEvent, SessionId, SessionNodeOverride, SessionStatus,
+    SessionTurn, StepGateDef, TokenUsage, TurnId, TurnOutputRecord, TurnStatus,
+    generate_prefixed_ulid, now_utc_ms,
     session_runtime::{GateDecision, GateId, OpenGate},
 };
 use flow_engine::{
-    TurnRoundFlowEngine, bypass_disabled_nodes, output_check_for, review_feeders,
+    TurnRoundFlowEngine, bypass_disabled_nodes,
+    coordinator::continuations_restarting_with_loop,
+    output_check_for, review_feeders,
     session_engine::{
         decide::{EngineCommand, HoldReason, decide},
         lifecycle::{Lifecycle, LifecycleRequest, transition},
@@ -37,6 +39,7 @@ use crate::{
     agent_executor::SessionRunContext,
     db::WorkspaceDb,
     error::DaemonError,
+    recovery,
     run_manager::{RunLaunch, RunManager},
     sessions_db::{
         apply_turn_status_transition, compute_session_status, finished_by_user,
@@ -167,6 +170,9 @@ struct Driver {
     /// The units whose next attempt replaces a run interrupted at a review gate, with that
     /// run: the attempt takes its gates over.
     resume: BTreeMap<UnitSlot, RunId>,
+    /// The units asked again after their run was cut, drained or stopped with the app, with
+    /// that run: the next attempt picks up from it.
+    picks_up: BTreeMap<UnitSlot, RunId>,
 }
 
 /// Why a session starts nothing more.
@@ -183,7 +189,9 @@ enum Halt {
 type UnitSlot = (TurnId, Option<CardId>);
 
 /// Why a stopped daemon's run failed its attempt (at startup, or when the driver rebuilds).
-const RUN_GONE: &str = "Interrupted: its run is no longer running";
+/// How much of a failed step's reason the turn keeps; the run details keep all of it.
+const MAX_REASON_CHARS: usize = 600;
+pub(crate) const RUN_GONE: &str = "Interrupted: its run is no longer running";
 /// Why a pause drained a run: its next attempt takes over the review gates it waited at.
 const PAUSE_DRAINED: &str =
     "Paused before the step finished; it runs again when the session resumes";
@@ -825,6 +833,7 @@ impl Driver {
             finishing: None,
             control: Arc::clone(control),
             resume: BTreeMap::new(),
+            picks_up: BTreeMap::new(),
         };
         for (key, run_id, records) in reawait {
             driver.records.insert(key.clone(), records);
@@ -854,6 +863,12 @@ impl Driver {
             let legacy = (interrupted.error.as_deref())
                 .is_some_and(|e| [RUN_GONE, ORPHANED_RUN_REASON].contains(&e));
             let gone = interrupted.ended_by.is_some() || legacy;
+            // Its next attempt picks up what the stopped run finished, and its cut work.
+            if let Some(from) = (interrupted.run_id.clone())
+                .filter(|_| asked_again && interrupted.state == Cp::Failed && gone)
+            {
+                driver.picks_up.insert(slot.clone(), from);
+            }
             let Some(run_id) = interrupted.run_id.filter(|_| {
                 interrupted.state == Cp::Failed
                     && gone
@@ -871,6 +886,9 @@ impl Driver {
                 if !asked_again {
                     driver.next_attempt(slot.clone()).await?;
                 }
+                // The approval applies to the output the person saw: the nodes the interrupted
+                // run finished are seeded, never run again.
+                driver.picks_up.insert(slot.clone(), run_id.clone());
                 driver.resume.insert(slot, run_id);
             }
         }
@@ -1115,6 +1133,39 @@ impl Driver {
                     meta.turns.retain(|t| t.id == step.id);
                     meta.turns.iter_mut().for_each(|t| t.requires = None);
                 }
+                let (checkpoint, fresh) = match self.picks_up.remove(&slot) {
+                    Some(from) => {
+                        let db = self.store.db();
+                        let (checkpoint, fresh) =
+                            recovery::run_checkpoint(db, &self.sid, &from).await?;
+                        (Some(checkpoint), fresh)
+                    }
+                    None => (None, Vec::new()),
+                };
+                for node in fresh {
+                    let text = format!(
+                        "Step {node} was stopped before it finished and kept no work to carry \
+                         over, so it starts again from the beginning"
+                    );
+                    self.edit_turn(&key.turn_id, |t, now| {
+                        t.activity.push(make_turn_activity_item(text.clone(), now))
+                    })
+                    .await?;
+                }
+                if let Some(checkpoint) = &checkpoint {
+                    // A step cut inside a loop the earlier run had not finished starts that
+                    // loop again from round 1: say so, since it spends the rounds again.
+                    for node in continuations_restarting_with_loop(&slice.graph, checkpoint) {
+                        let text = format!(
+                            "Step {node} was stopped inside a loop, so the loop starts again \
+                             from round 1 and its stopped work is not carried over"
+                        );
+                        self.edit_turn(&key.turn_id, |t, now| {
+                            t.activity.push(make_turn_activity_item(text.clone(), now))
+                        })
+                        .await?;
+                    }
+                }
                 let root = Some(self.store.paths().workspace_root.clone());
                 let launch = RunLaunch::Graph {
                     flow: slice.graph,
@@ -1122,7 +1173,7 @@ impl Driver {
                     session: Some(context),
                 };
                 self.runs
-                    .start_run(launch)
+                    .start_run_from(launch, checkpoint)
                     .await
                     .map_err(|e| DaemonError::from(e).to_string())
             }
@@ -1240,7 +1291,25 @@ impl Driver {
             });
         }
         if ok.is_none() {
-            let reason = result.as_ref().err().cloned();
+            // A failed run still ends `Ok`: its first failed node says why, in its own words.
+            let failed_node = |d: &RunDetailsResponse| {
+                let failed = d.nodes.iter().find(|n| n.status == NodeRunStatus::Failed);
+                failed.and_then(|n| n.error.clone())
+            };
+            let reason = result
+                .as_ref()
+                .map_or_else(|e| Some(e.clone()), failed_node);
+            // Git's own words can run long: the turn keeps the start, the run keeps it all.
+            let reason = reason.map(|text| match text.char_indices().nth(MAX_REASON_CHARS) {
+                Some((end, _)) => format!("{}…", &text[..end]),
+                None => text,
+            });
+            if let Some(text) = &reason {
+                self.edit_turn(&key.turn_id, |t, now| {
+                    t.activity.push(make_turn_activity_item(text.clone(), now))
+                })
+                .await?;
+            }
             let message = reason.unwrap_or_else(|| "The step's run did not succeed".to_owned());
             found.findings = vec![OutputFinding {
                 severity: FindingSeverity::Error,

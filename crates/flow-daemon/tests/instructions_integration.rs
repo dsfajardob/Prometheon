@@ -592,6 +592,7 @@ async fn create_session_with_status(
             delivery_policy: None,
             commit_author_mode: None,
             active_turn_id: None,
+            after_restart: None,
         })?),
     )
     .await?;

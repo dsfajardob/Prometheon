@@ -22,19 +22,20 @@ use flow_contracts::session_runtime::{
 };
 use flow_contracts::{
     AgentId, AgentOverride, AgentProfile, AgentRuntimeConfig, AssetHandle, AssetKind, AssetStore,
-    AttentionItem, Blake3Hash, BoardColumn, CardExecutionState, CardId, CopySessionDocsRequest,
-    CopySessionDocsResponse, CreateSessionCardRequest, CreateSessionRequest,
-    CreateSessionTurnInput, EventStore, FieldValidationError, FlowConfigFile, FlowEngineBackend,
-    FlowGraph, FlowId, FlowNodeUiMeta, FlowSettings, FolderAccessMode, FolderLinkStatus,
-    FolderPreflightStatus, HarnessDescriptor, HarnessId, LinkedFolder, LocalServerProbe, NewEvent,
-    NodeId, NodeKind, OutputContract, OutputKind, ProjectId, ProjectSpecDetail, ProjectSpecStatus,
-    ProjectSpecVersion, ReviseSessionSpecRequest, ReviseSessionSpecResponse, Session,
-    SessionAttachment, SessionCard, SessionCheckpoint, SessionEvent, SessionFolderBinding,
-    SessionId, SessionLaunchSnapshot, SessionPreflightReport, SessionPreflightResponse,
-    SessionStatus, SessionTemplateConfigFile, SessionTemplateDocument, SessionTurn, SpecDocument,
-    SyncTurnCardsRequest, TurnConversationItem, TurnId, TurnOutputRecord, TurnStatus,
-    UpdateSessionCardRequest, UpdateSessionRequest, UpdateSessionTurnRequest, WorkspacePaths,
-    generate_prefixed_ulid, is_safe_relative_path, now_utc_ms,
+    AttemptEnd, AttentionItem, Blake3Hash, BoardColumn, CardExecutionState, CardId,
+    CopySessionDocsRequest, CopySessionDocsResponse, CreateSessionCardRequest,
+    CreateSessionRequest, CreateSessionTurnInput, EventStore, FieldValidationError, FlowConfigFile,
+    FlowEngineBackend, FlowGraph, FlowId, FlowNodeUiMeta, FlowSettings, FolderAccessMode,
+    FolderLinkStatus, FolderPreflightStatus, HarnessDescriptor, HarnessId, LinkedFolder,
+    LocalServerProbe, NewEvent, NodeId, NodeKind, OutputContract, OutputKind, ProjectId,
+    ProjectSpecDetail, ProjectSpecStatus, ProjectSpecVersion, ReviseSessionSpecRequest,
+    ReviseSessionSpecResponse, Session, SessionAttachment, SessionCard, SessionCheckpoint,
+    SessionEvent, SessionFolderBinding, SessionId, SessionLaunchSnapshot, SessionPreflightReport,
+    SessionPreflightResponse, SessionStatus, SessionTemplateConfigFile, SessionTemplateDocument,
+    SessionTurn, SpecDocument, SyncTurnCardsRequest, TurnConversationItem, TurnId,
+    TurnOutputRecord, TurnStatus, UpdateSessionCardRequest, UpdateSessionRequest,
+    UpdateSessionTurnRequest, WorkspacePaths, generate_prefixed_ulid, is_safe_relative_path,
+    now_utc_ms,
 };
 use flow_engine::{
     DEFAULT_SPEC_DOC_PATH, LOCAL_MODEL_PREFIX, LimitHold, LimitWhy, PreflightFacts,
@@ -43,7 +44,9 @@ use flow_engine::{
     map_spec_documents_for_session, normalize_spec_doc_path, passive_mime, plan_spec_revision,
     session_engine::{
         gates::EngineGate,
-        lifecycle::{Lifecycle, LifecycleError, LifecycleRequest, is_ended, transition},
+        lifecycle::{
+            Lifecycle, LifecycleError, LifecycleRequest, is_ended, keep_block, transition,
+        },
         state::SessionState,
     },
     skipped_step_ids, validate_card_folder_scope, validate_folderless_session,
@@ -71,6 +74,7 @@ use crate::{
         default_workspace_record, list_agents_for_scope, open_project_store_for_write,
     },
     routes::AppState,
+    session_driver::RUN_GONE,
     sessions_db::{
         apply_turn_status_transition, attach_open_gates, build_session_turn,
         compute_session_status, derive_attention_items, find_next_active_turn_id, gate_closed_by,
@@ -78,7 +82,7 @@ use crate::{
     },
     settings::read_local_model_server_url,
     settings_routes::probe_local_server,
-    workspace_stores::{WorkspaceLookup, WorkspaceSearch, WorkspaceStore},
+    workspace_stores::{ORPHANED_RUN_REASON, WorkspaceLookup, WorkspaceSearch, WorkspaceStore},
 };
 
 const SESSION_TEMPLATES_SUBDIR: &str = "session-templates";
@@ -1334,6 +1338,7 @@ async fn create_session(
         breakpoints: None,
         step_mode: None,
         trigger_attribution: None,
+        after_restart: None,
         id: session_id.clone(),
         project_id: Some(project_id.clone()),
         flow_id: req.flow_id.clone(),
@@ -1439,14 +1444,67 @@ async fn get_session(
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<Session>, Spec002ApiError> {
     let session_id = SessionId::new(id);
-    let WorkspaceSearch::Found((_, session)) =
-        find_session_store(&state, &session_id, false).await?
-    else {
+    let sid = &session_id;
+    let found = (state.workspaces)
+        .search(&state.db, false, |entry, store| async move {
+            let project = Some((&entry.id, entry.name.as_str()));
+            let Some(session) = store.db().get_session(sid, project).await? else {
+                return Ok(None);
+            };
+            Ok(Some(with_stopped_by(&store, session).await?))
+        })
+        .await?;
+    let WorkspaceSearch::Found(session) = found else {
         return Err(Spec002ApiError::not_found(format!(
             "Session '{session_id}' not found"
         )));
     };
     Ok(Json(session))
+}
+
+/// A session a route answers with, its stopped work marked from one read of its checkpoints.
+async fn with_stopped_by(
+    store: &WorkspaceStore,
+    mut session: Session,
+) -> Result<Session, DaemonError> {
+    let checkpoints = store.db().list_checkpoints(&session.id).await?;
+    fill_stopped_by(&mut session, &checkpoints);
+    Ok(session)
+}
+
+/// Marks the turns and cards whose work stopped part-way and waits to run again. A unit (turn
+/// or card slot) waits when its latest attempt is pending with no run and the attempt before it
+/// ended by a pause, stop now or a stopped daemon; rows from before `ended_by` tell the last by
+/// their error text. `checkpoints` come oldest attempt first within each unit.
+fn fill_stopped_by(session: &mut Session, checkpoints: &[SessionCheckpoint]) {
+    type Slot<'a> = (&'a TurnId, Option<&'a CardId>);
+    let mut slots: BTreeMap<Slot<'_>, (Option<&SessionCheckpoint>, &SessionCheckpoint)> =
+        BTreeMap::new();
+    for cp in checkpoints {
+        let key = (&cp.turn_id, cp.card_id.as_ref());
+        let before = slots.get(&key).map(|&(_, latest)| latest);
+        slots.insert(key, (before, cp));
+    }
+    for ((turn_id, card_id), (before, latest)) in slots {
+        let asked_again = latest.state == CardExecutionState::Pending && latest.run_id.is_none();
+        let Some(before) =
+            before.filter(|b| asked_again && b.attempt.saturating_add(1) == latest.attempt)
+        else {
+            continue;
+        };
+        let legacy = before.state == CardExecutionState::Failed
+            && (before.error.as_deref())
+                .is_some_and(|e| [RUN_GONE, ORPHANED_RUN_REASON].contains(&e));
+        let Some(end) = before.ended_by.or(legacy.then_some(AttemptEnd::Shutdown)) else {
+            continue;
+        };
+        if let Some(turn) = session.turns.iter_mut().find(|t| &t.id == turn_id) {
+            turn.stopped_by = Some(end);
+        }
+        if let Some(card) = card_id.and_then(|id| session.cards.iter_mut().find(|c| &c.id == id)) {
+            card.stopped_by = Some(end);
+        }
+    }
 }
 
 async fn update_session(
@@ -1517,6 +1575,9 @@ async fn update_session(
     if let Some(active_turn_id) = req.active_turn_id {
         session.active_turn_id = Some(active_turn_id);
     }
+    if let Some(after_restart) = req.after_restart {
+        session.after_restart = Some(after_restart);
+    }
 
     session.updated_at_utc_ms = now_utc_ms();
 
@@ -1525,7 +1586,7 @@ async fn update_session(
             "Session '{session_id}' not found"
         )));
     };
-    Ok(Json(saved))
+    Ok(Json(with_stopped_by(&store, saved).await?))
 }
 
 async fn delete_session(
@@ -1584,7 +1645,10 @@ async fn create_session_turn(
         )));
     };
     wake_driver(&state, &store, &session_id).await;
-    Ok((StatusCode::CREATED, Json(saved)))
+    Ok((
+        StatusCode::CREATED,
+        Json(with_stopped_by(&store, saved).await?),
+    ))
 }
 
 async fn update_session_turn(
@@ -1701,7 +1765,7 @@ async fn update_session_turn(
         return Err(Spec002ApiError::not_found(format!("Session '{session_id}' not found")).into());
     };
     wake_driver(&state, &store, &session_id).await;
-    Ok(Json(saved))
+    Ok(Json(with_stopped_by(&store, saved).await?))
 }
 
 /// The turn as the store has it: its outputs, agents' work, conversation and activity.
@@ -1840,6 +1904,24 @@ async fn finish_session(
     control_session(&state, SessionId::new(id), SessionControl::Finish).await
 }
 
+/// What a resume reads of the session (here and after a restart): only which gates are still
+/// open; it leaves them as they are.
+pub(crate) async fn open_gates_state(
+    db: &crate::db::WorkspaceDb,
+    sid: &SessionId,
+) -> Result<SessionState, DaemonError> {
+    let mut gates = SessionState::new(Vec::new(), std::num::NonZeroU32::MIN);
+    for (gate, _) in db.list_gates(Some(sid)).await?.into_iter().filter(|g| g.1) {
+        let (round, decision) = (0, None);
+        gates.gates.push(EngineGate {
+            gate,
+            round,
+            decision,
+        });
+    }
+    Ok(gates)
+}
+
 /// Pause (the runs going finish first), stop now (they are cut, kept to resume), resume,
 /// cancel (cut) or finish (the runs going run to the end of their step, then the turns not done
 /// are skipped). The pure lifecycle says which status follows; it is written with its event
@@ -1856,16 +1938,7 @@ async fn control_session(state: &AppState, sid: SessionId, control: SessionContr
     // A live driver may hold a run that has ended but is not recorded yet: it settles a pause
     // (Pausing, then Paused once every run is recorded) and the turns a finish leaves going.
     let driven = state.session_drivers.driving(&sid);
-    // Resume reads only which gates are still open; it leaves them as they are.
-    let mut gates = SessionState::new(Vec::new(), std::num::NonZeroU32::MIN);
-    for (gate, _) in db.list_gates(Some(&sid)).await?.into_iter().filter(|g| g.1) {
-        let (round, decision) = (0, None);
-        gates.gates.push(EngineGate {
-            gate,
-            round,
-            decision,
-        });
-    }
+    let gates = open_gates_state(db, &sid).await?;
     let reason = PauseReason::User;
     let request = match control {
         SessionControl::Pause => Some(LifecycleRequest::Pause {
@@ -1894,7 +1967,11 @@ async fn control_session(state: &AppState, sid: SessionId, control: SessionContr
             pause_reason: session.pause_reason.clone(),
             finishing_runs: session.finishing_runs_count.unwrap_or(0),
         };
+        let blocked = (session.blocked_by.as_ref()).is_some_and(|b| !b.is_empty());
         let next = match &request {
+            Some(request @ LifecycleRequest::Resume) => {
+                transition(&current, request, &gates).map(|next| keep_block(next, blocked))
+            }
             Some(request) => transition(&current, request, &gates),
             None if is_ended(current.status) => Err(LifecycleError::Ended(current.status)),
             None => Ok(Lifecycle {
@@ -1913,7 +1990,10 @@ async fn control_session(state: &AppState, sid: SessionId, control: SessionContr
             Spec002ApiError::conflict(detail, Vec::new())
         })?;
         if next == current {
-            return Ok((StatusCode::ACCEPTED, Json(session)));
+            return Ok((
+                StatusCode::ACCEPTED,
+                Json(with_stopped_by(&store, session).await?),
+            ));
         }
         let now = now_utc_ms();
         let ending = match control {
@@ -1993,7 +2073,10 @@ async fn control_session(state: &AppState, sid: SessionId, control: SessionContr
         let _ = state.run_manager.cancel_run(run_id).await;
     }
     wake_driver(state, &store, &sid).await;
-    Ok((StatusCode::ACCEPTED, Json(session)))
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(with_stopped_by(&store, session).await?),
+    ))
 }
 
 async fn delete_session_turn(
@@ -2041,7 +2124,7 @@ async fn delete_session_turn(
         )));
     };
     wake_driver(&state, &store, &session_id).await;
-    Ok(Json(saved))
+    Ok(Json(with_stopped_by(&store, saved).await?))
 }
 
 // ─── BOARD CARDS ────────────────────────────────────────────────────────────
@@ -2136,6 +2219,7 @@ async fn create_session_card(
         sent_back_count: 0,
         total_tokens: 0,
         updated_at_utc_ms: now,
+        stopped_by: None,
     };
 
     session.cards.push(card);
@@ -2156,7 +2240,10 @@ async fn create_session_card(
         )));
     };
     wake_driver(&state, &store, &session_id).await;
-    Ok((StatusCode::CREATED, Json(saved)))
+    Ok((
+        StatusCode::CREATED,
+        Json(with_stopped_by(&store, saved).await?),
+    ))
 }
 
 async fn update_session_card(
@@ -2312,7 +2399,7 @@ async fn update_session_card(
         )));
     };
     wake_driver(&state, &store, &session_id).await;
-    Ok(Json(saved))
+    Ok(Json(with_stopped_by(&store, saved).await?))
 }
 
 async fn delete_session_card(
@@ -2341,7 +2428,7 @@ async fn delete_session_card(
         )));
     };
     wake_driver(&state, &store, &session_id).await;
-    Ok(Json(saved))
+    Ok(Json(with_stopped_by(&store, saved).await?))
 }
 
 // ─── STRUCTURED PM CARD SYNC & DEPENDENCY GUARDS ────────────────────────────
@@ -2728,6 +2815,7 @@ pub(crate) fn apply_card_drafts(
             sent_back_count: 0,
             total_tokens: 0,
             updated_at_utc_ms: now,
+            stopped_by: None,
         });
     }
 
@@ -2834,7 +2922,7 @@ async fn sync_turn_cards(
         )));
     };
     wake_driver(&state, &store, &session_id).await;
-    Ok(Json(saved))
+    Ok(Json(with_stopped_by(&store, saved).await?))
 }
 
 // ─── DECLARATIVE SESSION TEMPLATES ──────────────────────────────────────────
@@ -3702,11 +3790,145 @@ async fn revise_session_spec(
     wake_driver(&state, &store, &session_id).await;
 
     Ok(Json(ReviseSessionSpecResponse {
-        session: saved,
+        session: with_stopped_by(&store, saved).await?,
         spec_version: Some(next_spec_version),
         reset_turn_id: plan.reset_turn_id,
         reopened_turn_ids: plan.reopened_turn_ids,
         preserved_card_ids: plan.preserved_card_ids,
         replaced_card_ids: plan.replaceable_card_ids,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn session() -> Result<Session, serde_json::Error> {
+        let turn = json!({"id": "trn", "session_id": "ses", "order_index": 0, "round": 1, "title": "Build",
+            "requires": "", "output_spec": {"requirement": "Optional", "expected_kind": null, "description": ""},
+            "human_gate": false, "loop_label": null, "status": "Pending", "started_at_utc_ms": null,
+            "ended_at_utc_ms": null, "duration_ms": 0, "tokens": {"input_tokens": 0, "output_tokens": 0},
+            "agents": [], "outputs": [], "conversation": [], "activity": []});
+        let card = json!({"id": "crd", "session_id": "ses", "code": "C-1", "title": "C", "brief": "",
+            "column": "InProgress", "group_name": null, "tags": [], "depends_on_codes": [],
+            "assigned_agent_name": null, "author_name": "A", "round": 1, "iteration": 1,
+            "max_iterations": 3, "size": "M", "branch_name": null, "commits_count": 0,
+            "passed_qa_first_try": false, "sent_back_count": 0, "total_tokens": 0, "updated_at_utc_ms": 1});
+        serde_json::from_value(
+            json!({"id": "ses", "project_name": "P", "title": "S", "brief": "",
+            "status": "Paused", "yolo_enabled": false, "delivered_round": 0, "current_round": 1,
+            "delivery_policy": "AfterEachRoundIntegration", "commit_author_mode": "KeepAgentName",
+            "turns": [turn], "cards": [card], "timeline": [], "assets": [],
+            "created_at_utc_ms": 1, "updated_at_utc_ms": 1}),
+        )
+    }
+
+    /// An attempt of the turn (or of its card `crd`): its number, state, whether it has a run,
+    /// how it ended and its error.
+    fn cp(
+        card: bool,
+        attempt: u32,
+        state: &str,
+        run: bool,
+        ended_by: Option<&str>,
+        error: Option<&str>,
+    ) -> Result<SessionCheckpoint, serde_json::Error> {
+        serde_json::from_value(json!({"session_id": "ses", "turn_id": "trn",
+            "card_id": card.then_some("crd"), "attempt": attempt, "state": state,
+            "run_id": run.then_some("run_1"), "output_validation": [], "error": error,
+            "ended_by": ended_by, "updated_at_utc_ms": 1}))
+    }
+
+    #[test]
+    fn fill_stopped_by_marks_only_a_cut_attempt_asked_again() -> TestResult {
+        use AttemptEnd::{Drained, Shutdown, StopNow};
+        let other = "the agent gave up";
+        // (case, card slot, attempt before: number, state, ended_by, error; latest attempt:
+        // number, state, has a run; the turn's and the card's mark)
+        type Before<'a> = (u32, &'a str, Option<&'a str>, Option<&'a str>);
+        type Marks = (Option<AttemptEnd>, Option<AttemptEnd>);
+        type Case<'a> = (&'a str, bool, Before<'a>, (u32, &'a str, bool), Marks);
+        let cases: [Case<'_>; 9] = [
+            (
+                "stop now",
+                false,
+                (1, "failed", Some("stop_now"), None),
+                (2, "pending", false),
+                (Some(StopNow), None),
+            ),
+            (
+                "legacy run gone",
+                false,
+                (1, "failed", None, Some(RUN_GONE)),
+                (2, "pending", false),
+                (Some(Shutdown), None),
+            ),
+            (
+                "legacy orphaned",
+                false,
+                (1, "failed", None, Some(ORPHANED_RUN_REASON)),
+                (2, "pending", false),
+                (Some(Shutdown), None),
+            ),
+            (
+                "other failure",
+                false,
+                (1, "failed", None, Some(other)),
+                (2, "pending", false),
+                (None, None),
+            ),
+            (
+                "card slot",
+                true,
+                (1, "failed", Some("drained"), None),
+                (2, "pending", false),
+                (Some(Drained), Some(Drained)),
+            ),
+            (
+                "not consecutive",
+                false,
+                (1, "failed", Some("stop_now"), None),
+                (3, "pending", false),
+                (None, None),
+            ),
+            (
+                "next has a run",
+                false,
+                (1, "failed", Some("shutdown"), None),
+                (2, "pending", true),
+                (None, None),
+            ),
+            (
+                "next is running",
+                false,
+                (1, "failed", Some("shutdown"), None),
+                (2, "running", true),
+                (None, None),
+            ),
+            (
+                "user pause, no cut",
+                false,
+                (1, "succeeded", None, None),
+                (2, "pending", false),
+                (None, None),
+            ),
+        ];
+        for (case, card, (n, state, ended_by, error), (m, latest, run), marks) in cases {
+            let mut s = session()?;
+            let rows = [
+                cp(card, n, state, true, ended_by, error)?,
+                cp(card, m, latest, run, None, None)?,
+            ];
+            fill_stopped_by(&mut s, &rows);
+            let got = (
+                s.turns.first().and_then(|t| t.stopped_by),
+                s.cards.first().and_then(|c| c.stopped_by),
+            );
+            assert_eq!(got, marks, "{case}");
+        }
+        Ok(())
+    }
 }

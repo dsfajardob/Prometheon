@@ -7,7 +7,7 @@ use crate::{
     AgentId, AgentOverride, AssetKind, Blake3Hash, FlowConfigFile, FlowId, FlowInputBindingDef,
     FolderPreflightStatus, GateKind, NodeId, OutputKind, OutputValidationRecord, PauseReason,
     ProjectId, RunId, SpecDocument, SpecId, StepId, TokenUsage, generate_prefixed_ulid,
-    session_runtime::{BreakpointTarget, RunOverrideAudit, SessionGuardLimits},
+    session_runtime::{AfterRestartPolicy, BreakpointTarget, RunOverrideAudit, SessionGuardLimits},
     triggers::TriggerAttribution,
 };
 
@@ -260,6 +260,10 @@ pub struct SessionTurn {
     /// The flow step this turn runs, set at launch; a turn without one runs no step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step_id: Option<StepId>,
+    /// How this turn's work stopped part-way, while it waits to run again. Never stored: the
+    /// session read fills it from the turn's checkpoints.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_by: Option<AttemptEnd>,
 }
 
 // ─── 3. BOARD & PLAN CARDS ──────────────────────────────────────────────────
@@ -322,6 +326,10 @@ pub struct SessionCard {
     pub total_tokens: u64,
     #[specta(type = specta_typescript::Number)]
     pub updated_at_utc_ms: i64,
+    /// How this card's work stopped part-way, while it waits to run again. Never stored: the
+    /// session read fills it from the card's checkpoints.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_by: Option<AttemptEnd>,
 }
 
 /// Where one unit of a step's work stands: the whole step for `StepMode::Standard`, one card
@@ -618,6 +626,9 @@ pub struct Session {
     /// The trigger that started the session; missing when a person started it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger_attribution: Option<TriggerAttribution>,
+    /// What a restart does to this session; missing means the app's `after_restart` setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_restart: Option<AfterRestartPolicy>,
     pub turns: Vec<SessionTurn>,
     pub cards: Vec<SessionCard>,
     pub timeline: Vec<SessionTimelineSpan>,
@@ -735,6 +746,9 @@ pub struct UpdateSessionRequest {
     pub delivery_policy: Option<DeliveryPolicy>,
     pub commit_author_mode: Option<CommitAuthorMode>,
     pub active_turn_id: Option<TurnId>,
+    /// What a restart does to this session, over the app's `after_restart` setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_restart: Option<AfterRestartPolicy>,
 }
 
 /// Changes what YOLO does for a running session; `yolo` replaces the earlier switches in full.

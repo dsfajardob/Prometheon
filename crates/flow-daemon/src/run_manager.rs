@@ -26,7 +26,7 @@ use flow_engine::{
     CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, LOCAL_MODEL_PREFIX,
     LibraryInjectionItem, ValidationContext, assemble_library_injection, bind_flow_config,
     bind_flow_graph, compose_system_prompt_with_skills,
-    coordinator::{RunControls, RunEnd},
+    coordinator::{CutRunProbe, RunCheckpoint, RunControls, RunEnd},
     executors::{NodeKindKey, is_visual_only_kind},
     find_agents_blocked_by_local_server,
     library_scan::scan_library_tree,
@@ -63,6 +63,7 @@ use crate::{
     projects_routes::{
         build_project_from_parts, default_workspace_record, refresh_project_folders_live,
     },
+    recovery::CasCutProbe,
     routes::HarnessDetectionCache,
     settings::read_local_model_server_url,
     trial_runs::{field_err, map_trial_bind_errors, start_trial_repo, store_trial_check},
@@ -978,6 +979,12 @@ impl RunManager {
         }
     }
 
+    /// The CLI harness classes runs bind their agents to.
+    #[must_use]
+    pub fn harnesses(&self) -> &dyn HarnessRegistry {
+        self.harness_registry.as_ref()
+    }
+
     /// Whether the daemon is stopping (`cancel_all_active` was called).
     #[must_use]
     pub fn stopping(&self) -> bool {
@@ -1108,6 +1115,16 @@ impl RunManager {
     /// resolves any project belonging to that workspace root, binds agent nodes once using cached
     /// CLI provider binaries, and then opens the workspace store and spawns [`FlowCoordinator`].
     pub async fn start_run(&self, launch: RunLaunch) -> Result<StartRunResponse, StartRunError> {
+        self.start_run_from(launch, None).await
+    }
+
+    /// [`Self::start_run`]; a session step run with `checkpoint` picks up from the run it
+    /// replaces: its finished nodes are not run again and its cut nodes continue their work.
+    pub async fn start_run_from(
+        &self,
+        launch: RunLaunch,
+        checkpoint: Option<RunCheckpoint>,
+    ) -> Result<StartRunResponse, StartRunError> {
         const MULTI_WS_MSG: &str = "flow declares multiple distinct workspace folders; launch through a project to select the workspace root";
         const MISSING_WS_MSG: &str = "run requires an explicit workspace folder; none was provided";
         let data_dir = self.workspaces.data_dir();
@@ -1480,7 +1497,9 @@ impl RunManager {
             stop_now: cancel.clone(),
             pause_drain: pause_drain.clone(),
             guard_limits: SessionGuardLimits::default(),
-            cut_probe: None,
+            cut_probe: Some(Arc::new(CasCutProbe {
+                store: Arc::clone(&store),
+            }) as Arc<dyn CutRunProbe>),
         });
         set_system_prompts(&mut planned, &composed_prompts);
         // A session step run's human review nodes wait at a gate the person decides.
@@ -1650,13 +1669,29 @@ impl RunManager {
                         .await
                 }
                 Some(controls) => {
-                    let end = coordinator
-                        .execute_session_run(run_id.clone(), exec_workspace, flow, controls)
-                        .await;
+                    let (id, ws) = (run_id.clone(), exec_workspace);
+                    let end = match &checkpoint {
+                        Some(from) => {
+                            // The nodes it picks up from are this run's too, so a second
+                            // interruption never runs them again.
+                            for snapshot in from.completed.values() {
+                                sink.reconcile_final_node(&run_id, snapshot).await;
+                            }
+                            coordinator
+                                .execute_flow_from_checkpoint(id, ws, flow, controls, from)
+                                .await
+                        }
+                        None => {
+                            coordinator
+                                .execute_session_run(id, ws, flow, controls)
+                                .await
+                        }
+                    };
                     match end {
                         Ok(RunEnd::Finished(report)) => Ok(report),
                         Ok(RunEnd::Cut { mut cut_runs, .. }) => {
-                            // A stopping daemon cut it, not the person.
+                            // The stopping daemon cut it, not the person: it resumes after the
+                            // restart.
                             if stopping.load(Ordering::SeqCst) {
                                 for cut in &mut cut_runs {
                                     cut.cut_reason = CutRunReason::Shutdown;
@@ -1669,9 +1704,20 @@ impl RunManager {
                             }
                             Err(EngineError::Cancelled)
                         }
-                        // A pause drained it: the nodes it finished are not kept, so the step
-                        // runs whole again on resume (RECOVERY-03 keeps them).
-                        Ok(RunEnd::Drained { .. }) => Err(EngineError::Cancelled),
+                        // A pause drained it: the nodes it finished are kept, so a resume
+                        // picks up from them.
+                        Ok(RunEnd::Drained { nodes, .. }) => {
+                            let done = nodes.values().filter(|n| {
+                                matches!(
+                                    n.status,
+                                    NodeRunStatus::Succeeded | NodeRunStatus::Skipped
+                                )
+                            });
+                            for snapshot in done {
+                                sink.reconcile_final_node(&run_id, snapshot).await;
+                            }
+                            Err(EngineError::Cancelled)
+                        }
                         Err(err) => Err(err),
                     }
                 }
