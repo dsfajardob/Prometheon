@@ -44,6 +44,7 @@ Computed from the plan's task rows, counting only work not yet merged. An epic c
 | Level | Epics | Hard needs | Light needs (1–2 tasks wait) |
 |---|---|---|---|
 | 0 — now | Finish **004**; **009** Git delivery; **023** Settings | — | — |
+| 0 — now | **018** Local trust | — | 006, 009, 011, 012, 013 (1–2 tasks each, scheduled last) |
 | 1 | **007** Spec and planning | 009 | 004 (triggers) |
 | 1 | **024** Plugin platform | 023 (Settings shell) | — |
 | 2 | **008** Card completion | 007, 009 | 004 (auto, limits) |
@@ -53,35 +54,34 @@ Computed from the plan's task rows, counting only work not yet merged. An epic c
 | 4 | **011** Human coordination | 004, 008, 009, 012 | 023 |
 | 4 | **013** Consumption | 012 | 004, 008 |
 | 5 | **006** Custom and composite work | 008, 011, 012 | 004, 007, 009, 013 |
-| 6 | **018** Local trust; **015** Asset production | 006 (+ 008, 012 for 015) | 009, 011, 012, 013 |
+| 6 | **015** Asset production | 006, 008, 012 | 004, 007, 009, 011 |
 | 6 | **021** Connected knowledge | 012, 013 | 010 (context files) |
-| 7 | **016** Workspace navigation | 011, 018 | 004, 006, 008, 012, 013, 023 |
-| 8 | **019** Distribution | 016, 018, 013 | 004, 007, 009, 012 |
-| 9 | **020** Runtime portability; **022** Assisted oversight | 019 (+ 018 for 020) | 011, 012 / 007, 008 |
+| 5 | **016** Workspace navigation | 011, 018 | 004, 006, 008, 012, 013, 023 |
+| 7 | **019** Distribution | 016, 018, 013 | 004, 007, 009, 012 |
+| 8 | **020** Runtime portability; **022** Assisted oversight | 019 (+ 018 for 020) | 011, 012 / 007, 008 |
 
-The critical path is the core spine: 009 → 007 → 008 → 012 → 011 → 006 → 018 → 016 → 019 → 020/022 (ten steps). Settings and the plugins (023 → 024 → 014/010, 69 tasks) are off it.
+The critical path is the core spine: 009 → 007 → 008 → 012 → 011 → 016 → 019 → 020/022, with 006 and 015 beside 016. Settings and the plugins (023 → 024 → 014/010, 69 tasks) are off it.
 
 ## Suggested strategy: two lanes, a third while quota allows
 
-- **Lane 1, core spine** (daemon-heavy, one epic at a time, never skipped): 009 → 007 → 008 → 012 → 011 → 006, then 018 and 015 together, then 016, 019, and 020 with 022.
+- **Lane 1, core spine** (daemon-heavy, one epic at a time, never skipped): 009 → 007 → 008 → 012 → 011 → 006 → 015, then 019, and 020 with 022.
 - **Lane 2, settings and plugins** (own folders: `plugins/`, the Library code, Settings): 023 → 024 → 014 → 010. A light link is scheduled as that epic's last task, so the lane never waits on lane 1. By the time 010 reaches its one orchestrator task, lane 1 has usually merged 011.
-- **Lane 3, fill-in** (small, only while quota allows): finish EPC-004's 9 tasks now (007 needs its triggers and 008 its auto and limit tasks, so it must be done before lane 1 reaches 008); later 013 as soon as 012 is merged, and 021 after 013.
+- **Lane 3, fill-in** (only while quota allows): finish EPC-004's 9 tasks now (007 needs its triggers and 008 its auto and limit tasks, so it must be done before lane 1 reaches 008); then 018 Local trust, keeping its few linked tasks for the end; later 013 as soon as 012 is merged, 021 after 013, and 016 once 011 and 018 are in.
 
 | Phase | Lane 1 (spine) | Lane 2 (settings, plugins) | Lane 3 (fill-in) | Tasks |
 |---|---|---|---|---|
 | 1 | 009 Git delivery (26) | 023 Settings (16) | Finish 004 (9) | 51 |
-| 2 | 007 Spec and planning (28) | 024 Plugin platform (19) | — | 47 |
+| 2 | 007 Spec and planning (28) | 024 Plugin platform (19) | 018 Local trust (27, linked tasks later) | 74 |
 | 3 | 008 Card completion (42) | 014 Prompt Lab (15) | — | 57 |
 | 4 | 012 Run visibility (52) | 010 Knowledge (19) | — | 71 |
 | 5 | 011 Human coordination (27) | — | 013 Consumption (20) | 47 |
-| 6 | 006 Custom and composite (40) | — | 021 Connected knowledge (3) | 43 |
-| 7 | 018 Local trust (27) | 015 Asset production (25) | — | 52 |
-| 8 | 016 Workspace navigation (22) | — | — | 22 |
-| 9 | 019 Distribution (8) | 020 (5), 022 (3) | — | 16 |
+| 6 | 006 Custom and composite (40) | 016 Workspace navigation (22) | 021 (3); 018's linked tasks | 65 |
+| 7 | 015 Asset production (25) | — | — | 25 |
+| 8 | 019 Distribution (8) | 020 (5), 022 (3) | — | 16 |
 
 Why this order:
 - **Two daemon-heavy epics never run at once.** The spine owns the session driver and run coordinator, so the lanes rarely conflict at merge.
-- **Quota stays at two lanes most of the time.** Three run only in phases 1, 5 and 6, and lane 3's work there is small.
+- **Quota stays near two lanes.** Three run in phases 1, 2, 5 and 6; lane 3 is the first to pause when quota runs low, then lane 2.
 - **Settings ships first,** so the default CLI and today's scattered settings are fixed early and every later screen adds its section to one place.
 - **Plugins stay optional.** They finish by phase 4 without delaying the core product; if quota is short, lane 2 is the one to pause.
 
