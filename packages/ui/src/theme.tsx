@@ -115,7 +115,8 @@ export function syncThemeFromStorage(): ThemeSnapshot {
   return currentSnapshot;
 }
 
-function subscribeTheme(listener: ThemeListener): () => void {
+/** Calls `listener` after every theme change, wherever it was made; returns the unsubscribe. */
+export function subscribeTheme(listener: ThemeListener): () => void {
   listeners.add(listener);
   return (): void => {
     listeners.delete(listener);
