@@ -397,7 +397,8 @@ async fn drain_queue(
 // ─── TICKS ──────────────────────────────────────────────────────────────────
 
 /// The key of a schedule slot: a daily start by its local date, so the hour that repeats when
-/// summer time ends fires once and the one skipped when it begins still fires.
+/// summer time ends fires once. A daily start inside the hour skipped when summer time begins
+/// does not fire yet (slots use the offset at `now`); a follow-up for TRIGGER-04/05.
 fn slot_key(schedule: &TriggerSchedule, slot: i64, utc_offset_minutes: i32) -> String {
     match schedule {
         TriggerSchedule::Daily { .. } => {
