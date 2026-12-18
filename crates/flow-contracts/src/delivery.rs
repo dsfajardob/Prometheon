@@ -214,11 +214,17 @@ pub enum MergeOutcome {
 /// A delivery puts the session branch's work into the user's branch; it is the only thing that
 /// writes a user branch. The driver computes the result without any checkout
 /// (`git merge-tree --write-tree`, then `git commit-tree` as the repository's identity, with
-/// the target as first parent). Then, when a checkout has the target branch open, it advances
-/// that checkout with `git merge --ff-only`, so the user's files follow the branch, and only if
-/// the checkout is clean; otherwise it moves the branch with a compare-and-swap
-/// `git update-ref <target> <new> <old>`. A conflict, uncommitted changes in the way or a moved
-/// target changes nothing.
+/// the target as first parent), then writes the target branch in one of two ways:
+///
+/// - When a worktree of the repository (`git worktree list`) has the target branch open, only
+///   `git merge --ff-only` in that checkout advances it, so the user's files follow the branch.
+///   Changes in the way refuse it: uncommitted changes (staged, unstaged, or untracked and not
+///   ignored) to a file the update changes, or an ignored file at a path the update adds. The
+///   refusal is `Refused` naming those files.
+/// - When no worktree has the target open, a compare-and-swap
+///   `git update-ref refs/heads/<target> <new> <old>` moves it.
+///
+/// A conflict, changes in the way or a target that moved meanwhile changes nothing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct DeliverRequest {
     pub delivery_id: DeliveryId,
@@ -237,11 +243,11 @@ pub struct DeliverRequest {
 pub enum TakeBackOutcome {
     /// One new commit on the target branch reverts the delivery; history is not rewritten.
     TakenBack { revert_commit: String },
-    /// Nothing was changed, for the stated reason (uncommitted changes in the target's
-    /// checkout, the target branch is gone).
+    /// Nothing was changed, for the stated reason (changes in the way in the checkout that has
+    /// the target open, as defined on [`DeliverRequest`]; the target branch is gone).
     Refused {
         reason: String,
-        /// The uncommitted files in the way, when that is the reason.
+        /// The files in the way, when that is the reason.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         files: Vec<String>,
     },
@@ -271,10 +277,27 @@ pub struct TakeBackPreview {
     pub files: Vec<DiffFileStat>,
     /// The cards whose work goes away; they stay in Done, marked taken back.
     pub cards: Vec<CardId>,
-    /// Why taking it back now would change nothing; `None` when it can be taken back. Never
-    /// `TakenBack`.
+    /// Why taking it back now would change nothing; `None` when it can be taken back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub blocked: Option<TakeBackOutcome>,
+    pub blocked: Option<TakeBackBlocked>,
+}
+
+/// Why a delivery cannot be taken back now; the same cases as the refusals of
+/// [`TakeBackOutcome`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum TakeBackBlocked {
+    Refused {
+        reason: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<String>,
+    },
+    Conflict {
+        files: Vec<String>,
+    },
+    AlreadyTakenBack {
+        revert_commit: String,
+    },
 }
 
 /// When a delivery was taken back, and by which commit. Kept with its delivery in the
@@ -459,7 +482,7 @@ mod tests {
             commits: vec!["b2".to_owned()],
             files: Vec::new(),
             cards: vec![CardId::new("crd_1")],
-            blocked: Some(TakeBackOutcome::Conflict {
+            blocked: Some(TakeBackBlocked::Conflict {
                 files: vec!["a.rs".to_owned()],
             }),
         })?;

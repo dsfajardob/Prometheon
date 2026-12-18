@@ -541,7 +541,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
         yolo_enabled: req.yolo_enabled,
         delivered_round: 0,
         current_round: maxRound,
-        delivery_policy: req.delivery_policy ?? 'AfterEachRoundIntegration',
+        delivery_policy: req.delivery_policy ?? 'AfterEachCard',
         commit_author_mode: req.commit_author_mode ?? 'KeepAgentName',
         active_turn_id: turns[0]?.id ?? null,
         linked_run_id: null,

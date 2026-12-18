@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     AgentInvocation, AgentToolCall, AgentToolName, AgentToolResult, AssetHandle, AssetKind,
-    Blake3Hash, CardId, CardWorktree, DeliverRequest, DeliveryOutcome, DiffSummary, EffortId,
+    Blake3Hash, CardWorktree, DeliverRequest, DeliveryOutcome, DiffSummary, EffortId,
     EmergencyStopCounts, EnvChanges, EventFilter, FlowConfigFile, FlowGraph, FlowNode, FlowValue,
     GitIdentityReading, GitSnapshot, HarnessCapabilities, HarnessCommandLine, HarnessCommandOutput,
     HarnessCommandSpec, HarnessDescriptor, HarnessDetection, HarnessId, HarnessReportSection,
@@ -451,23 +451,28 @@ pub trait DeliveryDriver: Send + Sync {
     async fn global_identity(&self) -> ContractResult<Option<GitIdentityReading>>;
 
     /// Creates the session's branch ([`crate::session_branch_name`]) from the head of
-    /// `base_branch`, or returns it when it exists.
+    /// `base_branch`. `known` is the session branch this session's folder binding already
+    /// names; an existing branch is adopted only when it is that one. An existing branch of
+    /// that name that `known` does not name (another session with the same short hash) is an
+    /// error and is never adopted.
     async fn ensure_session_branch(
         &self,
         repo: &Path,
         session_id: &SessionId,
         base_branch: &str,
+        known: Option<&str>,
     ) -> ContractResult<SessionBranch>;
 
-    /// The isolated checkout for one card on its own branch ([`crate::card_branch_name`]),
-    /// branched from the session branch, created at
-    /// `dest`. The caller takes `dest` from `WorkspacePaths::card_worktree`, so the driver
-    /// never decides where work is kept. Returns the existing checkout when `dest` has one.
+    /// The isolated checkout for one card on `branch`, branched from the session branch,
+    /// created at `dest`. The caller names the branch with [`crate::card_branch_name`] (and
+    /// handles a code that gives none) and takes `dest` from `WorkspacePaths::card_worktree`,
+    /// so the driver never decides names or where work is kept. Returns the existing checkout
+    /// when `dest` has one.
     async fn card_worktree(
         &self,
         repo: &Path,
         session_branch: &SessionBranch,
-        card_id: &CardId,
+        branch: &str,
         dest: &Path,
     ) -> ContractResult<CardWorktree>;
 
@@ -512,10 +517,30 @@ pub trait DeliveryDriver: Send + Sync {
 
     /// Takes a delivery back with one new revert commit on the target branch, made as the
     /// repository's identity, without rewriting history; the same revert goes onto the session
-    /// branch. The target branch is written as in `deliver`. Refused, with nothing changed,
-    /// when its checkout has uncommitted changes in the way, when later commits conflict, or
-    /// when the delivery was already taken back.
+    /// branch. Both reverts are computed in memory (`git merge-tree`, `git commit-tree`) before
+    /// either ref is written, so the target is never reverted while the session branch cannot
+    /// be. The target branch is then written as in `deliver` (see [`DeliverRequest`]). Refused,
+    /// with nothing changed, when there are changes in the way as defined there, when later
+    /// commits conflict on either branch, or when the delivery was already taken back.
     async fn take_back(&self, req: &TakeBackRequest) -> ContractResult<TakeBackOutcome>;
+
+    /// Writes the session's documents of record (`documents`: path relative to the
+    /// repository root, with `/` separators, to content) into the session branch and commits
+    /// them as the repository's identity with `message`. Returns the new commit, or `None`
+    /// when nothing changed. A refused commit (a Git hook) leaves the branch and its worktree
+    /// as they were and is `ContractError::GitHookRejected`. Never touches the user's branches.
+    async fn commit_documents_to_session_branch(
+        &self,
+        repo: &Path,
+        session_branch: &SessionBranch,
+        documents: &BTreeMap<String, Vec<u8>>,
+        message: &str,
+    ) -> ContractResult<Option<String>> {
+        let _ = (repo, session_branch, documents, message);
+        Err(ContractError::Other(
+            "this delivery driver does not commit documents".to_owned(),
+        ))
+    }
 }
 
 /// Answers the tool calls agents make while they run.

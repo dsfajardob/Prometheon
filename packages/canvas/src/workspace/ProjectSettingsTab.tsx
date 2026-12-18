@@ -97,7 +97,7 @@ function createDraftFromProject(project: Project, sourceKey: string): SettingsDr
     gitName: s?.git_name ?? '',
     gitEmail: s?.git_email ?? '',
     yoloDefaults: s?.yolo_defaults ?? false,
-    deliveryPolicy: s?.delivery_policy ?? 'AfterEachRoundIntegration',
+    deliveryPolicy: s?.delivery_policy ?? 'AfterEachCard',
     commitAuthorMode: s?.commit_author_mode ?? 'KeepAgentName',
     cardCommits: s?.card_commits ?? false,
     tidyUp: s?.tidy_up ?? false,

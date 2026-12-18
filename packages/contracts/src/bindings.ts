@@ -1178,11 +1178,17 @@ export type DefaultCliStatus =
  *  A delivery puts the session branch's work into the user's branch; it is the only thing that
  *  writes a user branch. The driver computes the result without any checkout
  *  (`git merge-tree --write-tree`, then `git commit-tree` as the repository's identity, with
- *  the target as first parent). Then, when a checkout has the target branch open, it advances
- *  that checkout with `git merge --ff-only`, so the user's files follow the branch, and only if
- *  the checkout is clean; otherwise it moves the branch with a compare-and-swap
- *  `git update-ref <target> <new> <old>`. A conflict, uncommitted changes in the way or a moved
- *  target changes nothing.
+ *  the target as first parent), then writes the target branch in one of two ways:
+ * 
+ *  - When a worktree of the repository (`git worktree list`) has the target branch open, only
+ *    `git merge --ff-only` in that checkout advances it, so the user's files follow the branch.
+ *    Changes in the way refuse it: uncommitted changes (staged, unstaged, or untracked and not
+ *    ignored) to a file the update changes, or an ignored file at a path the update adds. The
+ *    refusal is `Refused` naming those files.
+ *  - When no worktree has the target open, a compare-and-swap
+ *    `git update-ref refs/heads/<target> <new> <old>` moves it.
+ * 
+ *  A conflict, changes in the way or a target that moved meanwhile changes nothing.
  */
 export type DeliverRequest = {
 	delivery_id: DeliveryId,
@@ -4250,16 +4256,22 @@ export type SyncTurnCardsRequest = {
 	cards: StructuredCardDraft[],
 };
 
+/**
+ *  Why a delivery cannot be taken back now; the same cases as the refusals of
+ *  [`TakeBackOutcome`].
+ */
+export type TakeBackBlocked = { outcome: "refused"; reason: string; files?: string[] } | { outcome: "conflict"; files: string[] } | { outcome: "already_taken_back"; revert_commit: string };
+
 /**  How taking a delivery back ended. Only `TakenBack` changed anything. */
 export type TakeBackOutcome = 
 /**  One new commit on the target branch reverts the delivery; history is not rewritten. */
 { outcome: "taken_back"; revert_commit: string } | 
 /**
- *  Nothing was changed, for the stated reason (uncommitted changes in the target's
- *  checkout, the target branch is gone).
+ *  Nothing was changed, for the stated reason (changes in the way in the checkout that has
+ *  the target open, as defined on [`DeliverRequest`]; the target branch is gone).
  */
 { outcome: "refused"; reason: string; 
-/**  The uncommitted files in the way, when that is the reason. */
+/**  The files in the way, when that is the reason. */
 files?: string[] } | 
 /**  Later commits on the target change the same lines; nothing was changed. */
 { outcome: "conflict"; files: string[] } | 
@@ -4274,11 +4286,8 @@ export type TakeBackPreview = {
 	files: DiffFileStat[],
 	/**  The cards whose work goes away; they stay in Done, marked taken back. */
 	cards: CardId[],
-	/**
-	 *  Why taking it back now would change nothing; `None` when it can be taken back. Never
-	 *  `TakenBack`.
-	 */
-	blocked?: TakeBackOutcome | null,
+	/**  Why taking it back now would change nothing; `None` when it can be taken back. */
+	blocked?: TakeBackBlocked | null,
 };
 
 /**  What taking one delivery back asks of the driver. */
