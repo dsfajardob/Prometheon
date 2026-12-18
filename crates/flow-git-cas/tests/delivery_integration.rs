@@ -532,6 +532,7 @@ async fn probe_finds_dirty_ignored_and_linked_targets() -> TestResult {
     let names = [
         "edited",
         "in",
+        "late.log",
         "notes.log",
         "out",
         "same",
@@ -563,6 +564,8 @@ async fn probe_finds_dirty_ignored_and_linked_targets() -> TestResult {
     let expected = [
         ("edited.md", false, true, false, None),
         ("in.md", false, false, false, Some(true)),
+        // Not on disk yet, in an ignored place: still found, so the delivery is blocked.
+        ("late.log", false, false, true, None),
         ("notes.log", false, false, true, None),
         ("out.md", false, true, false, Some(false)),
         ("same.md", true, false, false, None),

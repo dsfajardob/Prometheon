@@ -147,7 +147,15 @@ pub async fn probe_documents(
         .filter_map(|entry| entry.get(3..))
         .map(|path| String::from_utf8_lossy(path).into_owned())
         .collect();
-    let ignored = ignored_paths(folder, &paths).await?;
+    let mut ignored = ignored_paths(folder, &paths).await?;
+    // `ls-files` lists only files on disk: a document not written yet, going to an ignored
+    // place, must block the delivery too. Few documents, so one check each.
+    for path in &paths {
+        let on_disk = tokio::fs::symlink_metadata(folder.join(path)).await.is_ok();
+        if !on_disk && ignored_missing(folder, path).await? {
+            ignored.push((*path).to_owned());
+        }
+    }
     for (index, target) in plain {
         if let Some(fact) = facts.get_mut(index) {
             fact.dirty = dirty.contains(&target);
@@ -155,6 +163,20 @@ pub async fn probe_documents(
         }
     }
     Ok(facts)
+}
+
+/// Whether Git ignores `path` (relative to `cwd`), which need not exist.
+async fn ignored_missing(cwd: &Path, path: &str) -> ContractResult<bool> {
+    let out = git_raw(cwd, ["check-ignore", "-q", "--", path]).await?;
+    match out.code {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(ContractError::Git(format!(
+            "git check-ignore in '{}' failed: {}",
+            cwd.display(),
+            out.stderr
+        ))),
+    }
 }
 
 async fn git_paths_literal(cwd: &Path, args: &[&str]) -> ContractResult<Vec<String>> {
