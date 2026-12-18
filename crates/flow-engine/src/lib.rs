@@ -21,6 +21,7 @@ pub mod conditions;
 pub mod consultations;
 pub mod coordinator;
 pub mod custom_program;
+pub mod default_cli;
 pub mod disabled_effects;
 pub mod executors;
 pub mod expr;
@@ -38,6 +39,7 @@ pub mod loop_eval;
 pub mod loop_guard;
 pub mod output_checks;
 pub mod overrides;
+pub mod preferences;
 pub mod project_rules;
 pub mod prompt_composer;
 pub mod session_engine;
@@ -90,6 +92,7 @@ pub use custom_program::{
     RESERVED_PROTOCOL_KEYS, detect_python_framework, has_breaking_contract_diff,
     is_valid_env_var_name, parse_custom_program_stdout, parse_python_agent_declaration,
 };
+pub use default_cli::resolve_default_cli;
 pub use disabled_effects::{bypass_disabled_nodes, predict_disabled_node_effects};
 pub use executors::{
     AgentExecutor, DefaultNodeExecutorRegistry, FlowGateRequest, GateExecutor, GateHook,
@@ -133,6 +136,7 @@ pub use output_checks::{
     TextOutputCheck, VerdictOutputCheck, contract_met, output_check_for, verdict_approval,
 };
 pub use overrides::resolve_agent_settings;
+pub use preferences::{MAX_DISPLAY_NAME_CHARS, resolve_preferences, validate_preferences};
 pub use project_rules::{
     CORE_INSTRUCTION_WARN_CHARS, DEFAULT_INSTRUCTION_HEADINGS, FlowBindingEvaluation,
     ResolvedFallbacks, SUPPORTED_PROMPT_VARIABLES, bind_flow_config, bind_flow_graph,
