@@ -1,12 +1,15 @@
 #![forbid(unsafe_code)]
 
-//! DELIVERY-03: `DeliveryDriver::deliver` on temporary local repositories. Every test runs in a
+//! DELIVERY-03 and DELIVERY-04: `DeliveryDriver::deliver`, `bring_target_in`,
+//! `list_local_branches`, `tidy_branches` and `ensure_session_branch` on temporary local
+//! repositories. Every test runs in a
 //! child process with an isolated HOME and no system Git config.
 
 use std::{error::Error, path::Path};
 
 use flow_contracts::{
-    CommitAuthorMode, DeliverRequest, DeliveryDriver, DeliveryId, DeliveryOutcome, SessionId,
+    CommitAuthorMode, DeliverRequest, DeliveryDriver, DeliveryId, DeliveryOutcome, MergeOutcome,
+    SessionBranch, SessionId, card_branch_name,
 };
 use flow_git_cas::{GitDeliveryDriver, SharedRepoLocks};
 use tempfile::TempDir;
@@ -134,6 +137,21 @@ impl Fixture {
 
     async fn head(&self, branch: &str) -> TestResult<String> {
         git(&self.repo, &["rev-parse", branch]).await
+    }
+
+    fn session_branch(&self) -> SessionBranch {
+        SessionBranch {
+            name: self.session.clone(),
+            head_commit: String::new(),
+            base_branch: "main".to_owned(),
+        }
+    }
+
+    /// The card branch `code` of the fixture's session, made at `at`.
+    async fn card(&self, code: &str, at: &str) -> TestResult<String> {
+        let name = card_branch_name(&SessionId::new("ses_delivery"), code).ok_or("no name")?;
+        git(&self.repo, &["branch", &name, at]).await?;
+        Ok(name)
     }
 }
 
@@ -321,5 +339,150 @@ async fn a_bisect_or_an_unreachable_locked_worktree_refuses() -> TestResult {
         assert_eq!(was_refused, refused, "{target} {setup:?}: {outcome:?}");
         assert_eq!(fx.head(target).await? == old, refused);
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn bring_target_in_merges_the_target_as_second_parent() -> TestResult {
+    if !in_isolated_home("bring_target_in_merges_the_target_as_second_parent").await? {
+        return Ok(());
+    }
+    // (main's new commit: Some(file) or an empty one, session open in a worktree, outcome)
+    let cases = [
+        (Some(Some(("c.txt", "c\n"))), false, "merged"),
+        (Some(None), false, "merged"),
+        (Some(Some(("a.txt", "uno\n2\n3\n"))), false, "conflict"),
+        (None, false, "nothing"),
+        (Some(Some(("c.txt", "c\n"))), true, "refused"),
+    ];
+    for (main_change, open, expected) in cases {
+        let fx = Fixture::new().await?;
+        match main_change {
+            Some(Some(file)) => drop(commit(&fx.repo, &[file], "main edit").await?),
+            Some(None) => drop(git(&fx.repo, &["commit", "-q", "--allow-empty", "-m", "e"]).await?),
+            None => {}
+        }
+        if open {
+            git(&fx.repo, &["worktree", "add", "-q", "../wt", &fx.session]).await?;
+        }
+        let (main, before) = (fx.head("main").await?, fx.head(&fx.session).await?);
+        let outcome = fx
+            .driver
+            .bring_target_in(&fx.repo, &fx.session_branch(), "Bring main in")
+            .await;
+        let after = fx.head(&fx.session).await?;
+        match (expected, outcome) {
+            ("merged", Ok(MergeOutcome::Merged { commit })) => {
+                assert_eq!(after, commit);
+                let shown = git(&fx.repo, &["show", "-s", "--format=%P|%cn|%B", &commit]).await?;
+                assert_eq!(shown, format!("{before} {main}|Repo Owner|Bring main in"));
+            }
+            ("conflict", Ok(MergeOutcome::Conflict { files })) => {
+                assert_eq!(files, vec!["a.txt".to_owned()]);
+                assert_eq!(after, before);
+            }
+            ("nothing", Ok(MergeOutcome::NothingToMerge)) | ("refused", Err(_)) => {
+                assert_eq!(after, before);
+            }
+            (expected, outcome) => return Err(format!("{expected}: {outcome:?}").into()),
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn list_local_branches_leaves_out_the_app_branches() -> TestResult {
+    if !in_isolated_home("list_local_branches_leaves_out_the_app_branches").await? {
+        return Ok(());
+    }
+    let fx = Fixture::new().await?;
+    fx.card("c1", "main").await?;
+    git(&fx.repo, &["branch", "feature/x"]).await?;
+    let names = fx.driver.list_local_branches(&fx.repo).await?;
+    assert_eq!(names, ["feature/x", "main", "release"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn tidy_deletes_only_app_branches_the_target_contains() -> TestResult {
+    if !in_isolated_home("tidy_deletes_only_app_branches_the_target_contains").await? {
+        return Ok(());
+    }
+    let fx = Fixture::new().await?;
+    let merged = fx.card("merged", &fx.session).await?;
+    let open = fx.card("open", &fx.session).await?;
+    let ahead = fx.card("ahead", &fx.session).await?;
+    git(&fx.repo, &["worktree", "add", "-q", "../wt", &ahead]).await?;
+    commit(&fx.repo.join("../wt"), &[("d.txt", "d\n")], "unmerged").await?;
+    git(&fx.repo, &["worktree", "remove", "../wt"]).await?;
+    git(&fx.repo, &["worktree", "add", "-q", "../wt", &open]).await?;
+    assert!(matches!(
+        fx.deliver("main").await?,
+        DeliveryOutcome::Delivered { .. }
+    ));
+    let all = [&fx.session, &merged, &open, &ahead, "release"].map(str::to_owned);
+    // The session branch waits while its card checkout `open` exists.
+    let deleted = fx.driver.tidy_branches(&fx.repo, "main", &all).await?;
+    assert_eq!(deleted, [merged]);
+    git(&fx.repo, &["worktree", "remove", "../wt"]).await?;
+    let deleted = fx.driver.tidy_branches(&fx.repo, "main", &all).await?;
+    assert_eq!(deleted, [fx.session.clone(), open]);
+    let left = git(&fx.repo, &["branch", "--format=%(refname:short)"]).await?;
+    assert_eq!(left, format!("main\n{ahead}\nrelease"));
+    // An app branch that points at a user branch is never followed: tidying it, or bringing
+    // the target into it, leaves the user branch where it was.
+    git(&fx.repo, &["branch", "feature", "main"]).await?;
+    let link = "prometheon/session-link".to_owned();
+    git(
+        &fx.repo,
+        &[
+            "symbolic-ref",
+            &format!("refs/heads/{link}"),
+            "refs/heads/feature",
+        ],
+    )
+    .await?;
+    let before = fx.head("feature").await?;
+    let deleted = fx
+        .driver
+        .tidy_branches(&fx.repo, "main", std::slice::from_ref(&link))
+        .await?;
+    assert!(deleted.is_empty());
+    let mut linked = fx.session_branch();
+    linked.name = link;
+    linked.base_branch = "release".to_owned();
+    assert!(
+        fx.driver
+            .bring_target_in(&fx.repo, &linked, "m")
+            .await
+            .is_err()
+    );
+    assert_eq!(fx.head("feature").await?, before);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_tidied_session_branch_is_recreated_from_the_target() -> TestResult {
+    if !in_isolated_home("a_tidied_session_branch_is_recreated_from_the_target").await? {
+        return Ok(());
+    }
+    let fx = Fixture::new().await?;
+    fx.deliver("main").await?;
+    let tidy = [fx.session.clone()];
+    assert_eq!(
+        fx.driver.tidy_branches(&fx.repo, "main", &tidy).await?,
+        tidy
+    );
+    let main = commit(&fx.repo, &[("c.txt", "c\n")], "later").await?;
+    let sid = SessionId::new("ses_delivery");
+    let again = fx
+        .driver
+        .ensure_session_branch(&fx.repo, &sid, "main", Some(&fx.session))
+        .await?;
+    assert_eq!(
+        (again.name, again.head_commit),
+        (fx.session.clone(), main.clone())
+    );
+    assert_eq!(fx.head(&fx.session).await?, main);
     Ok(())
 }

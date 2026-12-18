@@ -1,5 +1,6 @@
-//! Local Git delivery driver (GIT-03, DELIVERY-03): session branches, card worktrees, card
-//! merges and deliveries into the user's branch.
+//! Local Git delivery driver (GIT-03, DELIVERY-03, DELIVERY-04): session branches, card
+//! worktrees, card merges, deliveries into the user's branch, bringing the target in, branch
+//! listing and tidying.
 //!
 //! Every ref it writes is written with a compare-and-swap `git update-ref`; merges are computed
 //! in memory (`git merge-tree`, `git commit-tree`), so no checkout of the user's is touched. The
@@ -17,6 +18,7 @@ use std::{
 };
 
 use async_trait::async_trait;
+use flow_contracts::delivery::card_branch_prefix_of_session_branch;
 use flow_contracts::{
     APP_BRANCH_PREFIX, CardWorktree, CommitAuthorMode, ContractError, ContractResult,
     DeliverRequest, DeliveryDriver, DeliveryOutcome, DiffSummary, GitIdentityReading,
@@ -268,6 +270,19 @@ async fn require_head(repo: &Path, full_ref: &str) -> ContractResult<String> {
     })
 }
 
+/// Refuses an app ref that is a symbolic ref: `update-ref` would follow it and write or
+/// delete the branch it points at, which may be the user's.
+async fn require_plain_ref(repo: &Path, full_ref: &str) -> ContractResult<()> {
+    let out = git_raw(repo, ["symbolic-ref", "-q", full_ref]).await?;
+    if out.code == Some(0) {
+        return Err(ContractError::InvalidInput(format!(
+            "branch '{}' points at another branch; nothing was changed",
+            short_name(full_ref)
+        )));
+    }
+    Ok(())
+}
+
 async fn is_ancestor(repo: &Path, ancestor: &str, of: &str) -> ContractResult<bool> {
     let out = git_raw(repo, ["merge-base", "--is-ancestor", ancestor, of]).await?;
     Ok(out.code == Some(0))
@@ -496,6 +511,28 @@ async fn in_the_way(checkout: &Path, old: &str, new: &str) -> ContractResult<Vec
     Ok(files.into_iter().collect())
 }
 
+/// The full refs that the worktrees of `repo` have open, whether their folders exist or not.
+async fn worktree_branches(repo: &Path) -> ContractResult<Vec<String>> {
+    let listing = git(repo, ["worktree", "list", "--porcelain", "-z"]).await?;
+    Ok(listing
+        .split('\0')
+        .filter_map(|field| field.strip_prefix("branch "))
+        .map(str::to_owned)
+        .collect())
+}
+
+/// Why `full_ref` must not be written or deleted now, if it must not: a worktree has it open
+/// (`open`, from [`worktree_branches`]), or one is rebasing or bisecting it.
+async fn busy(repo: &Path, full_ref: &str, open: &[String]) -> ContractResult<Option<String>> {
+    if open.iter().any(|branch| branch == full_ref) {
+        return Ok(Some(format!(
+            "branch '{}' is checked out in a worktree",
+            short_name(full_ref)
+        )));
+    }
+    Ok(open_checkout(repo, full_ref).await?.err())
+}
+
 fn unsupported<T>(what: &str) -> ContractResult<T> {
     Err(ContractError::Other(format!(
         "this delivery driver does not {what} yet"
@@ -527,6 +564,7 @@ impl DeliveryDriver for GitDeliveryDriver {
         let _guard = lock.lock().await;
 
         if let Some(head_commit) = ref_head(repo, &full).await? {
+            require_plain_ref(repo, &full).await?;
             if known.map(str::trim) != Some(name.as_str()) {
                 return Err(ContractError::InvalidInput(format!(
                     "branch '{name}' already exists and is not this session's"
@@ -542,7 +580,13 @@ impl DeliveryDriver for GitDeliveryDriver {
         // An empty old value makes Git refuse when the branch appeared meanwhile.
         git(
             repo,
-            ["update-ref", full.as_str(), head_commit.as_str(), ""],
+            [
+                "update-ref",
+                "--no-deref",
+                full.as_str(),
+                head_commit.as_str(),
+                "",
+            ],
         )
         .await?;
         Ok(SessionBranch {
@@ -648,6 +692,7 @@ impl DeliveryDriver for GitDeliveryDriver {
         let lock = self.repo_lock(repo).await?;
         let _guard = lock.lock().await;
 
+        require_plain_ref(repo, &session_ref).await?;
         let session_head = require_head(repo, &session_ref).await?;
         let card_head = require_head(repo, &card_ref).await?;
         let contained = git_raw(
@@ -678,6 +723,7 @@ impl DeliveryDriver for GitDeliveryDriver {
             repo,
             [
                 "update-ref",
+                "--no-deref",
                 session_ref.as_str(),
                 commit.as_str(),
                 session_head.as_str(),
@@ -798,22 +844,133 @@ impl DeliveryDriver for GitDeliveryDriver {
         Ok(delivered(new))
     }
 
+    /// Works in memory like `merge_card`: the merge commit has the session head as first and
+    /// the target head as second parent, whatever the delivery mode, so the next delivery sees
+    /// the target as merged. Refused, changing nothing, while a worktree has the session branch
+    /// open. Only a target already contained in the session branch makes no commit.
     async fn bring_target_in(
         &self,
-        _repo: &Path,
-        _session_branch: &SessionBranch,
-        _message: &str,
+        repo: &Path,
+        session_branch: &SessionBranch,
+        message: &str,
     ) -> ContractResult<MergeOutcome> {
-        unsupported("bring the target branch in")
+        let session_ref = app_branch_ref(&session_branch.name)?;
+        let target_ref = validate_branch_ref(&session_branch.base_branch)?;
+        let lock = self.repo_lock(repo).await?;
+        let _guard = lock.lock().await;
+
+        require_plain_ref(repo, &session_ref).await?;
+        let open = worktree_branches(repo).await?;
+        if let Some(reason) = busy(repo, &session_ref, &open).await? {
+            return Err(ContractError::InvalidInput(format!(
+                "{reason}; nothing was changed"
+            )));
+        }
+        let session_head = require_head(repo, &session_ref).await?;
+        let target_head = require_head(repo, &target_ref).await?;
+        if is_ancestor(repo, &target_head, &session_head).await? {
+            return Ok(MergeOutcome::NothingToMerge);
+        }
+        // Even a merge that changes no file is committed: the session branch must contain the
+        // target's head for later deliveries to go through.
+        let tree = match merge_tree(repo, &session_head, &target_head).await? {
+            Merged::Conflict(files) => return Ok(MergeOutcome::Conflict { files }),
+            Merged::Unchanged => {
+                let session_tree = format!("{session_head}^{{tree}}");
+                git(repo, ["rev-parse", session_tree.as_str()]).await?
+            }
+            Merged::Tree(tree) => tree,
+        };
+        // `KeepAgentName` is what keeps the target as the second parent.
+        let commit = commit_tree(
+            repo,
+            &tree,
+            &session_head,
+            &target_head,
+            CommitAuthorMode::KeepAgentName,
+            message,
+        )
+        .await?;
+        git(
+            repo,
+            [
+                "update-ref",
+                "--no-deref",
+                session_ref.as_str(),
+                commit.as_str(),
+                session_head.as_str(),
+            ],
+        )
+        .await?;
+        Ok(MergeOutcome::Merged { commit })
     }
 
+    /// Skips, rather than fails on, every branch it must not delete: one outside the app's
+    /// prefix, missing, not contained in the target, checked out (or rebased or bisected) in a
+    /// worktree, a session branch whose card checkouts still exist, or one that moved meanwhile
+    /// (each deletion is a compare-and-swap `update-ref -d`).
     async fn tidy_branches(
         &self,
-        _repo: &Path,
-        _target_branch: &str,
-        _branches: &[String],
+        repo: &Path,
+        target_branch: &str,
+        branches: &[String],
     ) -> ContractResult<Vec<String>> {
-        unsupported("tidy branches")
+        let target_ref = validate_branch_ref(target_branch)?;
+        let lock = self.repo_lock(repo).await?;
+        let _guard = lock.lock().await;
+
+        let target_head = require_head(repo, &target_ref).await?;
+        let open = worktree_branches(repo).await?;
+        let mut deleted = Vec::new();
+        for branch in branches {
+            let Ok(full) = app_branch_ref(branch) else {
+                continue;
+            };
+            let name = short_name(&full);
+            let Some(head) = ref_head(repo, &full).await? else {
+                continue;
+            };
+            if full == target_ref
+                || require_plain_ref(repo, &full).await.is_err()
+                || !is_ancestor(repo, &head, &target_head).await?
+                || busy(repo, &full, &open).await?.is_some()
+            {
+                continue;
+            }
+            if let Some(cards) = card_branch_prefix_of_session_branch(name) {
+                let cards = format!("refs/heads/{cards}");
+                if open.iter().any(|open| open.starts_with(&cards)) {
+                    continue;
+                }
+            }
+            let gone = git_raw(
+                repo,
+                [
+                    "update-ref",
+                    "--no-deref",
+                    "-d",
+                    full.as_str(),
+                    head.as_str(),
+                ],
+            )
+            .await?;
+            if gone.code == Some(0) {
+                deleted.push(name.to_owned());
+            }
+        }
+        Ok(deleted)
+    }
+
+    async fn list_local_branches(&self, repo: &Path) -> ContractResult<Vec<String>> {
+        let listing = git(repo, ["for-each-ref", "--format=%(refname)", "refs/heads/"]).await?;
+        let mut names: Vec<String> = listing
+            .lines()
+            .map(short_name)
+            .filter(|name| !name.is_empty() && !name.starts_with(APP_BRANCH_PREFIX))
+            .map(str::to_owned)
+            .collect();
+        names.sort();
+        Ok(names)
     }
 
     async fn preview_take_back(&self, _req: &TakeBackRequest) -> ContractResult<TakeBackPreview> {

@@ -511,6 +511,16 @@ pub trait DeliveryDriver: Send + Sync {
         branches: &[String],
     ) -> ContractResult<Vec<String>>;
 
+    /// The short names of the local branches (`refs/heads/*`) of `repo`, sorted, without those
+    /// under [`crate::APP_BRANCH_PREFIX`]: the choices for a folder's target branch. Changes
+    /// nothing.
+    async fn list_local_branches(&self, repo: &Path) -> ContractResult<Vec<String>> {
+        let _ = repo;
+        Err(ContractError::Other(
+            "this delivery driver does not list branches".to_owned(),
+        ))
+    }
+
     /// What [`DeliveryDriver::take_back`] would do now. Changes nothing: the conflict check
     /// against later commits runs in memory (`git merge-tree`).
     async fn preview_take_back(&self, req: &TakeBackRequest) -> ContractResult<TakeBackPreview>;

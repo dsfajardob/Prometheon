@@ -21,6 +21,12 @@ use crate::{CardId, CommitAuthorMode, DeliveryId, SessionId};
 /// Every branch the app creates starts with this. Tidy-up never deletes any other branch.
 pub const APP_BRANCH_PREFIX: &str = "prometheon/";
 
+/// What follows [`APP_BRANCH_PREFIX`] in a session branch, before the session's short hash.
+const SESSION_BRANCH_KIND: &str = "session-";
+
+/// What follows [`APP_BRANCH_PREFIX`] in a card branch, before the session's short hash.
+const CARD_BRANCH_KIND: &str = "card-";
+
 /// Eight lowercase hex digits naming a session in its branches: FNV-1a (32 bit) of the session
 /// id. Session ids start with their creation time, so their first characters would collide.
 #[must_use]
@@ -39,9 +45,21 @@ pub fn session_short_hash(session_id: &SessionId) -> String {
 #[must_use]
 pub fn session_branch_name(session_id: &SessionId) -> String {
     format!(
-        "{APP_BRANCH_PREFIX}session-{}",
+        "{APP_BRANCH_PREFIX}{SESSION_BRANCH_KIND}{}",
         session_short_hash(session_id)
     )
+}
+
+/// What every [`card_branch_name`] of the session whose branch is `session_branch` (a
+/// [`session_branch_name`]) starts with: `prometheon/card-<8hex>-`. `None` for any other name.
+#[must_use]
+pub fn card_branch_prefix_of_session_branch(session_branch: &str) -> Option<String> {
+    let hash = session_branch
+        .trim()
+        .strip_prefix(APP_BRANCH_PREFIX)?
+        .strip_prefix(SESSION_BRANCH_KIND)?;
+    (hash.len() == 8 && hash.chars().all(|ch| ch.is_ascii_hexdigit()))
+        .then(|| format!("{APP_BRANCH_PREFIX}{CARD_BRANCH_KIND}{hash}-"))
 }
 
 /// `prometheon/card-<8hex>-<code>`: the branch of one card. Not nested under the session
@@ -64,7 +82,7 @@ pub fn card_branch_name(session_id: &SessionId, card_code: &str) -> Option<Strin
     let code = code.trim_matches('-');
     (!code.is_empty()).then(|| {
         format!(
-            "{APP_BRANCH_PREFIX}card-{}-{code}",
+            "{APP_BRANCH_PREFIX}{CARD_BRANCH_KIND}{}-{code}",
             session_short_hash(session_id)
         )
     })
@@ -528,5 +546,20 @@ mod tests {
             Some(format!("prometheon/card-{short}-C-7-fix-it"))
         );
         assert_eq!(card_branch_name(&session, "  //  "), None);
+    }
+
+    #[test]
+    fn card_branches_start_with_the_card_prefix_of_their_session_branch() {
+        let session = SessionId::new("ses_01JABCDEFGHJKMNPQRSTVWXYZ0");
+        let prefix = card_branch_prefix_of_session_branch(&session_branch_name(&session));
+        let card = card_branch_name(&session, "C-7");
+        assert!(matches!((prefix, card), (Some(p), Some(c)) if c.starts_with(&p)));
+        for other in [
+            "main",
+            "prometheon/card-0123abcd-x",
+            "prometheon/session-xyz",
+        ] {
+            assert_eq!(card_branch_prefix_of_session_branch(other), None, "{other}");
+        }
     }
 }
