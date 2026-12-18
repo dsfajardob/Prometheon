@@ -56,34 +56,35 @@ const FLOW_NODE_TIMEOUT: NonZeroU32 = match NonZeroU32::new(24 * 60 * 60) {
 /// The capability of a harness class whose CLI can be told not to write in a folder (D-058).
 const READ_ONLY_CAPABILITY: &str = "read-only-folders";
 
-/// The arguments `backend` adds for the invocation's read-only folders: its command line with
-/// them, less its command line without them. Only the class knows its flags, so this asks it.
-fn read_only_args(backend: &dyn CliHarnessBackend, invocation: &AgentInvocation) -> Vec<String> {
-    let bare = AgentInvocation {
-        read_only_dirs: None,
-        ..invocation.clone()
-    };
-    let mut base = backend.build_invocation(&bare).args;
-    (backend.build_invocation(invocation).args.into_iter())
-        .filter(|arg| match base.iter().position(|b| b == arg) {
-            Some(at) => {
-                base.swap_remove(at);
-                false
-            }
-            None => true,
-        })
-        .collect()
+/// One self-contained `--name=value` option.
+fn is_flag_with_value(token: &str) -> bool {
+    (token.strip_prefix("--").and_then(|t| t.split_once('='))).is_some_and(|(name, _)| {
+        !name.is_empty()
+            && !name.starts_with('-')
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    })
 }
 
-/// Adds `extra` to a node's prepared command line (made at run start, before the run knew its
-/// folders), in front of a `--` that ends its options.
-fn add_args(cmd: &mut HarnessCommandLine, extra: Vec<String>) {
-    let at = (cmd.args.iter().position(|a| a == "--")).unwrap_or(cmd.args.len());
-    let new: Vec<_> = extra
-        .into_iter()
-        .filter(|a| !cmd.args.contains(a))
-        .collect();
-    cmd.args.splice(at..at, new);
+/// Puts the class's read-only arguments in front of a node's prepared command line (made at run
+/// start, before the run knew its folders). Fails closed when a class that can protect folders
+/// passes none, or passes one that is not a self-contained `--name=value` option.
+fn add_read_only_args(
+    cmd: &mut HarnessCommandLine,
+    backend: &dyn CliHarnessBackend,
+    invocation: &AgentInvocation,
+) -> ContractResult<()> {
+    let cli = backend.display_name();
+    let tokens = backend.read_only_args(invocation)?;
+    if tokens.is_empty() {
+        let msg = format!("{cli} passed no rule to keep this run's folders read-only.");
+        return Err(ContractError::Harness(msg));
+    }
+    if let Some(bad) = tokens.iter().find(|t| !is_flag_with_value(t)) {
+        let msg = format!("{cli} passed the read-only argument '{bad}', not one --name=value.");
+        return Err(ContractError::Harness(msg));
+    }
+    cmd.args.splice(0..0, tokens);
+    Ok(())
 }
 
 /// What an agent node's invocations are planned from: the agent as resolved and its prompts.
@@ -533,10 +534,7 @@ impl HarnessAdapter for InvocationBridge {
                 .iter()
                 .any(|c| c == READ_ONLY_CAPABILITY)
             {
-                add_args(
-                    &mut req.command_line,
-                    read_only_args(&*backend, &invocation),
-                );
+                add_read_only_args(&mut req.command_line, &*backend, &invocation)?;
             } else {
                 let names: Vec<_> = dirs.iter().map(|d| d.display().to_string()).collect();
                 let line = format!(
@@ -720,5 +718,111 @@ impl AgentExecutor {
 impl NodeExecutor for AgentExecutor {
     async fn execute(&self, req: NodeExecutionRequest) -> ContractResult<NodeExecutionResult> {
         self.inner.execute(req).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use flow_harnesses::classes::ClaudeCodeHarness;
+
+    use super::*;
+
+    /// A class that can protect folders and passes `tokens` for them.
+    struct Passes(Vec<&'static str>);
+
+    impl CliHarnessBackend for Passes {
+        fn harness_id(&self) -> HarnessId {
+            HarnessId::new("passes")
+        }
+        fn class_name(&self) -> &'static str {
+            "Passes"
+        }
+        fn display_name(&self) -> &'static str {
+            "Passes"
+        }
+        fn binary_name(&self) -> &'static str {
+            "passes"
+        }
+        fn capabilities(&self) -> Vec<String> {
+            vec![READ_ONLY_CAPABILITY.to_owned()]
+        }
+        fn build_agent_invocation_args(
+            &self,
+            _: &str,
+            _: Option<EffortId>,
+            _: &str,
+            _: &str,
+            _: &[String],
+        ) -> Vec<String> {
+            Vec::new()
+        }
+        fn read_only_args(&self, _: &AgentInvocation) -> ContractResult<Vec<String>> {
+            Ok(self.0.iter().map(|t| (*t).to_owned()).collect())
+        }
+    }
+
+    fn invocation(system_prompt: &str) -> AgentInvocation {
+        AgentInvocation {
+            read_only_dirs: Some(vec![PathBuf::from("/srv/ro")]),
+            model: None,
+            effort: None,
+            system_prompt: system_prompt.to_owned(),
+            prompt: "Go".to_owned(),
+            conversation: ConversationMode::Fresh,
+            permissions: ToolPermissions {
+                read: true,
+                edit: true,
+                shell: false,
+                web: false,
+                library_item_ids: Vec::new(),
+            },
+            working_dir: PathBuf::from("/w"),
+            extra_dirs: Vec::new(),
+            mcp_servers: Vec::new(),
+            scratch_dir: PathBuf::from("/s"),
+            resume_session_id: None,
+            fork_session: None,
+            stdin_prompt: None,
+            workspace_root: None,
+        }
+    }
+
+    #[test]
+    fn read_only_args_go_first_and_a_class_that_passes_none_or_a_bare_token_fails() {
+        // A system prompt of `--` keeps its place right after `--system-prompt`.
+        let inv = invocation("--");
+        let bare = AgentInvocation {
+            read_only_dirs: None,
+            ..inv.clone()
+        };
+        let mut cmd = ClaudeCodeHarness.build_invocation(&bare);
+        let prepared = cmd.args.clone();
+        let added = add_read_only_args(&mut cmd, &ClaudeCodeHarness, &inv);
+        assert!(added.is_ok(), "{added:?}");
+        let rules = ClaudeCodeHarness.read_only_args(&inv).unwrap_or_default();
+        assert_eq!(cmd.args, [rules, prepared].concat());
+        let at = cmd.args.iter().position(|a| a == "--system-prompt");
+        assert_eq!(
+            at.and_then(|i| cmd.args.get(i + 1)).map(String::as_str),
+            Some("--")
+        );
+
+        let failing = [
+            vec![],
+            vec!["--add-dir", "/srv/ro"],
+            vec!["/srv/ro"],
+            vec!["--=x"],
+        ];
+        for tokens in failing {
+            let mut cmd = HarnessCommandLine::default();
+            let added = add_read_only_args(&mut cmd, &Passes(tokens.clone()), &inv);
+            assert!(
+                matches!(added, Err(ContractError::Harness(_))),
+                "{tokens:?}"
+            );
+            assert!(cmd.args.is_empty(), "{tokens:?}");
+        }
     }
 }

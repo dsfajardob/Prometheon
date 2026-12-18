@@ -77,17 +77,20 @@ impl_cli_harness_backend! {
         }
 
         fn validate_invocation(&self, invocation: &AgentInvocation) -> Result<(), ContractError> {
-            read_only_paths(invocation)
+            self.read_only_args(invocation).map(drop)
+        }
+
+        fn read_only_args(&self, invocation: &AgentInvocation) -> Result<Vec<String>, ContractError> {
+            let dirs = read_only_paths(invocation)
                 .iter()
-                .try_for_each(|dir| claude_rule_path(dir).map(drop))
-                .map_err(ContractError::InvalidInput)
+                .map(|dir| claude_rule_path(dir))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(ContractError::InvalidInput)?;
+            Ok(read_only_rules(&dirs))
         }
 
         fn build_invocation(&self, invocation: &AgentInvocation) -> HarnessCommandLine {
-            let read_only = read_only_paths(invocation)
-                .iter()
-                .map(|dir| claude_rule_path(dir))
-                .collect::<Result<Vec<_>, _>>();
+            let read_only = self.read_only_args(invocation);
             let mut args = vec![
                 "--print".to_owned(),
                 "--output-format".to_owned(),
@@ -123,7 +126,7 @@ impl_cli_harness_backend! {
             }
             args.push("--tools".to_owned());
             args.push(tools.join(","));
-            push_read_only_rules(&mut args, read_only.as_deref().unwrap_or_default());
+            args.extend(read_only.unwrap_or_default());
 
             let is_fork = invocation.fork_session == Some(true)
                 || matches!(invocation.conversation, ConversationMode::Fork { .. });
@@ -199,16 +202,15 @@ impl_cli_harness_backend! {
 
 /// Every path is user data, so it only ever travels inside `--flag=value`. `--add-dir` and the
 /// deny rules use the same normalised absolute path, so they always name the same folder.
-fn push_read_only_rules(args: &mut Vec<String>, dirs: &[String]) {
-    for dir in dirs {
-        args.push(format!("--add-dir={dir}"));
-    }
+fn read_only_rules(dirs: &[String]) -> Vec<String> {
+    let mut args: Vec<String> = dirs.iter().map(|dir| format!("--add-dir={dir}")).collect();
     for dir in dirs {
         for tool in ["Edit", "Write"] {
             // `//path` is absolute in Claude's permission rules (a single `/` is project-relative).
             args.push(format!("--disallowedTools={tool}(/{dir}/**)"));
         }
     }
+    args
 }
 
 /// The folder as one normalised absolute path (`/a/b`, no `.`, `..`, doubled or trailing
@@ -599,6 +601,18 @@ mod tests {
         for (dir, path) in held {
             assert_eq!(super::claude_rule_path(Path::new(dir)).as_deref(), Ok(path));
         }
+        // `read_only_args` is the one source of the rules `build_invocation` passes.
+        let mut inv = preview_invocation(None, None, String::new(), "Go".to_owned());
+        inv.read_only_dirs = Some(vec![PathBuf::from("/srv/ro/")]);
+        let rules = [
+            "--add-dir=/srv/ro",
+            "--disallowedTools=Edit(//srv/ro/**)",
+            "--disallowedTools=Write(//srv/ro/**)",
+        ];
+        let args = ClaudeCodeHarness.read_only_args(&inv).unwrap_or_default();
+        assert_eq!(args, rules);
+        let cmd = ClaudeCodeHarness.build_invocation(&inv).args;
+        assert!(cmd.windows(rules.len()).any(|w| w == rules), "{cmd:?}");
         let refused = [
             "/a(b",
             "/a)b",
