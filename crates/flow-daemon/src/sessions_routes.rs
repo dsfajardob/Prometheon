@@ -3842,90 +3842,75 @@ mod tests {
         let other = "the agent gave up";
         // (case, card slot, attempt before: number, state, ended_by, error; latest attempt:
         // number, state, has a run; the turn's and the card's mark)
-        let cases: [(
-            &str,
-            bool,
-            (u32, &str, Option<&str>, Option<&str>),
-            (u32, &str, bool),
-            Option<AttemptEnd>,
-            Option<AttemptEnd>,
-        ); 9] = [
+        type Before<'a> = (u32, &'a str, Option<&'a str>, Option<&'a str>);
+        type Marks = (Option<AttemptEnd>, Option<AttemptEnd>);
+        type Case<'a> = (&'a str, bool, Before<'a>, (u32, &'a str, bool), Marks);
+        let cases: [Case<'_>; 9] = [
             (
                 "stop now",
                 false,
                 (1, "failed", Some("stop_now"), None),
                 (2, "pending", false),
-                Some(StopNow),
-                None,
+                (Some(StopNow), None),
             ),
             (
                 "legacy run gone",
                 false,
                 (1, "failed", None, Some(RUN_GONE)),
                 (2, "pending", false),
-                Some(Shutdown),
-                None,
+                (Some(Shutdown), None),
             ),
             (
                 "legacy orphaned",
                 false,
                 (1, "failed", None, Some(ORPHANED_RUN_REASON)),
                 (2, "pending", false),
-                Some(Shutdown),
-                None,
+                (Some(Shutdown), None),
             ),
             (
                 "other failure",
                 false,
                 (1, "failed", None, Some(other)),
                 (2, "pending", false),
-                None,
-                None,
+                (None, None),
             ),
             (
                 "card slot",
                 true,
                 (1, "failed", Some("drained"), None),
                 (2, "pending", false),
-                Some(Drained),
-                Some(Drained),
+                (Some(Drained), Some(Drained)),
             ),
             (
                 "not consecutive",
                 false,
                 (1, "failed", Some("stop_now"), None),
                 (3, "pending", false),
-                None,
-                None,
+                (None, None),
             ),
             (
                 "next has a run",
                 false,
                 (1, "failed", Some("shutdown"), None),
                 (2, "pending", true),
-                None,
-                None,
+                (None, None),
             ),
             (
                 "next is running",
                 false,
                 (1, "failed", Some("shutdown"), None),
                 (2, "running", true),
-                None,
-                None,
+                (None, None),
             ),
             (
                 "user pause, no cut",
                 false,
                 (1, "succeeded", None, None),
                 (2, "pending", false),
-                None,
-                None,
+                (None, None),
             ),
         ];
-        for (case, card, (n, state, ended_by, error), (m, latest, run), turn_mark, card_mark) in
-            cases
-        {
+        for (case, card, (n, state, ended_by, error), (m, latest, run), marks) in cases {
             let mut s = session()?;
             let rows = [
                 cp(card, n, state, true, ended_by, error)?,
@@ -3936,7 +3921,7 @@ mod tests {
                 s.turns.first().and_then(|t| t.stopped_by),
                 s.cards.first().and_then(|c| c.stopped_by),
             );
-            assert_eq!(got, (turn_mark, card_mark), "{case}");
+            assert_eq!(got, marks, "{case}");
         }
         Ok(())
     }
