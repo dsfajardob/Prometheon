@@ -412,6 +412,26 @@ export type AppSettings = {
 	 *  when missing.
 	 */
 	keep_awake_while_running?: boolean | null,
+	/**  How the app names the user. */
+	profile?: UserProfile | null,
+	/**  How times and dates are written. */
+	locale?: LocalePreferences | null,
+	/**  The screen the app opens on. */
+	start_page?: StartPage | null,
+	/**  The CLI the Builder and a flow without its own choice run on. Ids only, never a key. */
+	default_cli?: DefaultCli | null,
+	/**  The YOLO switches a new session starts from, under the project's and the flow's. */
+	default_yolo?: YoloConfig | null,
+	appearance?: AppearancePreferences | null,
+	notifications?: NotificationPreferences | null,
+	/**  The confirmations the user turned off (only those of actions with an undo). */
+	confirmations?: ConfirmationPreferences | null,
+};
+
+export type AppearancePreferences = {
+	theme?: ThemePreference,
+	density?: DensityPreference,
+	motion?: MotionPreference,
 };
 
 /**  Query for listing artifacts; at least one field must be set. */
@@ -541,6 +561,8 @@ export type BuilderChat = {
 	archived: boolean,
 	orchestrator_agent_id?: AgentId | null,
 	cli_conversation_id?: string | null,
+	/**  The CLI that `cli_conversation_id` belongs to; another CLI starts a new conversation. */
+	cli_conversation_harness_id?: HarnessId | null,
 	target_flow_id?: FlowId | null,
 	target_agent_id?: AgentId | null,
 	draft_id?: BuilderDraftId | null,
@@ -836,6 +858,17 @@ export type ConcurrencySettings = {
 	per_harness_caps?: { [key in HarnessId]: number },
 };
 
+/**
+ *  An action whose confirmation the user may turn off: only actions that can be undone
+ *  (D-069).
+ */
+export type ConfirmableAction = "duplicate_flow" | "delete_flow" | "delete_nodes";
+
+/**  Every action asks by default; `skip` lists the ones that no longer ask. */
+export type ConfirmationPreferences = {
+	skip?: ConfirmableAction[],
+};
+
 /**  Whether an agent picks up its earlier conversation or starts clean each time it runs. */
 export type ContextMode = "resume" | "fresh";
 
@@ -1067,6 +1100,42 @@ export type DataPredicate = ({ Equals: {
 	min: number,
 } }) & { Equals?: never; JsonPointerTruthy?: never };
 
+export type DateStyle = "day_month_year" | "month_day_year" | "iso";
+
+/**
+ *  The CLI the Builder and a flow without its own choice run on. Ids only: the CLI signs in on
+ *  its own, the app keeps no credential for it.
+ */
+export type DefaultCli = {
+	harness_id: HarnessId,
+	/**  A model id of the harness descriptor; the CLI's own default when missing. */
+	model?: string | null,
+	effort?: EffortId | null,
+};
+
+/**  Which CLI the Builder and a flow without its own choice run on, and why. */
+export type DefaultCliResolution = {
+	/**  What the user or the project chose. */
+	chosen?: DefaultCli | null,
+	/**  What runs; `None` when nothing can. */
+	effective?: DefaultCli | null,
+	status: DefaultCliStatus,
+	source: SettingSource,
+	can_run_builder: boolean,
+};
+
+export type DefaultCliStatus = 
+/**  The chosen CLI is installed and offers the chosen model. */
+"ready" | 
+/**  No CLI is chosen; an installed one is used. */
+"not_set" | 
+/**  The chosen CLI is not installed. */
+"not_installed" | 
+/**  The chosen CLI no longer offers the chosen model. */
+"model_unavailable" | 
+/**  No CLI is installed at all. */
+"none_installed";
+
 /**
  *  A delivery puts the session branch's work into the user's branch. It goes through the
  *  checkout that has the target branch open, so the user's files follow the branch, and it is
@@ -1106,6 +1175,8 @@ export type DeliveryRecord = {
 	delivered_at_utc_ms: number,
 };
 
+export type DensityPreference = "comfortable" | "compact";
+
 export type DiffFileStat = {
 	path: string,
 	status: DiffFileStatus,
@@ -1143,6 +1214,15 @@ export type DisabledNodeRef = {
 export type EdgeInteraction = "OutputHandoff" | "Conversation" | "NextRound";
 
 export type EdgeKind = "Forward" | "LoopBack";
+
+/**  The preferences in force for the user, or for one project. */
+export type EffectivePreferences = {
+	/**  Every preference filled, the app default where no layer sets it. */
+	settings: AppSettings,
+	/**  The layer of each value, keyed by dotted setting path (`appearance.theme`). */
+	sources: { [key in string]: SettingSource },
+	default_cli: DefaultCliResolution,
+};
 
 /**
  *  An effort level as a CLI names it (`low`, `high`, `xhigh`, `minimal`). Open, because each
@@ -2116,6 +2196,8 @@ export type HeldBreakpointState = {
 	held_at_utc_ms: number,
 };
 
+export type HourCycle = "h24" | "h12";
+
 export type ImportCustomAgentRequest = {
 	source_path: string,
 	library_item_id?: LibraryItemId | null,
@@ -2458,6 +2540,12 @@ export type LocalServerProbe =
 /**  Something answered, but not with an OpenAI-compatible model list. */
 { status: "invalid_response"; message: string };
 
+/**  How times and dates are written. 24-hour clock and day-month-year by default. */
+export type LocalePreferences = {
+	hour_cycle?: HourCycle,
+	date_style?: DateStyle,
+};
+
 export type LogStream = "Stdout" | "Stderr" | "System";
 
 /**  Authentication state reported by probing a local CLI harness. */
@@ -2546,6 +2634,12 @@ export type ModelPrice = {
 	cached_input?: number | null,
 };
 
+/**
+ *  `system` follows the operating system's reduced-motion request, which is honoured whatever
+ *  this says.
+ */
+export type MotionPreference = "system" | "reduced";
+
 /**  How a cut run's node continues its work ([`CutRunRecord`]). */
 export type NodeContinuationMode = 
 /**  Continue the CLI's own conversation, told what happened meanwhile. */
@@ -2612,6 +2706,15 @@ export type NodePosition = {
 };
 
 export type NodeRunStatus = "Pending" | "Running" | "Succeeded" | "Skipped" | "Failed" | "Cancelled" | "RolledBack";
+
+export type NotificationKind = "needs_you" | "session_ended" | "quota_exhausted";
+
+/**  Desktop notifications. On, for every kind and with sound, by default. */
+export type NotificationPreferences = {
+	enabled?: boolean,
+	kinds?: NotificationKind[],
+	sound?: boolean,
+};
 
 /**
  *  The authoritative state of one open gate, kept in the workspace store's `session_gates`
@@ -2850,6 +2953,15 @@ export type ProjectFlowView = {
 
 export type ProjectId = string;
 
+/**
+ *  What a project changes of the user's preferences (`ProjectSettings::preferences`), kept in
+ *  the workspace store.
+ */
+export type ProjectPreferenceOverrides = {
+	default_cli?: DefaultCli | null,
+	default_max_parallel_cards?: number | null,
+};
+
 export type ProjectSettings = {
 	rag_strategy?: string | null,
 	git_name?: string | null,
@@ -2870,6 +2982,8 @@ export type ProjectSettings = {
 	documents_folder?: string | null,
 	env_names?: string[] | null,
 	disabled_node_ids?: NodeId[] | null,
+	/**  What this project changes of the user's preferences. */
+	preferences?: ProjectPreferenceOverrides | null,
 };
 
 /**
@@ -3542,6 +3656,8 @@ export type SessionLaunchSnapshot = {
 	/**  Only the nodes the user turned off in the launch form; the next launch starts from these. */
 	chosen_disabled_node_ids?: NodeId[] | null,
 	attachments?: SessionAttachment[] | null,
+	/**  How many cards run at once, resolved at launch from the project and the user. */
+	default_max_parallel_cards?: number | null,
 	launched_at_utc_ms: number,
 };
 
@@ -3687,6 +3803,32 @@ export type SettingOrigins = {
 	env_names: OverrideLayer,
 };
 
+/**  The layer a value in force comes from. */
+export type SettingSource = "app_default" | "user" | "project";
+
+/**  The file `Export settings` writes and `Import settings` reads. */
+export type SettingsExportFile = {
+	schema_version: number,
+	kind: string,
+	exported_at_utc_ms: number,
+	settings: AppSettings,
+};
+
+/**  What an import would do, by dotted setting path, before anything is written. */
+export type SettingsImportPreview = {
+	changed: string[],
+	unchanged: string[],
+	refused: FieldValidationError[],
+};
+
+/**  Where the app keeps its settings, for the Data and storage section. */
+export type SettingsStorageInfo = {
+	data_dir: string,
+	settings_file: string,
+	daemon_version: string,
+	known_workspace_count: number,
+};
+
 export type SlotReadiness = {
 	slot_key: string,
 	agent_id?: AgentId | null,
@@ -3758,6 +3900,9 @@ export type SpecVersionDiff = {
 	total_added_lines: number,
 	total_removed_lines: number,
 };
+
+/**  The screen the app opens on. Home by default. */
+export type StartPage = "home" | "flows" | "builder" | "agents" | "library" | "watch" | "dashboard";
 
 export type StartRunRequest = {
 	workspace_root?: string | null,
@@ -3911,6 +4056,8 @@ export type TalkLineStepOverride = {
 	enabled?: boolean | null,
 	max_messages?: number | null,
 };
+
+export type ThemePreference = "light" | "dark" | "system";
 
 /**  Tightest active quota window reported by the backing CLI provider, or `reported: false` when absent. */
 export type TightestPlanHealth = {
@@ -4238,6 +4385,11 @@ export type UpsertProjectAgentOverridesRequest = {
  *  total of the invocation. A harness reports whichever its CLI prints; the runner folds both.
  */
 export type UsageScope = "delta" | "total";
+
+/**  How the app names the user. No picture: the avatar is deferred. */
+export type UserProfile = {
+	display_name?: string | null,
+};
 
 export type ValidateFlowRequest = {
 	graph?: FlowGraph | null,

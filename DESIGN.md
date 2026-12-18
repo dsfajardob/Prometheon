@@ -151,6 +151,13 @@ Configured via root `components.json` (`style: "nova"`, Tailwind CSS v4 `@theme 
    - Auto-scrolls incoming lines only while pinned to the bottom; scrolling up pauses auto-scroll and surfaces a floating `"Jump to live tail"` pill (`xterm-jump-live-tail`).
 5. **Focus-Guarded Power-User Shortcuts:**
    - All canvas shortcuts (`/`, `Cmd/Ctrl+K` Quick Add, `F` Fit View, `Cmd/Ctrl+D` Duplicate, `Cmd/Ctrl+Z` Undo, `Cmd/Ctrl+S` Save, `Backspace`/`Delete`, `Escape` LIFO dismiss) MUST check `isEditableElementFocused(event.target)` first so typing inside inputs or prompt textareas never mutates the canvas.
+6. **Settings Screen (`packages/canvas/src/settings/`):**
+   - **One quiet section list, one open section.** A left list of sentence-case section names (each registered as a `SettingsSectionPlugin`, ordered by `order`) and the open section beside it; no tabs inside a section, no second list, no card per row. Search across every setting sits above the list and opens the section of the row it finds, focusing that row.
+   - **Rows save on change.** A new row writes as soon as its value changes and shows no Save button; only the older panels gathered under Runtime and limits keep their own Save.
+   - **Source only when it matters.** A row names where its value comes from (`From your settings`, `From this project`) only when the value is not the app default; a row at the app default shows no source and no reset.
+7. **Density & Motion Preferences:**
+   - The root element carries `data-density="comfortable | compact"` and `data-motion="system | reduced"`. `compact` lowers the spacing unit inside `PageContainer` only: text sizes never change, and the flow canvas (nodes, Step frames, the Step DAG rail and the HUD) never changes with density.
+   - `reduced` stops decorative motion (pulses, dash animation, slide-ins). The system's `prefers-reduced-motion: reduce` request is always honoured, whatever the setting says.
 
 ---
 

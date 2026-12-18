@@ -256,6 +256,9 @@ pub struct ProjectSettings {
     pub env_names: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disabled_node_ids: Option<Vec<NodeId>>,
+    /// What this project changes of the user's preferences.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferences: Option<crate::preferences::ProjectPreferenceOverrides>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1424,6 +1427,10 @@ mod tests {
             documents_folder: Some("docs".to_owned()),
             env_names: Some(vec!["CARGO_HOME".to_owned()]),
             disabled_node_ids: Some(vec![NodeId::from("node_1")]),
+            preferences: Some(crate::preferences::ProjectPreferenceOverrides {
+                default_cli: None,
+                default_max_parallel_cards: NonZeroU32::new(2),
+            }),
         };
         let mut project_with_settings = legacy_project;
         project_with_settings.settings = Some(settings.clone());

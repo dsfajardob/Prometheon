@@ -15,6 +15,7 @@ pub mod harness;
 pub mod invocations;
 pub mod library;
 pub mod overrides;
+pub mod preferences;
 pub mod projects_agents;
 pub mod session_runtime;
 pub mod sessions_turns;
@@ -104,6 +105,13 @@ pub use sessions_turns::{
     TurnAgentExecution, TurnConversationItem, TurnId, TurnOutputRecord, TurnOutputRequirement,
     TurnOutputSpec, TurnStatus, UpdateSessionCardRequest, UpdateSessionRequest,
     UpdateSessionTurnRequest, UpdateSessionYoloRequest, YoloConfig,
+};
+pub use preferences::{
+    AppearancePreferences, ConfirmableAction, ConfirmationPreferences, DateStyle, DefaultCli,
+    DefaultCliResolution, DefaultCliStatus, DensityPreference, EffectivePreferences, HourCycle,
+    LocalePreferences, MotionPreference, NotificationKind, NotificationPreferences,
+    ProjectPreferenceOverrides, SettingSource, SettingsExportFile, SettingsImportPreview,
+    SettingsStorageInfo, StartPage, ThemePreference, UserProfile,
 };
 pub use settings::AppSettings;
 pub use tools::{

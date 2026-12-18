@@ -21,7 +21,7 @@ use crate::{
     routes::AppState,
 };
 
-const KNOWN_KEYS: [&str; 11] = [
+const KNOWN_KEYS: [&str; 19] = [
     "default_orchestrator_harness",
     "workspace_root",
     "default_max_parallel_cards",
@@ -33,6 +33,14 @@ const KNOWN_KEYS: [&str; 11] = [
     "after_restart",
     "concurrency",
     "keep_awake_while_running",
+    "profile",
+    "locale",
+    "start_page",
+    "default_cli",
+    "default_yolo",
+    "appearance",
+    "notifications",
+    "confirmations",
 ];
 
 /// Returns `{data_dir}/settings.json`.
@@ -125,6 +133,14 @@ fn parse_settings_object(raw: &Value) -> Result<AppSettings, Spec002ApiError> {
         after_restart: parse_opt(obj, "after_restart", &mut errors),
         concurrency: parse_opt(obj, "concurrency", &mut errors),
         keep_awake_while_running: parse_opt(obj, "keep_awake_while_running", &mut errors),
+        profile: parse_opt(obj, "profile", &mut errors),
+        locale: parse_opt(obj, "locale", &mut errors),
+        start_page: parse_opt(obj, "start_page", &mut errors),
+        default_cli: parse_opt(obj, "default_cli", &mut errors),
+        default_yolo: parse_opt(obj, "default_yolo", &mut errors),
+        appearance: parse_opt(obj, "appearance", &mut errors),
+        notifications: parse_opt(obj, "notifications", &mut errors),
+        confirmations: parse_opt(obj, "confirmations", &mut errors),
     };
     if let Some(raw_url) = settings.local_model_server_url.take() {
         match validate_local_server_url(&raw_url) {
@@ -298,6 +314,20 @@ mod tests {
             after_restart: Some(flow_contracts::session_runtime::AfterRestartPolicy::AutoResume),
             concurrency: Some(flow_contracts::session_runtime::ConcurrencySettings::default()),
             keep_awake_while_running: Some(true),
+            profile: Some(flow_contracts::UserProfile {
+                display_name: Some("Ada".to_owned()),
+            }),
+            locale: Some(flow_contracts::LocalePreferences::default()),
+            start_page: Some(flow_contracts::StartPage::Flows),
+            default_cli: Some(flow_contracts::DefaultCli {
+                harness_id: HarnessId::new("ClaudeCode"),
+                model: None,
+                effort: None,
+            }),
+            default_yolo: Some(flow_contracts::YoloConfig::default()),
+            appearance: Some(flow_contracts::AppearancePreferences::default()),
+            notifications: Some(flow_contracts::NotificationPreferences::default()),
+            confirmations: Some(flow_contracts::ConfirmationPreferences::default()),
         };
         let value = serde_json::to_value(&full)?;
         let obj = value
