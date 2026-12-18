@@ -598,6 +598,34 @@ async fn probe_finds_dirty_ignored_and_linked_targets() -> TestResult {
         .map(|fact| fact.dirty)
         .collect();
     assert_eq!(dirty, [false, true, true]);
+    // A workspace that is a subfolder of its repository: Git names paths from the root.
+    let outer = fx.repo.join("../outer");
+    tokio::fs::create_dir_all(outer.join("ws/docs")).await?;
+    git(&outer, &["init", "-q"]).await?;
+    tokio::fs::write(outer.join("ws/docs/kept.md"), "a\n").await?;
+    tokio::fs::write(outer.join("ws/docs/mine.md"), "a\n").await?;
+    git(&outer, &["add", "--", "ws"]).await?;
+    git(
+        &outer,
+        &[
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@example.invalid",
+            "commit",
+            "-qm",
+            "ws",
+        ],
+    )
+    .await?;
+    tokio::fs::write(outer.join("ws/docs/mine.md"), "edited\n").await?;
+    let session = docs(&[("kept.md", "x"), ("mine.md", "x")]);
+    let dirty: Vec<bool> = probe_documents(&outer.join("ws"), &docs_settings(), &session)
+        .await?
+        .iter()
+        .map(|fact| fact.dirty)
+        .collect();
+    assert_eq!(dirty, [false, true]);
     Ok(())
 }
 
@@ -628,6 +656,17 @@ async fn documents_commit_on_the_session_branch_or_change_nothing() -> TestResul
             tokio::fs::write(&hook, "#!/bin/sh\necho refused by hook >&2\nexit 1\n").await?;
             tokio::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).await?;
         }
+        // A leftover of a daemon that is gone (its process id no longer runs), and one of a
+        // running process: the next commit discards only the first.
+        let mut ended = std::process::Command::new("true").spawn()?;
+        ended.wait()?;
+        let gone = fx
+            .repo
+            .join(format!(".git/prometheon-documents-{}-dead", ended.id()));
+        let alive = fx.repo.join(".git/prometheon-documents-1-alive");
+        for leftover in [&gone, &alive] {
+            tokio::fs::create_dir_all(leftover).await?;
+        }
         let (before, main) = (fx.head(&fx.session).await?, fx.head("main").await?);
         let status = git(&fx.repo, &["status", "--porcelain", "--ignored"]).await?;
         let documents = docs(&[("docs/spec.md", "spec\n"), ("docs/link.md", "doc\n")]);
@@ -636,6 +675,9 @@ async fn documents_commit_on_the_session_branch_or_change_nothing() -> TestResul
             .driver
             .commit_documents_to_session_branch(&fx.repo, &branch, &documents, "Docs")
             .await;
+        if case != "open" {
+            assert!(!gone.exists() && alive.exists(), "{case}");
+        }
         if case == "hook" {
             let Err(ContractError::GitHookRejected { output, .. }) = made else {
                 return Err(format!("not refused: {made:?}").into());

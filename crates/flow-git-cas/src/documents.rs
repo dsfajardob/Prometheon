@@ -9,7 +9,7 @@
 //! never written through a symbolic link.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     ffi::OsStr,
     io,
     path::{Path, PathBuf},
@@ -140,12 +140,15 @@ pub async fn probe_documents(
             out.stderr
         )));
     }
-    // Entries are `XY <path>`, relative to the folder.
+    // Entries are `XY <path>`, relative to the repository's root whatever `status.relativePaths`
+    // says: strip the folder's own place in the repository (a workspace may be a subfolder).
+    let prefix = git(folder, ["rev-parse", "--show-prefix"]).await?;
     let dirty: Vec<String> = out
         .stdout
         .split(|byte| *byte == 0)
         .filter_map(|entry| entry.get(3..))
         .map(|path| String::from_utf8_lossy(path).into_owned())
+        .filter_map(|path| path.strip_prefix(prefix.as_str()).map(str::to_owned))
         .collect();
     let mut ignored = ignored_paths(folder, &paths).await?;
     // `ls-files` lists only files on disk: a document not written yet, going to an ignored
@@ -269,9 +272,21 @@ pub async fn extract_changed_documents(
 
 /// Removes the documents worktree at `dest` and anything left in it.
 async fn discard_worktree(repo: &Path, dest: &Path) {
+    // A `worktree add` killed partway leaves it locked; `--force` twice removes a locked one.
+    let _ = git_raw(
+        repo,
+        [
+            OsStr::new("worktree"),
+            OsStr::new("unlock"),
+            OsStr::new("--"),
+            dest.as_os_str(),
+        ],
+    )
+    .await;
     let remove = [
         OsStr::new("worktree"),
         OsStr::new("remove"),
+        OsStr::new("--force"),
         OsStr::new("--force"),
     ];
     let _ = git_raw(
@@ -303,6 +318,57 @@ impl Drop for WorktreeGuard {
     }
 }
 
+const WORKTREE_PREFIX: &str = "prometheon-documents-";
+
+/// Discards the documents worktrees a process that is no longer running left behind (a crash,
+/// or a drop with no runtime to clean up); the caller holds the repository's lock. Worktrees
+/// of this process and of running ones are left alone.
+async fn sweep_leftover_worktrees(repo: &Path, common: &Path) {
+    let mut names = BTreeSet::new();
+    for dir in [common.to_path_buf(), common.join("worktrees")] {
+        let Ok(mut entries) = tokio::fs::read_dir(&dir).await else {
+            continue;
+        };
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            if let Some(name) = entry.file_name().to_str() {
+                names.insert(name.to_owned());
+            }
+        }
+    }
+    for name in names {
+        let Some(pid) = name
+            .strip_prefix(WORKTREE_PREFIX)
+            .and_then(|rest| rest.split('-').next())
+            .and_then(|pid| pid.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        if pid != std::process::id() && !process_running(pid) {
+            discard_worktree(repo, &common.join(&name)).await;
+        }
+    }
+}
+
+/// Whether a process with this id runs; unknown counts as running, so nothing of it is touched.
+#[cfg(unix)]
+fn process_running(pid: u32) -> bool {
+    let Some(pid) = i32::try_from(pid)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+    else {
+        return true;
+    };
+    !matches!(
+        rustix::process::test_kill_process(pid),
+        Err(rustix::io::Errno::SRCH)
+    )
+}
+
+#[cfg(not(unix))]
+fn process_running(_pid: u32) -> bool {
+    true
+}
+
 /// A worktree name no other call or daemon uses: process id and a random number.
 fn unique_worktree_name() -> String {
     use std::hash::{BuildHasher, Hasher};
@@ -313,7 +379,7 @@ fn unique_worktree_name() -> String {
             .map_or(0, |since| since.as_nanos()),
     );
     format!(
-        "prometheon-documents-{}-{:016x}",
+        "{WORKTREE_PREFIX}{}-{:016x}",
         std::process::id(),
         hasher.finish()
     )
@@ -336,7 +402,9 @@ pub(crate) async fn commit_documents(
         }
     }
     let previous = require_head(repo, session_ref).await?;
-    let dest = common_dir(repo).await?.join(unique_worktree_name());
+    let common = common_dir(repo).await?;
+    sweep_leftover_worktrees(repo, &common).await;
+    let dest = common.join(unique_worktree_name());
     let mut guard = WorktreeGuard {
         repo: repo.to_path_buf(),
         dest: Some(dest.clone()),
