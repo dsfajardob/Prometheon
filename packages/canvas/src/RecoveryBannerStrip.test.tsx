@@ -42,6 +42,8 @@ function fakeClient(overrides: Partial<FakeClient> = {}): FakeClient {
     resumeTriggers: vi.fn(async () => EMPTY),
     getGeneralSettings: vi.fn(async () => general),
     updateGeneralSettings: vi.fn(async (next: GeneralSettings) => { general = next; return general; }),
+    getConcurrencySettings: vi.fn(async () => ({})),
+    updateConcurrencySettings: vi.fn(async () => ({})),
     ...overrides,
   };
 }
@@ -173,7 +175,7 @@ describe('Stop everything', () => {
 describe('SettingsGeneralPanel', () => {
   it('locks the choice until it is read and while it saves, and keeps Resume on its own across a reload', async () => {
     const client = fakeClient();
-    const first = render(<SettingsGeneralPanel client={client} />);
+    const first = render(<SettingsGeneralPanel client={client} harnesses={[]} />);
     const auto = screen.getByTestId('settings-after-restart-auto_resume');
     expect(auto.hasAttribute('disabled')).toBe(true);
     await waitFor(() => { expect(auto.hasAttribute('disabled')).toBe(false); });
@@ -185,7 +187,7 @@ describe('SettingsGeneralPanel', () => {
     expect(client.updateGeneralSettings).toHaveBeenCalledTimes(1);
     expect(client.updateGeneralSettings).toHaveBeenCalledWith({ after_restart_policy: 'auto_resume' });
     first.unmount();
-    render(<SettingsGeneralPanel client={client} />);
+    render(<SettingsGeneralPanel client={client} harnesses={[]} />);
     await waitFor(() => {
       expect(screen.getByTestId('settings-after-restart-auto_resume').getAttribute('aria-pressed')).toBe('true');
     });

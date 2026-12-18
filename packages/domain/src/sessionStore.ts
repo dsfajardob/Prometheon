@@ -36,7 +36,7 @@ import {
 } from './sessionRules';
 import type { ArtifactsApiClient } from './artifactsApiClient';
 import { GateConflictError } from './spec003ApiClient';
-import type { SessionControlAction, Spec003ApiClient } from './spec003ApiClient';
+import type { SessionControlAction, SessionQueueChange, Spec003ApiClient } from './spec003ApiClient';
 import { Spec002ApiError } from './spec002ApiClient';
 import { isYoloOn, sessionYoloSwitches, withYoloFlips } from './sessionYolo';
 import type { YoloFlip } from './sessionYolo';
@@ -61,7 +61,27 @@ interface SessionStoreData {
   readonly yoloFlips: Readonly<Record<SessionId, readonly YoloFlip[]>>;
   /** Why the last switch change of a session failed, in plain words. */
   readonly yoloErrors: Readonly<Record<SessionId, string>>;
+  /** Nodes of each watched session waiting for a place to run, from its live events. */
+  readonly queuedNodes: Readonly<Record<SessionId, readonly QueuedNode[]>>;
 }
+
+/** A node waiting for a place to run; `position` 1 is next. */
+export interface QueuedNode {
+  readonly runId: string;
+  readonly nodeId: string;
+  readonly position: number;
+}
+
+/** The line after one change: a node moves to its new place or leaves; a run's end empties its part. */
+export function applyQueueChange(line: readonly QueuedNode[], change: SessionQueueChange): readonly QueuedNode[] {
+  const rest = line.filter((q) => q.runId !== change.runId || (change.nodeId !== null && q.nodeId !== change.nodeId));
+  return change.nodeId !== null && change.position !== null
+    ? [...rest, { runId: change.runId, nodeId: change.nodeId, position: change.position }]
+    : rest;
+}
+
+/** Session events after which no node of the session waits in line (asking for a pause drains the line). */
+const QUEUE_CLEARING_EVENT_TYPES: ReadonlySet<string> = new Set(['session_pausing', 'session_paused', 'session_finished']);
 
 /** The part of the daemon client the recovery strip and the Stop everything button need. */
 export type RecoveryClient = Pick<
@@ -282,6 +302,7 @@ function createInitialData(): SessionStoreData {
     emergencyStopReport: null,
     yoloFlips: {},
     yoloErrors: {},
+    queuedNodes: {},
   };
 }
 
@@ -1426,6 +1447,17 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       const stop = client.connectSessionEvents(sessionId, {
         onEvent: (frame) => {
           if (frame.stream !== 'session') return;
+          const change = frame.queue;
+          if (change !== undefined || QUEUE_CLEARING_EVENT_TYPES.has(frame.type)) {
+            set((state) => ({
+              queuedNodes: {
+                ...state.queuedNodes,
+                [sessionId]: change === undefined ? [] : applyQueueChange(state.queuedNodes[sessionId] ?? [], change),
+              },
+            }));
+          }
+          // A move in line changes nothing else of the session; every other event may.
+          if (frame.type === 'node_queue_updated') return;
           void refresh();
           if (GATE_EVENT_TYPES.has(frame.type)) void get().loadGates(client);
         },
