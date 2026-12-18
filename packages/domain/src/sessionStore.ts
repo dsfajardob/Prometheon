@@ -52,8 +52,11 @@ interface SessionStoreData {
   readonly artifactsClient: ArtifactsApiClient | null;
   /** The open gates the daemon reported with its attention items; null until first read. */
   readonly gates: readonly OpenGate[] | null;
-  /** Triggers whose latest firing was held back, from the same attention read as the gates. */
-  readonly blockedTriggers: readonly AttentionItem[];
+  /**
+   * Triggers whose latest firing was held back and sessions held at a breakpoint: the attention
+   * items only the daemon knows, from the same read as the gates.
+   */
+  readonly daemonAttention: readonly AttentionItem[];
   /** True when the last read of the open gates failed; `gates` still holds the last good list. */
   readonly gatesReadFailed: boolean;
   /** One calm line about a gate whose decision was refused because the gate moved on. */
@@ -261,7 +264,8 @@ export function findGateForAttention(
 }
 
 /** The session events after which the open gates are read again. */
-const GATE_EVENT_TYPES: ReadonlySet<string> = new Set(['gate_opened', 'gate_resolved', 'session_finished']);
+// The events that change what the daemon's attention read reports (gates and held breakpoints).
+const ATTENTION_EVENT_TYPES: ReadonlySet<string> = new Set(['gate_opened', 'gate_resolved', 'breakpoint_reached', 'breakpoint_resolved', 'session_finished']);
 
 let localIdCounter = 0;
 
@@ -316,7 +320,7 @@ function createInitialData(): SessionStoreData {
     client: null,
     artifactsClient: null,
     gates: null,
-    blockedTriggers: [],
+    daemonAttention: [],
     gatesReadFailed: false,
     gateNotice: null,
     recoveryBanner: null,
@@ -1484,7 +1488,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
           if (frame.type === 'node_queue_updated') return;
           void refresh();
           if (frame.type.startsWith('breakpoint_') || frame.type === 'session_finished') void get().loadHeldBreakpoints(sessionId, client);
-          if (GATE_EVENT_TYPES.has(frame.type)) void get().loadGates(client);
+          if (ATTENTION_EVENT_TYPES.has(frame.type)) void get().loadGates(client);
         },
       });
       sessionWatches.set(sessionId, { count: 1, stop });
@@ -1502,7 +1506,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
         // A notice about a gate that is no longer open has nothing left to explain.
         set((state) => ({
           gates,
-          blockedTriggers: items.filter((item) => item.kind === 'BlockedTrigger'),
+          daemonAttention: items.filter((item) => item.kind === 'BlockedTrigger' || item.kind === 'BreakpointReached'),
           gatesReadFailed: false,
           gateNotice: state.gateNotice !== null && gates.some((g) => g.gate_id === state.gateNotice?.gateId) ? state.gateNotice : null,
         }));

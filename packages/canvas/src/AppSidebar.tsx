@@ -180,7 +180,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
   const activeProjectId = useProjectStore((state) => state.activeProjectId);
   const allAgents = useAgentRosterStore((state) => state.agents);
   const sessions = useSessionStore((state) => state.sessions);
-  const blockedTriggers = useSessionStore((state) => state.blockedTriggers);
+  const daemonAttention = useSessionStore((state) => state.daemonAttention);
 
   const resolvedSpec002Client = useMemo<Spec002ApiClient>(
     () => spec002Client ?? createSpec002ApiClient(resolveApiBaseUrl()),
@@ -206,8 +206,8 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
   const stopHint = stopError !== null ? `Could not stop everything: ${stopError}` : 'Pause every session, cut its runs and hold triggers back';
 
   const attentionCount = useMemo<number>(
-    () => computeAttentionItems(sessions, allAgents).length + blockedTriggers.length,
-    [sessions, allAgents, blockedTriggers],
+    () => computeAttentionItems(sessions, allAgents).length + daemonAttention.length,
+    [sessions, allAgents, daemonAttention],
   );
 
   const sortedWorkspaceProjects = useMemo<readonly Project[]>(

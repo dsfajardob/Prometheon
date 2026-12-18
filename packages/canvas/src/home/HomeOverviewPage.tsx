@@ -344,11 +344,11 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
   };
 
   // Triggers that fired but did not start their session are known only to the daemon.
-  const blockedTriggers = useSessionStore((state) => state.blockedTriggers);
+  const daemonAttention = useSessionStore((state) => state.daemonAttention);
 
   const attentionItems = useMemo<readonly AttentionItem[]>(
-    () => [...computeAttentionItems(sessions, agents), ...blockedTriggers],
-    [sessions, agents, blockedTriggers],
+    () => [...computeAttentionItems(sessions, agents), ...daemonAttention],
+    [sessions, agents, daemonAttention],
   );
 
   // A session stopped at a gate does not go on, so it is not offered under Continue.
@@ -911,6 +911,8 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                 const hasSessionTarget = item.session_id.trim().length > 0;
                 const triggerProjectId = item.kind === 'BlockedTrigger' ? (item.project_id ?? null) : null;
                 const triggerId = item.trigger_id ?? null;
+                // A held breakpoint opens its own inspector in the Graph view, found by its id.
+                const breakpointId = item.kind === 'BreakpointReached' ? (item.breakpoint_id ?? null) : null;
 
                 return (
                   <li
@@ -935,7 +937,19 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                     </div>
 
                     <div className="flex shrink-0 items-center gap-1.5">
-                      {hasSessionTarget ? (
+                      {hasSessionTarget && breakpointId !== null ? (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          testId={`attention-inspect-breakpoint-${item.id}`}
+                          onClick={(): void => {
+                            useSessionStore.getState().focusBreakpoint(breakpointId);
+                            onOpenSession(item.session_id, 'graph');
+                          }}
+                        >
+                          {item.action_label}
+                        </Button>
+                      ) : hasSessionTarget ? (
                         <Button
                           variant="ghost"
                           size="sm"
