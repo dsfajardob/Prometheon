@@ -1446,11 +1446,10 @@ async fn get_session(
     let found = (state.workspaces)
         .search(&state.db, false, |entry, store| async move {
             let project = Some((&entry.id, entry.name.as_str()));
-            let Some(mut session) = store.db().get_session(sid, project).await? else {
+            let Some(session) = store.db().get_session(sid, project).await? else {
                 return Ok(None);
             };
-            fill_stopped_by(&mut session, &store.db().list_checkpoints(sid).await?);
-            Ok(Some(session))
+            Ok(Some(with_stopped_by(&store, session).await?))
         })
         .await?;
     let WorkspaceSearch::Found(session) = found else {
@@ -1459,6 +1458,16 @@ async fn get_session(
         )));
     };
     Ok(Json(session))
+}
+
+/// A session a route answers with, its stopped work marked from one read of its checkpoints.
+async fn with_stopped_by(
+    store: &WorkspaceStore,
+    mut session: Session,
+) -> Result<Session, DaemonError> {
+    let checkpoints = store.db().list_checkpoints(&session.id).await?;
+    fill_stopped_by(&mut session, &checkpoints);
+    Ok(session)
 }
 
 /// Marks the turns and cards whose work stopped part-way and waits to run again. A unit (turn
@@ -1575,7 +1584,7 @@ async fn update_session(
             "Session '{session_id}' not found"
         )));
     };
-    Ok(Json(saved))
+    Ok(Json(with_stopped_by(&store, saved).await?))
 }
 
 async fn delete_session(
@@ -1634,7 +1643,10 @@ async fn create_session_turn(
         )));
     };
     wake_driver(&state, &store, &session_id).await;
-    Ok((StatusCode::CREATED, Json(saved)))
+    Ok((
+        StatusCode::CREATED,
+        Json(with_stopped_by(&store, saved).await?),
+    ))
 }
 
 async fn update_session_turn(
@@ -1751,7 +1763,7 @@ async fn update_session_turn(
         return Err(Spec002ApiError::not_found(format!("Session '{session_id}' not found")).into());
     };
     wake_driver(&state, &store, &session_id).await;
-    Ok(Json(saved))
+    Ok(Json(with_stopped_by(&store, saved).await?))
 }
 
 /// The turn as the store has it: its outputs, agents' work, conversation and activity.
@@ -1972,7 +1984,10 @@ async fn control_session(state: &AppState, sid: SessionId, control: SessionContr
             Spec002ApiError::conflict(detail, Vec::new())
         })?;
         if next == current {
-            return Ok((StatusCode::ACCEPTED, Json(session)));
+            return Ok((
+                StatusCode::ACCEPTED,
+                Json(with_stopped_by(&store, session).await?),
+            ));
         }
         let now = now_utc_ms();
         let ending = match control {
@@ -2052,7 +2067,10 @@ async fn control_session(state: &AppState, sid: SessionId, control: SessionContr
         let _ = state.run_manager.cancel_run(run_id).await;
     }
     wake_driver(state, &store, &sid).await;
-    Ok((StatusCode::ACCEPTED, Json(session)))
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(with_stopped_by(&store, session).await?),
+    ))
 }
 
 async fn delete_session_turn(
@@ -2100,7 +2118,7 @@ async fn delete_session_turn(
         )));
     };
     wake_driver(&state, &store, &session_id).await;
-    Ok(Json(saved))
+    Ok(Json(with_stopped_by(&store, saved).await?))
 }
 
 // ─── BOARD CARDS ────────────────────────────────────────────────────────────
@@ -2216,7 +2234,10 @@ async fn create_session_card(
         )));
     };
     wake_driver(&state, &store, &session_id).await;
-    Ok((StatusCode::CREATED, Json(saved)))
+    Ok((
+        StatusCode::CREATED,
+        Json(with_stopped_by(&store, saved).await?),
+    ))
 }
 
 async fn update_session_card(
@@ -2372,7 +2393,7 @@ async fn update_session_card(
         )));
     };
     wake_driver(&state, &store, &session_id).await;
-    Ok(Json(saved))
+    Ok(Json(with_stopped_by(&store, saved).await?))
 }
 
 async fn delete_session_card(
@@ -2401,7 +2422,7 @@ async fn delete_session_card(
         )));
     };
     wake_driver(&state, &store, &session_id).await;
-    Ok(Json(saved))
+    Ok(Json(with_stopped_by(&store, saved).await?))
 }
 
 // ─── STRUCTURED PM CARD SYNC & DEPENDENCY GUARDS ────────────────────────────
@@ -2895,7 +2916,7 @@ async fn sync_turn_cards(
         )));
     };
     wake_driver(&state, &store, &session_id).await;
-    Ok(Json(saved))
+    Ok(Json(with_stopped_by(&store, saved).await?))
 }
 
 // ─── DECLARATIVE SESSION TEMPLATES ──────────────────────────────────────────
@@ -3763,11 +3784,160 @@ async fn revise_session_spec(
     wake_driver(&state, &store, &session_id).await;
 
     Ok(Json(ReviseSessionSpecResponse {
-        session: saved,
+        session: with_stopped_by(&store, saved).await?,
         spec_version: Some(next_spec_version),
         reset_turn_id: plan.reset_turn_id,
         reopened_turn_ids: plan.reopened_turn_ids,
         preserved_card_ids: plan.preserved_card_ids,
         replaced_card_ids: plan.replaceable_card_ids,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn session() -> Result<Session, serde_json::Error> {
+        let turn = json!({"id": "trn", "session_id": "ses", "order_index": 0, "round": 1, "title": "Build",
+            "requires": "", "output_spec": {"requirement": "Optional", "expected_kind": null, "description": ""},
+            "human_gate": false, "loop_label": null, "status": "Pending", "started_at_utc_ms": null,
+            "ended_at_utc_ms": null, "duration_ms": 0, "tokens": {"input_tokens": 0, "output_tokens": 0},
+            "agents": [], "outputs": [], "conversation": [], "activity": []});
+        let card = json!({"id": "crd", "session_id": "ses", "code": "C-1", "title": "C", "brief": "",
+            "column": "InProgress", "group_name": null, "tags": [], "depends_on_codes": [],
+            "assigned_agent_name": null, "author_name": "A", "round": 1, "iteration": 1,
+            "max_iterations": 3, "size": "M", "branch_name": null, "commits_count": 0,
+            "passed_qa_first_try": false, "sent_back_count": 0, "total_tokens": 0, "updated_at_utc_ms": 1});
+        serde_json::from_value(
+            json!({"id": "ses", "project_name": "P", "title": "S", "brief": "",
+            "status": "Paused", "yolo_enabled": false, "delivered_round": 0, "current_round": 1,
+            "delivery_policy": "AfterEachRoundIntegration", "commit_author_mode": "KeepAgentName",
+            "turns": [turn], "cards": [card], "timeline": [], "assets": [],
+            "created_at_utc_ms": 1, "updated_at_utc_ms": 1}),
+        )
+    }
+
+    /// An attempt of the turn (or of its card `crd`): its number, state, whether it has a run,
+    /// how it ended and its error.
+    fn cp(
+        card: bool,
+        attempt: u32,
+        state: &str,
+        run: bool,
+        ended_by: Option<&str>,
+        error: Option<&str>,
+    ) -> Result<SessionCheckpoint, serde_json::Error> {
+        serde_json::from_value(json!({"session_id": "ses", "turn_id": "trn",
+            "card_id": card.then_some("crd"), "attempt": attempt, "state": state,
+            "run_id": run.then_some("run_1"), "output_validation": [], "error": error,
+            "ended_by": ended_by, "updated_at_utc_ms": 1}))
+    }
+
+    #[test]
+    fn fill_stopped_by_marks_only_a_cut_attempt_asked_again() -> TestResult {
+        use AttemptEnd::{Drained, Shutdown, StopNow};
+        let other = "the agent gave up";
+        // (case, card slot, attempt before: number, state, ended_by, error; latest attempt:
+        // number, state, has a run; the turn's and the card's mark)
+        let cases: [(
+            &str,
+            bool,
+            (u32, &str, Option<&str>, Option<&str>),
+            (u32, &str, bool),
+            Option<AttemptEnd>,
+            Option<AttemptEnd>,
+        ); 9] = [
+            (
+                "stop now",
+                false,
+                (1, "failed", Some("stop_now"), None),
+                (2, "pending", false),
+                Some(StopNow),
+                None,
+            ),
+            (
+                "legacy run gone",
+                false,
+                (1, "failed", None, Some(RUN_GONE)),
+                (2, "pending", false),
+                Some(Shutdown),
+                None,
+            ),
+            (
+                "legacy orphaned",
+                false,
+                (1, "failed", None, Some(ORPHANED_RUN_REASON)),
+                (2, "pending", false),
+                Some(Shutdown),
+                None,
+            ),
+            (
+                "other failure",
+                false,
+                (1, "failed", None, Some(other)),
+                (2, "pending", false),
+                None,
+                None,
+            ),
+            (
+                "card slot",
+                true,
+                (1, "failed", Some("drained"), None),
+                (2, "pending", false),
+                Some(Drained),
+                Some(Drained),
+            ),
+            (
+                "not consecutive",
+                false,
+                (1, "failed", Some("stop_now"), None),
+                (3, "pending", false),
+                None,
+                None,
+            ),
+            (
+                "next has a run",
+                false,
+                (1, "failed", Some("shutdown"), None),
+                (2, "pending", true),
+                None,
+                None,
+            ),
+            (
+                "next is running",
+                false,
+                (1, "failed", Some("shutdown"), None),
+                (2, "running", true),
+                None,
+                None,
+            ),
+            (
+                "user pause, no cut",
+                false,
+                (1, "succeeded", None, None),
+                (2, "pending", false),
+                None,
+                None,
+            ),
+        ];
+        for (case, card, (n, state, ended_by, error), (m, latest, run), turn_mark, card_mark) in
+            cases
+        {
+            let mut s = session()?;
+            let rows = [
+                cp(card, n, state, true, ended_by, error)?,
+                cp(card, m, latest, run, None, None)?,
+            ];
+            fill_stopped_by(&mut s, &rows);
+            let got = (
+                s.turns.first().and_then(|t| t.stopped_by),
+                s.cards.first().and_then(|c| c.stopped_by),
+            );
+            assert_eq!(got, (turn_mark, card_mark), "{case}");
+        }
+        Ok(())
+    }
 }
