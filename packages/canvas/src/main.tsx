@@ -9,17 +9,16 @@ import {
   createWorkerApiClient,
   useAppSettingsStore,
 } from '@prometheon/domain';
-import { syncThemeFromStorage } from '@prometheon/ui';
 import { FlowWorkbench } from './FlowWorkbench';
 import { resolveApiBaseUrl } from './origin';
 import { ConversationsClientContext } from './session/ConversationThreadsPanel';
+import { startApplyingSettings } from './settings/applySettings';
 import './styles.css';
-
-syncThemeFromStorage();
 
 // One worker client for the app; the preferences load before the first render so every screen
 // can read them without opening Settings. A failed read leaves the app defaults in place.
 const workerClient = createWorkerApiClient(resolveApiBaseUrl());
+startApplyingSettings(workerClient);
 void useAppSettingsStore.getState().load(workerClient).catch(() => undefined);
 
 const rootElement = document.getElementById('root');

@@ -1,0 +1,103 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AppSettings, EffectivePreferences } from '@prometheon/contracts';
+import { useAppSettingsStore, useNavigationStore } from '@prometheon/domain';
+import { THEME_STORAGE_KEY, getStoredThemePreference, setThemePreference } from '@prometheon/ui';
+import {
+  formatClockTime,
+  formatDateTimeStamp,
+  formatLocalDateTimeStamp,
+  formatTimelineTick,
+  setDateTimeFormat,
+} from '../session/sessionFormatters';
+import type { DateTimeFormat } from '../session/sessionFormatters';
+import { PREFS_STORAGE_KEY, readPrefsCopy, startApplyingSettings } from './applySettings';
+
+function fakeClient(file: AppSettings) {
+  let saved = file;
+  const effective: EffectivePreferences = {
+    settings: {}, sources: {}, default_cli: { status: 'not_set', source: 'app_default', can_run_builder: true },
+  };
+  return {
+    getSettings: vi.fn(() => Promise.resolve(saved)),
+    getEffectivePreferences: vi.fn(() => Promise.resolve(effective)),
+    patchSettings: vi.fn((patch: AppSettings) => {
+      saved = { ...saved, ...patch };
+      return Promise.resolve(saved);
+    }),
+  };
+}
+
+let stop: (() => void) | null = null;
+
+beforeEach(() => {
+  localStorage.clear();
+  setThemePreference('light');
+  useNavigationStore.getState().resetNavigation();
+  useAppSettingsStore.setState({ settings: {}, effective: null, projectEffective: {} });
+});
+
+afterEach(() => {
+  stop?.();
+  stop = null;
+  setDateTimeFormat({ hourCycle: 'h24', dateStyle: 'day_month_year' });
+});
+
+describe('startApplyingSettings', () => {
+  it.each([
+    ['the file wins over the copy', { appearance: { theme: 'dark', density: 'compact' }, start_page: 'flows' }, 'dark', 'compact', 'flows'],
+    ['a key the file lacks keeps the copy', {}, 'system', 'comfortable', 'library'],
+  ] as const)('%s', async (_name, file, theme, density, startPage) => {
+    localStorage.setItem(THEME_STORAGE_KEY, 'system');
+    localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify({ density: 'comfortable', start_page: 'library' }));
+    const client = fakeClient(file);
+    stop = startApplyingSettings(client);
+    expect(document.documentElement.dataset['density']).toBe('comfortable');
+    expect(useNavigationStore.getState().activePage).toBe('library');
+    await useAppSettingsStore.getState().load(client);
+    expect(getStoredThemePreference()).toBe(theme);
+    expect(document.documentElement.dataset['density']).toBe(density);
+    expect(readPrefsCopy()).toMatchObject({ density, start_page: startPage });
+    // The start screen came from the copy before the first render: a later load never navigates.
+    expect(useNavigationStore.getState().activePage).toBe('library');
+    expect(client.patchSettings).not.toHaveBeenCalled();
+  });
+
+  it('takes the start screen from the first load only when there is no copy and nobody navigated', async () => {
+    const client = fakeClient({ start_page: 'flows' });
+    stop = startApplyingSettings(client);
+    await useAppSettingsStore.getState().load(client);
+    expect(useNavigationStore.getState().activePage).toBe('flows');
+    useNavigationStore.getState().setActivePage('home');
+    await useAppSettingsStore.getState().patch(client, { start_page: 'agents' });
+    expect(useNavigationStore.getState().activePage).toBe('home');
+  });
+
+  it('saves a theme the user picks with one PATCH', async () => {
+    const client = fakeClient({ appearance: { density: 'compact', theme: 'light' } });
+    stop = startApplyingSettings(client);
+    await useAppSettingsStore.getState().load(client);
+    setThemePreference('dark');
+    await vi.waitFor(() => expect(useAppSettingsStore.getState().settings.appearance?.theme).toBe('dark'));
+    expect(client.patchSettings).toHaveBeenCalledTimes(1);
+    expect(client.patchSettings).toHaveBeenCalledWith({ appearance: { density: 'compact', theme: 'dark' } });
+  });
+});
+
+describe('date and time format', () => {
+  // 2026-01-05 21:07:09 UTC
+  const ms = Date.UTC(2026, 0, 5, 21, 7, 9);
+  it.each<[DateTimeFormat, string, string, string]>([
+    [{ hourCycle: 'h24', dateStyle: 'day_month_year' }, '5 Jan 2026 at 21:07', '21:07:09', '21:07'],
+    [{ hourCycle: 'h12', dateStyle: 'day_month_year' }, '5 Jan 2026 at 09:07 PM', '09:07:09 PM', '09:07 PM'],
+    [{ hourCycle: 'h24', dateStyle: 'month_day_year' }, 'Jan 5, 2026 at 21:07', '21:07:09', '21:07'],
+    [{ hourCycle: 'h12', dateStyle: 'iso' }, '2026-01-05 at 09:07 PM', '09:07:09 PM', '09:07 PM'],
+  ])('%o', (format, stamp, clock, tick) => {
+    setDateTimeFormat(format);
+    expect(formatDateTimeStamp(ms)).toBe(stamp);
+    expect(formatClockTime(ms)).toBe(clock);
+    expect(formatTimelineTick(ms)).toBe(tick);
+    const local = new Date(ms);
+    expect(formatLocalDateTimeStamp(ms)).toContain(String(local.getFullYear()));
+    expect(formatDateTimeStamp(null)).toBe('—');
+  });
+});
