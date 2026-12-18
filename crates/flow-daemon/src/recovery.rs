@@ -4,6 +4,7 @@
 //! when the restart policy says so; a resumed unit picks up from the run it replaces.
 
 use std::{
+    collections::BTreeSet,
     num::NonZeroU32,
     path::{Path, PathBuf},
     sync::Arc,
@@ -18,8 +19,8 @@ use axum::{
 };
 use flow_contracts::{
     Actor, AgentInvocation, AssetKind, AssetStore, CardExecutionState, ContractError,
-    ConversationMode, EventStore, FlowValue, HarnessId, HarnessRegistry, NewEvent, NodeRunStatus,
-    PortId, RunId, SessionEvent, SessionId, SessionStatus, WorkspacePaths, now_utc_ms,
+    ConversationMode, EventStore, FlowValue, GateKind, NewEvent, NodeId, NodeRunStatus, PortId,
+    RunId, SessionEvent, SessionId, SessionStatus, WorkspacePaths, now_utc_ms,
     session_runtime::{
         AfterRestartPolicy, GeneralSettings, NodeContinuationMode, PauseReason,
         RecoveryBannerSummary, StoppedSessionNotice,
@@ -28,7 +29,7 @@ use flow_contracts::{
 use flow_engine::{
     coordinator::{CutDetails, CutNode, CutRunProbe, RunCheckpoint},
     session_engine::{
-        lifecycle::{Lifecycle, LifecycleRequest, transition},
+        lifecycle::{Lifecycle, LifecycleRequest, keep_block, transition},
         recovery::{
             CONTINUATION_PORT, RunningNode, StoredRun, plan_cut_run_continuation,
             plan_startup_reconciliation,
@@ -96,13 +97,13 @@ impl CutRunProbe for CasCutProbe {
 }
 
 /// Where a unit asked again after `from` was cut, drained or stopped with the app picks up:
-/// the nodes `from` finished, and how each node it cut continues.
+/// the nodes `from` finished, and how each node it cut continues; with the cut nodes that
+/// start again from the beginning, having kept no work to carry over.
 pub async fn run_checkpoint(
     db: &WorkspaceDb,
-    harnesses: &dyn HarnessRegistry,
     sid: &SessionId,
     from: &RunId,
-) -> Result<RunCheckpoint, DaemonError> {
+) -> Result<(RunCheckpoint, Vec<NodeId>), DaemonError> {
     let mut checkpoint = RunCheckpoint::default();
     let nodes = db.get_run_details(from).await?.map(|d| d.nodes);
     for node in nodes.unwrap_or_default() {
@@ -116,27 +117,18 @@ pub async fn run_checkpoint(
     let cuts: Vec<_> = (db.list_cut_runs(sid).await?.into_iter())
         .filter(|c| &c.run_id == from)
         .collect();
+    let mut fresh = Vec::new();
     for cut in &cuts {
-        let provider: Option<String> = sqlx::query_scalar(
-            "SELECT json_extract(agent_snapshot_json, '$.provider') FROM invocations
-             WHERE run_id = ?1 AND node_id = ?2 AND kind = 'work'
-             ORDER BY started_at_utc_ms DESC LIMIT 1",
-        )
-        .bind(from.as_str())
-        .bind(cut.node_id.as_str())
-        .fetch_optional(db.pool())
-        .await?
-        .flatten();
-        let backend = provider.and_then(|p| harnesses.get(&HarnessId::new(p)));
-        let caps = backend
-            .map(|b| b.harness_capabilities())
-            .unwrap_or_default();
         // The replay starts from what `from` finished, seeded into the new run.
-        if let Some(mode) = plan_cut_run_continuation(&cuts, &cut.node_id, &caps, from.as_str()) {
-            checkpoint.continuations.insert(cut.node_id.clone(), mode);
+        match plan_cut_run_continuation(&cuts, &cut.node_id, from.as_str()) {
+            Some(mode) => {
+                checkpoint.continuations.insert(cut.node_id.clone(), mode);
+            }
+            None if !fresh.contains(&cut.node_id) => fresh.push(cut.node_id.clone()),
+            None => {}
         }
     }
-    Ok(checkpoint)
+    Ok((checkpoint, fresh))
 }
 
 /// Hands a cut node's continuation to its next invocation: it continues the CLI's own
@@ -260,7 +252,16 @@ async fn reconcile(db: &WorkspaceDb, with_runs: bool) -> Result<(), DaemonError>
         })
         .collect();
     let mut runs = Vec::new();
-    for session in sessions.iter().filter(|_| with_runs) {
+    // Sessions with a unit still running that is not only waiting at a review gate: a card or
+    // turn working beside the one that waits for the person.
+    let mut working = BTreeSet::new();
+    let gates = db.list_gates(None).await?;
+    let at_gate = |run_id: &RunId| {
+        (gates.iter()).any(|(g, open)| {
+            *open && g.kind == GateKind::NodeHumanReview && g.run_id.as_ref() == Some(run_id)
+        })
+    };
+    for session in &sessions {
         let cut_runs = db.list_cut_runs(&session.id).await?;
         for cp in db.list_checkpoints(&session.id).await? {
             let Some(run_id) = cp
@@ -269,6 +270,12 @@ async fn reconcile(db: &WorkspaceDb, with_runs: bool) -> Result<(), DaemonError>
             else {
                 continue;
             };
+            if !at_gate(&run_id) {
+                working.insert(session.id.clone());
+            }
+            if !with_runs {
+                continue;
+            }
             let Some(details) = db.get_run_details(&run_id).await? else {
                 continue;
             };
@@ -301,7 +308,7 @@ async fn reconcile(db: &WorkspaceDb, with_runs: bool) -> Result<(), DaemonError>
         }
     }
     let now = now_utc_ms();
-    let plan = plan_startup_reconciliation(&lifecycles, &runs, now);
+    let plan = plan_startup_reconciliation(&lifecycles, &working, &runs, now);
     for cut in &plan.cut_runs {
         db.save_cut_run(cut).await?;
     }
@@ -475,6 +482,10 @@ async fn resume(
     let gates = open_gates_state(db, sid).await?;
     let next = transition(&current, &LifecycleRequest::Resume, &gates)
         .map_err(|err| DaemonError::Internal(format!("{err:?}")))?;
+    let next = keep_block(
+        next,
+        session.blocked_by.as_ref().is_some_and(|b| !b.is_empty()),
+    );
     let now = now_utc_ms();
     (session.status, session.pause_reason) = (next.status, next.pause_reason);
     (session.paused_at_utc_ms, session.updated_at_utc_ms) = (None, now);

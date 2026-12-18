@@ -44,7 +44,9 @@ use flow_engine::{
     map_spec_documents_for_session, normalize_spec_doc_path, passive_mime, plan_spec_revision,
     session_engine::{
         gates::EngineGate,
-        lifecycle::{Lifecycle, LifecycleError, LifecycleRequest, is_ended, transition},
+        lifecycle::{
+            Lifecycle, LifecycleError, LifecycleRequest, is_ended, keep_block, transition,
+        },
         state::SessionState,
     },
     skipped_step_ids, validate_card_folder_scope, validate_folderless_session,
@@ -1965,7 +1967,11 @@ async fn control_session(state: &AppState, sid: SessionId, control: SessionContr
             pause_reason: session.pause_reason.clone(),
             finishing_runs: session.finishing_runs_count.unwrap_or(0),
         };
+        let blocked = (session.blocked_by.as_ref()).is_some_and(|b| !b.is_empty());
         let next = match &request {
+            Some(request @ LifecycleRequest::Resume) => {
+                transition(&current, request, &gates).map(|next| keep_block(next, blocked))
+            }
             Some(request) => transition(&current, request, &gates),
             None if is_ended(current.status) => Err(LifecycleError::Ended(current.status)),
             None => Ok(Lifecycle {

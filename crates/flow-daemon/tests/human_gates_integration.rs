@@ -108,6 +108,7 @@ async fn launch(
         ("agt_ok", "Go"),
         ("agt_cards", "MAKE_CARDS"),
         ("agt_qa", "QA_VERDICT"),
+        ("agt_review", "Go"),
     ] {
         let agent: AgentProfile = serde_json::from_value(json!({
             "id": id, "project_id": null, "name": id, "role": "worker", "avatar_cas_hash": null,
@@ -127,10 +128,13 @@ async fn launch(
         let mut turn = json!({"id": step, "order_index": i + 1, "title": step, "description": "", "output_kind": "Any"});
         let node = format!("n_{step}");
         let mut agent = json!({"node_id": node, "label": node, "agent_id": agent, "turn_id": step, "position": {"x": i, "y": 0}});
-        // `node` fields go on the step's agent node, the others on the step.
+        // `node` fields go on the step's agent node, `review_after` adds a review node after it
+        // in the same step, the others go on the step.
+        let mut review_after = None;
         for (k, v) in extra.as_object().into_iter().flatten() {
             match (k.as_str(), v.as_object()) {
                 ("node", Some(fields)) => fields.iter().for_each(|(f, v)| agent[f] = v.clone()),
+                ("review_after", _) => review_after = Some(format!("{node}_review")),
                 _ => turn[k] = v.clone(),
             }
         }
@@ -138,6 +142,14 @@ async fn launch(
         agents.push(agent);
         links.push(json!({"id": format!("e_{step}"), "from_node": from.0, "from_port": from.1, "to_node": node, "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"}));
         from = (node, "text");
+        if let Some(review) = review_after {
+            agents.push(
+                json!({"node_id": review, "label": review, "agent_id": "agt_review", "turn_id": step,
+                "gate_role": "HumanReview", "position": {"x": i, "y": 1}}),
+            );
+            links.push(json!({"id": format!("e_{review}"), "from_node": from.0, "from_port": from.1, "to_node": review, "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"}));
+            from = (review, "text");
+        }
     }
     let flow: FlowConfigFile = serde_json::from_value(json!({
         "schema_version": 1, "flow_id": "flw_gates", "name": "gates", "description": "", "is_template": false,
@@ -991,4 +1003,53 @@ async fn stop_now_then_resume_at_a_review_gate_takes_the_gate_over() -> TestResu
 #[tokio::test]
 async fn a_stop_now_cut_recorded_after_the_resume_takes_the_gate_over() -> TestResult {
     stop_now_then_resume_at_a_review_gate(false).await
+}
+
+#[tokio::test]
+async fn a_review_gate_carried_over_a_restart_never_reruns_the_agent_before_it() -> TestResult {
+    let dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let steps = [("build", "agt_ok", json!({"review_after": true}))];
+    let (d, s) = launch(&dirs, &steps, 1).await?;
+    let ws = dirs.1.path();
+    let first = wait_gate(&d, &s.id, None).await?;
+    assert_eq!(first["node_id"], json!("n_build_review"));
+    let calls = || std::fs::read_to_string(dirs.2.path().join("calls.log")).unwrap_or_default();
+    assert_eq!(calls().lines().count(), 1, "the agent before the gate ran");
+    d.shutdown().await;
+
+    // Only waiting at the gate, the session is left as it was by the restart.
+    let d = boot(&dirs).await?;
+    let store = d.state().workspaces.open(ws).await?;
+    let kept = store
+        .db()
+        .get_session(&s.id, None)
+        .await?
+        .ok_or("no session")?;
+    assert_eq!(
+        (kept.status, kept.pause_reason),
+        (SessionStatus::NeedsYou, None)
+    );
+    let runs = Arc::clone(&d.state().run_manager);
+    (d.state().session_drivers)
+        .ensure(Arc::clone(&store), runs, s.id.clone())
+        .await;
+    let fail = CardExecutionState::Failed;
+    for _ in 0..300 {
+        if turn_attempts(&d, ws, &s, 0).await? == [(1, fail), (2, CardExecutionState::Running)] {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let open = open_gates(&d, ws, &s.id, 1).await?;
+    assert_eq!(json!(open[0].gate_id), first["gate_id"]);
+    assert_eq!(
+        post_gate(&d, &s.id, &first, "decide", approve()).await?,
+        StatusCode::ACCEPTED
+    );
+    wait_status(&d, &s.id, SessionStatus::Completed).await?;
+    // The approval applies to the output the person saw: the agent ran once, the reviewed
+    // node once.
+    assert_eq!(calls().lines().count(), 2, "{}", calls());
+    d.shutdown().await;
+    Ok(())
 }

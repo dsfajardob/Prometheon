@@ -886,6 +886,9 @@ impl Driver {
                 if !asked_again {
                     driver.next_attempt(slot.clone()).await?;
                 }
+                // The approval applies to the output the person saw: the nodes the interrupted
+                // run finished are seeded, never run again.
+                driver.picks_up.insert(slot.clone(), run_id.clone());
                 driver.resume.insert(slot, run_id);
             }
         }
@@ -1130,13 +1133,25 @@ impl Driver {
                     meta.turns.retain(|t| t.id == step.id);
                     meta.turns.iter_mut().for_each(|t| t.requires = None);
                 }
-                let checkpoint = match self.picks_up.remove(&slot) {
+                let (checkpoint, fresh) = match self.picks_up.remove(&slot) {
                     Some(from) => {
-                        let (db, harnesses) = (self.store.db(), self.runs.harnesses());
-                        Some(recovery::run_checkpoint(db, harnesses, &self.sid, &from).await?)
+                        let db = self.store.db();
+                        let (checkpoint, fresh) =
+                            recovery::run_checkpoint(db, &self.sid, &from).await?;
+                        (Some(checkpoint), fresh)
                     }
-                    None => None,
+                    None => (None, Vec::new()),
                 };
+                for node in fresh {
+                    let text = format!(
+                        "Step {node} was stopped before it finished and kept no work to carry \
+                         over, so it starts again from the beginning"
+                    );
+                    self.edit_turn(&key.turn_id, |t, now| {
+                        t.activity.push(make_turn_activity_item(text.clone(), now))
+                    })
+                    .await?;
+                }
                 if let Some(checkpoint) = &checkpoint {
                     // A step cut inside a loop the earlier run had not finished starts that
                     // loop again from round 1: say so, since it spends the rounds again.
