@@ -10,7 +10,6 @@ import type {
 } from '@prometheon/contracts';
 import {
   createBlankTurnAwareFlow,
-  createVersionsApiClient,
   deriveQuarantineReportFromFlowConfig,
   hasQuarantineItems,
   shouldConfirm,
@@ -33,7 +32,6 @@ import {
   PageHeader,
   SectionHeading,
   cn,
-  toast,
 } from '@prometheon/ui';
 import {
   ArrowUpRight,
@@ -174,10 +172,6 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
   );
 
   const settings = useAppSettingsStore((s) => s.settings);
-  const restoreClient = useMemo<VersionsApiClient>(
-    () => versionsClient ?? createVersionsApiClient(apiBaseUrl ?? resolveApiBaseUrl()),
-    [versionsClient, apiBaseUrl],
-  );
 
   const activeFlowId = activeFlowGraph.id;
   const activeFlowIsTemplate = activeFlowGraph.ui_meta?.is_template === true;
@@ -260,32 +254,16 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
     activeFlowIsTemplate,
   ]);
 
-  /** Undo of a delete made without asking: the flow comes back from Recently deleted, same id and content. */
-  const undoDelete = async (item: CreatedFlowCardItem): Promise<void> => {
-    try {
-      const restored = await restoreClient.restoreDeletedItem('flow', item.id);
-      await onDeletedItemRestored?.({ kind: 'flow', id: item.id, name: item.name, deleted_at_utc_ms: Date.now() }, restored);
-    } catch (err: unknown) {
-      toast.error(`Could not bring back ${item.name}`, { description: err instanceof Error ? err.message : undefined });
-    }
-  };
-
-  /** Asks first unless the user turned this confirmation off (D-069); then runs it at once. */
+  /**
+   * Asks first unless the user turned this confirmation off (D-069); then runs it at once. Its undo is
+   * the one every delete already gets from the workbench's undo banner, or deleting the copy.
+   */
   const requestFlowAction = (action: FlowConfirmAction, item: CreatedFlowCardItem): void => {
     if (shouldConfirm(action === 'duplicate' ? 'duplicate_flow' : 'delete_flow', settings)) {
       setConfirmState({ open: true, action, item });
       return;
     }
-    void (async (): Promise<void> => {
-      if (action === 'duplicate') {
-        await onDuplicateFlow(item.graph, item.id);
-        return;
-      }
-      await onDeleteFlow(item.id);
-      toast.info(`Deleted ${item.name}`, {
-        action: { label: 'Undo', onClick: (): void => { void undoDelete(item); } },
-      });
-    })();
+    void (action === 'duplicate' ? onDuplicateFlow(item.graph, item.id) : onDeleteFlow(item.id));
   };
 
   const handleConfirmAccept = async (): Promise<void> => {

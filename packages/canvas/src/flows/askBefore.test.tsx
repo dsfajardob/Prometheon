@@ -2,7 +2,6 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppSettings, FlowGraph, FlowId } from '@prometheon/contracts';
 import { createStarterAgents, findBuiltInFlowGraphTemplate, useAppSettingsStore, useFlowGraphStore } from '@prometheon/domain';
-import type { VersionsApiClient } from '@prometheon/domain';
 import { Toaster, clearToasts } from '@prometheon/ui';
 import { createDefaultPluginRegistry } from '../registry';
 import { FlowCanvas } from '../FlowCanvas';
@@ -20,17 +19,9 @@ function setSkip(settings: AppSettings): void {
 }
 
 function renderOverview(flow: FlowGraph, template: FlowGraph): {
-  onDuplicateFlow: ReturnType<typeof vi.fn>; onDeleteFlow: ReturnType<typeof vi.fn>; onDuplicateTemplate: ReturnType<typeof vi.fn>;
-  onDeleteTemplate: ReturnType<typeof vi.fn>; onRestored: ReturnType<typeof vi.fn>; restore: ReturnType<typeof vi.fn>;
+  onDuplicateFlow: ReturnType<typeof vi.fn>; onDeleteFlow: ReturnType<typeof vi.fn>; onDuplicateTemplate: ReturnType<typeof vi.fn>; onDeleteTemplate: ReturnType<typeof vi.fn>;
 } {
-  const fns = {
-    onDuplicateFlow: vi.fn(), onDeleteFlow: vi.fn(), onDuplicateTemplate: vi.fn(), onDeleteTemplate: vi.fn(), onRestored: vi.fn(),
-    restore: vi.fn(() => Promise.resolve(flow)),
-  };
-  const versionsClient: VersionsApiClient = {
-    listVersions: vi.fn(), getVersion: vi.fn(), diffVersions: vi.fn(), restoreVersion: vi.fn(), listDeletedItems: vi.fn(),
-    restoreDeletedItem: fns.restore, purgeDeletedItem: vi.fn(),
-  };
+  const fns = { onDuplicateFlow: vi.fn(), onDeleteFlow: vi.fn(), onDuplicateTemplate: vi.fn(), onDeleteTemplate: vi.fn() };
   render(
     <>
       <FlowsOverviewPage
@@ -38,7 +29,6 @@ function renderOverview(flow: FlowGraph, template: FlowGraph): {
         onOpenActiveGraph={vi.fn()} onCreateNewFlow={vi.fn()} onOpenCreatedFlow={vi.fn()} onOpenSavedFlow={vi.fn()}
         onDuplicateFlow={fns.onDuplicateFlow} onDeleteFlow={fns.onDeleteFlow} onUseTemplate={vi.fn()}
         onDuplicateTemplate={fns.onDuplicateTemplate} onDeleteTemplate={fns.onDeleteTemplate}
-        versionsClient={versionsClient} onDeletedItemRestored={fns.onRestored}
       />
       <Toaster />
     </>,
@@ -54,7 +44,7 @@ describe('Ask before: undoable actions may skip their confirmation (1440x900)', 
   });
   afterEach(() => { cleanup(); clearToasts(); vi.restoreAllMocks(); });
 
-  it('deletes a flow at once with an Undo toast that restores it, while Duplicate still asks; templates skip only Duplicate', async () => {
+  it('deletes a flow at once without a toast of its own (the workbench banner is its undo), while Duplicate still asks; templates skip only Duplicate', async () => {
     setSkip({ confirmations: { skip: ['delete_flow'] } });
     const flow = created();
     const template = findBuiltInFlowGraphTemplate('tpl_parallel_fanout');
@@ -64,11 +54,7 @@ describe('Ask before: undoable actions may skip their confirmation (1440x900)', 
     fireEvent.click(screen.getByTestId('delete-created-flow-flow-a'));
     expect(screen.queryByTestId('flow-confirm-modal')).toBeNull();
     await waitFor(() => { expect(fns.onDeleteFlow).toHaveBeenCalledWith('flow-a'); });
-    const undo = await screen.findByText('Undo');
-    fireEvent.click(undo);
-    await waitFor(() => { expect(fns.onRestored).toHaveBeenCalledTimes(1); });
-    expect(fns.restore).toHaveBeenCalledWith('flow', 'flow-a');
-    expect(fns.onRestored.mock.calls[0]?.[1]).toBe(flow);
+    expect(screen.queryByText('Undo')).toBeNull();
 
     fireEvent.click(screen.getByTestId('created-flow-menu-flow-a'));
     fireEvent.click(screen.getByTestId('duplicate-created-flow-flow-a'));
