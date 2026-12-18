@@ -15,6 +15,7 @@ import type {
   CreateProjectSpecRequest,
   DataFieldDef,
   DataFieldType,
+  DefaultCli,
   DeliveryPolicy,
   DiffFileStatus,
   EffortId,
@@ -41,6 +42,7 @@ import type {
   ProjectFlowBinding,
   ProjectFlowView,
   ProjectId,
+  ProjectPreferenceOverrides,
   ProjectSettings,
   ProjectSpecDetail,
   ProjectSpecStatus,
@@ -68,8 +70,10 @@ import type {
   UpdateProjectRequest,
   UpdateProjectSpecRequest,
   Value,
+  YoloConfig,
 } from '@prometheon/contracts';
 import { ALL_DATA_FIELD_TYPES } from './agentFormRules';
+import { parseGateKind } from './apiClient';
 import {
   expectArray,
   expectBoolean,
@@ -329,6 +333,37 @@ function parseCommitAuthorModeField(value: unknown, field: string): CommitAuthor
   throw new Error(`Invalid CommitAuthorMode for ${field}`);
 }
 
+function parseProjectDefaultCli(value: unknown, field: string): DefaultCli {
+  const rec = expectRecord(value, field);
+  return {
+    harness_id: parseHarnessId(rec['harness_id'], `${field}.harness_id`),
+    ...(rec['model'] !== undefined ? { model: expectNullableString(rec['model'], `${field}.model`) } : {}),
+    ...(rec['effort'] !== undefined ? { effort: parseOpt(rec['effort'], (v) => parseEffortId(v, `${field}.effort`)) } : {}),
+  };
+}
+
+function parseProjectPreferences(value: unknown, field: string): ProjectPreferenceOverrides {
+  const rec = expectRecord(value, field);
+  return {
+    ...(rec['default_cli'] !== undefined ? { default_cli: parseOpt(rec['default_cli'], (v) => parseProjectDefaultCli(v, `${field}.default_cli`)) } : {}),
+    ...(rec['default_max_parallel_cards'] !== undefined
+      ? { default_max_parallel_cards: expectNullableNumber(rec['default_max_parallel_cards'], `${field}.default_max_parallel_cards`) }
+      : {}),
+  };
+}
+
+function parseProjectYolo(value: unknown, field: string): YoloConfig {
+  const rec = expectRecord(value, field);
+  return {
+    ...(rec['auto_resolve_gates'] !== undefined
+      ? { auto_resolve_gates: parseOpt(rec['auto_resolve_gates'], (v) => expectArray(v, `${field}.auto_resolve_gates`).map((g, i) => parseGateKind(g, `${field}.auto_resolve_gates[${String(i)}]`))) }
+      : {}),
+    ...(rec['auto_answer_questions'] !== undefined
+      ? { auto_answer_questions: parseOpt(rec['auto_answer_questions'], (v) => expectBoolean(v, `${field}.auto_answer_questions`)) }
+      : {}),
+  };
+}
+
 export function parseProjectSettings(value: unknown, field: string): ProjectSettings {
   const rec = expectRecord(value, field);
   const out: ProjectSettings = {};
@@ -345,6 +380,8 @@ export function parseProjectSettings(value: unknown, field: string): ProjectSett
   if (rec['documents_folder'] !== undefined) out.documents_folder = expectNullableString(rec['documents_folder'], `${field}.documents_folder`);
   if (rec['env_names'] !== undefined) out.env_names = parseOpt(rec['env_names'], (v) => expectStringArray(v, `${field}.env_names`));
   if (rec['disabled_node_ids'] !== undefined) out.disabled_node_ids = parseOpt(rec['disabled_node_ids'], (v) => expectStringArray(v, `${field}.disabled_node_ids`));
+  if (rec['yolo'] !== undefined) out.yolo = parseOpt(rec['yolo'], (v) => parseProjectYolo(v, `${field}.yolo`));
+  if (rec['preferences'] !== undefined) out.preferences = parseOpt(rec['preferences'], (v) => parseProjectPreferences(v, `${field}.preferences`));
   return out;
 }
 
@@ -363,6 +400,8 @@ export function serializeProjectSettings(settings: ProjectSettings): ProjectSett
   if (settings.documents_folder !== undefined) out.documents_folder = settings.documents_folder;
   if (settings.env_names !== undefined) out.env_names = settings.env_names === null ? null : [...settings.env_names];
   if (settings.disabled_node_ids !== undefined) out.disabled_node_ids = settings.disabled_node_ids === null ? null : [...settings.disabled_node_ids];
+  if (settings.yolo !== undefined) out.yolo = settings.yolo === null ? null : { ...settings.yolo };
+  if (settings.preferences !== undefined) out.preferences = settings.preferences === null ? null : { ...settings.preferences };
   return out;
 }
 

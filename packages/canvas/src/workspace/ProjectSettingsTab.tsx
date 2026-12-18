@@ -1,29 +1,41 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { ChangeEvent, FormEvent, KeyboardEvent, ReactElement, ReactNode } from 'react';
 import { validateEnvNames } from '@prometheon/contracts';
 import type {
+  AppSettings,
   CommitAuthorMode,
+  DefaultCli,
   DeliveryPolicy,
+  EffectivePreferences,
   Project,
   ProjectId,
   ProjectSettings,
+  SettingSource,
   UpdateProjectRequest,
 } from '@prometheon/contracts';
+import { createWorkerApiClient, defaultCliOptions, useAgentRosterStore, useAppSettingsStore } from '@prometheon/domain';
+import type { WorkerApiClient } from '@prometheon/domain';
 import {
   Badge,
   Button,
   ErrorBanner,
+  FIELD_CLASS,
   FieldErrorText,
   Input,
   NativeSelect,
   PageContainer,
   Panel,
   SectionHeading,
+  SettingRow,
   Textarea,
 } from '@prometheon/ui';
 import type { NativeSelectOption } from '@prometheon/ui';
 import { CheckCircle2, Plus, RotateCcw, Save, X } from 'lucide-react';
+import { resolveApiBaseUrl } from '../origin';
 import { extractSubmissionError, mergeFieldErrors } from './shared';
+
+type PreferencesClient = Pick<WorkerApiClient, 'getSettings' | 'patchSettings' | 'getEffectivePreferences'>;
+type OverriddenKey = 'default_cli' | 'default_max_parallel_cards';
 
 export interface ProjectSettingsTabProps {
   readonly project: Project;
@@ -34,6 +46,8 @@ export interface ProjectSettingsTabProps {
     req: UpdateProjectRequest,
   ) => Promise<Project | null | void>;
   readonly onClearErrors?: (() => void) | undefined;
+  /** Reads the preferences in force for this project; the app's worker client when missing. */
+  readonly settingsClient?: PreferencesClient | undefined;
 }
 
 interface SettingsDraft {
@@ -51,6 +65,10 @@ interface SettingsDraft {
   readonly noteLimitText: string;
   readonly documentsFolder: string;
   readonly envNames: readonly string[];
+  /** The project's own default CLI; null inherits the user's. */
+  readonly cli: DefaultCli | null;
+  /** The project's own cards at once as typed; null inherits the user's. */
+  readonly cardsText: string | null;
 }
 
 interface LocalErrorState {
@@ -101,7 +119,23 @@ function createDraftFromProject(project: Project, sourceKey: string): SettingsDr
     noteLimitText: s?.note_limit !== undefined && s.note_limit !== null ? String(s.note_limit) : '',
     documentsFolder: s?.documents_folder ?? '',
     envNames: s?.env_names ? [...s.env_names] : [],
+    cli: s?.preferences?.default_cli ?? null,
+    cardsText: s?.preferences?.default_max_parallel_cards != null ? String(s.preferences.default_max_parallel_cards) : null,
   };
+}
+
+/** The value a project inherits and its layer: the project's effective one unless the project sets it, else the user's. */
+function inherited<K extends OverriddenKey>(
+  key: K, projectEff: EffectivePreferences | undefined, userEff: EffectivePreferences | null,
+): { readonly value: AppSettings[K] | null; readonly source: SettingSource } {
+  const layer = projectEff !== undefined && projectEff.sources[key] !== 'project' ? projectEff : userEff;
+  return { value: layer?.settings[key] ?? null, source: layer?.sources[key] ?? 'app_default' };
+}
+
+function parseCards(text: string | null): { readonly value: number | null; readonly error: string | null } {
+  const trimmed = text?.trim() ?? '';
+  if (trimmed.length === 0) return { value: null, error: null };
+  return /^[1-9]\d*$/.test(trimmed) ? { value: Number.parseInt(trimmed, 10), error: null } : { value: null, error: 'A whole number of at least 1.' };
 }
 
 function validateDocumentsFolder(raw: string): string | null {
@@ -174,8 +208,18 @@ function SettingsCheckbox(props: {
 }
 
 export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement {
-  const { project, saving = false, errorMessage, fieldErrors, onUpdateProject, onClearErrors } = props;
+  const { project, saving = false, errorMessage, fieldErrors, onUpdateProject, onClearErrors, settingsClient } = props;
   const sourceKey = buildSourceKey(project);
+  const prefsClient = useMemo<PreferencesClient>(() => settingsClient ?? createWorkerApiClient(resolveApiBaseUrl()), [settingsClient]);
+  const harnesses = useAgentRosterStore((s) => s.harnesses);
+  const projectEff = useAppSettingsStore((s) => s.projectEffective[project.id]);
+  const userEff = useAppSettingsStore((s) => s.effective);
+  const loadEffective = (): void => {
+    void useAppSettingsStore.getState().loadForProject(prefsClient, project.id).catch((): void => undefined);
+  };
+  useEffect((): void => {
+    void useAppSettingsStore.getState().loadForProject(prefsClient, project.id).catch((): void => undefined);
+  }, [prefsClient, project.id]);
   const baseDraft = useMemo(() => createDraftFromProject(project, sourceKey), [project, sourceKey]);
 
   const [draftOverride, setDraftOverride] = useState<SettingsDraft | null>(null);
@@ -201,7 +245,9 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
       draft.cleanCodePatternsText !== baseDraft.cleanCodePatternsText ||
       draft.noteLimitText !== baseDraft.noteLimitText ||
       draft.documentsFolder !== baseDraft.documentsFolder ||
-      draft.envNames.join('\u0000') !== baseDraft.envNames.join('\u0000'),
+      draft.envNames.join('\u0000') !== baseDraft.envNames.join('\u0000') ||
+      JSON.stringify(draft.cli) !== JSON.stringify(baseDraft.cli) ||
+      draft.cardsText !== baseDraft.cardsText,
     [draft, baseDraft],
   );
 
@@ -212,6 +258,7 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
   );
   const documentsFolderInlineError = validateDocumentsFolder(draft.documentsFolder);
   const noteLimitParsed = parseNoteLimit(draft.noteLimitText);
+  const cardsParsed = parseCards(draft.cardsText);
   const resolvedErrorMessage =
     activeLocalError?.message ??
     (errorMessage !== undefined && errorMessage !== null && errorMessage.trim().length > 0 ? errorMessage : null);
@@ -280,6 +327,7 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
     if (trimmedName.length === 0) validationErrors['name'] = 'Project name is required.';
     if (documentsFolderInlineError !== null) validationErrors['documents_folder'] = documentsFolderInlineError;
     if (noteLimitParsed.error !== null) validationErrors['note_limit'] = noteLimitParsed.error;
+    if (cardsParsed.error !== null) validationErrors['default_max_parallel_cards'] = cardsParsed.error;
     for (const [key, msg] of Object.entries(validateEnvNames(draft.envNames))) {
       validationErrors[key] = msg;
     }
@@ -310,6 +358,10 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
       note_limit: noteLimitParsed.value,
       documents_folder: nullableTrimmed(draft.documentsFolder),
       env_names: [...draft.envNames],
+      // A project that never set a preference keeps none.
+      ...(project.settings?.preferences != null || draft.cli !== null || cardsParsed.value !== null
+        ? { preferences: { ...project.settings?.preferences, default_cli: draft.cli, default_max_parallel_cards: cardsParsed.value } }
+        : {}),
     };
 
     setSubmitting(true);
@@ -322,6 +374,8 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
       if (updated !== null) {
         setDraftOverride(null);
         setSavedProjectId(project.id);
+        // Read again so the rows show what is in force now.
+        loadEffective();
       }
     } catch (err: unknown) {
       const extracted = extractSubmissionError(err);
@@ -336,6 +390,12 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
   const noteError =
     noteLimitParsed.error ?? mergedFieldErrors['note_limit'] ?? mergedFieldErrors['settings.note_limit'];
   const nameError = mergedFieldErrors['name'];
+  const cliError = mergedFieldErrors['settings.preferences.default_cli'];
+  const cardsError =
+    cardsParsed.error ?? mergedFieldErrors['default_max_parallel_cards'] ?? mergedFieldErrors['settings.preferences.default_max_parallel_cards'];
+  const userCli = inherited('default_cli', projectEff, userEff);
+  const userCards = inherited('default_max_parallel_cards', projectEff, userEff);
+  const shownCli = draft.cli ?? userCli.value;
   const effectiveEnvError =
     envInputError ?? mergedFieldErrors['env_names_input'] ?? mergedFieldErrors['env_names'] ?? mergedFieldErrors['settings.env_names'];
 
@@ -401,6 +461,48 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
                   onChange={(e): void => { updateDraft({ description: e.target.value }); }}
                 />
               </SettingsField>
+            </div>
+          </Panel>
+
+          <Panel title="Defaults for this project" testId="project-settings-defaults">
+            <SettingRow
+              label="Default CLI" description="What this project's new agents and templates start from. Only installed CLIs are offered."
+              inProject source={draft.cli !== null ? 'project' : userCli.source}
+              onReset={(): void => { updateDraft({ cli: null }); }} error={cliError} testId="project-settings-default-cli"
+            >
+              {(control) => (
+                <select
+                  {...control} data-testid="project-settings-default-cli-select" disabled={isBusy}
+                  value={shownCli?.harness_id ?? ''}
+                  onChange={(e): void => { const id = e.currentTarget.value; updateDraft({ cli: id.length > 0 ? { harness_id: id } : null }); }}
+                  className={`${FIELD_CLASS} max-w-48`}
+                >
+                  {defaultCliOptions(harnesses, shownCli?.harness_id ?? null).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+                </select>
+              )}
+            </SettingRow>
+            <SettingRow
+              label="Cards at once" description="How many cards a new session of this project builds at the same time."
+              inProject source={draft.cardsText !== null ? 'project' : userCards.source}
+              onReset={(): void => { updateDraft({ cardsText: null }); }} error={cardsError} testId="project-settings-cards-at-once"
+            >
+              {(control) => (
+                <input
+                  {...control} type="number" min={1} step={1} placeholder="Auto" data-testid="project-settings-cards-input" disabled={isBusy}
+                  value={draft.cardsText ?? (userCards.value !== null ? String(userCards.value) : '')} aria-invalid={cardsError !== undefined}
+                  onChange={(e): void => { updateDraft({ cardsText: e.currentTarget.value }); }}
+                  className={`${FIELD_CLASS} w-20 tabular-nums`}
+                />
+              )}
+            </SettingRow>
+            <div className="py-3">
+              <SettingsCheckbox
+                label="YOLO enabled by default for new sessions"
+                checked={draft.yoloDefaults}
+                disabled={isBusy}
+                testId="project-settings-yolo-defaults"
+                onChange={(checked): void => { updateDraft({ yoloDefaults: checked }); }}
+              />
             </div>
           </Panel>
 
@@ -473,13 +575,6 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
               </SettingsField>
 
               <div className="flex flex-col justify-center gap-2.5 pt-2">
-                <SettingsCheckbox
-                  label="YOLO enabled by default for new sessions"
-                  checked={draft.yoloDefaults}
-                  disabled={isBusy}
-                  testId="project-settings-yolo-defaults"
-                  onChange={(checked): void => { updateDraft({ yoloDefaults: checked }); }}
-                />
                 <SettingsCheckbox
                   label="Commit per completed Kanban card"
                   checked={draft.cardCommits}
