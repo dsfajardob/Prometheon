@@ -74,7 +74,6 @@ import type {
   UpdateSessionTurnRequest,
   UpdateSessionYoloRequest,
   Weekday,
-  YoloConfig,
 } from '@prometheon/contracts';
 import { toWebSocketBaseUrl } from './builderApiClient';
 import type { BuilderWebSocketLike } from './builderApiClient';
