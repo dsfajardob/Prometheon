@@ -671,6 +671,17 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             "/api/settings/general".to_owned(),
             StatusCode::OK,
         ),
+        // NOT_FOUND until `settings_portable_router()` is merged into `build_router`; then OK.
+        (
+            "/api/settings/export",
+            "/api/settings/export".to_owned(),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "/api/settings/storage",
+            "/api/settings/storage".to_owned(),
+            StatusCode::NOT_FOUND,
+        ),
         (
             "/api/recovery/banner",
             "/api/recovery/banner".to_owned(),
