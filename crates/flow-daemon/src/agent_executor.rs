@@ -12,6 +12,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     num::NonZeroU32,
+    path::PathBuf,
     sync::{Arc, Mutex},
 };
 
@@ -51,6 +52,39 @@ const FLOW_NODE_TIMEOUT: NonZeroU32 = match NonZeroU32::new(24 * 60 * 60) {
     Some(secs) => secs,
     None => NonZeroU32::MIN,
 };
+
+/// The capability of a harness class whose CLI can be told not to write in a folder (D-058).
+const READ_ONLY_CAPABILITY: &str = "read-only-folders";
+
+/// The arguments `backend` adds for the invocation's read-only folders: its command line with
+/// them, less its command line without them. Only the class knows its flags, so this asks it.
+fn read_only_args(backend: &dyn CliHarnessBackend, invocation: &AgentInvocation) -> Vec<String> {
+    let bare = AgentInvocation {
+        read_only_dirs: None,
+        ..invocation.clone()
+    };
+    let mut base = backend.build_invocation(&bare).args;
+    (backend.build_invocation(invocation).args.into_iter())
+        .filter(|arg| match base.iter().position(|b| b == arg) {
+            Some(at) => {
+                base.swap_remove(at);
+                false
+            }
+            None => true,
+        })
+        .collect()
+}
+
+/// Adds `extra` to a node's prepared command line (made at run start, before the run knew its
+/// folders), in front of a `--` that ends its options.
+fn add_args(cmd: &mut HarnessCommandLine, extra: Vec<String>) {
+    let at = (cmd.args.iter().position(|a| a == "--")).unwrap_or(cmd.args.len());
+    let new: Vec<_> = extra
+        .into_iter()
+        .filter(|a| !cmd.args.contains(a))
+        .collect();
+    cmd.args.splice(at..at, new);
+}
 
 /// What an agent node's invocations are planned from: the agent as resolved and its prompts.
 #[derive(Clone, Debug)]
@@ -414,6 +448,8 @@ pub struct InvocationBridge {
     session: Option<BridgeSession>,
     /// The talk lines of each granted node, with or without a session.
     talk: BTreeMap<NodeId, Vec<ResolvedTalkLine>>,
+    /// The project's read-only folders, set on every invocation.
+    read_only: Vec<PathBuf>,
 }
 
 impl InvocationBridge {
@@ -429,7 +465,15 @@ impl InvocationBridge {
             nodes,
             session: None,
             talk: BTreeMap::new(),
+            read_only: Vec::new(),
         }
+    }
+
+    /// Sets `dirs` as the read-only folders of every invocation.
+    #[must_use]
+    pub fn with_read_only(mut self, dirs: Vec<PathBuf>) -> Self {
+        self.read_only = dirs;
+        self
     }
 
     /// Runs every invocation as session work, with its session ids.
@@ -460,8 +504,10 @@ impl HarnessAdapter for InvocationBridge {
             return Err(ContractError::InvalidInput(msg));
         };
         let snapshot = &node.snapshot;
+        let mut req = req;
+        let read_only_dirs = (!self.read_only.is_empty()).then(|| self.read_only.clone());
         let mut invocation = AgentInvocation {
-            read_only_dirs: None,
+            read_only_dirs: read_only_dirs.clone(),
             model: Some(snapshot.model.clone()).filter(|m| !m.is_empty()),
             effort: snapshot.effort.clone(),
             system_prompt: snapshot.system_prompt.clone(),
@@ -477,6 +523,36 @@ impl HarnessAdapter for InvocationBridge {
             stdin_prompt: None,
             workspace_root: Some(self.store.paths().workspace_root.clone()),
         };
+        // A folder the CLI's write-deny form cannot hold fails the node; a CLI without one runs
+        // and its log says which folders it cannot protect.
+        let backend = self.runner.harnesses.get(&snapshot.provider);
+        if let (Some(backend), Some(dirs)) = (backend, &read_only_dirs) {
+            backend.validate_invocation(&invocation)?;
+            if backend
+                .capabilities()
+                .iter()
+                .any(|c| c == READ_ONLY_CAPABILITY)
+            {
+                add_args(
+                    &mut req.command_line,
+                    read_only_args(&*backend, &invocation),
+                );
+            } else {
+                let names: Vec<_> = dirs.iter().map(|d| d.display().to_string()).collect();
+                let line = format!(
+                    "{} cannot keep these folders read-only: {}\n",
+                    backend.display_name(),
+                    names.join(", ")
+                );
+                let chunk = RawLogChunk {
+                    node_id: req.node_id.clone(),
+                    stream: LogStream::System,
+                    bytes: line.into_bytes(),
+                    timestamp_unix_ms: u64::try_from(now_utc_ms()).unwrap_or_default(),
+                };
+                let _ = log_tx.send(chunk).await;
+            }
+        }
         // A cut node picks up its work: its CLI conversation, or its patch replayed.
         crate::recovery::continue_cut_work(&self.store, &req.inputs, &req.workdir, &mut invocation)
             .await
@@ -496,6 +572,8 @@ impl HarnessAdapter for InvocationBridge {
                 lines,
                 max_consults: snapshot.budgets.max_consults,
                 peers,
+                working_dir: req.workdir.clone(),
+                read_only_dirs: read_only_dirs.clone(),
                 runner: self.runner.clone(),
                 cancel: cancel.clone(),
             };

@@ -1556,10 +1556,24 @@ impl RunManager {
                 None
             }
         };
+        // The project's read-only folders, as stored and as the system resolves them (on macOS
+        // `/tmp` is `/private/tmp`); a folder that is missing is passed as stored.
+        let mut read_only_dirs: Vec<PathBuf> = Vec::new();
+        let read_only = (project.iter().flat_map(|p| &p.linked_folders))
+            .filter(|f| f.access == flow_contracts::FolderAccessMode::ReadOnly);
+        for folder in read_only {
+            let canonical = tokio::fs::canonicalize(&folder.path).await.ok();
+            for dir in std::iter::once(folder.path.clone()).chain(canonical) {
+                if !read_only_dirs.contains(&dir) {
+                    read_only_dirs.push(dir);
+                }
+            }
+        }
         let bridge = Arc::new(
             InvocationBridge::new(self.invocation_runner.clone(), Arc::clone(&store), planned)
                 .with_session(session)
-                .with_talk(talk),
+                .with_talk(talk)
+                .with_read_only(read_only_dirs),
         );
         // Every agent process takes a place from the daemon-wide pool right before it starts.
         let queue_waits = Arc::new(QueueWaits::default());
