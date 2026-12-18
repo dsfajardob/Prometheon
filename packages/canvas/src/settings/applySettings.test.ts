@@ -62,7 +62,7 @@ afterEach(() => {
 describe('startApplyingSettings', () => {
   it.each([
     ['the file wins over the copy', { appearance: { theme: 'dark', density: 'compact' }, start_page: 'flows' }, {}, 'dark', 'compact', 'flows'],
-    ['a key reset on another device (absent from the file) takes the value in force', {}, { appearance: { theme: 'dark', density: 'compact' }, start_page: 'home' }, 'dark', 'compact', 'home'],
+    ['a key reset on another device (absent from the file) takes the value in force', {}, { appearance: { density: 'compact' }, start_page: 'home' }, 'system', 'compact', 'home'],
   ] as const)('%s', async (_name, file, effective, theme, density, startPage) => {
     localStorage.setItem(THEME_STORAGE_KEY, 'system');
     localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify({ density: 'comfortable', start_page: 'library' }));
@@ -143,6 +143,21 @@ describe('startApplyingSettings', () => {
     expect(getStoredThemePreference()).toBe('dark');
     await useAppSettingsStore.getState().load(client);
     expect(getStoredThemePreference()).toBe('dark');
+  });
+
+  it('a first load whose file has no theme keeps the theme the browser saved, never flashing to Light', async () => {
+    setThemePreference('dark');
+    const client = fakeClient({}, { appearance: { theme: 'light' } });
+    stop = startApplyingSettings(client);
+    const seen: string[] = [];
+    const stopWatching = useAppSettingsStore.subscribe(() => { seen.push(getStoredThemePreference(), document.documentElement.dataset['theme'] ?? ''); });
+    await useAppSettingsStore.getState().load(client);
+    stopWatching();
+    expect(seen).not.toContain('light');
+    expect(getStoredThemePreference()).toBe('dark');
+    expect(localStorage.getItem(THEME_STORAGE_KEY)).toBe('dark');
+    expect(document.documentElement.dataset['theme']).toBe('dark');
+    expect(client.patchSettings).not.toHaveBeenCalled();
   });
 
   it('a reset that leaves the file without a theme shows the app default Light and saves it in the browser', async () => {
