@@ -7,7 +7,6 @@ import { SettingsGeneralPanel } from '../pages/SettingsGeneralPanel';
 import { GeneralGuardSettings } from './GeneralGuardSettings';
 import { LocalModelServerSettings } from './LocalModelServerSettings';
 import { ModelsCatalogSettings } from './ModelsCatalogSettings';
-import { RuntimeSection } from './RuntimeSection';
 import { SettingsClientsContext } from './SettingsPage';
 
 /** One older panel, kept whole; the search focuses it by its entry id. */
@@ -41,7 +40,7 @@ function PanelSlot(props: { readonly id: string; readonly focused: boolean; read
 /** Runtime and limits: the panels of the older Settings screen, unchanged, each with its own Save. */
 export default function RuntimeLimitsSection(props: SettingsSectionProps): ReactElement {
   const { onDirtyChange, focusedEntryId } = props;
-  const { harnesses, workerClient: rawWorkerClient, catalogClient, spec003Client, onBrowseDirectory, onCheckDirectory, onCreateDirectory } = useContext(SettingsClientsContext);
+  const { harnesses, workerClient: rawWorkerClient, catalogClient, spec003Client } = useContext(SettingsClientsContext);
   // The older panels save through the client directly; reload the settings store after each save so
   // every screen reads the saved values and the store's next patch compares against them.
   const workerClient = useMemo((): WorkerApiClient | null => {
@@ -68,7 +67,6 @@ export default function RuntimeLimitsSection(props: SettingsSectionProps): React
       return next;
     });
   }, []);
-  const onRuntimeDirty = useCallback((dirty: boolean): void => { markDirty('runtime', dirty); }, [markDirty]);
   const onModelsDirty = useCallback((dirty: boolean): void => { markDirty('models', dirty); }, [markDirty]);
   const onLocalModelsDirty = useCallback((dirty: boolean): void => { markDirty('local-models', dirty); }, [markDirty]);
   const onStallGuardDirty = useCallback((dirty: boolean): void => { markDirty('stall-guard', dirty); }, [markDirty]);
@@ -80,15 +78,6 @@ export default function RuntimeLimitsSection(props: SettingsSectionProps): React
     <div className="flex flex-col gap-10">
       {spec003Client !== undefined ? (
         <PanelSlot id="general" focused={focusedEntryId === 'general'}><SettingsGeneralPanel client={spec003Client} /></PanelSlot>
-      ) : null}
-      {workerClient != null ? (
-        <PanelSlot id="runtime" focused={focusedEntryId === 'runtime'}>
-          <RuntimeSection
-            workerClient={workerClient}
-            onBrowseDirectory={onBrowseDirectory} onCheckDirectory={onCheckDirectory}
-            onCreateDirectory={onCreateDirectory} onDirtyChange={onRuntimeDirty}
-          />
-        </PanelSlot>
       ) : null}
       <PanelSlot id="models" focused={focusedEntryId === 'models'}>
         <ModelsCatalogSettings harnesses={resolvedHarnesses} catalogClient={catalogClient} onDirtyChange={onModelsDirty} />
