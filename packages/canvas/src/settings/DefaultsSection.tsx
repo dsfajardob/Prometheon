@@ -1,8 +1,7 @@
-import { useContext, useEffect, useMemo, useState } from 'react';
+import { useContext, useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { AppSettings, DefaultCli, SettingSource, SettingsSectionProps } from '@prometheon/contracts';
 import {
-  createHarnessConfigApiClient,
   defaultCliEffortOptions,
   defaultCliModelOptions,
   defaultCliOptions,
@@ -14,7 +13,6 @@ import {
 } from '@prometheon/domain';
 import type { DefaultCliOption } from '@prometheon/domain';
 import { Button, FIELD_CLASS, SectionHeading, SettingRow } from '@prometheon/ui';
-import { resolveApiBaseUrl } from '../origin';
 import { YoloSwitchesPopover } from '../session/YoloSwitchesPopover';
 import { SettingsClientsContext } from './SettingsPage';
 
@@ -40,7 +38,7 @@ function Select(props: {
 /** Defaults: the CLI Builder chat, new agents and templates start from, and what a new session starts with. */
 export default function DefaultsSection(props: SettingsSectionProps): ReactElement {
   const { focusedEntryId } = props;
-  const { harnesses: ctxHarnesses, workerClient } = useContext(SettingsClientsContext);
+  const { harnesses: ctxHarnesses, workerClient, harnessClient } = useContext(SettingsClientsContext);
   const storeHarnesses = useAgentRosterStore((s) => s.harnesses);
   const harnesses = ctxHarnesses ?? storeHarnesses;
   const settings = useAppSettingsStore((s) => s.settings);
@@ -50,7 +48,6 @@ export default function DefaultsSection(props: SettingsSectionProps): ReactEleme
   const savedCards = settings.default_max_parallel_cards ?? null;
   const [cardsDraft, setCardsDraft] = useState<string>(savedCards !== null ? String(savedCards) : '');
   const [cardsError, setCardsError] = useState<string | null>(null);
-  const harnessClient = useMemo(() => createHarnessConfigApiClient(resolveApiBaseUrl()), []);
 
   useEffect((): void => {
     if (workerClient != null) void useAppSettingsStore.getState().load(workerClient).catch((): void => undefined);
@@ -83,7 +80,7 @@ export default function DefaultsSection(props: SettingsSectionProps): ReactEleme
   };
 
   const checkAgain = async (): Promise<void> => {
-    if (workerClient == null) return;
+    if (workerClient == null || harnessClient === undefined) return;
     setChecking(true);
     try {
       await useAgentRosterStore.getState().loadHarnesses(harnessClient, true);
@@ -133,7 +130,7 @@ export default function DefaultsSection(props: SettingsSectionProps): ReactEleme
           <div className="flex flex-col gap-1 text-xs" data-testid="settings-default-cli-status" data-status={resolution?.status}>
             <div className="flex items-center gap-3">
               <p role={line.tone === 'muted' ? undefined : 'status'} className={TONE_CLASS[line.tone]}>{line.text}</p>
-              {line.checkAgain ? (
+              {line.checkAgain && harnessClient !== undefined ? (
                 <Button variant="secondary" size="xs" disabled={checking || disabled} testId="settings-default-cli-check" onClick={(): void => { void checkAgain(); }}>
                   {checking ? 'Checking...' : 'Check again'}
                 </Button>

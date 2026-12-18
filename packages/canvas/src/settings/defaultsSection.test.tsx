@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { AppSettings, DefaultCliResolution, EffectivePreferences, HarnessCapabilities, HarnessOverview } from '@prometheon/contracts';
-import { Spec002ApiError, useAgentRosterStore, useAppSettingsStore } from '@prometheon/domain';
-import type { WorkerApiClient } from '@prometheon/domain';
+import { Spec002ApiError, createHarnessConfigApiClient, useAgentRosterStore, useAppSettingsStore } from '@prometheon/domain';
+import type { HarnessConfigApiClient, WorkerApiClient } from '@prometheon/domain';
 import DefaultsSection from './DefaultsSection';
 import { defaultsSectionPlugin } from './builtinSections';
 import { SettingsClientsContext } from './SettingsPage';
@@ -24,7 +24,7 @@ function caps(): HarnessCapabilities {
 }
 const HARNESSES = [harness('Alpha', 'Alpha CLI', true, 'brew install alpha'), harness('Beta', 'Beta CLI', false, 'npm i -g beta')];
 
-function setup(settings: AppSettings, cli: DefaultCliResolution) {
+function setup(settings: AppSettings, cli: DefaultCliResolution, harnessClient?: HarnessConfigApiClient) {
   let current = settings;
   const effective = (): EffectivePreferences => ({ settings: current, sources: {}, default_cli: cli });
   const patchSettings = vi.fn((patch: AppSettings) => { current = { ...current, ...patch }; return Promise.resolve(current); });
@@ -34,7 +34,7 @@ function setup(settings: AppSettings, cli: DefaultCliResolution) {
   };
   useAppSettingsStore.setState({ settings, effective: effective(), projectEffective: {}, loading: false, fieldErrors: {} });
   render(
-    <SettingsClientsContext.Provider value={{ harnesses: HARNESSES, workerClient }}>
+    <SettingsClientsContext.Provider value={{ harnesses: HARNESSES, workerClient, harnessClient }}>
       <DefaultsSection onDirtyChange={vi.fn()} focusedEntryId={null} />
     </SettingsClientsContext.Provider>,
   );
@@ -69,16 +69,17 @@ describe('Defaults section (1440x900)', () => {
     ['none_installed', {}, { status: 'none_installed', can_run_builder: false }, 'No CLI is installed'],
     ['cannot use tools', {}, { status: 'not_set', effective: { harness_id: 'Alpha' }, can_run_builder: false }, 'Builder chat needs a CLI that can use tools.'],
   ] as const)('says what runs: %s', async (name, settings, cli, text) => {
-    const fetchSpy = vi.fn(() => Promise.resolve(new Response(JSON.stringify(HARNESSES), { status: 200, headers: { 'content-type': 'application/json' } })));
-    vi.stubGlobal('fetch', fetchSpy);
-    setup(settings, { source: 'app_default', can_run_builder: true, ...cli });
+    const refreshHarnesses = vi.fn(() => Promise.resolve([...HARNESSES]));
+    const client = name === 'not_installed' ? { ...createHarnessConfigApiClient('http://127.0.0.1:1'), refreshHarnesses } : undefined;
+    setup(settings, { source: 'app_default', can_run_builder: true, ...cli }, client);
     expect(screen.getByTestId('settings-default-cli-status').textContent).toContain(text);
     if (name === 'not_installed') {
       expect(screen.getByRole('option', { name: 'Beta CLI (not installed)' })).toBeDefined();
       fireEvent.click(screen.getByTestId('settings-default-cli-check'));
-      await waitFor(() => { expect(fetchSpy).toHaveBeenCalledWith(expect.stringContaining('/api/harnesses/refresh'), expect.objectContaining({ method: 'POST' })); });
+      await waitFor(() => { expect(refreshHarnesses).toHaveBeenCalledTimes(1); });
     }
     if (name === 'none_installed') {
+      expect(screen.queryByTestId('settings-default-cli-check')).toBeNull();
       expect(screen.getAllByTestId('settings-default-cli-install-hint').map((e) => e.textContent)).toEqual(['Alpha CLI: brew install alpha', 'Beta CLI: npm i -g beta']);
     }
   });

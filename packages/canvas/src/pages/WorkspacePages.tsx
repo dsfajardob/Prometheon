@@ -1130,6 +1130,7 @@ function WorkspacePageSwitch(props: WorkspacePagesProps): ReactElement {
         <SettingsPage
           workerClient={workerClient}
           catalogClient={catalogClient}
+          harnessClient={harnessClient}
           onBrowseDirectory={onBrowseDirectory}
           onCheckDirectory={onCheckDirectory}
           onCreateDirectory={onCreateDirectory}

@@ -1,13 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactElement } from 'react';
-import type { AppSettings, BrowseDirectoryResponse, CheckDirectoryResponse, HarnessOverview } from '@prometheon/contracts';
+import type { AppSettings, BrowseDirectoryResponse, CheckDirectoryResponse } from '@prometheon/contracts';
 import { Spec002ApiError, mapApiErrorsToFields } from '@prometheon/domain';
 import type { WorkerApiClient } from '@prometheon/domain';
 import { Button, FieldErrorText, FolderPickerModal } from '@prometheon/ui';
 import { FolderOpen } from 'lucide-react';
 
 export interface RuntimeSectionProps {
-  readonly harnesses: readonly HarnessOverview[];
   readonly workerClient: WorkerApiClient;
   readonly onBrowseDirectory?: ((path?: string, includeHidden?: boolean) => Promise<BrowseDirectoryResponse>) | undefined;
   readonly onCheckDirectory?: ((path: string) => Promise<CheckDirectoryResponse>) | undefined;
