@@ -270,6 +270,19 @@ async fn require_head(repo: &Path, full_ref: &str) -> ContractResult<String> {
     })
 }
 
+/// Refuses an app ref that is a symbolic ref: `update-ref` would follow it and write or
+/// delete the branch it points at, which may be the user's.
+async fn require_plain_ref(repo: &Path, full_ref: &str) -> ContractResult<()> {
+    let out = git_raw(repo, ["symbolic-ref", "-q", full_ref]).await?;
+    if out.code == Some(0) {
+        return Err(ContractError::InvalidInput(format!(
+            "branch '{}' points at another branch; nothing was changed",
+            short_name(full_ref)
+        )));
+    }
+    Ok(())
+}
+
 async fn is_ancestor(repo: &Path, ancestor: &str, of: &str) -> ContractResult<bool> {
     let out = git_raw(repo, ["merge-base", "--is-ancestor", ancestor, of]).await?;
     Ok(out.code == Some(0))
@@ -551,6 +564,7 @@ impl DeliveryDriver for GitDeliveryDriver {
         let _guard = lock.lock().await;
 
         if let Some(head_commit) = ref_head(repo, &full).await? {
+            require_plain_ref(repo, &full).await?;
             if known.map(str::trim) != Some(name.as_str()) {
                 return Err(ContractError::InvalidInput(format!(
                     "branch '{name}' already exists and is not this session's"
@@ -566,7 +580,13 @@ impl DeliveryDriver for GitDeliveryDriver {
         // An empty old value makes Git refuse when the branch appeared meanwhile.
         git(
             repo,
-            ["update-ref", full.as_str(), head_commit.as_str(), ""],
+            [
+                "update-ref",
+                "--no-deref",
+                full.as_str(),
+                head_commit.as_str(),
+                "",
+            ],
         )
         .await?;
         Ok(SessionBranch {
@@ -672,6 +692,7 @@ impl DeliveryDriver for GitDeliveryDriver {
         let lock = self.repo_lock(repo).await?;
         let _guard = lock.lock().await;
 
+        require_plain_ref(repo, &session_ref).await?;
         let session_head = require_head(repo, &session_ref).await?;
         let card_head = require_head(repo, &card_ref).await?;
         let contained = git_raw(
@@ -702,6 +723,7 @@ impl DeliveryDriver for GitDeliveryDriver {
             repo,
             [
                 "update-ref",
+                "--no-deref",
                 session_ref.as_str(),
                 commit.as_str(),
                 session_head.as_str(),
@@ -837,6 +859,7 @@ impl DeliveryDriver for GitDeliveryDriver {
         let lock = self.repo_lock(repo).await?;
         let _guard = lock.lock().await;
 
+        require_plain_ref(repo, &session_ref).await?;
         let open = worktree_branches(repo).await?;
         if let Some(reason) = busy(repo, &session_ref, &open).await? {
             return Err(ContractError::InvalidInput(format!(
@@ -872,6 +895,7 @@ impl DeliveryDriver for GitDeliveryDriver {
             repo,
             [
                 "update-ref",
+                "--no-deref",
                 session_ref.as_str(),
                 commit.as_str(),
                 session_head.as_str(),
@@ -907,6 +931,7 @@ impl DeliveryDriver for GitDeliveryDriver {
                 continue;
             };
             if full == target_ref
+                || require_plain_ref(repo, &full).await.is_err()
                 || !is_ancestor(repo, &head, &target_head).await?
                 || busy(repo, &full, &open).await?.is_some()
             {
@@ -918,7 +943,17 @@ impl DeliveryDriver for GitDeliveryDriver {
                     continue;
                 }
             }
-            let gone = git_raw(repo, ["update-ref", "-d", full.as_str(), head.as_str()]).await?;
+            let gone = git_raw(
+                repo,
+                [
+                    "update-ref",
+                    "--no-deref",
+                    "-d",
+                    full.as_str(),
+                    head.as_str(),
+                ],
+            )
+            .await?;
             if gone.code == Some(0) {
                 deleted.push(name.to_owned());
             }

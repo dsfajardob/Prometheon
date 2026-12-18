@@ -429,6 +429,35 @@ async fn tidy_deletes_only_app_branches_the_target_contains() -> TestResult {
     assert_eq!(deleted, [fx.session.clone(), open]);
     let left = git(&fx.repo, &["branch", "--format=%(refname:short)"]).await?;
     assert_eq!(left, format!("main\n{ahead}\nrelease"));
+    // An app branch that points at a user branch is never followed: tidying it, or bringing
+    // the target into it, leaves the user branch where it was.
+    git(&fx.repo, &["branch", "feature", "main"]).await?;
+    let link = "prometheon/session-link".to_owned();
+    git(
+        &fx.repo,
+        &[
+            "symbolic-ref",
+            &format!("refs/heads/{link}"),
+            "refs/heads/feature",
+        ],
+    )
+    .await?;
+    let before = fx.head("feature").await?;
+    let deleted = fx
+        .driver
+        .tidy_branches(&fx.repo, "main", std::slice::from_ref(&link))
+        .await?;
+    assert!(deleted.is_empty());
+    let mut linked = fx.session_branch();
+    linked.name = link;
+    linked.base_branch = "release".to_owned();
+    assert!(
+        fx.driver
+            .bring_target_in(&fx.repo, &linked, "m")
+            .await
+            .is_err()
+    );
+    assert_eq!(fx.head("feature").await?, before);
     Ok(())
 }
 
