@@ -11,7 +11,7 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{GitInitPreview, LinkedFolder, Project};
-use flow_daemon::{DaemonConfig, RunningDaemon, git_init_routes::git_init_router, start_daemon};
+use flow_daemon::{DaemonConfig, RunningDaemon, start_daemon};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -77,9 +77,8 @@ async fn git_init_previews_without_writing_and_needs_confirm_and_a_writable_fold
     )
     .await?;
     let ro_id = serde_json::from_slice::<LinkedFolder>(&bytes)?.id;
-    let git = Router::new()
-        .nest("/api", git_init_router())
-        .with_state(daemon.state().clone());
+    // The daemon's own router: proves git_init_router() is merged into build_router.
+    let git = daemon.router();
 
     let (st, bytes) = send(
         &daemon,
