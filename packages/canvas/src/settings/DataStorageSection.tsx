@@ -4,7 +4,7 @@ import type { FieldValidationError, SettingsImportPreview, SettingsSectionProps,
 import { findSecretPatternMatches, useAppSettingsStore, useNavigationStore } from '@prometheon/domain';
 import {
   ActionMenu, AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
-  Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DropdownMenuItem, SettingRow,
+  Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DropdownMenuItem, FieldErrorText, SettingRow,
 } from '@prometheon/ui';
 import { SettingsClientsContext } from './SettingsPage';
 
@@ -21,6 +21,11 @@ function reasonText(refusal: FieldValidationError): string {
 
 function errorText(err: unknown, fallback: string): string {
   return err instanceof Error && err.message.trim().length > 0 ? err.message : fallback;
+}
+
+/** One request body per send, all from the same text, so the dry run and the write are byte-identical. */
+function jsonBody(text: string): Blob {
+  return new Blob([text], { type: 'application/json' });
 }
 
 function count(n: number, one: string, many: string): string {
@@ -61,7 +66,8 @@ export default function DataStorageSection(props: SettingsSectionProps): ReactEl
   const { workerClient } = useContext(SettingsClientsContext);
   const fileInput = useRef<HTMLInputElement>(null);
   const [storage, setStorage] = useState<SettingsStorageInfo | null>(null);
-  const [pending, setPending] = useState<{ readonly file: Blob; readonly preview: SettingsImportPreview } | null>(null);
+  /** The file's text, read once: the secret scan, the dry run and the write all use this same text. */
+  const [pending, setPending] = useState<{ readonly text: string; readonly preview: SettingsImportPreview } | null>(null);
   const [applied, setApplied] = useState<SettingsImportPreview | null>(null);
   /** The last failure, shown under the row that failed. */
   const [error, setError] = useState<{ readonly at: 'export' | 'import'; readonly text: string } | null>(null);
@@ -97,20 +103,22 @@ export default function DataStorageSection(props: SettingsSectionProps): ReactEl
     }
   }, 'The settings could not be exported.');
 
-  // The secret scan runs on the file's text first; a file it refuses is never sent.
+  // The file is read once. The secret scan runs on that text first; a file it refuses is never
+  // sent. The write later sends the very text the preview showed, even if the file changed since.
   const previewFile = (file: File): Promise<void> => run('import', async () => {
     setApplied(null);
     if (workerClient == null) return;
-    if (findSecretPatternMatches(await file.text()).length > 0) {
+    const text = await file.text();
+    if (findSecretPatternMatches(text).length > 0) {
       setError({ at: 'import', text: 'This file holds what looks like a key or token, so it was not sent. Remove it and try again.' });
       return;
     }
-    setPending({ file, preview: await workerClient.importSettings(file, true) });
+    setPending({ text, preview: await workerClient.importSettings(jsonBody(text), true) });
   }, 'The file could not be read as settings.');
 
   const confirmImport = (): Promise<void> => run('import', async () => {
     if (workerClient == null || pending === null) return;
-    const result = await workerClient.importSettings(pending.file, false);
+    const result = await workerClient.importSettings(jsonBody(pending.text), false);
     setPending(null);
     setApplied(result);
     await useAppSettingsStore.getState().load(workerClient);
@@ -126,6 +134,13 @@ export default function DataStorageSection(props: SettingsSectionProps): ReactEl
 
   const preview = pending?.preview ?? null;
   const disabled = workerClient == null || busy;
+  /** The import write is in flight: the dialog stays open until it settles. */
+  const writing = busy && preview !== null;
+  const closePreview = (): void => {
+    if (writing) return;
+    setPending(null);
+    setError(null);
+  };
 
   return (
     <div className="flex max-w-2xl flex-col" data-testid="settings-section-data">
@@ -157,7 +172,7 @@ export default function DataStorageSection(props: SettingsSectionProps): ReactEl
       </SettingRow>
       <SettingRow
         label="Import settings" description="Shows what would change before anything is written."
-        source="app_default" error={error?.at === 'import' ? error.text : null} testId="settings-data-import" focused={focusedEntryId === 'data-import'}
+        source="app_default" error={error?.at === 'import' && preview === null ? error.text : null} testId="settings-data-import" focused={focusedEntryId === 'data-import'}
       >
         <input
           ref={fileInput} type="file" accept="application/json,.json" className="sr-only" tabIndex={-1} aria-hidden="true"
@@ -176,8 +191,8 @@ export default function DataStorageSection(props: SettingsSectionProps): ReactEl
         </div>
       ) : null}
 
-      <Dialog open={preview !== null} onOpenChange={(open): void => { if (!open) setPending(null); }}>
-        <DialogContent testId="settings-data-preview">
+      <Dialog open={preview !== null} onOpenChange={(open): void => { if (!open) closePreview(); }}>
+        <DialogContent testId="settings-data-preview" showCloseButton={!writing}>
           <DialogHeader>
             <DialogTitle>Import these settings?</DialogTitle>
             <DialogDescription>Nothing is written until you confirm. Projects, agents and flows are not touched.</DialogDescription>
@@ -192,9 +207,10 @@ export default function DataStorageSection(props: SettingsSectionProps): ReactEl
               </ul>
             ) : null}
             <RefusedList refused={preview?.refused ?? []} testId="settings-data-preview-refused" />
+            <FieldErrorText message={error?.at === 'import' ? error.text : null} testId="settings-data-preview-error" />
           </div>
           <DialogFooter>
-            <Button variant="secondary" size="sm" testId="settings-data-preview-cancel" onClick={(): void => { setPending(null); }}>Cancel</Button>
+            <Button variant="secondary" size="sm" disabled={writing} testId="settings-data-preview-cancel" onClick={closePreview}>Cancel</Button>
             <Button
               variant="primary" size="sm" disabled={busy || (preview?.changed.length ?? 0) === 0} testId="settings-data-preview-confirm"
               onClick={(): void => { void confirmImport(); }}

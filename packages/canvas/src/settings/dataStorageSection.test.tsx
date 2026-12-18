@@ -105,6 +105,48 @@ describe('Data and storage and About sections (1440x900)', () => {
     expect(screen.queryByTestId('settings-data-preview')).toBeNull();
   });
 
+  it('sends the text it previewed for the write, even if the file changes after the preview', async () => {
+    const { client, importSettings } = setup();
+    renderData(client);
+    let contents = GOOD_FILE;
+    const file = new File([GOOD_FILE], 'prometheon-settings.json', { type: 'application/json' });
+    const text = vi.spyOn(file, 'text').mockImplementation(() => Promise.resolve(contents));
+    fireEvent.change(screen.getByTestId('settings-data-import-file'), { target: { files: [file] } });
+    await screen.findByTestId('settings-data-preview');
+    contents = GOOD_FILE.replace('dark', ['sk', 'abc123def456ghi789jkl0'].join('-'));
+    fireEvent.click(screen.getByTestId('settings-data-preview-confirm'));
+    await waitFor(() => { expect(importSettings).toHaveBeenCalledTimes(2); });
+    expect(text).toHaveBeenCalledTimes(1);
+    const bodies = await Promise.all(importSettings.mock.calls.map(async (call): Promise<string> => {
+      const body: unknown = call[0];
+      if (!(body instanceof Blob)) throw new Error('the request body is not a Blob');
+      return body.text();
+    }));
+    expect(bodies).toEqual([GOOD_FILE, GOOD_FILE]);
+  });
+
+  it('keeps the dialog open while the write is in flight and shows a failed write inside it', async () => {
+    const { client, importSettings } = setup();
+    renderData(client);
+    pickFile(GOOD_FILE);
+    await screen.findByTestId('settings-data-preview');
+    let failWrite: (err: Error) => void = () => undefined;
+    importSettings.mockReturnValueOnce(new Promise<SettingsImportPreview>((_resolve, reject) => { failWrite = reject; }));
+    fireEvent.click(screen.getByTestId('settings-data-preview-confirm'));
+    await waitFor(() => { expect(screen.getByTestId('settings-data-preview-cancel')).toHaveProperty('disabled', true); });
+    fireEvent.click(screen.getByTestId('settings-data-preview-cancel'));
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.getByTestId('settings-data-preview')).toBeTruthy();
+    failWrite(new Error('The daemon could not be reached.'));
+    await waitFor(() => { expect(screen.getByTestId('settings-data-preview-error').textContent).toBe('The daemon could not be reached.'); });
+    expect(screen.getByTestId('settings-data-preview').contains(screen.getByTestId('settings-data-preview-error'))).toBe(true);
+    expect(screen.queryByTestId('settings-data-import-error')).toBeNull();
+    expect(screen.getByTestId('settings-data-preview-cancel')).toHaveProperty('disabled', false);
+    fireEvent.click(screen.getByTestId('settings-data-preview-cancel'));
+    expect(screen.queryByTestId('settings-data-preview')).toBeNull();
+    expect(screen.queryByTestId('settings-data-import-error')).toBeNull();
+  });
+
   it.each([
     { name: 'no download support', createObjectURL: undefined, reason: 'this window cannot download files.' },
     { name: 'a refused download', createObjectURL: (): string => { throw new Error('blocked'); }, reason: 'this window refused the download.' },
