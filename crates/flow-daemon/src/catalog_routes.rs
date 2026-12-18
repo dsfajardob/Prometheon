@@ -356,6 +356,7 @@ pub(crate) async fn removed_model_attention_items(
                     .unwrap_or(0),
                 gate: None,
                 trigger_id: None,
+                breakpoint_id: None,
             }
         })
         .collect();

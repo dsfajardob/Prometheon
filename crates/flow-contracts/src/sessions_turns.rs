@@ -682,6 +682,10 @@ pub struct AttentionItem {
     /// reading the item's id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger_id: Option<crate::triggers::TriggerId>,
+    /// The held breakpoint a `BreakpointReached` item is about, so the UI opens its
+    /// inspector without reading the item's id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub breakpoint_id: Option<crate::session_runtime::BreakpointId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

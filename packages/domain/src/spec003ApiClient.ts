@@ -1358,6 +1358,7 @@ export function parseAttentionItem(
       ? { gate: parseOpenGate(rec['gate'], `${field}.gate`) }
       : {}),
     ...(typeof rec['trigger_id'] === 'string' ? { trigger_id: rec['trigger_id'] } : {}),
+    ...(typeof rec['breakpoint_id'] === 'string' ? { breakpoint_id: rec['breakpoint_id'] } : {}),
   };
 }
 

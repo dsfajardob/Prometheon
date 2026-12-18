@@ -493,6 +493,11 @@ export type AttentionItem = {
 	 *  reading the item's id.
 	 */
 	trigger_id?: TriggerId | null,
+	/**
+	 *  The held breakpoint a `BreakpointReached` item is about, so the UI opens its
+	 *  inspector without reading the item's id.
+	 */
+	breakpoint_id?: BreakpointId | null,
 };
 
 export type AttentionKind = "HumanReviewGate" | "TurnWaitingForYou" | "BlockedCard" | "FailedTurn" | "AgentQuestion" | "QuotaWarning" | 
