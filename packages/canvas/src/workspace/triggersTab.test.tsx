@@ -105,7 +105,7 @@ describe('TriggersTab', () => {
     const saved = { ...trigger('t1', 2, false), kind: { kind: 'local_call' }, launch };
     const bodies: unknown[] = [];
     vi.stubGlobal('fetch', vi.fn((url: string, init: RequestInit) => {
-      if (init.method === 'PUT') bodies.push(JSON.parse(String(init.body)));
+      if (init.method === 'PUT') bodies.push(JSON.parse(typeof init.body === 'string' ? init.body : 'null'));
       const body = url.endsWith('/triggers') || init.method === 'PUT' ? (init.method === 'PUT' ? saved : [saved]) : [];
       return Promise.resolve({ ok: true, status: 200, headers: new Headers(), text: () => Promise.resolve(JSON.stringify(body)) });
     }));
