@@ -712,7 +712,7 @@ async fn save_draft(
         validate_flow_for_write(&g)?;
         let path = flow_config_path(&st.data_dir, &g.id);
         let stored = tokio::fs::read_to_string(&path).await.ok();
-        let cfg = flow_config_for_save(&g, stored.as_deref())?;
+        let cfg = flow_config_for_save(&g, stored_flow_settings(stored.as_deref()))?;
         let body = format!(
             "{}\n",
             serde_json::to_string_pretty(&cfg).map_err(DaemonError::from)?
