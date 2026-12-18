@@ -5,19 +5,22 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, hash_map::Entry},
     num::NonZeroU32,
+    path::{Path, PathBuf},
+    process::Stdio,
     sync::{Arc, Mutex, PoisonError},
+    time::Duration,
 };
 
 use flow_contracts::{
     Actor, AgentId, ArtifactFilter, AssetKind, AttemptEnd, CardExecutionState as Cp, CardId,
-    EventFilter, EventPayload, EventStore, FindingSeverity, FlowEngineBackend, FlowGateRole,
-    FlowGraph, FlowSettings, FlowTurnDef, FlowValue, GateKind, HarnessId, NewEvent, NodeId,
-    NodeKind, NodeRunStatus, OutputCheckContext, OutputContract, OutputEvidence, OutputFinding,
-    OutputKind, OutputValidationRecord, RunDetailsResponse, RunId, RunStatus, Session,
-    SessionAssetRecord, SessionCard, SessionCheckpoint, SessionEvent, SessionId,
-    SessionNodeOverride, SessionStatus, SessionTimelineSpan, SessionTurn, StepGateDef,
+    DeliveryDriver, EventFilter, EventPayload, EventStore, FindingSeverity, FlowEngineBackend,
+    FlowGateRole, FlowGraph, FlowSettings, FlowTurnDef, FlowValue, FolderAccessMode, GateKind,
+    HarnessId, NewEvent, NodeId, NodeKind, NodeRunStatus, OutputCheckContext, OutputContract,
+    OutputEvidence, OutputFinding, OutputKind, OutputValidationRecord, RunDetailsResponse, RunId,
+    RunStatus, Session, SessionAssetRecord, SessionCard, SessionCheckpoint, SessionEvent,
+    SessionId, SessionNodeOverride, SessionStatus, SessionTimelineSpan, SessionTurn, StepGateDef,
     TimelineSpanKind, TokenUsage, TurnId, TurnOutputRecord, TurnStatus, YoloConfig,
-    generate_prefixed_ulid, now_utc_ms,
+    card_branch_name, generate_prefixed_ulid, now_utc_ms,
     session_runtime::{GateDecision, GateId, OpenGate},
 };
 use flow_engine::{
@@ -36,7 +39,8 @@ use flow_engine::{
         yolo::{YoloContext, auto_decide, delivery_waits},
     },
 };
-use tokio::{sync::oneshot, task::JoinSet};
+use flow_git_cas::GitDeliveryDriver;
+use tokio::{process::Command, sync::oneshot, task::JoinSet};
 
 use crate::{
     agent_executor::SessionRunContext,
@@ -244,6 +248,17 @@ struct Driver {
     gone: BTreeSet<GateId>,
     /// The nodes held at a breakpoint now; a step run's holds are put there.
     held: Arc<HeldBreakpoints>,
+    /// The app branch each unit's run started from in the workspace's own repository.
+    branches: BTreeMap<UnitKey, UnitBranch>,
+}
+
+/// Where a unit's run started in the workspace's repository: the card branch (the session
+/// branch for a whole step), its head then, and the card's worktree.
+struct UnitBranch {
+    repo: PathBuf,
+    name: String,
+    base: String,
+    worktree: Option<PathBuf>,
 }
 
 /// Why a session starts nothing more.
@@ -1113,6 +1128,7 @@ impl Driver {
             limit_held: false,
             gone: BTreeSet::new(),
             held: Arc::clone(held),
+            branches: BTreeMap::new(),
         };
         for (key, run_id, records) in reawait {
             driver.records.insert(key.clone(), records);
@@ -1419,8 +1435,21 @@ impl Driver {
             resume: self.resume.remove(&slot),
             breakpoints: None,
         };
-        let started = match compile_turn_slice(&self.graph, &step, &self.overrides, &self.entry) {
-            Ok(mut slice) => {
+        // Its node worktrees start from the card's (or session's) branch, never the checkout.
+        let branch = match session.as_ref() {
+            Some(s) => {
+                self.branch_base(&key.turn_id, s, context.card.as_ref())
+                    .await
+            }
+            None => Ok(None),
+        };
+        let compiled = branch.and_then(|branch| {
+            compile_turn_slice(&self.graph, &step, &self.overrides, &self.entry)
+                .map(|slice| (slice, branch))
+                .map_err(|err| format!("The step could not be prepared: {err:?}"))
+        });
+        let started = match compiled {
+            Ok((mut slice, branch)) => {
                 // The slice is checked as a flow of its own: only its step, earlier ones done.
                 if let Some(meta) = slice.graph.ui_meta.as_mut() {
                     meta.turns.retain(|t| t.id == step.id);
@@ -1483,12 +1512,15 @@ impl Driver {
                     workspace_root: root,
                     session: Some(context),
                 };
-                self.runs
-                    .start_run_from(launch, checkpoint)
-                    .await
-                    .map_err(|e| DaemonError::from(e).to_string())
+                let base = branch.as_ref().map(|b| b.base.clone());
+                let started = (self.runs.start_run_from(launch, checkpoint, base).await)
+                    .map_err(|e| DaemonError::from(e).to_string());
+                if let (Ok(_), Some(branch)) = (&started, branch) {
+                    self.branches.insert(key.clone(), branch);
+                }
+                started
             }
-            Err(err) => Err(format!("The step could not be prepared: {err:?}")),
+            Err(reason) => Err(reason),
         };
         let run_id = match started {
             Ok(started) => started.run_id,
@@ -1525,10 +1557,112 @@ impl Driver {
         }
     }
 
+    /// Puts the unit on its app branches in every writable Git folder of the session: the
+    /// session branch, made from the folder's target branch, and for a card its own branch,
+    /// checked out at `WorkspacePaths::card_worktree` (an existing checkout is reused). Returns
+    /// the branch the run starts from when the workspace itself is one of those folders; says
+    /// once in the session that a writable folder without Git runs in the folder itself.
+    async fn branch_base(
+        &self,
+        turn_id: &TurnId,
+        session: &Session,
+        card: Option<&SessionCard>,
+    ) -> Result<Option<UnitBranch>, String> {
+        let store = self.store.as_ref();
+        let folders = load_probed_project_folders(store, session.project_id.as_ref(), 0)
+            .await
+            .map_err(|e| e.0.detail)?;
+        let bindings = session.folder_bindings.clone().unwrap_or_default();
+        let root = tokio::fs::canonicalize(&store.paths().workspace_root).await;
+        let delivery = GitDeliveryDriver::new(Arc::default());
+        let mut base = None;
+        for folder in folders
+            .iter()
+            .filter(|f| f.access == FolderAccessMode::ReadWrite)
+        {
+            let binding = bindings.iter().find(|b| b.folder_id == folder.id);
+            if binding.is_none() && !bindings.is_empty() {
+                continue;
+            }
+            if folder.is_git_repo != Some(true) {
+                let text = format!(
+                    "{} is not a Git repository: its steps run in the folder itself",
+                    folder.label
+                );
+                let said =
+                    (session.turns.iter()).any(|t| t.activity.iter().any(|a| a.text == text));
+                if !said {
+                    self.edit_turn(turn_id, |t, now| {
+                        t.activity.push(make_turn_activity_item(text.clone(), now))
+                    })
+                    .await
+                    .map_err(|e| e.to_string())?;
+                }
+                continue;
+            }
+            let fail = |e: flow_contracts::ContractError| format!("{}: {e}", folder.label);
+            let target = (binding.and_then(|b| b.target_branch.clone()))
+                .or_else(|| folder.default_target_branch.clone())
+                .or_else(|| folder.git_branch.clone().filter(|b| b != "HEAD"))
+                .ok_or_else(|| {
+                    format!("{} has no branch to start the session from", folder.label)
+                })?;
+            let known = binding.and_then(|b| b.session_branch.as_deref());
+            let repo = folder.path.as_path();
+            let session_branch = (delivery.ensure_session_branch(repo, &self.sid, &target, known))
+                .await
+                .map_err(fail)?;
+            if known.is_none() {
+                // The next run of the session adopts the branch only when its binding names it.
+                sqlx::query(
+                    "INSERT INTO session_folders (session_id, folder_id, target_branch, session_branch)
+                     VALUES (?1, ?2, ?3, ?4) ON CONFLICT(session_id, folder_id) DO UPDATE SET
+                     session_branch = COALESCE(session_folders.session_branch, excluded.session_branch)",
+                )
+                .bind(self.sid.as_str())
+                .bind(&folder.id)
+                .bind(&target)
+                .bind(&session_branch.name)
+                .execute(store.db().pool())
+                .await
+                .map_err(|e| e.to_string())?;
+            }
+            let unit = match card {
+                Some(card) => {
+                    let paths = store.paths();
+                    let (name, dest) = card_branch_name(&self.sid, &card.code)
+                        .zip(paths.card_worktree(&self.sid, &folder.id, &card.id))
+                        .ok_or_else(|| format!("Card {} has no usable branch name", card.code))?;
+                    let wt = (delivery.card_worktree(repo, &session_branch, &name, &dest))
+                        .await
+                        .map_err(fail)?;
+                    UnitBranch {
+                        repo: repo.to_path_buf(),
+                        base: git_text(&wt.path, &["rev-parse", "HEAD"]).await?,
+                        name,
+                        worktree: Some(wt.path),
+                    }
+                }
+                None => UnitBranch {
+                    repo: repo.to_path_buf(),
+                    name: session_branch.name,
+                    base: session_branch.head_commit,
+                    worktree: None,
+                },
+            };
+            let here = tokio::fs::canonicalize(repo).await;
+            if matches!((&here, &root), (Ok(a), Ok(b)) if a == b) {
+                base = Some(unit);
+            }
+        }
+        Ok(base)
+    }
+
     /// Records the end of a run and checks the step's output against its declared kind; a
     /// passing output is added to the turn.
     async fn finish_run(&mut self, key: UnitKey, result: RunResult) -> Result<(), DaemonError> {
         self.repairing.remove(&key);
+        let branch = self.branches.remove(&key);
         if let Some(run_id) = self.run_ids.get(&key) {
             self.live.remove(run_id);
         }
@@ -1555,6 +1689,18 @@ impl Driver {
             self.record_usage_and_assets(&key, details).await?;
             self.event(event, Some(run_id)).await?;
         }
+        // A succeeded run's work goes on its branch; a branch that moved meanwhile fails it.
+        let result = match (result, branch) {
+            (Ok(details), Some(branch)) if details.summary.status == RunStatus::Succeeded => {
+                let nodes = details.nodes.iter().rev();
+                let last = nodes.filter(|n| in_step(&n.node_id) && !n.outputs.is_empty());
+                let last = last.map(|n| n.node_id.clone()).next();
+                move_unit_branch(&branch, &details, last.as_ref())
+                    .await
+                    .map(|()| details)
+            }
+            (result, _) => result,
+        };
         let ok = result
             .as_ref()
             .ok()
@@ -2326,6 +2472,75 @@ async fn wait_for_run(runs: &RunManager, run_id: &RunId) -> RunResult {
         Ok(None) => Err(format!("Run '{run_id}' is gone")),
         Err(err) => Err(err.to_string()),
     }
+}
+
+/// Moves the unit's branch from the commit its run started at to the run's final snapshot
+/// (of several, the one of `last`, the node that gives the step's output) with a
+/// compare-and-swap (`--no-deref`): a branch that moved meanwhile, or is symbolic, is left as
+/// it is and fails the unit. The card's worktree then shows the new head. The user's checkout
+/// is never touched.
+async fn move_unit_branch(
+    unit: &UnitBranch,
+    details: &RunDetailsResponse,
+    last: Option<&NodeId>,
+) -> Result<(), String> {
+    let finals = details.result_branches.as_deref().unwrap_or_default();
+    let name = &unit.name;
+    let target = match finals {
+        [] => return Ok(()),
+        [one] => one,
+        many => (many.iter().find(|b| Some(&b.node_id) == last)).ok_or_else(|| {
+            format!("The run ended on {} snapshots and none gives the step's output, so its work was not put on {name}", many.len())
+        })?,
+    };
+    let target = target.commit.as_str();
+    if target == unit.base {
+        return Ok(());
+    }
+    let full = format!("refs/heads/{name}");
+    if git_text(&unit.repo, &["symbolic-ref", "-q", &full])
+        .await
+        .is_ok()
+    {
+        return Err(format!(
+            "{name} is a symbolic ref; the run's work was not put on it"
+        ));
+    }
+    let swap = ["update-ref", "--no-deref", &full, target, &unit.base];
+    git_text(&unit.repo, &swap).await.map_err(|e| {
+        format!("{name} moved while the run worked, so its work ({target}) was not put on it: {e}")
+    })?;
+    if let Some(worktree) = &unit.worktree {
+        git_text(worktree, &["reset", "--hard", "--quiet"]).await?;
+    }
+    Ok(())
+}
+
+/// Runs git in `dir` (stdin closed, at most two minutes) and returns its trimmed output, or
+/// why it failed.
+async fn git_text(dir: &Path, args: &[&str]) -> Result<String, String> {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C")
+        .arg(dir)
+        .args(args)
+        .stdin(Stdio::null())
+        .kill_on_drop(true);
+    for key in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+    ] {
+        cmd.env_remove(key);
+    }
+    let out = tokio::time::timeout(Duration::from_secs(120), cmd.output())
+        .await
+        .map_err(|_| format!("git {} took too long", args.join(" ")))?
+        .map_err(|e| e.to_string())?;
+    if out.status.success() {
+        return Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned());
+    }
+    Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
 }
 
 /// The plainest contract of a step's declared output kind (`OutputKind::Text` is `text`).

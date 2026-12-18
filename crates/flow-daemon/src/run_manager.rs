@@ -1136,15 +1136,18 @@ impl RunManager {
     /// resolves any project belonging to that workspace root, binds agent nodes once using cached
     /// CLI provider binaries, and then opens the workspace store and spawns [`FlowCoordinator`].
     pub async fn start_run(&self, launch: RunLaunch) -> Result<StartRunResponse, StartRunError> {
-        self.start_run_from(launch, None).await
+        self.start_run_from(launch, None, None).await
     }
 
     /// [`Self::start_run`]; a session step run with `checkpoint` picks up from the run it
     /// replaces: its finished nodes are not run again and its cut nodes continue their work.
+    /// In a Git workspace its node worktrees are leased from `base` (the head of the session's
+    /// card or session branch) instead of the checkout's `HEAD` when it is given.
     pub async fn start_run_from(
         &self,
         launch: RunLaunch,
         checkpoint: Option<RunCheckpoint>,
+        base: Option<String>,
     ) -> Result<StartRunResponse, StartRunError> {
         const MULTI_WS_MSG: &str = "flow declares multiple distinct workspace folders; launch through a project to select the workspace root";
         const MISSING_WS_MSG: &str = "run requires an explicit workspace folder; none was provided";
@@ -1223,7 +1226,7 @@ impl RunManager {
             probe_git_workspace(&workspace.workspace_root).await
         };
         let is_git_workspace = git_workspace.is_some();
-        let workspace_git_head = git_workspace.map(|info| info.head_commit);
+        let workspace_git_head = git_workspace.map(|info| base.unwrap_or(info.head_commit));
         let (agents_list, project_ctx) = self
             .resolve_workspace_project(&workspace.workspace_root)
             .await?;
