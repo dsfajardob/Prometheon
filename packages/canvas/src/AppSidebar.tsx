@@ -958,9 +958,13 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
       </section>
 
       {/* Sidebar Footer: Stop everything, Theme & Settings */}
-      {!sidebarCollapsed && stopError !== null ? (
-        <p role="alert" data-testid="sidebar-stop-everything-error" className="shrink-0 px-3 pt-1 text-xs text-status-error">{stopHint}</p>
-      ) : null}
+      {/* Always present, so a failed stop is announced with the sidebar collapsed too. */}
+      <p
+        role="alert" data-testid="sidebar-stop-everything-error"
+        className={sidebarCollapsed || stopError === null ? 'sr-only' : 'shrink-0 px-3 pt-1 text-xs text-status-error'}
+      >
+        {stopError !== null ? stopHint : ''}
+      </p>
       <div
         data-testid="sidebar-theme-footer"
         className={sidebarCollapsed ? 'flex shrink-0 flex-col items-center justify-center gap-1 p-2' : 'flex shrink-0 items-center gap-1 px-2 py-2'}
@@ -970,9 +974,12 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
             <Button
               type="button" variant="ghost" size={sidebarCollapsed ? 'icon' : 'sm'} testId="sidebar-stop-everything"
               ariaLabel="Stop everything" ariaBusy={stopping} disabled={stopping} onClick={handleStopEverything}
-              className="text-status-error hover:bg-status-error/12 hover:text-status-error"
+              className="relative text-status-error hover:bg-status-error/12 hover:text-status-error"
             >
               <OctagonX aria-hidden="true" />
+              {sidebarCollapsed && stopError !== null ? (
+                <span data-testid="sidebar-stop-everything-error-dot" aria-hidden="true" className="absolute right-1 top-1 size-1.5 rounded-full bg-status-error" />
+              ) : null}
               {sidebarCollapsed ? null : stopping ? 'Stopping…' : 'Stop everything'}
             </Button>
           </TooltipTrigger>

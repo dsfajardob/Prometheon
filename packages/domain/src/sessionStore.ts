@@ -1498,25 +1498,39 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
 
     async recoveryAction(action: RecoveryAction, client?: RecoveryClient): Promise<string | null> {
       const c = client ?? get().client ?? undefined;
-      try {
-        if (action === 'emergency-stop') {
-          if (c?.emergencyStop === undefined) return 'The daemon cannot be reached to stop everything.';
+      const refresh = async (call: (() => Promise<RecoveryBannerSummary>) | undefined): Promise<void> => {
+        if (call === undefined) return;
+        const banner = await call();
+        const done = banner.sessions.length === 0 && !banner.triggers_suspended;
+        set((s) => ({ recoveryBanner: banner, emergencyStopReport: done ? null : s.emergencyStopReport }));
+      };
+      if (action === 'emergency-stop') {
+        if (c?.emergencyStop === undefined) return 'The daemon cannot be reached to stop everything.';
+        try {
           set({ emergencyStopReport: await c.emergencyStop() });
+        } catch (err: unknown) {
+          return extractErrorMessage(err);
         }
-        const call = action === 'resume-all' ? c?.resumeAllStopped
+        // The stop succeeded once the daemon answered: a strip or list that cannot be read
+        // again now keeps its last copy, and the stop is not reported as failed.
+        try {
+          await refresh(c.getRecoveryBanner);
+        } catch {
+          // The strip reads the banner again on its next load.
+        }
+        await get().loadSessions();
+        return null;
+      }
+      try {
+        await refresh(action === 'resume-all' ? c?.resumeAllStopped
           : action === 'dismiss' ? c?.dismissRecoveryBanner
           : action === 'resume-triggers' ? c?.resumeTriggers
-          : c?.getRecoveryBanner;
-        if (call !== undefined) {
-          const banner = await call();
-          const done = banner.sessions.length === 0 && !banner.triggers_suspended;
-          set((s) => ({ recoveryBanner: banner, emergencyStopReport: done ? null : s.emergencyStopReport }));
-        }
+          : c?.getRecoveryBanner);
       } catch (err: unknown) {
         return extractErrorMessage(err);
       }
-      // Resumed or stopped sessions changed status: the lists everywhere show it.
-      if (action === 'resume-all' || action === 'emergency-stop') await get().loadSessions();
+      // Resumed sessions changed status: the lists everywhere show them again.
+      if (action === 'resume-all') await get().loadSessions();
       return null;
     },
 

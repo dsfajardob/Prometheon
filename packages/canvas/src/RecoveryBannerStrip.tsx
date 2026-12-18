@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
 import { useNavigationStore, useSessionStore } from '@prometheon/domain';
 import type { RecoveryAction, RecoveryClient } from '@prometheon/domain';
+import type { PauseReason, StoppedSessionNotice } from '@prometheon/contracts';
 import { Button } from '@prometheon/ui';
 
 export interface RecoveryBannerStripProps {
@@ -13,6 +14,26 @@ const MAX_LINKS = 3;
 
 function sessionsWord(count: number): string {
   return count === 1 ? 'session' : 'sessions';
+}
+
+/** Why a listed session waits, in the words the strip uses; empty for any other pause. */
+function waitsAfter(reason: PauseReason): string {
+  switch (reason.reason) {
+    case 'restart': return ' after a restart';
+    case 'emergency_stop': return ' after an emergency stop';
+    case 'user': case 'quota': case 'limit': case 'failure': return '';
+    default: return reason satisfies never;
+  }
+}
+
+/** The waiting sessions counted by why they wait, in the order the banner lists them. */
+function waitGroups(sessions: readonly StoppedSessionNotice[]): readonly { readonly words: string; readonly count: number }[] {
+  const counts = new Map<string, number>();
+  for (const s of sessions) {
+    const words = waitsAfter(s.pause_reason);
+    counts.set(words, (counts.get(words) ?? 0) + 1);
+  }
+  return [...counts].map(([words, count]) => ({ words, count }));
 }
 
 const FAILED_VERB: Readonly<Record<RecoveryAction, string>> = {
@@ -41,6 +62,11 @@ export function RecoveryBannerStrip(props: RecoveryBannerStripProps): ReactEleme
 
   const count = banner.sessions.length;
   const projects = [...new Set(banner.sessions.map((s) => s.workspace ?? '').filter((w) => w !== ''))];
+  const groups = waitGroups(banner.sessions);
+  const afterStop = banner.sessions.some((s) => s.pause_reason.reason === 'emergency_stop');
+  // The counts line names only the sessions the stop paused that still wait here.
+  const stillPaused = report === null ? 0
+    : report.stopped_session_ids.filter((id) => banner.sessions.some((s) => s.session_id === id)).length;
   const more = count - MAX_LINKS;
   const act = (action: RecoveryAction): void => {
     setBusy(true);
@@ -60,27 +86,39 @@ export function RecoveryBannerStrip(props: RecoveryBannerStripProps): ReactEleme
     <div
       data-testid="recovery-banner-strip"
       role="region"
-      aria-label={report !== null ? 'Sessions waiting after an emergency stop' : 'Sessions waiting after a restart'}
+      aria-label={afterStop || report !== null ? 'Sessions waiting after an emergency stop' : 'Sessions waiting after a restart'}
       className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border bg-muted/40 px-4 py-2 text-xs text-foreground"
     >
       {report !== null ? (
         <span data-testid="emergency-stop-counts" className="font-medium text-status-error">
           {'Stopped everything: '}
-          <span className="tabular-nums">{report.stopped_session_ids.length}</span>
-          {` ${sessionsWord(report.stopped_session_ids.length)} paused, `}
+          {stillPaused > 0 ? (
+            <>
+              <span className="tabular-nums">{stillPaused}</span>
+              {` ${sessionsWord(stillPaused)} paused, `}
+            </>
+          ) : null}
           <span className="tabular-nums">{report.cut_run_count}</span>
           {` ${report.cut_run_count === 1 ? 'run' : 'runs'} cut in `}
           <span className="tabular-nums">{(report.elapsed_ms / 1000).toFixed(1)}</span>
           {' s'}
-          {(report.unfinished_hooks ?? []).length > 0 ? `; still stopping: ${(report.unfinished_hooks ?? []).join(', ')}` : ''}
+          {(report.unfinished_hooks ?? []).length > 0 ? '; some runs are still stopping' : ''}
         </span>
       ) : null}
       {count > 0 ? (
-        <span className="font-medium">
-          <span className="tabular-nums">{count}</span>
-          {` ${count === 1 ? 'session waits' : 'sessions wait'}${report !== null ? '' : ' after a restart'}`}
+        <span data-testid="recovery-banner-waiting" className="font-medium">
+          {groups.map((g, i) => (
+            <span key={g.words}>
+              {i > 0 ? ' and ' : ''}
+              <span className="tabular-nums">{g.count}</span>
+              {i === 0 ? ` ${g.count === 1 ? 'session waits' : 'sessions wait'}` : ''}
+              {g.words}
+            </span>
+          ))}
           {projects.length > 0 ? ` in ${projects.join(', ')}` : ''}
         </span>
+      ) : report === null ? (
+        <span className="text-muted-foreground">Triggers wait until you switch them on.</span>
       ) : null}
       <span className="flex min-w-0 items-center gap-x-2 overflow-hidden whitespace-nowrap">
         {banner.sessions.slice(0, MAX_LINKS).map((s) => (
