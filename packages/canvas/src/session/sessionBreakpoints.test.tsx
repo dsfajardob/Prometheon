@@ -175,14 +175,14 @@ describe('session breakpoints', () => {
     const span = (override_audit: RunOverrideAudit | null) => ({ id: 's1', agent_name: 'Dev', kind: 'Work' as const, label: 'Build', start_utc_ms: 1, end_utc_ms: 2, override_audit });
     const turn = (override_audit: RunOverrideAudit | null) => makeTurn({ id: 't1', agents: [makeExec({ override_audit })] });
     const view = (session: SessionViewProps['session']): SessionViewProps => ({ session, agents: [], flows: [], selectedTurnId: null, onSelectTurn: vi.fn(), onOpenView: vi.fn(), visibleViewIds: [], onAddTurn: vi.fn() });
-    const cases: ReadonlyArray<[ReactElement, string, readonly string[]]> = [
-      [<TimelineView {...view(makeSession({ timeline: [span(audit('edited_brief', 'manual_output'))] }))} />, 'timeline-table-override-s1', ['edited-inputs', 'manual-output']],
-      [<TimelineView {...view(makeSession({ timeline: [span(null)] }))} />, 'timeline-table-override-s1', []],
-      [<SummaryView {...view(makeSession({ turns: [turn(audit('edited_inputs'))] }))} />, 'summary-override-t1', ['edited-inputs']],
-      [<SummaryView {...view(makeSession({ turns: [turn(audit())] }))} />, 'summary-override-t1', []],
+    const cases: ReadonlyArray<[() => ReactElement, string, readonly string[]]> = [
+      [() => <TimelineView {...view(makeSession({ timeline: [span(audit('edited_brief', 'manual_output'))] }))} />, 'timeline-table-override-s1', ['edited-inputs', 'manual-output']],
+      [() => <TimelineView {...view(makeSession({ timeline: [span(null)] }))} />, 'timeline-table-override-s1', []],
+      [() => <SummaryView {...view(makeSession({ turns: [turn(audit('edited_inputs'))] }))} />, 'summary-override-t1', ['edited-inputs']],
+      [() => <SummaryView {...view(makeSession({ turns: [turn(audit())] }))} />, 'summary-override-t1', []],
     ];
     for (const [element, prefix, shown] of cases) {
-      const { container } = render(element);
+      const { container } = render(element());
       const badges = [...container.querySelectorAll(`[data-testid^="${prefix}-"]`)];
       expect(badges.map((b) => b.getAttribute('data-testid'))).toEqual(shown.map((s) => `${prefix}-${s}`));
       for (const b of badges) expect(b.className).not.toMatch(/#[0-9a-f]{3,6}|-(zinc|slate|gray|neutral)-|-(black|white)\b|transition-all/);
