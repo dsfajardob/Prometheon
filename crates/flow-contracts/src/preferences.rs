@@ -257,8 +257,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn preference_groups_load_from_empty_objects_with_app_defaults()
-    -> Result<(), serde_json::Error> {
+    fn preference_groups_load_from_empty_objects_with_app_defaults() -> Result<(), serde_json::Error>
+    {
         let notifications: NotificationPreferences = serde_json::from_str("{}")?;
         assert_eq!(notifications, NotificationPreferences::default());
         assert!(notifications.sound && notifications.enabled);
@@ -276,12 +276,27 @@ mod tests {
     fn preference_values_are_snake_case_on_the_wire() -> Result<(), serde_json::Error> {
         let cases = [
             (serde_json::to_value(HourCycle::H12)?, "h12"),
-            (serde_json::to_value(DateStyle::DayMonthYear)?, "day_month_year"),
+            (
+                serde_json::to_value(DateStyle::DayMonthYear)?,
+                "day_month_year",
+            ),
             (serde_json::to_value(StartPage::Dashboard)?, "dashboard"),
-            (serde_json::to_value(NotificationKind::QuotaExhausted)?, "quota_exhausted"),
-            (serde_json::to_value(ConfirmableAction::DeleteNodes)?, "delete_nodes"),
-            (serde_json::to_value(SettingSource::AppDefault)?, "app_default"),
-            (serde_json::to_value(DefaultCliStatus::ModelUnavailable)?, "model_unavailable"),
+            (
+                serde_json::to_value(NotificationKind::QuotaExhausted)?,
+                "quota_exhausted",
+            ),
+            (
+                serde_json::to_value(ConfirmableAction::DeleteNodes)?,
+                "delete_nodes",
+            ),
+            (
+                serde_json::to_value(SettingSource::AppDefault)?,
+                "app_default",
+            ),
+            (
+                serde_json::to_value(DefaultCliStatus::ModelUnavailable)?,
+                "model_unavailable",
+            ),
         ];
         for (value, expected) in cases {
             assert_eq!(value, serde_json::Value::from(expected));

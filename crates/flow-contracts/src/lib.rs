@@ -62,6 +62,13 @@ pub use overrides::{
     ProjectSettingsFile, ResolvedAgent, ResolvedAgentSettings, SettingOrigins,
     UpsertProjectAgentOverridesRequest,
 };
+pub use preferences::{
+    AppearancePreferences, ConfirmableAction, ConfirmationPreferences, DateStyle, DefaultCli,
+    DefaultCliResolution, DefaultCliStatus, DensityPreference, EffectivePreferences, HourCycle,
+    LocalePreferences, MotionPreference, NotificationKind, NotificationPreferences,
+    ProjectPreferenceOverrides, SettingSource, SettingsExportFile, SettingsImportPreview,
+    SettingsStorageInfo, StartPage, ThemePreference, UserProfile,
+};
 pub use projects_agents::{
     AgentBackingKind, AgentCategory, AgentConfigFile, AgentConfigFileDocument, AgentId,
     AgentProfile, AgentRuntimeConfig, AgentUiMetadata, AgentUsageReference, ApiErrorEnvelope,
@@ -105,13 +112,6 @@ pub use sessions_turns::{
     TurnAgentExecution, TurnConversationItem, TurnId, TurnOutputRecord, TurnOutputRequirement,
     TurnOutputSpec, TurnStatus, UpdateSessionCardRequest, UpdateSessionRequest,
     UpdateSessionTurnRequest, UpdateSessionYoloRequest, YoloConfig,
-};
-pub use preferences::{
-    AppearancePreferences, ConfirmableAction, ConfirmationPreferences, DateStyle, DefaultCli,
-    DefaultCliResolution, DefaultCliStatus, DensityPreference, EffectivePreferences, HourCycle,
-    LocalePreferences, MotionPreference, NotificationKind, NotificationPreferences,
-    ProjectPreferenceOverrides, SettingSource, SettingsExportFile, SettingsImportPreview,
-    SettingsStorageInfo, StartPage, ThemePreference, UserProfile,
 };
 pub use settings::AppSettings;
 pub use tools::{
