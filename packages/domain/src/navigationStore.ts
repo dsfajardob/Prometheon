@@ -27,6 +27,8 @@ export interface NavigationStoreState {
   readonly activeSessionId: string | null;
   readonly activeSessionTab: SessionViewTab;
   readonly activeHarnessId: HarnessId | null;
+  /** The Settings section open last; kept when Settings is opened again without one. */
+  readonly settingsSectionId: string | null;
   readonly sidebarCollapsed: boolean;
   readonly beforeLeaveGuard: ((proceed: () => void) => boolean) | null;
   readonly setActivePage: (page: AppPage) => void;
@@ -38,6 +40,8 @@ export interface NavigationStoreState {
   readonly setActiveSessionTab: (tab: SessionViewTab) => void;
   readonly openHarness: (harnessId: HarnessId) => void;
   readonly closeHarness: () => void;
+  /** Opens Settings at one section, so another screen can link to a setting. */
+  readonly openSettings: (sectionId: string) => void;
   readonly toggleSidebar: () => void;
   readonly setSidebarCollapsed: (collapsed: boolean) => void;
   readonly resetNavigation: () => void;
@@ -67,6 +71,7 @@ export const useNavigationStore: UseBoundStore<StoreApi<NavigationStoreState>> =
     activeSessionId: null,
     activeSessionTab: 'summary',
     activeHarnessId: null,
+    settingsSectionId: null,
     sidebarCollapsed: false,
     beforeLeaveGuard: null,
 
@@ -125,6 +130,14 @@ export const useNavigationStore: UseBoundStore<StoreApi<NavigationStoreState>> =
       set({ activeHarnessId: null });
     },
 
+    openSettings(sectionId: string): void {
+      const { beforeLeaveGuard, activePage } = get();
+      if (beforeLeaveGuard !== null && activePage !== 'settings' && !beforeLeaveGuard(() => { set({ beforeLeaveGuard: null }); get().openSettings(sectionId); })) {
+        return;
+      }
+      set({ activePage: 'settings', settingsSectionId: sectionId });
+    },
+
     toggleSidebar(): void {
       set((state) => ({ sidebarCollapsed: !state.sidebarCollapsed }));
     },
@@ -139,6 +152,7 @@ export const useNavigationStore: UseBoundStore<StoreApi<NavigationStoreState>> =
         activeSessionId: null,
         activeSessionTab: 'summary',
         activeHarnessId: null,
+        settingsSectionId: null,
         sidebarCollapsed: false,
         beforeLeaveGuard: null,
       });
