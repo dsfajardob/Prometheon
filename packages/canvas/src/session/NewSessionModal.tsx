@@ -31,17 +31,20 @@ import type {
   SessionTemplateDocument,
   SpecId,
   TurnOutputRequirement,
+  YoloConfig,
 } from '@prometheon/contracts';
 import {
   computeSessionTemplateHasCardsContract,
   flowOutputsCode,
   isFlowNodeDisabled,
+  isYoloOn,
   parseAndValidateSessionTemplateJson,
   useProjectStore,
   useSessionStore,
+  withYoloSwitch,
 } from '@prometheon/domain';
 import type { Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
-import { AlertTriangle, Check, ChevronDown, FileUp, Folder, Kanban, Paperclip, Plus, Trash2, X, Zap } from 'lucide-react';
+import { AlertTriangle, Check, ChevronDown, FileUp, Folder, Kanban, Paperclip, Plus, Trash2, X } from 'lucide-react';
 import {
   Alert,
   AlertDescription,
@@ -66,6 +69,7 @@ import {
 import { RemovedModelWarnings } from '../settings/ModelsCatalogSettings';
 import { DisableImpactConfirmModal } from '../flows/DisableImpactConfirmModal';
 import { extractInputFields, formatLaunchSummary, setNodeEnabled } from './launchFormHelpers';
+import { YoloSwitchesPopover } from './YoloSwitchesPopover';
 
 export interface NewSessionModalProps {
   readonly isOpen: boolean;
@@ -412,7 +416,7 @@ function NewSessionModalBody(
     userPickedTemplateRef.current = true;
     setSelectedTemplateId(doc.template_id);
     setSelectedFlowId(doc.config.flow_id ?? null);
-    setYoloEnabled(doc.config.yolo_default);
+    if (!userToggledYoloRef.current) setYoloEnabled(doc.config.yolo_default);
     setTurns(mapTemplateConfigToTurnDrafts(doc.config, agents, spec003Client));
   };
 
@@ -420,7 +424,7 @@ function NewSessionModalBody(
     userPickedTemplateRef.current = true;
     setSelectedTemplateId(CUSTOM_PRESET_ID);
     setSelectedFlowId(null);
-    setYoloEnabled(false);
+    if (!userToggledYoloRef.current) setYoloEnabled(false);
     setTurns([buildCustomBlankTurnDraft()]);
   };
 
@@ -598,6 +602,14 @@ function NewSessionModalBody(
   };
   const offNodes = flowLaunch ? agentNodes.filter(isNodeOff) : [];
 
+  // The switches shown and launched: the chosen ones, else the project's, else the flow's
+  // default; none while YOLO is off.
+  const knownYolo = choices.yolo ?? chosenProject?.settings?.yolo ?? selectedFlow?.ui_meta?.default_yolo ?? null;
+  const yoloSwitches: YoloConfig = yoloEnabled ? knownYolo ?? {} : {};
+  // A legacy "YOLO on" whose switches are not known here yet: the daemon puts the flow's
+  // defaults in force.
+  const yoloFlowDefaults = yoloEnabled && knownYolo === null;
+
   const buildRequest = (project: Project): CreateSessionRequest => {
     const trimmedTitle = title.trim();
     const turnInputs: CreateSessionTurnInput[] = flowLaunch ? [] : turns
@@ -644,7 +656,9 @@ function NewSessionModalBody(
       project_name: project.name,
       title: trimmedTitle,
       brief: briefSourceMode === 'spec' && selectedSpec !== undefined ? brief.trim() || selectedSpec.title || trimmedTitle : brief.trim().length > 0 ? brief : trimmedTitle,
-      yolo_enabled: yoloEnabled,
+      // YOLO is on exactly while one of the switches shown is; they go with every launch.
+      yolo_enabled: yoloFlowDefaults || isYoloOn(yoloSwitches),
+      ...(isYoloOn(yoloSwitches) ? { yolo: yoloSwitches } : {}),
       turns: turnInputs,
       ...(briefSourceMode === 'spec' && selectedSpec !== undefined ? { spec_id: selectedSpec.id, spec_version: selectedSpecVersion ?? selectedSpec.current_version, skip_spec_turn: skipSpecTurn } : {}),
       ...(project.linked_folders.length > 0 || folderBindings.length > 0
@@ -690,7 +704,8 @@ function NewSessionModalBody(
         named_inputs: d.named_inputs ?? null,
         node_overrides: d.node_overrides ?? null,
         disabled_node_ids: d.disabled_node_ids ?? null,
-        yolo: d.yolo ?? null,
+        // Switches the person set stay when the project or the flow changes.
+        yolo: (userToggledYoloRef.current ? c.yolo : d.yolo) ?? null,
       }));
       if (d.delivery_policy != null && !userToggledYoloRef.current) setYoloEnabled(d.yolo_enabled);
       if (d.selected_folder_ids != null) setCheckedFolderIds(new Set(d.selected_folder_ids));
@@ -1414,25 +1429,18 @@ function NewSessionModalBody(
 
           <div className="flex items-center justify-between gap-2 border-t border-border px-5 py-3">
             <div className="flex items-center gap-3">
-              <Button
-                variant="ghost"
-                size="sm"
+              <YoloSwitchesPopover
                 testId="new-session-yolo"
-                ariaPressed={yoloEnabled}
-                title="YOLO: run turns without stopping for approval"
-                onClick={() => {
+                openUp
+                value={yoloSwitches}
+                flowDefaults={yoloFlowDefaults}
+                onToggle={(kind, on) => {
+                  const next = withYoloSwitch(yoloSwitches, kind, on);
                   userToggledYoloRef.current = true;
-                  setYoloEnabled((prev) => !prev);
+                  setChoices((c) => ({ ...c, yolo: next }));
+                  setYoloEnabled(isYoloOn(next));
                 }}
-                className={
-                  yoloEnabled
-                    ? 'bg-status-warning/14 text-status-warning hover:bg-status-warning/20 hover:text-status-warning'
-                    : undefined
-                }
-              >
-                <Zap />
-                {yoloEnabled ? 'YOLO on' : 'YOLO off'}
-              </Button>
+              />
               {chosenProject?.settings?.delivery_policy != null ||
               chosenProject?.settings?.commit_author_mode != null ? (
                 <span

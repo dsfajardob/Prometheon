@@ -629,6 +629,10 @@ pub struct Session {
     /// What a restart does to this session; missing means the app's `after_restart` setting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after_restart: Option<AfterRestartPolicy>,
+    /// The YOLO switches in force while `yolo_enabled`; missing when YOLO is off and on
+    /// sessions created before the switches were kept with the session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yolo: Option<YoloConfig>,
     pub turns: Vec<SessionTurn>,
     pub cards: Vec<SessionCard>,
     pub timeline: Vec<SessionTimelineSpan>,

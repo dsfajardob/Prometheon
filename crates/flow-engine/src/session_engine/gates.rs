@@ -10,8 +10,8 @@ use std::{
 };
 
 use flow_contracts::{
-    CardExecutionState, CardId, EdgeKind, FlowGraph, GateKind, NodeId, SessionCheckpoint, StepId,
-    TurnId,
+    BoardColumn, CardExecutionState, CardId, EdgeKind, FlowGraph, GateKind, NodeId,
+    SessionCheckpoint, StepId, TurnId,
     session_runtime::{GateDecision, GateId, OpenGate},
 };
 
@@ -140,6 +140,24 @@ pub(super) fn apply_gate_decision(
         GateDecision::Stop => state.stopped = true,
     }
     Ok(())
+}
+
+/// The cards a card review gate approves: the card it names, else every selected card still
+/// open or that passed the gate's turn this round.
+#[must_use]
+pub fn cards_under_review(state: &SessionState, gate: &OpenGate) -> Vec<CardId> {
+    if let Some(card_id) = &gate.card_id {
+        return vec![card_id.clone()];
+    }
+    let passed = |id| {
+        let turn = gate.turn_id.as_ref();
+        turn.is_some_and(|t| state.succeeded(t, Some(id)))
+    };
+    let cards = state.cards.iter().filter(|c| c.selected);
+    cards
+        .filter(|c| c.column != BoardColumn::Done || passed(&c.id))
+        .map(|c| c.id.clone())
+        .collect()
 }
 
 /// The gate a turn's step declares before it starts ("wait for me") and the one it waits for

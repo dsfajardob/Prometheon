@@ -912,7 +912,9 @@ async fn personalized_sessions_turns_cards_and_attention_lifecycle() -> TestResu
     .await?;
     assert_eq!(patch_session_status, StatusCode::OK);
     assert_eq!(s_patched.title, "Shipped SPEC-003 Backend");
-    assert!(s_patched.yolo_enabled);
+    // No switch anywhere (no flow, no project switches): YOLO stays off.
+    assert!(!s_patched.yolo_enabled);
+    assert_eq!(s_patched.yolo, None);
     assert_eq!(s_patched.delivered_round, 2);
 
     // Delete card & session cleanly.

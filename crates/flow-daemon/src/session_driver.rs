@@ -9,14 +9,14 @@ use std::{
 };
 
 use flow_contracts::{
-    Actor, ArtifactFilter, AssetKind, AttemptEnd, CardExecutionState as Cp, CardId, EventFilter,
-    EventPayload, EventStore, FindingSeverity, FlowEngineBackend, FlowGateRole, FlowGraph,
-    FlowTurnDef, FlowValue, GateKind, NewEvent, NodeId, NodeKind, NodeRunStatus,
-    OutputCheckContext, OutputContract, OutputEvidence, OutputFinding, OutputKind,
-    OutputValidationRecord, RunDetailsResponse, RunId, RunStatus, Session, SessionAssetRecord,
-    SessionCard, SessionCheckpoint, SessionEvent, SessionId, SessionNodeOverride, SessionStatus,
-    SessionTurn, StepGateDef, TokenUsage, TurnId, TurnOutputRecord, TurnStatus,
-    generate_prefixed_ulid, now_utc_ms,
+    Actor, AgentId, ArtifactFilter, AssetKind, AttemptEnd, CardExecutionState as Cp, CardId,
+    EventFilter, EventPayload, EventStore, FindingSeverity, FlowEngineBackend, FlowGateRole,
+    FlowGraph, FlowSettings, FlowTurnDef, FlowValue, GateKind, HarnessId, NewEvent, NodeId,
+    NodeKind, NodeRunStatus, OutputCheckContext, OutputContract, OutputEvidence, OutputFinding,
+    OutputKind, OutputValidationRecord, RunDetailsResponse, RunId, RunStatus, Session,
+    SessionAssetRecord, SessionCard, SessionCheckpoint, SessionEvent, SessionId,
+    SessionNodeOverride, SessionStatus, SessionTurn, StepGateDef, TokenUsage, TurnId,
+    TurnOutputRecord, TurnStatus, YoloConfig, generate_prefixed_ulid, now_utc_ms,
     session_runtime::{GateDecision, GateId, OpenGate},
 };
 use flow_engine::{
@@ -25,12 +25,14 @@ use flow_engine::{
     output_check_for, review_feeders,
     session_engine::{
         decide::{EngineCommand, HoldReason, decide},
-        lifecycle::{Lifecycle, LifecycleRequest, transition},
+        gates::cards_under_review,
+        lifecycle::{Lifecycle, LifecycleRequest, is_ended, transition},
         restore::{checkpoint_unit, logged_rounds},
         slice_compiler::{EntryInputs, compile_turn_slice},
         state::{
             EngineCard, EngineEvent, PlannedTurn, SessionState, UnitKey, UnitPhase, read_verdict,
         },
+        yolo::{YoloContext, auto_decide, delivery_waits},
     },
 };
 use tokio::{sync::oneshot, task::JoinSet};
@@ -39,6 +41,8 @@ use crate::{
     agent_executor::SessionRunContext,
     db::WorkspaceDb,
     error::DaemonError,
+    gates_routes::{Taken, decide_or_take_winner},
+    limit_holds::active_holds,
     recovery,
     run_manager::{RunLaunch, RunManager},
     sessions_db::{
@@ -58,7 +62,11 @@ type RunResult = Result<RunDetailsResponse, String>;
 pub struct SessionDrivers {
     active: Arc<Mutex<HashMap<SessionId, bool>>>,
     controls: Arc<Mutex<HashMap<SessionId, Arc<tokio::sync::Mutex<()>>>>>,
+    /// Sessions whose last pass stopped on a plan limit, and how many times holds cleared.
+    parked: Arc<Mutex<(HashMap<SessionId, Parked>, u64)>>,
 }
+
+type Parked = (Arc<WorkspaceStore>, Arc<RunManager>);
 
 impl SessionDrivers {
     /// Starts the driver of `sid` unless one is alive (idempotent). Returns once a new driver
@@ -85,16 +93,23 @@ impl SessionDrivers {
             };
             let mut ready = Some(ready_tx);
             loop {
+                let cleared = drivers.lock_parked().1;
                 // A stopping daemon starts nothing: what is going is left interrupted for the
                 // next boot, and a wake that came meanwhile never rebuilds or starts a run.
-                if !runs.stopping()
-                    && let Err(err) = drive(&store, &runs, &sid, &control, &mut ready).await
-                {
-                    tracing::warn!(session = %sid, error = %err, "session driver stopped");
-                }
+                let again = if runs.stopping() {
+                    false
+                } else {
+                    match drive(&store, &runs, &sid, &control, &mut ready).await {
+                        Ok(held) => held && !drivers.park(&sid, (&store, &runs), cleared),
+                        Err(err) => {
+                            tracing::warn!(session = %sid, error = %err, "session driver stopped");
+                            false
+                        }
+                    }
+                };
                 ready.take().map(|tx| tx.send(()));
                 let mut active = drivers.lock();
-                if runs.stopping() || active.get(&sid) != Some(&true) {
+                if runs.stopping() || (!again && active.get(&sid) != Some(&true)) {
                     active.remove(&sid);
                     slot.sid = None;
                     break;
@@ -130,6 +145,41 @@ impl SessionDrivers {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, bool>> {
         self.active.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn lock_parked(&self) -> std::sync::MutexGuard<'_, (HashMap<SessionId, Parked>, u64)> {
+        self.parked.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Parks a session held by a plan limit until a hold clears; `false` (not parked) when one
+    /// cleared since `cleared` was read, so the pass runs again.
+    fn park(
+        &self,
+        sid: &SessionId,
+        (store, runs): (&Arc<WorkspaceStore>, &Arc<RunManager>),
+        cleared: u64,
+    ) -> bool {
+        let mut parked = self.lock_parked();
+        if parked.1 != cleared {
+            return false;
+        }
+        parked
+            .0
+            .insert(sid.clone(), (Arc::clone(store), Arc::clone(runs)));
+        true
+    }
+
+    /// A plan limit hold cleared: every parked session goes over its work again.
+    pub fn wake_parked(&self) {
+        let woken = {
+            let mut parked = self.lock_parked();
+            parked.1 = parked.1.wrapping_add(1);
+            std::mem::take(&mut parked.0)
+        };
+        for (sid, (store, runs)) in woken {
+            let me = self.clone();
+            tokio::spawn(async move { me.ensure(store, runs, sid).await });
+        }
     }
 }
 
@@ -173,6 +223,18 @@ struct Driver {
     /// The units asked again after their run was cut, drained or stopped with the app, with
     /// that run: the next attempt picks up from it.
     picks_up: BTreeMap<UnitSlot, RunId>,
+    /// The settings in force, as the log last recorded them, read up to event `seen`.
+    settings: Option<FlowSettings>,
+    seen: u64,
+    /// The cards YOLO stopped on: the session is `BlockedNeedsYou` until the user decides.
+    blocked: Option<Vec<CardId>>,
+    /// The CLI of each agent, read when a plan limit is first looked at.
+    harness_of: Option<BTreeMap<AgentId, HarnessId>>,
+    /// YOLO held model work on a plan limit in this pass.
+    limit_held: bool,
+    /// Gates the store closed with no decision while this pass saw them open: YOLO leaves
+    /// them; the next rebuild drops them.
+    gone: BTreeSet<GateId>,
 }
 
 /// Why a session starts nothing more.
@@ -198,23 +260,24 @@ const PAUSE_DRAINED: &str =
 /// Why stop now cut a run: its next attempt takes over the review gates it waited at.
 const STOP_NOW_CUT: &str = "Cut by stop now; it runs again when the session resumes";
 
-/// One pass over a session: runs until nothing can start and no run is left to wait for.
+/// One pass over a session: runs until nothing can start and no run is left to wait for;
+/// `true` when YOLO stopped on a plan limit.
 async fn drive(
     store: &Arc<WorkspaceStore>,
     runs: &Arc<RunManager>,
     sid: &SessionId,
     control: &Arc<tokio::sync::Mutex<()>>,
     ready: &mut Option<oneshot::Sender<()>>,
-) -> Result<(), DaemonError> {
+) -> Result<bool, DaemonError> {
     let Some(mut d) = Driver::rebuild(store, runs, sid, control).await? else {
-        return Ok(());
+        return Ok(false);
     };
     let passed = d.pass(ready).await;
     if let Err(err) = &passed {
         let finishing = d.finishing.take();
         d.stop_runs(&err.to_string(), finishing).await;
     }
-    passed
+    passed.map(|()| d.limit_held)
 }
 
 impl Driver {
@@ -230,7 +293,7 @@ impl Driver {
                 Some(Halt::Ended) => false,
             };
             let mut progressed = false;
-            for command in decide(&self.state).into_iter().filter(allowed) {
+            for command in self.next_commands(halt).await?.into_iter().filter(allowed) {
                 progressed |= self.exec(command).await?;
             }
             if progressed {
@@ -583,6 +646,192 @@ impl Driver {
         Ok(())
     }
 
+    /// What to do next: with YOLO on, [`Self::yolo`]'s commands, else the engine's. YOLO
+    /// decides nothing for a session that is paused, pausing or has ended (`halt`): its gates
+    /// wait, and are decided once the session resumes and its driver goes over it again.
+    async fn next_commands(
+        &mut self,
+        halt: Option<Halt>,
+    ) -> Result<Vec<EngineCommand>, DaemonError> {
+        if halt.is_some() || self.finished {
+            // Nothing is parked on a plan limit, and a block YOLO set stays as it is.
+            self.limit_held = false;
+            return Ok(decide(&self.state));
+        }
+        let store = Arc::clone(&self.store);
+        let db = store.db();
+        let Some(session) = db.get_session(&self.sid, None).await? else {
+            return Ok(Vec::new());
+        };
+        let filter = EventFilter {
+            session_id: Some(self.sid.clone()),
+            run_id: None,
+        };
+        for stored in db
+            .event_store()
+            .replay(&filter, self.seen, u32::MAX)
+            .await?
+        {
+            self.seen = stored.seq;
+            if let EventPayload::Session(
+                SessionEvent::SessionStarted { settings, .. }
+                | SessionEvent::SettingsChanged { settings, .. },
+            ) = stored.payload
+            {
+                self.settings = Some(settings);
+            }
+        }
+        let commands = match self.settings.clone().filter(|_| session.yolo_enabled) {
+            None => {
+                // YOLO off: a plan limit it saw earlier parks nothing.
+                self.limit_held = false;
+                decide(&self.state)
+            }
+            Some(settings) => self.yolo(&session, &settings).await?,
+        };
+        // Unblocked (decided by the user, or YOLO turned off): the session shows it again.
+        let blocks = |c: &EngineCommand| matches!(c, EngineCommand::BlockSession { .. });
+        if session.blocked_by.is_some() && !commands.iter().any(blocks) {
+            self.blocked = None;
+            self.edit(|_| {}).await?;
+        }
+        Ok(commands)
+    }
+
+    /// YOLO decides the gates it may, each recorded as the system's through the path a click
+    /// takes, with its cards marked at once; a gate the user decided first goes on with the
+    /// user's decision. Then what to do next, within YOLO's safety stops.
+    async fn yolo(
+        &mut self,
+        session: &Session,
+        settings: &FlowSettings,
+    ) -> Result<Vec<EngineCommand>, DaemonError> {
+        let store = Arc::clone(&self.store);
+        let db = store.db();
+        let mut ctx = YoloContext {
+            config: YoloConfig {
+                auto_resolve_gates: settings.auto_resolve_gates.clone(),
+                auto_answer_questions: settings.auto_answer_questions,
+            },
+            qa_passed: (session.cards.iter())
+                .filter(|c| c.qa_passed == Some(true))
+                .map(|c| c.id.clone())
+                .collect(),
+            plan_limit_hold: self.plan_limit_held().await?,
+            waiting_delivery: false,
+            gone: self.gone.clone(),
+        };
+        self.limit_held = ctx.plan_limit_hold;
+        'again: loop {
+            ctx.waiting_delivery = delivery_waits(&self.state);
+            let out = auto_decide(self.state.clone(), &ctx)
+                .map_err(|err| DaemonError::Internal(format!("session engine refused {err:?}")))?;
+            for event in out.decided {
+                let EngineEvent::GateDecided {
+                    gate_id,
+                    version,
+                    decision,
+                } = &event
+                else {
+                    continue;
+                };
+                let gate = (self.state.gates.iter()).find(|g| &g.gate.gate_id == gate_id);
+                let reviewed = gate.map(|g| cards_under_review(&self.state, &g.gate));
+                let (id, decision) = (gate_id.clone(), decision.clone());
+                let by = Actor::System;
+                // Under the control lock, read again: a pause or an end recorded meanwhile
+                // stops YOLO before it decides anything.
+                let control = Arc::clone(&self.control).lock_owned().await;
+                let recorded = decide_or_take_winner(db, session, id, *version, decision, by);
+                let recorded = recorded.await?;
+                drop(control);
+                match recorded {
+                    Taken::Halted => {
+                        // Paused or ended meanwhile: only what records work already done goes
+                        // on; the next turn of the pass sees the halt.
+                        self.limit_held = false;
+                        return Ok(decide(&self.state).into_iter().filter(settles).collect());
+                    }
+                    Taken::Decided(_) => {}
+                    Taken::TookWinner(record) => {
+                        self.apply(EngineEvent::GateDecided {
+                            gate_id: record.gate_id,
+                            version: record.version,
+                            decision: record.decision,
+                        })?;
+                        continue 'again;
+                    }
+                    Taken::GateGone => {
+                        self.gone.insert(gate_id.clone());
+                        ctx.gone.insert(gate_id.clone());
+                        continue 'again;
+                    }
+                }
+                self.apply(event)?;
+                let approved: Vec<CardId> = (reviewed.unwrap_or_default().into_iter())
+                    .filter(|c| out.auto_approved.contains(c))
+                    .collect();
+                if !approved.is_empty() {
+                    self.edit(|s| {
+                        let marked = s.cards.iter_mut().filter(|c| approved.contains(&c.id));
+                        marked.for_each(|c| c.auto_approved = Some(true));
+                    })
+                    .await?;
+                }
+            }
+            let unflagged = |c: &SessionCard| c.qa_not_passed_flag != Some(true);
+            if (session.cards.iter()).any(|c| out.held.contains(&c.id) && unflagged(c)) {
+                self.edit(|s| {
+                    let held = s.cards.iter_mut().filter(|c| out.held.contains(&c.id));
+                    held.for_each(|c| c.qa_not_passed_flag = Some(true));
+                })
+                .await?;
+            }
+            return Ok(out.commands);
+        }
+    }
+
+    /// Whether an active plan limit holds a CLI an agent of a step still to complete runs on.
+    async fn plan_limit_held(&mut self) -> Result<bool, DaemonError> {
+        let holds = active_holds(self.store.db().pool()).await;
+        if holds.is_empty() {
+            return Ok(false);
+        }
+        if self.harness_of.is_none() {
+            let root = &self.store.paths().workspace_root;
+            self.harness_of = Some(self.runs.agent_harnesses(root).await?);
+        }
+        let harness_of = self.harness_of.as_ref();
+        let remaining: Vec<_> = (self.state.turns.iter())
+            .filter(|t| !self.state.completed.contains_key(&t.turn_id))
+            .map(|t| &t.step.id)
+            .collect();
+        let in_remaining = |n: &&flow_contracts::FlowNode| {
+            let step = n.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref());
+            step.is_some_and(|id| remaining.contains(&id))
+        };
+        let harness = |n: &flow_contracts::FlowNode| match &n.kind {
+            NodeKind::Agent {
+                agent_id: Some(id), ..
+            } => harness_of.and_then(|h| h.get(id)),
+            NodeKind::Agent { agent_id: None, .. }
+            | NodeKind::Start {}
+            | NodeKind::End {}
+            | NodeKind::Input { .. }
+            | NodeKind::Code { .. }
+            | NodeKind::Harness { .. }
+            | NodeKind::LoopController { .. }
+            | NodeKind::Router { .. } => None,
+        };
+        let mut used = self
+            .graph
+            .nodes
+            .iter()
+            .filter(in_remaining)
+            .filter_map(harness);
+        Ok(used.any(|h| holds.iter().any(|hold| &hold.harness_id == h)))
+    }
+
     /// Ends a failed pass without leaving runs going: cancels the live ones, waits for every
     /// unit, records each (and `finishing`, the one being recorded) as failed and fails their
     /// turns, so each shows Retry (best effort; a rebuild fails what is left `running`).
@@ -708,13 +957,19 @@ impl Driver {
             session_id: Some(sid.clone()),
             run_id: None,
         };
-        let log: Vec<_> = (db.event_store().replay(&filter, 0, u32::MAX).await?)
-            .into_iter()
-            .filter_map(|e| match e.payload {
-                EventPayload::Session(event) => Some(event),
-                EventPayload::Run(_) => None,
-            })
-            .collect();
+        // The one full read of the log in a pass: the settings in force come from it too.
+        let (mut settings, mut seen, mut log) = (None, 0, Vec::new());
+        for stored in db.event_store().replay(&filter, 0, u32::MAX).await? {
+            seen = stored.seq;
+            if let EventPayload::Session(event) = stored.payload {
+                if let SessionEvent::SessionStarted { settings: s, .. }
+                | SessionEvent::SettingsChanged { settings: s, .. } = &event
+                {
+                    settings = Some(s.clone());
+                }
+                log.push(event);
+            }
+        }
         let logged = logged_rounds(&log);
         state.round = logged.round;
         // A turn completes in the round its log says; one a person marked done, in this one.
@@ -834,6 +1089,13 @@ impl Driver {
             control: Arc::clone(control),
             resume: BTreeMap::new(),
             picks_up: BTreeMap::new(),
+            settings,
+            seen,
+            // A block YOLO set holds until a pass of YOLO finds the session can go on.
+            blocked: session.blocked_by.clone().filter(|b| !b.is_empty()),
+            harness_of: None,
+            limit_held: false,
+            gone: BTreeSet::new(),
         };
         for (key, run_id, records) in reawait {
             driver.records.insert(key.clone(), records);
@@ -935,6 +1197,9 @@ impl Driver {
                     apply_turn_status_transition(t, TurnStatus::Running, now)
                 })
                 .await?;
+                if key.attempt > NonZeroU32::MIN {
+                    self.clear_qa(&key).await?;
+                }
                 self.event(event, None).await?;
                 self.start_run(key, None).await?;
             }
@@ -1039,6 +1304,14 @@ impl Driver {
                     prompt,
                 };
                 self.event(event, None).await?;
+            }
+            // The driver stops here; a decision of the user wakes it again.
+            EngineCommand::BlockSession { blocked_by } => {
+                if self.blocked.as_ref() != Some(&blocked_by) {
+                    self.blocked = Some(blocked_by);
+                    self.edit(|_| {}).await?;
+                }
+                return Ok(false);
             }
             EngineCommand::EndSession { status } => {
                 if !std::mem::replace(&mut self.finished, true) {
@@ -1394,17 +1667,14 @@ impl Driver {
         self.event(checked, None).await
     }
 
-    /// Records what a reviewing attempt that passed its check decided. A rejection sends the
-    /// card back (for a whole-step review, every card it covered), which counts on the card.
+    /// Records what a reviewing attempt that passed its check decided on the card (for a
+    /// whole-step review, every card it covered). A rejection sends them back, which counts.
     async fn give_verdict(&mut self, key: &UnitKey, approved: bool) -> Result<(), DaemonError> {
         self.apply(EngineEvent::VerdictGiven {
             key: key.clone(),
             approved,
         })?;
-        if approved {
-            return Ok(());
-        }
-        let sent_back: Vec<_> = match &key.card_id {
+        let reviewed: Vec<_> = match &key.card_id {
             Some(card_id) => vec![card_id.clone()],
             None => {
                 let review = self.state.turn(&key.turn_id);
@@ -1414,9 +1684,40 @@ impl Driver {
                 cards.map(|c| c.id.clone()).collect()
             }
         };
+        // The verdict is the cards' QA result, which YOLO approves them on.
         self.edit(|s| {
-            let cards = s.cards.iter_mut().filter(|c| sent_back.contains(&c.id));
-            cards.for_each(|c| c.sent_back_count = c.sent_back_count.saturating_add(1));
+            for c in s.cards.iter_mut().filter(|c| reviewed.contains(&c.id)) {
+                c.qa_passed = Some(approved);
+                if !approved {
+                    c.sent_back_count = c.sent_back_count.saturating_add(1);
+                }
+            }
+        })
+        .await
+    }
+
+    /// Work on cards done again (sent back or retried): their earlier QA result no longer
+    /// stands, so YOLO does not approve them on it.
+    async fn clear_qa(&self, key: &UnitKey) -> Result<(), DaemonError> {
+        let redone: Vec<CardId> = match &key.card_id {
+            Some(card_id) => vec![card_id.clone()],
+            None => {
+                let turn = self.state.turn(&key.turn_id);
+                let covered = |c: &&EngineCard| turn.is_some_and(|t| self.state.covered(t, &c.id));
+                (self.state.cards.iter().filter(covered))
+                    .map(|c| c.id.clone())
+                    .collect()
+            }
+        };
+        self.try_edit(|s| {
+            let stale = s.cards.iter_mut();
+            let stale = stale.filter(|c| redone.contains(&c.id) && c.qa_passed.is_some());
+            let mut any = false;
+            for c in stale {
+                c.qa_passed = None;
+                any = true;
+            }
+            Ok(any)
         })
         .await
     }
@@ -1631,6 +1932,8 @@ impl Driver {
                 )
             }
             HoldReason::NoCards => "waiting for cards to work on".to_owned(),
+            HoldReason::WaitingDelivery => "waiting for the delivery to be decided".to_owned(),
+            HoldReason::PlanLimit => "waiting for a plan limit to clear".to_owned(),
         }
     }
 
@@ -1750,7 +2053,14 @@ impl Driver {
         &self,
         change: impl FnMut(&mut Session) -> Result<bool, DaemonError>,
     ) -> Result<(), DaemonError> {
-        edit_session(self.store.db(), &self.sid, self.ended, change).await
+        edit_session_as(
+            self.store.db(),
+            &self.sid,
+            self.ended,
+            Some(&self.blocked),
+            change,
+        )
+        .await
     }
 
     async fn edit_turn(
@@ -1776,6 +2086,19 @@ pub(crate) async fn edit_session(
     db: &WorkspaceDb,
     sid: &SessionId,
     ended: Option<SessionStatus>,
+    change: impl FnMut(&mut Session) -> Result<bool, DaemonError>,
+) -> Result<(), DaemonError> {
+    edit_session_as(db, sid, ended, None, change).await
+}
+
+/// [`edit_session`] that also writes the cards YOLO stopped on (`block`, the driver's view;
+/// `None` leaves `blocked_by` as stored). A pause, a cancel or an end outranks the block, and
+/// the block outranks the status the turns and cards give.
+async fn edit_session_as(
+    db: &WorkspaceDb,
+    sid: &SessionId,
+    ended: Option<SessionStatus>,
+    block: Option<&Option<Vec<CardId>>>,
     mut change: impl FnMut(&mut Session) -> Result<bool, DaemonError>,
 ) -> Result<(), DaemonError> {
     for _ in 0..EDIT_TRIES {
@@ -1786,14 +2109,20 @@ pub(crate) async fn edit_session(
         if !change(&mut session)? {
             return Ok(());
         }
+        if let Some(block) = block {
+            session.blocked_by.clone_from(block);
+        }
         let computed = compute_session_status(&session.turns, &session.cards);
-        // A pause or a cancel the user asked for holds until they resume.
+        // A pause or a cancel the user asked for holds until they resume. (A `Paused` with no
+        // reason is only what the turns gave between steps: it holds nothing.)
         let held = session.pause_reason.is_some()
             || session.status == SessionStatus::Cancelled
             || finished_by_user(&session);
+        let blocked = (session.blocked_by.as_ref()).is_some_and(|b| !b.is_empty());
         session.status = match ended {
             Some(ended) => ended,
             None if held => session.status,
+            None if blocked && !is_ended(session.status) => SessionStatus::BlockedNeedsYou,
             None => computed,
         };
         let active = [
@@ -1826,7 +2155,8 @@ const fn settles(command: &EngineCommand) -> bool {
         | EngineCommand::RepairOutput { .. }
         | EngineCommand::OpenGate { .. }
         | EngineCommand::FinishSession
-        | EngineCommand::EndSession { .. } => false,
+        | EngineCommand::EndSession { .. }
+        | EngineCommand::BlockSession { .. } => false,
     }
 }
 

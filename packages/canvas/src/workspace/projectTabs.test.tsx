@@ -1848,6 +1848,8 @@ describe('Project 7-tab workspace, ProjectSessionsTab & ProjectSettingsTab', () 
         note_limit: 20,
         documents_folder: 'docs',
         env_names: ['RUST_LOG'],
+        // Not edited by the tab: saving keeps it.
+        yolo: { auto_resolve_gates: ['approve_card'], auto_answer_questions: false },
       },
     });
 
@@ -1982,6 +1984,7 @@ describe('Project 7-tab workspace, ProjectSessionsTab & ProjectSettingsTab', () 
         note_limit: 42,
         documents_folder: 'specs/docs',
         env_names: ['RUST_LOG', 'CARGO_HOME'],
+        yolo: { auto_resolve_gates: ['approve_card'], auto_answer_questions: false },
       },
     });
 

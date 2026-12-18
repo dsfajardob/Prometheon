@@ -295,9 +295,10 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
       return;
     }
 
+    // The fields this tab does not edit (YOLO switches, off nodes, ...) go back unchanged:
+    // the daemon replaces the settings whole.
     const nextSettings: ProjectSettings = {
-      ...(project.settings?.rag_strategy !== undefined ? { rag_strategy: project.settings.rag_strategy } : {}),
-      ...(project.settings?.disabled_node_ids !== undefined ? { disabled_node_ids: project.settings.disabled_node_ids } : {}),
+      ...project.settings,
       git_name: nullableTrimmed(draft.gitName),
       git_email: nullableTrimmed(draft.gitEmail),
       yolo_defaults: draft.yoloDefaults,

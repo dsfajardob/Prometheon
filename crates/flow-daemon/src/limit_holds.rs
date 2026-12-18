@@ -204,6 +204,14 @@ async fn read_rows(
 }
 
 /// Writes `hold` over the row `id`, or as a new active row.
+/// The active holds of one workspace store (unreadable rows read as none).
+pub(crate) async fn active_holds(pool: &SqlitePool) -> Vec<LimitHold> {
+    let rows = read_rows(pool, Path::new(""), None)
+        .await
+        .unwrap_or_default();
+    rows.into_iter().map(|r| r.hold).collect()
+}
+
 async fn save(pool: &SqlitePool, id: Option<&str>, hold: &LimitHold) -> Result<(), sqlx::Error> {
     let new_id = || format!("lim_{}", uuid::Uuid::new_v4().simple());
     sqlx::query(
@@ -235,18 +243,27 @@ pub struct LimitHoldScheduler {
     probe: Arc<dyn LimitProbe>,
     state: Arc<Mutex<State>>,
     write_gate: Arc<tokio::sync::Mutex<()>>,
+    /// Counts the holds cleared, so work parked on a hold can wake.
+    cleared: Arc<tokio::sync::watch::Sender<u64>>,
 }
 
 impl LimitHoldScheduler {
     pub fn new(db: DaemonDb, workspaces: Arc<WorkspaceStores>, probe: Arc<dyn LimitProbe>) -> Self {
         let (state, write_gate) = (Arc::default(), Arc::default());
+        let cleared = Arc::new(tokio::sync::watch::Sender::new(0));
         Self {
             db,
             workspaces,
             probe,
             state,
             write_gate,
+            cleared,
         }
+    }
+
+    /// Changes each time a hold clears.
+    pub fn cleared(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.cleared.subscribe()
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -440,6 +457,8 @@ impl LimitHoldScheduler {
         for (_, waiter) in state.waiters.extract_if(|_, w| &w.harness_id == harness) {
             drop(waiter.tx.send(Resume::Primary));
         }
+        drop(state);
+        self.cleared.send_modify(|n| *n = n.wrapping_add(1));
     }
 
     /// Waits until `harness` is clear or the user moves the invocation; `None` once cancelled.

@@ -889,6 +889,7 @@ mod tests {
             step_mode: None,
             trigger_attribution: None,
             after_restart: None,
+            yolo: None,
             id: SessionId::new(id),
             project_id: Some(ProjectId::new("prj_1")),
             flow_id: Some(FlowId::from("flw_1")),
