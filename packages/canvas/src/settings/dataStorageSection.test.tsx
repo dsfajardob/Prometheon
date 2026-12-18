@@ -25,7 +25,7 @@ function setup(): { client: WorkerApiClient; importSettings: ReturnType<typeof v
   const client: WorkerApiClient = {
     getSettings, getEffectivePreferences: vi.fn(() => Promise.resolve(effective)), patchSettings: vi.fn(),
     checkLocalModels: vi.fn(), uploadAgentAvatar: vi.fn(), deleteAgentAvatar: vi.fn(), agentAvatarUrl: (id) => `/api/agents/${id}/avatar`,
-    exportSettings: vi.fn(), importSettings, resetSettings,
+    exportSettings: vi.fn(() => Promise.resolve({ schema_version: 1, kind: 'prometheon_settings', exported_at_utc_ms: 1, settings })), importSettings, resetSettings,
     getSettingsStorage: vi.fn(() => Promise.resolve({ data_dir: '/home/me/.prometheon', settings_file: '/home/me/.prometheon/settings.json', daemon_version: '0.9.2', known_workspace_count: 3 })),
   };
   useAppSettingsStore.setState({ settings, effective: null, projectEffective: {}, loading: false, fieldErrors: {} });
@@ -53,7 +53,7 @@ describe('Data and storage and About sections (1440x900)', () => {
     Object.defineProperty(window, 'innerHeight', { writable: true, value: 900 });
     useNavigationStore.getState().resetNavigation();
   });
-  afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+  afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
   it('says where things live, links to Projects, and the About section shows version and address', async () => {
     expect(dataStorageSectionPlugin).toMatchObject({ id: 'data', order: 70 });
@@ -103,6 +103,17 @@ describe('Data and storage and About sections (1440x900)', () => {
     expect(getSettings).toHaveBeenCalled();
     expect(screen.getByTestId('settings-data-import-result-refused').textContent).toContain('This version has no such setting.');
     expect(screen.queryByTestId('settings-data-preview')).toBeNull();
+  });
+
+  it.each([
+    { name: 'no download support', createObjectURL: undefined, reason: 'this window cannot download files.' },
+    { name: 'a refused download', createObjectURL: (): string => { throw new Error('blocked'); }, reason: 'this window refused the download.' },
+  ])('says in words when the export cannot be saved: $name', async ({ createObjectURL, reason }) => {
+    vi.stubGlobal('URL', { createObjectURL, revokeObjectURL: vi.fn() });
+    const { client } = setup();
+    renderData(client);
+    fireEvent.click(screen.getByTestId('settings-data-export-button'));
+    await waitFor(() => { expect(screen.getByTestId('settings-data-export-error').textContent).toBe(`The export could not be saved here: ${reason}`); });
   });
 
   it('resets only after the AlertDialog that names what is kept', async () => {

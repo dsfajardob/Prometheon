@@ -63,7 +63,8 @@ export default function DataStorageSection(props: SettingsSectionProps): ReactEl
   const [storage, setStorage] = useState<SettingsStorageInfo | null>(null);
   const [pending, setPending] = useState<{ readonly file: Blob; readonly preview: SettingsImportPreview } | null>(null);
   const [applied, setApplied] = useState<SettingsImportPreview | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  /** The last failure, shown under the row that failed. */
+  const [error, setError] = useState<{ readonly at: 'export' | 'import'; readonly text: string } | null>(null);
   const [resetOpen, setResetOpen] = useState<boolean>(false);
   const [busy, setBusy] = useState<boolean>(false);
 
@@ -73,36 +74,41 @@ export default function DataStorageSection(props: SettingsSectionProps): ReactEl
     return (): void => { live = false; };
   }, [workerClient]);
 
-  const run = async (work: () => Promise<void>, fallback: string): Promise<void> => {
+  const run = async (at: 'export' | 'import', work: () => Promise<void>, fallback: string): Promise<void> => {
     setBusy(true);
     setError(null);
-    try { await work(); } catch (err: unknown) { setError(errorText(err, fallback)); } finally { setBusy(false); }
+    try { await work(); } catch (err: unknown) { setError({ at, text: errorText(err, fallback) }); } finally { setBusy(false); }
   };
 
-  const exportFile = (): Promise<void> => run(async () => {
+  // Export never does nothing: a window that cannot save a file says so, in words, under the button.
+  const exportFile = (): Promise<void> => run('export', async () => {
     if (workerClient == null) return;
     const file = await workerClient.exportSettings();
-    if (typeof URL.createObjectURL !== 'function') return;
-    const url = URL.createObjectURL(new Blob([`${JSON.stringify(file, null, 2)}\n`], { type: 'application/json' }));
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = 'prometheon-settings.json';
-    anchor.click();
-    URL.revokeObjectURL(url);
+    if (typeof URL.createObjectURL !== 'function') throw new Error('The export could not be saved here: this window cannot download files.');
+    try {
+      const url = URL.createObjectURL(new Blob([`${JSON.stringify(file, null, 2)}\n`], { type: 'application/json' }));
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = 'prometheon-settings.json';
+      anchor.click();
+      URL.revokeObjectURL(url);
+    } catch {
+      throw new Error('The export could not be saved here: this window refused the download.');
+    }
   }, 'The settings could not be exported.');
 
   // The secret scan runs on the file's text first; a file it refuses is never sent.
-  const previewFile = (file: File): Promise<void> => run(async () => {
+  const previewFile = (file: File): Promise<void> => run('import', async () => {
     setApplied(null);
     if (workerClient == null) return;
     if (findSecretPatternMatches(await file.text()).length > 0) {
-      setError('This file holds what looks like a key or token, so it was not sent. Remove it and try again.');
+      setError({ at: 'import', text: 'This file holds what looks like a key or token, so it was not sent. Remove it and try again.' });
       return;
     }
     setPending({ file, preview: await workerClient.importSettings(file, true) });
   }, 'The file could not be read as settings.');
 
-  const confirmImport = (): Promise<void> => run(async () => {
+  const confirmImport = (): Promise<void> => run('import', async () => {
     if (workerClient == null || pending === null) return;
     const result = await workerClient.importSettings(pending.file, false);
     setPending(null);
@@ -110,7 +116,7 @@ export default function DataStorageSection(props: SettingsSectionProps): ReactEl
     await useAppSettingsStore.getState().load(workerClient);
   }, 'The settings were not imported.');
 
-  const reset = (): Promise<void> => run(async () => {
+  const reset = (): Promise<void> => run('import', async () => {
     setResetOpen(false);
     setApplied(null);
     if (workerClient == null) return;
@@ -145,13 +151,13 @@ export default function DataStorageSection(props: SettingsSectionProps): ReactEl
       </SettingRow>
       <SettingRow
         label="Export settings" description="Saves your preferences as prometheon-settings.json to move them to another machine."
-        source="app_default" testId="settings-data-export" focused={focusedEntryId === 'data-export'}
+        source="app_default" error={error?.at === 'export' ? error.text : null} testId="settings-data-export" focused={focusedEntryId === 'data-export'}
       >
         <Button variant="secondary" size="sm" disabled={disabled} testId="settings-data-export-button" onClick={(): void => { void exportFile(); }}>Export</Button>
       </SettingRow>
       <SettingRow
         label="Import settings" description="Shows what would change before anything is written."
-        source="app_default" error={error} testId="settings-data-import" focused={focusedEntryId === 'data-import'}
+        source="app_default" error={error?.at === 'import' ? error.text : null} testId="settings-data-import" focused={focusedEntryId === 'data-import'}
       >
         <input
           ref={fileInput} type="file" accept="application/json,.json" className="sr-only" tabIndex={-1} aria-hidden="true"
