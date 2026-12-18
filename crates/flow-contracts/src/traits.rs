@@ -696,6 +696,11 @@ pub trait HarnessRegistry: Send + Sync {
 /// comes later). Each part registers its own hook, so the stop names none of them.
 #[async_trait]
 pub trait EmergencyStopHook: Send + Sync {
+    /// The name the report gives this part when it has not finished by the deadline.
+    fn name(&self) -> &'static str {
+        std::any::type_name::<Self>()
+    }
+
     /// Ends everything this part has running and holds back what would start more, answering
     /// before `deadline` with what it ended.
     async fn stop_within(&self, deadline: Instant) -> ContractResult<EmergencyStopCounts>;

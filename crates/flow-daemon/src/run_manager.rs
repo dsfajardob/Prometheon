@@ -1833,6 +1833,14 @@ impl RunManager {
         live.map(|(id, _)| id.clone()).collect()
     }
 
+    /// The live runs that belong to no session (plain flow runs and trial runs).
+    pub async fn runs_outside_sessions(&self) -> Vec<RunId> {
+        let reg = self.registry.read().await;
+        let live = |h: &ActiveRunHandle| h.session_id.is_none() && h.active.load(Ordering::SeqCst);
+        let ours = reg.handles.iter().filter(|(_, h)| live(h));
+        ours.map(|(id, _)| id.clone()).collect()
+    }
+
     /// Pauses a session's run: it starts no new node, and the nodes running finish.
     pub async fn drain_run(&self, run_id: &RunId) {
         if let Some(h) = self.registry.read().await.handles.get(run_id) {

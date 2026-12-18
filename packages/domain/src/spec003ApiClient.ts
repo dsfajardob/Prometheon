@@ -896,6 +896,7 @@ function parsePauseReason(value: unknown, field: string): PauseReason {
   switch (rec['reason']) {
     case 'user':
     case 'restart':
+    case 'emergency_stop':
       return { reason: rec['reason'] };
     case 'quota':
       return { reason: 'quota', status: parseQuotaStatus(rec['status'], `${field}.status`) };

@@ -1179,6 +1179,8 @@ export type EmergencyStopReport = {
 	stopped_at_utc_ms: number,
 	/**  The workspace this copy of the report belongs to; absent on the app-wide answer. */
 	workspace_root?: string | null,
+	/**  The parts of the app still stopping when the answer was due, by name. */
+	unfinished_hooks?: string[] | null,
 };
 
 export type EnableCustomAgentRequest = {
@@ -2711,7 +2713,9 @@ export type OverrideLayer = "agent" | "flow_node" | "project_all_agents" | "proj
 /**  Why a session is not advancing. */
 export type PauseReason = { reason: "user" } | 
 /**  The app restarted; sessions wait until the user continues them. */
-{ reason: "restart" } | { reason: "quota"; status: QuotaStatus } | { reason: "limit"; kind: LimitKind } | { reason: "failure"; message: string };
+{ reason: "restart" } | 
+/**  The person stopped everything at once; sessions wait until they continue them. */
+{ reason: "emergency_stop" } | { reason: "quota"; status: QuotaStatus } | { reason: "limit"; kind: LimitKind } | { reason: "failure"; message: string };
 
 /**  Why an invocation runs without taking a place. */
 export type PermitBypassReason = 
