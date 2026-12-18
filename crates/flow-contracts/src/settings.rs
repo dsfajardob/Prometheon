@@ -83,6 +83,8 @@ pub struct AppSettings {
     pub confirmations: Option<ConfirmationPreferences>,
 }
 
+/// How many cards a per-card turn runs at once when neither its step nor the settings say.
+pub const DEFAULT_MAX_PARALLEL_CARDS: u32 = 2;
 /// Silent minutes before a stall warning when the settings do not say.
 pub const DEFAULT_STALL_WARN_MINUTES: NonZeroU32 = match NonZeroU32::new(5) {
     Some(n) => n,

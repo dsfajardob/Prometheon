@@ -11,7 +11,13 @@ use std::{collections::BTreeMap, num::NonZeroU32, path::PathBuf};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use crate::{AppSettings, EffortId, FieldValidationError, HarnessId, YoloConfig};
+use crate::{
+    AppSettings, EffortId, FieldValidationError, HarnessId, YoloConfig,
+    session_runtime::{AfterRestartPolicy, ConcurrencySettings},
+    settings::{
+        DEFAULT_MAX_PARALLEL_CARDS, DEFAULT_STALL_STOP_MINUTES, DEFAULT_STALL_WARN_MINUTES,
+    },
+};
 
 /// How the app names the user. No picture: the avatar is deferred.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -143,19 +149,31 @@ pub struct ConfirmationPreferences {
     pub skip: Option<Vec<ConfirmableAction>>,
 }
 
-/// The app default of every preference, each field filled: the bottom layer the resolver
-/// starts from. A stored group keeps unset fields absent, so a value's source is told per
-/// dotted path. No CLI is chosen by default.
+/// The app default of every setting, each leaf filled: the bottom layer the resolver starts
+/// from. A stored group keeps unset fields absent, so a value's source is told per dotted path.
+///
+/// Left unset because no app default exists: `profile.display_name` and `default_cli` (no CLI
+/// is chosen until the user or a project chooses one), and the user's own folders, address,
+/// command and orchestrator (`workspace_root`, `skill_library_path`, `local_model_server_url`,
+/// `legacy_code_check_command`, `default_orchestrator_harness`).
 #[must_use]
 pub fn preference_app_defaults() -> AppSettings {
     AppSettings {
-        profile: Some(UserProfile::default()),
+        default_max_parallel_cards: NonZeroU32::new(DEFAULT_MAX_PARALLEL_CARDS),
+        stall_warn_minutes: Some(DEFAULT_STALL_WARN_MINUTES),
+        stall_stop_minutes: Some(DEFAULT_STALL_STOP_MINUTES),
+        after_restart: Some(AfterRestartPolicy::default()),
+        concurrency: Some(ConcurrencySettings::default()),
+        keep_awake_while_running: Some(false),
         locale: Some(LocalePreferences {
             hour_cycle: Some(HourCycle::System),
             date_style: Some(DateStyle::System),
         }),
         start_page: Some(StartPage::Home),
-        default_yolo: Some(YoloConfig::default()),
+        default_yolo: Some(YoloConfig {
+            auto_resolve_gates: Some(Vec::new()),
+            auto_answer_questions: Some(false),
+        }),
         appearance: Some(AppearancePreferences {
             theme: Some(ThemePreference::System),
             density: Some(DensityPreference::Comfortable),
@@ -285,6 +303,58 @@ mod tests {
         assert_eq!(locale.hour_cycle, Some(HourCycle::System));
         assert_eq!(locale.date_style, Some(DateStyle::System));
         assert_eq!(defaults.default_cli, None);
+        Ok(())
+    }
+
+    fn leaf_paths(prefix: &str, value: &serde_json::Value, out: &mut Vec<String>) {
+        match value.as_object() {
+            Some(obj) if !obj.is_empty() => {
+                for (key, child) in obj {
+                    let path = if prefix.is_empty() {
+                        key.clone()
+                    } else {
+                        format!("{prefix}.{key}")
+                    };
+                    leaf_paths(&path, child, out);
+                }
+            }
+            _ => out.push(prefix.to_owned()),
+        }
+    }
+
+    #[test]
+    fn app_defaults_set_every_leaf_but_those_without_a_default() -> Result<(), serde_json::Error> {
+        let mut leaves = Vec::new();
+        leaf_paths(
+            "",
+            &serde_json::to_value(preference_app_defaults())?,
+            &mut leaves,
+        );
+        leaves.sort();
+        let mut expected = vec![
+            "after_restart",
+            "appearance.density",
+            "appearance.motion",
+            "appearance.theme",
+            "concurrency.global_max_workers",
+            "concurrency.local_model_max_workers",
+            "concurrency.per_harness_caps",
+            "confirmations.skip",
+            "default_max_parallel_cards",
+            "default_yolo.auto_answer_questions",
+            "default_yolo.auto_resolve_gates",
+            "keep_awake_while_running",
+            "locale.date_style",
+            "locale.hour_cycle",
+            "notifications.enabled",
+            "notifications.kinds",
+            "notifications.sound",
+            "stall_stop_minutes",
+            "stall_warn_minutes",
+            "start_page",
+        ];
+        expected.sort_unstable();
+        assert_eq!(leaves, expected);
         Ok(())
     }
 

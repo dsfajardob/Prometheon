@@ -194,10 +194,73 @@ async fn get_settings(State(state): State<AppState>) -> Result<Json<AppSettings>
     let Some(raw) = read_settings_raw(&settings_file_path(&state.data_dir)).await? else {
         return Ok(Json(AppSettings::default()));
     };
-    let settings: AppSettings = serde_json::from_str(&raw).map_err(|err| {
+    let settings = parse_settings_lenient(&raw).map_err(|err| {
         Spec002ApiError::internal(format!("Failed to parse settings file: {err}"))
     })?;
     Ok(Json(settings))
+}
+
+/// Reads the settings file key by key: a key whose value does not parse (an enum value a newer
+/// version wrote, say) is skipped and logged, so one bad key never fails the whole read.
+fn parse_settings_lenient(text: &str) -> Result<AppSettings, serde_json::Error> {
+    let file: Map<String, Value> = serde_json::from_str(text)?;
+    let mut kept = Map::new();
+    for (key, value) in file {
+        if !KNOWN_KEYS.contains(&key.as_str()) {
+            continue;
+        }
+        let single = Value::Object(Map::from_iter([(key.clone(), value.clone())]));
+        match serde_json::from_value::<AppSettings>(single) {
+            Ok(_) => {
+                kept.insert(key, value);
+            }
+            Err(err) => {
+                tracing::warn!(setting = %key, error = %err, "skipped a setting that does not parse");
+            }
+        }
+    }
+    serde_json::from_value(Value::Object(kept))
+}
+
+/// Applies `patch` to `target` as a JSON merge patch (RFC 7396): objects merge key by key, a
+/// `null` removes its key, anything else replaces.
+fn merge_patch(target: &mut Value, patch: &Value) {
+    let Value::Object(patch) = patch else {
+        *target = patch.clone();
+        return;
+    };
+    if !target.is_object() {
+        *target = Value::Object(Map::new());
+    }
+    if let Value::Object(target) = target {
+        for (key, value) in patch {
+            if value.is_null() {
+                target.remove(key);
+            } else {
+                merge_patch(target.entry(key.clone()).or_insert(Value::Null), value);
+            }
+        }
+    }
+}
+
+/// The dotted path of the first key `patch` sets that the typed settings dropped, which is a
+/// key no setting has (`appearance.theem`).
+fn dropped_patch_key(prefix: &str, patch: &Map<String, Value>, typed: &Value) -> Option<String> {
+    patch.iter().find_map(|(key, value)| {
+        if value.is_null() {
+            return None;
+        }
+        let path = if prefix.is_empty() {
+            key.clone()
+        } else {
+            format!("{prefix}.{key}")
+        };
+        match (typed.get(key), value.as_object()) {
+            (None, _) => Some(path),
+            (Some(child), Some(nested)) => dropped_patch_key(&path, nested, child),
+            (Some(_), None) => None,
+        }
+    })
 }
 
 async fn put_settings(
@@ -254,19 +317,29 @@ async fn write_settings(
     Ok(Json(settings))
 }
 
-/// Changes only the keys the body names; a key set to `null` is removed.
+/// Changes only the keys the body names, as a JSON merge patch (RFC 7396): nested objects
+/// merge, a `null` at any depth removes its key, and a key no setting has is refused.
 async fn patch_settings(
     State(state): State<AppState>,
     Json(raw): Json<Value>,
 ) -> Result<Json<AppSettings>, Spec002ApiError> {
     let _writing = state.settings_writes.lock().await;
-    patch_settings_locked(&state, raw).await
+    apply_settings_patch(&state, raw, true).await
 }
 
-/// [`patch_settings`] for a caller that already holds `settings_writes`.
+/// Replaces the top-level keys the body names (a key set to `null` is removed), for a caller
+/// that already holds `settings_writes` and sends whole values.
 pub(crate) async fn patch_settings_locked(
     state: &AppState,
     raw: Value,
+) -> Result<Json<AppSettings>, Spec002ApiError> {
+    apply_settings_patch(state, raw, false).await
+}
+
+async fn apply_settings_patch(
+    state: &AppState,
+    raw: Value,
+    nested_merge: bool,
 ) -> Result<Json<AppSettings>, Spec002ApiError> {
     let Some(patch) = raw.as_object() else {
         return write_settings(state, &raw).await;
@@ -287,11 +360,23 @@ pub(crate) async fn patch_settings_locked(
     for (key, value) in patch {
         if value.is_null() {
             merged.remove(key);
+        } else if nested_merge {
+            merge_patch(merged.entry(key.clone()).or_insert(Value::Null), value);
         } else {
             merged.insert(key.clone(), value.clone());
         }
     }
-    write_settings(state, &Value::Object(merged)).await
+    let merged = Value::Object(merged);
+    if nested_merge {
+        let typed = serde_json::to_value(parse_settings_object(&merged)?).map_err(|err| {
+            Spec002ApiError::internal(format!("Failed to serialize settings: {err}"))
+        })?;
+        if let Some(path) = dropped_patch_key("", patch, &typed) {
+            let message = format!("'{path}' is not a setting.");
+            return Err(invalid_field(&path, "unknown_setting", message));
+        }
+    }
+    write_settings(state, &merged).await
 }
 
 #[cfg(test)]
@@ -336,6 +421,74 @@ mod tests {
         let serialized_keys: BTreeSet<&str> = obj.keys().map(String::as_str).collect();
         let known_keys: BTreeSet<&str> = KNOWN_KEYS.into_iter().collect();
         assert_eq!(serialized_keys, known_keys);
+        // Every setting has an app default or is one of those documented to have none.
+        let defaults = serde_json::to_value(flow_contracts::preference_app_defaults())?;
+        let mut covered: BTreeSet<&str> = defaults
+            .as_object()
+            .map(|o| o.keys().map(String::as_str).collect())
+            .unwrap_or_default();
+        covered.extend([
+            "profile",
+            "default_cli",
+            "workspace_root",
+            "skill_library_path",
+            "local_model_server_url",
+            "legacy_code_check_command",
+            "default_orchestrator_harness",
+        ]);
+        assert_eq!(covered, known_keys);
+        Ok(())
+    }
+
+    #[test]
+    fn patch_merges_nested_groups_and_names_keys_no_setting_has()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut file = serde_json::json!({"appearance": {"theme": "dark", "motion": "reduced"}});
+        merge_patch(
+            &mut file,
+            &serde_json::json!({"appearance": {"density": "compact", "motion": null}}),
+        );
+        assert_eq!(
+            file,
+            serde_json::json!({"appearance": {"theme": "dark", "density": "compact"}})
+        );
+
+        let cases = [
+            (
+                serde_json::json!({"appearance": {"density": "compact"}}),
+                None,
+            ),
+            (
+                serde_json::json!({"appearance": {"theem": "dark"}}),
+                Some("appearance.theem"),
+            ),
+            (
+                serde_json::json!({"notifications": {"sound": false, "volume": 3}}),
+                Some("notifications.volume"),
+            ),
+            (serde_json::json!({"appearance": {"theme": null}}), None),
+        ];
+        for (patch, expected) in cases {
+            let parsed = parse_settings_object(&patch).map_err(|_| "the patch must parse")?;
+            let typed = serde_json::to_value(parsed)?;
+            let obj = patch.as_object().ok_or("patch is an object")?;
+            assert_eq!(
+                dropped_patch_key("", obj, &typed).as_deref(),
+                expected,
+                "{patch}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn read_skips_a_key_that_does_not_parse() -> Result<(), Box<dyn std::error::Error>> {
+        let settings = parse_settings_lenient(
+            r#"{"appearance":{"theme":"sepia"},"start_page":"flows","keep_awake_while_running":true,"future_key":1}"#,
+        )?;
+        assert_eq!(settings.appearance, None);
+        assert_eq!(settings.start_page, Some(flow_contracts::StartPage::Flows));
+        assert_eq!(settings.keep_awake_while_running, Some(true));
         Ok(())
     }
 }
