@@ -2723,7 +2723,9 @@ export type PermitBypassReason =
  *  An agent asked another agent a question while holding its own place; waiting for a
  *  second place could block both.
  */
-"consultation";
+"consultation" | 
+/**  A trial the user started and is watching; it answers now. */
+"trial";
 
 export type PlanQuotaWindow = {
 	label: string,

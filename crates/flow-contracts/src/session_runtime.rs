@@ -470,6 +470,8 @@ pub enum PermitBypassReason {
     /// An agent asked another agent a question while holding its own place; waiting for a
     /// second place could block both.
     Consultation,
+    /// A trial the user started and is watching; it answers now.
+    Trial,
 }
 
 /// A session the app found stopped after a restart, as the recovery banner lists it.

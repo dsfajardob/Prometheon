@@ -206,7 +206,6 @@ async fn start_test_daemon_with_origins(
             data_dir: data_dir.to_path_buf(),
             host: "127.0.0.1".to_owned(),
             port: 0,
-            max_concurrency: 4,
             static_dir,
             allowed_origins,
         },

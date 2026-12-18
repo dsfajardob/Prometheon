@@ -97,7 +97,6 @@ async fn boot_trial_daemon(data_dir: &Path) -> TestResult<(RunningDaemon, TempDi
         DaemonConfig {
             data_dir: data_dir.to_path_buf(),
             port: 0,
-            max_concurrency: 2,
             ..DaemonConfig::default()
         },
         Arc::new(TrialFakeDetector {

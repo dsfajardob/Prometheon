@@ -599,6 +599,8 @@ async fn patch_general_settings(
     State(state): State<AppState>,
     Json(general): Json<GeneralSettings>,
 ) -> Result<Json<GeneralSettings>, Spec002ApiError> {
+    // One settings write at a time, so a concurrent change of the caps is not lost.
+    let _writing = state.settings_writes.lock().await;
     let path = settings_file_path(&state.data_dir);
     let internal = |err: &dyn std::fmt::Display| {
         Spec002ApiError::internal(format!("Settings not saved: {err}"))

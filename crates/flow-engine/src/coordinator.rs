@@ -22,12 +22,21 @@ use flow_contracts::{
     },
     traits::NodeExecutionFailure,
 };
+use flow_contracts::{
+    ContractResult, HarnessId, HarnessOutcome, HarnessRequest, RawLogChunk,
+    session_runtime::{ExecutionLane, PermitBypassReason},
+    traits::{ExecutionPermitPool, ExecutionPermitRequest},
+};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use tokio::{sync::Semaphore, task::JoinSet};
+use tokio::{
+    sync::{mpsc, watch},
+    task::JoinSet,
+};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
+    branch_gate::{BranchGate, BranchSlot, QueueWaits},
     executors::{
         DefaultNodeExecutorRegistry, GateHook, LeaseTrackingWorktreeDriver, RunGates,
         format_unregistered_executor_errors, is_visual_only_kind, loop_policy,
@@ -48,6 +57,9 @@ const fn default_true() -> bool {
 /// Runtime configuration for [`FlowCoordinator`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CoordinatorConfig {
+    /// Branches of one run working at once (1 runs a plain folder's nodes one after another),
+    /// unless [`FlowCoordinator::with_live_branch_cap`] gives a live cap. The daemon-wide caps on
+    /// agent processes are the [`PermitGatedHarness`]'s pool.
     pub max_concurrency: usize,
     #[serde(default = "default_true")]
     pub workspace_is_git: bool,
@@ -290,6 +302,72 @@ async fn wait_until(deadline: Option<tokio::time::Instant>) {
     }
 }
 
+/// What the permit pool is told about one agent node of a run (FTR-QUEUE).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NodePermitFacts {
+    pub lane: ExecutionLane,
+    /// It runs on the user's local model server, so the local cap applies as well.
+    pub local_model: bool,
+}
+
+/// A run's [`HarnessAdapter`] behind the daemon-wide [`ExecutionPermitPool`]: an agent takes
+/// its place right before its process starts and gives it back when the process ends. The wait
+/// in line comes before the inner adapter runs, so it never counts as the node's working time.
+///
+/// A node held anywhere else (a breakpoint, a human gate, a session hold) holds no place, as
+/// long as the hold happens before [`HarnessAdapter::execute`] is called, never inside it.
+/// Likewise the inner adapter must never wait for a CLI limit to reset while the permit is held:
+/// today flow nodes run with `publish_node_events: false`, so the runner fails at once instead
+/// of waiting; a task that lets flow nodes wait for a reset must give the place back around it.
+pub struct PermitGatedHarness {
+    pub inner: Arc<dyn HarnessAdapter>,
+    pub pool: Arc<dyn ExecutionPermitPool>,
+    pub session_id: Option<SessionId>,
+    /// Set for a run that never waits in line (a trial the user is watching).
+    pub bypass: Option<PermitBypassReason>,
+    pub nodes: BTreeMap<NodeId, NodePermitFacts>,
+    /// Where the time each node waited in line is kept (shared with the run's coordinator).
+    pub waits: Arc<QueueWaits>,
+}
+
+#[async_trait]
+impl HarnessAdapter for PermitGatedHarness {
+    async fn execute(
+        &self,
+        req: HarnessRequest,
+        log_tx: mpsc::Sender<RawLogChunk>,
+        cancel: CancellationToken,
+    ) -> ContractResult<HarnessOutcome> {
+        let facts = self.nodes.get(&req.node_id).copied().unwrap_or_default();
+        let ask = ExecutionPermitRequest {
+            run_id: req.run_id.clone(),
+            node_id: req.node_id.clone(),
+            session_id: self.session_id.clone(),
+            harness_id: req.harness_id.clone().unwrap_or_else(|| HarnessId::new("")),
+            local_model: facts.local_model,
+            lane: facts.lane,
+            bypass: self.bypass,
+        };
+        let asked = Instant::now();
+        // A pause drain or a stop that comes while the node waits in line takes it out of the
+        // line before its process starts: it never holds a place it does not use.
+        let _permit = tokio::select! {
+            biased;
+            () = cancel.cancelled() => {
+                self.waits.leave_line(&req.node_id);
+                return Err(ContractError::Cancelled);
+            }
+            () = self.waits.drained() => {
+                self.waits.leave_line(&req.node_id);
+                return Err(ContractError::Cancelled);
+            }
+            permit = self.pool.acquire(ask) => permit?,
+        };
+        self.waits.record(&req.node_id, asked, Instant::now());
+        self.inner.execute(req, log_tx, cancel).await
+    }
+}
+
 /// Actor-driven async execution engine for validated directed flow graphs with
 /// bounded cyclic loops, semaphore-bounded parallelism, worktree checkpointing,
 /// and deterministic quota/timeout rollback.
@@ -301,6 +379,8 @@ pub struct FlowCoordinator {
     event_sink: Arc<dyn RunEventSink>,
     executor_registry: Arc<dyn NodeExecutorRegistry>,
     gate_hook: Option<Arc<dyn GateHook>>,
+    branch_cap: Option<watch::Receiver<usize>>,
+    queue_waits: Arc<QueueWaits>,
 }
 
 impl FlowCoordinator {
@@ -339,6 +419,8 @@ impl FlowCoordinator {
             event_sink: services.event_sink,
             executor_registry: Arc::new(registry),
             gate_hook: None,
+            branch_cap: None,
+            queue_waits: Arc::new(QueueWaits::default()),
         }
     }
 
@@ -346,6 +428,22 @@ impl FlowCoordinator {
     #[must_use]
     pub fn with_gate_hook(mut self, hook: Arc<dyn GateHook>) -> Self {
         self.gate_hook = Some(hook);
+        self
+    }
+
+    /// Caps the run's branches at `cap`, read again each time a node asks (FTR-QUEUE: the
+    /// daemon's live global cap), in place of `max_concurrency`.
+    #[must_use]
+    pub fn with_live_branch_cap(mut self, cap: watch::Receiver<usize>) -> Self {
+        self.branch_cap = Some(cap);
+        self
+    }
+
+    /// Shares `waits` with the run's [`PermitGatedHarness`], so the time its nodes wait in line
+    /// for a place does not count toward their loop's timeout.
+    #[must_use]
+    pub fn with_queue_waits(mut self, waits: Arc<QueueWaits>) -> Self {
+        self.queue_waits = waits;
         self
     }
 
@@ -453,11 +551,16 @@ impl FlowCoordinator {
             })
             .await;
 
-        let semaphore = Arc::new(Semaphore::new(self.config.max_concurrency.max(1)));
+        let branches = match &self.branch_cap {
+            Some(cap) => BranchGate::new(cap.clone()),
+            None => BranchGate::fixed(self.config.max_concurrency),
+        };
         let run_cancel = CancellationToken::new();
         let mut join_set: JoinSet<ExecutorTaskResult> = JoinSet::new();
 
         let drain = controls.map_or_else(CancellationToken::new, |c| c.pause_drain.clone());
+        // A new run starts with nobody held out of the line.
+        self.queue_waits.reopen();
         let limits = controls.map(|c| c.guard_limits).unwrap_or_default();
         let started_at = Instant::now();
         let deadline = limits
@@ -494,6 +597,7 @@ impl FlowCoordinator {
             if drain.is_cancelled() && !draining {
                 draining = true;
                 starts.values().for_each(TaskStart::hold_back);
+                self.queue_waits.drain();
             }
 
             if !cancelled && !draining && fatal_error.is_none() {
@@ -505,7 +609,7 @@ impl FlowCoordinator {
                         &topology,
                         &mut scheduler,
                         total_tokens,
-                        &semaphore,
+                        &branches,
                         &run_cancel,
                         &mut join_set,
                         gates.as_ref(),
@@ -520,6 +624,7 @@ impl FlowCoordinator {
                         limit.get_or_insert(LimitKind::Rounds);
                         draining = true;
                         starts.values().for_each(TaskStart::hold_back);
+                        self.queue_waits.drain();
                     }
                     Err(EngineError::Cancelled) => {
                         cancelled = true;
@@ -544,15 +649,23 @@ impl FlowCoordinator {
                 maybe_joined = join_set.join_next() => {
                     if let Some(join_result) = maybe_joined {
                         match join_result {
-                            Ok(task_result) => {
+                            Ok(mut task_result) => {
+                                let branch = task_result.branch.take();
                                 let node_id = task_result.node_id.clone();
+                                for waited in self.queue_waits.take(&node_id) {
+                                    scheduler.pause_loop_clocks(&topology, &node_id, waited);
+                                }
+                                // A node that left the line for its place before its process
+                                // started never ran: a drain holds it back, a stop does not cut it.
+                                let in_line = self.queue_waits.take_left_line(&node_id);
                                 let state = starts.remove(&node_id).map_or(TASK_STARTED, |s| s.get());
-                                if state == TASK_HELD {
+                                if state == TASK_HELD || (in_line && draining && !cancelled) {
+                                    drop(branch);
                                     self.hold_back_node(&run_id, &mut scheduler, &node_id, task_result.iteration).await;
                                     continue;
                                 }
                                 let clean = matches!(&task_result.outcome, ExecutorTaskOutcome::Completed(r) if r.failure.is_none());
-                                if stop.is_some() && state == TASK_STARTED && !clean {
+                                if stop.is_some() && state == TASK_STARTED && !clean && !in_line {
                                     cut_nodes.push((node_id, task_result.iteration));
                                 }
                                 self.handle_executor_completion(
@@ -566,6 +679,7 @@ impl FlowCoordinator {
                                     &run_cancel,
                                 )
                                 .await;
+                                drop(branch);
                             }
                             Err(join_err) => {
                                 if fatal_error.is_none() {
@@ -744,7 +858,7 @@ impl FlowCoordinator {
         topology: &GraphTopology,
         scheduler: &mut SchedulerState,
         run_tokens: TokenUsage,
-        semaphore: &Arc<Semaphore>,
+        branches: &Arc<BranchGate>,
         run_cancel: &CancellationToken,
         join_set: &mut JoinSet<ExecutorTaskResult>,
         gates: Option<&RunGates>,
@@ -865,7 +979,8 @@ impl FlowCoordinator {
                             executor,
                             req,
                             step_kind: exec_step.step_kind,
-                            semaphore: Arc::clone(semaphore),
+                            branches: Arc::clone(branches),
+                            queue_waits: Arc::clone(&self.queue_waits),
                             event_sink: Arc::clone(&self.event_sink),
                         };
 
@@ -1225,7 +1340,8 @@ struct ExecutorSpawnParams {
     executor: Arc<dyn NodeExecutor>,
     req: NodeExecutionRequest,
     step_kind: StepExecutionKind,
-    semaphore: Arc<Semaphore>,
+    branches: Arc<BranchGate>,
+    queue_waits: Arc<QueueWaits>,
     event_sink: Arc<dyn RunEventSink>,
 }
 
@@ -1240,6 +1356,9 @@ struct ExecutorTaskResult {
     step_kind: StepExecutionKind,
     iteration: u32,
     outcome: ExecutorTaskOutcome,
+    /// The node's branch place, given back once its end is recorded, so the next node is not
+    /// shown `Running` before this one is shown done.
+    branch: Option<BranchSlot>,
 }
 
 async fn run_executor_task(params: ExecutorSpawnParams) -> ExecutorTaskResult {
@@ -1248,7 +1367,8 @@ async fn run_executor_task(params: ExecutorSpawnParams) -> ExecutorTaskResult {
     let iteration = params.req.iteration;
     let step_kind = params.step_kind;
 
-    let _permit = tokio::select! {
+    let asked = Instant::now();
+    let branch = tokio::select! {
         biased;
         () = params.req.cancel.cancelled() => {
             params
@@ -1268,25 +1388,12 @@ async fn run_executor_task(params: ExecutorSpawnParams) -> ExecutorTaskResult {
                 step_kind,
                 iteration,
                 outcome: ExecutorTaskOutcome::Cancelled { iteration },
+                branch: None,
             };
         }
-        permit_res = Arc::clone(&params.semaphore).acquire_owned() => {
-            match permit_res {
-                Ok(permit) => permit,
-                Err(_) => {
-                    return ExecutorTaskResult {
-                        node_id,
-                        step_kind,
-                        iteration,
-                        outcome: ExecutorTaskOutcome::Failed {
-                            iteration,
-                            error: EngineError::Execution("concurrency semaphore closed".to_owned()),
-                        },
-                    };
-                }
-            }
-        }
+        slot = params.branches.enter() => slot,
     };
+    params.queue_waits.record(&node_id, asked, Instant::now());
 
     params
         .event_sink
@@ -1301,12 +1408,14 @@ async fn run_executor_task(params: ExecutorSpawnParams) -> ExecutorTaskResult {
         })
         .await;
 
+    let branch = Some(branch);
     match params.executor.execute(params.req).await {
         Ok(result) => ExecutorTaskResult {
             node_id,
             step_kind,
             iteration,
             outcome: ExecutorTaskOutcome::Completed(Box::new(result)),
+            branch,
         },
         Err(ContractError::Cancelled) => {
             params
@@ -1326,6 +1435,7 @@ async fn run_executor_task(params: ExecutorSpawnParams) -> ExecutorTaskResult {
                 step_kind,
                 iteration,
                 outcome: ExecutorTaskOutcome::Cancelled { iteration },
+                branch,
             }
         }
         Err(err) => ExecutorTaskResult {
@@ -1336,6 +1446,7 @@ async fn run_executor_task(params: ExecutorSpawnParams) -> ExecutorTaskResult {
                 iteration,
                 error: EngineError::Contract(err),
             },
+            branch,
         },
     }
 }
@@ -1565,6 +1676,8 @@ struct LoopRuntimeState {
     phase: LoopPhase,
     current_iteration: u32,
     started_at: Option<Instant>,
+    /// Times body nodes waited in line this loop run; the clock moves by their union.
+    held_intervals: Vec<(Instant, Instant)>,
     loop_tokens: TokenUsage,
     entry_value: FlowValue,
     iteration_worst_quota: QuotaStatus,
@@ -1578,6 +1691,7 @@ impl Default for LoopRuntimeState {
             phase: LoopPhase::WaitingForEntry,
             current_iteration: 0,
             started_at: None,
+            held_intervals: Vec::new(),
             loop_tokens: TokenUsage::default(),
             entry_value: FlowValue::Json(serde_json::Value::Null),
             iteration_worst_quota: QuotaStatus::Healthy,
@@ -2005,6 +2119,28 @@ impl SchedulerState {
         self.publish_node_outputs(topology, node_id, &result.outputs);
     }
 
+    /// Moves the clock of every loop holding `node_id` forward by the part of `held` no other
+    /// wait in that loop covered, so time spent in line does not count toward the loop's
+    /// timeout, and overlapping waits count once.
+    fn pause_loop_clocks(
+        &mut self,
+        topology: &GraphTopology,
+        node_id: &NodeId,
+        held: (Instant, Instant),
+    ) {
+        for (loop_id, body_nodes) in &topology.loop_body_nodes {
+            if body_nodes.contains(node_id)
+                && let Some(loop_state) = self.loop_states.get_mut(loop_id)
+                && let Some(started) = loop_state.started_at
+            {
+                let before = union_length(&loop_state.held_intervals);
+                loop_state.held_intervals.push(held);
+                let added = union_length(&loop_state.held_intervals).saturating_sub(before);
+                loop_state.started_at = Some(started.checked_add(added).unwrap_or(started));
+            }
+        }
+    }
+
     fn record_loop_entry_completion(
         &mut self,
         topology: &GraphTopology,
@@ -2027,6 +2163,7 @@ impl SchedulerState {
             loop_state.phase = LoopPhase::RunningBody;
             loop_state.current_iteration = 1;
             loop_state.started_at = Some(now);
+            loop_state.held_intervals.clear();
             loop_state.loop_tokens = TokenUsage::default();
             loop_state.entry_value = entry_value.clone();
             loop_state.iteration_worst_quota = QuotaStatus::Healthy;
@@ -2683,6 +2820,28 @@ fn select_loop_feedback_value(
     fallback.clone()
 }
 
+/// The time covered by at least one of `intervals`.
+fn union_length(intervals: &[(Instant, Instant)]) -> Duration {
+    let mut sorted = intervals.to_vec();
+    sorted.sort_unstable();
+    let mut total = Duration::ZERO;
+    let mut covered: Option<(Instant, Instant)> = None;
+    for (start, end) in sorted {
+        covered = match covered {
+            Some((from, to)) if start <= to => Some((from, to.max(end))),
+            Some((from, to)) => {
+                total += to.saturating_duration_since(from);
+                Some((start, end))
+            }
+            None => Some((start, end)),
+        };
+    }
+    total
+        + covered.map_or(Duration::ZERO, |(from, to)| {
+            to.saturating_duration_since(from)
+        })
+}
+
 const fn break_reason_requires_rollback(reason: &BreakReason) -> bool {
     match reason {
         BreakReason::QuotaTriggered {
@@ -2734,11 +2893,11 @@ mod tests {
     use flow_contracts::{
         AssetHandle, AssetKind, Blake3Hash, ContractResult, DataPredicate, FlowId, HarnessOutcome,
         HarnessRequest, LogStream, LoopPolicy, NodeKind, NodePosition, RawLogChunk,
-        default_ports_for_kind,
+        default_ports_for_kind, traits::ExecutionPermit,
     };
     use serde_json::json;
     use tempfile::TempDir;
-    use tokio::sync::{Mutex, mpsc};
+    use tokio::sync::{Mutex, Semaphore, mpsc};
 
     use super::*;
 
@@ -4476,6 +4635,8 @@ mod tests {
             event_sink: Arc::clone(&sink) as Arc<dyn RunEventSink>,
             executor_registry: Arc::new(registry),
             gate_hook: None,
+            branch_cap: None,
+            queue_waits: Arc::default(),
         };
 
         let policy = LoopPolicy {
@@ -4589,6 +4750,8 @@ mod tests {
             event_sink: Arc::clone(&sink) as Arc<dyn RunEventSink>,
             executor_registry: Arc::new(registry),
             gate_hook: None,
+            branch_cap: None,
+            queue_waits: Arc::default(),
         };
 
         let graph = FlowGraph {
@@ -5585,7 +5748,7 @@ mod tests {
     /// `a` and `c` both start from the workspace; `b` follows `a`.
     fn session_setup(
         tmp: &Path,
-        harness: Arc<ScriptedHarnessAdapter>,
+        harness: Arc<dyn HarnessAdapter>,
         max_concurrency: usize,
     ) -> (FlowCoordinator, FlowGraph) {
         let coordinator = FlowCoordinator::new(
@@ -5702,6 +5865,75 @@ mod tests {
                 NodeRunStatus::Succeeded
             } else if id.as_str() == "input_ws" {
                 continue;
+            } else {
+                NodeRunStatus::Pending
+            };
+            assert_eq!(node.status, want, "{id}");
+        }
+        Ok(())
+    }
+
+    /// One place in the daemon-wide line for the whole run.
+    struct OnePlacePool(Arc<Semaphore>);
+
+    #[async_trait]
+    impl ExecutionPermitPool for OnePlacePool {
+        async fn acquire(&self, req: ExecutionPermitRequest) -> ContractResult<ExecutionPermit> {
+            let place = Arc::clone(&self.0)
+                .acquire_owned()
+                .await
+                .map_err(|e| ContractError::Other(e.to_string()))?;
+            Ok(ExecutionPermit::granted(req.lane, Duration::ZERO, place))
+        }
+    }
+
+    #[tokio::test]
+    async fn pause_drain_takes_a_node_waiting_in_line_out_and_it_never_starts() -> TestResult {
+        let tmp = TempDir::new()?;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let release = Arc::new(Semaphore::new(0));
+        let waits = Arc::new(QueueWaits::default());
+        // Both roots get a branch, but only one gets the daemon's single place.
+        let harness = Arc::new(PermitGatedHarness {
+            inner: waiting_harness(tx, Arc::clone(&release), 7),
+            pool: Arc::new(OnePlacePool(Arc::new(Semaphore::new(1)))),
+            session_id: None,
+            bypass: None,
+            nodes: BTreeMap::new(),
+            waits: Arc::clone(&waits),
+        });
+        let (coordinator, graph) = session_setup(tmp.path(), harness, 2);
+        let coordinator = coordinator.with_queue_waits(waits);
+        let ctl = controls(SessionGuardLimits::default(), None);
+        let drain = ctl.pause_drain.clone();
+        let trigger = tokio::spawn(async move {
+            let first = rx.recv().await;
+            drain.cancel();
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            // The first node finishes and gives its place back: nobody in line takes it.
+            release.add_permits(8);
+            (first, rx)
+        });
+        let end = coordinator
+            .execute_session_run(
+                RunId::from("run-drain-line"),
+                WorkspacePaths::of(tmp.path()),
+                graph,
+                &ctl,
+            )
+            .await?;
+        let (first, mut rx) = trigger.await?;
+        let first = first.ok_or("no node started")?;
+        assert!(
+            rx.try_recv().is_err(),
+            "a node waiting in line started after the pause"
+        );
+        let RunEnd::Drained { nodes, .. } = end else {
+            panic!("expected a drained run, got {end:?}");
+        };
+        for (id, node) in nodes.iter().filter(|(id, _)| id.as_str() != "input_ws") {
+            let want = if id == &first {
+                NodeRunStatus::Succeeded
             } else {
                 NodeRunStatus::Pending
             };
@@ -5906,6 +6138,243 @@ mod tests {
                 .nodes
                 .values()
                 .all(|n| n.status == NodeRunStatus::Succeeded)
+        );
+        Ok(())
+    }
+
+    fn ok_outcome(json: serde_json::Value) -> HarnessOutcome {
+        HarnessOutcome {
+            exit_code: 0,
+            token_usage: TokenUsage::default(),
+            quota_status: QuotaStatus::Healthy,
+            stdout_json: Some(json),
+            stdout_text: String::new(),
+            captured_files: Vec::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn live_branch_cap_two_bounds_worktrees_and_running_nodes_of_a_wide_fan_out() -> TestResult
+    {
+        let tmp = TempDir::new()?;
+        let worktrees = Arc::new(MockWorktreeDriver::new(tmp.path().to_path_buf()));
+        let assets = Arc::new(MockAssetStore::new(tmp.path().join("cas")));
+        let sink = Arc::new(RecordingEventSink::new());
+        let (active, max_active) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (finished, max_open_worktrees) =
+            (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let harness = {
+            let (active, max_active) = (Arc::clone(&active), Arc::clone(&max_active));
+            let (finished, max_open) = (Arc::clone(&finished), Arc::clone(&max_open_worktrees));
+            let worktrees = Arc::clone(&worktrees);
+            Arc::new(ScriptedHarnessAdapter::new(move |_req, _log, _cancel| {
+                let (active, max_active) = (Arc::clone(&active), Arc::clone(&max_active));
+                let (finished, max_open) = (Arc::clone(&finished), Arc::clone(&max_open));
+                let worktrees = Arc::clone(&worktrees);
+                async move {
+                    max_active
+                        .fetch_max(active.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                    // Worktrees created for nodes that have not finished yet.
+                    let created = worktrees.acquires.lock().await.len();
+                    max_open.fetch_max(
+                        created.saturating_sub(finished.load(Ordering::SeqCst)),
+                        Ordering::SeqCst,
+                    );
+                    tokio::time::sleep(Duration::from_millis(40)).await;
+                    active.fetch_sub(1, Ordering::SeqCst);
+                    finished.fetch_add(1, Ordering::SeqCst);
+                    Ok(ok_outcome(json!({})))
+                }
+            }))
+        };
+        let (cap_tx, cap_rx) = watch::channel(2_usize);
+        let coordinator = FlowCoordinator::new(
+            CoordinatorConfig {
+                max_concurrency: usize::MAX,
+                ..CoordinatorConfig::default()
+            },
+            CoordinatorServices {
+                worktree_driver: Arc::clone(&worktrees) as Arc<dyn WorktreeDriver>,
+                asset_store: assets,
+                harness_adapter: harness,
+                event_sink: Arc::clone(&sink) as Arc<dyn RunEventSink>,
+            },
+        )
+        .with_live_branch_cap(cap_rx);
+        let branches: Vec<String> = (0..6).map(|i| format!("branch_{i}")).collect();
+        let mut nodes = vec![make_node(
+            "input_ws",
+            NodeKind::Input {
+                value: FlowValue::Workspace(base_workspace_snapshot(tmp.path())),
+            },
+        )];
+        nodes.extend(branches.iter().map(|b| make_harness(b)));
+        let edges = (branches.iter())
+            .map(|b| {
+                make_edge(
+                    &format!("e_{b}"),
+                    "input_ws",
+                    ports::INPUT_OUT,
+                    b,
+                    ports::HARNESS_IN_WORKSPACE,
+                    EdgeKind::Forward,
+                )
+            })
+            .collect();
+        let graph = FlowGraph {
+            id: FlowId::from("wide"),
+            name: "Wide".to_owned(),
+            description: String::new(),
+            nodes,
+            edges,
+            ui_meta: None,
+        };
+        let report = coordinator
+            .execute_flow(
+                RunId::from("run-wide"),
+                WorkspacePaths::of(tmp.path()),
+                graph,
+                CancellationToken::new(),
+            )
+            .await?;
+        drop(cap_tx);
+
+        assert_eq!(report.status, RunStatus::Succeeded);
+        assert_eq!(max_active.load(Ordering::SeqCst), 2);
+        assert!(max_open_worktrees.load(Ordering::SeqCst) <= 2);
+        assert_eq!(worktrees.acquires.lock().await.len(), 6);
+        let mut running = BTreeSet::new();
+        let mut max_running = 0;
+        for event in sink.events.lock().await.iter() {
+            if let RunEvent::NodeStateChanged {
+                node_id, status, ..
+            } = event
+                && node_id.as_str().starts_with("branch_")
+            {
+                if *status == NodeRunStatus::Running {
+                    running.insert(node_id.clone());
+                } else {
+                    running.remove(node_id);
+                }
+                max_running = max_running.max(running.len());
+            }
+        }
+        assert_eq!(max_running, 2, "never more than 2 nodes Running at once");
+        Ok(())
+    }
+
+    /// Lets every node in after `delay` in line.
+    struct SlowPool(Duration);
+
+    #[async_trait]
+    impl ExecutionPermitPool for SlowPool {
+        async fn acquire(&self, req: ExecutionPermitRequest) -> ContractResult<ExecutionPermit> {
+            tokio::time::sleep(self.0).await;
+            Ok(ExecutionPermit::granted(req.lane, self.0, ()))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_loop_member_waiting_in_line_past_the_timeout_is_not_broken_on_timeout() -> TestResult
+    {
+        let tmp = TempDir::new()?;
+        let worktrees = Arc::new(MockWorktreeDriver::new(tmp.path().to_path_buf()));
+        let assets = Arc::new(MockAssetStore::new(tmp.path().join("cas")));
+        let sink = Arc::new(RecordingEventSink::new());
+        let waits = Arc::new(QueueWaits::default());
+        let inner = Arc::new(ScriptedHarnessAdapter::new(|_req, _log, _cancel| async {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            Ok(ok_outcome(json!({ "done": false })))
+        }));
+        // Each round waits 150 ms in line, well past the loop's 60 ms timeout.
+        let harness = Arc::new(PermitGatedHarness {
+            inner,
+            pool: Arc::new(SlowPool(Duration::from_millis(150))),
+            session_id: None,
+            bypass: None,
+            nodes: BTreeMap::new(),
+            waits: Arc::clone(&waits),
+        });
+        let coordinator = FlowCoordinator::new(
+            CoordinatorConfig::default(),
+            CoordinatorServices {
+                worktree_driver: Arc::clone(&worktrees) as Arc<dyn WorktreeDriver>,
+                asset_store: assets,
+                harness_adapter: harness,
+                event_sink: Arc::clone(&sink) as Arc<dyn RunEventSink>,
+            },
+        )
+        .with_queue_waits(waits);
+        let policy = LoopPolicy {
+            max_iterations: nz(2),
+            max_duration_ms: Some(60),
+            max_loop_tokens: None,
+            max_run_tokens: None,
+            break_on_quota_warning: false,
+            until_data: vec![DataPredicate::JsonPointerTruthy {
+                port: PortId::from(ports::HARNESS_OUT_RESULT),
+                pointer: "/done".to_owned(),
+            }],
+            exit_when: None,
+        };
+        let graph = FlowGraph {
+            id: FlowId::from("queued-loop"),
+            name: "Queued Loop".to_owned(),
+            description: String::new(),
+            nodes: vec![
+                make_node(
+                    "input_ws",
+                    NodeKind::Input {
+                        value: FlowValue::Workspace(base_workspace_snapshot(tmp.path())),
+                    },
+                ),
+                make_node("loop_ctrl", NodeKind::LoopController { policy }),
+                make_harness("body"),
+            ],
+            edges: vec![
+                make_edge(
+                    "e_entry",
+                    "input_ws",
+                    ports::INPUT_OUT,
+                    "loop_ctrl",
+                    ports::LOOP_IN,
+                    EdgeKind::Forward,
+                ),
+                make_edge(
+                    "e_cont",
+                    "loop_ctrl",
+                    ports::LOOP_CONTINUE,
+                    "body",
+                    ports::HARNESS_IN_FEEDBACK,
+                    EdgeKind::Forward,
+                ),
+                make_edge(
+                    "e_back",
+                    "body",
+                    ports::HARNESS_OUT_WORKSPACE,
+                    "loop_ctrl",
+                    ports::LOOP_FEEDBACK,
+                    EdgeKind::LoopBack,
+                ),
+            ],
+            ui_meta: None,
+        };
+        let report = coordinator
+            .execute_flow(
+                RunId::from("run-queued-loop"),
+                WorkspacePaths::of(tmp.path()),
+                graph,
+                CancellationToken::new(),
+            )
+            .await?;
+        assert_eq!(report.status, RunStatus::Succeeded);
+        let Some(loop_snap) = report.nodes.get(&NodeId::from("loop_ctrl")) else {
+            panic!("missing loop_ctrl snapshot");
+        };
+        assert_eq!(
+            loop_snap.break_reason,
+            Some(BreakReason::MaxIterationsReached),
+            "both rounds ran: the time in line did not count"
         );
         Ok(())
     }

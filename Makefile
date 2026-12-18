@@ -6,7 +6,6 @@ PORT ?= 3000
 VITE_PORT ?= 5173
 DEV_ORIGINS = http://127.0.0.1:$(VITE_PORT),http://localhost:$(VITE_PORT)
 DATA_DIR ?= /tmp/prometheon-data
-MAX_CONCURRENCY ?= 4
 
 .DEFAULT_GOAL := help
 .PHONY: help dev prod dev-desktop prod-desktop build check
@@ -20,7 +19,7 @@ help: ## Show available Make targets
 	@echo "  make build         Build production frontend bundle + release flow-daemon binary"
 	@echo "  make check         Run Rust clippy/tests + Specta verify + TS 7 + oxlint + Vitest"
 	@echo ""
-	@echo "Overrides: HOST=$(HOST) PORT=$(PORT) VITE_PORT=$(VITE_PORT) DATA_DIR=$(DATA_DIR) MAX_CONCURRENCY=$(MAX_CONCURRENCY)"
+	@echo "Overrides: HOST=$(HOST) PORT=$(PORT) VITE_PORT=$(VITE_PORT) DATA_DIR=$(DATA_DIR)"
 
 dev: ## Run flow-daemon and Vite 7 dev server concurrently
 	@echo "Building flow-daemon (dev)..."
@@ -31,7 +30,6 @@ dev: ## Run flow-daemon and Vite 7 dev server concurrently
 		--data-dir "$(DATA_DIR)" \
 		--host "$(HOST)" \
 		--port "$(PORT)" \
-		--max-concurrency "$(MAX_CONCURRENCY)" \
 		--allowed-origin "$(DEV_ORIGINS)" & \
 	DAEMON_PID=$$!; \
 	cleanup() { kill $$DAEMON_PID 2>/dev/null || true; wait $$DAEMON_PID 2>/dev/null || true; }; \
@@ -47,7 +45,6 @@ prod: ## Build production frontend and run release flow-daemon serving the SPA
 		--data-dir "$(DATA_DIR)" \
 		--host "$(HOST)" \
 		--port "$(PORT)" \
-		--max-concurrency "$(MAX_CONCURRENCY)" \
 		--static-dir "$(CURDIR)/packages/canvas/dist"
 
 dev-desktop: ## Run Tauri v2 desktop shell against Vite dev server

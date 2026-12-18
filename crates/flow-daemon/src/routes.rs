@@ -553,6 +553,10 @@ pub struct AppState {
     pub session_drivers: crate::session_driver::SessionDrivers,
     /// The parts the emergency stop halts, and the app-wide hold on triggers.
     pub emergency_stop: Arc<crate::emergency_stop::EmergencyStopCoordinator>,
+    /// The daemon-wide places to run agent processes, under the live concurrency caps.
+    pub concurrency: Arc<crate::concurrency_pool::GlobalConcurrencyPool>,
+    /// Held by every write of `settings.json`, so concurrent read-modify-writes cannot lose one.
+    pub settings_writes: Arc<tokio::sync::Mutex<()>>,
 }
 
 #[derive(Serialize)]
@@ -591,6 +595,7 @@ pub fn build_router(
         .merge(settings_router())
         .merge(crate::recovery::recovery_router())
         .merge(crate::emergency_stop::emergency_stop_router())
+        .merge(crate::concurrency_pool::concurrency_router())
         .merge(local_models_router())
         .merge(crate::catalog_routes::catalog_router())
         .merge(avatar_router())

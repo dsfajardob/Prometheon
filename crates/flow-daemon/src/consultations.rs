@@ -350,6 +350,8 @@ async fn consult(
         publish_node_events: true,
         cancel: scope.cancel.child_token(),
     };
+    // The peer runs inside its asker's place in the concurrency pool: it never takes one of its
+    // own, so it never waits in line and records no bypass event (FTR-QUEUE, as designed).
     let result = scope.runner.run(store, request).await;
     let detail = result.error_message.unwrap_or_default();
     match result.error_class {
