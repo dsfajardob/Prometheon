@@ -222,6 +222,32 @@ fn parse_settings_lenient(text: &str) -> Result<AppSettings, serde_json::Error> 
     serde_json::from_value(Value::Object(kept))
 }
 
+/// Takes out of `stored` every known key the patch does not name whose value does not parse on
+/// its own (a value a newer version wrote): it is neither checked nor lost, and is written back
+/// as it was.
+fn set_aside_unparsed(
+    stored: &mut Map<String, Value>,
+    patch: &Map<String, Value>,
+) -> Map<String, Value> {
+    let unparsed: Vec<String> = stored
+        .iter()
+        .filter(|(key, value)| {
+            !patch.contains_key(key.as_str())
+                && KNOWN_KEYS.contains(&key.as_str())
+                && serde_json::from_value::<AppSettings>(Value::Object(Map::from_iter([(
+                    (*key).clone(),
+                    (*value).clone(),
+                )])))
+                .is_err()
+        })
+        .map(|(key, _)| key.clone())
+        .collect();
+    unparsed
+        .into_iter()
+        .filter_map(|key| stored.remove(&key).map(|value| (key, value)))
+        .collect()
+}
+
 /// Applies `patch` to `target` as a JSON merge patch (RFC 7396): objects merge key by key, a
 /// `null` removes its key, anything else replaces.
 fn merge_patch(target: &mut Value, patch: &Value) {
@@ -268,14 +294,16 @@ async fn put_settings(
     Json(raw): Json<Value>,
 ) -> Result<Json<AppSettings>, Spec002ApiError> {
     let _writing = state.settings_writes.lock().await;
-    write_settings(&state, &raw).await
+    write_settings(&state, &raw, Map::new()).await
 }
 
 /// Saves `raw` as the whole settings and applies its concurrency caps to the live pool. The
-/// caller holds `settings_writes`, so no two writes interleave.
+/// caller holds `settings_writes`, so no two writes interleave. `kept` holds stored values that
+/// do not parse and were not changed; they are written back as they were.
 async fn write_settings(
     state: &AppState,
     raw: &Value,
+    kept: Map<String, Value>,
 ) -> Result<Json<AppSettings>, Spec002ApiError> {
     let settings = parse_settings_object(raw)?;
     let path = settings_file_path(&state.data_dir);
@@ -298,6 +326,9 @@ async fn write_settings(
         .map_err(|err| Spec002ApiError::internal(format!("Failed to serialize settings: {err}")))?
     {
         merged.extend(known);
+    }
+    for (key, value) in kept {
+        merged.entry(key).or_insert(value);
     }
     // The keys kept from the existing file are written again: a secret someone put there by hand
     // must not be stored a second time by the app (hard constraint 2).
@@ -342,7 +373,7 @@ async fn apply_settings_patch(
     nested_merge: bool,
 ) -> Result<Json<AppSettings>, Spec002ApiError> {
     let Some(patch) = raw.as_object() else {
-        return write_settings(state, &raw).await;
+        return write_settings(state, &raw, Map::new()).await;
     };
     if let Some(key) = patch.keys().find(|k| !KNOWN_KEYS.contains(&k.as_str())) {
         return Err(invalid_field(
@@ -357,6 +388,7 @@ async fn apply_settings_patch(
             Spec002ApiError::internal(format!("Failed to parse existing settings file: {err}"))
         })?,
     };
+    let kept = set_aside_unparsed(&mut merged, patch);
     for (key, value) in patch {
         if value.is_null() {
             merged.remove(key);
@@ -376,7 +408,7 @@ async fn apply_settings_patch(
             return Err(invalid_field(&path, "unknown_setting", message));
         }
     }
-    write_settings(state, &merged).await
+    write_settings(state, &merged, kept).await
 }
 
 #[cfg(test)]
@@ -478,6 +510,36 @@ mod tests {
                 "{patch}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_patch_keeps_a_stored_value_a_newer_version_wrote() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let mut stored = serde_json::from_value::<Map<String, Value>>(serde_json::json!({
+            "appearance": { "theme": "aurora" },
+            "default_max_parallel_cards": 3
+        }))?;
+        let patch = serde_json::from_value::<Map<String, Value>>(
+            serde_json::json!({ "default_max_parallel_cards": 4 }),
+        )?;
+        let kept = set_aside_unparsed(&mut stored, &patch);
+        assert_eq!(
+            kept.get("appearance"),
+            Some(&serde_json::json!({ "theme": "aurora" }))
+        );
+        assert!(!stored.contains_key("appearance"));
+        assert!(stored.contains_key("default_max_parallel_cards"));
+        // A key the patch names is checked as usual, never set aside.
+        let mut stored_again = Map::from_iter([(
+            "appearance".to_owned(),
+            serde_json::json!({ "theme": "aurora" }),
+        )]);
+        let named = Map::from_iter([(
+            "appearance".to_owned(),
+            serde_json::json!({ "theme": "dark" }),
+        )]);
+        assert!(set_aside_unparsed(&mut stored_again, &named).is_empty());
         Ok(())
     }
 
