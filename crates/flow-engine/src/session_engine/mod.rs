@@ -1,9 +1,10 @@
 //! Pure session rules: breakpoints, launch planning, step instantiation and preflight, turn
-//! state, human gates and decisions, pause and resume, recovery after a restart, and the YOLO
-//! rules that decide gates without the user (HC7, zero I/O).
+//! state, human gates and decisions, pause and resume, recovery after a restart, the YOLO
+//! rules that decide gates without the user, and delivery timing and tidy-up (HC7, zero I/O).
 
 pub mod breakpoints;
 pub mod decide;
+pub mod delivery;
 pub mod gates;
 pub mod launch;
 pub mod lifecycle;
