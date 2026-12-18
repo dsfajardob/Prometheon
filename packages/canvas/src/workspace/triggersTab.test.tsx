@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CreateSessionRequest, Project, TriggerConfig, TriggerDryRun, TriggerRunRecord } from '@prometheon/contracts';
-import { canEnableTrigger, createSpec003ApiClient } from '@prometheon/domain';
+import { canEnableTrigger, createSpec003ApiClient, useProjectStore } from '@prometheon/domain';
 import { TriggersTab } from './TriggersTab';
 import type { TriggersClient } from './TriggersTab';
 
@@ -48,6 +48,23 @@ function setup(triggers: TriggerConfig[], runs: TriggerRunRecord[] = []) {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe('TriggersTab', () => {
+  it('brings the trigger opened from Home or a session into view, focused and marked', async () => {
+    const scrolled = vi.fn();
+    Object.defineProperty(Element.prototype, 'scrollIntoView', { value: scrolled, configurable: true });
+    try {
+      useProjectStore.getState().focusTrigger('on');
+      setup([trigger('off', 0, false), trigger('on', 3, true)]);
+      const card = await screen.findByTestId('trigger-on');
+      await waitFor(() => { expect(card.getAttribute('data-highlighted')).toBe('true'); });
+      expect(document.activeElement).toBe(card);
+      expect(scrolled).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('trigger-off').getAttribute('data-highlighted')).toBeNull();
+      expect(useProjectStore.getState().focusedTriggerId).toBeNull();
+    } finally {
+      Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
+    }
+  });
+
   it('turns a trigger on only with a daily ceiling and shows its next five starts', async () => {
     for (const [ceiling, ok] of [[0, false], [1, true], [2.5, false]] as const) {
       expect(canEnableTrigger({ daily_ceiling: ceiling })).toBe(ok);

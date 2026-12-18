@@ -20,6 +20,7 @@ import type {
   SpecId,
   SpecProgressReport,
   SpecVersionDiff,
+  TriggerId,
   UpdateProjectRequest,
   UpdateProjectSpecRequest,
 } from '@prometheon/contracts';
@@ -61,6 +62,8 @@ interface ProjectStoreData {
   readonly projects: readonly Project[];
   readonly activeProjectId: ProjectId | null;
   readonly activeTab: ProjectWorkspaceTab;
+  /** The trigger the Triggers tab brings into view once, when opened from Home or a session. */
+  readonly focusedTriggerId: TriggerId | null;
   readonly specs: readonly ProjectSpecSummary[];
   readonly includeArchivedSpecs: boolean;
   readonly activeSpecDetail: ProjectSpecDetail | null;
@@ -89,6 +92,8 @@ export interface ProjectStoreState extends ProjectStoreData {
     projectId: ProjectId | null,
   ) => Promise<void>;
   readonly setActiveTab: (tab: ProjectWorkspaceTab) => void;
+  /** Shows the Triggers tab with this trigger brought into view; null only forgets it. */
+  readonly focusTrigger: (triggerId: TriggerId | null) => void;
   readonly setIncludeArchivedSpecs: (
     client: Spec002ApiClient,
     include: boolean,
@@ -172,6 +177,7 @@ function createInitialData(): ProjectStoreData {
     projects: [],
     activeProjectId: null,
     activeTab: 'flows',
+    focusedTriggerId: null,
     specs: [],
     includeArchivedSpecs: false,
     activeSpecDetail: null,
@@ -312,6 +318,10 @@ export const useProjectStore: UseBoundStore<StoreApi<ProjectStoreState>> =
 
     setActiveTab(tab: ProjectWorkspaceTab): void {
       set({ activeTab: tab });
+    },
+
+    focusTrigger(triggerId: TriggerId | null): void {
+      set(triggerId === null ? { focusedTriggerId: null } : { activeTab: 'triggers', focusedTriggerId: triggerId });
     },
 
     async setIncludeArchivedSpecs(

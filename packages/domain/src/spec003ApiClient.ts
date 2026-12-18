@@ -1219,6 +1219,7 @@ export function parseAttentionItem(
     ...(rec['gate'] !== undefined && rec['gate'] !== null
       ? { gate: parseOpenGate(rec['gate'], `${field}.gate`) }
       : {}),
+    ...(typeof rec['trigger_id'] === 'string' ? { trigger_id: rec['trigger_id'] } : {}),
   };
 }
 

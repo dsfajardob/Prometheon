@@ -678,6 +678,10 @@ pub struct AttentionItem {
     /// The open gate the item waits on, with the version a decision is sent against.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate: Option<crate::session_runtime::OpenGate>,
+    /// The held trigger a `BlockedTrigger` item is about, so the UI opens it without
+    /// reading the item's id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger_id: Option<crate::triggers::TriggerId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
