@@ -65,7 +65,7 @@ describe('Defaults section (1440x900)', () => {
 
   it.each([
     ['not_set', {}, { status: 'not_set', effective: { harness_id: 'Alpha' } }, 'use Alpha CLI · its default model, the first installed CLI.'],
-    ['not_installed', { default_cli: { harness_id: 'Beta' } }, { status: 'not_installed', chosen: { harness_id: 'Beta' }, effective: { harness_id: 'Alpha' } }, 'Beta CLI is not installed. Builder chat, new agents and templates use Alpha CLI · its default model meanwhile.'],
+    ['not_installed', { default_cli: { harness_id: 'Beta' } }, { status: 'not_installed', chosen: { harness_id: 'Beta' }, effective: { harness_id: 'Alpha' } }, 'Beta CLI is not installed. Builder chat will not run until it is installed or you choose another; new agents and templates start from Alpha CLI · its default model meanwhile.'],
     ['none_installed', {}, { status: 'none_installed', can_run_builder: false }, 'No CLI is installed'],
     ['cannot use tools', {}, { status: 'not_set', effective: { harness_id: 'Alpha' }, can_run_builder: false }, 'Builder chat needs a CLI that can use tools.'],
   ] as const)('says what runs: %s', async (name, settings, cli, text) => {

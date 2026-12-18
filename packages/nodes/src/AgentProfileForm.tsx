@@ -6,6 +6,7 @@ import type {
   AgentProfile,
   CreateAgentProfileRequest,
   CustomAgentCodeResponse,
+  DefaultCli,
   EffortId,
   EnableCustomAgentRequest,
   HarnessCommandReport,
@@ -26,7 +27,6 @@ import {
   getCatalogModelsForProvider,
   getSupportedEffortsForModel,
   matchSupportedEffort,
-  pickDefaultHarnessModel,
 } from './agentHelpers';
 import { resolveAgentControlAvailability } from './agentCapabilityRules';
 import { joinClassNames } from './classNames';
@@ -184,6 +184,8 @@ export interface AgentProfileFormProps extends CustomAgentActionsContextValue {
   readonly initialAgent?: AgentProfile | null | undefined;
   readonly projectId?: ProjectId | null | undefined;
   readonly harnesses: readonly HarnessOverview[];
+  /** The CLI, model and effort a new agent starts from; ignored when its CLI is not installed. */
+  readonly defaultCli?: DefaultCli | null | undefined;
   readonly existingAgents: readonly AgentProfile[];
   readonly templateAgents?: readonly AgentProfile[] | undefined;
   readonly serverErrors?: Readonly<Record<string, string>> | undefined;
@@ -225,6 +227,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     initialAgent,
     projectId,
     harnesses: shippedHarnesses,
+    defaultCli,
     existingAgents,
     templateAgents,
     serverErrors,
@@ -281,7 +284,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
   const [lastHarnesses, setLastHarnesses] =
     useState<readonly HarnessOverview[]>(harnesses);
   const [values, setValues] = useState<AgentFormValues>(() =>
-    createInitialFormValues(initialAgent, projectId, harnesses),
+    createInitialFormValues(initialAgent, projectId, harnesses, defaultCli),
   );
   const [localErrors, setLocalErrors] = useState<Record<string, string>>({});
   const [localModelHint, setLocalModelHint] = useState<string>(() => initialLocalModelHint(initialAgent));
@@ -332,7 +335,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
   if (lastTrackedKey !== trackedKey) {
     setLastTrackedKey(trackedKey);
     setLastHarnesses(harnesses);
-    setValues(createInitialFormValues(initialAgent, projectId, harnesses));
+    setValues(createInitialFormValues(initialAgent, projectId, harnesses, defaultCli));
     setLocalErrors({});
     setLocalModelHint(initialLocalModelHint(initialAgent));
     setLoopGuard(initialLoopGuard(initialAgent));
@@ -375,15 +378,13 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     values.provider === '' &&
     firstInstalledHarness !== undefined
   ) {
-    const firstModel = pickDefaultHarnessModel(
-      firstInstalledHarness.descriptor,
-    );
+    const start = createInitialFormValues(null, projectId, harnesses, defaultCli);
     setValues((prev) => ({
       ...prev,
-      provider: firstInstalledHarness.descriptor.harness_id,
-      isCustomModel: firstModel === undefined,
-      catalogModelId: firstModel !== undefined ? firstModel.id : '',
-      effort: null,
+      provider: start.provider,
+      isCustomModel: start.isCustomModel,
+      catalogModelId: start.catalogModelId,
+      effort: start.effort,
     }));
   }
 

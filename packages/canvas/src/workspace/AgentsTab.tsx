@@ -26,6 +26,7 @@ import {
   mapApiErrorsToFields,
   parseAndValidateAgentConfigJson,
   useAgentRosterStore,
+  useAppSettingsStore,
   useCatalogStore,
   useLibraryStore,
   useNavigationStore,
@@ -789,6 +790,15 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
   }, [harnessClient]);
 
   const isProjectContext = projectId !== null && projectId.trim().length > 0;
+  // A new agent starts from the default CLI in force: the project's when created in a project, else the user's.
+  const userDefaultCli = useAppSettingsStore((s) => s.effective?.default_cli.effective ?? null);
+  const projectDefaultCli = useAppSettingsStore((s) => (isProjectContext ? s.projectEffective[projectId]?.default_cli.effective : undefined));
+  const newAgentDefaultCli = projectDefaultCli ?? userDefaultCli;
+  const hasSettingsClient = workerClient !== undefined || harnessClient !== undefined;
+  useEffect((): void => {
+    if (!isProjectContext || !hasSettingsClient) return;
+    void useAppSettingsStore.getState().loadForProject(resolvedWorkerClient, projectId).catch((): void => undefined);
+  }, [hasSettingsClient, isProjectContext, projectId, resolvedWorkerClient]);
 
   useEffect(() => {
     const hasAppClients =
@@ -1725,6 +1735,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
             }
             projectId={isProjectContext ? projectId : null}
             harnesses={resolvedHarnesses}
+            defaultCli={newAgentDefaultCli}
             existingAgents={effectiveAgents}
             templateAgents={templateAgents}
             serverErrors={editorServerErrors}

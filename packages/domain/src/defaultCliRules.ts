@@ -68,8 +68,12 @@ function describeCli(harnesses: readonly HarnessOverview[], cli: DefaultCli): st
 export function defaultCliStatusLine(resolution: DefaultCliResolution, harnesses: readonly HarnessOverview[]): DefaultCliStatusLine {
   const effective = resolution.effective ?? null;
   const chosen = resolution.chosen ?? null;
-  const meanwhile = effective !== null ? `${USERS} use ${describeCli(harnesses, effective)} meanwhile.` : `${USERS} cannot run until a CLI is installed.`;
-  const base = { checkAgain: false, installHints: [], needsTools: !resolution.can_run_builder && effective !== null };
+  // D-065: Builder chat never runs on another CLI; new agents and templates fall back to the effective one.
+  const meanwhile = (until: string): string => (effective !== null
+    ? `Builder chat will not run until ${until}; new agents and templates start from ${describeCli(harnesses, effective)} meanwhile.`
+    : `${USERS} cannot run until a CLI is installed.`);
+  const fit = resolution.status === 'ready' || resolution.status === 'not_set';
+  const base = { checkAgain: false, installHints: [], needsTools: fit && !resolution.can_run_builder && effective !== null };
   switch (resolution.status) {
     case 'ready':
     case 'not_set':
@@ -77,9 +81,9 @@ export function defaultCliStatusLine(resolution: DefaultCliResolution, harnesses
         ? { ...base, tone: 'error', text: `${USERS} cannot run until a CLI is installed.` }
         : { ...base, tone: 'muted', text: `${USERS} use ${describeCli(harnesses, effective)}${resolution.status === 'not_set' ? ', the first installed CLI' : ''}.` };
     case 'not_installed':
-      return { ...base, tone: 'warning', checkAgain: true, text: `${chosen !== null ? cliDisplayName(harnesses, chosen.harness_id) : 'The chosen CLI'} is not installed. ${meanwhile}` };
+      return { ...base, tone: 'warning', checkAgain: true, text: `${chosen !== null ? cliDisplayName(harnesses, chosen.harness_id) : 'The chosen CLI'} is not installed. ${meanwhile('it is installed or you choose another')}` };
     case 'model_unavailable':
-      return { ...base, tone: 'warning', text: `${chosen !== null ? cliDisplayName(harnesses, chosen.harness_id) : 'The chosen CLI'} no longer offers ${chosen?.model ?? 'the chosen model'}. ${meanwhile}` };
+      return { ...base, tone: 'warning', text: `${chosen !== null ? cliDisplayName(harnesses, chosen.harness_id) : 'The chosen CLI'} no longer offers ${chosen?.model ?? 'the chosen model'}. ${meanwhile('you choose another model or CLI')}` };
     case 'none_installed':
       return {
         ...base,
@@ -94,5 +98,19 @@ export function defaultCliStatusLine(resolution: DefaultCliResolution, harnesses
       };
     default:
       return resolution.status satisfies never;
+  }
+}
+
+/** Why Builder chat cannot run on the default CLI; it never runs on another CLI instead (D-065). */
+export function builderBlockedReason(resolution: DefaultCliResolution, harnesses: readonly HarnessOverview[]): string {
+  const named = resolution.chosen ?? resolution.effective ?? null;
+  const name = named !== null ? cliDisplayName(harnesses, named.harness_id) : 'the default CLI';
+  switch (resolution.status) {
+    case 'not_installed': return `Builder chat cannot run: the default CLI ${name} is not installed.`;
+    case 'model_unavailable': return `Builder chat cannot run: ${name} no longer offers ${resolution.chosen?.model ?? 'the chosen model'}.`;
+    case 'none_installed': return defaultCliStatusLine(resolution, harnesses).text;
+    case 'ready':
+    case 'not_set': return `Builder chat cannot run on ${name}: it cannot use tools.`;
+    default: return resolution.status satisfies never;
   }
 }

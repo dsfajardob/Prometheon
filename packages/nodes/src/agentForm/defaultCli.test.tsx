@@ -1,0 +1,45 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, render } from '@testing-library/react';
+import type { DefaultCli, HarnessCapabilities, HarnessOverview } from '@prometheon/contracts';
+import { InsideAgentEditor } from '../InsideAgentEditor';
+import { createInitialFormValues } from './helpers';
+
+const CAPS: HarnessCapabilities = {
+  structured_stream: true, system_prompt: true, resume: false, fork: false, reasoning_stream: false, mcp: false, sub_agents: false,
+  plan_windows: false, list_models: false, asset_generation: false, reasoning: false, session_resume: false, session_fork: false,
+  cost_reporting: false, web_tools: false, permission_rules: false, local_model_server: false,
+};
+function harness(id: string, installed: boolean): HarnessOverview {
+  return {
+    descriptor: {
+      harness_id: id, harness_class: `${id}Harness`, display_name: `${id} CLI`, binary_name: id.toLowerCase(), capabilities: CAPS, commands: [],
+      default_model: `${id}-m1`,
+      models: [{ id: `${id}-m1`, label: `${id} M1`, efforts: ['low', 'high'] }, { id: `${id}-m2`, label: `${id} M2`, efforts: ['low', 'high'] }],
+    },
+    detection: { harness_id: id, installed, login: 'unknown' },
+  };
+}
+const HARNESSES = [harness('Alpha', true), harness('Beta', true), harness('Gamma', false)];
+
+describe('a new agent starts from the default CLI (1440x900)', () => {
+  afterEach(() => { cleanup(); });
+
+  it.each([
+    ['no default', null, { provider: 'Alpha', catalogModelId: 'Alpha-m1', effort: null }],
+    ['installed default', { harness_id: 'Beta', model: 'Beta-m2', effort: 'high' }, { provider: 'Beta', catalogModelId: 'Beta-m2', effort: 'high' }],
+    ['installed default, CLI model', { harness_id: 'Beta' }, { provider: 'Beta', catalogModelId: 'Beta-m1', effort: null }],
+    ['default not installed', { harness_id: 'Gamma', model: 'Gamma-m2', effort: 'high' }, { provider: 'Alpha', catalogModelId: 'Alpha-m1', effort: null }],
+  ] as const)('%s', (_name, cli: DefaultCli | null, expected) => {
+    const values = createInitialFormValues(null, null, HARNESSES, cli);
+    expect({ provider: values.provider, catalogModelId: values.catalogModelId, effort: values.effort }).toEqual(expected);
+  });
+
+  it('InsideAgentEditor passes the default CLI to a new agent form only', () => {
+    Object.defineProperty(window, 'innerWidth', { writable: true, value: 1440 });
+    Object.defineProperty(window, 'innerHeight', { writable: true, value: 900 });
+    const cli: DefaultCli = { harness_id: 'Beta', model: 'Beta-m2' };
+    const { container } = render(<InsideAgentEditor harnesses={HARNESSES} defaultCli={cli} existingAgents={[]} onSubmit={vi.fn()} onCancel={vi.fn()} />);
+    expect(container.querySelector<HTMLSelectElement>('#agent-provider')?.value).toBe('Beta');
+    expect(container.querySelector<HTMLSelectElement>('#agent-model')?.value).toBe('Beta-m2');
+  });
+});
