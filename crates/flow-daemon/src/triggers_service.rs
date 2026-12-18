@@ -156,9 +156,31 @@ pub async fn list_runs(
         .collect()
 }
 
-/// Records a firing; `false` when this trigger and key already fired.
-async fn insert_run(db: &WorkspaceDb, r: &TriggerRunRecord) -> Result<bool, DaemonError> {
-    let done = sqlx::query("INSERT OR IGNORE INTO trigger_runs VALUES (?1, ?2, ?3, ?4, ?5, ?6)")
+fn run(c: &TriggerConfig, key: String, outcome: TriggerRunOutcome, at: i64) -> TriggerRunRecord {
+    TriggerRunRecord {
+        trigger_id: c.id.clone(),
+        idempotency_key: key,
+        outcome,
+        session_id: None,
+        detail: None,
+        fired_at_utc_ms: at,
+    }
+}
+
+/// Records a firing, `false` when this trigger and key already fired; `update` instead
+/// replaces what became of a recorded one.
+async fn write_run(
+    db: &WorkspaceDb,
+    r: &TriggerRunRecord,
+    update: bool,
+) -> Result<bool, DaemonError> {
+    let sql = if update {
+        "INSERT INTO trigger_runs VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT DO UPDATE SET outcome = ?3, session_id = ?4, detail = ?5"
+    } else {
+        "INSERT INTO trigger_runs VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT DO NOTHING"
+    };
+    let done = sqlx::query(sql)
         .bind(r.trigger_id.as_str())
         .bind(&r.idempotency_key)
         .bind(serde_json::to_value(r.outcome)?.as_str())
@@ -226,18 +248,14 @@ pub(crate) async fn decide(
         now_utc_ms: now,
         utc_offset_minutes: utc_offset_minutes(state, now).await,
     };
-    Ok(match evaluate_trigger_fire(config, &facts) {
-        TriggerFireDecision::Record {
-            outcome: TriggerRunOutcome::BlockedPreflight,
-            detail,
-        } => TriggerFireDecision::Record {
-            outcome: TriggerRunOutcome::BlockedPreflight,
-            detail: refused.or(detail),
-        },
-        other @ (TriggerFireDecision::Disabled
-        | TriggerFireDecision::AlreadyFired
-        | TriggerFireDecision::Record { .. }) => other,
-    })
+    let mut decision = evaluate_trigger_fire(config, &facts);
+    if let TriggerFireDecision::Record { outcome, detail } = &mut decision
+        && *outcome == TriggerRunOutcome::BlockedPreflight
+        && refused.is_some()
+    {
+        *detail = refused;
+    }
+    Ok(decision)
 }
 
 /// Starts the session of a recorded firing and records what became of it.
@@ -255,30 +273,14 @@ async fn start(
         idempotency_key: key.clone(),
         fired_at_utc_ms,
     };
-    let (outcome, session_id, detail) =
-        match create_session_as(state.clone(), launch, Some(attribution)).await {
-            Ok((_, Json(session))) => (TriggerRunOutcome::Started, Some(session.id), None),
-            Err(err) => (TriggerRunOutcome::Failed, None, Some(err.0.detail)),
-        };
-    let record = TriggerRunRecord {
-        trigger_id: config.id.clone(),
-        idempotency_key: key,
-        outcome,
-        session_id,
-        detail,
-        fired_at_utc_ms,
-    };
-    sqlx::query(
-        "UPDATE trigger_runs SET outcome = ?3, session_id = ?4, detail = ?5
-         WHERE trigger_id = ?1 AND idempotency_key = ?2",
-    )
-    .bind(record.trigger_id.as_str())
-    .bind(&record.idempotency_key)
-    .bind(serde_json::to_value(outcome)?.as_str())
-    .bind(record.session_id.as_ref().map(SessionId::as_str))
-    .bind(&record.detail)
-    .execute(store.db().pool())
-    .await?;
+    let mut record = run(config, key, TriggerRunOutcome::Started, fired_at_utc_ms);
+    match create_session_as(state.clone(), launch, Some(attribution)).await {
+        Ok((_, Json(session))) => record.session_id = Some(session.id),
+        Err(err) => {
+            (record.outcome, record.detail) = (TriggerRunOutcome::Failed, Some(err.0.detail))
+        }
+    }
+    write_run(store.db(), &record, true).await?;
     Ok(record)
 }
 
@@ -300,14 +302,10 @@ pub async fn fire(
         return Ok(None);
     };
     let record = TriggerRunRecord {
-        trigger_id: config.id.clone(),
-        idempotency_key: key,
-        outcome,
-        session_id: None,
         detail,
-        fired_at_utc_ms: now,
+        ..run(config, key, outcome, now)
     };
-    if !insert_run(store.db(), &record).await? {
+    if !write_run(store.db(), &record, false).await? {
         return Ok(None);
     }
     match outcome {
@@ -400,17 +398,11 @@ async fn tick_schedule(
             continue;
         }
         let when = render_trigger_input("{time}", &ctx);
-        let missed = TriggerRunRecord {
-            trigger_id: config.id.clone(),
-            idempotency_key: key,
-            outcome: TriggerRunOutcome::Failed,
-            session_id: None,
-            detail: Some(format!(
-                "Missed the start of {when}: the computer slept or Prometheon was closed."
-            )),
-            fired_at_utc_ms: now,
-        };
-        if insert_run(store.db(), &missed).await? {
+        let mut missed = run(config, key, TriggerRunOutcome::Failed, now);
+        missed.detail = Some(format!(
+            "Missed the start of {when}: the computer slept or Prometheon was closed."
+        ));
+        if write_run(store.db(), &missed, false).await? {
             tracing::info!(trigger = %config.id, slot, "missed trigger start logged");
         }
     }

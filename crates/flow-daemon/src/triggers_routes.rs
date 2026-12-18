@@ -12,8 +12,8 @@ use axum::{
 };
 use flow_contracts::{
     CreateSessionRequest, FieldValidationError, ProjectId, SessionId, TriggerConfig, TriggerId,
-    TriggerKind, TriggerOverlapPolicy, TriggerRunOutcome, TriggerRunRecord, TriggerSchedule,
-    generate_prefixed_ulid, now_utc_ms,
+    TriggerKind, TriggerOverlapPolicy, TriggerRunOutcome, TriggerRunRecord, generate_prefixed_ulid,
+    now_utc_ms,
 };
 use flow_engine::{
     TriggerFireDecision, TriggerRenderContext, call_idempotency_key, compute_next_fire_times,
@@ -257,9 +257,13 @@ async fn dry_run_trigger(
     let (key, ctx) = call_context(&state, &req, now).await?;
     let launch = render_trigger_launch(&config.launch, &ctx);
     let next_fire_utc_ms = match &config.kind {
-        TriggerKind::Schedule { schedule } => {
-            next_fires(schedule, &config, now, ctx.utc_offset_minutes)?
-        }
+        TriggerKind::Schedule { schedule } => compute_next_fire_times(
+            schedule,
+            config.updated_at_utc_ms,
+            now,
+            ctx.utc_offset_minutes,
+        )
+        .map_err(|err| invalid("kind", err.to_string()))?,
         TriggerKind::FileWatch { .. } | TriggerKind::LocalCall => Vec::new(),
     };
     let (outcome, detail) = match decide(&state, &store, &config, &key, &launch, now).await? {
@@ -273,16 +277,6 @@ async fn dry_run_trigger(
         outcome,
         detail,
     }))
-}
-
-fn next_fires(
-    schedule: &TriggerSchedule,
-    config: &TriggerConfig,
-    now: i64,
-    offset: i32,
-) -> Result<Vec<i64>, Spec002ApiError> {
-    compute_next_fire_times(schedule, config.updated_at_utc_ms, now, offset)
-        .map_err(|err| invalid("kind", err.to_string()))
 }
 
 #[derive(Debug, Deserialize)]
