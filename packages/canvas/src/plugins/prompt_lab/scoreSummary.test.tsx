@@ -73,6 +73,7 @@ describe('Prompt Lab rubric and scores (1440x900)', () => {
       getExperiment: vi.fn(() => Promise.resolve({ experiment: EXP, cells: [], marks: [], verdicts: [], running: false })),
       putCase: vi.fn(() => Promise.resolve(EXP)), deleteCase: vi.fn(() => Promise.resolve(EXP)), putVariant: vi.fn(() => Promise.resolve(EXP)), deleteVariant: vi.fn(() => Promise.resolve(EXP)),
       preflight: vi.fn(), start: vi.fn(), cancel: vi.fn(), readOutput: vi.fn(), follow: vi.fn(() => (): void => undefined),
+      promptHistory: vi.fn(() => Promise.resolve([])), restoreVersion: vi.fn(() => Promise.resolve()), adoptVariant: vi.fn(),
       judgePreflight: vi.fn(() => Promise.resolve({
         experiment_id: 'exp1', baseline_revision: 1, runs: [], judge_runs: 1, runs_per_plan: [], estimated_tokens: { input_tokens: 10, output_tokens: 5 }, exceeded_limits: [], preflight_hash: 'hj',
       })),

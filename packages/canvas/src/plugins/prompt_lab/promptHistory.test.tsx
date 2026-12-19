@@ -31,6 +31,7 @@ function fake(over: Partial<PromptLabClient> = {}): PromptLabClient {
     getExperiment: vi.fn(() => Promise.resolve({ experiment: EXP, cells: [], marks: [], verdicts: [], running: false })),
     createExperiment: none, putCase: none, deleteCase: none, putVariant: none, deleteVariant: none, preflight: none, start: none, judgePreflight: none,
     startJudge: none, cancel: none, putMark: none, readOutput: none, follow: vi.fn(() => (): void => undefined),
+    putRubric: none, scores: vi.fn(() => Promise.resolve([])),
     promptHistory: vi.fn(() => Promise.resolve(HISTORY)), restoreVersion: vi.fn(() => Promise.resolve()), adoptVariant: vi.fn(() => Promise.resolve({ definition: null, before: 3, after: 4, changed: true })),
     ...over,
   };
