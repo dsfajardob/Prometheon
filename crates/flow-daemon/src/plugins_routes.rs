@@ -7,10 +7,13 @@
 
 //! `/api/plugins`: the installed-plugin registry with list, preview, install, enablement and
 //! settings, update, roll back and uninstall (EPC-024). Packages stay where they are: a local
-//! folder is pinned by the hash of its files and a Git plugin by its commit (its files are fetched
-//! per workspace later, HC8). The files written are `{FLOW_DATA_DIR}/library-sources.json` and a
-//! project's `.prometheon/settings.json`; uninstall may also delete the plugin's data folders
-//! `<workspace>/.prometheon/plugins/<id>/`. No route runs a script of the plugin.
+//! folder is pinned by the hash of its files and a Git plugin by its commit. A Git plugin's files
+//! are fetched into a project (`<workspace>/.prometheon/library/<source>/`, HC8) when it is turned
+//! on there, and moved to the new pin by an update or a roll back in each project where it is
+//! on. The files written are `{FLOW_DATA_DIR}/library-sources.json`, a project's
+//! `.prometheon/settings.json` and those copies; uninstall may also delete the plugin's data
+//! folders `<workspace>/.prometheon/plugins/<id>/`. No route runs a script of the plugin. Every
+//! refusal is one [`ApiErrorEnvelope`] (`status`, `detail`, `fields`, `plugin_refusal`).
 
 use std::{
     collections::BTreeMap,
@@ -38,7 +41,7 @@ use crate::{
     error::{DaemonError, Spec002ApiError},
     flow_configs::list_flow_template_graphs,
     library_db::LibraryConfigStore,
-    library_fetch::shallow_clone_git,
+    library_fetch::{fetch_pinned_source, shallow_clone_git},
     plugin_modules::known_module_ids,
     project_settings_file::edit_project_settings_file,
     projects_db::WorkspaceListEntry,
@@ -54,6 +57,7 @@ const MAX_FILE_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_DEPTH: usize = 32;
 const MAX_ENTRIES: usize = 20_000;
 const FILES_CHANGED: &str = "files changed since approved";
+pub(crate) const NOT_FETCHED: &str = "not fetched into this project yet";
 const WAS_ON: &str = "was on before plugins needed approval; approve it to turn it back on";
 
 struct ApiErr(Response);
@@ -62,9 +66,10 @@ impl IntoResponse for ApiErr {
         self.0
     }
 }
+/// Every error answers as the one envelope (`ApiErrorEnvelope`), never the older shape.
 impl<E: Into<DaemonError>> From<E> for ApiErr {
     fn from(e: E) -> Self {
-        Self(e.into().into_response())
+        Self(Spec002ApiError::from(e.into()).into_response())
     }
 }
 type Res<T> = Result<T, ApiErr>;
@@ -538,6 +543,7 @@ fn entry(p: Package, record: Option<InstalledPluginRecord>, drifted: bool) -> Pl
         review_hash: p.review_hash,
         update_available: None,
         state_reason: reason,
+        copy_failures: None,
     }
 }
 
@@ -557,6 +563,7 @@ fn unfit_entry(u: Unfit, record: Option<InstalledPluginRecord>) -> PluginListEnt
         env: vec![],
         update_available: None,
         state_reason: Some(u.reason),
+        copy_failures: None,
     }
 }
 
@@ -606,12 +613,32 @@ fn git_head(dir: &Path) -> Option<String> {
         .find_map(|l| Some(l.strip_suffix(name)?.strip_suffix(' ')?.to_owned()))
 }
 
-/// A Git plugin whose workspace copy is not a Git copy of the approved commit.
-fn drifted_entry(record: InstalledPluginRecord) -> PluginListEntry {
+/// A Git plugin whose workspace copy is not a Git copy of the approved commit, or (`reason`
+/// [`NOT_FETCHED`]) a project that has no copy yet: never Off or On there.
+fn drifted_entry(record: InstalledPluginRecord, reason: &str) -> PluginListEntry {
     let mut e = recorded_entry(record);
     e.state = PluginState::NeedsApproval;
-    e.state_reason = Some(FILES_CHANGED.to_owned());
+    e.state_reason = Some(reason.to_owned());
     e
+}
+
+/// The installed plugin listed before `record` that names the same host module: one module,
+/// one plugin, and the first installed keeps it.
+fn host_module_taken(
+    record: &InstalledPluginRecord,
+    cfg: &LibrarySourcesConfigFile,
+) -> Option<PluginIncompatibility> {
+    let module = record.manifest.as_ref()?.host_module.as_ref()?;
+    let names = |r: &InstalledPluginRecord| {
+        (r.manifest.as_ref()).and_then(|m| m.host_module.as_ref()) == Some(module)
+    };
+    let earlier = (cfg.installed_plugins.iter().flatten())
+        .take_while(|r| r.plugin_id != record.plugin_id)
+        .find(|r| names(r))?;
+    Some(PluginIncompatibility::HostModuleTaken {
+        host_module: module.clone(),
+        plugin_id: earlier.plugin_id.clone(),
+    })
 }
 
 /// The plugin as its files are now. Off or On only from a real read of the package whose hash is
@@ -619,6 +646,21 @@ fn drifted_entry(record: InstalledPluginRecord) -> PluginListEntry {
 /// changed files; so does no copy when `missing_is_drift` (a run's own workspace), while the
 /// plugin list shows a Git plugin no workspace fetched yet from its record.
 fn installed_entry(
+    record: InstalledPluginRecord,
+    cfg: &LibrarySourcesConfigFile,
+    roots: &[PathBuf],
+    missing_is_drift: bool,
+) -> PluginListEntry {
+    let mut e = installed_entry_as_read(record, cfg, roots, missing_is_drift);
+    if let Some(reason) = (e.record.as_ref()).and_then(|r| host_module_taken(r, cfg)) {
+        e.state = PluginState::Incompatible;
+        e.state_reason = Some("another installed plugin already names its host module".to_owned());
+        e.compatibility = PluginCompatibility::Incompatible { reason };
+    }
+    e
+}
+
+fn installed_entry_as_read(
     record: InstalledPluginRecord,
     cfg: &LibrarySourcesConfigFile,
     roots: &[PathBuf],
@@ -636,11 +678,11 @@ fn installed_entry(
             });
             let dirs: Vec<PathBuf> = dirs.collect();
             if dirs.iter().any(|d| !d.join(".git").is_dir()) {
-                return drifted_entry(record);
+                return drifted_entry(record, FILES_CHANGED);
             }
             let Some(dir) = dirs.into_iter().next() else {
                 return if missing_is_drift {
-                    drifted_entry(record)
+                    drifted_entry(record, NOT_FETCHED)
                 } else {
                     recorded_entry(record)
                 };
@@ -689,6 +731,39 @@ pub(crate) fn installed_entries(
     records
         .map(|r| installed_entry(r, cfg, &roots, true))
         .collect()
+}
+
+/// The installed plugins named in `ids`, as [`installed_entries`] lists them for one workspace:
+/// the others are neither read nor hashed.
+pub(crate) fn installed_entries_of(
+    cfg: &LibrarySourcesConfigFile,
+    workspace_root: &Path,
+    ids: &std::collections::BTreeSet<PluginId>,
+) -> Vec<PluginListEntry> {
+    let roots = [workspace_root.to_path_buf()];
+    let records = (cfg.installed_plugins.iter().flatten()).filter(|r| ids.contains(&r.plugin_id));
+    records
+        .cloned()
+        .map(|r| installed_entry(r, cfg, &roots, true))
+        .collect()
+}
+
+/// The installed plugin `plugin_id` as listed against `roots` (a missing Git copy counts as not
+/// fetched when `missing_is_drift`): only its own package is read and hashed.
+pub(crate) fn listed_in(
+    cfg: &LibrarySourcesConfigFile,
+    roots: &[PathBuf],
+    missing_is_drift: bool,
+    plugin_id: &str,
+) -> Option<PluginListEntry> {
+    let record =
+        (cfg.installed_plugins.iter().flatten()).find(|r| r.plugin_id.as_str() == plugin_id);
+    Some(installed_entry(
+        record?.clone(),
+        cfg,
+        roots,
+        missing_is_drift,
+    ))
 }
 
 /// One installed plugin, from its approved source, as [`installed_entries`] lists it for one
@@ -878,6 +953,18 @@ async fn install_plugin(
     if let PluginCompatibility::Incompatible { reason } = &p.compatibility {
         return Err(incompatible(reason.clone()));
     }
+    let cfg = LibraryConfigStore::new(&st.data_dir).load()?;
+    if let Some(module) = &p.manifest.host_module {
+        let names = |r: &&InstalledPluginRecord| {
+            (r.manifest.as_ref()).and_then(|m| m.host_module.as_ref()) == Some(module)
+        };
+        if let Some(other) = cfg.installed_plugins.iter().flatten().find(names) {
+            return Err(incompatible(PluginIncompatibility::HostModuleTaken {
+                host_module: module.clone(),
+                plugin_id: other.plugin_id.clone(),
+            }));
+        }
+    }
     if p.review_hash != req.approved_review_hash || req.expected_pin.as_ref() != Some(&pin) {
         let detail = "The plugin or its files changed since the preview. Review it again.";
         return Err(refused(
@@ -997,14 +1084,43 @@ pub(crate) async fn ensure_can_turn_on(
 
 /// Turns an installed plugin on or off for the app (its record) or one project (its settings
 /// file); `None` clears the project's choice. Turning on needs the plugin Off or On in the list.
+/// Turning a Git plugin on makes its copy in the project, or (app scope) in every known project
+/// where it is now on; returns the projects where that failed.
 pub(crate) async fn set_plugin_enablement(
     st: &AppState,
     id: &str,
     req: &SetPluginEnablementRequest,
-) -> Result<(), Spec002ApiError> {
+) -> Result<Vec<PluginCopyFailure>, Spec002ApiError> {
     check_id(id)?;
-    if req.enabled == Some(true) {
-        ensure_can_turn_on(st, id, &req.scope).await?;
+    // Turning a Git plugin on for a project fetches its files there first; the check below then
+    // reads that copy (HEAD at the pin, the approved hash) and refuses with why it is not.
+    let mut fetch_failed = None;
+    if let (Some(true), PluginEnablementScope::Project { workspace }) = (req.enabled, &req.scope) {
+        let root = known_project(st, workspace).await?;
+        let cfg = LibraryConfigStore::new(&st.data_dir).load()?;
+        let (record, src) = installed_plugin(&cfg, id)?;
+        if let Some(src) = src.filter(|s| s.kind == LibrarySourceKind::GitHub) {
+            match fetch_project_copy(st, &record, &src, &root).await {
+                Ok(()) => {}
+                Err(CopyError {
+                    detail,
+                    refusal: Some(refusal),
+                }) => {
+                    let mut err = Spec002ApiError::new(StatusCode::CONFLICT, detail, vec![]);
+                    err.0.plugin_refusal = Some(refusal);
+                    return Err(err);
+                }
+                Err(e) => fetch_failed = Some(e.detail),
+            }
+        }
+    }
+    if req.enabled == Some(true)
+        && let Err(mut err) = ensure_can_turn_on(st, id, &req.scope).await
+    {
+        if let Some(why) = fetch_failed {
+            err.0.detail = format!("The plugin's files cannot be used in this project: {why}");
+        }
+        return Err(err);
     }
     match &req.scope {
         PluginEnablementScope::App => {
@@ -1024,13 +1140,259 @@ pub(crate) async fn set_plugin_enablement(
                     DaemonError::NotFound(format!("Plugin '{id}' is not installed")).into(),
                 );
             }
-            Ok(())
+            if !on {
+                return Ok(vec![]);
+            }
+            let cfg = LibraryConfigStore::new(&st.data_dir).load()?;
+            let (record, _) = installed_plugin(&cfg, id)?;
+            sync_project_copies(st, &record).await
         }
         PluginEnablementScope::Project { workspace } => {
             edit_project_settings(st, workspace, |ps| {
                 project_override(ps, id).enabled = req.enabled;
             })
+            .await?;
+            Ok(vec![])
+        }
+    }
+}
+
+/// Why a project's copy of a Git plugin's files could not be made: in words, and with the
+/// refusal code when it is a precise one (a symlinked workspace folder).
+#[derive(Debug)]
+struct CopyError {
+    detail: String,
+    refusal: Option<PluginRefusal>,
+}
+
+impl CopyError {
+    fn new(detail: impl Into<String>) -> Self {
+        Self {
+            detail: detail.into(),
+            refusal: None,
+        }
+    }
+
+    fn symlinked() -> Self {
+        Self {
+            detail: "A workspace's .prometheon folder or one inside it is a symlink: nothing is fetched there.".to_owned(),
+            refusal: Some(PluginRefusal::SymlinkedWorkspaceFolder),
+        }
+    }
+}
+
+/// One copy fetch at a time per project and plugin.
+type CopyLocks =
+    std::collections::HashMap<(PathBuf, PluginId), std::sync::Arc<tokio::sync::Mutex<()>>>;
+static COPY_LOCKS: std::sync::LazyLock<std::sync::Mutex<CopyLocks>> =
+    std::sync::LazyLock::new(Default::default);
+
+fn copy_lock(root: &Path, id: &PluginId) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+    let mut locks = COPY_LOCKS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let key = (root.to_path_buf(), id.clone());
+    std::sync::Arc::clone(locks.entry(key).or_default())
+}
+
+/// Pure over the file system's answers. Whether `dir` is a real folder (never a link); `Ok(false)`
+/// when nothing is there.
+fn real_dir(dir: &Path) -> Result<bool, CopyError> {
+    match std::fs::symlink_metadata(dir) {
+        Ok(m) if m.is_dir() => Ok(true),
+        Ok(m) if m.file_type().is_symlink() => Err(CopyError::symlinked()),
+        Ok(_) => Err(CopyError::new(format!(
+            "'{}' is not a folder.",
+            dir.display()
+        ))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(CopyError::new(e.to_string())),
+    }
+}
+
+/// Makes the project's copy of a Git plugin's files at the approved pin
+/// (`<workspace>/.prometheon/library/<source>/`), one fetch at a time per project and plugin and
+/// under the project's write lock. A copy that the project's plugin list already shows Off or On
+/// is kept. Otherwise Git never runs inside the existing copy: the pinned commit is fetched fresh
+/// into `library/.tmp-<id>` (hooks off, no configuration from the environment), its HEAD and
+/// content hash are checked there, and it is renamed over the old copy. The old copy is deleted
+/// only when it is the project's own real folder with a real `.git` folder; anything else there
+/// (a plain folder, a `.git` file pointing elsewhere, a link) is refused and nothing is deleted.
+/// `.prometheon` and `.prometheon/library` must be real folders. The temporary folder is removed
+/// on any failure.
+async fn fetch_project_copy(
+    st: &AppState,
+    record: &InstalledPluginRecord,
+    src: &LibrarySourceRecord,
+    root: &Path,
+) -> Result<(), CopyError> {
+    let lock = copy_lock(root, &record.plugin_id);
+    let _one = lock.lock().await;
+    let _store =
+        (open_project_store_for_write(st, root).await).map_err(|e| CopyError::new(e.0.detail))?;
+    let cfg = (LibraryConfigStore::new(&st.data_dir).load())
+        .map_err(|e| CopyError::new(e.to_string()))?;
+    let listed = |cfg: LibrarySourcesConfigFile| {
+        let (record, roots) = (record.clone(), [root.to_path_buf()]);
+        tokio::task::spawn_blocking(move || installed_entry(record, &cfg, &roots, true))
+    };
+    let paths = WorkspacePaths::of(root);
+    let dest =
+        (paths.library_source_dir(&src.id)).ok_or_else(|| CopyError::new("Bad source id."))?;
+    let library = dest
+        .parent()
+        .ok_or_else(|| CopyError::new("Bad source id."))?
+        .to_path_buf();
+    if !real_dir(&paths.root)? {
+        return Err(CopyError::new("The project has no .prometheon folder."));
+    }
+    if !real_dir(&library)? {
+        tokio::fs::create_dir(&library)
             .await
+            .map_err(|e| CopyError::new(e.to_string()))?;
+    }
+    let dest_is_dir = real_dir(&dest)?;
+    let own_git = dest_is_dir && real_dir(&dest.join(".git")).unwrap_or(false);
+    if dest_is_dir && !own_git {
+        return Err(CopyError::new(FILES_CHANGED));
+    }
+    if own_git {
+        let e = listed(cfg.clone())
+            .await
+            .map_err(|e| CopyError::new(e.to_string()))?;
+        if matches!(e.state, PluginState::Off | PluginState::On) {
+            return Ok(());
+        }
+    }
+    let tmp = library.join(format!(".tmp-{}", uuid::Uuid::new_v4().simple()));
+    let made = make_copy(record, src, &tmp, &dest, own_git).await;
+    if made.is_err() {
+        let _ = tokio::fs::remove_dir_all(&tmp).await;
+    }
+    made?;
+    let e = listed(cfg)
+        .await
+        .map_err(|e| CopyError::new(e.to_string()))?;
+    match e.state {
+        PluginState::Off | PluginState::On => Ok(()),
+        PluginState::NeedsApproval | PluginState::Incompatible => {
+            Err(CopyError::new(e.state_reason.unwrap_or_else(|| {
+                "its files are not the approved ones".to_owned()
+            })))
+        }
+    }
+}
+
+/// Fetches the pin into `tmp`, checks it there and renames it over `dest` (moving an `old` copy
+/// of our own aside and deleting it).
+async fn make_copy(
+    record: &InstalledPluginRecord,
+    src: &LibrarySourceRecord,
+    tmp: &Path,
+    dest: &Path,
+    old: bool,
+) -> Result<(), CopyError> {
+    let err = |e: DaemonError| CopyError::new(e.to_string());
+    fetch_pinned_source(src, tmp).await.map_err(err)?;
+    let (dir, rec) = (tmp.to_path_buf(), record.clone());
+    let checked = tokio::task::spawn_blocking(move || {
+        let head = git_head(&dir).map(|commit| PluginPin::Commit { commit });
+        let package = inspect(&dir).map_err(|u| u.reason)?;
+        let same = head.as_ref() == Some(&rec.pin)
+            && rec.content_hash.as_ref() == Some(&package.content_hash);
+        if same {
+            Ok(())
+        } else {
+            Err(FILES_CHANGED.to_owned())
+        }
+    });
+    let checked = checked.await.map_err(|e| CopyError::new(e.to_string()))?;
+    checked.map_err(CopyError::new)?;
+    let io = |e: std::io::Error| CopyError::new(e.to_string());
+    if old {
+        let aside = tmp.with_file_name(format!(".old-{}", uuid::Uuid::new_v4().simple()));
+        tokio::fs::rename(dest, &aside).await.map_err(io)?;
+        if let Err(e) = tokio::fs::rename(tmp, dest).await {
+            let _ = tokio::fs::rename(&aside, dest).await;
+            return Err(io(e));
+        }
+        let _ = tokio::fs::remove_dir_all(&aside).await;
+    } else {
+        tokio::fs::rename(tmp, dest).await.map_err(io)?;
+    }
+    Ok(())
+}
+
+/// Makes the copy of a Git plugin's files at its pin in every known project where the plugin
+/// is on (its project setting, else the app's) or that already has a copy: after an update, a
+/// roll back or an app-level turn-on. A project whose copy exists while a run or a call holds
+/// the plugin is left as it is. Returns each project where the copy is not made, with why; none
+/// is skipped in silence.
+pub(crate) async fn sync_project_copies(
+    st: &AppState,
+    record: &InstalledPluginRecord,
+) -> Result<Vec<PluginCopyFailure>, Spec002ApiError> {
+    let workspaces = st.db.list_workspaces().await?;
+    let roots: Vec<PathBuf> = workspaces.into_iter().map(|w| w.root_path).collect();
+    sync_copies_in(st, record, &roots).await
+}
+
+/// [`sync_project_copies`] over `roots`.
+async fn sync_copies_in(
+    st: &AppState,
+    record: &InstalledPluginRecord,
+    roots: &[PathBuf],
+) -> Result<Vec<PluginCopyFailure>, Spec002ApiError> {
+    let cfg = LibraryConfigStore::new(&st.data_dir).load()?;
+    let src = (cfg.sources.iter()).find(|s| s.id == record.source_id);
+    let Some(src) = src.filter(|s| s.kind == LibrarySourceKind::GitHub).cloned() else {
+        return Ok(vec![]);
+    };
+    let pid = record.plugin_id.clone();
+    let mut failures = Vec::new();
+    for root in roots {
+        let paths = WorkspacePaths::of(root);
+        let has_copy = (paths.library_source_dir(&src.id))
+            .is_some_and(|d| std::fs::symlink_metadata(d).is_ok());
+        let raw = std::fs::read_to_string(&paths.settings_file).ok();
+        let ps: Option<ProjectSettingsFile> = raw.and_then(|r| serde_json::from_str(&r).ok());
+        let project = (ps.as_ref()).and_then(|ps| ps.plugins.as_ref()?.get(&pid)?.enabled);
+        let on = project.unwrap_or(record.app_enabled);
+        if !has_copy && !on {
+            continue;
+        }
+        let failed = |detail: String| PluginCopyFailure {
+            workspace: root.clone(),
+            detail,
+        };
+        if has_copy && st.tool_service.plugin_inflight.is_held(&pid) {
+            failures.push(failed("in use by a run".to_owned()));
+            continue;
+        }
+        if let Err(e) = fetch_project_copy(st, record, &src, root).await {
+            failures.push(failed(e.detail));
+        }
+    }
+    Ok(failures)
+}
+
+/// A project was added or linked: makes the copies of the Git plugins on at app level there,
+/// best effort (a failure is logged; turning the plugin on again or updating it retries).
+pub(crate) async fn sync_copies_for_new_project(st: &AppState, root: &Path) {
+    let Ok(cfg) = LibraryConfigStore::new(&st.data_dir).load() else {
+        return;
+    };
+    let on = (cfg.installed_plugins.iter().flatten()).filter(|r| r.app_enabled);
+    for record in on {
+        match sync_copies_in(st, record, &[root.to_path_buf()]).await {
+            Ok(failures) => {
+                for f in failures {
+                    tracing::warn!(plugin = %record.plugin_id, workspace = %f.workspace.display(), detail = %f.detail, "plugin copy not made");
+                }
+            }
+            Err(e) => {
+                tracing::warn!(plugin = %record.plugin_id, error = %e.0.detail, "plugin copies not synced")
+            }
         }
     }
 }
@@ -1103,11 +1465,18 @@ async fn put_enablement(
     State(st): State<AppState>,
     AxumPath(id): AxumPath<String>,
     Json(req): Json<SetPluginEnablementRequest>,
-) -> Res<StatusCode> {
-    set_plugin_enablement(&st, &id, &req)
+) -> Res<Response> {
+    let failures = set_plugin_enablement(&st, &id, &req)
         .await
         .map_err(spec_err)?;
-    Ok(StatusCode::NO_CONTENT)
+    if failures.is_empty() {
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    }
+    // An app-level turn-on that could not make a Git plugin's copy in some projects says where.
+    let body = PluginEnablementResult {
+        copy_failures: Some(failures),
+    };
+    Ok((StatusCode::OK, Json(body)).into_response())
 }
 
 /// `PUT /api/plugins/{id}/settings`.
@@ -1261,7 +1630,10 @@ async fn update_plugin(
         return Ok(Json(entry(p, Some(record), false)).into_response());
     }
     let next = switch(&store, &record, &p, pin)?;
-    Ok(Json(entry(p, Some(next), false)).into_response())
+    let failures = sync_project_copies(&st, &next).await.map_err(spec_err)?;
+    let mut e = entry(p, Some(next), false);
+    e.copy_failures = (!failures.is_empty()).then_some(failures);
+    Ok(Json(e).into_response())
 }
 
 /// `POST /api/plugins/{id}/rollback`: back to the pin before the last update, approved again only
@@ -1276,7 +1648,8 @@ async fn rollback_plugin(
     let (record, src) = installed_plugin(&store.load()?, &id).map_err(spec_err)?;
     let Some(previous) = record.previous_pin.clone() else {
         let detail = "There is no earlier version to roll back to.";
-        return Err(spec_err(Spec002ApiError::conflict(detail, vec![])));
+        let refusal = PluginRefusal::NoEarlierVersion;
+        return Err(refused(StatusCode::CONFLICT, detail, refusal));
     };
     let commit = match &previous {
         PluginPin::Commit { commit } => Some(commit.clone()),
@@ -1298,7 +1671,10 @@ async fn rollback_plugin(
         return Err(incompatible(reason.clone()));
     }
     let next = switch(&store, &record, &p, previous)?;
-    Ok(Json(entry(p, Some(next), false)))
+    let failures = sync_project_copies(&st, &next).await.map_err(spec_err)?;
+    let mut e = entry(p, Some(next), false);
+    e.copy_failures = (!failures.is_empty()).then_some(failures);
+    Ok(Json(e))
 }
 
 /// The plugin's data folder in `root`, and whether it is the workspace's own: neither
@@ -1415,9 +1791,8 @@ async fn plugin_users(
                     "The project at '{}' cannot be checked for this plugin; open it first.",
                     w.root_path.display()
                 );
-                let refusal = PluginRefusal::InUse {
-                    agents: vec![],
-                    flows: vec![],
+                let refusal = PluginRefusal::ProjectUnavailable {
+                    workspace: w.root_path.clone(),
                 };
                 return Err(refused(StatusCode::CONFLICT, &detail, refusal));
             }
@@ -1491,10 +1866,13 @@ struct UninstallQuery {
     delete_data: bool,
 }
 
-/// `DELETE /api/plugins/{id}`: 409 while agents or flows use the plugin or a run is going; else
-/// drops every project's entries for it, its Git copies `.prometheon/library/<source>/`, its data
-/// folders when `delete_data` (through `WorkspacePaths::plugin_data_dir` only), and last its
-/// record, source and app settings, so a delete that fails partway can be run again.
+/// `DELETE /api/plugins/{id}`: 409 `in_use` while agents or flows use the plugin, 409
+/// `run_in_progress` while a run is going or anything holds the plugin (a run that uses it, an
+/// action, a context provider, a helper or module tool call, a session hook; nothing can take
+/// a new hold until the uninstall ends). Else drops every project's entries for it, its Git
+/// copies `.prometheon/library/<source>/` and its data folders when `delete_data` (through
+/// `WorkspacePaths` only, each under its project's write lock), and last its record, source and
+/// app settings, so a delete that fails partway can be run again.
 async fn uninstall_plugin(
     State(st): State<AppState>,
     AxumPath(id): AxumPath<String>,
@@ -1503,6 +1881,8 @@ async fn uninstall_plugin(
     check_id(&id).map_err(spec_err)?;
     let store = LibraryConfigStore::new(&st.data_dir);
     let (record, src) = installed_plugin(&store.load()?, &id).map_err(spec_err)?;
+    let running = "A run or a call is using this plugin. Uninstall it when it ends.";
+    let in_progress = || refused(StatusCode::CONFLICT, running, PluginRefusal::RunInProgress);
     let workspaces = st.db.list_workspaces().await.map_err(api)?;
     let roots: Vec<PathBuf> = workspaces.iter().map(|w| w.root_path.clone()).collect();
     let delete_data = q.delete_data;
@@ -1513,10 +1893,11 @@ async fn uninstall_plugin(
         id.clone(),
         record.source_id.clone(),
     );
-    // Every folder this delete would remove, and the projects whose settings name the plugin.
+    // Every folder this delete would remove, by project, and the projects whose settings name
+    // the plugin.
     let (defined, dirs, mentioned) = blocking(move || {
         let defined = defined_agents(ss.as_ref(), &rs, rm.as_ref());
-        let mut dirs = Vec::new();
+        let mut dirs: Vec<(PathBuf, PathBuf)> = Vec::new();
         for root in &rs {
             let paths = WorkspacePaths::of(root);
             let copy = paths.library_source_dir(&source_id);
@@ -1527,9 +1908,10 @@ async fn uninstall_plugin(
             for dir in copy.into_iter().chain(data).filter(exists) {
                 if !own_folder(&paths, &dir) {
                     let detail = "A workspace's .prometheon folder or one inside it is a symlink: nothing is deleted.";
-                    return Err(refused(StatusCode::CONFLICT, detail, PluginRefusal::DataPathRefused));
+                    let refusal = PluginRefusal::SymlinkedWorkspaceFolder;
+                    return Err(refused(StatusCode::CONFLICT, detail, refusal));
                 }
-                dirs.push(dir);
+                dirs.push((root.clone(), dir));
             }
         }
         let names = |root: &&PathBuf| {
@@ -1541,20 +1923,35 @@ async fn uninstall_plugin(
     })
     .await?;
     let (agents, flows) = plugin_users(&st, &id, &defined, &workspaces).await?;
-    let in_use = |detail: &str, agents, flows| {
-        refused(
-            StatusCode::CONFLICT,
-            detail,
-            PluginRefusal::InUse { agents, flows },
-        )
-    };
     if !agents.is_empty() || !flows.is_empty() {
         let detail = "Agents or flows still use this plugin. Take it off them first.";
-        return Err(in_use(detail, agents, flows));
+        let refusal = PluginRefusal::InUse { agents, flows };
+        return Err(refused(StatusCode::CONFLICT, detail, refusal));
     }
-    let running = "A run is in progress. Uninstall the plugin when it ends.";
+    // The read-only checks are done: from here nothing can take a new hold until the end.
+    let inflight = &st.tool_service.plugin_inflight;
+    let Some(_removal) = inflight.begin_removal(&record.plugin_id) else {
+        return Err(in_progress());
+    };
     if st.run_manager.has_active_runs().await {
-        return Err(in_use(running, vec![], vec![]));
+        return Err(in_progress());
+    }
+    // Each project with something to delete is opened for writing first: one that cannot be is
+    // refused before anything is removed anywhere.
+    let mut locked = Vec::new();
+    for root in (dirs.iter().map(|(root, _)| root)).chain(&mentioned) {
+        if locked.iter().any(|(r, _)| r == root) {
+            continue;
+        }
+        match open_project_store_for_write(&st, root).await {
+            Ok(ws) => locked.push((root.clone(), ws)),
+            Err(e) => {
+                let refusal = PluginRefusal::ProjectUnavailable {
+                    workspace: root.clone(),
+                };
+                return Err(refused(StatusCode::CONFLICT, &e.0.detail, refusal));
+            }
+        }
     }
     let item = format!("{}--Plugin--", record.source_id);
     for root in &mentioned {
@@ -1563,16 +1960,14 @@ async fn uninstall_plugin(
             .await
             .map_err(spec_err)?;
     }
-    if st.run_manager.has_active_runs().await {
-        return Err(in_use(running, vec![], vec![]));
-    }
     blocking(move || {
-        for dir in &dirs {
+        for (_, dir) in &dirs {
             remove_data_dir(dir)?;
         }
         Ok(())
     })
     .await?;
+    drop(locked);
     store.remove_plugin(&record.plugin_id)?;
     Ok(StatusCode::NO_CONTENT)
 }

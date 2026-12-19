@@ -366,6 +366,11 @@ pub enum PluginIncompatibility {
     PackageUnreadable {
         detail: String,
     },
+    /// Another installed plugin already names this host module: one module, one plugin.
+    HostModuleTaken {
+        host_module: PluginHostModuleId,
+        plugin_id: PluginId,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -470,6 +475,20 @@ pub enum PluginToolOutcome {
     OutputTooLarge,
 }
 
+/// The environment one plugin server starts with, from the host's one builder
+/// (`flow_engine::library_inject::plugin_server_env`): the same for an MCP-wired server, a helper
+/// call, an action and a context provider. Never serialized: values exist only in memory.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PluginServerEnv {
+    /// `PROMETHEON_*` variables the host sets, with their values.
+    pub set: BTreeMap<String, String>,
+    /// `PROMETHEON_*` names this start leaves unset (removed, so a stale value never leaks).
+    pub unset: Vec<String>,
+    /// Host variable NAMES whose values pass through: the OS baseline, the manifest's
+    /// `env_names` and `permissions.reads_env`.
+    pub passed_names: Vec<String>,
+}
+
 /// The recorded result of one bounded host-to-plugin call.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 pub struct PluginToolResult {
@@ -517,6 +536,26 @@ pub struct PluginListEntry {
     /// a package that cannot be read).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state_reason: Option<String>,
+    /// After an update or a roll back: the projects where the plugin is on whose copy of a Git
+    /// plugin's files could not be moved to the new pin (the plugin is not effective there until
+    /// it is).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy_failures: Option<Vec<PluginCopyFailure>>,
+}
+
+/// The answer of an app-level turn-on that could not make a Git plugin's copy everywhere (`200`;
+/// a turn-on with nothing to report answers `204` with no body).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PluginEnablementResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy_failures: Option<Vec<PluginCopyFailure>>,
+}
+
+/// A project whose copy of a Git plugin's files could not be fetched or moved to its pin.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PluginCopyFailure {
+    pub workspace: PathBuf,
+    pub detail: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -641,6 +680,17 @@ pub enum PluginRefusal {
     DataPathRefused,
     /// A declared data file is over the 2 MiB the host reads.
     DataFileTooLarge,
+    /// A run, a plugin call or a session hook is using the plugin right now.
+    RunInProgress,
+    /// A known project's store cannot be opened, so the change cannot be made there.
+    ProjectUnavailable {
+        workspace: PathBuf,
+    },
+    /// There is no earlier version to roll back to.
+    NoEarlierVersion,
+    /// A workspace's `.prometheon` folder, or a folder inside it, is a symlink: nothing is
+    /// deleted through it.
+    SymlinkedWorkspaceFolder,
 }
 
 /// `POST /api/plugins/{id}/actions/{action}`: run a declared action once in a project. The

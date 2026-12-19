@@ -22,7 +22,10 @@ use flow_contracts::{
     PluginRunKind, PortId, RunId, ToolGrantSet, WorkspacePaths, default_ports_for_kind, ports,
     session_runtime::InvocationKind,
 };
-use flow_daemon::{DaemonConfig, ToolContext, run_manager::RunLaunch, start_daemon_with_detector};
+use flow_daemon::{
+    DaemonConfig, ToolContext, plugin_context::SavedPluginLayers, run_manager::RunLaunch,
+    start_daemon_with_detector,
+};
 use flow_engine::library_inject::RunPlugin;
 use flow_harnesses::HostCliProviderDetector;
 use serde_json::{Value, json};
@@ -347,9 +350,11 @@ async fn plugin_tools_reach_a_cli_without_mcp_and_a_code_node_only_where_the_plu
         source_id: LibrarySourceId::new(source_id),
     };
     let run = RunId::from("run_direct");
-    tools
-        .plugin_offers
-        .offer((&run, &NodeId::from("a"), PluginRunKind::Work), &[on]);
+    tools.plugin_offers.offer(
+        (&run, &NodeId::from("a"), PluginRunKind::Work),
+        &[on],
+        SavedPluginLayers::default(),
+    );
     let ticket = |node: &str, kind| {
         tools.issue(
             ToolContext {

@@ -27,7 +27,7 @@ use flow_contracts::{
 use flow_daemon::{
     DaemonConfig,
     agent_executor::{PlannedNode, SessionRunContext, apply_session_context},
-    plugin_context::{ContextNode, PinnedContext, pinned_plugin_context},
+    plugin_context::{ContextNode, ContextRun, PinnedContext, pinned_plugin_context},
     start_daemon_with_detector,
 };
 use flow_engine::project_rules::render_agent_main_prompt;
@@ -119,7 +119,12 @@ async fn providers_run_only_for_opted_in_work_and_never_fail_the_run() -> TestRe
     };
     let (query, cancel) = ("find the login code", CancellationToken::new());
     let pinned = async |kind, nodes: &[ContextNode<'_>]| {
-        pinned_plugin_context(kind, nodes, &paths, Some(&data), query, &cancel).await
+        let run = ContextRun {
+            run_id: None,
+            session: None,
+            inflight: &d.state().tool_service.plugin_inflight,
+        };
+        pinned_plugin_context(kind, nodes, &paths, Some(&data), query, (run, &cancel)).await
     };
 
     // No opt-in, a consult, a trial, or a step that clears the agent's opt-in: nothing, no process.
@@ -295,5 +300,123 @@ fn plugin_context_opens_the_session_cli_prompt_and_its_stored_parts() -> TestRes
         assert_eq!(stored.join("\n\n"), cli);
         assert_eq!(bundle.warnings, ["w1"]);
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_running_context_provider_holds_its_plugin_so_uninstall_waits_and_keeps_its_data()
+-> TestResult {
+    let tmp = TempDir::new()?;
+    let det = HostCliProviderDetector::with_options(Some(vec![]), Duration::from_secs(2));
+    let data = tmp.path().join("data");
+    let config = DaemonConfig {
+        data_dir: data.clone(),
+        port: 0,
+        ..DaemonConfig::default()
+    };
+    let d = start_daemon_with_detector(config, Arc::new(det)).await?;
+    let call = async |m: Method, uri: &str, body: Value| -> TestResult<(StatusCode, Value)> {
+        let req = Request::builder()
+            .method(m)
+            .uri(uri)
+            .header(header::HOST, d.addr().to_string())
+            .header(header::ORIGIN, d.origin())
+            .header(header::CONTENT_TYPE, "application/json");
+        let resp = d
+            .router()
+            .oneshot(req.body(Body::from(body.to_string()))?)
+            .await?;
+        let status = resp.status();
+        let bytes = to_bytes(resp.into_body(), 4 << 20).await?;
+        Ok((
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        ))
+    };
+
+    // The echo fixture with one provider that never answers, and a start marker.
+    let fixture =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/plugins/echo-plugin");
+    let pkg = tmp.path().join("pkg");
+    std::fs::create_dir_all(&pkg)?;
+    let mut m: Value = serde_json::from_str(&std::fs::read_to_string(
+        fixture.join("prometheon-plugin.json"),
+    )?)?;
+    m["mcp_server"] = json!({ "command": "/bin/sh", "args": ["${PROMETHEON_PLUGIN_ROOT}/start.sh"], "transport": "stdio" });
+    m["contributes"] =
+        json!({ "context_providers": [{ "id": "slow", "label": "Slow", "tool": "hang" }] });
+    std::fs::write(pkg.join("prometheon-plugin.json"), m.to_string())?;
+    std::fs::copy(fixture.join("server.mjs"), pkg.join("server.mjs"))?;
+    let start = "echo x >> \"$PROMETHEON_WORKSPACE_ROOT/started\"\nexec node \"$PROMETHEON_PLUGIN_ROOT/server.mjs\"\n";
+    std::fs::write(pkg.join("start.sh"), start)?;
+    let source = json!({ "kind": "local_folder", "path": pkg });
+    let (_, shown) = call(Method::POST, "/api/plugins/preview", source.clone()).await?;
+    let install = json!({ "source": source, "approved_review_hash": shown["review_hash"], "expected_pin": shown["pin"] });
+    let (status, body) = call(Method::POST, "/api/plugins/install", install).await?;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let ws = tmp.path().join("proj");
+    std::fs::create_dir_all(&ws)?;
+    let ws = std::fs::canonicalize(ws)?;
+    let new_project = json!({ "name": "p", "description": "", "root_path": ws });
+    let (status, body) = call(Method::POST, "/api/projects", new_project).await?;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let scope = json!({ "scope": { "kind": "project", "workspace": ws }, "enabled": true });
+    let (status, body) = call(Method::PUT, "/api/plugins/echo-plugin/enablement", scope).await?;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let paths = WorkspacePaths::of(&ws);
+    let data_dir = paths.plugin_data_dir("echo-plugin").ok_or("data dir")?;
+    std::fs::create_dir_all(&data_dir)?;
+    std::fs::write(data_dir.join("notes.json"), "{}")?;
+
+    let (n1, agent_id) = (NodeId::new("n1"), AgentId::new("agt_a"));
+    let opt_in: BTreeMap<PluginId, PluginOverride> =
+        serde_json::from_value(json!({ "echo-plugin": { "context_providers": ["slow"] } }))?;
+    let nodes = [ContextNode {
+        node_id: &n1,
+        agent_id: &agent_id,
+        agent_file: None,
+        flow_node: Some(&opt_in),
+    }];
+    let cancel = CancellationToken::new();
+    let run = ContextRun {
+        run_id: None,
+        session: None,
+        inflight: &d.state().tool_service.plugin_inflight,
+    };
+    let provider = pinned_plugin_context(
+        PluginRunKind::Work,
+        &nodes,
+        &paths,
+        Some(&data),
+        "q",
+        (run, &cancel),
+    );
+    let uninstall = "/api/plugins/echo-plugin?delete_data=true";
+    let refused_while_running = async {
+        let started = ws.join("started");
+        for _ in 0..400 {
+            if started.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let got = call(Method::DELETE, uninstall, Value::Null).await;
+        cancel.cancel();
+        got
+    };
+    let (_, refused) = tokio::join!(provider, refused_while_running);
+    let (status, body) = refused?;
+    assert_eq!(
+        (status, body.pointer("/plugin_refusal/code")),
+        (StatusCode::CONFLICT, Some(&json!("run_in_progress"))),
+        "{body}"
+    );
+    assert!(data_dir.join("notes.json").exists());
+
+    // Once the call has ended, the uninstall goes through and takes the data with it.
+    let (status, body) = call(Method::DELETE, uninstall, Value::Null).await?;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert!(!data_dir.exists());
+    d.shutdown().await;
     Ok(())
 }

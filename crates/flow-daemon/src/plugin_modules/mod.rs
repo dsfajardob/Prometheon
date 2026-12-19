@@ -33,9 +33,8 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use flow_contracts::{
-    InstalledPluginRecord, LibrarySourcesConfigFile, NodeId, PluginEnablementScope,
-    PluginHostModuleId, PluginId, PluginRefusal, PluginRunKind, ProjectId, RunId, SessionId,
-    WorkspacePaths,
+    InstalledPluginRecord, LibrarySourcesConfigFile, NodeId, PluginHostModuleId, PluginId,
+    PluginRefusal, PluginRunKind, ProjectId, RunId, SessionId, WorkspacePaths,
     session_runtime::InvocationKind,
     traits::{HostModuleScope, HostModuleToolSpec, PluginHostModule},
 };
@@ -44,8 +43,8 @@ use serde::Deserialize;
 use crate::{
     error::Spec002ApiError,
     library_db::LibraryConfigStore,
-    plugin_host_routes::{ReadErr, effective_at, read_capped, safe_segments},
-    plugins_routes::ensure_can_turn_on,
+    plugin_context::PluginInFlight,
+    plugin_host_routes::{PluginScope, ReadErr, effective_for, read_capped, safe_segments},
     routes::AppState,
 };
 
@@ -217,12 +216,14 @@ async fn open_scope(
     let id = record.plugin_id.as_str();
     let workspace_root = match project {
         None => {
-            let app = ensure_can_turn_on(st, id, &PluginEnablementScope::App).await;
-            (record.app_enabled && app.is_ok()).then_some(None)?
+            let known = st.db.list_workspaces().await.ok()?;
+            let known: Vec<PathBuf> = known.into_iter().map(|w| w.root_path).collect();
+            effective_for(&st.data_dir, PluginScope::App { known: &known }, id).await?;
+            None
         }
         Some(project) => {
             let root = st.db.get_workspace(project).await.ok()??.root_path;
-            effective_at(&st.data_dir, root.clone(), id).await.ok()?;
+            effective_for(&st.data_dir, PluginScope::Project(&root), id).await?;
             Some(root)
         }
     };
@@ -274,13 +275,19 @@ async fn unknown_module(req: Request) -> Response {
     not_enabled(path.split('/').next().unwrap_or_default())
 }
 
+/// A path an open module does not serve: the same envelope as every other refusal.
+async fn unknown_route(req: Request) -> Response {
+    let detail = format!("No route '{}' in this module", req.uri().path());
+    Spec002ApiError::not_found(detail).into_response()
+}
+
 /// `/modules/{module id}/…`: each module's routes behind its own [`gate`].
 pub fn modules_router(state: &AppState) -> Router<AppState> {
     let mut inner = Router::new().fallback(unknown_module);
     for m in &state.tool_service.host_modules.modules {
         let id = m.module_id().to_string();
         let gate = middleware::from_fn_with_state((state.clone(), id.clone()), gate);
-        let routes = m.router().fallback(|| async { StatusCode::NOT_FOUND });
+        let routes = m.router().fallback(unknown_route);
         inner = inner.nest(&format!("/{id}"), routes.layer(gate));
     }
     Router::new().nest("/modules", inner)
@@ -288,21 +295,26 @@ pub fn modules_router(state: &AppState) -> Router<AppState> {
 
 /// A record file of a module, read-only: `rel` below the plugin's data folder of the scope's
 /// workspace, opened only now, through no symlink, at most 2 MiB. Creates nothing; `Ok(None)`
-/// when it is not there; `Err` for an unsafe path, an app-wide scope or a file over the cap.
+/// when it is not there; `Err` (the one error envelope) for an unsafe path, an app-wide scope or
+/// a file over the cap.
 pub async fn read_record(
     scope: &HostModuleScope,
     rel: &str,
-) -> Result<Option<Vec<u8>>, StatusCode> {
-    let root = scope.workspace_root.clone().ok_or(StatusCode::NOT_FOUND)?;
+) -> Result<Option<Vec<u8>>, Spec002ApiError> {
+    let app_wide = || Spec002ApiError::not_found("Records are read in a project only");
+    let root = scope.workspace_root.clone().ok_or_else(app_wide)?;
     let data = WorkspacePaths::of(&root).plugin_data_dir(scope.plugin_id.as_str());
-    let data = data.ok_or(StatusCode::NOT_FOUND)?;
-    let data_rel: Vec<String> = (data
-        .strip_prefix(&root)
-        .map_err(|_| StatusCode::NOT_FOUND)?)
-    .components()
-    .map(|c| c.as_os_str().to_string_lossy().into_owned())
-    .collect();
-    let parts: Vec<String> = (safe_segments(rel).ok_or(StatusCode::UNPROCESSABLE_ENTITY)?)
+    let data = data.ok_or_else(app_wide)?;
+    let data_rel: Vec<String> = (data.strip_prefix(&root).map_err(|_| app_wide())?)
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    let unsafe_path = || {
+        let mut err = Spec002ApiError::unprocessable(format!("'{rel}' is not a safe path"), vec![]);
+        err.0.plugin_refusal = Some(PluginRefusal::DataPathRefused);
+        err
+    };
+    let parts: Vec<String> = (safe_segments(rel).ok_or_else(unsafe_path)?)
         .into_iter()
         .map(str::to_owned)
         .collect();
@@ -310,17 +322,28 @@ pub async fn read_record(
         let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
         read_capped(&root, &data_rel, &parts)
     });
-    match read.await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)? {
+    let read = read
+        .await
+        .map_err(|e| Spec002ApiError::internal(e.to_string()))?;
+    match read {
         Ok(bytes) => Ok(Some(bytes)),
         Err(ReadErr::Missing) => Ok(None),
-        Err(ReadErr::TooLarge) => Err(StatusCode::PAYLOAD_TOO_LARGE),
+        Err(ReadErr::TooLarge) => {
+            let mut err = Spec002ApiError::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "The record file is over 2 MiB.",
+                vec![],
+            );
+            err.0.plugin_refusal = Some(PluginRefusal::DataFileTooLarge);
+            Err(err)
+        }
     }
 }
 
 /// Calls `on_session_ended` of each module whose plugin is on for the workspace at `root`, off
 /// the caller's task; an error is logged and changes nothing.
 pub(crate) fn session_ended(
-    modules: Arc<HostModuleRegistry>,
+    (modules, inflight): (Arc<HostModuleRegistry>, Arc<PluginInFlight>),
     app_data_dir: Option<PathBuf>,
     root: PathBuf,
     session: SessionId,
@@ -337,7 +360,12 @@ pub(crate) fn session_ended(
                 continue;
             };
             let id = record.plugin_id.as_str();
-            if effective_at(&app_data_dir, root.clone(), id).await.is_err() {
+            // Held while the hook runs, so no uninstall deletes the records it writes.
+            let Some(_hold) = inflight.hold(&record.plugin_id) else {
+                continue;
+            };
+            let scope = PluginScope::Project(&root);
+            if effective_for(&app_data_dir, scope, id).await.is_none() {
                 continue;
             }
             let scope = HostModuleScope {

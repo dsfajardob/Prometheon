@@ -559,6 +559,7 @@ pub fn collect_types() -> Types {
         .register::<PluginTraceQuery>()
         .register::<PluginTraceFile>()
         .register::<PluginTraceList>()
+        .register::<PluginEnablementResult>()
         .register::<PluginEnvVarStatus>()
         .register::<PluginListEntry>()
         .register::<PluginsListResponse>()

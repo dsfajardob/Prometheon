@@ -6,8 +6,10 @@
 //! together) and a cancellation token bound the call; each ends the tree and comes back as a
 //! typed [`PluginToolOutcome`]. Replies are read newline-delimited or `Content-Length` framed.
 //!
-//! The child gets a cleared environment: OS essentials, the plugin runtime variables and the
-//! values of the variable names its manifest declares. No value is logged or returned (HC2).
+//! The child gets a cleared environment: exactly what the host's one plugin environment builder
+//! (`flow_engine::library_inject::plugin_server_env`) gave, the same an MCP-wired server gets: the
+//! values of the host variable names it passes and the `PROMETHEON_*` values it sets. No value is
+//! logged or returned (HC2).
 
 use std::{
     path::PathBuf,
@@ -20,8 +22,8 @@ use std::{
 };
 
 use flow_contracts::{
-    PluginCallReason, PluginId, PluginMcpServerDef, PluginToolOutcome, PluginToolResult, RunId,
-    WorkspacePaths,
+    PluginCallReason, PluginId, PluginMcpServerDef, PluginServerEnv, PluginToolOutcome,
+    PluginToolResult,
 };
 use serde_json::{Value, json};
 use tokio::{
@@ -31,7 +33,6 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    custom_program_runner::is_os_baseline_env,
     platform::{ProcessTreeGuard, configure_process_group, terminate_process_tree},
     runner::drain_reader_task,
 };
@@ -57,15 +58,8 @@ pub struct PluginServerSpec {
     /// The plugin's installed folder: the server's working directory and
     /// `${PROMETHEON_PLUGIN_ROOT}` in its command and arguments.
     pub plugin_root: PathBuf,
-    pub workspace_root: PathBuf,
-    /// The workspace whose `.prometheon/plugins/<id>/` is the plugin's data folder, when it is not
-    /// `workspace_root` (a node in a Git worktree keeps the project's data folder).
-    pub plugin_data_root: Option<PathBuf>,
-    /// The plugin's effective settings as one JSON object.
-    pub settings_json: String,
-    pub run_id: Option<RunId>,
-    /// The manifest's `env_names`: only these variables' values pass from the host.
-    pub env_names: Vec<String>,
+    /// What the server starts with, from the host's one plugin environment builder.
+    pub env: PluginServerEnv,
 }
 
 /// How long one call may run, and the token that cancels it.
@@ -230,32 +224,21 @@ fn is_env_name(name: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// OS essentials, then the declared names' values, then the plugin runtime variables.
+/// A cleared environment, then the values of the names the builder passes, then the
+/// `PROMETHEON_*` values it sets.
 fn apply_plugin_env(cmd: &mut Command, spec: &PluginServerSpec) {
     cmd.env_clear();
-    for (key, value) in std::env::vars_os() {
-        if key.to_str().is_some_and(is_os_baseline_env) {
-            cmd.env(key, value);
-        }
-    }
-    for name in spec.env_names.iter().filter(|name| is_env_name(name)) {
+    for name in spec
+        .env
+        .passed_names
+        .iter()
+        .filter(|name| is_env_name(name))
+    {
         if let Some(value) = std::env::var_os(name) {
             cmd.env(name, value);
         }
     }
-    cmd.env("PROMETHEON_PLUGIN_ROOT", &spec.plugin_root)
-        .env("PROMETHEON_WORKSPACE_ROOT", &spec.workspace_root)
-        .env("PROMETHEON_PLUGIN_SETTINGS_JSON", &spec.settings_json);
-    let data_root = spec
-        .plugin_data_root
-        .as_ref()
-        .unwrap_or(&spec.workspace_root);
-    if let Some(dir) = WorkspacePaths::of(data_root).plugin_data_dir(spec.plugin_id.as_str()) {
-        cmd.env("PROMETHEON_PLUGIN_DATA_DIR", dir);
-    }
-    if let Some(run_id) = &spec.run_id {
-        cmd.env("PROMETHEON_RUN_ID", run_id.as_str());
-    }
+    cmd.envs(&spec.env.set);
 }
 
 async fn count_stderr<R: AsyncRead + Unpin>(stderr: Option<R>, meter: Arc<OutputMeter>) {

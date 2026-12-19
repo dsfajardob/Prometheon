@@ -12,11 +12,13 @@ use std::{
 use flow_contracts::{
     AgentId, EffectivePlugin, EnvChanges, HarnessCapabilities, LibraryItemKind, LibraryScannedItem,
     LibrarySourceId, LocalMcpServerConfig, McpServerSpec, NodeId, PLUGIN_HOST_API_VERSION,
-    PluginId, PluginRunKind, PrometheonPluginManifest, RunId, ScratchFile, SessionId,
-    ToolPermissions, TurnId, WorkspacePaths,
+    PluginId, PluginRunKind, PluginServerEnv, PrometheonPluginManifest, RunId, ScratchFile,
+    SessionId, ToolPermissions, TurnId, WorkspacePaths,
 };
+use serde_json::Value;
 
-const PLUGIN_ENV_KEYS: [&str; 11] = [
+/// Every `PROMETHEON_*` variable the host gives a plugin server.
+pub const PLUGIN_ENV_KEYS: [&str; 11] = [
     "PROMETHEON_PLUGIN_ROOT",
     "PROMETHEON_WORKSPACE_ROOT",
     "PROMETHEON_PLUGIN_DATA_DIR",
@@ -29,6 +31,86 @@ const PLUGIN_ENV_KEYS: [&str; 11] = [
     "PROMETHEON_INVOCATION_KIND",
     "PROMETHEON_HOST_API_VERSION",
 ];
+
+/// `PROMETHEON_INVOCATION_KIND` of a call the user starts from a surface (an action).
+pub const PLUGIN_ACTION_INVOCATION_KIND: &str = "action";
+
+/// `PROMETHEON_INVOCATION_KIND` of a run's invocation of `kind`.
+#[must_use]
+pub const fn plugin_invocation_kind(kind: PluginRunKind) -> &'static str {
+    match kind {
+        PluginRunKind::Work => "work",
+        PluginRunKind::Consult => "consult",
+        PluginRunKind::Trial => "trial",
+    }
+}
+
+/// Who and what one plugin server starts for: every `PROMETHEON_*` value it gets. A field that
+/// does not exist for a call (no run, no node, no session) is left unset.
+#[derive(Clone, Copy, Debug)]
+pub struct PluginEnvContext<'a> {
+    /// The plugin's installed folder.
+    pub plugin_root: Option<&'a Path>,
+    /// The folder the server works on: the project, or a node's Git worktree.
+    pub workspace_root: &'a Path,
+    /// The project whose `.prometheon/plugins/<id>/` is the plugin's one data folder.
+    pub data_root: &'a Path,
+    pub run_id: Option<&'a RunId>,
+    /// The settings the plugin is effective with.
+    pub settings: &'a BTreeMap<String, Value>,
+    pub node_id: Option<&'a NodeId>,
+    pub agent_id: Option<&'a AgentId>,
+    pub session_id: Option<&'a SessionId>,
+    pub turn_id: Option<&'a TurnId>,
+    /// [`plugin_invocation_kind`] or [`PLUGIN_ACTION_INVOCATION_KIND`].
+    pub invocation_kind: &'a str,
+    /// The OS baseline variable NAMES the server inherits (never values).
+    pub baseline_env_names: &'a [String],
+}
+
+/// Pure. The host's one plugin environment builder, for an MCP-wired server, a helper call, an
+/// action and a context provider alike: the `PROMETHEON_*` values this call has (the rest named
+/// as unset), and the host variable names whose values pass (the OS baseline, the manifest's
+/// `env_names` and `permissions.reads_env`; identifiers only).
+#[must_use]
+pub fn plugin_server_env(
+    manifest: &PrometheonPluginManifest,
+    ctx: &PluginEnvContext<'_>,
+) -> PluginServerEnv {
+    let path = |d: &Path| d.to_string_lossy().into_owned();
+    let data_dir = WorkspacePaths::of(ctx.data_root).plugin_data_dir(&manifest.plugin_id);
+    let values = [
+        ctx.plugin_root.map(path),
+        Some(path(ctx.workspace_root)),
+        data_dir.as_deref().map(path),
+        ctx.run_id.map(|v| v.as_str().to_owned()),
+        serde_json::to_string(ctx.settings).ok(),
+        ctx.node_id.map(|v| v.as_str().to_owned()),
+        ctx.agent_id.map(|v| v.as_str().to_owned()),
+        ctx.session_id.map(|v| v.as_str().to_owned()),
+        ctx.turn_id.map(|v| v.as_str().to_owned()),
+        Some(ctx.invocation_kind.to_owned()),
+        Some(PLUGIN_HOST_API_VERSION.to_string()),
+    ];
+    let mut env = PluginServerEnv::default();
+    for (key, value) in PLUGIN_ENV_KEYS.iter().zip(values) {
+        match value {
+            Some(v) => {
+                env.set.insert((*key).to_owned(), v);
+            }
+            None => env.unset.push((*key).to_owned()),
+        }
+    }
+    let reads = manifest.permissions.iter().flat_map(|p| &p.reads_env);
+    let names: BTreeSet<String> = (ctx.baseline_env_names.iter())
+        .chain(&manifest.env_names)
+        .chain(reads)
+        .filter(|n| is_env_ident(n) && !env.set.contains_key(*n))
+        .cloned()
+        .collect();
+    env.passed_names = names.into_iter().collect();
+    env
+}
 
 /// How a CLI without MCP calls a plugin's tool: the `prometheon-tool` helper's plugin form.
 pub const PLUGIN_HELPER_FORM: &str = "prometheon-tool plugin";
@@ -383,44 +465,30 @@ pub fn assemble_library_injection(
                     continue;
                 };
                 if let Some(mcp) = m.mcp_server.as_ref().filter(|_| server_plugin == pid) {
-                    let kind = match ctx.kind {
-                        PluginRunKind::Work => "work",
-                        PluginRunKind::Consult => "consult",
-                        PluginRunKind::Trial => "trial",
-                    };
-                    let path = |d: PathBuf| d.to_string_lossy().into_owned();
-                    let values = [
-                        root.map(|d| path(d.to_path_buf())),
-                        Some(path(workspace_paths.workspace_root.clone())),
-                        workspace_paths.plugin_data_dir(&m.plugin_id).map(path),
-                        Some(run_id.as_str().to_owned()),
-                        serde_json::to_string(&effective.settings).ok(),
-                        Some(ctx.node_id.as_str().to_owned()),
-                        ctx.agent_id.map(|v| v.as_str().to_owned()),
-                        ctx.session_id.map(|v| v.as_str().to_owned()),
-                        ctx.turn_id.map(|v| v.as_str().to_owned()),
-                        Some(kind.to_owned()),
-                        Some(PLUGIN_HOST_API_VERSION.to_string()),
-                    ];
+                    let built = plugin_server_env(
+                        m,
+                        &PluginEnvContext {
+                            plugin_root: root,
+                            workspace_root: &workspace_paths.workspace_root,
+                            data_root: &workspace_paths.workspace_root,
+                            run_id: Some(run_id),
+                            settings: &effective.settings,
+                            node_id: Some(ctx.node_id),
+                            agent_id: ctx.agent_id,
+                            session_id: ctx.session_id,
+                            turn_id: ctx.turn_id,
+                            invocation_kind: plugin_invocation_kind(ctx.kind),
+                            baseline_env_names: ctx.baseline_env_names,
+                        },
+                    );
                     // A PROMETHEON_* name reaches the server only when this run sets it; an
                     // unset one is removed so a stale value from the daemon never leaks through.
-                    let mut set_keys = Vec::new();
-                    for (key, value) in PLUGIN_ENV_KEYS.iter().zip(values) {
-                        match value {
-                            Some(v) => {
-                                env.set.insert((*key).into(), v);
-                                set_keys.push((*key).to_owned());
-                            }
-                            None => env.remove.push((*key).into()),
-                        }
-                    }
-                    let reads = m.permissions.iter().flat_map(|p| &p.reads_env);
-                    let envs: Vec<_> = (ctx.baseline_env_names.iter())
-                        .chain(&m.env_names)
-                        .chain(reads)
+                    let envs: Vec<String> = (built.passed_names.iter())
+                        .chain(built.set.keys())
                         .cloned()
-                        .chain(set_keys)
                         .collect();
+                    env.set.extend(built.set);
+                    env.remove.extend(built.unset);
                     add_mcp(build_mcp(
                         m.plugin_id.clone(),
                         &mcp.command,

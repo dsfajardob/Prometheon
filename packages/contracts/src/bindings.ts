@@ -3144,10 +3144,24 @@ export type PluginContributions = {
 	session_templates?: string[],
 };
 
+/**  A project whose copy of a Git plugin's files could not be fetched or moved to its pin. */
+export type PluginCopyFailure = {
+	workspace: string,
+	detail: string,
+};
+
 /**  How much data a plugin keeps in one workspace, shown before it is deleted. */
 export type PluginDataUsage = {
 	workspace: string,
 	bytes: number,
+};
+
+/**
+ *  The answer of an app-level turn-on that could not make a Git plugin's copy everywhere (`200`;
+ *  a turn-on with nothing to report answers `204` with no body).
+ */
+export type PluginEnablementResult = {
+	copy_failures?: PluginCopyFailure[] | null,
 };
 
 export type PluginEnablementScope = { kind: "app" } | { kind: "project"; workspace: string };
@@ -3189,7 +3203,9 @@ export type PluginIncompatibility = { reason: "unsupported_schema_version"; sche
  *  The package cannot be read or is refused (a symlink, a nested `.git`, a special file, a
  *  secret, a file over the caps, a manifest that does not validate); `detail` says which.
  */
-{ reason: "package_unreadable"; detail: string };
+{ reason: "package_unreadable"; detail: string } | 
+/**  Another installed plugin already names this host module: one module, one plugin. */
+{ reason: "host_module_taken"; host_module: PluginHostModuleId; plugin_id: PluginId };
 
 export type PluginInspectorTraceDef = {
 	label: string,
@@ -3220,6 +3236,12 @@ export type PluginListEntry = {
 	 *  a package that cannot be read).
 	 */
 	state_reason?: string | null,
+	/**
+	 *  After an update or a roll back: the projects where the plugin is on whose copy of a Git
+	 *  plugin's files could not be moved to the new pin (the plugin is not effective there until
+	 *  it is).
+	 */
+	copy_failures?: PluginCopyFailure[] | null,
 };
 
 export type PluginMcpServerDef = {
@@ -3282,7 +3304,18 @@ export type PluginProjectQuery = {
 /**  Why a plugin route refused a request, carried in `ApiErrorEnvelope::plugin_refusal`. */
 export type PluginRefusal = { code: "review_changed" } | { code: "incompatible"; reason: PluginIncompatibility } | { code: "duplicate_plugin" } | { code: "in_use"; agents: AgentId[]; flows: FlowId[] } | { code: "plugin_not_enabled" } | { code: "not_approved" } | { code: "unknown_action" } | { code: "invalid_arguments"; field: string } | { code: "data_path_refused" } | 
 /**  A declared data file is over the 2 MiB the host reads. */
-{ code: "data_file_too_large" };
+{ code: "data_file_too_large" } | 
+/**  A run, a plugin call or a session hook is using the plugin right now. */
+{ code: "run_in_progress" } | 
+/**  A known project's store cannot be opened, so the change cannot be made there. */
+{ code: "project_unavailable"; workspace: string } | 
+/**  There is no earlier version to roll back to. */
+{ code: "no_earlier_version" } | 
+/**
+ *  A workspace's `.prometheon` folder, or a folder inside it, is a symlink: nothing is
+ *  deleted through it.
+ */
+{ code: "symlinked_workspace_folder" };
 
 /**
  *  What kind of run a plugin's settings are resolved for: permission settings are forced safe

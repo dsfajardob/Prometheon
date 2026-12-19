@@ -205,7 +205,7 @@ async fn mcp_post(State(state): State<AppState>, headers: HeaderMap, body: Bytes
                 Ok(tool) => service.call(&state.workspaces, ticket, tool, args).await,
                 // Not a built-in tool: a host module tool offered to this node, if any.
                 Err(_) => match service
-                    .call_module(&state.workspaces, ticket, name, args)
+                    .call_module(&state.workspaces, &state.data_dir, ticket, name, args)
                     .await
                 {
                     Some(result) => result,
