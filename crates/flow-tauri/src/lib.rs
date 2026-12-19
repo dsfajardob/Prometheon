@@ -23,7 +23,8 @@ use std::{
 };
 
 use flow_daemon::{
-    DaemonConfig, DaemonError, DirLockError, RunningDaemon, TAURI_APP_ORIGINS, start_daemon,
+    DaemonConfig, DaemonError, DirLockError, LockOrigin, RunningDaemon, TAURI_APP_ORIGINS,
+    start_daemon_as,
 };
 use tauri::{AppHandle, Manager, RunEvent, Runtime, Url, WebviewUrl, WebviewWindowBuilder};
 use tracing_subscriber::{EnvFilter, fmt, layer::SubscriberExt, util::SubscriberInitExt};
@@ -246,6 +247,35 @@ fn format_started_ago(since_unix_secs: u64, now_unix_secs: u64) -> String {
 /// Pure decision mapping a daemon startup error to a lock refusal notice when the data folder is locked.
 #[must_use]
 pub fn lock_refusal_message(err: &DaemonError, now_unix_secs: u64) -> Option<LockRefusalMessage> {
+    if let DaemonError::DataDirLocked {
+        db_path,
+        pid,
+        executable,
+        origin,
+        started_at_utc_ms,
+    } = err
+    {
+        let name = Path::new(executable)
+            .file_name()
+            .map_or_else(|| executable.clone(), |n| n.to_string_lossy().into_owned());
+        let started = u64::try_from(*started_at_utc_ms / 1000).unwrap_or(0);
+        let holder = match (*pid, started) {
+            (0, _) => "Another process (details unavailable)".to_owned(),
+            (pid, 0) => format!("{name} ({origin}, PID {pid})"),
+            (pid, since) => format!(
+                "{name} ({origin}, PID {pid}), {}",
+                format_started_ago(since, now_unix_secs)
+            ),
+        };
+        return Some(LockRefusalMessage {
+            title: "Prometheon is already running".to_owned(),
+            summary: "Another Prometheon is using this data folder's database, so this window can't open."
+                .to_owned(),
+            holder,
+            data_dir: db_path.display().to_string(),
+            guidance: "Switch to the open Prometheon window, or quit it and try again.".to_owned(),
+        });
+    }
     let DaemonError::Locked(DirLockError::AlreadyLocked { dir, holder }) = err else {
         return None;
     };
@@ -440,7 +470,7 @@ pub fn run() {
                 .allowed_origins
                 .extend(extra.split(',').map(str::to_owned));
         }
-        let daemon = match tauri::async_runtime::block_on(start_daemon(config)) {
+        let daemon = match tauri::async_runtime::block_on(start_daemon_as(config, LockOrigin::Tauri)) {
             Ok(daemon) => daemon,
             Err(err) => {
                 let now_unix_secs = SystemTime::now()
@@ -526,7 +556,7 @@ mod tests {
         time::{SystemTime, UNIX_EPOCH},
     };
 
-    use flow_daemon::{DaemonError, DirLockError, LockOwner, TAURI_APP_ORIGINS};
+    use flow_daemon::{DaemonError, DirLockError, LockOrigin, LockOwner, TAURI_APP_ORIGINS};
     use tauri::WebviewUrl;
 
     use super::{
@@ -737,7 +767,7 @@ mod tests {
     }
 
     #[test]
-    fn lock_refusal_message_classifies_daemon_errors() {
+    fn lock_refusal_message_classifies_daemon_errors() -> Result<(), Box<dyn std::error::Error>> {
         let dir = PathBuf::from("/tmp/prometheon-data");
         let now = 1_700_000_000;
         let owner = |pid, name: &str, since| {
@@ -801,6 +831,28 @@ mod tests {
         ] {
             assert_eq!(lock_refusal_message(&err, now), None);
         }
+
+        for (pid, started_at_utc_ms, expected_holder) in [
+            (
+                42,
+                (now - 3_600) * 1000,
+                "prometheon (desktop app, PID 42), started 1 hour ago",
+            ),
+            (42, 0, "prometheon (desktop app, PID 42)"),
+            (0, 0, "Another process (details unavailable)"),
+        ] {
+            let err = DaemonError::DataDirLocked {
+                db_path: dir.join("state.db"),
+                pid,
+                executable: "/Applications/Prometheon.app/Contents/MacOS/prometheon".to_owned(),
+                origin: LockOrigin::Tauri.to_string(),
+                started_at_utc_ms: i64::try_from(started_at_utc_ms)?,
+            };
+            let notice = lock_refusal_message(&err, now).ok_or("expected refusal notice")?;
+            assert_eq!(notice.holder, expected_holder);
+            assert_eq!(notice.data_dir, dir.join("state.db").display().to_string());
+        }
+        Ok(())
     }
 
     #[test]

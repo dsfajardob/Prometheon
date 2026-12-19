@@ -32,6 +32,19 @@ pub enum DaemonError {
     Engine(#[from] EngineError),
     #[error(transparent)]
     Locked(#[from] DirLockError),
+    /// Another process holds the OS lock on this data folder's canonical `state.db`; nothing in
+    /// the folder was opened or changed. `pid` 0 means the holder's record could not be read.
+    #[error(
+        "{db_path} is in use by the Prometheon {origin} with PID {pid} ({executable}, started at {started_at_utc_ms} UTC ms); quit it or start with a different --data-dir",
+        db_path = .db_path.display()
+    )]
+    DataDirLocked {
+        db_path: std::path::PathBuf,
+        pid: u32,
+        executable: String,
+        origin: String,
+        started_at_utc_ms: i64,
+    },
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
     #[error("serialization error: {0}")]
@@ -168,6 +181,10 @@ pub fn error_to_http_parts(err: &DaemonError) -> (StatusCode, ApiErrorResponse) 
             StatusCode::CONFLICT,
             api_error("DIRECTORY_LOCKED", lock_err.to_string()),
         ),
+        DaemonError::DataDirLocked { .. } => (
+            StatusCode::CONFLICT,
+            api_error("DATA_DIR_LOCKED", err.to_string()),
+        ),
         DaemonError::Conflict { message, .. } => (
             StatusCode::CONFLICT,
             api_error("CONCURRENCY_CONFLICT", message.clone()),
@@ -297,6 +314,7 @@ impl From<DaemonError> for Spec002ApiError {
             DaemonError::Unprocessable(message) => Self::unprocessable(message, Vec::new()),
             DaemonError::Locked(lock_err) => Self::conflict(lock_err.to_string(), Vec::new()),
             DaemonError::NewerStore(message) => Self::conflict(message, Vec::new()),
+            DaemonError::DataDirLocked { .. } => Self::conflict(err.to_string(), Vec::new()),
             DaemonError::Conflict {
                 message,
                 current_version,

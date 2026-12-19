@@ -121,7 +121,8 @@ async fn main() -> ExitCode {
     let daemon = match start_daemon(config).await {
         Ok(running) => running,
         Err(err) => {
-            tracing::error!(error = %err, "failed to start flow-daemon");
+            // One line on stderr: for a lock conflict it names the process holding the folder.
+            eprintln!("flow-daemon: {err}");
             return ExitCode::FAILURE;
         }
     };

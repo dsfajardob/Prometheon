@@ -19,6 +19,8 @@ use flow_harnesses::is_process_alive;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::DaemonError;
+
 /// OS-locked sentinel file inside a locked directory (never unlinked so every opener targets the
 /// same inode and Windows never hits delete-pending errors).
 pub const LOCK_FILE_NAME: &str = ".writer.lock";
@@ -239,4 +241,131 @@ fn read_contending_owner(owner_path: &Path) -> Option<LockOwner> {
         }
     }
     None
+}
+
+/// The app's SQLite index inside a data folder; its lock is keyed by this file's canonical path.
+const STATE_DB_FILE: &str = "state.db";
+/// Waits for a holder that has just taken the lock to write its payload.
+const PAYLOAD_READ_RETRIES: usize = 20;
+const PAYLOAD_READ_RETRY_DELAY: Duration = Duration::from_millis(25);
+
+/// The kind of Prometheon process holding a data folder's `state.db`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LockOrigin {
+    Daemon,
+    Tauri,
+}
+
+impl fmt::Display for LockOrigin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Daemon => "daemon",
+            Self::Tauri => "desktop app",
+        })
+    }
+}
+
+/// Payload of `<canonical state.db>.lock.owner`, written 0600 once the lock is held.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StateDbOwner {
+    pub pid: u32,
+    pub executable: String,
+    pub origin: LockOrigin,
+    pub started_at_utc_ms: i64,
+}
+
+/// The lock file and payload file of the canonical `state.db` of `data_dir`: both sit next to the
+/// file the SQLite index really is, so aliased, symlinked data folders or a symlinked `state.db`
+/// resolve to the same lock.
+fn state_db_lock_paths(data_dir: &Path) -> io::Result<(PathBuf, PathBuf, PathBuf)> {
+    let dir = fs::canonicalize(data_dir)?;
+    let db = fs::canonicalize(dir.join(STATE_DB_FILE)).unwrap_or_else(|_| dir.join(STATE_DB_FILE));
+    let mut lock = db.clone().into_os_string();
+    lock.push(".lock");
+    let mut owner = lock.clone();
+    owner.push(".owner");
+    Ok((db, PathBuf::from(lock), PathBuf::from(owner)))
+}
+
+/// Opens a lock-owned file 0600 and never through a symlink.
+fn open_private(path: &Path, truncate: bool) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(truncate);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let no_follow = i32::try_from(rustix::fs::OFlags::NOFOLLOW.bits())
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))?;
+        options.mode(0o600).custom_flags(no_follow);
+    }
+    #[cfg(windows)]
+    {
+        // FILE_FLAG_OPEN_REPARSE_POINT: open a link itself, never the file it points at.
+        std::os::windows::fs::OpenOptionsExt::custom_flags(&mut options, 0x0020_0000);
+    }
+    let file = options.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(file)
+}
+
+/// Takes the single-writer OS lock on the canonical `state.db` of `data_dir` (an existing folder)
+/// before anything connects to, migrates, backs up or prunes it, and records the holder.
+///
+/// Refuses with [`DaemonError::DataDirLocked`] naming the holder while another process (or another
+/// handle in this one) holds it. A holder that died lost the lock with its process, so its stale
+/// payload is overwritten. Released when the returned guard is released or dropped.
+pub fn acquire_state_db_lock(
+    data_dir: &Path,
+    origin: LockOrigin,
+) -> Result<DirectoryLock, DaemonError> {
+    let (db_path, lock_path, owner_path) = state_db_lock_paths(data_dir)?;
+    let lock_file = open_private(&lock_path, false)?;
+    match lock_file.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => {
+            let holder = (0..PAYLOAD_READ_RETRIES).find_map(|attempt| {
+                if attempt > 0 {
+                    std::thread::sleep(PAYLOAD_READ_RETRY_DELAY);
+                }
+                fs::read_to_string(&owner_path)
+                    .ok()
+                    .and_then(|raw| serde_json::from_str::<StateDbOwner>(&raw).ok())
+            });
+            return Err(DaemonError::DataDirLocked {
+                db_path,
+                pid: holder.as_ref().map_or(0, |h| h.pid),
+                executable: holder
+                    .as_ref()
+                    .map_or_else(|| "unknown".to_owned(), |h| h.executable.clone()),
+                origin: holder
+                    .as_ref()
+                    .map_or_else(|| "unknown".to_owned(), |h| h.origin.to_string()),
+                started_at_utc_ms: holder.map_or(0, |h| h.started_at_utc_ms),
+            });
+        }
+        Err(TryLockError::Error(source)) => return Err(source.into()),
+    }
+    let owner = StateDbOwner {
+        pid: std::process::id(),
+        executable: std::env::current_exe()
+            .map_or_else(|_| "unknown".to_owned(), |p| p.display().to_string()),
+        origin,
+        started_at_utc_ms: flow_contracts::now_utc_ms(),
+    };
+    let mut payload = open_private(&owner_path, true)?;
+    io::Write::write_all(&mut payload, &serde_json::to_vec(&owner)?)?;
+    payload.sync_all()?;
+    Ok(DirectoryLock {
+        owner_path,
+        lock_file: Mutex::new(Some(lock_file)),
+    })
 }
