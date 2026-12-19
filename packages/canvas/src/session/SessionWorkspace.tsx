@@ -35,9 +35,9 @@ import type {
   TurnId,
 } from '@prometheon/contracts';
 import { sessionYoloSwitches, useDisclaimerStore, useFlowGraphStore, useNavigationStore, useProjectStore, useSessionStore, withYoloFlips } from '@prometheon/domain';
-import type { SessionControlAction, Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
+import type { GitDeliveryApiClient, SessionControlAction, Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
 import { getOfflineBundledFlows } from '../offlineDefinitions';
-import { ActionMenu, Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DropdownMenuItem, FIELD_CLASS, Popover, PopoverContent, PopoverTrigger, Skeleton } from '@prometheon/ui';
+import { ActionMenu, Button, DropdownMenuItem, Popover, PopoverContent, PopoverTrigger, Skeleton } from '@prometheon/ui';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -61,6 +61,7 @@ import { BlockedBanner, ReviewLater, YoloSwitchesPopover } from './YoloSwitchesP
 import { IdentityChangedNotice } from '../home/CommitIdentityChip';
 import { DeliveryTimingSelect } from '../workspace/TargetBranchPicker';
 import { DeliveryStatusBar } from './DeliveryStatusBar';
+import { CopyToProjectModal } from './CopyToProjectModal';
 
 export interface SessionWorkspaceProps {
   readonly session: Session;
@@ -76,6 +77,8 @@ export interface SessionWorkspaceProps {
   readonly onBackToHome: () => void;
   readonly onOpenProjectSpec?: ((projectId: ProjectId, specId: SpecId) => void) | undefined;
   readonly onCopyToProject?: ((session: Session) => void) | undefined;
+  /** Lists the session's documents and copies them to the project; without one nothing is copied. */
+  readonly documentsClient?: GitDeliveryApiClient | undefined;
 }
 
 const lazySessionViewCache = new WeakMap<
@@ -186,6 +189,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     onBackToHome,
     onOpenProjectSpec,
     onCopyToProject,
+    documentsClient,
   } = props;
 
   const resolvedRegistry = useMemo<PluginRegistry>(
@@ -306,10 +310,6 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const [addTurnOpen, setAddTurnOpen] = useState<boolean>(false);
   const [deliveryNotice, setDeliveryNotice] = useState<{ readonly text: string; readonly error: boolean } | null>(null);
   const [copyDialogOpen, setCopyDialogOpen] = useState<boolean>(false);
-  const [copyFolderId, setCopyFolderId] = useState<string>('');
-  const [copySubdir, setCopySubdir] = useState<string>('');
-  const [copySubmitting, setCopySubmitting] = useState<boolean>(false);
-  const [copyError, setCopyError] = useState<string | null>(null);
   const [controlBusy, setControlBusy] = useState<boolean>(false);
   const [confirmControl, setConfirmControl] = useState<ConfirmedSessionControl | null>(null);
   const [controlError, setControlError] = useState<string | null>(null);
@@ -395,32 +395,6 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
       if (added !== undefined) {
         setSelectedTurnId(added.id);
       }
-    }
-  };
-
-  const handleCopyToProjectSubmit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
-    event.preventDefault();
-    if (copySubmitting || copyFolderId.length === 0) return;
-    if (effectiveClient?.copySessionToProject === undefined) {
-      setCopyError('Daemon client unavailable to copy session files.');
-      return;
-    }
-    setCopySubmitting(true);
-    setCopyError(null);
-    try {
-      const trimmedSubdir = copySubdir.trim();
-      const resp = await effectiveClient.copySessionToProject(session.id, {
-        folder_id: copyFolderId,
-        ...(trimmedSubdir.length > 0 ? { target_subdir: trimmedSubdir } : {}),
-      });
-      const label = writableFolders.find((f) => f.id === resp.folder_id)?.label ?? resp.folder_id;
-      setDeliveryNotice({ text: `Copied ${String(resp.written_paths.length)} file(s) to ${label}.`, error: false });
-      setCopyDialogOpen(false);
-      onCopyToProject?.(session);
-    } catch (err: unknown) {
-      setCopyError(err instanceof Error ? err.message : 'Failed to copy session docs.');
-    } finally {
-      setCopySubmitting(false);
     }
   };
 
@@ -701,17 +675,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
                   <button
                     type="button"
                     data-testid="session-copy-to-project"
-                    onClick={() => {
-                      const scopedIds = new Set(
-                        (session.folder_bindings ?? []).map((b) => b.folder_id),
-                      );
-                      const preferred =
-                        writableFolders.find((f) => scopedIds.has(f.id)) ??
-                        writableFolders[0];
-                      setCopyFolderId(preferred?.id ?? '');
-                      setCopyError(null);
-                      setCopyDialogOpen(true);
-                    }}
+                    onClick={() => { setCopyDialogOpen(true); }}
                     className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs text-popover-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
                   >
                     <Copy className="size-3.5 text-muted-foreground" />
@@ -876,41 +840,19 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
         )}
       </main>
 
-      <Dialog open={copyDialogOpen} onOpenChange={setCopyDialogOpen}>
-        <DialogContent testId="copy-to-project-dialog">
-          <DialogHeader>
-            <DialogTitle>Copy session docs to project</DialogTitle>
-            <DialogDescription>Pick a writable linked folder to write this session&apos;s documents into.</DialogDescription>
-          </DialogHeader>
-          <form onSubmit={(e) => { void handleCopyToProjectSubmit(e); }} className="space-y-3 px-5 py-4">
-            {writableFolders.length === 0 ? (
-              <p data-testid="copy-to-project-no-folders" className="text-xs text-muted-foreground">
-                No writable (ReadWrite) linked folders are available for this project.
-              </p>
-            ) : (
-              <>
-                <label className="flex flex-col gap-1">
-                  <span className="text-xs font-medium text-muted-foreground">Target folder</span>
-                  <select aria-label="Target folder" data-testid="copy-to-project-folder-select" value={copyFolderId} onChange={(e) => setCopyFolderId(e.target.value)} className={FIELD_CLASS}>
-                    {writableFolders.map((folder) => <option key={folder.id} value={folder.id}>{folder.label} ({folder.path})</option>)}
-                  </select>
-                </label>
-                <label className="flex flex-col gap-1">
-                  <span className="text-xs font-medium text-muted-foreground">Target subdirectory (optional)</span>
-                  <input type="text" data-testid="copy-to-project-subdir-input" value={copySubdir} onChange={(e) => setCopySubdir(e.target.value)} placeholder="e.g. docs/session" className={FIELD_CLASS} />
-                </label>
-              </>
-            )}
-            {copyError !== null ? <p data-testid="copy-to-project-error" className="text-xs text-status-error">{copyError}</p> : null}
-            <DialogFooter className="border-t-0 px-0 pb-0">
-              <Button type="button" variant="ghost" size="sm" testId="copy-to-project-cancel" disabled={copySubmitting} onClick={() => setCopyDialogOpen(false)}>Cancel</Button>
-              <Button type="submit" variant="primary" size="sm" testId="copy-to-project-confirm" disabled={copySubmitting || copyFolderId.length === 0 || writableFolders.length === 0}>
-                {copySubmitting ? 'Copying...' : 'Copy docs'}
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
+      {copyDialogOpen ? (
+        <CopyToProjectModal
+          session={session}
+          folders={writableFolders}
+          client={documentsClient}
+          onClose={() => { setCopyDialogOpen(false); }}
+          onCopied={(text) => {
+            setDeliveryNotice({ text, error: false });
+            setCopyDialogOpen(false);
+            onCopyToProject?.(session);
+          }}
+        />
+      ) : null}
 
       <PersonalizedTurnDialog
         isOpen={addTurnOpen}

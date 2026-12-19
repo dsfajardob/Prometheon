@@ -9,11 +9,18 @@ import { folderHasGit } from '../workspace/TargetBranchPicker';
 
 const plural = (n: number, one: string): string => `${String(n)} ${one}${n === 1 ? '' : 's'}`;
 
+/** The first paths by name, then how many more. */
+function namePaths(files: readonly string[]): string {
+  const shown = files.slice(0, 3).join(', ');
+  return files.length > 3 ? `${shown} and ${String(files.length - 3)} more` : shown;
+}
+
 /** Why the folder's Done cards wait, in plain words. */
 export function describeDeliveryWait(wait: DeliveryWaitInfo): string {
   switch (wait.wait) {
     case 'conflict': return `conflicts with the target on ${plural(wait.files.length, 'file')}`;
-    case 'refused': return wait.reason;
+    // Files in the way are uncommitted changes or untracked or ignored files: named, the reason is in the details.
+    case 'refused': return wait.files.length > 0 ? `files in the way: ${namePaths(wait.files)}` : wait.reason;
     case 'due': return 'due now';
     case 'round_integration': return "waits for the round's Integration to pass";
     case 'final_turn': return 'waits for the final turn';
@@ -88,6 +95,7 @@ export function DeliveryStatusBar(props: DeliveryStatusBarProps): ReactElement |
         {open ? (
           <div data-testid={`delivery-folder-details-${id}`} className="ml-6 flex flex-col gap-1 py-1 text-muted-foreground">
             {status.undelivered.length > 0 ? <p>{`Waiting: ${codesOf(status.undelivered)}`}</p> : <p>Every Done card is delivered.</p>}
+            {wait !== null && wait.wait === 'refused' && files.length > 0 ? <p data-testid={`delivery-refused-reason-${id}`}>{wait.reason}</p> : null}
             {files.length > 0 ? (
               <ul className="font-mono text-[11px]">
                 {files.map((f) => <li key={f} className="truncate">{f}</li>)}
