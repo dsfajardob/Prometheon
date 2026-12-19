@@ -49,7 +49,7 @@ export function RubricEditor(props: RubricEditorProps): ReactElement {
       <div className="flex gap-2">
         <Button variant="ghost" disabled={disabled} testId="lab-rubric-add"
           onClick={(): void => { setRows([...rows, { criterion_id: newCriterionId(), label: '', weight: '1', must_pass: false }]); }}>Add criterion</Button>
-        <Button variant="secondary" disabled={disabled} testId="lab-rubric-save" onClick={save}>Save rubric</Button>
+        <Button variant="secondary" disabled={disabled || rows.some((r) => r.label.trim() === '')} testId="lab-rubric-save" onClick={save}>Save rubric</Button>
       </div>
     </section>
   );

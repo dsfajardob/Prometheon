@@ -39,6 +39,10 @@ pub fn validate_rubric(rubric: &LabRubric) -> Result<(), FieldValidationError> {
             "A rubric needs a criterion",
         );
     }
+    if rubric.criteria.len() > RUBRIC_CRITERIA {
+        let msg = "A rubric has at most 20 criteria";
+        return refuse("rubric.criteria".into(), "too_many", msg);
+    }
     let mut seen = BTreeSet::new();
     for (i, c) in rubric.criteria.iter().enumerate() {
         let at = |f: &str| format!("rubric.criteria[{i}].{f}");
@@ -53,6 +57,9 @@ pub fn validate_rubric(rubric: &LabRubric) -> Result<(), FieldValidationError> {
         }
         if !seen.insert(id) {
             return refuse(at("criterion_id"), "duplicate_id", "Used twice");
+        }
+        if c.label.trim().is_empty() {
+            return refuse(at("label"), "empty_label", "Say what the judge scores");
         }
         if c.label.chars().count() > RUBRIC_LABEL_CHARS {
             let msg = "A label is at most 200 characters";
@@ -72,6 +79,8 @@ pub fn validate_rubric(rubric: &LabRubric) -> Result<(), FieldValidationError> {
 
 /// The longest criterion label a rubric takes, so the judge prompt stays bounded.
 const RUBRIC_LABEL_CHARS: usize = 200;
+/// The most criteria a rubric takes, which with the label cap bounds the judge prompt.
+const RUBRIC_CRITERIA: usize = 20;
 
 /// The criteria a judge is asked to score, as (id, label): the rubric's, or none for general
 /// quality.
@@ -390,6 +399,18 @@ mod tests {
         assert_eq!(
             with("/criteria/1/label", json!("x".repeat(201))),
             refused("label", "too_long")
+        );
+        assert_eq!(
+            with("/criteria/1/label", json!("  ")),
+            refused("label", "empty_label")
+        );
+        let many: Vec<Value> = (0..21)
+            .map(|i| json!({ "criterion_id": format!("c{i}"), "label": "x", "weight": 1.0, "must_pass": false }))
+            .collect();
+        let too_many = with("/criteria", json!(many)).unwrap_err();
+        assert_eq!(
+            too_many,
+            ("rubric.criteria".to_owned(), "too_many".to_owned())
         );
         let empty = with("/criteria", json!([])).unwrap_err();
         assert_eq!(empty, ("rubric.criteria".to_owned(), "empty".to_owned()));

@@ -30,9 +30,9 @@ use axum::{
 };
 use flow_contracts::{
     AgentId, AgentProfile, Blake3Hash, ComposedPromptBundle, ContractResult, EmergencyStopCounts,
-    FieldValidationError, LabCancelResponse, LabCase, LabCaseId, LabCaseInput, LabExperiment,
-    LabExperimentId, LabExperimentSummary, LabExperimentView, LabJudgeRequest, LabMark,
-    LabPreflight, LabRubric, LabRunEvent, LabScoring, LabStartRequest, LabStartResponse,
+    FieldValidationError, LabCancelResponse, LabCase, LabCaseId, LabCaseInput, LabCellStatus,
+    LabExperiment, LabExperimentId, LabExperimentSummary, LabExperimentView, LabJudgeRequest,
+    LabMark, LabPreflight, LabRubric, LabRunEvent, LabScoring, LabStartRequest, LabStartResponse,
     LabVariantId, NodeKind, PluginRefusal, ProjectId, PromptTarget, PromptVariant, TokenUsage,
     VariantScore,
     traits::{EmergencyStopHook, HostModuleScope},
@@ -283,8 +283,9 @@ async fn edit(
     change: impl FnOnce(&mut LabExperiment) -> Stale,
 ) -> ApiResult<Json<LabExperiment>> {
     let store = lab_store(scope).await?;
-    let _hold = hold(st, scope).await?;
+    // The edit lock first, as `start` and `judge` take it, so the plugin check is current.
     let _edit = labs.edits.lock().await;
+    let _hold = hold(st, scope).await?;
     labs.idle(&key(scope, id)?)?;
     let mut exp = load(&store, id).await?;
     let stale = change(&mut exp);
@@ -774,11 +775,20 @@ async fn put_mark(
     }
     ensure_no_secret(&mark)?;
     let store = lab_store(&scope).await?;
-    // The plugin hold, then the edit lock, as `edit` takes them.
-    let _hold = hold(&st, &scope).await?;
+    // The edit lock, then the plugin hold, as `edit` takes them; no mark while a run may
+    // rewrite the cell (a rerun drops its marks), and only on an output the user could see.
     let _edit = labs.edits.lock().await;
+    let _hold = hold(&st, &scope).await?;
+    labs.idle(&key(&scope, &id)?)?;
     load(&store, &id).await?;
-    if !store.cells(&id).await?.iter().any(|c| c.cell == mark.cell) {
+    let finished =
+        |s: &LabCellStatus| matches!(s, LabCellStatus::Succeeded | LabCellStatus::Failed);
+    if !store
+        .cells(&id)
+        .await?
+        .iter()
+        .any(|c| c.cell == mark.cell && finished(&c.status))
+    {
         let msg = "No stored output to mark: run this case on this side first";
         return Err(field_err("cell", "no_such_cell", msg));
     }

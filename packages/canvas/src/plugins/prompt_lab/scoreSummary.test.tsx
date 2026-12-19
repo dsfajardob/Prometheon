@@ -92,6 +92,8 @@ describe('Prompt Lab rubric and scores (1440x900)', () => {
     fireEvent.click(screen.getByTestId('lab-rubric-save'));
     await waitFor(() => { expect(client.putRubric).toHaveBeenCalledWith('exp1', RUBRIC); });
     await waitFor(() => { expect(client.scores).toHaveBeenCalledTimes(2); });
+    // The save dropped verdicts on the server: the page reads the experiment again.
+    expect(client.getExperiment).toHaveBeenCalledTimes(2);
     fireEvent.change(screen.getByTestId('lab-judge-agent'), { target: { value: 'a1' } });
     fireEvent.click(screen.getByTestId('lab-judge'));
     expect((await screen.findByTestId('lab-preflight-judge')).textContent).toBe('Scoring by judge adds 1 run.');
