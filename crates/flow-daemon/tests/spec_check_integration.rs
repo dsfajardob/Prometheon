@@ -435,6 +435,21 @@ async fn a_revised_step_that_fails_again_still_waits_after_a_restart() -> TestRe
     Ok(())
 }
 
+fn git_show(dir: &Path, object: &str) -> Result<String, Box<dyn std::error::Error>> {
+    let config = support::test_git_config().ok_or("no sandbox config")?;
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["show", object])
+        .env("GIT_CONFIG_GLOBAL", &config)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).into_owned().into());
+    }
+    Ok(String::from_utf8(out.stdout)?)
+}
+
 fn git(dir: &Path, args: &[&str]) -> TestResult {
     let config = support::test_git_config().ok_or("no sandbox config")?;
     let out = std::process::Command::new("git")
@@ -525,6 +540,13 @@ async fn in_git_the_checker_reads_the_session_branch_and_a_card_cannot_change_a_
     };
     let docs = store.paths().session_docs_dir(&s.id).ok_or("no docs dir")?;
     assert_eq!(std::fs::read_to_string(docs.join("spec.md"))?, "# Spec\n");
+    let bindings = s.folder_bindings.clone().unwrap_or_default();
+    let branch = (bindings.iter().find_map(|b| b.session_branch.clone())).ok_or("no branch")?;
+    assert_eq!(
+        git_show(ws, &format!("{branch}:docs/spec.md"))?,
+        "# Spec\n",
+        "the session branch has the locked document back"
+    );
     assert_eq!(
         s.spec_version,
         Some(1),

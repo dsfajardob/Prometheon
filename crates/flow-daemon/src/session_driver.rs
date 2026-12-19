@@ -4486,6 +4486,7 @@ impl Driver {
             return Ok(());
         }
         let unit = key.card_id.as_ref().map_or("the step", CardId::as_str);
+        self.put_back_on_branch(&storage, &refused, unit).await?;
         if self
             .refuse_once(&key.turn_id, unit, &refused)
             .await
@@ -4497,6 +4498,29 @@ impl Driver {
             self.next_attempt(slot).await.map_err(said)?;
         }
         Ok(())
+    }
+
+    /// Writes the locked documents just put back onto the session's branch in the documents
+    /// folder, whatever its checkout holds (see `DocumentSync::put_back_on_session_branch`).
+    async fn put_back_on_branch(
+        &self,
+        storage: &SessionStorage,
+        refused: &[OutputFinding],
+        unit: &str,
+    ) -> Result<(), String> {
+        let Some((sync, _, session)) = self.document_sync().await? else {
+            return Ok(());
+        };
+        let paths: Vec<String> = refused.iter().filter_map(|f| f.path.clone()).collect();
+        let bindings = session.folder_bindings.unwrap_or_default();
+        let (delivery, message) = (
+            self.runs.delivery_driver(),
+            format!("Documents: put back locked ({unit})"),
+        );
+        let at = (&self.sid, bindings.as_slice());
+        let restored =
+            sync.put_back_on_session_branch(storage, &delivery, at, None, &paths, &message);
+        restored.await.map(|_| ())
     }
 
     /// Puts back from the CAS each locked document of the session that `step_id` changed
@@ -4834,6 +4858,8 @@ impl Driver {
             let step = turn_id.map(|t| self.step(t)).transpose().map_err(said)?;
             let db = self.store.db();
             let spec = session.spec_id.as_ref().zip(session.project_id.as_ref());
+            let bindings = session.folder_bindings.clone().unwrap_or_default();
+            let delivery = self.runs.delivery_driver();
             for (repo, commit) in commits {
                 let Some((event, mut changed)) = sync.documents_back(&storage, repo, commit).await
                 else {
@@ -4844,6 +4870,21 @@ impl Driver {
                     let put_back = self.put_back_locked(&step.id, &storage).await?;
                     let back = |p: &String| put_back.iter().any(|f| f.path.as_ref() == Some(p));
                     changed.retain(|(path, _)| !back(path));
+                    let paths: Vec<String> =
+                        (put_back.iter()).filter_map(|f| f.path.clone()).collect();
+                    if !paths.is_empty() {
+                        let at = (&self.sid, bindings.as_slice());
+                        let message = format!("Documents: put back locked ({unit})");
+                        let restored = sync.put_back_on_session_branch(
+                            &storage,
+                            &delivery,
+                            at,
+                            Some(repo),
+                            &paths,
+                            &message,
+                        );
+                        restored.await?;
+                    }
                     refused.extend(put_back);
                 }
                 let Some((spec, pid)) = spec else {
