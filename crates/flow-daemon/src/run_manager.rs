@@ -16,10 +16,11 @@ use flow_contracts::{
     FlowTemplateId, FlowValue, HarnessAdapter, HarnessCommandLine, HarnessDescriptor, HarnessId,
     HarnessRegistry, LibraryItemKind, LibrarySourceKind, LibrarySourceRecord, LocalServerProbe,
     LogStream, McpServerSpec, NewEvent, NodeExecutionSnapshot, NodeId, NodeKind, NodeRunStatus,
-    OutputContract, OutputKind, OverrideLayer, Project, ProjectFlowBinding, ProjectSettingsFile,
-    PromptPartOrigin, QuotaStatus, RunDetailsResponse, RunEvent, RunEventSink, RunId, RunStatus,
-    StartRunResponse, StoredEvent, TokenUsage, ToolEndpoint, ToolGrantSet, TrialRunView,
-    ValidationDiagnostic, ValidationError, WorkspacePaths, WorktreeDriver, is_safe_relative_path,
+    OutputContract, OutputKind, OverrideLayer, PluginRunKind, Project, ProjectFlowBinding,
+    ProjectSettingsFile, PromptPartOrigin, QuotaStatus, RunDetailsResponse, RunEvent, RunEventSink,
+    RunId, RunStatus, StartRunResponse, StoredEvent, TokenUsage, ToolEndpoint, ToolGrantSet,
+    TrialRunView, ValidationDiagnostic, ValidationError, WorkspacePaths, WorktreeDriver,
+    is_safe_relative_path,
     session_runtime::{
         CutRunReason, ExecutionLane, InvocationKind, PermitBypassReason, SessionGuardLimits,
     },
@@ -27,8 +28,8 @@ use flow_contracts::{
 };
 use flow_engine::{
     CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, LOCAL_MODEL_PREFIX,
-    LibraryInjectionItem, ValidationContext, assemble_library_injection, bind_flow_config,
-    bind_flow_graph,
+    LibraryInjectionItem, PluginRunContext, ValidationContext, assemble_library_injection,
+    bind_flow_config, bind_flow_graph,
     branch_gate::QueueWaits,
     compose_system_prompt_with_skills,
     coordinator::{
@@ -2125,7 +2126,6 @@ fn load_source_items(
     src: &LibrarySourceRecord,
     dir: &Path,
     ps: &ProjectSettingsFile,
-    global_settings: &BTreeMap<String, serde_json::Value>,
 ) -> Vec<LibraryInjectionItem> {
     let Ok((files, _)) = walk_library_files(dir, src.subpath.as_deref()) else {
         return Vec::new();
@@ -2150,7 +2150,7 @@ fn load_source_items(
             } else {
                 scan_root.join(parent)
             };
-            let (mut content, mut mcp_def, mut settings) = (None, None, None);
+            let (mut content, mut mcp_def) = (None, None);
             match item.kind {
                 LibraryItemKind::Plugin => {
                     if let Some(m) = item.plugin_manifest.as_mut() {
@@ -2183,16 +2183,6 @@ fn load_source_items(
                             };
                             fmap.get(rel.as_str()).map(|s| (*s).to_owned())
                         });
-                        let mut merged = serde_json::Map::new();
-                        for map in [global_settings.get(pid), ps.plugin_settings.get(pid)]
-                            .into_iter()
-                            .flatten()
-                            .filter_map(|v| v.as_object())
-                        {
-                            merged.extend(map.iter().map(|(k, v)| (k.clone(), v.clone())));
-                        }
-                        settings =
-                            (!merged.is_empty()).then_some(serde_json::Value::Object(merged));
                     }
                 }
                 LibraryItemKind::Skill | LibraryItemKind::Command | LibraryItemKind::Rule => {
@@ -2210,10 +2200,34 @@ fn load_source_items(
                 resolved_content: content,
                 resolved_root_dir: Some(item_dir),
                 mcp_def,
-                plugin_settings: settings,
             })
         })
         .collect()
+}
+
+/// The skill, rule and command texts a node's composed system prompt carries. Plugin texts come
+/// only from the injection's effective plugins (`plugin_skills`), never from catalog flags.
+fn node_skills_and_rules<'a>(
+    attached: &'a [LibraryInjectionItem],
+    plugin_skills: &'a [(String, String)],
+) -> Vec<(&'a str, &'a str)> {
+    let library = attached
+        .iter()
+        .filter(|e| e.item.enabled)
+        .filter_map(|e| match e.item.kind {
+            LibraryItemKind::Skill | LibraryItemKind::Rule | LibraryItemKind::Command => e
+                .resolved_content
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|body| (e.item.name.as_str(), body)),
+            LibraryItemKind::Plugin
+            | LibraryItemKind::McpServer
+            | LibraryItemKind::AgentTemplate
+            | LibraryItemKind::CustomAgent => None,
+        });
+    let plugins = plugin_skills.iter().map(|(n, b)| (n.as_str(), b.as_str()));
+    library.chain(plugins).collect()
 }
 
 fn compose_agent_and_skills_without_project(
@@ -2422,7 +2436,7 @@ async fn apply_workspace_library_injection(
             store
                 .discover_builtin_plugin_sources()
                 .into_iter()
-                .flat_map(|(s, d)| load_source_items(&s, &d, &ps, &cfg.plugin_settings)),
+                .flat_map(|(s, d)| load_source_items(&s, &d, &ps)),
         );
         for src in &cfg.sources {
             let dir = match src.kind {
@@ -2435,7 +2449,7 @@ async fn apply_workspace_library_injection(
                 LibrarySourceKind::LocalMcp => None,
             };
             if let Some(d) = dir {
-                catalog.extend(load_source_items(src, &d, &ps, &cfg.plugin_settings));
+                catalog.extend(load_source_items(src, &d, &ps));
             }
         }
         catalog.extend(
@@ -2493,24 +2507,27 @@ async fn apply_workspace_library_injection(
             .cloned()
             .collect();
 
-        let skills_and_rules: Vec<(&str, &str)> = attached
-            .iter()
-            .filter(|e| e.item.enabled)
-            .filter_map(|e| match e.item.kind {
-                LibraryItemKind::Skill
-                | LibraryItemKind::Rule
-                | LibraryItemKind::Command
-                | LibraryItemKind::Plugin => e
-                    .resolved_content
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(|body| (e.item.name.as_str(), body)),
-                LibraryItemKind::McpServer
-                | LibraryItemKind::AgentTemplate
-                | LibraryItemKind::CustomAgent => None,
-            })
-            .collect();
+        let caps = harness.harness_capabilities();
+        let asm = assemble_library_injection(
+            &resolved.tools,
+            &attached,
+            &caps,
+            workspace,
+            run_id,
+            // Until PLUGON-02 passes the resolver's plugins and the OS baseline here, no plugin
+            // is effective: no plugin server, environment or text reaches the run (fail closed).
+            &PluginRunContext {
+                node_id: &node.id,
+                agent_id: Some(aid),
+                session_id: None,
+                turn_id: None,
+                // PLUGON-02: pass the invocation's real PluginRunKind.
+                kind: PluginRunKind::Work,
+                plugins: &[],
+                baseline_env_names: &[],
+            },
+        );
+        let skills_and_rules = node_skills_and_rules(&attached, &asm.plugin_skills);
 
         let composed_for_node = match project {
             Some(proj) => Some(compose_system_prompt_with_skills(
@@ -2534,16 +2551,6 @@ async fn apply_workspace_library_injection(
             continue;
         }
 
-        let caps = harness.harness_capabilities();
-        let asm = assemble_library_injection(
-            &resolved.tools,
-            &attached,
-            &caps,
-            workspace,
-            run_id,
-            &node.id,
-            false,
-        );
         let sys = if let Some(ref rp) = run_project {
             let exec_skills: &[(&str, &str)] = if caps.system_prompt {
                 &skills_and_rules
@@ -2627,6 +2634,75 @@ async fn apply_workspace_library_injection(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_off_plugin_leaves_the_composed_system_prompt_byte_identical() {
+        let manifest: flow_contracts::PrometheonPluginManifest = serde_json::from_str(
+            include_str!("../../../plugins/graph-rag/prometheon-plugin.json"),
+        )
+        .unwrap_or_else(|e| panic!("manifest: {e}"));
+        let item = |id: &str, kind, text: &str| LibraryInjectionItem {
+            item: flow_contracts::LibraryScannedItem {
+                id: flow_contracts::LibraryItemId::new(id),
+                source_id: flow_contracts::LibrarySourceId::new("src"),
+                kind,
+                name: id.to_owned(),
+                description: String::new(),
+                rel_path: String::new(),
+                env_names: Vec::new(),
+                warnings: Vec::new(),
+                // Turned on by a catalog flag (legacy `enabled_plugins`), not by the resolver.
+                enabled: true,
+                usage_count: 0,
+                cli_support: Vec::new(),
+                plugin_manifest: (kind == LibraryItemKind::Plugin).then(|| manifest.clone()),
+                content_preview: None,
+            },
+            resolved_content: Some(text.to_owned()),
+            resolved_root_dir: None,
+            mcp_def: None,
+        };
+        let rule = item("rule", LibraryItemKind::Rule, "Keep it pure.");
+        let with_plugin = [
+            rule.clone(),
+            item("graph-rag", LibraryItemKind::Plugin, "Plugin text"),
+        ];
+        let (ws, run_id, node) = (
+            WorkspacePaths::of(Path::new("/w")),
+            RunId::from("run"),
+            NodeId::from("n"),
+        );
+        let caps = flow_contracts::HarnessCapabilities {
+            system_prompt: true,
+            mcp: true,
+            ..Default::default()
+        };
+        let compose = |attached: &[LibraryInjectionItem]| {
+            let ctx = PluginRunContext {
+                node_id: &node,
+                agent_id: None,
+                session_id: None,
+                turn_id: None,
+                kind: PluginRunKind::Work,
+                plugins: &[],
+                baseline_env_names: &[],
+            };
+            let perms = flow_contracts::ToolPermissions {
+                read: true,
+                edit: true,
+                shell: true,
+                web: true,
+                library_item_ids: Vec::new(),
+            };
+            let asm = assemble_library_injection(&perms, attached, &caps, &ws, &run_id, &ctx);
+            let skills = node_skills_and_rules(attached, &asm.plugin_skills);
+            let composed = compose_agent_and_skills_without_project("Be brief.", "a", &skills);
+            (composed, asm)
+        };
+        let (with, without) = (compose(&with_plugin), compose(&[rule]));
+        assert_eq!(with, without);
+        assert!(with.0.is_some_and(|c| !c.rendered.contains("Plugin text")));
+    }
 
     #[test]
     fn coalesce_buffer_merges_per_node_and_stream_without_losing_bytes() {
