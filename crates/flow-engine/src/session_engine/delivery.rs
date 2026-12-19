@@ -268,11 +268,19 @@ pub fn bring_target_in(
     Ok((state, step))
 }
 
+/// Whether the session has a round left for cards put back on the Backlog: they run only in a
+/// round within its limit, never in one added for them (bounded cycles).
+#[must_use]
+pub fn round_left(state: &SessionState) -> bool {
+    state.round < state.max_rounds.get()
+}
+
 /// The pure transition when cards put back on the Backlog after a take-back reopen a completed
-/// session: exactly one round is added and started, and they run in it. The user chose them by
-/// putting them back, so that round waits for no selection gate. `turn_id` of the answer is the
-/// first per-card turn (else the first turn), where the reopening is noted; `None` when the
-/// session has no turn.
+/// session: the next round, one it has left, is started and they run in it; the round limit is
+/// never raised. The user chose them by putting them back, so that round waits for no
+/// selection gate. `turn_id` of the answer is the first per-card turn (else the first turn),
+/// where the reopening is noted; `None` when the session has no turn or no round left
+/// ([`round_left`]).
 pub fn reopen_for_requeued(
     state: SessionState,
 ) -> Result<Option<(SessionState, Reopen)>, ApplyError> {
@@ -280,9 +288,10 @@ pub fn reopen_for_requeued(
     let Some(turn_id) = turn.map(|t| t.turn_id.clone()) else {
         return Ok(None);
     };
+    if !round_left(&state) {
+        return Ok(None);
+    }
     let round = state.round.saturating_add(1);
-    let mut state = state;
-    state.max_rounds = state.max_rounds.saturating_add(1);
     let mut state = apply(state, &EngineEvent::RoundStarted { round })?;
     state.reopened = None;
     let reopen = Reopen {
@@ -769,8 +778,9 @@ mod tests {
         Ok(())
     }
 
-    /// EPC009-FIX: a card put back on the Backlog of a completed session runs in the one round
-    /// added for it, with no selection gate first, live and when rebuilt from the log.
+    /// EPC009-FIX: a card put back on the Backlog of a completed session runs in a round it has
+    /// left, with no selection gate first, live and when rebuilt from the log; the round limit
+    /// is never raised, and with no round left nothing is reopened.
     #[test]
     fn a_requeued_card_reopens_a_completed_session_and_runs_without_a_gate() -> Res<()> {
         let plan = vec![
@@ -813,7 +823,15 @@ mod tests {
             card_id: CardId::new("crd_a"),
             to: BoardColumn::Backlog,
         };
-        let s = run(s, &[back])?;
+        let mut s = run(s, &[back])?;
+        assert_eq!((s.round, s.max_rounds.get()), (1, 1));
+        assert!(!round_left(&s));
+        assert!(
+            reopen_for_requeued(s.clone())
+                .map_err(|e| format!("{e:?}"))?
+                .is_none()
+        );
+        s.max_rounds = NonZeroU32::new(2).ok_or("2")?;
         let (s, reopen) = reopen_for_requeued(s)
             .map_err(|e| format!("{e:?}"))?
             .ok_or("no turn")?;

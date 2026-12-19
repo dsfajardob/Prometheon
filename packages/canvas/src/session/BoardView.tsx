@@ -19,6 +19,7 @@ import type {
 import {
   computeCardWaves,
   getUnmetCardDependencies,
+  hasRoundLeft,
   isWaitingToResume,
   useAppSettingsStore,
   useProjectStore,
@@ -123,8 +124,11 @@ export function BoardView(props: SessionViewProps): ReactElement {
   const [backlogBusy, setBacklogBusy] = useState<string | null>(null);
   const [backlogError, setBacklogError] = useState<{ readonly key: string; readonly text: RefusalText } | null>(null);
   const takenBackCards = session.cards.filter((c) => c.column === 'Done' && c.taken_back_delivery_id != null);
-  // A session that ended any way but Completed runs nothing more: its cards cannot be redone.
-  const canRedo = !SESSION_ENDED_FOR_GOOD.has(session.status);
+  // A session that ended any way but Completed, or used all its rounds, runs nothing more: its
+  // cards cannot be redone. The limit is the daemon's: the launch's, else the flow's, else 1.
+  const snapshot = session.launch_snapshot;
+  const maxRounds = snapshot == null ? null : (snapshot.max_rounds ?? snapshot.flow.settings?.max_rounds ?? 1);
+  const canRedo = !SESSION_ENDED_FOR_GOOD.has(session.status) && hasRoundLeft(session.current_round, maxRounds);
   const sendToBacklog = (key: string, cardIds?: readonly CardId[]): void => {
     setBacklogBusy(key);
     setBacklogError(null);

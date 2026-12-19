@@ -745,10 +745,10 @@ pub enum SessionEvent {
     SessionFinished {
         status: SessionStatus,
     },
-    /// A `Completed` session goes on again, with `max_rounds` (one more round than before)
-    /// for the reason given: a conflict brought in from a target branch, or cards put back on
-    /// the Backlog after a take-back (`requeued_cards`: that round runs them and waits for no
-    /// selection gate). Logged before the session's status changes; a rebuild treats the
+    /// A `Completed` session goes on again, with `max_rounds` as its limit, for the reason
+    /// given: a conflict brought in from a target branch (one more round than before), or
+    /// cards put back on the Backlog after a take-back (`requeued_cards`: a round it had left,
+    /// the limit unchanged, runs them and waits for no selection gate). Logged before the session's status changes; a rebuild treats the
     /// session as ended only when a `SessionFinished` follows it.
     SessionReopened {
         session_id: SessionId,

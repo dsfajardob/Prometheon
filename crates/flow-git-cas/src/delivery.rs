@@ -1735,16 +1735,12 @@ async fn diff_stats(repo: &Path, old: &str, new: &str) -> ContractResult<Vec<Dif
         .collect())
 }
 
-/// How many commits after the delivered head are searched for a take-back commit. Past them a
-/// take-back made earlier is not found in Git; the store's mark on the delivery record
-/// (`DeliveryRecord::taken_back`, the caller's fact) is the backstop.
-const TAKE_BACK_SEARCH_LIMIT: &str = "--max-count=200";
-
 /// The commit between the delivered head and `target_head` that takes `delivery` back. Only a
 /// commit Git would have made for it counts: the trailer block (not any line of the message,
 /// which an agent's commit delivered later could carry) names exactly this delivery, it has
 /// one parent (or two: the second is the shared base, [`shared_base`]), and its tree is the
-/// delivery's revert computed from the first.
+/// delivery's revert computed from the first. The whole range is searched, however long:
+/// `--grep` (a fixed string) first narrows it to the commits whose message names the delivery.
 async fn revert_in(
     repo: &Path,
     target_head: &str,
@@ -1755,9 +1751,11 @@ async fn revert_in(
     let key = TAKE_BACK_TRAILER.trim_end_matches(':');
     let format = format!("--format=%H%x1f%P%x1f%T%x1f%(trailers:key={key},valueonly)%x1e");
     let range = format!("{delivered}..{target_head}");
+    let grep = format!("--grep={TAKE_BACK_TRAILER} {delivery}");
     let args = [
         "log",
-        TAKE_BACK_SEARCH_LIMIT,
+        "--fixed-strings",
+        grep.as_str(),
         format.as_str(),
         range.as_str(),
         "--",
@@ -2020,7 +2018,8 @@ async fn delivered_session_commit(
 }
 
 /// The shared base of a take-back (`X`): one new commit whose tree is the code before the
-/// delivery, the merge base `B` of the previous head and the delivered session commit `S1`,
+/// delivery, the merge base `B` of the previous head and the delivered session commit `S1`
+/// (the merge of their two merge bases when they have two),
 /// and whose parent is `S1`. Both reverts take it as their second parent, so the target and
 /// the session branch then meet at `X`: what the session branch holds beyond `B` (work redone
 /// or never delivered) counts as the session's change, the user's commits on the target as the
@@ -2043,12 +2042,36 @@ async fn shared_base(
     else {
         return Ok(Ok(None));
     };
-    let base = git_ceiled(repo, &["merge-base", previous, brought.as_str()]).await?;
-    if base.code != Some(0) || base.stdout.is_empty() {
-        return Ok(Ok(None));
-    }
-    let tree = format!("{}^{{tree}}", base.stdout);
-    let tree = git(repo, ["rev-parse", "--verify", tree.as_str()]).await?;
+    // After the target was brought into the session, the two may have several merge bases:
+    // the code before the delivery is then their merge.
+    let found = git_ceiled(repo, &["merge-base", "--all", previous, brought.as_str()]).await?;
+    let bases: Vec<&str> = (found.stdout.lines())
+        .map(str::trim)
+        .filter(|base| !base.is_empty())
+        .collect();
+    let tree_of = |commit: &str| format!("{commit}^{{tree}}");
+    let unknown = "the code before this delivery cannot be worked out";
+    let tree = match bases.as_slice() {
+        [] => return Ok(Ok(None)),
+        [one] => git(repo, ["rev-parse", "--verify", tree_of(one).as_str()]).await?,
+        [first, second] => match merge_tree(repo, first, second).await? {
+            Merged::Tree(tree) => tree,
+            Merged::Unchanged => {
+                git(repo, ["rev-parse", "--verify", tree_of(first).as_str()]).await?
+            }
+            Merged::Conflict(files) => {
+                let files = files.join(", ");
+                return Ok(Err(format!(
+                    "{unknown}: its merge bases conflict in {files}; nothing was changed"
+                )));
+            }
+        },
+        _ => {
+            return Ok(Err(format!(
+                "{unknown}: it has more than two merge bases; nothing was changed"
+            )));
+        }
+    };
     let message = format!(
         "Take back {}: the delivered work removed",
         record.delivery_id.as_str()
@@ -2103,6 +2126,14 @@ async fn session_after_take_back(
     let Some(head) = ref_head(repo, &session_ref).await? else {
         return Ok(TakeBackOutcome::AlreadyTakenBack { revert_commit });
     };
+    // The session branch holds the target revert's shared base only through its own revert
+    // (or through the target, brought in since): exact, however long the branch has grown.
+    let base = base_of(repo, &revert_commit).await?;
+    if let Some(base) = &base
+        && is_ancestor(repo, base, &head).await?
+    {
+        return Ok(TakeBackOutcome::AlreadyTakenBack { revert_commit });
+    }
     if revert_in(repo, &head, delivered, previous, delivery)
         .await?
         .is_some()
@@ -2127,7 +2158,6 @@ async fn session_after_take_back(
         head,
         tree,
     };
-    let base = base_of(repo, &revert_commit).await?;
     let message = take_back_message(req);
     let commit = match self::revert_commit(repo, &revert, base.as_deref(), &message, env).await? {
         Ok(commit) => commit,

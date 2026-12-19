@@ -803,15 +803,15 @@ async fn a_running_card_is_not_deleted() -> TestResult {
     Ok(())
 }
 
-/// UNDO-02: K-1 and K-2 are delivered one by one (fast-forwards). The preview changes nothing;
+/// UNDO-02: K-1 and K-2 are delivered one by one (fast-forwards), in round 1 of 3. The preview changes nothing;
 /// each refusal answers 409 with its code and changes nothing; a take-back keeps its revert on
 /// the record, reverts `main` and the session branch, marks the card and is logged once; a
 /// second one is refused. A stop between the target's revert and the session branch's (so
 /// before the record was kept) is reconciled once at the next start: the session branch gets
 /// its revert then. Cards that are not taken back are refused; one (its old branch deleted),
-/// then the other, go back to Backlog. Each reopens the completed session for one round, in
-/// which the card redoes the same lines and is delivered again: its work is on `main` and the
-/// status bar counts it delivered (EPC009-FIX).
+/// then the other, go back to Backlog. Each reopens the completed session for a round it has
+/// left, in which the card redoes the same lines and is delivered again: its work is on `main`
+/// and the status bar counts it delivered; the round limit stays 3 (EPC009-FIX).
 #[cfg(unix)]
 #[tokio::test]
 async fn take_back_preview_refusals_record_restart_and_requeue() -> TestResult {
@@ -821,7 +821,8 @@ async fn take_back_preview_refusals_record_restart_and_requeue() -> TestResult {
     let ws = root.join("ws");
     repo(&ws)?;
     let (d, project) = cards_daemon(&root, &ws, "echo one > one.txt").await?;
-    let extra = json!({"flow_id": "flw_cards", "delivery_policy": "AfterEachCard"});
+    let extra =
+        json!({"flow_id": "flw_cards", "delivery_policy": "AfterEachCard", "max_rounds": 3});
     let done = completed_session(&d, &project, extra).await?;
     let sid = SessionId::new(done["id"].as_str().ok_or("no id")?);
     let uri = format!("/api/sessions/{sid}");
@@ -1043,6 +1044,10 @@ async fn take_back_preview_refusals_record_restart_and_requeue() -> TestResult {
     redelivered(&d, &uri, &status_uri, &[&k1, &k2]).await?;
     assert_eq!(shown(&ws, "main:one.txt")?.as_deref(), Some("one"));
     assert_eq!(shown(&ws, "main:two.txt")?.as_deref(), Some("two"));
+    // Each ran in a round the session had left: its limit of 3 was never raised.
+    let (_, after) = send(&d, Method::GET, &uri, Value::Null).await?;
+    assert_eq!(after["launch_snapshot"]["max_rounds"], json!(3), "{after}");
+    assert_eq!(after["current_round"], json!(3), "{after}");
     d.shutdown().await;
     Ok(())
 }
@@ -1262,6 +1267,76 @@ async fn take_back_waits_for_runs_and_a_requeued_card_reruns_on_a_fresh_branch()
     Ok(())
 }
 
+/// EPC009-FIX: a completed session that used all its rounds (one) cannot redo taken-back cards:
+/// Back to Backlog answers `no_round_left` before any Git work, and nothing changes.
+#[cfg(unix)]
+#[tokio::test]
+async fn back_to_backlog_with_no_round_left_is_refused_and_changes_nothing() -> TestResult {
+    use flow_contracts::{EventFilter, EventPayload, EventStore as _, SessionEvent};
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = root.join("ws");
+    repo(&ws)?;
+    let (d, project) = cards_daemon(&root, &ws, "echo one > one.txt").await?;
+    let extra = json!({"flow_id": "flw_cards", "delivery_policy": "AfterEachCard"});
+    let done = completed_session(&d, &project, extra).await?;
+    let sid = SessionId::new(done["id"].as_str().ok_or("no id")?);
+    let uri = format!("/api/sessions/{sid}");
+    let (_, records) = send(&d, Method::GET, &format!("{uri}/deliveries"), Value::Null).await?;
+    let d1 = records[0]["delivery_id"].as_str().ok_or("no delivery")?;
+    let taken = format!("{uri}/deliveries/{d1}/take-back");
+    let (status, body) = send(&d, Method::POST, &taken, Value::Null).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, before) = send(&d, Method::GET, &uri, Value::Null).await?;
+    let refs = git(&ws, &["for-each-ref", "--format=%(refname) %(objectname)"])?;
+
+    let requeue = format!("{uri}/cards/requeue-taken-back");
+    let (status, body) = send(&d, Method::POST, &requeue, json!({})).await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.to_string().contains("no_round_left"), "{body}");
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let (_, after) = send(&d, Method::GET, &uri, Value::Null).await?;
+    let view = |s: &Value| {
+        let cards: Vec<Value> = (s["cards"].as_array().into_iter().flatten())
+            .map(|c| {
+                json!([
+                    c["code"],
+                    c["column"],
+                    c["taken_back_delivery_id"],
+                    c["branch_name"]
+                ])
+            })
+            .collect();
+        json!([
+            s["status"],
+            s["current_round"],
+            s["launch_snapshot"]["max_rounds"],
+            cards
+        ])
+    };
+    assert_eq!(view(&after), view(&before));
+    assert_eq!(after["status"], json!("Completed"));
+    let refs_after = git(&ws, &["for-each-ref", "--format=%(refname) %(objectname)"])?;
+    assert_eq!(refs_after, refs);
+    let flow_daemon::WorkspaceLookup::Open(store) = d.state().workspaces.lookup(&ws).await? else {
+        return Err("workspace not open".into());
+    };
+    let filter = EventFilter {
+        session_id: Some(sid.clone()),
+        run_id: None,
+    };
+    let events = store.db().event_store().replay(&filter, 0, 10_000).await?;
+    let reopened = (events.iter()).any(|e| {
+        matches!(
+            e.payload,
+            EventPayload::Session(SessionEvent::SessionReopened { .. })
+        )
+    });
+    assert!(!reopened);
+    d.shutdown().await;
+    Ok(())
+}
+
 /// EPC009-FIX: with tidy-up on, delivering a completed session deletes its merged session
 /// branch. The delivery is still taken back, on `main` alone, with a note on the turn; its
 /// cards cannot go back to the Backlog (`session_branch_gone`), and nothing else changes.
@@ -1277,7 +1352,7 @@ async fn a_tidied_away_session_branch_takes_back_on_the_target_alone() -> TestRe
     let patch = json!({"settings": {"tidy_up": true}});
     let (status, body) = send(&d, Method::PATCH, &format!("/api/projects/{pid}"), patch).await?;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let extra = json!({"flow_id": "flw_cards", "delivery_policy": "Manual"});
+    let extra = json!({"flow_id": "flw_cards", "delivery_policy": "Manual", "max_rounds": 2});
     let done = completed_session(&d, &project, extra).await?;
     let sid = SessionId::new(done["id"].as_str().ok_or("no id")?);
     let uri = format!("/api/sessions/{sid}");

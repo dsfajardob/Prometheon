@@ -3100,8 +3100,8 @@ async fn delete_session_card(
 
 /// Puts taken-back cards (one, some, or every one; an empty body means every one) from Done
 /// back on the Backlog through the session's driver ([`SessionCommand::RequeueTakenBack`]),
-/// each on a fresh branch; a `Completed` session is reopened with one round for them. Refusals
-/// answer 409 with their code naming the card: `session_ended`, `not_taken_back`,
+/// each on a fresh branch; a `Completed` session is reopened for a round it has left. Refusals
+/// answer 409 with their code naming the card: `session_ended`, `no_round_left`, `not_taken_back`,
 /// `session_branch_gone`, `card_running`, `card_has_commits`, `uncommitted_changes`,
 /// `session_not_reverted`, `card_branch_moved`, `card_branch_in_use`.
 async fn requeue_taken_back_cards(

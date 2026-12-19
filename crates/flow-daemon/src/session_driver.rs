@@ -39,7 +39,7 @@ use flow_engine::{
         delivery::{
             BringTargetStep, DeliveryCard, DeliveryDecision, DeliveryTrigger, DeliveryView, Reopen,
             branches_in_use, bring_target_in as engine_bring_target_in, decide_delivery,
-            fix_cards_to_select, reopen_for_requeued, restore_reopen, select_fix_card,
+            fix_cards_to_select, reopen_for_requeued, restore_reopen, round_left, select_fix_card,
         },
         first_version::{FirstVersionFacts, guard_card_delete, record_first_version},
         gates::cards_under_review,
@@ -1714,12 +1714,10 @@ impl Driver {
                 return Ok(false);
             }
             EngineCommand::FinishSession => {
-                // Cards put back on the Backlog meanwhile run in one more round, added for
-                // them when the session has none left: they are never left on the Backlog.
-                if !self.finished && self.pick_up_requeued().await? {
-                    if self.state.round >= self.state.max_rounds.get() {
-                        self.add_round().await?;
-                    }
+                // Cards put back on the Backlog meanwhile run in one more round, if allowed
+                // (putting them back is refused once no round is left).
+                let more = round_left(&self.state);
+                if !self.finished && more && self.pick_up_requeued().await? {
                     self.start_round(self.state.round.saturating_add(1)).await?;
                     return Ok(true);
                 }
@@ -2458,14 +2456,15 @@ impl Driver {
     /// to start again on a fresh branch from the session's head: its own branch, whose work the
     /// take-back reverted, is deleted with its checkout in every Git folder of the session.
     /// Everything is checked first, and a refusal (its code naming the card) changes nothing:
-    /// a session that ended any way but `Completed`, a card not taken back, a session branch a
+    /// a session that ended any way but `Completed` or has no round left, a card not taken
+    /// back, a session branch a
     /// tidy-up deleted, a card running, with commits not in the session, or with uncommitted
     /// changes in its checkout. Then each session branch gets the revert of the delivery it may
     /// have missed (refused `session_not_reverted` when it cannot), so no card branches from
     /// work that was taken back. A branch that moved or is open elsewhere when it is deleted
     /// stops there (the cards before it are put back). A live session takes them at its next
     /// round ([`Self::pick_up_requeued`]), never in the one going on; a `Completed` one is
-    /// reopened with one round for them.
+    /// reopened for its next round.
     async fn requeue_taken_back(
         &mut self,
         card_ids: Option<Vec<CardId>>,
@@ -2473,6 +2472,12 @@ impl Driver {
         let session = self.session().await?;
         if let Some(why) = requeue_refusal(session.status) {
             return Ok(Err(("session_ended", why.to_owned())));
+        }
+        // The cards run only in a round the session has left; its limit is never raised.
+        if !round_left(&self.state) {
+            let why = "This session has used all its rounds; start a new session to redo these \
+                       cards";
+            return Ok(Err(("no_round_left", why.to_owned())));
         }
         let taken =
             |c: &&SessionCard| c.column == BoardColumn::Done && c.taken_back_delivery_id.is_some();
@@ -2624,8 +2629,8 @@ impl Driver {
         Ok(Ok(()))
     }
 
-    /// Reopens a `Completed` session for the `cards` just put back on the Backlog: one round is
-    /// added and started, and they run in it ([`reopen_for_requeued`]).
+    /// Reopens a `Completed` session for the `cards` just put back on the Backlog: its next
+    /// round, one it has left, starts and they run in it ([`reopen_for_requeued`]).
     async fn reopen_requeued(&mut self, cards: &[SessionCard]) -> Result<(), DaemonError> {
         self.pick_up_requeued().await?;
         let reopened = reopen_for_requeued(self.state.clone());
@@ -2636,28 +2641,13 @@ impl Driver {
         self.state = state;
         let codes: Vec<&str> = cards.iter().map(|c| c.code.as_str()).collect();
         let reason = format!(
-            "Round {} added to redo {}, put back on the Backlog after a take-back",
+            "Round {} started to redo {}, put back on the Backlog after a take-back",
             reopen.round,
             codes.join(", ")
         );
         let ids = cards.iter().map(|c| c.id.clone()).collect();
         self.reopen(SessionStatus::Completed, &reopen, reason, Some(ids))
             .await
-    }
-
-    /// One more round for cards put back on the Backlog in the session's last one, in the
-    /// engine and in the stored snapshot.
-    async fn add_round(&mut self) -> Result<(), DaemonError> {
-        let max_rounds = self.state.max_rounds.saturating_add(1);
-        self.state.max_rounds = max_rounds;
-        let db = self.store.db();
-        db.raise_snapshot_max_rounds(&self.sid, max_rounds).await?;
-        self.edit(|s| {
-            if let Some(snapshot) = s.launch_snapshot.as_mut() {
-                snapshot.max_rounds = Some(max_rounds);
-            }
-        })
-        .await
     }
 
     /// Cards on the Backlog that the engine still has in Done (put back after a take-back)

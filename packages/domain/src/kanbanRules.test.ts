@@ -118,3 +118,13 @@ describe('kanbanRules & spec003ApiClient folder bindings', () => {
     expect(created.cards[0]?.group_id).toBe('grp_1');
   });
 });
+
+describe('Back to Backlog round limit (EPC009-FIX)', () => {
+  it('offers it only while the session has a round left, or while its limit is not known', async () => {
+    const { hasRoundLeft } = await import('./gitDeliveryApiClient');
+    expect(hasRoundLeft(1, 3)).toBe(true);
+    expect(hasRoundLeft(3, 3)).toBe(false);
+    expect(hasRoundLeft(1, 1)).toBe(false);
+    expect(hasRoundLeft(1, null)).toBe(true);
+  });
+});
