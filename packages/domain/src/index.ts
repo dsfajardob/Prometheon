@@ -33,6 +33,8 @@ export * from './overridesClient';
 export * from './overridesStore';
 export * from './libraryApiClient';
 export * from './libraryStore';
+export * from './pluginsApiClient';
+export * from './pluginsStore';
 export * from './customAgentsClient';
 export * from './builderApiClient';
 export * from './builderStore';

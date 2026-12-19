@@ -1,4 +1,6 @@
 import type { SettingsSearchEntry, SettingsSectionPlugin } from '@prometheon/contracts';
+import { usePluginsStore } from '@prometheon/domain';
+import type { PluginsApiClient } from '@prometheon/domain';
 
 /** The rows of Runtime and limits the search finds; each id names one panel of the section. */
 export const RUNTIME_LIMITS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
@@ -102,6 +104,30 @@ export const projectsSectionPlugin: SettingsSectionPlugin = {
   searchEntries: () => PROJECTS_SEARCH_ENTRIES,
 };
 
+/** Reads the plugin list once at app start (a GET only), so the Settings search finds plugins before the section opens. */
+export function startPluginsSearch(client: PluginsApiClient): void {
+  void usePluginsStore.getState().refresh(client);
+}
+
+/** Install, then each plugin the section listed and its app-level settings (`plugin:<id>[:<key>]`). */
+export function pluginsSearchEntries(): readonly SettingsSearchEntry[] {
+  const { installed, available } = usePluginsStore.getState();
+  const plugins = [...installed, ...available].flatMap(({ manifest: m }): SettingsSearchEntry[] => [
+    { id: `plugin:${m.plugin_id}`, label: m.name, keywords: ['plugin', m.plugin_id, m.description] },
+    ...m.settings_schema.filter((f) => f.scopes == null || f.scopes.includes('app')).map((f) => ({ id: `plugin:${m.plugin_id}:${f.key}`, label: f.label, keywords: ['plugin', m.name, f.key] })),
+  ]);
+  return [{ id: 'plugins-install', label: 'Install a plugin', keywords: ['plugin', 'add', 'folder', 'git'] }, ...plugins];
+}
+
+export const pluginsSectionPlugin: SettingsSectionPlugin = {
+  id: 'plugins',
+  label: 'Plugins',
+  order: 65,
+  loadComponent: () => import('./PluginsSection'),
+  isAvailable: (context) => context.hasDaemon,
+  searchEntries: pluginsSearchEntries,
+};
+
 /** The rows of Data and storage the search finds. */
 export const DATA_STORAGE_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { id: 'data-projects', label: 'Project work', keywords: ['storage', 'folder', '.prometheon', 'projects', 'where'] },
@@ -140,6 +166,7 @@ export const BUILTIN_SETTINGS_SECTION_PLUGINS: readonly SettingsSectionPlugin[] 
   notificationsSectionPlugin,
   projectsSectionPlugin,
   runtimeLimitsSectionPlugin,
+  pluginsSectionPlugin,
   dataStorageSectionPlugin,
   aboutSectionPlugin,
 ];
