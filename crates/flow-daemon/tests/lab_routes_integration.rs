@@ -139,8 +139,9 @@ async fn experiments_start_only_from_the_confirmed_preflight_behind_the_plugin_g
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/fake-cli-provider.mjs"),
     )?;
     let script = format!(
-        "#!/bin/sh\nin=$(cat)\ncase \"$in\" in *SLOW*) sleep 30;; esac\n\
+        "#!/bin/sh\necho start >> '{}'\nin=$(cat)\ncase \"$in\" in *NAP*) sleep 1;; esac\n\
          printf '%s' \"$in\" | node '{}' --provider claude \"$@\"\n",
+        tmp.path().join("cli.log").display(),
         fx.display()
     );
     std::fs::write(&bin, script)?;
@@ -193,12 +194,9 @@ async fn experiments_start_only_from_the_confirmed_preflight_behind_the_plugin_g
             "system_prompt": "Be careful.", "main_prompt": "Fix it.", "tools": tools},
         "budgets": {"timeout_secs": 60}});
     let agent = call(&d, Method::POST, "/api/agents", agent).await?.1["id"].clone();
-    let at = |path: &str| {
-        format!(
-            "/api/modules/prompt_lab{path}?project_id={}",
-            p["id"].as_str().unwrap_or_default()
-        )
-    };
+    let pid = p["id"].as_str().unwrap_or_default().to_owned();
+    let at = |path: &str| format!("/api/modules/prompt_lab{path}?project_id={pid}");
+    let req = async |m: Method, path: &str, body: Value| call(&d, m, &at(path), body).await;
     let exp = |id: &str, case: &str, max_runs: u32| {
         json!({"experiment_id": id, "name": "N", "target": {"kind": "agent_main_prompt", "agent_id": agent},
             "variants": [], "cases": [{"case_id": "c0", "label": "L", "input": {"kind": "written", "text": case}}],
@@ -206,166 +204,10 @@ async fn experiments_start_only_from_the_confirmed_preflight_behind_the_plugin_g
     };
     let variant = |text: &str| json!({"variant_id": "v1", "label": "B", "text": text});
     let hash = |b: &Value| json!({"confirmed_preflight_hash": b["preflight_hash"]});
+    let judge = json!({"judge_agent_id": agent});
     let mark = json!({"cell": {"experiment_id": "lab_1", "case_id": "c0", "arm": {"kind": "baseline"}},
         "mark": "good", "marked_at_utc_ms": 1});
-
-    // Closed gate: every route answers 404 plugin_not_enabled while the plugin is off here.
-    let routes = [
-        (
-            Method::POST,
-            "/experiments",
-            exp("lab_1", "Fix the bug", 10),
-        ),
-        (Method::GET, "/experiments/lab_1", Value::Null),
-        (Method::POST, "/experiments/lab_1/cases", Value::Null),
-        (
-            Method::POST,
-            "/experiments/lab_1/variants",
-            variant("Fix it fast."),
-        ),
-        (Method::POST, "/experiments/lab_1/preflight", Value::Null),
-        (
-            Method::POST,
-            "/experiments/lab_1/start",
-            json!({"confirmed_preflight_hash": "x"}),
-        ),
-        (Method::POST, "/experiments/lab_1/cancel", Value::Null),
-        (Method::GET, "/experiments/lab_1/ws", Value::Null),
-        (Method::PUT, "/experiments/lab_1/marks", mark.clone()),
-        (
-            Method::POST,
-            "/experiments/lab_1/judge",
-            json!({"judge_agent_id": agent}),
-        ),
-    ];
-    for (m, path, body) in routes {
-        let (s, b) = call(&d, m, &at(path), body).await?;
-        assert_eq!((s, refusal(&b).0), (404, "plugin_not_enabled"), "{path}");
-    }
-    let on = json!({"scope": {"kind": "project", "workspace": ws}, "enabled": true});
-    assert_eq!(
-        call(&d, Method::PUT, "/api/plugins/prompt-lab/enablement", on)
-            .await?
-            .0,
-        204
-    );
-
-    // Written texts pass the secret scan, a judge is never part of a create, and a start needs
-    // the current preflight's hash and room within the limits.
-    let key = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGH";
-    let mut judged = exp("lab_x", "One", 10);
-    judged["scoring"] = json!({"kind": "blind_judge", "judge_agent_id": agent});
-    let refused = [
-        (
-            "/experiments",
-            exp("lab_x", key, 10),
-            "cases[0].input.text",
-            "forbidden_secret",
-        ),
-        ("/experiments", judged, "scoring", "judge_by_request"),
-    ];
-    for (path, body, field, code) in refused {
-        let (s, b) = call(&d, Method::POST, &at(path), body).await?;
-        assert_eq!(
-            (s, b["fields"][0]["field"].as_str(), refusal(&b).1),
-            (422, Some(field), code)
-        );
-    }
-    assert_eq!(
-        call(
-            &d,
-            Method::POST,
-            &at("/experiments"),
-            exp("lab_1", "Fix the bug", 10)
-        )
-        .await?
-        .0,
-        201
-    );
-    let (s, b) = call(
-        &d,
-        Method::POST,
-        &at("/experiments/lab_1/variants"),
-        variant(key),
-    )
-    .await?;
-    assert_eq!((s, b["fields"][0]["field"].as_str()), (422, Some("text")));
-    let (_, before) = call(
-        &d,
-        Method::POST,
-        &at("/experiments/lab_1/preflight"),
-        Value::Null,
-    )
-    .await?;
-    assert_eq!(
-        call(
-            &d,
-            Method::POST,
-            &at("/experiments/lab_1/variants"),
-            variant("Fix it fast.")
-        )
-        .await?
-        .0,
-        200
-    );
-    let (s, b) = call(
-        &d,
-        Method::POST,
-        &at("/experiments/lab_1/start"),
-        hash(&before),
-    )
-    .await?;
-    assert_eq!((s, refusal(&b).1), (409, "preflight_changed"));
-    call(
-        &d,
-        Method::POST,
-        &at("/experiments"),
-        exp("lab_big", "One", 1),
-    )
-    .await?;
-    call(
-        &d,
-        Method::POST,
-        &at("/experiments/lab_big/variants"),
-        variant("Two"),
-    )
-    .await?;
-    let (_, big) = call(
-        &d,
-        Method::POST,
-        &at("/experiments/lab_big/preflight"),
-        Value::Null,
-    )
-    .await?;
-    let (s, b) = call(
-        &d,
-        Method::POST,
-        &at("/experiments/lab_big/start"),
-        hash(&big),
-    )
-    .await?;
-    assert_eq!((s, refusal(&b).1), (422, "over_limit"));
-
-    // A full fake run, replayed over the socket; a mark; then a judge asked for on its own, which
-    // states its run count before it runs, and whose verdict sits beside the mark.
-    let (_, pf) = call(
-        &d,
-        Method::POST,
-        &at("/experiments/lab_1/preflight"),
-        Value::Null,
-    )
-    .await?;
-    assert_eq!(
-        (pf["runs"].as_array().map(Vec::len), &pf["judge_runs"]),
-        (Some(2), &json!(0))
-    );
-    assert_eq!(
-        call(&d, Method::POST, &at("/experiments/lab_1/start"), hash(&pf))
-            .await?
-            .0,
-        202
-    );
-    let events = progress(&d, &at("/experiments/lab_1/ws")).await?;
+    let starts = || std::fs::read_to_string(tmp.path().join("cli.log")).map(|l| l.lines().count());
     let finished = |e: Option<&LabRunEvent>| match e {
         Some(LabRunEvent::Finished {
             status, stopped, ..
@@ -377,58 +219,177 @@ async fn experiments_start_only_from_the_confirmed_preflight_behind_the_plugin_g
         )
         | None => None,
     };
+
+    // Closed gate: every route answers 404 plugin_not_enabled while the plugin is off here.
+    let routes = [
+        (Method::GET, "/experiments", Value::Null),
+        (Method::POST, "/experiments", exp("lab_1", "NAP fix", 10)),
+        (Method::GET, "/experiments/lab_1", Value::Null),
+        (Method::POST, "/experiments/lab_1/cases", Value::Null),
+        (
+            Method::POST,
+            "/experiments/lab_1/variants",
+            variant("Fix it fast."),
+        ),
+        (Method::POST, "/experiments/lab_1/preflight", Value::Null),
+        (
+            Method::POST,
+            "/experiments/lab_1/start",
+            hash(&json!({"preflight_hash": "x"})),
+        ),
+        (Method::POST, "/experiments/lab_1/cancel", Value::Null),
+        (Method::GET, "/experiments/lab_1/ws", Value::Null),
+        (Method::PUT, "/experiments/lab_1/marks", mark.clone()),
+        (Method::POST, "/experiments/lab_1/judge", judge.clone()),
+    ];
+    for (m, path, body) in routes {
+        let (s, b) = req(m, path, body).await?;
+        assert_eq!((s, refusal(&b).0), (404, "plugin_not_enabled"), "{path}");
+    }
+    let on = json!({"scope": {"kind": "project", "workspace": ws}, "enabled": true});
+    let (s, _) = call(&d, Method::PUT, "/api/plugins/prompt-lab/enablement", on).await?;
+    assert_eq!(s, 204);
+
+    // Written texts pass the secret scan, ids are safe, a judge is never part of a create, and a
+    // start needs the current preflight's hash and room within the limits.
+    let key = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGH";
+    let mut judged = exp("lab_x", "One", 10);
+    judged["scoring"] = json!({"kind": "blind_judge", "judge_agent_id": agent});
+    let mut nul_case = exp("lab_x", "One", 10);
+    nul_case["cases"][0]["case_id"] = json!("c\u{0}0");
+    let refused = [
+        (
+            "",
+            exp("lab_x", key, 10),
+            "cases[0].input.text",
+            "forbidden_secret",
+        ),
+        ("", judged, "scoring", "judge_by_request"),
+        ("", exp("lab x", "One", 10), "experiment_id", "unsafe_id"),
+        ("", nul_case, "cases[0].case_id", "unsafe_id"),
+        ("/lab_1/variants", variant(key), "text", "forbidden_secret"),
+        (
+            "/lab_1/variants",
+            json!({"variant_id": "v/1", "label": "B", "text": "T"}),
+            "variant_id",
+            "unsafe_id",
+        ),
+    ];
+    assert_eq!(
+        req(Method::POST, "/experiments", exp("lab_1", "NAP fix", 10))
+            .await?
+            .0,
+        201
+    );
+    for (path, body, field, code) in refused {
+        let (s, b) = req(Method::POST, &format!("/experiments{path}"), body).await?;
+        let got = (s, b["fields"][0]["field"].as_str(), refusal(&b).1);
+        assert_eq!(got, (422, Some(field), code), "{field}");
+    }
+    let (_, before) = req(Method::POST, "/experiments/lab_1/preflight", Value::Null).await?;
+    assert_eq!(
+        req(
+            Method::POST,
+            "/experiments/lab_1/variants",
+            variant("Fix it fast.")
+        )
+        .await?
+        .0,
+        200
+    );
+    let (s, b) = req(Method::POST, "/experiments/lab_1/start", hash(&before)).await?;
+    assert_eq!((s, refusal(&b).1), (409, "preflight_changed"));
+    req(Method::POST, "/experiments", exp("lab_big", "One", 1)).await?;
+    req(
+        Method::POST,
+        "/experiments/lab_big/variants",
+        variant("Two"),
+    )
+    .await?;
+    let (_, big) = req(Method::POST, "/experiments/lab_big/preflight", Value::Null).await?;
+    let (s, b) = req(Method::POST, "/experiments/lab_big/start", hash(&big)).await?;
+    assert_eq!((s, refusal(&b).1), (422, "over_limit"));
+    let (_, list) = req(Method::GET, "/experiments", Value::Null).await?;
+    let ids: Vec<_> = (list.as_array().into_iter().flatten())
+        .map(|e| (&e["experiment_id"], &e["variant_count"]))
+        .collect();
+    assert_eq!(
+        ids,
+        [(&json!("lab_1"), &json!(1)), (&json!("lab_big"), &json!(1))]
+    );
+
+    // A full fake run, replayed over the socket, and a mark.
+    let (_, pf) = req(Method::POST, "/experiments/lab_1/preflight", Value::Null).await?;
+    assert_eq!(
+        (pf["runs"].as_array().map(Vec::len), &pf["judge_runs"]),
+        (Some(2), &json!(0))
+    );
+    assert_eq!(
+        req(Method::POST, "/experiments/lab_1/start", hash(&pf))
+            .await?
+            .0,
+        202
+    );
+    let events = progress(&d, &at("/experiments/lab_1/ws")).await?;
     assert_eq!(
         finished(events.last()),
         Some((RunStatus::Succeeded, None)),
         "{events:?}"
     );
     assert_eq!(
-        call(
-            &d,
-            Method::PUT,
-            &at("/experiments/lab_1/marks"),
-            mark.clone()
-        )
-        .await?
-        .0,
-        200
-    );
-    let (s, pf) = call(
-        &d,
-        Method::POST,
-        &at("/experiments/lab_1/judge"),
-        json!({"judge_agent_id": agent}),
-    )
-    .await?;
-    assert_eq!((s, &pf["judge_runs"]), (200, &json!(1)), "{pf}");
-    assert_eq!(
-        call(&d, Method::POST, &at("/experiments/lab_1/start"), hash(&pf))
+        req(Method::PUT, "/experiments/lab_1/marks", mark.clone())
             .await?
             .0,
+        200
+    );
+    let (_, ran) = req(Method::GET, "/experiments/lab_1", Value::Null).await?;
+    let cell_runs = starts()?;
+
+    // A judge asked for on its own states its run count first, refuses a stale hash, then runs
+    // only its judge run: no cell runs again, and its verdict sits beside the mark.
+    let (s, pf) = req(Method::POST, "/experiments/lab_1/judge", judge.clone()).await?;
+    assert_eq!(
+        (s, &pf["judge_runs"], &pf["runs"]),
+        (200, &json!(1), &json!([])),
+        "{pf}"
+    );
+    let stale = json!({"judge_agent_id": agent, "confirmed_preflight_hash": "x"});
+    let (s, b) = req(Method::POST, "/experiments/lab_1/judge", stale).await?;
+    assert_eq!((s, refusal(&b).1), (409, "preflight_changed"));
+    let go = json!({"judge_agent_id": agent, "confirmed_preflight_hash": pf["preflight_hash"]});
+    assert_eq!(
+        req(Method::POST, "/experiments/lab_1/judge", go).await?.0,
         202
     );
-    progress(&d, &at("/experiments/lab_1/ws")).await?;
-    let (_, view) = call(&d, Method::GET, &at("/experiments/lab_1"), Value::Null).await?;
+    let events = progress(&d, &at("/experiments/lab_1/ws")).await?;
+    assert_eq!(
+        finished(events.last()),
+        Some((RunStatus::Succeeded, None)),
+        "{events:?}"
+    );
+    let (_, view) = req(Method::GET, "/experiments/lab_1", Value::Null).await?;
     let ok = serde_json::to_value(LabCellStatus::Succeeded)?;
+    let cells = view["cells"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
     assert!(
-        view["cells"]
-            .as_array()
-            .is_some_and(|c| c.len() == 2 && c.iter().all(|c| c["status"] == ok)),
+        cells.len() == 2 && cells.iter().all(|c| c["status"] == ok),
         "{view}"
     );
+    assert_eq!((&view["cells"], starts()?), (&ran["cells"], cell_runs + 1));
     assert_eq!(
         (&view["marks"], view["verdicts"].as_array().map(Vec::len)),
         (&json!([mark]), Some(1))
     );
 
-    // Emergency Stop ends a lab paused on a hold, where no run is live to cut.
+    // Emergency Stop ends a lab paused on a hold, where no run is live to cut; while it waits,
+    // its cases, variants and judge cannot change.
     let store = d.state().workspaces.open(&ws).await?;
-    let (agent_id, claude) = (
-        AgentId::new(agent.as_str().unwrap_or_default()),
-        HarnessId::new("ClaudeCode"),
-    );
-    d.state()
-        .limit_holds
+    let agent_id = AgentId::new(agent.as_str().unwrap_or_default());
+    let holds = &d.state().limit_holds;
+    let claude = HarnessId::new("ClaudeCode");
+    holds
         .record_hit(
             &store,
             &agent_id,
@@ -438,21 +399,8 @@ async fn experiments_start_only_from_the_confirmed_preflight_behind_the_plugin_g
             None,
         )
         .await;
-    call(
-        &d,
-        Method::POST,
-        &at("/experiments"),
-        exp("lab_2", "One", 10),
-    )
-    .await?;
-    let (_, pf) = call(
-        &d,
-        Method::POST,
-        &at("/experiments/lab_2/preflight"),
-        Value::Null,
-    )
-    .await?;
-    // Its one run ended on the held CLI, and nothing runs while it waits for the hold to clear.
+    req(Method::POST, "/experiments", exp("lab_2", "One", 10)).await?;
+    let (_, pf) = req(Method::POST, "/experiments/lab_2/preflight", Value::Null).await?;
     let trials = async || {
         store
             .db()
@@ -462,22 +410,32 @@ async fn experiments_start_only_from_the_confirmed_preflight_behind_the_plugin_g
     };
     let before = trials().await?;
     assert_eq!(
-        call(&d, Method::POST, &at("/experiments/lab_2/start"), hash(&pf))
+        req(Method::POST, "/experiments/lab_2/start", hash(&pf))
             .await?
             .0,
         202
     );
-    while trials().await? == before
-        || !d
-            .state()
-            .run_manager
-            .runs_outside_sessions()
-            .await
-            .is_empty()
-    {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    // Its one run ended on the held CLI, and nothing runs while it waits for the hold to clear.
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while trials().await.unwrap_or(before) == before
+            || !d
+                .state()
+                .run_manager
+                .runs_outside_sessions()
+                .await
+                .is_empty()
+        {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await?;
     tokio::time::sleep(Duration::from_millis(500)).await;
+    for (path, body) in [
+        ("/experiments/lab_2/variants", variant("V")),
+        ("/experiments/lab_2/judge", judge.clone()),
+    ] {
+        assert_eq!(req(Method::POST, path, body).await?.0, 409, "{path}");
+    }
     let stopped = Instant::now();
     call(&d, Method::POST, "/api/emergency-stop", Value::Null).await?;
     let events = progress(&d, &at("/experiments/lab_2/ws")).await?;
@@ -488,10 +446,8 @@ async fn experiments_start_only_from_the_confirmed_preflight_behind_the_plugin_g
             .any(|e| matches!(e, LabRunEvent::Paused { .. })),
         "{events:?}"
     );
-    assert_eq!(
-        finished(events.last()),
-        Some((RunStatus::Cancelled, Some(LabStopReason::UserStopped)))
-    );
+    let user = Some((RunStatus::Cancelled, Some(LabStopReason::UserStopped)));
+    assert_eq!(finished(events.last()), user);
     d.shutdown().await;
     Ok(())
 }

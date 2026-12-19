@@ -22,21 +22,18 @@ use axum::{
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
     http::StatusCode,
-    response::Response,
+    response::{IntoResponse, Response},
     routing::{delete, get, post, put},
 };
 use flow_contracts::{
     AgentId, AgentProfile, Blake3Hash, ComposedPromptBundle, ContractResult, EmergencyStopCounts,
-    FieldValidationError, JudgeVerdict, LabCase, LabCaseId, LabCaseInput, LabCell, LabExperiment,
-    LabExperimentId, LabMark, LabPreflight, LabRunEvent, LabScoring, LabVariantId, NodeKind,
-    PromptTarget, PromptVariant, TokenUsage,
+    FieldValidationError, LabCancelResponse, LabCase, LabCaseId, LabCaseInput, LabExperiment,
+    LabExperimentId, LabExperimentSummary, LabExperimentView, LabJudgeRequest, LabMark,
+    LabPreflight, LabRunEvent, LabScoring, LabStartRequest, LabStartResponse, LabVariantId,
+    NodeKind, PromptTarget, PromptVariant, TokenUsage,
     traits::{EmergencyStopHook, HostModuleScope},
 };
-use flow_engine::{
-    HarnessCatalogView, LabPreflightInput, LabRefusal, compute_lab_preflight, merge_harness_catalog,
-};
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use flow_engine::{HarnessCatalogView, LabRefusal, compute_lab_preflight, merge_harness_catalog};
 use sqlx::Row;
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
@@ -64,10 +61,10 @@ struct Live {
     cancel: CancellationToken,
     log: Mutex<Vec<LabRunEvent>>,
     feed: broadcast::Sender<LabRunEvent>,
-    done: AtomicBool,
 }
 
-/// The experiments this daemon started (one router, so one set, per daemon).
+/// The experiments this daemon is running (one router, so one set, per daemon); a lab leaves
+/// the set when its runner ends.
 #[derive(Default)]
 pub(super) struct Labs {
     started: Mutex<HashMap<LabKey, Arc<Live>>>,
@@ -86,8 +83,16 @@ impl Labs {
     }
 
     fn running(&self, key: &LabKey) -> bool {
-        self.live(key)
-            .is_some_and(|l| !l.done.load(Ordering::SeqCst))
+        guard(&self.started).contains_key(key)
+    }
+
+    /// 409 while the experiment runs: an edit, a start or a judge request waits for its end.
+    fn idle(&self, key: &LabKey) -> ApiResult<()> {
+        if self.running(key) {
+            let msg = format!("Experiment '{}' is running; wait for it or stop it", key.1);
+            return Err(Spec002ApiError::conflict(msg, Vec::new()));
+        }
+        Ok(())
     }
 }
 
@@ -112,7 +117,7 @@ impl EmergencyStopHook for LabsStopHook {
 pub(super) fn router() -> Router<AppState> {
     let exp = "/experiments/{id}";
     Router::new()
-        .route("/experiments", post(create))
+        .route("/experiments", get(list).post(create))
         .route(exp, get(get_experiment))
         .route(&format!("{exp}/cases"), post(put_case))
         .route(&format!("{exp}/cases/{{case_id}}"), delete(delete_case))
@@ -135,6 +140,21 @@ fn root(scope: &HostModuleScope) -> ApiResult<&Path> {
     scope.workspace_root.as_deref().ok_or_else(app_wide)
 }
 
+fn key(scope: &HostModuleScope, id: &LabExperimentId) -> ApiResult<LabKey> {
+    Ok((root(scope)?.to_path_buf(), id.clone()))
+}
+
+/// Ids are 1 to 64 ASCII letters, digits, `-` or `_`: they key the lab file's records.
+fn safe_id(field: &str, id: &str) -> ApiResult<()> {
+    let ok = (1..=64).contains(&id.len())
+        && (id.chars()).all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
+    if ok {
+        return Ok(());
+    }
+    let msg = "An id is 1 to 64 letters, digits, '-' or '_'";
+    Err(field_err(field, "unsafe_id", msg))
+}
+
 fn lab_store(scope: &HostModuleScope) -> ApiResult<LabStore> {
     let unsafe_id = || Spec002ApiError::internal("The plugin id is not a safe folder name");
     LabStore::of(root(scope)?, &scope.plugin_id).ok_or_else(unsafe_id)
@@ -154,6 +174,13 @@ async fn create(
         let msg = "A judge is asked for with its own request, after the preflight states its runs";
         return Err(field_err("scoring", "judge_by_request", msg));
     }
+    safe_id("experiment_id", exp.experiment_id.as_str())?;
+    for (i, c) in exp.cases.iter().enumerate() {
+        safe_id(&format!("cases[{i}].case_id"), c.case_id.as_str())?;
+    }
+    for (i, v) in exp.variants.iter().enumerate() {
+        safe_id(&format!("variants[{i}].variant_id"), v.variant_id.as_str())?;
+    }
     ensure_no_secret(&exp)?;
     let store = lab_store(&scope)?;
     let _edit = labs.edits.lock().await;
@@ -165,7 +192,28 @@ async fn create(
     Ok((StatusCode::CREATED, Json(exp)))
 }
 
-/// Changes a stored experiment under the edit lock.
+async fn list(
+    Extension(scope): Extension<HostModuleScope>,
+    Extension(labs): Extension<Arc<Labs>>,
+) -> ApiResult<Json<Vec<LabExperimentSummary>>> {
+    let all = lab_store(&scope)?.experiments().await?;
+    let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    let mut out = Vec::with_capacity(all.len());
+    for e in all {
+        out.push(LabExperimentSummary {
+            running: labs.running(&key(&scope, &e.experiment_id)?),
+            case_count: count(e.cases.len()),
+            variant_count: count(e.variants.len()),
+            experiment_id: e.experiment_id,
+            name: e.name,
+            target: e.target,
+            created_at_utc_ms: e.created_at_utc_ms,
+        });
+    }
+    Ok(Json(out))
+}
+
+/// Changes a stored experiment under the edit lock; 409 while it runs.
 async fn edit(
     scope: &HostModuleScope,
     labs: &Labs,
@@ -174,6 +222,7 @@ async fn edit(
 ) -> ApiResult<Json<LabExperiment>> {
     let store = lab_store(scope)?;
     let _edit = labs.edits.lock().await;
+    labs.idle(&key(scope, id)?)?;
     let mut exp = load(&store, id).await?;
     change(&mut exp);
     store.save_experiment(&exp).await?;
@@ -186,6 +235,7 @@ async fn put_case(
     AxumPath(id): AxumPath<LabExperimentId>,
     Json(case): Json<LabCase>,
 ) -> ApiResult<Json<LabExperiment>> {
+    safe_id("case_id", case.case_id.as_str())?;
     ensure_no_secret(&case)?;
     edit(&scope, &labs, &id, |exp| {
         match exp.cases.iter_mut().find(|c| c.case_id == case.case_id) {
@@ -213,6 +263,7 @@ async fn put_variant(
     AxumPath(id): AxumPath<LabExperimentId>,
     Json(variant): Json<PromptVariant>,
 ) -> ApiResult<Json<LabExperiment>> {
+    safe_id("variant_id", variant.variant_id.as_str())?;
     ensure_no_secret(&variant)?;
     edit(&scope, &labs, &id, |exp| {
         let old = (exp.variants.iter_mut()).find(|v| v.variant_id == variant.variant_id);
@@ -235,28 +286,19 @@ async fn delete_variant(
     .await
 }
 
-#[derive(Serialize)]
-struct ExperimentView {
-    experiment: LabExperiment,
-    cells: Vec<LabCell>,
-    marks: Vec<LabMark>,
-    verdicts: Vec<JudgeVerdict>,
-    running: bool,
-}
-
 async fn get_experiment(
     Extension(scope): Extension<HostModuleScope>,
     Extension(labs): Extension<Arc<Labs>>,
     AxumPath(id): AxumPath<LabExperimentId>,
-) -> ApiResult<Json<ExperimentView>> {
+) -> ApiResult<Json<LabExperimentView>> {
     let store = lab_store(&scope)?;
     let experiment = load(&store, &id).await?;
-    Ok(Json(ExperimentView {
+    Ok(Json(LabExperimentView {
         experiment,
         cells: store.cells(&id).await?,
         marks: store.marks(&id).await?,
         verdicts: store.verdicts(&id).await?,
-        running: labs.running(&(root(&scope)?.to_path_buf(), id)),
+        running: labs.running(&key(&scope, &id)?),
     }))
 }
 
@@ -426,18 +468,7 @@ async fn gather(
 }
 
 fn compute(job: &runner::LabJob) -> ApiResult<LabPreflight> {
-    compute_lab_preflight(&LabPreflightInput {
-        experiment: &job.experiment,
-        baseline_revision: job.baseline_revision,
-        target_agent: &job.target_agent,
-        node_override: job.node_override.as_ref(),
-        judge_agent: job.judge_agent.as_ref(),
-        catalogs: &job.catalogs,
-        plan_labels: &job.plan_labels,
-        past_runs: &job.past_runs,
-        recorded_input_tokens: &job.recorded_input_tokens,
-    })
-    .map_err(refusal)
+    compute_lab_preflight(&job.input()).map_err(refusal)
 }
 
 async fn preflight(
@@ -450,39 +481,40 @@ async fn preflight(
     Ok(Json(compute(&job)?))
 }
 
-#[derive(Deserialize)]
-struct JudgeRequest {
-    /// `None` takes the judge away.
-    judge_agent_id: Option<AgentId>,
-}
-
-/// Asks a blind judge to compare each variant with the baseline (or takes it away): answers
-/// the new preflight, whose `judge_runs` states the judge's run count. Nothing runs until the
-/// user starts the experiment with that preflight's hash.
+/// Asks a blind judge to compare each variant's stored output with the baseline's. Without a
+/// hash it answers the judge's own preflight (its run count, no cell run); with that preflight's
+/// hash it starts the judge runs only: 409 `preflight_changed` unless the hash is current, 422
+/// over a limit, 409 while the experiment runs. No cell runs again.
 async fn judge(
     State(st): State<AppState>,
     Extension(scope): Extension<HostModuleScope>,
     Extension(labs): Extension<Arc<Labs>>,
     AxumPath(id): AxumPath<LabExperimentId>,
-    Json(req): Json<JudgeRequest>,
-) -> ApiResult<Json<LabPreflight>> {
-    let store = lab_store(&scope)?;
+    Json(req): Json<LabJudgeRequest>,
+) -> ApiResult<Response> {
+    let (store, key) = (lab_store(&scope)?, key(&scope, &id)?);
     let _edit = labs.edits.lock().await;
-    let mut exp = load(&store, &id).await?;
-    exp.scoring = req
-        .judge_agent_id
-        .map_or(LabScoring::ChecksOnly, |judge_agent_id| {
-            LabScoring::BlindJudge { judge_agent_id }
-        });
-    let job = gather(&st, &scope, exp, Blake3Hash::new(String::new())).await?;
-    let preflight = compute(&job)?;
-    store.save_experiment(&job.experiment).await?;
-    Ok(Json(preflight))
-}
-
-#[derive(Deserialize)]
-struct StartRequest {
-    confirmed_preflight_hash: Blake3Hash,
+    labs.idle(&key)?;
+    let exp = load(&store, &id).await?;
+    let confirmed = req.confirmed_preflight_hash;
+    let unconfirmed = || Blake3Hash::new(String::new());
+    let mut job = gather(
+        &st,
+        &scope,
+        exp,
+        confirmed.clone().unwrap_or_else(unconfirmed),
+    )
+    .await?;
+    job.judge_agent = Some(agent(&st, &req.judge_agent_id).await?.1);
+    let outputs = runner::stored_outputs(&st, store.cells(&id).await?).await;
+    if confirmed.is_none() {
+        let preflight = runner::judge_preflight(&job, &outputs).map_err(refusal)?;
+        return Ok(Json(preflight).into_response());
+    }
+    let started = launch(&st, &labs, key, |tx| {
+        runner::judge(st.clone(), job, &outputs, tx)
+    })?;
+    Ok(started.into_response())
 }
 
 /// Starts the experiment the user confirmed: 409 `preflight_changed` unless the hash is the
@@ -492,36 +524,48 @@ async fn start(
     Extension(scope): Extension<HostModuleScope>,
     Extension(labs): Extension<Arc<Labs>>,
     AxumPath(id): AxumPath<LabExperimentId>,
-    Json(req): Json<StartRequest>,
-) -> ApiResult<(StatusCode, Json<Value>)> {
-    let exp = load(&lab_store(&scope)?, &id).await?;
+    Json(req): Json<LabStartRequest>,
+) -> ApiResult<(StatusCode, Json<LabStartResponse>)> {
+    let (store, key) = (lab_store(&scope)?, key(&scope, &id)?);
+    // Held until the lab is registered, so no edit lands between what runs and what is kept.
+    let _edit = labs.edits.lock().await;
+    let exp = load(&store, &id).await?;
     let job = gather(&st, &scope, exp, req.confirmed_preflight_hash).await?;
-    let key = (root(&scope)?.to_path_buf(), id.clone());
+    launch(&st, &labs, key, |tx| runner::start(st.clone(), job, tx))
+}
+
+type Started = Result<runner::LabRunHandle, LabRefusal>;
+
+/// Registers a lab that `run` starts, keeps its events for later sockets and feeds them live,
+/// and drops it when its runner ends. Emergency Stop reaches it from before it starts.
+fn launch(
+    st: &AppState,
+    labs: &Arc<Labs>,
+    key: LabKey,
+    run: impl FnOnce(broadcast::Sender<LabRunEvent>) -> Started,
+) -> ApiResult<(StatusCode, Json<LabStartResponse>)> {
+    if !labs.stop_hooked.swap(true, Ordering::SeqCst) {
+        let labs = Arc::clone(labs);
+        (st.emergency_stop).register(move |_| Arc::new(LabsStopHook(Arc::clone(&labs))));
+    }
     let (tx, mut rx) = broadcast::channel(256);
     let live = {
         let mut started = guard(&labs.started);
-        if started
-            .get(&key)
-            .is_some_and(|l| !l.done.load(Ordering::SeqCst))
-        {
-            let msg = format!("Experiment '{id}' is already running");
+        if started.contains_key(&key) {
+            let msg = format!("Experiment '{}' is already running", key.1);
             return Err(Spec002ApiError::conflict(msg, Vec::new()));
         }
-        let handle = runner::start(st.clone(), job, tx).map_err(refusal)?;
+        let handle = run(tx).map_err(refusal)?;
         let live = Arc::new(Live {
             cancel: handle.cancel,
             log: Mutex::default(),
             feed: broadcast::channel(256).0,
-            done: AtomicBool::new(false),
         });
-        started.insert(key, Arc::clone(&live));
+        started.insert(key.clone(), Arc::clone(&live));
         live
     };
-    if !labs.stop_hooked.swap(true, Ordering::SeqCst) {
-        let labs = Arc::clone(&labs);
-        (st.emergency_stop).register(move |_| Arc::new(LabsStopHook(Arc::clone(&labs))));
-    }
-    // Every event is kept for a later socket, then fed live; the run ends when its runner does.
+    let experiment_id = key.1.clone();
+    let labs = Arc::clone(labs);
     tokio::spawn(async move {
         loop {
             match rx.recv().await {
@@ -535,22 +579,29 @@ async fn start(
             }
         }
         let _log = guard(&live.log);
-        live.done.store(true, Ordering::SeqCst);
+        let mut started = guard(&labs.started);
+        if started.get(&key).is_some_and(|l| Arc::ptr_eq(l, &live)) {
+            started.remove(&key);
+        }
     });
-    Ok((StatusCode::ACCEPTED, Json(json!({ "experiment_id": id }))))
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(LabStartResponse { experiment_id }),
+    ))
 }
 
 async fn cancel(
     Extension(scope): Extension<HostModuleScope>,
     Extension(labs): Extension<Arc<Labs>>,
     AxumPath(id): AxumPath<LabExperimentId>,
-) -> ApiResult<Json<Value>> {
-    let key = (root(&scope)?.to_path_buf(), id);
-    let running = labs.running(&key);
-    if let Some(live) = labs.live(&key).filter(|_| running) {
+) -> ApiResult<Json<LabCancelResponse>> {
+    let live = labs.live(&key(&scope, &id)?);
+    if let Some(live) = &live {
         live.cancel.cancel();
     }
-    Ok(Json(json!({ "cancelled": running })))
+    Ok(Json(LabCancelResponse {
+        cancelled: live.is_some(),
+    }))
 }
 
 async fn put_mark(
@@ -577,11 +628,9 @@ async fn progress(
     AxumPath(id): AxumPath<LabExperimentId>,
     ws: WebSocketUpgrade,
 ) -> ApiResult<Response> {
-    let key = (root(&scope)?.to_path_buf(), id.clone());
-    let (past, feed) = if let Some(live) = labs.live(&key) {
+    let (past, feed) = if let Some(live) = labs.live(&key(&scope, &id)?) {
         let log = guard(&live.log);
-        let feed = (!live.done.load(Ordering::SeqCst)).then(|| live.feed.subscribe());
-        (log.clone(), feed)
+        (log.clone(), Some(live.feed.subscribe()))
     } else {
         let store = lab_store(&scope)?;
         load(&store, &id).await?;

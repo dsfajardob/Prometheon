@@ -2828,6 +2828,11 @@ export type LabArmScores = {
 	criteria: LabCriterionScore[],
 };
 
+export type LabCancelResponse = {
+	/**  `false` when it was not running. */
+	cancelled: boolean,
+};
+
 /**  One input every variant is run against. Passes the shared secret scan wherever it is written. */
 export type LabCase = {
 	case_id: LabCaseId,
@@ -2880,6 +2885,41 @@ export type LabExperiment = {
 };
 
 export type LabExperimentId = string;
+
+/**  One experiment in the list of a workspace's experiments. */
+export type LabExperimentSummary = {
+	experiment_id: LabExperimentId,
+	name: string,
+	target: PromptTarget,
+	case_count: number,
+	variant_count: number,
+	created_at_utc_ms: number,
+	/**  Whether this daemon is running it now. */
+	running: boolean,
+};
+
+/**
+ *  An experiment with everything kept about it: cells, the user's marks and the judges'
+ *  verdicts, each in its own list.
+ */
+export type LabExperimentView = {
+	experiment: LabExperiment,
+	cells: LabCell[],
+	marks: LabMark[],
+	verdicts: JudgeVerdict[],
+	/**  Whether this daemon is running it now. */
+	running: boolean,
+};
+
+/**
+ *  Asks a blind judge to compare each variant's stored output with the baseline's, case by case.
+ *  Without `confirmed_preflight_hash` the answer is the judge's own preflight (its run count,
+ *  no cell runs); sent again with that preflight's hash, the judge runs start. No cell runs again.
+ */
+export type LabJudgeRequest = {
+	judge_agent_id: AgentId,
+	confirmed_preflight_hash?: Blake3Hash | null,
+};
 
 export type LabLimitKind = "runs" | "estimated_tokens" | "estimated_cost";
 
@@ -2987,6 +3027,16 @@ export type LabScoring =
 { kind: "checks_only" } | 
 /**  A judge agent compares two outputs of a case without knowing which arm made which. */
 { kind: "blind_judge"; judge_agent_id: AgentId };
+
+/**  Starts an experiment the user confirmed with the hash of the preflight they saw. */
+export type LabStartRequest = {
+	confirmed_preflight_hash: Blake3Hash,
+};
+
+/**  An experiment or a judge request started; follow it over the experiment's WebSocket. */
+export type LabStartResponse = {
+	experiment_id: LabExperimentId,
+};
 
 /**  Why runs were left out. */
 export type LabStopReason = { kind: "limit"; limit: LabLimitKind } | { kind: "user_stopped" };

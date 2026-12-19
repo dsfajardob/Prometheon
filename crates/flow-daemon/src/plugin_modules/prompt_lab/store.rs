@@ -106,6 +106,23 @@ impl LabStore {
             .collect()
     }
 
+    /// Every experiment of the file, by id; empty when the file is not there. Opened read-only,
+    /// without a lock.
+    pub async fn experiments(&self) -> Result<Vec<LabExperiment>, DaemonError> {
+        if !tokio::fs::try_exists(&self.path).await? {
+            return Ok(Vec::new());
+        }
+        let opts = SqliteConnectOptions::new().filename(&self.path);
+        let mut conn = opts.read_only(true).connect().await?;
+        let rows: Vec<String> =
+            sqlx::query_scalar("SELECT json FROM experiments ORDER BY experiment_id")
+                .fetch_all(&mut conn)
+                .await?;
+        rows.iter()
+            .map(|r| serde_json::from_str(r).map_err(DaemonError::from))
+            .collect()
+    }
+
     pub async fn save_experiment(&self, exp: &LabExperiment) -> Result<(), DaemonError> {
         self.put("experiments", (&exp.experiment_id, ""), exp).await
     }

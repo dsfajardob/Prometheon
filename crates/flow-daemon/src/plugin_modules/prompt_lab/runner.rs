@@ -14,15 +14,15 @@ use std::{
 use flow_contracts::{
     AgentOverride, AgentProfile, AgentRuntimeConfig, Blake3Hash, FlowValue, HarnessId,
     JudgeVerdict, LabArm, LabCaseId, LabCaseInput, LabCell, LabCellStatus, LabExperiment,
-    LabLimitKind, LabLimits, LabPlannedRun, LabRunEvent, LabRunRef, LabStopReason, PluginId,
-    PortId, QuotaStatus, RunId, RunStatus, TokenUsage, TrialRunView, ports,
-    session_runtime::LimitHoldReason,
+    LabLimitKind, LabLimits, LabPlannedRun, LabPreflight, LabRunEvent, LabRunRef, LabRunsPerPlan,
+    LabStopReason, PluginId, PortId, QuotaStatus, RunId, RunStatus, TokenUsage, TrialRunView,
+    ports, session_runtime::LimitHoldReason,
 };
 use flow_engine::{
     HarnessCatalogView, LabPlanStep, LabPreflightInput, LabRefusal, TRIAL_AGENT_NODE_ID,
     agent_binding::ensure_prompt_input_placeholder, baseline_agent, build_lab_execution_plan,
-    estimate_cost_usd, prepare_blind_judge_prompt, render_agent_main_prompt, resolve_variant_agent,
-    unblind_judge_verdict,
+    estimate_cost_usd, estimate_token_count, prepare_blind_judge_prompt, render_agent_main_prompt,
+    resolve_variant_agent, unblind_judge_verdict,
 };
 use tokio::{sync::broadcast, task::JoinHandle, time::Instant};
 use tokio_util::sync::CancellationToken;
@@ -52,7 +52,7 @@ pub struct LabJob {
 }
 
 impl LabJob {
-    fn input(&self) -> LabPreflightInput<'_> {
+    pub(super) fn input(&self) -> LabPreflightInput<'_> {
         LabPreflightInput {
             experiment: &self.experiment,
             baseline_revision: self.baseline_revision,
@@ -136,6 +136,18 @@ pub fn start(
         };
         arms.insert(arm, resolve_variant_agent(saved, &exp.target, v, ov)?);
     }
+    Ok(spawn(state, job, arms, events, (steps, HashMap::new())))
+}
+
+type Outputs = HashMap<(LabCaseId, LabArm), String>;
+
+fn spawn(
+    state: AppState,
+    job: LabJob,
+    arms: HashMap<LabArm, AgentProfile>,
+    events: broadcast::Sender<LabRunEvent>,
+    (steps, outputs): (Vec<LabPlanStep>, Outputs),
+) -> LabRunHandle {
     let cancel = CancellationToken::new();
     let lab = Lab {
         store: LabStore::of(&job.workspace_root, &job.plugin_id),
@@ -146,8 +158,169 @@ pub fn start(
         events,
         cancel: cancel.clone(),
     };
-    let done = tokio::spawn(lab.execute(steps));
-    Ok(LabRunHandle { cancel, done })
+    let done = tokio::spawn(lab.execute(steps, outputs));
+    LabRunHandle { cancel, done }
+}
+
+/// The output of a stored succeeded cell, read back from its trial run.
+pub struct StoredOutput {
+    pub cell: LabRunRef,
+    pub run_id: RunId,
+    pub text: String,
+}
+
+/// The outputs of the experiment's succeeded cells, read-only from their trial runs.
+pub async fn stored_outputs(state: &AppState, cells: Vec<LabCell>) -> Vec<StoredOutput> {
+    let mut out = Vec::new();
+    for c in cells {
+        let (LabCellStatus::Succeeded, Some(run_id)) = (&c.status, c.run_id) else {
+            continue;
+        };
+        let view = state.run_manager.get_trial_run_view(&run_id).await;
+        if let Ok(Some(view)) = view {
+            let text = text_of(&view);
+            out.push(StoredOutput {
+                cell: c.cell,
+                run_id,
+                text,
+            });
+        }
+    }
+    out
+}
+
+/// Each variant against the baseline, case by case, where both have a stored output.
+fn judge_pairs<'a>(
+    exp: &LabExperiment,
+    outputs: &'a [StoredOutput],
+) -> Vec<(LabCaseId, [&'a StoredOutput; 2])> {
+    let find = |case: &LabCaseId, arm: &LabArm| {
+        (outputs.iter()).find(|o| &o.cell.case_id == case && &o.cell.arm == arm)
+    };
+    let mut pairs = Vec::new();
+    for case in &exp.cases {
+        let Some(base) = find(&case.case_id, &LabArm::Baseline) else {
+            continue;
+        };
+        for v in &exp.variants {
+            let arm = LabArm::Variant {
+                variant_id: v.variant_id.clone(),
+            };
+            if let Some(draft) = find(&case.case_id, &arm) {
+                pairs.push((case.case_id.clone(), [base, draft]));
+            }
+        }
+    }
+    pairs
+}
+
+/// What a judge-only request would run and cost: no cell run, one judge run per compared pair,
+/// each estimated from its own blind prompt. The hash covers the judge agent, the compared
+/// cells and the limits.
+///
+/// # Errors
+/// No judge agent, or one that is not a CLI agent.
+pub fn judge_preflight(job: &LabJob, outputs: &[StoredOutput]) -> Result<LabPreflight, LabRefusal> {
+    let judge = job.judge_agent.as_ref().ok_or(LabRefusal::NotPromptAgent)?;
+    let (harness, model) = cli(judge).ok_or(LabRefusal::NotPromptAgent)?;
+    let exp = &job.experiment;
+    let pairs = judge_pairs(exp, outputs);
+    let (mut tokens, mut cost) = (TokenUsage::default(), Some(0.0));
+    for (case, [a, b]) in &pairs {
+        let task = job.case_input(case);
+        let prompt = prepare_blind_judge_prompt(
+            &exp.experiment_id,
+            case,
+            &task,
+            (&a.cell.arm, &a.text),
+            (&b.cell.arm, &b.text),
+        );
+        let n = u64::try_from(estimate_token_count(&prompt.prompt)).unwrap_or(u64::MAX);
+        let usage = TokenUsage {
+            input_tokens: n,
+            output_tokens: n,
+        };
+        tokens = tokens.saturating_add(&usage);
+        let one = estimate_cost_usd(&job.catalogs, harness, model, usage);
+        cost = cost.zip(one).map(|(x, y)| x + y);
+    }
+    let judge_runs = u32::try_from(pairs.len()).unwrap_or(u32::MAX);
+    let limits = &exp.limits;
+    let mut exceeded = Vec::new();
+    if judge_runs > limits.max_runs.get() {
+        exceeded.push(LabLimitKind::Runs);
+    }
+    if limits
+        .max_estimated_tokens
+        .is_some_and(|max| tokens.total() > max)
+    {
+        exceeded.push(LabLimitKind::EstimatedTokens);
+    }
+    if let Some(max) = limits.max_estimated_cost_usd
+        && cost.is_none_or(|c| c > max)
+    {
+        exceeded.push(LabLimitKind::EstimatedCost);
+    }
+    let compared: Vec<_> = (pairs.iter())
+        .map(|(case, [a, b])| (case, [(&a.cell.arm, &a.run_id), (&b.cell.arm, &b.run_id)]))
+        .collect();
+    let canonical = serde_json::json!(["judge", judge, compared, limits]);
+    let hash = blake3::hash(canonical.to_string().as_bytes()).to_hex();
+    Ok(LabPreflight {
+        experiment_id: exp.experiment_id.clone(),
+        baseline_revision: job.baseline_revision,
+        runs: Vec::new(),
+        judge_runs,
+        runs_per_plan: vec![LabRunsPerPlan {
+            harness_id: harness.clone(),
+            plan_label: job.plan_labels.get(harness).cloned(),
+            runs: judge_runs,
+        }],
+        estimated_tokens: tokens,
+        estimated_cost_usd: cost,
+        estimated_from_past_runs: None,
+        exceeded_limits: exceeded,
+        preflight_hash: Blake3Hash::new(hash.to_string()),
+    })
+}
+
+/// Runs only the judge steps of a confirmed judge preflight over the stored outputs; no cell
+/// runs again. Refused with nothing started when the preflight changed or passes a limit.
+///
+/// # Errors
+/// [`LabRefusal::StalePreflight`], [`LabRefusal::OverLimits`] or a preflight refusal.
+pub fn judge(
+    state: AppState,
+    job: LabJob,
+    outputs: &[StoredOutput],
+    events: broadcast::Sender<LabRunEvent>,
+) -> Result<LabRunHandle, LabRefusal> {
+    let preflight = judge_preflight(&job, outputs)?;
+    if preflight.preflight_hash != job.confirmed_hash {
+        return Err(LabRefusal::StalePreflight);
+    }
+    if !preflight.exceeded_limits.is_empty() {
+        return Err(LabRefusal::OverLimits {
+            limits: preflight.exceeded_limits,
+        });
+    }
+    let steps = (judge_pairs(&job.experiment, outputs).into_iter())
+        .map(|(case_id, [a, b])| LabPlanStep::Judge {
+            case_id,
+            compared: [a.cell.arm.clone(), b.cell.arm.clone()],
+        })
+        .collect();
+    let known = outputs.iter().map(|o| {
+        let key = (o.cell.case_id.clone(), o.cell.arm.clone());
+        (key, o.text.clone())
+    });
+    Ok(spawn(
+        state,
+        job,
+        HashMap::new(),
+        events,
+        (steps, known.collect()),
+    ))
 }
 
 /// How one lab trial went.
@@ -189,7 +362,7 @@ fn trial_brief(agent: &AgentProfile, input: &str) -> String {
 
 /// What the steps so far left behind.
 struct Progress {
-    outputs: HashMap<(LabCaseId, LabArm), String>,
+    outputs: Outputs,
     spent: TokenUsage,
     cost: Option<f64>,
     stopped: Option<LabStopReason>,
@@ -482,7 +655,7 @@ impl Lab {
         drop(self.events.send(LabRunEvent::VerdictRecorded { verdict }));
     }
 
-    async fn execute(self, steps: Vec<LabPlanStep>) {
+    async fn execute(self, steps: Vec<LabPlanStep>, outputs: Outputs) {
         let exp = &self.job.experiment;
         if let Some(store) = &self.store
             && let Err(err) = store.save_experiment(exp).await
@@ -490,7 +663,7 @@ impl Lab {
             tracing::warn!(error = %err, "a lab experiment was not kept");
         }
         let mut p = Progress {
-            outputs: HashMap::new(),
+            outputs,
             spent: TokenUsage::default(),
             cost: Some(0.0),
             stopped: None,

@@ -344,6 +344,60 @@ pub enum LabRunEvent {
     },
 }
 
+/// One experiment in the list of a workspace's experiments.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct LabExperimentSummary {
+    pub experiment_id: LabExperimentId,
+    pub name: String,
+    pub target: PromptTarget,
+    pub case_count: u32,
+    pub variant_count: u32,
+    #[specta(type = specta_typescript::Number)]
+    pub created_at_utc_ms: i64,
+    /// Whether this daemon is running it now.
+    pub running: bool,
+}
+
+/// An experiment with everything kept about it: cells, the user's marks and the judges'
+/// verdicts, each in its own list.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct LabExperimentView {
+    pub experiment: LabExperiment,
+    pub cells: Vec<LabCell>,
+    pub marks: Vec<LabMark>,
+    pub verdicts: Vec<JudgeVerdict>,
+    /// Whether this daemon is running it now.
+    pub running: bool,
+}
+
+/// Starts an experiment the user confirmed with the hash of the preflight they saw.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct LabStartRequest {
+    pub confirmed_preflight_hash: Blake3Hash,
+}
+
+/// Asks a blind judge to compare each variant's stored output with the baseline's, case by case.
+/// Without `confirmed_preflight_hash` the answer is the judge's own preflight (its run count,
+/// no cell runs); sent again with that preflight's hash, the judge runs start. No cell runs again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct LabJudgeRequest {
+    pub judge_agent_id: AgentId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed_preflight_hash: Option<Blake3Hash>,
+}
+
+/// An experiment or a judge request started; follow it over the experiment's WebSocket.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct LabStartResponse {
+    pub experiment_id: LabExperimentId,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct LabCancelResponse {
+    /// `false` when it was not running.
+    pub cancelled: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -461,6 +515,12 @@ mod tests {
             "JudgeOutcome",
             "JudgeVerdict",
             "LabRunEvent",
+            "LabExperimentSummary",
+            "LabExperimentView",
+            "LabStartRequest",
+            "LabJudgeRequest",
+            "LabStartResponse",
+            "LabCancelResponse",
         ] {
             assert!(ts.contains(&format!("export type {name} =")), "{name}");
         }
