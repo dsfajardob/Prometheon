@@ -115,6 +115,8 @@ export type AgentConfigFile = {
 	declared_outputs?: CustomAgentContractOutput[] | null,
 	/**  The agent's loop guard. [`LoopGuardConfig::default`] when missing. */
 	loop_guard?: LoopGuardConfig | null,
+	/**  Plugins this agent turns on or off, or whose settings it changes, by plugin id. */
+	plugins?: { [key in PluginId]: PluginOverride } | null,
 };
 
 export type AgentConfigFileDocument = {
@@ -247,6 +249,8 @@ export type AgentOverride = {
 	 */
 	env_names?: string[] | null,
 	enabled?: boolean | null,
+	/**  Plugins this layer turns on or off, or whose settings it changes, by plugin id. */
+	plugins?: { [key in PluginId]: PluginOverride } | null,
 };
 
 /**  Complete payload for rendering an agent performance card. */
@@ -326,7 +330,17 @@ export type AgentToolCall =
  *  The tools the app offers to agents. Which of them a step's agents get is declared in the
  *  flow, never decided by an agent's name or role.
  */
-export type AgentToolName = "ask_agent" | "ask_user" | "submit_output" | "save_artifact" | "get_artifact" | "state_get" | "state_set" | "open_context";
+export type AgentToolName = "ask_agent" | "ask_user" | "submit_output" | "save_artifact" | "get_artifact" | "state_get" | "state_set" | "open_context" | 
+/**
+ *  A host module's tool, as its calls are logged. Never granted: a module's tools are offered
+ *  where its plugin is on, not through a grant.
+ */
+"host_module_tool" | 
+/**
+ *  A plugin's tool called through the `prometheon-tool plugin` helper, as its calls are
+ *  logged. Never granted: a plugin's tools reach a node only where the plugin is on for it.
+ */
+"plugin_tool";
 
 /**
  *  The answer to one tool call. `Refused` is an answer too: the agent reads the reason and
@@ -365,6 +379,13 @@ export type AgentUiMetadata = {
 	env_names?: string[] | null,
 	sort_index?: number | null,
 	avatar_file?: string | null,
+	/**  The agent file's plugin changes (`AgentConfigFile::plugins`), kept through reads and writes. */
+	plugins?: { [key in PluginId]: PluginOverride } | null,
+	/**
+	 *  The plugin whose definition file this agent comes from, while that plugin is on; missing
+	 *  for shipped and user agents. Read-only: an edit writes the user's own copy.
+	 */
+	source_plugin_id?: PluginId | null,
 };
 
 export type AgentUsageReference = {
@@ -383,6 +404,8 @@ export type ApiErrorEnvelope = {
 	 *  to copy (the `missing_git_identity` fields say which binding).
 	 */
 	missing_git_identity?: MissingGitIdentity[] | null,
+	/**  Set when a plugin route refused the request: the structured reason. */
+	plugin_refusal?: PluginRefusal | null,
 };
 
 export type ApiErrorResponse = {
@@ -897,6 +920,11 @@ export type CommitAuthorMode = "KeepAgentName" | "UseGitConfig";
 export type ComposedPromptBundle = {
 	system_parts: ComposedPromptPart[],
 	main_parts: ComposedPromptPart[],
+	/**
+	 *  What went wrong while the prompts were composed, such as a plugin context provider that
+	 *  failed. Shown with the invocation; never part of a prompt.
+	 */
+	warnings?: string[],
 };
 
 export type ComposedPromptPart = {
@@ -1453,6 +1481,19 @@ export type EdgeInteraction = "OutputHandoff" | "Conversation" | "NextRound";
 
 export type EdgeKind = "Forward" | "LoopBack";
 
+/**  A plugin with every layer applied, for one run or screen. */
+export type EffectivePlugin = {
+	plugin_id: PluginId,
+	enabled: boolean,
+	/**  The layer that decided `enabled`; `None` when no layer set it (off). */
+	deciding_layer?: PluginLayer | null,
+	settings: { [key in string]: Value },
+	/**  Settings no layer set, so they hold the manifest's default. */
+	defaulted_keys: string[],
+	/**  Permission settings forced to their safe value (consult and trial runs). */
+	forced_safe_keys: string[],
+};
+
 /**  The preferences in force for the user, or for one project. */
 export type EffectivePreferences = {
 	/**  Every preference filled, the app default where no layer sets it. */
@@ -1663,6 +1704,11 @@ export type FlowConfigFileDocument = {
 	config: FlowConfigFile,
 	raw_json: string,
 	secret_warnings?: ExportSecretWarning[] | null,
+	/**
+	 *  The plugin whose contributed file this template comes from, while that plugin is on;
+	 *  missing for shipped and user templates (a user file with the same id wins).
+	 */
+	source_plugin_id?: PluginId | null,
 };
 
 export type FlowConnectionDef = {
@@ -1911,6 +1957,14 @@ export type FlowTemplate = {
 };
 
 export type FlowTemplateId = string;
+
+/**
+ *  One entry of `GET /api/flow-graph-templates`: the compiled template and, for a template a
+ *  plugin contributes, that plugin (missing for shipped and user templates).
+ */
+export type FlowTemplateListEntry = {
+	source_plugin_id?: PluginId | null,
+} & FlowGraph;
 
 export type FlowTurnDef = {
 	id: StepId,
@@ -2597,6 +2651,40 @@ export type InstallLibrarySourceRequest = {
 	selected_item_ids: LibraryItemId[],
 };
 
+/**  Install a plugin. Refused with `ReviewChanged` when the review no longer has this hash. */
+export type InstallPluginRequest = {
+	source: PluginSourceRequest,
+	approved_review_hash: Blake3Hash,
+	/**
+	 *  The pin the preview showed. Required: install refuses with `ReviewChanged` when it is
+	 *  absent or the files changed since.
+	 */
+	expected_pin?: PluginPin | null,
+};
+
+/**  One installed plugin, kept in `{FLOW_DATA_DIR}/library-sources.json`. */
+export type InstalledPluginRecord = {
+	plugin_id: PluginId,
+	source_id: LibrarySourceId,
+	version: string,
+	pin: PluginPin,
+	approval: PluginApproval,
+	/**  Turned on for the whole app. Installed plugins are off until a layer turns them on. */
+	app_enabled: boolean,
+	/**  The pin before the last update, kept for rollback. */
+	previous_pin?: PluginPin | null,
+	/**
+	 *  The manifest the user reviewed, kept to list the plugin when its files are not on this
+	 *  machine (a Git plugin no workspace fetched yet).
+	 */
+	manifest?: PrometheonPluginManifest | null,
+	/**
+	 *  The hash of the package files the user approved (the root `.git` aside). A Git plugin's
+	 *  workspace copy must match both its commit and this hash to stay approved.
+	 */
+	content_hash?: Blake3Hash | null,
+};
+
 export type InstantiateTemplateRequest = {
 	name?: string | null,
 };
@@ -2804,6 +2892,7 @@ export type LibrarySourcesConfigFile = {
 	sources: LibrarySourceRecord[],
 	local_mcp_servers: LocalMcpServerConfig[],
 	plugin_settings: { [key in string]: Value },
+	installed_plugins?: InstalledPluginRecord[] | null,
 };
 
 export type LibrarySupportLevel = "Native" | "PromptFallback" | "None";
@@ -3233,11 +3322,184 @@ export type PlanWave = {
 	card_codes: string[],
 };
 
+/**  A tool the user runs from a surface by an explicit click. */
+export type PluginActionDef = {
+	id: string,
+	label: string,
+	/**  The plugin's MCP tool the action calls. */
+	tool: string,
+	description?: string | null,
+	/**  Bound of one call (30 s when missing, 600 s at most). */
+	timeout_seconds?: number | null,
+	/**
+	 *  The action's argument schema: arguments that do not fit it are refused (422) before the
+	 *  plugin starts, and the action form is drawn from it.
+	 */
+	arguments?: PluginSettingField[],
+};
+
+/**  One action the user ran, as the action log keeps it. */
+export type PluginActionLogEntry = {
+	action_id: string,
+	arguments: Value,
+	at_utc_ms: number,
+	result: PluginToolResult,
+};
+
+/**
+ *  `POST /api/plugins/{id}/actions/{action}`: run a declared action once in a project. The
+ *  answer is the call's [`PluginToolResult`].
+ */
+export type PluginActionRequest = {
+	project_id: ProjectId,
+	arguments?: { [key in string]: Value },
+};
+
+/**  Whether the user approved what the plugin may do. */
+export type PluginApproval = 
+/**  Installed or updated, and waiting for the user to approve the trust review. */
+{ status: "pending" } | { status: "approved"; review: PluginTrustReview; 
+/**  Hash of the review the user saw and approved. */
+review_hash: Blake3Hash; approved_at_utc_ms: number };
+
+/**  Why the host called a plugin tool. The host calls a plugin only in these cases. */
+export type PluginCallReason = "action" | "context_provider" | "tool_relay";
+
 export type PluginCapabilityKind = "mcp_tools" | "skill" | "commands" | "inspector_trace";
+
+export type PluginCompatibility = { status: "compatible" } | { status: "incompatible"; reason: PluginIncompatibility };
+
+/**
+ *  A tool the host may call at run start to pin context into a prompt, for agents or steps that
+ *  opted in to it (`PluginOverride::context_providers`).
+ */
+export type PluginContextProviderDef = {
+	id: string,
+	label: string,
+	tool: string,
+	/**  Its output is cut to this many tokens; [`PLUGIN_CONTEXT_DEFAULT_MAX_TOKENS`] when missing. */
+	max_tokens?: number | null,
+};
+
+/**  What a plugin adds to the host while it is on. */
+export type PluginContributions = {
+	surfaces?: PluginSurfaceDef[],
+	actions?: PluginActionDef[],
+	context_providers?: PluginContextProviderDef[],
+	/**  JSON files under the plugin's data folder the host may read for surfaces. */
+	data_globs?: string[],
+	/**
+	 *  Definition files (relative to the plugin folder) layered between the shipped
+	 *  definitions and the user's while the plugin is on.
+	 */
+	agents?: string[],
+	flows?: string[],
+	session_templates?: string[],
+};
+
+/**  A project whose copy of a Git plugin's files could not be fetched or moved to its pin. */
+export type PluginCopyFailure = {
+	workspace: string,
+	detail: string,
+};
+
+/**  How much data a plugin keeps in one workspace, shown before it is deleted. */
+export type PluginDataUsage = {
+	workspace: string,
+	bytes: number,
+};
+
+/**
+ *  The answer of an app-level turn-on that could not make a Git plugin's copy everywhere (`200`;
+ *  a turn-on with nothing to report answers `204` with no body).
+ */
+export type PluginEnablementResult = {
+	copy_failures?: PluginCopyFailure[] | null,
+};
+
+export type PluginEnablementScope = { kind: "app" } | { kind: "project"; workspace: string };
+
+/**  Whether a variable the plugin reads is set. Never its value. */
+export type PluginEnvVarStatus = {
+	name: string,
+	is_set: boolean,
+};
+
+export type PluginGraphEdge = {
+	from: string,
+	to: string,
+	label?: string | null,
+};
+
+export type PluginGraphNode = {
+	id: string,
+	label: string,
+};
+
+/**  The range of host plugin API versions a plugin supports, both ends included. */
+export type PluginHostApiRange = {
+	min: number,
+	max: number,
+};
+
+/**  The name of a first-party feature compiled into the daemon. */
+export type PluginHostModuleId = string;
+
+/**  A plugin's id (`PrometheonPluginManifest::plugin_id`). */
+export type PluginId = string;
+
+/**  Why a plugin cannot be turned on in this host. */
+export type PluginIncompatibility = { reason: "unsupported_schema_version"; schema_version: number } | { reason: "host_api_out_of_range"; min: number; max: number; host: number } | { reason: "unknown_host_module"; host_module: PluginHostModuleId } | 
+/**  A capability this host does not know, read from the raw manifest. */
+{ reason: "unknown_capability"; capability: string } | 
+/**
+ *  The package cannot be read or is refused (a symlink, a nested `.git`, a special file, a
+ *  secret, a file over the caps, a manifest that does not validate); `detail` says which.
+ */
+{ reason: "package_unreadable"; detail: string } | 
+/**  Another installed plugin already names this host module: one module, one plugin. */
+{ reason: "host_module_taken"; host_module: PluginHostModuleId; plugin_id: PluginId };
 
 export type PluginInspectorTraceDef = {
 	label: string,
 	relative_glob: string,
+};
+
+export type PluginKeyValue = {
+	label: string,
+	value: string,
+};
+
+/**  Where a plugin can be turned on or off, from the least to the most specific. */
+export type PluginLayer = "app" | "project" | "agent" | "flow_node" | "session";
+
+/**  One plugin in the plugin list, installed or available. */
+export type PluginListEntry = {
+	manifest: PrometheonPluginManifest,
+	record?: InstalledPluginRecord | null,
+	state: PluginState,
+	compatibility: PluginCompatibility,
+	trust_review: PluginTrustReview,
+	review_hash: Blake3Hash,
+	env: PluginEnvVarStatus[],
+	/**  The version an update would bring, when one is known. */
+	update_available?: string | null,
+	/**
+	 *  Why the plugin needs approval or is incompatible, in words (files changed since approved,
+	 *  a package that cannot be read).
+	 */
+	state_reason?: string | null,
+	/**
+	 *  After an update or a roll back: the projects where the plugin is on whose copy of a Git
+	 *  plugin's files could not be moved to the new pin (the plugin is not effective there until
+	 *  it is).
+	 */
+	copy_failures?: PluginCopyFailure[] | null,
+	/**
+	 *  The values saved for the whole app (`PUT /api/plugins/{id}/settings`, app scope), so a
+	 *  settings form opens from them; absent when none were saved.
+	 */
+	app_settings?: { [key in string]: Value } | null,
 };
 
 export type PluginMcpServerDef = {
@@ -3246,17 +3508,301 @@ export type PluginMcpServerDef = {
 	transport: string,
 };
 
+/**
+ *  One layer's change to one plugin. A field left out is inherited from the layer below;
+ *  settings merge key by key.
+ */
+export type PluginOverride = {
+	enabled?: boolean | null,
+	settings?: { [key in string]: Value } | null,
+	/**  Context providers (by `PluginContextProviderDef::id`) this layer opts in to. */
+	context_providers?: string[] | null,
+};
+
+/**  What a plugin declares it does, shown to the user as a trust review before install. */
+export type PluginPermissions = {
+	/**  Commands the plugin runs (program names, not command lines with user text). */
+	runs?: string[],
+	/**  Names of environment variables it reads. Names only. */
+	reads_env?: string[],
+	/**  Where it writes: its own data folder, or named workspace folders (relative paths). */
+	writes?: string[],
+	network_hosts?: string[],
+	/**  Host grants it uses, such as `brain_write`. */
+	uses_grants?: string[],
+	/**  It starts CLI runs, which spend the user's CLI subscription quota. */
+	spends_quota?: boolean,
+};
+
+/**  Where the installed files of a plugin are pinned. */
+export type PluginPin = 
+/**  A Git plugin at this commit. */
+{ kind: "commit"; commit: string } | 
+/**  A local folder plugin by the BLAKE3 hash of its files. */
+{ kind: "content_hash"; hash: Blake3Hash };
+
+/**  What installing a plugin would bring, shown before the user approves it. */
+export type PluginPreview = {
+	manifest: PrometheonPluginManifest,
+	compatibility: PluginCompatibility,
+	trust_review: PluginTrustReview,
+	review_hash: Blake3Hash,
+	/**
+	 *  What an install would pin: the hash of the folder's files or the Git commit. Absent when
+	 *  the plugin cannot be installed.
+	 */
+	pin?: PluginPin | null,
+};
+
+/**  The project a plugin read is for (`GET /api/plugins/{id}/data/{path}`). */
+export type PluginProjectQuery = {
+	project_id: ProjectId,
+};
+
+/**  Why a plugin route refused a request, carried in `ApiErrorEnvelope::plugin_refusal`. */
+export type PluginRefusal = { code: "review_changed" } | { code: "incompatible"; reason: PluginIncompatibility } | { code: "duplicate_plugin" } | { code: "in_use"; agents: AgentId[]; flows: FlowId[]; 
+/**
+ *  Unfinished sessions that name the plugin's contributed agents or flows (boxed so
+ *  every API error stays small).
+ */
+sessions?: PluginSessionUse[] | null; 
+/**
+ *  Session templates (ids) of the user or of another plugin that name the plugin's
+ *  contributed agents or flows.
+ */
+session_templates?: string[] | null } | { code: "plugin_not_enabled" } | { code: "not_approved" } | { code: "unknown_action" } | { code: "invalid_arguments"; field: string } | { code: "data_path_refused" } | 
+/**  A declared data file is over the 2 MiB the host reads. */
+{ code: "data_file_too_large" } | 
+/**  A run, a plugin call or a session hook is using the plugin right now. */
+{ code: "run_in_progress" } | 
+/**  A known project's store cannot be opened, so the change cannot be made there. */
+{ code: "project_unavailable"; workspace: string } | 
+/**  There is no earlier version to roll back to. */
+{ code: "no_earlier_version" } | 
+/**
+ *  A workspace's `.prometheon` folder, or a folder inside it, is a symlink: nothing is
+ *  deleted through it.
+ */
+{ code: "symlinked_workspace_folder" };
+
+/**
+ *  What kind of run a plugin's settings are resolved for: permission settings are forced safe
+ *  on consult and trial runs.
+ */
+export type PluginRunKind = "work" | "consult" | "trial";
+
+/**
+ *  One installed plugin as a project (and an agent) sees it outside a run: each layer's own
+ *  change, absent when that layer sets nothing, and the result of the resolver over them.
+ */
+export type PluginScopeEntry = {
+	plugin_id: PluginId,
+	/**
+	 *  The app layer, the project's settings and its change to every agent and, with an agent,
+	 *  that agent's layers (docs/PLUGINS.md §6.4 "Effective outside a run").
+	 */
+	effective: EffectivePlugin,
+	/**  The app layer: `enabled` only when it is on for the app, and the app's settings. */
+	app?: PluginOverride | null,
+	/**  The project's settings file (`ProjectSettingsFile::plugins`). */
+	project?: PluginOverride | null,
+	/**  The project's change to every agent (`__all__`). */
+	project_all_agents?: PluginOverride | null,
+	/**  The project's change to this agent (a user layer); only with `agent_id`. */
+	agent?: PluginOverride | null,
+	/**
+	 *  The agent profile's own `ui_meta.plugins` (a definition layer: it can turn a plugin off
+	 *  but never on, as in a run); only with `agent_id`.
+	 */
+	agent_file?: PluginOverride | null,
+};
+
+/**
+ *  `GET /api/plugins/scopes`: the project whose plugin layers to read and, optionally, one agent
+ *  whose own layers apply on top.
+ */
+export type PluginScopesQuery = {
+	project_id: ProjectId,
+	agent_id?: AgentId | null,
+};
+
+/**  `GET /api/plugins/scopes`: one entry per installed plugin, by plugin id. */
+export type PluginScopesResponse = {
+	project_id: ProjectId,
+	agent_id?: AgentId | null,
+	plugins: PluginScopeEntry[],
+};
+
+/**  A session that still uses a plugin's contributed agent or flow (titles are not unique). */
+export type PluginSessionUse = {
+	workspace: string,
+	session_id: SessionId,
+	title: string,
+};
+
+/**  The nine fixed session views, for a `SessionViewSection` surface. */
+export type PluginSessionView = "summary" | "turn" | "board" | "plan" | "graph" | "usage" | "assets" | "timeline" | "replay";
+
 export type PluginSettingField = {
 	key: string,
 	label: string,
 	field_type: PluginSettingFieldType,
 	default_value?: Value | null,
+	/**  Bounds of `Integer` and `Number` fields; fractions are kept as written. */
 	min?: number | null,
 	max?: number | null,
 	description?: string | null,
+	/**  Allowed values of an `Enum` field. */
+	options?: string[] | null,
+	/**  Where the setting can be changed; every scope when missing. */
+	scopes?: PluginSettingScope[] | null,
+	/**
+	 *  A permission setting: `default_value` is its safe value, which it starts at and is
+	 *  forced to on consult and trial runs. Requires `default_value` (PLUGMAN-02 refuses the
+	 *  manifest otherwise); the trust review lists permission settings with their safe values.
+	 */
+	permission?: boolean,
 };
 
-export type PluginSettingFieldType = "string" | "integer" | "boolean";
+export type PluginSettingFieldType = "string" | "integer" | "boolean" | "number" | "enum";
+
+/**  Where a plugin setting can be changed. */
+export type PluginSettingScope = "app" | "project" | "agent";
+
+/**  Where the host places a declared surface. */
+export type PluginSlot = "app_page" | "project_section" | "session_view_section" | "inspector_panel" | "agent_section";
+
+/**  Where a plugin to preview or install comes from. */
+export type PluginSourceRequest = { kind: "local_folder"; path: string } | { kind: "git"; url: string; git_ref?: string | null };
+
+/**  A plugin's state as the plugin list shows it. */
+export type PluginState = "needs_approval" | "incompatible" | "off" | "on";
+
+/**
+ *  A screen the host draws from data the plugin writes as JSON in its data folder. No plugin
+ *  UI code is ever loaded.
+ */
+export type PluginSurfaceDef = {
+	id: string,
+	title: string,
+	slot: PluginSlot,
+	view: PluginViewKind,
+	/**  File relative to the plugin's data folder, matched by one of `data_globs`. */
+	data_file: string,
+	/**  The session view the section goes in; only for `SessionViewSection`. */
+	session_view?: PluginSessionView | null,
+	/**  Actions (by `PluginActionDef::id`) offered on this surface. */
+	actions?: string[],
+};
+
+export type PluginToolOutcome = 
+/**  The tool answered; `is_error` is the MCP tool result's own error flag. */
+{ outcome: "ok"; content: Value; is_error: boolean } | { outcome: "failed"; message: string } | { outcome: "timed_out" } | { outcome: "cancelled" } | { outcome: "output_too_large" };
+
+/**  The recorded result of one bounded host-to-plugin call. */
+export type PluginToolResult = {
+	plugin_id: PluginId,
+	tool: string,
+	reason: PluginCallReason,
+	duration_ms: number,
+} & PluginToolOutcome;
+
+/**  One trace file, by its path relative to the plugin's data folder. */
+export type PluginTraceFile = {
+	path: string,
+	content: Value,
+};
+
+/**  The trace files, by path; `truncated` when a cap stopped the read or a file was too large. */
+export type PluginTraceList = {
+	traces: PluginTraceFile[],
+	truncated: boolean,
+};
+
+/**
+ *  `GET /api/plugins/{id}/traces`: a project, optionally one run and one node (the trace's
+ *  top-level `run_id` and `node_id` keys).
+ */
+export type PluginTraceQuery = {
+	project_id: ProjectId,
+	run_id?: RunId | null,
+	node_id?: NodeId | null,
+};
+
+export type PluginTraceStep = {
+	label: string,
+	detail?: string | null,
+	at_utc_ms?: number | null,
+};
+
+/**
+ *  How a new trust review differs from the approved one. `widens` is true when anything was
+ *  added or changed, or a permission setting lost its flag, which needs a new approval; a
+ *  removal alone is neutral.
+ */
+export type PluginTrustDiff = {
+	added: PluginTrustReview,
+	removed: PluginTrustReview,
+	widens: boolean,
+};
+
+/**
+ *  What the plugin may do according to its manifest and its scanned files. `runs` holds full
+ *  command lines (the MCP server's command with its args).
+ */
+export type PluginTrustReview = {
+	runs: string[],
+	/**  Environment variable names. Names only. */
+	reads_env: string[],
+	writes: string[],
+	network_hosts: string[],
+	uses_grants: string[],
+	spends_quota: boolean,
+	/**  Script and binary files found in the plugin folder (relative paths). */
+	script_files: string[],
+	/**
+	 *  Permission settings with their safe value: `label` is the setting key, `value` its
+	 *  `default_value` as JSON.
+	 */
+	permission_settings?: PluginKeyValue[],
+	host_module?: PluginHostModuleId | null,
+	ui_module?: string | null,
+	/**  Each action and context provider as `<kind>:<id>-><tool>`. */
+	tools?: string[],
+	/**  Contributed agent, flow and session template files. */
+	definition_files?: string[],
+	data_globs?: string[],
+	skill_file?: string | null,
+	capabilities?: PluginCapabilityKind[],
+};
+
+export type PluginUpdatePreview = {
+	from_version: string,
+	to_version: string,
+	from_pin: PluginPin,
+	to_pin: PluginPin,
+	diff: PluginTrustDiff,
+	compatibility: PluginCompatibility,
+	/**  The new version's review hash: applying an update that widens the review needs it. */
+	review_hash?: Blake3Hash | null,
+};
+
+export type PluginViewCard = {
+	title: string,
+	body?: string | null,
+	badges?: string[],
+};
+
+/**  Typed data a surface's file holds, drawn by the host. */
+export type PluginViewData = { kind: "table"; columns: string[]; rows: Value[][] } | { kind: "key_value"; entries: PluginKeyValue[] } | { kind: "cards"; cards: PluginViewCard[] } | { kind: "text"; text: string } | { kind: "diff"; before: string; after: string; path?: string | null } | { kind: "trace"; steps: PluginTraceStep[] } | { kind: "graph"; nodes: PluginGraphNode[]; edges: PluginGraphEdge[] };
+
+/**  The kind of view a surface draws; its data file holds a `PluginViewData` of that kind. */
+export type PluginViewKind = "table" | "key_value" | "cards" | "text" | "diff" | "trace" | "graph";
+
+export type PluginsListResponse = {
+	installed: PluginListEntry[],
+	available: PluginListEntry[],
+};
 
 export type PortDataType = "Text" | "Json" | "Asset" | "Workspace" | "Any";
 
@@ -3450,8 +3996,15 @@ export type ProjectSettingsFile = {
 	 *  `AgentOverride::env_names`), added to each agent's own list. Names only.
 	 */
 	env_names?: string[] | null,
+	/**
+	 *  Legacy input (plugin v1): plugins this project turned on. Read, never written by v2
+	 *  routes; `plugins` replaces it.
+	 */
 	enabled_plugins?: string[],
+	/**  Legacy input (plugin v1): settings by plugin id. `plugins` replaces it. */
 	plugin_settings?: { [key in string]: Value },
+	/**  This project's change to each plugin (turn it on or off, settings, context providers). */
+	plugins?: { [key in PluginId]: PluginOverride } | null,
 };
 
 export type ProjectSpecDetail = {
@@ -3489,15 +4042,31 @@ export type PrometheonPluginManifest = {
 	author?: string | null,
 	homepage?: string | null,
 	license?: string | null,
+	/**
+	 *  Typed, so an unknown capability fails this parse: the PLUGMAN-02 validator reads the raw
+	 *  capability strings first and reports `PluginIncompatibility::UnknownCapability`.
+	 */
 	capabilities: PluginCapabilityKind[],
 	env_names: string[],
 	settings_schema: PluginSettingField[],
 	mcp_server?: PluginMcpServerDef | null,
 	skill_file?: string | null,
 	inspector_trace?: PluginInspectorTraceDef | null,
+	host_api?: PluginHostApiRange | null,
+	permissions?: PluginPermissions | null,
+	contributes?: PluginContributions | null,
+	/**  First-party only: a feature compiled into the daemon. */
+	host_module?: PluginHostModuleId | null,
+	/**  First-party only: a screen module compiled into the app. */
+	ui_module?: string | null,
 };
 
-export type PromptPartOrigin = "AgentSystem" | "ProjectInstruction" | "ProjectFolders" | "SkillsAndRules" | "LibrarySkills" | "PinnedContext" | "MainTemplate" | "HandoffBrief" | "CardContext" | "RuntimeFooter";
+export type PromptPartOrigin = "AgentSystem" | "ProjectInstruction" | "ProjectFolders" | "SkillsAndRules" | "LibrarySkills" | "PinnedContext" | 
+/**
+ *  Text a plugin's context provider returned for this invocation; its part's `source` is
+ *  `<plugin>/<provider>`. Untrusted plugin output: only ever in the main prompt.
+ */
+"PluginContext" | "MainTemplate" | "HandoffBrief" | "CardContext" | "RuntimeFooter";
 
 /**  A document a passed check made read-only for later steps, as it was when it was locked. */
 export type ProtectedDocumentSnapshot = {
@@ -4415,6 +4984,8 @@ export type SessionTemplateDocument = {
 	has_cards_contract: boolean,
 	config: SessionTemplateConfigFile,
 	raw_json: string,
+	/**  The plugin this template comes from, when a plugin contributes it. */
+	source_plugin_id?: PluginId | null,
 };
 
 export type SessionTemplateTurnDef = {
@@ -4492,6 +5063,21 @@ export type SessionTurn = {
 export type SetBreakpointsRequest = {
 	breakpoints: BreakpointTarget[],
 	step_mode?: boolean | null,
+};
+
+/**  Turn a plugin on or off at one scope; `None` clears the scope's choice. */
+export type SetPluginEnablementRequest = {
+	scope: PluginEnablementScope,
+	enabled?: boolean | null,
+};
+
+/**
+ *  Replace a plugin's settings at one scope; each value is checked against the manifest's
+ *  settings schema and the secret scan.
+ */
+export type SetPluginSettingsRequest = {
+	scope: PluginEnablementScope,
+	settings: { [key in string]: Value },
 };
 
 /**
@@ -4876,6 +5462,10 @@ export type ToolCallRecord = {
 	is_error: boolean,
 	started_at_utc_ms: number,
 	duration_ms: number,
+	/**  `<module>/<tool>` when `tool` is `host_module_tool`. */
+	module_tool?: string | null,
+	/**  `<plugin>/<tool>` when `tool` is `plugin_tool`. */
+	plugin_tool?: string | null,
 };
 
 /**  The run a ticket stands for, and what that run may call. */
@@ -5126,6 +5716,17 @@ export type UpdateFlowBindingRequest = {
 
 export type UpdateLibrarySourceRequest = {
 	apply: boolean,
+};
+
+/**  Check for an update, or apply it with the review hash and pin its preview showed. */
+export type UpdatePluginRequest = {
+	apply: boolean,
+	approved_review_hash?: Blake3Hash | null,
+	/**
+	 *  The pin the update preview showed (`to_pin`). Required to apply: refused with
+	 *  `ReviewChanged` when absent or the files changed since.
+	 */
+	expected_pin?: PluginPin | null,
 };
 
 export type UpdateProjectRequest = {

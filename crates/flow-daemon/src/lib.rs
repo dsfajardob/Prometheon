@@ -57,6 +57,12 @@ pub mod node_review_gates;
 pub mod output_probe;
 pub mod overrides_db;
 pub mod overrides_routes;
+pub mod plugin_check;
+pub mod plugin_context;
+pub mod plugin_definitions;
+pub mod plugin_host_routes;
+pub mod plugin_modules;
+pub mod plugins_routes;
 pub mod preferences_routes;
 pub mod projects_db;
 pub mod projects_routes;
@@ -129,6 +135,9 @@ pub struct DaemonConfig {
     /// as the global Git config, its folder as `HOME` and no system config: tests point it at a
     /// sandbox, never the user's identity.
     pub git_config_global: Option<PathBuf>,
+    /// Where a plugin's Git repository is cloned for a preview, install, update or roll back;
+    /// each clone is removed when the call returns.
+    pub plugin_clone_dir: PathBuf,
 }
 
 impl Default for DaemonConfig {
@@ -140,6 +149,7 @@ impl Default for DaemonConfig {
             static_dir: None,
             allowed_origins: Vec::new(),
             git_config_global: None,
+            plugin_clone_dir: std::env::temp_dir(),
         }
     }
 }
@@ -233,6 +243,14 @@ pub async fn start_daemon_as(
     start_daemon_inner(config, harness_registry, detector, origin).await
 }
 
+/// Same as [`start_daemon`] with a detector that searches no folder, so no CLI on this computer
+/// is found or started: for tests of the shell around the daemon.
+pub async fn start_daemon_without_clis(config: DaemonConfig) -> Result<RunningDaemon, DaemonError> {
+    let none =
+        HostCliProviderDetector::with_options(Some(Vec::new()), std::time::Duration::from_secs(1));
+    start_daemon_with_detector(config, Arc::new(none)).await
+}
+
 /// Same as [`start_daemon`], running the identical startup definition reconciliation while
 /// accepting a custom [`CliProviderDetector`] (e.g., deterministic fake-`PATH` detectors in tests).
 pub async fn start_daemon_with_detector(
@@ -303,13 +321,16 @@ async fn start_daemon_inner(
     let detection_cache =
         HarnessDetectionCache::spawn_warmup(Arc::clone(&provider_detector), shutdown_token.clone());
 
-    let tool_service = tool_service::AgentToolService::default();
+    // The host modules compiled into this daemon, built once; dormant until their plugin is on.
+    let mut tool_service = tool_service::AgentToolService::default();
+    tool_service.host_modules = Arc::new(plugin_modules::HostModuleRegistry::compiled());
     let helper_dir = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(PathBuf::from));
     let probe = limit_holds::AdapterProbe {
         harnesses: Arc::clone(&harness_registry),
         adapter: Arc::clone(&harness_adapter),
+        detection: detection_cache.clone(),
     };
     let limit_holds =
         limit_holds::LimitHoldScheduler::new(db.clone(), Arc::clone(&workspaces), Arc::new(probe));
@@ -387,6 +408,7 @@ async fn start_daemon_inner(
         triggers: Arc::default(),
         // Read before the first request, so it finds the global identity.
         git_identity: git_identity_cache::GitIdentityCache::boot(Arc::new(identity_probe)).await,
+        plugin_clone_dir: config.plugin_clone_dir.clone(),
     };
     // An emergency stop's hold on triggers outlives the daemon that made it.
     state.emergency_stop.restore(&state.db).await;

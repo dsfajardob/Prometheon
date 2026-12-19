@@ -951,11 +951,7 @@ pub fn bind_flow_graph(
         }
     }
 
-    let binaries: BTreeMap<HarnessId, PathBuf> = detections
-        .iter()
-        .filter(|d| d.installed)
-        .filter_map(|d| Some((d.harness_id.clone(), d.resolved_path.clone()?)))
-        .collect();
+    let binaries = crate::agent_binding::detected_binaries(detections);
 
     let mut static_vars = BTreeMap::new();
     if let Some(proj) = project {

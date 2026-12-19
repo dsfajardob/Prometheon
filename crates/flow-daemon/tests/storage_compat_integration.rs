@@ -385,6 +385,7 @@ async fn boot(data_dir: &Path) -> Result<RunningDaemon, Box<dyn std::error::Erro
         static_dir: None,
         allowed_origins: Vec::new(),
         git_config_global: support::test_git_config(),
+        plugin_clone_dir: std::env::temp_dir(),
     };
     Ok(
         flow_daemon::start_daemon_with_detector(support::accepted(config), Arc::new(FakeClis))
@@ -595,7 +596,7 @@ async fn a_broken_or_newer_project_settings_file_is_never_written_over() -> Test
 
     // A plugin toggle and an overrides write at the same time both survive in the file.
     let toggle = json!({
-        "enabled": true, "settings": { "mode": "fast" }, "project_id": project["id"],
+        "enabled": true, "settings": { "note_limit": 35 }, "project_id": project["id"],
     });
     let more = json!({ "updates": [{
         "agent_id": null, "override_patch": { "env_names": ["RUST_LOG", "HOME"] },
@@ -613,7 +614,7 @@ async fn a_broken_or_newer_project_settings_file_is_never_written_over() -> Test
             send(
                 &daemon,
                 Method::PUT,
-                "/api/library/plugins/plg_demo/settings",
+                "/api/library/plugins/graph-rag/settings",
                 Some(toggle.clone()),
             ),
         )
@@ -640,7 +641,7 @@ async fn a_broken_or_newer_project_settings_file_is_never_written_over() -> Test
         send(
             &daemon,
             Method::PUT,
-            "/api/library/plugins/plg_demo/settings",
+            "/api/library/plugins/graph-rag/settings",
             Some(toggle)
         ),
         send(&daemon, Method::PUT, &uri, Some(more)),
@@ -649,10 +650,12 @@ async fn a_broken_or_newer_project_settings_file_is_never_written_over() -> Test
     assert!(plugin_status.is_success(), "{plugin_status} {plugin_body}");
     assert_eq!(overrides_status, StatusCode::OK, "{overrides_body}");
     let saved = read_json(&settings)?;
-    assert_eq!(saved["enabled_plugins"], json!(["plg_demo"]), "{saved}");
+    // The bundled graph-rag plugin is not installed: `enabled` stays a legacy entry and the
+    // settings go to the project's layer for it (EPC-024).
+    assert_eq!(saved["enabled_plugins"], json!(["graph-rag"]), "{saved}");
     assert_eq!(
-        saved["plugin_settings"]["plg_demo"],
-        json!({ "mode": "fast" })
+        saved["plugins"]["graph-rag"]["settings"],
+        json!({ "note_limit": 35 })
     );
     assert_eq!(
         saved["agent_overrides"][0]["changes"]["env_names"],

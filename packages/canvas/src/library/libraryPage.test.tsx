@@ -10,8 +10,8 @@ import type {
   LocalMcpServerConfig,
   PrometheonPluginManifest,
 } from '@prometheon/contracts';
-import { LibraryHttpError, useLibraryStore } from '@prometheon/domain';
-import type { LibraryApiClient, UpdatePluginSettingsPayload } from '@prometheon/domain';
+import { LibraryHttpError, useLibraryStore, useNavigationStore } from '@prometheon/domain';
+import type { LibraryApiClient } from '@prometheon/domain';
 import { LibraryPage } from './LibraryPage';
 
 function makeMockClient(overrides: Partial<LibraryApiClient> = {}): LibraryApiClient {
@@ -57,7 +57,6 @@ function makeMockClient(overrides: Partial<LibraryApiClient> = {}): LibraryApiCl
       usage_count: 0,
       cli_support: [],
     })),
-    updatePluginSettings: vi.fn(async (): Promise<void> => {}),
     ...overrides,
   };
 }
@@ -309,7 +308,7 @@ describe('LibraryPage', () => {
     expect(conflictBox.textContent).toContain('Code Reviewer');
   });
 
-  it('renders generic plugin settings schema in detail drawer and saves opt-in settings', async () => {
+  it('points a plugin item to Settings → Plugins instead of editing its settings in the drawer', async () => {
     const pluginItem: LibraryScannedItem = {
       id: 'plg_indexer',
       source_id: 'builtin',
@@ -328,49 +327,24 @@ describe('LibraryPage', () => {
       plugin_manifest: SAMPLE_PLUGIN_MANIFEST,
       content_preview: '{ "plugin_id": "code-context-indexer" }',
     };
-
-    let savedPluginId = '';
-    let savedPayload: UpdatePluginSettingsPayload | null = null;
     const client = makeMockClient({
       listItems: vi.fn(async () => [pluginItem]),
       getItem: vi.fn(async () => pluginItem),
-      updatePluginSettings: vi.fn(async (pluginId, payload) => {
-        savedPluginId = pluginId;
-        savedPayload = payload;
-      }),
     });
 
     render(<LibraryPage libraryClient={client} activeProjectId="prj_123" />);
-    const itemBtn = await screen.findByTestId('library-item-plg_indexer');
-    fireEvent.click(itemBtn);
+    fireEvent.click(await screen.findByTestId('library-item-plg_indexer'));
 
     const drawer = await screen.findByTestId('library-item-detail-drawer');
     expect(drawer.textContent).toContain('INDEXER_CACHE_DIR');
     expect(drawer.textContent).toContain('ClaudeCode: Native');
-    expect(drawer.textContent).toContain('Codex: PromptFallback');
-
-    fireEvent.click(within(drawer).getByTestId('plugin-enabled-toggle'));
-    fireEvent.change(within(drawer).getByTestId('plugin-setting-index_branch'), {
-      target: { value: 'release' },
-    });
-    fireEvent.change(within(drawer).getByTestId('plugin-setting-max_depth'), {
-      target: { value: '25' },
-    });
-    fireEvent.click(within(drawer).getByTestId('plugin-setting-include_tests'));
-
-    fireEvent.click(within(drawer).getByTestId('plugin-settings-save'));
-    await waitFor(() => {
-      expect(savedPluginId).toBe('code-context-indexer');
-    });
-    expect(savedPayload).toEqual({
-      enabled: true,
-      project_id: 'prj_123',
-      settings: {
-        index_branch: 'release',
-        max_depth: 10,
-        include_tests: true,
-      },
-    });
+    expect(within(drawer).queryByTestId('plugin-settings-form')).toBeNull();
+    expect(within(drawer).queryByTestId('plugin-enabled-toggle')).toBeNull();
+    expect(drawer.querySelectorAll('input, select, [role="switch"], [role="combobox"]')).toHaveLength(0);
+    expect(within(drawer).getByTestId('plugin-settings-link').textContent).toContain("Plugin settings are in Settings → Plugins and in each project's settings.");
+    fireEvent.click(within(drawer).getByTestId('plugin-settings-open'));
+    expect(useNavigationStore.getState().activePage).toBe('settings');
+    expect(useNavigationStore.getState().settingsSectionId).toBe('plugins');
   });
 
   it('adds a Local MCP server with bare env variable names only', async () => {

@@ -93,6 +93,7 @@ async fn start_spec004_daemon(
             port: 0,
             static_dir: None,
             allowed_origins: Vec::new(),
+            plugin_clone_dir: std::env::temp_dir(),
             git_config_global: support::test_git_config(),
         }),
         Arc::new(ConfigurableProviderDetector { bin_dir }),
@@ -446,12 +447,13 @@ async fn start_daemon_seeds_all_defined_agents_automatically() -> TestResult {
     let expected = count_agent_definitions_on_disk()?;
     assert!(expected.total > 0);
     let data_dir = TempDir::new()?;
-    let daemon = start_daemon(support::accepted(DaemonConfig {
+    let daemon = support::start_daemon_without_clis(support::accepted(DaemonConfig {
         data_dir: data_dir.path().to_path_buf(),
         host: "127.0.0.1".to_owned(),
         port: 0,
         static_dir: None,
         allowed_origins: Vec::new(),
+        plugin_clone_dir: std::env::temp_dir(),
         git_config_global: support::test_git_config(),
     }))
     .await?;
@@ -490,6 +492,8 @@ async fn user_created_agent_writes_and_updates_and_deletes_config_file_without_m
         env_names: None,
         sort_index: None,
         avatar_file: None,
+        plugins: None,
+        source_plugin_id: None,
     };
 
     let create_req = CreateAgentProfileRequest {

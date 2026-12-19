@@ -17,7 +17,7 @@ use flow_contracts::{
     AgentToolName, NodeId, OutputContract, RunId, RunTicket, SessionId, ToolCallRecord,
     ToolGrantSet, TurnId, WorkspacePaths,
 };
-use flow_daemon::{DaemonConfig, RunningDaemon, ToolContext, start_daemon};
+use flow_daemon::{DaemonConfig, RunningDaemon, ToolContext};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -32,7 +32,7 @@ struct Fixture {
 
 async fn fixture() -> TestResult<Fixture> {
     let (data, ws) = (TempDir::new()?, TempDir::new()?);
-    let daemon = start_daemon(support::accepted(DaemonConfig {
+    let daemon = support::start_daemon_without_clis(support::accepted(DaemonConfig {
         data_dir: data.path().to_path_buf(),
         port: 0,
         git_config_global: support::test_git_config(),
@@ -61,6 +61,7 @@ fn context(
         invocation_id: "inv_1".into(),
         run_id: RunId::new("run_1"),
         node_id: NodeId::new("node_1"),
+        kind: flow_contracts::session_runtime::InvocationKind::Work,
         session_id: Some(SessionId("ses_1".into())),
         turn_id: Some(TurnId("turn_1".into())),
         card_id: None,

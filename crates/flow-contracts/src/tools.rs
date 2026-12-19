@@ -33,6 +33,12 @@ pub enum AgentToolName {
     StateGet,
     StateSet,
     OpenContext,
+    /// A host module's tool, as its calls are logged. Never granted: a module's tools are offered
+    /// where its plugin is on, not through a grant.
+    HostModuleTool,
+    /// A plugin's tool called through the `prometheon-tool plugin` helper, as its calls are
+    /// logged. Never granted: a plugin's tools reach a node only where the plugin is on for it.
+    PluginTool,
 }
 
 /// One call an agent makes.
@@ -254,6 +260,12 @@ pub struct ToolCallRecord {
     pub started_at_utc_ms: i64,
     #[specta(type = specta_typescript::Number)]
     pub duration_ms: u64,
+    /// `<module>/<tool>` when `tool` is `host_module_tool`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub module_tool: Option<String>,
+    /// `<plugin>/<tool>` when `tool` is `plugin_tool`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_tool: Option<String>,
 }
 
 #[cfg(test)]
@@ -288,6 +300,8 @@ mod tests {
             is_error: false,
             started_at_utc_ms: 1_000,
             duration_ms: 12,
+            module_tool: None,
+            plugin_tool: None,
         };
         let back: ToolCallRecord = serde_json::from_str(&serde_json::to_string(&record)?)?;
         assert_eq!(back, record);

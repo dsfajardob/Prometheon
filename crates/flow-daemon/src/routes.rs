@@ -504,6 +504,12 @@ impl HarnessDetectionCache {
         rx.borrow().clone().unwrap_or_default()
     }
 
+    /// The program `harness_id` runs as ([`flow_engine::detected_binary`]): `None` when
+    /// detection did not find it installed, and then nothing may start it.
+    pub async fn binary(&self, harness_id: &flow_contracts::HarnessId) -> Option<PathBuf> {
+        flow_engine::detected_binary(&self.get().await, harness_id)
+    }
+
     /// Replaces the cached detection list after an explicit `POST /api/harnesses/refresh`.
     pub fn set(&self, detections: Vec<HarnessDetection>) {
         self.detections.send_replace(Some(detections));
@@ -561,6 +567,8 @@ pub struct AppState {
     pub triggers: Arc<crate::triggers_service::TriggerService>,
     /// The Git commit identities read so far, in memory only (IDENTITY-02).
     pub git_identity: crate::git_identity_cache::GitIdentityCache,
+    /// `DaemonConfig::plugin_clone_dir`.
+    pub plugin_clone_dir: PathBuf,
 }
 
 #[derive(Serialize)]
@@ -615,6 +623,9 @@ pub fn build_router(
         .merge(crate::agent_cards_routes::agent_cards_router())
         .merge(crate::overrides_routes::overrides_router())
         .merge(crate::library_routes::library_router())
+        .merge(crate::plugins_routes::plugins_router())
+        .merge(crate::plugin_host_routes::plugin_host_router())
+        .merge(crate::plugin_modules::modules_router(&state))
         .merge(builder_mcp_router())
         .merge(builder_router())
         .merge(crate::artifacts_routes::artifacts_router())

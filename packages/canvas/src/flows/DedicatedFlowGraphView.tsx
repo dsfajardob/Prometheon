@@ -117,6 +117,8 @@ export interface DedicatedFlowGraphViewProps {
   readonly onBackToBuilder?: (() => void) | undefined;
   /** Reads an invocation's logged tool calls for the inspector; null fetches nothing. */
   readonly invocationsClient?: InvocationsApiClient | null | undefined;
+  /** The folder the latest run started here works in; null when not known. */
+  readonly runWorkspace?: string | null | undefined;
 }
 
 function folderDisplayName(folderPath: string): string {
@@ -169,6 +171,7 @@ export function DedicatedFlowGraphView(
     builderProjectId,
     onBackToBuilder,
     invocationsClient,
+    runWorkspace,
   } = props;
 
   const activeBuilderDraft = useBuilderStore((state) => state.activeDraft);
@@ -861,6 +864,7 @@ export function DedicatedFlowGraphView(
               onUpdateNode={onUpdateNode}
               onDeleteNode={onDeleteNode}
               invocationsClient={invocationsClient}
+              runWorkspace={runWorkspace}
             />
           </div>
         ) : selectedStep !== null ? (

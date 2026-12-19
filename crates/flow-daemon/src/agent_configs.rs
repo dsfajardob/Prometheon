@@ -42,6 +42,7 @@ use crate::{
     },
     error::{DaemonError, Spec002ApiError},
     flow_configs::detect_raw_command_nodes_in_json,
+    plugin_definitions,
     projects_db::ProjectsDbError,
     routes::AppState,
     stored_files::definition_file_body,
@@ -135,6 +136,7 @@ pub fn export_agent_config_file(
 
     Some(AgentConfigFile {
         extra: Default::default(),
+        plugins: ui_meta.and_then(|meta| meta.plugins.clone()),
         schema_version: AGENT_FILE_SCHEMA_VERSION,
         agent_id: profile.id.clone(),
         name: profile.name.clone(),
@@ -202,6 +204,7 @@ pub fn export_custom_program_config_file(profile: &AgentProfile) -> Option<Agent
     let ui = profile.ui_meta.as_ref();
     Some(AgentConfigFile {
         extra: Default::default(),
+        plugins: ui.and_then(|m| m.plugins.clone()),
         schema_version: AGENT_FILE_SCHEMA_VERSION,
         agent_id: profile.id.clone(),
         name: profile.name.clone(),
@@ -328,6 +331,7 @@ pub fn agent_profile_from_config_file(
                     .clone()
                     .or_else(|| cfg.declared_env_names.clone()),
                 sort_index: cfg.sort_index,
+                plugins: cfg.plugins.clone(),
                 ..AgentUiMetadata::default()
             }),
             created_at_utc_ms: ts_ms,
@@ -430,6 +434,8 @@ pub fn agent_profile_from_config_file(
             env_names: cfg.env_names.clone(),
             sort_index: cfg.sort_index,
             avatar_file: None,
+            plugins: cfg.plugins.clone(),
+            source_plugin_id: None,
         }),
         created_at_utc_ms: ts_ms,
         updated_at_utc_ms: ts_ms,
@@ -938,6 +944,12 @@ pub async fn seed_preconfigured_agents_from_dir(
     }
 
     let ts_ms = now_utc_ms();
+    // Shipped and user files first: a contributed agent never takes their name.
+    let from_plugin = |s: &Option<(String, String)>| {
+        (s.as_ref()).is_some_and(|(label, _)| plugin_definitions::source_plugin_id(label).is_some())
+    };
+    let mut sources: Vec<_> = sources.into_iter().collect();
+    sources.sort_by_key(|(_, s)| from_plugin(s));
     for (stem, source_opt) in sources {
         if skip_rebuild.contains(&stem) || (!can_prune && existing.contains_key(&stem)) {
             continue;
@@ -965,7 +977,26 @@ pub async fn seed_preconfigured_agents_from_dir(
         if let Some(prev) = db.get_agent(&profile.id).await.map_err(db_err)? {
             profile = preserve_agent_app_state(&prev, profile, file_brain_write);
         }
-        match db.upsert_indexed_agent(&profile, &hash).await {
+        let plugin = plugin_definitions::source_plugin_id(&label);
+        if let Some(meta) = profile.ui_meta.as_mut() {
+            meta.source_plugin_id.clone_from(&plugin);
+        }
+        let mut res = db.upsert_indexed_agent(&profile, &hash).await;
+        // A contributed agent an earlier index holds under the name gives it up to this file.
+        if matches!(res, Err(ProjectsDbError::DuplicateAgentName)) && plugin.is_none() {
+            let key = profile.name.to_lowercase();
+            let contributed = |a: &AgentProfile| {
+                a.name.to_lowercase() == key
+                    && existing.contains_key(a.id.as_str())
+                    && (a.ui_meta.as_ref()).is_some_and(|m| m.source_plugin_id.is_some())
+            };
+            let agents = db.list_agents().await.map_err(db_err)?;
+            if let Some(holder) = agents.into_iter().find(contributed) {
+                db.delete_agent(&holder.id).await.map_err(db_err)?;
+                res = db.upsert_indexed_agent(&profile, &hash).await;
+            }
+        }
+        match res {
             Ok(()) => {}
             Err(ProjectsDbError::DuplicateAgentName) => {
                 tracing::warn!(file = %label, agent_id = %profile.id, name = %profile.name, "skipping agent definition with duplicate global agent name");
@@ -1264,11 +1295,7 @@ async fn run_harness_command_handler(
     Json(req): Json<RunHarnessCommandRequest>,
 ) -> Result<Json<HarnessCommandReport>, Spec002ApiError> {
     let harness_id = HarnessId::new(raw_harness_id);
-    let detected = state.detection_cache.get().await;
-    let resolved_path = detected
-        .into_iter()
-        .find(|item| item.harness_id == harness_id && item.installed)
-        .and_then(|item| item.resolved_path);
+    let resolved_path = state.detection_cache.binary(&harness_id).await;
 
     let report = run_harness_command(
         state.harness_registry.as_ref(),

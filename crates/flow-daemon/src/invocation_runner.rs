@@ -92,8 +92,9 @@ pub struct InvocationRunner {
     pub data_dir: Option<PathBuf>,
     /// Records limit hits and lets held work wait for its CLI; `None`: held work fails at once.
     pub holds: Option<LimitHoldScheduler>,
-    /// The daemon's detected CLIs: a fallback that is not installed or is signed out is never
-    /// chosen. `None`: every registered harness counts as installed, its sign-in unknown.
+    /// The daemon's detected CLIs: every CLI runs from the path detection found for it (one not
+    /// found does not run), and a fallback that is not installed or is signed out is never
+    /// chosen. `None`: no CLI runs at all.
     pub detection: Option<HarnessDetectionCache>,
 }
 
@@ -778,11 +779,26 @@ impl InvocationRunner {
             invocation.stdin_prompt = invocation.stdin_prompt.as_ref().map(|_| prompt.clone());
         }
         let (b, ep) = (&*backend, &self.endpoint);
-        let run = plan_tool_run(b, plan.kind, &invocation, &grants, ep, &self.helper);
+        let mut run = plan_tool_run(b, plan.kind, &invocation, &grants, ep, &self.helper);
+        // The CLI runs from where detection found it, never by its bare name from `PATH`; with
+        // no detection at all, nothing runs.
+        let detected = match &self.detection {
+            Some(cache) => cache.binary(provider).await,
+            None => None,
+        };
+        let Some(program) = detected else {
+            let msg = format!(
+                "{} is not installed on this computer. Install it, then refresh CLIs in Settings.",
+                b.display_name()
+            );
+            return Err((Class::ProviderNotSupported, msg));
+        };
+        run.command_line.program = program.to_string_lossy().into_owned();
         let ctx = ToolContext {
             invocation_id: plan.invocation_id.clone(),
             run_id: plan.run_id.clone(),
             node_id: plan.node_id.clone(),
+            kind: plan.kind,
             session_id: plan.session_id.clone(),
             turn_id: plan.turn_id.clone(),
             card_id: plan.card_id.clone(),
@@ -790,9 +806,16 @@ impl InvocationRunner {
             grants: run.grants.clone(),
             output_contract: contract.cloned().unwrap_or(OutputContract::Any),
         };
-        // A ticket only when the run has a tool it could call with it.
+        // A ticket only when the run has a tool it could call with it: a granted one, a host
+        // module's offered to this node for this kind of invocation, or a plugin's.
         let ttl = remaining.saturating_add(TICKET_GRACE);
-        let ticket = (!run.grants.tools.is_empty()).then(|| self.tools.issue(ctx, ttl));
+        let kind = crate::plugin_modules::run_kind(plan.kind);
+        let offered = (self.tools.host_modules).has_offers(&plan.run_id, &plan.node_id, kind);
+        // A CLI without MCP reaches the plugins on for it through the helper, with this ticket.
+        let plugins = !b.harness_capabilities().mcp
+            && (self.tools.plugin_offers).has_offers(&plan.run_id, &plan.node_id, kind);
+        let has_tools = !run.grants.tools.is_empty() || offered || plugins;
+        let ticket = has_tools.then(|| self.tools.issue(ctx, ttl));
         let logs = store.paths().run_logs_dir(&plan.run_id);
         let hex = blake3::hash(plan.invocation_id.as_bytes()).to_hex();
         let log_name = format!("{}.{}.log", &hex[..16], trace.records.len() + 1);

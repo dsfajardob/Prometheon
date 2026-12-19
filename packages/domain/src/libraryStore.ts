@@ -16,7 +16,6 @@ import type {
 import {
   LibraryHttpError,
   type LibraryApiClient,
-  type UpdatePluginSettingsPayload,
 } from './libraryApiClient';
 
 export type LibraryGroupBy = 'source' | 'kind';
@@ -48,7 +47,6 @@ export interface LibraryStoreState extends LibraryStoreData {
   readonly removeSource: (client: LibraryApiClient, sourceId: LibrarySourceId, projectId?: ProjectId) => Promise<boolean>;
   readonly loadItemDetail: (client: LibraryApiClient, itemId: LibraryItemId, projectId?: ProjectId) => Promise<LibraryScannedItem | null>;
   readonly saveLocalMcpServers: (client: LibraryApiClient, servers: readonly LocalMcpServerConfig[], projectId?: ProjectId) => Promise<readonly LocalMcpServerConfig[] | null>;
-  readonly savePluginSettings: (client: LibraryApiClient, pluginId: string, payload: UpdatePluginSettingsPayload) => Promise<boolean>;
   readonly setSearchQuery: (query: string) => void;
   readonly setKindFilter: (kind: LibraryKindFilter) => void;
   readonly setGroupBy: (groupBy: LibraryGroupBy) => void;
@@ -229,19 +227,6 @@ export function createLibraryStore(): UseBoundStore<StoreApi<LibraryStoreState>>
       } catch (err: unknown) {
         set({ loading: false, error: formatErrorMessage(err) });
         return null;
-      }
-    },
-
-    async savePluginSettings(client, pluginId, payload): Promise<boolean> {
-      set({ loading: true, error: null });
-      try {
-        await client.updatePluginSettings(pluginId, payload);
-        const items = await client.listItems(payload.project_id);
-        set({ items, loading: false });
-        return true;
-      } catch (err: unknown) {
-        set({ loading: false, error: formatErrorMessage(err) });
-        return false;
       }
     },
 

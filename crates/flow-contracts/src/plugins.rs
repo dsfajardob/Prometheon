@@ -1,0 +1,946 @@
+//! Plugin platform contracts (EPC-024): the parts of manifest v2, the install record, the trust
+//! review, compatibility, enablement, the surfaces the host draws from plugin data, and the
+//! plugin API's requests, answers and refusals.
+//!
+//! Types only: no logic, no I/O. The pure checks live in `flow-engine` (`plugin_manifest`).
+//!
+//! Zero credentials (HC2): no type here holds a secret value. Every environment entry is a
+//! variable NAME that the manifest validator checks as an identifier (`[A-Za-z_][A-Za-z0-9_]*`);
+//! values come from the user's own environment at run time and are never stored. The UI only
+//! learns whether a variable is set ([`PluginEnvVarStatus`]). A plugin's runtime data lives only
+//! in `WorkspacePaths::plugin_data_dir` (HC8).
+
+use std::{collections::BTreeMap, fmt, path::PathBuf};
+
+use serde::{Deserialize, Serialize};
+use specta::Type;
+
+use crate::{
+    AgentId, Blake3Hash, FlowId, LibrarySourceId, NodeId, PluginCapabilityKind, PluginSettingField,
+    ProjectId, PrometheonPluginManifest, RunId, impl_branded_id,
+};
+
+/// The host's plugin API version. Raised only on a breaking change; a plugin declares the range
+/// it supports in `PrometheonPluginManifest::host_api`.
+pub const PLUGIN_HOST_API_VERSION: u32 = 1;
+
+/// Token budget of a context provider that declares no `max_tokens`.
+pub const PLUGIN_CONTEXT_DEFAULT_MAX_TOKENS: u32 = 2000;
+
+/// A plugin's id (`PrometheonPluginManifest::plugin_id`).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
+#[serde(transparent)]
+pub struct PluginId(pub String);
+impl_branded_id!(PluginId);
+
+/// The name of a first-party feature compiled into the daemon.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
+#[serde(transparent)]
+pub struct PluginHostModuleId(pub String);
+impl_branded_id!(PluginHostModuleId);
+
+/// The range of host plugin API versions a plugin supports, both ends included.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PluginHostApiRange {
+    pub min: u32,
+    pub max: u32,
+}
+
+/// What a plugin declares it does, shown to the user as a trust review before install.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PluginPermissions {
+    /// Commands the plugin runs (program names, not command lines with user text).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub runs: Vec<String>,
+    /// Names of environment variables it reads. Names only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reads_env: Vec<String>,
+    /// Where it writes: its own data folder, or named workspace folders (relative paths).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub writes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub network_hosts: Vec<String>,
+    /// Host grants it uses, such as `brain_write`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uses_grants: Vec<String>,
+    /// It starts CLI runs, which spend the user's CLI subscription quota.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub spends_quota: bool,
+}
+
+/// What a plugin adds to the host while it is on.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PluginContributions {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub surfaces: Vec<PluginSurfaceDef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<PluginActionDef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub context_providers: Vec<PluginContextProviderDef>,
+    /// JSON files under the plugin's data folder the host may read for surfaces.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub data_globs: Vec<String>,
+    /// Definition files (relative to the plugin folder) layered between the shipped
+    /// definitions and the user's while the plugin is on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agents: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flows: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub session_templates: Vec<String>,
+}
+
+/// A tool the user runs from a surface by an explicit click.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PluginActionDef {
+    pub id: String,
+    pub label: String,
+    /// The plugin's MCP tool the action calls.
+    pub tool: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Bound of one call (30 s when missing, 600 s at most).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_seconds: Option<u32>,
+    /// The action's argument schema: arguments that do not fit it are refused (422) before the
+    /// plugin starts, and the action form is drawn from it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub arguments: Vec<PluginSettingField>,
+}
+
+/// A tool the host may call at run start to pin context into a prompt, for agents or steps that
+/// opted in to it (`PluginOverride::context_providers`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PluginContextProviderDef {
+    pub id: String,
+    pub label: String,
+    pub tool: String,
+    /// Its output is cut to this many tokens; [`PLUGIN_CONTEXT_DEFAULT_MAX_TOKENS`] when missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u32>,
+}
+
+/// Where the host places a declared surface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginSlot {
+    AppPage,
+    ProjectSection,
+    SessionViewSection,
+    InspectorPanel,
+    AgentSection,
+}
+
+/// The nine fixed session views, for a `SessionViewSection` surface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginSessionView {
+    Summary,
+    Turn,
+    Board,
+    Plan,
+    Graph,
+    Usage,
+    Assets,
+    Timeline,
+    Replay,
+}
+
+/// The kind of view a surface draws; its data file holds a `PluginViewData` of that kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginViewKind {
+    Table,
+    KeyValue,
+    Cards,
+    Text,
+    Diff,
+    Trace,
+    Graph,
+}
+
+/// A screen the host draws from data the plugin writes as JSON in its data folder. No plugin
+/// UI code is ever loaded.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PluginSurfaceDef {
+    pub id: String,
+    pub title: String,
+    pub slot: PluginSlot,
+    pub view: PluginViewKind,
+    /// File relative to the plugin's data folder, matched by one of `data_globs`.
+    pub data_file: String,
+    /// The session view the section goes in; only for `SessionViewSection`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_view: Option<PluginSessionView>,
+    /// Actions (by `PluginActionDef::id`) offered on this surface.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PluginKeyValue {
+    pub label: String,
+    pub value: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PluginViewCard {
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub badges: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PluginTraceStep {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub at_utc_ms: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PluginGraphNode {
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PluginGraphEdge {
+    pub from: String,
+    pub to: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+/// Typed data a surface's file holds, drawn by the host.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PluginViewData {
+    Table {
+        columns: Vec<String>,
+        rows: Vec<Vec<serde_json::Value>>,
+    },
+    KeyValue {
+        entries: Vec<PluginKeyValue>,
+    },
+    Cards {
+        cards: Vec<PluginViewCard>,
+    },
+    Text {
+        text: String,
+    },
+    Diff {
+        before: String,
+        after: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+    },
+    Trace {
+        steps: Vec<PluginTraceStep>,
+    },
+    Graph {
+        nodes: Vec<PluginGraphNode>,
+        edges: Vec<PluginGraphEdge>,
+    },
+}
+
+/// Where the installed files of a plugin are pinned.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PluginPin {
+    /// A Git plugin at this commit.
+    Commit { commit: String },
+    /// A local folder plugin by the BLAKE3 hash of its files.
+    ContentHash { hash: Blake3Hash },
+}
+
+/// What the plugin may do according to its manifest and its scanned files. `runs` holds full
+/// command lines (the MCP server's command with its args).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PluginTrustReview {
+    pub runs: Vec<String>,
+    /// Environment variable names. Names only.
+    pub reads_env: Vec<String>,
+    pub writes: Vec<String>,
+    pub network_hosts: Vec<String>,
+    pub uses_grants: Vec<String>,
+    pub spends_quota: bool,
+    /// Script and binary files found in the plugin folder (relative paths).
+    pub script_files: Vec<String>,
+    /// Permission settings with their safe value: `label` is the setting key, `value` its
+    /// `default_value` as JSON.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub permission_settings: Vec<PluginKeyValue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_module: Option<PluginHostModuleId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_module: Option<String>,
+    /// Each action and context provider as `<kind>:<id>-><tool>`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<String>,
+    /// Contributed agent, flow and session template files.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub definition_files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub data_globs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skill_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<PluginCapabilityKind>,
+}
+
+/// How a new trust review differs from the approved one. `widens` is true when anything was
+/// added or changed, or a permission setting lost its flag, which needs a new approval; a
+/// removal alone is neutral.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PluginTrustDiff {
+    pub added: PluginTrustReview,
+    pub removed: PluginTrustReview,
+    pub widens: bool,
+}
+
+/// Whether the user approved what the plugin may do.
+#[allow(clippy::large_enum_variant)] // one record per installed plugin; boxing buys nothing
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum PluginApproval {
+    /// Installed or updated, and waiting for the user to approve the trust review.
+    Pending,
+    Approved {
+        review: PluginTrustReview,
+        /// Hash of the review the user saw and approved.
+        review_hash: Blake3Hash,
+        #[specta(type = specta_typescript::Number)]
+        approved_at_utc_ms: i64,
+    },
+}
+
+/// One installed plugin, kept in `{FLOW_DATA_DIR}/library-sources.json`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct InstalledPluginRecord {
+    pub plugin_id: PluginId,
+    pub source_id: LibrarySourceId,
+    pub version: String,
+    pub pin: PluginPin,
+    pub approval: PluginApproval,
+    /// Turned on for the whole app. Installed plugins are off until a layer turns them on.
+    pub app_enabled: bool,
+    /// The pin before the last update, kept for rollback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_pin: Option<PluginPin>,
+    /// The manifest the user reviewed, kept to list the plugin when its files are not on this
+    /// machine (a Git plugin no workspace fetched yet).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest: Option<PrometheonPluginManifest>,
+    /// The hash of the package files the user approved (the root `.git` aside). A Git plugin's
+    /// workspace copy must match both its commit and this hash to stay approved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_hash: Option<Blake3Hash>,
+}
+
+/// Why a plugin cannot be turned on in this host.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "reason", rename_all = "snake_case")]
+pub enum PluginIncompatibility {
+    UnsupportedSchemaVersion {
+        schema_version: u32,
+    },
+    HostApiOutOfRange {
+        min: u32,
+        max: u32,
+        host: u32,
+    },
+    UnknownHostModule {
+        host_module: PluginHostModuleId,
+    },
+    /// A capability this host does not know, read from the raw manifest.
+    UnknownCapability {
+        capability: String,
+    },
+    /// The package cannot be read or is refused (a symlink, a nested `.git`, a special file, a
+    /// secret, a file over the caps, a manifest that does not validate); `detail` says which.
+    PackageUnreadable {
+        detail: String,
+    },
+    /// Another installed plugin already names this host module: one module, one plugin.
+    HostModuleTaken {
+        host_module: PluginHostModuleId,
+        plugin_id: PluginId,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum PluginCompatibility {
+    Compatible,
+    Incompatible { reason: PluginIncompatibility },
+}
+
+/// A plugin's state as the plugin list shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginState {
+    NeedsApproval,
+    Incompatible,
+    Off,
+    On,
+}
+
+/// Where a plugin can be turned on or off, from the least to the most specific.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginLayer {
+    App,
+    Project,
+    Agent,
+    FlowNode,
+    Session,
+}
+
+/// Where a plugin setting can be changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginSettingScope {
+    App,
+    Project,
+    Agent,
+}
+
+/// One layer's change to one plugin. A field left out is inherited from the layer below;
+/// settings merge key by key.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PluginOverride {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<BTreeMap<String, serde_json::Value>>,
+    /// Context providers (by `PluginContextProviderDef::id`) this layer opts in to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_providers: Option<Vec<String>>,
+}
+
+/// A plugin with every layer applied, for one run or screen.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct EffectivePlugin {
+    pub plugin_id: PluginId,
+    pub enabled: bool,
+    /// The layer that decided `enabled`; `None` when no layer set it (off).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deciding_layer: Option<PluginLayer>,
+    pub settings: BTreeMap<String, serde_json::Value>,
+    /// Settings no layer set, so they hold the manifest's default.
+    pub defaulted_keys: Vec<String>,
+    /// Permission settings forced to their safe value (consult and trial runs).
+    pub forced_safe_keys: Vec<String>,
+}
+
+/// What kind of run a plugin's settings are resolved for: permission settings are forced safe
+/// on consult and trial runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginRunKind {
+    Work,
+    Consult,
+    Trial,
+}
+
+/// Why the host called a plugin tool. The host calls a plugin only in these cases.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginCallReason {
+    Action,
+    ContextProvider,
+    ToolRelay,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum PluginToolOutcome {
+    /// The tool answered; `is_error` is the MCP tool result's own error flag.
+    Ok {
+        content: serde_json::Value,
+        is_error: bool,
+    },
+    Failed {
+        message: String,
+    },
+    TimedOut,
+    Cancelled,
+    OutputTooLarge,
+}
+
+/// The environment one plugin server starts with, from the host's one builder
+/// (`flow_engine::library_inject::plugin_server_env`): the same for an MCP-wired server, a helper
+/// call, an action and a context provider. Never serialized: values exist only in memory.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PluginServerEnv {
+    /// `PROMETHEON_*` variables the host sets, with their values.
+    pub set: BTreeMap<String, String>,
+    /// `PROMETHEON_*` names this start leaves unset (removed, so a stale value never leaks).
+    pub unset: Vec<String>,
+    /// Host variable NAMES whose values pass through: the OS baseline, the manifest's
+    /// `env_names` and `permissions.reads_env`.
+    pub passed_names: Vec<String>,
+}
+
+/// The recorded result of one bounded host-to-plugin call.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct PluginToolResult {
+    pub plugin_id: PluginId,
+    pub tool: String,
+    pub reason: PluginCallReason,
+    #[serde(flatten)]
+    pub outcome: PluginToolOutcome,
+    #[specta(type = specta_typescript::Number)]
+    pub duration_ms: u64,
+}
+
+/// One action the user ran, as the action log keeps it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct PluginActionLogEntry {
+    pub action_id: String,
+    pub arguments: serde_json::Value,
+    #[specta(type = specta_typescript::Number)]
+    pub at_utc_ms: i64,
+    pub result: PluginToolResult,
+}
+
+/// Whether a variable the plugin reads is set. Never its value.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PluginEnvVarStatus {
+    pub name: String,
+    pub is_set: bool,
+}
+
+/// One plugin in the plugin list, installed or available.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PluginListEntry {
+    pub manifest: PrometheonPluginManifest,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record: Option<InstalledPluginRecord>,
+    pub state: PluginState,
+    pub compatibility: PluginCompatibility,
+    pub trust_review: PluginTrustReview,
+    pub review_hash: Blake3Hash,
+    pub env: Vec<PluginEnvVarStatus>,
+    /// The version an update would bring, when one is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_available: Option<String>,
+    /// Why the plugin needs approval or is incompatible, in words (files changed since approved,
+    /// a package that cannot be read).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state_reason: Option<String>,
+    /// After an update or a roll back: the projects where the plugin is on whose copy of a Git
+    /// plugin's files could not be moved to the new pin (the plugin is not effective there until
+    /// it is).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy_failures: Option<Vec<PluginCopyFailure>>,
+    /// The values saved for the whole app (`PUT /api/plugins/{id}/settings`, app scope), so a
+    /// settings form opens from them; absent when none were saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_settings: Option<BTreeMap<String, serde_json::Value>>,
+}
+
+/// The answer of an app-level turn-on that could not make a Git plugin's copy everywhere (`200`;
+/// a turn-on with nothing to report answers `204` with no body).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PluginEnablementResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy_failures: Option<Vec<PluginCopyFailure>>,
+}
+
+/// A project whose copy of a Git plugin's files could not be fetched or moved to its pin.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PluginCopyFailure {
+    pub workspace: PathBuf,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PluginsListResponse {
+    pub installed: Vec<PluginListEntry>,
+    pub available: Vec<PluginListEntry>,
+}
+
+/// Where a plugin to preview or install comes from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PluginSourceRequest {
+    LocalFolder {
+        path: PathBuf,
+    },
+    Git {
+        url: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        git_ref: Option<String>,
+    },
+}
+
+/// What installing a plugin would bring, shown before the user approves it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PluginPreview {
+    pub manifest: PrometheonPluginManifest,
+    pub compatibility: PluginCompatibility,
+    pub trust_review: PluginTrustReview,
+    pub review_hash: Blake3Hash,
+    /// What an install would pin: the hash of the folder's files or the Git commit. Absent when
+    /// the plugin cannot be installed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<PluginPin>,
+}
+
+/// Install a plugin. Refused with `ReviewChanged` when the review no longer has this hash.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct InstallPluginRequest {
+    pub source: PluginSourceRequest,
+    pub approved_review_hash: Blake3Hash,
+    /// The pin the preview showed. Required: install refuses with `ReviewChanged` when it is
+    /// absent or the files changed since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_pin: Option<PluginPin>,
+}
+
+/// Check for an update, or apply it with the review hash and pin its preview showed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct UpdatePluginRequest {
+    pub apply: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_review_hash: Option<Blake3Hash>,
+    /// The pin the update preview showed (`to_pin`). Required to apply: refused with
+    /// `ReviewChanged` when absent or the files changed since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_pin: Option<PluginPin>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PluginUpdatePreview {
+    pub from_version: String,
+    pub to_version: String,
+    pub from_pin: PluginPin,
+    pub to_pin: PluginPin,
+    pub diff: PluginTrustDiff,
+    pub compatibility: PluginCompatibility,
+    /// The new version's review hash: applying an update that widens the review needs it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_hash: Option<Blake3Hash>,
+}
+
+/// How much data a plugin keeps in one workspace, shown before it is deleted.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PluginDataUsage {
+    pub workspace: PathBuf,
+    #[specta(type = specta_typescript::Number)]
+    pub bytes: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PluginEnablementScope {
+    App,
+    Project { workspace: PathBuf },
+}
+
+/// Turn a plugin on or off at one scope; `None` clears the scope's choice.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SetPluginEnablementRequest {
+    pub scope: PluginEnablementScope,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+}
+
+/// Replace a plugin's settings at one scope; each value is checked against the manifest's
+/// settings schema and the secret scan.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SetPluginSettingsRequest {
+    pub scope: PluginEnablementScope,
+    pub settings: BTreeMap<String, serde_json::Value>,
+}
+
+/// A session that still uses a plugin's contributed agent or flow (titles are not unique).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PluginSessionUse {
+    pub workspace: PathBuf,
+    pub session_id: crate::SessionId,
+    pub title: String,
+}
+
+/// Why a plugin route refused a request, carried in `ApiErrorEnvelope::plugin_refusal`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "code", rename_all = "snake_case")]
+pub enum PluginRefusal {
+    ReviewChanged,
+    Incompatible {
+        reason: PluginIncompatibility,
+    },
+    DuplicatePlugin,
+    InUse {
+        agents: Vec<AgentId>,
+        flows: Vec<FlowId>,
+        /// Unfinished sessions that name the plugin's contributed agents or flows (boxed so
+        /// every API error stays small).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sessions: Option<Box<Vec<PluginSessionUse>>>,
+        /// Session templates (ids) of the user or of another plugin that name the plugin's
+        /// contributed agents or flows.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_templates: Option<Box<Vec<String>>>,
+    },
+    PluginNotEnabled,
+    NotApproved,
+    UnknownAction,
+    InvalidArguments {
+        field: String,
+    },
+    DataPathRefused,
+    /// A declared data file is over the 2 MiB the host reads.
+    DataFileTooLarge,
+    /// A run, a plugin call or a session hook is using the plugin right now.
+    RunInProgress,
+    /// A known project's store cannot be opened, so the change cannot be made there.
+    ProjectUnavailable {
+        workspace: PathBuf,
+    },
+    /// There is no earlier version to roll back to.
+    NoEarlierVersion,
+    /// A workspace's `.prometheon` folder, or a folder inside it, is a symlink: nothing is
+    /// deleted through it.
+    SymlinkedWorkspaceFolder,
+}
+
+/// `POST /api/plugins/{id}/actions/{action}`: run a declared action once in a project. The
+/// answer is the call's [`PluginToolResult`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct PluginActionRequest {
+    pub project_id: ProjectId,
+    #[serde(default)]
+    pub arguments: BTreeMap<String, serde_json::Value>,
+}
+
+/// The project a plugin read is for (`GET /api/plugins/{id}/data/{path}`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PluginProjectQuery {
+    pub project_id: ProjectId,
+}
+
+/// `GET /api/plugins/{id}/traces`: a project, optionally one run and one node (the trace's
+/// top-level `run_id` and `node_id` keys).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PluginTraceQuery {
+    pub project_id: ProjectId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<RunId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<NodeId>,
+}
+
+/// One trace file, by its path relative to the plugin's data folder.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct PluginTraceFile {
+    pub path: String,
+    pub content: serde_json::Value,
+}
+
+/// The trace files, by path; `truncated` when a cap stopped the read or a file was too large.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct PluginTraceList {
+    pub traces: Vec<PluginTraceFile>,
+    pub truncated: bool,
+}
+
+/// `GET /api/plugins/scopes`: the project whose plugin layers to read and, optionally, one agent
+/// whose own layers apply on top.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PluginScopesQuery {
+    pub project_id: ProjectId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<AgentId>,
+}
+
+/// One installed plugin as a project (and an agent) sees it outside a run: each layer's own
+/// change, absent when that layer sets nothing, and the result of the resolver over them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct PluginScopeEntry {
+    pub plugin_id: PluginId,
+    /// The app layer, the project's settings and its change to every agent and, with an agent,
+    /// that agent's layers (docs/PLUGINS.md §6.4 "Effective outside a run").
+    pub effective: EffectivePlugin,
+    /// The app layer: `enabled` only when it is on for the app, and the app's settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<PluginOverride>,
+    /// The project's settings file (`ProjectSettingsFile::plugins`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<PluginOverride>,
+    /// The project's change to every agent (`__all__`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_all_agents: Option<PluginOverride>,
+    /// The project's change to this agent (a user layer); only with `agent_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<PluginOverride>,
+    /// The agent profile's own `ui_meta.plugins` (a definition layer: it can turn a plugin off
+    /// but never on, as in a run); only with `agent_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_file: Option<PluginOverride>,
+}
+
+/// `GET /api/plugins/scopes`: one entry per installed plugin, by plugin id.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct PluginScopesResponse {
+    pub project_id: ProjectId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<AgentId>,
+    pub plugins: Vec<PluginScopeEntry>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{AgentConfigFile, AgentOverride, LibrarySourcesConfigFile, ProjectSettingsFile};
+    use serde_json::{Value, json};
+
+    fn round_trip<T: Serialize + for<'de> Deserialize<'de>>(input: &Value) -> Option<Value> {
+        let parsed: T = serde_json::from_value(input.clone()).ok()?;
+        serde_json::to_value(parsed).ok()
+    }
+
+    #[test]
+    fn manifests_v1_and_v2_round_trip_unchanged() {
+        let shipped: Value = serde_json::from_str(include_str!(
+            "../../../plugins/graph-rag/prometheon-plugin.json"
+        ))
+        .unwrap_or(Value::Null);
+        let mut v2 = shipped.clone();
+        if let Some(m) = v2.as_object_mut() {
+            m.insert("schema_version".into(), json!(2));
+            m.insert("host_api".into(), json!({ "min": 1, "max": 1 }));
+            m.insert(
+                "settings_schema".into(),
+                json!([
+                    { "key": "k", "label": "K", "field_type": "number", "default_value": 0.5,
+                      "min": 0.25, "max": 1, "scopes": ["app", "project", "agent"] },
+                    { "key": "m", "label": "M", "field_type": "enum", "default_value": "a",
+                      "options": ["a", "b"], "permission": true }
+                ]),
+            );
+            m.insert(
+                "permissions".into(),
+                json!({ "runs": ["node"], "reads_env": ["HOME"], "writes": ["docs"],
+                        "network_hosts": ["example.org"], "uses_grants": ["brain_write"],
+                        "spends_quota": true }),
+            );
+            m.insert(
+                "contributes".into(),
+                json!({
+                    "surfaces": [{ "id": "s", "title": "S", "slot": "session_view_section",
+                                   "view": "graph", "data_file": "g.json",
+                                   "session_view": "plan", "actions": ["a"] }],
+                    "actions": [{ "id": "a", "label": "A", "tool": "t", "timeout_seconds": 30,
+                                  "arguments": [{ "key": "q", "label": "Q",
+                                                  "field_type": "string" }] }],
+                    "context_providers": [{ "id": "c", "label": "C", "tool": "t" }],
+                    "data_globs": ["*.json"], "agents": ["agents/a.json"],
+                    "flows": ["flows/f.json"], "session_templates": ["sessions/s.json"]
+                }),
+            );
+            m.insert("host_module".into(), json!("knowledge"));
+            m.insert("ui_module".into(), json!("knowledge"));
+        }
+        for manifest in [shipped, v2] {
+            assert!(manifest.is_object());
+            assert_eq!(
+                round_trip::<PrometheonPluginManifest>(&manifest),
+                Some(manifest)
+            );
+        }
+    }
+
+    #[test]
+    fn plugin_records_answers_and_view_data_round_trip() {
+        let review = json!({ "runs": ["node"], "reads_env": ["HOME"], "writes": [],
+                             "network_hosts": [], "uses_grants": [], "spends_quota": false,
+                             "script_files": ["server.mjs"] });
+        let record = json!({
+            "plugin_id": "p", "source_id": "src", "version": "1.0.0",
+            "pin": { "kind": "commit", "commit": "abc" },
+            "approval": { "status": "approved", "review": review, "review_hash": "h",
+                          "approved_at_utc_ms": 1 },
+            "app_enabled": false,
+            "previous_pin": { "kind": "content_hash", "hash": "h" }
+        });
+        let incompatible = json!({ "status": "incompatible",
+            "reason": { "reason": "unknown_capability", "capability": "hooks" } });
+        let effective = json!({ "plugin_id": "p", "enabled": true, "deciding_layer": "flow_node",
+            "settings": { "k": 1 }, "defaulted_keys": ["m"], "forced_safe_keys": ["allow_write"] });
+        let result = json!({ "plugin_id": "p", "tool": "t", "reason": "action",
+            "outcome": "ok", "content": { "n": 1 }, "is_error": false, "duration_ms": 12 });
+        let log = json!({ "action_id": "a", "arguments": {}, "at_utc_ms": 5,
+            "result": { "plugin_id": "p", "tool": "t", "reason": "tool_relay",
+                        "outcome": "cancelled", "duration_ms": 1 } });
+        let refusal = json!({ "status": 409, "detail": "in use", "fields": [],
+            "plugin_refusal": { "code": "in_use", "agents": ["a"], "flows": ["f"] } });
+        let install = json!({ "source": { "kind": "git", "url": "https://x/y.git" },
+                              "approved_review_hash": "h" });
+        let enable = json!({ "scope": { "kind": "project", "workspace": "/w" }, "enabled": false });
+        assert_eq!(round_trip::<InstalledPluginRecord>(&record), Some(record));
+        assert_eq!(
+            round_trip::<PluginCompatibility>(&incompatible),
+            Some(incompatible)
+        );
+        assert_eq!(round_trip::<EffectivePlugin>(&effective), Some(effective));
+        assert_eq!(round_trip::<PluginToolResult>(&result), Some(result));
+        assert_eq!(round_trip::<PluginActionLogEntry>(&log), Some(log));
+        assert_eq!(
+            round_trip::<crate::ApiErrorEnvelope>(&refusal),
+            Some(refusal)
+        );
+        assert_eq!(round_trip::<InstallPluginRequest>(&install), Some(install));
+        assert_eq!(
+            round_trip::<SetPluginEnablementRequest>(&enable),
+            Some(enable)
+        );
+        for data in [
+            json!({ "kind": "table", "columns": ["a"], "rows": [[1]] }),
+            json!({ "kind": "key_value", "entries": [{ "label": "a", "value": "b" }] }),
+            json!({ "kind": "cards", "cards": [{ "title": "t" }] }),
+            json!({ "kind": "text", "text": "x" }),
+            json!({ "kind": "diff", "before": "a", "after": "b" }),
+            json!({ "kind": "trace", "steps": [{ "label": "s", "at_utc_ms": 3 }] }),
+            json!({ "kind": "graph", "nodes": [{ "id": "n", "label": "N" }],
+                    "edges": [{ "from": "n", "to": "n" }] }),
+        ] {
+            assert_eq!(round_trip::<PluginViewData>(&data), Some(data));
+        }
+    }
+
+    #[test]
+    fn existing_files_gain_optional_plugin_fields() {
+        let plugins = json!({ "p": { "enabled": false, "settings": { "k": 2 },
+                                     "context_providers": ["c"] } });
+        let sources = json!({ "schema_version": 1, "sources": [], "local_mcp_servers": [],
+                              "plugin_settings": {} });
+        let mut sources_v2 = sources.clone();
+        sources_v2["installed_plugins"] = json!([]);
+        let agent: Value = serde_json::from_str(include_str!(
+            "../../../definitions/agents/agt_cli_claude.json"
+        ))
+        .unwrap_or(Value::Null);
+        let mut agent_v2 = agent.clone();
+        agent_v2["plugins"] = plugins.clone();
+        let rt_override = |v: Value| round_trip::<AgentOverride>(&v) == Some(v);
+        let rt_project = |v: Value| round_trip::<ProjectSettingsFile>(&v) == Some(v);
+        let rt_sources = |v: Value| round_trip::<LibrarySourcesConfigFile>(&v) == Some(v);
+        let rt_agent = |v: Value| round_trip::<AgentConfigFile>(&v) == Some(v);
+        assert!(rt_override(json!({})));
+        assert!(rt_override(json!({ "plugins": plugins })));
+        assert!(rt_project(
+            json!({ "plugins": plugins, "enabled_plugins": ["p"] })
+        ));
+        assert!(rt_sources(sources) && rt_sources(sources_v2));
+        assert!(agent.is_object() && rt_agent(agent) && rt_agent(agent_v2));
+    }
+}

@@ -105,7 +105,6 @@ describe('PROGRAM-05 Custom Python Agents UI & Client', () => {
       getItem: async () => {
         throw new Error('unused');
       },
-      updatePluginSettings: async () => undefined,
     };
 
     render(

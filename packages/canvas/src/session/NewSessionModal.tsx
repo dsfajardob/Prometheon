@@ -17,6 +17,7 @@ import type {
   FlowGraph,
   FlowId,
   FlowNode,
+  FlowTemplateListEntry,
   FolderPreflightStatus,
   LinkedFolder,
   OutputKind,
@@ -45,6 +46,7 @@ import {
   parseAndValidateSessionTemplateJson,
   useAppSettingsStore,
   useDisclaimerStore,
+  usePluginsStore,
   useProjectStore,
   useSessionStore,
   withYoloSwitch,
@@ -68,6 +70,7 @@ import {
   getOfflineBundledSessionTemplates,
 } from '../offlineDefinitions';
 import { RemovedModelWarnings } from '../settings/ModelsCatalogSettings';
+import { pluginDisplayName, pluginIsListedOff, sessionTemplatePluginName } from '../flows/paletteHelpers';
 import { DisableImpactConfirmModal } from '../flows/DisableImpactConfirmModal';
 import { extractInputFields, formatLaunchSummary, setNodeEnabled } from './launchFormHelpers';
 import { YoloSwitchesPopover } from './YoloSwitchesPopover';
@@ -91,7 +94,8 @@ export interface NewSessionModalProps {
   readonly defaultSpecId?: SpecId | null | undefined;
   readonly defaultSpecVersion?: number | null | undefined;
   readonly agents: readonly AgentProfile[];
-  readonly flows?: readonly FlowGraph[] | undefined;
+  /** Contributed flow templates carry `source_plugin_id` (shown as a quiet From <plugin> mark). */
+  readonly flows?: readonly FlowTemplateListEntry[] | undefined;
   readonly spec002Client?: Spec002ApiClient | undefined;
   readonly spec003Client?: Spec003ApiClient | undefined;
   /** Reads who Git merges as per folder; without one nothing is read. */
@@ -261,7 +265,7 @@ function NewSessionModalBody(
     onCreated,
   } = props;
 
-  const resolvedFlows = useMemo<readonly FlowGraph[]>(
+  const resolvedFlows = useMemo<readonly FlowTemplateListEntry[]>(
     () => flows ?? getOfflineBundledFlows(spec003Client),
     [flows, spec003Client],
   );
@@ -272,12 +276,14 @@ function NewSessionModalBody(
   const [templatesLoadError, setTemplatesLoadError] = useState<string | null>(
     null,
   );
+  // A session template of a plugin the list shows as not on is hidden, as in the gallery.
+  const installedPlugins = usePluginsStore((state) => state.installed);
   const templates = useMemo<readonly SessionTemplateDocument[]>(
     () =>
-      rawTemplates.map((doc) =>
-        enrichTemplateDocument(doc, agents, resolvedFlows),
-      ),
-    [rawTemplates, agents, resolvedFlows],
+      rawTemplates
+        .filter((doc) => doc.source_plugin_id == null || !pluginIsListedOff(doc.source_plugin_id, installedPlugins))
+        .map((doc) => enrichTemplateDocument(doc, agents, resolvedFlows)),
+    [rawTemplates, agents, resolvedFlows, installedPlugins],
   );
   const firstTemplate = templates[0];
   const agentsRef = useRef<readonly AgentProfile[]>(agents);
@@ -621,6 +627,9 @@ function NewSessionModalBody(
   const selectedTemplateDoc =
     templates.find((doc) => doc.template_id === selectedTemplateId) ?? null;
   const selectedFlow = selectedFlowId !== null ? resolvedFlows.find((f) => f.id === selectedFlowId) : undefined;
+  // A session template a plugin contributes says so, quietly; the name falls back to the plugin id.
+  const templateFromPlugin = selectedTemplateDoc !== null ? sessionTemplatePluginName(selectedTemplateDoc, installedPlugins) : null;
+  const flowFromPlugin = flowLaunch && selectedFlow?.source_plugin_id != null ? pluginDisplayName(selectedFlow.source_plugin_id, installedPlugins) : null;
   const flowSteps = selectedFlow?.ui_meta?.turns ?? [];
   const agentNodes = (selectedFlow?.nodes ?? []).filter((n) => 'Agent' in n.kind);
   const projectOffIds = new Set<string>(chosenProject?.settings?.disabled_node_ids ?? []);
@@ -1024,6 +1033,9 @@ function NewSessionModalBody(
                     <option key={f.id} value={f.id}>{f.name}</option>
                   ))}
                 </select>
+                {flowFromPlugin !== null ? (
+                  <span data-testid="new-session-flow-source" className="mt-1 block text-[11px] text-muted-foreground">From {flowFromPlugin}</span>
+                ) : null}
               </label>
             </div>
 
@@ -1160,6 +1172,9 @@ function NewSessionModalBody(
                   ))}
                   <option value={CUSTOM_PRESET_ID}>Custom from scratch</option>
                 </select>
+                {templateFromPlugin !== null ? (
+                  <span data-testid="new-session-template-source" className="text-[11px] text-muted-foreground">From {templateFromPlugin}</span>
+                ) : null}
                 {selectedTemplateDoc !== null &&
                 selectedTemplateDoc.has_cards_contract ? (
                   <span

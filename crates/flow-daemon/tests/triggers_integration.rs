@@ -423,17 +423,27 @@ async fn queued_launches_survive_a_restart_and_are_checked_again_before_they_sta
             json!({}),
         )
         .await?;
-        tick(d.state(), now_utc_ms()).await;
-        let all = call(
-            &d,
-            Method::GET,
-            &format!("/api/triggers/{}/runs", local.id),
-            Value::Null,
-        )
-        .await?;
-        let run = (all.as_array().into_iter().flatten())
-            .find(|r| r["idempotency_key"] == format!("call:key:{key}"));
-        let run = run.cloned().unwrap_or_default();
+        // The cancel ends the session asynchronously: tick until the queued launch moves on,
+        // bounded, so a slow cancel never reads as a launch that stayed queued.
+        let mut run = Value::Null;
+        for _ in 0..100 {
+            tick(d.state(), now_utc_ms()).await;
+            let all = call(
+                &d,
+                Method::GET,
+                &format!("/api/triggers/{}/runs", local.id),
+                Value::Null,
+            )
+            .await?;
+            run = (all.as_array().into_iter().flatten())
+                .find(|r| r["idempotency_key"] == format!("call:key:{key}"))
+                .cloned()
+                .unwrap_or_default();
+            if run["outcome"] != "queued" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
         assert_eq!(run["outcome"], want, "{run}");
         if want == "started" {
             let sid = run["session_id"].as_str().unwrap_or_default();

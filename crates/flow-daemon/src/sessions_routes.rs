@@ -2881,10 +2881,8 @@ async fn control_session_as(
             status: next.status,
         },
     };
-    db.event_store()
-        .append(NewEvent::session(sid.clone(), None, event))
-        .await
-        .map_err(DaemonError::from)?;
+    let runs = &state.run_manager;
+    crate::session_driver::commit_session_event(&store, runs, &sid, None, event).await?;
     // The tokens fire under the lock, so a resume right after cannot meet a late cancel; a
     // finish lets the runs going run to the end of their step.
     let cancels = matches!(control, SessionControl::StopNow | SessionControl::Cancel);
@@ -3928,7 +3926,7 @@ async fn atomic_write_session_template(path: &Path, contents: &str) -> std::io::
     Ok(())
 }
 
-fn validate_session_template_config(
+pub(crate) fn validate_session_template_config(
     config: &SessionTemplateConfigFile,
 ) -> Result<(), Vec<FieldValidationError>> {
     let mut errors = Vec::new();
@@ -4082,6 +4080,16 @@ async fn load_contract_lookup_maps(
     Ok((agents_by_id, flows_by_id))
 }
 
+/// The session templates plugins on at app level contribute (their packages are read and
+/// hashed off the async workers).
+async fn contributed_session_templates(state: &AppState) -> Vec<(String, String)> {
+    let data_dir = state.data_dir.clone();
+    let kind = crate::plugin_definitions::DefKind::SessionTemplates;
+    tokio::task::spawn_blocking(move || crate::plugin_definitions::layer(&data_dir, kind))
+        .await
+        .unwrap_or_default()
+}
+
 async fn list_session_templates(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<SessionTemplateDocument>>, Spec002ApiError> {
@@ -4106,6 +4114,15 @@ async fn list_session_templates(
         );
     }
 
+    let contributed = contributed_session_templates(&state).await;
+    for (label, config, raw_json) in parse_json_defs(contributed, |_name, cfg| {
+        validate_session_template_config(&cfg)
+            .map(|()| cfg)
+            .map_err(|errs: Vec<FieldValidationError>| format!("{errs:?}"))
+    }) {
+        by_id.insert(config.template_id.clone(), (label, config, raw_json));
+    }
+
     let custom_dir = state.data_dir.join(SESSION_TEMPLATES_SUBDIR);
     for (_path, config, raw_json) in scan_json_defs(
         &custom_dir,
@@ -4127,6 +4144,7 @@ async fn list_session_templates(
                 compute_session_template_has_cards_contract(&config, &agents_by_id, &flows_by_id);
             SessionTemplateDocument {
                 template_id: config.template_id.clone(),
+                source_plugin_id: crate::plugin_definitions::source_plugin_id(&file_path),
                 file_path,
                 has_cards_contract,
                 config,
@@ -4194,6 +4212,7 @@ async fn import_session_template(
         has_cards_contract,
         config,
         raw_json,
+        source_plugin_id: None,
     };
 
     Ok((StatusCode::CREATED, Json(doc)))
@@ -4218,7 +4237,11 @@ async fn export_session_template(
         return Ok(Json(config));
     }
 
-    for (_file_name, raw_json) in load_session_definition_entries() {
+    let contributed = contributed_session_templates(&state).await;
+    for (_file_name, raw_json) in load_session_definition_entries()
+        .into_iter()
+        .chain(contributed)
+    {
         if let Ok(config) = serde_json::from_str::<SessionTemplateConfigFile>(&raw_json)
             && config.template_id == id
         {

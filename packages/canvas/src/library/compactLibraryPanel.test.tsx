@@ -124,7 +124,6 @@ function makeLibraryClient(
     deleteSource: vi.fn(async () => {}),
     listItems: vi.fn(async () => items),
     getItem: vi.fn(),
-    updatePluginSettings: vi.fn(async () => {}),
   };
 }
 

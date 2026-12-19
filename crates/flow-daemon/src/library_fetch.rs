@@ -166,6 +166,12 @@ async fn run_git(dir: Option<&Path>, args: &[&str]) -> Result<String, DaemonErro
     ] {
         cmd.env_remove(k);
     }
+    // No configuration comes in through the environment (`GIT_CONFIG`, `GIT_CONFIG_GLOBAL`,
+    // `GIT_CONFIG_COUNT` with its `GIT_CONFIG_KEY_n` / `GIT_CONFIG_VALUE_n`, `GIT_CONFIG_PARAMETERS`).
+    let config_vars = std::env::vars_os().map(|(k, _)| k);
+    for k in config_vars.filter(|k| k.to_string_lossy().starts_with("GIT_CONFIG")) {
+        cmd.env_remove(k);
+    }
     let out = tokio::time::timeout(GIT_TIMEOUT, cmd.output())
         .await
         .map_err(|_| DaemonError::Unprocessable("Git timed out.".into()))?
@@ -311,6 +317,52 @@ fn resolve_git_url(source: &LibrarySourceRecord, git_url_override: Option<&str>)
     })
 }
 
+/// Fetches a Git source at its pinned commit into `dest`, a folder that must not exist yet: a
+/// fresh repository (hooks off, no configuration from the environment), the one 40-hex commit
+/// fetched with `--` before the URL, checked out detached, and its HEAD checked. Never runs Git in
+/// a folder it did not create. Returns the commit.
+pub async fn fetch_pinned_source(
+    src: &LibrarySourceRecord,
+    dest: &Path,
+) -> Result<String, DaemonError> {
+    let commit = src.pinned_commit.as_deref().unwrap_or_default();
+    if commit.len() != 40 || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(loc_err("The source has no pinned commit."));
+    }
+    let url = resolve_git_url(src, None);
+    let url = url.trim();
+    if url.is_empty() || url.starts_with('-') {
+        return Err(loc_err("Invalid git location."));
+    }
+    if std::fs::symlink_metadata(dest).is_ok() {
+        return Err(DaemonError::Internal(format!(
+            "'{}' exists",
+            dest.display()
+        )));
+    }
+    let dest_s = dest.to_string_lossy();
+    run_git(None, &["init", "-q", "--", &dest_s]).await?;
+    let fetch = [
+        "fetch",
+        "-q",
+        "--depth",
+        "1",
+        "--no-tags",
+        "--",
+        url,
+        commit,
+    ];
+    run_git(Some(dest), &fetch).await?;
+    run_git(Some(dest), &["checkout", "-q", "--detach", "FETCH_HEAD"]).await?;
+    let head = git_head(dest).await?;
+    if head != commit {
+        return Err(DaemonError::Unprocessable(format!(
+            "The fetched HEAD '{head}' is not the pinned commit."
+        )));
+    }
+    Ok(head)
+}
+
 /// Ensures `source` has an accessible directory (in-place or `<workspace>/.prometheon/library/<id>/`, HC8).
 pub async fn ensure_workspace_source_dir(
     ws: &WorkspacePaths,
@@ -331,7 +383,15 @@ pub async fn ensure_workspace_source_dir(
                 .ok_or_else(|| verr("source_id", "invalid_source_id", "Bad source id."))?;
             let url = resolve_git_url(src, git_url_override);
             let target_ref = src.pinned_commit.as_deref().or(src.git_ref.as_deref());
-            if !dest.join(".git").exists() {
+            // Git runs in an existing copy only when its `.git` is a real folder of its own (a
+            // `.git` file or link would point Git at another repository).
+            let git_dir = std::fs::symlink_metadata(dest.join(".git"));
+            if git_dir.as_ref().is_ok_and(|m| !m.is_dir()) {
+                return Err(DaemonError::Unprocessable(
+                    "The workspace copy's .git is not a folder of its own.".into(),
+                ));
+            }
+            if git_dir.is_err() {
                 if dest.exists() {
                     tokio::fs::remove_dir_all(&dest).await?;
                 }

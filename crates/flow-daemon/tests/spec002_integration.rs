@@ -124,6 +124,7 @@ async fn start_spec002_daemon(data_dir: &Path, bin_dir: &Path) -> TestResult<Run
             port: 0,
             static_dir: None,
             allowed_origins: Vec::new(),
+            plugin_clone_dir: std::env::temp_dir(),
             git_config_global: support::test_git_config(),
         }),
         detector,

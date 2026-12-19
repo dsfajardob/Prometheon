@@ -232,6 +232,7 @@ impl Spec002ApiError {
             detail: detail.into(),
             fields,
             missing_git_identity: None,
+            plugin_refusal: None,
         })
     }
 

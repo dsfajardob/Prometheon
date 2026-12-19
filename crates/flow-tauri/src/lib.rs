@@ -212,6 +212,7 @@ pub fn build_daemon_config(
         static_dir,
         allowed_origins,
         git_config_global: None,
+        plugin_clone_dir: std::env::temp_dir(),
     }
 }
 
@@ -784,7 +785,8 @@ mod tests {
             TAURI_APP_ORIGINS.iter().map(|s| (*s).to_owned()).collect();
         assert_eq!(config.allowed_origins, expected_tauri);
 
-        let daemon = flow_daemon::start_daemon(config).await?;
+        // No CLI on this computer is detected or started by a test.
+        let daemon = flow_daemon::start_daemon_without_clis(config).await?;
         let addr = daemon.addr();
         let origin = daemon.origin();
 

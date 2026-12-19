@@ -893,7 +893,7 @@ export function parseSessionTemplateDocument(
   field: string = 'SessionTemplateDocument',
 ): SessionTemplateDocument {
   const rec = expectRecord(value, field);
-  return {
+  const doc: SessionTemplateDocument = {
     template_id: expectString(rec['template_id'], `${field}.template_id`),
     file_path: expectString(rec['file_path'], `${field}.file_path`),
     has_cards_contract: expectBoolean(
@@ -903,6 +903,10 @@ export function parseSessionTemplateDocument(
     config: parseSessionTemplateConfigFile(rec['config'], `${field}.config`),
     raw_json: expectString(rec['raw_json'], `${field}.raw_json`),
   };
+  // The plugin a contributed template comes from; missing for shipped and user templates.
+  const pluginId = rec['source_plugin_id'];
+  if (pluginId === undefined || pluginId === null) return doc;
+  return { ...doc, source_plugin_id: expectString(pluginId, `${field}.source_plugin_id`) };
 }
 
 export function computeSessionTemplateHasCardsContract(
