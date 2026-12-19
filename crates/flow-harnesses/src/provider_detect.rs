@@ -248,10 +248,9 @@ fn candidate_filenames(binary_name: &str, is_windows: bool) -> Vec<String> {
 async fn resolve_binary_in_paths(binary_name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
     let candidates = candidate_filenames(binary_name, cfg!(windows));
 
-    for dir in dirs {
-        if dir.as_os_str().is_empty() {
-            continue;
-        }
+    // A relative folder (`.` or `bin` on PATH) would give a path that means something else in
+    // each run's folder, and a run only ever starts a CLI from an absolute path.
+    for dir in dirs.iter().filter(|dir| dir.is_absolute()) {
         for filename in &candidates {
             let candidate = dir.join(filename);
             if is_executable_file(&candidate).await {
@@ -509,6 +508,23 @@ mod tests {
             Some("codex 0.114.0-fake".to_owned())
         );
         assert_eq!(extract_version_line(b"", b"   \n"), None);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_cli_is_found_only_in_absolute_folders() {
+        // The fixture's folder, relative to this crate's folder (the test's working folder).
+        let relative = PathBuf::from("../../tests/fixtures");
+        let absolute = std::fs::canonicalize(&relative).unwrap_or_default();
+        assert!(absolute.join("fake-harness").is_file());
+        assert_eq!(
+            resolve_binary_in_paths("fake-harness", std::slice::from_ref(&relative)).await,
+            None
+        );
+        assert_eq!(
+            resolve_binary_in_paths("fake-harness", &[relative, absolute.clone()]).await,
+            Some(absolute.join("fake-harness"))
+        );
     }
 
     #[test]
