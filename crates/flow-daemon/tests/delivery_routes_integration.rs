@@ -471,7 +471,7 @@ async fn cards_daemon(root: &Path, ws: &Path, k1: &str) -> TestResult<(RunningDa
     let script = format!(
         "#!/bin/sh\ncase \"$*\" in *\"Card K-1:\"*) {k1} ;; *\"Card K-2:\"*) echo two > two.txt ;; *) printf '%s\\n' '{cards}' ;; esac\n"
     );
-    let (d, project) = writer_daemon_with(&root, &ws, &script).await?;
+    let (d, project) = writer_daemon_with(root, ws, &script).await?;
     let mut ids = Vec::new();
     for name in ["plan", "build"] {
         let agent = add_agent(&d, name, flow_contracts::OutputContract::Any).await?;
