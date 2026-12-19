@@ -1232,6 +1232,11 @@ export type DeliverRequest = {
 	author_mode: CommitAuthorMode,
 };
 
+/**  The answer to delivering a session now: one result per folder of the session. */
+export type DeliverResponse = {
+	results: FolderDeliveryResult[],
+};
+
 export type DeliveryId = string;
 
 /**  How a delivery into the user's branch ended. */
@@ -1819,6 +1824,18 @@ export type FlowTurnDef = {
 export type FlowValue = ({ Text: string }) & { Asset?: never; Json?: never; Workspace?: never } | ({ Json: Value }) & { Asset?: never; Text?: never; Workspace?: never } | ({ Asset: AssetHandle }) & { Json?: never; Text?: never; Workspace?: never } | ({ Workspace: GitSnapshot }) & { Asset?: never; Json?: never; Text?: never } | "Skip";
 
 export type FolderAccessMode = "ReadWrite" | "ReadOnly";
+
+/**
+ *  How delivering one of the session's folders went. A folder that could not be delivered at
+ *  all (read-only, not a Git repository, no session branch or target yet) is `Refused` with the
+ *  reason and has no delivery id.
+ */
+export type FolderDeliveryResult = {
+	/**  The linked folder (`LinkedFolder::id`). */
+	folder_id: string,
+	delivery_id?: DeliveryId | null,
+	outcome: DeliveryOutcome,
+};
 
 /**
  *  One linked Git folder in `GET /api/git/identity`: who Git commits as there and where that

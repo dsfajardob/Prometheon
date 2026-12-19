@@ -113,6 +113,33 @@ impl GitDeliveryDriver {
     pub async fn lock_repo(&self, repo: &Path) -> ContractResult<OwnedMutexGuard<()>> {
         Ok(self.repo_lock(repo).await?.lock_owned().await)
     }
+
+    /// Whether a delivery that moved a target branch from `previous` to `delivered` brought
+    /// the work of the app branch `card_branch`: its head became an ancestor of `delivered` (a
+    /// `--no-ff` card merge), or a squash of it (its `Prometheon-Card` trailer) is in
+    /// `previous..delivered`. Reads only.
+    ///
+    /// # Errors
+    /// When `card_branch` is not an app branch or Git cannot read the history.
+    pub async fn brought_card(
+        &self,
+        repo: &Path,
+        card_branch: &str,
+        previous: &str,
+        delivered: &str,
+    ) -> ContractResult<bool> {
+        let Some(head) = ref_head(repo, &app_branch_ref(card_branch)?).await? else {
+            return Ok(false);
+        };
+        if is_ancestor(repo, &head, delivered).await? {
+            return Ok(!is_ancestor(repo, &head, previous).await?);
+        }
+        let format =
+            format!("--format=%(trailers:key={CARD_TRAILER},valueonly,separator=%x1f)%x1e");
+        let range = format!("{previous}..{delivered}");
+        let log = git(repo, ["log", format.as_str(), range.as_str(), "--"]).await?;
+        Ok((log.split(['\x1e', '\x1f'])).any(|card| card.trim() == card_branch))
+    }
 }
 
 /// `refs/heads/<branch>` of a branch the app owns, or an error for any other name.

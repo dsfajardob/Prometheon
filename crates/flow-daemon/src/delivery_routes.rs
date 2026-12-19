@@ -6,11 +6,12 @@
 )]
 
 //! Git delivery routes (DELIVERY-05): deliver a session's work into its folders' target
-//! branches, bring a target in after a conflict, the delivery history and a folder's branches
-//! to pick a target from. The Git work and the events are the session driver's
-//! ([`crate::session_driver::deliver_session`], [`crate::session_driver::bring_target_in`]).
+//! branches, bring a target in after a conflict, tidy merged app branches, the delivery history
+//! and a folder's branches to pick a target from. The writes are commands handed to the
+//! session's driver ([`crate::session_driver::SessionDrivers::ask`]): no route does Git work or
+//! edits the board.
 
-use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use axum::{
     Json, Router,
@@ -18,16 +19,17 @@ use axum::{
     routing::{get, post},
 };
 use flow_contracts::{
-    APP_BRANCH_PREFIX, DeliveryOutcome, DeliveryRecord, MergeOutcome, ProjectId, SessionId,
+    APP_BRANCH_PREFIX, DeliverResponse, DeliveryId, DeliveryRecord, MergeOutcome, ProjectId,
+    SessionCommand, SessionId, generate_prefixed_ulid,
 };
 
 use crate::{
     error::Spec002ApiError,
     folder_probe::list_branches_readonly,
     routes::AppState,
-    session_driver::{bring_target_in, deliver_session},
-    sessions_routes::{find_session_store_for_write, load_probed_project_folders, wake_driver},
-    workspace_stores::WorkspaceLookup,
+    session_driver::{Answer, session_folders},
+    sessions_routes::{find_session_store_for_write, load_probed_project_folders},
+    workspace_stores::{WorkspaceLookup, WorkspaceStore},
 };
 
 pub fn delivery_router() -> Router<AppState> {
@@ -37,6 +39,7 @@ pub fn delivery_router() -> Router<AppState> {
             "/sessions/{id}/folders/{folder_id}/bring-target",
             post(bring_target),
         )
+        .route("/sessions/{id}/folders/{folder_id}/tidy", post(tidy))
         .route("/sessions/{id}/deliveries", get(list_deliveries))
         .route(
             "/projects/{id}/folders/{folder_id}/branches",
@@ -44,33 +47,79 @@ pub fn delivery_router() -> Router<AppState> {
         )
 }
 
-/// Delivers every folder of the session now (also "Try again"): one outcome per folder id.
-async fn deliver(
-    State(state): State<AppState>,
-    AxumPath(id): AxumPath<String>,
-) -> Result<Json<BTreeMap<String, DeliveryOutcome>>, Spec002ApiError> {
-    let sid = SessionId::new(id);
-    let (store, _) = find_session_store_for_write(&state, &sid).await?;
-    let control = state.session_drivers.control(&sid);
-    let runs = &state.run_manager;
-    Ok(Json(
-        deliver_session(&store, runs, &control, &sid, None).await?,
+/// Hands `commands` to the session's driver and waits for its answers.
+async fn ask(
+    state: &AppState,
+    store: Arc<WorkspaceStore>,
+    sid: &SessionId,
+    commands: Vec<SessionCommand>,
+) -> Result<Vec<Answer>, Spec002ApiError> {
+    let runs = Arc::clone(&state.run_manager);
+    let drivers = &state.session_drivers;
+    Ok(drivers.ask(store, runs, sid.clone(), commands).await?)
+}
+
+fn unexpected() -> Spec002ApiError {
+    Spec002ApiError::from(crate::error::DaemonError::Internal(
+        "the session's driver gave another answer".to_owned(),
     ))
 }
 
-/// Merges the folder's target into the session branch; a conflict adds a selected fix card,
-/// which the woken driver runs.
+/// Delivers every folder of the session now (also "Try again"): one result per folder, a
+/// folder that cannot be delivered `Refused` with the reason.
+async fn deliver(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<DeliverResponse>, Spec002ApiError> {
+    let sid = SessionId::new(id);
+    let (store, session) = find_session_store_for_write(&state, &sid).await?;
+    let folders = session_folders(&store, &session).await?;
+    let commands = (folders.into_iter())
+        .map(|f| SessionCommand::Deliver {
+            delivery_id: DeliveryId::new(generate_prefixed_ulid("dlv")),
+            folder_id: f.id,
+        })
+        .collect();
+    let answers = ask(&state, store, &sid, commands).await?;
+    let mut results = Vec::with_capacity(answers.len());
+    for answer in answers {
+        let Answer::Delivered(result) = answer else {
+            return Err(unexpected());
+        };
+        results.push(result);
+    }
+    Ok(Json(DeliverResponse { results }))
+}
+
+/// Merges the folder's target into the session branch; the driver then delivers again, or
+/// adds a selected card that fixes the conflict.
 async fn bring_target(
     State(state): State<AppState>,
     AxumPath((id, folder_id)): AxumPath<(String, String)>,
 ) -> Result<Json<MergeOutcome>, Spec002ApiError> {
     let sid = SessionId::new(id);
     let (store, _) = find_session_store_for_write(&state, &sid).await?;
-    let control = state.session_drivers.control(&sid);
-    let runs = &state.run_manager;
-    let outcome = bring_target_in(&store, runs, &control, &sid, &folder_id).await?;
-    wake_driver(&state, &store, &sid).await;
-    Ok(Json(outcome))
+    let command = SessionCommand::BringTargetIn { folder_id };
+    let answers = ask(&state, store, &sid, vec![command]).await?;
+    match answers.into_iter().next() {
+        Some(Answer::BroughtIn(outcome)) => Ok(Json(outcome)),
+        Some(Answer::Delivered(_) | Answer::Tidied(_)) | None => Err(unexpected()),
+    }
+}
+
+/// Deletes the session's app branches of the folder that are proven merged into its target.
+async fn tidy(
+    State(state): State<AppState>,
+    AxumPath((id, folder_id)): AxumPath<(String, String)>,
+) -> Result<Json<Vec<String>>, Spec002ApiError> {
+    let sid = SessionId::new(id);
+    let (store, _) = find_session_store_for_write(&state, &sid).await?;
+    let command = SessionCommand::TidyBranches { folder_id };
+    let answers = ask(&state, store, &sid, vec![command]).await?;
+    match answers.into_iter().next() {
+        Some(Answer::Tidied(deleted)) => Ok(Json(deleted)),
+        Some(Answer::Delivered(_) | Answer::BroughtIn(_)) | None => Err(unexpected()),
+    }
 }
 
 /// The session's deliveries, oldest first. Read-only.

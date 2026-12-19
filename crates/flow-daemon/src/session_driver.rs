@@ -14,10 +14,11 @@ use flow_contracts::{
     CardExecutionState as Cp, CardId, CardSize, CardWorktree, CommitAuthorMode, DeliverRequest,
     DeliveryDriver, DeliveryId, DeliveryOutcome, DeliveryRecord, EventFilter, EventPayload,
     EventStore, FindingSeverity, FlowEngineBackend, FlowGateRole, FlowGraph, FlowSettings,
-    FlowTurnDef, FlowValue, FolderAccessMode, GateKind, HarnessId, MergeCardRequest, MergeOutcome,
-    NewEvent, NodeId, NodeKind, NodeRunStatus, OutputCheckContext, OutputContract, OutputEvidence,
-    OutputFinding, OutputKind, OutputValidationRecord, RunDetailsResponse, RunId, RunResultBranch,
-    RunStatus, Session, SessionAssetRecord, SessionBranch, SessionCard, SessionCheckpoint,
+    FlowTurnDef, FlowValue, FolderAccessMode, FolderDeliveryResult, GateKind, GitIdentitySource,
+    HarnessId, LinkedFolder, MergeCardRequest, MergeOutcome, NewEvent, NodeId, NodeKind,
+    NodeRunStatus, OutputCheckContext, OutputContract, OutputEvidence, OutputFinding, OutputKind,
+    OutputValidationRecord, RunDetailsResponse, RunId, RunResultBranch, RunStatus, Session,
+    SessionAssetRecord, SessionBranch, SessionCard, SessionCheckpoint, SessionCommand,
     SessionEvent, SessionId, SessionNodeOverride, SessionStatus, SessionTimelineSpan, SessionTurn,
     StepGateDef, StructuredCardDraft, TimelineSpanKind, TokenUsage, TurnId, TurnOutputRecord,
     TurnStatus, YoloConfig, card_branch_name, generate_prefixed_ulid, now_utc_ms,
@@ -32,8 +33,9 @@ use flow_engine::{
     session_engine::{
         decide::{EngineCommand, HoldReason, decide},
         delivery::{
-            DeliveryCard, DeliveryDecision, DeliveryTrigger, DeliveryView, branches_in_use,
-            decide_delivery, fix_cards_to_select, select_fix_card,
+            BringTargetStep, DeliveryCard, DeliveryDecision, DeliveryTrigger, DeliveryView,
+            branches_in_use, bring_target_in as engine_bring_target_in, decide_delivery,
+            fix_cards_to_select, select_fix_card,
         },
         gates::cards_under_review,
         lifecycle::{Lifecycle, LifecycleRequest, is_ended, transition},
@@ -62,7 +64,7 @@ use crate::{
     recovery,
     run_manager::{RunLaunch, RunManager},
     sessions_db::{
-        apply_turn_status_transition, compute_session_status, finished_by_user,
+        apply_turn_status_transition, compute_session_status, finished_by_user, keeps_ended_status,
         make_turn_activity_item, next_card_code,
     },
     sessions_routes::{apply_card_drafts, load_probed_project_folders},
@@ -82,6 +84,45 @@ pub struct SessionDrivers {
     parked: Arc<Mutex<(HashMap<SessionId, Parked>, u64)>>,
     /// The nodes held at a breakpoint now, across sessions.
     pub held: Arc<HeldBreakpoints>,
+    /// The delivery work routes asked of each session's driver.
+    asks: Arc<Mutex<HashMap<SessionId, Arc<AskQueue>>>>,
+}
+
+/// What a session's driver answers a route that asked it for delivery work.
+pub(crate) enum Answer {
+    Delivered(FolderDeliveryResult),
+    BroughtIn(MergeOutcome),
+    Tidied(Vec<String>),
+}
+
+/// One delivery command a route handed to a session's driver, with where its answer goes.
+struct Ask {
+    command: SessionCommand,
+    reply: oneshot::Sender<Result<Answer, String>>,
+}
+
+/// The commands waiting for a session's driver, and what wakes it while it waits for runs.
+#[derive(Default)]
+struct AskQueue {
+    asks: Mutex<Vec<Ask>>,
+    wake: tokio::sync::Notify,
+}
+
+impl AskQueue {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Ask>> {
+        self.asks.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn take(&self) -> Vec<Ask> {
+        std::mem::take(&mut *self.lock())
+    }
+
+    /// Answers every waiting command with `why`: no driver will carry them out.
+    fn refuse(&self, why: &str) {
+        for ask in self.take() {
+            let _ = ask.reply.send(Err(why.to_owned()));
+        }
+    }
 }
 
 type Parked = (Arc<WorkspaceStore>, Arc<RunManager>);
@@ -103,6 +144,7 @@ impl SessionDrivers {
         let (ready_tx, ready_rx) = oneshot::channel();
         let drivers = self.clone();
         let control = self.control(&sid);
+        let asks = self.queue(&sid);
         tokio::spawn(async move {
             // A driver that panics or is dropped frees its slot, so the next wake starts anew.
             let mut slot = Slot {
@@ -118,17 +160,23 @@ impl SessionDrivers {
                     false
                 } else {
                     let held = &drivers.held;
-                    match drive(&store, (&runs, held), &sid, &control, &mut ready).await {
+                    match drive(&store, (&runs, held, &asks), &sid, &control, &mut ready).await {
                         Ok(held) => held && !drivers.park(&sid, (&store, &runs), cleared),
                         Err(err) => {
                             tracing::warn!(session = %sid, error = %err, "session driver stopped");
+                            asks.refuse(&err.to_string());
                             false
                         }
                     }
                 };
                 ready.take().map(|tx| tx.send(()));
                 let mut active = drivers.lock();
-                if runs.stopping() || (!again && active.get(&sid) != Some(&true)) {
+                // Commands asked meanwhile keep the driver going until they are answered.
+                let asked = !asks.lock().is_empty();
+                if runs.stopping() || (!again && !asked && active.get(&sid) != Some(&true)) {
+                    if runs.stopping() {
+                        asks.refuse("the app is stopping");
+                    }
                     active.remove(&sid);
                     slot.sid = None;
                     break;
@@ -139,6 +187,48 @@ impl SessionDrivers {
             drivers.forget_control(&sid);
         });
         let _ = ready_rx.await;
+    }
+
+    /// Hands delivery commands to the session's driver and waits for its answers, in order.
+    /// The driver carries them out one at a time between its own steps; no route does Git
+    /// work or edits the board itself.
+    pub(crate) async fn ask(
+        &self,
+        store: Arc<WorkspaceStore>,
+        runs: Arc<RunManager>,
+        sid: SessionId,
+        commands: Vec<SessionCommand>,
+    ) -> Result<Vec<Answer>, DaemonError> {
+        let queue = self.queue(&sid);
+        let replies: Vec<_> = {
+            let mut asks = queue.lock();
+            (commands.into_iter())
+                .map(|command| {
+                    let (reply, answer) = oneshot::channel();
+                    asks.push(Ask { command, reply });
+                    answer
+                })
+                .collect()
+        };
+        queue.wake.notify_one();
+        self.ensure(store, runs, sid).await;
+        let mut answers = Vec::with_capacity(replies.len());
+        for answer in replies {
+            let stopped =
+                || DaemonError::Unprocessable("the session stopped before it answered".into());
+            answers.push(
+                answer
+                    .await
+                    .map_err(|_| stopped())?
+                    .map_err(DaemonError::Unprocessable)?,
+            );
+        }
+        Ok(answers)
+    }
+
+    fn queue(&self, sid: &SessionId) -> Arc<AskQueue> {
+        let mut asks = self.asks.lock().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(asks.entry(sid.clone()).or_default())
     }
 
     /// Drops the control lock of `sid` once nobody holds or waits for it: the next control
@@ -267,6 +357,8 @@ struct Driver {
     replan: bool,
     /// Why a card's unit runs again: its work could not be merged (said to its agent once).
     merge_repairs: BTreeMap<UnitSlot, String>,
+    /// The delivery commands routes asked of this session.
+    asks: Arc<AskQueue>,
 }
 
 /// Where a unit's run started in the workspace's repository: the card branch (the session
@@ -305,12 +397,13 @@ const STOP_NOW_CUT: &str = "Cut by stop now; it runs again when the session resu
 /// `true` when YOLO stopped on a plan limit.
 async fn drive(
     store: &Arc<WorkspaceStore>,
-    (runs, held): (&Arc<RunManager>, &Arc<HeldBreakpoints>),
+    (runs, held, asks): (&Arc<RunManager>, &Arc<HeldBreakpoints>, &Arc<AskQueue>),
     sid: &SessionId,
     control: &Arc<tokio::sync::Mutex<()>>,
     ready: &mut Option<oneshot::Sender<()>>,
 ) -> Result<bool, DaemonError> {
-    let Some(mut d) = Driver::rebuild(store, (runs, held), sid, control).await? else {
+    let Some(mut d) = Driver::rebuild(store, (runs, held, asks), sid, control).await? else {
+        asks.refuse("this session has no flow to drive");
         return Ok(false);
     };
     let passed = d.pass(ready).await;
@@ -324,6 +417,7 @@ async fn drive(
 impl Driver {
     async fn pass(&mut self, ready: &mut Option<oneshot::Sender<()>>) -> Result<(), DaemonError> {
         loop {
+            self.serve().await;
             // A paused or ended session starts nothing: the runs going finish (or were cut),
             // and a paused one still records what they finished.
             let halt = self.sync().await?;
@@ -357,7 +451,12 @@ impl Driver {
             // with no run left to wait for pauses only now.
             self.drained().await?;
             ready.take().map(|tx| tx.send(()));
-            let Some(joined) = self.running.join_next().await else {
+            // A delivery asked for meanwhile is carried out without waiting for the runs.
+            let joined = tokio::select! {
+                joined = self.running.join_next() => joined,
+                () = self.asks.wake.notified() => continue,
+            };
+            let Some(joined) = joined else {
                 return self.wrap_up().await;
             };
             let (key, result) = joined.map_err(|err| DaemonError::Internal(err.to_string()))?;
@@ -931,7 +1030,7 @@ impl Driver {
     /// counts as failed; a `pending` one is a retry asked for.
     async fn rebuild(
         store: &Arc<WorkspaceStore>,
-        (runs, held): (&Arc<RunManager>, &Arc<HeldBreakpoints>),
+        (runs, held, asks): (&Arc<RunManager>, &Arc<HeldBreakpoints>, &Arc<AskQueue>),
         sid: &SessionId,
         control: &Arc<tokio::sync::Mutex<()>>,
     ) -> Result<Option<Self>, DaemonError> {
@@ -1032,7 +1131,16 @@ impl Driver {
                 log.push(event);
             }
         }
-        let logged = logged_rounds(&log);
+        let mut logged = logged_rounds(&log);
+        // A session that opened a gate after it finished was reopened to fix a conflict.
+        let finished_at =
+            (log.iter()).rposition(|e| matches!(e, SessionEvent::SessionFinished { .. }));
+        let reopened = finished_at.is_some_and(|at| {
+            (log.iter().skip(at)).any(|e| matches!(e, SessionEvent::GateOpened { .. }))
+        });
+        if reopened {
+            logged.ended = None;
+        }
         state.round = logged.round;
         // A turn completes in the round its log says; one a person marked done, in this one.
         for turn in session
@@ -1170,6 +1278,7 @@ impl Driver {
             merge_held: false,
             replan: false,
             merge_repairs: BTreeMap::new(),
+            asks: Arc::clone(asks),
         };
         for (key, run_id, records) in reawait {
             driver.records.insert(key.clone(), records);
@@ -1245,7 +1354,7 @@ impl Driver {
             EngineCommand::StartRound { round } => {
                 if round > 1 {
                     self.deliver_when_due(&[DeliveryTrigger::RoundIntegrated { clean: true }])
-                        .await?;
+                        .await;
                 }
                 self.apply(EngineEvent::RoundStarted { round })?;
                 self.edit(|s| {
@@ -1358,7 +1467,7 @@ impl Driver {
                 self.event(event, None).await?;
                 if to == BoardColumn::Done {
                     let merged = DeliveryTrigger::CardMerged { regression: false };
-                    self.deliver_when_due(&[merged]).await?;
+                    self.deliver_when_due(&[merged]).await;
                 }
             }
             EngineCommand::Hold { turn_id, reason } => {
@@ -1460,7 +1569,7 @@ impl Driver {
                         .await?;
                     let round_end = DeliveryTrigger::RoundIntegrated { clean: true };
                     self.deliver_when_due(&[round_end, DeliveryTrigger::SessionCompleted])
-                        .await?;
+                        .await;
                 }
                 return Ok(false);
             }
@@ -1468,36 +1577,326 @@ impl Driver {
         Ok(true)
     }
 
-    /// Delivers each folder whose timing calls for it after `triggers` (DELIVERY-02 rules).
-    /// Until the flows have an Integration step, no card is a regression or verified.
-    async fn deliver_when_due(&self, triggers: &[DeliveryTrigger]) -> Result<(), DaemonError> {
-        let db = self.store.db();
-        let Some(session) = db.get_session(&self.sid, None).await? else {
-            return Ok(());
-        };
-        let records = db.list_session_deliveries(&self.sid).await?;
-        let last = last_outcomes(db, &self.sid).await?;
-        for folder in delivery_folders(&self.store, &session).await? {
-            let delivered = delivered_cards(&records, &folder.id);
-            let cards = done_cards(&session).map(|id| DeliveryCard {
-                delivered: delivered.contains(&id),
-                id,
-                regression: false,
-                verified: false,
-            });
-            let view = DeliveryView {
-                policy: session.delivery_policy,
-                cards: cards.collect(),
-                last_outcome: last.get(&folder.id).cloned(),
-                has_integration: false,
-                completed: triggers.contains(&DeliveryTrigger::SessionCompleted),
-            };
-            if (triggers.iter()).any(|t| decide_delivery(&view, *t) == DeliveryDecision::Deliver) {
-                let (store, runs) = (&self.store, &self.runs);
-                deliver_session(store, runs, &self.control, &self.sid, Some(&folder.id)).await?;
+    /// Delivers each writable Git folder whose timing calls for it after `triggers`
+    /// (DELIVERY-02 rules). Until the flows have an Integration step, no card is a regression or
+    /// verified. A failure is noted on the session and never stops the driver.
+    async fn deliver_when_due(&mut self, triggers: &[DeliveryTrigger]) {
+        if let Err(err) = self.try_deliver_when_due(triggers).await {
+            self.note(format!("The delivery could not be carried out: {err}"))
+                .await;
+        }
+    }
+
+    async fn try_deliver_when_due(
+        &mut self,
+        triggers: &[DeliveryTrigger],
+    ) -> Result<(), DaemonError> {
+        let session = self.session().await?;
+        let folders = session_folders(&self.store, &session).await?;
+        let writable = (folders.into_iter())
+            .filter(|f| f.access == FolderAccessMode::ReadWrite && f.is_git_repo == Some(true));
+        for folder in writable {
+            if self.due(&session, &folder.id, triggers).await? {
+                let delivery_id = DeliveryId::new(generate_prefixed_ulid("dlv"));
+                let result = self.deliver_folder(delivery_id, &folder.id).await?;
+                if let (None, DeliveryOutcome::Refused { reason, .. }) =
+                    (&result.delivery_id, &result.outcome)
+                {
+                    self.note(reason.clone()).await;
+                }
             }
         }
         Ok(())
+    }
+
+    /// Whether the session's timing calls for delivering the folder after one of `triggers`.
+    async fn due(
+        &self,
+        session: &Session,
+        folder_id: &str,
+        triggers: &[DeliveryTrigger],
+    ) -> Result<bool, DaemonError> {
+        let db = self.store.db();
+        let records = db.list_session_deliveries(&self.sid).await?;
+        let last = last_outcomes(db, &self.sid).await?;
+        let delivered = delivered_cards(&records, folder_id);
+        let cards = done_cards(session).map(|id| DeliveryCard {
+            delivered: delivered.contains(&id),
+            id,
+            regression: false,
+            verified: false,
+        });
+        let view = DeliveryView {
+            policy: session.delivery_policy,
+            cards: cards.collect(),
+            last_outcome: last.get(folder_id).cloned(),
+            has_integration: false,
+            completed: triggers.contains(&DeliveryTrigger::SessionCompleted),
+        };
+        Ok((triggers.iter()).any(|t| decide_delivery(&view, *t) == DeliveryDecision::Deliver))
+    }
+
+    async fn session(&self) -> Result<Session, DaemonError> {
+        let session = self.store.db().get_session(&self.sid, None).await?;
+        session.ok_or_else(|| DaemonError::NotFound(format!("Session '{}'", self.sid)))
+    }
+
+    /// Says `text` on the session's active turn (else its first), and in the daemon's log.
+    async fn note(&self, text: String) {
+        tracing::warn!(session = %self.sid, "{text}");
+        let db = self.store.db();
+        let Ok(Some(session)) = db.get_session(&self.sid, None).await else {
+            return;
+        };
+        let first = session.turns.first().map(|t| t.id.clone());
+        let turn = session.active_turn_id.clone().or(first);
+        let change = |s: &mut Session| {
+            let now = now_utc_ms();
+            let found = s.turns.iter_mut().find(|t| Some(&t.id) == turn.as_ref());
+            if let Some(t) = found {
+                t.activity.push(make_turn_activity_item(text.clone(), now));
+            }
+            Ok(true)
+        };
+        let noted = if self.finished {
+            let ended = keeps_ended_status(&session).then_some(session.status);
+            edit_session(db, &self.sid, ended, change).await
+        } else {
+            self.try_edit(change).await
+        };
+        if let Err(err) = noted {
+            tracing::warn!(session = %self.sid, error = %err, "a note was not kept");
+        }
+    }
+
+    /// Carries out what routes asked of this session, in order, and answers each.
+    async fn serve(&mut self) {
+        for ask in self.asks.take() {
+            let answer = self.carry_out(ask.command).await;
+            let _ = ask.reply.send(answer.map_err(|e| e.to_string()));
+        }
+    }
+
+    async fn carry_out(&mut self, command: SessionCommand) -> Result<Answer, DaemonError> {
+        if let SessionCommand::Deliver {
+            delivery_id,
+            folder_id,
+        } = command
+        {
+            Ok(Answer::Delivered(
+                self.deliver_folder(delivery_id, &folder_id).await?,
+            ))
+        } else if let SessionCommand::BringTargetIn { folder_id } = command {
+            Ok(Answer::BroughtIn(self.bring_target_in(&folder_id).await?))
+        } else if let SessionCommand::TidyBranches { folder_id } = command {
+            let session = self.session().await?;
+            let folder = delivery_folder(&self.store, &session, &folder_id).await?;
+            let folder = folder.map_err(DaemonError::Unprocessable)?;
+            let delivery = self.runs.delivery_driver();
+            Ok(Answer::Tidied(
+                tidy_folder(self.store.db(), &delivery, &session, &folder).await?,
+            ))
+        } else {
+            Err(DaemonError::BadRequest(format!(
+                "{command:?} is not delivery work"
+            )))
+        }
+    }
+
+    /// Delivers the folder's session branch into the target branch it was launched with. A
+    /// target that moved is always logged (`DeliveryFinished`) before anything else; a record
+    /// that cannot be kept is noted and does not undo it. With the project's tidy-up on, a
+    /// delivery is followed by one.
+    async fn deliver_folder(
+        &self,
+        delivery_id: DeliveryId,
+        folder_id: &str,
+    ) -> Result<FolderDeliveryResult, DaemonError> {
+        let session = self.session().await?;
+        let folder = match delivery_folder(&self.store, &session, folder_id).await? {
+            Ok(folder) => folder,
+            Err(reason) => {
+                return Ok(FolderDeliveryResult {
+                    folder_id: folder_id.to_owned(),
+                    delivery_id: None,
+                    outcome: DeliveryOutcome::Refused {
+                        reason,
+                        files: None,
+                    },
+                });
+            }
+        };
+        let started = SessionEvent::DeliveryStarted {
+            delivery_id: delivery_id.clone(),
+            folder_id: folder.id.clone(),
+            target_branch: folder.target.clone(),
+        };
+        self.event(started, None).await?;
+        let delivery = self.runs.delivery_driver();
+        let source = (delivery.identity(&folder.repo).await.ok().flatten()).map(|r| r.source);
+        let req = DeliverRequest {
+            delivery_id: delivery_id.clone(),
+            repo: folder.repo.clone(),
+            session_branch: folder.session_branch.clone(),
+            target_branch: folder.target.clone(),
+            message: format!("Deliver {}: {}", folder.session_branch, session.title),
+            author_mode: session.commit_author_mode,
+        };
+        let outcome = (delivery.deliver(&req).await).unwrap_or_else(|e| DeliveryOutcome::Refused {
+            reason: e.to_string(),
+            files: None,
+        });
+        let finished = SessionEvent::DeliveryFinished {
+            delivery_id: delivery_id.clone(),
+            outcome: outcome.clone(),
+        };
+        self.event(finished, None).await?;
+        if let DeliveryOutcome::Delivered {
+            previous_head,
+            delivered_head,
+        } = &outcome
+        {
+            if previous_head != delivered_head {
+                let heads = (previous_head.as_str(), delivered_head.as_str());
+                let kept = self.keep_delivery(&delivery, &folder, &delivery_id, heads, source);
+                if let Err(err) = kept.await {
+                    let target = &folder.target;
+                    self.note(format!("Delivery {delivery_id} reached {target}, but its record was not kept: {err}")).await;
+                }
+            }
+            let project = self.store.db().get_workspace_project().await;
+            let project = project.map_err(|e| DaemonError::Internal(e.to_string()))?;
+            if (project.and_then(|p| p.settings)).and_then(|s| s.tidy_up) == Some(true) {
+                let db = self.store.db();
+                if let Err(err) = tidy_folder(db, &delivery, &session, &folder).await {
+                    self.note(format!("Tidy-up left the branches: {err}")).await;
+                }
+            }
+        }
+        Ok(FolderDeliveryResult {
+            folder_id: folder.id,
+            delivery_id: Some(delivery_id),
+            outcome,
+        })
+    }
+
+    /// Keeps the delivery with the folder's `Done` cards whose merged work it brought.
+    async fn keep_delivery(
+        &self,
+        delivery: &GitDeliveryDriver,
+        folder: &DeliveryFolder,
+        delivery_id: &DeliveryId,
+        (previous, delivered): (&str, &str),
+        identity_source: Option<GitIdentitySource>,
+    ) -> Result<(), DaemonError> {
+        let session = self.session().await?;
+        let mut cards = Vec::new();
+        for card in session.cards.iter().filter(|c| {
+            c.column == BoardColumn::Done
+                && c.taken_back_delivery_id.is_none()
+                && c.folder_id.as_ref().is_none_or(|f| f == &folder.id)
+        }) {
+            let Some(branch) = &card.branch_name else {
+                continue;
+            };
+            if delivery
+                .brought_card(&folder.repo, branch, previous, delivered)
+                .await?
+            {
+                cards.push(card.id.clone());
+            }
+        }
+        let record = DeliveryRecord {
+            delivery_id: delivery_id.clone(),
+            repo: folder.repo.clone(),
+            target_branch: folder.target.clone(),
+            previous_head: previous.to_owned(),
+            delivered_head: delivered.to_owned(),
+            delivered_at_utc_ms: now_utc_ms(),
+            session_id: Some(self.sid.clone()),
+            folder_id: Some(folder.id.clone()),
+            cards: Some(cards),
+            identity_source,
+            taken_back: None,
+        };
+        self.store.db().save_delivery(&record).await
+    }
+
+    /// Merges the folder's target branch into the session branch after a delivery conflicted
+    /// (`TargetBroughtIn`), then does what the pure rules say follows: deliver again when the
+    /// timing calls for it, or, on a conflict, add a Backlog card that fixes it, selected. A
+    /// `Completed` session goes on again to run it when a selection gate can reopen, else it
+    /// is blocked on that card.
+    async fn bring_target_in(&mut self, folder_id: &str) -> Result<MergeOutcome, DaemonError> {
+        let session = self.session().await?;
+        let folder = delivery_folder(&self.store, &session, folder_id).await?;
+        let folder = folder.map_err(DaemonError::Unprocessable)?;
+        let head = format!("refs/heads/{}^{{commit}}", folder.session_branch);
+        let head_commit = git_text(&folder.repo, &["rev-parse", "--verify", &head]).await;
+        let branch = SessionBranch {
+            name: folder.session_branch.clone(),
+            head_commit: head_commit.map_err(DaemonError::Internal)?,
+            base_branch: folder.target.clone(),
+        };
+        let message = format!("Bring {} into {}", folder.target, folder.session_branch);
+        let delivery = self.runs.delivery_driver();
+        let outcome = delivery
+            .bring_target_in(&folder.repo, &branch, &message)
+            .await?;
+        let brought = SessionEvent::TargetBroughtIn {
+            folder_id: folder.id.clone(),
+            outcome: outcome.clone(),
+        };
+        self.event(brought, None).await?;
+        let (card_id, code) = match &outcome {
+            MergeOutcome::Conflict { files } => {
+                add_fix_card(self.store.db(), &session, &folder, files).await?
+            }
+            MergeOutcome::Merged { .. } | MergeOutcome::NothingToMerge => {
+                (CardId::generate(), String::new())
+            }
+        };
+        let status = session.status;
+        let stepped =
+            engine_bring_target_in(self.state.clone(), &outcome, status, card_id.clone(), code);
+        let (state, step) = stepped.map_err(|e| DaemonError::Internal(format!("{e:?}")))?;
+        self.state = state;
+        match step {
+            BringTargetStep::DeliverAgain => {
+                let merged = [DeliveryTrigger::CardMerged { regression: false }];
+                if self.due(&session, &folder.id, &merged).await? {
+                    let delivery_id = DeliveryId::new(generate_prefixed_ulid("dlv"));
+                    self.deliver_folder(delivery_id, &folder.id).await?;
+                }
+            }
+            BringTargetStep::FixConflicts {
+                reopen: Some(command),
+                ..
+            } => {
+                let now = Lifecycle {
+                    status,
+                    pause_reason: None,
+                    finishing_runs: 0,
+                };
+                let next = transition(&now, &LifecycleRequest::Reopen, &self.state);
+                let next = next.map_err(|e| DaemonError::Unprocessable(format!("{e:?}")))?;
+                (self.finished, self.ended) = (false, None);
+                self.edit(|s| s.status = next.status).await?;
+                self.exec(command).await?;
+            }
+            BringTargetStep::FixConflicts { reopen: None, .. } if is_ended(status) => {
+                self.blocked = Some(vec![card_id]);
+                let block = self.blocked.clone();
+                let db = self.store.db();
+                edit_session_as(db, &self.sid, None, Some(&block), false, |s| {
+                    s.status = SessionStatus::BlockedNeedsYou;
+                    Ok(true)
+                })
+                .await?;
+            }
+            BringTargetStep::FixConflicts { reopen: None, .. } => {}
+        }
+        Ok(outcome)
     }
 
     /// Compiles the unit's step slice and starts it as a run with the session's brief, the
@@ -2864,8 +3263,8 @@ fn clear_off_flags(node: &mut flow_contracts::FlowNode) {
     }
 }
 
-/// A writable Git folder of the session whose session branch was made: what a delivery, a
-/// bring-in and a tidy-up work on.
+/// A Git folder of the session ready for a delivery: its session branch was made from the
+/// target branch the session was launched with, the only branch its work is delivered to.
 struct DeliveryFolder {
     id: String,
     repo: PathBuf,
@@ -2873,40 +3272,58 @@ struct DeliveryFolder {
     session_branch: String,
 }
 
-async fn delivery_folders(
+/// The project's folders the session works in: those its bindings name (all without any).
+pub(crate) async fn session_folders(
     store: &WorkspaceStore,
     session: &Session,
-) -> Result<Vec<DeliveryFolder>, DaemonError> {
+) -> Result<Vec<LinkedFolder>, DaemonError> {
     let folders = load_probed_project_folders(store, session.project_id.as_ref(), 0).await;
     let folders = folders.map_err(|e| DaemonError::Internal(e.0.detail))?;
-    let bindings = session.folder_bindings.clone().unwrap_or_default();
-    let writable = (folders.into_iter())
-        .filter(|f| f.access == FolderAccessMode::ReadWrite && f.is_git_repo == Some(true));
-    Ok(writable
-        .filter_map(|f| {
-            let binding = bindings.iter().find(|b| b.folder_id == f.id)?;
-            let target = (binding.target_branch.clone())
-                .or_else(|| f.default_target_branch.clone())
-                .or_else(|| f.git_branch.clone().filter(|b| b != "HEAD"))?;
-            Some(DeliveryFolder {
-                session_branch: binding.session_branch.clone()?,
-                target,
-                id: f.id,
-                repo: f.path,
-            })
-        })
-        .collect())
+    let bindings = session.folder_bindings.as_deref().unwrap_or_default();
+    let bound =
+        |f: &LinkedFolder| bindings.is_empty() || bindings.iter().any(|b| b.folder_id == f.id);
+    Ok(folders.into_iter().filter(bound).collect())
 }
 
-async fn log_event(
-    db: &WorkspaceDb,
-    sid: &SessionId,
-    event: SessionEvent,
-) -> Result<(), DaemonError> {
-    db.event_store()
-        .append(NewEvent::session(sid.clone(), None, event))
-        .await?;
-    Ok(())
+/// The session's folder `folder_id` as a delivery works on it, or why it cannot be delivered.
+/// The target is only ever the one its binding recorded at launch, never the branch the
+/// checkout has open now.
+async fn delivery_folder(
+    store: &WorkspaceStore,
+    session: &Session,
+    folder_id: &str,
+) -> Result<Result<DeliveryFolder, String>, DaemonError> {
+    let folders = session_folders(store, session).await?;
+    let Some(folder) = folders.into_iter().find(|f| f.id == folder_id) else {
+        return Ok(Err(format!(
+            "'{folder_id}' is not a folder of this session"
+        )));
+    };
+    let binding = (session.folder_bindings.iter().flatten()).find(|b| b.folder_id == folder.id);
+    let session_branch = binding.and_then(|b| b.session_branch.clone());
+    let target = binding.and_then(|b| b.target_branch.clone());
+    let why = if folder.access != FolderAccessMode::ReadWrite {
+        "it is read-only"
+    } else if folder.is_git_repo != Some(true) {
+        "it is not a Git repository"
+    } else if session_branch.is_none() {
+        "no step has worked in it yet, so it has no session branch"
+    } else if target.is_none() {
+        "the session recorded no target branch for it at launch"
+    } else {
+        ""
+    };
+    Ok(match (session_branch, target) {
+        (Some(session_branch), Some(target)) if why.is_empty() => Ok(DeliveryFolder {
+            id: folder.id,
+            repo: folder.path,
+            target,
+            session_branch,
+        }),
+        (Some(_) | None, Some(_) | None) => {
+            Err(format!("{} was not delivered: {why}", folder.label))
+        }
+    })
 }
 
 /// The session's `Done` cards whose work is on the session branch (taken-back cards are not).
@@ -2957,100 +3374,15 @@ async fn last_outcomes(
     Ok(last)
 }
 
-/// Delivers the session branch of each of the session's folders (only `only` when given) into
-/// its target branch, one session at a time under `control`. A delivery that brought work in is
-/// kept in the workspace store; each is logged (`DeliveryStarted`, `DeliveryFinished`) and,
-/// with the project's tidy-up on, followed by a tidy-up. One outcome per folder.
-pub(crate) async fn deliver_session(
-    store: &WorkspaceStore,
-    runs: &RunManager,
-    control: &tokio::sync::Mutex<()>,
-    sid: &SessionId,
-    only: Option<&str>,
-) -> Result<BTreeMap<String, DeliveryOutcome>, DaemonError> {
-    let _one_at_a_time = control.lock().await;
-    let db = store.db();
-    let Some(session) = db.get_session(sid, None).await? else {
-        return Err(DaemonError::NotFound(format!("Session '{sid}'")));
-    };
-    let earlier = db.list_session_deliveries(sid).await?;
-    let project = db.get_workspace_project().await;
-    let project = project.map_err(|e| DaemonError::Internal(e.to_string()))?;
-    let tidy = (project.and_then(|p| p.settings)).and_then(|s| s.tidy_up) == Some(true);
-    let delivery = runs.delivery_driver();
-    let mut results = BTreeMap::new();
-    for folder in delivery_folders(store, &session).await? {
-        if only.is_some_and(|id| id != folder.id) {
-            continue;
-        }
-        let delivery_id = DeliveryId::new(generate_prefixed_ulid("dlv"));
-        let started = SessionEvent::DeliveryStarted {
-            delivery_id: delivery_id.clone(),
-            folder_id: folder.id.clone(),
-            target_branch: folder.target.clone(),
-        };
-        log_event(db, sid, started).await?;
-        let source = (delivery.identity(&folder.repo).await.ok().flatten()).map(|r| r.source);
-        let req = DeliverRequest {
-            delivery_id: delivery_id.clone(),
-            repo: folder.repo.clone(),
-            session_branch: folder.session_branch.clone(),
-            target_branch: folder.target.clone(),
-            message: format!("Deliver {}: {}", folder.session_branch, session.title),
-            author_mode: session.commit_author_mode,
-        };
-        let outcome = (delivery.deliver(&req).await).unwrap_or_else(|e| DeliveryOutcome::Refused {
-            reason: e.to_string(),
-            files: None,
-        });
-        if let DeliveryOutcome::Delivered {
-            previous_head,
-            delivered_head,
-        } = &outcome
-        {
-            let delivered = delivered_cards(&earlier, &folder.id);
-            let cards: Vec<CardId> = done_cards(&session)
-                .filter(|c| !delivered.contains(c))
-                .collect();
-            if previous_head != delivered_head || !cards.is_empty() {
-                db.save_delivery(&DeliveryRecord {
-                    delivery_id: delivery_id.clone(),
-                    repo: folder.repo.clone(),
-                    target_branch: folder.target.clone(),
-                    previous_head: previous_head.clone(),
-                    delivered_head: delivered_head.clone(),
-                    delivered_at_utc_ms: now_utc_ms(),
-                    session_id: Some(sid.clone()),
-                    folder_id: Some(folder.id.clone()),
-                    cards: Some(cards),
-                    identity_source: source,
-                    taken_back: None,
-                })
-                .await?;
-            }
-        }
-        let finished = SessionEvent::DeliveryFinished {
-            delivery_id,
-            outcome: outcome.clone(),
-        };
-        log_event(db, sid, finished).await?;
-        if tidy && matches!(outcome, DeliveryOutcome::Delivered { .. }) {
-            tidy_folder(db, &delivery, &session, &folder).await?;
-        }
-        results.insert(folder.id, outcome);
-    }
-    Ok(results)
-}
-
 /// Deletes the session's app branches of the folder that are proven merged into its target
-/// and that the session no longer works on (none while it is not `Completed`: its session
-/// branch and open cards), and logs `BranchesTidied`. A Git error only leaves them.
+/// and that the session no longer works on (while it is not `Completed`: its session branch
+/// and open cards), logs `BranchesTidied` and returns them.
 async fn tidy_folder(
     db: &WorkspaceDb,
     delivery: &GitDeliveryDriver,
     session: &Session,
     folder: &DeliveryFolder,
-) -> Result<(), DaemonError> {
+) -> Result<Vec<String>, DaemonError> {
     let open: Vec<&str> = (session.cards.iter())
         .filter(|c| c.column != BoardColumn::Done)
         .map(|c| c.code.as_str())
@@ -3063,76 +3395,28 @@ async fn tidy_folder(
     let names = std::iter::once(folder.session_branch.clone())
         .chain(session.cards.iter().filter_map(|c| c.branch_name.clone()));
     let names: Vec<String> = names.filter(|n| !in_use.contains(n)).collect();
-    match delivery
+    let deleted = delivery
         .tidy_branches(&folder.repo, &folder.target, &names)
-        .await
-    {
-        Ok(deleted) if !deleted.is_empty() => {
-            let folder_id = folder.id.clone();
-            log_event(
-                db,
-                &session.id,
-                SessionEvent::BranchesTidied { folder_id, deleted },
-            )
-            .await
-        }
-        Ok(_) => Ok(()),
-        Err(err) => {
-            tracing::warn!(session = %session.id, error = %err, "tidy-up left the branches");
-            Ok(())
-        }
-    }
-}
-
-/// Merges the folder's target branch into the session branch after a delivery conflicted, and
-/// logs `TargetBroughtIn`. On a conflict, adds a Backlog card to fix those files on its own
-/// branch (`ConflictFixCardAdded`); the driver selects it on its rebuild.
-pub(crate) async fn bring_target_in(
-    store: &WorkspaceStore,
-    runs: &RunManager,
-    control: &tokio::sync::Mutex<()>,
-    sid: &SessionId,
-    folder_id: &str,
-) -> Result<MergeOutcome, DaemonError> {
-    let _one_at_a_time = control.lock().await;
-    let db = store.db();
-    let Some(session) = db.get_session(sid, None).await? else {
-        return Err(DaemonError::NotFound(format!("Session '{sid}'")));
-    };
-    let folders = delivery_folders(store, &session).await?;
-    let Some(folder) = folders.into_iter().find(|f| f.id == folder_id) else {
-        let why = format!("Folder '{folder_id}' has no session branch in this session");
-        return Err(DaemonError::NotFound(why));
-    };
-    let head = format!("refs/heads/{}^{{commit}}", folder.session_branch);
-    let head_commit = git_text(&folder.repo, &["rev-parse", "--verify", &head]).await;
-    let branch = SessionBranch {
-        name: folder.session_branch.clone(),
-        head_commit: head_commit.map_err(DaemonError::Internal)?,
-        base_branch: folder.target.clone(),
-    };
-    let message = format!("Bring {} into {}", folder.target, folder.session_branch);
-    let delivery = runs.delivery_driver();
-    let outcome = delivery
-        .bring_target_in(&folder.repo, &branch, &message)
         .await?;
-    let brought = SessionEvent::TargetBroughtIn {
-        folder_id: folder.id.clone(),
-        outcome: outcome.clone(),
-    };
-    log_event(db, sid, brought).await?;
-    if let MergeOutcome::Conflict { files } = &outcome {
-        add_fix_card(db, &session, &folder, files).await?;
+    if !deleted.is_empty() {
+        let tidied = SessionEvent::BranchesTidied {
+            folder_id: folder.id.clone(),
+            deleted: deleted.clone(),
+        };
+        let new = NewEvent::session(session.id.clone(), None, tidied);
+        db.event_store().append(new).await?;
     }
-    Ok(outcome)
+    Ok(deleted)
 }
 
+/// Adds a Backlog card that fixes the conflicting `files` on its own branch, and logs its
+/// `CardCreated` and `ConflictFixCardAdded`. Returns its id and code.
 async fn add_fix_card(
     db: &WorkspaceDb,
     session: &Session,
     folder: &DeliveryFolder,
     files: &[String],
-) -> Result<(), DaemonError> {
+) -> Result<(CardId, String), DaemonError> {
     let issued = db.card_code_high(&session.id).await?;
     let card_id = CardId::generate();
     let title = format!("Fix conflicts with {}", folder.target);
@@ -3180,9 +3464,12 @@ async fn add_fix_card(
         Ok(true)
     })
     .await?;
-    let turn =
-        (session.active_turn_id.clone()).or_else(|| session.turns.first().map(|t| t.id.clone()));
-    if let Some(turn_id) = turn {
+    let first = session.turns.first().map(|t| t.id.clone());
+    let log = |event| {
+        db.event_store()
+            .append(NewEvent::session(session.id.clone(), None, event))
+    };
+    if let Some(turn_id) = session.active_turn_id.clone().or(first) {
         let draft = StructuredCardDraft {
             code: Some(code.clone()),
             title,
@@ -3199,17 +3486,18 @@ async fn add_fix_card(
         let created = SessionEvent::CardCreated {
             card_id: card_id.clone(),
             turn_id,
-            code,
+            code: code.clone(),
             draft,
         };
-        log_event(db, &session.id, created).await?;
+        log(created).await?;
     }
     let added = SessionEvent::ConflictFixCardAdded {
-        card_id,
+        card_id: card_id.clone(),
         folder_id: folder.id.clone(),
         files: files.to_vec(),
     };
-    log_event(db, &session.id, added).await
+    log(added).await?;
+    Ok((card_id, code))
 }
 
 async fn run_is_live(runs: &RunManager, run_id: &RunId) -> bool {

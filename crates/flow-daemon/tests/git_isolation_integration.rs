@@ -358,7 +358,8 @@ fn checkout_state(ws: &Path) -> TestResult<Vec<String>> {
 /// binding names), `settings` (the project's, set first), `folders` (more writable folders) and
 /// `no_global_identity` (the daemon's sandbox global config holds no identity; else it holds
 /// [`support::TEST_GIT_CONFIG`]'s).
-/// The session delivers only when asked (`Manual`) unless `extra` names a `delivery_policy`.
+/// The session delivers only when asked (`Manual`) unless `extra` names a `delivery_policy`
+/// or `default_timing` (the request names none). With `k2_after_k1`, K-2 depends on K-1.
 async fn cards_session(
     root: &Path,
     ws: &Path,
@@ -369,8 +370,13 @@ async fn cards_session(
     use std::os::unix::fs::PermissionsExt;
     let cli = root.join("hermes");
     // With more than one writable folder, the cards name theirs (`at`).
+    let dep = if extra.get("k2_after_k1").is_some() {
+        r#","depends_on_codes":["K-1"]"#
+    } else {
+        ""
+    };
     let write_cli = |at: &str| {
-        let cards = r#"[{"code":"K-1","title":"One","brief":"First"AT},{"code":"K-2","title":"Two","brief":"Second"AT}]"#.replace("AT", at);
+        let cards = r#"[{"code":"K-1","title":"One","brief":"First"AT},{"code":"K-2","title":"Two","brief":"Second"DEPAT}]"#.replace("DEP", dep).replace("AT", at);
         let script =
             format!("#!/bin/sh\ncase \"$*\" in {arms} *) printf '%s\\n' '{cards}' ;; esac\n");
         std::fs::write(&cli, script)?;
@@ -454,7 +460,10 @@ async fn cards_session(
                 }
                 write_cli(&format!(r#","folder_id":"{folder}""#))?;
             }
-            "no_global_identity" => {}
+            "no_global_identity" | "k2_after_k1" => {}
+            "default_timing" => {
+                req.as_object_mut().map(|r| r.remove("delivery_policy"));
+            }
             _ => req[field] = value.clone(),
         }
     }
@@ -1363,10 +1372,22 @@ async fn session_log(store: &WorkspaceStore, s: &Session) -> TestResult<Vec<Sess
         .collect())
 }
 
-/// Default timing (after each card): each Done card is delivered into `main`, where the
-/// user's own edit of `shared.txt` refuses the card that changes it, and the user's work stays.
-/// Once the edit is gone, Try again (`POST /deliver`) delivers it; the history lists both cards
-/// and the target picker lists `main` without the app's branches.
+/// The outcomes of the session's deliveries, in the order they finished.
+fn delivery_outcomes(log: &[SessionEvent]) -> Vec<DeliveryOutcome> {
+    let outcome = |e: &SessionEvent| {
+        if let SessionEvent::DeliveryFinished { outcome, .. } = e {
+            Some(outcome.clone())
+        } else {
+            None
+        }
+    };
+    log.iter().filter_map(outcome).collect()
+}
+
+/// Default timing (after each card): K-1 is delivered into `main` once Done; K-2, which comes
+/// after it and changes the file the user is editing, is refused, and the user's checkout keeps
+/// its branch and work. Once the edit is gone, Try again (`POST /deliver`) delivers it; the
+/// history lists each card once and the target picker lists `main` without the app's branches.
 #[tokio::test]
 async fn done_cards_are_delivered_and_try_again_delivers_what_was_refused() -> TestResult {
     if !isolated_git("done_cards_are_delivered_and_try_again_delivers_what_was_refused")? {
@@ -1376,27 +1397,35 @@ async fn done_cards_are_delivered_and_try_again_delivers_what_was_refused() -> T
     let root = std::fs::canonicalize(tmp.path())?;
     let ws = user_repo(&root, true)?;
     let arms = r#"*"Card K-1:"*) echo one > one.txt ;; *"Card K-2:"*) echo two > shared.txt ;;"#;
-    let extra = json!({ "delivery_policy": "AfterEachCard" });
+    let extra = json!({ "default_timing": true, "k2_after_k1": true });
     let (d, s, project, store) = cards_session(&root, &ws, arms, &["build"], extra).await?;
     let session = completed(&d, &s).await?;
-    let refused = session_log(&store, &s).await?.into_iter().any(|e| {
-        matches!(e, SessionEvent::DeliveryFinished { outcome: DeliveryOutcome::Refused { files: Some(f), .. }, .. } if f == ["shared.txt"])
-    });
-    assert!(refused, "the user's edit refuses the delivery");
-    assert_eq!(git(&ws, &["show", "main:shared.txt"])?, "base");
-    assert_eq!(
-        std::fs::read_to_string(ws.join("shared.txt"))?,
-        "base\nmine\n"
+    let outcomes = delivery_outcomes(&session_log(&store, &s).await?);
+    let delivered = (outcomes.iter()).position(|o| matches!(o, DeliveryOutcome::Delivered { .. }));
+    let refused = (outcomes.iter()).position(
+        |o| matches!(o, DeliveryOutcome::Refused { files: Some(f), .. } if f == &["shared.txt"]),
     );
+    assert!(
+        matches!((delivered, refused), (Some(a), Some(b)) if a < b),
+        "{outcomes:?}"
+    );
+    assert_eq!(git(&ws, &["show", "main:one.txt"])?, "one");
+    assert_eq!(git(&ws, &["show", "main:shared.txt"])?, "base");
+    assert_eq!(git(&ws, &["symbolic-ref", "HEAD"])?, "refs/heads/main");
+    let status = git(&ws, &["status", "--porcelain", "-uall"])?;
+    assert_eq!(status, "M shared.txt\nA  staged.txt\n?? notes.txt");
 
     git(&ws, &["checkout", "--", "shared.txt"])?;
     let deliver = format!("/api/sessions/{}/deliver", s.id);
     let (status, body) = send(&d, Method::POST, &deliver, None).await?;
     assert_eq!(status, StatusCode::OK, "{body}");
     let folder = &project.linked_folders.first().ok_or("no folder")?.id;
-    assert_eq!(body[folder.as_str()]["outcome"], "delivered", "{body}");
+    assert_eq!(body["results"][0]["folder_id"], json!(folder), "{body}");
+    assert_eq!(
+        body["results"][0]["outcome"]["outcome"], "delivered",
+        "{body}"
+    );
     assert_eq!(git(&ws, &["show", "main:shared.txt"])?, "two");
-    assert_eq!(git(&ws, &["show", "main:one.txt"])?, "one");
 
     let uri = format!("/api/sessions/{}/deliveries", s.id);
     let (status, body) = send(&d, Method::GET, &uri, None).await?;
@@ -1408,7 +1437,7 @@ async fn done_cards_are_delivered_and_try_again_delivers_what_was_refused() -> T
     cards.sort();
     let mut want: Vec<_> = session.cards.iter().map(|c| c.id.clone()).collect();
     want.sort();
-    assert_eq!(cards, want);
+    assert_eq!((cards, records.len()), (want, 2));
     assert!(records.iter().all(|r| r.folder_id.as_ref() == Some(folder)));
 
     let uri = format!("/api/projects/{}/folders/{folder}/branches", project.id);
@@ -1419,7 +1448,8 @@ async fn done_cards_are_delivered_and_try_again_delivers_what_was_refused() -> T
 }
 
 /// Manual timing: `main` moved on with a change of its own to the file a card changed, so the
-/// delivery conflicts; bringing `main` in conflicts too and adds a Backlog card to fix it.
+/// delivery conflicts; bringing `main` in conflicts too and adds a Backlog card to fix it. The
+/// session had completed and has no selection gate to reopen: it is blocked on that card.
 #[tokio::test]
 async fn bringing_a_conflicting_target_in_adds_a_fix_card() -> TestResult {
     if !isolated_git("bringing_a_conflicting_target_in_adds_a_fix_card")? {
@@ -1429,42 +1459,91 @@ async fn bringing_a_conflicting_target_in_adds_a_fix_card() -> TestResult {
     let root = std::fs::canonicalize(tmp.path())?;
     let ws = user_repo(&root, true)?;
     let arms = r#"*"Card K-1:"*) echo one > shared.txt ;; *"Card K-2:"*) echo two > two.txt ;;"#;
-    let extra = json!({ "delivery_policy": "Manual" });
-    let (d, s, project, store) = cards_session(&root, &ws, arms, &["build"], extra).await?;
+    let (d, s, project, store) = cards_session(&root, &ws, arms, &["build"], json!({})).await?;
     completed(&d, &s).await?;
     std::fs::write(ws.join("shared.txt"), "theirs\n")?;
     git(&ws, &["commit", "-q", "-am", "theirs"])?;
     let folder = &project.linked_folders.first().ok_or("no folder")?.id;
-    let (status, body) = send(
-        &d,
-        Method::POST,
-        &format!("/api/sessions/{}/deliver", s.id),
-        None,
-    )
-    .await?;
+    let deliver = format!("/api/sessions/{}/deliver", s.id);
+    let (status, body) = send(&d, Method::POST, &deliver, None).await?;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(
-        body[folder.as_str()],
-        json!({"outcome": "conflict", "files": ["shared.txt"]})
-    );
+    let conflict = json!({"outcome": "conflict", "files": ["shared.txt"]});
+    assert_eq!(body["results"][0]["outcome"], conflict);
 
     let uri = format!("/api/sessions/{}/folders/{folder}/bring-target", s.id);
     let (status, body) = send(&d, Method::POST, &uri, None).await?;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(
-        body,
-        json!({"outcome": "conflict", "files": ["shared.txt"]})
-    );
+    assert_eq!((status, body), (StatusCode::OK, conflict));
     let (_, body) = send(&d, Method::GET, &format!("/api/sessions/{}", s.id), None).await?;
     let session: Session = serde_json::from_value(body)?;
     let fix = (session.cards.iter())
         .find(|c| c.title == "Fix conflicts with main")
         .ok_or("no fix card")?;
     assert_eq!(fix.column, BoardColumn::Backlog);
+    assert_eq!(session.status, SessionStatus::BlockedNeedsYou);
+    assert_eq!(session.blocked_by, Some(vec![fix.id.clone()]));
     let added = session_log(&store, &s).await?.into_iter().any(|e| {
         matches!(e, SessionEvent::ConflictFixCardAdded { card_id, files, .. } if card_id == fix.id && files == ["shared.txt"])
     });
     assert!(added);
+    d.shutdown().await;
+    Ok(())
+}
+
+/// Default timing with the project's tidy-up on: each card is delivered once Done and its
+/// merged branch deleted. Then the user commits on `main` and switches the checkout to
+/// another branch; bringing `main` in merges cleanly and the driver delivers again into
+/// `main`, the target the session was launched with, never into the branch now open.
+#[tokio::test]
+async fn bringing_a_clean_target_in_delivers_again_into_the_launch_target() -> TestResult {
+    if !isolated_git("bringing_a_clean_target_in_delivers_again_into_the_launch_target")? {
+        return Ok(());
+    }
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = user_repo(&root, true)?;
+    let arms = r#"*"Card K-1:"*) echo one > one.txt ;; *"Card K-2:"*) echo two > two.txt ;;"#;
+    let extra = json!({ "default_timing": true, "settings": { "tidy_up": true } });
+    let (d, s, project, store) = cards_session(&root, &ws, arms, &["build"], extra).await?;
+    let session = completed(&d, &s).await?;
+    for card in &session.cards {
+        let name = card_branch_name(&s.id, &card.code).ok_or("no name")?;
+        assert!(
+            git(&ws, &["rev-parse", "--verify", &name]).is_err(),
+            "{name}"
+        );
+    }
+    let log = session_log(&store, &s).await?;
+    assert!(
+        log.iter()
+            .any(|e| matches!(e, SessionEvent::BranchesTidied { .. }))
+    );
+
+    std::fs::write(ws.join("mine.txt"), "mine\n")?;
+    git(&ws, &["add", "mine.txt"])?;
+    git(&ws, &["commit", "-q", "-m", "mine", "--", "mine.txt"])?;
+    git(&ws, &["switch", "-q", "-c", "other"])?;
+    let other = git(&ws, &["rev-parse", "other"])?;
+    let folder = &project.linked_folders.first().ok_or("no folder")?.id;
+    let uri = format!("/api/sessions/{}/folders/{folder}/bring-target", s.id);
+    let (status, body) = send(&d, Method::POST, &uri, None).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["outcome"], "merged", "{body}");
+    let merge = body["commit"].as_str().ok_or("no commit")?;
+    git(&ws, &["merge-base", "--is-ancestor", merge, "main"])?;
+    assert_eq!(git(&ws, &["show", "main:two.txt"])?, "two");
+    assert_eq!(git(&ws, &["rev-parse", "other"])?, other);
+    let log = session_log(&store, &s).await?;
+    let brought = (log.iter()).position(|e| matches!(e, SessionEvent::TargetBroughtIn { .. }));
+    let delivered = (log.iter()).rposition(|e| {
+        matches!(
+            e,
+            SessionEvent::DeliveryFinished {
+                outcome: DeliveryOutcome::Delivered { .. },
+                ..
+            }
+        )
+    });
+    assert!(matches!((brought, delivered), (Some(a), Some(b)) if a < b));
     d.shutdown().await;
     Ok(())
 }
