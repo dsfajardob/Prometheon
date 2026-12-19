@@ -3139,7 +3139,7 @@ Legend: `[ ]` not started · `[~]` in progress (branch exists) · `[r]` in revie
 - KNOWUI: [ ]KNOW-09 [ ]KNOW-10 [ ]KNOW-11
 
 **EPC-014**
-- LAB: [x]LAB-01 [x]LAB-02 [x]LAB-03 [ ]LAB-04 [ ]LAB-05 [ ]LAB-06
+- LAB: [x]LAB-01 [x]LAB-02 [x]LAB-03 [ ]LAB-04 [ ]LAB-05 [x]LAB-06
 - PROMPTVER: [x]PVER-01 [ ]PVER-02
 - LABSCORE: [ ]RUBRIC-01 [ ]RUBRIC-02
 - COACH: [ ]COACH-01 [ ]COACH-02 [ ]COACH-03 [ ]COACH-04 [ ]COACH-05
