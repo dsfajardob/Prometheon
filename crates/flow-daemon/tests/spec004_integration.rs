@@ -447,7 +447,7 @@ async fn start_daemon_seeds_all_defined_agents_automatically() -> TestResult {
     let expected = count_agent_definitions_on_disk()?;
     assert!(expected.total > 0);
     let data_dir = TempDir::new()?;
-    let daemon = start_daemon(support::accepted(DaemonConfig {
+    let daemon = support::start_daemon_without_clis(support::accepted(DaemonConfig {
         data_dir: data_dir.path().to_path_buf(),
         host: "127.0.0.1".to_owned(),
         port: 0,

@@ -1084,7 +1084,11 @@ async fn legacy_schema_store_is_unavailable_and_byte_identical_on_get_until_writ
     let (data_dir, legacy_ws) = (tmp.path().join("data"), tmp.path().join("legacy-ws"));
     tokio::fs::create_dir_all(&legacy_ws).await?;
     let detector = Arc::new(CountingDetector {
-        inner: HostCliProviderDetector::new(),
+        // Searches no folder: never the real CLIs on the test process's PATH.
+        inner: HostCliProviderDetector::with_options(
+            Some(Vec::new()),
+            std::time::Duration::from_secs(1),
+        ),
         calls: Arc::new(AtomicUsize::new(0)),
     });
     let cfg = DaemonConfig {
