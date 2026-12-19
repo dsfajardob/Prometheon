@@ -3321,6 +3321,11 @@ export type PluginTrustReview = {
 	spends_quota: boolean,
 	/**  Script files found in the plugin folder (relative paths). */
 	script_files: string[],
+	/**
+	 *  Permission settings with their safe value: `label` is the setting key, `value` its
+	 *  `default_value` as JSON.
+	 */
+	permission_settings?: PluginKeyValue[],
 };
 
 export type PluginUpdatePreview = {

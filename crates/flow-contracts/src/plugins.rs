@@ -270,6 +270,10 @@ pub struct PluginTrustReview {
     pub spends_quota: bool,
     /// Script files found in the plugin folder (relative paths).
     pub script_files: Vec<String>,
+    /// Permission settings with their safe value: `label` is the setting key, `value` its
+    /// `default_value` as JSON.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub permission_settings: Vec<PluginKeyValue>,
 }
 
 /// How a new trust review differs from the approved one. `widens` is true when anything was
@@ -282,6 +286,7 @@ pub struct PluginTrustDiff {
 }
 
 /// Whether the user approved what the plugin may do.
+#[allow(clippy::large_enum_variant)] // one record per installed plugin; boxing buys nothing
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum PluginApproval {

@@ -39,6 +39,7 @@ pub mod loop_eval;
 pub mod loop_guard;
 pub mod output_checks;
 pub mod overrides;
+pub mod plugin_manifest;
 pub mod preferences;
 pub mod project_rules;
 pub mod prompt_composer;
@@ -136,6 +137,10 @@ pub use output_checks::{
     TextOutputCheck, VerdictOutputCheck, contract_met, output_check_for, verdict_approval,
 };
 pub use overrides::resolve_agent_settings;
+pub use plugin_manifest::{
+    PluginManifestError, SUPPORTED_PLUGIN_SCHEMA_VERSIONS, build_trust_review,
+    check_plugin_compatibility, diff_trust_reviews, trust_review_hash, validate_plugin_manifest,
+};
 pub use preferences::{MAX_DISPLAY_NAME_CHARS, resolve_preferences, validate_preferences};
 pub use project_rules::{
     CORE_INSTRUCTION_WARN_CHARS, DEFAULT_INSTRUCTION_HEADINGS, FlowBindingEvaluation,
