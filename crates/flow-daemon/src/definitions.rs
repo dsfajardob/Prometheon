@@ -165,8 +165,18 @@ pub fn load_session_definition_entries() -> Vec<(String, String)> {
 /// Atomically writes `bytes` to `path` via a sibling `.tmp` file synced to disk, removing the
 /// temporary file on any write, sync, or rename failure.
 pub(crate) async fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    atomic_write(path, bytes, false).await
+}
+
+/// [`atomic_write_bytes`] for the app's own files (definitions and settings under the data folder
+/// or `<workspace>/.prometheon/`): on Unix the file is 0600 and folders it creates are 0700.
+async fn atomic_write(path: &Path, bytes: &[u8], private: bool) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
-        tokio::fs::create_dir_all(parent).await?;
+        if private {
+            crate::storage_compat::create_private_dirs(parent)?;
+        } else {
+            tokio::fs::create_dir_all(parent).await?;
+        }
     }
     let file_name = path
         .file_name()
@@ -179,6 +189,9 @@ pub(crate) async fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> std::io::Re
         .open(&tmp_path)
         .await?;
     let write_res = async {
+        if private {
+            crate::storage_compat::make_file_private(&tmp_path)?;
+        }
         file.write_all(bytes).await?;
         file.sync_all().await
     }
@@ -195,9 +208,9 @@ pub(crate) async fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> std::io::Re
     Ok(())
 }
 
-/// Atomically writes UTF-8 `contents` to `path` via [`atomic_write_bytes`].
+/// Atomically writes the app's own UTF-8 file `contents` to `path`, private (see [`atomic_write`]).
 pub(crate) async fn atomic_write_file(path: &Path, contents: &str) -> std::io::Result<()> {
-    atomic_write_bytes(path, contents.as_bytes()).await
+    atomic_write(path, contents.as_bytes(), true).await
 }
 
 /// Restores `path` to `previous` (or deletes `path` when `previous` is `None`) if a subsequent

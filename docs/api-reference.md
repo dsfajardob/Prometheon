@@ -20,7 +20,7 @@ cargo run -p flow-daemon -- [OPTIONS]
 
 | Flag | Env Var | Type | Default | Description |
 | --- | --- | --- | --- | --- |
-| `--data-dir <PATH>` | `FLOW_DATA_DIR` | `PathBuf` | `.flow-data` | Isolated root directory for `state.db`, CAS blobs (`cas/`), Git worktrees (`worktrees/`), and run scratch/log files (`runs/`). Created automatically if missing. |
+| `--data-dir <PATH>` | `FLOW_DATA_DIR` | `PathBuf` | `<OS data home>/dev.prometheon.flow` | App data folder (definitions, settings, `state.db`), shared with the desktop app. The OS data home is `~/Library/Application Support` (macOS), `%APPDATA%` (Windows) or `$XDG_DATA_HOME` / `~/.local/share` (Linux). Created automatically if missing; on Unix the folder is 0700 and the app's files 0600. A `state.db` written by a newer Prometheon is refused at start without being changed; an older one is backed up beside itself (`state.db.pre-migration.<ms>.v<schema>.bak`, newest five kept) before its upgrade and restored if the upgrade fails. |
 | `--host <ADDR>` | — | `String` | `127.0.0.1` | Local TCP bind host address. |
 | `--port <PORT>` | — | `u16` | `3000` | Local TCP bind port. Pass `0` to bind an OS-assigned ephemeral port (`127.0.0.1:0`). |
 | `--static-dir <PATH>` | — | `PathBuf` (optional) | `None` | Optional directory containing built frontend SPA assets (e.g., `packages/canvas/dist`). When the directory exists, non-`/api/*` routes serve static files with SPA fallback to `{static_dir}/index.html`. |
@@ -145,6 +145,7 @@ All SPEC-001 handlers (`/api/flows*`, `/api/runs*`, `/api/assets/{hash}`) and th
 | `404 Not Found` | `NOT_FOUND` | Unknown `/api/*` endpoint, missing flow ID, or missing run ID (including before WebSocket upgrade). |
 | `404 Not Found` | `ASSET_NOT_FOUND` | Valid 64-hex BLAKE3 hash whose blob does not exist in `{FLOW_DATA_DIR}/cas/blobs/`. |
 | `422 Unprocessable Entity` | `VALIDATION_FAILED` | Flow graph failed static validation (`validate_flow`). `validation_errors` contains all detected `ValidationError` entries. |
+| `409 Conflict` | `STORE_NEWER_THAN_APP` | A store or definition file written by a newer Prometheon (its `schema_version` is newer than this version knows). It is left unchanged; install a newer Prometheon to change it. |
 | `500 Internal Server Error` | `ENGINE_ERROR` | Unexpected coordinator / execution engine failure. |
 | `500 Internal Server Error` | `INTERNAL_ERROR` | Database, filesystem I/O, Git, harness, or serialization error. |
 

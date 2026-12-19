@@ -135,7 +135,8 @@ impl Drop for DirectoryLock {
     }
 }
 
-/// Acquires an exclusive single-writer lock on `dir`, creating `dir` if needed.
+/// Acquires an exclusive single-writer lock on `dir`, creating `dir` if needed (0700 on Unix
+/// when it creates it, for example `<workspace>/.prometheon/`; an existing folder keeps its mode).
 ///
 /// - Refuses immediately with [`DirLockError::AlreadyLocked`] (naming the holding process, PID,
 ///   and start timestamp) when another live writer holds the lock.
@@ -144,7 +145,7 @@ impl Drop for DirectoryLock {
 /// - Removes [`LOCK_OWNER_FILE_NAME`] and releases the OS lock when the returned
 ///   [`DirectoryLock`] is dropped.
 pub fn acquire_dir_lock(dir: &Path) -> Result<DirectoryLock, DirLockError> {
-    fs::create_dir_all(dir).map_err(|source| DirLockError::Io {
+    crate::storage_compat::create_private_dirs(dir).map_err(|source| DirLockError::Io {
         path: dir.to_path_buf(),
         source,
     })?;
