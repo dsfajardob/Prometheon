@@ -18,6 +18,7 @@ pub mod builder_db;
 pub mod builder_mcp;
 pub mod builder_routes;
 pub mod builder_runner;
+pub(crate) mod card_git;
 pub mod catalog_routes;
 pub mod code_executor;
 pub mod code_routes;
@@ -369,6 +370,8 @@ async fn start_daemon_inner(
     // sessions are paused, then its interrupted checkpoints are failed (no run is live yet).
     recovery::reconcile_at_boot(&db, &workspaces).await;
     workspaces.recover_at_boot(&db).await;
+    // Card branches changed while the daemon was off are stored now: a GET only reads them.
+    card_git::refresh_card_git_at_boot(&db, &workspaces, &run_manager.delivery_driver()).await;
 
     // A plan limit hold that clears wakes the sessions YOLO parked on it.
     let session_drivers = session_driver::SessionDrivers::default();

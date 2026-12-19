@@ -4443,6 +4443,12 @@ export type SessionCard = {
 	size: CardSize,
 	branch_name?: string | null,
 	commits_count: number,
+	/**
+	 *  The branch `branch_name` records was gone when the card's Git state was last stored
+	 *  (GETGIT-01). `branch_name` stays as the card's record of its branch (deliveries read
+	 *  it); a session GET answers `branch_name: null` and no commits for such a card.
+	 */
+	branch_gone?: boolean | null,
 	passed_qa_first_try: boolean,
 	sent_back_count: number,
 	/**  The card's gate was approved by YOLO, not by the user. */

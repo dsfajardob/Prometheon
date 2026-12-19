@@ -12,6 +12,7 @@ use std::{
 
 use axum::http::StatusCode;
 
+use crate::card_git::{CardCommitsCache, apply_card_git, read_card_git};
 use flow_contracts::{
     APP_BRANCH_PREFIX, Actor, AgentId, ArtifactFilter, AssetKind, AttemptEnd, BoardColumn,
     CardExecutionState as Cp, CardId, CardSize, CardWorktree, CommitAuthorMode, ContractError,
@@ -488,6 +489,10 @@ struct Driver {
     /// When the session was reopened, if it was after it last finished: a finish the user
     /// asked for before then no longer holds.
     reopened_at: Option<i64>,
+    /// The card commit counts this driver already read ([`crate::card_git`]).
+    card_commits: CardCommitsCache,
+    /// Runs, merges or deliveries may have moved card branches since they were last read.
+    card_git_dirty: bool,
 }
 
 /// Where a unit's run started in the workspace's repository: the card branch (the session
@@ -574,7 +579,13 @@ impl Driver {
                 }
             }
             if progressed {
+                self.card_git_dirty = true;
                 continue;
+            }
+            // Settled: what its runs, merges and deliveries did to the card branches is
+            // stored before anything waits (a GET only reads it).
+            if self.card_git_dirty {
+                self.refresh_card_git().await;
             }
             // Every run joined so far is recorded and its turn settled: a pausing session
             // with no run left to wait for pauses only now.
@@ -589,6 +600,7 @@ impl Driver {
                 return self.wrap_up().await;
             };
             let (key, result) = joined.map_err(|err| DaemonError::Internal(err.to_string()))?;
+            self.card_git_dirty = true;
             // A run the stopping daemon cancelled is left as a stopped daemon leaves it: the
             // next start finds it interrupted, its review gates still waiting.
             if self.runs.stopping() {
@@ -1409,6 +1421,8 @@ impl Driver {
             merge_repairs: BTreeMap::new(),
             asks: Arc::clone(asks),
             reopened_at,
+            card_commits: CardCommitsCache::new(),
+            card_git_dirty: true,
         };
         // A finish the user asked for before the session was reopened (the reopening stopped
         // before it cleared the mark) holds no more.
@@ -1837,7 +1851,36 @@ impl Driver {
                 continue;
             }
             let answer = self.carry_out(ask.command).await;
+            // The card branches it changed are stored before the route answers.
+            self.refresh_card_git().await;
             let _ = ask.reply.send(answer.map_err(|e| e.to_string()));
+        }
+    }
+
+    /// Reads each card's Git state (its branch still there, its commits not yet in the
+    /// session's branches) and stores what changed. When Git cannot be read the stored
+    /// values stay; it never stops the driver.
+    async fn refresh_card_git(&mut self) {
+        self.card_git_dirty = false;
+        let session = match self.session().await {
+            Ok(session) => session,
+            Err(err) => {
+                tracing::debug!(session = %self.sid, "card branches not read: {err}");
+                return;
+            }
+        };
+        let delivery = self.runs.delivery_driver();
+        let cache = &mut self.card_commits;
+        let read = match read_card_git(&self.store, &delivery, &session, cache).await {
+            Ok(Some(read)) => read,
+            Ok(None) => return,
+            Err(err) => {
+                tracing::debug!(session = %self.sid, "card branches not read: {err}");
+                return;
+            }
+        };
+        if let Err(err) = self.try_edit(|s| Ok(apply_card_git(s, &read))).await {
+            tracing::warn!(session = %self.sid, error = %err, "card branches not stored");
         }
     }
 
@@ -2610,7 +2653,7 @@ impl Driver {
                 let now = now_utc_ms();
                 for c in s.cards.iter_mut().filter(|c| c.id == card.id) {
                     (c.column, c.taken_back_delivery_id, c.branch_name) = (to, None, None);
-                    (c.commits_count, c.updated_at_utc_ms) = (0, now);
+                    (c.commits_count, c.branch_gone, c.updated_at_utc_ms) = (0, None, now);
                 }
             })
             .await?;
@@ -4812,6 +4855,7 @@ async fn add_fix_card(
             size: CardSize::default(),
             branch_name: None,
             commits_count: 0,
+            branch_gone: None,
             passed_qa_first_try: false,
             sent_back_count: 0,
             auto_approved: None,

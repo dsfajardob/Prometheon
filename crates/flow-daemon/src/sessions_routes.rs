@@ -37,7 +37,7 @@ use flow_contracts::{
     SyncTurnCardsRequest, TriggerAttribution, TurnConversationItem, TurnId, TurnOutputRecord,
     TurnStatus, UpdateSessionCardRequest, UpdateSessionRequest, UpdateSessionTurnRequest,
     UpdateSessionYoloRequest, WorkspacePaths, YoloConfig, generate_prefixed_ulid,
-    is_safe_relative_path, now_utc_ms, session_branch_name,
+    is_safe_relative_path, now_utc_ms,
 };
 use flow_engine::{
     DEFAULT_SPEC_DOC_PATH, LOCAL_MODEL_PREFIX, LimitHold, LimitWhy, PreflightFacts,
@@ -78,9 +78,7 @@ use crate::{
         default_workspace_record, list_agents_for_scope, open_project_store_for_write,
     },
     routes::AppState,
-    session_driver::{
-        Answer, RUN_GONE, card_repos, own_card_branch, remove_session_card_worktrees,
-    },
+    session_driver::{Answer, RUN_GONE, remove_session_card_worktrees},
     session_storage::SessionStorage,
     sessions_db::{
         apply_turn_status_transition, attach_open_gates, build_session_turn,
@@ -1777,8 +1775,9 @@ async fn get_session(
             let Some(session) = store.db().get_session(sid, project).await? else {
                 return Ok(None);
             };
-            let session = with_stopped_by(&store, session).await?;
-            Ok(Some(with_card_git(state, &store, session).await))
+            // Card Git state is stored by whoever changes it (`card_git`): read, never Git.
+            let session = crate::card_git::present_card_git(session);
+            Ok(Some(with_stopped_by(&store, session).await?))
         })
         .await?;
     let WorkspaceSearch::Found(session) = found else {
@@ -1797,106 +1796,6 @@ async fn with_stopped_by(
     let checkpoints = store.db().list_checkpoints(&session.id).await?;
     fill_stopped_by(&mut session, &checkpoints);
     Ok(session)
-}
-
-/// Card commit counts already read, by repository, card head and base heads (the count only
-/// depends on them): an unchanged board costs one `for-each-ref` per repository.
-/// (repository, card branch, card head, base heads): the branch is part of the key because a
-/// squashed card is matched by its branch name.
-type CommitsKey = (PathBuf, String, String, Vec<String>);
-static CARD_COMMITS: std::sync::LazyLock<std::sync::Mutex<HashMap<CommitsKey, u32>>> =
-    std::sync::LazyLock::new(Default::default);
-/// Past this many counts the cache starts over.
-const CARD_COMMITS_CACHED: usize = 4096;
-
-fn card_commits_cache() -> std::sync::MutexGuard<'static, HashMap<CommitsKey, u32>> {
-    CARD_COMMITS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-/// The session with each card's Git state read from Git: no branch when it is gone, and its
-/// commits not yet in the session's branches, summed over its Git folders. Reads only: one
-/// `for-each-ref` per folder for the card and base heads, and a count only for a head not
-/// counted before. When Git cannot be read the stored values stay.
-async fn with_card_git(state: &AppState, store: &WorkspaceStore, mut session: Session) -> Session {
-    let sid = session.id.clone();
-    let prefix =
-        flow_contracts::delivery::card_branch_prefix_of_session_branch(&session_branch_name(&sid));
-    let (Some(prefix), false) = (
-        prefix,
-        session.cards.iter().all(|c| c.branch_name.is_none()),
-    ) else {
-        return session;
-    };
-    let repos = match card_repos(store, &session).await {
-        Ok(repos) => repos,
-        Err(err) => {
-            tracing::debug!(session = %sid, "card branches not read: {err}");
-            return session;
-        }
-    };
-    let delivery = state.run_manager.delivery_driver();
-    let mut found: HashMap<CardId, u32> = HashMap::new();
-    for r in &repos {
-        let bases: Vec<&str> = r.bases.iter().map(String::as_str).collect();
-        let heads = match delivery.branch_heads(&r.repo, &prefix, &bases).await {
-            Ok(heads) => heads,
-            Err(err) => {
-                tracing::debug!(session = %sid, "card branches not read: {err}");
-                return session;
-            }
-        };
-        let base_heads: Vec<String> = (bases.iter())
-            .filter_map(|b| heads.get(*b).cloned())
-            .collect();
-        for card in &session.cards {
-            let Some((branch, head)) =
-                (own_card_branch(&sid, card)).and_then(|b| heads.get(&b).cloned().map(|h| (b, h)))
-            else {
-                continue;
-            };
-            let key = (
-                r.repo.clone(),
-                branch.clone(),
-                head.clone(),
-                base_heads.clone(),
-            );
-            let cached = card_commits_cache().get(&key).copied();
-            let commits = match cached {
-                Some(commits) => commits,
-                None => {
-                    let counted = delivery.commits_not_in(&r.repo, (&branch, &head), &base_heads);
-                    match counted.await {
-                        Ok(commits) => {
-                            let mut cache = card_commits_cache();
-                            if cache.len() >= CARD_COMMITS_CACHED {
-                                cache.clear();
-                            }
-                            cache.insert(key, commits);
-                            commits
-                        }
-                        Err(err) => {
-                            tracing::debug!(card = %card.code, "card branch not read: {err}");
-                            return session;
-                        }
-                    }
-                }
-            };
-            let sum = found.entry(card.id.clone()).or_default();
-            *sum = sum.saturating_add(commits);
-        }
-    }
-    for card in session.cards.iter_mut().filter(|c| c.branch_name.is_some()) {
-        match found.get(&card.id) {
-            Some(commits) => card.commits_count = *commits,
-            None => {
-                card.branch_name = None;
-                card.commits_count = 0;
-            }
-        }
-    }
-    session
 }
 
 /// Marks the turns and cards whose work stopped part-way and waits to run again. A unit (turn
@@ -2831,6 +2730,7 @@ async fn create_session_card(
         size: req.size.unwrap_or_default(),
         branch_name: None,
         commits_count: 0,
+        branch_gone: None,
         passed_qa_first_try: false,
         sent_back_count: 0,
         total_tokens: 0,
@@ -3522,6 +3422,7 @@ pub(crate) fn apply_card_drafts(
             size: draft.size,
             branch_name: None,
             commits_count: 0,
+            branch_gone: None,
             passed_qa_first_try: false,
             sent_back_count: 0,
             total_tokens: 0,
