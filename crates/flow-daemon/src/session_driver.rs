@@ -1398,10 +1398,17 @@ impl Driver {
             driver.records.insert(key.clone(), records);
             driver.await_run(key, run_id);
         }
-        // Cards put back on the Backlog after this round passed them wait for the next round
-        // ([`Self::pick_up_requeued`]), as they do while the driver lives.
+        // Cards put back from Done on the Backlog after this round passed them wait for the
+        // next round ([`Self::pick_up_requeued`]), as they do while the driver lives.
+        let mut last_move = BTreeMap::new();
+        for event in &log {
+            if let SessionEvent::CardMoved { card_id, from, .. } = event {
+                last_move.insert(card_id, *from);
+            }
+        }
         let waiting: Vec<CardId> = (driver.state.cards.iter())
             .filter(|c| c.column == BoardColumn::Backlog && driver.state.card_approved(&c.id))
+            .filter(|c| last_move.get(&c.id) == Some(&BoardColumn::Done))
             .map(|c| c.id.clone())
             .collect();
         for card in driver
