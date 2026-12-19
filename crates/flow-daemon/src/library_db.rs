@@ -258,19 +258,37 @@ impl LibraryConfigStore {
         })
     }
     /// Records an installed plugin with its source in one write; `false` (nothing written) when
-    /// a plugin with the same id is already installed.
+    /// a plugin with the same id is already installed or a library source (not a plugin's)
+    /// already has the source's id.
     pub fn record_plugin_install(
         &self,
         src: LibrarySourceRecord,
         rec: InstalledPluginRecord,
     ) -> Result<bool, DaemonError> {
         self.mutate(|c| {
+            let same =
+                |s: &LibrarySourceRecord| s.id.as_str().eq_ignore_ascii_case(src.id.as_str());
+            let taken = c.sources.iter().any(same);
             let list = c.installed_plugins.get_or_insert_with(Vec::new);
-            if list.iter().any(|p| p.plugin_id == rec.plugin_id) {
+            if taken || list.iter().any(|p| p.plugin_id == rec.plugin_id) {
                 return (false, false);
             }
             list.push(rec);
             upsert_by(&mut c.sources, src, |a, b| a.id == b.id);
+            (true, true)
+        })
+    }
+    /// Removes an installed plugin: its record, its source and its app-level settings. `false`
+    /// (nothing written) when it is not installed.
+    pub fn remove_plugin(&self, plugin_id: &PluginId) -> Result<bool, DaemonError> {
+        self.mutate(|c| {
+            let list = c.installed_plugins.get_or_insert_with(Vec::new);
+            let Some(at) = list.iter().position(|p| &p.plugin_id == plugin_id) else {
+                return (false, false);
+            };
+            let source_id = list.remove(at).source_id;
+            c.sources.retain(|s| s.id != source_id);
+            c.plugin_settings.remove(plugin_id.as_str());
             (true, true)
         })
     }

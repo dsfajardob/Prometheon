@@ -1901,6 +1901,14 @@ impl RunManager {
         live.map(|(id, _)| id.clone()).collect()
     }
 
+    /// Whether any run is going.
+    pub async fn has_active_runs(&self) -> bool {
+        let reg = self.registry.read().await;
+        reg.handles
+            .values()
+            .any(|h| h.active.load(Ordering::SeqCst))
+    }
+
     /// The live runs that belong to no session (plain flow runs and trial runs).
     pub async fn runs_outside_sessions(&self) -> Vec<RunId> {
         let reg = self.registry.read().await;

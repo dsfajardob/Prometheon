@@ -559,6 +559,8 @@ pub struct AppState {
     pub settings_writes: Arc<tokio::sync::Mutex<()>>,
     /// What the trigger ticks keep between them: schedules looked at, files settling, queues.
     pub triggers: Arc<crate::triggers_service::TriggerService>,
+    /// `DaemonConfig::plugin_clone_dir`.
+    pub plugin_clone_dir: PathBuf,
 }
 
 #[derive(Serialize)]

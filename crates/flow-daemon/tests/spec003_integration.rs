@@ -88,6 +88,7 @@ async fn start_spec003_daemon(data_dir: &Path) -> TestResult<RunningDaemon> {
             port: 0,
             static_dir: None,
             allowed_origins: Vec::new(),
+            plugin_clone_dir: std::env::temp_dir(),
         },
         Arc::new(StubCliProviderDetector),
     )
