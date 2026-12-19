@@ -673,6 +673,12 @@ pub fn collect_types() -> Types {
         .register::<LabJudgeRequest>()
         .register::<LabStartResponse>()
         .register::<LabCancelResponse>()
+        // RUBRIC-01: rubrics and scores
+        .register::<LabRubricCriterion>()
+        .register::<LabRubric>()
+        .register::<LabCriterionMean>()
+        .register::<LabScoreCaution>()
+        .register::<VariantScore>()
 }
 
 /// Renders the TypeScript contract definitions as a deterministic string.

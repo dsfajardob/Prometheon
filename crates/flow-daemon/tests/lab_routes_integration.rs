@@ -8,8 +8,9 @@
 
 //! The Prompt Lab's routes over a fake `claude`, never a real CLI: a closed gate on every route,
 //! secret refusals naming the field, a start only from the current preflight and within limits,
-//! a full run replayed over the WebSocket, marks beside a separately requested judge, and
-//! Emergency Stop ending a lab paused on a hold.
+//! a full run replayed over the WebSocket, marks beside a separately requested judge, scores
+//! served from stored records, stale records and marks dropped or refused, and Emergency Stop ending a lab
+//! paused on a hold.
 
 mod support;
 
@@ -27,7 +28,7 @@ use axum::{
 };
 use flow_contracts::{
     AgentId, CliProviderDetector, HarnessDetection, HarnessId, LabCellStatus, LabRunEvent,
-    LabStopReason, LoginState, PluginId, RunStatus, now_utc_ms,
+    LabStopReason, LoginState, PluginId, RunStatus, WorkspacePaths, now_utc_ms,
 };
 use flow_daemon::{
     DaemonConfig, RunningDaemon, plugin_modules::prompt_lab::store::LabStore,
@@ -35,6 +36,7 @@ use flow_daemon::{
 };
 use flow_engine::fallback::LimitWhy;
 use serde_json::{Value, json};
+use sqlx::{ConnectOptions, Connection, sqlite::SqliteConnectOptions};
 use tempfile::TempDir;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -262,6 +264,8 @@ async fn experiments_start_only_from_the_confirmed_preflight_behind_the_plugin_g
         (Method::GET, "/experiments/lab_1/ws", Value::Null),
         (Method::PUT, "/experiments/lab_1/marks", mark.clone()),
         (Method::POST, "/experiments/lab_1/judge", judge.clone()),
+        (Method::PUT, "/experiments/lab_1/rubric", Value::Null),
+        (Method::GET, "/experiments/lab_1/scores", Value::Null),
     ];
     for (m, path, body) in routes {
         let (s, b) = req(m, path, body).await?;
@@ -378,32 +382,24 @@ async fn experiments_start_only_from_the_confirmed_preflight_behind_the_plugin_g
     let stale = json!({"judge_agent_id": agent, "confirmed_preflight_hash": "x"});
     let (s, b) = req(Method::POST, "/experiments/lab_1/judge", stale).await?;
     assert_eq!((s, refusal(&b).1), (409, "preflight_changed"));
-    // The case's text is part of what the judge is sent: changing it after the preflight makes
-    // that preflight stale, then putting it back makes it current again.
-    let case = |text: &str| json!({"case_id": "c0", "label": "L", "input": {"kind": "written", "text": text}});
+    // The rubric is part of what the judge is sent: setting one after the preflight makes that
+    // preflight stale, then removing it makes it current again. A bad rubric is refused.
     let edited = json!({"judge_agent_id": agent, "confirmed_preflight_hash": pf["preflight_hash"]});
-    let original = ran["experiment"]["cases"][0]["input"]["text"]
-        .as_str()
-        .unwrap_or_default()
-        .to_owned();
-    assert_eq!(
-        req(
-            Method::POST,
-            "/experiments/lab_1/cases",
-            case("Another task.")
-        )
-        .await?
-        .0,
-        200
+    let rubric = |w: f64, label: &str| json!({"criteria": [{"criterion_id": "clarity", "label": label, "weight": w}]});
+    let (s, b) = req(Method::PUT, "/experiments/lab_1/rubric", rubric(0.0, "C")).await?;
+    let got = (s, b["fields"][0]["field"].as_str(), refusal(&b).1);
+    let bad = (
+        422,
+        Some("rubric.criteria[0].weight"),
+        "non_positive_weight",
     );
+    assert_eq!(got, bad, "{b}");
+    let (s, _) = req(Method::PUT, "/experiments/lab_1/rubric", rubric(1.0, "C")).await?;
+    assert_eq!(s, 200);
     let (s, b) = req(Method::POST, "/experiments/lab_1/judge", edited).await?;
     assert_eq!((s, refusal(&b).1), (409, "preflight_changed"), "{b}");
-    assert_eq!(
-        req(Method::POST, "/experiments/lab_1/cases", case(&original))
-            .await?
-            .0,
-        200
-    );
+    let (s, _) = req(Method::PUT, "/experiments/lab_1/rubric", Value::Null).await?;
+    assert_eq!(s, 200);
     let go = json!({"judge_agent_id": agent, "confirmed_preflight_hash": pf["preflight_hash"]});
     assert_eq!(
         req(Method::POST, "/experiments/lab_1/judge", go).await?.0,
@@ -430,6 +426,95 @@ async fn experiments_start_only_from_the_confirmed_preflight_behind_the_plugin_g
         (&view["marks"], view["verdicts"].as_array().map(Vec::len)),
         (&json!([mark]), Some(1))
     );
+
+    // Scores come from the stored records with no run, each kind its own column.
+    let (s, scores) = req(Method::GET, "/experiments/lab_1/scores", Value::Null).await?;
+    let row = |i: usize| {
+        (
+            &scores[i]["arm"]["kind"],
+            &scores[i]["cases"],
+            &scores[i]["marks_good"],
+        )
+    };
+    assert_eq!(
+        (s, row(0)),
+        (200, (&json!("baseline"), &json!(1), &json!(1))),
+        "{scores}"
+    );
+    assert_eq!(row(1), (&json!("variant"), &json!(1), &json!(0)));
+    let few = json!([{"kind": "few_cases", "cases": 1, "needed": 5}]);
+    assert_eq!((&scores[1]["cautions"], starts()?), (&few, cell_runs + 1));
+    // A rubric with other criteria (here, from none) drops the verdicts scored under the old
+    // ones; cells and marks stay.
+    let rubric_at = "/experiments/lab_1/rubric";
+    assert_eq!(req(Method::PUT, rubric_at, rubric(1.0, "C")).await?.0, 200);
+    let (_, view) = req(Method::GET, "/experiments/lab_1", Value::Null).await?;
+    let kept = (
+        view["cells"].as_array().map(Vec::len),
+        &view["marks"],
+        &view["verdicts"],
+    );
+    assert_eq!(kept, (Some(2), &json!([mark]), &json!([])), "{view}");
+    // The judge sees each criterion's label: a label change makes a confirmed preflight stale.
+    let (_, pf) = req(Method::POST, "/experiments/lab_1/judge", judge.clone()).await?;
+    let go = json!({"judge_agent_id": agent, "confirmed_preflight_hash": pf["preflight_hash"]});
+    assert_eq!(
+        req(Method::PUT, rubric_at, rubric(1.0, "Clear")).await?.0,
+        200
+    );
+    let (s, b) = req(Method::POST, "/experiments/lab_1/judge", go.clone()).await?;
+    assert_eq!((s, refusal(&b).1), (409, "preflight_changed"), "{b}");
+    assert_eq!(req(Method::PUT, rubric_at, rubric(1.0, "C")).await?.0, 200);
+    assert_eq!(
+        req(Method::POST, "/experiments/lab_1/judge", go).await?.0,
+        202
+    );
+    let events = progress(&d, &at("/experiments/lab_1/ws")).await?;
+    assert_eq!(finished(events.last()), Some((RunStatus::Succeeded, None)));
+    let (_, view) = req(Method::GET, "/experiments/lab_1", Value::Null).await?;
+    assert_eq!(view["verdicts"].as_array().map(Vec::len), Some(1), "{view}");
+    // A changed variant drops its cells and verdicts; a changed case drops everything of it.
+    assert_eq!(
+        req(
+            Method::POST,
+            "/experiments/lab_1/variants",
+            variant("Other.")
+        )
+        .await?
+        .0,
+        200
+    );
+    let (_, view) = req(Method::GET, "/experiments/lab_1", Value::Null).await?;
+    let kept = (
+        view["cells"].as_array().map(Vec::len),
+        &view["marks"],
+        &view["verdicts"],
+    );
+    assert_eq!(kept, (Some(1), &json!([mark]), &json!([])), "{view}");
+    // A mark on a dropped cell is refused, and a stale mark left in the file is not counted.
+    let v1 = json!({"experiment_id": "lab_1", "case_id": "c0",
+        "arm": {"kind": "variant", "variant_id": "v1"}});
+    let stale_mark = json!({"cell": v1, "mark": "good", "marked_at_utc_ms": 1});
+    let (s, b) = req(Method::PUT, "/experiments/lab_1/marks", stale_mark.clone()).await?;
+    assert_eq!((s, refusal(&b).1), (422, "no_such_cell"), "{b}");
+    let dir = WorkspacePaths::of(&ws).plugin_data_dir("prompt-lab");
+    let db = dir.ok_or("plugin data dir")?.join("lab.db");
+    let mut conn = SqliteConnectOptions::new().filename(db).connect().await?;
+    sqlx::query("INSERT INTO marks (experiment_id, k, json) VALUES ('lab_1', 'stale', ?1)")
+        .bind(stale_mark.to_string())
+        .execute(&mut conn)
+        .await?;
+    conn.close().await?;
+    let (_, scores) = req(Method::GET, "/experiments/lab_1/scores", Value::Null).await?;
+    assert_eq!(scores[1]["marks_good"], json!(0), "{scores}");
+    let case = json!({"case_id": "c0", "label": "L", "input": {"kind": "written", "text": "New."}});
+    assert_eq!(
+        req(Method::POST, "/experiments/lab_1/cases", case).await?.0,
+        200
+    );
+    let (_, view) = req(Method::GET, "/experiments/lab_1", Value::Null).await?;
+    let none = (&view["cells"], &view["marks"], &view["verdicts"]);
+    assert_eq!(none, (&json!([]), &json!([]), &json!([])), "{view}");
 
     // Emergency Stop ends a lab paused on a hold, where no run is live to cut; while it waits,
     // its cases, variants and judge cannot change.

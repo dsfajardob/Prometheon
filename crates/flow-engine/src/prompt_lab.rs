@@ -345,7 +345,8 @@ pub fn compute_lab_preflight(input: &LabPreflightInput<'_>) -> Result<LabPreflig
     }
     let past = average(input.past_runs);
     let output_of = |input_tokens: u64| past.map_or(input_tokens, |p| p.output_tokens);
-    let wrapper_tokens = tokens_of(&judge_prompt_text("", &[], "", ""));
+    let criteria = crate::rubric_criteria(exp);
+    let wrapper_tokens = tokens_of(&judge_prompt_text("", &criteria, "", ""));
     let mut runs = Vec::new();
     let mut per_harness: BTreeMap<&HarnessId, u32> = BTreeMap::new();
     let mut tokens = TokenUsage::default();
@@ -513,12 +514,25 @@ fn arm_key(arm: &LabArm) -> String {
 /// The one criterion a judge scores when the experiment names no rubric criteria.
 const GENERAL_CRITERION: &str = "quality";
 
-fn judge_prompt_text(task: &str, criteria: &[String], a: &str, b: &str) -> String {
+fn judge_prompt_text(task: &str, criteria: &[(String, String)], a: &str, b: &str) -> String {
     let named: Vec<String> = criteria
         .iter()
-        .map(|c| c.trim())
-        .filter(|c| !c.is_empty())
-        .map(|c| format!("`{c}`"))
+        .map(|(id, label)| {
+            (
+                id.trim(),
+                // One line, and no backtick, so a label never reads as another criterion id.
+                label
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .replace('`', "'"),
+            )
+        })
+        .filter(|(id, _)| !id.is_empty())
+        .map(|(id, label)| match label.as_str() {
+            "" => format!("`{id}`"),
+            label => format!("`{id}`: {label}"),
+        })
         .collect();
     let criteria = if named.is_empty() {
         format!(
@@ -527,8 +541,8 @@ fn judge_prompt_text(task: &str, criteria: &[String], a: &str, b: &str) -> Strin
         )
     } else {
         format!(
-            "Score each output on each of these criteria, by id: {}.",
-            named.join(", ")
+            "Score each output on each of these criteria, keyed by its id in backticks: {}.",
+            named.join("; ")
         )
     };
     format!(
@@ -551,13 +565,14 @@ fn judge_prompt_text(task: &str, criteria: &[String], a: &str, b: &str) -> Strin
 /// model, harness, agent or author behind either. The order comes from a hash of the two cells,
 /// so it is the same whichever order the outputs are passed in. The judge is asked for one JSON
 /// object (outcome, per-output criterion scores and a summary) that [`unblind_judge_verdict`]
-/// reads; it scores the given rubric `criteria`, or general quality when there are none.
+/// reads; it scores the given rubric `criteria` (id, label), or general quality when there are
+/// none.
 #[must_use]
 pub fn prepare_blind_judge_prompt(
     experiment_id: &LabExperimentId,
     case_id: &LabCaseId,
     task: &str,
-    criteria: &[String],
+    criteria: &[(String, String)],
     first: (&LabArm, &str),
     second: (&LabArm, &str),
 ) -> BlindJudgePrompt {
@@ -1138,13 +1153,16 @@ mod tests {
         }
         assert!(baseline_first.contains(&true) && baseline_first.contains(&false));
         let (exp, case) = (LabExperimentId::new("lab_1"), LabCaseId::new("c0"));
-        let prompt = |criteria: &[String]| {
+        let prompt = |criteria: &[(String, String)]| {
             let p =
                 prepare_blind_judge_prompt(&exp, &case, "T", criteria, (&base, "x"), (&draft, "y"));
             p.prompt
         };
         let general = prompt(&[]);
-        let rubric = prompt(&["accuracy".to_owned(), " tone ".to_owned()]);
+        let rubric = prompt(&[
+            ("accuracy".to_owned(), "Facts\nare right".to_owned()),
+            (" tone ".to_owned(), String::new()),
+        ]);
         for text in [&general, &rubric] {
             assert!(!text.contains("VERDICT"), "{text}");
             assert!(
@@ -1156,7 +1174,7 @@ mod tests {
         }
         assert!(general.contains("one criterion, `quality`: its overall quality"));
         assert!(
-            rubric.contains("criteria, by id: `accuracy`, `tone`.")
+            rubric.contains("keyed by its id in backticks: `accuracy`: Facts are right; `tone`.")
                 && !rubric.contains("`quality`")
         );
     }

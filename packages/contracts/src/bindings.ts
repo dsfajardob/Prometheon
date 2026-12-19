@@ -2863,6 +2863,16 @@ export type LabCell = {
 /**  Where a cell is. A running cell the user stops becomes `Skipped` with `UserStopped`. */
 export type LabCellStatus = { kind: "queued" } | { kind: "running" } | { kind: "succeeded" } | { kind: "failed" } | { kind: "skipped"; reason: LabStopReason };
 
+/**  One rubric criterion's scores for one arm, over every verdict that scored it. */
+export type LabCriterionMean = {
+	criterion_id: string,
+	/**  `None` when no judge scored it. */
+	mean?: number | null,
+	scored: number,
+	/**  Scores under the pass mark of a must-pass criterion; 0 for any other criterion. */
+	failed_must_pass: number,
+};
+
 /**  One criterion's score, kept as its own column. */
 export type LabCriterionScore = {
 	criterion: string,
@@ -2882,6 +2892,8 @@ export type LabExperiment = {
 	scoring: LabScoring,
 	limits: LabLimits,
 	created_at_utc_ms: number,
+	/**  What a judge scores; without one it scores general quality. */
+	rubric?: LabRubric | null,
 };
 
 export type LabExperimentId = string;
@@ -2984,6 +2996,25 @@ export type LabPreflight = {
 	preflight_hash: Blake3Hash,
 };
 
+/**
+ *  The criteria a judge scores. Validated purely (positive weights, unique safe ids, no secret)
+ *  wherever it is written.
+ */
+export type LabRubric = {
+	criteria: LabRubricCriterion[],
+};
+
+/**  One declared criterion, scored by a judge as a whole number from 1 to 5. */
+export type LabRubricCriterion = {
+	/**  1 to 64 ASCII letters, digits, `-` or `_`; unique in its rubric. */
+	criterion_id: string,
+	label: string,
+	/**  Positive; weighs the criterion in the rubric's own mean, never across columns. */
+	weight: number,
+	/**  A score under 3 on this criterion fails the output. */
+	must_pass?: boolean,
+};
+
 /**  Pushed while an experiment runs. */
 export type LabRunEvent = { kind: "cell_changed"; cell: LabCell } | { kind: "verdict_recorded"; verdict: JudgeVerdict } | 
 /**
@@ -3016,11 +3047,17 @@ export type LabRunsPerPlan = {
 	runs: number,
 };
 
+/**  A reason not to trust a score yet; the UI must show it beside the score. */
+export type LabScoreCaution = 
+/**  The arm finished fewer cases than `needed`. */
+{ kind: "few_cases"; cases: number; needed: number } | 
+/**  The judge and the user's marks disagree on most cases both judged. */
+{ kind: "judge_disagrees_with_user"; disagreed: number; compared: number };
+
 /**
  *  The extra automated scorer of an experiment. Output checks and the user's own marks always
  *  apply; this only picks what scores cells besides them. Scores stay separate columns, never one
- *  number (D-089). A rubric choice comes later (RUBRIC-01); rubrics pass the shared secret scan
- *  wherever they are written.
+ *  number (D-089). A judge scores the experiment's [`LabRubric`] when it has one.
  */
 export type LabScoring = 
 /**  No automated scorer besides the output checks. */
@@ -6009,6 +6046,31 @@ export type ValidationError = ({ DuplicateNodeId: {
 export type ValidationSeverity = "error" | "warning";
 
 export type Value = null | boolean | number | string | Value[] | { [key in string]: Value };
+
+/**  One arm's evidence, each kind its own column, never blended into one number (D-089). */
+export type VariantScore = {
+	arm: LabArm,
+	/**  Cases whose cell finished, succeeded or failed. */
+	cases: number,
+	/**  Finished cells with an output check, and those whose check passed. */
+	checks_run: number,
+	checks_passed: number,
+	/**  The weighted mean of `rubric_criteria`' means; `None` without a rubric score. */
+	rubric_mean?: number | null,
+	rubric_criteria: LabCriterionMean[],
+	judge_wins: number,
+	judge_losses: number,
+	judge_ties: number,
+	marks_good: number,
+	marks_bad: number,
+	mean_duration_ms?: number | null,
+	tokens: TokenUsage,
+	/**  An estimate; `None` when nothing ran or a run has no catalog price. */
+	estimated_cost_usd?: number | null,
+	/**  The estimate over succeeded cells whose output check, if any, passed. */
+	cost_per_passing_output_usd?: number | null,
+	cautions: LabScoreCaution[],
+};
 
 /**
  *  One changed field between two versions. `before` or `after` is missing when the field was
