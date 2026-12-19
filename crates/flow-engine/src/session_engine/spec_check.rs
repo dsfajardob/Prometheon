@@ -1,7 +1,7 @@
 //! Step checks: the agent node a step names in `check_by` judges the step's output out of the
 //! graph once its writers finished. A failed check sends the output back with its findings up
 //! to the step's retry cap, then fails the turn into Needs you, YOLO or not (CON-006). A passed
-//! check locks the step's protected documents for later steps. Pure: the driver holds the
+//! check locks the step's protected documents for every other step. Pure: the driver holds the
 //! engine's `CompleteTurn` of a checked step, feeds [`CheckEvent`]s here, records each
 //! [`SpecCheckAttempt`] and does what the [`CheckEffect`] says.
 
@@ -120,6 +120,33 @@ pub fn check_retries(step: &FlowTurnDef) -> u32 {
     })
 }
 
+/// Rebuilds where a turn's check stands from what the turn stored, after a restart. The last
+/// stored attempt rules, because attempt numbers start again at 1 after a person asks for a
+/// revision. `unchecked` is `SessionTurn::spec_unchecked`; `revise_pending` says the person
+/// answered the escalation with "revise the step" (the stored escalation decision). A check
+/// that was running when the daemon stopped resumes as writing: the driver sends
+/// [`CheckEvent::WritersFinished`] again and the checker runs once more.
+#[must_use]
+pub fn resume_phase(
+    step: &FlowTurnDef,
+    attempts: &[SpecCheckAttempt],
+    unchecked: bool,
+    revise_pending: bool,
+) -> CheckPhase {
+    match attempts.last() {
+        None => CheckPhase::START,
+        Some(last) if last.passed => CheckPhase::Passed,
+        Some(last) if last.attempt.get() <= check_retries(step) => CheckPhase::Writing {
+            attempt: last.attempt.saturating_add(1),
+        },
+        Some(_) if unchecked => CheckPhase::Unchecked,
+        Some(_) if revise_pending => CheckPhase::START,
+        Some(last) => CheckPhase::NeedsYou {
+            attempt: last.attempt,
+        },
+    }
+}
+
 /// Folds one event into the check of a turn.
 pub fn step_check(
     phase: &CheckPhase,
@@ -233,7 +260,7 @@ fn checker_grants(granted: &ToolGrantSet) -> ToolGrantSet {
 
 /// Reads the checker's verdict. An unreadable verdict fails the check. Findings come from the
 /// `findings` list of a JSON verdict: a string, or an object with `message`, the `document`
-/// (or `path`) and the `place` in it. A failed check always carries at least one finding.
+/// and the `place` in it; every finding is an error. A failed check always carries at least one finding.
 fn read_check(
     checker_node_id: NodeId,
     attempt: NonZeroU32,
@@ -249,7 +276,7 @@ fn read_check(
             Some(FlowValue::Text(text)) => text.trim().to_owned(),
             Some(_) | None => "The checker rejected the output without saying why.".to_owned(),
         };
-        findings.push(finding(FindingSeverity::Error, message, None));
+        findings.push(finding(message, None));
     }
     SpecCheckAttempt {
         attempt,
@@ -273,31 +300,23 @@ fn parse_findings(verdict: &FlowValue) -> Vec<OutputFinding> {
             .map(str::to_owned)
     };
     let read = |item: &Value| match item {
-        Value::String(message) => Some(finding(FindingSeverity::Error, message.clone(), None)),
+        Value::String(message) => Some(finding(message.clone(), None)),
         Value::Object(_) => {
             let message = text(item, &["message"])?;
             let message = match text(item, &["place"]) {
                 Some(place) => format!("{place}: {message}"),
                 None => message,
             };
-            let severity = match text(item, &["severity"]).as_deref() {
-                Some("warning" | "Warning") => FindingSeverity::Warning,
-                Some(_) | None => FindingSeverity::Error,
-            };
-            Some(finding(
-                severity,
-                message,
-                text(item, &["document", "path"]),
-            ))
+            Some(finding(message, text(item, &["document"])))
         }
         Value::Null | Value::Bool(_) | Value::Number(_) | Value::Array(_) => None,
     };
     items.into_iter().flatten().filter_map(read).collect()
 }
 
-fn finding(severity: FindingSeverity, message: String, path: Option<String>) -> OutputFinding {
+fn finding(message: String, path: Option<String>) -> OutputFinding {
     OutputFinding {
-        severity,
+        severity: FindingSeverity::Error,
         message,
         path,
     }
@@ -345,7 +364,11 @@ fn lock_documents(
 
 /// The changes `editing_step` made to locked documents that their own step forbids
 /// (`forbid_protected_doc_edits`), one finding per document, for the driver to refuse and
-/// revert to the snapshot. A document that is gone counts as changed. `steps` are the flow's.
+/// revert to the snapshot. Any step other than the one that locked a document is refused, an
+/// earlier one reached again by a loop-back included. Only the latest snapshot of each path
+/// counts (highest `locked_at_utc_ms`, the last listed on a tie): a step that revised and
+/// passed again locked its new version. A document that is gone counts as changed. `steps`
+/// are the flow's.
 #[must_use]
 pub fn refused_protected_edits(
     steps: &[FlowTurnDef],
@@ -358,23 +381,30 @@ pub fn refused_protected_edits(
             .iter()
             .any(|s| &s.id == id && s.forbid_protected_doc_edits == Some(true))
     };
-    let mut refused: Vec<OutputFinding> = Vec::new();
+    let mut latest: BTreeMap<&str, &ProtectedDocumentSnapshot> = BTreeMap::new();
     for snap in locked {
-        let changed = document_hashes.get(&snap.path) != Some(&snap.content_hash);
-        let repeated = refused.iter().any(|f| f.path.as_ref() == Some(&snap.path));
-        if changed && !repeated && &snap.step_id != editing_step && forbids(&snap.step_id) {
+        let newer = latest
+            .get(snap.path.as_str())
+            .is_none_or(|seen| snap.locked_at_utc_ms >= seen.locked_at_utc_ms);
+        if newer {
+            latest.insert(&snap.path, snap);
+        }
+    }
+    latest
+        .into_values()
+        .filter(|snap| {
+            document_hashes.get(&snap.path) != Some(&snap.content_hash)
+                && &snap.step_id != editing_step
+                && forbids(&snap.step_id)
+        })
+        .map(|snap| {
             let message = format!(
                 "'{}' was locked when step '{}' passed its check; the change is refused and undone.",
                 snap.path, snap.step_id.0
             );
-            refused.push(finding(
-                FindingSeverity::Error,
-                message,
-                Some(snap.path.clone()),
-            ));
-        }
-    }
-    refused
+            finding(message, Some(snap.path.clone()))
+        })
+        .collect()
 }
 
 /// Records that the turn's output went on without a passing check.
@@ -413,6 +443,15 @@ mod tests {
         yolo: bool,
         events: Vec<CheckEvent>,
     ) -> Result<Vec<CheckStep>, String> {
+        run_from(step, yolo, CheckPhase::START, events)
+    }
+
+    fn run_from(
+        step: &FlowTurnDef,
+        yolo: bool,
+        mut phase: CheckPhase,
+        events: Vec<CheckEvent>,
+    ) -> Result<Vec<CheckStep>, String> {
         let grants = ToolGrantSet {
             tools: vec![AgentToolName::AskUser, AgentToolName::SubmitOutput],
             ..ToolGrantSet::default()
@@ -428,7 +467,6 @@ mod tests {
             document_hashes: &docs,
             yolo_enabled: yolo,
         };
-        let mut phase = CheckPhase::START;
         let mut steps = Vec::new();
         for event in events {
             let next = step_check(&phase, event, &ctx).map_err(|e| format!("{e:?}"))?;
@@ -597,7 +635,7 @@ mod tests {
     }
 
     #[test]
-    fn a_later_step_editing_a_locked_document_is_refused_once() -> Res {
+    fn another_step_editing_a_locked_document_is_refused_once() -> Res {
         let steps = [
             step(json!({"check_by": "checker", "protected_documents": [DOC],
                 "forbid_protected_doc_edits": true}))?,
@@ -623,6 +661,78 @@ mod tests {
         assert_eq!(refused[0].path.as_deref(), Some(DOC));
         for (editor, docs) in [(&build, hashes("a")), (&StepId::from("spec"), edited)] {
             assert!(refused_protected_edits(&steps, &locked, editor, &docs).is_empty());
+        }
+        // The step revised and passed again: its latest snapshot (b) is the locked version.
+        let mut revised = snap(DOC, "spec");
+        (revised.content_hash, revised.locked_at_utc_ms) = (Blake3Hash::new("b".repeat(64)), 2);
+        for locked in [
+            vec![snap(DOC, "spec"), revised.clone()],
+            vec![revised.clone(), snap(DOC, "spec")],
+        ] {
+            assert!(refused_protected_edits(&steps, &locked, &build, &hashes("b")).is_empty());
+            assert_eq!(
+                refused_protected_edits(&steps, &locked, &build, &hashes("a")).len(),
+                1
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn resumed_phase_takes_the_same_next_event_as_the_live_one() -> Res {
+        let s = step(json!({"check_by": "checker", "max_check_retries": 1}))?;
+        let after = |mut events: Vec<CheckEvent>, more: Vec<CheckEvent>| {
+            events.extend(more);
+            events
+        };
+        let revise = || CheckEvent::ReviseStep {
+            comment: "Add criteria".to_owned(),
+        };
+        let cases = [
+            (vec![], CheckEvent::WritersFinished),
+            (
+                vec![CheckEvent::WritersFinished, rejected()],
+                CheckEvent::WritersFinished,
+            ),
+            (
+                vec![CheckEvent::WritersFinished, checked(json!("approved"))],
+                CheckEvent::GoOnAnyway,
+            ),
+            (exhaust(1), CheckEvent::GoOnAnyway),
+            (exhaust(1), revise()),
+            (
+                after(exhaust(1), vec![CheckEvent::GoOnAnyway]),
+                CheckEvent::WritersFinished,
+            ),
+            (
+                after(exhaust(1), vec![revise()]),
+                CheckEvent::WritersFinished,
+            ),
+            (
+                after(
+                    exhaust(1),
+                    vec![revise(), CheckEvent::WritersFinished, rejected()],
+                ),
+                CheckEvent::WritersFinished,
+            ),
+        ];
+        for (events, next) in cases {
+            let unchecked = events.contains(&CheckEvent::GoOnAnyway);
+            let revise_pending = events
+                .iter()
+                .any(|e| matches!(e, CheckEvent::ReviseStep { .. }));
+            let steps = run(&s, false, events)?;
+            let live = steps
+                .last()
+                .map_or(CheckPhase::START, |st| st.phase.clone());
+            let attempts: Vec<SpecCheckAttempt> =
+                steps.into_iter().filter_map(|st| st.attempt).collect();
+            let rebuilt = resume_phase(&s, &attempts, unchecked, revise_pending);
+            assert_eq!(rebuilt, live, "{attempts:?}");
+            assert_eq!(
+                run_from(&s, false, rebuilt, vec![next.clone()]),
+                run_from(&s, false, live, vec![next])
+            );
         }
         Ok(())
     }
