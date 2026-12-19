@@ -526,6 +526,7 @@ function parseAttentionKind(value: unknown, field: string): AttentionKind {
     case 'ModelRemoved':
     case 'BreakpointReached':
     case 'BlockedTrigger':
+    case 'AppetiteExceeded':
       return value;
     default:
       throw new Error(`Invalid AttentionKind for ${field}`);

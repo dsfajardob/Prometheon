@@ -898,6 +898,7 @@ mod tests {
 
     fn sample_flow_config(flow_id: &str, name: &str, agent_id: Option<&str>) -> FlowConfigFile {
         FlowConfigFile {
+            appetite: None,
             extra: Default::default(),
             schema_version: 1,
             flow_id: FlowId::new(flow_id),

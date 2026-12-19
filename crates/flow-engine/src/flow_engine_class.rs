@@ -343,6 +343,8 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
         let graph_ui = graph.ui_meta.as_ref();
 
         Ok(FlowConfigFile {
+            // The graph does not carry the appetite policy; whoever writes the file keeps it.
+            appetite: None,
             extra: Default::default(),
             schema_version: flow_contracts::FLOW_FILE_SCHEMA_VERSION,
             flow_id: graph.id.clone(),
@@ -1089,6 +1091,7 @@ mod tests {
         let engine = default_flow_engine();
 
         let config = FlowConfigFile {
+            appetite: None,
             extra: Default::default(),
             schema_version: 1,
             flow_id: FlowId::from("flw_start_agent_end"),
@@ -1358,6 +1361,7 @@ mod tests {
 
         let engine = default_flow_engine();
         let config = FlowConfigFile {
+            appetite: None,
             extra: Default::default(),
             schema_version: 1,
             flow_id: FlowId::from("flw_v2_roundtrip"),

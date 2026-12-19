@@ -175,6 +175,7 @@ function getAttentionDecision(
     case 'ModelRemoved':
     case 'BreakpointReached':
     case 'BlockedTrigger':
+    case 'AppetiteExceeded':
       return null;
     default:
       return kind satisfies never;
@@ -195,6 +196,7 @@ function getAttentionDotClass(kind: AttentionKind): string {
     case 'ModelRemoved':
     case 'BreakpointReached':
     case 'BlockedTrigger':
+    case 'AppetiteExceeded':
       return 'bg-status-warning';
     default:
       return kind satisfies never;

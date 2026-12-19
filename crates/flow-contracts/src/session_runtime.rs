@@ -1203,6 +1203,14 @@ pub enum SessionEvent {
     PlanEstimated {
         estimate: SessionEstimate,
     },
+    /// The session's active work went past its appetite. Logged once; work goes on.
+    AppetiteExceeded {
+        /// The resolved size, never `Auto`.
+        appetite: crate::AppetiteChoice,
+        appetite_minutes: u32,
+        #[specta(type = specta_typescript::Number)]
+        active_secs: u64,
+    },
     /// Git commits as someone else in this folder than when the session started (compared in
     /// memory); the merge went ahead with the identity from `source`. Stored in the session's
     /// event log like any event, with only `folder_id` and `source`: never a name or address

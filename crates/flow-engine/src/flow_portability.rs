@@ -618,6 +618,7 @@ mod tests {
 
     fn minimal_flow_config() -> FlowConfigFile {
         FlowConfigFile {
+            appetite: None,
             extra: Default::default(),
             schema_version: 1,
             flow_id: FlowId::from("flw_portability_test"),
