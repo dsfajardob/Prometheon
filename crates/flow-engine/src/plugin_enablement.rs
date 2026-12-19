@@ -229,6 +229,8 @@ mod tests {
             approval,
             app_enabled,
             previous_pin: None,
+            content_hash: None,
+            manifest: None,
         }
     }
 
