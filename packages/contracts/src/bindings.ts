@@ -3078,6 +3078,15 @@ export type PluginActionLogEntry = {
 	result: PluginToolResult,
 };
 
+/**
+ *  `POST /api/plugins/{id}/actions/{action}`: run a declared action once in a project. The
+ *  answer is the call's [`PluginToolResult`].
+ */
+export type PluginActionRequest = {
+	project_id: ProjectId,
+	arguments?: { [key in string]: Value },
+};
+
 /**  Whether the user approved what the plugin may do. */
 export type PluginApproval = 
 /**  Installed or updated, and waiting for the user to approve the trust review. */
@@ -3250,8 +3259,15 @@ export type PluginPreview = {
 	pin?: PluginPin | null,
 };
 
+/**  The project a plugin read is for (`GET /api/plugins/{id}/data/{path}`). */
+export type PluginProjectQuery = {
+	project_id: ProjectId,
+};
+
 /**  Why a plugin route refused a request, carried in `ApiErrorEnvelope::plugin_refusal`. */
-export type PluginRefusal = { code: "review_changed" } | { code: "incompatible"; reason: PluginIncompatibility } | { code: "duplicate_plugin" } | { code: "in_use"; agents: AgentId[]; flows: FlowId[] } | { code: "plugin_not_enabled" } | { code: "not_approved" } | { code: "unknown_action" } | { code: "invalid_arguments"; field: string } | { code: "data_path_refused" };
+export type PluginRefusal = { code: "review_changed" } | { code: "incompatible"; reason: PluginIncompatibility } | { code: "duplicate_plugin" } | { code: "in_use"; agents: AgentId[]; flows: FlowId[] } | { code: "plugin_not_enabled" } | { code: "not_approved" } | { code: "unknown_action" } | { code: "invalid_arguments"; field: string } | { code: "data_path_refused" } | 
+/**  A declared data file is over the 2 MiB the host reads. */
+{ code: "data_file_too_large" };
 
 /**
  *  What kind of run a plugin's settings are resolved for: permission settings are forced safe
@@ -3325,6 +3341,28 @@ export type PluginToolResult = {
 	reason: PluginCallReason,
 	duration_ms: number,
 } & PluginToolOutcome;
+
+/**  One trace file, by its path relative to the plugin's data folder. */
+export type PluginTraceFile = {
+	path: string,
+	content: Value,
+};
+
+/**  The trace files, by path; `truncated` when a cap stopped the read or a file was too large. */
+export type PluginTraceList = {
+	traces: PluginTraceFile[],
+	truncated: boolean,
+};
+
+/**
+ *  `GET /api/plugins/{id}/traces`: a project, optionally one run and one node (the trace's
+ *  top-level `run_id` and `node_id` keys).
+ */
+export type PluginTraceQuery = {
+	project_id: ProjectId,
+	run_id?: RunId | null,
+	node_id?: NodeId | null,
+};
 
 export type PluginTraceStep = {
 	label: string,
