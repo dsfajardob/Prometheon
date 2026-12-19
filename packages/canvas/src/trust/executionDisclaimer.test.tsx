@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentProfile, DisclaimerView, LinkedFolder, Project, ProjectFlowView } from '@prometheon/contracts';
-import { FlowApiError, Spec002ApiError, createDisclaimerApiClient, isDisclaimerRequired, useDisclaimerStore } from '@prometheon/domain';
+import { Spec002ApiError, createDisclaimerApiClient, createFlowApiClient, isDisclaimerRequired, useDisclaimerStore } from '@prometheon/domain';
 import { NewSessionModal } from '../session/NewSessionModal';
 import { FlowsTab } from '../workspace/FlowsTab';
 import { FoldersTab } from '../workspace/FoldersTab';
@@ -9,10 +9,10 @@ import { ExecutionDisclaimerDialog } from './ExecutionDisclaimerPanel';
 
 const refusal = { status: 409, detail: 'Read and accept the local execution disclaimer before agents run.', fields: [{ field: 'disclaimer', code: 'DISCLAIMER_REQUIRED', message: 'Read and accept.' }] };
 
-function view(status: DisclaimerView['status']): DisclaimerView {
+function view(status: DisclaimerView['status'], textVersion = 1): DisclaimerView {
   return {
     disclaimer: {
-      schema_version: 1, text_version: 1, title: 'Before agents run on this computer', summary: 'They act as you.',
+      schema_version: 1, text_version: textVersion, title: 'Before agents run on this computer', summary: 'They act as you.',
       sections: [{ topic: 'shell_commands', heading: 'They can run commands', body: 'Agents can run shell commands.' }],
       accept_label: 'I understand, let agents run',
     },
@@ -20,15 +20,23 @@ function view(status: DisclaimerView['status']): DisclaimerView {
   };
 }
 
-/** A fake daemon: answers the disclaimer and records what was accepted. */
-function stubDaemon(accepted: unknown[]): void {
+/**
+ * A fake daemon: answers the disclaimer, records what was accepted and refuses every run. With
+ * `stale`, the first accept finds the text raised to version 2 and is refused.
+ */
+function stubDaemon(accepted: unknown[], stale = false): void {
   let current = view({ status: 'not_accepted' });
   vi.stubGlobal('fetch', (url: string, init?: RequestInit): Promise<Response> => {
     if (url.endsWith('/api/disclaimer/accept')) {
       accepted.push(typeof init?.body === 'string' ? JSON.parse(init.body) : null);
-      current = view({ status: 'accepted' });
+      if (stale && accepted.length === 1) {
+        current = view({ status: 'not_accepted' }, 2);
+        return Promise.resolve(new Response(JSON.stringify({ status: 409, detail: 'The disclaimer changed (version 2).', fields: [] }), { status: 409 }));
+      }
+      current = view({ status: 'accepted' }, current.disclaimer.text_version);
     }
     if (url.includes('/api/disclaimer')) return Promise.resolve(new Response(JSON.stringify(current)));
+    if (url.includes('/run')) return Promise.resolve(new Response(JSON.stringify(refusal), { status: 409 }));
     return Promise.resolve(new Response('[]'));
   });
 }
@@ -81,12 +89,38 @@ describe('execution disclaimer (1440x900)', () => {
     expect(screen.getByTestId('new-session-submit')).toHaveProperty('disabled', false);
   });
 
+  it('a project flow run the flow client sees refused opens the dialog and no error banner', async () => {
+    stubDaemon([]);
+    const flows: ProjectFlowView[] = [{ template: { id: 'tpl', name: 'Flow', summary: '', role_slots: [] }, binding: { project_id: 'prj_a', flow_template_id: 'tpl', slot_assignments: {}, updated_at_utc_ms: 0 }, ready_to_run: true, slot_readiness: [] }];
+    const run = vi.fn(() => createFlowApiClient('http://127.0.0.1:4999').startRun('flw_x'));
+    render(<><ExecutionDisclaimerDialog /><FlowsTab project={project} projectFlows={flows} agents={[]} harnesses={[]} specs={[]} onAssignSlot={vi.fn()} onRunSingleAgentFlow={run} /></>);
+    fireEvent.change(screen.getByTestId('single-agent-brief-input'), { target: { value: 'Do it' } });
+    fireEvent.click(screen.getByTestId('run-single-agent-button'));
+    expect(await screen.findByTestId('execution-disclaimer-dialog')).toBeTruthy();
+    await expect(run.mock.results[0]?.value).rejects.toMatchObject({ status: 409, message: refusal.detail });
+    expect(screen.queryByText('Flow Validation Error')).toBeNull();
+  });
+
+  it('an accept refused for a raised version shows why, clears the box and accepts the new version', async () => {
+    const accepted: unknown[] = [];
+    stubDaemon(accepted, true);
+    render(<ExecutionDisclaimerDialog />);
+    act(() => { useDisclaimerStore.getState().openPrompt(); });
+    fireEvent.click(await screen.findByTestId('execution-disclaimer-understood'));
+    fireEvent.click(screen.getByTestId('execution-disclaimer-confirm'));
+    expect((await screen.findByRole('alert')).textContent).toContain('version 2');
+    expect(screen.getByTestId('execution-disclaimer-understood')).toHaveProperty('checked', false);
+    await waitFor(() => { expect(useDisclaimerStore.getState().view?.disclaimer.text_version).toBe(2); });
+    fireEvent.click(screen.getByTestId('execution-disclaimer-understood'));
+    fireEvent.click(screen.getByTestId('execution-disclaimer-confirm'));
+    await waitFor(() => { expect(screen.queryByTestId('execution-disclaimer-dialog')).toBeNull(); });
+    expect(accepted).toEqual([{ text_version: 1 }, { text_version: 2 }]);
+  });
+
   it.each([
     ['the session client refusal', new Spec002ApiError(409, refusal.detail, refusal.fields), true],
-    ['the flow client refusal (body kept as message)', new FlowApiError(409, 'http_error', JSON.stringify(refusal)), true],
     ['another conflict', new Spec002ApiError(409, 'busy', [{ field: 'x', code: 'BUSY', message: 'busy' }]), false],
     ['a validation error', new Spec002ApiError(422, refusal.detail, refusal.fields), false],
-    ['a plain error', new Error('offline'), false],
   ])('a launch refused by %s opens the disclaimer dialog: %s', async (_label, error, opens) => {
     stubDaemon([]);
     render(<ExecutionDisclaimerDialog />);

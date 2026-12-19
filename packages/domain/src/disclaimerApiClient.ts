@@ -67,19 +67,9 @@ function firstFieldCode(fields: unknown): unknown {
 /**
  * Whether a failed launch was refused because the current disclaimer is not accepted: a 409 whose
  * first field has the code `DISCLAIMER_REQUIRED`. Every launch caller asks this one question.
- * A client that kept the daemon's body as its message (the flow client) is read from that body.
  */
 export function isDisclaimerRequired(error: unknown): boolean {
-  if (!isRecord(error) || error['status'] !== 409) return false;
-  if (firstFieldCode(error['fields']) === DISCLAIMER_REQUIRED_CODE) return true;
-  const message = error['message'];
-  if (typeof message !== 'string' || !message.startsWith('{')) return false;
-  try {
-    const body: unknown = JSON.parse(message);
-    return isRecord(body) && firstFieldCode(body['fields']) === DISCLAIMER_REQUIRED_CODE;
-  } catch {
-    return false;
-  }
+  return isRecord(error) && error['status'] === 409 && firstFieldCode(error['fields']) === DISCLAIMER_REQUIRED_CODE;
 }
 
 /** Whether an agent can run shell commands in the folders it works in. */

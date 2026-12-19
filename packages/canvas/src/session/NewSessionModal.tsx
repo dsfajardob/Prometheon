@@ -764,8 +764,11 @@ function NewSessionModalBody(
       onClose();
     } catch (err: unknown) {
       // Refused for the disclaimer: read it again so the panel shows, keeping the form as it is.
-      if (isDisclaimerRequired(err)) void useDisclaimerStore.getState().load();
-      else setLaunchError(err instanceof Error && err.message.length > 0 ? err.message : 'The session could not start.');
+      // Without a panel to show (the text could not be read), the refusal is said in words.
+      const refused = isDisclaimerRequired(err);
+      if (refused) await useDisclaimerStore.getState().load();
+      const latest = useDisclaimerStore.getState().view;
+      if (!refused || latest === null || latest.status.status === 'accepted') setLaunchError(err instanceof Error && err.message.length > 0 ? err.message : 'The session could not start.');
     } finally {
       setSubmitting(false);
     }

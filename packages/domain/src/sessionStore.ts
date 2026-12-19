@@ -1419,8 +1419,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
           }));
           return true;
         } catch (err: unknown) {
-          useDisclaimerStore.getState().promptIfRequired(err);
-          set({ errorMessage: extractErrorMessage(err) });
+          if (!useDisclaimerStore.getState().promptIfRequired(err)) set({ errorMessage: extractErrorMessage(err) });
           return false;
         }
       }
@@ -1591,8 +1590,8 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
           : action === 'resume-triggers' ? c?.resumeTriggers
           : c?.getRecoveryBanner);
       } catch (err: unknown) {
-        useDisclaimerStore.getState().promptIfRequired(err);
-        return extractErrorMessage(err);
+        // The disclaimer dialog says it all; the strip adds no error line.
+        return useDisclaimerStore.getState().promptIfRequired(err) ? null : extractErrorMessage(err);
       }
       // Resumed sessions changed status: the lists everywhere show them again.
       if (action === 'resume-all') await get().loadSessions();

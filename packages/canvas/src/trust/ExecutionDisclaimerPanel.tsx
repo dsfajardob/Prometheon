@@ -1,12 +1,13 @@
 import { useId, useState } from 'react';
 import type { ReactElement } from 'react';
+import { createPortal } from 'react-dom';
 import type { AgentProfile, LinkedFolder } from '@prometheon/contracts';
 import { canAgentRunShell, useDisclaimerStore } from '@prometheon/domain';
 import { Button, Dialog, DialogContent } from '@prometheon/ui';
 import { Terminal } from 'lucide-react';
 
 export interface ExecutionDisclaimerPanelProps {
-  /** Whether the confirm button is the view's one filled action (the dialog) or not (inline). */
+  /** The dialog variant: the confirm button is the one filled action and the box takes focus. */
   readonly primary?: boolean | undefined;
   readonly className?: string | undefined;
   readonly onAccepted?: (() => void) | undefined;
@@ -61,6 +62,7 @@ export function ExecutionDisclaimerPanel(props: ExecutionDisclaimerPanelProps): 
             type="checkbox"
             data-testid="execution-disclaimer-understood"
             className="accent-primary"
+            autoFocus={primary}
             checked={understood}
             disabled={busy}
             onChange={(e): void => { setUnderstood(e.currentTarget.checked); }}
@@ -85,13 +87,25 @@ export function ExecutionDisclaimerPanel(props: ExecutionDisclaimerPanelProps): 
 
 /**
  * The disclaimer in a small dialog, opened only when a launch the person made was refused for it.
- * After accepting, they repeat the action themselves.
+ * After accepting, they repeat the action themselves. It sits above other dialogs (a trial form
+ * may still be open) and gives focus back to where it was when it closes.
  */
 export function ExecutionDisclaimerDialog(): ReactElement | null {
   const open = useDisclaimerStore((s) => s.promptOpen);
   const view = useDisclaimerStore((s) => s.view);
-  const close = (): void => { useDisclaimerStore.getState().closePrompt(); };
-  return (
+  const [seenOpen, setSeenOpen] = useState<boolean>(false);
+  const [returnTo, setReturnTo] = useState<HTMLElement | null>(null);
+  if (open !== seenOpen) {
+    setSeenOpen(open);
+    setReturnTo(open && document.activeElement instanceof HTMLElement ? document.activeElement : null);
+  }
+  const close = (): void => {
+    useDisclaimerStore.getState().closePrompt();
+    returnTo?.focus();
+  };
+  if (!open) return null;
+  return createPortal(
+    <div className="relative z-[60]">
     <Dialog open={open} onOpenChange={(next): void => { if (!next) close(); }}>
       <DialogContent testId="execution-disclaimer-dialog" ariaLabel="Local execution disclaimer" className="max-w-2xl">
         <div className="px-5 py-5">
@@ -105,6 +119,8 @@ export function ExecutionDisclaimerDialog(): ReactElement | null {
         </div>
       </DialogContent>
     </Dialog>
+    </div>,
+    document.body,
   );
 }
 
