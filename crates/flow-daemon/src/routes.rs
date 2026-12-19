@@ -592,6 +592,7 @@ pub fn build_router(
         .route("/assets/{hash}", get(get_asset))
         .merge(spec002_router())
         .merge(crate::git_identity_routes::git_identity_router())
+        .merge(crate::delivery_routes::delivery_router())
         .merge(harness_templates_router())
         .merge(flow_configs_router())
         .merge(code_routes_router())

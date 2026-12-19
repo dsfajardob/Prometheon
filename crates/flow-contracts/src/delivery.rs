@@ -17,8 +17,8 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::{
-    CardId, CommitAuthorMode, ContractError, ContractResult, DeliveryId, OutputContract,
-    ProjectSettings, SessionId, is_safe_relative_path,
+    CardId, CommitAuthorMode, ContractError, ContractResult, DeliveryId, DeliveryOutcome,
+    OutputContract, ProjectSettings, SessionId, is_safe_relative_path,
 };
 
 /// Every branch the app creates starts with this. Tidy-up never deletes any other branch.
@@ -404,6 +404,24 @@ pub struct DeliveryRecord {
     pub taken_back: Option<TakenBackMark>,
 }
 
+/// How delivering one of the session's folders went. A folder that could not be delivered at
+/// all (read-only, not a Git repository, no session branch or target yet) is `Refused` with the
+/// reason and has no delivery id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct FolderDeliveryResult {
+    /// The linked folder (`LinkedFolder::id`).
+    pub folder_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_id: Option<DeliveryId>,
+    pub outcome: DeliveryOutcome,
+}
+
+/// The answer to delivering a session now: one result per folder of the session.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct DeliverResponse {
+    pub results: Vec<FolderDeliveryResult>,
+}
+
 /// Which way a session's documents of record were copied.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
@@ -503,7 +521,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::{DeliveryOutcome, DeliveryPolicy, SessionCommand, SessionEvent};
+    use crate::{DeliveryPolicy, SessionCommand, SessionEvent};
 
     fn round_trip<T>(value: &T) -> Result<Value, serde_json::Error>
     where

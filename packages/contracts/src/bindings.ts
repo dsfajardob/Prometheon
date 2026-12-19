@@ -1232,6 +1232,11 @@ export type DeliverRequest = {
 	author_mode: CommitAuthorMode,
 };
 
+/**  The answer to delivering a session now: one result per folder of the session. */
+export type DeliverResponse = {
+	results: FolderDeliveryResult[],
+};
+
 export type DeliveryId = string;
 
 /**  How a delivery into the user's branch ended. */
@@ -1819,6 +1824,18 @@ export type FlowTurnDef = {
 export type FlowValue = ({ Text: string }) & { Asset?: never; Json?: never; Workspace?: never } | ({ Json: Value }) & { Asset?: never; Text?: never; Workspace?: never } | ({ Asset: AssetHandle }) & { Json?: never; Text?: never; Workspace?: never } | ({ Workspace: GitSnapshot }) & { Asset?: never; Json?: never; Text?: never } | "Skip";
 
 export type FolderAccessMode = "ReadWrite" | "ReadOnly";
+
+/**
+ *  How delivering one of the session's folders went. A folder that could not be delivered at
+ *  all (read-only, not a Git repository, no session branch or target yet) is `Refused` with the
+ *  reason and has no delivery id.
+ */
+export type FolderDeliveryResult = {
+	/**  The linked folder (`LinkedFolder::id`). */
+	folder_id: string,
+	delivery_id?: DeliveryId | null,
+	outcome: DeliveryOutcome,
+};
 
 /**
  *  One linked Git folder in `GET /api/git/identity`: who Git commits as there and where that
@@ -3861,7 +3878,14 @@ settings: FlowSettings } |
  *  Pause was asked for while CLI runs were going: no new run starts and these
  *  `finishing_runs_count` runs finish first, then `SessionPaused` follows.
  */
-{ type: "session_pausing"; reason: PauseReason; finishing_runs_count: number } | { type: "session_paused"; reason: PauseReason } | { type: "session_resumed"; by: Actor } | { type: "session_finished"; status: SessionStatus } | { type: "round_started"; round: number } | { type: "turn_started"; turn_id: TurnId; step_id: StepId; round: number } | { type: "turn_finished"; turn_id: TurnId; status: TurnStatus } | 
+{ type: "session_pausing"; reason: PauseReason; finishing_runs_count: number } | { type: "session_paused"; reason: PauseReason } | { type: "session_resumed"; by: Actor } | { type: "session_finished"; status: SessionStatus } | 
+/**
+ *  A `Completed` session goes on again, with `max_rounds` (one more round than before)
+ *  for the reason given: a conflict brought in from a target branch. Logged before the
+ *  session's status changes; a rebuild treats the session as ended only when a
+ *  `SessionFinished` follows it.
+ */
+{ type: "session_reopened"; session_id: SessionId; max_rounds: number; reason: string } | { type: "round_started"; round: number } | { type: "turn_started"; turn_id: TurnId; step_id: StepId; round: number } | { type: "turn_finished"; turn_id: TurnId; status: TurnStatus } | 
 /**
  *  A turn waits and has not finished: for the user, a prerequisite output, cards or a
  *  gate. `reason` says what it waits for.

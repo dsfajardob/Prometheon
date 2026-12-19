@@ -109,6 +109,16 @@ pub struct SessionState {
     pub verdicts: BTreeMap<UnitKey, bool>,
     /// The cards a per-card step runs at once when it sets none, from the launch snapshot.
     pub default_max_parallel_cards: Option<NonZeroU32>,
+    /// A `Completed` session went on again to fix a delivery conflict: nothing runs in the
+    /// round it was given until its selection gate is decided again.
+    pub reopened: Option<Reopened>,
+}
+
+/// The round a reopened session was given and the turn whose selection gate opens it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reopened {
+    pub turn_id: TurnId,
+    pub round: u32,
 }
 
 /// Something that happened, as the engine needs to know it.
@@ -200,6 +210,7 @@ impl SessionState {
             stopped: false,
             verdicts: BTreeMap::new(),
             default_max_parallel_cards: None,
+            reopened: None,
         }
     }
 

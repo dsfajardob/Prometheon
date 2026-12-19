@@ -513,7 +513,8 @@ fn apply_session_folder_bindings(
 
 impl WorkspaceDb {
     /// Names `branch` as the session's branch in `folder_id` (made from `target`) unless its
-    /// binding names one already, and returns the name the binding holds.
+    /// binding names one already, and returns the name the binding holds. The binding keeps
+    /// the target it was launched with: the one branch its deliveries go to.
     pub async fn bind_session_branch(
         &self,
         session_id: &SessionId,
@@ -524,7 +525,8 @@ impl WorkspaceDb {
         let held: String = sqlx::query_scalar(
             "INSERT INTO session_folders (session_id, folder_id, target_branch, session_branch)
              VALUES (?1, ?2, ?3, ?4) ON CONFLICT(session_id, folder_id) DO UPDATE SET
-             session_branch = COALESCE(session_folders.session_branch, excluded.session_branch)
+             session_branch = COALESCE(session_folders.session_branch, excluded.session_branch),
+             target_branch = COALESCE(session_folders.target_branch, excluded.target_branch)
              RETURNING session_branch",
         )
         .bind(session_id.as_str())
@@ -534,6 +536,27 @@ impl WorkspaceDb {
         .fetch_one(self.pool())
         .await?;
         Ok(held)
+    }
+
+    /// Raises the round limit of the session's launch snapshot to `max_rounds` (never lowers
+    /// it): the one change a snapshot takes after launch, when a completed session is reopened
+    /// with one more round to fix a delivery conflict.
+    pub async fn raise_snapshot_max_rounds(
+        &self,
+        session_id: &SessionId,
+        max_rounds: NonZeroU32,
+    ) -> Result<(), DaemonError> {
+        sqlx::query(
+            "UPDATE sessions SET launch_snapshot_json =
+             json_set(launch_snapshot_json, '$.max_rounds', ?2)
+             WHERE id = ?1 AND launch_snapshot_json IS NOT NULL
+             AND COALESCE(json_extract(launch_snapshot_json, '$.max_rounds'), 0) < ?2",
+        )
+        .bind(session_id.as_str())
+        .bind(i64::from(max_rounds.get()))
+        .execute(self.pool())
+        .await?;
+        Ok(())
     }
 
     /// The highest `C-<n>` card code the session ever held (kept across card deletes), 0 for

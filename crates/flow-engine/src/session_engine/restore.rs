@@ -17,7 +17,7 @@ pub struct LoggedRounds {
     pub round: u32,
     /// The round in which each turn last completed.
     pub completed: BTreeMap<TurnId, u32>,
-    /// How the session ended, once it did.
+    /// How the session ended, once it did; `None` again after a `SessionReopened`.
     pub ended: Option<SessionStatus>,
 }
 
@@ -35,6 +35,9 @@ pub fn logged_rounds<'a>(events: impl IntoIterator<Item = &'a SessionEvent>) -> 
             out.completed.insert(turn_id.clone(), out.round);
         } else if let SessionEvent::SessionFinished { status } = event {
             out.ended = Some(*status);
+        } else if let SessionEvent::SessionReopened { .. } = event {
+            // Only a reopening logged after the last finish makes the session go on again.
+            out.ended = None;
         }
     }
     out

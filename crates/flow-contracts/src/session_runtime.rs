@@ -743,6 +743,15 @@ pub enum SessionEvent {
     SessionFinished {
         status: SessionStatus,
     },
+    /// A `Completed` session goes on again, with `max_rounds` (one more round than before)
+    /// for the reason given: a conflict brought in from a target branch. Logged before the
+    /// session's status changes; a rebuild treats the session as ended only when a
+    /// `SessionFinished` follows it.
+    SessionReopened {
+        session_id: SessionId,
+        max_rounds: NonZeroU32,
+        reason: String,
+    },
     RoundStarted {
         round: u32,
     },
