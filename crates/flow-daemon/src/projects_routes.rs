@@ -549,6 +549,10 @@ async fn update_project(
     };
 
     let existing_store = open_project_store_for_write(&state, &entry.root_path).await?;
+    // The settings file lock is held from before the stored record is read until the file and
+    // the stores are written: a concurrent PATCH can neither read a record this one replaces nor
+    // write an older record over it.
+    let settings_file = existing_store.lock_settings_file().await;
     let existing_record = existing_store
         .db()
         .get_workspace_project()
@@ -688,9 +692,21 @@ async fn update_project(
     }
 
     let store = if project.root_path == entry.root_path {
-        existing_store
+        Arc::clone(&existing_store)
     } else {
         open_project_store_for_write(&state, &project.root_path).await?
+    };
+    // A new root has its own lock. It is only tried, never waited for, so two PATCHes moving
+    // projects between the same folders in opposite directions cannot wait on each other.
+    let new_root_settings_file = if Arc::ptr_eq(&store, &existing_store) {
+        None
+    } else {
+        Some(store.try_lock_settings_file().ok_or_else(|| {
+            Spec002ApiError::conflict(
+                "The new project folder's settings are being changed; try again",
+                Vec::new(),
+            )
+        })?)
     };
     if !folders_replaced {
         refresh_project_folders_live(&mut project).await;
@@ -712,7 +728,6 @@ async fn update_project(
     // Everything that can refuse the project settings file (a newer or broken file, a secret)
     // runs before any store write. The file is written first and put back when a store write
     // fails, all under the workspace's settings file lock.
-    let settings_file = store.lock_settings_file().await;
     let settings_write = match (settings_updated, &record.settings) {
         (true, Some(settings)) => Some(
             prepare_project_settings_file(&store.paths().settings_file, |file| {
@@ -748,6 +763,7 @@ async fn update_project(
             return Err(err);
         }
     };
+    drop(new_root_settings_file);
     drop(settings_file);
     if core_instruction_sent && record.core_instruction != previous_core_instruction {
         let active_sessions = store

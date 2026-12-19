@@ -175,6 +175,11 @@ impl WorkspaceStore {
         self.settings_file.lock().await
     }
 
+    /// The same lock, only when it is free at once.
+    pub fn try_lock_settings_file(&self) -> Option<tokio::sync::MutexGuard<'_, ()>> {
+        self.settings_file.try_lock().ok()
+    }
+
     #[must_use]
     pub fn paths(&self) -> &WorkspacePaths {
         &self.paths

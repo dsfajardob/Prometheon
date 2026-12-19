@@ -595,6 +595,41 @@ async fn a_broken_or_newer_project_settings_file_is_never_written_over() -> Test
         "agent_id": null, "override_patch": { "env_names": ["RUST_LOG", "HOME"] },
         "expected_revision": 1, "replace": false,
     }] });
+    // Both writers wait for the workspace's settings file lock: while it is held, neither
+    // request finishes (and neither touches the file).
+    let store = daemon.state().workspaces.open(&workspace).await?;
+    let held = store.lock_settings_file().await;
+    let before_locked = std::fs::read(&settings)?;
+    let waits = |r: Result<_, tokio::time::error::Elapsed>| r.is_err();
+    let plugin_waited = waits(
+        tokio::time::timeout(
+            std::time::Duration::from_millis(300),
+            send(
+                &daemon,
+                Method::PUT,
+                "/api/library/plugins/plg_demo/settings",
+                Some(toggle.clone()),
+            ),
+        )
+        .await,
+    );
+    let overrides_waited = waits(
+        tokio::time::timeout(
+            std::time::Duration::from_millis(300),
+            send(&daemon, Method::PUT, &uri, Some(more.clone())),
+        )
+        .await,
+    );
+    assert!(
+        plugin_waited,
+        "the plugin settings write did not wait for the lock"
+    );
+    assert!(
+        overrides_waited,
+        "the overrides write did not wait for the lock"
+    );
+    assert_eq!(std::fs::read(&settings)?, before_locked);
+    drop(held);
     let (plugin, overrides) = tokio::join!(
         send(
             &daemon,
