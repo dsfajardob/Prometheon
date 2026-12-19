@@ -525,6 +525,7 @@ pub(crate) async fn persist_global_agent_config_file_first(
                 | DaemonError::Contract(_)
                 | DaemonError::Engine(_)
                 | DaemonError::Locked(_)
+                | DaemonError::DataDirLocked { .. }
                 | DaemonError::Serialization(_)
                 | DaemonError::Internal(_)
                 | DaemonError::Conflict { .. }
