@@ -194,6 +194,7 @@ impl Spec002ApiError {
             status: status.as_u16(),
             detail: detail.into(),
             fields,
+            plugin_refusal: None,
         })
     }
 

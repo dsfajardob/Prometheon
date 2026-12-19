@@ -168,7 +168,11 @@ fn parse_plugin_manifest(raw: &str, dir: &str) -> Option<PrometheonPluginManifes
     let ne = |s: &str| !s.trim().is_empty();
     let fields_ok = m.settings_schema.iter().all(|f| {
         let k_ok = check_id(&f.key, 64, kh, |b| kh(b) || b == b'-') && keys.insert(&f.key);
-        k_ok && ne(&f.label) && f.min.zip(f.max).is_none_or(|(a, b)| a <= b)
+        k_ok && ne(&f.label)
+            && f.min
+                .as_ref()
+                .zip(f.max.as_ref())
+                .is_none_or(|(a, b)| a.as_f64() <= b.as_f64())
     });
     let tr = m.inspector_trace.as_ref();
     let tr_ok = tr.is_none_or(|t| ne(&t.label) && is_safe_relative_path(&t.relative_glob));

@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fmt,
     num::NonZeroU32,
     path::PathBuf,
@@ -795,6 +795,9 @@ pub struct AgentConfigFile {
     /// The agent's loop guard. [`LoopGuardConfig::default`] when missing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loop_guard: Option<LoopGuardConfig>,
+    /// Plugins this agent turns on or off, or whose settings it changes, by plugin id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugins: Option<BTreeMap<crate::PluginId, crate::PluginOverride>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -874,6 +877,9 @@ pub struct ApiErrorEnvelope {
     pub status: u16, // 404, 409, 422
     pub detail: String,
     pub fields: Vec<FieldValidationError>,
+    /// Set when a plugin route refused the request: the structured reason.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_refusal: Option<crate::PluginRefusal>,
 }
 
 // ─── 4. REST API REQUEST / RESPONSE DTOS & PROMPT COMPOSITION ───────────────
