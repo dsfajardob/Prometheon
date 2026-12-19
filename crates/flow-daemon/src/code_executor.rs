@@ -138,10 +138,10 @@ impl CodeExecutor {
             grants: ToolGrantSet::default(),
             output_contract: OutputContract::Any,
         };
-        let ticket = tools.service.issue(ctx, timeout + Duration::from_secs(60));
         let dirs = tools.helper.parent().map(Path::to_path_buf).into_iter();
         let path = std::env::var_os("PATH").unwrap_or_default();
         let path = std::env::join_paths(dirs.chain(std::env::split_paths(&path))).ok()?;
+        let ticket = tools.service.issue(ctx, timeout + Duration::from_secs(60));
         cmd.env("PATH", path)
             .env(TICKET_VAR, ticket.expose())
             .env(URL_VAR, endpoint_url(&tools.endpoint));
@@ -151,6 +151,7 @@ impl CodeExecutor {
         })
     }
 
+    #[must_use]
     pub const fn with_grace_period_ms(mut self, grace_period_ms: u64) -> Self {
         self.grace_period_ms = grace_period_ms;
         self
