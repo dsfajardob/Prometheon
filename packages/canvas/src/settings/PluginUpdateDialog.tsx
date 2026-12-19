@@ -22,7 +22,9 @@ export interface PluginUpdateBodyProps {
 export function PluginUpdateBody(props: PluginUpdateBodyProps): ReactElement {
   const { entry, preview, client, busy, act, onDone } = props;
   const id = entry.manifest.plugin_id;
-  const { widens, added } = preview.diff;
+  const { widens, added, removed } = preview.diff;
+  // A removed entry whose label is not added again lost its permission flag (that alone widens).
+  const unprotected = (removed.permission_settings ?? []).filter((r) => !(added.permission_settings ?? []).some((a) => a.label === r.label)).map((r) => r.label);
   const versions = <p className="text-xs text-muted-foreground tabular-nums" data-testid="plugin-update-versions">{`${preview.from_version} → ${preview.to_version}`}</p>;
   if (updateIsCurrent(preview)) return versions;
   const apply = async (): Promise<void> => {
@@ -36,7 +38,7 @@ export function PluginUpdateBody(props: PluginUpdateBodyProps): ReactElement {
     <>
       {versions}
       {widens
-        ? <><DialogDescription>This version can do more than the one you approved. Approve it to update:</DialogDescription><PluginTrustReview review={added} added /></>
+        ? <><DialogDescription>This version can do more than the one you approved. Approve it to update:</DialogDescription><PluginTrustReview review={added} added unprotected={unprotected} /></>
         : <DialogDescription>It asks for nothing new.</DialogDescription>}
       <DialogFooter>
         <Button variant="primary" size="sm" testId="plugin-update-confirm" disabled={busy} onClick={(): void => { void apply(); }}>{widens ? 'Approve and update' : 'Update'}</Button>

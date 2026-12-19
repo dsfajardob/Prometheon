@@ -70,7 +70,9 @@ function SettingsBody(props: { readonly entry: PluginListEntry; readonly client:
 }
 
 function UninstallBody(props: { readonly usage: readonly PluginDataUsage[] | null; readonly busy: boolean; readonly onCancel: () => void; readonly onConfirm: (deleteData: boolean) => void }): ReactElement {
-  const { usage, busy } = props;
+  // Only projects that hold data are listed; null when the sizes could not be read.
+  const usage = props.usage?.filter((u) => u.bytes > 0) ?? null;
+  const { busy } = props;
   const [deleteData, setDeleteData] = useState<boolean>(false);
   // No size when it could not be read: '0 B' would look like a measurement.
   const bytes = usage?.reduce((sum, u) => sum + u.bytes, 0) ?? null;

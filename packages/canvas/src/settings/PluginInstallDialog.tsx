@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { BrowseDirectoryResponse, PluginCopyFailure, PluginPreview, PluginSourceRequest } from '@prometheon/contracts';
 import { pluginErrorSentence } from '@prometheon/domain';
@@ -23,26 +23,48 @@ export function PluginInstallBody(props: PluginInstallBodyProps): ReactElement {
   const [picking, setPicking] = useState<boolean>(false);
   const [location, setLocation] = useState<string>('');
   const [preview, setPreview] = useState<{ readonly source: PluginSourceRequest; readonly result: PluginPreview } | null>(null);
+  // Only the latest request's answer is shown: a new location makes earlier answers stale.
+  const latest = useRef<number>(0);
+  const asked = useRef<string | null>(null);
+  const forget = (): void => { latest.current += 1; asked.current = null; setPreview(null); setLooking(false); };
   const look = async (source: PluginSourceRequest): Promise<void> => {
-    if (looking) return;
+    const key = JSON.stringify(source);
+    if (asked.current === key) return; // the same request is already on its way
+    forget();
+    asked.current = key;
+    const request = latest.current;
     onError(null); setLooking(true);
-    try { setPreview({ source, result: await client.preview(source) }); } catch (err: unknown) { onError(pluginErrorSentence(err)); } finally { setLooking(false); }
+    try {
+      const result = await client.preview(source);
+      if (request === latest.current) setPreview({ source, result });
+    } catch (err: unknown) {
+      if (request === latest.current) onError(pluginErrorSentence(err));
+    } finally {
+      if (request === latest.current) { asked.current = null; setLooking(false); }
+    }
   };
   const typed = (): PluginSourceRequest => {
     const loc = location.trim();
-    return /^(https?:|ssh:|git@)/.test(loc) ? { kind: 'git', url: loc } : { kind: 'local_folder', path: loc };
+    return /^(https?:|ssh:|git@|file:)/.test(loc) ? { kind: 'git', url: loc } : { kind: 'local_folder', path: loc };
   };
   const compat = preview?.result.compatibility;
-  const ok = compat?.status === 'compatible' && preview?.result.pin != null;
+  // Install only what the shown review is for: its source is the location in the field.
+  const current = preview !== null && JSON.stringify(preview.source) === JSON.stringify(typed());
+  const ok = current && compat?.status === 'compatible' && preview.result.pin != null;
   const install = async (): Promise<void> => {
     if (preview === null || !ok) return;
     const { source, result } = preview;
-    if (await act(result.manifest.name, async () => { await client.install({ source, approved_review_hash: result.review_hash, expected_pin: result.pin ?? null }); return []; })) onDone();
+    const sent = async (): Promise<readonly PluginCopyFailure[]> => {
+      // A refused install (the plugin changed, a duplicate) goes back to "Look at it".
+      try { await client.install({ source, approved_review_hash: result.review_hash, expected_pin: result.pin ?? null }); } catch (err: unknown) { forget(); throw err; }
+      return [];
+    };
+    if (await act(result.manifest.name, sent)) onDone();
   };
   return (
     <div className="space-y-3">
       <div className="flex items-center gap-2">
-        <Input value={location} placeholder="Git URL or folder path" ariaLabel="Git URL or folder path" testId="plugin-install-location" onChange={(e): void => { setLocation(e.currentTarget.value); setPreview(null); }} />
+        <Input value={location} placeholder="Git URL or folder path" ariaLabel="Git URL or folder path" testId="plugin-install-location" onChange={(e): void => { setLocation(e.currentTarget.value); forget(); }} />
         {onBrowseDirectory !== undefined
           ? <Button variant="secondary" size="sm" testId="plugin-install-choose-folder" disabled={looking} onClick={(): void => { setPicking(true); }}>Choose folder</Button> : null}
       </div>

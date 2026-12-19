@@ -19,7 +19,7 @@ export function incompatibleSentence(reason: PluginIncompatibility): string {
 }
 
 /** Each thing the review lists as a plain sentence with its values; `added` leaves out what it does not ask for. */
-function sentencesOf(r: TrustReview, added: boolean): [string, readonly string[]][] {
+function sentencesOf(r: TrustReview, added: boolean, unprotected: readonly string[]): [string, readonly string[]][] {
   const one = (v: string | null | undefined): string[] => (v == null ? [] : [v]);
   const rows: [string, readonly string[]][] = [
     ['It runs these commands:', r.runs],
@@ -36,15 +36,19 @@ function sentencesOf(r: TrustReview, added: boolean): [string, readonly string[]
     ['It says it contacts these hosts:', r.network_hosts],
     ['It uses these app grants:', r.uses_grants],
     ['These permission settings start at their safe value:', (r.permission_settings ?? []).map((p) => `${p.label} = ${p.value}`)],
+    ['These settings are no longer protected as permissions:', unprotected],
   ];
   const listed = rows.filter(([, v]) => v.length > 0);
   if (r.spends_quota) return [...listed, ['It starts CLI runs, which spend your CLI quota.', []]];
   return added ? listed : [...listed, ['It does not spend your CLI quota.', []]];
 }
 
-/** What a plugin can do, in plain sentences; manifest text is rendered as text only. */
-export function PluginTrustReview(props: { readonly review: TrustReview; readonly added?: boolean }): ReactElement {
-  const rows = sentencesOf(props.review, props.added === true);
+/**
+ * What a plugin can do, in plain sentences; manifest text is rendered as text only. `unprotected`
+ * names approved permission settings an update drops, which widens it without adding anything.
+ */
+export function PluginTrustReview(props: { readonly review: TrustReview; readonly added?: boolean; readonly unprotected?: readonly string[] }): ReactElement {
+  const rows = sentencesOf(props.review, props.added === true, props.unprotected ?? []);
   return (
     <ul className="space-y-1.5 text-xs text-foreground" data-testid="plugin-asks">
       {rows.map(([sentence, values]) => (

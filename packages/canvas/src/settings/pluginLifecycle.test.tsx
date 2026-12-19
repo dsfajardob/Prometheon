@@ -74,6 +74,43 @@ describe('Plugin install, update and uninstall (1440x900)', () => {
     expect(client.install).toHaveBeenCalledTimes(1);
   });
 
+  it('a new location hides the old review and Install, and a late answer for an old source is ignored', async () => {
+    const answers = new Map<string, (p: PluginPreview) => void>();
+    const client = fakeClient({ preview: vi.fn((src) => new Promise<PluginPreview>((resolve) => { answers.set(JSON.stringify(src), resolve); })) });
+    await renderSection(client);
+    fireEvent.click(screen.getByTestId('plugins-install'));
+    const look = (value: string): void => {
+      fireEvent.change(screen.getByTestId('plugin-install-location'), { target: { value } });
+      fireEvent.click(screen.getByTestId('plugin-install-preview-button'));
+    };
+    const answer = (src: object, p: PluginPreview): void => { answers.get(JSON.stringify(src))?.(p); };
+    look('file:///repos/a');
+    answer({ kind: 'git', url: 'file:///repos/a' }, preview({ review_hash: 'ha' }));
+    await screen.findByTestId('plugin-install-confirm');
+    fireEvent.click(screen.getByTestId('plugin-install-choose-folder'));
+    const picker = await screen.findByTestId('folder-picker-modal');
+    await waitFor(() => { expect(within(picker).getByTestId('folder-picker-confirm').hasAttribute('disabled')).toBe(false); });
+    fireEvent.click(within(picker).getByTestId('folder-picker-confirm'));
+    await waitFor(() => { expect(answers.has(JSON.stringify({ kind: 'local_folder', path: '/plugins/notes' }))).toBe(true); });
+    expect([screen.queryByTestId('plugin-asks'), screen.queryByTestId('plugin-install-confirm')]).toEqual([null, null]);
+    look('/plugins/c');
+    answer({ kind: 'local_folder', path: '/plugins/notes' }, preview({ review_hash: 'hb' }));
+    answer({ kind: 'local_folder', path: '/plugins/c' }, preview({ review_hash: 'hc' }));
+    fireEvent.click(await screen.findByTestId('plugin-install-confirm'));
+    await waitFor(() => { expect(client.install).toHaveBeenCalledWith(expect.objectContaining({ source: { kind: 'local_folder', path: '/plugins/c' }, approved_review_hash: 'hc' })); });
+  });
+
+  it('a refused install goes back to "Look at it"', async () => {
+    const install = vi.fn(() => Promise.reject(new PluginsApiError(409, 'The plugin changed. Review it again.', [], { code: 'review_changed' })));
+    await renderSection(fakeClient({ install }));
+    fireEvent.click(screen.getByTestId('plugins-install'));
+    fireEvent.change(screen.getByTestId('plugin-install-location'), { target: { value: '/plugins/n' } });
+    fireEvent.click(screen.getByTestId('plugin-install-preview-button'));
+    fireEvent.click(await screen.findByTestId('plugin-install-confirm'));
+    expect((await screen.findByTestId('plugins-error')).textContent).toBe('The plugin changed. Review it again.');
+    expect([screen.queryByTestId('plugin-asks'), screen.queryByTestId('plugin-install-preview-button') !== null]).toEqual([null, true]);
+  });
+
   it('an incompatible plugin shows the reason and no Install', async () => {
     const bad = preview({ compatibility: { status: 'incompatible', reason: { reason: 'host_api_out_of_range', min: 3, max: 4, host: 2 } } });
     await renderSection(fakeClient({ preview: vi.fn(() => Promise.resolve(bad)) }));
@@ -91,12 +128,13 @@ describe('Plugin install, update and uninstall (1440x900)', () => {
   });
 
   it.each([
-    { widens: true, button: 'Approve and update', shown: 'embed.test' },
-    { widens: false, button: 'Update', shown: 'It asks for nothing new.' },
-  ])('Check for updates shows the versions and only what widened (widens: $widens)', async ({ widens, button, shown }) => {
+    { name: 'a new host', widens: true, added: { ...EMPTY, network_hosts: ['embed.test'] }, lost: [], button: 'Approve and update', shown: 'embed.test' },
+    { name: 'a lost permission', widens: true, added: EMPTY, lost: [{ label: 'write_notes', value: 'false' }], button: 'Approve and update', shown: 'no longer protected as permissions:write_notes' },
+    { name: 'nothing', widens: false, added: EMPTY, lost: [], button: 'Update', shown: 'It asks for nothing new.' },
+  ])('Check for updates shows the versions and only what widened ($name)', async ({ widens, added, lost, button, shown }) => {
     const up: PluginUpdatePreview = {
       from_version: '1.0.0', to_version: '2.0.0', from_pin: { kind: 'commit', commit: 'a' }, to_pin: { kind: 'commit', commit: 'b' }, review_hash: 'rh2', compatibility: { status: 'compatible' },
-      diff: { added: widens ? { ...EMPTY, network_hosts: ['embed.test'] } : EMPTY, removed: { ...EMPTY, reads_env: ['OLD_VAR'] }, widens },
+      diff: { added, removed: { ...EMPTY, reads_env: ['OLD_VAR'], permission_settings: lost }, widens },
     };
     const client = fakeClient({ previewUpdate: vi.fn(() => Promise.resolve(up)) });
     await renderSection(client);
@@ -121,7 +159,7 @@ describe('Plugin install, update and uninstall (1440x900)', () => {
 
   it('uninstall asks in an AlertDialog with each project and its data size, and lists who still uses it', async () => {
     const uninstall = vi.fn(() => Promise.reject(new PluginsApiError(409, 'in use', [], { code: 'in_use', agents: ['writer'], flows: ['release'] })));
-    const dataUsage = vi.fn(() => Promise.resolve([{ workspace: '/w/alpha', bytes: 2048 }, { workspace: '/w/beta', bytes: 512 }]));
+    const dataUsage = vi.fn(() => Promise.resolve([{ workspace: '/w/alpha', bytes: 2048 }, { workspace: '/w/empty', bytes: 0 }, { workspace: '/w/beta', bytes: 512 }]));
     await renderSection(fakeClient({ uninstall, dataUsage }));
     menu('a', 'uninstall');
     const dialog = await screen.findByTestId('plugin-uninstall-dialog');
@@ -134,11 +172,13 @@ describe('Plugin install, update and uninstall (1440x900)', () => {
     expect(uninstall).toHaveBeenCalledWith('a', true);
   });
 
-  it('uninstall shows no size when it cannot be read', async () => {
-    await renderSection(fakeClient({ dataUsage: vi.fn(() => Promise.reject(new Error('down'))) }));
+  it.each([
+    { usage: (): Promise<{ workspace: string; bytes: number }[]> => Promise.reject(new Error('down')), line: 'could not be read' },
+    { usage: (): Promise<{ workspace: string; bytes: number }[]> => Promise.resolve([{ workspace: '/w/a', bytes: 0 }]), line: 'It keeps no data in your projects.' },
+  ])('uninstall shows no size when there is none to show ($line)', async ({ usage, line }) => {
+    await renderSection(fakeClient({ dataUsage: vi.fn(usage) }));
     menu('a', 'uninstall');
-    expect((await screen.findByTestId('plugin-uninstall-dialog')).textContent).toContain('could not be read');
-    expect(screen.queryByTestId('plugin-uninstall-size')).toBeNull();
-    expect(screen.queryByTestId('plugin-uninstall-projects')).toBeNull();
+    expect((await screen.findByTestId('plugin-uninstall-dialog')).textContent).toContain(line);
+    expect([screen.queryByTestId('plugin-uninstall-size'), screen.queryByTestId('plugin-uninstall-projects')]).toEqual([null, null]);
   });
 });
