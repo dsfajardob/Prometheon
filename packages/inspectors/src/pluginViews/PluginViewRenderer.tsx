@@ -192,7 +192,8 @@ export function PluginViewRenderer(props: PluginViewRendererProps): ReactElement
   }, [surface, loadData, unavailable, reloads]);
 
   const run = async (action: PluginActionDef): Promise<void> => {
-    if (running.current) return;
+    // The confirmation can outlive the project or the form rule: check again before sending.
+    if (running.current || unavailable !== null || needsForm(action)) return;
     running.current = true;
     setBusy(true);
     setNotice(null);
