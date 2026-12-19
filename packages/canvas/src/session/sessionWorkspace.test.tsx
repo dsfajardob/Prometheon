@@ -12,7 +12,7 @@ import type { Mock } from 'vitest';
 import { DEFAULT_CORE_INSTRUCTION, SESSION_VIEW_TABS, createPluginRegistry } from '@prometheon/contracts';
 import type { CopySessionDocsRequest, CopySessionDocsResponse, LinkedFolder, Project, ProjectSpecSummary, Session, SessionDocumentItem, SessionId, SessionViewPlugin, SessionViewProps, SessionViewTab, UpdateProjectRequest } from '@prometheon/contracts';
 import { createGitDeliveryApiClient, createSpec003ApiClient, createStarterAgents, createTakeBackApiClient, isKanbanBoardAvailable, useDisclaimerStore, useNavigationStore, useProjectStore, useSessionStore } from '@prometheon/domain';
-import type { ArtifactsApiClient, GitDeliveryApiClient, Spec003ApiClient } from '@prometheon/domain';
+import type { ArtifactsApiClient, GitDeliveryApiClient } from '@prometheon/domain';
 import { makeCard, makeExec, makeSession, makeTurn } from '@prometheon/domain/testing';
 import { STARTER_INSPECTOR_PLUGINS } from '@prometheon/inspectors';
 import { STARTER_NODE_PLUGINS } from '@prometheon/nodes';
