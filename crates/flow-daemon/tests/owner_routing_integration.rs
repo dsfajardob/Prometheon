@@ -87,26 +87,10 @@ fn git(dir: &Path, args: &[&str]) -> TestResult<String> {
         .ok_or_else(|| format!("git {args:?} failed").into())
 }
 
-/// A daemon over the Git repository `<root>/ws` and a session of a Cards step (card K-1) and
-/// a per-card code step: router `rt` sends cards of the workspace folder to `web_dev` (no
-/// shell), which hands its worktree to `qa`, and cards of other folders to `docs`. Returns
-/// once K-1's run ended, with the session then and the workspace folder's id.
-async fn ran(root: &Path) -> TestResult<(RunningDaemon, Session, String)> {
+/// A daemon whose fake Hermes CLI acts on its prompt, over the folder `<root>/ws`, with a
+/// project on it; returns it, the project and its folder's id.
+async fn boot(root: &Path) -> TestResult<(RunningDaemon, Value, String)> {
     let (ws, cli, log) = (root.join("ws"), root.join("hermes"), root.display());
-    std::fs::create_dir_all(&ws)?;
-    for args in [
-        &["init", "-q", "-b", "main"][..],
-        &["commit", "-q", "--allow-empty", "-m", "base"],
-    ] {
-        git(
-            &ws,
-            &[
-                &["-c", "user.name=T", "-c", "user.email=t@x.invalid"][..],
-                args,
-            ]
-            .concat(),
-        )?;
-    }
     let script = format!(
         "#!/bin/sh\ncase \"$*\" in\n*MAKE_CARDS*) printf '%s\\n' '[{{\"code\":\"K-1\",\"title\":\"One\",\"brief\":\"x\"}}]' ;;\n\
          *WEB*) echo web > web.txt; echo built ;;\n*QA*) [ -f web.txt ] && echo seen >> '{log}/qa.log'; echo ok ;;\n\
@@ -122,17 +106,82 @@ async fn ran(root: &Path) -> TestResult<(RunningDaemon, Session, String)> {
     };
     let d =
         start_daemon_with_detector(support::accepted(config), Arc::new(FakeHermes(cli))).await?;
-    let (_, project) = send(
-        &d,
-        Method::POST,
-        "/api/projects",
-        json!({"name": "P", "description": "", "root_path": ws}),
-    )
-    .await?;
+    let req = json!({"name": "P", "description": "", "root_path": ws});
+    let (_, project) = send(&d, Method::POST, "/api/projects", req).await?;
     let folder = project["linked_folders"][0]["id"]
         .as_str()
         .ok_or("no folder")?
         .to_owned();
+    Ok((d, project, folder))
+}
+
+/// Creates the shell-less agent `node` of step `step` (its prompt `prompt`, its output `kind`)
+/// and returns its binding in a flow.
+async fn agent(
+    d: &RunningDaemon,
+    node: &str,
+    step: &str,
+    prompt: &str,
+    kind: &str,
+) -> TestResult<Value> {
+    let tools =
+        json!({"read": true, "edit": true, "shell": false, "web": false, "library_item_ids": []});
+    let profile = json!({"project_id": null, "name": format!("Owner test {node}"), "role": "Worker", "avatar_cas_hash": null,
+        "runtime": {"runtime_kind": "cli_harness", "provider": "Hermes", "model": "hermes-default", "effort": null, "system_prompt": "", "main_prompt": prompt, "tools": tools},
+        "output_contract": {"kind": kind}, "budgets": {"timeout_secs": 60, "max_turns": null, "max_consults": null}, "ui_meta": null, "loop_guard": null});
+    let (status, body) = send(d, Method::POST, "/api/agents", profile).await?;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    Ok(
+        json!({"node_id": node, "label": node, "agent_id": body["id"], "turn_id": step, "position": {"x": 1, "y": 0}}),
+    )
+}
+
+fn link(from: &str, port: &str, to: &str, to_port: &str) -> Value {
+    json!({"id": format!("{from}-{to}"), "from_node": from, "from_port": port, "to_node": to, "to_port": to_port, "kind": "Forward", "interaction": "OutputHandoff"})
+}
+
+/// Saves the flow `id` of `turns`, `agents`, `routers` and `connections`.
+async fn save_flow(
+    d: &RunningDaemon,
+    id: &str,
+    turns: Value,
+    agents: Vec<Value>,
+    routers: Value,
+    connections: Value,
+) -> TestResult {
+    let flow: FlowConfigFile = serde_json::from_value(json!({
+        "schema_version": 1, "flow_id": id, "name": id, "description": "", "is_template": false, "engine_class": "TurnRoundFlowEngine",
+        "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
+        "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
+        "turns": turns, "routers": routers, "agents": agents, "inputs": [], "loops": [], "connections": connections,
+    }))?;
+    let graph = serde_json::to_value(TurnRoundFlowEngine.compile_config_to_graph(&flow)?)?;
+    let (status, body) = send(d, Method::POST, "/api/flows", graph).await?;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    Ok(())
+}
+
+/// A daemon over the Git repository `<root>/ws` and a session of a Cards step (card K-1) and
+/// a per-card code step: router `rt` sends cards of the workspace folder to `web_dev` (no
+/// shell), which hands its worktree to `qa`, and cards of other folders to `docs`. Returns
+/// once K-1's run ended, with the session then and the workspace folder's id.
+async fn ran(root: &Path) -> TestResult<(RunningDaemon, Session, String)> {
+    let ws = root.join("ws");
+    std::fs::create_dir_all(&ws)?;
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["commit", "-q", "--allow-empty", "-m", "base"],
+    ] {
+        git(
+            &ws,
+            &[
+                &["-c", "user.name=T", "-c", "user.email=t@x.invalid"][..],
+                args,
+            ]
+            .concat(),
+        )?;
+    }
+    let (d, project, folder) = boot(root).await?;
     let mut agents = Vec::new();
     for (node, step, prompt, kind) in [
         ("n_plan", "plan", "MAKE_CARDS", "any"),
@@ -140,31 +189,21 @@ async fn ran(root: &Path) -> TestResult<(RunningDaemon, Session, String)> {
         ("qa", "build", "QA", "any"),
         ("docs", "build", "DOCS", "any"),
     ] {
-        let tools = json!({"read": true, "edit": true, "shell": false, "web": false, "library_item_ids": []});
-        let profile = json!({"project_id": null, "name": format!("Owner test {node}"), "role": "Worker", "avatar_cas_hash": null,
-            "runtime": {"runtime_kind": "cli_harness", "provider": "Hermes", "model": "hermes-default", "effort": null, "system_prompt": "", "main_prompt": prompt, "tools": tools},
-            "output_contract": {"kind": kind}, "budgets": {"timeout_secs": 60, "max_turns": null, "max_consults": null}, "ui_meta": null, "loop_guard": null});
-        let (status, body) = send(&d, Method::POST, "/api/agents", profile).await?;
-        assert_eq!(status, StatusCode::CREATED, "{body}");
-        agents.push(json!({"node_id": node, "label": node, "agent_id": body["id"], "turn_id": step, "position": {"x": 1, "y": 0}}));
+        agents.push(agent(&d, node, step, prompt, kind).await?);
     }
-    let link = |from: &str, port: &str, to: &str, to_port: &str| json!({"id": format!("{from}-{to}"), "from_node": from, "from_port": port, "to_node": to, "to_port": to_port, "kind": "Forward", "interaction": "OutputHandoff"});
     let rule = |id: &str, when: String| json!({"id": id, "when": when, "is_default": false});
-    let flow: FlowConfigFile = serde_json::from_value(json!({
-        "schema_version": 1, "flow_id": "flw_owner", "name": "owner", "description": "", "is_template": false, "engine_class": "TurnRoundFlowEngine",
-        "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
-        "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
-        "turns": [{"id": "plan", "order_index": 1, "title": "plan", "description": "", "output_kind": "Cards"},
-            {"id": "build", "order_index": 2, "title": "build", "description": "", "output_kind": "Code", "step_mode": "per_card_loop"}],
-        "routers": [{"node_id": "rt", "label": "rt", "turn_id": "build", "position": {"x": 2, "y": 0},
-            "routes": [rule("r_web", "card.folder_id != 'nowhere'".into()), rule("r_docs", format!("card.folder_id != '{folder}'")), json!({"id": "rest", "is_default": true})]}],
-        "agents": agents, "inputs": [], "loops": [],
-        "connections": [link("start", "out", "n_plan", "prompt"), link("n_plan", "text", "rt", "in"), link("rt", "r_web", "web_dev", "feedback"),
-            link("rt", "r_docs", "docs", "feedback"), link("web_dev", "workspace", "qa", "workspace")],
-    }))?;
-    let graph = serde_json::to_value(TurnRoundFlowEngine.compile_config_to_graph(&flow)?)?;
-    let (status, body) = send(&d, Method::POST, "/api/flows", graph).await?;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let turns = json!([{"id": "plan", "order_index": 1, "title": "plan", "description": "", "output_kind": "Cards"},
+        {"id": "build", "order_index": 2, "title": "build", "description": "", "output_kind": "Code", "step_mode": "per_card_loop"}]);
+    let routers = json!([{"node_id": "rt", "label": "rt", "turn_id": "build", "position": {"x": 2, "y": 0},
+        "routes": [rule("r_web", "card.folder_id != 'nowhere'".into()), rule("r_docs", format!("card.folder_id != '{folder}'")), json!({"id": "rest", "is_default": true})]}]);
+    let connections = json!([
+        link("start", "out", "n_plan", "prompt"),
+        link("n_plan", "text", "rt", "in"),
+        link("rt", "r_web", "web_dev", "feedback"),
+        link("rt", "r_docs", "docs", "feedback"),
+        link("web_dev", "workspace", "qa", "workspace")
+    ]);
+    save_flow(&d, "flw_owner", turns, agents, routers, connections).await?;
     let req = json!({"project_id": project["id"], "flow_id": "flw_owner", "title": "o", "brief": "Goal", "yolo_enabled": false, "turns": [], "delivery_policy": "Manual"});
     let (status, body) = send(&d, Method::POST, "/api/sessions", req).await?;
     assert_eq!(status, StatusCode::CREATED, "{body}");
@@ -200,27 +239,20 @@ async fn ran(root: &Path) -> TestResult<(RunningDaemon, Session, String)> {
 #[tokio::test]
 async fn routes_are_read_per_folder_and_unroutable_cards_are_refused() -> TestResult {
     let tmp = tempfile::TempDir::new()?;
-    let (d, s, folder) = ran(&std::fs::canonicalize(tmp.path())?).await?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let (d, s, folder) = ran(&root).await?;
     let names = |v: &Value| {
         (v["routes"].as_array().into_iter().flatten())
             .map(|r| r["agent_name"].clone())
             .collect::<Vec<_>>()
     };
-    // (folder query, the owners its cards may get)
-    for (query, owners) in [
-        (format!("?folder={folder}"), json!(["web_dev"])),
-        (String::new(), json!(["docs", "web_dev"])),
-    ] {
-        let (status, body) = send(
-            &d,
-            Method::GET,
-            &format!("/api/sessions/{}/routes{query}", s.id),
-            Value::Null,
-        )
-        .await?;
+    // No folder reads as a card with no folder is put: in the session's one writable folder.
+    for query in [format!("?folder={folder}"), String::new()] {
+        let uri = format!("/api/sessions/{}/routes{query}", s.id);
+        let (status, body) = send(&d, Method::GET, &uri, Value::Null).await?;
         assert_eq!(
             (status, json!(names(&body))),
-            (StatusCode::OK, owners),
+            (StatusCode::OK, json!(["web_dev"])),
             "{body}"
         );
     }
@@ -228,38 +260,112 @@ async fn routes_are_read_per_folder_and_unroutable_cards_are_refused() -> TestRe
         &s.turns.first().ok_or("no turn")?.id,
         &s.cards.first().ok_or("no card")?.id,
     );
-    let to_docs = json!({"title": "T", "brief": "", "column": "Backlog", "tags": [], "depends_on_codes": [], "assigned_agent_name": "docs"});
-    // (method, uri, body): each names an owner the card's folder has no route to.
-    for (method, uri, body) in [
+    // K-1 says `docs` from before; closing it again routes nothing, so it is no 422.
+    let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(&root.join("ws")).await? else {
+        return Err("workspace not open".into());
+    };
+    let mut stale = store
+        .db()
+        .get_session(&s.id, None)
+        .await?
+        .ok_or("no session")?;
+    for c in &mut stale.cards {
+        c.assigned_agent_name = Some("docs".to_owned());
+    }
+    store
+        .db()
+        .update_session(&stale, stale.updated_at_utc_ms)
+        .await?;
+    let new_card = |owner: &str| json!({"title": "T", "brief": "", "column": "Backlog", "tags": [], "depends_on_codes": [], "assigned_agent_name": owner});
+    // (method, uri, body, answer): the routes above take a card to web_dev only.
+    for (method, uri, body, want) in [
         (
             Method::POST,
             format!("/api/sessions/{}/cards", s.id),
-            to_docs.clone(),
+            new_card("web_dev"),
+            StatusCode::CREATED,
         ),
         (
             Method::PATCH,
             format!("/api/sessions/{}/cards/{card}", s.id),
-            json!({"assigned_agent_name": "docs"}),
+            json!({"column": "Done"}),
+            StatusCode::OK,
+        ),
+        (
+            Method::POST,
+            format!("/api/sessions/{}/cards", s.id),
+            new_card("docs"),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            Method::PATCH,
+            format!("/api/sessions/{}/cards/{card}", s.id),
+            json!({"assigned_agent_name": "docs", "tags": ["x"]}),
+            StatusCode::UNPROCESSABLE_ENTITY,
         ),
         (
             Method::POST,
             format!("/api/sessions/{}/turns/{turn}/sync-cards", s.id),
             json!({"author_name": "PM", "cards": [{"code": "K-9", "title": "T", "brief": "", "tags": [], "depends_on_codes": [], "size": "M", "assigned_agent_name": "docs"}]}),
+            StatusCode::UNPROCESSABLE_ENTITY,
         ),
     ] {
         let (status, err) = send(&d, method, &uri, body).await?;
-        assert_eq!(
-            (status, err["fields"][0]["code"].as_str()),
-            (StatusCode::UNPROCESSABLE_ENTITY, Some("no_owner_route")),
-            "{uri}: {err}"
-        );
-        assert!(
-            err["fields"][0]["message"]
-                .as_str()
-                .is_some_and(|m| m.contains("any tag → web_dev")),
-            "{err}"
-        );
+        assert_eq!(status, want, "{uri}: {err}");
+        if want == StatusCode::UNPROCESSABLE_ENTITY {
+            let field = &err["fields"][0];
+            assert_eq!(field["code"], "no_owner_route", "{err}");
+            let message = field["message"].as_str().unwrap_or_default();
+            assert!(message.contains("any tag → web_dev"), "{err}");
+        }
     }
+    d.shutdown().await;
+    Ok(())
+}
+
+/// In a repository with no commit yet the run works in the user's folder, so a shell-less code
+/// agent's work is not committed on submit: the user's index and HEAD are left as they were.
+#[tokio::test]
+async fn shell_less_code_work_in_an_unborn_repository_leaves_the_users_index_alone() -> TestResult {
+    let tmp = tempfile::TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = root.join("ws");
+    std::fs::create_dir_all(&ws)?;
+    git(&ws, &["init", "-q", "-b", "main"])?;
+    std::fs::write(ws.join("keep.txt"), "staged")?;
+    std::fs::write(ws.join("loose.txt"), "untracked")?;
+    git(&ws, &["add", "keep.txt"])?;
+    let (d, project, _) = boot(&root).await?;
+    let turns = json!([{"id": "build", "order_index": 1, "title": "build", "description": "", "output_kind": "Code"}]);
+    let agents = vec![agent(&d, "web_dev", "build", "WEB", "code").await?];
+    save_flow(
+        &d,
+        "flw_unborn",
+        turns,
+        agents,
+        json!([]),
+        json!([link("start", "out", "web_dev", "prompt")]),
+    )
+    .await?;
+    let req = json!({"project_id": project["id"]});
+    let (status, run) = send(&d, Method::POST, "/api/flows/flw_unborn/runs", req).await?;
+    assert!(status.is_success(), "{run}");
+    let uri = format!("/api/runs/{}", run["run_id"].as_str().ok_or("no run id")?);
+    let mut ended = Value::Null;
+    for _ in 0..300 {
+        ended = send(&d, Method::GET, &uri, Value::Null).await?.1["summary"]["status"].clone();
+        if !matches!(ended.as_str(), Some("Queued" | "Running")) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(ended, "Succeeded");
+    assert_eq!(std::fs::read_to_string(ws.join("web.txt"))?, "web\n");
+    assert_eq!(git(&ws, &["diff", "--cached", "--name-only"])?, "keep.txt");
+    assert!(
+        git(&ws, &["rev-parse", "--verify", "-q", "HEAD"]).is_err(),
+        "no commit was made"
+    );
     d.shutdown().await;
     Ok(())
 }
@@ -271,7 +377,8 @@ async fn off_round_nodes_never_start_and_shell_less_code_work_is_committed_on_su
     let root = std::fs::canonicalize(tmp.path())?;
     let (d, s, _) = ran(&root).await?;
     let read = |file: &str| std::fs::read_to_string(root.join(file)).unwrap_or_default();
-    // The off-round agent never ran; the verifier after the owner saw the owner's checkpoint.
+    // The off-round agent never ran; the verifier after the owner saw the owner's work in the
+    // worktree the owner handed on.
     assert_eq!(
         (read("docs.log"), read("qa.log")),
         (String::new(), "seen\n".to_owned())
@@ -297,9 +404,21 @@ async fn off_round_nodes_never_start_and_shell_less_code_work_is_committed_on_su
     let branch = card_branch_name(&s.id, "K-1").ok_or("no branch")?;
     let ws = root.join("ws");
     assert_eq!(git(&ws, &["show", &format!("{branch}:web.txt")])?, "web");
+    // Committed on submit through the worktree's checkpoint, then the verifier's checkpoint
+    // was taken in the same worktree on top of it (the step's checkpoint reused).
     let log = git(&ws, &["log", "--format=%an|%s", &branch])?;
-    assert!(
-        log.contains("Prometheon Test|Work of web_dev, committed on submit"),
+    let steps: Vec<_> = (log.lines())
+        .filter_map(|l| l.strip_prefix("Prometheon Test|flow checkpoint refs/flows/"))
+        .filter_map(|r| r.split_once('/').map(|(_, rest)| rest))
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            "qa/iter_1",
+            "web_dev/iter_1",
+            "web_dev/submit_1",
+            "n_plan/iter_1"
+        ],
         "{log}"
     );
     d.shutdown().await;

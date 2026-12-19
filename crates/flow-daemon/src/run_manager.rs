@@ -1695,7 +1695,7 @@ impl RunManager {
                 .with_session(session)
                 .with_talk(talk)
                 .with_read_only(read_only_dirs)
-                .with_delivery(self.delivery_driver()),
+                .with_submit_commits(is_git_workspace),
         );
         // Every agent process takes a place from the daemon-wide pool right before it starts.
         let queue_waits = Arc::new(QueueWaits::default());

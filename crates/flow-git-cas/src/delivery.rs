@@ -24,9 +24,9 @@ use async_trait::async_trait;
 use flow_contracts::delivery::card_branch_prefix_of_session_branch;
 use flow_contracts::{
     APP_BRANCH_PREFIX, CardWorktree, CommitAuthorMode, ContractError, ContractResult,
-    DeliverRequest, DeliveryDriver, DeliveryOutcome, DiffSummary, GitIdentityReading,
+    DeliverRequest, DeliveryDriver, DeliveryOutcome, DiffSummary, GitIdentityReading, GitSnapshot,
     MergeCardRequest, MergeOutcome, SessionBranch, SessionId, TakeBackOutcome, TakeBackPreview,
-    TakeBackRequest, session_branch_name,
+    TakeBackRequest, WorktreeDriver, session_branch_name,
 };
 use tokio::{
     io::AsyncReadExt,
@@ -112,33 +112,6 @@ impl GitDeliveryDriver {
     /// When `repo` is not in a Git repository.
     pub async fn lock_repo(&self, repo: &Path) -> ContractResult<OwnedMutexGuard<()>> {
         Ok(self.repo_lock(repo).await?.lock_owned().await)
-    }
-
-    /// Commits every change of the checkout `worktree` (new, changed and deleted files; ignored
-    /// ones left out) on its HEAD, as this driver's identity with `message`: the work of an
-    /// agent that cannot run Git, committed when it hands its work in. `None` when nothing
-    /// changed or `worktree` is no Git checkout. Moves only the checkout's own HEAD.
-    ///
-    /// # Errors
-    /// The missing-identity error when Git has no identity there; when git fails.
-    pub async fn commit_worktree(
-        &self,
-        worktree: &Path,
-        message: &str,
-    ) -> ContractResult<Option<String>> {
-        let inside = git_raw(worktree, ["rev-parse", "--is-inside-work-tree"]).await?;
-        if inside.code != Some(0) || inside.stdout != "true" {
-            return Ok(None);
-        }
-        git(worktree, ["add", "-A"]).await?;
-        let tree = git(worktree, ["write-tree"]).await?;
-        let head = git(worktree, ["rev-parse", "--verify", "HEAD"]).await?;
-        if git(worktree, ["rev-parse", "HEAD^{tree}"]).await? == tree {
-            return Ok(None);
-        }
-        let commit = self.commit_tree(worktree, &tree, &[&head], message).await?;
-        git(worktree, ["update-ref", "HEAD", &commit, &head]).await?;
-        Ok(Some(commit))
     }
 
     /// Whether a node's checkpoint `commit` holds changes its agent left uncommitted: its tree
@@ -827,6 +800,43 @@ async fn merge_tree_on(
         return Ok(Merged::Unchanged);
     }
     Ok(Merged::Tree(tree))
+}
+
+/// Commits the changes an agent that cannot run Git left in its run worktree `worktree` when it
+/// hands its work in, through `driver`'s own checkpoint at `hidden_ref` (the worktree's stored
+/// options: submodules clean, copied ignored files never staged; the run's identity). Only a
+/// linked worktree under `runs_root` (the workspace's run worktrees) is committed, never the
+/// user's checkout: anything else is `None` and nothing is staged.
+///
+/// # Errors
+/// When the checkpoint refuses or Git fails.
+pub async fn commit_on_submit(
+    driver: &dyn WorktreeDriver,
+    runs_root: &Path,
+    worktree: &Path,
+    hidden_ref: &str,
+) -> ContractResult<Option<GitSnapshot>> {
+    let dir = tokio::fs::canonicalize(worktree).await;
+    let root = tokio::fs::canonicalize(runs_root).await;
+    let (Ok(dir), Ok(root)) = (dir, root) else {
+        return Ok(None);
+    };
+    if dir == root || !dir.starts_with(&root) {
+        return Ok(None);
+    }
+    let args = [
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-dir",
+        "--git-common-dir",
+    ];
+    let out = git_raw(&dir, args).await?;
+    let mut dirs = out.stdout.lines();
+    let (git_dir, common) = (dirs.next(), dirs.next());
+    if out.code != Some(0) || git_dir.is_none() || git_dir == common {
+        return Ok(None);
+    }
+    driver.checkpoint(&dir, hidden_ref).await.map(Some)
 }
 
 /// Commits `tree` with `parents` and `message` verbatim as the identity `env` reads (none from

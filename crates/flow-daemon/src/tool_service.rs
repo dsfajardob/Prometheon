@@ -24,10 +24,10 @@ use std::{
 
 use flow_contracts::{
     AgentToolName, AgentToolResult, ArtifactRecord, ArtifactType, AskAgentToolArgs, AssetKind,
-    AssetStore, Blake3Hash, CardId, GetArtifactToolArgs, NodeId, OutputContract, OutputEvidence,
-    RunId, RunTicket, SaveArtifactToolArgs, SessionId, SubmitOutputToolArgs, ToolCallRecord,
-    ToolGrantSet, TurnId, WORKSPACE_DIR_NAME, is_safe_relative_path, now_utc_ms,
-    projects_agents::SubmitOutputPayload,
+    AssetStore, Blake3Hash, CardId, FlowAgentBindingDef, GetArtifactToolArgs, NodeId,
+    OutputContract, OutputEvidence, RunId, RunTicket, SaveArtifactToolArgs, SessionId,
+    SubmitOutputToolArgs, ToolCallRecord, ToolGrantSet, TurnId, WORKSPACE_DIR_NAME,
+    is_safe_relative_path, now_utc_ms, projects_agents::SubmitOutputPayload,
 };
 use flow_engine::{
     artifact_rules::{ARTIFACT_DB_MAX_BYTES, truncate_for_db_utf8},
@@ -333,20 +333,40 @@ async fn off_round(store: &WorkspaceStore, ctx: &ToolContext, wanted: &str) -> O
         .turns
         .iter()
         .find(|s| turn.step_id.as_ref() == Some(&s.id))?;
-    if step.allow_off_round_consults != Some(false) {
+    let off = &session.round_team.as_ref()?.off_round_node_ids;
+    off_round_refusal(step.allow_off_round_consults, &flow.agents, off, wanted)
+}
+
+/// Why a step that consults only agents of the round (`allows` is `Some(false)`) refuses
+/// `wanted`: a node id decides by that node alone; an agent id is refused only when every node
+/// of that agent is in `off` (off the round). `None` lets the consult go ahead.
+fn off_round_refusal(
+    allows: Option<bool>,
+    agents: &[FlowAgentBindingDef],
+    off: &[NodeId],
+    wanted: &str,
+) -> Option<String> {
+    if allows != Some(false) {
         return None;
     }
-    let off = &session.round_team.as_ref()?.off_round_node_ids;
-    let peer = (flow.agents.iter())
-        .filter(|a| off.contains(&a.node_id))
-        .find(|a| {
-            a.node_id.as_str() == wanted
-                || a.agent_id.as_ref().is_some_and(|id| id.as_str() == wanted)
-        })?;
-    Some(format!(
-        "{} does not work in this round, and this step consults only agents of the round.",
-        peer.label
-    ))
+    let by_node: Vec<&FlowAgentBindingDef> = agents
+        .iter()
+        .filter(|a| a.node_id.as_str() == wanted)
+        .collect();
+    let nodes = if by_node.is_empty() {
+        let by_agent =
+            |a: &&FlowAgentBindingDef| a.agent_id.as_ref().is_some_and(|id| id.as_str() == wanted);
+        agents.iter().filter(by_agent).collect()
+    } else {
+        by_node
+    };
+    let first = nodes.first()?;
+    nodes.iter().all(|a| off.contains(&a.node_id)).then(|| {
+        format!(
+            "{} does not work in this round, and this step consults only agents of the round.",
+            first.label
+        )
+    })
 }
 
 /// The plain segments of a safe relative path (`.`, `./docs`, `docs/` normalise alike); an
@@ -604,5 +624,43 @@ impl WorkspaceDb {
                 })
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn off_round_consults_are_refused_by_node_first_and_only_when_the_step_says_so() {
+        let bind = |node: &str, agent: &str| {
+            let mut a: FlowAgentBindingDef = serde_json::from_value(serde_json::json!({
+                "node_id": node, "label": node, "position": {"x": 0.0, "y": 0.0}
+            }))
+            .unwrap_or_else(|e| panic!("binding: {e}"));
+            a.agent_id = Some(flow_contracts::AgentId::from(agent));
+            a
+        };
+        let agents = [
+            bind("docs", "writer"),
+            bind("web", "coder"),
+            bind("web_2", "writer"),
+        ];
+        let off = [NodeId::from("docs")];
+        // (step allows off-round consults, wanted, refused)
+        let rows = [
+            (Some(false), "docs", true),
+            (Some(false), "web", false),
+            (Some(false), "writer", false), // also works in the round as web_2
+            (Some(false), "coder", false),
+            (Some(true), "docs", false),
+            (None, "docs", false),
+        ];
+        for (allows, wanted, refused) in rows {
+            let why = off_round_refusal(allows, &agents, &off, wanted);
+            assert_eq!(why.is_some(), refused, "{allows:?} {wanted}: {why:?}");
+        }
+        let off = [NodeId::from("docs"), NodeId::from("web_2")];
+        assert!(off_round_refusal(Some(false), &agents, &off, "writer").is_some());
     }
 }

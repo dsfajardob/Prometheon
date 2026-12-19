@@ -463,8 +463,9 @@ pub struct InvocationBridge {
     talk: BTreeMap<NodeId, Vec<ResolvedTalkLine>>,
     /// The project's read-only folders, set on every invocation.
     read_only: Vec<PathBuf>,
-    /// Commits a shell-less code agent's work when it hands it in; `None` commits nothing.
-    delivery: Option<flow_git_cas::GitDeliveryDriver>,
+    /// Whether a shell-less code agent's work is committed when it hands it in (the run's
+    /// workspace is a Git workspace, so its nodes work in run worktrees).
+    submit_commits: bool,
 }
 
 impl InvocationBridge {
@@ -481,15 +482,15 @@ impl InvocationBridge {
             session: None,
             talk: BTreeMap::new(),
             read_only: Vec::new(),
-            delivery: None,
+            submit_commits: false,
         }
     }
 
-    /// Commits, as `delivery`'s identity, the worktree changes of each code agent that cannot
-    /// run a shell (so cannot commit) once its CLI succeeded.
+    /// With `on` (a run in a Git workspace), commits the run worktree changes of each code
+    /// agent that cannot run a shell (so cannot commit) once its CLI succeeded.
     #[must_use]
-    pub fn with_delivery(mut self, delivery: flow_git_cas::GitDeliveryDriver) -> Self {
-        self.delivery = Some(delivery);
+    pub fn with_submit_commits(mut self, on: bool) -> Self {
+        self.submit_commits = on;
         self
     }
 
@@ -624,7 +625,9 @@ impl HarnessAdapter for InvocationBridge {
             expected_output: None,
             start_ref: None,
         };
-        let (workdir, node_id) = (req.workdir.clone(), req.node_id.clone());
+        let (workdir, node_id, iteration) =
+            (req.workdir.clone(), req.node_id.clone(), req.iteration);
+        let run_id = req.run_id.clone();
         let prepared = Arc::new(PreparedRun {
             inner: Arc::clone(&self.runner.adapter),
             wired: !node.grants.tools.is_empty(),
@@ -665,16 +668,19 @@ impl HarnessAdapter for InvocationBridge {
                     .error_message
                     .unwrap_or_else(|| "The CLI did not run.".to_owned()),
             )),
-            // A code agent that cannot run a shell has its work committed on submit.
-            (_, Some(outcome))
-                if outcome.exit_code == 0
+            // A code agent that cannot run a shell has its work committed on submit, through the
+            // worktree driver's checkpoint, in its run worktree only.
+            (None, Some(outcome))
+                if self.submit_commits
+                    && outcome.exit_code == 0
+                    && !matches!(outcome.quota_status, QuotaStatus::Exhausted { .. })
                     && !snapshot.tools.shell
                     && snapshot.output_contract.kind() == flow_contracts::OutputKind::Code =>
             {
-                if let Some(delivery) = &self.delivery {
-                    let message = format!("Work of {node_id}, committed on submit");
-                    delivery.commit_worktree(&workdir, &message).await?;
-                }
+                let runs = self.store.paths().worktrees.join("runs");
+                let hidden = format!("refs/flows/{run_id}/{node_id}/submit_{iteration}");
+                let driver = self.store.worktree_driver().as_ref();
+                flow_git_cas::commit_on_submit(driver, &runs, &workdir, &hidden).await?;
                 Ok(outcome)
             }
             // A non-zero exit or a quota signal is the engine's to judge, as before.

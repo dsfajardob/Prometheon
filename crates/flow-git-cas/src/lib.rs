@@ -16,7 +16,9 @@ pub mod repo_inspect;
 pub mod worktree;
 
 pub use cas::{FsAssetStore, validate_blake3_hash};
-pub use delivery::{GitDeliveryDriver, GitOut, ensure_card_checkout, git_raw_below};
+pub use delivery::{
+    GitDeliveryDriver, GitOut, commit_on_submit, ensure_card_checkout, git_raw_below,
+};
 pub use documents::{extract_changed_documents, probe_documents};
 pub use identity::IdentityEnv;
 pub use leases::{

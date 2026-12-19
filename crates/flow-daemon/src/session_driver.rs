@@ -1133,10 +1133,7 @@ impl Driver {
             .filter(|t| !self.state.completed.contains_key(&t.turn_id))
             .map(|t| &t.step.id)
             .collect();
-        let in_remaining = |n: &&flow_contracts::FlowNode| {
-            let step = n.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref());
-            step.is_some_and(|id| remaining.contains(&id)) && !off_round.contains(&n.id)
-        };
+        let in_remaining = |n: &&flow_contracts::FlowNode| limit_counts(n, &remaining, &off_round);
         let harness = |n: &flow_contracts::FlowNode| match &n.kind {
             NodeKind::Agent {
                 agent_id: Some(id), ..
@@ -1571,6 +1568,18 @@ impl Driver {
             }
         }
         team
+    }
+
+    /// The owner routes of each folder of `session` ([`owner_routes`]), its folders probed
+    /// read-only.
+    async fn routes_by_folder(
+        &self,
+        session: &Session,
+    ) -> Result<Option<Vec<flow_contracts::AvailableRoutesResponse>>, DaemonError> {
+        let project = session.project_id.as_ref();
+        let folders = load_probed_project_folders(&self.store, project, now_utc_ms()).await;
+        let folders = folders.map_err(|e| DaemonError::Internal(e.0.detail))?;
+        Ok(owner_routes(session, &folders))
     }
 
     /// Carries out one command; `true` when the engine state moved on.
@@ -2962,7 +2971,10 @@ impl Driver {
             no_send_back,
             resume: self.resume.remove(&slot),
             breakpoints: None,
-            owner_routes: session.as_ref().and_then(owner_routes).unwrap_or_default(),
+            owner_routes: match session.as_ref() {
+                Some(s) => self.routes_by_folder(s).await?.unwrap_or_default(),
+                None => Vec::new(),
+            },
         };
         // Its node worktrees start from the card's (or session's) branch, never the checkout.
         let branch = match session.as_ref() {
@@ -3319,7 +3331,7 @@ impl Driver {
             .map(|n| extract_value_and_cards(kind, &n.outputs).1)
             .unwrap_or_default();
         let owner_routes = if matches!(kind, OutputKind::Cards | OutputKind::Verdict) {
-            owner_routes(&self.session().await?)
+            self.routes_by_folder(&self.session().await?).await?
         } else {
             None
         };
@@ -6405,6 +6417,48 @@ mod slot_tests {
         assert!(!drivers.driving(&sid));
         let asks = drivers.asks.lock().map(|a| a.contains_key(&sid));
         assert_eq!(asks.ok(), Some(false));
+    }
+}
+
+/// Whether the node `n` can be held by a plan limit: it works in a step of `remaining` and is
+/// not off this round's team (`off_round`), so it runs this round.
+fn limit_counts(n: &flow_contracts::FlowNode, remaining: &[&StepId], off_round: &[NodeId]) -> bool {
+    let step = n.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref());
+    step.is_some_and(|id| remaining.contains(&id)) && !off_round.contains(&n.id)
+}
+
+#[cfg(test)]
+mod limit_tests {
+    use super::*;
+
+    #[test]
+    fn off_round_nodes_are_left_out_of_the_limit_hold() {
+        let node = |id: &str, step: &str| flow_contracts::FlowNode {
+            id: NodeId::from(id),
+            label: id.to_owned(),
+            position: flow_contracts::NodePosition::default(),
+            kind: NodeKind::End {},
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+            ui_meta: Some(flow_contracts::FlowNodeUiMeta {
+                turn_id: Some(StepId::from(step)),
+                ..Default::default()
+            }),
+        };
+        let build = StepId::from("build");
+        let off = [NodeId::from("docs")];
+        // (node, step, counts for the hold)
+        for (id, step, counts) in [
+            ("web", "build", true),
+            ("docs", "build", false),
+            ("pm", "plan", false),
+        ] {
+            assert_eq!(
+                limit_counts(&node(id, step), &[&build], &off),
+                counts,
+                "{id}"
+            );
+        }
     }
 }
 

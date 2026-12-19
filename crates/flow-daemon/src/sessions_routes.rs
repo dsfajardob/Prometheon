@@ -3232,6 +3232,15 @@ async fn update_session_card(
         }
         card.updated_at_utc_ms = now;
     }
+    // Moving or closing a card leaves its owner as it is: only a new owner input is routed.
+    let owner_input_changed = session.cards.get(card_idx).is_some_and(|c| {
+        (&c.tags, &c.assigned_agent_name, &c.folder_id)
+            != (
+                &card_snapshot.tags,
+                &card_snapshot.assigned_agent_name,
+                &card_snapshot.folder_id,
+            )
+    });
 
     let linked_folders =
         load_probed_project_folders(&store, session.project_id.as_ref(), now).await?;
@@ -3240,7 +3249,9 @@ async fn update_session_card(
         session.folder_bindings.as_deref(),
         &linked_folders,
     )?;
-    route_cards(&mut session, &[&card_snapshot.code])?;
+    if owner_input_changed {
+        route_cards(&mut session, &[&card_snapshot.code])?;
+    }
     if deps_changed {
         check_card_dependencies(&session.cards, &added)?;
     }
@@ -3318,9 +3329,35 @@ pub(crate) fn card_routing(session: &Session) -> Option<(FlowGraph, StepId)> {
     Some((graph, step))
 }
 
+/// The folder a card with no folder of its own is put in, resolved as
+/// `validate_card_folder_scope` resolves it (the session's single writable bound folder);
+/// `folder` itself when it names one.
+fn card_folder(
+    session: &Session,
+    folder: Option<String>,
+    linked: &[LinkedFolder],
+) -> Option<String> {
+    if folder.is_some() {
+        return folder;
+    }
+    let probe = serde_json::json!({"id": "crd_route_probe", "session_id": session.id, "code": "",
+        "title": "", "brief": "", "column": "Backlog", "tags": [], "depends_on_codes": [],
+        "author_name": "", "round": 1, "iteration": 1, "max_iterations": 1, "size": "M",
+        "commits_count": 0, "passed_qa_first_try": false, "sent_back_count": 0,
+        "total_tokens": 0, "updated_at_utc_ms": 0});
+    let probe: SessionCard = serde_json::from_value(probe).ok()?;
+    let bindings = session.folder_bindings.as_deref().unwrap_or_default();
+    let resolved = validate_card_folder_scope(std::slice::from_ref(&probe), bindings, linked);
+    resolved.ok()?.remove(&probe.id)
+}
+
 /// The owner routes of each folder a card of the session may be in (no folder, its bound
-/// folders and its cards' folders); `None` when its cards have no owner routes.
-pub(crate) fn owner_routes(session: &Session) -> Option<Vec<AvailableRoutesResponse>> {
+/// folders and its cards' folders), a missing folder resolved as a card's is; `None` when its
+/// cards have no owner routes.
+pub(crate) fn owner_routes(
+    session: &Session,
+    linked: &[LinkedFolder],
+) -> Option<Vec<AvailableRoutesResponse>> {
     let (graph, step) = card_routing(session)?;
     let bound = session
         .folder_bindings
@@ -3335,7 +3372,11 @@ pub(crate) fn owner_routes(session: &Session) -> Option<Vec<AvailableRoutesRespo
         .into_iter()
         .map(|folder_id| AvailableRoutesResponse {
             session_id: session.id.clone(),
-            routes: available_routes(&graph, &step, folder_id.as_deref()),
+            routes: available_routes(
+                &graph,
+                &step,
+                card_folder(session, folder_id.clone(), linked).as_deref(),
+            ),
             folder_id,
         });
     Some(routes.collect())
@@ -3382,15 +3423,22 @@ async fn get_session_routes(
     let sid = &session_id;
     let found = (state.workspaces)
         .search(&state.db, false, |_, store| async move {
-            Ok(store.db().get_session(sid, None).await?)
+            let Some(session) = store.db().get_session(sid, None).await? else {
+                return Ok(None);
+            };
+            let folders = load_probed_project_folders(&store, session.project_id.as_ref(), 0);
+            let folders = folders
+                .await
+                .map_err(|e| DaemonError::Internal(e.0.detail))?;
+            Ok(Some((session, folders)))
         })
         .await?;
-    let WorkspaceSearch::Found(session) = found else {
+    let WorkspaceSearch::Found((session, folders)) = found else {
         return Err(Spec002ApiError::not_found(format!(
             "Session '{session_id}' not found"
         )));
     };
-    let folder_id = trim_opt(query.folder);
+    let folder_id = card_folder(&session, trim_opt(query.folder), &folders);
     let routes = card_routing(&session).map_or_else(Vec::new, |(graph, step)| {
         available_routes(&graph, &step, folder_id.as_deref())
     });
