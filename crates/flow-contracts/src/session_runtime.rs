@@ -282,6 +282,50 @@ pub struct SessionPlanResponse {
     pub waiting_on_blocked_codes: Vec<String>,
 }
 
+/// An agent node a card may be given to: where a router edge of the session's flow leads for
+/// a card with this owner tag in this folder. The edge's condition reads them as `tag` and
+/// `card.folder_id`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct RouteTarget {
+    /// The owner tag that leads here (`SessionCard::owner_tag`).
+    pub tag: String,
+    pub node_id: NodeId,
+    /// The name a card shows as its owner (`SessionCard::assigned_agent_name`).
+    pub agent_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_id: Option<StepId>,
+}
+
+/// The owners a card in one folder of a session may get, computed from the flow's router edges
+/// on each read and never stored. `folder_id: None` is a card in no linked folder.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct AvailableRoutesResponse {
+    pub session_id: SessionId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_id: Option<String>,
+    pub routes: Vec<RouteTarget>,
+}
+
+/// One agent node of the round going on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct RoundTeamMember {
+    pub node_id: NodeId,
+    pub agent_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_id: Option<StepId>,
+}
+
+/// Who works in the flow round going on: the agent nodes of its steps. Agent nodes of the flow
+/// that are not members are off-round. Computed on each read and never stored.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct RoundTeamSummary {
+    /// The flow round (`FlowRoundDef::id`); `None` when the flow declares no rounds and the
+    /// team is the active step's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round_id: Option<String>,
+    pub members: Vec<RoundTeamMember>,
+}
+
 /// Makes a card wait for another card of its session; refused when it would close a cycle.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct AddCardDependencyRequest {

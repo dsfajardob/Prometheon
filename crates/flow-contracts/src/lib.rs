@@ -102,14 +102,15 @@ pub use projects_agents::{
     generate_prefixed_ulid, generate_spec_version_id, now_utc_ms,
 };
 pub use session_runtime::{
-    Actor, AddCardDependencyRequest, AgentMessageKind, AgentMessageRecord, CardDependencyEdge,
-    CheckCommandEvidence, ConversationRecord, ConversationsResponse, CutRunReason, DeliveryId,
-    DeliveryOutcome, EmergencyStopCounts, EmergencyStopReport, EventFilter, EventPayload,
-    FindingSeverity, GateConflict, GateConflictReason, GateDecision, GateDecisionRecord,
-    GateDecisionRequest, GateId, GateKind, GitEvidence, LimitKind, NewEvent, OpenGate,
-    OutputCheckContext, OutputCheckResult, OutputEvidence, OutputFinding, PauseReason, PlanWave,
-    QuestionId, QuestionTarget, SelectCardsRequest, SessionCommand, SessionEvent,
-    SessionPlanResponse, StepId, StepMode, StepSkipCondition, StoredEvent,
+    Actor, AddCardDependencyRequest, AgentMessageKind, AgentMessageRecord, AvailableRoutesResponse,
+    CardDependencyEdge, CheckCommandEvidence, ConversationRecord, ConversationsResponse,
+    CutRunReason, DeliveryId, DeliveryOutcome, EmergencyStopCounts, EmergencyStopReport,
+    EventFilter, EventPayload, FindingSeverity, GateConflict, GateConflictReason, GateDecision,
+    GateDecisionRecord, GateDecisionRequest, GateId, GateKind, GitEvidence, LimitKind, NewEvent,
+    OpenGate, OutputCheckContext, OutputCheckResult, OutputEvidence, OutputFinding, PauseReason,
+    PlanWave, QuestionId, QuestionTarget, RoundTeamMember, RoundTeamSummary, RouteTarget,
+    SelectCardsRequest, SessionCommand, SessionEvent, SessionPlanResponse, StepId, StepMode,
+    StepSkipCondition, StoredEvent,
 };
 pub use sessions_turns::{
     AttemptEnd, AttentionItem, AttentionKind, BoardColumn, BrowseDirectoryResponse,
@@ -768,6 +769,10 @@ pub struct FlowTurnDef {
     /// once its check has passed. `None` means no. Needs `check_by`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forbid_protected_doc_edits: Option<bool>,
+    /// Whether this step's agents may consult agents outside the round going on. `None` means
+    /// no.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_off_round_consults: Option<bool>,
 }
 
 /// The most revisions a step check may ask for (`FlowTurnDef::max_check_retries`).
@@ -1730,6 +1735,7 @@ mod tests {
             rounds: Vec::new(),
             turns: vec![
                 FlowTurnDef {
+                    allow_off_round_consults: None,
                     id: StepId::from("turn_plan"),
                     order_index: 1,
                     title: "Plan".to_owned(),
@@ -1753,6 +1759,7 @@ mod tests {
                     forbid_protected_doc_edits: None,
                 },
                 FlowTurnDef {
+                    allow_off_round_consults: None,
                     id: StepId::from("turn_build"),
                     order_index: 2,
                     title: "Build".to_owned(),

@@ -554,6 +554,16 @@ export type AttentionKind = "HumanReviewGate" | "TurnWaitingForYou" | "BlockedCa
 /**  A trigger fired but did not start its session (failed checks or its daily ceiling). */
 "BlockedTrigger";
 
+/**
+ *  The owners a card in one folder of a session may get, computed from the flow's router edges
+ *  on each read and never stored. `folder_id: None` is a card in no linked folder.
+ */
+export type AvailableRoutesResponse = {
+	session_id: SessionId,
+	folder_id?: string | null,
+	routes: RouteTarget[],
+};
+
 export type Blake3Hash = string;
 
 export type BoardColumn = "Backlog" | "InProgress" | "ToTest" | "HumanReview" | "Done" | "Blocked";
@@ -1960,6 +1970,11 @@ export type FlowTurnDef = {
 	 *  once its check has passed. `None` means no. Needs `check_by`.
 	 */
 	forbid_protected_doc_edits?: boolean | null,
+	/**
+	 *  Whether this step's agents may consult agents outside the round going on. `None` means
+	 *  no.
+	 */
+	allow_off_round_consults?: boolean | null,
 };
 
 export type FlowValue = ({ Text: string }) & { Asset?: never; Json?: never; Workspace?: never } | ({ Json: Value }) & { Asset?: never; Text?: never; Workspace?: never } | ({ Asset: AssetHandle }) & { Json?: never; Text?: never; Workspace?: never } | ({ Workspace: GitSnapshot }) & { Asset?: never; Json?: never; Text?: never } | "Skip";
@@ -3668,6 +3683,40 @@ export type ReviseSessionSpecResponse = {
 	replaced_card_ids: CardId[],
 };
 
+/**  One agent node of the round going on. */
+export type RoundTeamMember = {
+	node_id: NodeId,
+	agent_name: string,
+	step_id?: StepId | null,
+};
+
+/**
+ *  Who works in the flow round going on: the agent nodes of its steps. Agent nodes of the flow
+ *  that are not members are off-round. Computed on each read and never stored.
+ */
+export type RoundTeamSummary = {
+	/**
+	 *  The flow round (`FlowRoundDef::id`); `None` when the flow declares no rounds and the
+	 *  team is the active step's.
+	 */
+	round_id?: string | null,
+	members: RoundTeamMember[],
+};
+
+/**
+ *  An agent node a card may be given to: where a router edge of the session's flow leads for
+ *  a card with this owner tag in this folder. The edge's condition reads them as `tag` and
+ *  `card.folder_id`.
+ */
+export type RouteTarget = {
+	/**  The owner tag that leads here (`SessionCard::owner_tag`). */
+	tag: string,
+	node_id: NodeId,
+	/**  The name a card shows as its owner (`SessionCard::assigned_agent_name`). */
+	agent_name: string,
+	step_id?: StepId | null,
+};
+
 /**  A single branch rule evaluated by a `Router` node. */
 export type RouterBranchRule = {
 	id: string,
@@ -3874,6 +3923,8 @@ export type Session = {
 	protected_documents?: ProtectedDocumentSnapshot[] | null,
 	/**  Some turn's output went on without a passing check. */
 	spec_unchecked?: boolean | null,
+	/**  Who works in the round going on. Never stored: the session read fills it from the flow. */
+	round_team?: RoundTeamSummary | null,
 	turns: SessionTurn[],
 	cards: SessionCard[],
 	timeline: SessionTimelineSpan[],
@@ -3971,6 +4022,11 @@ export type SessionCard = {
 	 *  the workspace store.
 	 */
 	preselected?: boolean | null,
+	/**
+	 *  The tag that routes the card to its owner along the flow's router edges
+	 *  (`RouteTarget::tag`). `None`: the card has no owner route. Kept in the workspace store.
+	 */
+	owner_tag?: string | null,
 };
 
 /**

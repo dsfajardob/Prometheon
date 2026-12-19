@@ -250,6 +250,38 @@ function validateStepCheckFields(fileName, turns, agents, agentContracts, errors
   }
 }
 
+const CONDITION_ROOTS = new Set(['output', 'card', 'tag', 'iteration', 'context', 'verdict']);
+// What an owner route reads of a card: its owner tag and its folder.
+const OWNER_ROUTE_READS = new Set(['tag', 'card.folder_id']);
+
+// Router route conditions: on the whitelist, and an owner route (one reading `tag` or
+// `card.folder_id`) reads nothing else. The rule and text of Rust `check_router_routes` and
+// `routeConditionProblem` (packages/domain); it names no tag.
+function routeConditionProblem(raw) {
+  const problem = findConditionProblem(raw);
+  if (problem !== null) return problem;
+  const text = raw.replace(/"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?/g, ' ');
+  const reads = Array.from(text.matchAll(/(?:^|[^.\w-])\s*([A-Za-z_][\w-]*)(?:\s*\.\s*([A-Za-z_][\w-]*))?/g))
+    .filter((m) => CONDITION_ROOTS.has(m[1]))
+    .map((m) => (m[1] === 'card' && m[2] !== undefined ? `card.${m[2]}` : m[1]));
+  const other = reads.find((read) => !OWNER_ROUTE_READS.has(read));
+  return other !== undefined && reads.some((read) => OWNER_ROUTE_READS.has(read))
+    ? `reads tag or card.folder_id, so it may read nothing else (found '${other}')`
+    : null;
+}
+
+function validateRouterRoutes(fileName, routers, errors) {
+  for (const router of (Array.isArray(routers) ? routers : []).filter(isNonNullObject)) {
+    for (const route of (Array.isArray(router.routes) ? router.routes : []).filter(isNonNullObject)) {
+      if (route.when == null) continue;
+      const problem = typeof route.when === 'string' ? routeConditionProblem(route.when) : 'must be a string';
+      if (problem !== null) {
+        errors.push(`${fileName}: Router '${String(router.node_id)}' route '${String(route.id)}' condition ${problem}`);
+      }
+    }
+  }
+}
+
 function validateStepTransitionFields(fileName, turns, connections, errors) {
   const steps = turns.filter(isNonNullObject);
   for (const turn of steps) {
@@ -493,6 +525,7 @@ function validateFlows(flowEntries, knownAgentIds, agentContracts, errors) {
     }
 
     validateStepTransitionFields(fileName, turns, connections, errors);
+    validateRouterRoutes(fileName, data.routers, errors);
     validateStepCheckFields(fileName, turns, agents, agentContracts, errors);
 
     const endNodeId = endNode && typeof endNode.node_id === 'string' ? endNode.node_id : null;

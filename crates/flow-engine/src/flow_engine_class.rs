@@ -956,6 +956,7 @@ mod tests {
             ui_meta: Some(FlowGraphUiMeta {
                 default_yolo: None,
                 turns: vec![FlowTurnDef {
+                    allow_off_round_consults: None,
                     id: StepId::from("turn_1"),
                     order_index: 0,
                     title: "Turn 1".to_owned(),
@@ -1115,6 +1116,7 @@ mod tests {
                 auto_advance: false,
             }],
             turns: vec![FlowTurnDef {
+                allow_off_round_consults: None,
                 id: StepId::from("turn_1"),
                 order_index: 0,
                 title: "Execute".to_owned(),
@@ -1377,6 +1379,7 @@ mod tests {
             rounds: Vec::new(),
             turns: vec![
                 FlowTurnDef {
+                    allow_off_round_consults: None,
                     id: StepId::from("turn_1"),
                     order_index: 1,
                     title: "Draft".to_owned(),
@@ -1400,6 +1403,7 @@ mod tests {
                     forbid_protected_doc_edits: None,
                 },
                 FlowTurnDef {
+                    allow_off_round_consults: None,
                     id: StepId::from("turn_2"),
                     order_index: 2,
                     title: "Review".to_owned(),

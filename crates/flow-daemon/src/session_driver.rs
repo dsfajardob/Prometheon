@@ -4760,6 +4760,7 @@ async fn add_fix_card(
     edit_session(db, &session.id, ended, |s| {
         code = next_card_code(&s.cards, issued);
         s.cards.push(SessionCard {
+            owner_tag: None,
             id: card_id.clone(),
             session_id: s.id.clone(),
             code: code.clone(),

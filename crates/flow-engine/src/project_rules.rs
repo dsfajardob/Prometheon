@@ -2842,6 +2842,7 @@ mod tests {
                 None,
             )],
             vec![FlowTurnDef {
+                allow_off_round_consults: None,
                 id: StepId::from("step_1"),
                 order_index: 1,
                 title: "Build".to_owned(),

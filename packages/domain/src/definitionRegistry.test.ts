@@ -102,6 +102,29 @@ describe('definitionRegistry step transition fields', () => {
     }
   });
 
+  it('refuses a router route that reads owner tag or folder with anything else', () => {
+    const cases: readonly (readonly [string, string | null])[] = [
+      ["tag == 'a' && card.folder_id in ['web', 'api']", null],
+      ["verdict == 'approved' && iteration < 3", null],
+      ["tag == 'card.title or verdict'", null],
+      ["tag == 'a' && verdict == 'approved'", "may read nothing else (found 'verdict')"],
+      ["card.folder_id == 'web' && iteration < 2", "(found 'iteration')"],
+      ["card.folder_id == 'web' && card.title == 'x'", "(found 'card.title')"],
+      ["folder == 'web'", "condition uses unknown name 'folder'"],
+      ["tag ~= 'a'", "condition uses unknown operator '~'"],
+    ];
+    for (const [when, expected] of cases) {
+      const errors = validateStepTransitionFields({
+        turns: [],
+        connections: [],
+        routers: [{ node_id: 'router-owner', routes: [{ id: 'r1', when }, { id: 'rest', is_default: true }] }],
+      });
+      if (expected === null) expect(errors, when).toEqual([]);
+      else expect(errors, when).toEqual([expect.stringMatching(/^Router 'router-owner' route 'r1' condition /)]);
+      if (expected !== null) expect(errors.join(' '), when).toContain(expected);
+    }
+  });
+
   it('keeps the bundled flows valid with the new fields', () => {
     expect(loadBuiltInFlowConfigDefinitions().length).toBeGreaterThan(0);
   });
