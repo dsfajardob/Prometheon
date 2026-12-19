@@ -5,8 +5,10 @@ import type {
   FlowId,
   FlowSummary,
   Project,
+  PluginSurfaceScope,
   ProjectId,
 } from '@prometheon/contracts';
+import { selectPluginSurfaces } from '@prometheon/contracts';
 import {
   APP_PAGES,
   computeAttentionItems,
@@ -14,12 +16,13 @@ import {
   createSpec003ApiClient,
   useAgentRosterStore,
   useNavigationStore,
+  usePluginsStore,
   useProjectStore,
   useRunTelemetryStore,
   useSessionStore,
 } from '@prometheon/domain';
 import type { AppPage, RecoveryClient, Spec002ApiClient } from '@prometheon/domain';
-import { Button, FolderPickerModal, ThemeToggle, Tooltip, TooltipContent, TooltipTrigger } from '@prometheon/ui';
+import { Button, Dialog, DialogContent, FolderPickerModal, ThemeToggle, Tooltip, TooltipContent, TooltipTrigger } from '@prometheon/ui';
 import {
   BookOpen,
   Bot,
@@ -38,6 +41,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
+  Puzzle,
   Search,
   Settings,
   Sparkles,
@@ -46,6 +50,7 @@ import {
   X,
 } from 'lucide-react';
 import { resolveApiBaseUrl } from './origin';
+import { PluginSurfaceView, createPluginHostApi } from './plugins/PluginSlotHost';
 import { FolderUnavailableNote } from './workspace/FolderUnavailableNote';
 import { getPrimaryFolder, sortProjectsByRecency } from './workspace/shared';
 
@@ -70,6 +75,8 @@ export interface AppSidebarProps {
     | ((parentPath: string, name: string) => Promise<BrowseDirectoryResponse>)
     | undefined;
 }
+
+const APP_SCOPE: PluginSurfaceScope = { kind: 'app' };
 
 interface NavPageMeta {
   readonly label: string;
@@ -179,6 +186,25 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
   const projects = useProjectStore((state) => state.projects);
   const activeProjectId = useProjectStore((state) => state.activeProjectId);
   const allAgents = useAgentRosterStore((state) => state.agents);
+  // One entry per page a plugin that is on declares; none with nothing installed.
+  const installedPlugins = usePluginsStore((state) => state.installed);
+  const pluginPages = useMemo(
+    () => selectPluginSurfaces(installedPlugins.map((entry) => ({ entry })), 'app_page', APP_SCOPE),
+    [installedPlugins],
+  );
+  const [openPluginPage, setOpenPluginPage] = useState<{ readonly pluginId: string; readonly surfaceId: string } | null>(null);
+  const shownPluginPage = pluginPages.find(
+    (p) => p.entry.manifest.plugin_id === openPluginPage?.pluginId && p.surface.id === openPluginPage.surfaceId,
+  );
+  // A page whose plugin went off is closed, so turning the plugin on again does not reopen it.
+  if (openPluginPage !== null && shownPluginPage === undefined) setOpenPluginPage(null);
+  const shownPluginId = shownPluginPage?.entry.manifest.plugin_id ?? null;
+  const pluginPageHost = useMemo(
+    () => (shownPluginId === null ? null : createPluginHostApi(resolveApiBaseUrl(), shownPluginId, activeProjectId, (surfaceId) => {
+      setOpenPluginPage({ pluginId: shownPluginId, surfaceId });
+    })),
+    [shownPluginId, activeProjectId],
+  );
   const sessions = useSessionStore((state) => state.sessions);
   const daemonAttention = useSessionStore((state) => state.daemonAttention);
 
@@ -447,6 +473,23 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
             </button>
           );
         })}
+        {pluginPages.map(({ entry, surface }) => (
+          <button
+            key={`${entry.manifest.plugin_id}/${surface.id}`}
+            type="button"
+            data-testid={`nav-item-plugin-${entry.manifest.plugin_id}-${surface.id}`}
+            title={surface.title}
+            onClick={(): void => { setOpenPluginPage({ pluginId: entry.manifest.plugin_id, surfaceId: surface.id }); }}
+            className={
+              sidebarCollapsed
+                ? 'relative flex h-8 w-full cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground'
+                : 'relative flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-[13px] text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground'
+            }
+          >
+            <Puzzle className="h-4 w-4 shrink-0" aria-hidden="true" />
+            {!sidebarCollapsed ? <span className="truncate">{surface.title}</span> : null}
+          </button>
+        ))}
       </nav>
 
       {/* Folder-Backed Project Switcher & Global Agent Library Shortcut */}
@@ -999,6 +1042,14 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
           <Settings className="h-4 w-4" aria-hidden="true" />
         </button>
       </div>
+
+      <Dialog open={shownPluginPage !== undefined} onOpenChange={(open): void => { if (!open) setOpenPluginPage(null); }}>
+        <DialogContent ariaLabel={shownPluginPage?.surface.title ?? 'Plugin page'} className="max-w-4xl" testId="plugin-page">
+          {shownPluginPage !== undefined && pluginPageHost !== null ? (
+            <PluginSurfaceView selected={shownPluginPage} scope={APP_SCOPE} host={pluginPageHost} unavailable={activeProjectId === null ? 'Open a project to see this.' : null} />
+          ) : null}
+        </DialogContent>
+      </Dialog>
 
       <FolderPickerModal
         isOpen={isFolderPickerOpen}
