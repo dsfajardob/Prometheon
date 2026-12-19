@@ -50,7 +50,8 @@ pub fn effective_tool_grants(kind: InvocationKind, granted: &ToolGrantSet) -> To
                     | AgentToolName::SubmitOutput
                     | AgentToolName::SaveArtifact
                     | AgentToolName::StateSet
-                    | AgentToolName::HostModuleTool => false,
+                    | AgentToolName::HostModuleTool
+                    | AgentToolName::PluginTool => false,
                 })
                 .collect(),
             ask_agents: Vec::new(),
@@ -191,6 +192,7 @@ mod tests {
                 AgentToolName::StateGet,
                 AgentToolName::StateSet,
                 AgentToolName::OpenContext,
+                AgentToolName::PluginTool,
             ],
             ask_agents: vec!["reviewer".into()],
             writable_paths: vec!["docs".into()],

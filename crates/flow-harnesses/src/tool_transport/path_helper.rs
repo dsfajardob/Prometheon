@@ -125,38 +125,115 @@ pub fn run_helper_command(
         let names: Vec<&str> = HELPER_COMMANDS.iter().map(|(name, _)| *name).collect();
         return (
             2,
-            format!("usage: {HELPER_NAME} <{}> '<json>'", names.join("|")),
+            format!(
+                "usage: {HELPER_NAME} <{}> '<json>' | {HELPER_NAME} plugin <plugin id> <tool> '<json>'",
+                names.join("|")
+            ),
         );
     };
-    let arguments: Value = match serde_json::from_str(args_json.trim()) {
-        Ok(value @ Value::Object(_)) => value,
-        Ok(_) | Err(_) => return (2, "the arguments must be one JSON object".to_owned()),
+    let reply = object_args(args_json)
+        .and_then(|arguments| call_tool(&tool_wire_name(*tool), arguments, url, ticket));
+    match reply {
+        Ok((is_error, result)) => {
+            let text = result
+                .get("structuredContent")
+                .map_or_else(|| result.to_string(), Value::to_string);
+            (i32::from(is_error), text)
+        }
+        Err(failure) => failure,
+    }
+}
+
+/// Runs the plugin form, `prometheon-tool plugin <plugin id> <tool> ['<json>']`: one tool of a
+/// plugin that is on for this run's node, through the daemon. Both ids must be plain ids and the
+/// JSON arguments are data only. Prints the text the tool answered.
+#[must_use]
+pub fn run_plugin_command(
+    plugin_id: &str,
+    tool: &str,
+    args_json: &str,
+    url: &str,
+    ticket: &str,
+) -> (i32, String) {
+    if !is_plain_id(plugin_id) || !is_plain_id(tool) {
+        return (
+            2,
+            format!(
+                "usage: {HELPER_NAME} plugin <plugin id> <tool> '<json>' (ids are letters, digits, '-', '_', '.')"
+            ),
+        );
+    }
+    let call = |arguments| {
+        let arguments = json!({ "plugin_id": plugin_id, "tool": tool, "arguments": arguments });
+        let name = tool_wire_name(AgentToolName::PluginTool);
+        call_tool(&name, arguments, url, ticket)
     };
+    // A tool that takes no arguments may be called without any.
+    let args_json = if args_json.trim().is_empty() {
+        "{}"
+    } else {
+        args_json
+    };
+    match object_args(args_json).and_then(call) {
+        Ok((is_error, result)) => {
+            let content = result.get("structuredContent").unwrap_or(&Value::Null);
+            let texts: Vec<&str> = (content.as_array().into_iter().flatten())
+                .filter_map(|item| item.get("text").and_then(Value::as_str))
+                .collect();
+            let text = if texts.is_empty() {
+                content.to_string()
+            } else {
+                texts.join("\n")
+            };
+            (i32::from(is_error), text)
+        }
+        Err(failure) => failure,
+    }
+}
+
+/// 1 to 64 ASCII letters, digits, `-`, `_` or `.`, starting with a letter or a digit.
+fn is_plain_id(id: &str) -> bool {
+    let mut chars = id.chars();
+    id.len() <= 64
+        && chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+/// The arguments as one JSON object.
+fn object_args(args_json: &str) -> Result<Value, (i32, String)> {
+    match serde_json::from_str(args_json.trim()) {
+        Ok(value @ Value::Object(_)) => Ok(value),
+        Ok(_) | Err(_) => Err((2, "the arguments must be one JSON object".to_owned())),
+    }
+}
+
+/// Calls one tool on the endpoint: `(is_error, result)`, or the exit code and reason.
+fn call_tool(
+    name: &str,
+    arguments: Value,
+    url: &str,
+    ticket: &str,
+) -> Result<(bool, Value), (i32, String)> {
     let request = json!({
         "jsonrpc": "2.0",
         "id": 1,
         "method": "tools/call",
-        "params": { "name": tool_wire_name(*tool), "arguments": arguments },
+        "params": { "name": name, "arguments": arguments },
     });
-    let (status, body) = match post_mcp(url, ticket, &request.to_string()) {
-        Ok(reply) => reply,
-        Err(err) => return (2, err.to_string()),
-    };
+    let (status, body) =
+        post_mcp(url, ticket, &request.to_string()).map_err(|e| (2, e.to_string()))?;
     let reply: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
     if status != 200 {
         let message = reply
             .get("message")
             .and_then(Value::as_str)
             .unwrap_or(&body);
-        return (1, format!("refused ({status}): {message}"));
+        return Err((1, format!("refused ({status}): {message}")));
     }
     if let Some(error) = reply.get("error") {
-        return (1, error.to_string());
+        return Err((1, error.to_string()));
     }
     let result = reply.get("result").cloned().unwrap_or(Value::Null);
-    let text = result
-        .get("structuredContent")
-        .map_or_else(|| result.to_string(), Value::to_string);
     let is_error = result.get("isError").and_then(Value::as_bool) == Some(true);
-    (i32::from(is_error), text)
+    Ok((is_error, result))
 }

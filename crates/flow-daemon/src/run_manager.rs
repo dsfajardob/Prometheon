@@ -1477,6 +1477,7 @@ impl RunManager {
                     endpoint: &self.invocation_runner.endpoint,
                     helper: &self.invocation_runner.helper,
                     modules: &self.invocation_runner.tools.host_modules,
+                    plugins: &self.invocation_runner.tools.plugin_offers,
                 },
                 PluginRunScope {
                     session: session.as_ref().map(|c| (&c.session_id, &c.turn_id)),
@@ -1486,10 +1487,17 @@ impl RunManager {
             .await
         };
         // The host modules offered to its nodes end with the run, or here on an early return.
-        let offers = crate::plugin_modules::OfferGuard {
-            modules: Arc::clone(&self.invocation_runner.tools.host_modules),
-            run: run_id.clone(),
-        };
+        let svc = &self.invocation_runner.tools;
+        let offers = (
+            crate::plugin_modules::OfferGuard {
+                modules: Arc::clone(&svc.host_modules),
+                run: run_id.clone(),
+            },
+            crate::tool_service::PluginOfferGuard {
+                offers: Arc::clone(&svc.plugin_offers),
+                run: run_id.clone(),
+            },
+        );
         refresh_main_parts(&flow, &mut planned);
         if let Some(dir) = data_dir {
             apply_local_model_server(
@@ -1661,6 +1669,12 @@ impl RunManager {
             workspace_git_head.clone(),
             node_output_subdirs.clone(),
         );
+        // A Code node reaches the plugins on for it through the helper and a ticket of its own.
+        let code_tools = crate::code_executor::CodePluginTools {
+            service: self.invocation_runner.tools.clone(),
+            endpoint: self.invocation_runner.endpoint.clone(),
+            helper: self.invocation_runner.helper.clone(),
+        };
 
         let coordinator = FlowCoordinator::with_custom_executors(
             CoordinatorConfig {
@@ -1690,13 +1704,16 @@ impl RunManager {
                 );
                 registry.register(
                     NodeKindKey::Code,
-                    Arc::new(CodeExecutor::new(
-                        lease_tracker,
-                        Arc::clone(&asset_store) as Arc<dyn AssetStore>,
-                        Arc::clone(&sink) as Arc<dyn RunEventSink>,
-                        is_git_workspace,
-                        workspace_git_head,
-                    )),
+                    Arc::new(
+                        CodeExecutor::new(
+                            lease_tracker,
+                            Arc::clone(&asset_store) as Arc<dyn AssetStore>,
+                            Arc::clone(&sink) as Arc<dyn RunEventSink>,
+                            is_git_workspace,
+                            workspace_git_head,
+                        )
+                        .with_plugin_tools(code_tools),
+                    ),
                 );
             },
         )
@@ -2478,6 +2495,8 @@ struct NodeToolWiring<'a> {
     helper: &'a Path,
     /// Offered the host modules each node's plugins name.
     modules: &'a crate::plugin_modules::HostModuleRegistry,
+    /// Offered each node's effective plugins, for the helper's plugin form.
+    plugins: &'a crate::tool_service::PluginOffers,
 }
 
 impl NodeToolWiring<'_> {
@@ -2619,6 +2638,21 @@ async fn apply_workspace_library_injection(
     let mut run_plugins: BTreeMap<NodeId, Vec<RunPlugin>> = BTreeMap::new();
     let mut consult_plugins: BTreeMap<NodeId, Vec<RunPlugin>> = BTreeMap::new();
     for node in &flow.nodes {
+        // A Code node reaches the plugins on for its own work (no agent layers) through the helper.
+        if matches!(node.kind, NodeKind::Code { .. }) && !installed.is_empty() {
+            let flow_node = (node_overrides.get(&node.id)).and_then(|o| o.plugins.as_ref());
+            let layers = PluginLayerInputs {
+                app_settings: &cfg.plugin_settings,
+                project: &ps,
+                agent_file: None,
+                agent: None,
+                flow_node,
+                session: None,
+            };
+            let approved = flow_node.is_none_or(BTreeMap::is_empty);
+            let work = run_plugins_for(&installed, &layers, PluginRunKind::Work, approved);
+            (tools.plugins).offer((run_id, &node.id, PluginRunKind::Work), &work);
+        }
         let NodeKind::Harness {
             agent_id: Some(aid),
             ..
@@ -2660,6 +2694,8 @@ async fn apply_workspace_library_injection(
         let (offer, id) = (tools.modules, &node.id);
         offer.offer((run_id, id, PluginRunKind::Work), &named(&work));
         offer.offer((run_id, id, PluginRunKind::Consult), &named(&consult));
+        (tools.plugins).offer((run_id, id, PluginRunKind::Work), &work);
+        (tools.plugins).offer((run_id, id, PluginRunKind::Consult), &consult);
         if !work.is_empty() {
             consult_plugins.insert(node.id.clone(), consult);
             run_plugins.insert(node.id.clone(), work);
@@ -3049,6 +3085,7 @@ mod tests {
                 endpoint: &endpoint,
                 helper: Path::new(""),
                 modules: &crate::plugin_modules::HostModuleRegistry::default(),
+                plugins: &crate::tool_service::PluginOffers::default(),
             },
             PluginRunScope {
                 session: None,

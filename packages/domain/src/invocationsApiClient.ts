@@ -16,7 +16,7 @@ export interface InvocationsApiClient {
 
 const AGENT_TOOL_NAMES: readonly AgentToolName[] = [
   'ask_agent', 'ask_user', 'submit_output', 'save_artifact',
-  'get_artifact', 'state_get', 'state_set', 'open_context', 'host_module_tool',
+  'get_artifact', 'state_get', 'state_set', 'open_context', 'host_module_tool', 'plugin_tool',
 ];
 
 export function parseToolCallRecord(value: unknown, field: string): ToolCallRecord {
@@ -29,6 +29,7 @@ export function parseToolCallRecord(value: unknown, field: string): ToolCallReco
   }
   const blob = rec['result_blob_hash'];
   const moduleTool = rec['module_tool'];
+  const pluginTool = rec['plugin_tool'];
   return {
     id: str('id'),
     invocation_id: str('invocation_id'),
@@ -41,6 +42,7 @@ export function parseToolCallRecord(value: unknown, field: string): ToolCallReco
     started_at_utc_ms: num('started_at_utc_ms'),
     duration_ms: num('duration_ms'),
     ...(moduleTool != null ? { module_tool: expectString(moduleTool, `${field}.module_tool`) } : {}),
+    ...(pluginTool != null ? { plugin_tool: expectString(pluginTool, `${field}.plugin_tool`) } : {}),
   };
 }
 
