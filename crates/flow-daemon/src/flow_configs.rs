@@ -20,11 +20,11 @@ use axum::{
 use flow_contracts::{
     AgentConfigFile, AgentId, AgentProfile, FieldValidationError, FlowConfigFile,
     FlowConfigFileDocument, FlowEngineBackend, FlowGraph, FlowGraphUiMeta, FlowId, FlowNode,
-    FlowRoundDef, FlowSettings, FlowTurnDef, FlowValue, HarnessDescriptor, HarnessId,
-    ImportFlowResponse, ImportQuarantineReport, InstantiateTemplateRequest,
-    InstantiateTemplateResponse, NodeId, NodeKind, NodePosition, ProjectSettingsFile, StepId,
-    ValidateFlowResponse, ValidationError, WorkspacePaths, YoloConfig, default_ports_for_kind,
-    generate_prefixed_ulid, now_utc_ms,
+    FlowRoundDef, FlowSettings, FlowTemplateListEntry, FlowTurnDef, FlowValue, HarnessDescriptor,
+    HarnessId, ImportFlowResponse, ImportQuarantineReport, InstantiateTemplateRequest,
+    InstantiateTemplateResponse, NodeId, NodeKind, NodePosition, PluginId, ProjectSettingsFile,
+    StepId, ValidateFlowResponse, ValidationError, WorkspacePaths, YoloConfig,
+    default_ports_for_kind, generate_prefixed_ulid, now_utc_ms,
 };
 use flow_engine::{
     TemplateInstantiateError, TemplateInstantiationInput, TurnRoundFlowEngine, ValidationContext,
@@ -426,6 +426,7 @@ fn sanitize_flow_document(
         config: sanitized,
         raw_json,
         secret_warnings: Some(warnings),
+        source_plugin_id: None,
     })
 }
 
@@ -980,16 +981,30 @@ pub async fn list_flow_template_graphs_from(
 /// Reads and compiles all `{data_dir}/flow-templates/*.json` files on disk via
 /// [`TurnRoundFlowEngine`], sorted deterministically without writing to disk.
 pub async fn list_flow_template_graphs(data_dir: &Path) -> Result<Vec<FlowGraph>, DaemonError> {
-    let mut graphs: Vec<(Option<u32>, FlowGraph)> = valid_flow_templates(data_dir)
+    let entries = list_flow_template_entries(data_dir).await?;
+    Ok(entries.into_iter().map(|e| e.graph).collect())
+}
+
+/// [`list_flow_template_graphs`], each with the plugin a contributed template comes from.
+pub async fn list_flow_template_entries(
+    data_dir: &Path,
+) -> Result<Vec<FlowTemplateListEntry>, DaemonError> {
+    let mut graphs: Vec<(Option<u32>, FlowTemplateListEntry)> = valid_flow_templates(data_dir)
         .into_iter()
-        .map(|(cfg, graph)| (cfg.sort_index, graph))
+        .map(|(cfg, graph, source_plugin_id)| {
+            let entry = FlowTemplateListEntry {
+                graph,
+                source_plugin_id,
+            };
+            (cfg.sort_index, entry)
+        })
         .collect();
 
-    graphs.sort_by(|(sort_a, graph_a), (sort_b, graph_b)| {
-        definition_sort_key(*sort_a, graph_a.id.as_str())
-            .cmp(&definition_sort_key(*sort_b, graph_b.id.as_str()))
+    graphs.sort_by(|(sort_a, a), (sort_b, b)| {
+        definition_sort_key(*sort_a, a.graph.id.as_str())
+            .cmp(&definition_sort_key(*sort_b, b.graph.id.as_str()))
     });
-    Ok(graphs.into_iter().map(|(_, graph)| graph).collect())
+    Ok(graphs.into_iter().map(|(_, entry)| entry).collect())
 }
 
 /// The flow template sources: the templates plugins on at app level contribute, then the
@@ -1000,14 +1015,16 @@ fn flow_template_sources(data_dir: &Path) -> BTreeMap<String, Option<(String, St
 }
 
 /// Every valid flow template of [`flow_template_sources`] (a file whose name is not its id, or
-/// that does not validate, is skipped with a warning).
-fn valid_flow_templates(data_dir: &Path) -> Vec<(FlowConfigFile, FlowGraph)> {
+/// that does not validate, is skipped with a warning), with the plugin a contributed one comes
+/// from (`None` for a user file, which wins by id).
+fn valid_flow_templates(data_dir: &Path) -> Vec<(FlowConfigFile, FlowGraph, Option<PluginId>)> {
     let sources = flow_template_sources(data_dir).into_iter();
     let valid = sources.filter_map(|(stem, source)| {
         let (label, raw) = source?;
-        validate_definition_source(&stem, &label, &raw, json_flow_id, |v| {
+        let (cfg, graph) = validate_definition_source(&stem, &label, &raw, json_flow_id, |v| {
             parse_valid_flow_config_value(v, None)
-        })
+        })?;
+        Some((cfg, graph, plugin_definitions::source_plugin_id(&label)))
     });
     valid.collect()
 }
@@ -1038,7 +1055,7 @@ pub async fn list_valid_flow_configs(
     data_dir: &Path,
 ) -> Result<Vec<FlowConfigFile>, DaemonError> {
     let mut by_id: HashMap<String, FlowConfigFile> = HashMap::new();
-    for (cfg, _) in valid_flow_templates(data_dir) {
+    for (cfg, _, _) in valid_flow_templates(data_dir) {
         by_id.insert(cfg.flow_id.as_str().to_owned(), cfg);
     }
     for summary in db.list_flows().await? {
@@ -1066,7 +1083,12 @@ pub async fn load_flow_template_config_document(
 ) -> Result<FlowConfigFileDocument, DaemonError> {
     let (file_path, raw_json) = read_flow_template(data_dir, template_id).await?;
     let config: FlowConfigFile = serde_json::from_str(&raw_json)?;
-    sanitize_flow_document(template_id.clone(), true, file_path, config)
+    let source_plugin_id = plugin_definitions::source_plugin_id(&file_path);
+    let doc = sanitize_flow_document(template_id.clone(), true, file_path, config)?;
+    Ok(FlowConfigFileDocument {
+        source_plugin_id,
+        ..doc
+    })
 }
 
 /// Duplicates `{data_dir}/flow-templates/{id}.json` to `{data_dir}/flow-templates/{copy_id}.json`
@@ -1677,8 +1699,8 @@ async fn duplicate_flow(
 
 async fn list_flow_graph_templates(
     State(state): State<AppState>,
-) -> Result<Json<Vec<FlowGraph>>, DaemonError> {
-    let templates = list_flow_template_graphs(&state.data_dir).await?;
+) -> Result<Json<Vec<FlowTemplateListEntry>>, DaemonError> {
+    let templates = list_flow_template_entries(&state.data_dir).await?;
     Ok(Json(templates))
 }
 
