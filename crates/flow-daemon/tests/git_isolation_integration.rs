@@ -940,9 +940,12 @@ async fn a_card_merges_as_the_global_identity_in_a_repository_without_one() -> T
     Ok(())
 }
 
-/// Identity variables of the daemon (B) neither make an identity reading nor let a card merge:
-/// with no configured identity anywhere, the reading finds none and both cards are refused
-/// before any merge (Blocked, "missing Git identity"); no session branch of any folder moves.
+/// Identity variables of the daemon (B) neither make an identity reading nor let a card merge.
+/// The primary folder has an identity of its own and the second folder has none: B would get the
+/// second folder past an identity check that read the environment, and the primary folder's merge
+/// would then go through before the second one failed. The check reads as the commit does, so
+/// both cards are refused before any merge (Blocked, "missing Git identity") and no session
+/// branch of any folder moves.
 #[tokio::test]
 async fn identity_variables_of_the_daemon_neither_read_nor_merge() -> TestResult {
     let b = [
@@ -960,15 +963,23 @@ async fn identity_variables_of_the_daemon_neither_read_nor_merge() -> TestResult
     }
     let tmp = TempDir::new()?;
     let root = std::fs::canonicalize(tmp.path())?;
-    let ws = user_repo(&root, false)?;
-    // A second folder that has an identity of its own: nothing is merged there either.
+    let ws = user_repo(&root, true)?;
+    // A second folder with no identity of its own (its first commit names one only for itself).
     let other = root.join("other");
     std::fs::create_dir_all(&other)?;
     for args in [
         &["init", "-q", "-b", "main"][..],
-        &["config", "user.name", "T"],
-        &["config", "user.email", "t@example.invalid"],
-        &["commit", "-q", "--allow-empty", "-m", "other"],
+        &[
+            "-c",
+            "user.name=Setup",
+            "-c",
+            "user.email=setup@example.invalid",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "other",
+        ],
     ] {
         git(&other, args)?;
     }
@@ -985,7 +996,19 @@ async fn identity_variables_of_the_daemon_neither_read_nor_merge() -> TestResult
     )
     .await?;
     let project: Project = serde_json::from_value(project)?;
-    assert_eq!(read_identities(&d, &project).await?, [None, None]);
+    // The global config is empty and B is not an identity: only the primary folder's own counts.
+    let uri = format!("/api/git/identity/read?project_id={}", project.id);
+    let (status, view) = send(&d, Method::POST, &uri, None).await?;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    let view: IdentityOverview = serde_json::from_value(view)?;
+    assert_eq!(view.global, None);
+    let reading = |path: &Path| {
+        (view.folders.iter())
+            .find(|f| f.path == path)
+            .map(|f| f.reading.as_ref().map(|r| r.identity.name.clone()))
+    };
+    assert_eq!(reading(&ws), Some(Some("T".to_owned())), "{view:?}");
+    assert_eq!(reading(&other), Some(None), "{view:?}");
 
     let (per_card, mut session) = cards_ended(&d, &s, &store).await?;
     assert!(
