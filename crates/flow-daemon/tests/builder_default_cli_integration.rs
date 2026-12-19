@@ -35,18 +35,18 @@ type Case = (
 const CHILD_ENV: &str = "PROMETHEON_DEFAULT_CLI_CHILD";
 const LOG_ENV: &str = "PROMETHEON_DEFAULT_CLI_LOGS";
 
-/// Claude Code and Pi are installed; Codex is not.
-struct TwoInstalled;
+/// Claude Code and Pi are installed in `.0`; Codex is not.
+struct TwoInstalled(std::path::PathBuf);
 
 #[async_trait]
 impl CliProviderDetector for TwoInstalled {
     async fn detect(&self) -> Vec<HarnessDetection> {
-        ["ClaudeCode", "Pi"]
+        [("ClaudeCode", "claude"), ("Pi", "pi")]
             .into_iter()
-            .map(|id| HarnessDetection {
+            .map(|(id, bin)| HarnessDetection {
                 harness_id: HarnessId::new(id),
                 installed: true,
-                resolved_path: None,
+                resolved_path: Some(self.0.join("detected").join(bin)),
                 version: Some("1.0.0-fake".to_owned()),
                 login: LoginState::Unknown,
                 checked_versions: None,
@@ -89,8 +89,11 @@ async fn builder_runs_on_the_default_cli_when_no_agent_is_picked() -> TestResult
         return run_child().await;
     }
     let tmp = TempDir::new()?;
-    let bin = tmp.path().join("bin");
+    // The fakes detection found, and a copy of each first on PATH that logs elsewhere: the
+    // builder runs only the detected ones.
+    let (bin, detected) = (tmp.path().join("bin"), tmp.path().join("detected"));
     std::fs::create_dir_all(&bin)?;
+    std::fs::create_dir_all(&detected)?;
     #[cfg(unix)]
     for (name, line) in [
         (
@@ -100,14 +103,19 @@ async fn builder_runs_on_the_default_cli_when_no_agent_is_picked() -> TestResult
         ("pi", r#"{"type":"session","id":"pi-sess"}"#),
     ] {
         use std::os::unix::fs::PermissionsExt;
-        let path = bin.join(name);
-        let log = tmp.path().join(format!("{name}.log"));
-        let script = format!(
-            "#!/bin/sh\ncat >/dev/null\n{{ echo '---RUN---'; printf '%s ' \"$@\"; echo; }} >> '{}'\necho '{line}'\n",
-            log.display()
-        );
-        std::fs::write(&path, script)?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+        for (dir, log) in [
+            (&detected, format!("{name}.log")),
+            (&bin, "on-path.log".to_owned()),
+        ] {
+            let path = dir.join(name);
+            let log = tmp.path().join(log);
+            let script = format!(
+                "#!/bin/sh\ncat >/dev/null\n{{ echo '---RUN---'; printf '%s ' \"$@\"; echo; }} >> '{}'\necho '{line}'\n",
+                log.display()
+            );
+            std::fs::write(&path, script)?;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+        }
     }
     let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(
         &std::env::var_os("PATH").unwrap_or_default(),
@@ -143,7 +151,11 @@ async fn run_child() -> TestResult {
         git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
-    let d = start_daemon_with_detector(support::accepted(config), Arc::new(TwoInstalled)).await?;
+    let d = start_daemon_with_detector(
+        support::accepted(config),
+        Arc::new(TwoInstalled(logs.clone())),
+    )
+    .await?;
     let (_, project) = call(
         &d,
         Method::POST,
@@ -261,5 +273,9 @@ async fn run_child() -> TestResult {
             None => assert!(args.contains(check), "case {i}: {args}"),
         }
     }
+    assert!(
+        !logs.join("on-path.log").exists(),
+        "the builder ran a CLI from PATH instead of the detected one"
+    );
     Ok(())
 }

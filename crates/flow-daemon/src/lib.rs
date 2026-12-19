@@ -243,6 +243,14 @@ pub async fn start_daemon_as(
     start_daemon_inner(config, harness_registry, detector, origin).await
 }
 
+/// Same as [`start_daemon`] with a detector that searches no folder, so no CLI on this computer
+/// is found or started: for tests of the shell around the daemon.
+pub async fn start_daemon_without_clis(config: DaemonConfig) -> Result<RunningDaemon, DaemonError> {
+    let none =
+        HostCliProviderDetector::with_options(Some(Vec::new()), std::time::Duration::from_secs(1));
+    start_daemon_with_detector(config, Arc::new(none)).await
+}
+
 /// Same as [`start_daemon`], running the identical startup definition reconciliation while
 /// accepting a custom [`CliProviderDetector`] (e.g., deterministic fake-`PATH` detectors in tests).
 pub async fn start_daemon_with_detector(
@@ -322,6 +330,7 @@ async fn start_daemon_inner(
     let probe = limit_holds::AdapterProbe {
         harnesses: Arc::clone(&harness_registry),
         adapter: Arc::clone(&harness_adapter),
+        detection: detection_cache.clone(),
     };
     let limit_holds =
         limit_holds::LimitHoldScheduler::new(db.clone(), Arc::clone(&workspaces), Arc::new(probe));

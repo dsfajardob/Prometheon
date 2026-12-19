@@ -504,6 +504,12 @@ impl HarnessDetectionCache {
         rx.borrow().clone().unwrap_or_default()
     }
 
+    /// The program `harness_id` runs as ([`flow_engine::detected_binary`]): `None` when
+    /// detection did not find it installed, and then nothing may start it.
+    pub async fn binary(&self, harness_id: &flow_contracts::HarnessId) -> Option<PathBuf> {
+        flow_engine::detected_binary(&self.get().await, harness_id)
+    }
+
     /// Replaces the cached detection list after an explicit `POST /api/harnesses/refresh`.
     pub fn set(&self, detections: Vec<HarnessDetection>) {
         self.detections.send_replace(Some(detections));
