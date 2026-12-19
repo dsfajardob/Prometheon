@@ -16,6 +16,7 @@ import {
   CheckCircle2, ChevronDown, Folder, FolderPlus, GitBranch, HardDrive, Lock, Pencil, Plus, Save, ShieldCheck, Terminal, Trash2, Unlock, X,
 } from 'lucide-react';
 import { FolderPreflightPanel } from './FolderPreflightPanel';
+import { GitInitConfirmModal } from './GitInitConfirmModal';
 import {
   buildInputClassName, extractSubmissionError, getFolderAccessMeta, getFolderLinkStatusMeta, getPrimaryFolder,
   linkedFolderToInput, mergeFieldErrors, normalizeIgnoredCopyPath, parseFolderAccessMode, resolveOutputSinkPreview, validateIgnoredCopyPath,
@@ -147,6 +148,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
   const [loadingBranches, setLoadingBranches] = useState<boolean>(false);
   const [pendingGitInit, setPendingGitInit] = useState<{ readonly req: CreateLinkedFolderRequest; readonly preview: GitInitPreview } | null>(null);
 
+  const [gitInitFolder, setGitInitFolder] = useState<LinkedFolder | null>(null);
   const [openPreflightId, setOpenPreflightId] = useState<string | null>(null);
   const [preflightByFolderId, setPreflightByFolderId] = useState<Readonly<Record<string, FolderPreflightReport>>>({});
   const [preflightLoadingId, setPreflightLoadingId] = useState<string | null>(null);
@@ -654,6 +656,8 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                 const targetBranch = folder.default_target_branch ?? null;
                 const checkCmd = folder.check_command ?? null;
                 const isRemoving = removingFolderId === folder.id;
+                // Git init is offered only on a writable linked folder that is not a Git repository.
+                const offersGitInit = apiClient?.initFolderGit !== undefined && folder.access === 'ReadWrite' && folder.is_writable_on_disk && statusMeta.label === 'Non-Git';
 
                 return (
                   <div
@@ -738,6 +742,11 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                       <Button type="button" variant="ghost" size="xs" disabled={isBusy} testId={`preflight-trigger-${folder.id}`} onClick={(): void => { if (openPreflightId === folder.id) { setOpenPreflightId(null); } else { void runPreflight(folder.id); } }}>
                         <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" /><span>Can agents work here?</span>
                       </Button>
+                      {offersGitInit ? (
+                        <Button type="button" variant="ghost" size="xs" disabled={isBusy} testId={`git-init-offer-${folder.id}`} onClick={(): void => setGitInitFolder(folder)}>
+                          <GitBranch className="h-3.5 w-3.5" aria-hidden="true" /><span>Set up Git</span>
+                        </Button>
+                      ) : null}
                       {isRemoving ? (
                         <span className="text-[11px] text-muted-foreground">
                           Removing...
@@ -949,6 +958,17 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
           </form>
         </Panel>
       </PageContainer>
+
+      {gitInitFolder !== null && apiClient?.previewFolderGitInit !== undefined && apiClient.initFolderGit !== undefined ? (
+        <GitInitConfirmModal
+          key={gitInitFolder.id}
+          folder={gitInitFolder}
+          onPreview={apiClient.previewFolderGitInit}
+          onConfirm={apiClient.initFolderGit}
+          onInitialized={(updated): void => { setLocalFolders((prev) => prev.map((f) => (f.id === updated.id ? updated : f))); setGitInitFolder(null); }}
+          onClose={(): void => setGitInitFolder(null)}
+        />
+      ) : null}
 
       <Dialog open={dialogOpen} onOpenChange={(open): void => { if (!open) setPendingGitInit(null); setDialogOpen(open); }}>
         <DialogContent testId="folder-editor-dialog" className="max-w-xl overflow-y-auto">

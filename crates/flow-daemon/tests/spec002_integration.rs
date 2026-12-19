@@ -2919,8 +2919,8 @@ async fn epc003_project_settings_sync_folderless_sessions_and_clean_delete() -> 
         documents_folder_id: None,
         documents_of_record: None,
         rag_strategy: Some("fts".to_owned()),
-        git_name: Some("Ada Lovelace".to_owned()),
-        git_email: Some("ada@prometheon.local".to_owned()),
+        git_name: None,
+        git_email: None,
         yolo_defaults: Some(false),
         yolo: None,
         delivery_policy: Some(DeliveryPolicy::Manual),
@@ -2935,12 +2935,17 @@ async fn epc003_project_settings_sync_folderless_sessions_and_clean_delete() -> 
         preferences: None,
     };
 
+    // A Git name or address sent in is dropped: commits use the repository's identity (D-069).
     let (patch_st, patched): (StatusCode, Project) = send_json(
         &daemon,
         Method::PATCH,
         &format!("/api/projects/{}", project.id),
         Some(serde_json::to_value(UpdateProjectRequest {
-            settings: Some(valid_settings.clone()),
+            settings: Some(ProjectSettings {
+                git_name: Some("Ada Lovelace".to_owned()),
+                git_email: Some("ada@prometheon.local".to_owned()),
+                ..valid_settings.clone()
+            }),
             ..UpdateProjectRequest::default()
         })?),
     )

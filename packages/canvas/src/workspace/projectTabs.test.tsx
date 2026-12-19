@@ -1502,6 +1502,55 @@ describe('FoldersTab', () => {
     expect(postPayloads[2]?.['confirm_git_init']).toBe(true);
   });
 
+  it.each([
+    { name: 'initializes with the kept .gitignore lines', initError: null },
+    { name: 'shows the daemon reason and git config commands for a missing identity', initError: "missing Git identity: no user.name and user.email to make the initial commit in '/Users/dev/scratch' with" },
+  ])('Set up Git on a writable non-Git folder: $name', async ({ initError }) => {
+    window.innerWidth = 1440;
+    window.innerHeight = 900;
+    const nonGit: LinkedFolder = { id: 'fld_scratch', path: '/Users/dev/scratch', label: 'Scratch', is_primary_output: false, access: 'ReadWrite', is_writable_on_disk: true, git_branch: null, description: '', is_git_repo: false, link_status: 'NonGit' };
+    const readOnly: LinkedFolder = { ...nonGit, id: 'fld_ro', label: 'Docs', access: 'ReadOnly' };
+    const project = makeProject({ id: 'prj_gitinit_modal' });
+    const withFolders = { ...project, linked_folders: [...project.linked_folders, nonGit, readOnly] };
+    const previewFolderGitInit = vi.fn(async (folderId: string) => ({
+      path: `/Users/dev/${folderId}`, file_count: 9, sample_files: ['a.ts', 'b.ts', 'c.ts', 'd.ts', 'e.ts', 'f.ts', 'g.ts'], ignored_count: 3, proposed_branch: 'main', proposed_gitignore: ['node_modules/', '.env'],
+    }));
+    const initFolderGit = vi.fn(async (folderId: string, _gitignore: readonly string[]): Promise<LinkedFolder> => {
+      if (initError !== null) throw new Spec002ApiError(422, initError, []);
+      return { ...nonGit, id: folderId, git_branch: 'main', is_git_repo: true, link_status: 'Ready' };
+    });
+    const client: Spec002ApiClient = { ...createSpec002ApiClient('http://127.0.0.1:4310'), previewFolderGitInit, initFolderGit };
+
+    render(<FoldersTab project={withFolders} apiClient={client} onUpdateFolders={vi.fn().mockResolvedValue(withFolders)} />);
+
+    // Offered only on the writable non-Git folder; nothing runs before it is opened.
+    expect(screen.queryByTestId('git-init-offer-fld_primary_01')).toBeNull();
+    expect(screen.queryByTestId('git-init-offer-fld_ro')).toBeNull();
+    expect(previewFolderGitInit).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('git-init-offer-fld_scratch'));
+
+    const files = await screen.findByTestId('git-init-modal-files');
+    expect(previewFolderGitInit).toHaveBeenCalledWith('fld_scratch');
+    expect(files.textContent).toContain('9');
+    expect(files.textContent).toContain('and 3 more');
+    expect(files.innerHTML).toContain('tabular-nums');
+    expect(initFolderGit).not.toHaveBeenCalled();
+    const envLine = screen.getByTestId<HTMLInputElement>('git-init-gitignore-.env');
+    expect(envLine.checked).toBe(true);
+    fireEvent.click(envLine);
+    fireEvent.click(screen.getByTestId('git-init-modal-confirm'));
+
+    await waitFor(() => { expect(initFolderGit).toHaveBeenCalledWith('fld_scratch', ['node_modules/']); });
+    if (initError === null) {
+      await waitFor(() => { expect(screen.queryByTestId('git-init-modal')).toBeNull(); });
+      expect(screen.getByTestId('linked-folder-status-fld_scratch').textContent).toBe('Ready');
+      expect(screen.queryByTestId('git-init-offer-fld_scratch')).toBeNull();
+    } else {
+      expect((await screen.findByTestId('git-init-modal-error')).textContent).toContain('missing Git identity');
+      expect(screen.getByTestId('git-init-identity-commands').textContent).toContain('git config --global user.email');
+    }
+  });
+
   it('renders FolderPreflightPanel grouped across Layout/State/Rules/Names/Place and refreshes via GET /api/folders/{id}/preflight', async () => {
     window.innerWidth = 1440;
     window.innerHeight = 900;
@@ -1942,20 +1991,17 @@ describe('Project 7-tab workspace, ProjectSessionsTab & ProjectSettingsTab', () 
     fireEvent.change(screen.getByTestId('project-settings-description'), {
       target: { value: 'Updated workspace description' },
     });
-    fireEvent.change(screen.getByTestId('project-settings-git-name'), {
-      target: { value: 'Prometheon Bot' },
-    });
-    fireEvent.change(screen.getByTestId('project-settings-git-email'), {
-      target: { value: 'bot@prometheon.dev' },
-    });
+    expect(screen.queryByTestId('project-settings-git-name')).toBeNull();
+    expect(screen.queryByTestId('project-settings-git-email')).toBeNull();
     fireEvent.click(screen.getByTestId('project-settings-yolo-defaults'));
     fireEvent.change(screen.getByTestId('project-settings-delivery-policy'), {
       target: { value: 'Manual' },
     });
-    fireEvent.change(
-      screen.getByTestId('project-settings-commit-author-mode'),
-      { target: { value: 'UseGitConfig' } },
-    );
+    const squash = screen.getByTestId('project-settings-commit-author-UseGitConfig');
+    expect(squash.textContent).toBe('Squash under my name');
+    expect(screen.getByTestId('project-settings-commit-author-KeepAgentName').getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(squash);
+    expect(squash.getAttribute('aria-pressed')).toBe('true');
     fireEvent.click(screen.getByTestId('project-settings-card-commits'));
     fireEvent.click(screen.getByTestId('project-settings-tidy-up'));
     fireEvent.change(
@@ -1975,8 +2021,6 @@ describe('Project 7-tab workspace, ProjectSessionsTab & ProjectSettingsTab', () 
       description: 'Updated workspace description',
       settings: {
         rag_strategy: 'none',
-        git_name: 'Prometheon Bot',
-        git_email: 'bot@prometheon.dev',
         yolo_defaults: true,
         delivery_policy: 'Manual',
         commit_author_mode: 'UseGitConfig',

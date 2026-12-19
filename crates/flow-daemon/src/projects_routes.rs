@@ -601,7 +601,12 @@ async fn update_project(
         {
             errors.push(secret_err);
         }
-        project.settings = Some(settings);
+        // The app keeps no Git name or address: commits use the repository's identity (D-069).
+        project.settings = Some(ProjectSettings {
+            git_name: None,
+            git_email: None,
+            ..settings
+        });
     }
 
     let folders_replaced = req.linked_folders.is_some();
