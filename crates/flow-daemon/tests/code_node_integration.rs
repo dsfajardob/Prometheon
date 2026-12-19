@@ -5,6 +5,8 @@
     clippy::wildcard_enum_match_arm
 )]
 
+mod support;
+
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -299,11 +301,11 @@ async fn python_and_shell_execution_with_env_isolation_and_daemon_run() -> TestR
     let head_sha = init_git_repo(&ws_root).await?;
 
     let daemon = start_daemon_with_detector(
-        DaemonConfig {
+        support::accepted(DaemonConfig {
             data_dir,
             port: 0,
             ..DaemonConfig::default()
-        },
+        }),
         Arc::new(EmptyDetector),
     )
     .await?;
@@ -989,11 +991,11 @@ async fn test_run_endpoint_parses_stdout_captures_stderr_and_enforces_timeout() 
     tokio::fs::create_dir_all(&ws_root).await?;
 
     let daemon = start_daemon_with_detector(
-        DaemonConfig {
+        support::accepted(DaemonConfig {
             data_dir: data_dir.clone(),
             port: 0,
             ..DaemonConfig::default()
-        },
+        }),
         Arc::new(EmptyDetector),
     )
     .await?;
@@ -1266,11 +1268,11 @@ async fn review_code_endpoint_unquarantines_imported_flow_and_records_history() 
     let marker = tmp.path().join("executed_marker.txt");
 
     let daemon = start_daemon_with_detector(
-        DaemonConfig {
+        support::accepted(DaemonConfig {
             data_dir: data_dir.clone(),
             port: 0,
             ..DaemonConfig::default()
-        },
+        }),
         Arc::new(EmptyDetector),
     )
     .await?;

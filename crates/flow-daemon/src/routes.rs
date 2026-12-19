@@ -618,6 +618,11 @@ pub fn build_router(
         .merge(crate::conversations_routes::conversations_router())
         .merge(crate::limits_routes::limits_router())
         .merge(crate::session_ws_routes::session_ws_router())
+        .merge(crate::disclaimer::disclaimer_router())
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::disclaimer::launch_gate,
+        ))
         .fallback(api_not_found)
         .with_state(state.clone());
 

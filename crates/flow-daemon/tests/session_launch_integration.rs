@@ -5,6 +5,8 @@
     clippy::wildcard_enum_match_arm
 )]
 
+mod support;
+
 use std::{path::Path, sync::Arc};
 
 use async_trait::async_trait;
@@ -92,7 +94,7 @@ async fn boot(data: &Path, ws: &Path) -> TestResult<(RunningDaemon, Project)> {
         port: 0,
         ..DaemonConfig::default()
     };
-    let d = start_daemon_with_detector(config, Arc::new(FakeHermes)).await?;
+    let d = start_daemon_with_detector(support::accepted(config), Arc::new(FakeHermes)).await?;
     let agent: AgentProfile = serde_json::from_value(json!({
         "id": "agt_launch", "project_id": null, "name": "Builder", "role": "worker", "avatar_cas_hash": null,
         "runtime": {"runtime_kind": "cli_harness", "provider": "Hermes", "model": "hermes-default", "effort": null,

@@ -5,6 +5,8 @@
     clippy::wildcard_enum_match_arm
 )]
 
+mod support;
+
 use std::{
     num::NonZeroU32,
     path::{Path, PathBuf},
@@ -121,11 +123,11 @@ async fn boot_validation_daemon(data_dir: &Path) -> TestResult<(RunningDaemon, A
         calls: Arc::clone(&calls),
     });
     let daemon = start_daemon_with_detector(
-        DaemonConfig {
+        support::accepted(DaemonConfig {
             data_dir: data_dir.to_path_buf(),
             port: 0,
             ..DaemonConfig::default()
-        },
+        }),
         detector,
     )
     .await?;

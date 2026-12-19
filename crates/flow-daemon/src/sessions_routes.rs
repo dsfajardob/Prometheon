@@ -1211,6 +1211,8 @@ pub(crate) async fn create_session_as(
     mut req: CreateSessionRequest,
     trigger_attribution: Option<TriggerAttribution>,
 ) -> Result<(StatusCode, Json<Session>), Spec002ApiError> {
+    // Every session start passes here, a trigger's included (FTR-CONSENT).
+    crate::disclaimer::require_accepted(&state).await?;
     let mut errors = Vec::new();
     let flow_launch = req.turns.is_empty() && req.flow_id.is_some();
     if flow_launch {

@@ -12,6 +12,8 @@
 //! across a restart) and a gate whose turn is deleted closes. A human review node waits at a
 //! gate of its own, and a turn with an open gate cannot be completed or unticked past it.
 
+mod support;
+
 use std::{num::NonZeroU32, os::unix::fs::PermissionsExt, path::Path, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
@@ -83,7 +85,7 @@ async fn boot(dirs: &(TempDir, TempDir, TempDir)) -> TestResult<RunningDaemon> {
         ..DaemonConfig::default()
     };
     let cli = dirs.2.path().join("hermes");
-    Ok(start_daemon_with_detector(config, Arc::new(FakeHermes(cli))).await?)
+    Ok(start_daemon_with_detector(support::accepted(config), Arc::new(FakeHermes(cli))).await?)
 }
 
 /// Boots a daemon whose Hermes prints two cards, a rejecting verdict or `done`, with a flow of

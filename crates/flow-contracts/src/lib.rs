@@ -48,8 +48,8 @@ pub use delivery::{
     session_short_hash,
 };
 pub use disclaimer::{
-    DISCLAIMER_SCHEMA_VERSION, DisclaimerAcceptance, DisclaimerDefinitionFile, DisclaimerSection,
-    DisclaimerStatus, DisclaimerTopic,
+    AcceptDisclaimerRequest, DISCLAIMER_SCHEMA_VERSION, DisclaimerAcceptance,
+    DisclaimerDefinitionFile, DisclaimerSection, DisclaimerStatus, DisclaimerTopic, DisclaimerView,
 };
 pub use flow_schema::{
     FlowNodeTurnTask, FlowOverviewResponse, FlowOverviewTurnSummary, FlowRouterBindingDef,

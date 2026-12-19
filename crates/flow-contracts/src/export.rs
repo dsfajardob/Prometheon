@@ -567,6 +567,8 @@ pub fn collect_types() -> Types {
         .register::<crate::disclaimer::DisclaimerDefinitionFile>()
         .register::<crate::disclaimer::DisclaimerAcceptance>()
         .register::<crate::disclaimer::DisclaimerStatus>()
+        .register::<crate::disclaimer::DisclaimerView>()
+        .register::<crate::disclaimer::AcceptDisclaimerRequest>()
 }
 
 /// Renders the TypeScript contract definitions as a deterministic string.

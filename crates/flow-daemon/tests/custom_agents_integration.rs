@@ -5,6 +5,8 @@
     clippy::wildcard_enum_match_arm
 )]
 
+mod support;
+
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -185,11 +187,11 @@ async fn custom_agent_import_hash_gate_prepare_trial_and_library_sync() -> TestR
     let initial_hash = blake3::hash(initial_py.as_bytes()).to_hex().to_string();
 
     let daemon = start_daemon_with_detector(
-        DaemonConfig {
+        support::accepted(DaemonConfig {
             data_dir: data_dir.clone(),
             port: 0,
             ..DaemonConfig::default()
-        },
+        }),
         Arc::new(EmptyDetector),
     )
     .await?;

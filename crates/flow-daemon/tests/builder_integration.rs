@@ -5,6 +5,8 @@
     clippy::wildcard_enum_match_arm
 )]
 
+mod support;
+
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -358,11 +360,11 @@ async fn run_e2e_child() -> TestResult {
     tokio::fs::create_dir_all(&ws_dir).await?;
 
     let daemon = start_daemon_with_detector(
-        DaemonConfig {
+        support::accepted(DaemonConfig {
             data_dir: data_dir.clone(),
             port: 0,
             ..DaemonConfig::default()
-        },
+        }),
         Arc::new(AllInstalledDetector),
     )
     .await?;
