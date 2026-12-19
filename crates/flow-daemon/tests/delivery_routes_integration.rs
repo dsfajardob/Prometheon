@@ -82,8 +82,8 @@ async fn documents_stay_private_when_off_and_round_trip_on_the_session_branch() 
     let (code, workspace) = (tmp.path().join("code"), tmp.path().join("ws"));
     repo(&code)?;
     let storage = SessionStorage::of(&WorkspacePaths::of(&workspace), &sid)?;
-    storage.write_doc("spec.md", Some(b"v1")).await?;
-    assert!(storage.write_doc("../escape.md", Some(b"x")).await.is_err());
+    storage.write_doc("spec.md", b"v1").await?;
+    assert!(storage.write_doc("../escape.md", b"x").await.is_err());
     let folder = LinkedFolder {
         id: "fld_code".to_owned(),
         path: code.clone(),
@@ -127,7 +127,7 @@ async fn documents_stay_private_when_off_and_round_trip_on_the_session_branch() 
         contracts: contracts.clone(),
     };
     assert!(off.documents_in(&storage).await.is_none());
-    let out = off.documents_out(&storage, &driver, &sid, &bindings, "Docs");
+    let out = off.documents_out(&storage, &driver, (&sid, &bindings[..]), "Docs");
     assert!(out.await.is_none());
     assert!(off.documents_back(&storage, &code, &head).await.is_none());
     assert_eq!(fingerprint(&code)?, before);
@@ -141,7 +141,7 @@ async fn documents_stay_private_when_off_and_round_trip_on_the_session_branch() 
         .documents()?,
         ..off
     };
-    let out = on.documents_out(&storage, &driver, &sid, &bindings, "Docs");
+    let out = on.documents_out(&storage, &driver, (&sid, &bindings[..]), "Docs");
     let Some(SessionEvent::DocumentsSynced {
         written,
         commit,
@@ -222,8 +222,8 @@ async fn copy_to_project_is_all_or_nothing_and_asks_before_replacing() -> TestRe
     let (_, session) = send(&daemon, Method::POST, "/api/sessions", body).await?;
     let sid = SessionId::new(session["id"].as_str().ok_or("no session")?);
     let storage = SessionStorage::of(&WorkspacePaths::of(&root), &sid)?;
-    storage.write_doc("spec.md", Some(b"# Spec")).await?;
-    storage.write_doc("notes.md", Some(b"# Notes")).await?;
+    storage.write_doc("spec.md", b"# Spec").await?;
+    storage.write_doc("notes.md", b"# Notes").await?;
     std::fs::create_dir_all(root.join("docs"))?;
     std::fs::write(root.join("docs/spec.md"), "mine")?;
     let head = git(&root, &["rev-parse", "HEAD"])?;

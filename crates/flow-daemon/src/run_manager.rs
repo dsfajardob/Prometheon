@@ -1670,8 +1670,7 @@ impl RunManager {
                 }
             }
         }
-        // A session step run reads its session's documents from a fresh copy of its own:
-        // whatever it writes there is dropped, never synced back.
+        // A session step reads its session's documents from a fresh copy; its writes are dropped.
         if let Some(bridge) = &session {
             let snapshot = run_docs_snapshot(&workspace, &bridge.session_id, &run_id).await;
             read_only_dirs.extend(snapshot);

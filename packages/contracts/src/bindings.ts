@@ -971,11 +971,7 @@ export type CopySessionDocsRequest = {
 	 *  that would replace any file writes nothing.
 	 */
 	overwrite?: boolean | null,
-	/**
-	 *  The existing files (as `CopySessionDocsResponse::existing_paths` named them) the user
-	 *  confirmed replacing. A copy replaces files only when this lists exactly those that
-	 *  exist; else it writes nothing and answers 409 with them.
-	 */
+	/**  The existing files the user confirmed replacing: exactly those, or 409 and no write. */
 	confirm_overwrite?: string[] | null,
 };
 

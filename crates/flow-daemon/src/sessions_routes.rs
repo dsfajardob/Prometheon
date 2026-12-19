@@ -23,18 +23,19 @@ use flow_contracts::session_runtime::{
 use flow_contracts::{
     AgentId, AgentOverride, AgentProfile, AgentRuntimeConfig, AssetHandle, AssetKind, AssetStore,
     AttemptEnd, AttentionItem, Blake3Hash, BoardColumn, CardExecutionState, CardId,
-    CreateSessionCardRequest, CreateSessionRequest, CreateSessionTurnInput, EventStore,
-    FieldValidationError, FlowConfigFile, FlowEngineBackend, FlowGraph, FlowId, FlowNodeUiMeta,
-    FlowSettings, FolderAccessMode, FolderLinkStatus, FolderPreflightStatus, HarnessDescriptor,
-    HarnessId, LinkedFolder, LocalServerProbe, NewEvent, NodeId, NodeKind, OutputContract,
-    OutputKind, ProjectId, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecVersion,
-    ReviseSessionSpecRequest, ReviseSessionSpecResponse, Session, SessionAttachment, SessionCard,
-    SessionCheckpoint, SessionEvent, SessionFolderBinding, SessionId, SessionLaunchSnapshot,
-    SessionPreflightReport, SessionPreflightResponse, SessionStatus, SessionTemplateConfigFile,
-    SessionTemplateDocument, SessionTurn, SpecDocument, SyncTurnCardsRequest, TriggerAttribution,
-    TurnConversationItem, TurnId, TurnOutputRecord, TurnStatus, UpdateSessionCardRequest,
-    UpdateSessionRequest, UpdateSessionTurnRequest, UpdateSessionYoloRequest, WorkspacePaths,
-    YoloConfig, generate_prefixed_ulid, is_safe_relative_path, now_utc_ms,
+    CopySessionDocsRequest, CopySessionDocsResponse, CreateSessionCardRequest,
+    CreateSessionRequest, CreateSessionTurnInput, EventStore, FieldValidationError, FlowConfigFile,
+    FlowEngineBackend, FlowGraph, FlowId, FlowNodeUiMeta, FlowSettings, FolderAccessMode,
+    FolderLinkStatus, FolderPreflightStatus, HarnessDescriptor, HarnessId, LinkedFolder,
+    LocalServerProbe, NewEvent, NodeId, NodeKind, OutputContract, OutputKind, ProjectId,
+    ProjectSpecDetail, ProjectSpecStatus, ProjectSpecVersion, ReviseSessionSpecRequest,
+    ReviseSessionSpecResponse, Session, SessionAttachment, SessionCard, SessionCheckpoint,
+    SessionEvent, SessionFolderBinding, SessionId, SessionLaunchSnapshot, SessionPreflightReport,
+    SessionPreflightResponse, SessionStatus, SessionTemplateConfigFile, SessionTemplateDocument,
+    SessionTurn, SpecDocument, SyncTurnCardsRequest, TriggerAttribution, TurnConversationItem,
+    TurnId, TurnOutputRecord, TurnStatus, UpdateSessionCardRequest, UpdateSessionRequest,
+    UpdateSessionTurnRequest, UpdateSessionYoloRequest, WorkspacePaths, YoloConfig,
+    generate_prefixed_ulid, is_safe_relative_path, now_utc_ms,
 };
 use flow_engine::{
     DEFAULT_SPEC_DOC_PATH, LOCAL_MODEL_PREFIX, LimitHold, LimitWhy, PreflightFacts,
@@ -76,6 +77,7 @@ use crate::{
     },
     routes::AppState,
     session_driver::{RUN_GONE, remove_session_card_worktrees},
+    session_storage::SessionStorage,
     sessions_db::{
         apply_turn_status_transition, attach_open_gates, build_session_turn,
         compute_session_status, derive_attention_items, find_next_active_turn_id, gate_closed_by,
@@ -135,6 +137,10 @@ pub fn sessions_router() -> Router<AppState> {
         .route(
             "/sessions/{id}/cards/{card_id}",
             patch(update_session_card).delete(delete_session_card),
+        )
+        .route(
+            "/sessions/{id}/copy-to-project",
+            post(copy_session_to_project),
         )
         .route("/sessions/{id}/spec/revise", post(revise_session_spec))
         .route("/sessions/{id}/pause", post(pause_session))
@@ -514,7 +520,7 @@ fn field_err(
     }
 }
 
-pub(crate) fn unprocessable_field(
+fn unprocessable_field(
     field: impl Into<String>,
     code: &str,
     message: impl Into<String>,
@@ -3709,12 +3715,230 @@ async fn list_attention_items(
     Ok(Json(items))
 }
 
+// ─── COPY SESSION DOCS TO PROJECT FOLDER ────────────────────────────────────
+
+fn normalize_safe_rel_path(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if !is_safe_relative_path(trimmed) {
+        return None;
+    }
+    let segments: Vec<&str> = trimmed
+        .split(['/', '\\'])
+        .filter(|s| !s.is_empty() && *s != ".")
+        .collect();
+    let has_internal = segments
+        .iter()
+        .any(|s| s.eq_ignore_ascii_case(".git") || s.eq_ignore_ascii_case(".prometheon"));
+    (!segments.is_empty() && !has_internal).then(|| segments.join("/"))
+}
+
 fn is_single_normal_segment(raw: &str) -> bool {
     let mut comps = Path::new(raw).components();
     matches!(
         (comps.next(), comps.next()),
         (Some(Component::Normal(_)), None)
     )
+}
+
+fn turn_output_doc_rel_path(output: &TurnOutputRecord, turn_order: u32, idx: usize) -> String {
+    if let Some(rel) = output
+        .branch_or_path
+        .as_deref()
+        .and_then(normalize_safe_rel_path)
+    {
+        return rel;
+    }
+    let trimmed_label = output.label.trim();
+    if (trimmed_label.ends_with(".md") || trimmed_label.ends_with(".txt"))
+        && let Some(rel) = normalize_safe_rel_path(trimmed_label)
+    {
+        return rel;
+    }
+    let mut slug = String::new();
+    let mut prev_dash = false;
+    for ch in trimmed_label.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !prev_dash && !slug.is_empty() {
+            slug.push('-');
+            prev_dash = true;
+        }
+    }
+    let slug = slug.trim_matches('-');
+    if slug.is_empty() {
+        format!("turn-{}-{}.md", turn_order.saturating_add(1), idx + 1)
+    } else {
+        format!("{slug}.md")
+    }
+}
+
+/// What a session can copy to the project by path: documents, cards and done turns' reports.
+pub(crate) async fn collect_session_docs(
+    paths: &WorkspacePaths,
+    session: &Session,
+) -> Result<BTreeMap<String, (flow_contracts::SessionDocumentItem, Vec<u8>)>, Spec002ApiError> {
+    use flow_contracts::SessionDocumentKind::{Card, Report, Spec};
+    let storage = SessionStorage::of(paths, &session.id).map_err(Spec002ApiError::bad_request)?;
+    let held = storage.read_docs().await;
+    let held = held.map_err(|why| unprocessable_field("documents", "unreadable", why))?;
+    let mut docs = BTreeMap::new();
+    let mut add = |relative_path: String, kind, title, bytes| {
+        let item = flow_contracts::SessionDocumentItem {
+            relative_path: relative_path.clone(),
+            kind,
+            title,
+        };
+        docs.entry(relative_path).or_insert((item, bytes));
+    };
+    for (rel, bytes) in held {
+        if let Some(rel) = normalize_safe_rel_path(&rel) {
+            let title = rel.rsplit('/').next().unwrap_or(&rel).to_owned();
+            add(rel, Spec, title, bytes);
+        }
+    }
+    for card in &session.cards {
+        let title = format!("{}: {}", card.code, card.title);
+        if let Some(rel) = normalize_safe_rel_path(&format!("cards/{}.md", card.code)) {
+            let body = format!("# {title}\n\n{}\n", card.brief.trim_end());
+            add(rel, Card, title, body.into_bytes());
+        }
+    }
+    for turn in &session.turns {
+        if turn.status != TurnStatus::Done {
+            continue;
+        }
+        for (idx, output) in turn.outputs.iter().enumerate() {
+            if !matches!(
+                output.kind,
+                OutputKind::Text | OutputKind::Any | OutputKind::Data | OutputKind::Verdict
+            ) {
+                continue;
+            }
+            let rel_path = turn_output_doc_rel_path(output, turn.order_index, idx);
+            let body = if output.summary.trim_start().starts_with('#') {
+                format!("{}\n", output.summary.trim_end())
+            } else if output.summary.trim().is_empty() {
+                format!("# {}\n", output.label.trim())
+            } else {
+                format!(
+                    "# {}\n\n{}\n",
+                    output.label.trim(),
+                    output.summary.trim_end()
+                )
+            };
+            let title = output.label.trim().to_owned();
+            add(rel_path, Report, title, body.into_bytes());
+        }
+    }
+
+    Ok(docs)
+}
+
+async fn copy_session_to_project(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<CopySessionDocsRequest>,
+) -> Result<(StatusCode, Json<CopySessionDocsResponse>), Spec002ApiError> {
+    let session_id = SessionId::new(id);
+    let (store, session) = find_session_store_for_write(&state, &session_id).await?;
+    let linked_folders = load_probed_project_folders(
+        &store,
+        session.project_id.as_ref(),
+        session.updated_at_utc_ms,
+    )
+    .await?;
+
+    let target_fid = req.folder_id.trim();
+    if target_fid.is_empty() {
+        return Err(unprocessable_field(
+            "folder_id",
+            "required",
+            "Target folder_id is required",
+        ));
+    }
+    let Some(folder) = linked_folders.iter().find(|f| f.id == target_fid) else {
+        return Err(unprocessable_field(
+            "folder_id",
+            "folder_not_found",
+            format!("Folder '{target_fid}' does not belong to this project"),
+        ));
+    };
+    if folder.link_status == Some(FolderLinkStatus::NotFound) {
+        return Err(unprocessable_field(
+            "folder_id",
+            "folder_not_found",
+            format!("Target folder '{}' does not exist on disk", folder.label),
+        ));
+    }
+    if folder.access != FolderAccessMode::ReadWrite
+        || folder.link_status == Some(FolderLinkStatus::NotWritable)
+    {
+        return Err(unprocessable_field(
+            "folder_id",
+            "folder_not_writable",
+            format!(
+                "Target folder '{}' is read-only or not writable",
+                folder.label
+            ),
+        ));
+    }
+
+    let subdir = match req.target_subdir.as_deref().map(str::trim) {
+        None | Some("") => "docs".to_owned(),
+        Some(".") => ".".to_owned(),
+        Some(raw) => normalize_safe_rel_path(raw).ok_or_else(|| {
+            unprocessable_field(
+                "target_subdir",
+                "invalid_relative_path",
+                "target_subdir must be '.' or a safe relative path",
+            )
+        })?,
+    };
+    let requested_filter = req
+        .relative_paths
+        .map(|paths| {
+            paths
+                .iter()
+                .enumerate()
+                .map(|(idx, raw)| {
+                    normalize_safe_rel_path(raw).ok_or_else(|| {
+                        unprocessable_field(
+                            format!("relative_paths.{idx}"),
+                            "invalid_relative_path",
+                            format!("Relative path '{raw}' is unsafe or invalid"),
+                        )
+                    })
+                })
+                .collect::<Result<BTreeSet<_>, _>>()
+        })
+        .transpose()?;
+
+    let docs = collect_session_docs(store.paths(), &session).await?;
+    let files: Vec<(String, Vec<u8>)> = (docs.into_iter())
+        .filter(|(rel, _)| requested_filter.as_ref().is_none_or(|f| f.contains(rel)))
+        .map(|(rel, (_, bytes))| match subdir.as_str() {
+            "." => (rel, bytes),
+            dir => (format!("{dir}/{rel}"), bytes),
+        })
+        .collect();
+    let storage = SessionStorage::of(store.paths(), &session_id);
+    let storage = storage.map_err(Spec002ApiError::bad_request)?;
+    let confirmed = req.confirm_overwrite.unwrap_or_default();
+    let copy = storage.copy_to_folder(&folder.path, &files, &confirmed);
+    let refused = |why| unprocessable_field("folder_id", "copy_refused", why);
+    let copied = copy.await.map_err(refused)?;
+    let (status, written_paths, existing_paths) = match copied {
+        Ok(written) => (StatusCode::OK, written, None),
+        Err(existing) => (StatusCode::CONFLICT, Vec::new(), Some(existing)),
+    };
+    let folder_id = folder.id.clone();
+    let response = CopySessionDocsResponse {
+        folder_id,
+        written_paths,
+        existing_paths,
+    };
+    Ok((status, Json(response)))
 }
 
 // ─── SESSION SPEC REVISION ──────────────────────────────────────────────────

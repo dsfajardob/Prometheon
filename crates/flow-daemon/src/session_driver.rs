@@ -3435,59 +3435,40 @@ impl Driver {
     }
 }
 
-/// Documents of record (DOCUMENTS-04): kept in the session's private storage; copied with the
-/// repository only while the project turns `documents_of_record` on. A failure is reported
-/// and never fails a turn.
+/// Documents of record (DOCUMENTS-04): a failure is reported and never fails a turn.
 impl Driver {
-    /// The project's document sync when it is on, with the output contracts of the flow's
-    /// agents; `None` when it is off or cannot be read (logged).
-    async fn document_sync(&self) -> Option<DocumentSync> {
+    /// The document sync when the project turns it on, the session's storage and the session.
+    async fn document_sync(&self) -> Option<(DocumentSync, SessionStorage, Session)> {
         let db = self.store.db();
         let project = db.get_workspace_project().await.ok().flatten();
-        let settings = project.and_then(|p| p.settings).unwrap_or_default();
-        let settings = match settings.documents() {
-            Ok(settings) if settings.sync_documents_to_repo => settings,
-            Ok(_) => return None,
-            Err(err) => {
-                tracing::warn!(session = %self.sid, %err, "document settings not usable");
-                return None;
-            }
-        };
+        let settings = (project.and_then(|p| p.settings).unwrap_or_default()).documents();
+        let settings = settings.ok().filter(|s| s.sync_documents_to_repo)?;
         let session = db.get_session(&self.sid, None).await.ok().flatten()?;
         let folders = load_probed_project_folders(&self.store, session.project_id.as_ref(), 0);
         let folders = folders.await.ok()?;
-        let root = &self.store.paths().workspace_root;
-        let by_agent = self.runs.agent_contracts(root).await.ok()?;
-        let agent = |n: &flow_contracts::FlowNode| match &n.kind {
-            NodeKind::Agent { agent_id, .. } | NodeKind::Harness { agent_id, .. } => {
-                agent_id.as_ref().and_then(|id| by_agent.get(id)).cloned()
-            }
-            NodeKind::Start {}
-            | NodeKind::End {}
-            | NodeKind::Input { .. }
-            | NodeKind::Code { .. }
-            | NodeKind::LoopController { .. }
-            | NodeKind::Router { .. } => None,
-        };
-        let contracts = self.graph.nodes.iter().filter_map(agent).collect();
-        Some(DocumentSync {
+        let paths = self.store.paths();
+        let agents = self.runs.agent_contracts(&paths.workspace_root);
+        let agents = agents.await.ok()?;
+        let mut contracts = Vec::new();
+        for node in &self.graph.nodes {
+            let NodeKind::Agent { agent_id, .. } = &node.kind else {
+                continue;
+            };
+            contracts.extend(agent_id.as_ref().and_then(|id| agents.get(id)).cloned());
+        }
+        let storage = SessionStorage::of(paths, &self.sid).ok()?;
+        let sync = DocumentSync {
             settings,
             folders,
             contracts,
-        })
+        };
+        Some((sync, storage, session))
     }
 
-    fn storage(&self) -> Option<SessionStorage> {
-        SessionStorage::of(self.store.paths(), &self.sid).ok()
-    }
-
-    /// Before the session's first step: the declared documents it does not hold yet, from the
-    /// documents folder.
+    /// Before the session's first step: the declared documents it does not hold yet.
     async fn documents_in(&self) -> Result<(), DaemonError> {
-        if !self.state.completed.is_empty() {
-            return Ok(());
-        }
-        let (Some(sync), Some(storage)) = (self.document_sync().await, self.storage()) else {
+        let first = self.state.completed.is_empty();
+        let Some((sync, storage, _)) = self.document_sync().await.filter(|_| first) else {
             return Ok(());
         };
         match sync.documents_in(&storage).await {
@@ -3496,49 +3477,36 @@ impl Driver {
         }
     }
 
-    /// After a unit's run passed: the documents it wrote go into the session's storage, then
-    /// (sync on) onto the session branch. A Git error is said on the turn.
+    /// After a unit passed: its documents into the session, then (sync on) its branch.
     async fn documents_out(&self, key: &UnitKey, title: &str) -> Result<(), DaemonError> {
-        let Some(storage) = self.storage() else {
+        let Ok(storage) = SessionStorage::of(self.store.paths(), &self.sid) else {
             return Ok(());
         };
-        let (turn, card) = (&key.turn_id, key.card_id.as_ref());
-        let at = (&self.sid, &storage);
-        let wrote = capture_turn_documents(&self.store, at, turn, card).await?;
-        if wrote.is_empty() {
+        let unit = (&self.sid, &key.turn_id, key.card_id.as_ref());
+        if !capture_unit_documents(&self.store, &storage, unit).await? {
             return Ok(());
         }
-        let Some(sync) = self.document_sync().await else {
+        let Some((sync, _, session)) = self.document_sync().await else {
             return Ok(());
         };
-        let session = self.store.db().get_session(&self.sid, None).await?;
-        let bindings = session.and_then(|s| s.folder_bindings).unwrap_or_default();
+        let bindings = session.folder_bindings.unwrap_or_default();
         let (delivery, message) = (self.runs.delivery_driver(), format!("Documents: {title}"));
-        let synced = sync.documents_out(&storage, &delivery, &self.sid, &bindings, &message);
-        let Some(event) = synced.await else {
+        let at = (&self.sid, bindings.as_slice());
+        let Some(event) = sync.documents_out(&storage, &delivery, at, &message).await else {
             return Ok(());
         };
-        if let SessionEvent::DocumentsSynced {
-            error: Some(why), ..
-        } = &event
-        {
-            let text = format!("The documents were not committed: {why}");
-            let note = |t: &mut SessionTurn, now| {
-                t.activity.push(make_turn_activity_item(text.clone(), now))
-            };
-            self.edit_turn(turn, note).await?;
+        if let SessionEvent::DocumentsSynced { error: Some(e), .. } = &event {
+            let text = format!("The documents were not committed: {e}");
+            let item = |at| make_turn_activity_item(text.clone(), at);
+            (self.edit_turn(&key.turn_id, |t, at| t.activity.push(item(at)))).await?;
         }
         self.event(event, None).await
     }
 
-    /// After cards merged (`commits`: repository and merge commit): the documents of record
-    /// they changed come back into the session and, for a session of a spec, as a new version
-    /// of that spec.
+    /// After cards merged: the documents they changed come back (into the spec, if any).
     async fn documents_back(&self, commits: &[(PathBuf, String)]) -> Result<(), DaemonError> {
-        if commits.is_empty() {
-            return Ok(());
-        }
-        let (Some(sync), Some(storage)) = (self.document_sync().await, self.storage()) else {
+        let sync = self.document_sync().await.filter(|_| !commits.is_empty());
+        let Some((sync, storage, _)) = sync else {
             return Ok(());
         };
         let db = self.store.db();
@@ -3547,22 +3515,13 @@ impl Driver {
                 continue;
             };
             self.event(event, None).await?;
-            let Some(session) = db.get_session(&self.sid, None).await? else {
+            let session = db.get_session(&self.sid, None).await?;
+            let Some((spec, pid)) = session.and_then(|s| s.spec_id.zip(s.project_id)) else {
                 continue;
             };
-            let (Some(spec), Some(pid)) = (&session.spec_id, &session.project_id) else {
-                continue;
-            };
-            let text = |b: &Vec<u8>| String::from_utf8_lossy(b).into_owned();
-            let changes: Vec<_> = (changed.iter())
-                .map(|(path, content)| (path.clone(), content.as_ref().map(text)))
-                .collect();
-            let revised =
-                db.revise_spec_documents(spec, pid, &changes, self.sid.as_str(), now_utc_ms());
-            let version = revised
-                .await
-                .map_err(|e| DaemonError::Internal(e.to_string()))?;
-            if let Some(version) = version {
+            let revised = db.revise_spec_documents(&spec, &pid, &changed, self.sid.as_str());
+            let internal = |e: crate::ProjectsDbError| DaemonError::Internal(e.to_string());
+            if let Some(version) = revised.await.map_err(internal)? {
                 self.edit(|s| s.spec_version = Some(version)).await?;
             }
         }
@@ -3570,14 +3529,14 @@ impl Driver {
     }
 }
 
-/// The documents a unit's runs wrote (its `Document` artifacts, latest by path), written into
-/// the session's documents; returns their paths.
-async fn capture_turn_documents(
+/// Puts a unit's `Document` artifacts into the session's documents; `true` when any.
+async fn capture_unit_documents(
     store: &WorkspaceStore,
-    (sid, storage): (&SessionId, &SessionStorage),
-    turn_id: &TurnId,
-    card_id: Option<&CardId>,
-) -> Result<Vec<String>, DaemonError> {
+    storage: &SessionStorage,
+    (sid, turn_id, card_id): (&SessionId, &TurnId, Option<&CardId>),
+) -> Result<bool, DaemonError> {
+    use flow_contracts::AssetStore as _;
+    use tokio::io::AsyncReadExt as _;
     let db = store.db();
     let filter = ArtifactFilter {
         session_id: Some(sid.clone()),
@@ -3589,33 +3548,22 @@ async fn capture_turn_documents(
     let latest: BTreeMap<String, String> = (db.list_artifacts(&filter).await?.into_iter())
         .map(|a| (a.relative_path, a.id))
         .collect();
-    let mut wrote = Vec::new();
-    for (rel, id) in latest {
-        let Some(found) = db.get_artifact(&id).await? else {
+    for id in latest.values() {
+        let Some(found) = db.get_artifact(id).await? else {
             continue;
         };
-        let bytes = if found.offloaded {
-            use flow_contracts::AssetStore as _;
-            use tokio::io::AsyncReadExt as _;
-            let mut bytes = Vec::new();
-            let file = store
-                .asset_store()
-                .open_read(&found.record.blake3_hash)
-                .await;
-            file?
-                .read_to_end(&mut bytes)
-                .await
-                .map_err(|e| DaemonError::Internal(e.to_string()))?;
-            bytes
-        } else {
-            found.content_text.into_bytes()
-        };
-        match storage.write_doc(&rel, Some(&bytes)).await {
-            Ok(()) => wrote.push(rel),
-            Err(why) => tracing::warn!(%why, "session document not kept"),
+        let (mut bytes, hash) = (found.content_text.into_bytes(), &found.record.blake3_hash);
+        if found.offloaded {
+            let mut file = store.asset_store().open_read(hash).await?;
+            bytes.clear();
+            let read = file.read_to_end(&mut bytes).await;
+            read.map_err(|e| DaemonError::Internal(e.to_string()))?;
+        }
+        if let Err(why) = storage.write_doc(&found.record.relative_path, &bytes).await {
+            tracing::warn!(%why, "session document not kept");
         }
     }
-    Ok(wrote)
+    Ok(!latest.is_empty())
 }
 
 const EDIT_TRIES: usize = 16;
@@ -4369,15 +4317,13 @@ impl Refusal {
 /// there and leaves the rest unmerged; it is never forced. Only once every merge is in are the
 /// cards' worktrees removed; their branches stay. Returns the refused cards with why, and notes
 /// on worktrees kept.
+type Commits = Vec<(PathBuf, String)>;
+
 async fn merge_all_or_none<'a>(
     delivery: &GitDeliveryDriver,
     merges: &'a [CardMerge],
     patterns: &[String],
-) -> (
-    Vec<(&'a CardMerge, Refusal)>,
-    Vec<String>,
-    Vec<(PathBuf, String)>,
-) {
+) -> (Vec<(&'a CardMerge, Refusal)>, Vec<String>, Commits) {
     let (mut refused, mut todo) = (Vec::new(), Vec::new());
     let mut probed: HashMap<PathBuf, String> = HashMap::new();
     // Each repository's session head as the checks saw it: every merge must start from there

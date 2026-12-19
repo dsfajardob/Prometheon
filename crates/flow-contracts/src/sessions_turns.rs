@@ -478,9 +478,7 @@ pub struct CopySessionDocsRequest {
     /// that would replace any file writes nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overwrite: Option<bool>,
-    /// The existing files (as `CopySessionDocsResponse::existing_paths` named them) the user
-    /// confirmed replacing. A copy replaces files only when this lists exactly those that
-    /// exist; else it writes nothing and answers 409 with them.
+    /// The existing files the user confirmed replacing: exactly those, or 409 and no write.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirm_overwrite: Option<Vec<String>>,
 }

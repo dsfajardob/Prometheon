@@ -169,8 +169,7 @@ impl WorkspacePaths {
         )
     }
 
-    /// `runs/<run_id>/docs`: the fresh read-only copy of its session's documents a step run
-    /// gets; what the run writes there is dropped.
+    /// `runs/<run_id>/docs`: a step run's read-only copy of its session's documents.
     #[must_use]
     pub fn run_docs_dir(&self, run_id: &RunId) -> Option<PathBuf> {
         Some(self.run_dir(run_id)?.join("docs"))
@@ -214,58 +213,28 @@ impl WorkspacePaths {
         card_id: &CardId,
     ) -> Option<PathBuf> {
         Some(
-            self.session_worktrees_dir(session_id)?
+            self.worktrees
+                .join("sessions")
+                .join(segment(session_id.as_str())?)
                 .join(segment(folder_id)?)
                 .join(segment(card_id.as_str())?),
         )
     }
 
-    /// `sessions/<session_id>`: a session's private files, never in the user's repository.
-    /// `None` when the id is not a plain path segment.
-    #[must_use]
-    pub fn session_dir(&self, session_id: &SessionId) -> Option<PathBuf> {
-        Some(
-            self.root
-                .join("sessions")
-                .join(segment(session_id.as_str())?),
-        )
-    }
-
-    /// `sessions/<session_id>/docs`: the session's documents (its spec and the documents of
-    /// record its steps wrote).
+    /// `sessions/<session_id>/docs`: a session's private documents (DOCUMENTS-04).
     #[must_use]
     pub fn session_docs_dir(&self, session_id: &SessionId) -> Option<PathBuf> {
-        Some(self.session_dir(session_id)?.join("docs"))
+        let session = self
+            .root
+            .join("sessions")
+            .join(segment(session_id.as_str())?);
+        Some(session.join("docs"))
     }
 
-    /// `sessions/<session_id>/cards`.
-    #[must_use]
-    pub fn session_cards_dir(&self, session_id: &SessionId) -> Option<PathBuf> {
-        Some(self.session_dir(session_id)?.join("cards"))
-    }
-
-    /// `sessions/<session_id>/artifacts`.
-    #[must_use]
-    pub fn session_artifacts_dir(&self, session_id: &SessionId) -> Option<PathBuf> {
-        Some(self.session_dir(session_id)?.join("artifacts"))
-    }
-
-    /// `sessions/<session_id>/staging`: where a copy to the project is put together before it
-    /// moves into place.
+    /// `sessions/<session_id>/staging`: where a copy to the project is staged.
     #[must_use]
     pub fn session_staging_dir(&self, session_id: &SessionId) -> Option<PathBuf> {
-        Some(self.session_dir(session_id)?.join("staging"))
-    }
-
-    /// `worktrees/sessions/<session_id>`: the parent of the session's card checkouts
-    /// ([`Self::card_worktree`]).
-    #[must_use]
-    pub fn session_worktrees_dir(&self, session_id: &SessionId) -> Option<PathBuf> {
-        Some(
-            self.worktrees
-                .join("sessions")
-                .join(segment(session_id.as_str())?),
-        )
+        Some(self.session_docs_dir(session_id)?.with_file_name("staging"))
     }
 
     #[must_use]

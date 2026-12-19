@@ -1200,60 +1200,37 @@ impl WorkspaceDb {
         }))
     }
 
-    /// Adds a version of `spec_id` with `changes` (document path as a session holds it,
-    /// content; `None` removes it) applied to its latest documents, by `author_label`: what a
-    /// card merge changed in the documents of record. `None` when the spec is missing or
-    /// nothing changes.
+    /// Adds a spec version with the documents a card merge `changed`; `None` when unchanged.
     pub async fn revise_spec_documents(
         &self,
         spec_id: &SpecId,
         project_id: &ProjectId,
-        changes: &[(String, Option<String>)],
+        changed: &[(String, Option<Vec<u8>>)],
         author_label: &str,
-        now_ms: i64,
     ) -> Result<Option<u32>, ProjectsDbError> {
         let detail = self.get_project_spec_detail(spec_id, project_id).await?;
         let Some(latest) = detail.and_then(|d| d.versions.last().cloned()) else {
             return Ok(None);
         };
-        let current = latest.documents.unwrap_or_else(|| {
-            vec![SpecDocument {
-                path: DEFAULT_SPEC_DOC_PATH.to_owned(),
-                content: latest.markdown_body.clone(),
-            }]
-        });
-        let before = map_spec_documents_for_session(&current);
+        let path = DEFAULT_SPEC_DOC_PATH.to_owned();
+        let (content, docs) = (latest.markdown_body.clone(), latest.documents.clone());
+        let body = docs.unwrap_or_else(|| vec![SpecDocument { path, content }]);
+        let before = map_spec_documents_for_session(&body);
         let mut docs = before.clone();
-        for (path, content) in changes {
-            let at = docs.iter().position(|d| &d.path == path);
-            match (at, content) {
-                (Some(i), Some(content)) => {
-                    docs.iter_mut()
-                        .skip(i)
-                        .take(1)
-                        .for_each(|d| d.content.clone_from(content));
-                }
-                (Some(i), None) => {
-                    docs.remove(i);
-                }
-                (None, Some(content)) => docs.push(SpecDocument {
-                    path: path.clone(),
-                    content: content.clone(),
-                }),
-                (None, None) => {}
+        for doc in &mut docs {
+            if let Some((_, Some(bytes))) = changed.iter().find(|(path, _)| path == &doc.path) {
+                doc.content = String::from_utf8_lossy(bytes).into_owned();
             }
         }
-        if docs == before || docs.is_empty() {
+        let Some(first) = docs.first().filter(|_| docs != before) else {
             return Ok(None);
-        }
-        let markdown = (docs.iter().find(|d| d.path == DEFAULT_SPEC_DOC_PATH))
-            .or_else(|| docs.first())
-            .map(|d| d.content.clone())
-            .unwrap_or_default();
-        let content = Some((markdown, Some(docs), author_label.to_owned()));
-        let updated =
-            (self.update_project_spec(spec_id, project_id, None, None, content, now_ms)).await?;
-        Ok(updated.map(|d| d.spec.current_version))
+        };
+        let main = docs.iter().find(|d| d.path == DEFAULT_SPEC_DOC_PATH);
+        let content = (main.unwrap_or(first).content.clone(), Some(docs.clone()));
+        let content = Some((content.0, content.1, author_label.to_owned()));
+        let now = flow_contracts::now_utc_ms();
+        let updated = self.update_project_spec(spec_id, project_id, None, None, content, now);
+        Ok(updated.await?.map(|d| d.spec.current_version))
     }
 
     /// Queries linked sessions for `spec_id` strictly read-only from `WorkspaceDb`.
