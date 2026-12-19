@@ -541,6 +541,10 @@ pub struct PluginListEntry {
     /// it is).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy_failures: Option<Vec<PluginCopyFailure>>,
+    /// The values saved for the whole app (`PUT /api/plugins/{id}/settings`, app scope), so a
+    /// settings form opens from them; absent when none were saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_settings: Option<BTreeMap<String, serde_json::Value>>,
 }
 
 /// The answer of an app-level turn-on that could not make a Git plugin's copy everywhere (`200`;

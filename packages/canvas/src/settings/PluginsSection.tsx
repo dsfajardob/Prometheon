@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 import type {
   PluginCopyFailure, PluginDataUsage, PluginListEntry, PluginPreview, PluginSettingField,
@@ -48,25 +48,27 @@ type Change = () => Promise<readonly PluginCopyFailure[]>;
 type Open =
   | { readonly kind: 'install' }
   | { readonly kind: 'settings'; readonly entry: PluginListEntry }
-  | { readonly kind: 'uninstall'; readonly entry: PluginListEntry }
+  | { readonly kind: 'uninstall'; readonly entry: PluginListEntry; readonly usage: readonly PluginDataUsage[] }
   | { readonly kind: 'update'; readonly entry: PluginListEntry; readonly preview: PluginUpdatePreview }
   | { readonly kind: 'usage'; readonly entry: PluginListEntry; readonly usage: readonly PluginDataUsage[] };
 
-function InstallBody(props: { readonly client: PluginsApiClient; readonly act: (c: Change) => Promise<boolean>; readonly onDone: () => void; readonly onError: (m: string | null) => void }): ReactElement {
-  const { client, act, onDone, onError } = props;
+function InstallBody(props: { readonly client: PluginsApiClient; readonly busy: boolean; readonly act: (name: string, c: Change) => Promise<boolean>; readonly onDone: () => void; readonly onError: (m: string | null) => void }): ReactElement {
+  const { client, busy, act, onDone, onError } = props;
+  const [looking, setLooking] = useState<boolean>(false);
   const [location, setLocation] = useState<string>('');
   const [preview, setPreview] = useState<{ readonly source: PluginSourceRequest; readonly result: PluginPreview } | null>(null);
   const look = async (): Promise<void> => {
     const loc = location.trim();
     const source: PluginSourceRequest = /^(https?:|ssh:|git@)/.test(loc) ? { kind: 'git', url: loc } : { kind: 'local_folder', path: loc };
-    onError(null);
-    try { setPreview({ source, result: await client.preview(source) }); } catch (err: unknown) { onError(pluginErrorSentence(err)); }
+    if (looking) return;
+    onError(null); setLooking(true);
+    try { setPreview({ source, result: await client.preview(source) }); } catch (err: unknown) { onError(pluginErrorSentence(err)); } finally { setLooking(false); }
   };
   const ok = preview !== null && preview.result.compatibility.status === 'compatible' && preview.result.pin != null;
   const install = async (): Promise<void> => {
     if (preview === null) return;
     const { source, result } = preview;
-    if (await act(async () => { await client.install({ source, approved_review_hash: result.review_hash, expected_pin: result.pin ?? null }); return []; })) onDone();
+    if (await act(result.manifest.name, async () => { await client.install({ source, approved_review_hash: result.review_hash, expected_pin: result.pin ?? null }); return []; })) onDone();
   };
   return (
     <div className="space-y-3">
@@ -79,8 +81,8 @@ function InstallBody(props: { readonly client: PluginsApiClient; readonly act: (
       ) : null}
       <DialogFooter>
         {preview === null
-          ? <Button variant="primary" size="sm" testId="plugin-install-preview-button" disabled={location.trim().length === 0} onClick={(): void => { void look(); }}>Look at it</Button>
-          : <Button variant="primary" size="sm" testId="plugin-install-confirm" disabled={!ok} onClick={(): void => { void install(); }}>Install</Button>}
+          ? <Button variant="primary" size="sm" testId="plugin-install-preview-button" disabled={looking || location.trim().length === 0} onClick={(): void => { void look(); }}>Look at it</Button>
+          : <Button variant="primary" size="sm" testId="plugin-install-confirm" disabled={busy || !ok} onClick={(): void => { void install(); }}>Install</Button>}
       </DialogFooter>
     </div>
   );
@@ -89,22 +91,44 @@ function InstallBody(props: { readonly client: PluginsApiClient; readonly act: (
 function SettingsBody(props: { readonly entry: PluginListEntry; readonly client: PluginsApiClient; readonly onDone: () => void; readonly onError: (m: string | null) => void }): ReactElement {
   const { entry, client, onDone, onError } = props;
   const fields = appFields(entry.manifest.settings_schema);
-  const [values, setValues] = useState<Record<string, Value>>(() => pluginSettingDefaults(fields));
+  const keys = new Set(fields.map((f) => f.key));
+  // Opens from the values saved for the app over the defaults: a save replaces the whole map.
+  const [values, setValues] = useState<Record<string, Value>>(() => ({
+    ...pluginSettingDefaults(fields), ...Object.fromEntries(Object.entries(entry.app_settings ?? {}).filter(([k]) => keys.has(k))),
+  }));
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [saving, setSaving] = useState<boolean>(false);
   const save = async (): Promise<void> => {
-    setErrors({}); onError(null);
+    if (saving) return;
+    setErrors({}); onError(null); setSaving(true);
     try {
       await client.setSettings(entry.manifest.plugin_id, { scope: { kind: 'app' }, settings: values });
       onDone();
     } catch (err: unknown) {
-      const refused = err instanceof PluginsApiError ? Object.fromEntries(err.fields.map((f) => [f.field.replace(/^settings\./, ''), f.message])) : {};
-      if (Object.keys(refused).length > 0) setErrors(refused); else onError(pluginErrorSentence(err));
-    }
+      const refused = (err instanceof PluginsApiError ? err.fields : []).map((f): [string, string] => [f.field.replace(/^settings\./, ''), f.message]);
+      const beside = refused.filter(([k]) => keys.has(k));
+      if (beside.length > 0) setErrors(Object.fromEntries(beside)); else onError(pluginErrorSentence(err));
+    } finally { setSaving(false); }
   };
   return (
     <>
       <PluginSettingsForm schema={fields} values={values} errors={errors} onChange={(key, value): void => { setValues((p) => ({ ...p, [key]: value })); }} />
-      <DialogFooter><Button variant="primary" size="sm" testId="plugin-settings-save" onClick={(): void => { void save(); }}>Save</Button></DialogFooter>
+      <DialogFooter><Button variant="primary" size="sm" testId="plugin-settings-save" disabled={saving} onClick={(): void => { void save(); }}>Save</Button></DialogFooter>
+    </>
+  );
+}
+
+function UninstallBody(props: { readonly usage: readonly PluginDataUsage[]; readonly busy: boolean; readonly onConfirm: (deleteData: boolean) => void }): ReactElement {
+  const [deleteData, setDeleteData] = useState<boolean>(false);
+  const bytes = props.usage.reduce((sum, u) => sum + u.bytes, 0);
+  return (
+    <>
+      <DialogDescription>It is removed from the app. Its data stays in your projects unless you delete it too.</DialogDescription>
+      <label className="flex items-center gap-2 text-xs text-foreground">
+        <input type="checkbox" checked={deleteData} data-testid="plugin-uninstall-delete-data" className="size-4 accent-primary" onChange={(e): void => { setDeleteData(e.currentTarget.checked); }} />
+        Also delete its data <span className="text-muted-foreground tabular-nums" data-testid="plugin-uninstall-size">{sizeText(bytes)}</span>
+      </label>
+      <DialogFooter><Button variant="destructive" size="sm" testId="plugin-uninstall-confirm" disabled={props.busy} onClick={(): void => { props.onConfirm(deleteData); }}>Uninstall</Button></DialogFooter>
     </>
   );
 }
@@ -128,14 +152,18 @@ export function PluginsSectionView(props: PluginsSectionViewProps): ReactElement
   }, [focusedEntryId, loaded]);
 
   const close = (): void => { setOpen(null); setNotice(null); };
-  const act = async (change: Change): Promise<boolean> => {
-    setNotice(null);
-    try { await usePluginsStore.getState().apply(client, change); return true; } catch (err: unknown) { setNotice(pluginErrorSentence(err)); return false; }
+  // One request at a time per plugin id (and 'install'); the value is a switch's target, else null.
+  const pendingRef = useRef<Map<string, boolean | null>>(new Map());
+  const [pending, setPending] = useState<ReadonlyMap<string, boolean | null>>(new Map());
+  const busy = async (key: string, target: boolean | null, work: () => Promise<void>): Promise<boolean> => {
+    if (pendingRef.current.has(key)) return false;
+    const mark = (): void => { setPending(new Map(pendingRef.current)); };
+    pendingRef.current.set(key, target); mark(); setNotice(null);
+    try { await work(); return true; } catch (err: unknown) { setNotice(pluginErrorSentence(err)); return false; } finally { pendingRef.current.delete(key); mark(); }
   };
-  const load = async (make: () => Promise<Open>): Promise<void> => {
-    setNotice(null);
-    try { setOpen(await make()); } catch (err: unknown) { setNotice(pluginErrorSentence(err)); }
-  };
+  const act = (key: string, name: string, change: Change, target: boolean | null = null): Promise<boolean> =>
+    busy(key, target, () => usePluginsStore.getState().apply(client, name, change));
+  const load = (key: string, make: () => Promise<Open>): Promise<boolean> => busy(key, null, async () => { setOpen(await make()); });
   const errorLine = notice !== null ? <p role="alert" data-testid="plugins-error" className="text-xs text-destructive">{notice}</p> : null;
 
   const row = (entry: PluginListEntry, controls: ReactNode): ReactElement => {
@@ -145,6 +173,8 @@ export function PluginsSectionView(props: PluginsSectionViewProps): ReactElement
         <div className="min-w-0 flex-1">
           <p className="text-sm font-medium text-foreground">{name} <span className="text-xs font-normal text-muted-foreground tabular-nums">{version}</span></p>
           <p className="text-xs text-muted-foreground">{originOf(entry)} · <span data-testid={`plugin-state-${id}`}>{pluginStateWord(entry)}</span></p>
+          {(entry.state === 'needs_approval' || entry.state === 'incompatible') && entry.state_reason != null
+            ? <p className="text-xs text-muted-foreground" data-testid={`plugin-reason-${id}`}>{entry.state_reason}</p> : null}
           {entry.env.length > 0 ? (
             <p className="mt-1 flex flex-wrap gap-x-3 text-xs text-muted-foreground" data-testid={`plugin-env-${id}`}>
               {entry.env.map((v) => <span key={v.name}><span className="font-mono">{v.name}</span> {v.is_set ? 'set' : 'not set'}</span>)}
@@ -158,20 +188,25 @@ export function PluginsSectionView(props: PluginsSectionViewProps): ReactElement
 
   const controlsOf = (entry: PluginListEntry): ReactNode => {
     const { plugin_id: id, name } = entry.manifest;
-    const on = entry.state === 'on';
+    const waiting = pending.has(id);
+    const target = pending.get(id);
+    const on = typeof target === 'boolean' ? target : entry.state === 'on';
     return (
       <>
         <ActionMenu ariaLabel={`More actions for ${name}`} testId={`plugin-menu-${id}`}>
-          {appFields(entry.manifest.settings_schema).length > 0 ? <DropdownMenuItem testId={`plugin-open-settings-${id}`} onSelect={(): void => { setOpen({ kind: 'settings', entry }); }}>Settings</DropdownMenuItem> : null}
-          <DropdownMenuItem testId={`plugin-update-${id}`} onSelect={(): void => { void load(async () => ({ kind: 'update', entry, preview: await client.previewUpdate(id) })); }}>Update</DropdownMenuItem>
-          {entry.record?.previous_pin != null ? <DropdownMenuItem testId={`plugin-rollback-${id}`} onSelect={(): void => { void act(async () => (await client.rollback(id)).copy_failures ?? []); }}>Roll back</DropdownMenuItem> : null}
-          <DropdownMenuItem testId={`plugin-usage-${id}`} onSelect={(): void => { void load(async () => ({ kind: 'usage', entry, usage: await client.dataUsage(id) })); }}>Data usage</DropdownMenuItem>
-          <DropdownMenuItem destructive testId={`plugin-uninstall-${id}`} onSelect={(): void => { setNotice(null); setOpen({ kind: 'uninstall', entry }); }}>Uninstall</DropdownMenuItem>
+          {appFields(entry.manifest.settings_schema).length > 0 ? <DropdownMenuItem disabled={waiting} testId={`plugin-open-settings-${id}`} onSelect={(): void => { setOpen({ kind: 'settings', entry }); }}>Settings</DropdownMenuItem> : null}
+          <DropdownMenuItem disabled={waiting} testId={`plugin-update-${id}`} onSelect={(): void => { void load(id, async () => ({ kind: 'update', entry, preview: await client.previewUpdate(id) })); }}>Update</DropdownMenuItem>
+          {entry.record?.previous_pin != null ? <DropdownMenuItem disabled={waiting} testId={`plugin-rollback-${id}`} onSelect={(): void => { void act(id, name, async () => (await client.rollback(id)).copy_failures ?? []); }}>Roll back</DropdownMenuItem> : null}
+          <DropdownMenuItem disabled={waiting} testId={`plugin-usage-${id}`} onSelect={(): void => { void load(id, async () => ({ kind: 'usage', entry, usage: await client.dataUsage(id) })); }}>Data usage</DropdownMenuItem>
+          <DropdownMenuItem disabled={waiting} destructive testId={`plugin-uninstall-${id}`} onSelect={(): void => { void load(id, async () => ({ kind: 'uninstall', entry, usage: await client.dataUsage(id).catch(() => []) })); }}>Uninstall</DropdownMenuItem>
         </ActionMenu>
         <input
-          type="checkbox" role="switch" aria-checked={on} checked={on} aria-label={`${name} on for the app`} data-testid={`plugin-switch-${id}`}
-          disabled={entry.state !== 'on' && entry.state !== 'off'} className="size-4 accent-primary disabled:opacity-50"
-          onChange={(e): void => { const enabled = e.currentTarget.checked; void act(async () => (await client.setEnablement(id, { scope: { kind: 'app' }, enabled })).copy_failures ?? []); }}
+          type="checkbox" role="switch" aria-checked={on} checked={on} aria-busy={waiting} aria-label={`${name} on for the app`} data-testid={`plugin-switch-${id}`}
+          disabled={waiting || (entry.state !== 'on' && entry.state !== 'off')} className="size-4 accent-primary disabled:opacity-50"
+          onChange={(e): void => {
+            const enabled = e.currentTarget.checked;
+            void act(id, name, async () => (await client.setEnablement(id, { scope: { kind: 'app' }, enabled })).copy_failures ?? [], enabled);
+          }}
         />
       </>
     );
@@ -181,35 +216,27 @@ export function PluginsSectionView(props: PluginsSectionViewProps): ReactElement
     if (open === null) return null;
     switch (open.kind) {
       case 'install':
-        return { title: 'Install a plugin', body: <InstallBody client={client} act={act} onDone={close} onError={setNotice} /> };
+        return { title: 'Install a plugin', body: <InstallBody client={client} busy={pending.has('install')} act={(name, change): Promise<boolean> => act('install', name, change)} onDone={close} onError={setNotice} /> };
       case 'settings':
         return { title: `${open.entry.manifest.name} settings`, body: <SettingsBody entry={open.entry} client={client} onDone={close} onError={setNotice} /> };
       case 'uninstall': {
-        const id = open.entry.manifest.plugin_id;
-        const confirm = async (): Promise<void> => { if (await act(async () => { await client.uninstall(id, true); return []; })) close(); };
-        return {
-          title: `Uninstall ${open.entry.manifest.name}?`,
-          body: (
-            <>
-              <DialogDescription>It is removed from the app and its data is deleted in every project.</DialogDescription>
-              <DialogFooter><Button variant="destructive" size="sm" testId="plugin-uninstall-confirm" onClick={(): void => { void confirm(); }}>Uninstall</Button></DialogFooter>
-            </>
-          ),
-        };
+        const { plugin_id: id, name } = open.entry.manifest;
+        const confirm = async (deleteData: boolean): Promise<void> => { if (await act(id, name, async () => { await client.uninstall(id, deleteData); return []; })) close(); };
+        return { title: `Uninstall ${name}?`, body: <UninstallBody usage={open.usage} busy={pending.has(id)} onConfirm={(d): void => { void confirm(d); }} /> };
       }
       case 'update': {
         const { entry, preview } = open;
         const same = preview.from_version === preview.to_version && JSON.stringify(preview.from_pin) === JSON.stringify(preview.to_pin);
         const apply = async (): Promise<void> => {
           const req = { apply: true, approved_review_hash: preview.review_hash ?? null, expected_pin: preview.to_pin };
-          if (await act(async () => (await client.applyUpdate(entry.manifest.plugin_id, req)).copy_failures ?? [])) close();
+          if (await act(entry.manifest.plugin_id, entry.manifest.name, async () => (await client.applyUpdate(entry.manifest.plugin_id, req)).copy_failures ?? [])) close();
         };
         return {
           title: same ? `${entry.manifest.name} is up to date` : `Update ${entry.manifest.name} to ${preview.to_version}?`,
           body: same ? null : (
             <>
               {preview.diff.widens ? <><DialogDescription>This version asks for more:</DialogDescription><Asks review={preview.diff.added} /></> : null}
-              <DialogFooter><Button variant="primary" size="sm" testId="plugin-update-confirm" disabled={preview.compatibility.status !== 'compatible'} onClick={(): void => { void apply(); }}>Update</Button></DialogFooter>
+              <DialogFooter><Button variant="primary" size="sm" testId="plugin-update-confirm" disabled={pending.has(entry.manifest.plugin_id) || preview.compatibility.status !== 'compatible'} onClick={(): void => { void apply(); }}>Update</Button></DialogFooter>
             </>
           ),
         };
@@ -236,9 +263,9 @@ export function PluginsSectionView(props: PluginsSectionViewProps): ReactElement
       </div>
       {open === null ? errorLine : null}
       {error !== null ? <p className="text-xs text-destructive">{error}</p> : null}
-      {copyFailures.length > 0 ? (
+      {copyFailures !== null ? (
         <p className="text-xs text-muted-foreground" data-testid="plugins-copy-failures">
-          {`Its files could not be prepared in ${copyFailures.map((f) => projectName(f.workspace)).join(', ')}; it still works in your other projects.`}
+          {`${copyFailures.name}: its files could not be prepared in ${copyFailures.failures.map((f) => projectName(f.workspace)).join(', ')}; it still works in your other projects.`}
         </p>
       ) : null}
       {loaded && installed.length === 0 && available.length === 0 && error === null

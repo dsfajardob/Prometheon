@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import type { ReactElement } from 'react';
 import type { PluginSettingField, Value } from '@prometheon/contracts';
 import { FieldErrorText } from './FieldErrorText';
@@ -20,9 +21,11 @@ export function pluginSettingDefaults(schema: readonly PluginSettingField[]): Re
   return Object.fromEntries(schema.map((f) => [f.key, f.default_value ?? empty(f)]));
 }
 
-function toNumber(f: PluginSettingField, raw: string): number {
+/** The value typed so far, within the field's range; `null` while it is not a number yet. */
+function toNumber(f: PluginSettingField, raw: string): number | null {
   const parsed = f.field_type === 'integer' ? Number.parseInt(raw, 10) : Number.parseFloat(raw);
-  let next = Number.isNaN(parsed) ? 0 : parsed;
+  if (Number.isNaN(parsed)) return null;
+  let next = parsed;
   if (f.min != null) next = Math.max(f.min, next);
   if (f.max != null) next = Math.min(f.max, next);
   return next;
@@ -38,6 +41,8 @@ function helpText(f: PluginSettingField): string {
 /** A plugin's settings drawn from its schema. Values are plain settings: there is no secret or password field. */
 export function PluginSettingsForm(props: PluginSettingsFormProps): ReactElement {
   const { schema, values, onChange, errors } = props;
+  // A number field keeps the text being typed; on blur it shows the value kept, parsed and within range.
+  const [drafts, setDrafts] = useState<Readonly<Record<string, string>>>({});
   return (
     <div className="space-y-3" data-testid="plugin-settings-form">
       {schema.map((f) => {
@@ -52,8 +57,14 @@ export function PluginSettingsForm(props: PluginSettingsFormProps): ReactElement
         ) : f.field_type === 'integer' || f.field_type === 'number' ? (
           <Input
             type="number" step={f.field_type === 'integer' ? 1 : undefined} min={f.min ?? undefined} max={f.max ?? undefined}
-            value={typeof value === 'number' ? value : 0} ariaLabel={f.label} ariaInvalid={error !== undefined} testId={testId} className="tabular-nums"
-            onChange={(e): void => { onChange(f.key, toNumber(f, e.currentTarget.value)); }}
+            value={drafts[f.key] ?? (typeof value === 'number' ? value : '')} ariaLabel={f.label} ariaInvalid={error !== undefined} testId={testId} className="tabular-nums"
+            onChange={(e): void => {
+              const raw = e.currentTarget.value;
+              setDrafts((d) => ({ ...d, [f.key]: raw }));
+              const next = toNumber(f, raw);
+              if (next !== null) onChange(f.key, next);
+            }}
+            onBlur={(): void => { setDrafts((d) => Object.fromEntries(Object.entries(d).filter(([k]) => k !== f.key))); }}
           />
         ) : (
           <Input

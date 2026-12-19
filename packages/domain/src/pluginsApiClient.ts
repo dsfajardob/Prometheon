@@ -4,7 +4,7 @@ import type {
   PluginPin, PluginPreview, PluginRefusal, PluginSourceRequest, PluginState, PluginTrustReview,
   PluginUpdatePreview, PluginsListResponse, SetPluginEnablementRequest, SetPluginSettingsRequest, UpdatePluginRequest,
 } from '@prometheon/contracts';
-import { parsePluginManifest } from './libraryApiClient';
+import { parseJsonValue, parsePluginManifest } from './libraryApiClient';
 import {
   Spec002ApiError, expectArray, expectBoolean, expectNumber, expectRecord, expectString,
   expectStringArray, isRecord, normalizeBaseUrl,
@@ -115,6 +115,7 @@ function parseEntry(v: unknown, f: string): PluginListEntry {
     ...(typeof update === 'string' ? { update_available: update } : {}),
     ...(typeof reason === 'string' ? { state_reason: reason } : {}),
     ...(r['copy_failures'] != null ? { copy_failures: parseCopyFailures(r['copy_failures'], `${f}.copy_failures`) } : {}),
+    ...(isRecord(r['app_settings']) ? { app_settings: Object.fromEntries(Object.entries(r['app_settings']).map(([k, x]) => [k, parseJsonValue(x, `${f}.app_settings.${k}`)])) } : {}),
   };
 }
 

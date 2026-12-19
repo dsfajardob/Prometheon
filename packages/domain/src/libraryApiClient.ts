@@ -64,7 +64,7 @@ function parseEnum<T extends string>(value: unknown, allowed: readonly T[], fiel
   throw new Error(`Invalid enum value for ${field}`);
 }
 
-function parseJsonValue(value: unknown, field: string): Value {
+export function parseJsonValue(value: unknown, field: string): Value {
   if (value === null || typeof value === 'boolean' || typeof value === 'string') return value;
   if (typeof value === 'number') {
     if (!Number.isFinite(value)) throw new Error(`Expected finite number for ${field}`);

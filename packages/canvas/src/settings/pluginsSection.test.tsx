@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import type { PluginListEntry, PluginRefusal, PluginSettingField, PluginState, PrometheonPluginManifest } from '@prometheon/contracts';
 import { PluginsApiError, usePluginsStore } from '@prometheon/domain';
 import type { PluginsApiClient } from '@prometheon/domain';
-import { pluginsSearchEntries, pluginsSectionPlugin } from './builtinSections';
+import { pluginsSearchEntries, pluginsSectionPlugin, startPluginsSearch } from './builtinSections';
 import { PluginsSectionView } from './PluginsSection';
 import { searchSettings } from './settingsSearch';
 
@@ -40,7 +40,7 @@ describe('Settings → Plugins (1440x900)', () => {
   beforeEach(() => {
     Object.defineProperty(window, 'innerWidth', { writable: true, value: 1440 });
     Object.defineProperty(window, 'innerHeight', { writable: true, value: 900 });
-    usePluginsStore.setState({ installed: [], available: [], loaded: false, error: null, copyFailures: [] });
+    usePluginsStore.setState({ installed: [], available: [], loaded: false, error: null, copyFailures: null });
   });
   afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
@@ -49,11 +49,11 @@ describe('Settings → Plugins (1440x900)', () => {
     const cases = [
       { id: 'a', state: 'on', word: 'On', checked: true, disabled: false },
       { id: 'b', state: 'off', word: 'Off', checked: false, disabled: false },
-      { id: 'c', state: 'needs_approval', word: 'Needs review', checked: false, disabled: true },
+      { id: 'c', state: 'needs_approval', word: 'Needs review', checked: false, disabled: true, reason: 'files changed since approved' },
       { id: 'd', state: 'incompatible', word: 'Not compatible', checked: false, disabled: true },
       { id: 'e', state: 'off', word: 'Update ready', checked: false, disabled: false, update: '2.0.0' },
     ] as const;
-    const rows = cases.map((c) => entry(c.id, c.state, 'update' in c ? { update_available: c.update } : {}));
+    const rows = cases.map((c) => entry(c.id, c.state, { ...('update' in c ? { update_available: c.update } : {}), ...('reason' in c ? { state_reason: c.reason } : {}) }));
     await renderSection(fakeClient(rows, [entry('z', 'needs_approval', { record: null })]));
     for (const c of cases) {
       expect(screen.getByTestId(`plugin-state-${c.id}`).textContent).toBe(c.word);
@@ -61,6 +61,7 @@ describe('Settings → Plugins (1440x900)', () => {
       expect([sw.checked, sw.disabled]).toEqual([c.checked, c.disabled]);
       expect(within(screen.getByTestId(`plugin-row-${c.id}`)).getAllByRole('switch')).toHaveLength(1);
     }
+    expect(screen.getByTestId('plugin-reason-c').textContent).toBe('files changed since approved');
     const bundled = within(screen.getByTestId('plugins-available')).getByTestId('plugin-row-z');
     expect(bundled.textContent).toContain('Bundled');
     expect(within(bundled).queryByRole('switch')).toBeNull();
@@ -100,13 +101,25 @@ describe('Settings → Plugins (1440x900)', () => {
     await renderSection(fakeClient([entry('a', 'on')], [], { uninstall }));
     fireEvent.click(screen.getByTestId('plugin-menu-a'));
     fireEvent.click(screen.getByTestId('plugin-uninstall-a'));
-    expect(uninstall).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByTestId('plugin-uninstall-confirm'));
+    fireEvent.click(await screen.findByTestId('plugin-uninstall-confirm'));
     expect((await screen.findByTestId('plugins-error')).textContent).toBe(sentence);
-    expect(uninstall).toHaveBeenCalledWith('a', true);
+    expect(uninstall).toHaveBeenCalledWith('a', false);
   });
 
-  it('draws the settings form without a password field and shows a refused value beside its field', async () => {
+  it.each([{ tick: false }, { tick: true }])('uninstall deletes the data only when asked (ticked: $tick), showing its size', async ({ tick }) => {
+    const dataUsage = vi.fn(() => Promise.resolve([{ workspace: '/w/one', bytes: 1024 }, { workspace: '/w/two', bytes: 1024 }]));
+    const client = fakeClient([entry('a', 'on')], [], { dataUsage });
+    await renderSection(client);
+    fireEvent.click(screen.getByTestId('plugin-menu-a'));
+    fireEvent.click(screen.getByTestId('plugin-uninstall-a'));
+    const box = await screen.findByTestId<HTMLInputElement>('plugin-uninstall-delete-data');
+    expect([box.checked, screen.getByTestId('plugin-uninstall-size').textContent]).toEqual([false, '2.0 KB']);
+    if (tick) fireEvent.click(box);
+    fireEvent.click(screen.getByTestId('plugin-uninstall-confirm'));
+    await waitFor(() => { expect(client.uninstall).toHaveBeenCalledWith('a', tick); });
+  });
+
+  it('opens settings from the saved values, keeps unchanged ones on save and shows a refused value beside its field', async () => {
     const schema: PluginSettingField[] = [
       { key: 'depth', label: 'Depth', field_type: 'integer', default_value: 3, min: 1, max: 9, description: 'Hops.' },
       { key: 'mode', label: 'Mode', field_type: 'enum', options: ['fast', 'deep'] },
@@ -114,19 +127,38 @@ describe('Settings → Plugins (1440x900)', () => {
       { key: 'write', label: 'Write notes', field_type: 'boolean', default_value: false, permission: true },
       { key: 'url', label: 'Endpoint', field_type: 'string' },
     ];
-    const setSettings = vi.fn(() => Promise.reject(new PluginsApiError(422, 'refused', [{ field: 'settings.url', code: 'invalid_setting', message: 'Not a valid value.' }], null)));
-    await renderSection(fakeClient([entry('a', 'on', { manifest: manifest('a', { settings_schema: schema }) })], [], { setSettings }));
+    const refuse = (field: string): PluginsApiError => new PluginsApiError(422, 'Some values were refused.', [{ field, code: 'invalid_setting', message: 'Not a valid value.' }], null);
+    const setSettings = vi.fn().mockRejectedValueOnce(refuse('settings.url')).mockRejectedValueOnce(refuse('settings.ghost')).mockResolvedValueOnce(undefined);
+    const saved = entry('a', 'on', { manifest: manifest('a', { settings_schema: schema }), app_settings: { depth: 7, url: 'http://notes.test', ghost: 1 } });
+    await renderSection(fakeClient([saved], [], { setSettings }));
     fireEvent.click(screen.getByTestId('plugin-menu-a'));
     fireEvent.click(screen.getByTestId('plugin-open-settings-a'));
     const form = await screen.findByTestId('plugin-settings-form');
     expect(form.querySelector('input[type="password"]')).toBeNull();
-    expect(screen.getByTestId<HTMLInputElement>('plugin-setting-depth').value).toBe('3');
+    expect(screen.getByTestId<HTMLInputElement>('plugin-setting-depth').value).toBe('7');
     expect(form.textContent).toContain('Hops. From 1 to 9.');
     expect(form.textContent).toContain('Starts at its safe value');
-    expect(screen.getByTestId<HTMLSelectElement>('plugin-setting-mode').value).toBe('fast');
+    fireEvent.change(screen.getByTestId('plugin-setting-mode'), { target: { value: 'deep' } });
     fireEvent.click(screen.getByTestId('plugin-settings-save'));
     expect((await screen.findByTestId('plugin-setting-url-error')).textContent).toBe('Not a valid value.');
-    expect(setSettings).toHaveBeenCalledWith('a', { scope: { kind: 'app' }, settings: { depth: 3, mode: 'fast', ratio: 0.5, write: false, url: '' } });
+    fireEvent.click(screen.getByTestId('plugin-settings-save'));
+    expect((await screen.findByTestId('plugins-error')).textContent).toBe('Some values were refused.');
+    expect(screen.queryByTestId('plugin-setting-url-error')).toBeNull();
+    fireEvent.click(screen.getByTestId('plugin-settings-save'));
+    await waitFor(() => { expect(setSettings).toHaveBeenCalledTimes(3); });
+    expect(setSettings).toHaveBeenLastCalledWith('a', { scope: { kind: 'app' }, settings: { depth: 7, mode: 'deep', ratio: 0.5, write: false, url: 'http://notes.test' } });
+  });
+
+  it('keeps the typed number text and settles it within range on blur', async () => {
+    const schema: PluginSettingField[] = [{ key: 'depth', label: 'Depth', field_type: 'integer', default_value: 3, min: 2, max: 9 }];
+    await renderSection(fakeClient([entry('a', 'on', { manifest: manifest('a', { settings_schema: schema }) })]));
+    fireEvent.click(screen.getByTestId('plugin-menu-a'));
+    fireEvent.click(screen.getByTestId('plugin-open-settings-a'));
+    const depth = await screen.findByTestId<HTMLInputElement>('plugin-setting-depth');
+    fireEvent.change(depth, { target: { value: '1' } });
+    expect(depth.value).toBe('1');
+    fireEvent.blur(depth);
+    expect(depth.value).toBe('2');
   });
 
   it('shows each env var name with set or not set and never a value', async () => {
@@ -142,16 +174,32 @@ describe('Settings → Plugins (1440x900)', () => {
     await renderSection(client);
     fireEvent.click(screen.getByTestId('plugin-switch-a'));
     const line = await screen.findByTestId('plugins-copy-failures');
-    expect(line.textContent).toBe('Its files could not be prepared in alpha; it still works in your other projects.');
+    expect(line.textContent).toBe('Plugin a: its files could not be prepared in alpha; it still works in your other projects.');
     expect(setEnablement).toHaveBeenCalledWith('a', { scope: { kind: 'app' }, enabled: true });
   });
 
-  it('lets the Settings search find plugin names and their setting labels', async () => {
+  it('a switch sends once while busy, shows its target and reverts on failure', async () => {
+    let fail: (e: Error) => void = () => undefined;
+    const setEnablement = vi.fn(() => new Promise<never>((_, reject) => { fail = reject; }));
+    await renderSection(fakeClient([entry('a', 'off')], [], { setEnablement }));
+    const sw = screen.getByTestId<HTMLInputElement>('plugin-switch-a');
+    fireEvent.click(sw);
+    fireEvent.click(sw);
+    expect(setEnablement).toHaveBeenCalledTimes(1);
+    expect([sw.checked, sw.getAttribute('aria-busy'), sw.disabled]).toEqual([true, 'true', true]);
+    fail(new Error('daemon unreachable'));
+    expect((await screen.findByTestId('plugins-error')).textContent).toBe('daemon unreachable');
+    expect([sw.checked, sw.disabled]).toEqual([false, false]);
+  });
+
+  it('lets the Settings search find plugin names and setting labels loaded at app start, without the section', async () => {
     const m = manifest('graph', { name: 'Graph notes', settings_schema: [{ key: 'limit', label: 'Note limit', field_type: 'integer' }] });
-    await renderSection(fakeClient([entry('graph', 'on', { manifest: m })]));
+    startPluginsSearch(fakeClient([entry('graph', 'on', { manifest: m })]));
+    await waitFor(() => { expect(usePluginsStore.getState().loaded).toBe(true); });
     const ids = (q: string): (string | null)[] => searchSettings([pluginsSectionPlugin], q).map((h) => h.entryId);
     expect(ids('graph notes')).toContain('plugin:graph');
     expect(ids('note limit')).toEqual(['plugin:graph:limit']);
     expect(pluginsSearchEntries()[0]?.id).toBe('plugins-install');
+    expect(screen.queryByTestId('settings-section-plugins')).toBeNull();
   });
 });

@@ -1,5 +1,6 @@
 import type { SettingsSearchEntry, SettingsSectionPlugin } from '@prometheon/contracts';
 import { usePluginsStore } from '@prometheon/domain';
+import type { PluginsApiClient } from '@prometheon/domain';
 
 /** The rows of Runtime and limits the search finds; each id names one panel of the section. */
 export const RUNTIME_LIMITS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
@@ -102,6 +103,11 @@ export const projectsSectionPlugin: SettingsSectionPlugin = {
   isAvailable: (context) => context.hasDaemon,
   searchEntries: () => PROJECTS_SEARCH_ENTRIES,
 };
+
+/** Reads the plugin list once at app start (a GET only), so the Settings search finds plugins before the section opens. */
+export function startPluginsSearch(client: PluginsApiClient): void {
+  void usePluginsStore.getState().refresh(client);
+}
 
 /** Install, then each plugin the section listed and its app-level settings (`plugin:<id>[:<key>]`). */
 export function pluginsSearchEntries(): readonly SettingsSearchEntry[] {
