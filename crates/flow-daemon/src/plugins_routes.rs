@@ -1182,11 +1182,10 @@ impl CopyError {
 }
 
 /// One copy fetch at a time per project and plugin.
-static COPY_LOCKS: std::sync::LazyLock<
-    std::sync::Mutex<
-        std::collections::HashMap<(PathBuf, PluginId), std::sync::Arc<tokio::sync::Mutex<()>>>,
-    >,
-> = std::sync::LazyLock::new(Default::default);
+type CopyLocks =
+    std::collections::HashMap<(PathBuf, PluginId), std::sync::Arc<tokio::sync::Mutex<()>>>;
+static COPY_LOCKS: std::sync::LazyLock<std::sync::Mutex<CopyLocks>> =
+    std::sync::LazyLock::new(Default::default);
 
 fn copy_lock(root: &Path, id: &PluginId) -> std::sync::Arc<tokio::sync::Mutex<()>> {
     let mut locks = COPY_LOCKS
