@@ -126,7 +126,7 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | Task | Line | Stage | Gate | Review | Branch / worktree | Updated |
 |---|---|---|---|---|---|---|
 | ESTIMATE-03 | A | implementing | — | — | task/ESTIMATE-03, .worktrees/ESTIMATE-03 | 2026-12-19 |
-| ESTIMATE-04C | A | implementing | — | — | task/ESTIMATE-04C, .worktrees/ESTIMATE-04C | 2026-12-19 |
+| ESTIMATE-04C | A | review | green (fast) | running | task/ESTIMATE-04C, .worktrees/ESTIMATE-04C | 2026-12-19 |
 | SIZE-01 | A | implementing | — | — | task/SIZE-01, .worktrees/SIZE-01 | 2026-12-19 |
 | ESTIMATE-03B | A | queued (after ESTIMATE-03) | — | — | feature/EPC-007-ESTIMATE | 2026-12-19 |
 | ESTIMATE-04 | A | queued (after ESTIMATE-04C) | — | — | feature/EPC-007-ESTIMATE | 2026-12-19 |
