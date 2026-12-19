@@ -1973,6 +1973,14 @@ describe('Project 7-tab workspace, ProjectSessionsTab & ProjectSettingsTab', () 
     expect(squash.getAttribute('aria-pressed')).toBe('true');
     fireEvent.click(screen.getByTestId('project-settings-card-commits'));
     fireEvent.click(screen.getByTestId('project-settings-tidy-up'));
+    expect(screen.queryByTestId('project-settings-clean-code-default')).toBeNull();
+    fireEvent.change(
+      screen.getByTestId('project-settings-clean-code-patterns'),
+      { target: { value: ' \n' } },
+    );
+    expect(
+      screen.getByTestId('project-settings-clean-code-default').textContent,
+    ).toContain('built-in list');
     fireEvent.change(
       screen.getByTestId('project-settings-clean-code-patterns'),
       { target: { value: '*.tmp\ndist/' } },
@@ -2011,5 +2019,35 @@ describe('Project 7-tab workspace, ProjectSessionsTab & ProjectSettingsTab', () 
         ?.settings?.documents_folder,
     ).toBe('specs/docs');
     expect(container.querySelectorAll('input[type="password"]').length).toBe(0);
+  });
+
+  it('saves an empty clean-code field as null so the built-in list applies, and keeps an explicit off', async () => {
+    for (const [stored, expected, hint] of [
+      [['*.log'], null, 'built-in list'],
+      [[], [], 'Off for this project'],
+    ] as const) {
+      const onUpdateProject = vi
+        .fn<(req: UpdateProjectRequest) => Promise<Project | null>>()
+        .mockResolvedValue(null);
+      const project = makeProject({ id: 'prj_clean', settings: { clean_code_patterns: [...stored] } });
+      const { unmount } = render(
+        <ProjectSettingsTab
+          project={project}
+          errorMessage={null}
+          fieldErrors={{}}
+          onUpdateProject={onUpdateProject}
+          onClearErrors={(): void => {}}
+        />,
+      );
+      fireEvent.change(screen.getByTestId('project-settings-clean-code-patterns'), { target: { value: '' } });
+      fireEvent.change(screen.getByTestId('project-settings-name'), { target: { value: 'Renamed' } });
+      expect(screen.getByTestId('project-settings-clean-code-default').textContent).toContain(hint);
+      fireEvent.click(screen.getByTestId('project-settings-save'));
+      await waitFor(() => {
+        expect(onUpdateProject).toHaveBeenCalledTimes(1);
+      });
+      expect(onUpdateProject.mock.calls[0]?.[0].settings?.clean_code_patterns).toEqual(expected);
+      unmount();
+    }
   });
 });
