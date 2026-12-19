@@ -827,6 +827,30 @@ async fn take_back_preview_refusals_record_restart_and_requeue() -> TestResult {
         assert_eq!(snapshot()?, before, "{code}");
         git(&ws, undo)?;
     }
+    // A refused take-back is answered before anything is logged: no started take-back is left
+    // for every later start to look up in Git again.
+    let flow_daemon::WorkspaceLookup::Open(refused) = d.state().workspaces.lookup(&ws).await?
+    else {
+        return Err("workspace not open".into());
+    };
+    let filter = EventFilter {
+        session_id: Some(sid.clone()),
+        run_id: None,
+    };
+    let events = refused
+        .db()
+        .event_store()
+        .replay(&filter, 0, 10_000)
+        .await?;
+    let started = (events.iter())
+        .filter(|e| {
+            matches!(
+                &e.payload,
+                EventPayload::Session(SessionEvent::DeliveryTakeBackStarted { .. })
+            )
+        })
+        .count();
+    assert_eq!(started, 0, "refusals log no started take-back");
 
     let (status, record) = send(&d, Method::POST, &taken(&d1), Value::Null).await?;
     assert_eq!(status, StatusCode::OK, "{record}");

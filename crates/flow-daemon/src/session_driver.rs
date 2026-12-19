@@ -2280,17 +2280,35 @@ impl Driver {
             let why = "A step of the session is running; take it back once it has finished";
             return Ok(Err(("session_busy", why.to_owned())));
         }
-        if record.taken_back.is_none() {
-            let started = SessionEvent::DeliveryTakeBackStarted {
-                delivery_id: delivery_id.clone(),
-            };
-            self.event(started, None).await?;
-        }
         let req = TakeBackRequest {
             session_branch: take_back_branch(&session, &record, &self.sid),
             record,
             message: format!("Take back {delivery_id}: {}", session.title),
         };
+        if req.record.taken_back.is_none() {
+            // A take-back Git would refuse is answered before anything is logged, so a refusal
+            // leaves no started take-back for every later start to look up again. `take_back`
+            // checks again under the repository lock.
+            let preview = self.runs.delivery_driver().preview_take_back(&req).await?;
+            match preview.blocked {
+                Some(TakeBackBlocked::Conflict { files }) => {
+                    let why = format!("Later commits change the same lines: {}", files.join(", "));
+                    return Ok(Err(("later_commits_conflict", why)));
+                }
+                Some(TakeBackBlocked::Refused { reason, files }) if !files.is_empty() => {
+                    let why = format!("{reason}: {}", files.join(", "));
+                    return Ok(Err(("changes_in_the_way", why)));
+                }
+                Some(TakeBackBlocked::Refused { reason, .. }) => {
+                    return Ok(Err(("take_back_refused", reason)));
+                }
+                Some(TakeBackBlocked::AlreadyTakenBack { .. }) | None => {}
+            }
+            let started = SessionEvent::DeliveryTakeBackStarted {
+                delivery_id: delivery_id.clone(),
+            };
+            self.event(started, None).await?;
+        }
         let (revert_commit, left) = match self.runs.delivery_driver().take_back(&req).await? {
             TakeBackOutcome::TakenBack { revert_commit }
             | TakeBackOutcome::AlreadyTakenBack { revert_commit } => (revert_commit, None),
