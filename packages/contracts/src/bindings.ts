@@ -1313,6 +1313,58 @@ export type DisabledNodeRef = {
 	node_id: NodeId,
 };
 
+/**  The user's acceptance of one version, on this machine. No identity is stored with it. */
+export type DisclaimerAcceptance = {
+	text_version: number,
+	/**  When it was accepted, passed in by the caller. */
+	accepted_at_utc_ms: number,
+};
+
+/**  `definitions/disclaimer.json`: the versioned execution disclaimer. */
+export type DisclaimerDefinitionFile = {
+	schema_version: number,
+	/**  Raised whenever the text changes in substance; a raised version needs a new acceptance. */
+	text_version: number,
+	title: string,
+	summary: string,
+	sections: DisclaimerSection[],
+	/**  The label of the button that accepts this version. */
+	accept_label: string,
+};
+
+/**  One plain-language paragraph of the disclaimer. */
+export type DisclaimerSection = {
+	topic: DisclaimerTopic,
+	heading: string,
+	body: string,
+};
+
+/**  Whether runs and sessions may start under the current disclaimer. */
+export type DisclaimerStatus = 
+/**  The current version is accepted. */
+{ status: "accepted" } | 
+/**  No version was ever accepted. */
+{ status: "not_accepted" } | 
+/**  An older (or different) version was accepted; the current text needs a new acceptance. */
+{ status: "outdated_version"; accepted_version: number; current_version: number };
+
+/**  What one paragraph of the disclaimer covers. Every topic appears exactly once in the file. */
+export type DisclaimerTopic = 
+/**  Agents run as the user, with the user's own permissions. */
+"user_permissions" | 
+/**  Agents can create, change and delete files. */
+"file_edits" | 
+/**  Agents can run shell commands. */
+"shell_commands" | 
+/**  Agents and the CLIs they use can reach the network. */
+"network" | 
+/**  Runs use the user's CLI plans and can cost money or quota. */
+"plan_costs" | 
+/**  The user reviews what agents produce before relying on it. */
+"review_duty" | 
+/**  The app itself sends no telemetry. */
+"no_app_telemetry";
+
 /**  Which way a session's documents of record were copied. */
 export type DocumentSyncDirection = 
 /**  From the session's documents (`WorkspacePaths::documents`) into the repository. */

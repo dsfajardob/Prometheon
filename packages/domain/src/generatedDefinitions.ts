@@ -1,5 +1,7 @@
-// Auto-synced from definitions/{agents,flows,harnesses,sessions}/*.json and definitions/secret-patterns.json via scripts/sync-definitions.mjs.
+// Auto-synced from definitions/{agents,flows,harnesses,sessions}/*.json definitions/secret-patterns.json and definitions/disclaimer.json via scripts/sync-definitions.mjs.
 // Do not edit hardcoded definitions here — edit or add JSON files under definitions/ instead.
+
+import type { DisclaimerDefinitionFile } from '@prometheon/contracts';
 
 export interface BundledDefinitionEntry {
   readonly fileName: string;
@@ -32,6 +34,51 @@ export interface SecretPatternsConfig {
 }
 
 export const BUNDLED_SECRET_PATTERNS: SecretPatternsConfig = {"schema_version":1,"key_shapes":[{"id":"sk-*","description":"Secret key with sk- prefix (covers sk-ant-, sk-proj-, sk-live-, sk-test-)","prefix":"sk-","charset":"key","min_length":20,"requires_digit":true},{"id":"AIza*","description":"Google key with AIza prefix","prefix":"AIza","charset":"key","min_length":35},{"id":"ghp_*","description":"GitHub classic personal token","prefix":"ghp_","charset":"key","min_length":20},{"id":"gho_*","description":"GitHub OAuth token","prefix":"gho_","charset":"key","min_length":20},{"id":"ghs_*","description":"GitHub server-to-server token","prefix":"ghs_","charset":"key","min_length":20},{"id":"github_pat_*","description":"GitHub fine-grained personal token","prefix":"github_pat_","charset":"key","min_length":20},{"id":"xoxb-*","description":"Slack bot token","prefix":"xoxb-","charset":"key","min_length":20},{"id":"xoxp-*","description":"Slack user token","prefix":"xoxp-","charset":"key","min_length":20},{"id":"AKIA*","description":"AWS access key ID","prefix":"AKIA","charset":"upper_alnum","min_length":16,"requires_digit":true}],"line_markers":[{"id":"private-key-header","description":"PEM private key header line","starts":"-----BEGIN ","ends":"PRIVATE KEY-----"}],"key_variables":["OPENAI_API_KEY","ANTHROPIC_API_KEY","GEMINI_API_KEY","GOOGLE_API_KEY","GITHUB_TOKEN","AWS_SECRET_ACCESS_KEY"]};
+
+export const BUNDLED_DISCLAIMER: DisclaimerDefinitionFile = {
+  "schema_version": 1,
+  "text_version": 1,
+  "title": "Before agents run on this computer",
+  "summary": "Prometheon starts AI command-line tools on your computer. They act as you, in the folders you choose. Please read what that means.",
+  "sections": [
+    {
+      "topic": "user_permissions",
+      "heading": "They act as you",
+      "body": "Agents run as your user account, with your permissions. Anything you can open, change or run from a terminal, they can too."
+    },
+    {
+      "topic": "file_edits",
+      "heading": "They can change files",
+      "body": "Agents can create, change and delete files in the folders you give them, and sometimes outside them. Keep your work in Git or another backup."
+    },
+    {
+      "topic": "shell_commands",
+      "heading": "They can run commands",
+      "body": "Agents can run shell commands, install packages and start programs, as if you typed them yourself."
+    },
+    {
+      "topic": "network",
+      "heading": "They can use the network",
+      "body": "The tools they use can send your prompts and files to their providers and can reach other sites on the internet."
+    },
+    {
+      "topic": "plan_costs",
+      "heading": "They use your plans",
+      "body": "Runs use your own CLI subscriptions and accounts. They can use up your limits or cost money, according to those plans."
+    },
+    {
+      "topic": "review_duty",
+      "heading": "You review the results",
+      "body": "Agents make mistakes. Check what they produce before you rely on it, publish it or merge it."
+    },
+    {
+      "topic": "no_app_telemetry",
+      "heading": "Prometheon sends nothing",
+      "body": "Prometheon itself collects no telemetry and sends nothing about you or your work anywhere. What the tools you run send is up to them and their settings."
+    }
+  ],
+  "accept_label": "I understand, let agents run"
+};
 
 export const BUNDLED_HARNESS_DEFINITION_FILES: readonly BundledDefinitionEntry[] = [
   {

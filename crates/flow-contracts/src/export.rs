@@ -559,6 +559,11 @@ pub fn collect_types() -> Types {
         .register::<BuilderSavePreview>()
         .register::<BuilderSaveRequest>()
         .register::<BuilderSaveResponse>()
+        .register::<crate::disclaimer::DisclaimerTopic>()
+        .register::<crate::disclaimer::DisclaimerSection>()
+        .register::<crate::disclaimer::DisclaimerDefinitionFile>()
+        .register::<crate::disclaimer::DisclaimerAcceptance>()
+        .register::<crate::disclaimer::DisclaimerStatus>()
 }
 
 /// Renders the TypeScript contract definitions as a deterministic string.
