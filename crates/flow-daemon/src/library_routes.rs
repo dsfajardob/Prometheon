@@ -684,8 +684,7 @@ async fn put_plugin_settings(
     if let Some(pid) = req.project_id {
         let entry = wss_for(&st, Some(&pid)).await?;
         let ws = open_project_store_for_write(&st, &entry[0].root_path).await?;
-        let path = &ws.paths().settings_file;
-        crate::stored_files::update_project_settings_file(path, |ps| {
+        crate::stored_files::update_project_settings_file(&ws, |ps| {
             ps.plugin_settings.insert(pid_s.clone(), req.settings);
             if let Some(en) = req.enabled {
                 ps.enabled_plugins.retain(|p| p != &pid_s);

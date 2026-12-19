@@ -3506,6 +3506,8 @@ async fn import_session_template(
         ));
     }
 
+    // One definition write at a time: the read, the merge and the write are not interleaved.
+    let _write_guard = crate::definition_history::lock_definition_writes().await;
     let dest_path = session_template_path(&state.data_dir, &config.template_id);
     let stored = tokio::fs::read_to_string(&dest_path).await.ok();
     let raw_json = definition_file_body(

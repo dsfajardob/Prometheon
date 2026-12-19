@@ -461,6 +461,27 @@ async fn agent_and_settings_files_keep_unknown_keys_and_refuse_newer_files() -> 
         (Some(&future), Some("Renamed"))
     );
     assert_eq!(saved["schema_version"], json!(1));
+
+    // A nested object belongs to whoever writes it: switching the output contract from Data to
+    // Text leaves none of the Data variant's fields in the file.
+    let mut data = renamed.clone();
+    data["output_contract"] = json!({
+        "kind": "data", "json_schema": { "type": "object" },
+        "fields": [{ "name": "score", "field_type": "number" }],
+    });
+    let (status, body) = send(&daemon, Method::PUT, &uri, Some(data)).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(read_json(&file)?["output_contract"]["kind"], json!("data"));
+    let mut text = renamed.clone();
+    text["output_contract"] = json!({ "kind": "text", "expected_files": [] });
+    let (status, body) = send(&daemon, Method::PUT, &uri, Some(text)).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let saved = read_json(&file)?;
+    assert_eq!(
+        saved["output_contract"],
+        json!({ "kind": "text", "expected_files": [] })
+    );
+    assert_eq!(saved.get("future_key"), Some(&future));
     raw["schema_version"] = json!(2);
     let newer = plant(&file, &raw)?;
     let (status, body) = send(&daemon, Method::PUT, &uri, Some(renamed)).await?;
@@ -492,6 +513,13 @@ async fn agent_and_settings_files_keep_unknown_keys_and_refuse_newer_files() -> 
         saved["app_version"].as_str(),
         Some(env!("CARGO_PKG_VERSION"))
     );
+    // A merge patch whose null deletes a nested unknown key: it stays deleted.
+    let delete = json!({ "notifications": { "future_nested": null } });
+    let (status, body) = send(&daemon, Method::PATCH, "/api/settings", Some(delete)).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let saved = read_json(&settings)?;
+    assert_eq!(saved["notifications"], json!({ "enabled": true }));
+    assert_eq!(saved["future_top"], json!("kept"));
     let mut newer = saved.clone();
     newer["schema_version"] = json!(2);
     let newer = plant(&settings, &newer)?;
@@ -537,9 +565,60 @@ async fn a_broken_or_newer_project_settings_file_is_never_written_over() -> Test
     assert_eq!(std::fs::read_to_string(&settings)?, broken);
 
     let newer = plant(&settings, &json!({ "schema_version": 2, "future": true }))?;
-    let (status, body) = send(&daemon, Method::PUT, &uri, Some(write)).await?;
+    let (status, body) = send(&daemon, Method::PUT, &uri, Some(write.clone())).await?;
     assert_newer_refused(status, &body);
     assert_eq!(std::fs::read_to_string(&settings)?, newer);
+
+    // Neither refusal reached the store: no override row, so the same expected_revision (0)
+    // still works once the file is fixed, and the file and the store agree.
+    let (status, body) = send(&daemon, Method::GET, &uri, None).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["all_agents"].is_null(), "{body}");
+    plant(&settings, &json!({ "schema_version": 1, "future": true }))?;
+    let mut retry = write;
+    retry["updates"][0]["expected_revision"] = json!(0);
+    let (status, body) = send(&daemon, Method::PUT, &uri, Some(retry)).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["all_agents"]["revision"], json!(1), "{body}");
+    let saved = read_json(&settings)?;
+    assert_eq!(saved["future"], json!(true));
+    assert_eq!(
+        saved["agent_overrides"][0]["changes"]["env_names"],
+        json!(["RUST_LOG"])
+    );
+
+    // A plugin toggle and an overrides write at the same time both survive in the file.
+    let toggle = json!({
+        "enabled": true, "settings": { "mode": "fast" }, "project_id": project["id"],
+    });
+    let more = json!({ "updates": [{
+        "agent_id": null, "override_patch": { "env_names": ["RUST_LOG", "HOME"] },
+        "expected_revision": 1, "replace": false,
+    }] });
+    let (plugin, overrides) = tokio::join!(
+        send(
+            &daemon,
+            Method::PUT,
+            "/api/library/plugins/plg_demo/settings",
+            Some(toggle)
+        ),
+        send(&daemon, Method::PUT, &uri, Some(more)),
+    );
+    let ((plugin_status, plugin_body), (overrides_status, overrides_body)) = (plugin?, overrides?);
+    assert!(plugin_status.is_success(), "{plugin_status} {plugin_body}");
+    assert_eq!(overrides_status, StatusCode::OK, "{overrides_body}");
+    let saved = read_json(&settings)?;
+    assert_eq!(saved["enabled_plugins"], json!(["plg_demo"]), "{saved}");
+    assert_eq!(
+        saved["plugin_settings"]["plg_demo"],
+        json!({ "mode": "fast" })
+    );
+    assert_eq!(
+        saved["agent_overrides"][0]["changes"]["env_names"],
+        json!(["RUST_LOG", "HOME"]),
+        "{saved}"
+    );
+    assert_eq!(saved["future"], json!(true));
     Ok(())
 }
 

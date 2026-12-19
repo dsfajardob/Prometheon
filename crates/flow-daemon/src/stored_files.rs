@@ -6,7 +6,7 @@
 //! writer does not own (a newer version's keys, at any depth inside objects); lay the new content
 //! over them; secret-scan the merged result; write it atomically.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use flow_contracts::{
     AgentConfigFile, DaemonSettingsFile, FlowConfigFile, PROJECT_SETTINGS_SCHEMA_VERSION,
@@ -17,8 +17,9 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
 
 use crate::{
-    definitions::{atomic_write_file, ensure_no_secret},
+    definitions::{atomic_write_file, ensure_no_secret, rollback_file},
     error::DaemonError,
+    workspace_stores::WorkspaceStore,
 };
 
 /// A stored JSON shape that keeps the top-level keys it does not know in an `extra` map.
@@ -67,22 +68,50 @@ pub(crate) fn refuse_newer_file(
     }
 }
 
-/// The keys of `stored` that `T` does not own and `written` does not set, at any depth inside
-/// objects that both hold (arrays and scalars belong to whoever writes them). A top-level key is
-/// owned when, set beside `written`, it parses into a field of `T` rather than into its unknown
-/// keys; a nested key is owned when setting it changes what `T` reads. A value that makes `T`
-/// fail to parse counts as owned.
+/// The top-level groups of the app settings file inside which a newer version's keys are kept at
+/// any depth: a write that does not touch `appearance.future` keeps it.
+pub(crate) const SETTINGS_NESTED_GROUPS: &[&str] = &[
+    "appearance",
+    "notifications",
+    "concurrency",
+    "profile",
+    "locale",
+];
+/// The groups of the project settings file inside which nested unknown keys are kept: none.
+/// Every known group there is a list (`agent_overrides`, `disabled_nodes`, `env_names`,
+/// `enabled_plugins`), a map whose entries the writer owns whole (`plugin_settings`) or a scalar,
+/// so only the file's top-level unknown keys are kept.
+pub(crate) const PROJECT_SETTINGS_NESTED_GROUPS: &[&str] = &[];
+/// Definition files (agent, flow, flow template, session template) keep unknown keys at the top
+/// level only: a nested object belongs to whoever writes it, so the fields of an enum variant the
+/// user switched away from never come back.
+pub(crate) const DEFINITION_NESTED_GROUPS: &[&str] = &[];
+
+/// The keys of `stored` that `T` does not own and `written` does not set: at the top level, and
+/// at any depth inside the top-level objects named in `nested_groups` when both hold them (arrays
+/// and scalars belong to whoever writes them). A top-level key is owned when, set beside
+/// `written`, it parses into a field of `T` rather than into its unknown keys; a nested key is
+/// owned when setting it changes what `T` reads. A value that makes `T` fail to parse counts as
+/// owned.
 #[must_use]
 pub(crate) fn unowned_keys<T: KeepsUnknownKeys>(
     stored: &Map<String, Value>,
     written: &Map<String, Value>,
+    nested_groups: &[&str],
 ) -> Map<String, Value> {
     let root = Value::Object(written.clone());
     let baseline = serde_json::from_value::<T>(root.clone())
         .ok()
         .and_then(|parsed| serde_json::to_value(parsed).ok());
     let mut path = Vec::new();
-    collect_unowned::<T>(stored, written, &root, baseline.as_ref(), &mut path)
+    collect_unowned::<T>(
+        stored,
+        written,
+        &root,
+        baseline.as_ref(),
+        nested_groups,
+        &mut path,
+    )
 }
 
 fn collect_unowned<T: KeepsUnknownKeys>(
@@ -90,14 +119,23 @@ fn collect_unowned<T: KeepsUnknownKeys>(
     written: &Map<String, Value>,
     root: &Value,
     baseline: Option<&Value>,
+    nested_groups: &[&str],
     path: &mut Vec<String>,
 ) -> Map<String, Value> {
     let mut out = Map::new();
     for (key, value) in stored {
         path.push(key.clone());
+        let descend = path.len() > 1 || nested_groups.contains(&key.as_str());
         match (written.get(key), value) {
-            (Some(Value::Object(inner_written)), Value::Object(inner_stored)) => {
-                let inner = collect_unowned::<T>(inner_stored, inner_written, root, baseline, path);
+            (Some(Value::Object(inner_written)), Value::Object(inner_stored)) if descend => {
+                let inner = collect_unowned::<T>(
+                    inner_stored,
+                    inner_written,
+                    root,
+                    baseline,
+                    nested_groups,
+                    path,
+                );
                 if !inner.is_empty() {
                     out.insert(key.clone(), Value::Object(inner));
                 }
@@ -161,11 +199,12 @@ fn set_at(target: &mut Value, path: &[String], value: Value) -> bool {
 pub(crate) fn merge_over_stored<T: KeepsUnknownKeys>(
     written: &Value,
     stored: &Map<String, Value>,
+    nested_groups: &[&str],
 ) -> (Value, bool) {
     let Value::Object(owned) = written else {
         return (written.clone(), false);
     };
-    let kept = unowned_keys::<T>(stored, owned);
+    let kept = unowned_keys::<T>(stored, owned, nested_groups);
     if kept.is_empty() {
         return (written.clone(), false);
     }
@@ -191,7 +230,11 @@ pub(crate) fn definition_file_body<T: KeepsUnknownKeys>(
         return Ok(plain);
     };
     refuse_newer_file(&on_disk, what, app_schema_version)?;
-    let (merged, kept_any) = merge_over_stored::<T>(&serde_json::to_value(config)?, &on_disk);
+    let (merged, kept_any) = merge_over_stored::<T>(
+        &serde_json::to_value(config)?,
+        &on_disk,
+        DEFINITION_NESTED_GROUPS,
+    );
     if !kept_any {
         return Ok(plain);
     }
@@ -201,15 +244,39 @@ pub(crate) fn definition_file_body<T: KeepsUnknownKeys>(
     Ok(format!("{}\n", serde_json::to_string_pretty(&merged)?))
 }
 
-/// Changes `<workspace>/.prometheon/settings.json` (`settings_path`, from `WorkspacePaths`) with
-/// `change`; the one read-modify-write of the project settings file. A missing file starts empty.
-/// A file that does not parse is an error naming it (never replaced with defaults); a newer
-/// `schema_version` is refused. The keys this version does not own are kept, the merged file is
-/// secret-scanned and written atomically.
-pub(crate) async fn update_project_settings_file<F>(
+/// A checked change of `<workspace>/.prometheon/settings.json`, ready to write: everything that
+/// can refuse it has run. Written before the store write that goes with it, and put back with
+/// [`ProjectSettingsWrite::restore`] when that store write fails.
+#[derive(Debug)]
+pub(crate) struct ProjectSettingsWrite {
+    path: PathBuf,
+    previous: Option<String>,
+    body: String,
+}
+
+impl ProjectSettingsWrite {
+    /// Writes the new file atomically.
+    pub(crate) async fn write(&self) -> Result<(), DaemonError> {
+        atomic_write_file(&self.path, &self.body).await?;
+        Ok(())
+    }
+
+    /// Puts the file back as it was before [`Self::write`] (removes it when there was none).
+    pub(crate) async fn restore(&self) {
+        rollback_file(&self.path, self.previous.as_deref()).await;
+    }
+}
+
+/// Reads `<workspace>/.prometheon/settings.json` (`settings_path`, from `WorkspacePaths`), applies
+/// `change` and builds the file to write, writing nothing. A missing file starts empty. A file
+/// that does not parse is an error naming it (never replaced with defaults); a newer
+/// `schema_version` is refused. The keys this version does not own are kept and the merged file
+/// is secret-scanned. The caller holds the workspace's `lock_settings_file` until the file and
+/// the store write that goes with it are done.
+pub(crate) async fn prepare_project_settings_file<F>(
     settings_path: &Path,
     change: F,
-) -> Result<(), DaemonError>
+) -> Result<ProjectSettingsWrite, DaemonError>
 where
     F: FnOnce(&mut ProjectSettingsFile) -> Result<(), DaemonError>,
 {
@@ -219,13 +286,17 @@ where
             settings_path.display()
         ))
     };
-    let stored = match tokio::fs::read_to_string(settings_path).await {
-        Ok(raw) => Some(
-            serde_json::from_str::<Map<String, Value>>(&raw)
-                .map_err(|err| unreadable(err.to_string()))?,
-        ),
+    let previous = match tokio::fs::read_to_string(settings_path).await {
+        Ok(raw) => Some(raw),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
         Err(err) => return Err(DaemonError::Io(err)),
+    };
+    let stored = match &previous {
+        Some(raw) => Some(
+            serde_json::from_str::<Map<String, Value>>(raw)
+                .map_err(|err| unreadable(err.to_string()))?,
+        ),
+        None => None,
     };
     let mut file = match &stored {
         Some(stored) => {
@@ -243,7 +314,9 @@ where
     file.schema_version = Some(PROJECT_SETTINGS_SCHEMA_VERSION);
     let new = serde_json::to_value(&file)?;
     let (merged, kept_any) = match &stored {
-        Some(stored) => merge_over_stored::<ProjectSettingsFile>(&new, stored),
+        Some(stored) => {
+            merge_over_stored::<ProjectSettingsFile>(&new, stored, PROJECT_SETTINGS_NESTED_GROUPS)
+        }
         None => (new, false),
     };
     ensure_no_secret(&merged)?;
@@ -252,8 +325,27 @@ where
     } else {
         serde_json::to_string_pretty(&file)?
     };
-    atomic_write_file(settings_path, &format!("{body}\n")).await?;
-    Ok(())
+    Ok(ProjectSettingsWrite {
+        path: settings_path.to_path_buf(),
+        previous,
+        body: format!("{body}\n"),
+    })
+}
+
+/// Changes the project settings file of `store` with `change` when no store write goes with it
+/// (see [`prepare_project_settings_file`]), under the workspace's settings file lock.
+pub(crate) async fn update_project_settings_file<F>(
+    store: &WorkspaceStore,
+    change: F,
+) -> Result<(), DaemonError>
+where
+    F: FnOnce(&mut ProjectSettingsFile) -> Result<(), DaemonError>,
+{
+    let _settings_file = store.lock_settings_file().await;
+    prepare_project_settings_file(&store.paths().settings_file, change)
+        .await?
+        .write()
+        .await
 }
 
 #[cfg(test)]
@@ -267,7 +359,7 @@ mod tests {
     }
 
     #[test]
-    fn keeps_only_keys_the_writer_does_not_own_at_any_depth() {
+    fn keeps_only_keys_the_writer_does_not_own_in_the_named_groups() {
         let stored = object(json!({
             "schema_version": 1,
             "delivery_policy": "branch_only",
@@ -275,7 +367,7 @@ mod tests {
             "plugin_settings": { "p": { "x": 1 } },
         }));
         let written = object(json!({ "schema_version": 1 }));
-        let kept = unowned_keys::<ProjectSettingsFile>(&stored, &written);
+        let kept = unowned_keys::<ProjectSettingsFile>(&stored, &written, &[]);
         assert_eq!(kept, object(json!({ "future_top": { "a": 1 } })));
 
         let settings_stored = object(json!({
@@ -283,7 +375,11 @@ mod tests {
             "stall_warn_minutes": 5,
         }));
         let settings_written = object(json!({ "appearance": {} }));
-        let kept = unowned_keys::<DaemonSettingsFile>(&settings_stored, &settings_written);
+        let kept = unowned_keys::<DaemonSettingsFile>(
+            &settings_stored,
+            &settings_written,
+            SETTINGS_NESTED_GROUPS,
+        );
         assert_eq!(
             kept,
             object(json!({ "appearance": { "future_nested": 7 } }))

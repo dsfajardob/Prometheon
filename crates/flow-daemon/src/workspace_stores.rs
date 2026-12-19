@@ -164,9 +164,17 @@ pub struct WorkspaceStore {
     asset_store: Arc<PersistingAssetStore>,
     worktree_driver: Arc<dyn WorktreeDriver>,
     dir_lock: Option<DirectoryLock>,
+    /// Held across every read-modify-write of `.prometheon/settings.json`, and across the store
+    /// write that goes with it, so no two changes of the project settings interleave.
+    settings_file: Mutex<()>,
 }
 
 impl WorkspaceStore {
+    /// Takes the lock of this workspace's project settings file (see `settings_file`).
+    pub async fn lock_settings_file(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.settings_file.lock().await
+    }
+
     #[must_use]
     pub fn paths(&self) -> &WorkspacePaths {
         &self.paths
@@ -642,6 +650,7 @@ impl WorkspaceStores {
             asset_store,
             worktree_driver,
             dir_lock,
+            settings_file: Mutex::new(()),
         })
     }
 
