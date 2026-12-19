@@ -884,7 +884,7 @@ mod tests {
     #[test]
     fn cards_without_an_owner_route_of_their_folder_are_refused() {
         let route = |tag: &str, name: &str| flow_contracts::RouteTarget {
-            tag: tag.into(),
+            tag: Some(tag.into()),
             node_id: NodeId::from(name),
             agent_name: name.into(),
             step_id: None,

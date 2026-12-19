@@ -287,8 +287,10 @@ pub struct SessionPlanResponse {
 /// `card.folder_id`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct RouteTarget {
-    /// The owner tag that leads here (`SessionCard::owner_tag`).
-    pub tag: String,
+    /// The owner tag that leads here (`SessionCard::owner_tag`). `None`: any tag, or none,
+    /// leads here (a route with no condition, a default route, or a step with no router).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
     pub node_id: NodeId,
     /// The name a card shows as its owner (`SessionCard::assigned_agent_name`).
     pub agent_name: String,

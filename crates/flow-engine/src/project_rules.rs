@@ -1784,7 +1784,7 @@ mod tests {
     #[test]
     fn owner_routes_reach_cards_and_verdict_prompts_only() {
         let route = |tag: &str| flow_contracts::RouteTarget {
-            tag: tag.to_owned(),
+            tag: (!tag.is_empty()).then(|| tag.to_owned()),
             node_id: NodeId::from("dev"),
             agent_name: "Web Dev".to_owned(),
             step_id: None,

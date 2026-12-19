@@ -21,7 +21,7 @@ fn is_step_agent(node: &FlowNode, step_id: &StepId) -> bool {
         && node.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref()) == Some(step_id)
 }
 
-fn step_agents<'a>(graph: &'a FlowGraph, step_id: &StepId) -> BTreeMap<&'a NodeId, &'a FlowNode> {
+fn step_agents<'a>(graph: &'a FlowGraph, step_id: &StepId) -> StepAgents<'a> {
     (graph.nodes.iter())
         .filter(|n| is_step_agent(n, step_id))
         .map(|n| (&n.id, n))
@@ -37,24 +37,52 @@ fn hands_on(edge: &FlowEdge) -> bool {
         )
 }
 
-/// The agent nodes of `step_id` a card with owner `tag` in `folder` goes to.
+/// Whether an agent of the step hands work to `id` (a verdict router inside the step).
+fn fed_by_step(graph: &FlowGraph, agents: &StepAgents<'_>, id: &NodeId) -> bool {
+    (graph.edges.iter())
+        .any(|e| &e.target_node == id && hands_on(e) && agents.contains_key(&e.source_node))
+}
+
+type StepAgents<'a> = BTreeMap<&'a NodeId, &'a FlowNode>;
+
+/// The step's entry routers, each with its edges into the step: routers that lead to an agent
+/// of the step and that no agent of the step hands work to.
+fn entry_routers<'a>(
+    graph: &'a FlowGraph,
+    agents: &StepAgents<'_>,
+) -> Vec<(&'a FlowNode, Vec<&'a FlowEdge>)> {
+    (graph.nodes.iter())
+        .filter(|n| matches!(n.kind, NodeKind::Router { .. }))
+        .filter(|router| !fed_by_step(graph, agents, &router.id))
+        .filter_map(|router| {
+            let into_step: Vec<&FlowEdge> = (graph.edges.iter())
+                .filter(|e| e.source_node == router.id && hands_on(e))
+                .filter(|e| agents.contains_key(&e.target_node))
+                .collect();
+            (!into_step.is_empty()).then_some((router, into_step))
+        })
+        .collect()
+}
+
+/// The agent nodes of `step_id` a card with owner `tag` (`None`: no tag) in `folder` goes to.
 ///
-/// When router edges lead into the step, the card takes the routes its router would take for
-/// it: each route whose condition holds, each route with no condition and, when no condition
-/// held, the default routes. A condition that does not parse never holds (a flow with one is
-/// refused when written). A step no router edge leads into takes any tag at its entry agents:
-/// those no agent of the step hands work to.
+/// When entry routers lead into the step, the card takes the routes they would take for it:
+/// each route whose condition holds, each route with no condition and, when no condition held,
+/// the default routes. A condition that does not parse never holds (a flow with one is refused
+/// when written). A step with no entry router takes any tag at its owners: the agents of the
+/// step that work is handed to from outside the step's own work (an earlier step, an input,
+/// the step's loop), not only from agents of the step or a router they feed.
 #[must_use]
 pub fn route_of(
     graph: &FlowGraph,
     step_id: &StepId,
-    tag: &str,
+    tag: Option<&str>,
     folder: Option<&str>,
 ) -> Vec<RouteTarget> {
     let agents = step_agents(graph, step_id);
+    let routers = entry_routers(graph, &agents);
     let mut reached = BTreeSet::new();
-    let mut routed = false;
-    for router in &graph.nodes {
+    for (router, into_step) in &routers {
         let NodeKind::Router {
             route_field,
             routes,
@@ -62,14 +90,6 @@ pub fn route_of(
         else {
             continue;
         };
-        let into_step: Vec<&FlowEdge> = (graph.edges.iter())
-            .filter(|e| e.source_node == router.id && hands_on(e))
-            .filter(|e| agents.contains_key(&e.target_node))
-            .collect();
-        if into_step.is_empty() {
-            continue;
-        }
-        routed = true;
         let card = FlowValue::Json(json!({ "tag": tag, "folder_id": folder }));
         let ctx = build_eval_context(&card, None, route_field.as_deref(), 0, Some(&router.id));
         let Ok(taken) = taken_routes(routes, |_, raw| {
@@ -91,18 +111,19 @@ pub fn route_of(
                 .map(|e| &e.target_node),
         );
     }
-    if !routed {
-        let fed: BTreeSet<&NodeId> = (graph.edges.iter())
-            .filter(|e| hands_on(e) && e.source_node != e.target_node)
-            .filter(|e| agents.contains_key(&e.source_node))
-            .map(|e| &e.target_node)
-            .collect();
-        reached.extend(agents.keys().copied().filter(|id| !fed.contains(id)));
+    if routers.is_empty() {
+        reached.extend(
+            (graph.edges.iter())
+                .filter(|e| hands_on(e) && agents.contains_key(&e.target_node))
+                .filter(|e| !agents.contains_key(&e.source_node))
+                .filter(|e| !fed_by_step(graph, &agents, &e.source_node))
+                .map(|e| &e.target_node),
+        );
     }
     (agents.iter())
         .filter(|(id, _)| reached.contains(*id))
         .map(|(_, node)| RouteTarget {
-            tag: tag.to_owned(),
+            tag: tag.map(str::to_owned),
             node_id: node.id.clone(),
             agent_name: node.label.clone(),
             step_id: Some(step_id.clone()),
@@ -110,18 +131,18 @@ pub fn route_of(
         .collect()
 }
 
-/// Every route a card in `folder` can take into `step_id`, by tag then node id: for the empty
-/// tag (no owner tag, or a tag no condition names: "any tag") and for each tag a router
-/// condition compares `tag` with.
+/// Every route a card in `folder` can take into `step_id`: the any-tag routes (`tag: None`),
+/// then by tag each tag an entry router's condition compares `tag` with, leaving out a tag
+/// route that reaches an agent the any-tag routes already reach.
 #[must_use]
 pub fn available_routes(
     graph: &FlowGraph,
     step_id: &StepId,
     folder: Option<&str>,
 ) -> Vec<RouteTarget> {
-    let mut tags = BTreeSet::from([String::new()]);
-    for node in &graph.nodes {
-        if let NodeKind::Router { routes, .. } = &node.kind {
+    let mut tags = BTreeSet::new();
+    for (router, _) in entry_routers(graph, &step_agents(graph, step_id)) {
+        if let NodeKind::Router { routes, .. } = &router.kind {
             for when in routes.iter().filter_map(|r| r.when.as_deref()) {
                 if let Ok(expr) = parse_condition(when) {
                     tag_literals(&expr, &mut tags);
@@ -129,9 +150,16 @@ pub fn available_routes(
             }
         }
     }
-    (tags.iter())
-        .flat_map(|tag| route_of(graph, step_id, tag, folder))
-        .collect()
+    let mut out = route_of(graph, step_id, None, folder);
+    let any: BTreeSet<NodeId> = out.iter().map(|r| r.node_id.clone()).collect();
+    for tag in &tags {
+        out.extend(
+            route_of(graph, step_id, Some(tag), folder)
+                .into_iter()
+                .filter(|r| !any.contains(&r.node_id)),
+        );
+    }
+    out
 }
 
 fn tag_literals(expr: &Expr, out: &mut BTreeSet<String>) {
@@ -164,15 +192,18 @@ fn tag_literals(expr: &Expr, out: &mut BTreeSet<String>) {
 }
 
 /// The route a card draft takes among `routes` (its folder's): the first of its tags, then
-/// "any tag", that a route of the named owner (any owner when none is named) takes.
+/// "any tag", that a route of the named owner (any owner when none is named) takes. OWNER-03
+/// sets `SessionCard::owner_tag` to this route's `tag`, through this same function, when a
+/// card is created, updated or synced.
 #[must_use]
 pub fn draft_owner<'a>(
     tags: &[String],
     assigned: Option<&str>,
     routes: &'a [RouteTarget],
 ) -> Option<&'a RouteTarget> {
-    (tags.iter().map(String::as_str).chain([""])).find_map(|tag| {
-        (routes.iter()).find(|r| r.tag == tag && assigned.is_none_or(|name| r.agent_name == name))
+    (tags.iter().map(|t| Some(t.as_str())).chain([None])).find_map(|tag| {
+        (routes.iter())
+            .find(|r| r.tag.as_deref() == tag && assigned.is_none_or(|name| r.agent_name == name))
     })
 }
 
@@ -183,16 +214,17 @@ pub fn describe_routes(routes: &[RouteTarget]) -> String {
         return "none".to_owned();
     }
     (routes.iter())
-        .map(|r| match r.tag.as_str() {
-            "" => format!("any tag → {}", r.agent_name),
-            tag => format!("`{tag}` → {}", r.agent_name),
+        .map(|r| match r.tag.as_deref() {
+            None => format!("any tag → {}", r.agent_name),
+            Some(tag) => format!("`{tag}` → {}", r.agent_name),
         })
         .collect::<Vec<_>>()
         .join(", ")
 }
 
-/// Who works in `round` of `step_id`: the owners the `selected` cards route to, the agents of
-/// the step they hand work on to (verifiers), and the step's other agents (off-round).
+/// Who works in `round` of `step_id`: the owners the `selected` cards route to, the other
+/// agents of the step those owners hand work to (verifiers), and the step's remaining agents
+/// (off-round).
 #[must_use]
 pub fn compute_round_team(
     graph: &FlowGraph,
@@ -203,28 +235,25 @@ pub fn compute_round_team(
     let agents = step_agents(graph, step_id);
     let owners: BTreeSet<NodeId> = (selected.iter())
         .flat_map(|c| {
-            let tag = c.owner_tag.as_deref().unwrap_or("");
-            route_of(graph, step_id, tag, c.folder_id.as_deref())
+            route_of(
+                graph,
+                step_id,
+                c.owner_tag.as_deref(),
+                c.folder_id.as_deref(),
+            )
         })
         .map(|t| t.node_id)
         .collect();
-    let (mut downstream, mut queue) = (BTreeSet::new(), owners.iter().collect::<Vec<_>>());
-    while let Some(from) = queue.pop() {
-        for edge in graph
-            .edges
-            .iter()
-            .filter(|e| &e.source_node == from && hands_on(e))
-        {
-            if agents.contains_key(&edge.target_node) && downstream.insert(&edge.target_node) {
-                queue.push(&edge.target_node);
-            }
-        }
-    }
+    let verifiers: BTreeSet<&NodeId> = (graph.edges.iter())
+        .filter(|e| hands_on(e) && owners.contains(&e.source_node))
+        .filter(|e| agents.contains_key(&e.target_node))
+        .map(|e| &e.target_node)
+        .collect();
     let (mut members, mut off_round_node_ids) = (Vec::new(), Vec::new());
     for (id, node) in agents {
         let role = if owners.contains(id) {
             RoundTeamRole::Owner
-        } else if downstream.contains(id) {
+        } else if verifiers.contains(id) {
             RoundTeamRole::Verifier
         } else {
             off_round_node_ids.push(id.clone());
@@ -255,23 +284,21 @@ pub fn resolve_fix_card_owner(
     finding_tags: &[String],
     round_cards: &[SessionCard],
 ) -> Option<RouteTarget> {
-    let first = |tag: &str| route_of(graph, step_id, tag, folder).into_iter().next();
+    let first = |tag: Option<&str>| route_of(graph, step_id, tag, folder).into_iter().next();
     if let Some(owner) = (finding_tags.iter())
         .filter(|t| !t.trim().is_empty())
-        .find_map(|t| first(t))
+        .find_map(|t| first(Some(t)))
     {
         return Some(owner);
     }
-    let mut counts = BTreeMap::<&str, usize>::new();
+    let mut counts = BTreeMap::<Option<&str>, usize>::new();
     for card in round_cards
         .iter()
         .filter(|c| c.folder_id.as_deref() == folder)
     {
-        *counts
-            .entry(card.owner_tag.as_deref().unwrap_or(""))
-            .or_default() += 1;
+        *counts.entry(card.owner_tag.as_deref()).or_default() += 1;
     }
-    let majority = (counts.into_iter()).max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(a.0)))?;
+    let majority = (counts.into_iter()).max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0)))?;
     first(majority.0)
 }
 
@@ -289,7 +316,9 @@ pub fn follow_up_key(folder: Option<&str>, owner: &NodeId, title: &str) -> Strin
 
 #[cfg(test)]
 mod tests {
-    use flow_contracts::{FlowId, FlowNodeUiMeta, NodePosition, RouterBranchRule};
+    use std::num::NonZeroU32;
+
+    use flow_contracts::{FlowId, FlowNodeUiMeta, LoopPolicy, NodePosition, RouterBranchRule};
 
     use super::*;
 
@@ -341,7 +370,8 @@ mod tests {
 
     /// Router `rt` of step `build` sends `web` cards of `fld_web` to `web_dev` and `api`/`db`
     /// cards of `fld_api`/`fld_db` to `api_dev`; both hand on to `qa`. With `fallback`, a
-    /// default route sends every other card to `docs`. Step `ship` has no router.
+    /// default route sends every other card to `docs`. Step `ship` has no router: `qa` hands to
+    /// `writer`, which hands on to `editor`.
     fn graph(fallback: bool) -> FlowGraph {
         let rule = |id: &str, when: Option<&str>| RouterBranchRule {
             id: id.to_owned(),
@@ -368,15 +398,21 @@ mod tests {
         let mut talk = edge("writer", "text", "pm");
         talk.interaction = Some(EdgeInteraction::Conversation);
         let edges = vec![
+            edge("start", "out", "pm"),
             edge("pm", "result", "rt"),
             edge("rt", "r_web", "web_dev"),
             edge("rt", "r_api", "api_dev"),
             edge("rt", "rest", "docs"),
             edge("web_dev", "workspace", "qa"),
             edge("api_dev", "workspace", "qa"),
+            edge("qa", "result", "writer"),
             edge("writer", "result", "editor"),
             talk,
         ];
+        flow(nodes, edges)
+    }
+
+    fn flow(nodes: Vec<FlowNode>, edges: Vec<FlowEdge>) -> FlowGraph {
         let (id, name, description) = (FlowId::from("f"), String::new(), String::new());
         FlowGraph {
             id,
@@ -388,13 +424,77 @@ mod tests {
         }
     }
 
-    type RouteCase<'a> = (bool, &'a str, &'a str, Option<&'a str>, &'a [&'a str]);
+    /// Shaped like the shipped product team's build step: `pm` (plan) hands to the step's loop
+    /// and to `backend`; the loop hands to `backend` and `frontend`; `backend` hands on to
+    /// `frontend`, `frontend` to `qa`, and `qa` loops back. With `verdict_router`, `qa` feeds a
+    /// router that sends a failed verdict to `backend` and the rest to `writer` (next step).
+    fn factory(verdict_router: bool) -> FlowGraph {
+        let policy = LoopPolicy {
+            max_iterations: NonZeroU32::MIN,
+            max_duration_ms: None,
+            max_loop_tokens: None,
+            max_run_tokens: None,
+            break_on_quota_warning: false,
+            until_data: Vec::new(),
+            exit_when: None,
+        };
+        let mut nodes = vec![
+            agent("pm", "plan"),
+            node("dev_loop", "impl", NodeKind::LoopController { policy }),
+            agent("writer", "ship"),
+        ];
+        nodes.extend(["backend", "frontend", "qa"].map(|id| agent(id, "impl")));
+        let mut loop_back = edge("qa", "result", "dev_loop");
+        loop_back.kind = EdgeKind::LoopBack;
+        let mut edges = vec![
+            edge("pm", "result", "dev_loop"),
+            edge("pm", "workspace", "backend"),
+            edge("dev_loop", "continue", "backend"),
+            edge("dev_loop", "continue", "frontend"),
+            edge("backend", "workspace", "frontend"),
+            edge("frontend", "workspace", "qa"),
+            loop_back,
+        ];
+        if verdict_router {
+            let rule = |id: &str, when: Option<&str>| RouterBranchRule {
+                id: id.to_owned(),
+                label: None,
+                when: when.map(str::to_owned),
+                is_default: when.is_none(),
+                target_port: None,
+            };
+            let routes = vec![rule("fail", Some("verdict == 'fail'")), rule("rest", None)];
+            let route_field = Some("verdict".to_owned());
+            nodes.push(node(
+                "vr",
+                "impl",
+                NodeKind::Router {
+                    route_field,
+                    routes,
+                },
+            ));
+            edges.extend([
+                edge("qa", "result", "vr"),
+                edge("vr", "fail", "backend"),
+                edge("vr", "rest", "writer"),
+            ]);
+        }
+        flow(nodes, edges)
+    }
+
+    type RouteCase<'a> = (
+        bool,
+        &'a str,
+        Option<&'a str>,
+        Option<&'a str>,
+        &'a [&'a str],
+    );
     type FixCase<'a> = (&'a [&'a str], &'a str, &'a [SessionCard], Option<&'a str>);
 
     fn ids<'a>(targets: impl IntoIterator<Item = &'a RouteTarget>) -> Vec<String> {
         targets
             .into_iter()
-            .map(|t| format!("{}>{}", t.tag, t.node_id))
+            .map(|t| format!("{}>{}", t.tag.as_deref().unwrap_or("*"), t.node_id))
             .collect()
     }
 
@@ -412,30 +512,54 @@ mod tests {
     fn routes_by_tag_and_folder_with_default_and_routerless_steps() {
         // (default route, step, tag, folder, where the card goes)
         let cases: [RouteCase<'_>; 8] = [
-            (false, "build", "web", Some("fld_web"), &["web>web_dev"]),
-            (false, "build", "web", Some("fld_api"), &[]), // GAP-OWNER: folder mismatch
-            (false, "build", "db", Some("fld_db"), &["db>api_dev"]),
-            (false, "build", "ops", Some("fld_web"), &[]),
-            (true, "build", "web", Some("fld_api"), &["web>docs"]), // default route
-            (true, "build", "web", Some("fld_web"), &["web>web_dev"]),
-            (false, "ship", "anything", None, &["anything>writer"]), // no router: entry agent
-            (false, "plan", "", None, &[">pm"]),
+            (
+                false,
+                "build",
+                Some("web"),
+                Some("fld_web"),
+                &["web>web_dev"],
+            ),
+            (false, "build", Some("web"), Some("fld_api"), &[]), // GAP-OWNER: folder mismatch
+            (false, "build", Some("db"), Some("fld_db"), &["db>api_dev"]),
+            (false, "build", Some("ops"), Some("fld_web"), &[]),
+            (true, "build", Some("web"), Some("fld_api"), &["web>docs"]), // default route
+            (
+                true,
+                "build",
+                Some("web"),
+                Some("fld_web"),
+                &["web>web_dev"],
+            ),
+            (false, "ship", Some("any"), None, &["any>writer"]), // no router: owner
+            (false, "plan", None, None, &["*>pm"]),
         ];
         for (fallback, step, tag, folder, want) in cases {
             let got = route_of(&graph(fallback), &StepId::from(step), tag, folder);
-            assert_eq!(ids(&got), want, "{step} {tag} {folder:?}");
+            assert_eq!(ids(&got), want, "{step} {tag:?} {folder:?}");
+        }
+        // (verdict router inside the step, tag, owners): in-step handoffs and a router that
+        // the step's agents feed do not take owners away.
+        for (verdict_router, tag, want) in [
+            (false, None, ["*>backend", "*>frontend"]),
+            (true, Some("web"), ["web>backend", "web>frontend"]),
+        ] {
+            let got = route_of(&factory(verdict_router), &StepId::from("impl"), tag, None);
+            assert_eq!(ids(&got), want, "{verdict_router}");
         }
         let all = available_routes(&graph(true), &StepId::from("build"), Some("fld_api"));
-        assert_eq!(
-            ids(&all),
-            [">docs", "api>api_dev", "db>api_dev", "web>docs"]
-        );
+        assert_eq!(ids(&all), ["*>docs", "api>api_dev", "db>api_dev"]);
+        let impl_routes = available_routes(&factory(true), &StepId::from("impl"), None);
+        assert_eq!(ids(&impl_routes), ["*>backend", "*>frontend"]);
         assert_eq!(
             describe_routes(&all[..2]),
             "any tag → docs, `api` → api dev"
         );
         let owner = draft_owner(&["x".to_owned(), "api".to_owned()], Some("api dev"), &all);
         assert_eq!(ids(owner), ["api>api_dev"]);
+        assert_eq!(
+            draft_owner(&["x".to_owned()], None, &all).map(|r| &r.tag),
+            Some(&None)
+        );
         assert_eq!(draft_owner(&[], Some("qa"), &all), None);
     }
 
@@ -460,6 +584,16 @@ mod tests {
             [NodeId::from("api_dev"), NodeId::from("docs")]
         );
         assert_eq!(team.round, 2);
+        let impl_step = StepId::from("impl");
+        let team = compute_round_team(&factory(true), &impl_step, 1, &[card(None, "fld")]);
+        let roles: Vec<_> = (team.members.iter())
+            .map(|m| (m.node_id.as_str(), m.role))
+            .collect();
+        let (owner, verifier) = (RoundTeamRole::Owner, RoundTeamRole::Verifier);
+        assert_eq!(
+            roles,
+            [("backend", owner), ("frontend", owner), ("qa", verifier)]
+        );
 
         let strict = graph(false);
         let round = [
