@@ -51,7 +51,7 @@ use flow_engine::{
         },
         spec_check::{CheckContext, CheckEffect, CheckEvent, record_unchecked, step_check},
         state::SessionState,
-        waves::{compute_waves, validate_card_dependency_graph},
+        waves::{compute_waves, remove_card, validate_card_dependency_graph},
         yolo::resolve_yolo_config,
     },
     skipped_step_ids, validate_card_folder_scope, validate_folderless_session,
@@ -3329,7 +3329,8 @@ async fn remove_card_dependency(
 }
 
 /// Changes one card's dependencies with `edit`, which returns the codes it added, then refuses
-/// an unknown code or a cycle (422) before the session is saved.
+/// an unknown code or a cycle (422, checked before the linked groups so that a cycle inside a
+/// group is named) before the session is saved.
 async fn edit_card_dependencies(
     state: &AppState,
     id: String,
@@ -3347,6 +3348,8 @@ async fn edit_card_dependencies(
     };
     let added = edit(&mut card.depends_on_codes)?;
     card.updated_at_utc_ms = now;
+    // The cycle first: inside a linked group it is named, not answered as a group error.
+    check_card_dependencies(&session.cards, &added)?;
     let linked_folders =
         load_probed_project_folders(&store, session.project_id.as_ref(), now).await?;
     validate_and_resolve_cards(
@@ -3354,7 +3357,6 @@ async fn edit_card_dependencies(
         session.folder_bindings.as_deref(),
         &linked_folders,
     )?;
-    check_card_dependencies(&session.cards, &added)?;
     session.updated_at_utc_ms = now;
     let Some(saved) = store.db().update_session(&session, read).await? else {
         return Err(Spec002ApiError::not_found(format!(
@@ -3387,11 +3389,11 @@ async fn delete_session_card(
     let (store, mut session) = find_session_store_for_write(&state, &session_id).await?;
     let read = session.updated_at_utc_ms;
 
-    let Some(card_idx) = session.cards.iter().position(|card| card.id == card_id) else {
+    if !session.cards.iter().any(|card| card.id == card_id) {
         return Err(Spec002ApiError::not_found(format!(
             "Card '{card_id}' not found in session '{session_id}'"
         )));
-    };
+    }
 
     // A session without a flow has no driver and its cards no branches: only the board changes.
     if session.launch_snapshot.is_some() {
@@ -3427,7 +3429,8 @@ async fn delete_session_card(
             | None => Err(crate::delivery_routes::unexpected()),
         };
     }
-    session.cards.remove(card_idx);
+    // No card is left waiting for the card that is gone.
+    remove_card(&mut session.cards, &card_id);
     recompute_status_preserving_explicit_pause(&mut session, false);
     session.updated_at_utc_ms = now_utc_ms();
 

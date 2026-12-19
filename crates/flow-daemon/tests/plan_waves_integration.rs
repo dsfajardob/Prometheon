@@ -9,7 +9,9 @@
 //! The session plan over a fake CLI: dependency edits that would close a cycle or name an
 //! unknown card are refused 422 and a Done card is in no wave; with user-written cards the
 //! cards step's agent never runs and the build starts after the passed spec check with no
-//! gate between; YOLO stops with a summary when only cards put off for later are left.
+//! gate between; YOLO stops with a summary when only cards put off for later are left. The
+//! plan carries the engine's preselection, a cycle inside a linked group is named, and the
+//! select gate refuses a card put off for later or waiting on a card that does not exist.
 
 mod support;
 
@@ -201,6 +203,15 @@ async fn add_card(
     deps: &[&str],
 ) -> TestResult<String> {
     let body = json!({"code": code, "title": code, "brief": "", "column": column, "tags": [], "depends_on_codes": deps});
+    add_card_body(d, sid, code, body).await
+}
+
+async fn add_card_body(
+    d: &RunningDaemon,
+    sid: &str,
+    code: &str,
+    body: Value,
+) -> TestResult<String> {
     let s = ok(d, Method::POST, &format!("/api/sessions/{sid}/cards"), body).await?;
     let card = s["cards"]
         .as_array()
@@ -308,15 +319,16 @@ async fn dependency_edits_refuse_cycles_and_unknown_cards_and_the_plan_skips_don
     )
     .await?;
     ok(&d, Method::DELETE, &format!("{}/B", deps(&c)), Value::Null).await?;
-    let plan: SessionPlanResponse = serde_json::from_value(
-        ok(
-            &d,
-            Method::GET,
-            &format!("/api/sessions/{sid}/plan"),
-            Value::Null,
-        )
-        .await?,
-    )?;
+    let raw = ok(
+        &d,
+        Method::GET,
+        &format!("/api/sessions/{sid}/plan"),
+        Value::Null,
+    )
+    .await?;
+    // The engine's preselection reaches the wire.
+    assert_eq!(raw["preselected_codes"], json!(["B", "C"]), "{raw}");
+    let plan: SessionPlanResponse = serde_json::from_value(raw)?;
     let waves: Vec<Vec<String>> = plan.waves.iter().map(|w| w.card_codes.clone()).collect();
     assert_eq!(
         waves,
@@ -326,13 +338,7 @@ async fn dependency_edits_refuse_cycles_and_unknown_cards_and_the_plan_skips_don
     assert_eq!(plan.edges.len(), 2);
     // A dependency removed from a linked group answers like a PATCH would.
     let group = |code: &str, deps: &[&str]| json!({"code": code, "title": code, "brief": "", "column": "Backlog", "tags": [], "depends_on_codes": deps, "group_id": "grp"});
-    ok(
-        &d,
-        Method::POST,
-        &format!("/api/sessions/{sid}/cards"),
-        group("G1", &[]),
-    )
-    .await?;
+    let g1 = add_card_body(&d, &sid, "G1", group("G1", &[])).await?;
     let s = ok(
         &d,
         Method::POST,
@@ -346,6 +352,25 @@ async fn dependency_edits_refuse_cycles_and_unknown_cards_and_the_plan_skips_don
         .flatten()
         .find(|c| c["code"] == "G2");
     let g2 = g2.and_then(|c| c["id"].as_str()).ok_or("no G2")?;
+    // A cycle inside a linked group is named, not answered as a group error.
+    let (status, env) = send(
+        &d,
+        Method::POST,
+        &deps(&g1),
+        json!({"prerequisite_code": "G2"}),
+    )
+    .await?;
+    assert_eq!(
+        (status, env["fields"][0]["code"].as_str()),
+        (StatusCode::UNPROCESSABLE_ENTITY, Some("dependency_cycle")),
+        "{env}"
+    );
+    assert!(
+        env["detail"]
+            .as_str()
+            .is_some_and(|m| m.contains("G1 -> G2 -> G1")),
+        "{env}"
+    );
     let (status, env) = send(&d, Method::DELETE, &format!("{}/G1", deps(g2)), Value::Null).await?;
     assert_eq!(
         (status, env["fields"][0]["code"].as_str()),
@@ -354,6 +379,16 @@ async fn dependency_edits_refuse_cycles_and_unknown_cards_and_the_plan_skips_don
             Some("multiple_group_roots")
         )
     );
+    // A deleted card leaves no card waiting for it.
+    let e = add_card(&d, &sid, "E", "Backlog", &[]).await?;
+    add_card(&d, &sid, "F", "Backlog", &["E", "A"]).await?;
+    let s = ok(&d, Method::DELETE, &card(&e), Value::Null).await?;
+    let f = s["cards"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|c| c["code"] == "F");
+    assert_eq!(f.map(|c| c["depends_on_codes"].clone()), Some(json!(["A"])));
     // A session that already holds a cycle still takes an edit that leaves dependencies alone.
     let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(dirs.1.path()).await? else {
         return Err("workspace not open".into());
@@ -434,6 +469,54 @@ async fn user_cards_skip_the_cards_agent_and_yolo_stops_when_only_later_cards_ar
         s.status == SessionStatus::NeedsYou && s.cards.len() == 2
     })
     .await?;
+    // The user may not choose a card put off for later, nor one waiting on a card that no
+    // longer exists: the select gate names it.
+    let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(dirs.1.path()).await? else {
+        return Err("workspace not open".into());
+    };
+    let sid_typed = SessionId::new(sid.as_str());
+    let gates = store.db().list_gates(Some(&sid_typed)).await?;
+    let (gate, _) = gates
+        .into_iter()
+        .find(|(_, open)| *open)
+        .ok_or("no open gate")?;
+    let (k1, k2) = (
+        s.cards.first().ok_or("no K-1")?,
+        s.cards.get(1).ok_or("no K-2")?,
+    );
+    ok(
+        &d,
+        Method::PATCH,
+        &format!("/api/sessions/{sid}/cards/{}", k1.id),
+        json!({"later": true}),
+    )
+    .await?;
+    let mut held = store
+        .db()
+        .get_session(&sid_typed, None)
+        .await?
+        .ok_or("no session")?;
+    for card in &mut held.cards {
+        if card.id == k2.id {
+            card.depends_on_codes = vec!["GONE".to_owned()];
+        }
+    }
+    store
+        .db()
+        .update_session(&held, held.updated_at_utc_ms)
+        .await?
+        .ok_or("not written")?;
+    let select = format!("/api/sessions/{sid}/gates/{}/select-cards", gate.gate_id);
+    for (card, why) in [(k1, "put off for later"), (k2, "GONE")] {
+        let body = json!({"expected_version": gate.version, "card_ids": [card.id]});
+        let (status, env) = send(&d, Method::POST, &select, body).await?;
+        let detail = env["detail"].as_str().unwrap_or_default();
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{env}");
+        assert!(
+            detail.contains(card.code.as_str()) && detail.contains(why),
+            "{env}"
+        );
+    }
     for card in &s.cards {
         ok(
             &d,

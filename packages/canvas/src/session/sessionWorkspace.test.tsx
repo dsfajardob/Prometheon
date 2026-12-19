@@ -799,6 +799,8 @@ describe('SessionWorkspace & 9 Views', () => {
       expect(updated?.cards.find((c) => c.code === 'C-1')?.folder_id).toBe('fld_web');
     });
 
+    // Cards are chosen in Plan only while the select gate is open.
+    useSessionStore.setState({ gates: [{ gate_id: 'gt_sel', session_id: 'ses_multi_cards', kind: 'select_items', version: 1, prompt: 'Choose the cards to build', opened_at_utc_ms: 1 }] });
     fireEvent.click(screen.getByTestId('session-tab-plan'));
     expect(await screen.findByTestId('plan-group-frame-grp_checkout')).toBeDefined();
     expect(screen.getByTestId('plan-card-folder-C-1').textContent).toContain('Web Repo');
