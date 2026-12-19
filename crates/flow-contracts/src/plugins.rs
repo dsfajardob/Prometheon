@@ -678,9 +678,10 @@ pub enum PluginRefusal {
     InUse {
         agents: Vec<AgentId>,
         flows: Vec<FlowId>,
-        /// Unfinished sessions that name the plugin's contributed agents or flows.
+        /// Unfinished sessions that name the plugin's contributed agents or flows (boxed so
+        /// every API error stays small).
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        sessions: Option<Vec<PluginSessionUse>>,
+        sessions: Option<Box<Vec<PluginSessionUse>>>,
     },
     PluginNotEnabled,
     NotApproved,

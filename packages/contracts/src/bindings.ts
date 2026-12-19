@@ -3308,7 +3308,10 @@ export type PluginProjectQuery = {
 
 /**  Why a plugin route refused a request, carried in `ApiErrorEnvelope::plugin_refusal`. */
 export type PluginRefusal = { code: "review_changed" } | { code: "incompatible"; reason: PluginIncompatibility } | { code: "duplicate_plugin" } | { code: "in_use"; agents: AgentId[]; flows: FlowId[]; 
-/**  Unfinished sessions that name the plugin's contributed agents or flows. */
+/**
+ *  Unfinished sessions that name the plugin's contributed agents or flows (boxed so
+ *  every API error stays small).
+ */
 sessions?: PluginSessionUse[] | null } | { code: "plugin_not_enabled" } | { code: "not_approved" } | { code: "unknown_action" } | { code: "invalid_arguments"; field: string } | { code: "data_path_refused" } | 
 /**  A declared data file is over the 2 MiB the host reads. */
 { code: "data_file_too_large" } | 

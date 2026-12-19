@@ -1871,10 +1871,12 @@ async fn plugin_users(
         .map(|g| g.id)
         .collect();
     for b in bindings {
-        if b.slot_assignments
-            .values()
-            .fold(false, |hit, a| uses_agent(a) || hit)
-        {
+        // Every slot is looked at, so each contributed agent named is noted.
+        let mut hit = false;
+        for a in b.slot_assignments.values() {
+            hit |= uses_agent(a);
+        }
+        if hit {
             flows.push(FlowId::new(b.flow_template_id.as_str()));
         }
     }
@@ -1912,7 +1914,7 @@ pub(crate) async fn ensure_unused(
     err.0.plugin_refusal = Some(PluginRefusal::InUse {
         agents,
         flows: u.flows,
-        sessions: (!u.sessions.is_empty()).then_some(u.sessions),
+        sessions: (!u.sessions.is_empty()).then(|| Box::new(u.sessions)),
     });
     Err(err)
 }
