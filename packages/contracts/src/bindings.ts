@@ -783,6 +783,25 @@ export type CardDependencyEdge = {
 	card_code: string,
 };
 
+/**  What one card of a size is expected to take, as labelled ranges. */
+export type CardEstimate = {
+	size: CardSize,
+	/**  Active work, in seconds. */
+	duration_secs: EstimateRange,
+	/**
+	 *  Missing when token usage is missing: the history behind a `History` estimate came from
+	 *  CLIs that report no tokens. A history estimate never borrows the harness defaults'
+	 *  tokens.
+	 */
+	tokens?: EstimateRange | null,
+	/**
+	 *  Missing when `tokens` is missing, or when the model has no price in its harness
+	 *  definition file.
+	 */
+	usd?: UsdRange | null,
+	provenance: EstimateProvenance,
+};
+
 /**
  *  Where one unit of a step's work stands: the whole step for `StepMode::Standard`, one card
  *  for `StepMode::PerCardLoop`.
@@ -1589,6 +1608,30 @@ export type EnvChanges = {
 	set?: { [key in string]: string },
 	/**  Names of inherited variables to remove. */
 	remove?: string[],
+};
+
+/**  Where the numbers of an estimate came from, shown with it as its label. */
+export type EstimateProvenance = 
+/**
+ *  The `estimate_defaults` of this harness's definition file: the workspace has too few
+ *  finished cards of this size.
+ */
+{ source: "harness_defaults"; harness_id: HarnessId } | 
+/**
+ *  The interquartile range of the active work of this workspace's finished cards of this
+ *  size.
+ */
+{ source: "history"; sample_count: number; 
+/**  The model the history was narrowed to, when there was enough of it. */
+model?: string | null };
+
+/**
+ *  A labelled range, `min` to `max` inclusive. A definition file with `min` above `max` does
+ *  not load.
+ */
+export type EstimateRange = {
+	min: number,
+	max: number,
 };
 
 /**  Which events to replay. An empty filter means all of them. */
@@ -2456,6 +2499,11 @@ export type HarnessDefinitionFile = {
 	 *  `*`), never counted as repeats by the loop guard.
 	 */
 	polling_tools?: string[],
+	/**
+	 *  Where estimates start before the workspace has history. Left out, cards run by this
+	 *  harness have no default estimate.
+	 */
+	estimate_defaults?: HarnessEstimateDefaults | null,
 };
 
 /**
@@ -2492,6 +2540,20 @@ export type HarnessDetection = {
 	login: LoginState,
 	checked_versions?: string[] | null,
 	checked_version_notice?: string | null,
+};
+
+/**
+ *  `estimate_defaults` of a harness definition file: the ranges an estimate starts from for
+ *  cards of each size, and for the integration that follows a card. Checked when the file is
+ *  read: every `min` at most its `max`, and `cache_read_ratio` between 0 and 1.
+ */
+export type HarnessEstimateDefaults = {
+	s: SizeEstimateDefault,
+	m: SizeEstimateDefault,
+	l: SizeEstimateDefault,
+	integration: SizeEstimateDefault,
+	/**  The share of input tokens expected to be read from the provider's cache. */
+	cache_read_ratio: number,
 };
 
 /**
@@ -3845,6 +3907,14 @@ export type PortSpec = {
 	is_loop_feedback: boolean,
 };
 
+/**
+ *  The estimate shown before a session starts, when it has no cards yet: one card of each
+ *  size, S first.
+ */
+export type PreRunEstimateResponse = {
+	sizes: CardEstimate[],
+};
+
 /**  Request payload for `POST /api/flows/{id}/disabled-effects`. */
 export type PredictDisabledEffectsRequest = {
 	disabled_node_ids: NodeId[],
@@ -4545,6 +4615,10 @@ export type Session = {
 	 *  it when a round starts.
 	 */
 	round_team?: RoundTeamSummary | null,
+	/**  The estimate made when the plan was first ready, kept to compare against. */
+	first_estimate?: SessionEstimate | null,
+	/**  The latest estimate, recomputed as cards finish. */
+	current_estimate?: SessionEstimate | null,
 	turns: SessionTurn[],
 	cards: SessionCard[],
 	timeline: SessionTimelineSpan[],
@@ -4748,6 +4822,26 @@ export type SessionDocumentKind =
 "spec" | "card" | "report";
 
 /**
+ *  What the cards of a session still to do are expected to take, cards running side by side
+ *  as the plan's waves allow. Recomputed as cards finish.
+ */
+export type SessionEstimate = {
+	/**  Wall-clock time until the last card is done, in seconds. */
+	duration_secs: EstimateRange,
+	/**  Missing when any card's tokens are missing (usage is missing). */
+	tokens?: EstimateRange | null,
+	/**  Missing when `tokens` is missing or any card's model has no price. */
+	usd?: UsdRange | null,
+	cards: { [key in CardId]: CardEstimate },
+	/**
+	 *  Cards still to do with no estimate at all (no defaults for their harness and no
+	 *  history): the totals leave them out, so they are partial.
+	 */
+	unestimated_card_ids?: CardId[],
+	computed_at_utc_ms: number,
+};
+
+/**
  *  Something that happened in a session. Past tense, never a request. The session it belongs
  *  to and its sequence number are on the [`StoredEvent`] that carries it.
  * 
@@ -4850,6 +4944,11 @@ cards?: CardId[] | null } |
 { type: "branches_tidied"; folder_id: string; deleted: string[] } | 
 /**  The first Done card of this top-level session reached a target branch. Recorded once. */
 { type: "first_version_delivered"; delivery_id: DeliveryId } | 
+/**
+ *  The session's estimate was computed again, from its cards still to do. The first one
+ *  logged is the session's `first_estimate`; the latest is its `current_estimate`.
+ */
+{ type: "plan_estimated"; estimate: SessionEstimate } | 
 /**
  *  Git commits as someone else in this folder than when the session started (compared in
  *  memory); the merge went ahead with the identity from `source`. Stored in the session's
@@ -5227,6 +5326,14 @@ export type SettingsStorageInfo = {
 	settings_file: string,
 	daemon_version: string,
 	known_workspace_count: number,
+};
+
+/**  What one piece of work of a size takes before the workspace has history of its own. */
+export type SizeEstimateDefault = {
+	/**  Active work, in seconds. */
+	duration_secs: EstimateRange,
+	/**  Input and output tokens together. */
+	tokens: EstimateRange,
 };
 
 export type SlotReadiness = {
@@ -5914,6 +6021,15 @@ export type UpsertProjectAgentOverridesRequest = {
  *  total of the invocation. A harness reports whichever its CLI prints; the runner folds both.
  */
 export type UsageScope = "delta" | "total";
+
+/**
+ *  An API-equivalent cost range in US dollars, from the model prices in the harness definition
+ *  files. The app never bills: on a subscription this is what the same tokens would cost.
+ */
+export type UsdRange = {
+	min: number,
+	max: number,
+};
 
 /**  How the app names the user. No picture: the avatar is deferred. */
 export type UserProfile = {
