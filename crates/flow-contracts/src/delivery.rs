@@ -114,8 +114,8 @@ pub struct MissingGitIdentity {
     /// The linked folder (`LinkedFolder::id`).
     pub folder_id: String,
     pub path: PathBuf,
-    /// `git config user.name "<your name>"` and `git config user.email "<your email>"`, with
-    /// placeholders, never values, to run in that folder.
+    /// `git -C <folder> config user.name '<your name>'` and the same for `user.email`, quoted
+    /// for the daemon's platform (`flow_engine::identity_commands`); placeholders, never values.
     pub commands: Vec<String>,
 }
 
@@ -126,12 +126,16 @@ pub struct FolderIdentity {
     /// The linked folder (`LinkedFolder::id`).
     pub folder_id: String,
     pub path: PathBuf,
-    /// `None`: Git has no identity there, or it was not read yet (`stale`).
+    /// `None`: Git has no identity there (`read`), or it was never read (not `read`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reading: Option<GitIdentityReading>,
     pub differs_from_global: bool,
     /// Not read in the last minute, or never: `POST /api/git/identity/read` reads it again.
     pub stale: bool,
+    /// Read at least once, however long ago: a `None` reading then means Git has no identity
+    /// there, not that nobody looked.
+    #[serde(default)]
+    pub read: bool,
 }
 
 /// `GET /api/git/identity` and `POST /api/git/identity/read`: the global identity and, for a
@@ -142,7 +146,14 @@ pub struct IdentityOverview {
     pub global: Option<GitIdentityReading>,
     /// As [`FolderIdentity::stale`], for the global reading.
     pub stale: bool,
+    /// As [`FolderIdentity::read`], for the global reading.
+    #[serde(default)]
+    pub read: bool,
     pub folders: Vec<FolderIdentity>,
+    /// The commands to copy that set the global identity, quoted for the daemon's platform
+    /// (placeholders, never values; the app never runs them).
+    #[serde(default)]
+    pub commands: Vec<String>,
 }
 
 /// A file a change added that matches one of the project's `clean_code_patterns`. Only files

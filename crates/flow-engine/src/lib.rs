@@ -122,7 +122,7 @@ pub use folder_rules::{
     validate_card_folder_scope, validate_ignored_files_to_copy, validate_linked_card_groups,
 };
 pub use git_identity::{
-    GitConfigEntry, differs_from_global, identity_source, missing_git_identity,
+    GitConfigEntry, differs_from_global, identity_commands, identity_source, missing_git_identity,
     parse_config_listing, parse_ident, resolve_git_identity,
 };
 pub use library_inject::{

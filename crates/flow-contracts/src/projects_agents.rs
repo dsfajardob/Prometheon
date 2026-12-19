@@ -874,6 +874,10 @@ pub struct ApiErrorEnvelope {
     pub status: u16, // 404, 409, 422
     pub detail: String,
     pub fields: Vec<FieldValidationError>,
+    /// A refused launch: the writable Git folders without an identity, each with the commands
+    /// to copy (the `missing_git_identity` fields say which binding).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing_git_identity: Option<Vec<crate::MissingGitIdentity>>,
 }
 
 // ─── 4. REST API REQUEST / RESPONSE DTOS & PROMPT COMPOSITION ───────────────

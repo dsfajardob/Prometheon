@@ -60,11 +60,13 @@ impl IdentityProbe for GitProbe {
 }
 
 /// A reading as the cache has it; `stale` when older than [`MAX_AGE`], never made, or not
-/// read again because Git could not be read.
+/// read again because Git could not be read; `read` when one was ever made, so a `None`
+/// reading means Git has no identity rather than that nobody looked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CachedReading {
     pub reading: Option<GitIdentityReading>,
     pub stale: bool,
+    pub read: bool,
 }
 
 /// Why a session cannot start in a writable Git folder.
@@ -111,20 +113,6 @@ fn writable_git(folder: &LinkedFolder) -> bool {
     folder.access == FolderAccessMode::ReadWrite
         && folder.is_writable_on_disk
         && folder.is_git_repo == Some(true)
-}
-
-/// Single-quoted for a POSIX shell.
-fn shell_quote(raw: &str) -> String {
-    format!("'{}'", raw.replace('\'', r"'\''"))
-}
-
-/// The commands to copy into a terminal; the app never runs them.
-fn copyable_commands(path: &Path) -> Vec<String> {
-    let dir = shell_quote(&path.display().to_string());
-    vec![
-        format!("git -C {dir} config user.name '<your name>'"),
-        format!("git -C {dir} config user.email '<your email>'"),
-    ]
 }
 
 impl GitIdentityCache {
@@ -186,6 +174,7 @@ impl GitIdentityCache {
         let kept = self.kept(repo);
         CachedReading {
             stale: kept.as_ref().is_none_or(|e| e.read_at.elapsed() > MAX_AGE),
+            read: kept.is_some(),
             reading: kept.and_then(|e| e.reading),
         }
     }
@@ -196,11 +185,14 @@ impl GitIdentityCache {
             Ok(reading) => CachedReading {
                 reading,
                 stale: false,
+                read: true,
             },
             Err(err) => {
                 tracing::warn!(error = %err, "Git identity not read again");
+                let kept = self.kept(repo);
                 CachedReading {
-                    reading: self.kept(repo).and_then(|e| e.reading),
+                    read: kept.is_some(),
+                    reading: kept.and_then(|e| e.reading),
                     stale: true,
                 }
             }
@@ -226,11 +218,10 @@ impl GitIdentityCache {
             match read {
                 Ok(Some(reading)) => started.push((folder.id.clone(), reading.identity)),
                 Ok(None) => {
-                    if let Some(blocker) = missing_git_identity(&folder.id, &folder.path, None) {
-                        blocked.push(LaunchBlocker::Missing(MissingGitIdentity {
-                            commands: copyable_commands(&folder.path),
-                            ..blocker
-                        }));
+                    if let Some(blocker) =
+                        missing_git_identity(&folder.id, &folder.path, None, cfg!(windows))
+                    {
+                        blocked.push(LaunchBlocker::Missing(blocker));
                     }
                 }
                 Err(_) => blocked.push(LaunchBlocker::Unreadable {
@@ -361,20 +352,37 @@ mod tests {
         let probe = Arc::new(FakeProbe::default());
         probe.set("", "Ada");
         let cache = GitIdentityCache::boot(probe.clone()).await;
-        // (advance, repo, stale, has reading): a minute after boot, and a folder never read.
+        // (advance, repo, stale, read, has reading): a minute after boot, and a folder never read.
         let cases = [
-            (0, None, false, true),
-            (61, None, true, true),
-            (0, Some(Path::new("/r/new")), true, false),
+            (0, None, false, true, true),
+            (61, None, true, true, true),
+            (0, Some(Path::new("/r/new")), true, false, false),
         ];
-        for (secs, repo, stale, has) in cases {
+        for (secs, repo, stale, read, has) in cases {
             tokio::time::advance(Duration::from_secs(secs)).await;
             let got = cache.peek(repo);
-            assert_eq!((got.stale, got.reading.is_some()), (stale, has), "{repo:?}");
+            assert_eq!(
+                (got.stale, got.read, got.reading.is_some()),
+                (stale, read, has),
+                "{repo:?}"
+            );
         }
         assert_eq!(probe.reads.load(Ordering::SeqCst), 1, "only the boot read");
         assert!(!cache.reread(None).await.stale);
         assert_eq!(probe.reads.load(Ordering::SeqCst), 2);
+    }
+
+    /// A global identity Git does not have stays known-missing once the reading is old: stale,
+    /// but read, so the UI keeps warning instead of showing "not checked".
+    #[tokio::test(start_paused = true)]
+    async fn missing_global_identity_stays_missing_when_stale() {
+        let cache = GitIdentityCache::boot(Arc::new(FakeProbe::default())).await;
+        tokio::time::advance(Duration::from_secs(61)).await;
+        let got = cache.peek(None);
+        assert_eq!(
+            (got.reading.is_none(), got.read, got.stale),
+            (true, true, true)
+        );
     }
 
     #[tokio::test]

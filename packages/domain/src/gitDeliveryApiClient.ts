@@ -6,6 +6,8 @@ import {
   normalizeBaseUrl,
 } from './wireHelpers';
 
+export { parseMissingGitIdentities } from './wireHelpers';
+
 /**
  * `GET /api/git/identity` and `POST /api/git/identity/read`. The GET answers what the daemon
  * last read and never runs Git; only the POST reads again. The app never writes Git config.
@@ -39,6 +41,8 @@ export function parseIdentityOverview(raw: unknown): IdentityOverview {
   return {
     global: parseReading(rec['global'], 'IdentityOverview.global'),
     stale: expectBoolean(rec['stale'], 'IdentityOverview.stale'),
+    read: rec['read'] === true,
+    commands: rec['commands'] === undefined ? [] : expectStringArray(rec['commands'], 'IdentityOverview.commands'),
     folders: expectArray(rec['folders'], 'IdentityOverview.folders').map((v, i): FolderIdentity => {
       const f = expectRecord(v, `IdentityOverview.folders[${String(i)}]`);
       return {
@@ -47,6 +51,7 @@ export function parseIdentityOverview(raw: unknown): IdentityOverview {
         reading: parseReading(f['reading'], 'FolderIdentity.reading'),
         differs_from_global: expectBoolean(f['differs_from_global'], 'FolderIdentity.differs_from_global'),
         stale: expectBoolean(f['stale'], 'FolderIdentity.stale'),
+        read: f['read'] === true,
       };
     }),
   };
@@ -61,17 +66,18 @@ export function createGitDeliveryApiClient(baseUrl: string): GitDeliveryApiClien
   };
 }
 
-/** Commands to copy that set the global identity; placeholders, never values. */
-export const GLOBAL_IDENTITY_COMMANDS: readonly string[] = [
-  'git config --global user.name "<your name>"',
-  'git config --global user.email "<your email>"',
-];
-
-/** `unknown`: never read; `missing`: read, and Git has no identity there. */
+/** `unknown`: never read; `missing`: read (however long ago), and Git has no identity there. */
 export type FolderIdentityState = 'unknown' | 'missing' | 'differs' | 'same';
 
+/** A null reading is missing once Git was read (`read`), however long ago, and unknown before. */
+export function identityState(reading: GitIdentityReading | null | undefined, read: boolean | undefined): 'unknown' | 'missing' | 'found' {
+  if (reading != null) return 'found';
+  return read === true ? 'missing' : 'unknown';
+}
+
 export function folderIdentityState(folder: FolderIdentity): FolderIdentityState {
-  if (folder.reading == null) return folder.stale ? 'unknown' : 'missing';
+  const state = identityState(folder.reading, folder.read);
+  if (state !== 'found') return state;
   return folder.differs_from_global ? 'differs' : 'same';
 }
 
@@ -103,24 +109,13 @@ export interface GitIdentityBlocker {
   readonly commands: readonly string[];
 }
 
-/** The identity blockers of a refused launch (422 `missing_git_identity` / `git_identity_unreadable`). */
+/** The identity blockers of a refused launch (422 `missing_git_identity` / `git_identity_unreadable`); the commands come as data. */
 export function gitIdentityBlockers(err: unknown): readonly GitIdentityBlocker[] {
   if (!(err instanceof Spec002ApiError)) return [];
-  return err.fields
-    .filter((f) => f.code === 'missing_git_identity' || f.code === 'git_identity_unreadable')
-    .map((f) => {
-      const [message = '', ...commands] = f.message.split('\n');
-      return { message, commands: commands.filter((c) => c.trim().length > 0) };
-    });
-}
-
-/** `SessionPreflightResponse.missing_git_identity`; null when the daemon sent none. */
-export function parseMissingGitIdentities(value: unknown): MissingGitIdentity[] | null {
-  if (value === null || value === undefined) return null;
-  return expectArray(value, 'missing_git_identity').map((v, i) => {
-    const m = expectRecord(v, `missing_git_identity[${String(i)}]`);
-    return { folder_id: expectString(m['folder_id'], 'folder_id'), path: expectString(m['path'], 'path'), commands: expectStringArray(m['commands'], 'commands') };
-  });
+  const unreadable = err.fields
+    .filter((f) => f.code === 'git_identity_unreadable')
+    .map((f): GitIdentityBlocker => ({ message: f.message, commands: [] }));
+  return [...blockersFromPreflight(err.missingGitIdentity), ...unreadable];
 }
 
 /** The preflight's folders without an identity, as blockers with their commands. */
