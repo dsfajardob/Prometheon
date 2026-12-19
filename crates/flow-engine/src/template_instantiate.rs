@@ -411,6 +411,7 @@ mod tests {
 
     fn starter_agent(id: &str, name: &str, provider: &str, model: &str) -> AgentConfigFile {
         AgentConfigFile {
+            extra: Default::default(),
             schema_version: 1,
             agent_id: AgentId::new(id),
             name: name.to_owned(),
@@ -461,6 +462,7 @@ mod tests {
 
     fn sample_template() -> FlowConfigFile {
         FlowConfigFile {
+            extra: Default::default(),
             schema_version: 1,
             flow_id: FlowId::new("tpl_sample"),
             name: "Sample Template".to_owned(),

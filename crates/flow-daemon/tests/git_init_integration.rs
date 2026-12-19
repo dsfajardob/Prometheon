@@ -47,12 +47,12 @@ async fn git_init_previews_without_writing_and_needs_confirm_and_a_writable_fold
     tokio::fs::create_dir_all(&shared).await?;
     tokio::fs::write(root.join("README.md"), "# Hi\n").await?;
     tokio::fs::write(root.join("web/node_modules/pkg/i.js"), "x").await?;
-    let daemon = start_daemon(DaemonConfig {
+    let daemon = start_daemon(support::accepted(DaemonConfig {
         data_dir: tmp.path().join("data"),
         port: 0,
         git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
-    })
+    }))
     .await?;
     let api = daemon.router();
     let (_, bytes) = send(
@@ -191,11 +191,12 @@ async fn confirmed_git_init_commits_the_accepted_gitignore_on_both_paths() -> Te
         tokio::fs::write(dir.join("main.rs"), "fn main() {}\n").await?;
     }
     tokio::fs::create_dir_all(&root).await?;
-    let daemon = start_daemon(DaemonConfig {
+    let daemon = start_daemon(support::accepted(DaemonConfig {
         data_dir: tmp.path().join("data"),
         port: 0,
+        git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
-    })
+    }))
     .await?;
     let api = daemon.router();
     let (_, bytes) = send(
@@ -307,11 +308,12 @@ async fn git_init_without_an_identity_answers_missing_git_identity() -> TestResu
     let root = tmp.path().join("proj");
     tokio::fs::create_dir_all(&root).await?;
     tokio::fs::write(root.join("main.rs"), "fn main() {}\n").await?;
-    let daemon = start_daemon(DaemonConfig {
+    let daemon = start_daemon(support::accepted(DaemonConfig {
         data_dir: tmp.path().join("data"),
         port: 0,
+        git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
-    })
+    }))
     .await?;
     let api = daemon.router();
     let (_, bytes) = send(

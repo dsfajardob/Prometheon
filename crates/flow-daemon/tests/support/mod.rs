@@ -1,6 +1,10 @@
-//! Shared by the daemon's integration tests (`mod support;`).
+//! Shared by the daemon's integration tests (`mod support;`): every test daemon boots with a
+//! sandboxed Git identity ([`test_git_config`]) and, where it starts runs or sessions, with the
+//! execution disclaimer accepted ([`accepted`]).
 
 use std::{path::PathBuf, sync::OnceLock};
+
+use flow_daemon::DaemonConfig;
 
 /// The fixed commit identity of every test daemon.
 pub const TEST_GIT_CONFIG: &str =
@@ -12,6 +16,10 @@ pub const TEST_GIT_CONFIG: &str =
 /// Panics when the sandbox cannot be written: a test must never fall back to the developer's
 /// own Git configuration. Always `Some`, for the `Option` field.
 #[must_use]
+#[allow(
+    dead_code,
+    reason = "a test with its own sandboxed Git config (git_identity) uses only `accepted`"
+)]
 pub fn test_git_config() -> Option<PathBuf> {
     static PATH: OnceLock<PathBuf> = OnceLock::new();
     let path = PATH.get_or_init(|| {
@@ -28,4 +36,33 @@ pub fn test_git_config() -> Option<PathBuf> {
         file
     });
     Some(path.clone())
+}
+
+/// Accepts the shipped execution disclaimer in `config`'s data directory the way the user's
+/// `POST /api/disclaimer/accept` stores it (the `disclaimer_acceptance` key of
+/// `settings.json`, other keys kept), and hands the config back to boot with.
+#[allow(
+    dead_code,
+    reason = "a test that checks a fresh data folder has no settings.json (worker_settings_avatar) boots without it"
+)]
+pub fn accepted(config: DaemonConfig) -> DaemonConfig {
+    let shipped = include_str!("../../../../definitions/disclaimer.json");
+    let version = flow_engine::parse_disclaimer_definition(shipped)
+        .map(|file| file.text_version.get())
+        .unwrap_or(1);
+    let path = config.data_dir.join("settings.json");
+    let mut settings = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .filter(serde_json::Value::is_object)
+        .unwrap_or_else(|| serde_json::json!({}));
+    settings["disclaimer_acceptance"] =
+        serde_json::json!({ "text_version": version, "accepted_at_utc_ms": 1_700_000_000_000_i64 });
+    let written = std::fs::create_dir_all(&config.data_dir)
+        .and_then(|()| std::fs::write(&path, settings.to_string()));
+    assert!(
+        written.is_ok(),
+        "accepting the disclaimer failed: {written:?}"
+    );
+    config
 }

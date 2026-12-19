@@ -92,12 +92,12 @@ async fn effective_preferences_and_refused_writes() -> TestResult {
     tokio::fs::create_dir_all(&ws).await?;
     let installed = Arc::new(Mutex::new(vec!["ClaudeCode", "Codex"]));
     let daemon = start_daemon_with_detector(
-        DaemonConfig {
+        support::accepted(DaemonConfig {
             data_dir: data_dir.clone(),
             port: 0,
             git_config_global: support::test_git_config(),
             ..DaemonConfig::default()
-        },
+        }),
         Arc::new(FakeDetector(Arc::clone(&installed))),
     )
     .await?;

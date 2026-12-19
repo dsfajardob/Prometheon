@@ -96,7 +96,7 @@ async fn boot(dirs: &Dirs) -> TestResult<RunningDaemon> {
         git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
-    Ok(start_daemon_with_detector(config, Arc::new(FakeHermes(cli))).await?)
+    Ok(start_daemon_with_detector(support::accepted(config), Arc::new(FakeHermes(cli))).await?)
 }
 
 /// Launches a one-step session of two chained nodes and waits until the second one sleeps.

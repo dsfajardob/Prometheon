@@ -40,7 +40,7 @@ async fn start(data_dir: &Path, bin_dir: &Path) -> TestResult<RunningDaemon> {
         allowed_origins: Vec::new(),
         git_config_global: support::test_git_config(),
     };
-    Ok(start_daemon_with_detector(config, detector).await?)
+    Ok(start_daemon_with_detector(support::accepted(config), detector).await?)
 }
 
 async fn send(

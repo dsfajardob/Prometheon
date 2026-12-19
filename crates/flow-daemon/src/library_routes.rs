@@ -684,20 +684,17 @@ async fn put_plugin_settings(
     if let Some(pid) = req.project_id {
         let entry = wss_for(&st, Some(&pid)).await?;
         let ws = open_project_store_for_write(&st, &entry[0].root_path).await?;
-        let path = &ws.paths().settings_file;
-        let mut ps: ProjectSettingsFile = std::fs::read_to_string(path)
-            .ok()
-            .and_then(|r| serde_json::from_str(&r).ok())
-            .unwrap_or_default();
-        ps.plugin_settings.insert(pid_s.clone(), req.settings);
-        if let Some(en) = req.enabled {
-            ps.enabled_plugins.retain(|p| p != &pid_s);
-            if en {
-                ps.enabled_plugins.push(pid_s);
+        crate::stored_files::update_project_settings_file(&ws, |ps| {
+            ps.plugin_settings.insert(pid_s.clone(), req.settings);
+            if let Some(en) = req.enabled {
+                ps.enabled_plugins.retain(|p| p != &pid_s);
+                if en {
+                    ps.enabled_plugins.push(pid_s);
+                }
             }
-        }
-        ensure_no_secret(&ps)?;
-        atomic_write_file(path, &format!("{}\n", serde_json::to_string_pretty(&ps)?)).await?;
+            Ok(())
+        })
+        .await?;
     } else {
         let store = LibraryConfigStore::new(&st.data_dir);
         store.set_plugin_settings(&pid_s, req.settings)?;

@@ -24,6 +24,7 @@ pub mod coordinator;
 pub mod custom_program;
 pub mod default_cli;
 pub mod disabled_effects;
+pub mod disclaimer_rules;
 pub mod documents_sync;
 pub mod executors;
 pub mod expr;
@@ -47,6 +48,7 @@ pub mod project_rules;
 pub mod prompt_composer;
 pub mod session_engine;
 pub mod spec_rules;
+pub mod storage_compat;
 pub mod template_instantiate;
 pub mod trial_flow;
 pub mod triggers;
@@ -101,6 +103,9 @@ pub use custom_program::{
 };
 pub use default_cli::resolve_default_cli;
 pub use disabled_effects::{bypass_disabled_nodes, predict_disabled_node_effects};
+pub use disclaimer_rules::{
+    disclaimer_status, is_disclaimer_accepted, parse_disclaimer_definition,
+};
 pub use documents_sync::{
     DocumentFileFacts, DocumentSkipReason, DocumentSyncBlock, DocumentSyncPlan, DocumentWrite,
     SkippedDocument, document_target_path, plan_document_sync, resolve_documents_folder,
@@ -176,6 +181,10 @@ pub use spec_rules::{
     DEFAULT_SPEC_DOC_PATH, SpecRevisionPlan, compute_spec_progress, compute_spec_version_diff,
     is_manual_card_author, is_replaceable_generated_card, map_spec_documents_for_session,
     normalize_spec_doc_path, plan_spec_revision, validate_spec_documents,
+};
+pub use storage_compat::{
+    PRE_MIGRATION_BACKUPS_KEPT, PreMigrationBackup, SchemaCompatibility,
+    evaluate_schema_compatibility, overlay_json_value, select_backups_to_prune,
 };
 pub use template_instantiate::{
     PlannedAgentCreation, PlannedTemplateInstantiation, TemplateInstantiateError,

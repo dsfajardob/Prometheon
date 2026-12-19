@@ -1,5 +1,6 @@
 import type { ReactElement } from 'react';
 import type { LimitKind, PauseReason, Session } from '@prometheon/contracts';
+import { useDisclaimerStore } from '@prometheon/domain';
 import {
   Alert,
   AlertDescription,
@@ -25,7 +26,10 @@ const LIMIT_TEXT: Readonly<Record<LimitKind, string>> = {
   conversation: 'a conversation ran out of messages',
 };
 
-function describePauseReason(reason: PauseReason): string {
+/** The one sentence the UI shows for a session held back by the disclaimer. */
+const DISCLAIMER_REFUSAL = 'Accept the disclaimer to continue.';
+
+function describePauseReason(reason: Exclude<PauseReason, { reason: 'disclaimer_required' }>): string {
   switch (reason.reason) {
     case 'user':
       return 'you paused it';
@@ -60,7 +64,8 @@ export function SessionPauseBanner(props: SessionPauseBannerProps): ReactElement
   // A Paused status with no reason is only a session waiting between turns: nothing paused it.
   if (session.status !== 'Pausing' && (session.status !== 'Paused' || reason == null)) return null;
   const runs = session.finishing_runs_count ?? 0;
-  const because = reason == null ? '' : `because ${describePauseReason(reason)}.`;
+  const forDisclaimer = reason?.reason === 'disclaimer_required';
+  const because = reason == null ? '' : reason.reason === 'disclaimer_required' ? DISCLAIMER_REFUSAL : `because ${describePauseReason(reason)}.`;
   return (
     <Alert testId="session-pause-banner" className="mx-4 mt-1">
       <div className="flex items-center justify-between gap-3">
@@ -76,7 +81,7 @@ export function SessionPauseBanner(props: SessionPauseBannerProps): ReactElement
             <span className="truncate" title={because}>
               <span className="font-medium">Paused since </span>
               <span className="tabular-nums">{formatLocalDateTimeStamp(session.paused_at_utc_ms)}</span>
-              {` ${because}`}
+              {forDisclaimer ? `. ${because}` : ` ${because}`}
             </span>
           )}
         </AlertDescription>
@@ -85,10 +90,17 @@ export function SessionPauseBanner(props: SessionPauseBannerProps): ReactElement
             Stop now
           </Button>
         ) : (
-          <Button variant="primary" size="sm" testId="session-pause-resume" disabled={busy} onClick={onResume}>
-            <Play />
-            Resume
-          </Button>
+          <span className="flex items-center gap-1.5">
+            {forDisclaimer ? (
+              <Button variant="ghost" size="sm" testId="session-pause-disclaimer" onClick={(): void => { useDisclaimerStore.getState().openPrompt(); }}>
+                Read the disclaimer
+              </Button>
+            ) : null}
+            <Button variant="primary" size="sm" testId="session-pause-resume" disabled={busy} onClick={onResume}>
+              <Play />
+              Resume
+            </Button>
+          </span>
         )}
       </div>
     </Alert>

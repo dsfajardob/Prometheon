@@ -248,7 +248,7 @@ async fn read_only_folders_reach_claude_as_deny_rules_and_never_codex() -> TestR
         allowed_origins: Vec::new(),
         git_config_global: support::test_git_config(),
     };
-    let daemon = start_daemon_with_detector(config, detector).await?;
+    let daemon = start_daemon_with_detector(support::accepted(config), detector).await?;
     let project = json!({ "name": "Ro", "description": "", "root_path": ws });
     let project: Project = serde_json::from_value(
         send(&daemon, Method::POST, "/api/projects", Some(project))
@@ -398,7 +398,9 @@ async fn cards_session(
         git_config_global,
         ..DaemonConfig::default()
     };
-    let d = start_daemon_with_detector(config, Arc::new(FakeHermes(cli.clone()))).await?;
+    let d =
+        start_daemon_with_detector(support::accepted(config), Arc::new(FakeHermes(cli.clone())))
+            .await?;
     let link = |from: &str, port: &str, to: &str| json!({"id": to, "from_node": from, "from_port": port, "to_node": to, "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"});
     let (mut agents, mut links) = (Vec::new(), Vec::new());
     // One agent per node: a step names each of its agents once.
@@ -1827,7 +1829,11 @@ async fn a_reopened_session_runs_its_fix_card_after_the_selection_also_after_a_r
         git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
-    let d = start_daemon_with_detector(config, Arc::new(FakeHermes(root.join("hermes")))).await?;
+    let d = start_daemon_with_detector(
+        support::accepted(config),
+        Arc::new(FakeHermes(root.join("hermes"))),
+    )
+    .await?;
     let select = format!("/api/sessions/{}/gates/{again}/select-cards", s.id);
     let pick = json!({ "expected_version": again_version, "card_ids": [fix] });
     let (status, body) = send(&d, Method::POST, &select, Some(pick)).await?;
