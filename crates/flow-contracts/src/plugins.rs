@@ -397,9 +397,10 @@ mod tests {
 
     #[test]
     fn manifests_v1_and_v2_round_trip_unchanged() {
-        let shipped: Value =
-            serde_json::from_str(include_str!("../../../plugins/graph-rag/prometheon-plugin.json"))
-                .unwrap_or(Value::Null);
+        let shipped: Value = serde_json::from_str(include_str!(
+            "../../../plugins/graph-rag/prometheon-plugin.json"
+        ))
+        .unwrap_or(Value::Null);
         let mut v2 = shipped.clone();
         if let Some(m) = v2.as_object_mut() {
             m.insert("schema_version".into(), json!(2));
@@ -443,10 +444,7 @@ mod tests {
                     "options": ["a", "b"], "permission": true }),
         ];
         for field in cases {
-            assert_eq!(
-                round_trip::<crate::PluginSettingField>(&field),
-                Some(field)
-            );
+            assert_eq!(round_trip::<crate::PluginSettingField>(&field), Some(field));
         }
     }
 
@@ -469,7 +467,10 @@ mod tests {
         let result = json!({ "plugin_id": "p", "tool": "t", "invocation": "action",
             "outcome": "ok", "output": { "n": 1 }, "duration_ms": 12 });
         assert_eq!(round_trip::<InstalledPluginRecord>(&record), Some(record));
-        assert_eq!(round_trip::<PluginCompatibility>(&incompatible), Some(incompatible));
+        assert_eq!(
+            round_trip::<PluginCompatibility>(&incompatible),
+            Some(incompatible)
+        );
         assert_eq!(round_trip::<EffectivePlugin>(&effective), Some(effective));
         assert_eq!(round_trip::<PluginToolResult>(&result), Some(result));
         for data in [
@@ -490,11 +491,20 @@ mod tests {
     fn agent_override_and_sources_file_gain_optional_plugin_fields() {
         let cases = [
             (json!({}), true),
-            (json!({ "plugins": { "p": { "enabled": true, "settings": { "k": 2 } } } }), true),
-            (json!({ "schema_version": 1, "sources": [], "local_mcp_servers": [],
-                     "plugin_settings": {} }), false),
-            (json!({ "schema_version": 1, "sources": [], "local_mcp_servers": [],
-                     "plugin_settings": {}, "installed_plugins": [] }), false),
+            (
+                json!({ "plugins": { "p": { "enabled": true, "settings": { "k": 2 } } } }),
+                true,
+            ),
+            (
+                json!({ "schema_version": 1, "sources": [], "local_mcp_servers": [],
+                     "plugin_settings": {} }),
+                false,
+            ),
+            (
+                json!({ "schema_version": 1, "sources": [], "local_mcp_servers": [],
+                     "plugin_settings": {}, "installed_plugins": [] }),
+                false,
+            ),
         ];
         for (input, is_override) in cases {
             let out = if is_override {
