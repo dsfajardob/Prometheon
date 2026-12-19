@@ -838,6 +838,8 @@ async fn personalized_sessions_turns_cards_and_attention_lifecycle() -> TestResu
         &format!("/api/sessions/{}/cards/{}", session.id, card_id),
         Some(serde_json::to_value(UpdateSessionCardRequest {
             keep_unfinished_branch: None,
+            later: None,
+            preselected: None,
             title: None,
             brief: None,
             acceptance_criteria: None,
@@ -2443,6 +2445,8 @@ async fn spec_linked_session_materialization_skip_turn_and_revision_lifecycle() 
         &format!("/api/sessions/{}/cards/{}", ses1.id, started_card_id),
         Some(serde_json::to_value(UpdateSessionCardRequest {
             keep_unfinished_branch: None,
+            later: None,
+            preselected: None,
             title: None,
             brief: None,
             acceptance_criteria: None,

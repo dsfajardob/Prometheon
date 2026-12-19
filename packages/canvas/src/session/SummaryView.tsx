@@ -2,7 +2,7 @@ import { useState } from 'react';
 import type { ReactElement } from 'react';
 import type { Session, SessionCard, SessionViewProps } from '@prometheon/contracts';
 import { Spec002ApiError, useSessionStore } from '@prometheon/domain';
-import { Copy, Download, FileText, Share2 } from 'lucide-react';
+import { AlertTriangle, Copy, Download, FileText, Share2 } from 'lucide-react';
 import {
   ActionMenu,
   AlertDialog,
@@ -226,6 +226,7 @@ export function SummaryView(props: SessionViewProps): ReactElement {
     );
   };
 
+  const uncheckedTurns = session.turns.filter((t) => t.spec_unchecked === true).map((t) => t.title);
   return (
     <div
       data-testid="session-view-summary"
@@ -236,6 +237,12 @@ export function SummaryView(props: SessionViewProps): ReactElement {
           {milestone !== null ? (
             <p data-testid="summary-first-version" className="text-[13px] font-medium tabular-nums text-foreground">
               {milestone}
+            </p>
+          ) : null}
+          {uncheckedTurns.length > 0 || session.spec_unchecked === true ? (
+            <p data-testid="summary-spec-unchecked" className="flex items-center gap-1.5 text-[13px] text-status-warning">
+              <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
+              {`Went on without a passing spec check${uncheckedTurns.length > 0 ? `: ${uncheckedTurns.join(', ')}` : ''}.`}
             </p>
           ) : null}
           <p>

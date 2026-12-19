@@ -1248,6 +1248,8 @@ async fn test_3_session_templates_structured_card_sync_wave_deps_and_isolation()
         &format!("/api/sessions/{}/cards/{}", session_a.id, c2_id),
         Some(serde_json::to_value(UpdateSessionCardRequest {
             keep_unfinished_branch: None,
+            later: None,
+            preselected: None,
             title: None,
             brief: None,
             acceptance_criteria: None,
@@ -1273,6 +1275,8 @@ async fn test_3_session_templates_structured_card_sync_wave_deps_and_isolation()
         &format!("/api/sessions/{}/cards/{}", session_a.id, c1_id),
         Some(serde_json::to_value(UpdateSessionCardRequest {
             keep_unfinished_branch: None,
+            later: None,
+            preselected: None,
             title: None,
             brief: None,
             acceptance_criteria: None,
@@ -1295,6 +1299,8 @@ async fn test_3_session_templates_structured_card_sync_wave_deps_and_isolation()
         &format!("/api/sessions/{}/cards/{}", session_a.id, c1_id),
         Some(serde_json::to_value(UpdateSessionCardRequest {
             keep_unfinished_branch: None,
+            later: None,
+            preselected: None,
             title: None,
             brief: None,
             acceptance_criteria: None,
@@ -1323,6 +1329,8 @@ async fn test_3_session_templates_structured_card_sync_wave_deps_and_isolation()
         &format!("/api/sessions/{}/cards/{}", session_a.id, c1_id),
         Some(serde_json::to_value(UpdateSessionCardRequest {
             keep_unfinished_branch: None,
+            later: None,
+            preselected: None,
             title: None,
             brief: None,
             acceptance_criteria: None,
@@ -1345,6 +1353,8 @@ async fn test_3_session_templates_structured_card_sync_wave_deps_and_isolation()
         &format!("/api/sessions/{}/cards/{}", session_a.id, c2_id),
         Some(serde_json::to_value(UpdateSessionCardRequest {
             keep_unfinished_branch: None,
+            later: None,
+            preselected: None,
             title: None,
             brief: None,
             acceptance_criteria: None,

@@ -426,6 +426,48 @@ impl DocumentSync {
             .map(|out| event(&id, Dir::ToRepository, out))
     }
 
+    /// Writes `documents` onto the session's own branch in the documents folder (only if it is
+    /// `repo`, when given) exactly as the session holds them, whatever the folder's checkout
+    /// holds: a locked document a unit changed on that branch is put back there too, so later
+    /// steps and delivery never see the change. `Ok(None)` when nothing was committed, also
+    /// when the session has no branch there yet.
+    pub async fn put_back_on_session_branch(
+        &self,
+        storage: &SessionStorage,
+        driver: &dyn DeliveryDriver,
+        (sid, bindings): (&SessionId, &[SessionFolderBinding]),
+        repo: Option<&Path>,
+        documents: &[String],
+        message: &str,
+    ) -> Result<Option<String>, String> {
+        let Some(folder) = self.folder().filter(|f| repo.is_none_or(|r| f.path == r)) else {
+            return Ok(None);
+        };
+        let docs = storage.read_docs().await?;
+        let map: BTreeMap<String, Vec<u8>> = (documents.iter())
+            .filter_map(|d| {
+                Some((
+                    document_target_path(&self.settings, d),
+                    docs.get(d)?.clone(),
+                ))
+            })
+            .collect();
+        if map.is_empty() {
+            return Ok(None);
+        }
+        let bound = bindings.iter().find(|b| b.folder_id == folder.id);
+        let branches =
+            bound.and_then(|b| b.target_branch.as_deref().zip(b.session_branch.as_deref()));
+        let Some((target, known)) = branches else {
+            return Ok(None);
+        };
+        let git = |e: ContractError| e.to_string();
+        let branch = driver.ensure_session_branch(&folder.path, sid, target, Some(known));
+        let branch = branch.await.map_err(git)?;
+        let made = driver.commit_documents_to_session_branch(&folder.path, &branch, &map, message);
+        made.await.map_err(git)
+    }
+
     /// The declared documents a card merge into `repo` changed, copied back into the session.
     pub async fn documents_back(
         &self,
