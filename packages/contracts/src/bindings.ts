@@ -3536,6 +3536,14 @@ export type ReportMeter = {
 /**  How a fact or meter should read at a glance. Maps to the `--status-*` tokens in the UI. */
 export type ReportTone = "neutral" | "good" | "warning" | "critical";
 
+/**
+ *  Which taken-back cards go back from Done to the Backlog: every one when `card_ids` is
+ *  `None`.
+ */
+export type RequeueTakenBackRequest = {
+	card_ids?: CardId[] | null,
+};
+
 /**  An agent with every layer applied: what actually runs. */
 export type ResolvedAgent = {
 	agent_id: AgentId,
@@ -3950,6 +3958,17 @@ export type SessionCommand =
  */
 { type: "delete_card"; card_id: CardId; confirm_delete_commits: boolean } | 
 /**
+ *  Take the delivery back with one revert commit on its target and session branch, then
+ *  mark its Done cards taken back. Refused, with nothing changed, as
+ *  `DeliveryDriver::take_back` refuses, or while a run will merge onto the session branch.
+ */
+{ type: "take_back"; delivery_id: DeliveryId } | 
+/**
+ *  Put taken-back cards (every one when `card_ids` is `None`) from Done back on the
+ *  Backlog; a running session picks them up in its next round, never the one going on.
+ */
+{ type: "requeue_taken_back"; card_ids?: CardId[] | null } | 
+/**
  *  Commit the session's changed documents of record onto its own branch, when the project
  *  syncs them (DOCUMENTS-04); a failure is said on `turn_id` and never fails anything.
  */
@@ -4029,7 +4048,12 @@ prompt: string } | { type: "gate_resolved"; gate_id: GateId; decision: GateDecis
 /**  The gate version the decision was made against. */
 version?: number | null } | { type: "card_created"; card_id: CardId; turn_id: TurnId; 
 /**  The code the card was given (`C-7`). */
-code: string; draft: StructuredCardDraft } | { type: "card_moved"; card_id: CardId; from: BoardColumn; to: BoardColumn; by: Actor } | { type: "card_run_started"; card_id: CardId; run_id: RunId; agent_id: AgentId } | { type: "card_run_finished"; card_id: CardId; run_id: RunId; status: RunStatus } | 
+code: string; draft: StructuredCardDraft } | { type: "card_moved"; card_id: CardId; from: BoardColumn; to: BoardColumn; by: Actor; 
+/**
+ *  The head of the card's own branch, deleted as the card went back to the Backlog
+ *  after a take-back (it starts on a fresh branch from the session's head).
+ */
+previous_branch_head?: string | null } | { type: "card_run_started"; card_id: CardId; run_id: RunId; agent_id: AgentId } | { type: "card_run_finished"; card_id: CardId; run_id: RunId; status: RunStatus } | 
 /**  A card's work was merged into the session branch, or could not be. */
 { type: "card_merged"; card_id: CardId; outcome: MergeOutcome } | { type: "question_asked"; question_id: QuestionId; from: Actor; to: QuestionTarget; text: string; 
 /**  Answers offered to pick from. Empty for a free answer. */
@@ -4045,7 +4069,12 @@ folder_id: string; target_branch: string } |
  *  `Refused` or `Conflict` leaves the work waiting on the session branch; trying again is
  *  a new delivery.
  */
-{ type: "delivery_finished"; delivery_id: DeliveryId; outcome: DeliveryOutcome } | { type: "delivery_taken_back"; delivery_id: DeliveryId; revert_commit?: string | null; 
+{ type: "delivery_finished"; delivery_id: DeliveryId; outcome: DeliveryOutcome } | 
+/**
+ *  Taking the delivery back is about to write Git: a stop before its record is kept is
+ *  reconciled from this at the next start.
+ */
+{ type: "delivery_take_back_started"; delivery_id: DeliveryId } | { type: "delivery_taken_back"; delivery_id: DeliveryId; revert_commit?: string | null; 
 /**  The cards marked taken back; they stay in Done. */
 cards?: CardId[] | null } | 
 /**  The folder's target branch was merged into the session branch, or could not be. */

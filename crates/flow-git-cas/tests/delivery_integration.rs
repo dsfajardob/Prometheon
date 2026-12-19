@@ -919,6 +919,36 @@ async fn take_back_reverts_target_and_session_once_for_a_squash_or_a_merge() -> 
     Ok(())
 }
 
+/// A take-back that stopped after the target's revert and before the session branch's: taking
+/// it back again gives the session branch the same revert, once.
+#[tokio::test]
+async fn a_retried_take_back_reverts_the_session_branch_it_missed() -> TestResult {
+    if !in_isolated_home("a_retried_take_back_reverts_the_session_branch_it_missed").await? {
+        return Ok(());
+    }
+    use flow_contracts::TakeBackOutcome;
+    let fx = Fixture::new().await?;
+    let base_tree = git(&fx.repo, &["rev-parse", "main^{tree}"]).await?;
+    let req = fx.delivered("main").await?;
+    let session_head = fx.head(&fx.session).await?;
+    let TakeBackOutcome::TakenBack { revert_commit } = fx.driver.take_back(&req).await? else {
+        return Err("not taken back".into());
+    };
+    let full = format!("refs/heads/{}", fx.session);
+    let reverted = fx.head(&fx.session).await?;
+    git(&fx.repo, &["update-ref", &full, &session_head, &reverted]).await?;
+    let target = revert_commit.clone();
+    let already = TakeBackOutcome::AlreadyTakenBack { revert_commit };
+    assert_eq!(fx.driver.take_back(&req).await?, already);
+    let fixed = fx.head(&fx.session).await?;
+    let shown = git(&fx.repo, &["log", "-1", "--format=%P|%T", &fixed]).await?;
+    assert_eq!(shown, format!("{session_head}|{base_tree}"));
+    assert_eq!(fx.driver.take_back(&req).await?, already);
+    assert_eq!(fx.head(&fx.session).await?, fixed);
+    assert_eq!(fx.head("main").await?, target);
+    Ok(())
+}
+
 #[tokio::test]
 async fn take_back_refuses_and_moves_nothing() -> TestResult {
     if !in_isolated_home("take_back_refuses_and_moves_nothing").await? {

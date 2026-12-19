@@ -7,7 +7,8 @@
 
 //! Git delivery routes (DELIVERY-05): deliver a session's work into its folders' target
 //! branches, bring a target in after a conflict, tidy merged app branches, the delivery history
-//! and a folder's branches to pick a target from. The writes are commands handed to the
+//! a folder's branches to pick a target from, and taking a delivery back (UNDO-02): its preview
+//! (read-only Git) and the take-back itself. The writes are commands handed to the
 //! session's driver ([`crate::session_driver::SessionDrivers::ask`]): no route does Git work or
 //! edits the board.
 
@@ -22,9 +23,10 @@ use axum::{
     routing::{get, post},
 };
 use flow_contracts::{
-    APP_BRANCH_PREFIX, BoardColumn, DeliverResponse, DeliveryId, DeliveryRecord, DeliveryWaitInfo,
-    EventFilter, EventPayload, EventStore, FolderAccessMode, FolderDeliveryStatus, MergeOutcome,
-    ProjectId, SessionCommand, SessionDocumentItem, SessionEvent, SessionId, SessionStatus,
+    APP_BRANCH_PREFIX, BoardColumn, DeliverResponse, DeliveryDriver as _, DeliveryId,
+    DeliveryRecord, DeliveryWaitInfo, EventFilter, EventPayload, EventStore, FieldValidationError,
+    FolderAccessMode, FolderDeliveryStatus, MergeOutcome, ProjectId, SessionCommand,
+    SessionDocumentItem, SessionEvent, SessionId, SessionStatus, TakeBackPreview, TakeBackRequest,
     WorkspacePaths, generate_prefixed_ulid,
 };
 use flow_engine::session_engine::delivery::{DeliveryCard, DeliveryView, DeliveryWait};
@@ -33,7 +35,7 @@ use crate::{
     error::Spec002ApiError,
     folder_probe::list_branches_readonly,
     routes::AppState,
-    session_driver::{Answer, bring_target_refusal, session_folders},
+    session_driver::{Answer, bring_target_refusal, session_folders, take_back_branch},
     sessions_routes::{
         collect_session_docs, find_session_store, find_session_store_for_write,
         load_probed_project_folders,
@@ -50,6 +52,14 @@ pub fn delivery_router() -> Router<AppState> {
         )
         .route("/sessions/{id}/folders/{folder_id}/tidy", post(tidy))
         .route("/sessions/{id}/deliveries", get(list_deliveries))
+        .route(
+            "/sessions/{id}/deliveries/{delivery_id}/take-back/preview",
+            post(preview_take_back),
+        )
+        .route(
+            "/sessions/{id}/deliveries/{delivery_id}/take-back",
+            post(take_back),
+        )
         .route("/sessions/{id}/documents", get(list_documents))
         .route(
             "/projects/{id}/folders/{folder_id}/branches",
@@ -120,7 +130,12 @@ async fn bring_target(
     match answers.into_iter().next() {
         Some(Answer::BroughtIn(outcome)) => Ok(Json(outcome)),
         Some(
-            Answer::Delivered(_) | Answer::Tidied(_) | Answer::Committed | Answer::CardDeleted(_),
+            Answer::Delivered(_)
+            | Answer::Tidied(_)
+            | Answer::Committed
+            | Answer::CardDeleted(_)
+            | Answer::TakenBack(_)
+            | Answer::Requeued(_),
         )
         | None => Err(unexpected()),
     }
@@ -141,7 +156,9 @@ async fn tidy(
             Answer::Delivered(_)
             | Answer::BroughtIn(_)
             | Answer::Committed
-            | Answer::CardDeleted(_),
+            | Answer::CardDeleted(_)
+            | Answer::TakenBack(_)
+            | Answer::Requeued(_),
         )
         | None => Err(unexpected()),
     }
@@ -172,6 +189,81 @@ async fn list_deliveries(
     Ok(Json(
         found.into_write_result(format!("Session '{sid}' not found"))?,
     ))
+}
+
+/// What taking the delivery back would do now, or why it cannot be taken back (`blocked`,
+/// still 200: the preview only informs). 404 for a delivery the session does not have. A POST,
+/// since it runs Git (read-only: nothing is written and no agent starts).
+async fn preview_take_back(
+    State(state): State<AppState>,
+    AxumPath((id, delivery_id)): AxumPath<(String, String)>,
+) -> Result<Json<TakeBackPreview>, Spec002ApiError> {
+    let (sid, delivery_id) = (SessionId::new(id), DeliveryId::new(delivery_id));
+    let found = (state.workspaces)
+        .search(&state.db, false, |entry, store| {
+            let sid = sid.clone();
+            async move {
+                let db = store.db();
+                let Some(session) = db.get_session(&sid, Some((&entry.id, &entry.name))).await?
+                else {
+                    return Ok(None);
+                };
+                Ok(Some((session, db.list_session_deliveries(&sid).await?)))
+            }
+        })
+        .await?;
+    let (session, records) = found.into_write_result(format!("Session '{sid}' not found"))?;
+    let Some(record) = records.into_iter().find(|r| r.delivery_id == delivery_id) else {
+        return Err(Spec002ApiError::not_found(format!(
+            "Delivery '{delivery_id}' not found in session '{sid}'"
+        )));
+    };
+    let req = TakeBackRequest {
+        session_branch: take_back_branch(&session, &record, &sid),
+        record,
+        message: String::new(),
+    };
+    let delivery = state.run_manager.delivery_driver();
+    let preview = delivery.preview_take_back(&req).await;
+    Ok(Json(preview.map_err(crate::error::DaemonError::from)?))
+}
+
+/// Takes the delivery back through the session's driver ([`SessionCommand::TakeBack`]) and
+/// answers its record, marked. The driver's refusals change nothing and answer 409 with their
+/// code: `already_taken_back`, `changes_in_the_way`, `later_commits_conflict`,
+/// `session_busy`, `take_back_refused`.
+async fn take_back(
+    State(state): State<AppState>,
+    AxumPath((id, delivery_id)): AxumPath<(String, String)>,
+) -> Result<Json<DeliveryRecord>, Spec002ApiError> {
+    let sid = SessionId::new(id);
+    let (store, _) = find_session_store_for_write(&state, &sid).await?;
+    let delivery_id = DeliveryId::new(delivery_id);
+    let command = SessionCommand::TakeBack { delivery_id };
+    let answers = ask(&state, store, &sid, vec![command]).await?;
+    match answers.into_iter().next() {
+        Some(Answer::TakenBack(Ok(record))) => Ok(Json(record)),
+        Some(Answer::TakenBack(Err((code, why)))) => Err(refused("delivery_id", code, why)),
+        Some(
+            Answer::Delivered(_)
+            | Answer::BroughtIn(_)
+            | Answer::Tidied(_)
+            | Answer::Committed
+            | Answer::CardDeleted(_)
+            | Answer::Requeued(_),
+        )
+        | None => Err(unexpected()),
+    }
+}
+
+/// A refusal of the session's driver: 409 naming `field` and the refusal `code`.
+pub(crate) fn refused(field: &str, code: &str, why: String) -> Spec002ApiError {
+    let field = FieldValidationError {
+        field: field.to_owned(),
+        code: code.to_owned(),
+        message: why.clone(),
+    };
+    Spec002ApiError::conflict(why, vec![field])
 }
 
 /// The local branches of one of the project's folders, without the app's own: the choices for
