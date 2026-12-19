@@ -37,6 +37,8 @@ export function CopyToProjectModal(props: CopyToProjectModalProps): ReactElement
   // The existing files the daemon listed for exactly this choice; set, the next copy replaces them.
   const [existing, setExisting] = useState<readonly string[] | null>(null);
   const [busy, setBusy] = useState<boolean>(false);
+  // An empty subfolder is refused rather than read as the daemon's default; '.' is the folder root.
+  const target = subdir.trim();
   const [error, setError] = useState<string | null>(() => (client?.listSessionDocuments === undefined ? 'The daemon is not connected, so nothing can be copied.' : null));
 
   useEffect(() => {
@@ -59,19 +61,22 @@ export function CopyToProjectModal(props: CopyToProjectModalProps): ReactElement
   const submit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
     const copy = client?.copySessionDocuments;
-    if (busy || copy === undefined || folderId.length === 0 || selected.size === 0) return;
+    if (busy || copy === undefined || folderId.length === 0 || selected.size === 0 || target.length === 0) return;
     setBusy(true);
     setError(null);
     try {
-      const target = subdir.trim();
       const resp = await copy(session.id, {
         folder_id: folderId,
         relative_paths: [...selected],
-        ...(target.length > 0 ? { target_subdir: target } : {}),
+        target_subdir: target,
         ...(existing !== null ? { confirm_overwrite: [...existing] } : {}),
       });
-      const listed = resp.existing_paths ?? [];
-      if (listed.length > 0) { setExisting(listed); return; }
+      // A conflict answer carries `existing_paths`, even empty: then the confirmed files are gone.
+      if (resp.existing_paths != null) {
+        setExisting(resp.existing_paths.length > 0 ? resp.existing_paths : null);
+        if (resp.existing_paths.length === 0) setError('The folder changed; copy again.');
+        return;
+      }
       const label = folders.find((f) => f.id === resp.folder_id)?.label ?? resp.folder_id;
       const n = resp.written_paths.length;
       onCopied(`Copied ${String(n)} file${n === 1 ? '' : 's'} to ${label}.`);
@@ -83,7 +88,7 @@ export function CopyToProjectModal(props: CopyToProjectModalProps): ReactElement
   };
 
   return (
-    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+    <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose(); }}>
       <DialogContent testId="copy-to-project-dialog">
         <DialogHeader>
           <DialogTitle>Copy to project</DialogTitle>
@@ -96,13 +101,14 @@ export function CopyToProjectModal(props: CopyToProjectModalProps): ReactElement
             <div className="grid grid-cols-2 gap-3">
               <label className="flex flex-col gap-1">
                 <span className="text-xs font-medium text-muted-foreground">Folder</span>
-                <select data-testid="copy-to-project-folder-select" value={folderId} onChange={(e) => { const v = e.target.value; changed(() => setFolderId(v)); }} className={FIELD_CLASS}>
+                <select data-testid="copy-to-project-folder-select" disabled={busy} value={folderId} onChange={(e) => { const v = e.target.value; changed(() => setFolderId(v)); }} className={FIELD_CLASS}>
                   {folders.map((f) => <option key={f.id} value={f.id}>{f.label}</option>)}
                 </select>
               </label>
               <label className="flex flex-col gap-1">
                 <span className="text-xs font-medium text-muted-foreground">Subfolder</span>
-                <input type="text" data-testid="copy-to-project-subdir-input" value={subdir} onChange={(e) => { const v = e.target.value; changed(() => setSubdir(v)); }} className={FIELD_CLASS} />
+                <input type="text" data-testid="copy-to-project-subdir-input" disabled={busy} value={subdir} onChange={(e) => { const v = e.target.value; changed(() => setSubdir(v)); }} className={FIELD_CLASS} />
+                {target.length === 0 ? <span data-testid="copy-to-project-subdir-hint" className="text-[11px] text-muted-foreground">Name a subfolder, or use . for the folder root.</span> : null}
               </label>
             </div>
           )}
@@ -120,7 +126,7 @@ export function CopyToProjectModal(props: CopyToProjectModalProps): ReactElement
                     <legend className="text-xs font-medium text-muted-foreground">{KIND_LABELS[kind]}</legend>
                     {items.map((d) => (
                       <label key={d.relative_path} className="flex items-center gap-2 text-sm text-foreground">
-                        <input type="checkbox" data-testid={`copy-to-project-item-${d.relative_path}`} checked={selected.has(d.relative_path)} onChange={() => toggle(d.relative_path)} className="size-4 accent-primary" />
+                        <input type="checkbox" disabled={busy} data-testid={`copy-to-project-item-${d.relative_path}`} checked={selected.has(d.relative_path)} onChange={() => toggle(d.relative_path)} className="size-4 accent-primary" />
                         <span className="min-w-0 truncate">{d.title}</span>
                       </label>
                     ))}
@@ -138,7 +144,7 @@ export function CopyToProjectModal(props: CopyToProjectModalProps): ReactElement
           {error !== null ? <p data-testid="copy-to-project-error" className="text-xs text-status-error">{error}</p> : null}
           <DialogFooter className="border-t-0 px-0 pb-0">
             <Button type="button" variant="ghost" size="sm" testId="copy-to-project-cancel" disabled={busy} onClick={onClose}>Cancel</Button>
-            <Button type="submit" variant="primary" size="sm" testId="copy-to-project-confirm" disabled={busy || folderId.length === 0 || selected.size === 0}>
+            <Button type="submit" variant="primary" size="sm" testId="copy-to-project-confirm" disabled={busy || folderId.length === 0 || selected.size === 0 || target.length === 0}>
               {busy ? 'Copying…' : existing !== null ? 'Replace and copy' : `Copy ${String(selected.size)} file${selected.size === 1 ? '' : 's'}`}
             </Button>
           </DialogFooter>

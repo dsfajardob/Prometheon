@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Mock } from 'vitest';
 import { DEFAULT_CORE_INSTRUCTION, SESSION_VIEW_TABS, createPluginRegistry } from '@prometheon/contracts';
 import type { CopySessionDocsRequest, CopySessionDocsResponse, LinkedFolder, Project, ProjectSpecSummary, Session, SessionDocumentItem, SessionId, SessionViewPlugin, SessionViewProps, SessionViewTab, UpdateProjectRequest } from '@prometheon/contracts';
-import { createSpec003ApiClient, createStarterAgents, isKanbanBoardAvailable, useDisclaimerStore, useNavigationStore, useProjectStore, useSessionStore } from '@prometheon/domain';
+import { createGitDeliveryApiClient, createSpec003ApiClient, createStarterAgents, isKanbanBoardAvailable, useDisclaimerStore, useNavigationStore, useProjectStore, useSessionStore } from '@prometheon/domain';
 import type { ArtifactsApiClient, GitDeliveryApiClient } from '@prometheon/domain';
 import { makeCard, makeExec, makeSession, makeTurn } from '@prometheon/domain/testing';
 import { STARTER_INSPECTOR_PLUGINS } from '@prometheon/inspectors';
@@ -1500,5 +1500,47 @@ describe('Documents: Copy to project and the repository sync setting', () => {
     fireEvent.change(path, { target: { value: 'docs/specs' } });
     fireEvent.blur(path);
     await waitFor(() => expect(update).toHaveBeenLastCalledWith({ settings: { delivery_policy: 'Manual', env_names: ['HOME'], documents_of_record: true, documents_folder: 'docs/specs' } }));
+  });
+
+  it('an empty conflict list says the folder changed instead of a copy; an empty subfolder is refused; closing waits for the copy', async () => {
+    useProjectStore.setState({ projects: [makeStarterProject()] });
+    useSessionStore.getState().setSessions([makeSession({ id: 'ses_docs2', project_id: 'prj_01JCALCULADORA', project_name: 'calculadora' })]);
+    let answer: (r: CopySessionDocsResponse) => void = () => {};
+    const copy = vi.fn<(sid: SessionId, req: CopySessionDocsRequest) => Promise<CopySessionDocsResponse>>()
+      .mockResolvedValueOnce({ folder_id: 'fld_starter_primary', written_paths: [], existing_paths: ['docs/factory/spec.md'] })
+      .mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    render(<Harness initialSessionId="ses_docs2" documentsClient={docsClientOf([{ relative_path: 'spec.md', kind: 'spec', title: 'Spec' }], copy)} />);
+    fireEvent.click(screen.getByTestId('session-delivery-trigger'));
+    fireEvent.click(screen.getByTestId('session-copy-to-project'));
+    await screen.findByTestId('copy-to-project-item-spec.md');
+    const subdir = screen.getByTestId('copy-to-project-subdir-input');
+    fireEvent.change(subdir, { target: { value: ' ' } });
+    expect(screen.getByTestId('copy-to-project-subdir-hint').textContent).toContain('.');
+    expect(screen.getByTestId<HTMLButtonElement>('copy-to-project-confirm').disabled).toBe(true);
+    fireEvent.change(subdir, { target: { value: 'docs/factory/' } });
+    fireEvent.click(screen.getByTestId('copy-to-project-confirm'));
+    await screen.findByTestId('copy-to-project-overwrite');
+    fireEvent.click(screen.getByTestId('copy-to-project-confirm'));
+    await waitFor(() => expect(copy).toHaveBeenCalledTimes(2));
+    expect(screen.getByTestId<HTMLInputElement>('copy-to-project-item-spec.md').disabled).toBe(true);
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+    expect(screen.getByTestId('copy-to-project-dialog')).toBeDefined();
+    answer({ folder_id: 'fld_starter_primary', written_paths: [], existing_paths: [] });
+    expect((await screen.findByTestId('copy-to-project-error')).textContent).toBe('The folder changed; copy again.');
+    expect(screen.queryByTestId('copy-to-project-overwrite')).toBeNull();
+    expect(screen.queryByTestId('session-delivery-notice')).toBeNull();
+  });
+
+  it('a 409 without existing_paths is the daemon error, with its reason', async () => {
+    const answers = [
+      new Response(JSON.stringify({ status: 409, detail: 'The workspace store is locked by another daemon', fields: [] }), { status: 409 }),
+      new Response(JSON.stringify({ folder_id: 'fld', written_paths: [], existing_paths: ['docs/a.md'] }), { status: 409 }),
+    ];
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(() => Promise.resolve(answers.shift() ?? new Response('{}'))));
+    const client = createGitDeliveryApiClient('http://127.0.0.1:4310');
+    const req = { folder_id: 'fld', target_subdir: 'docs/factory/' };
+    await expect(client.copySessionDocuments?.('ses_x', req)).rejects.toThrow('The workspace store is locked by another daemon');
+    await expect(client.copySessionDocuments?.('ses_x', req)).resolves.toMatchObject({ existing_paths: ['docs/a.md'] });
+    vi.unstubAllGlobals();
   });
 });

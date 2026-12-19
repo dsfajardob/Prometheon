@@ -53,7 +53,10 @@ async function postCopy(url: string, req: CopySessionDocsRequest): Promise<CopyS
   const text = await response.text();
   let raw: unknown = null;
   try { raw = JSON.parse(text); } catch { raw = null; }
-  if (response.ok || response.status === 409) return parseCopyResponse(raw);
+  // Only a 409 that lists the existing files is the copy's answer; any other 409 (a locked store,
+  // a missing folder) is the daemon's error and keeps its reason.
+  const listsExisting = response.status === 409 && isRecord(raw) && Array.isArray(raw['existing_paths']);
+  if (response.ok || listsExisting) return parseCopyResponse(raw);
   const envelope = tryParseApiErrorEnvelope(raw, response.status);
   throw new Spec002ApiError(response.status, envelope?.detail ?? (text.length > 0 ? text : `HTTP ${String(response.status)}`), envelope?.fields ?? []);
 }
