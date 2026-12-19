@@ -16,6 +16,8 @@ export interface ExperimentMatrixProps {
   readonly readOutput: (runId: RunId) => Promise<string>;
   /** The name an agent is shown by (the judge's, under a verdict). */
   readonly agentName: (agentId: AgentId) => string;
+  /** Use this variant: saves its text as the prompt's new version. */
+  readonly onAdopt: (variantId: string) => void;
 }
 
 function statusText(cell: LabCell): string {
@@ -30,7 +32,7 @@ function statusText(cell: LabCell): string {
   }
 }
 
-function Cell(props: { readonly cell: LabCell | undefined; readonly mark: LabMarkKind | undefined; readonly cellRef: LabRunRef } & Omit<ExperimentMatrixProps, 'view' | 'agentName'>): ReactElement {
+function Cell(props: { readonly cell: LabCell | undefined; readonly mark: LabMarkKind | undefined; readonly cellRef: LabRunRef } & Omit<ExperimentMatrixProps, 'view' | 'agentName' | 'onAdopt'>): ReactElement {
   const { cell, mark, cellRef, disabled, onMark, readOutput } = props;
   // Kept with the run it was read from: a cell that runs again shows no earlier output.
   const [loaded, setLoaded] = useState<{ readonly runId: RunId; readonly text: string } | null>(null);
@@ -72,7 +74,7 @@ function Cell(props: { readonly cell: LabCell | undefined; readonly mark: LabMar
 
 /** The current version first, then each variant; one row per case, the judge's verdicts under it. */
 export function ExperimentMatrix(props: ExperimentMatrixProps): ReactElement {
-  const { view, agentName, ...rest } = props;
+  const { view, agentName, onAdopt, ...rest } = props;
   const { experiment: exp, cells, marks, verdicts } = view;
   const arms: { readonly arm: LabArm; readonly label: string }[] = [
     { arm: { kind: 'baseline' }, label: 'Current version' },
@@ -85,7 +87,15 @@ export function ExperimentMatrix(props: ExperimentMatrixProps): ReactElement {
       <thead>
         <tr className="text-xs text-muted-foreground">
           <th className="w-40 py-2 font-medium">Case</th>
-          {arms.map((a) => <th key={armKey(a.arm)} className="py-2 font-medium" data-testid="lab-matrix-column">{a.label}</th>)}
+          {arms.map((a) => (
+            <th key={armKey(a.arm)} className="py-2 font-medium">
+              <span data-testid="lab-matrix-column">{a.label}</span>
+              {a.arm.kind === 'variant' ? (
+                <Button size="xs" variant="ghost" className="ml-1" disabled={rest.disabled} testId={`lab-adopt-${a.arm.variant_id}`}
+                  onClick={(): void => { if (a.arm.kind === 'variant') onAdopt(a.arm.variant_id); }}>Use this variant</Button>
+              ) : null}
+            </th>
+          ))}
         </tr>
       </thead>
       <tbody>

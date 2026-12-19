@@ -1,15 +1,16 @@
 import { useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
-  AgentId, LabCancelResponse, LabCase, LabExperiment, LabExperimentId, LabExperimentSummary, LabExperimentView,
+  AgentId, EntityVersionSummary, LabCancelResponse, LabCase, LabExperiment, LabExperimentId, LabExperimentSummary, LabExperimentView,
   LabJudgeRequest, LabMark, LabPreflight, LabRunEvent, LabStartRequest, LabStartResponse, PluginSurfaceProps,
   PromptTarget, PromptVariant, RunId,
 } from '@prometheon/contracts';
 import {
   Button, Card, CardContent, CardFooter, CardHeader, CardTitle, ErrorBanner, Input, NativeSelect, PageHeader,
-  SectionHeading, Textarea, ToggleGroup, ToggleGroupItem,
+  SectionHeading, Textarea, ToggleGroup, ToggleGroupItem, toast,
 } from '@prometheon/ui';
 import { ExperimentMatrix, sameRef } from './ExperimentMatrix';
+import { PromptHistoryPanel } from './PromptHistoryPanel';
 
 /** One prompt the lab may vary, with its current saved text. */
 export interface PromptLabTarget {
@@ -39,10 +40,16 @@ export interface PromptLabClient {
   readonly putMark: (id: LabExperimentId, mark: LabMark) => Promise<LabMark>;
   readonly readOutput: (runId: RunId) => Promise<string>;
   readonly follow: (id: LabExperimentId, onEvent: (ev: LabRunEvent) => void, onClose: () => void) => () => void;
+  readonly promptHistory: (target: PromptTarget) => Promise<readonly EntityVersionSummary[]>;
+  readonly restoreVersion: (target: PromptTarget, revision: number) => Promise<void>;
+  /** Saves a variant as a new version from the experiment; answers the revision it replaced (null when none is kept). */
+  readonly adoptVariant: (target: PromptTarget, text: string, experimentId: LabExperimentId) => Promise<number | null>;
 }
 
 export interface PromptLabPageProps extends PluginSurfaceProps {
   readonly client: PromptLabClient;
+  /** Opened from an agent: its system prompt is chosen for a new experiment. */
+  readonly agentId?: AgentId | undefined;
 }
 
 type DiffLine = { readonly op: ' ' | '-' | '+'; readonly text: string };
@@ -83,7 +90,7 @@ const sameTarget = (a: PromptTarget, b: PromptTarget): boolean => JSON.stringify
 const NEW = '';
 
 export function PromptLabPage(props: PromptLabPageProps): ReactElement {
-  const { client, host } = props;
+  const { client, host, agentId } = props;
   const [loaded, setLoaded] = useState<{
     readonly host: PluginSurfaceProps['host']; readonly experiments: readonly LabExperimentSummary[]; readonly targets: readonly PromptLabTarget[];
   } | null>(null);
@@ -96,6 +103,7 @@ export function PromptLabPage(props: PromptLabPageProps): ReactElement {
   const [pending, setPending] = useState<Pending | null>(null);
   const [live, setLive] = useState(false);
   const [progress, setProgress] = useState({ done: 0, total: 0, paused: '' });
+  const [historyKey, setHistoryKey] = useState(0);
 
   const attempt = (work: () => Promise<void>): void => {
     setError(null);
@@ -107,11 +115,23 @@ export function PromptLabPage(props: PromptLabPageProps): ReactElement {
   useEffect(() => {
     let on = true;
     Promise.all([client.listExperiments(), client.listTargets()]).then(
-      ([experiments, targets]) => { if (on) { setLoaded({ host, experiments, targets }); setView(null); } },
+      ([experiments, targets]) => {
+        if (!on) return;
+        setLoaded({ host, experiments, targets });
+        setView(null);
+        const mine = targets.find((t) => t.agentId === agentId && t.target.kind === 'agent_system_prompt');
+        if (mine !== undefined) setForm((f) => ({ ...f, target: mine.key }));
+      },
       (e: unknown) => { if (on) setError(message(e)); },
     );
     return (): void => { on = false; };
-  }, [client, host]);
+  }, [client, host, agentId]);
+  /** Reads the current texts again after a version was written, and the history with them. */
+  const reread = (): void => attempt(async () => {
+    const fresh = await client.listTargets();
+    setLoaded((l) => l && { ...l, targets: fresh });
+    setHistoryKey((k) => k + 1);
+  });
 
   const id = view?.experiment.experiment_id ?? null;
   const running = live || view?.running === true;
@@ -164,6 +184,16 @@ export function PromptLabPage(props: PromptLabPageProps): ReactElement {
     if (id === null) return;
     const experiment = await work(id);
     setView((v) => v && { ...v, experiment });
+  });
+  const adopt = (variantId: string): void => attempt(async () => {
+    const variant = exp?.variants.find((v) => v.variant_id === variantId);
+    if (exp === null || variant === undefined) return;
+    const target = exp.target;
+    const before = await client.adoptVariant(target, variant.text, exp.experiment_id);
+    reread();
+    toast.success(`${variant.label} is now the current version`, before === null ? {} : {
+      action: { label: 'Undo', onClick: (): void => { attempt(async () => { await client.restoreVersion(target, before); reread(); }); } },
+    });
   });
   const confirm = (p: Pending): void => attempt(async () => {
     if (id === null) return;
@@ -237,6 +267,11 @@ export function PromptLabPage(props: PromptLabPageProps): ReactElement {
           </section>
 
           <section className="space-y-3">
+            <SectionHeading title="Prompt history" />
+            <PromptHistoryPanel client={client} targets={[exp.target]} reloadKey={historyKey} onRestored={reread} />
+          </section>
+
+          <section className="space-y-3">
             <SectionHeading title="Cases" count={exp.cases.length} />
             {exp.cases.map((c) => (
               <div key={c.case_id} className="flex items-center gap-2 text-sm">
@@ -281,8 +316,8 @@ export function PromptLabPage(props: PromptLabPageProps): ReactElement {
               }}>Ask the judge</Button>
             </div>
           )}
-          <ExperimentMatrix view={view ?? { experiment: exp, cells: [], marks: [], verdicts: [], running }} disabled={running} readOutput={client.readOutput}
-            agentName={(agentId): string => targets.find((t) => t.agentId === agentId)?.agentName ?? agentId}
+          <ExperimentMatrix view={view ?? { experiment: exp, cells: [], marks: [], verdicts: [], running }} disabled={running} readOutput={client.readOutput} onAdopt={adopt}
+            agentName={(who): string => targets.find((t) => t.agentId === who)?.agentName ?? who}
             onMark={(cell, mark): void => attempt(async () => {
               if (id === null) return;
               const saved = await client.putMark(id, { cell, mark, note: null, marked_at_utc_ms: Date.now() });
