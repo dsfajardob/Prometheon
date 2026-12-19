@@ -228,10 +228,12 @@ pub fn judge_preflight(job: &LabJob, outputs: &[StoredOutput]) -> Result<LabPref
     let (mut tokens, mut cost) = (TokenUsage::default(), Some(0.0));
     for (case, [a, b]) in &pairs {
         let task = job.case_input(case);
+        // Estimated from the prompt `judge` sends: no scoring names rubric criteria yet.
         let prompt = prepare_blind_judge_prompt(
             &exp.experiment_id,
             case,
             &task,
+            &[],
             (&a.cell.arm, &a.text),
             (&b.cell.arm, &b.text),
         );
