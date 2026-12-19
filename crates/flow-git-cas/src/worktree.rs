@@ -1137,6 +1137,48 @@ async fn commit_with_options(
     )))
 }
 
+impl GitWorktreeDriver {
+    /// The diff of HEAD when HEAD is the same node's submit checkpoint of the same run
+    /// (`refs/flows/<run>/<node>/submit_<n>` next to the asked `.../iter_<n>`); `None` otherwise.
+    async fn submit_diff(
+        &self,
+        toplevel: &Path,
+        hidden_ref: &str,
+    ) -> ContractResult<Option<flow_contracts::AssetHandle>> {
+        let Some((node_prefix, _)) = hidden_ref.rsplit_once('/') else {
+            return Ok(None);
+        };
+        let Ok(subject) = run_git_stdout_trimmed(toplevel, ["log", "-1", "--format=%s"]).await
+        else {
+            return Ok(None);
+        };
+        if !subject.starts_with(&format!("flow checkpoint {node_prefix}/submit_")) {
+            return Ok(None);
+        }
+        let (Ok(stat), Ok(patch)) = (
+            run_git(toplevel, ["diff", "--stat", "HEAD^", "HEAD"]).await,
+            run_git(toplevel, ["diff", "HEAD^", "HEAD"]).await,
+        ) else {
+            return Ok(None);
+        };
+        let Some(combined) = combine_diff_output(&stat.stdout, &patch.stdout) else {
+            return Ok(None);
+        };
+        let producer = parse_producer_node_from_ref(hidden_ref);
+        let handle = self
+            .asset_store
+            .put_bytes(
+                &combined,
+                "diff.patch",
+                AssetKind::Text,
+                "text/x-diff",
+                &producer,
+            )
+            .await?;
+        Ok(Some(handle))
+    }
+}
+
 #[async_trait]
 impl WorktreeDriver for GitWorktreeDriver {
     async fn acquire(
@@ -1373,6 +1415,12 @@ impl WorktreeDriver for GitWorktreeDriver {
             } else {
                 None
             };
+        // A shell-less agent's work was already committed by its own submit checkpoint, so this
+        // one stages nothing: the node keeps that commit's diff, so the Inspector still shows it.
+        let diff_asset = match diff_asset {
+            Some(handle) => Some(handle),
+            None => self.submit_diff(toplevel, hidden_ref).await?,
+        };
 
         let commit_msg = format!("flow checkpoint {hidden_ref}");
         let env = &self.identity_env;

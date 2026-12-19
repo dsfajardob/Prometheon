@@ -20,13 +20,14 @@ use flow_contracts::{
     FlowGraph, FlowSettings, FlowTurnDef, FlowValue, FolderAccessMode, FolderDeliveryResult,
     GateDecisionRecord, GateKind, GitIdentitySource, HarnessId, LinkedFolder, MergeCardRequest,
     MergeOutcome, NewEvent, NodeId, NodeKind, NodeRunStatus, OutputCheckContext, OutputContract,
-    OutputEvidence, OutputFinding, OutputKind, OutputValidationRecord, RunDetailsResponse, RunId,
-    RunResultBranch, RunStatus, Session, SessionAssetRecord, SessionBranch, SessionCard,
-    SessionCheckpoint, SessionCommand, SessionEvent, SessionId, SessionNodeOverride, SessionStatus,
-    SessionTimelineSpan, SessionTurn, SpecCheckAttempt, StepGateDef, StepId, StructuredCardDraft,
-    TakeBackBlocked, TakeBackOutcome, TakeBackRequest, TakenBackMark, TimelineSpanKind, TokenUsage,
-    ToolGrantSet, TurnId, TurnOutputRecord, TurnStatus, YoloConfig, card_branch_name,
-    documents_of_record_paths, generate_prefixed_ulid, now_utc_ms, session_branch_name,
+    OutputEvidence, OutputFinding, OutputKind, OutputValidationRecord, RoundTeamSummary,
+    RunDetailsResponse, RunId, RunResultBranch, RunStatus, Session, SessionAssetRecord,
+    SessionBranch, SessionCard, SessionCheckpoint, SessionCommand, SessionEvent, SessionId,
+    SessionNodeOverride, SessionStatus, SessionTimelineSpan, SessionTurn, SpecCheckAttempt,
+    StepGateDef, StepId, StructuredCardDraft, TakeBackBlocked, TakeBackOutcome, TakeBackRequest,
+    TakenBackMark, TimelineSpanKind, TokenUsage, ToolGrantSet, TurnId, TurnOutputRecord,
+    TurnStatus, YoloConfig, card_branch_name, documents_of_record_paths, generate_prefixed_ulid,
+    now_utc_ms, session_branch_name,
     session_runtime::{GateDecision, GateId, OpenGate, PauseReason},
     session_short_hash,
 };
@@ -45,6 +46,7 @@ use flow_engine::{
         gates::cards_under_review,
         lifecycle::{Lifecycle, LifecycleRequest, is_ended, transition},
         restore::{checkpoint_unit, logged_rounds},
+        routing::compute_round_team,
         slice_compiler::{EntryInputs, compile_turn_slice},
         spec_check::{
             CheckContext, CheckEffect, CheckEvent, CheckPhase, refused_protected_edits,
@@ -80,7 +82,7 @@ use crate::{
         apply_turn_status_transition, compute_session_status, finished_by_user, keeps_ended_status,
         make_turn_activity_item, next_card_code,
     },
-    sessions_routes::{apply_card_drafts, load_probed_project_folders},
+    sessions_routes::{apply_card_drafts, load_probed_project_folders, owner_routes},
     trial_runs::extract_value_and_cards,
     workspace_stores::{ORPHANED_RUN_REASON, WorkspaceStore},
 };
@@ -1023,7 +1025,7 @@ impl Driver {
                 .filter(|c| c.qa_passed == Some(true))
                 .map(|c| c.id.clone())
                 .collect(),
-            plan_limit_hold: self.plan_limit_held().await?,
+            plan_limit_hold: self.plan_limit_held(session).await?,
             waiting_delivery: false,
             gone: self.gone.clone(),
             pick: flow_engine::session_engine::waves::yolo_pick(&session.cards),
@@ -1114,8 +1116,10 @@ impl Driver {
         }
     }
 
-    /// Whether an active plan limit holds a CLI an agent of a step still to complete runs on.
-    async fn plan_limit_held(&mut self) -> Result<bool, DaemonError> {
+    /// Whether an active plan limit holds a CLI an agent of a step still to complete runs on;
+    /// an agent off this round's team runs nothing this round and holds nothing.
+    async fn plan_limit_held(&mut self, session: &Session) -> Result<bool, DaemonError> {
+        let off_round = self.round_team(session).off_round_node_ids;
         let holds = active_holds(self.store.db().pool()).await;
         if holds.is_empty() {
             return Ok(false);
@@ -1129,10 +1133,7 @@ impl Driver {
             .filter(|t| !self.state.completed.contains_key(&t.turn_id))
             .map(|t| &t.step.id)
             .collect();
-        let in_remaining = |n: &&flow_contracts::FlowNode| {
-            let step = n.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref());
-            step.is_some_and(|id| remaining.contains(&id))
-        };
+        let in_remaining = |n: &&flow_contracts::FlowNode| limit_counts(n, &remaining, &off_round);
         let harness = |n: &flow_contracts::FlowNode| match &n.kind {
             NodeKind::Agent {
                 agent_id: Some(id), ..
@@ -1544,6 +1545,43 @@ impl Driver {
             .spawn(async move { (key, wait_for_run(&runs, &run_id).await) });
     }
 
+    /// Who works in this round: the team of each per-card step over the round's selected
+    /// cards ([`compute_round_team`]). A step no selected card reaches is left out: none of
+    /// its nodes is off-round yet.
+    fn round_team(&self, session: &Session) -> RoundTeamSummary {
+        let open: BTreeSet<&CardId> = self.state.open_cards().map(|c| &c.id).collect();
+        let selected: Vec<SessionCard> = (session.cards.iter())
+            .filter(|c| open.contains(&c.id))
+            .cloned()
+            .collect();
+        let round = self.state.round;
+        let mut team = RoundTeamSummary {
+            round,
+            members: Vec::new(),
+            off_round_node_ids: Vec::new(),
+        };
+        for turn in self.state.turns.iter().filter(|t| t.per_card()) {
+            let step = compute_round_team(&self.graph, &turn.step.id, round, &selected);
+            if !step.members.is_empty() {
+                team.members.extend(step.members);
+                team.off_round_node_ids.extend(step.off_round_node_ids);
+            }
+        }
+        team
+    }
+
+    /// The owner routes of each folder of `session` ([`owner_routes`]), its folders probed
+    /// read-only.
+    async fn routes_by_folder(
+        &self,
+        session: &Session,
+    ) -> Result<Option<Vec<flow_contracts::AvailableRoutesResponse>>, DaemonError> {
+        let project = session.project_id.as_ref();
+        let folders = load_probed_project_folders(&self.store, project, now_utc_ms()).await;
+        let folders = folders.map_err(|e| DaemonError::Internal(e.0.detail))?;
+        Ok(owner_routes(session, &folders))
+    }
+
     /// Carries out one command; `true` when the engine state moved on.
     /// Starts `round`; cards put back on the Backlog after a take-back join it.
     async fn start_round(&mut self, round: u32) -> Result<(), DaemonError> {
@@ -1554,8 +1592,10 @@ impl Driver {
         self.pick_up_requeued().await?;
         self.phases = BTreeMap::new();
         self.apply(EngineEvent::RoundStarted { round })?;
+        let team = self.round_team(&self.session().await?);
         self.edit(|s| {
             s.current_round = round;
+            s.round_team = Some(team.clone());
             settle_running(s);
         })
         .await?;
@@ -2931,6 +2971,10 @@ impl Driver {
             no_send_back,
             resume: self.resume.remove(&slot),
             breakpoints: None,
+            owner_routes: match session.as_ref() {
+                Some(s) => self.routes_by_folder(s).await?.unwrap_or_default(),
+                None => Vec::new(),
+            },
         };
         // Its node worktrees start from the card's (or session's) branch, never the checkout.
         let branch = match session.as_ref() {
@@ -2940,8 +2984,18 @@ impl Driver {
             }
             None => Ok(None),
         };
-        // A step's own checker is not one of its writers: it runs once they finished.
+        // A card step's nodes off this round's team are not started (`round_team` is kept).
         let mut writers = self.graph.clone();
+        let per_card = step.step_mode == Some(flow_contracts::StepMode::PerCardLoop);
+        if let Some(session) = session.as_ref().filter(|_| per_card) {
+            let team = self.round_team(session);
+            if session.round_team.as_ref() != Some(&team) {
+                self.edit(|s| s.round_team = Some(team.clone())).await?;
+            }
+            let off: BTreeSet<NodeId> = team.off_round_node_ids.into_iter().collect();
+            writers = bypass_disabled_nodes(&writers, &off);
+        }
+        // A step's own checker is not one of its writers: it runs once they finished.
         let checker = (writers.nodes.iter_mut()).find(|n| step.check_by.as_ref() == Some(&n.id));
         if let Some(meta) = checker.and_then(|n| n.ui_meta.as_mut())
             && meta.turn_id.as_ref() == Some(&step.id)
@@ -3214,6 +3268,7 @@ impl Driver {
         }
         // A succeeded run's work goes on its branch; a branch that moved meanwhile fails it.
         let succeeded = |d: &RunDetailsResponse| d.summary.status == RunStatus::Succeeded;
+        let mut git = None;
         let result = match (result, branch) {
             (Ok(details), Some(Some(branch))) if succeeded(&details) => {
                 let nodes = details.nodes.iter().rev();
@@ -3222,7 +3277,14 @@ impl Driver {
                 let delivery = self.runs.delivery_driver();
                 let moved =
                     move_unit_branch(&delivery, &branch, &details, last.as_ref(), &self.graph);
-                match moved.await {
+                let moved = match moved.await {
+                    Ok(note) if kind == OutputKind::Code => {
+                        let ev = unit_git(&delivery, &branch, &details, in_step).await;
+                        ev.map(|ev| git = Some(ev)).map(|()| note)
+                    }
+                    moved => moved,
+                };
+                match moved {
                     Ok(note) => {
                         if let Some(text) = note {
                             self.edit_turn(&key.turn_id, |t, now| {
@@ -3268,8 +3330,15 @@ impl Driver {
             .filter(|_| kind == OutputKind::Cards)
             .map(|n| extract_value_and_cards(kind, &n.outputs).1)
             .unwrap_or_default();
+        let owner_routes = if matches!(kind, OutputKind::Cards | OutputKind::Verdict) {
+            self.routes_by_folder(&self.session().await?).await?
+        } else {
+            None
+        };
         let evidence = OutputEvidence {
             card_drafts: drafts.clone(),
+            owner_routes,
+            git,
             ..OutputEvidence::default()
         };
         let context = OutputCheckContext {
@@ -4398,6 +4467,7 @@ impl Driver {
             no_send_back: BTreeSet::new(),
             resume: None,
             breakpoints: None,
+            owner_routes: Vec::new(),
         };
         let launch = RunLaunch::Graph {
             flow: slice.graph,
@@ -5653,6 +5723,42 @@ async fn move_unit_branch(
     })
 }
 
+/// The Git evidence of a code step's unit once its run's work is on the unit branch: its
+/// commits when the branch changed anything since the run started, and a clean tree when no
+/// node of the step left changes uncommitted (its checkpoint committed none for it). A code
+/// agent that cannot run a shell had its changes committed when it handed them in.
+async fn unit_git(
+    delivery: &GitDeliveryDriver,
+    unit: &UnitBranch,
+    details: &RunDetailsResponse,
+    in_step: impl Fn(&NodeId) -> bool,
+) -> Result<flow_contracts::GitEvidence, String> {
+    let (repo, head) = (&unit.repo, format!("refs/heads/{}", unit.name));
+    let changed = git_text(repo, &["diff", "--quiet", &unit.base, &head])
+        .await
+        .is_err();
+    let range = format!("{}..{head}", unit.base);
+    let count = git_text(repo, &["rev-list", "--count", &range]).await?;
+    let mut tree_clean = true;
+    let workspace = flow_contracts::PortId::from(flow_contracts::ports::HARNESS_OUT_WORKSPACE);
+    for node in details.nodes.iter().filter(|n| in_step(&n.node_id)) {
+        if let Some(FlowValue::Workspace(snap)) = node.outputs.get(&workspace)
+            && !snap.commit_sha.is_empty()
+        {
+            let left = delivery.left_uncommitted(repo, &snap.commit_sha).await;
+            tree_clean &= !left.map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(flow_contracts::GitEvidence {
+        commits_after_start: if changed {
+            count.parse().unwrap_or(0)
+        } else {
+            0
+        },
+        tree_clean,
+    })
+}
+
 /// Whether `wt` is the checkout of `full_ref` in `repo` (see [`card_checkout`]) with nothing
 /// uncommitted, untracked files included; an error when it is not that checkout.
 async fn clean_card_checkout(repo: &Path, wt: &Path, full_ref: &str) -> Result<bool, String> {
@@ -6311,6 +6417,48 @@ mod slot_tests {
         assert!(!drivers.driving(&sid));
         let asks = drivers.asks.lock().map(|a| a.contains_key(&sid));
         assert_eq!(asks.ok(), Some(false));
+    }
+}
+
+/// Whether the node `n` can be held by a plan limit: it works in a step of `remaining` and is
+/// not off this round's team (`off_round`), so it runs this round.
+fn limit_counts(n: &flow_contracts::FlowNode, remaining: &[&StepId], off_round: &[NodeId]) -> bool {
+    let step = n.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref());
+    step.is_some_and(|id| remaining.contains(&id)) && !off_round.contains(&n.id)
+}
+
+#[cfg(test)]
+mod limit_tests {
+    use super::*;
+
+    #[test]
+    fn off_round_nodes_are_left_out_of_the_limit_hold() {
+        let node = |id: &str, step: &str| flow_contracts::FlowNode {
+            id: NodeId::from(id),
+            label: id.to_owned(),
+            position: flow_contracts::NodePosition::default(),
+            kind: NodeKind::End {},
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+            ui_meta: Some(flow_contracts::FlowNodeUiMeta {
+                turn_id: Some(StepId::from(step)),
+                ..Default::default()
+            }),
+        };
+        let build = StepId::from("build");
+        let off = [NodeId::from("docs")];
+        // (node, step, counts for the hold)
+        for (id, step, counts) in [
+            ("web", "build", true),
+            ("docs", "build", false),
+            ("pm", "plan", false),
+        ] {
+            assert_eq!(
+                limit_counts(&node(id, step), &[&build], &off),
+                counts,
+                "{id}"
+            );
+        }
     }
 }
 
