@@ -344,9 +344,17 @@ pub(crate) fn session_ended(
                 plugin_id: record.plugin_id.clone(),
                 workspace_root: Some(root.clone()),
             };
-            if let Err(err) = m.on_session_ended(&scope, &session).await {
-                let module = m.module_id();
-                tracing::warn!(%module, %session, error = %err, "host module session hook failed");
+            let ended = m.on_session_ended(&scope, &session);
+            match tokio::time::timeout(flow_harnesses::DEFAULT_PLUGIN_CALL_TIMEOUT, ended).await {
+                Ok(Ok(())) => {}
+                Ok(Err(err)) => {
+                    let module = m.module_id();
+                    tracing::warn!(%module, %session, error = %err, "host module session hook failed");
+                }
+                Err(_) => {
+                    let module = m.module_id();
+                    tracing::warn!(%module, %session, "host module session hook timed out");
+                }
             }
         }
     });

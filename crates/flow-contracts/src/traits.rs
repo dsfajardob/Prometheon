@@ -611,6 +611,10 @@ pub trait PluginHostModule: Send + Sync {
     }
 
     /// Answers a call of one of [`Self::tool_specs`].
+    ///
+    /// The host bounds the call with a timeout by dropping its future, so it must be safe to
+    /// cancel at any await, must never block the thread, and must not leave detached work
+    /// (`tokio::spawn` / `spawn_blocking`) running after it returns or is dropped.
     async fn call_tool(
         &self,
         _scope: &HostModuleScope,
