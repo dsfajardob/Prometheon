@@ -13,20 +13,20 @@ use std::{
 use axum::http::StatusCode;
 
 use flow_contracts::{
-    APP_BRANCH_PREFIX, Actor, AgentId, ArtifactFilter, AssetKind, AttemptEnd, BoardColumn,
-    CardExecutionState as Cp, CardId, CardSize, CardWorktree, CommitAuthorMode, ContractError,
-    DeliverRequest, DeliveryDriver, DeliveryId, DeliveryOutcome, DeliveryRecord, EventFilter,
-    EventPayload, EventStore, FindingSeverity, FlowEngineBackend, FlowGateRole, FlowGraph,
-    FlowSettings, FlowTurnDef, FlowValue, FolderAccessMode, FolderDeliveryResult, GateKind,
-    GitIdentitySource, HarnessId, LinkedFolder, MergeCardRequest, MergeOutcome, NewEvent, NodeId,
-    NodeKind, NodeRunStatus, OutputCheckContext, OutputContract, OutputEvidence, OutputFinding,
-    OutputKind, OutputValidationRecord, RunDetailsResponse, RunId, RunResultBranch, RunStatus,
-    Session, SessionAssetRecord, SessionBranch, SessionCard, SessionCheckpoint, SessionCommand,
-    SessionEvent, SessionId, SessionNodeOverride, SessionStatus, SessionTimelineSpan, SessionTurn,
-    StepGateDef, StepId, StructuredCardDraft, TakeBackBlocked, TakeBackOutcome, TakeBackRequest,
-    TakenBackMark, TimelineSpanKind, TokenUsage, TurnId, TurnOutputRecord, TurnStatus, YoloConfig,
-    card_branch_name, documents_of_record_paths, generate_prefixed_ulid, now_utc_ms,
-    session_branch_name,
+    APP_BRANCH_PREFIX, Actor, AgentId, ArtifactFilter, AssetKind, AttemptEnd, Blake3Hash,
+    BoardColumn, CardExecutionState as Cp, CardId, CardSize, CardWorktree, CommitAuthorMode,
+    ContractError, DeliverRequest, DeliveryDriver, DeliveryId, DeliveryOutcome, DeliveryRecord,
+    EventFilter, EventPayload, EventStore, FindingSeverity, FlowEngineBackend, FlowGateRole,
+    FlowGraph, FlowSettings, FlowTurnDef, FlowValue, FolderAccessMode, FolderDeliveryResult,
+    GateDecisionRecord, GateKind, GitIdentitySource, HarnessId, LinkedFolder, MergeCardRequest,
+    MergeOutcome, NewEvent, NodeId, NodeKind, NodeRunStatus, OutputCheckContext, OutputContract,
+    OutputEvidence, OutputFinding, OutputKind, OutputValidationRecord, RunDetailsResponse, RunId,
+    RunResultBranch, RunStatus, Session, SessionAssetRecord, SessionBranch, SessionCard,
+    SessionCheckpoint, SessionCommand, SessionEvent, SessionId, SessionNodeOverride, SessionStatus,
+    SessionTimelineSpan, SessionTurn, SpecCheckAttempt, StepGateDef, StepId, StructuredCardDraft,
+    TakeBackBlocked, TakeBackOutcome, TakeBackRequest, TakenBackMark, TimelineSpanKind, TokenUsage,
+    ToolGrantSet, TurnId, TurnOutputRecord, TurnStatus, YoloConfig, card_branch_name,
+    documents_of_record_paths, generate_prefixed_ulid, now_utc_ms, session_branch_name,
     session_runtime::{GateDecision, GateId, OpenGate, PauseReason},
     session_short_hash,
 };
@@ -46,6 +46,10 @@ use flow_engine::{
         lifecycle::{Lifecycle, LifecycleRequest, is_ended, transition},
         restore::{checkpoint_unit, logged_rounds},
         slice_compiler::{EntryInputs, compile_turn_slice},
+        spec_check::{
+            CheckContext, CheckEffect, CheckEvent, CheckPhase, refused_protected_edits,
+            resume_phase, step_check,
+        },
         state::{
             EngineCard, EngineEvent, PlannedTurn, SessionState, UnitKey, UnitPhase, read_verdict,
         },
@@ -488,6 +492,13 @@ struct Driver {
     /// When the session was reopened, if it was after it last finished: a finish the user
     /// asked for before then no longer holds.
     reopened_at: Option<i64>,
+    /// Where each checked turn's step check stands, as this pass knows it.
+    phases: BTreeMap<TurnId, CheckPhase>,
+    /// The step checkers running out of the graph: the turn, the run (none when it could not
+    /// start) and how it ended.
+    checking: JoinSet<(TurnId, Option<RunId>, RunResult)>,
+    /// The units whose change to a locked document was refused this round (refused once).
+    refused: BTreeSet<UnitSlot>,
 }
 
 /// Where a unit's run started in the workspace's repository: the card branch (the session
@@ -581,8 +592,16 @@ impl Driver {
             self.drained().await?;
             ready.take().map(|tx| tx.send(()));
             // A delivery asked for meanwhile is carried out without waiting for the runs.
+            // A step checker that ends records its check; the pass ends with no run and no
+            // checker left.
+            let waits_check = self.running.is_empty() && !self.checking.is_empty();
             let joined = tokio::select! {
-                joined = self.running.join_next() => joined,
+                joined = self.running.join_next(), if !waits_check => joined,
+                Some(checked) = self.checking.join_next() => {
+                    let checked = checked.map_err(|err| DaemonError::Internal(err.to_string()))?;
+                    self.checked(checked).await?;
+                    continue;
+                }
                 () = self.asks.wake.notified() => continue,
             };
             let Some(joined) = joined else {
@@ -1409,6 +1428,9 @@ impl Driver {
             merge_repairs: BTreeMap::new(),
             asks: Arc::clone(asks),
             reopened_at,
+            phases: BTreeMap::new(),
+            checking: JoinSet::new(),
+            refused: BTreeSet::new(),
         };
         // A finish the user asked for before the session was reopened (the reopening stopped
         // before it cleared the mark) holds no more.
@@ -1516,6 +1538,7 @@ impl Driver {
                 .await;
         }
         self.pick_up_requeued().await?;
+        (self.phases, self.refused) = (BTreeMap::new(), BTreeSet::new());
         self.apply(EngineEvent::RoundStarted { round })?;
         self.edit(|s| {
             s.current_round = round;
@@ -1552,7 +1575,10 @@ impl Driver {
                 }
                 self.event(event, None).await?;
                 let slot = (key.turn_id.clone(), key.card_id.clone());
-                let repair = self.merge_repairs.remove(&slot);
+                let repair = match self.merge_repairs.remove(&slot) {
+                    Some(repair) => Some(repair),
+                    None => self.revision(&key).await?,
+                };
                 self.start_run(key, repair).await?;
             }
             // The driver checks an output as soon as its run ends (`finish_run`).
@@ -1571,17 +1597,23 @@ impl Driver {
                 .await?;
                 self.start_run(key, Some(message)).await?;
             }
+            // A checked step completes only once its check passed or a person let it through.
             EngineCommand::CompleteTurn { turn_id } => {
-                self.apply(EngineEvent::TurnCompleted {
-                    turn_id: turn_id.clone(),
-                })?;
-                let status = TurnStatus::Done;
-                self.edit_turn(&turn_id, |t, now| {
-                    apply_turn_status_transition(t, status, now)
-                })
-                .await?;
-                self.event(SessionEvent::TurnFinished { turn_id, status }, None)
-                    .await?;
+                let step = self.step(&turn_id)?;
+                if step.check_by.is_some() {
+                    match self.check_phase(&turn_id, &step).await? {
+                        CheckPhase::Passed | CheckPhase::Unchecked => {}
+                        CheckPhase::Writing { .. } => {
+                            self.fold_check(&turn_id, CheckEvent::WritersFinished)
+                                .await?;
+                            return Ok(false);
+                        }
+                        CheckPhase::Checking { .. } | CheckPhase::NeedsYou { .. } => {
+                            return Ok(false);
+                        }
+                    }
+                }
+                self.complete_turn(&turn_id).await?;
             }
             EngineCommand::MoveCard { card_id, to } => {
                 let Some(from) = self
@@ -2894,9 +2926,17 @@ impl Driver {
             }
             None => Ok(None),
         };
+        // A step's own checker is not one of its writers: it runs once they finished.
+        let mut writers = self.graph.clone();
+        let checker = (writers.nodes.iter_mut()).find(|n| step.check_by.as_ref() == Some(&n.id));
+        if let Some(meta) = checker.and_then(|n| n.ui_meta.as_mut())
+            && meta.turn_id.as_ref() == Some(&step.id)
+        {
+            meta.turn_id = None;
+        }
         let compiled = branch.and_then(|branch| {
             compile_turn_slice(
-                &self.graph,
+                &writers,
                 &step,
                 &self.overrides,
                 &self.entry,
@@ -4141,6 +4181,433 @@ impl Driver {
     }
 }
 
+/// Step checks (CHECKED): the pure `spec_check` rules decide; the driver runs the checker out
+/// of the graph, records each check (stored before it is broadcast) and does what they say.
+impl Driver {
+    /// Where the turn's check stands: as this pass left it, else rebuilt from the store. A
+    /// turn waiting for a person is always read again: a route may have answered it.
+    async fn check_phase(
+        &mut self,
+        turn_id: &TurnId,
+        step: &FlowTurnDef,
+    ) -> Result<CheckPhase, DaemonError> {
+        let known = self.phases.get(turn_id);
+        if let Some(phase) = known.filter(|p| !matches!(p, CheckPhase::NeedsYou { .. })) {
+            return Ok(phase.clone());
+        }
+        let stored = StoredCheck::read(self.store.db(), &self.sid, turn_id).await?;
+        let phase = stored.phase(step);
+        self.phases.insert(turn_id.clone(), phase.clone());
+        Ok(phase)
+    }
+
+    /// Folds `event` into the turn's check and does what the rules say.
+    async fn fold_check(&mut self, turn_id: &TurnId, event: CheckEvent) -> Result<(), DaemonError> {
+        let step = self.step(turn_id)?;
+        let phase = self.check_phase(turn_id, &step).await?;
+        let session = self.session().await?;
+        let contracts = self.agent_contracts(Some(&step.id)).await;
+        let declared = documents_of_record_paths(&contracts.map_err(DaemonError::Internal)?);
+        let storage = SessionStorage::of(self.store.paths(), &self.sid);
+        let docs = storage.map_err(DaemonError::Internal)?.read_docs().await;
+        let docs = docs.map_err(DaemonError::Internal)?;
+        let hashes = doc_hashes(&docs);
+        let grants = self.checker_grants(step.check_by.as_ref());
+        let ctx = CheckContext {
+            step: &step,
+            checker_grants: &grants,
+            declared_documents: &declared,
+            document_hashes: &hashes,
+            yolo_enabled: session.yolo_enabled,
+        };
+        let next = step_check(&phase, event, &ctx)
+            .map_err(|e| DaemonError::Internal(format!("the step check refused {e:?}")))?;
+        self.phases.insert(turn_id.clone(), next.phase);
+        let locked = if let CheckEffect::Lock { locked, .. } = &next.effect {
+            locked.clone()
+        } else {
+            Vec::new()
+        };
+        // The locked documents are sealed in the workspace's CAS, to be put back from there.
+        for snap in &locked {
+            use flow_contracts::AssetStore as _;
+            let bytes = docs.get(&snap.path).map_or(&[][..], Vec::as_slice);
+            let producer = NodeId::from(step.id.as_str());
+            let assets = self.store.asset_store();
+            (assets.put_bytes(bytes, &snap.path, AssetKind::Text, "text/plain", &producer)).await?;
+        }
+        if let Some(attempt) = next.attempt {
+            let locked = (!locked.is_empty()).then(|| locked.clone());
+            let event = SessionEvent::SpecChecked {
+                turn_id: turn_id.clone(),
+                attempt: attempt.clone(),
+                locked: locked.clone(),
+            };
+            self.event(event, None).await?;
+            self.edit(|s| {
+                if let Some(t) = s.turns.iter_mut().find(|t| &t.id == turn_id) {
+                    t.spec_checks
+                        .get_or_insert_with(Vec::new)
+                        .push(attempt.clone());
+                }
+                let all = s.protected_documents.get_or_insert_with(Vec::new);
+                all.extend(locked.clone().unwrap_or_default());
+            })
+            .await?;
+        }
+        match next.effect {
+            CheckEffect::NoCheck | CheckEffect::GoOnUnchecked => self.complete_turn(turn_id).await,
+            CheckEffect::Lock { dropped, .. } => {
+                if !dropped.is_empty() {
+                    let text = format!(
+                        "Not locked, as the step's agents no longer declare them or they do not exist: {}",
+                        dropped.join(", ")
+                    );
+                    self.say(turn_id, text, None).await?;
+                }
+                self.complete_turn(turn_id).await
+            }
+            CheckEffect::RunChecker {
+                checker_node_id,
+                grants,
+                ..
+            } => {
+                let started = self.start_checker(turn_id, &step, &checker_node_id, grants);
+                let (run_id, failed) = match started.await {
+                    Ok(run_id) => (Some(run_id), String::new()),
+                    Err(reason) => (None, reason),
+                };
+                let (runs, turn_id) = (Arc::clone(&self.runs), turn_id.clone());
+                self.live.extend(run_id.clone());
+                self.checking.spawn(async move {
+                    let result = match &run_id {
+                        Some(id) => wait_for_run(&runs, id).await,
+                        None => Err(failed),
+                    };
+                    (turn_id, run_id, result)
+                });
+                Ok(())
+            }
+            CheckEffect::Revise { comment } => {
+                let round = self.state.round;
+                let slots: Vec<UnitSlot> = (self.state.units.iter())
+                    .filter(|((t, _), u)| t == turn_id && u.round == round)
+                    .map(|(slot, _)| slot.clone())
+                    .collect();
+                for slot in slots {
+                    self.merge_repairs.insert(slot.clone(), comment.clone());
+                    self.next_attempt(slot).await?;
+                }
+                let text = "The check failed: the step revises its output".to_owned();
+                self.say(turn_id, text, None).await
+            }
+            CheckEffect::NeedsYou {
+                mut sentence,
+                yolo_held,
+            } => {
+                if yolo_held {
+                    sentence.push_str(" YOLO never decides a failed check.");
+                }
+                self.say(turn_id, sentence.clone(), Some(TurnStatus::WaitingForYou))
+                    .await?;
+                let event = SessionEvent::TurnHeld {
+                    turn_id: Some(turn_id.clone()),
+                    reason: Some(sentence),
+                };
+                self.event(event, None).await
+            }
+        }
+    }
+
+    /// The tools the checker node is granted in the flow: its own step's app tools.
+    fn checker_grants(&self, checker: Option<&NodeId>) -> ToolGrantSet {
+        let node = self.graph.nodes.iter().find(|n| Some(&n.id) == checker);
+        let step = node.and_then(|n| n.ui_meta.as_ref()?.turn_id.clone());
+        let meta = self.graph.ui_meta.as_ref();
+        let steps = meta.map_or(&[][..], |m| m.turns.as_slice());
+        let tools =
+            (steps.iter().find(|s| Some(&s.id) == step.as_ref())).and_then(|s| s.app_tools.clone());
+        ToolGrantSet {
+            tools: tools.unwrap_or_default(),
+            ..ToolGrantSet::default()
+        }
+    }
+
+    /// Starts the checker as a run of its own, out of the flow's order: its node alone (with
+    /// the inputs the step's output hands it) in a step of its own with the `grants` the rules
+    /// left it (never `ask_user`).
+    async fn start_checker(
+        &self,
+        turn_id: &TurnId,
+        step: &FlowTurnDef,
+        checker: &NodeId,
+        grants: ToolGrantSet,
+    ) -> Result<RunId, String> {
+        let check_step = FlowTurnDef {
+            id: StepId::from(format!("{}__check", step.id)),
+            requires: None,
+            gate: None,
+            step_mode: None,
+            prerequisite_outputs: None,
+            app_tools: Some(grants.tools),
+            output_kind: Some(OutputKind::Verdict),
+            check_by: None,
+            max_check_retries: None,
+            protected_documents: None,
+            forbid_protected_doc_edits: None,
+            ..step.clone()
+        };
+        let mut graph = self.graph.clone();
+        let node = graph.nodes.iter_mut().find(|n| &n.id == checker);
+        let node = node.ok_or_else(|| format!("The checker '{checker}' is not in the flow"))?;
+        node.ui_meta.get_or_insert_with(Default::default).turn_id = Some(check_step.id.clone());
+        let slice = compile_turn_slice(&graph, &check_step, &self.overrides, &self.entry, None);
+        let mut slice = slice.map_err(|e| format!("The checker could not be prepared: {e:?}"))?;
+        if let Some(meta) = slice.graph.ui_meta.as_mut() {
+            meta.turns = vec![check_step];
+        }
+        let brief = self.session().await.map_err(said)?.brief;
+        let context = SessionRunContext {
+            session_id: self.sid.clone(),
+            turn_id: turn_id.clone(),
+            brief,
+            card: None,
+            repair: None,
+            feedback: None,
+            no_send_back: BTreeSet::new(),
+            resume: None,
+            breakpoints: None,
+        };
+        let launch = RunLaunch::Graph {
+            flow: slice.graph,
+            workspace_root: Some(self.store.paths().workspace_root.clone()),
+            session: Some(context),
+        };
+        let started = self.runs.start_run_from(launch, None, None).await;
+        Ok(started
+            .map_err(|e| DaemonError::from(e).to_string())?
+            .run_id)
+    }
+
+    /// A checker ended: its verdict (none when its run failed) is the check.
+    async fn checked(
+        &mut self,
+        (turn_id, run_id, result): (TurnId, Option<RunId>, RunResult),
+    ) -> Result<(), DaemonError> {
+        if let Some(run_id) = &run_id {
+            self.live.remove(run_id);
+        }
+        if self.runs.stopping() || self.sync().await? == Some(Halt::Ended) {
+            return Ok(());
+        }
+        let Some(CheckPhase::Checking {
+            checker_node_id, ..
+        }) = self.phases.get(&turn_id).cloned()
+        else {
+            return Ok(());
+        };
+        let verdict = match result {
+            Ok(details) if details.summary.status == RunStatus::Succeeded => details
+                .nodes
+                .into_iter()
+                .find(|n| n.node_id == checker_node_id)
+                .and_then(|n| n.outputs.into_values().next()),
+            Ok(_) => None,
+            Err(reason) => {
+                self.say(&turn_id, format!("The checker did not run: {reason}"), None)
+                    .await?;
+                None
+            }
+        };
+        let checked_at_utc_ms = now_utc_ms();
+        let event = CheckEvent::Checked {
+            verdict,
+            checked_at_utc_ms,
+        };
+        self.fold_check(&turn_id, event).await
+    }
+
+    /// What a revised step's writers are asked to change, when no comment is waiting for
+    /// them (after a restart, or a person's revise).
+    async fn revision(&self, key: &UnitKey) -> Result<Option<String>, DaemonError> {
+        let checked = self.step(&key.turn_id)?.check_by.is_some();
+        if !checked || key.attempt == NonZeroU32::MIN {
+            return Ok(None);
+        }
+        let stored = StoredCheck::read(self.store.db(), &self.sid, &key.turn_id).await?;
+        Ok(stored.revision())
+    }
+
+    /// Completes the turn: it is done.
+    async fn complete_turn(&mut self, turn_id: &TurnId) -> Result<(), DaemonError> {
+        self.apply(EngineEvent::TurnCompleted {
+            turn_id: turn_id.clone(),
+        })?;
+        let status = TurnStatus::Done;
+        self.edit_turn(turn_id, |t, now| {
+            apply_turn_status_transition(t, status, now)
+        })
+        .await?;
+        let turn_id = turn_id.clone();
+        self.event(SessionEvent::TurnFinished { turn_id, status }, None)
+            .await
+    }
+
+    /// Says `text` on the turn, moving it to `status` when given.
+    async fn say(
+        &self,
+        turn_id: &TurnId,
+        text: String,
+        status: Option<TurnStatus>,
+    ) -> Result<(), DaemonError> {
+        self.edit_turn(turn_id, |t, now| {
+            if let Some(status) = status.filter(|s| *s != t.status) {
+                apply_turn_status_transition(t, status, now);
+            }
+            t.activity.push(make_turn_activity_item(text.clone(), now));
+        })
+        .await
+    }
+
+    /// After a unit's documents came in: each locked document it changed against its step's
+    /// `forbid_protected_doc_edits` is put back from the CAS, and the unit's output is refused
+    /// once (it runs again with why); a later change is only put back.
+    async fn guard_protected(&mut self, key: &UnitKey) -> Result<(), String> {
+        use flow_contracts::AssetStore as _;
+        use tokio::io::AsyncReadExt as _;
+        let locked = self.session().await.map_err(said)?.protected_documents;
+        let locked = locked.unwrap_or_default();
+        if locked.is_empty() {
+            return Ok(());
+        }
+        let step = self.step(&key.turn_id).map_err(said)?;
+        let storage = SessionStorage::of(self.store.paths(), &self.sid)?;
+        let hashes = doc_hashes(&storage.read_docs().await?);
+        let steps: Vec<FlowTurnDef> = self.state.turns.iter().map(|t| t.step.clone()).collect();
+        let refused = refused_protected_edits(&steps, &locked, &step.id, &hashes);
+        if refused.is_empty() {
+            return Ok(());
+        }
+        for path in refused.iter().filter_map(|f| f.path.as_ref()) {
+            let snaps = locked.iter().filter(|s| &s.path == path);
+            let Some(snap) = snaps.max_by_key(|s| s.locked_at_utc_ms) else {
+                continue;
+            };
+            let mut file =
+                (self.store.asset_store().open_read(&snap.content_hash).await).map_err(said)?;
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes).await.map_err(said)?;
+            storage.write_doc(path, &bytes).await?;
+        }
+        let why: Vec<&str> = refused.iter().map(|f| f.message.as_str()).collect();
+        let why = why.join(" ");
+        let slot = (key.turn_id.clone(), key.card_id.clone());
+        let first = self.refused.insert(slot.clone());
+        let text = if first {
+            format!("{why} The step's output is refused once: it runs again.")
+        } else {
+            why.clone()
+        };
+        self.say(&key.turn_id, text, None).await.map_err(said)?;
+        if first {
+            self.merge_repairs.insert(slot.clone(), why);
+            self.next_attempt(slot).await.map_err(said)?;
+        }
+        Ok(())
+    }
+}
+
+/// The content hash of each document, by its path.
+fn doc_hashes(docs: &BTreeMap<String, Vec<u8>>) -> BTreeMap<String, Blake3Hash> {
+    (docs.iter())
+        .map(|(path, bytes)| {
+            let hex = blake3::hash(bytes).to_hex().to_string();
+            (path.clone(), Blake3Hash::new(hex))
+        })
+        .collect()
+}
+
+/// What the store holds of a turn's step check in the current round: its checks (the
+/// `SpecChecked` events since the round started) and the person's answers to its escalations,
+/// each with its time.
+pub(crate) struct StoredCheck {
+    pub attempts: Vec<SpecCheckAttempt>,
+    pub answers: Vec<GateDecisionRecord>,
+}
+
+impl StoredCheck {
+    pub(crate) async fn read(
+        db: &WorkspaceDb,
+        sid: &SessionId,
+        turn_id: &TurnId,
+    ) -> Result<Self, DaemonError> {
+        let filter = EventFilter {
+            session_id: Some(sid.clone()),
+            run_id: None,
+        };
+        let (mut attempts, mut since) = (Vec::new(), 0);
+        for stored in db.event_store().replay(&filter, 0, u32::MAX).await? {
+            let EventPayload::Session(event) = stored.payload else {
+                continue;
+            };
+            if let SessionEvent::RoundStarted { .. } = event {
+                (attempts, since) = (Vec::new(), stored.ts_utc_ms);
+            } else if let SessionEvent::SpecChecked {
+                turn_id: of,
+                attempt,
+                ..
+            } = event
+                && &of == turn_id
+            {
+                attempts.push(attempt);
+            }
+        }
+        let answers = db.check_answers(sid, turn_id).await?.into_iter();
+        let answers = answers.filter(|a| a.decided_at_utc_ms >= since).collect();
+        Ok(Self { attempts, answers })
+    }
+
+    /// Where the check stands (`resume_phase`): a "go on anyway" this round let it through; the
+    /// last "revise" restarts the writers only when it came after the last check.
+    pub(crate) fn phase(&self, step: &FlowTurnDef) -> CheckPhase {
+        let unchecked = (self.answers.iter()).any(|a| a.decision == GateDecision::Approve);
+        let revised = (self.answers.iter().rev())
+            .find(|a| matches!(a.decision, GateDecision::SendBack { .. }))
+            .map(|a| a.decided_at_utc_ms);
+        resume_phase(step, &self.attempts, unchecked, revised)
+    }
+
+    /// What the writers revise after a failed check: the comment of a "revise" given after
+    /// it, else its findings.
+    pub(crate) fn revision(&self) -> Option<String> {
+        let last = self.attempts.last().filter(|a| !a.passed)?;
+        let answered = self.answers.iter().rev().find_map(|a| match &a.decision {
+            GateDecision::SendBack { note } if a.decided_at_utc_ms > last.checked_at_utc_ms => {
+                Some(note.clone())
+            }
+            GateDecision::SendBack { .. }
+            | GateDecision::Approve
+            | GateDecision::Select { .. }
+            | GateDecision::Stop => None,
+        });
+        Some(answered.unwrap_or_else(|| findings_note(last)))
+    }
+}
+
+/// A failed check's findings as a revision request.
+pub(crate) fn findings_note(check: &SpecCheckAttempt) -> String {
+    let mut note = "The check of your output failed. Revise it for these findings:".to_owned();
+    for f in &check.findings {
+        note.push_str("\n- ");
+        if let Some(path) = &f.path {
+            note.push_str(path);
+            note.push_str(" — ");
+        }
+        note.push_str(&f.message);
+    }
+    note
+}
+
 /// Documents of record (DOCUMENTS-04): a failure is logged and said on the turn, and never stops
 /// the session or fails a turn.
 impl Driver {
@@ -4248,7 +4715,7 @@ impl Driver {
 
     /// After a unit passed: the documents its step's agents declare go into the session (a
     /// step that declares none, as a code or QA step, writes none), then onto its branch.
-    async fn documents_out(&self, key: &UnitKey, title: &str) {
+    async fn documents_out(&mut self, key: &UnitKey, title: &str) {
         let captured = async {
             let step = self.step(&key.turn_id).map_err(said)?;
             let declared = documents_of_record_paths(&self.agent_contracts(Some(&step.id)).await?);
@@ -4258,7 +4725,12 @@ impl Driver {
             kept.await.map_err(said)
         };
         match captured.await {
-            Ok(true) => self.commit_documents_out(&key.turn_id, title).await,
+            Ok(true) => {
+                if let Err(why) = self.guard_protected(key).await {
+                    self.sync_failed(Some(&key.turn_id), &why).await;
+                }
+                self.commit_documents_out(&key.turn_id, title).await;
+            }
             Ok(false) => {}
             Err(why) => self.sync_failed(Some(&key.turn_id), &why).await,
         }

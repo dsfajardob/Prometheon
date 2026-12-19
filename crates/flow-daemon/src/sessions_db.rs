@@ -353,7 +353,18 @@ pub fn derive_attention_items(sessions: &[Session]) -> Vec<AttentionItem> {
         for turn in &session.turns {
             match turn.status {
                 TurnStatus::WaitingForYou => {
-                    let (kind, action_label, sentence) = if turn.human_gate {
+                    let (kind, action_label, sentence) = if let Some(check) = check_failed(turn) {
+                        let why = check.findings.first().map_or("", |f| f.message.as_str());
+                        (
+                            AttentionKind::FailedTurn,
+                            "Decide".to_owned(),
+                            format!(
+                                "The check of turn '{}' failed {} times: {why}. Revise it or go on anyway",
+                                turn.title,
+                                check.attempt.get()
+                            ),
+                        )
+                    } else if turn.human_gate {
                         (
                             AttentionKind::HumanReviewGate,
                             "Review".to_owned(),
@@ -1174,6 +1185,62 @@ impl WorkspaceDb {
         tx.commit().await?;
         Ok(None)
     }
+
+    /// The person's answers to the escalations of the turn's failed step checks, oldest first.
+    pub async fn check_answers(
+        &self,
+        session_id: &SessionId,
+        turn_id: &TurnId,
+    ) -> Result<Vec<GateDecisionRecord>, DaemonError> {
+        let gate = check_answer_gate(turn_id);
+        let all = self.list_gate_decisions(session_id).await?.into_iter();
+        Ok(all.filter(|d| d.gate_id == gate).collect())
+    }
+
+    /// Stores an answer to a failed step check (append-only, with its time), with the `pending`
+    /// checkpoints a revise starts, in one transaction. `false` when an answer of that version
+    /// is already stored (someone answered first): nothing is written.
+    pub async fn record_check_answer(
+        &self,
+        record: &GateDecisionRecord,
+        pending: &[SessionCheckpoint],
+    ) -> Result<bool, DaemonError> {
+        let mut tx = self.pool().begin().await?;
+        let added = sqlx::query(
+            "INSERT OR IGNORE INTO session_gate_decisions (gate_id, session_id, version,
+                decision_json, decided_at_utc_ms) VALUES (?1, ?2, ?3, ?4, ?5)",
+        )
+        .bind(record.gate_id.as_str())
+        .bind(record.session_id.as_str())
+        .bind(i64::from(record.version.get()))
+        .bind(serde_json::to_string(record)?)
+        .bind(record.decided_at_utc_ms)
+        .execute(&mut *tx)
+        .await?;
+        if added.rows_affected() == 0 {
+            return Ok(false);
+        }
+        for cp in pending {
+            save_checkpoint_on(&mut tx, cp).await?;
+        }
+        tx.commit().await?;
+        Ok(true)
+    }
+}
+
+/// Where the answers to a turn's failed step checks are kept: a gate id no gate has, so they
+/// never answer a real gate.
+#[must_use]
+pub fn check_answer_gate(turn_id: &TurnId) -> GateId {
+    GateId::new(format!("chk_{turn_id}"))
+}
+
+/// The turn waits for a person because its step check failed with no retry left.
+fn check_failed(turn: &SessionTurn) -> Option<&flow_contracts::SpecCheckAttempt> {
+    let last = turn.spec_checks.as_ref().and_then(|c| c.last());
+    last.filter(|c| {
+        !c.passed && turn.status == TurnStatus::WaitingForYou && turn.spec_unchecked != Some(true)
+    })
 }
 
 /// Closes the open gates of `session` that no longer hold it (its turn was deleted or the
