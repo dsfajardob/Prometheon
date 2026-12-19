@@ -51,7 +51,10 @@ use flow_engine::{
         lifecycle::{
             Lifecycle, LifecycleError, LifecycleRequest, is_ended, keep_block, transition,
         },
-        routing::{available_routes, draft_owner},
+        routing::{
+            available_routes, blocking_step, checks_owners, draft_owner, owner_hint, same_owner,
+        },
+        run_graph::{session_run_graph, turn_steps},
         spec_check::{CheckContext, CheckEffect, CheckEvent, record_unchecked, step_check},
         state::SessionState,
         waves::{compute_waves, remove_card, validate_card_dependency_graph},
@@ -3340,14 +3343,38 @@ async fn get_session_plan(
     Ok(Json(plan))
 }
 
-/// The session's flow and the step whose owners take its cards: its first per-card step.
-/// `None` when it has no flow or no such step; its cards then have no owner routes.
-pub(crate) fn card_routing(session: &Session) -> Option<(FlowGraph, StepId)> {
-    let flow = &session.launch_snapshot.as_ref()?.flow;
-    let per_card = (flow.turns.iter()).filter(|t| t.step_mode == Some(StepMode::PerCardLoop));
-    let step = per_card.min_by_key(|t| t.order_index)?.id.clone();
-    let graph = TurnRoundFlowEngine.compile_config_to_graph(flow).ok()?;
-    Some((graph, step))
+/// The graph a session runs and the per-card steps whose owners take its cards.
+pub(crate) struct CardRouting {
+    /// The session's run graph, the one its driver runs ([`session_run_graph`]).
+    pub(crate) graph: FlowGraph,
+    /// The per-card steps its turns run whose owners are checked ([`checks_owners`]: an entry
+    /// router leads into them), in order: the steps a card's runs start owners at.
+    pub(crate) steps: Vec<StepId>,
+    titles: BTreeMap<StepId, String>,
+}
+
+/// The session's run graph and the per-card steps whose owners take its cards. `None` when it
+/// has no flow or no such step; its cards then have no owner routes and are not checked.
+pub(crate) fn card_routing(session: &Session) -> Option<CardRouting> {
+    let snap = session.launch_snapshot.as_ref()?;
+    let graph = session_run_graph(snap).ok()?;
+    let mut defs: Vec<&flow_contracts::FlowTurnDef> = turn_steps(&session.turns, &snap.flow.turns)
+        .into_iter()
+        .filter(|(turn, _)| turn.status != TurnStatus::Skipped)
+        .filter_map(|(_, step)| step)
+        .filter(|s| s.step_mode == Some(StepMode::PerCardLoop) && checks_owners(&graph, &s.id))
+        .collect();
+    defs.sort_by_key(|s| s.order_index);
+    defs.dedup_by(|a, b| a.id == b.id);
+    if defs.is_empty() {
+        return None;
+    }
+    let titles = (defs.iter()).map(|s| (s.id.clone(), s.title.clone()));
+    Some(CardRouting {
+        steps: defs.iter().map(|s| s.id.clone()).collect(),
+        titles: titles.collect(),
+        graph,
+    })
 }
 
 /// The folder a card with no folder of its own is put in, resolved as
@@ -3385,7 +3412,7 @@ pub(crate) fn owner_routes(
     session: &Session,
     linked: &[LinkedFolder],
 ) -> Option<Vec<AvailableRoutesResponse>> {
-    let (graph, step) = card_routing(session)?;
+    let routing = card_routing(session)?;
     let bound = session
         .folder_bindings
         .iter()
@@ -3400,8 +3427,8 @@ pub(crate) fn owner_routes(
         .map(|folder_id| AvailableRoutesResponse {
             session_id: session.id.clone(),
             routes: available_routes(
-                &graph,
-                &step,
+                &routing.graph,
+                &routing.steps,
                 card_folder(session, folder_id.clone(), linked).as_deref(),
             ),
             folder_id,
@@ -3410,22 +3437,23 @@ pub(crate) fn owner_routes(
     Some(routes.collect())
 }
 
-/// Gives each card of `codes` its owner route ([`draft_owner`] over its folder's routes): its
-/// `owner_tag` is that route's tag. A card no route of its folder takes is refused (422, the
-/// card named with the valid routes). Cards of a session with no owner routes pass.
+/// Gives each card of `codes` its owner route ([`draft_owner`] over its folder's routes through
+/// every checked card step): its `owner_tag` is that route's tag. A card no route of its folder
+/// takes is refused (422, the card named with what would give it an owner). Cards of a session
+/// with no owner routes pass.
 pub(crate) fn route_cards(session: &mut Session, codes: &[&str]) -> Result<(), Spec002ApiError> {
-    let Some((graph, step)) = card_routing(session) else {
+    let Some(routing) = card_routing(session) else {
         return Ok(());
     };
     let mut errors = Vec::new();
     for card in (session.cards.iter_mut()).filter(|c| codes.contains(&c.code.as_str())) {
-        let routes = available_routes(&graph, &step, card.folder_id.as_deref());
+        let routes = available_routes(&routing.graph, &routing.steps, card.folder_id.as_deref());
         match draft_owner(&card.tags, card.assigned_agent_name.as_deref(), &routes) {
             Some(route) => card.owner_tag.clone_from(&route.tag),
             None => errors.push(field_err(
                 format!("cards.{}", card.code),
                 "no_owner_route",
-                no_owner_message(&card.code, &routes),
+                no_owner_message(&routing, card, &routes),
             )),
         }
     }
@@ -3436,20 +3464,34 @@ pub(crate) fn route_cards(session: &mut Session, codes: &[&str]) -> Result<(), S
     Err(Spec002ApiError::unprocessable(detail.join("; "), errors))
 }
 
-/// Why no agent takes the card `code` in its folder, in plain words, with the tags that would
-/// give it one: "No agent takes card C-3 in this folder. Tag it with one of: web → Web Dev."
-fn no_owner_message(code: &str, routes: &[RouteTarget]) -> String {
-    if routes.is_empty() {
-        return format!("No agent takes card {code} in this folder, whatever its tags.");
+/// Why no agent takes `card` (its folder's `routes` through every checked step), in plain
+/// words, with what would give it one ([`owner_hint`]): "No agent takes card C-3 in this
+/// folder. Tag it with one of: `web` → Web Dev." With several card steps, a step the card's
+/// tags reach no owner at is named, with that step's routes.
+fn no_owner_message(routing: &CardRouting, card: &SessionCard, routes: &[RouteTarget]) -> String {
+    let (code, named) = (&card.code, card.assigned_agent_name.as_deref());
+    let name_fits = named
+        .filter(|n| !n.trim().is_empty())
+        .is_none_or(|n| routes.iter().any(|r| same_owner(&r.agent_name, n)));
+    let folder = card.folder_id.as_deref();
+    let blocked = (routing.steps.len() > 1 && (name_fits || routes.is_empty()))
+        .then(|| blocking_step(&routing.graph, &routing.steps, &card.tags, folder))
+        .flatten();
+    let (at, routes, named) = match blocked {
+        Some(step) => {
+            let title = routing
+                .titles
+                .get(step)
+                .map_or(step.as_str(), String::as_str);
+            let step_routes = available_routes(&routing.graph, std::slice::from_ref(step), folder);
+            (format!(" of step '{title}'"), step_routes, None)
+        }
+        None => (String::new(), routes.to_vec(), named),
+    };
+    match owner_hint(named, &routes) {
+        Some(hint) => format!("No agent{at} takes card {code} in this folder. {hint}"),
+        None => format!("No agent{at} takes card {code} in this folder, whatever its tags."),
     }
-    let routes = (routes.iter())
-        .map(|r| match r.tag.as_deref() {
-            None => format!("any tag → {}", r.agent_name),
-            Some(tag) => format!("{tag} → {}", r.agent_name),
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
-    format!("No agent takes card {code} in this folder. Tag it with one of: {routes}.")
 }
 
 /// The owners a card in `folder` may get (`GET /api/sessions/{id}/routes?folder=`), from the
@@ -3482,8 +3524,8 @@ async fn get_session_routes(
     let folder_id = card_folder(&session, trim_opt(query.folder), &folders);
     let routing = card_routing(&session);
     let owners_checked = routing.is_some().then_some(true);
-    let routes = routing.map_or_else(Vec::new, |(graph, step)| {
-        available_routes(&graph, &step, folder_id.as_deref())
+    let routes = routing.map_or_else(Vec::new, |r| {
+        available_routes(&r.graph, &r.steps, folder_id.as_deref())
     });
     Ok(Json(AvailableRoutesResponse {
         session_id,

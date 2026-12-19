@@ -1,6 +1,7 @@
 import type {
   AssetKind,
   BoardColumn,
+  RouteTarget,
   Session,
   SessionCard,
   SessionStatus,
@@ -8,6 +9,11 @@ import type {
   TurnOutputSpec,
   TurnStatus,
 } from '@prometheon/contracts';
+
+/** An owner route as a picker shows it: the agent, and the tag that leads there. */
+export function ownerLabel(route: RouteTarget): string {
+  return route.tag != null ? `${route.agent_name} (${route.tag})` : route.agent_name;
+}
 
 const MONTH_SHORT_NAMES: readonly string[] = [
   'Jan',

@@ -4,8 +4,7 @@ import type { CardDependencyEdge, CardId, RoundTeamRole, RouteTarget, SessionCar
 import { findPartialGroupSelections, ownerRoutesKey, useProjectStore, useSessionStore } from '@prometheon/domain';
 import { AlertTriangle, CheckCircle2, Folder, Link2 } from 'lucide-react';
 import { Button, cn } from '@prometheon/ui';
-import { formatBoardColumnLabel } from './sessionFormatters';
-import { ownerLabel } from './BoardView';
+import { formatBoardColumnLabel, ownerLabel } from './sessionFormatters';
 import { PlanCardDrawer } from './PlanCardDrawer';
 import { HOVER_CLASS, PlanDependencyOverlay, hoverMarks, walkEdges } from './PlanDependencyOverlay';
 
@@ -153,9 +152,6 @@ export function PlanView(props: SessionViewProps): ReactElement {
   // agents that check one of those owners, each counting only the cards whose owner it checks.
   // Otherwise each member counts the cards the daemon gave it.
   const team = session.round_team ?? null;
-  // The step whose owners the routes name, as the daemon picks it: the first per-card step.
-  const routedStep = [...(session.launch_snapshot?.flow.turns ?? [])].filter((t) => t.step_mode === 'per_card_loop')
-    .sort((a, b) => a.order_index - b.order_index)[0]?.id ?? null;
   // Approximate until dispatch: on the daemon a route that holds whatever the tag (no condition,
   // or one on the folder only) also owns tagged cards, so its live count can differ.
   const ownerNodesOf = (card: SessionCard): ReadonlySet<string> =>
@@ -164,7 +160,10 @@ export function PlanView(props: SessionViewProps): ReactElement {
     if (team === null) return [];
     if (gateId === null) return team.members.map((m) => ({ node_id: m.node_id, agent_name: m.agent_name, role: m.role, count: m.card_ids?.length ?? 0 }));
     const ticked = chosen.flatMap((id) => byId.get(id) ?? []).map(ownerNodesOf);
-    const roster = (team.roster ?? []).filter((n) => routedStep === null || n.step_id == null || n.step_id === routedStep);
+    // Only the agents of a step that routes cards (every such step, as the daemon checks them);
+    // an agent of another step is never on the team, even when it checks an owner's work.
+    const routedSteps = new Set(chosen.flatMap((id) => byId.get(id) ?? []).flatMap(routesOf).flatMap((r) => r.step_id ?? []));
+    const roster = (team.roster ?? []).filter((n) => n.step_id == null || routedSteps.size === 0 || routedSteps.has(n.step_id));
     return roster.flatMap((n): TeamRow[] => {
       const owned = ticked.filter((owners) => owners.has(n.node_id)).length;
       if (owned > 0) return [{ node_id: n.node_id, agent_name: n.agent_name, role: 'owner', count: owned }];
