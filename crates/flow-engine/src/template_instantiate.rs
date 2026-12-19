@@ -411,6 +411,7 @@ mod tests {
 
     fn starter_agent(id: &str, name: &str, provider: &str, model: &str) -> AgentConfigFile {
         AgentConfigFile {
+            plugins: None,
             schema_version: 1,
             agent_id: AgentId::new(id),
             name: name.to_owned(),
