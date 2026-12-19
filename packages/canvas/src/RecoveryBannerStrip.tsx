@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
-import { useNavigationStore, useSessionStore } from '@prometheon/domain';
+import { useDisclaimerStore, useNavigationStore, useSessionStore } from '@prometheon/domain';
 import type { RecoveryAction, RecoveryClient } from '@prometheon/domain';
 import type { PauseReason, StoppedSessionNotice } from '@prometheon/contracts';
 import { Button } from '@prometheon/ui';
@@ -76,7 +76,8 @@ export function RecoveryBannerStrip(props: RecoveryBannerStripProps): ReactEleme
       const left = useSessionStore.getState().recoveryBanner?.sessions.length ?? 0;
       if (error !== null) {
         setNote({ text: `Could not ${FAILED_VERB[action]}: ${error}`, failed: true });
-      } else if (action === 'resume-all' && left > 0) {
+      } else if (action === 'resume-all' && left > 0 && !useDisclaimerStore.getState().promptOpen) {
+        // A refusal for the disclaimer opened its dialog: nothing else to say here.
         setNote({ text: `${String(left)} ${sessionsWord(left)} did not resume; resume ${left === 1 ? 'it' : 'them'} from ${left === 1 ? 'its' : 'their'} own page.`, failed: false });
       }
     });

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { EmergencyStopReport, GeneralSettings, RecoveryBannerSummary, StoppedSessionNotice } from '@prometheon/contracts';
-import { Spec002ApiError, createSpec003ApiClient, useNavigationStore, useSessionStore } from '@prometheon/domain';
+import { Spec002ApiError, createSpec003ApiClient, useDisclaimerStore, useNavigationStore, useSessionStore } from '@prometheon/domain';
 import { makeSession } from '@prometheon/domain/testing';
 import type { RecoveryClient } from '@prometheon/domain';
 import { AppSidebar } from './AppSidebar';
@@ -85,6 +85,18 @@ describe('RecoveryBannerStrip', () => {
     fireEvent.click(await screen.findByTestId(testId));
     expect((await screen.findByTestId('recovery-banner-note')).textContent).toBe(text);
     expect(useSessionStore.getState().errorMessage).toBeNull();
+  });
+
+  it('says nothing more when Resume all is refused for the disclaimer: its dialog opens instead', async () => {
+    const refusal = new Spec002ApiError(409, 'Accept the disclaimer to continue.', [
+      { code: 'DISCLAIMER_REQUIRED', field: 'disclaimer', message: 'Accept the disclaimer to continue.' },
+    ]);
+    render(<RecoveryBannerStrip client={fakeClient({ resumeAllStopped: vi.fn(async () => { throw refusal; }) })} />);
+    fireEvent.click(await screen.findByTestId('recovery-banner-resume-all'));
+    await waitFor(() => { expect(useDisclaimerStore.getState().promptOpen).toBe(true); });
+    expect(screen.queryByTestId('recovery-banner-note')).toBeNull();
+    expect(useSessionStore.getState().errorMessage).toBeNull();
+    useDisclaimerStore.getState().closePrompt();
   });
 
   it('links three sessions and counts the rest', async () => {

@@ -591,7 +591,12 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
       setTestingAgent(null);
       setActiveTrial({ runId: started.run_id, agent, initialStatus: started.status, view: null, logs: [], errorMessage: null });
     } catch (err: unknown) {
-      if (useDisclaimerStore.getState().promptIfRequired(err)) return;
+      if (useDisclaimerStore.getState().promptIfRequired(err)) {
+        // Close the trial form so one Escape in the dialog never closes two layers; the person
+        // opens the trial again after accepting.
+        setTestingAgent(null);
+        return;
+      }
       const extracted = extractSubmissionError(err);
       setTestingError(extracted.errorMessage); setTestingFieldErrors(extracted.fieldErrors);
     } finally { setTestingSubmitting(false); }
