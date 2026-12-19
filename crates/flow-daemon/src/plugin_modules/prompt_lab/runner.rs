@@ -161,7 +161,8 @@ enum Ran {
 enum Waited {
     Ended(Option<Box<TrialRunView>>),
     Cancelled,
-    TimedOut,
+    /// The run was cut at the run timeout; its view, read after the cut, carries what it spent.
+    TimedOut(Option<Box<TrialRunView>>),
 }
 
 /// Whether the CLI's quota cut the run (a held CLI starts nothing and reports this too).
@@ -281,7 +282,8 @@ impl Lab {
             }
             if deadline.is_some_and(|d| Instant::now() >= d) {
                 drop(manager.cancel_run(run).await);
-                return Waited::TimedOut;
+                let view = manager.get_trial_run_view(run).await.ok().flatten();
+                return Waited::TimedOut(view.map(Box::new));
             }
         }
     }
@@ -310,6 +312,7 @@ impl Lab {
         p: &mut Progress,
     ) -> Ran {
         let harness = cli(agent).map(|(h, _)| h);
+        let limits = &self.job.experiment.limits;
         loop {
             if self.cancel.is_cancelled() {
                 return Ran::Cancelled;
@@ -324,7 +327,13 @@ impl Lab {
             let view = match self.wait(&run).await {
                 Waited::Ended(view) => view,
                 Waited::Cancelled => return Ran::Cancelled,
-                Waited::TimedOut => return Ran::TimedOut,
+                Waited::TimedOut(view) => {
+                    if let Some(v) = &view {
+                        let usage = v.run.summary.total_tokens;
+                        p.account(usage, self.cost(agent, usage));
+                    }
+                    return Ran::TimedOut;
+                }
             };
             if let Some(v) = &view {
                 let usage = v.run.summary.total_tokens;
@@ -354,6 +363,12 @@ impl Lab {
                     _ = cleared.changed() => {}
                     () = tokio::time::sleep(Duration::from_secs(1)) => {}
                 }
+            }
+            // No rerun past a token or cost limit the runs so far passed: the cell keeps its
+            // last run, and the cells after it are skipped for the limit.
+            p.check(limits);
+            if p.stopped.is_some() {
+                return Ran::Ended(run, view);
             }
         }
     }
