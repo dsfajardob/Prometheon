@@ -22,9 +22,9 @@ use flow_contracts::session_runtime::{
     SessionCommand,
 };
 use flow_contracts::{
-    AgentId, AgentOverride, AgentProfile, AgentRuntimeConfig, AssetHandle, AssetKind, AssetStore,
-    AttemptEnd, AttentionItem, Blake3Hash, BoardColumn, CardExecutionState, CardId,
-    CopySessionDocsRequest, CopySessionDocsResponse, CreateSessionCardRequest,
+    APP_BRANCH_PREFIX, AgentId, AgentOverride, AgentProfile, AgentRuntimeConfig, AssetHandle,
+    AssetKind, AssetStore, AttemptEnd, AttentionItem, Blake3Hash, BoardColumn, CardExecutionState,
+    CardId, CopySessionDocsRequest, CopySessionDocsResponse, CreateSessionCardRequest,
     CreateSessionRequest, CreateSessionTurnInput, EventStore, FieldValidationError, FlowConfigFile,
     FlowEngineBackend, FlowGraph, FlowId, FlowNodeUiMeta, FlowSettings, FolderAccessMode,
     FolderLinkStatus, FolderPreflightStatus, HarnessDescriptor, HarnessId, LinkedFolder,
@@ -69,7 +69,7 @@ use crate::{
         list_flow_template_graphs, load_flow_config_document, load_flow_template_config_document,
         read_disabled_nodes_for_flow,
     },
-    folder_probe::probe_existing_folder,
+    folder_probe::{list_branches_readonly, probe_existing_folder},
     gates_routes::GateRouteError,
     git_identity_cache::LaunchBlocker,
     overrides_routes::agent_override_option_errors,
@@ -578,11 +578,23 @@ fn resolve_and_validate_session_folders(
                                 format!("Scoped folder '{}' is missing on disk", f.label),
                             ));
                         }
-                        Some(_) => resolved.push(SessionFolderBinding {
-                            folder_id: fid,
-                            target_branch: trim_opt(binding.target_branch),
-                            session_branch: trim_opt(binding.session_branch),
-                        }),
+                        Some(f) => {
+                            let target_branch = trim_opt(binding.target_branch);
+                            match target_branch.as_deref() {
+                                Some(branch) if !is_target_branch_of(f, branch) => {
+                                    errors.push(unknown_target_branch(
+                                        format!("folder_bindings.{idx}.target_branch"),
+                                        f,
+                                        branch,
+                                    ));
+                                }
+                                Some(_) | None => resolved.push(SessionFolderBinding {
+                                    folder_id: fid,
+                                    target_branch,
+                                    session_branch: trim_opt(binding.session_branch),
+                                }),
+                            }
+                        }
                     }
                 }
             }
@@ -633,6 +645,69 @@ fn resolve_and_validate_session_folders(
         ));
     }
     Ok(resolved)
+}
+
+/// A branch a session may deliver into in `folder`: the folder is a Git repository and the
+/// branch is one of its local branches (read from the repository's files), never an app branch.
+fn is_target_branch_of(folder: &LinkedFolder, branch: &str) -> bool {
+    folder.is_git_repo != Some(false)
+        && !branch.starts_with(APP_BRANCH_PREFIX)
+        && list_branches_readonly(&folder.path)
+            .iter()
+            .any(|b| b == branch)
+}
+
+fn unknown_target_branch(
+    field: String,
+    folder: &LinkedFolder,
+    branch: &str,
+) -> FieldValidationError {
+    field_err(
+        field,
+        "unknown_target_branch",
+        format!("'{branch}' is not a local branch of '{}'", folder.label),
+    )
+}
+
+/// The launch's target branches (`folder_target_branches`): each names one of the session's
+/// folders and one of that folder's local branches, never an app branch; it replaces the
+/// binding's default. Branches are read from the repository's files, as the branches route does.
+fn apply_folder_target_branches(
+    mut bindings: Vec<SessionFolderBinding>,
+    chosen: Option<BTreeMap<String, String>>,
+    folders: &[LinkedFolder],
+) -> Result<Vec<SessionFolderBinding>, Spec002ApiError> {
+    let mut errors = Vec::new();
+    for (folder_id, branch) in chosen.unwrap_or_default() {
+        let field = format!("folder_target_branches.{folder_id}");
+        let branch = branch.trim();
+        let folder = folders.iter().find(|f| f.id == folder_id);
+        let Some((binding, folder)) = bindings
+            .iter_mut()
+            .find(|b| b.folder_id == folder_id)
+            .zip(folder)
+        else {
+            errors.push(field_err(
+                field,
+                "folder_not_in_session",
+                format!("Folder '{folder_id}' is not one of this session's folders"),
+            ));
+            continue;
+        };
+        if is_target_branch_of(folder, branch) {
+            binding.target_branch = Some(branch.to_owned());
+        } else {
+            errors.push(unknown_target_branch(field, folder, branch));
+        }
+    }
+    if errors.is_empty() {
+        Ok(bindings)
+    } else {
+        Err(Spec002ApiError::unprocessable(
+            "Target branch validation failed",
+            errors,
+        ))
+    }
 }
 
 /// Who the session starts as in each writable Git folder in scope; a folder without a Git
@@ -1473,10 +1548,14 @@ pub(crate) async fn create_session_as(
         flow_returns_code = flow_outputs_code(&launch_graph, &agents_by_id, &disabled_nodes);
     }
 
-    let resolved_bindings = resolve_and_validate_session_folders(
-        req.folder_bindings.take(),
+    let resolved_bindings = apply_folder_target_branches(
+        resolve_and_validate_session_folders(
+            req.folder_bindings.take(),
+            &linked_folders,
+            flow_returns_code,
+        )?,
+        req.folder_target_branches.take(),
         &linked_folders,
-        flow_returns_code,
     )?;
     let started_as = if flow_returns_code {
         check_git_identity(&state, &resolved_bindings, &linked_folders).await?

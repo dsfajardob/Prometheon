@@ -723,6 +723,7 @@ describe('SessionWorkspace & 9 Views', () => {
     expect(missingCheck instanceof HTMLInputElement && missingCheck.checked).toBe(false);
 
     fireEvent.change(screen.getByTestId('new-session-title'), { target: { value: 'Folder Scoped Run' } });
+    fireEvent.click(screen.getByTestId('new-session-delivery-toggle'));
     fireEvent.click(screen.getByTestId('new-session-folder-branch-trigger-fld_rw'));
     fireEvent.click(await screen.findByTestId('new-session-folder-branch-option-fld_rw-release/v2'));
 

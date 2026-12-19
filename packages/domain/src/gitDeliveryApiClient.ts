@@ -15,6 +15,8 @@ export { parseMissingGitIdentities } from './wireHelpers';
 export interface GitDeliveryApiClient {
   readonly getIdentity: (projectId?: ProjectId) => Promise<IdentityOverview>;
   readonly readIdentity: (projectId?: ProjectId) => Promise<IdentityOverview>;
+  /** `GET /api/projects/{id}/folders/{folder_id}/branches`: the folder's local branches, without the app's own. */
+  readonly listFolderBranches?: ((projectId: ProjectId, folderId: string) => Promise<readonly string[]>) | undefined;
 }
 
 const SOURCES: readonly GitIdentitySource[] = ['environment', 'worktree', 'local', 'global', 'system'];
@@ -58,11 +60,18 @@ export function parseIdentityOverview(raw: unknown): IdentityOverview {
 }
 
 export function createGitDeliveryApiClient(baseUrl: string): GitDeliveryApiClient {
-  const root = `${normalizeBaseUrl(baseUrl)}/api/git/identity`;
+  const base = normalizeBaseUrl(baseUrl);
+  const root = `${base}/api/git/identity`;
   const query = (projectId?: ProjectId): string => (projectId === undefined ? '' : `?project_id=${encodeURIComponent(projectId)}`);
   return {
     getIdentity: (projectId) => fetchJson(`${root}${query(projectId)}`, { method: 'GET' }, parseIdentityOverview),
     readIdentity: (projectId) => fetchJson(`${root}/read${query(projectId)}`, { method: 'POST' }, parseIdentityOverview),
+    listFolderBranches: (projectId, folderId) =>
+      fetchJson(
+        `${base}/api/projects/${encodeURIComponent(projectId)}/folders/${encodeURIComponent(folderId)}/branches`,
+        { method: 'GET' },
+        (raw) => expectStringArray(raw, 'branches'),
+      ),
   };
 }
 

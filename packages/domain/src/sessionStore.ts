@@ -614,7 +614,15 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
         ...(req.spec_version !== undefined ? { spec_version: req.spec_version } : {}),
         ...(req.skip_spec_turn !== undefined ? { skip_spec_turn: req.skip_spec_turn } : {}),
         ...(req.skip_optional_steps !== undefined ? { skip_optional_steps: req.skip_optional_steps } : {}),
-        ...(req.folder_bindings !== undefined ? { folder_bindings: req.folder_bindings } : {}),
+        // A target branch chosen at launch wins over the folder's default, as in the daemon.
+        ...(req.folder_bindings !== undefined
+          ? {
+              folder_bindings: req.folder_bindings?.map((b) => {
+                const chosen = req.folder_target_branches?.[b.folder_id];
+                return chosen === undefined ? b : { ...b, target_branch: chosen };
+              }) ?? null,
+            }
+          : {}),
         turns,
         cards: [],
         timeline: [],
