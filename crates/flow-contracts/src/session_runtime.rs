@@ -321,8 +321,13 @@ pub struct CardEstimate {
     pub size: CardSize,
     /// Active work, in seconds.
     pub duration_secs: EstimateRange,
-    pub tokens: EstimateRange,
-    /// Missing when the model has no price in its harness definition file.
+    /// Missing when token usage is missing: the history behind a `History` estimate came from
+    /// CLIs that report no tokens. A history estimate never borrows the harness defaults'
+    /// tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<EstimateRange>,
+    /// Missing when `tokens` is missing, or when the model has no price in its harness
+    /// definition file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usd: Option<UsdRange>,
     pub provenance: EstimateProvenance,
@@ -334,11 +339,17 @@ pub struct CardEstimate {
 pub struct SessionEstimate {
     /// Wall-clock time until the last card is done, in seconds.
     pub duration_secs: EstimateRange,
-    pub tokens: EstimateRange,
-    /// Missing when any card's model has no price.
+    /// Missing when any card's tokens are missing (usage is missing).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<EstimateRange>,
+    /// Missing when `tokens` is missing or any card's model has no price.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usd: Option<UsdRange>,
     pub cards: BTreeMap<CardId, CardEstimate>,
+    /// Cards still to do with no estimate at all (no defaults for their harness and no
+    /// history): the totals leave them out, so they are partial.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unestimated_card_ids: Vec<CardId>,
     #[specta(type = specta_typescript::Number)]
     pub computed_at_utc_ms: i64,
 }
@@ -1732,7 +1743,7 @@ mod tests {
     #[test]
     fn plan_estimated_and_pre_run_estimates_round_trip_with_their_provenance()
     -> Result<(), serde_json::Error> {
-        let event = r#"{"type":"plan_estimated","estimate":{"duration_secs":{"min":600,"max":1800},"tokens":{"min":20000,"max":60000},"usd":{"min":0.4,"max":1.2},"cards":{"crd_1":{"size":"M","duration_secs":{"min":600,"max":1800},"tokens":{"min":20000,"max":60000},"provenance":{"source":"history","sample_count":7,"model":"m-1"}}},"computed_at_utc_ms":1}}"#;
+        let event = r#"{"type":"plan_estimated","estimate":{"duration_secs":{"min":600,"max":1800},"tokens":{"min":20000,"max":60000},"usd":{"min":0.4,"max":1.2},"cards":{"crd_1":{"size":"M","duration_secs":{"min":600,"max":1800},"tokens":{"min":20000,"max":60000},"provenance":{"source":"history","sample_count":7,"model":"m-1"}},"crd_2":{"size":"S","duration_secs":{"min":60,"max":300},"provenance":{"source":"history","sample_count":5}}},"unestimated_card_ids":["crd_3"],"computed_at_utc_ms":1}}"#;
         let pre_run = r#"{"sizes":[{"size":"S","duration_secs":{"min":60,"max":300},"tokens":{"min":1000,"max":5000},"usd":{"min":0.01,"max":0.05},"provenance":{"source":"harness_defaults","harness_id":"claude"}}]}"#;
         let parsed: SessionEvent = serde_json::from_str(event)?;
         assert_eq!(serde_json::to_string(&parsed)?, event);

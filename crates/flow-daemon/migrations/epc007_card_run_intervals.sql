@@ -18,5 +18,5 @@ CREATE TABLE IF NOT EXISTS card_run_intervals (
 );
 CREATE INDEX IF NOT EXISTS idx_card_run_intervals_card ON card_run_intervals (card_id);
 CREATE INDEX IF NOT EXISTS idx_card_run_intervals_session ON card_run_intervals (session_id);
-CREATE INDEX IF NOT EXISTS idx_card_run_intervals_size_model
-    ON card_run_intervals (card_size, model)
+CREATE INDEX IF NOT EXISTS idx_card_run_intervals_size_model_ended
+    ON card_run_intervals (card_size, model, ended_at_utc_ms)

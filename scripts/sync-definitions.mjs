@@ -764,6 +764,32 @@ function validateCleanCodePatterns(entry, secretPatterns, errors) {
   }
 }
 
+// Mirrors HarnessEstimateDefaults::validate (crates/flow-contracts/src/catalog.rs). Unknown
+// keys are allowed so a newer key never drops the harness.
+function validateEstimateDefaults(fileName, defaults, errors) {
+  if (defaults === undefined || defaults === null) return;
+  if (!isNonNullObject(defaults)) {
+    errors.push(`${fileName}: estimate_defaults must be an object`);
+    return;
+  }
+  for (const size of ['s', 'm', 'l', 'integration']) {
+    for (const field of ['duration_secs', 'tokens']) {
+      const range = isNonNullObject(defaults[size]) ? defaults[size][field] : undefined;
+      const tag = `estimate_defaults.${size}.${field}`;
+      const isCount = (n) => Number.isSafeInteger(n) && n >= 0;
+      if (!isNonNullObject(range) || !isCount(range.min) || !isCount(range.max)) {
+        errors.push(`${fileName}: ${tag} needs min and max as whole numbers of 0 or more`);
+      } else if (range.min > range.max) {
+        errors.push(`${fileName}: ${tag}: min ${String(range.min)} is above max ${String(range.max)}`);
+      }
+    }
+  }
+  const ratio = defaults.cache_read_ratio;
+  if (typeof ratio !== 'number' || !(ratio >= 0 && ratio <= 1)) {
+    errors.push(`${fileName}: estimate_defaults.cache_read_ratio must be a number between 0 and 1`);
+  }
+}
+
 function validateHarnesses(harnessEntries, errors) {
   const seenHarnesses = new Set();
   const validNum = (n) => typeof n === 'number' && Number.isFinite(n) && n >= 0;
@@ -789,6 +815,7 @@ function validateHarnesses(harnessEntries, errors) {
     if (data.polling_tools !== undefined && (!Array.isArray(data.polling_tools) || !data.polling_tools.every((t) => typeof t === 'string' && t.length > 0 && !/\s/.test(t)))) {
       errors.push(`${fileName}: polling_tools must be an array of tool names without spaces`);
     }
+    validateEstimateDefaults(fileName, data.estimate_defaults, errors);
 
     const seenCmds = new Set();
     if (!Array.isArray(data.commands)) {

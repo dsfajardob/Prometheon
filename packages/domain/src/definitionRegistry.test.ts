@@ -5,6 +5,7 @@ import {
   loadBuiltInStarterAgents,
   parseAndValidateAgentConfigJson,
   parseAndValidateFlowConfigJson,
+  parseHarnessEstimateDefaults,
   validateStepCheckFields,
   validateStepTransitionFields,
 } from './definitionRegistry';
@@ -175,5 +176,26 @@ describe('definitionRegistry step check fields', () => {
     expect(noAgents.ok ? '' : noAgents.errors.join(' ')).toContain('not a pattern');
     const rawStep = { turns: [{ id: 'a', check_by: 'x', protected_documents: 'docs/a.md' }] };
     expect(validateStepCheckFields(rawStep, []).join(' ')).toContain('protected_documents must be a list of paths');
+  });
+});
+
+describe('definitionRegistry harness estimate defaults', () => {
+  it('reads estimate_defaults strictly and names the field that breaks a rule', () => {
+    const size = { duration_secs: { min: 60, max: 600 }, tokens: { min: 1000, max: 9000 } };
+    const base = { s: size, m: size, l: size, integration: size, cache_read_ratio: 0.5 };
+    const cases: readonly (readonly [object, string | null])[] = [
+      [base, null],
+      [{ ...base, newer_key: 1 }, null],
+      [{ ...base, m: { ...size, tokens: { min: 9000, max: 10 } } }, 'estimate_defaults.m.tokens'],
+      [{ ...base, l: { ...size, duration_secs: { min: 1.5, max: 9 } } }, 'estimate_defaults.l.duration_secs.min'],
+      [{ ...base, cache_read_ratio: 1.5 }, 'estimate_defaults.cache_read_ratio'],
+    ];
+    for (const [value, field] of cases) {
+      if (field === null) {
+        expect(parseHarnessEstimateDefaults(value).m.tokens.max).toBe(9000);
+      } else {
+        expect(() => parseHarnessEstimateDefaults(value)).toThrow(field);
+      }
+    }
   });
 });

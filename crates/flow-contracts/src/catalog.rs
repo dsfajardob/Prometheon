@@ -152,8 +152,8 @@ impl<'de> Deserialize<'de> for HarnessEstimateDefaults {
     where
         D: Deserializer<'de>,
     {
+        // Unknown keys are ignored, so a newer key never drops the harness on an older daemon.
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct Raw {
             s: SizeEstimateDefault,
             m: SizeEstimateDefault,
@@ -407,8 +407,13 @@ mod tests {
 
     #[test]
     fn estimate_defaults_load_only_with_ordered_ranges_and_a_ratio_in_0_to_1() {
-        let cases: [(String, Option<&str>); 4] = [
+        let cases: [(String, Option<&str>); 5] = [
             (defaults_json(9000, 0.6), None),
+            // A key a newer app added is ignored.
+            (
+                defaults_json(9000, 0.6).replacen('{', r#"{"newer_key":1,"#, 1),
+                None,
+            ),
             (defaults_json(9000, 1.0), None),
             (defaults_json(4000, 0.6), Some("estimate_defaults.m.tokens")),
             (

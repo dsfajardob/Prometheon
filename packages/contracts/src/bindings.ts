@@ -788,8 +788,16 @@ export type CardEstimate = {
 	size: CardSize,
 	/**  Active work, in seconds. */
 	duration_secs: EstimateRange,
-	tokens: EstimateRange,
-	/**  Missing when the model has no price in its harness definition file. */
+	/**
+	 *  Missing when token usage is missing: the history behind a `History` estimate came from
+	 *  CLIs that report no tokens. A history estimate never borrows the harness defaults'
+	 *  tokens.
+	 */
+	tokens?: EstimateRange | null,
+	/**
+	 *  Missing when `tokens` is missing, or when the model has no price in its harness
+	 *  definition file.
+	 */
 	usd?: UsdRange | null,
 	provenance: EstimateProvenance,
 };
@@ -4820,10 +4828,16 @@ export type SessionDocumentKind =
 export type SessionEstimate = {
 	/**  Wall-clock time until the last card is done, in seconds. */
 	duration_secs: EstimateRange,
-	tokens: EstimateRange,
-	/**  Missing when any card's model has no price. */
+	/**  Missing when any card's tokens are missing (usage is missing). */
+	tokens?: EstimateRange | null,
+	/**  Missing when `tokens` is missing or any card's model has no price. */
 	usd?: UsdRange | null,
 	cards: { [key in CardId]: CardEstimate },
+	/**
+	 *  Cards still to do with no estimate at all (no defaults for their harness and no
+	 *  history): the totals leave them out, so they are partial.
+	 */
+	unestimated_card_ids?: CardId[],
 	computed_at_utc_ms: number,
 };
 
