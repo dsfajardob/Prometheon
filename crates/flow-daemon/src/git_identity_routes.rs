@@ -9,7 +9,7 @@ use axum::{
     routing::{get, post},
 };
 use flow_contracts::{FolderIdentity, IdentityOverview, LinkedFolder, ProjectId};
-use flow_engine::differs_from_global;
+use flow_engine::{differs_from_global, identity_commands};
 use serde::Deserialize;
 
 use crate::{
@@ -84,12 +84,15 @@ async fn overview(
             path: folder.path,
             reading: read.reading,
             stale: read.stale,
+            read: read.read,
         });
     }
     Ok(Json(IdentityOverview {
         global: global.reading,
         stale: global.stale,
+        read: global.read,
         folders: out,
+        commands: identity_commands(None, cfg!(windows)),
     }))
 }
 

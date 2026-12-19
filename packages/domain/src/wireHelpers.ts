@@ -3,6 +3,7 @@ import type {
   ConcurrencyConflictPayload,
   FieldValidationError,
   HarnessModelDef,
+  MissingGitIdentity,
   ModelPrice,
   OutputKind,
   VersionDiffEntry,
@@ -12,17 +13,21 @@ export class Spec002ApiError extends Error {
   readonly status: number;
   readonly detail: string;
   readonly fields: readonly FieldValidationError[];
+  /** A refused launch's writable Git folders without an identity, with the commands to copy. */
+  readonly missingGitIdentity: readonly MissingGitIdentity[];
 
   constructor(
     status: number,
     detail: string,
     fields: readonly FieldValidationError[] = [],
+    missingGitIdentity: readonly MissingGitIdentity[] = [],
   ) {
     super(detail);
     this.name = 'Spec002ApiError';
     this.status = status;
     this.detail = detail;
     this.fields = fields;
+    this.missingGitIdentity = missingGitIdentity;
   }
 }
 
@@ -204,6 +209,15 @@ function parseDaemonValidationErrors(
   return fields;
 }
 
+/** `missing_git_identity` of a preflight or a refused launch; null when the daemon sent none. */
+export function parseMissingGitIdentities(value: unknown): MissingGitIdentity[] | null {
+  if (value === null || value === undefined) return null;
+  return expectArray(value, 'missing_git_identity').map((v, i) => {
+    const m = expectRecord(v, `missing_git_identity[${String(i)}]`);
+    return { folder_id: expectString(m['folder_id'], 'folder_id'), path: expectString(m['path'], 'path'), commands: expectStringArray(m['commands'], 'commands') };
+  });
+}
+
 function tryParseApiErrorEnvelope(
   value: unknown,
   fallbackStatus: number,
@@ -233,10 +247,12 @@ function tryParseApiErrorEnvelope(
       const fields = rawFields.map((item, idx) =>
         parseFieldValidationError(item, `fields[${String(idx)}]`),
       );
+      const missing = parseMissingGitIdentities(value['missing_git_identity']);
       return {
         status: rawStatus,
         detail: rawDetail,
         fields,
+        ...(missing === null ? {} : { missing_git_identity: missing }),
       };
     } catch {
       return null;
@@ -327,7 +343,7 @@ async function throwForErrorResponse(response: Response): Promise<never> {
       }
       const envelope = tryParseApiErrorEnvelope(parsedJson, status);
       if (envelope !== null) {
-        throw new Spec002ApiError(status, envelope.detail, envelope.fields);
+        throw new Spec002ApiError(status, envelope.detail, envelope.fields, envelope.missing_git_identity ?? []);
       }
     } catch (err: unknown) {
       if (err instanceof Spec002ApiError) {

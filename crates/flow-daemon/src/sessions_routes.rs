@@ -643,31 +643,38 @@ async fn check_git_identity(
                 let idx = bindings.iter().position(|b| b.folder_id == folder_id);
                 format!("folder_bindings.{}.folder_id", idx.unwrap_or_default())
             };
+            let mut missing = Vec::new();
             let fields = blocked
-            .into_iter()
-            .map(|blocker| match blocker {
-                LaunchBlocker::Missing(m) => field_err(
-                    field(&m.folder_id),
-                    "missing_git_identity",
-                    format!(
-                        "Git has no name and email to commit with in '{}'. Set them, then start \
-                         again:\n{}",
-                        m.path.display(),
-                        m.commands.join("\n")
+                .into_iter()
+                .map(|blocker| match blocker {
+                    LaunchBlocker::Missing(m) => {
+                        let err = field_err(
+                            field(&m.folder_id),
+                            "missing_git_identity",
+                            format!(
+                                "Git has no name and email to commit with in '{}'. Set them, then \
+                                 start again.",
+                                m.path.display()
+                            ),
+                        );
+                        missing.push(m);
+                        err
+                    }
+                    LaunchBlocker::Unreadable { folder_id, path } => field_err(
+                        field(&folder_id),
+                        "git_identity_unreadable",
+                        format!(
+                            "Git could not be read in '{}' to find who commits there. Check that \
+                             Git is installed and the folder is reachable, then start again.",
+                            path.display()
+                        ),
                     ),
-                ),
-                LaunchBlocker::Unreadable { folder_id, path } => field_err(
-                    field(&folder_id),
-                    "git_identity_unreadable",
-                    format!(
-                        "Git could not be read in '{}' to find who commits there. Check that Git \
-                         is installed and the folder is reachable, then start again.",
-                        path.display()
-                    ),
-                ),
-            })
-            .collect();
-            Spec002ApiError::unprocessable("A folder cannot commit with Git", fields)
+                })
+                .collect();
+            let mut err = Spec002ApiError::unprocessable("A folder cannot commit with Git", fields);
+            // The commands to copy travel as data, never inside a message.
+            err.0.missing_git_identity = (!missing.is_empty()).then_some(missing);
+            err
         })
 }
 

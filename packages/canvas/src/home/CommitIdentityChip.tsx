@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { FolderIdentity, GitIdentitySource, IdentityOverview, LinkedFolder, ProjectId, SessionId } from '@prometheon/contracts';
 import {
-  GLOBAL_IDENTITY_COMMANDS, describeIdentitySource, differingFolders, folderIdentityState, formatGitIdentity, useSessionStore,
+  describeIdentitySource, differingFolders, folderIdentityState, formatGitIdentity, identityState, useSessionStore,
 } from '@prometheon/domain';
 import type { GitDeliveryApiClient, GitIdentityBlocker } from '@prometheon/domain';
 import { Badge, Button, Popover, PopoverContent, PopoverTrigger, Tooltip, TooltipContent } from '@prometheon/ui';
@@ -98,7 +98,8 @@ export function CommitIdentityChip(props: {
   const [open, setOpen] = useState(false);
   if (global === null) return null;
   const reading = global.global ?? null;
-  const missing = reading === null && !global.stale;
+  // Known missing (read, however long ago, and Git has none) stays a warning once stale.
+  const missing = identityState(reading, global.read) === 'missing';
   const warn = missing || anyFolderDiffers;
   const label = reading !== null ? `${reading.identity.name} · ${reading.identity.email}` : missing ? 'No Git identity' : 'Not checked yet';
   return (
@@ -125,7 +126,7 @@ export function CommitIdentityChip(props: {
         <p className="text-muted-foreground">
           {missing ? 'Code flows cannot start until Git has a name and email. Run in a terminal:' : 'To commit as someone else, run in a terminal:'}
         </p>
-        <CopyCommands commands={GLOBAL_IDENTITY_COMMANDS} testId="home-commit-identity-commands" />
+        <CopyCommands commands={global.commands ?? []} testId="home-commit-identity-commands" />
         <div className="flex items-center justify-between gap-2 pt-1">
           <span className="text-[11px] text-muted-foreground">Prometheon never changes your Git config.</span>
           <Button variant="secondary" size="xs" disabled={checking} testId="home-commit-identity-check" onClick={onCheckAgain}>

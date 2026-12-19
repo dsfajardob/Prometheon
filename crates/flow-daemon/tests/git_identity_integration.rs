@@ -128,6 +128,8 @@ async fn identity_routes_and_launch_guard() -> TestResult {
             Some("Ada")
         );
         assert_eq!((folder_name(&view), view.folders[0].stale), (want, stale));
+        assert_eq!(view.folders[0].read, want.is_some());
+        assert!(view.read && view.commands[0].contains("--global"));
         assert!(view.folders[0].differs_from_global);
     }
 
@@ -136,7 +138,10 @@ async fn identity_routes_and_launch_guard() -> TestResult {
     std::fs::write(&gitconfig, "")?;
     git(&repo, &home, &["config", "--unset", "user.name"])?;
     let (_, view) = send(&daemon, Method::POST, &post, None).await?;
-    assert_eq!(folder_name(&serde_json::from_value(view)?), None);
+    let view: IdentityOverview = serde_json::from_value(view)?;
+    assert_eq!(folder_name(&view), None);
+    // Known missing, not unknown: read, with nothing found.
+    assert!(view.read && view.global.is_none() && view.folders[0].read);
     let launch = |flow: &str| {
         json!({ "project_id": project.id, "flow_id": flow, "title": "S", "brief": "b",
             "yolo_enabled": false, "turns": [{ "title": "Work", "round": 1, "requires": "",
@@ -164,9 +169,16 @@ async fn identity_routes_and_launch_guard() -> TestResult {
             let err: ApiErrorEnvelope = serde_json::from_value(body)?;
             let field = err.fields.iter().find(|f| f.code == "missing_git_identity");
             let message = field.map(|f| f.message.as_str()).unwrap_or_default();
+            // The commands travel as data, never inside the message.
             assert!(
-                message.contains("config user.email '<your email>'"),
+                !message.contains('\n') && !message.contains("git "),
                 "{err:?}"
+            );
+            let missing = err.missing_git_identity.unwrap_or_default();
+            assert_eq!(missing.len(), 1);
+            assert!(
+                missing[0].commands[1].ends_with("config user.email '<your email>'"),
+                "{missing:?}"
             );
         }
     }
