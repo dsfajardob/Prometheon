@@ -121,13 +121,25 @@ impl CliProviderDetector for FakeHermes {
 /// `notes.md`, and the project over the repository `ws`.
 #[cfg(unix)]
 async fn writer_daemon(root: &Path, ws: &Path) -> TestResult<(RunningDaemon, Value)> {
+    writer_daemon_with(
+        root,
+        ws,
+        "#!/bin/sh\nprintf 'notes v1\\n' > notes.md\necho done\n",
+    )
+    .await
+}
+
+/// [`writer_daemon`] with the fake Hermes running `script`.
+#[cfg(unix)]
+async fn writer_daemon_with(
+    root: &Path,
+    ws: &Path,
+    script: &str,
+) -> TestResult<(RunningDaemon, Value)> {
     use flow_contracts::FlowEngineBackend as _;
     use std::os::unix::fs::PermissionsExt;
     let cli = root.join("hermes");
-    std::fs::write(
-        &cli,
-        "#!/bin/sh\nprintf 'notes v1\\n' > notes.md\necho done\n",
-    )?;
+    std::fs::write(&cli, script)?;
     std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
     let config = DaemonConfig {
         data_dir: root.join("data"),
@@ -211,6 +223,35 @@ async fn completed_session(d: &RunningDaemon, project: &Value, extra: Value) -> 
     }
     let (_, now) = send(d, Method::GET, &uri, Value::Null).await?;
     Err(format!("the session did not complete: {now}").into())
+}
+
+/// An agent cannot turn a declared document into a copy of a file outside its folder: a
+/// `notes.md` that is a link to a secret is neither recorded nor captured as a session document.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_declared_document_that_is_a_link_is_never_recorded() -> TestResult {
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = root.join("ws");
+    repo(&ws)?;
+    let secret = root.join("secret.txt");
+    std::fs::write(&secret, "TOP SECRET\n")?;
+    let script = format!(
+        "#!/bin/sh\nln -s '{}' notes.md\necho done\n",
+        secret.display()
+    );
+    let (d, project) = writer_daemon_with(&root, &ws, &script).await?;
+    let done = completed_session(&d, &project, json!({})).await?;
+    let sid = SessionId::new(done["id"].as_str().ok_or("no id")?);
+    let docs = SessionStorage::of(&WorkspacePaths::of(&ws), &sid)?
+        .read_docs()
+        .await?;
+    assert!(!docs.contains_key("notes.md"), "{:?}", docs.keys());
+    let uri = format!("/api/artifacts?session_id={sid}");
+    let (_, artifacts) = send(&d, Method::GET, &uri, Value::Null).await?;
+    assert!(!artifacts.to_string().contains("notes.md"), "{artifacts}");
+    d.shutdown().await;
+    Ok(())
 }
 
 #[cfg(unix)]

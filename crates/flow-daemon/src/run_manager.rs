@@ -1677,8 +1677,8 @@ impl RunManager {
             None => None,
         };
         if let Some(docs) = &run_docs {
-            let canonical = tokio::fs::canonicalize(&docs.0).await.ok();
-            read_only_dirs.extend(std::iter::once(docs.0.clone()).chain(canonical));
+            let canonical = tokio::fs::canonicalize(&docs.dir).await.ok();
+            read_only_dirs.extend(std::iter::once(docs.dir.clone()).chain(canonical));
         }
         let bridge = Arc::new(
             InvocationBridge::new(self.invocation_runner.clone(), Arc::clone(&store), planned)

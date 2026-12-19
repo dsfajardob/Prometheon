@@ -229,6 +229,18 @@ async fn place(
             .map_err(|e| (e.to_string(), true))?;
     }
     let placed = match refuse_links(folder, at).await {
+        // A new target is placed with a hard link, which fails instead of replacing a file that
+        // appeared since the check; an existing one is already set aside in the stage.
+        Ok(()) if !had => match tokio::fs::hard_link(new, at).await {
+            Ok(()) => {
+                let _ = tokio::fs::remove_file(new).await;
+                Ok(())
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                Err(format!("{} changed while it was copied", at.display()))
+            }
+            Err(e) => Err(e.to_string()),
+        },
         Ok(()) => tokio::fs::rename(new, at).await.map_err(|e| e.to_string()),
         Err(why) => Err(why),
     };
@@ -259,7 +271,10 @@ pub async fn run_docs_snapshot(
     copied
         .inspect_err(warn)
         .unwrap_or(false)
-        .then_some(RunDocs(dest))
+        .then_some(RunDocs {
+            root: paths.workspace_root.clone(),
+            dir: dest,
+        })
 }
 
 /// Removes what is left of a run's documents copy (a run a stopped daemon left behind), never
@@ -272,14 +287,31 @@ pub async fn remove_run_docs(paths: &WorkspacePaths, run: &RunId) {
     }
 }
 
-/// A run's copy of its session's documents; dropping it removes the copy.
+/// A run's copy of its session's documents; dropping it removes the copy, never through a link.
 #[derive(Debug)]
-pub struct RunDocs(pub PathBuf);
+pub struct RunDocs {
+    root: PathBuf,
+    pub dir: PathBuf,
+}
 
 impl Drop for RunDocs {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        if !link_below(&self.root, &self.dir) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
     }
+}
+
+/// Whether any component of `at` below `root` is a symbolic link (or `at` is not under `root`).
+fn link_below(root: &Path, at: &Path) -> bool {
+    let Ok(rest) = at.strip_prefix(root) else {
+        return true;
+    };
+    let mut cur = root.to_path_buf();
+    rest.components().any(|c| {
+        cur.push(c);
+        std::fs::symlink_metadata(&cur).is_ok_and(|m| m.file_type().is_symlink())
+    })
 }
 
 /// The project's document settings, its linked folders and the flow's agents' contracts.

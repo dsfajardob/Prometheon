@@ -55,6 +55,9 @@ use crate::{
     trial_runs::classify_file,
 };
 
+/// The largest declared document a work invocation records.
+const MAX_DOCUMENT_BYTES: u64 = 1024 * 1024;
+
 /// How long the linked folder's check command may run in the final output check.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long a ticket outlives the time budget, so a late tool call is refused, not lost.
@@ -1176,7 +1179,24 @@ async fn persist(
         (&plan.turn_id, contract, result.error_class)
     {
         for rel in expected_files.iter().filter(|r| is_safe_relative_path(r)) {
-            let path = plan.invocation.working_dir.join(rel);
+            // Never through a link, never .git or .prometheon, only a plain file of a sane size:
+            // an agent must not be able to turn a declared document into a copy of a secret.
+            let path =
+                match crate::session_storage::checked(&plan.invocation.working_dir, rel).await {
+                    Ok(path) => path,
+                    Err(why) => {
+                        tracing::warn!(%rel, %why, "declared document not recorded");
+                        continue;
+                    }
+                };
+            match tokio::fs::symlink_metadata(&path).await {
+                Ok(meta) if meta.is_file() && meta.len() <= MAX_DOCUMENT_BYTES => {}
+                Ok(_) => {
+                    tracing::warn!(%rel, "declared document is not a plain file under 1 MiB; not recorded");
+                    continue;
+                }
+                Err(_) => continue,
+            }
             let Ok(text) = tokio::fs::read_to_string(&path).await else {
                 continue;
             };
