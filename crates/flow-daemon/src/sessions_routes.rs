@@ -2063,7 +2063,16 @@ async fn update_session(
     if yolo_changed {
         wake_driver(&state, &store, &session_id).await;
     }
-    if timing_changed {
+    // A session that was stopped, cancelled or failed never delivers on its own: Deliver now
+    // still does. One without a flow has no driver to ask.
+    let ended_otherwise = matches!(
+        saved.status,
+        SessionStatus::Cancelled
+            | SessionStatus::Stopped
+            | SessionStatus::StoppedAtLimit
+            | SessionStatus::Failed
+    );
+    if timing_changed && saved.launch_snapshot.is_some() && !ended_otherwise {
         // Cards the new timing makes due are delivered by the session's driver, which owns the
         // Git writes; the answer does not wait for that delivery (the status bar follows it).
         let (state, store, sid) = (state.clone(), Arc::clone(&store), session_id.clone());
