@@ -447,9 +447,13 @@ async fn get_data(
         read_capped(&e.root, &e.data_rel, &parts)
     });
     match read.await.map_err(internal)? {
-        Ok(bytes) => serde_json::from_slice(&bytes)
-            .map(Json)
-            .map_err(|_| DaemonError::Unprocessable(format!("'{rel}' is not JSON")).into()),
+        Ok(bytes) => serde_json::from_slice(&bytes).map(Json).map_err(|_| {
+            refused(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                format!("'{rel}' is not JSON"),
+                PluginRefusal::DataPathRefused,
+            )
+        }),
         Err(ReadErr::Missing) => Err(path_refused(StatusCode::NOT_FOUND, &rel)),
         Err(ReadErr::TooLarge) => Err(refused(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -547,7 +551,11 @@ async fn get_traces(
         .as_ref()
         .map(|t| t.relative_glob.clone())
     else {
-        return Err(DaemonError::NotFound(format!("Plugin '{id}' declares no trace")).into());
+        return Err(refused(
+            StatusCode::NOT_FOUND,
+            format!("Plugin '{id}' declares no trace"),
+            PluginRefusal::DataPathRefused,
+        ));
     };
     let walk = tokio::task::spawn_blocking(move || walk_traces(&e, &glob, &q));
     Ok(Json(walk.await.map_err(internal)?))
@@ -597,8 +605,21 @@ fn redact(v: &mut Value) {
     }
 }
 
+/// Longest failure message kept in the log; the rest is named by its size and hash.
+const LOGGED_MESSAGE_BYTES: usize = 1024;
+
+/// `text` cut to at most `max` bytes on a character boundary.
+fn cut_at_char(text: &str, max: usize) -> &str {
+    let mut end = max.min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
 /// The log line of one call: redacted arguments, the outcome kind, and of the output only its
-/// size and hash.
+/// size and hash. A failure message (which can come from the plugin) is kept to its first KiB,
+/// with the full size and hash.
 fn log_line(
     action_id: String,
     arguments: Value,
@@ -610,6 +631,13 @@ fn log_line(
         let output = content.to_string();
         let hash = blake3::hash(output.as_bytes()).to_hex().to_string();
         *content = json!({ "output_bytes": output.len(), "output_blake3": hash });
+    }
+    if let PluginToolOutcome::Failed { message } = &mut result.outcome
+        && message.len() > LOGGED_MESSAGE_BYTES
+    {
+        let hash = blake3::hash(message.as_bytes()).to_hex().to_string();
+        let kept = cut_at_char(message, LOGGED_MESSAGE_BYTES);
+        *message = format!("{kept}… [{} bytes, blake3 {hash}]", message.len());
     }
     let entry = PluginActionLogEntry {
         action_id,
@@ -735,6 +763,29 @@ pub fn plugin_host_router() -> Router<AppState> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_failure_message_is_cut_in_the_log() -> Result<(), Box<dyn std::error::Error>> {
+        let long = "é".repeat(3000);
+        let result = PluginToolResult {
+            plugin_id: PluginId::new("p"),
+            tool: "t".to_owned(),
+            reason: PluginCallReason::Action,
+            outcome: PluginToolOutcome::Failed {
+                message: long.clone(),
+            },
+            duration_ms: 1,
+        };
+        let line = log_line("a".to_owned(), json!({}), 1, &result).map_err(|e| format!("{e:?}"))?;
+        assert!(
+            line.len() < 2 * LOGGED_MESSAGE_BYTES,
+            "{} bytes",
+            line.len()
+        );
+        let hash = blake3::hash(long.as_bytes()).to_hex().to_string();
+        assert!(line.contains(&format!("[{} bytes, blake3 {hash}]", long.len())));
+        Ok(())
+    }
 
     #[test]
     fn globs_paths_and_redaction() {
