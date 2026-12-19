@@ -9,6 +9,7 @@ pub mod agent_cards;
 pub mod builder;
 pub mod catalog;
 pub mod delivery;
+pub mod disclaimer;
 pub mod export;
 pub mod flow_schema;
 pub mod harness;
@@ -20,6 +21,7 @@ pub mod projects_agents;
 pub mod session_runtime;
 pub mod sessions_turns;
 pub mod settings;
+pub mod storage;
 pub mod tools;
 pub mod traits;
 pub mod trials;
@@ -38,12 +40,18 @@ pub use catalog::{
     ModelPrice,
 };
 pub use delivery::{
-    APP_BRANCH_PREFIX, CardWorktree, CleanCodeCheck, CleanCodeViolation, DeliverRequest,
-    DeliveryRecord, DiffFileStat, DiffFileStatus, DiffSummary, DocumentSyncDirection,
+    APP_BRANCH_PREFIX, CardWorktree, CleanCodeCheck, CleanCodeViolation, DEFAULT_DOCUMENTS_PATH,
+    DeliverRequest, DeliverResponse, DeliveryRecord, DeliveryWaitInfo, DiffFileStat,
+    DiffFileStatus, DiffSummary, DocumentSyncDirection, FolderDeliveryResult, FolderDeliveryStatus,
     FolderIdentity, GitIdentity, GitIdentityReading, GitIdentitySource, IdentityOverview,
-    MergeCardRequest, MergeOutcome, MissingGitIdentity, SessionBranch, SessionDocumentItem,
-    SessionDocumentKind, TakeBackBlocked, TakeBackOutcome, TakeBackPreview, TakeBackRequest,
-    TakenBackMark, card_branch_name, session_branch_name, session_short_hash,
+    MergeCardRequest, MergeOutcome, MissingGitIdentity, ProjectDocumentsSettings,
+    RequeueTakenBackRequest, SessionBranch, SessionDocumentItem, SessionDocumentKind,
+    TakeBackBlocked, TakeBackOutcome, TakeBackPreview, TakeBackRequest, TakenBackMark,
+    card_branch_name, documents_of_record_paths, session_branch_name, session_short_hash,
+};
+pub use disclaimer::{
+    AcceptDisclaimerRequest, DISCLAIMER_SCHEMA_VERSION, DisclaimerAcceptance,
+    DisclaimerDefinitionFile, DisclaimerSection, DisclaimerStatus, DisclaimerTopic, DisclaimerView,
 };
 pub use flow_schema::{
     FlowNodeTurnTask, FlowOverviewResponse, FlowOverviewTurnSummary, FlowRouterBindingDef,
@@ -118,6 +126,11 @@ pub use sessions_turns::{
     UpdateSessionTurnRequest, UpdateSessionYoloRequest, YoloConfig,
 };
 pub use settings::AppSettings;
+pub use storage::{
+    AGENT_FILE_SCHEMA_VERSION, DaemonSettingsFile, FLOW_FILE_SCHEMA_VERSION,
+    PROJECT_SETTINGS_SCHEMA_VERSION, SESSION_TEMPLATE_FILE_SCHEMA_VERSION, SETTINGS_SCHEMA_VERSION,
+    StorageVersionHeader, UnknownKeys,
+};
 pub use tools::{
     AgentToolCall, AgentToolName, AgentToolResult, AskAgentToolArgs, GetArtifactToolArgs,
     RunTicket, SaveArtifactToolArgs, SubmitOutputToolArgs, ToolCallRecord, ToolCaller,
@@ -957,6 +970,10 @@ pub struct FlowConfigFile {
     /// Position in lists. Files without it follow, ordered by id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sort_index: Option<u32>,
+    /// Keys this version does not know, kept as they were (Rust-only).
+    #[serde(flatten, skip_serializing_if = "crate::storage::UnknownKeys::is_empty")]
+    #[specta(skip)]
+    pub extra: crate::storage::UnknownKeys,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1649,6 +1666,7 @@ mod tests {
     fn multi_turn_flow_config_with_routers_turn_tasks_and_talk_lines_round_trips()
     -> Result<(), Box<dyn std::error::Error>> {
         let config = FlowConfigFile {
+            extra: Default::default(),
             schema_version: 1,
             flow_id: FlowId::from("flw_multi_turn_router"),
             name: "Multi-Turn Router Flow".to_owned(),

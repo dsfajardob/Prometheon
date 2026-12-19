@@ -85,7 +85,7 @@ async fn boot_and_launch(data: &Path, ws: &Path) -> TestResult<(RunningDaemon, S
         git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
-    let d = start_daemon_with_detector(config, Arc::new(FakeHermes)).await?;
+    let d = start_daemon_with_detector(support::accepted(config), Arc::new(FakeHermes)).await?;
     for (id, prompt) in [("agt_ok", "Go"), ("agt_slow", "#fake sleep_ms=1500\nGo")] {
         let agent: AgentProfile = serde_json::from_value(json!({
             "id": id, "project_id": null, "name": id, "role": "worker", "avatar_cas_hash": null,

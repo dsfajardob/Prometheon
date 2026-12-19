@@ -241,12 +241,12 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         calls: Arc::clone(&detect_calls),
     });
     let daemon = start_daemon_with_detector(
-        DaemonConfig {
+        support::accepted(DaemonConfig {
             data_dir: data_dir.clone(),
             port: 0,
             git_config_global: support::test_git_config(),
             ..DaemonConfig::default()
-        },
+        }),
         detector,
     )
     .await?;
@@ -564,6 +564,14 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         (
+            "/api/projects/{id}/folders/{folder_id}/branches",
+            format!(
+                "/api/projects/{}/folders/{}/branches",
+                project.id, project.linked_folders[0].id
+            ),
+            StatusCode::OK,
+        ),
+        (
             "/api/folders/{id}/preflight",
             format!("/api/folders/{}/preflight", project.linked_folders[0].id),
             StatusCode::OK,
@@ -743,6 +751,21 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         (
+            "/api/sessions/{id}/deliveries",
+            format!("/api/sessions/{}/deliveries", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/delivery-status",
+            format!("/api/sessions/{}/delivery-status", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/documents",
+            format!("/api/sessions/{}/documents", session.id),
+            StatusCode::OK,
+        ),
+        (
             "/api/sessions/{id}/turns/{turn_id}",
             format!("/api/sessions/{}/turns/trn_missing", session.id),
             StatusCode::NOT_FOUND,
@@ -794,6 +817,11 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         (
             "/api/deleted-items",
             "/api/deleted-items".to_owned(),
+            StatusCode::OK,
+        ),
+        (
+            "/api/disclaimer",
+            "/api/disclaimer".to_owned(),
             StatusCode::OK,
         ),
         (
@@ -994,7 +1022,8 @@ async fn legacy_schema_store_is_unavailable_and_byte_identical_on_get_until_writ
         ..DaemonConfig::default()
     };
 
-    let daemon = start_daemon_with_detector(cfg.clone(), detector.clone()).await?;
+    let daemon =
+        start_daemon_with_detector(support::accepted(cfg.clone()), detector.clone()).await?;
     let (st, proj): (_, Project) = send_json(
         &daemon,
         Method::POST,
@@ -1033,7 +1062,7 @@ async fn legacy_schema_store_is_unavailable_and_byte_identical_on_get_until_writ
     legacy_pool.close().await;
     let before_bytes = std::fs::read(&paths.store_db)?;
 
-    let restarted = start_daemon_with_detector(cfg, detector).await?;
+    let restarted = start_daemon_with_detector(support::accepted(cfg), detector).await?;
     let (p_st, fetched): (_, Project) = send_json(
         &restarted,
         Method::GET,
@@ -1125,7 +1154,8 @@ async fn older_schema_store_preserves_project_record_on_patch_and_upgrades_on_wr
         ..DaemonConfig::default()
     };
 
-    let daemon = start_daemon_with_detector(cfg.clone(), detector.clone()).await?;
+    let daemon =
+        start_daemon_with_detector(support::accepted(cfg.clone()), detector.clone()).await?;
     let (_, proj): (_, Project) = send_json(
         &daemon, Method::POST, "/api/projects",
         Some(json!({ "name": "Orig", "description": "Keep this desc", "root_path": ws_dir, "asset_output_subdir": "artifacts" })),
@@ -1174,7 +1204,7 @@ async fn older_schema_store_preserves_project_record_on_patch_and_upgrades_on_wr
     let before_bytes = std::fs::read(&store_db)?;
 
     // All tables exist, user_version == 0 -> GET reports unavailable and leaves store.db byte-identical.
-    let daemon2 = start_daemon_with_detector(cfg, detector).await?;
+    let daemon2 = start_daemon_with_detector(support::accepted(cfg), detector).await?;
     let (_, fetched): (_, Project) = send_json(
         &daemon2,
         Method::GET,

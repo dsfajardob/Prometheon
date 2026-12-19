@@ -87,14 +87,14 @@ async fn start_spec004_daemon(
     bin_dir: Option<PathBuf>,
 ) -> TestResult<RunningDaemon> {
     let daemon = start_daemon_with_detector(
-        DaemonConfig {
+        support::accepted(DaemonConfig {
             data_dir: data_dir.to_path_buf(),
             host: "127.0.0.1".to_owned(),
             port: 0,
             static_dir: None,
             allowed_origins: Vec::new(),
             git_config_global: support::test_git_config(),
-        },
+        }),
         Arc::new(ConfigurableProviderDetector { bin_dir }),
     )
     .await?;
@@ -446,14 +446,14 @@ async fn start_daemon_seeds_all_defined_agents_automatically() -> TestResult {
     let expected = count_agent_definitions_on_disk()?;
     assert!(expected.total > 0);
     let data_dir = TempDir::new()?;
-    let daemon = start_daemon(DaemonConfig {
+    let daemon = start_daemon(support::accepted(DaemonConfig {
         data_dir: data_dir.path().to_path_buf(),
         host: "127.0.0.1".to_owned(),
         port: 0,
         static_dir: None,
         allowed_origins: Vec::new(),
         git_config_global: support::test_git_config(),
-    })
+    }))
     .await?;
 
     let (status, agents): (_, Vec<AgentProfile>) =
@@ -931,7 +931,7 @@ async fn definition_files_are_truth_across_restarts_edits_deletes_shipped_update
         ..DaemonConfig::default()
     };
 
-    let d1 = start_daemon(cfg.clone()).await?;
+    let d1 = start_daemon(support::accepted(cfg.clone())).await?;
     assert_eq!(d1.state().detection_cache.get().await.len(), 6);
     let make_req =
         |name: &str, prompt: &str, bk: Option<AgentBackingKind>| CreateAgentProfileRequest {
@@ -1084,7 +1084,7 @@ async fn definition_files_are_truth_across_restarts_edits_deletes_shipped_update
     tpl_c.name = "Shipped Template V2".to_owned();
     std::fs::write(&tpl_p, serde_json::to_string_pretty(&tpl_c)?)?;
 
-    let d2 = start_daemon(cfg.clone()).await?;
+    let d2 = start_daemon(support::accepted(cfg.clone())).await?;
     assert_eq!(
         agent_main_prompt(
             &send_json::<AgentProfile>(
@@ -1162,7 +1162,7 @@ async fn definition_files_are_truth_across_restarts_edits_deletes_shipped_update
         g.clear();
     }
 
-    let d3 = start_daemon(cfg).await?;
+    let d3 = start_daemon(support::accepted(cfg)).await?;
     assert_eq!(
         send_raw(
             &d3,

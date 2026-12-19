@@ -31,7 +31,7 @@ use flow_engine::{
     LibraryInjectionItem, ValidationContext, assemble_library_injection, bind_flow_config,
     bind_flow_graph,
     branch_gate::QueueWaits,
-    compose_system_prompt_with_skills,
+    compose_system_prompt_for_output,
     coordinator::{
         CutRunProbe, NodePermitFacts, PermitGatedHarness, RunCheckpoint, RunControls, RunEnd,
     },
@@ -40,7 +40,9 @@ use flow_engine::{
     library_scan::scan_library_tree,
     resolve_agent, trial_flow, validate_authored_flow, validate_flow, validate_flow_diagnostics,
 };
-use flow_git_cas::{list_leases_for_run, worktree::probe_git_workspace};
+use flow_git_cas::{
+    GitDeliveryDriver, IdentityEnv, list_leases_for_run, worktree::probe_git_workspace,
+};
 use flow_harnesses::{
     LOG_COALESCE_INTERVAL_MS, runner::LOCAL_MODEL_SERVER_URL_VAR, tool_transport::plan_tool_run,
 };
@@ -74,6 +76,7 @@ use crate::{
     },
     recovery::CasCutProbe,
     routes::HarnessDetectionCache,
+    session_storage::run_docs_snapshot,
     settings::read_local_model_server_url,
     trial_runs::{field_err, map_trial_bind_errors, start_trial_repo, store_trial_check},
     workspace_stores::{
@@ -1048,10 +1051,30 @@ impl RunManager {
         }
     }
 
+    /// The one Git configuration of every identity read and commit of the daemon's Git drivers
+    /// (delivery, worktree snapshots, code nodes): the workspaces' (`DaemonConfig::git_config_global`).
+    #[must_use]
+    pub fn identity_env(&self) -> IdentityEnv {
+        self.workspaces.identity_env().clone()
+    }
+
+    /// The Git delivery driver: the workspaces' shared repository locks and
+    /// [`Self::identity_env`]. The one place the daemon makes such a driver.
+    #[must_use]
+    pub fn delivery_driver(&self) -> GitDeliveryDriver {
+        GitDeliveryDriver::new(self.repo_locks()).with_identity_env(self.identity_env())
+    }
+
     /// The per-repository locks the workspaces' Git drivers share.
     #[must_use]
     pub fn repo_locks(&self) -> flow_git_cas::SharedRepoLocks {
         self.workspaces.repo_locks()
+    }
+
+    /// The app data dir (settings and definitions), when there is one.
+    #[must_use]
+    pub fn data_dir(&self) -> Option<&Path> {
+        self.workspaces.data_dir()
     }
 
     /// The CLI harness classes runs bind their agents to.
@@ -1142,6 +1165,18 @@ impl RunManager {
         Ok(agents.into_iter().filter_map(cli).collect())
     }
 
+    /// The output contract of each agent a run in `workspace_root` can bind.
+    pub(crate) async fn agent_contracts(
+        &self,
+        workspace_root: &Path,
+    ) -> Result<BTreeMap<AgentId, OutputContract>, StartRunError> {
+        let (agents, _) = self.resolve_workspace_project(workspace_root).await?;
+        Ok(agents
+            .into_iter()
+            .map(|p| (p.id, p.output_contract))
+            .collect())
+    }
+
     async fn resolve_workspace_project(
         &self,
         workspace_root: &Path,
@@ -1219,6 +1254,10 @@ impl RunManager {
         const MULTI_WS_MSG: &str = "flow declares multiple distinct workspace folders; launch through a project to select the workspace root";
         const MISSING_WS_MSG: &str = "run requires an explicit workspace folder; none was provided";
         let data_dir = self.workspaces.data_dir();
+        // Every run starts here: none starts before the current disclaimer is accepted.
+        crate::disclaimer::require_accepted_in(data_dir)
+            .await
+            .map_err(StartRunError::Spec002)?;
         let workspace = match &launch {
             RunLaunch::Config { workspace_root, .. } => {
                 validate_run_workspace(workspace_root, data_dir).await?
@@ -1641,6 +1680,16 @@ impl RunManager {
                 }
             }
         }
+        // A session step reads its session's documents from a fresh copy (as stored and as the
+        // system resolves it), removed when the run ends; whatever it writes there is dropped.
+        let run_docs = match &session {
+            Some(bridge) => run_docs_snapshot(&workspace, &bridge.session_id, &run_id).await,
+            None => None,
+        };
+        if let Some(docs) = &run_docs {
+            let canonical = tokio::fs::canonicalize(&docs.dir).await.ok();
+            read_only_dirs.extend(std::iter::once(docs.dir.clone()).chain(canonical));
+        }
         let bridge = Arc::new(
             InvocationBridge::new(self.invocation_runner.clone(), Arc::clone(&store), planned)
                 .with_session(session)
@@ -1672,6 +1721,7 @@ impl RunManager {
             None => gated,
         };
         let code_waits = Arc::clone(&queue_waits);
+        let code_identity = self.identity_env();
         let agent_workspace = (
             is_git_workspace,
             workspace_git_head.clone(),
@@ -1704,13 +1754,16 @@ impl RunManager {
                         agent_workspace,
                     )),
                 );
-                let code: Arc<dyn flow_contracts::NodeExecutor> = Arc::new(CodeExecutor::new(
-                    lease_tracker,
-                    Arc::clone(&asset_store) as Arc<dyn AssetStore>,
-                    Arc::clone(&sink) as Arc<dyn RunEventSink>,
-                    is_git_workspace,
-                    workspace_git_head,
-                ));
+                let code: Arc<dyn flow_contracts::NodeExecutor> = Arc::new(
+                    CodeExecutor::new(
+                        lease_tracker,
+                        Arc::clone(&asset_store) as Arc<dyn AssetStore>,
+                        Arc::clone(&sink) as Arc<dyn RunEventSink>,
+                        is_git_workspace,
+                        workspace_git_head,
+                    )
+                    .with_identity_env(code_identity),
+                );
                 let code = match lane {
                     Some(lane) => Arc::new(Serial {
                         inner: code,
@@ -1807,6 +1860,7 @@ impl RunManager {
         tokio::spawn(async move {
             let _done_guard = DoneGuard { done_tx, active };
             let _run_guard = run_guard;
+            let _run_docs = run_docs;
             let _queue_watch = queue_watch;
             let flusher_stop = CancellationToken::new();
             let flusher_handle = sink.spawn_coalesce_flusher(flusher_stop.clone());
@@ -2618,11 +2672,12 @@ async fn apply_workspace_library_injection(
             .collect();
 
         let composed_for_node = match project {
-            Some(proj) => Some(compose_system_prompt_with_skills(
+            Some(proj) => Some(compose_system_prompt_for_output(
                 &resolved.system_prompt,
                 Some(&resolved.name),
                 proj,
                 &skills_and_rules,
+                resolved.output_contract.kind(),
             )),
             None => compose_agent_and_skills_without_project(
                 &resolved.system_prompt,
@@ -2655,11 +2710,12 @@ async fn apply_workspace_library_injection(
             } else {
                 &[]
             };
-            compose_system_prompt_with_skills(
+            compose_system_prompt_for_output(
                 &resolved.system_prompt,
                 Some(&resolved.name),
                 rp,
                 exec_skills,
+                resolved.output_contract.kind(),
             )
             .rendered
         } else {

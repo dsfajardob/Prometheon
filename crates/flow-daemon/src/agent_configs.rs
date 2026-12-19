@@ -17,11 +17,12 @@ use axum::{
     routing::{get, post},
 };
 use flow_contracts::{
-    AgentBackingKind, AgentCategory, AgentConfigFile, AgentConfigFileDocument, AgentId,
-    AgentProfile, AgentRuntimeConfig, AgentUiMetadata, EffortId, FieldValidationError,
-    FlowConfigFile, FlowEngineBackend, FlowGraph, HarnessCommandReport, HarnessDescriptor,
-    HarnessDetection, HarnessId, HarnessOverview, HarnessRegistry, InvocationPreview,
-    InvocationPreviewRequest, LoginState, RunHarnessCommandRequest, ToolPermissions, now_utc_ms,
+    AGENT_FILE_SCHEMA_VERSION, AgentBackingKind, AgentCategory, AgentConfigFile,
+    AgentConfigFileDocument, AgentId, AgentProfile, AgentRuntimeConfig, AgentUiMetadata, EffortId,
+    FieldValidationError, FlowConfigFile, FlowEngineBackend, FlowGraph, HarnessCommandReport,
+    HarnessDescriptor, HarnessDetection, HarnessId, HarnessOverview, HarnessRegistry,
+    InvocationPreview, InvocationPreviewRequest, LoginState, RunHarnessCommandRequest,
+    ToolPermissions, now_utc_ms,
 };
 use flow_engine::{TurnRoundFlowEngine, agent_profile_rules::loop_guard_errors};
 use flow_harnesses::{
@@ -43,6 +44,7 @@ use crate::{
     flow_configs::detect_raw_command_nodes_in_json,
     projects_db::ProjectsDbError,
     routes::AppState,
+    stored_files::definition_file_body,
 };
 
 const AGENTS_SUBDIR: &str = "agents";
@@ -104,7 +106,7 @@ fn backing_kind_for_profile(profile: &AgentProfile) -> AgentBackingKind {
         .unwrap_or(AgentBackingKind::ConfigFile)
 }
 
-/// Builds a declarative [`AgentConfigFile`] (`schema_version: 1`) for any `CliHarness` agent,
+/// Builds a declarative [`AgentConfigFile`] ([`AGENT_FILE_SCHEMA_VERSION`]) for any `CliHarness` agent,
 /// preserving its `AgentBackingKind` (`CliHarnessClass` or `ConfigFile`).
 #[must_use]
 pub fn export_agent_config_file(
@@ -132,7 +134,8 @@ pub fn export_agent_config_file(
         .unwrap_or_else(|| backend.capabilities());
 
     Some(AgentConfigFile {
-        schema_version: 1,
+        extra: Default::default(),
+        schema_version: AGENT_FILE_SCHEMA_VERSION,
         agent_id: profile.id.clone(),
         name: profile.name.clone(),
         role: profile.role.clone(),
@@ -176,7 +179,7 @@ pub fn export_agent_config_file(
     })
 }
 
-/// Builds a declarative [`AgentConfigFile`] (`schema_version: 1`) for a `CustomProgram` agent.
+/// Builds a declarative [`AgentConfigFile`] ([`AGENT_FILE_SCHEMA_VERSION`]) for a `CustomProgram` agent.
 #[must_use]
 pub fn export_custom_program_config_file(profile: &AgentProfile) -> Option<AgentConfigFile> {
     let AgentRuntimeConfig::CustomProgram {
@@ -198,7 +201,8 @@ pub fn export_custom_program_config_file(profile: &AgentProfile) -> Option<Agent
     };
     let ui = profile.ui_meta.as_ref();
     Some(AgentConfigFile {
-        schema_version: 1,
+        extra: Default::default(),
+        schema_version: AGENT_FILE_SCHEMA_VERSION,
         agent_id: profile.id.clone(),
         name: profile.name.clone(),
         role: profile.role.clone(),
@@ -254,9 +258,9 @@ pub fn agent_profile_from_config_file(
     registry: &dyn HarnessRegistry,
     ts_ms: i64,
 ) -> Result<AgentProfile, String> {
-    if cfg.schema_version != 1 {
+    if cfg.schema_version != AGENT_FILE_SCHEMA_VERSION {
         return Err(format!(
-            "unsupported agent config schema_version {}; expected 1",
+            "unsupported agent config schema_version {}; expected {AGENT_FILE_SCHEMA_VERSION}",
             cfg.schema_version
         ));
     }
@@ -457,14 +461,31 @@ fn render_agent_config_json(config: &AgentConfigFile) -> std::io::Result<String>
     Ok(format!("{pretty}\n"))
 }
 
-/// Validates and atomically writes `{data_dir}/agents/{id}.json` for `config`, returning
-/// `(path, content_hash)`.
+/// The text to write for the validated agent `config` over the stored agent file (`stored`: its
+/// text, when there is one): a newer file is refused and the keys this writer does not own are
+/// kept (see [`definition_file_body`]).
+pub(crate) fn agent_file_body(
+    config: &AgentConfigFile,
+    stored: Option<&str>,
+) -> Result<String, DaemonError> {
+    render_agent_config_json(config)?;
+    definition_file_body(
+        config,
+        stored,
+        &format!("agent '{}'", config.agent_id),
+        AGENT_FILE_SCHEMA_VERSION,
+    )
+}
+
+/// Validates and atomically writes `{data_dir}/agents/{id}.json` for `config` over the stored
+/// file (see [`agent_file_body`]), returning `(path, content_hash)`.
 pub(crate) async fn write_agent_config_struct(
     data_dir: &Path,
     config: &AgentConfigFile,
-) -> std::io::Result<(PathBuf, String)> {
+) -> Result<(PathBuf, String), DaemonError> {
     let path = agent_config_path(data_dir, &config.agent_id);
-    let body = render_agent_config_json(config)?;
+    let stored = tokio::fs::read_to_string(&path).await.ok();
+    let body = agent_file_body(config, stored.as_deref())?;
     let hash = content_hash(&body);
     atomic_write_file(&path, &body).await?;
     Ok((path, hash))
@@ -485,7 +506,34 @@ pub(crate) async fn persist_global_agent_config_file_first(
     let (_, hash) = write_agent_config_struct(data_dir, config)
         .await
         .map_err(|err| {
-            Spec002ApiError::internal(format!("Failed to write agent config file: {err}"))
+            // A newer file (409) and a secret kept from the file (422) are the caller's to see;
+            // anything else is a failed write.
+            if matches!(
+                err,
+                DaemonError::NewerStore(_) | DaemonError::FieldValidation(_)
+            ) {
+                return err.into();
+            }
+            let detail = match err {
+                DaemonError::Io(io) => io.to_string(),
+                other @ (DaemonError::Validation(_)
+                | DaemonError::FieldValidation(_)
+                | DaemonError::Unprocessable(_)
+                | DaemonError::NotFound(_)
+                | DaemonError::BadRequest(_)
+                | DaemonError::Database(_)
+                | DaemonError::Contract(_)
+                | DaemonError::Engine(_)
+                | DaemonError::Locked(_)
+                | DaemonError::DataDirLocked { .. }
+                | DaemonError::Serialization(_)
+                | DaemonError::Internal(_)
+                | DaemonError::Conflict { .. }
+                | DaemonError::NewerStore(_)
+                | DaemonError::MigrationFailed { .. }
+                | DaemonError::NonLoopbackBind(_)) => other.to_string(),
+            };
+            Spec002ApiError::internal(format!("Failed to write agent config file: {detail}"))
         })?;
     let db_res = if is_update {
         db.update_agent_with_hash(profile, &hash)

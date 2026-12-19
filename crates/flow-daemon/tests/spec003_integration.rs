@@ -84,14 +84,14 @@ fn nz(value: u32) -> NonZeroU32 {
 
 async fn start_spec003_daemon(data_dir: &Path) -> TestResult<RunningDaemon> {
     let daemon = start_daemon_with_detector(
-        DaemonConfig {
+        support::accepted(DaemonConfig {
             data_dir: data_dir.to_path_buf(),
             host: "127.0.0.1".to_owned(),
             port: 0,
             static_dir: None,
             allowed_origins: Vec::new(),
             git_config_global: support::test_git_config(),
-        },
+        }),
         Arc::new(StubCliProviderDetector),
     )
     .await?;
@@ -1898,6 +1898,7 @@ async fn session_cards_folder_scope_linked_groups_and_copy_to_project() -> TestR
             &format!("/api/sessions/{}/copy-to-project", session.id),
             Some(serde_json::to_value(CopySessionDocsRequest {
                 overwrite: None,
+                confirm_overwrite: None,
                 folder_id: bad_fid.to_owned(),
                 relative_paths: bad_paths,
                 target_subdir: Some("docs/session".to_owned()),
@@ -1917,6 +1918,7 @@ async fn session_cards_folder_scope_linked_groups_and_copy_to_project() -> TestR
         &format!("/api/sessions/{}/copy-to-project", session.id),
         Some(serde_json::to_value(CopySessionDocsRequest {
             overwrite: None,
+            confirm_overwrite: None,
             folder_id: fld_b.id.clone(),
             relative_paths: Some(vec!["plan.md".to_owned(), "decision-log.md".to_owned()]),
             target_subdir: Some("docs/session".to_owned()),

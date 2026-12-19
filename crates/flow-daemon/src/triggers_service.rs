@@ -302,7 +302,8 @@ async fn start(
     match create_session_as(state.clone(), launch, Some(attribution)).await {
         Ok((_, Json(session))) => record.session_id = Some(session.id),
         Err(err) => {
-            (record.outcome, record.detail) = (TriggerRunOutcome::Failed, Some(err.0.detail));
+            let detail = failure_detail(&err.0);
+            (record.outcome, record.detail) = (TriggerRunOutcome::Failed, Some(detail));
         }
     }
     write_run(store.db(), &record, None, true).await?;
@@ -841,11 +842,55 @@ impl EmergencyStopHook for TriggersStopHook {
     }
 }
 
+/// A refused launch as the trigger run records it: the detail, then each field's message and name,
+/// so the person sees which folder or branch to fix.
+fn failure_detail(err: &flow_contracts::ApiErrorEnvelope) -> String {
+    let fields: Vec<String> = (err.fields.iter())
+        .map(|f| format!("{} ({})", f.message, f.field))
+        .collect();
+    if fields.is_empty() {
+        err.detail.clone()
+    } else {
+        format!("{}: {}", err.detail, fields.join("; "))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::num::NonZeroU32;
 
     use super::*;
+
+    #[test]
+    fn a_refused_trigger_launch_names_the_fields_to_fix() {
+        let err = flow_contracts::ApiErrorEnvelope {
+            status: 422,
+            detail: "Session folder validation failed".to_owned(),
+            fields: vec![flow_contracts::FieldValidationError {
+                field: "folder_bindings.0.target_branch".to_owned(),
+                code: "unknown_target_branch".to_owned(),
+                message: "'gone' is not a local branch of 'Shop'".to_owned(),
+            }],
+            missing_git_identity: None,
+        };
+        let detail = super::failure_detail(&err);
+        assert!(
+            detail.contains("folder_bindings.0.target_branch"),
+            "{detail}"
+        );
+        assert!(
+            detail.contains("'gone' is not a local branch of 'Shop'"),
+            "{detail}"
+        );
+        let bare = flow_contracts::ApiErrorEnvelope {
+            fields: Vec::new(),
+            ..err
+        };
+        assert_eq!(
+            super::failure_detail(&bare),
+            "Session folder validation failed"
+        );
+    }
 
     #[test]
     fn daily_slots_are_keyed_by_local_date_across_summer_time_changes() {

@@ -10,7 +10,7 @@ use flow_contracts::{
     WORKSPACE_DIR_NAME, WorkspacePaths, WorktreeDriver,
 };
 use flow_git_cas::{
-    FsAssetStore, GitWorktreeDriver, SharedRepoLocks, validate_blake3_hash,
+    FsAssetStore, GitWorktreeDriver, IdentityEnv, SharedRepoLocks, validate_blake3_hash,
     worktree::ensure_workspace_git_exclude,
 };
 use tokio::sync::{Mutex, RwLock};
@@ -164,9 +164,22 @@ pub struct WorkspaceStore {
     asset_store: Arc<PersistingAssetStore>,
     worktree_driver: Arc<dyn WorktreeDriver>,
     dir_lock: Option<DirectoryLock>,
+    /// Held across every read-modify-write of `.prometheon/settings.json`, and across the store
+    /// write that goes with it, so no two changes of the project settings interleave.
+    settings_file: Mutex<()>,
 }
 
 impl WorkspaceStore {
+    /// Takes the lock of this workspace's project settings file (see `settings_file`).
+    pub async fn lock_settings_file(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.settings_file.lock().await
+    }
+
+    /// The same lock, only when it is free at once.
+    pub fn try_lock_settings_file(&self) -> Option<tokio::sync::MutexGuard<'_, ()>> {
+        self.settings_file.try_lock().ok()
+    }
+
     #[must_use]
     pub fn paths(&self) -> &WorkspacePaths {
         &self.paths
@@ -240,7 +253,7 @@ fn unavailable_reason_on_open(err: &DaemonError) -> Option<String> {
         DaemonError::Io(io_err) | DaemonError::Contract(ContractError::Io(io_err)) => {
             Some(classify_io_reason(io_err))
         }
-        DaemonError::Unprocessable(msg) => Some(msg.clone()),
+        DaemonError::Unprocessable(msg) | DaemonError::NewerStore(msg) => Some(msg.clone()),
         DaemonError::Validation(_)
         | DaemonError::FieldValidation(_)
         | DaemonError::NotFound(_)
@@ -260,7 +273,10 @@ fn unavailable_reason_on_open(err: &DaemonError) -> Option<String> {
         | DaemonError::Engine(_)
         | DaemonError::Serialization(_)
         | DaemonError::Conflict { .. }
-        | DaemonError::Internal(_) => None,
+        | DaemonError::MigrationFailed { .. }
+        | DaemonError::DataDirLocked { .. }
+        | DaemonError::Internal(_)
+        | DaemonError::NonLoopbackBind(_) => None,
     }
 }
 
@@ -381,6 +397,9 @@ pub struct WorkspaceStores {
     repo_locks: SharedRepoLocks,
     data_dir: Option<PathBuf>,
     active_runs: Arc<std::sync::RwLock<HashMap<RunId, PathBuf>>>,
+    /// The one Git configuration of every identity read and commit of the daemon's Git drivers
+    /// (`DaemonConfig::git_config_global`).
+    identity_env: IdentityEnv,
 }
 
 impl WorkspaceStores {
@@ -392,7 +411,21 @@ impl WorkspaceStores {
             repo_locks: Arc::new(Mutex::new(HashMap::new())),
             data_dir: None,
             active_runs: Arc::new(std::sync::RwLock::new(HashMap::new())),
+            identity_env: IdentityEnv::Process,
         }
+    }
+
+    /// The same stores whose Git drivers read and commit with `env`.
+    #[must_use]
+    pub fn with_identity_env(mut self, env: IdentityEnv) -> Self {
+        self.identity_env = env;
+        self
+    }
+
+    /// The Git configuration of every identity read and commit of the daemon's Git drivers.
+    #[must_use]
+    pub fn identity_env(&self) -> &IdentityEnv {
+        &self.identity_env
     }
 
     #[must_use]
@@ -598,8 +631,20 @@ impl WorkspaceStores {
             };
             match lookup {
                 WorkspaceLookup::Open(store) => {
-                    if let Some(found) = probe(entry, store).await? {
-                        return Ok(WorkspaceSearch::Found(found));
+                    // A store written by a newer Prometheon is read-only: it is no target for a
+                    // write, and a probe that fails on its schema makes only it unavailable.
+                    let newer = store.db().newer_store().map(|reason| WorkspaceUnavailable {
+                        root_path: store.paths().workspace_root.clone(),
+                        reason: reason.to_owned(),
+                    });
+                    match (newer, for_write) {
+                        (Some(newer), true) => unavailable.push(newer),
+                        (newer, _) => match (probe(entry, store).await, newer) {
+                            (Ok(Some(found)), _) => return Ok(WorkspaceSearch::Found(found)),
+                            (Ok(None), _) => {}
+                            (Err(_), Some(newer)) => unavailable.push(newer),
+                            (Err(err), None) => return Err(err),
+                        },
                     }
                 }
                 WorkspaceLookup::Unavailable(reason) => unavailable.push(reason),
@@ -623,18 +668,21 @@ impl WorkspaceStores {
         dir_lock: Option<DirectoryLock>,
     ) -> Arc<WorkspaceStore> {
         let asset_store = Arc::new(PersistingAssetStore::new(&workspace.assets, db.clone()));
-        let worktree_driver: Arc<dyn WorktreeDriver> =
-            Arc::new(GitWorktreeDriver::with_repo_locks(
+        let worktree_driver: Arc<dyn WorktreeDriver> = Arc::new(
+            GitWorktreeDriver::with_repo_locks(
                 db.pool().clone(),
                 Arc::clone(&asset_store) as Arc<dyn AssetStore>,
                 Arc::clone(&self.repo_locks),
-            ));
+            )
+            .with_identity_env(self.identity_env.clone()),
+        );
         Arc::new(WorkspaceStore {
             paths: workspace,
             db,
             asset_store,
             worktree_driver,
             dir_lock,
+            settings_file: Mutex::new(()),
         })
     }
 
@@ -745,7 +793,11 @@ impl WorkspaceStores {
             .fail_orphaned_runs(&live, ORPHANED_RUN_REASON)
             .await;
         let interrupted = match orphans {
-            Ok(_) => {
+            Ok(failed) => {
+                // The documents copy a run a stopped daemon left behind still held (DOCUMENTS-04).
+                for run in &failed {
+                    crate::session_storage::remove_run_docs(&workspace, run).await;
+                }
                 (store.db)
                     .fail_interrupted_checkpoints(&live, ORPHANED_RUN_REASON)
                     .await
@@ -950,6 +1002,44 @@ mod tests {
             WorkspaceUnavailable::outdated(root).reason,
             "this project's records need an upgrade: any change to the project upgrades them"
         );
+    }
+
+    #[tokio::test]
+    async fn search_counts_a_newer_store_as_unavailable_instead_of_failing()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::TempDir::new()?;
+        let db = DaemonDb::connect(&tmp.path().join("data")).await?;
+        let ws_dir = tokio::fs::canonicalize(tmp.path()).await?.join("ws");
+        let paths = WorkspacePaths::of(&ws_dir);
+        std::fs::create_dir_all(&paths.root)?;
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(&paths.store_db)
+            .create_if_missing(true);
+        let pool = sqlx::SqlitePool::connect_with(options).await?;
+        sqlx::raw_sql("CREATE TABLE t (x); PRAGMA user_version = 99;")
+            .execute(&pool)
+            .await?;
+        pool.close().await;
+        db.ensure_workspace_registered(&ws_dir).await?;
+        let stores = WorkspaceStores::new();
+        for for_write in [false, true] {
+            let found = stores
+                .search(&db, for_write, |_, store| async move {
+                    let missing = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM sessions")
+                        .fetch_one(store.db().pool())
+                        .await;
+                    missing
+                        .map(Some)
+                        .map_err(|err| Spec002ApiError::internal(err.to_string()))
+                })
+                .await
+                .map_err(|err| format!("{err:?}"))?;
+            let WorkspaceSearch::Unavailable(items) = found else {
+                return Err(format!("expected unavailable (for_write={for_write})").into());
+            };
+            assert!(items[0].reason.contains("schema 99"), "{:?}", items[0]);
+        }
+        Ok(())
     }
 
     #[tokio::test]

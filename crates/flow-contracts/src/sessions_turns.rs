@@ -478,6 +478,9 @@ pub struct CopySessionDocsRequest {
     /// that would replace any file writes nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overwrite: Option<bool>,
+    /// The existing files the user confirmed replacing: exactly those, or 409 and no write.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm_overwrite: Option<Vec<String>>,
 }
 
 /// A copy is all or nothing; the copied files are left uncommitted for the user.
@@ -796,6 +799,10 @@ pub struct CreateSessionRequest {
     /// missing means yes. A session a trigger starts never has any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub carry_over_breakpoints: Option<bool>,
+    /// The target branch chosen at launch, by folder id: one of the session's folders and one
+    /// of its local branches (never an app branch). It wins over `folder_bindings`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_target_branches: Option<BTreeMap<String, String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -908,6 +915,10 @@ pub struct SessionTemplateConfigFile {
     /// Position in lists. Files without it follow, ordered by id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sort_index: Option<u32>,
+    /// Keys this version does not know, kept as they were (Rust-only).
+    #[serde(flatten, skip_serializing_if = "crate::storage::UnknownKeys::is_empty")]
+    #[specta(skip)]
+    pub extra: crate::storage::UnknownKeys,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1352,6 +1363,7 @@ mod tests {
 
         let req = CopySessionDocsRequest {
             overwrite: None,
+            confirm_overwrite: None,
             folder_id: "fld_01TEST".to_owned(),
             relative_paths: Some(vec!["plan.md".to_owned()]),
             target_subdir: Some("docs/session".to_owned()),

@@ -366,6 +366,8 @@ pub enum PauseReason {
     Failure {
         message: String,
     },
+    /// A step would start before the current execution disclaimer is accepted.
+    DisclaimerRequired,
 }
 
 /// Why a running agent invocation was ended before it finished.
@@ -743,6 +745,18 @@ pub enum SessionEvent {
     SessionFinished {
         status: SessionStatus,
     },
+    /// A `Completed` session goes on again, with `max_rounds` as its limit, for the reason
+    /// given: a conflict brought in from a target branch (one more round than before), or
+    /// cards put back on the Backlog after a take-back (`requeued_cards`: a round it had left,
+    /// the limit unchanged, runs them and waits for no selection gate). Logged before the session's status changes; a rebuild treats the
+    /// session as ended only when a `SessionFinished` follows it.
+    SessionReopened {
+        session_id: SessionId,
+        max_rounds: NonZeroU32,
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        requeued_cards: Option<Vec<CardId>>,
+    },
     RoundStarted {
         round: u32,
     },
@@ -823,6 +837,10 @@ pub enum SessionEvent {
         from: BoardColumn,
         to: BoardColumn,
         by: Actor,
+        /// The head of the card's own branch, deleted as the card went back to the Backlog
+        /// after a take-back (it starts on a fresh branch from the session's head).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        previous_branch_head: Option<String>,
     },
     CardRunStarted {
         card_id: CardId,
@@ -871,6 +889,11 @@ pub enum SessionEvent {
     DeliveryFinished {
         delivery_id: DeliveryId,
         outcome: DeliveryOutcome,
+    },
+    /// Taking the delivery back is about to write Git: a stop before its record is kept is
+    /// reconciled from this at the next start.
+    DeliveryTakeBackStarted {
+        delivery_id: DeliveryId,
     },
     DeliveryTakenBack {
         delivery_id: DeliveryId,
@@ -1084,6 +1107,36 @@ pub enum SessionCommand {
     /// Delete the folder's app branches that are proven merged into its target.
     TidyBranches {
         folder_id: String,
+    },
+    /// Delete the card with its own worktree and its own branch in every Git folder of the
+    /// session. Refused while the card runs or is about to, and while its branch holds commits
+    /// not yet in the session or its checkout holds uncommitted changes, unless the user
+    /// confirmed losing them (`confirm_delete_commits`).
+    DeleteCard {
+        card_id: CardId,
+        confirm_delete_commits: bool,
+    },
+    /// Take the delivery back with one revert commit on its target and session branch, then
+    /// mark its Done cards taken back. Refused, with nothing changed, as
+    /// `DeliveryDriver::take_back` refuses, or while a run will merge onto the session branch.
+    TakeBack {
+        delivery_id: DeliveryId,
+    },
+    /// Put taken-back cards (every one when `card_ids` is `None`) from Done back on the
+    /// Backlog; a running session picks them up in its next round, never the one going on.
+    RequeueTakenBack {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        card_ids: Option<Vec<CardId>>,
+    },
+    /// The user changed the session's delivery timing: deliver each writable Git folder whose
+    /// new timing says its Done cards are due now (`DeliveryTrigger::TimingChanged`), as the
+    /// delivery status bar would show them waiting. Nothing else changes.
+    DeliveryTimingChanged,
+    /// Commit the session's changed documents of record onto its own branch, when the project
+    /// syncs them (DOCUMENTS-04); a failure is said on `turn_id` and never fails anything.
+    CommitDocuments {
+        turn_id: TurnId,
+        title: String,
     },
     /// Hand a question to whoever must answer it.
     RouteQuestion {

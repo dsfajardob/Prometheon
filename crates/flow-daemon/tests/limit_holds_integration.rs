@@ -266,7 +266,7 @@ async fn try_now_probes_at_once_and_a_waiting_run_moves_to_the_picked_model() ->
         git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
-    let daemon = start_daemon_with_detector(config, Arc::new(NoDetect)).await?;
+    let daemon = start_daemon_with_detector(support::accepted(config), Arc::new(NoDetect)).await?;
     let mut state = daemon.state().clone();
     state.db.ensure_workspace_registered(&root).await?;
     let store = state.workspaces.open(&root).await?;
@@ -441,7 +441,7 @@ async fn a_reported_reset_sets_the_next_try_and_a_cancelled_wait_is_cancelled() 
         git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
-    let daemon = start_daemon_with_detector(config, Arc::new(NoDetect)).await?;
+    let daemon = start_daemon_with_detector(support::accepted(config), Arc::new(NoDetect)).await?;
     let state = daemon.state().clone();
     state.db.ensure_workspace_registered(&root).await?;
     let store = state.workspaces.open(&root).await?;
@@ -504,7 +504,7 @@ async fn the_probe_runs_read_only_and_typed_fallbacks_are_checked_on_save() -> T
         git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
-    let daemon = start_daemon_with_detector(config, Arc::new(NoDetect)).await?;
+    let daemon = start_daemon_with_detector(support::accepted(config), Arc::new(NoDetect)).await?;
     let state = daemon.state().clone();
 
     let adapter = Arc::new(Scripted::default());

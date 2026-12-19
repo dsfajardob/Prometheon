@@ -10,19 +10,23 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Mock } from 'vitest';
 import { DEFAULT_CORE_INSTRUCTION, SESSION_VIEW_TABS, createPluginRegistry } from '@prometheon/contracts';
-import type { CopySessionDocsRequest, CopySessionDocsResponse, LinkedFolder, Project, ProjectSpecSummary, Session, SessionId, SessionViewPlugin, SessionViewProps, SessionViewTab } from '@prometheon/contracts';
-import { createSpec003ApiClient, createStarterAgents, isKanbanBoardAvailable, useNavigationStore, useProjectStore, useSessionStore } from '@prometheon/domain';
-import type { ArtifactsApiClient, Spec003ApiClient } from '@prometheon/domain';
+import type { CopySessionDocsRequest, CopySessionDocsResponse, LinkedFolder, Project, ProjectSpecSummary, Session, SessionDocumentItem, SessionId, SessionViewPlugin, SessionViewProps, SessionViewTab, UpdateProjectRequest } from '@prometheon/contracts';
+import { createGitDeliveryApiClient, createSpec003ApiClient, createStarterAgents, createTakeBackApiClient, isKanbanBoardAvailable, useDisclaimerStore, useNavigationStore, useProjectStore, useSessionStore } from '@prometheon/domain';
+import type { ArtifactsApiClient, GitDeliveryApiClient } from '@prometheon/domain';
 import { makeCard, makeExec, makeSession, makeTurn } from '@prometheon/domain/testing';
 import { STARTER_INSPECTOR_PLUGINS } from '@prometheon/inspectors';
 import { STARTER_NODE_PLUGINS } from '@prometheon/nodes';
 import { createDefaultPluginRegistry } from '../registry';
 import { ProjectSessionsTab } from '../workspace/ProjectSessionsTab';
+import { FoldersTab } from '../workspace/FoldersTab';
 import { NewSessionModal, SessionWorkspace } from './index';
 import { STARTER_SESSION_VIEW_PLUGINS, boardSessionViewPlugin, replaySessionViewPlugin, summarySessionViewPlugin } from './sessionViews';
 import { TurnView } from './TurnView';
+import { BoardView } from './BoardView';
 import { UsageView } from './UsageView';
 import { TimelineView } from './TimelineView';
+import { SummaryView } from './SummaryView';
+import { formatDateTimeStamp } from './sessionFormatters';
 
 function makeStarterProject(): Project {
   return {
@@ -55,11 +59,13 @@ function Harness(props: {
   readonly initialSessionId: string;
   readonly initialTab?: SessionViewTab;
   readonly onBackToHome?: () => void;
+  readonly documentsClient?: GitDeliveryApiClient;
 }): ReactElement {
   const {
     initialSessionId,
     initialTab = 'summary',
     onBackToHome = () => {},
+    documentsClient,
   } = props;
   const [activeTab, setActiveTab] = useState<SessionViewTab>(initialTab);
   const sessions = useSessionStore((state) => state.sessions);
@@ -78,6 +84,7 @@ function Harness(props: {
       agents={agents}
       onChangeTab={setActiveTab}
       onBackToHome={onBackToHome}
+      documentsClient={documentsClient}
     />
   );
 }
@@ -263,7 +270,7 @@ describe('SessionWorkspace & 9 Views', () => {
     expect(onBackToHome).toHaveBeenCalledTimes(1);
   });
 
-  it('supports header rename, YOLO toggle, and delivery controls', async () => {
+  it('supports header rename and YOLO toggle', async () => {
     render(<Harness initialSessionId="ses_01JCALC_ROUND3" />);
 
     fireEvent.click(screen.getByTestId('session-yolo-toggle'));
@@ -289,12 +296,6 @@ describe('SessionWorkspace & 9 Views', () => {
       expect(screen.getByTestId('session-title').textContent).toBe(
         'Calculator Plotter v2',
       );
-    });
-
-    fireEvent.click(screen.getByTestId('session-delivery-trigger'));
-    fireEvent.click(screen.getByTestId('session-deliver-now'));
-    await waitFor(() => {
-      expect(screen.getByText(/Delivered, round 3/)).toBeDefined();
     });
   });
 
@@ -723,6 +724,7 @@ describe('SessionWorkspace & 9 Views', () => {
     expect(missingCheck instanceof HTMLInputElement && missingCheck.checked).toBe(false);
 
     fireEvent.change(screen.getByTestId('new-session-title'), { target: { value: 'Folder Scoped Run' } });
+    fireEvent.click(screen.getByTestId('new-session-delivery-toggle'));
     fireEvent.click(screen.getByTestId('new-session-folder-branch-trigger-fld_rw'));
     fireEvent.click(await screen.findByTestId('new-session-folder-branch-option-fld_rw-release/v2'));
 
@@ -778,11 +780,11 @@ describe('SessionWorkspace & 9 Views', () => {
     useSessionStore.getState().setSessions([session]);
 
     const copySpy = vi.fn<(sid: SessionId, req: CopySessionDocsRequest) => Promise<CopySessionDocsResponse>>()
-      .mockResolvedValue({ folder_id: 'fld_web', written_paths: ['docs/spec.md'] });
-    const client: Spec003ApiClient = { ...createSpec003ApiClient('http://127.0.0.1:4310'), copySessionToProject: copySpy };
-    useSessionStore.getState().setClient(client);
+      .mockResolvedValue({ folder_id: 'fld_web', written_paths: ['docs/factory/spec.md'] });
+    const docsClient = docsClientOf([{ relative_path: 'spec.md', kind: 'spec', title: 'spec.md' }], copySpy);
+    useSessionStore.getState().setClient(createSpec003ApiClient('http://127.0.0.1:4310'));
 
-    render(<Harness initialSessionId="ses_multi_cards" initialTab="board" />);
+    render(<Harness initialSessionId="ses_multi_cards" initialTab="board" documentsClient={docsClient} />);
     expect((await screen.findByTestId('board-card-folder-C-1')).textContent).toContain('API Repo');
     expect(screen.getByTestId('board-card-group-id-C-1').textContent).toContain('grp_checkout');
 
@@ -809,8 +811,9 @@ describe('SessionWorkspace & 9 Views', () => {
     const copyDialog = screen.getByTestId('copy-to-project-dialog');
     expect(copyDialog.textContent).not.toContain('Ref Docs');
     fireEvent.change(screen.getByTestId('copy-to-project-folder-select'), { target: { value: 'fld_web' } });
+    await screen.findByTestId('copy-to-project-item-spec.md');
     fireEvent.click(screen.getByTestId('copy-to-project-confirm'));
-    await waitFor(() => expect(copySpy).toHaveBeenCalledWith('ses_multi_cards', { folder_id: 'fld_web' }));
+    await waitFor(() => expect(copySpy).toHaveBeenCalledWith('ses_multi_cards', { folder_id: 'fld_web', relative_paths: ['spec.md'], target_subdir: 'docs/factory/' }));
 
     useProjectStore.getState().reset();
   });
@@ -1192,6 +1195,21 @@ describe('Session-wide pause banner and header controls', () => {
     expect(sentControls(fetchSpy)).toEqual(['POST http://127.0.0.1:4310/api/sessions/ses_pause/resume']);
   });
 
+  it('a Resume refused for the disclaimer opens its dialog and shows no control error', async () => {
+    const paused = makeSession({ id: 'ses_pause', status: 'Paused', pause_reason: { reason: 'disclaimer_required' }, paused_at_utc_ms: pausedAt, turns });
+    const refusal = new Response(JSON.stringify({ status: 409, detail: 'Read and accept the local execution disclaimer before agents run.', fields: [{ field: 'disclaimer', code: 'DISCLAIMER_REQUIRED', message: 'Read and accept.' }] }), { status: 409, headers: { 'Content-Type': 'application/json' } });
+    stubDaemon({ resume: refusal });
+    useDisclaimerStore.setState({ client: null, view: null, loadError: null, promptOpen: false });
+    useSessionStore.getState().setSessions([paused]);
+    render(<Harness initialSessionId="ses_pause" />);
+    expect(screen.getByTestId('session-pause-banner').textContent).toContain('Accept the disclaimer to continue.');
+    fireEvent.click(screen.getByTestId('session-pause-resume'));
+    await waitFor(() => { expect(useDisclaimerStore.getState().promptOpen).toBe(true); });
+    await waitFor(() => { expect(screen.getByTestId('session-pause-resume')).toHaveProperty('disabled', false); });
+    expect(screen.queryByTestId('session-control-error')).toBeNull();
+    useDisclaimerStore.getState().closePrompt();
+  });
+
   it('reads a session the emergency stop paused from the daemon', async () => {
     const stopped = makeSession({ id: 'ses_stop', status: 'Paused', pause_reason: { reason: 'emergency_stop' }, paused_at_utc_ms: pausedAt, turns });
     stubDaemon({ ses_stop: stopped });
@@ -1254,5 +1272,509 @@ describe('Session-wide pause banner and header controls', () => {
     render(<Harness initialSessionId="ses_pause" />);
     expect(screen.queryByTestId('session-pause-resume-toggle')).toBeNull();
     expect(screen.queryByTestId('session-controls-trigger')).toBeNull();
+  });
+});
+
+describe('Session delivery status bar', () => {
+  type FetchStub = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+  const json = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+  const session = makeSession({
+    id: 'ses_dlv', project_id: 'prj_01JCALCULADORA', project_name: 'calculadora', delivery_policy: 'Manual',
+    cards: [makeCard({ id: 'crd_a', session_id: 'ses_dlv', code: 'K-1', column: 'Done' })],
+  });
+  const folder = (waiting: unknown, delivered: string[] = []): unknown[] => [{
+    folder_id: 'fld_starter_primary', delivered, undelivered: delivered.length > 0 ? [] : ['crd_a'], waiting, unverified_by_integration: false,
+  }];
+  let onEvent: ((frame: { seq: number; stream: 'session'; type: string }) => void) | null = null;
+  const urlOf = (input: RequestInfo | URL): string => (typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url);
+
+  /** Stubs fetch with `METHOD /suffix` answers (the latest status first); returns the calls. */
+  function stubDaemon(answers: Record<string, () => Response | Promise<Response>>): Mock<FetchStub> {
+    const fetchSpy = vi.fn<FetchStub>((input, init) => {
+      const url = urlOf(input);
+      const key = Object.keys(answers).find((k) => k.startsWith(`${init?.method ?? 'GET'} `) && url.endsWith(k.split(' ')[1] ?? ''));
+      return Promise.resolve(key === undefined ? json(session) : (answers[key] ?? (() => json(null)))());
+    });
+    vi.stubGlobal('fetch', fetchSpy);
+    useSessionStore.getState().setClient({
+      ...createSpec003ApiClient('http://127.0.0.1:4310'),
+      connectSessionEvents: (_sid, handlers) => { onEvent = handlers.onEvent; return () => {}; },
+    });
+    return fetchSpy;
+  }
+  const calls = (spy: Mock<FetchStub>, what: string): number =>
+    spy.mock.calls.filter(([input, init]) => `${init?.method ?? 'GET'} ${urlOf(input)}`.startsWith(what.split(' ')[0] ?? '') && urlOf(input).endsWith(what.split(' ')[1] ?? '')).length;
+
+  beforeEach(() => {
+    useSessionStore.getState().reset();
+    useSessionStore.getState().setSessions([session]);
+    useProjectStore.setState({ projects: [makeStarterProject()] });
+  });
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    useSessionStore.getState().reset();
+    useProjectStore.getState().reset();
+  });
+
+  it('Deliver now posts /deliver and shows the outcome; the timing switch PATCHes delivery_policy live', async () => {
+    let status = folder({ wait: 'you' });
+    const spy = stubDaemon({
+      'GET /delivery-status': () => json(status),
+      'POST /deliver': () => { status = folder(null, ['crd_a']); return json({ results: [{ folder_id: 'fld_starter_primary', delivery_id: 'dlv_1', outcome: { outcome: 'delivered', previous_head: 'a', delivered_head: 'b' } }] }); },
+      'PATCH /sessions/ses_dlv': () => json({ ...session, delivery_policy: 'AfterEachCard' }),
+    });
+    render(<Harness initialSessionId="ses_dlv" />);
+    const line = await screen.findByTestId('delivery-folder-fld_starter_primary');
+    expect(line.textContent).toContain('Main Repo');
+    expect(line.textContent).toContain('0 delivered· 1 waiting: waits for you to deliver');
+
+    fireEvent.click(screen.getByTestId('session-delivery-trigger'));
+    fireEvent.click(screen.getByTestId('session-deliver-now'));
+    expect((await screen.findByTestId('delivery-status-notice')).textContent).toBe('Delivered 1 folder.');
+    expect((await screen.findByTestId('session-delivery-notice')).textContent).toBe('Delivered 1 folder.');
+    await waitFor(() => { expect(screen.getByTestId('delivery-folder-fld_starter_primary').textContent).toContain('1 delivered'); });
+    expect(calls(spy, 'POST /api/sessions/ses_dlv/deliver')).toBe(1);
+
+    fireEvent.change(screen.getByTestId('session-delivery-timing'), { target: { value: 'AfterEachCard' } });
+    await waitFor(() => { expect(calls(spy, 'PATCH /api/sessions/ses_dlv')).toBe(1); });
+    const patch = spy.mock.calls.find(([, init]) => init?.method === 'PATCH');
+    const body = patch?.[1]?.body;
+    expect(JSON.parse(typeof body === 'string' ? body : '{}')).toMatchObject({ delivery_policy: 'AfterEachCard' });
+    await waitFor(() => { expect(calls(spy, 'GET /delivery-status')).toBe(3); });
+  });
+
+  it('a delivery refused for a dirty checkout shows its reason; Try again delivers again and a refusal shows inline', async () => {
+    const reason = "The target's checkout has uncommitted changes";
+    const spy = stubDaemon({
+      'GET /delivery-status': () => json(folder({ wait: 'refused', reason, files: ['src/app.ts'] })),
+      'POST /deliver': () => json({ status: 422, detail: 'The session is busy delivering' }, 422),
+    });
+    render(<Harness initialSessionId="ses_dlv" />);
+    const line = await screen.findByTestId('delivery-folder-fld_starter_primary');
+    expect(line.textContent).toContain('1 waiting: files in the way: src/app.ts');
+    expect(screen.queryByTestId('delivery-try-again-fld_starter_primary')).toBeNull();
+    fireEvent.click(line);
+    expect(screen.getByTestId('delivery-folder-details-fld_starter_primary').textContent).toContain('src/app.ts');
+    expect(screen.getByTestId('delivery-refused-reason-fld_starter_primary').textContent).toBe(reason);
+    expect(screen.queryByTestId('delivery-bring-target-fld_starter_primary')).toBeNull();
+    fireEvent.click(screen.getByTestId('delivery-try-again-fld_starter_primary'));
+    expect((await screen.findByTestId('delivery-status-error')).textContent).toContain('The session is busy delivering');
+    expect(calls(spy, 'POST /api/sessions/ses_dlv/deliver')).toBe(1);
+  });
+
+  it('a conflict shows its files and Bring target into session; a delivery event refreshes the bar', async () => {
+    let status = folder({ wait: 'conflict', files: ['src/calc.ts'] });
+    const spy = stubDaemon({
+      'GET /delivery-status': () => json(status),
+      'POST /folders/fld_starter_primary/bring-target': () => json({ outcome: 'conflict', files: ['src/calc.ts'] }),
+    });
+    render(<Harness initialSessionId="ses_dlv" />);
+    fireEvent.click(await screen.findByTestId('delivery-folder-fld_starter_primary'));
+    expect(screen.getByTestId('delivery-folder-details-fld_starter_primary').textContent).toContain('src/calc.ts');
+    fireEvent.click(screen.getByTestId('delivery-bring-target-fld_starter_primary'));
+    expect((await screen.findByTestId('delivery-status-notice')).textContent).toContain('a card to fix them was added');
+    expect(calls(spy, 'POST /api/sessions/ses_dlv/folders/fld_starter_primary/bring-target')).toBe(1);
+
+    status = folder(null, ['crd_a']);
+    onEvent?.({ seq: 9, stream: 'session', type: 'delivery_finished' });
+    await waitFor(() => { expect(screen.getByTestId('delivery-folder-fld_starter_primary').textContent).toContain('1 delivered'); });
+  });
+
+  it('under Manual, a target brought in asks to try again instead of claiming a delivery', async () => {
+    stubDaemon({
+      'GET /delivery-status': () => json(folder({ wait: 'conflict', files: ['src/calc.ts'] })),
+      'POST /folders/fld_starter_primary/bring-target': () => json({ outcome: 'merged', commit: 'c0ffee' }),
+    });
+    render(<Harness initialSessionId="ses_dlv" />);
+    fireEvent.click(await screen.findByTestId('delivery-folder-fld_starter_primary'));
+    fireEvent.click(screen.getByTestId('delivery-bring-target-fld_starter_primary'));
+    expect((await screen.findByTestId('delivery-status-notice')).textContent).toBe('The target is in the session now. Try again to deliver.');
+  });
+
+  it('reads the status one at a time, so an older answer never replaces a newer one', async () => {
+    let status = folder({ wait: 'you' });
+    const pending: (() => void)[] = [];
+    stubDaemon({
+      'GET /delivery-status': () => {
+        const body = status;
+        return new Promise<Response>((resolve) => { pending.push(() => { resolve(json(body)); }); });
+      },
+    });
+    render(<Harness initialSessionId="ses_dlv" />);
+    await waitFor(() => { expect(pending).toHaveLength(1); });
+    status = folder(null, ['crd_a']);
+    onEvent?.({ seq: 1, stream: 'session', type: 'card_merged' });
+    onEvent?.({ seq: 2, stream: 'session', type: 'delivery_finished' });
+    // Every read waiting is answered newest first, until the bar settles.
+    await waitFor(() => {
+      for (const answer of pending.splice(0).reverse()) answer();
+      expect(screen.getByTestId('delivery-folder-fld_starter_primary').textContent).toContain('1 delivered');
+    });
+  });
+
+  it.each([
+    ['uncommitted', 'uncommitted changes would be overwritten', ['docs/plan.md'], 'files in the way: docs/plan.md'],
+    ['ignored', 'uncommitted changes would be overwritten; Git ignores docs/spec.md, so move them away', ['docs/spec.md', 'a.md', 'b.md', 'c.md'], 'files in the way: docs/spec.md, a.md, b.md and 1 more'],
+  ])('a document wait for %s files names their paths on the line', async (_kind, reason, files, shown) => {
+    stubDaemon({ 'GET /delivery-status': () => json(folder({ wait: 'refused', reason, files })) });
+    render(<Harness initialSessionId="ses_dlv" />);
+    const line = await screen.findByTestId('delivery-folder-fld_starter_primary');
+    expect(line.textContent).toContain(shown);
+    fireEvent.click(line);
+    expect(screen.getByTestId('delivery-refused-reason-fld_starter_primary').textContent).toBe(reason);
+  });
+});
+
+function docsClientOf(
+  items: readonly SessionDocumentItem[],
+  copy: (sid: SessionId, req: CopySessionDocsRequest) => Promise<CopySessionDocsResponse>,
+): GitDeliveryApiClient {
+  return {
+    getIdentity: () => Promise.reject(new Error('not used')),
+    readIdentity: () => Promise.reject(new Error('not used')),
+    listSessionDocuments: () => Promise.resolve(items),
+    copySessionDocuments: copy,
+  };
+}
+
+describe('Documents: Copy to project and the repository sync setting', () => {
+  afterEach(() => {
+    cleanup();
+    useSessionStore.getState().reset();
+    useProjectStore.getState().reset();
+  });
+
+  it('copies the ticked documents to docs/factory/ and re-asks with the exact list the daemon names', async () => {
+    useProjectStore.setState({ projects: [makeStarterProject()] });
+    useSessionStore.getState().setSessions([makeSession({ id: 'ses_docs', project_id: 'prj_01JCALCULADORA', project_name: 'calculadora' })]);
+    const answers: CopySessionDocsResponse[] = [
+      { folder_id: 'fld_starter_primary', written_paths: [], existing_paths: ['docs/factory/spec.md'] },
+      { folder_id: 'fld_starter_primary', written_paths: [], existing_paths: ['docs/factory/spec.md', 'docs/factory/cards/K-1.md'] },
+      { folder_id: 'fld_starter_primary', written_paths: ['docs/factory/spec.md', 'docs/factory/cards/K-1.md'] },
+    ];
+    const copy = vi.fn<(sid: SessionId, req: CopySessionDocsRequest) => Promise<CopySessionDocsResponse>>()
+      .mockImplementation(() => Promise.resolve(answers.shift() ?? { folder_id: 'fld_starter_primary', written_paths: [] }));
+    const client = docsClientOf([
+      { relative_path: 'spec.md', kind: 'spec', title: 'Spec' },
+      { relative_path: 'cards/K-1.md', kind: 'card', title: 'K-1: Login' },
+      { relative_path: 'reports/review.md', kind: 'report', title: 'Review report' },
+    ], copy);
+    render(<Harness initialSessionId="ses_docs" documentsClient={client} />);
+    fireEvent.click(screen.getByTestId('session-delivery-trigger'));
+    fireEvent.click(screen.getByTestId('session-copy-to-project'));
+    const checklist = await screen.findByTestId('copy-to-project-checklist');
+    expect(checklist.textContent).toContain('Documents');
+    expect(checklist.textContent).toContain('Cards');
+    expect(checklist.textContent).toContain('Reports');
+    expect(screen.getByTestId<HTMLInputElement>('copy-to-project-subdir-input').value).toBe('docs/factory/');
+    fireEvent.click(screen.getByTestId('copy-to-project-item-reports/review.md'));
+    fireEvent.click(screen.getByTestId('copy-to-project-confirm'));
+    const want = { folder_id: 'fld_starter_primary', relative_paths: ['spec.md', 'cards/K-1.md'], target_subdir: 'docs/factory/' };
+    await waitFor(() => expect(copy).toHaveBeenNthCalledWith(1, 'ses_docs', want));
+    expect((await screen.findByTestId('copy-to-project-overwrite')).textContent).toContain('docs/factory/spec.md');
+    fireEvent.click(screen.getByTestId('copy-to-project-confirm'));
+    await waitFor(() => expect(copy).toHaveBeenNthCalledWith(2, 'ses_docs', { ...want, confirm_overwrite: ['docs/factory/spec.md'] }));
+    // A file appeared meanwhile: the new list is asked again, never sent unconfirmed.
+    await waitFor(() => expect(screen.getByTestId('copy-to-project-overwrite').textContent).toContain('docs/factory/cards/K-1.md'));
+    fireEvent.click(screen.getByTestId('copy-to-project-confirm'));
+    await waitFor(() => expect(copy).toHaveBeenNthCalledWith(3, 'ses_docs', { ...want, confirm_overwrite: ['docs/factory/spec.md', 'docs/factory/cards/K-1.md'] }));
+    await waitFor(() => expect(screen.queryByTestId('copy-to-project-dialog')).toBeNull());
+    for (const call of copy.mock.calls) expect(call[1]).not.toHaveProperty('overwrite');
+  });
+
+  it('keeps documents out of the repository by default; turning sync on keeps the other settings, and an unsafe path is refused', async () => {
+    const project: Project = { ...makeStarterProject(), settings: { delivery_policy: 'Manual', env_names: ['HOME'] } };
+    const update = vi.fn<(req: UpdateProjectRequest) => Promise<null>>().mockResolvedValue(null);
+    render(<FoldersTab project={project} onUpdateFolders={update} />);
+    const toggle = screen.getByTestId<HTMLInputElement>('folders-documents-sync-toggle');
+    expect(toggle.checked).toBe(false);
+    expect(screen.queryByTestId('folders-documents-path-input')).toBeNull();
+    fireEvent.click(toggle);
+    await waitFor(() => expect(update).toHaveBeenCalledWith({ settings: { delivery_policy: 'Manual', env_names: ['HOME'], documents_of_record: true } }));
+    const path = screen.getByTestId<HTMLInputElement>('folders-documents-path-input');
+    expect(path.value).toBe('docs/');
+    for (const [bad, why] of [['../outside', '..'], ['/etc/docs', 'Absolute'], ['.git/docs', '.git'], ['notes/.prometheon', '.prometheon']] as const) {
+      fireEvent.change(path, { target: { value: bad } });
+      fireEvent.blur(path);
+      expect(screen.getByTestId('folders-documents-path-error').textContent).toContain(why);
+    }
+    expect(update).toHaveBeenCalledTimes(1);
+    fireEvent.change(path, { target: { value: 'docs/specs' } });
+    fireEvent.blur(path);
+    await waitFor(() => expect(update).toHaveBeenLastCalledWith({ settings: { delivery_policy: 'Manual', env_names: ['HOME'], documents_of_record: true, documents_folder: 'docs/specs' } }));
+  });
+
+  it('an empty conflict list says the folder changed instead of a copy; an empty subfolder is refused; closing waits for the copy', async () => {
+    useProjectStore.setState({ projects: [makeStarterProject()] });
+    useSessionStore.getState().setSessions([makeSession({ id: 'ses_docs2', project_id: 'prj_01JCALCULADORA', project_name: 'calculadora' })]);
+    let answer: (r: CopySessionDocsResponse) => void = () => {};
+    const copy = vi.fn<(sid: SessionId, req: CopySessionDocsRequest) => Promise<CopySessionDocsResponse>>()
+      .mockResolvedValueOnce({ folder_id: 'fld_starter_primary', written_paths: [], existing_paths: ['docs/factory/spec.md'] })
+      .mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    render(<Harness initialSessionId="ses_docs2" documentsClient={docsClientOf([{ relative_path: 'spec.md', kind: 'spec', title: 'Spec' }], copy)} />);
+    fireEvent.click(screen.getByTestId('session-delivery-trigger'));
+    fireEvent.click(screen.getByTestId('session-copy-to-project'));
+    await screen.findByTestId('copy-to-project-item-spec.md');
+    const subdir = screen.getByTestId('copy-to-project-subdir-input');
+    fireEvent.change(subdir, { target: { value: ' ' } });
+    expect(screen.getByTestId('copy-to-project-subdir-hint').textContent).toContain('.');
+    expect(screen.getByTestId<HTMLButtonElement>('copy-to-project-confirm').disabled).toBe(true);
+    fireEvent.change(subdir, { target: { value: 'docs/factory/' } });
+    fireEvent.click(screen.getByTestId('copy-to-project-confirm'));
+    await screen.findByTestId('copy-to-project-overwrite');
+    fireEvent.click(screen.getByTestId('copy-to-project-confirm'));
+    await waitFor(() => expect(copy).toHaveBeenCalledTimes(2));
+    expect(screen.getByTestId<HTMLInputElement>('copy-to-project-item-spec.md').disabled).toBe(true);
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+    expect(screen.getByTestId('copy-to-project-dialog')).toBeDefined();
+    answer({ folder_id: 'fld_starter_primary', written_paths: [], existing_paths: [] });
+    expect((await screen.findByTestId('copy-to-project-error')).textContent).toBe('The folder changed; copy again.');
+    expect(screen.queryByTestId('copy-to-project-overwrite')).toBeNull();
+    expect(screen.queryByTestId('session-delivery-notice')).toBeNull();
+  });
+
+  it('a 409 without existing_paths is the daemon error, with its reason', async () => {
+    const answers = [
+      new Response(JSON.stringify({ status: 409, detail: 'The workspace store is locked by another daemon', fields: [] }), { status: 409 }),
+      new Response(JSON.stringify({ folder_id: 'fld', written_paths: [], existing_paths: ['docs/a.md'] }), { status: 409 }),
+    ];
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(() => Promise.resolve(answers.shift() ?? new Response('{}'))));
+    const client = createGitDeliveryApiClient('http://127.0.0.1:4310');
+    const req = { folder_id: 'fld', target_subdir: 'docs/factory/' };
+    await expect(client.copySessionDocuments?.('ses_x', req)).rejects.toThrow('The workspace store is locked by another daemon');
+    await expect(client.copySessionDocuments?.('ses_x', req)).resolves.toMatchObject({ existing_paths: ['docs/a.md'] });
+    vi.unstubAllGlobals();
+  });
+});
+
+describe('Summary: first version and the cards an ended session left', () => {
+  type FetchStub = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+  const json = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+  const start = Date.UTC(2026, 11, 18, 9, 0);
+  const cardU = makeCard({ id: 'crd_u', session_id: 'ses_fv', code: 'U-1', column: 'InProgress', commits_count: 0 });
+  const cardC = makeCard({ id: 'crd_c', session_id: 'ses_fv', code: 'U-2', column: 'Backlog', commits_count: 2 });
+  const base = (over: Partial<Session> = {}): Session => makeSession({
+    id: 'ses_fv', status: 'Completed', created_at_utc_ms: start, cards: [cardU, cardC], ...over,
+  });
+  const props = { agents: [], flows: [], selectedTurnId: null, visibleViewIds: ['summary', 'timeline'] as const, onSelectTurn: (): void => undefined, onAddTurn: (): void => undefined, onOpenView: (): void => undefined };
+  function Live(): ReactElement | null {
+    const session = useSessionStore((s) => s.sessions[0]);
+    return session === undefined ? null : <SummaryView session={session} {...props} visibleViewIds={[...props.visibleViewIds]} />;
+  }
+  const urlOf = (input: RequestInfo | URL): string => (typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url);
+  function stub(answer: (url: string, init?: RequestInit) => Response): Mock<FetchStub> {
+    const spy = vi.fn<FetchStub>((input, init) => Promise.resolve(answer(urlOf(input), init)));
+    vi.stubGlobal('fetch', spy);
+    useSessionStore.getState().setClient({ ...createSpec003ApiClient('http://127.0.0.1:4310'), connectSessionEvents: () => () => {} });
+    return spy;
+  }
+  afterEach(() => { cleanup(); vi.unstubAllGlobals(); useSessionStore.getState().reset(); });
+
+  it('opens with the minutes from the stored first-version date, and the Timeline marks it with that date', () => {
+    const session = base({ first_version_at_utc_ms: start + 42 * 60_000 });
+    render(<SummaryView session={session} {...props} visibleViewIds={['summary']} />);
+    expect(screen.getByTestId('summary-first-version').textContent).toBe('First version after 42 minutes');
+    cleanup();
+    render(<TimelineView session={session} {...props} visibleViewIds={['timeline']} />);
+    expect(screen.getByTestId('timeline-first-version').textContent).toBe(`First version · ${formatDateTimeStamp(start + 42 * 60_000)}`);
+    cleanup();
+    render(<SummaryView session={base()} {...props} visibleViewIds={['summary']} />);
+    expect(screen.queryByTestId('summary-first-version')).toBeNull();
+  });
+
+  it.each([
+    ['Running', false], ['Paused', false], ['Failed', true], ['Completed', true], ['Stopped', true], ['Cancelled', true],
+  ] as const)('shows Keep and Delete for unfinished cards only once the session ended (%s)', (status, shown) => {
+    render(<SummaryView session={base({ status })} {...props} visibleViewIds={['summary']} />);
+    expect(screen.queryByTestId('summary-keep-card-U-1') !== null).toBe(shown);
+    expect(screen.queryByTestId('summary-card-menu-U-1') !== null).toBe(shown);
+  });
+
+  it('Keep is saved on the daemon and the card then shows its branch kept', async () => {
+    const spy = stub((_url, init) => json(init?.method === 'PATCH' ? base({ cards: [{ ...cardU, keep_unfinished_branch: true }, cardC] }) : []));
+    useSessionStore.getState().setSessions([base()]);
+    render(<Live />);
+    fireEvent.click(screen.getByTestId('summary-keep-card-U-1'));
+    expect(await screen.findByTestId('summary-kept-U-1')).toBeTruthy();
+    const patch = spy.mock.calls.find(([, init]) => init?.method === 'PATCH');
+    expect(patch === undefined ? '' : urlOf(patch[0])).toContain('/api/sessions/ses_fv/cards/crd_u');
+    expect(JSON.parse(typeof patch?.[1]?.body === 'string' ? patch[1].body : '{}')).toEqual({ keep_unfinished_branch: true });
+  });
+
+  it('asks before deleting a card with commits and confirms the loss only after the user agrees', async () => {
+    const spy = stub((url) => json(url.includes('confirm_delete_commits=true') ? base({ cards: [cardU] }) : []));
+    useSessionStore.getState().setSessions([base()]);
+    render(<Live />);
+    fireEvent.click(screen.getByTestId('summary-card-menu-U-2'));
+    fireEvent.click(screen.getByTestId('summary-delete-card-U-2'));
+    expect(screen.getByTestId('summary-delete-card-dialog').textContent).toContain('Its 2 commits will be lost');
+    expect(spy.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false);
+    fireEvent.click(screen.getByTestId('summary-delete-card-confirm'));
+    await waitFor(() => { expect(screen.queryByTestId('summary-unfinished-U-2')).toBeNull(); });
+    const deletes = spy.mock.calls.filter(([, init]) => init?.method === 'DELETE').map(([input]) => urlOf(input));
+    expect(deletes).toEqual(['http://127.0.0.1:4310/api/sessions/ses_fv/cards/crd_c?confirm_delete_commits=true']);
+  });
+
+  it.each([
+    ['card_running', 'The card is still running. Stop it first, then delete it.'],
+    ['card_branch_moved', 'The card branch changed since it was read. Reload the session and try again.'],
+  ])('a refusal (%s) becomes one plain sentence and the list stays', async (code, sentence) => {
+    stub(() => json({ status: 409, detail: 'refused', fields: [{ field: 'card_id', code, message: 'refused' }] }, 409));
+    useSessionStore.getState().setSessions([base()]);
+    render(<Live />);
+    fireEvent.click(screen.getByTestId('summary-card-menu-U-1'));
+    fireEvent.click(screen.getByTestId('summary-delete-card-U-1'));
+    expect((await screen.findByTestId('summary-unfinished-error')).textContent).toBe(sentence);
+    expect(screen.getByTestId('summary-unfinished-U-1')).toBeTruthy();
+  });
+
+  it('uncommitted work found by the daemon asks the same question before deleting', async () => {
+    stub(() => json({ status: 409, detail: 'refused', fields: [{ field: 'card_id', code: 'uncommitted_changes_would_be_lost', message: 'refused' }] }, 409));
+    useSessionStore.getState().setSessions([base()]);
+    render(<Live />);
+    fireEvent.click(screen.getByTestId('summary-card-menu-U-1'));
+    fireEvent.click(screen.getByTestId('summary-delete-card-U-1'));
+    expect((await screen.findByTestId('summary-delete-card-dialog')).textContent).toContain('uncommitted changes will be lost');
+  });
+});
+
+describe('Take back a delivery and send its cards back to the Backlog', () => {
+  type FetchStub = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+  const json = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+  const urlOf = (input: RequestInfo | URL): string => (typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url);
+  const taken = (id: string, code: string, title: string, mark: string | null): ReturnType<typeof makeCard> =>
+    makeCard({ id, session_id: 'ses_tb', code, title, column: 'Done', ...(mark === null ? {} : { taken_back_delivery_id: mark }) });
+  const session = makeSession({
+    id: 'ses_tb', project_id: 'prj_01JCALCULADORA', project_name: 'calculadora',
+    cards: [taken('crd_a', 'K-1', 'Add the plot', 'dlv_1'), taken('crd_b', 'K-2', 'Zoom the plot', 'dlv_1'), taken('crd_c', 'K-3', 'Keep the keypad', null)],
+  });
+  const record = { delivery_id: 'dlv_1', repo: '/r', target_branch: 'main', previous_head: 'a1', delivered_head: 'b2', delivered_at_utc_ms: 1_765_000_000_000, folder_id: 'fld_starter_primary', cards: ['crd_a'] };
+  const preview = (blocked?: unknown): unknown => ({
+    delivery_id: 'dlv_1', commits: ['1234567890abc', 'fedcba9876543'], files: [{ path: 'src/plot.ts', status: 'modified', insertions: 12, deletions: 3 }], cards: ['crd_a'], ...(blocked === undefined ? {} : { blocked }),
+  });
+  const refusal = (code: string, detail: string): Response => json({ status: 409, detail, fields: [{ field: 'delivery_id', code, message: detail }] }, 409);
+
+  function stubDaemon(answers: Record<string, () => Response>): Mock<FetchStub> {
+    const spy = vi.fn<FetchStub>((input, init) => {
+      const url = urlOf(input);
+      const key = Object.keys(answers).find((k) => k.startsWith(`${init?.method ?? 'GET'} `) && url.endsWith(k.split(' ')[1] ?? ''));
+      return Promise.resolve(key === undefined ? json(url.endsWith('/delivery-status') ? [] : session) : (answers[key] ?? (() => json(null)))());
+    });
+    vi.stubGlobal('fetch', spy);
+    useSessionStore.getState().setClient({ ...createSpec003ApiClient('http://127.0.0.1:4310'), connectSessionEvents: () => () => {} });
+    useSessionStore.getState().setTakeBackClient(createTakeBackApiClient('http://127.0.0.1:4310'));
+    return spy;
+  }
+  const posts = (spy: Mock<FetchStub>, suffix: string): number =>
+    spy.mock.calls.filter(([input, init]) => init?.method === 'POST' && urlOf(input).endsWith(suffix)).length;
+  const openPreview = async (): Promise<void> => {
+    fireEvent.click(screen.getByTestId('session-delivery-trigger'));
+    fireEvent.click(screen.getByTestId('session-take-back-delivery'));
+    fireEvent.click(await screen.findByTestId('take-back-choose-dlv_1'));
+  };
+
+  beforeEach(() => {
+    useSessionStore.getState().reset();
+    useSessionStore.getState().setSessions([session]);
+    useProjectStore.setState({ projects: [{ ...makeStarterProject(), settings: { documents_of_record: true } }] });
+  });
+  afterEach(() => { cleanup(); vi.unstubAllGlobals(); useSessionStore.getState().reset(); useProjectStore.getState().reset(); });
+
+  it('asks the preview only once a delivery is picked, shows what goes away, and confirming takes it back and reads the session again', async () => {
+    const spy = stubDaemon({ 'GET /deliveries': () => json([record]), 'POST /take-back/preview': () => json(preview()), 'POST /take-back': () => json({ ...record, taken_back: { revert_commit: 'c3', taken_back_at_utc_ms: 1 } }) });
+    render(<Harness initialSessionId="ses_tb" />);
+    fireEvent.click(screen.getByTestId('session-delivery-trigger'));
+    fireEvent.click(screen.getByTestId('session-take-back-delivery'));
+    await screen.findByTestId('take-back-choose-dlv_1');
+    expect(posts(spy, '/take-back/preview')).toBe(0);
+    fireEvent.click(screen.getByTestId('take-back-choose-dlv_1'));
+    const shown = (await screen.findByTestId('take-back-preview')).textContent;
+    for (const part of ['1234567', 'fedcba9', 'src/plot.ts', '+12', '−3', 'Add the plot']) expect(shown).toContain(part);
+    expect(screen.getByTestId('take-back-documents-note')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('take-back-confirm'));
+    await waitFor(() => { expect(screen.queryByTestId('take-back-dialog')).toBeNull(); });
+    expect(posts(spy, '/api/sessions/ses_tb/deliveries/dlv_1/take-back')).toBe(1);
+    expect(posts(spy, '/take-back/preview')).toBe(1);
+    expect(spy.mock.calls.some(([input, init]) => (init?.method ?? 'GET') === 'GET' && urlOf(input).endsWith('/api/sessions/ses_tb'))).toBe(true);
+  });
+
+  it.each([
+    [{ outcome: 'refused', reason: "The target's checkout has uncommitted changes", files: ['src/app.ts'] }, ["The target's checkout has uncommitted changes", 'src/app.ts']],
+    [{ outcome: 'conflict', files: ['src/calc.ts'] }, ['Later commits change the same lines', 'src/calc.ts']],
+    [{ outcome: 'already_taken_back', revert_commit: 'abcdef0123' }, ['already taken back by commit abcdef0']],
+  ])('a blocked preview (%o) shows why and offers no confirm', async (blocked, parts) => {
+    stubDaemon({ 'GET /deliveries': () => json([record]), 'POST /take-back/preview': () => json(preview(blocked)) });
+    render(<Harness initialSessionId="ses_tb" />);
+    await openPreview();
+    const banner = (await screen.findByTestId('take-back-blocked')).textContent;
+    for (const part of parts) expect(banner).toContain(part);
+    expect(screen.queryByTestId('take-back-confirm')).toBeNull();
+  });
+
+  it.each([
+    [refusal('session_busy', 'A step of the session is running'), 'A step of the session is running. Take it back once it has finished.'],
+    [refusal('later_commits_conflict', 'Later commits change the same lines: src/a.ts'), 'Later commits change the same lines, so this delivery cannot be taken back cleanly.'],
+    [json({ status: 409, detail: 'The daemon says no' }, 409), 'The daemon says no'],
+  ])('a refused take-back becomes one sentence and the dialog stays open (%#)', async (answer, sentence) => {
+    stubDaemon({ 'GET /deliveries': () => json([record]), 'POST /take-back/preview': () => json(preview()), 'POST /take-back': () => answer });
+    render(<Harness initialSessionId="ses_tb" />);
+    await openPreview();
+    fireEvent.click(await screen.findByTestId('take-back-confirm'));
+    expect((await screen.findByTestId('take-back-error')).textContent).toContain(sentence);
+    expect(screen.getByTestId('take-back-dialog')).toBeTruthy();
+  });
+
+  it('the board marks taken-back Done cards, filters to them, and sends one or all back to the Backlog', async () => {
+    const backlog = (ids: readonly string[]): Session => ({ ...session, cards: session.cards.map((c) => (ids.includes(c.id) ? { ...c, column: 'Backlog' as const, taken_back_delivery_id: null } : c)) });
+    let answer: () => Response = () => json(backlog(['crd_a']));
+    const spy = stubDaemon({ 'POST /cards/requeue-taken-back': () => answer() });
+    function Live(): ReactElement | null {
+      const live = useSessionStore((s) => s.sessions[0]);
+      return live === undefined ? null : <BoardView session={live} agents={[]} flows={[]} selectedTurnId={null} visibleViewIds={['board']} onSelectTurn={() => undefined} onOpenView={() => undefined} onAddTurn={() => undefined} />;
+    }
+    render(<Live />);
+    expect(screen.getAllByTestId('board-col-Done')).toHaveLength(1);
+    expect(screen.getByTestId('session-view-board').querySelectorAll('[data-testid^="board-col-"]')).toHaveLength(6);
+    expect(screen.getByTestId('board-card-taken-back-K-1')).toBeTruthy();
+    expect(screen.queryByTestId('board-card-taken-back-K-3')).toBeNull();
+    fireEvent.click(screen.getByTestId('board-filter-taken-back'));
+    expect(screen.queryByTestId('board-card-K-3')).toBeNull();
+    expect(screen.getByTestId('board-card-K-2')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('board-filter-taken-back'));
+
+    fireEvent.click(screen.getByTestId('board-backlog-K-1'));
+    await waitFor(() => { expect(screen.queryByTestId('board-card-taken-back-K-1')).toBeNull(); });
+    const bodies = spy.mock.calls.filter(([, init]) => init?.method === 'POST').map(([, init]) => JSON.parse(typeof init?.body === 'string' ? init.body : 'null'));
+    expect(bodies).toEqual([{ card_ids: ['crd_a'] }]);
+    expect(screen.queryByTestId('board-backlog-all')).toBeNull();
+
+    answer = () => refusal('card_has_commits', "Card K-2's branch holds 1 commit(s) not in the session");
+    fireEvent.click(screen.getByTestId('board-backlog-K-2'));
+    expect((await screen.findByTestId('board-backlog-error-crd_b')).textContent).toContain('The card branch has commits that are not in the session.');
+
+    cleanup();
+    useSessionStore.getState().setSessions([session]);
+    answer = () => json(backlog(['crd_a', 'crd_b']));
+    render(<Live />);
+    fireEvent.click(screen.getByTestId('board-backlog-all'));
+    await waitFor(() => { expect(screen.queryByTestId('board-filter-taken-back')).toBeNull(); });
+    const last = spy.mock.calls.filter(([, init]) => init?.method === 'POST').at(-1);
+    expect(JSON.parse(typeof last?.[1]?.body === 'string' ? last[1].body : 'null')).toEqual({});
+
+    // EPC009-FIX: a tidied-away session branch is said in one sentence; a session that ended
+    // any way but Completed offers no Back to Backlog at all.
+    cleanup();
+    useSessionStore.getState().setSessions([session]);
+    answer = () => refusal('session_branch_gone', 'The session branch prometheon/session-1 was tidied away');
+    render(<Live />);
+    fireEvent.click(screen.getByTestId('board-backlog-K-1'));
+    expect((await screen.findByTestId('board-backlog-error-crd_a')).textContent).toContain('The session branch was tidied away.');
+    cleanup();
+    useSessionStore.getState().setSessions([{ ...session, status: 'Stopped' }]);
+    render(<Live />);
+    expect(screen.getByTestId('board-card-taken-back-K-1')).toBeTruthy();
+    expect(screen.queryByTestId('board-backlog-K-1')).toBeNull();
+    expect(screen.queryByTestId('board-backlog-all')).toBeNull();
   });
 });

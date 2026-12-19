@@ -5,7 +5,6 @@ import type {
   AppSettings,
   CommitAuthorMode,
   DefaultCli,
-  DeliveryPolicy,
   EffectivePreferences,
   Project,
   ProjectId,
@@ -22,7 +21,6 @@ import {
   FIELD_CLASS,
   FieldErrorText,
   Input,
-  NativeSelect,
   PageContainer,
   Panel,
   SectionHeading,
@@ -31,7 +29,6 @@ import {
   ToggleGroup,
   ToggleGroupItem,
 } from '@prometheon/ui';
-import type { NativeSelectOption } from '@prometheon/ui';
 import { CheckCircle2, Plus, RotateCcw, Save, X } from 'lucide-react';
 import { resolveApiBaseUrl } from '../origin';
 import { extractSubmissionError, mergeFieldErrors } from './shared';
@@ -57,10 +54,8 @@ interface SettingsDraft {
   readonly name: string;
   readonly description: string;
   readonly yoloDefaults: boolean;
-  readonly deliveryPolicy: DeliveryPolicy;
   readonly commitAuthorMode: CommitAuthorMode;
   readonly cardCommits: boolean;
-  readonly tidyUp: boolean;
   readonly cleanCodePatternsText: string;
   readonly noteLimitText: string;
   readonly documentsFolder: string;
@@ -75,22 +70,6 @@ interface LocalErrorState {
   readonly projectId: ProjectId;
   readonly message: string | null;
   readonly fields: Record<string, string>;
-}
-
-const DELIVERY_POLICY_OPTIONS: readonly NativeSelectOption[] = [
-  { value: 'AfterEachCard', label: 'After each card' },
-  { value: 'AfterEachRoundIntegration', label: 'After each round (integration)' },
-  { value: 'AfterFinalTurn', label: 'After final turn' },
-  { value: 'Manual', label: 'Manual' },
-];
-
-function parseDeliveryPolicyValue(raw: string): DeliveryPolicy | null {
-  return raw === 'AfterEachCard' ||
-    raw === 'AfterEachRoundIntegration' ||
-    raw === 'AfterFinalTurn' ||
-    raw === 'Manual'
-    ? raw
-    : null;
 }
 
 function parseCommitAuthorModeValue(raw: string): CommitAuthorMode | null {
@@ -108,10 +87,8 @@ function createDraftFromProject(project: Project, sourceKey: string): SettingsDr
     name: project.name,
     description: project.description,
     yoloDefaults: s?.yolo_defaults ?? false,
-    deliveryPolicy: s?.delivery_policy ?? 'AfterEachCard',
     commitAuthorMode: s?.commit_author_mode ?? 'KeepAgentName',
     cardCommits: s?.card_commits ?? false,
-    tidyUp: s?.tidy_up ?? false,
     cleanCodePatternsText: (s?.clean_code_patterns ?? []).join('\n'),
     noteLimitText: s?.note_limit !== undefined && s.note_limit !== null ? String(s.note_limit) : '',
     documentsFolder: s?.documents_folder ?? '',
@@ -240,10 +217,8 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
       draft.name !== baseDraft.name ||
       draft.description !== baseDraft.description ||
       draft.yoloDefaults !== baseDraft.yoloDefaults ||
-      draft.deliveryPolicy !== baseDraft.deliveryPolicy ||
       draft.commitAuthorMode !== baseDraft.commitAuthorMode ||
       draft.cardCommits !== baseDraft.cardCommits ||
-      draft.tidyUp !== baseDraft.tidyUp ||
       draft.cleanCodePatternsText !== baseDraft.cleanCodePatternsText ||
       draft.noteLimitText !== baseDraft.noteLimitText ||
       draft.documentsFolder !== baseDraft.documentsFolder ||
@@ -345,17 +320,16 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
       return;
     }
 
-    // The fields this tab does not edit (YOLO switches, off nodes, ...) go back unchanged:
+    // The fields this tab does not edit (YOLO switches, off nodes, delivery timing and tidy-up,
+    // which live in the Folders tab, ...) go back unchanged:
     // the daemon replaces the settings whole.
     // `git_name`/`git_email` are dropped: commits use the repository's own Git identity (D-069).
     const { git_name: _ignoredName, git_email: _ignoredEmail, ...kept } = project.settings ?? {};
     const nextSettings: ProjectSettings = {
       ...kept,
       yolo_defaults: draft.yoloDefaults,
-      delivery_policy: draft.deliveryPolicy,
       commit_author_mode: draft.commitAuthorMode,
       card_commits: draft.cardCommits,
-      tidy_up: draft.tidyUp,
       clean_code_patterns: cleanCodePatternsToSave(draft.cleanCodePatternsText, project.settings?.clean_code_patterns),
       note_limit: noteLimitParsed.value,
       documents_folder: nullableTrimmed(draft.documentsFolder),
@@ -510,21 +484,9 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
             </div>
           </Panel>
 
-          <Panel title="Sessions, Git & Delivery Defaults" testId="project-settings-git-session">
+          <Panel title="Sessions & Git defaults" testId="project-settings-git-session">
+            <p className="mb-3 text-[11px] text-muted-foreground">When work is delivered and branch tidy-up are set in the Folders tab.</p>
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-              <NativeSelect
-                id="project-settings-delivery-policy"
-                label="Default delivery policy"
-                value={draft.deliveryPolicy}
-                options={DELIVERY_POLICY_OPTIONS}
-                disabled={isBusy}
-                testId="project-settings-delivery-policy"
-                onChange={(raw): void => {
-                  const parsed = parseDeliveryPolicyValue(raw);
-                  if (parsed !== null) updateDraft({ deliveryPolicy: parsed });
-                }}
-              />
-
               <div className="flex flex-col gap-1.5">
                 <span className="text-xs font-medium text-foreground">Commits</span>
                 <ToggleGroup
@@ -565,13 +527,6 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
                   disabled={isBusy}
                   testId="project-settings-card-commits"
                   onChange={(checked): void => { updateDraft({ cardCommits: checked }); }}
-                />
-                <SettingsCheckbox
-                  label="Tidy up scratch outputs after run"
-                  checked={draft.tidyUp}
-                  disabled={isBusy}
-                  testId="project-settings-tidy-up"
-                  onChange={(checked): void => { updateDraft({ tidyUp: checked }); }}
                 />
               </div>
             </div>

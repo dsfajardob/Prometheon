@@ -64,6 +64,7 @@ import type {
   StepSkipCondition,
   TalkDirection,
   TalkLineStepOverride,
+  FieldValidationError,
   TokenUsage, ValidateFlowRequest, ValidateFlowResponse, ValidationDiagnostic, ValidationError, ValidationSeverity, Value,
   YoloConfig,
 } from '@prometheon/contracts';
@@ -76,6 +77,7 @@ import {
 } from './spec002ApiClient';
 import {
   parseEtagRevision,
+  tryParseApiErrorEnvelope,
   tryParseConcurrencyConflictPayload,
 } from './wireHelpers';
 
@@ -141,18 +143,24 @@ export class FlowApiError extends Error {
   readonly status: number;
   readonly code: string;
   readonly validationErrors: readonly ValidationError[];
+  readonly detail: string;
+  /** The field errors of a `{status, detail, fields}` body (e.g. a `DISCLAIMER_REQUIRED` refusal). */
+  readonly fields: readonly FieldValidationError[];
 
   constructor(
     status: number,
     code: string,
     message: string,
     validationErrors: readonly ValidationError[] = [],
+    fields: readonly FieldValidationError[] = [],
   ) {
     super(message);
     this.name = 'FlowApiError';
     this.status = status;
     this.code = code;
     this.validationErrors = validationErrors;
+    this.detail = message;
+    this.fields = fields;
   }
 }
 
@@ -1871,6 +1879,10 @@ async function throwForErrorResponse(response: Response): Promise<never> {
           apiError.message,
           apiError.validation_errors,
         );
+      }
+      const envelope = tryParseApiErrorEnvelope(parsedJson, status);
+      if (envelope !== null) {
+        throw new FlowApiError(status, 'http_error', envelope.detail, [], envelope.fields);
       }
     } catch (err: unknown) {
       if (err instanceof FlowApiError) {

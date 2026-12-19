@@ -65,14 +65,14 @@ impl CliProviderDetector for SelectiveDetector {
 async fn start_daemon(data_dir: &Path, installed: &[&str]) -> TestResult<RunningDaemon> {
     let installed_ids = installed.iter().map(|id| HarnessId::new(*id)).collect();
     let daemon = start_daemon_with_detector(
-        DaemonConfig {
+        support::accepted(DaemonConfig {
             data_dir: data_dir.to_path_buf(),
             host: "127.0.0.1".to_owned(),
             port: 0,
             static_dir: None,
             allowed_origins: Vec::new(),
             git_config_global: support::test_git_config(),
-        },
+        }),
         Arc::new(SelectiveDetector { installed_ids }),
     )
     .await?;

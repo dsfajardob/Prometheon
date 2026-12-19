@@ -476,7 +476,10 @@ fn row_to_session(
     let col_spec_id: Option<String> = row.try_get("spec_id")?;
     let col_spec_version: Option<i64> = row.try_get("spec_version")?;
     let col_snapshot: Option<String> = row.try_get("launch_snapshot_json")?;
+    let col_first_version: Option<i64> = row.try_get("first_version_at_utc_ms")?;
     let mut session: Session = serde_json::from_str(&session_json)?;
+    // Written once outside the session's JSON: the column is the record.
+    session.first_version_at_utc_ms = col_first_version;
     // The launch snapshot is written once at insert; the column wins over later rewrites.
     if let Some(raw) = col_snapshot {
         session.launch_snapshot = Some(serde_json::from_str(&raw)?);
@@ -513,7 +516,8 @@ fn apply_session_folder_bindings(
 
 impl WorkspaceDb {
     /// Names `branch` as the session's branch in `folder_id` (made from `target`) unless its
-    /// binding names one already, and returns the name the binding holds.
+    /// binding names one already, and returns the name the binding holds. The binding keeps
+    /// the target it was launched with: the one branch its deliveries go to.
     pub async fn bind_session_branch(
         &self,
         session_id: &SessionId,
@@ -524,7 +528,8 @@ impl WorkspaceDb {
         let held: String = sqlx::query_scalar(
             "INSERT INTO session_folders (session_id, folder_id, target_branch, session_branch)
              VALUES (?1, ?2, ?3, ?4) ON CONFLICT(session_id, folder_id) DO UPDATE SET
-             session_branch = COALESCE(session_folders.session_branch, excluded.session_branch)
+             session_branch = COALESCE(session_folders.session_branch, excluded.session_branch),
+             target_branch = COALESCE(session_folders.target_branch, excluded.target_branch)
              RETURNING session_branch",
         )
         .bind(session_id.as_str())
@@ -534,6 +539,45 @@ impl WorkspaceDb {
         .fetch_one(self.pool())
         .await?;
         Ok(held)
+    }
+
+    /// Raises the round limit of the session's launch snapshot to `max_rounds` (never lowers
+    /// it): the one change a snapshot takes after launch, when a completed session is reopened
+    /// with one more round to fix a delivery conflict.
+    pub async fn raise_snapshot_max_rounds(
+        &self,
+        session_id: &SessionId,
+        max_rounds: NonZeroU32,
+    ) -> Result<(), DaemonError> {
+        sqlx::query(
+            "UPDATE sessions SET launch_snapshot_json =
+             json_set(launch_snapshot_json, '$.max_rounds', ?2)
+             WHERE id = ?1 AND launch_snapshot_json IS NOT NULL
+             AND COALESCE(json_extract(launch_snapshot_json, '$.max_rounds'), 0) < ?2",
+        )
+        .bind(session_id.as_str())
+        .bind(i64::from(max_rounds.get()))
+        .execute(self.pool())
+        .await?;
+        Ok(())
+    }
+
+    /// Records `at` as the session's first version unless one is recorded already, and says
+    /// whether this call recorded it: set once, never changed after.
+    pub async fn set_first_version(
+        &self,
+        session_id: &SessionId,
+        at: i64,
+    ) -> Result<bool, DaemonError> {
+        let set = sqlx::query(
+            "UPDATE sessions SET first_version_at_utc_ms = ?2
+             WHERE id = ?1 AND first_version_at_utc_ms IS NULL",
+        )
+        .bind(session_id.as_str())
+        .bind(at)
+        .execute(self.pool())
+        .await?;
+        Ok(set.rows_affected() == 1)
     }
 
     /// The highest `C-<n>` card code the session ever held (kept across card deletes), 0 for
@@ -630,7 +674,8 @@ impl WorkspaceDb {
         project_override: Option<(&ProjectId, &str)>,
     ) -> Result<Vec<Session>, DaemonError> {
         let rows = sqlx::query(
-            "SELECT session_json, spec_id, spec_version, launch_snapshot_json
+            "SELECT session_json, spec_id, spec_version, launch_snapshot_json,
+             first_version_at_utc_ms
              FROM sessions
              ORDER BY updated_at_utc_ms DESC, id ASC",
         )
@@ -675,7 +720,8 @@ impl WorkspaceDb {
         project_override: Option<(&ProjectId, &str)>,
     ) -> Result<Option<Session>, DaemonError> {
         let row = sqlx::query(
-            "SELECT session_json, spec_id, spec_version, launch_snapshot_json
+            "SELECT session_json, spec_id, spec_version, launch_snapshot_json,
+             first_version_at_utc_ms
              FROM sessions
              WHERE id = ?1",
         )

@@ -260,7 +260,8 @@ pub struct ProjectSettings {
     pub clean_code_patterns: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note_limit: Option<u32>,
-    /// Folder inside the repository for documents of record (`docs` when missing).
+    /// Folder inside the repository for documents of record (`DEFAULT_DOCUMENTS_PATH` when
+    /// missing); resolved and checked by `ProjectSettings::documents`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub documents_folder: Option<String>,
     /// Keep the session's documents of record in the repository too. Off when missing, so a
@@ -800,6 +801,10 @@ pub struct AgentConfigFile {
     /// The agent's loop guard. [`LoopGuardConfig::default`] when missing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loop_guard: Option<LoopGuardConfig>,
+    /// Keys this version does not know, kept as they were (Rust-only).
+    #[serde(flatten, skip_serializing_if = "crate::storage::UnknownKeys::is_empty")]
+    #[specta(skip)]
+    pub extra: crate::storage::UnknownKeys,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

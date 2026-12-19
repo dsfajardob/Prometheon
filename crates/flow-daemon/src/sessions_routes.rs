@@ -19,23 +19,25 @@ use axum::{
 };
 use flow_contracts::session_runtime::{
     Actor, GateConflict, GateConflictReason, LimitHoldReason, LimitHoldSummary, PauseReason,
+    SessionCommand,
 };
 use flow_contracts::{
-    AgentId, AgentOverride, AgentProfile, AgentRuntimeConfig, AssetHandle, AssetKind, AssetStore,
-    AttemptEnd, AttentionItem, Blake3Hash, BoardColumn, CardExecutionState, CardId,
-    CopySessionDocsRequest, CopySessionDocsResponse, CreateSessionCardRequest,
+    APP_BRANCH_PREFIX, AgentId, AgentOverride, AgentProfile, AgentRuntimeConfig, AssetHandle,
+    AssetKind, AssetStore, AttemptEnd, AttentionItem, Blake3Hash, BoardColumn, CardExecutionState,
+    CardId, CopySessionDocsRequest, CopySessionDocsResponse, CreateSessionCardRequest,
     CreateSessionRequest, CreateSessionTurnInput, EventStore, FieldValidationError, FlowConfigFile,
     FlowEngineBackend, FlowGraph, FlowId, FlowNodeUiMeta, FlowSettings, FolderAccessMode,
     FolderLinkStatus, FolderPreflightStatus, HarnessDescriptor, HarnessId, LinkedFolder,
     LocalServerProbe, NewEvent, NodeId, NodeKind, OutputContract, OutputKind, ProjectId,
     ProjectSpecDetail, ProjectSpecStatus, ProjectSpecVersion, ReviseSessionSpecRequest,
-    ReviseSessionSpecResponse, Session, SessionAttachment, SessionCard, SessionCheckpoint,
-    SessionEvent, SessionFolderBinding, SessionId, SessionLaunchSnapshot, SessionPreflightReport,
-    SessionPreflightResponse, SessionStatus, SessionTemplateConfigFile, SessionTemplateDocument,
-    SessionTurn, SpecDocument, SyncTurnCardsRequest, TriggerAttribution, TurnConversationItem,
-    TurnId, TurnOutputRecord, TurnStatus, UpdateSessionCardRequest, UpdateSessionRequest,
-    UpdateSessionTurnRequest, UpdateSessionYoloRequest, WorkspacePaths, YoloConfig,
-    generate_prefixed_ulid, is_safe_relative_path, now_utc_ms,
+    ReviseSessionSpecResponse, SESSION_TEMPLATE_FILE_SCHEMA_VERSION, Session, SessionAttachment,
+    SessionCard, SessionCheckpoint, SessionEvent, SessionFolderBinding, SessionId,
+    SessionLaunchSnapshot, SessionPreflightReport, SessionPreflightResponse, SessionStatus,
+    SessionTemplateConfigFile, SessionTemplateDocument, SessionTurn, SpecDocument,
+    SyncTurnCardsRequest, TriggerAttribution, TurnConversationItem, TurnId, TurnOutputRecord,
+    TurnStatus, UpdateSessionCardRequest, UpdateSessionRequest, UpdateSessionTurnRequest,
+    UpdateSessionYoloRequest, WorkspacePaths, YoloConfig, generate_prefixed_ulid,
+    is_safe_relative_path, now_utc_ms, session_branch_name,
 };
 use flow_engine::{
     DEFAULT_SPEC_DOC_PATH, LOCAL_MODEL_PREFIX, LimitHold, LimitWhy, PreflightFacts,
@@ -59,15 +61,15 @@ use tokio::io::AsyncWriteExt;
 use crate::{
     agent_configs::preconfigured_agent_profiles,
     definitions::{
-        atomic_write_bytes, definition_sort_key, ensure_no_secret, load_session_definition_entries,
-        parse_json_defs, scan_json_defs,
+        definition_sort_key, ensure_no_secret, load_session_definition_entries, parse_json_defs,
+        scan_json_defs,
     },
     error::{DaemonError, Spec002ApiError},
     flow_configs::{
         list_flow_template_graphs, load_flow_config_document, load_flow_template_config_document,
         read_disabled_nodes_for_flow,
     },
-    folder_probe::{atomic_write_spec_documents_to_folder, probe_existing_folder},
+    folder_probe::{list_branches_readonly, probe_existing_folder},
     gates_routes::GateRouteError,
     git_identity_cache::LaunchBlocker,
     overrides_routes::agent_override_option_errors,
@@ -76,7 +78,10 @@ use crate::{
         default_workspace_record, list_agents_for_scope, open_project_store_for_write,
     },
     routes::AppState,
-    session_driver::{RUN_GONE, remove_session_card_worktrees},
+    session_driver::{
+        Answer, RUN_GONE, card_repos, own_card_branch, remove_session_card_worktrees,
+    },
+    session_storage::SessionStorage,
     sessions_db::{
         apply_turn_status_transition, attach_open_gates, build_session_turn,
         compute_session_status, derive_attention_items, find_next_active_turn_id, gate_closed_by,
@@ -84,6 +89,7 @@ use crate::{
     },
     settings::read_local_model_server_url,
     settings_routes::probe_local_server,
+    stored_files::definition_file_body,
     workspace_stores::{ORPHANED_RUN_REASON, WorkspaceLookup, WorkspaceSearch, WorkspaceStore},
 };
 
@@ -133,6 +139,10 @@ pub fn sessions_router() -> Router<AppState> {
             post(sync_turn_cards),
         )
         .route("/sessions/{id}/cards", post(create_session_card))
+        .route(
+            "/sessions/{id}/cards/requeue-taken-back",
+            post(requeue_taken_back_cards),
+        )
         .route(
             "/sessions/{id}/cards/{card_id}",
             patch(update_session_card).delete(delete_session_card),
@@ -300,26 +310,32 @@ async fn materialize_session_spec_docs(
     previous_docs: Option<&[SpecDocument]>,
     next_docs: &[SpecDocument],
 ) -> Result<(), Spec002ApiError> {
-    let session_dir = session_dir_in_workspace(paths, session_id)?;
+    // Written into the session's storage, never through a link (DOCUMENTS-04).
+    let storage = SessionStorage::of(paths, session_id).map_err(Spec002ApiError::bad_request)?;
+    let failed = |why| Spec002ApiError::internal(format!("Session spec docs not kept: {why}"));
     let mapped_next = map_spec_documents_for_session(next_docs);
+    if mapped_next.is_empty() {
+        return Err(failed("spec must contain at least one document".to_owned()));
+    }
     if let Some(prev) = previous_docs {
         let keep: HashSet<String> = mapped_next
             .iter()
             .map(|d| normalize_spec_doc_path(&d.path))
             .collect();
-        let docs_dir = session_dir.join("docs");
         for old in map_spec_documents_for_session(prev) {
             let rel = normalize_spec_doc_path(&old.path);
-            if !keep.contains(&rel) && is_safe_relative_path(&rel) {
-                let _ = tokio::fs::remove_file(docs_dir.join(&rel)).await;
+            if !keep.contains(&rel) {
+                storage.remove_doc(&rel).await.map_err(failed)?;
             }
         }
     }
-    atomic_write_spec_documents_to_folder(&session_dir, &mapped_next)
-        .await
-        .map_err(|err| {
-            Spec002ApiError::internal(format!("Failed to materialize session spec docs: {err}"))
-        })?;
+    for doc in &mapped_next {
+        let rel = normalize_spec_doc_path(&doc.path);
+        storage
+            .write_doc(&rel, doc.content.as_bytes())
+            .await
+            .map_err(failed)?;
+    }
     Ok(())
 }
 
@@ -447,7 +463,7 @@ async fn list_sessions_across_workspaces(
     Ok(sessions)
 }
 
-async fn find_session_store(
+pub(crate) async fn find_session_store(
     state: &AppState,
     session_id: &SessionId,
     for_write: bool,
@@ -566,11 +582,23 @@ fn resolve_and_validate_session_folders(
                                 format!("Scoped folder '{}' is missing on disk", f.label),
                             ));
                         }
-                        Some(_) => resolved.push(SessionFolderBinding {
-                            folder_id: fid,
-                            target_branch: trim_opt(binding.target_branch),
-                            session_branch: trim_opt(binding.session_branch),
-                        }),
+                        Some(f) => {
+                            let target_branch = trim_opt(binding.target_branch);
+                            match target_branch.as_deref() {
+                                Some(branch) if !is_target_branch_of(f, branch) => {
+                                    errors.push(unknown_target_branch(
+                                        format!("folder_bindings.{idx}.target_branch"),
+                                        f,
+                                        branch,
+                                    ));
+                                }
+                                Some(_) | None => resolved.push(SessionFolderBinding {
+                                    folder_id: fid,
+                                    target_branch,
+                                    session_branch: trim_opt(binding.session_branch),
+                                }),
+                            }
+                        }
                     }
                 }
             }
@@ -621,6 +649,69 @@ fn resolve_and_validate_session_folders(
         ));
     }
     Ok(resolved)
+}
+
+/// A branch a session may deliver into in `folder`: the folder is a Git repository and the
+/// branch is one of its local branches (read from the repository's files), never an app branch.
+fn is_target_branch_of(folder: &LinkedFolder, branch: &str) -> bool {
+    folder.is_git_repo != Some(false)
+        && !branch.starts_with(APP_BRANCH_PREFIX)
+        && list_branches_readonly(&folder.path)
+            .iter()
+            .any(|b| b == branch)
+}
+
+fn unknown_target_branch(
+    field: String,
+    folder: &LinkedFolder,
+    branch: &str,
+) -> FieldValidationError {
+    field_err(
+        field,
+        "unknown_target_branch",
+        format!("'{branch}' is not a local branch of '{}'", folder.label),
+    )
+}
+
+/// The launch's target branches (`folder_target_branches`): each names one of the session's
+/// folders and one of that folder's local branches, never an app branch; it replaces the
+/// binding's default. Branches are read from the repository's files, as the branches route does.
+fn apply_folder_target_branches(
+    mut bindings: Vec<SessionFolderBinding>,
+    chosen: Option<BTreeMap<String, String>>,
+    folders: &[LinkedFolder],
+) -> Result<Vec<SessionFolderBinding>, Spec002ApiError> {
+    let mut errors = Vec::new();
+    for (folder_id, branch) in chosen.unwrap_or_default() {
+        let field = format!("folder_target_branches.{folder_id}");
+        let branch = branch.trim();
+        let folder = folders.iter().find(|f| f.id == folder_id);
+        let Some((binding, folder)) = bindings
+            .iter_mut()
+            .find(|b| b.folder_id == folder_id)
+            .zip(folder)
+        else {
+            errors.push(field_err(
+                field,
+                "folder_not_in_session",
+                format!("Folder '{folder_id}' is not one of this session's folders"),
+            ));
+            continue;
+        };
+        if is_target_branch_of(folder, branch) {
+            binding.target_branch = Some(branch.to_owned());
+        } else {
+            errors.push(unknown_target_branch(field, folder, branch));
+        }
+    }
+    if errors.is_empty() {
+        Ok(bindings)
+    } else {
+        Err(Spec002ApiError::unprocessable(
+            "Target branch validation failed",
+            errors,
+        ))
+    }
 }
 
 /// Who the session starts as in each writable Git folder in scope; a folder without a Git
@@ -1295,6 +1386,8 @@ pub(crate) async fn create_session_as(
     mut req: CreateSessionRequest,
     trigger_attribution: Option<TriggerAttribution>,
 ) -> Result<(StatusCode, Json<Session>), Spec002ApiError> {
+    // Every session start passes here, a trigger's included (FTR-CONSENT).
+    crate::disclaimer::require_accepted(&state).await?;
     let mut errors = Vec::new();
     let flow_launch = req.turns.is_empty() && req.flow_id.is_some();
     if flow_launch {
@@ -1459,10 +1552,14 @@ pub(crate) async fn create_session_as(
         flow_returns_code = flow_outputs_code(&launch_graph, &agents_by_id, &disabled_nodes);
     }
 
-    let resolved_bindings = resolve_and_validate_session_folders(
-        req.folder_bindings.take(),
+    let resolved_bindings = apply_folder_target_branches(
+        resolve_and_validate_session_folders(
+            req.folder_bindings.take(),
+            &linked_folders,
+            flow_returns_code,
+        )?,
+        req.folder_target_branches.take(),
         &linked_folders,
-        flow_returns_code,
     )?;
     let started_as = if flow_returns_code {
         check_git_identity(&state, &resolved_bindings, &linked_folders).await?
@@ -1673,13 +1770,15 @@ async fn get_session(
 ) -> Result<Json<Session>, Spec002ApiError> {
     let session_id = SessionId::new(id);
     let sid = &session_id;
+    let state = &state;
     let found = (state.workspaces)
         .search(&state.db, false, |entry, store| async move {
             let project = Some((&entry.id, entry.name.as_str()));
             let Some(session) = store.db().get_session(sid, project).await? else {
                 return Ok(None);
             };
-            Ok(Some(with_stopped_by(&store, session).await?))
+            let session = with_stopped_by(&store, session).await?;
+            Ok(Some(with_card_git(state, &store, session).await))
         })
         .await?;
     let WorkspaceSearch::Found(session) = found else {
@@ -1698,6 +1797,106 @@ async fn with_stopped_by(
     let checkpoints = store.db().list_checkpoints(&session.id).await?;
     fill_stopped_by(&mut session, &checkpoints);
     Ok(session)
+}
+
+/// Card commit counts already read, by repository, card head and base heads (the count only
+/// depends on them): an unchanged board costs one `for-each-ref` per repository.
+/// (repository, card branch, card head, base heads): the branch is part of the key because a
+/// squashed card is matched by its branch name.
+type CommitsKey = (PathBuf, String, String, Vec<String>);
+static CARD_COMMITS: std::sync::LazyLock<std::sync::Mutex<HashMap<CommitsKey, u32>>> =
+    std::sync::LazyLock::new(Default::default);
+/// Past this many counts the cache starts over.
+const CARD_COMMITS_CACHED: usize = 4096;
+
+fn card_commits_cache() -> std::sync::MutexGuard<'static, HashMap<CommitsKey, u32>> {
+    CARD_COMMITS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The session with each card's Git state read from Git: no branch when it is gone, and its
+/// commits not yet in the session's branches, summed over its Git folders. Reads only: one
+/// `for-each-ref` per folder for the card and base heads, and a count only for a head not
+/// counted before. When Git cannot be read the stored values stay.
+async fn with_card_git(state: &AppState, store: &WorkspaceStore, mut session: Session) -> Session {
+    let sid = session.id.clone();
+    let prefix =
+        flow_contracts::delivery::card_branch_prefix_of_session_branch(&session_branch_name(&sid));
+    let (Some(prefix), false) = (
+        prefix,
+        session.cards.iter().all(|c| c.branch_name.is_none()),
+    ) else {
+        return session;
+    };
+    let repos = match card_repos(store, &session).await {
+        Ok(repos) => repos,
+        Err(err) => {
+            tracing::debug!(session = %sid, "card branches not read: {err}");
+            return session;
+        }
+    };
+    let delivery = state.run_manager.delivery_driver();
+    let mut found: HashMap<CardId, u32> = HashMap::new();
+    for r in &repos {
+        let bases: Vec<&str> = r.bases.iter().map(String::as_str).collect();
+        let heads = match delivery.branch_heads(&r.repo, &prefix, &bases).await {
+            Ok(heads) => heads,
+            Err(err) => {
+                tracing::debug!(session = %sid, "card branches not read: {err}");
+                return session;
+            }
+        };
+        let base_heads: Vec<String> = (bases.iter())
+            .filter_map(|b| heads.get(*b).cloned())
+            .collect();
+        for card in &session.cards {
+            let Some((branch, head)) =
+                (own_card_branch(&sid, card)).and_then(|b| heads.get(&b).cloned().map(|h| (b, h)))
+            else {
+                continue;
+            };
+            let key = (
+                r.repo.clone(),
+                branch.clone(),
+                head.clone(),
+                base_heads.clone(),
+            );
+            let cached = card_commits_cache().get(&key).copied();
+            let commits = match cached {
+                Some(commits) => commits,
+                None => {
+                    let counted = delivery.commits_not_in(&r.repo, (&branch, &head), &base_heads);
+                    match counted.await {
+                        Ok(commits) => {
+                            let mut cache = card_commits_cache();
+                            if cache.len() >= CARD_COMMITS_CACHED {
+                                cache.clear();
+                            }
+                            cache.insert(key, commits);
+                            commits
+                        }
+                        Err(err) => {
+                            tracing::debug!(card = %card.code, "card branch not read: {err}");
+                            return session;
+                        }
+                    }
+                }
+            };
+            let sum = found.entry(card.id.clone()).or_default();
+            *sum = sum.saturating_add(commits);
+        }
+    }
+    for card in session.cards.iter_mut().filter(|c| c.branch_name.is_some()) {
+        match found.get(&card.id) {
+            Some(commits) => card.commits_count = *commits,
+            None => {
+                card.branch_name = None;
+                card.commits_count = 0;
+            }
+        }
+    }
+    session
 }
 
 /// Marks the turns and cards whose work stopped part-way and waits to run again. A unit (turn
@@ -1838,6 +2037,9 @@ async fn update_session(
     if let Some(current_round) = req.current_round {
         session.current_round = current_round;
     }
+    let timing_changed = req
+        .delivery_policy
+        .is_some_and(|p| p != session.delivery_policy);
     if let Some(delivery_policy) = req.delivery_policy {
         session.delivery_policy = delivery_policy;
     }
@@ -1860,6 +2062,31 @@ async fn update_session(
     };
     if yolo_changed {
         wake_driver(&state, &store, &session_id).await;
+    }
+    // A session that was stopped, cancelled or failed never delivers on its own: Deliver now
+    // still does. One without a flow has no driver to ask.
+    let ended_otherwise = matches!(
+        saved.status,
+        SessionStatus::Cancelled
+            | SessionStatus::Stopped
+            | SessionStatus::StoppedAtLimit
+            | SessionStatus::Failed
+    );
+    if timing_changed && saved.launch_snapshot.is_some() && !ended_otherwise {
+        // Cards the new timing makes due are delivered by the session's driver, which owns the
+        // Git writes; the answer does not wait for that delivery (the status bar follows it).
+        let (state, store, sid) = (state.clone(), Arc::clone(&store), session_id.clone());
+        tokio::spawn(async move {
+            let runs = Arc::clone(&state.run_manager);
+            let command = vec![SessionCommand::DeliveryTimingChanged];
+            let asked = state
+                .session_drivers
+                .ask(store, runs, sid.clone(), command)
+                .await;
+            if let Err(err) = asked {
+                tracing::warn!(session = %sid, error = ?err, "the new delivery timing was not applied");
+            }
+        });
     }
     Ok(Json(with_stopped_by(&store, saved).await?))
 }
@@ -2263,6 +2490,9 @@ async fn control_session_as(
     control: SessionControl,
     reason: PauseReason,
 ) -> Controlled {
+    if control == SessionControl::Resume {
+        crate::disclaimer::require_accepted(state).await?;
+    }
     let (store, _) = find_session_store_for_write(state, &sid).await?;
     let db = store.db();
     let lock = state.session_drivers.control(&sid);
@@ -2305,7 +2535,8 @@ async fn control_session_as(
         PauseReason::Restart
         | PauseReason::Quota { .. }
         | PauseReason::Limit { .. }
-        | PauseReason::Failure { .. } => Actor::System,
+        | PauseReason::Failure { .. }
+        | PauseReason::DisclaimerRequired => Actor::System,
     };
     let release_holds = |live_too: bool| {
         let (held, sid) = (&state.session_drivers.held, &sid);
@@ -2766,6 +2997,9 @@ async fn update_session_card(
         if let Some(size) = req.size {
             card.size = size;
         }
+        if let Some(keep) = req.keep_unfinished_branch {
+            card.keep_unfinished_branch = keep.then_some(true);
+        }
         card.updated_at_utc_ms = now;
     }
 
@@ -2789,9 +3023,21 @@ async fn update_session_card(
     Ok(Json(with_stopped_by(&store, saved).await?))
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct DeleteCardQuery {
+    /// The user confirmed that the card's commits not yet in the session may be lost.
+    #[serde(default)]
+    confirm_delete_commits: bool,
+}
+
+/// Deletes the card through the session's driver, with its own worktree and its own branch in
+/// every Git folder of the session ([`SessionCommand::DeleteCard`]). The driver's refusals
+/// answer 409 with their code: `card_running`, `card_has_commits`,
+/// `uncommitted_changes_would_be_lost`, `card_branch_moved`, `worktree_missing_but_registered`.
 async fn delete_session_card(
     State(state): State<AppState>,
     AxumPath((id, card_id_raw)): AxumPath<(String, String)>,
+    Query(query): Query<DeleteCardQuery>,
 ) -> Result<Json<Session>, Spec002ApiError> {
     let session_id = SessionId::new(id);
     let card_id = CardId::new(card_id_raw);
@@ -2805,6 +3051,40 @@ async fn delete_session_card(
         )));
     };
 
+    // A session without a flow has no driver and its cards no branches: only the board changes.
+    if session.launch_snapshot.is_some() {
+        let command = SessionCommand::DeleteCard {
+            card_id: card_id.clone(),
+            confirm_delete_commits: query.confirm_delete_commits,
+        };
+        let runs = Arc::clone(&state.run_manager);
+        let drivers = &state.session_drivers;
+        let answers =
+            (drivers.ask(Arc::clone(&store), runs, session_id.clone(), vec![command])).await?;
+        return match answers.into_iter().next() {
+            Some(Answer::CardDeleted(Ok(()))) => {
+                let saved = store.db().get_session(&session_id, None).await?;
+                let saved = saved.ok_or_else(|| {
+                    Spec002ApiError::not_found(format!("Session '{session_id}' not found"))
+                })?;
+                Ok(Json(with_stopped_by(&store, saved).await?))
+            }
+            Some(Answer::CardDeleted(Err((code, why)))) => {
+                let field = field_err("card_id", code, why.clone());
+                Err(Spec002ApiError::conflict(why, vec![field]))
+            }
+            Some(
+                Answer::Delivered(_)
+                | Answer::BroughtIn(_)
+                | Answer::Tidied(_)
+                | Answer::Committed
+                | Answer::TakenBack(_)
+                | Answer::Requeued(_)
+                | Answer::TimingApplied,
+            )
+            | None => Err(crate::delivery_routes::unexpected()),
+        };
+    }
     session.cards.remove(card_idx);
     recompute_status_preserving_explicit_pause(&mut session, false);
     session.updated_at_utc_ms = now_utc_ms();
@@ -2816,6 +3096,48 @@ async fn delete_session_card(
     };
     wake_driver(&state, &store, &session_id).await;
     Ok(Json(with_stopped_by(&store, saved).await?))
+}
+
+/// Puts taken-back cards (one, some, or every one; an empty body means every one) from Done
+/// back on the Backlog through the session's driver ([`SessionCommand::RequeueTakenBack`]),
+/// each on a fresh branch; a `Completed` session is reopened for a round it has left. Refusals
+/// answer 409 with their code naming the card: `session_ended`, `no_round_left`, `not_taken_back`,
+/// `session_branch_gone`, `card_running`, `card_has_commits`, `uncommitted_changes`,
+/// `session_not_reverted`, `card_branch_moved`, `card_branch_in_use`.
+async fn requeue_taken_back_cards(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    body: Option<Json<flow_contracts::RequeueTakenBackRequest>>,
+) -> Result<Json<Session>, Spec002ApiError> {
+    let session_id = SessionId::new(id);
+    let (store, _) = find_session_store_for_write(&state, &session_id).await?;
+    let card_ids = body.and_then(|Json(b)| b.card_ids);
+    let command = SessionCommand::RequeueTakenBack { card_ids };
+    let runs = Arc::clone(&state.run_manager);
+    let drivers = &state.session_drivers;
+    let asked = drivers.ask(Arc::clone(&store), runs, session_id.clone(), vec![command]);
+    match asked.await?.into_iter().next() {
+        Some(Answer::Requeued(Ok(()))) => {
+            let saved = store.db().get_session(&session_id, None).await?;
+            let saved = saved.ok_or_else(|| {
+                Spec002ApiError::not_found(format!("Session '{session_id}' not found"))
+            })?;
+            Ok(Json(with_stopped_by(&store, saved).await?))
+        }
+        Some(Answer::Requeued(Err((code, why)))) => {
+            Err(crate::delivery_routes::refused("card_ids", code, why))
+        }
+        Some(
+            Answer::Delivered(_)
+            | Answer::BroughtIn(_)
+            | Answer::Tidied(_)
+            | Answer::Committed
+            | Answer::CardDeleted(_)
+            | Answer::TakenBack(_)
+            | Answer::TimingApplied,
+        )
+        | None => Err(crate::delivery_routes::unexpected()),
+    }
 }
 
 // ─── STRUCTURED PM CARD SYNC & DEPENDENCY GUARDS ────────────────────────────
@@ -3373,12 +3695,13 @@ fn validate_session_template_config(
     config: &SessionTemplateConfigFile,
 ) -> Result<(), Vec<FieldValidationError>> {
     let mut errors = Vec::new();
-    if config.schema_version != 1 {
+    if config.schema_version != SESSION_TEMPLATE_FILE_SCHEMA_VERSION {
         errors.push(FieldValidationError {
             field: "schema_version".to_owned(),
             code: "unsupported_schema_version".to_owned(),
             message: format!(
-                "Unsupported session template schema_version {}; expected 1",
+                "Unsupported session template schema_version {}; expected \
+                 {SESSION_TEMPLATE_FILE_SCHEMA_VERSION}",
                 config.schema_version
             ),
         });
@@ -3608,10 +3931,16 @@ async fn import_session_template(
         ));
     }
 
-    let pretty = serde_json::to_string_pretty(&config)
-        .map_err(|err| Spec002ApiError::internal(err.to_string()))?;
-    let raw_json = format!("{pretty}\n");
+    // One definition write at a time: the read, the merge and the write are not interleaved.
+    let _write_guard = crate::definition_history::lock_definition_writes().await;
     let dest_path = session_template_path(&state.data_dir, &config.template_id);
+    let stored = tokio::fs::read_to_string(&dest_path).await.ok();
+    let raw_json = definition_file_body(
+        &config,
+        stored.as_deref(),
+        &format!("session template '{}'", config.template_id),
+        SESSION_TEMPLATE_FILE_SCHEMA_VERSION,
+    )?;
     atomic_write_session_template(&dest_path, &raw_json)
         .await
         .map_err(|err| {
@@ -3772,61 +4101,37 @@ fn turn_output_doc_rel_path(output: &TurnOutputRecord, turn_order: u32, idx: usi
     }
 }
 
-async fn collect_session_docs(
-    store: &WorkspaceStore,
+/// What a session can copy to the project by path: documents, cards and done turns' reports.
+pub(crate) async fn collect_session_docs(
+    paths: &WorkspacePaths,
     session: &Session,
-) -> Result<BTreeMap<String, Vec<u8>>, Spec002ApiError> {
+) -> Result<BTreeMap<String, (flow_contracts::SessionDocumentItem, Vec<u8>)>, Spec002ApiError> {
+    use flow_contracts::SessionDocumentKind::{Card, Report, Spec};
+    let storage = SessionStorage::of(paths, &session.id).map_err(Spec002ApiError::bad_request)?;
+    let held = storage.read_docs().await;
+    let held = held.map_err(|why| unprocessable_field("documents", "unreadable", why))?;
     let mut docs = BTreeMap::new();
-    if is_single_normal_segment(session.id.as_str()) {
-        let docs_dir = store
-            .paths()
-            .root
-            .join("sessions")
-            .join(session.id.as_str())
-            .join("docs");
-        if tokio::fs::symlink_metadata(&docs_dir)
-            .await
-            .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
-        {
-            let mut stack = vec![(docs_dir, String::new())];
-            while let Some((dir, prefix)) = stack.pop() {
-                let mut entries = tokio::fs::read_dir(&dir).await.map_err(|err| {
-                    Spec002ApiError::internal(format!("Failed to read session docs: {err}"))
-                })?;
-                while let Some(entry) = entries.next_entry().await.map_err(|err| {
-                    Spec002ApiError::internal(format!("Failed to read session docs entry: {err}"))
-                })? {
-                    let path = entry.path();
-                    let Ok(meta) = tokio::fs::symlink_metadata(&path).await else {
-                        continue;
-                    };
-                    if meta.file_type().is_symlink() {
-                        continue;
-                    }
-                    let name = entry.file_name().to_string_lossy().into_owned();
-                    let rel = if prefix.is_empty() {
-                        name
-                    } else {
-                        format!("{prefix}/{name}")
-                    };
-                    if meta.is_dir() {
-                        stack.push((path, rel));
-                    } else if meta.is_file()
-                        && let Some(safe_rel) = normalize_safe_rel_path(&rel)
-                    {
-                        let bytes = tokio::fs::read(&path).await.map_err(|err| {
-                            Spec002ApiError::internal(format!(
-                                "Failed to read session doc '{}': {err}",
-                                path.display()
-                            ))
-                        })?;
-                        docs.insert(safe_rel, bytes);
-                    }
-                }
-            }
+    let mut add = |relative_path: String, kind, title, bytes| {
+        let item = flow_contracts::SessionDocumentItem {
+            relative_path: relative_path.clone(),
+            kind,
+            title,
+        };
+        docs.entry(relative_path).or_insert((item, bytes));
+    };
+    for (rel, bytes) in held {
+        if let Some(rel) = normalize_safe_rel_path(&rel) {
+            let title = rel.rsplit('/').next().unwrap_or(&rel).to_owned();
+            add(rel, Spec, title, bytes);
         }
     }
-
+    for card in &session.cards {
+        let title = format!("{}: {}", card.code, card.title);
+        if let Some(rel) = normalize_safe_rel_path(&format!("cards/{}.md", card.code)) {
+            let body = format!("# {title}\n\n{}\n", card.brief.trim_end());
+            add(rel, Card, title, body.into_bytes());
+        }
+    }
     for turn in &session.turns {
         if turn.status != TurnStatus::Done {
             continue;
@@ -3850,7 +4155,8 @@ async fn collect_session_docs(
                     output.summary.trim_end()
                 )
             };
-            docs.entry(rel_path).or_insert_with(|| body.into_bytes());
+            let title = output.label.trim().to_owned();
+            add(rel_path, Report, title, body.into_bytes());
         }
     }
 
@@ -3861,7 +4167,7 @@ async fn copy_session_to_project(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
     Json(req): Json<CopySessionDocsRequest>,
-) -> Result<Json<CopySessionDocsResponse>, Spec002ApiError> {
+) -> Result<(StatusCode, Json<CopySessionDocsResponse>), Spec002ApiError> {
     let session_id = SessionId::new(id);
     let (store, session) = find_session_store_for_write(&state, &session_id).await?;
     let linked_folders = load_probed_project_folders(
@@ -3936,49 +4242,31 @@ async fn copy_session_to_project(
         })
         .transpose()?;
 
-    let docs = collect_session_docs(&store, &session).await?;
-    let dest_root = if subdir == "." {
-        folder.path.clone()
-    } else {
-        folder.path.join(&subdir)
+    let docs = collect_session_docs(store.paths(), &session).await?;
+    let files: Vec<(String, Vec<u8>)> = (docs.into_iter())
+        .filter(|(rel, _)| requested_filter.as_ref().is_none_or(|f| f.contains(rel)))
+        .map(|(rel, (_, bytes))| match subdir.as_str() {
+            "." => (rel, bytes),
+            dir => (format!("{dir}/{rel}"), bytes),
+        })
+        .collect();
+    let storage = SessionStorage::of(store.paths(), &session_id);
+    let storage = storage.map_err(Spec002ApiError::bad_request)?;
+    let confirmed = req.confirm_overwrite.unwrap_or_default();
+    let copy = storage.copy_to_folder(&folder.path, &files, &confirmed);
+    let refused = |why| unprocessable_field("folder_id", "copy_refused", why);
+    let copied = copy.await.map_err(refused)?;
+    let (status, written_paths, existing_paths) = match copied {
+        Ok(written) => (StatusCode::OK, written, None),
+        Err(existing) => (StatusCode::CONFLICT, Vec::new(), Some(existing)),
     };
-    let mut written_paths = Vec::new();
-    for (rel_path, bytes) in docs {
-        if requested_filter
-            .as_ref()
-            .is_some_and(|f| !f.contains(&rel_path))
-        {
-            continue;
-        }
-        let dest_file = dest_root.join(&rel_path);
-        atomic_write_bytes(&dest_file, &bytes)
-            .await
-            .map_err(|err| {
-                if err.kind() == std::io::ErrorKind::PermissionDenied {
-                    unprocessable_field(
-                        "folder_id",
-                        "folder_not_writable",
-                        format!("Cannot write '{}': {err}", dest_file.display()),
-                    )
-                } else {
-                    Spec002ApiError::internal(format!(
-                        "Failed to write session doc '{}': {err}",
-                        dest_file.display()
-                    ))
-                }
-            })?;
-        written_paths.push(if subdir == "." {
-            rel_path
-        } else {
-            format!("{subdir}/{rel_path}")
-        });
-    }
-
-    Ok(Json(CopySessionDocsResponse {
-        existing_paths: None,
-        folder_id: folder.id.clone(),
+    let folder_id = folder.id.clone();
+    let response = CopySessionDocsResponse {
+        folder_id,
         written_paths,
-    }))
+        existing_paths,
+    };
+    Ok((status, Json(response)))
 }
 
 // ─── SESSION SPEC REVISION ──────────────────────────────────────────────────
@@ -3989,7 +4277,7 @@ async fn apply_spec_revision_version(
     detail: &ProjectSpecDetail,
     req: &ReviseSessionSpecRequest,
     now: i64,
-) -> Result<u32, Spec002ApiError> {
+) -> Result<(u32, bool), Spec002ApiError> {
     let project_id = session.project_id.as_ref().ok_or_else(|| {
         unprocessable_field(
             "project_id",
@@ -4054,11 +4342,12 @@ async fn apply_spec_revision_version(
         (current_ver, None)
     };
 
+    let rewritten = rematerialize.is_some();
     if let Some(docs_to_write) = rematerialize {
         materialize_session_spec_docs(store.paths(), &session.id, Some(&old_docs), &docs_to_write)
             .await?;
     }
-    Ok(next_ver)
+    Ok((next_ver, rewritten))
 }
 
 async fn revise_session_spec(
@@ -4114,7 +4403,7 @@ async fn revise_session_spec(
     }
 
     let now = now_utc_ms();
-    let next_spec_version =
+    let (next_spec_version, rewritten) =
         apply_spec_revision_version(&store, &session, &detail, &req, now).await?;
     session.spec_version = Some(next_spec_version);
 
@@ -4184,6 +4473,20 @@ async fn revise_session_spec(
         .update_session(&session, read)
         .await?
         .ok_or_else(|| Spec002ApiError::not_found(format!("Session '{session_id}' not found")))?;
+    // With the project's sync on, the driver commits the new documents onto the session's own
+    // branch; a failure is said on the turn and never refuses the revision.
+    if let Some(turn_id) = comment_turn_id.filter(|_| rewritten) {
+        let title = format!("Spec v{next_spec_version}");
+        let command = SessionCommand::CommitDocuments { turn_id, title };
+        let runs = Arc::clone(&state.run_manager);
+        let asked = (state.session_drivers).ask(
+            Arc::clone(&store),
+            runs,
+            session_id.clone(),
+            vec![command],
+        );
+        let _ = asked.await;
+    }
     wake_driver(&state, &store, &session_id).await;
 
     Ok(Json(ReviseSessionSpecResponse {

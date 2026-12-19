@@ -218,7 +218,7 @@ export function parseMissingGitIdentities(value: unknown): MissingGitIdentity[] 
   });
 }
 
-function tryParseApiErrorEnvelope(
+export function tryParseApiErrorEnvelope(
   value: unknown,
   fallbackStatus: number,
 ): ApiErrorEnvelope | null {

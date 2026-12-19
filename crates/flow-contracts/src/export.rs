@@ -24,9 +24,9 @@ use crate::{
     CopySpecToProjectRequest, CopySpecToProjectResponse, CreateAgentProfileRequest,
     CreateDirectoryRequest, CreateProjectRequest, CreateProjectSpecRequest,
     CreateSessionCardRequest, CreateSessionRequest, CreateSessionTurnInput, CutRunReason,
-    DataPredicate, DeliverRequest, DeliveryId, DeliveryOutcome, DeliveryPolicy, DeliveryRecord,
-    DiffFileStat, DiffFileStatus, DiffSummary, DisabledImpactSeverity, DisabledNodeEffect,
-    DisabledNodeRef, EdgeInteraction, EdgeKind, EffortId, EntityVersionDetail,
+    DataPredicate, DeliverRequest, DeliverResponse, DeliveryId, DeliveryOutcome, DeliveryPolicy,
+    DeliveryRecord, DiffFileStat, DiffFileStatus, DiffSummary, DisabledImpactSeverity,
+    DisabledNodeEffect, DisabledNodeRef, EdgeInteraction, EdgeKind, EffortId, EntityVersionDetail,
     EntityVersionSummary, EnvChanges, EventFilter, EventPayload, ExecutionContext,
     ExportSecretWarning, FieldProvenance, FieldValidationError, FindingSeverity,
     FlowAgentBindingDef, FlowCodeBindingDef, FlowConfigFile, FlowConfigFileDocument,
@@ -35,20 +35,20 @@ use crate::{
     FlowNodeTurnTask, FlowNodeUiMeta, FlowOverviewResponse, FlowOverviewTurnSummary, FlowRoleSlot,
     FlowRoundDef, FlowRouterBindingDef, FlowSettings, FlowSlotEdge, FlowSlotLoopBack, FlowSummary,
     FlowTalkLineDef, FlowTemplate, FlowTemplateId, FlowTurnDef, FlowValue, FolderAccessMode,
-    FolderLinkStatus, FolderPreflightCategory, FolderPreflightCheck, FolderPreflightReport,
-    FolderPreflightStatus, FsDirectoryEntry, FsShortcut, GateDecision, GateDecisionRecord, GateId,
-    GateKind, GitIdentity, GitInitPreview, GitSnapshot, HandoffMode, HarnessCapabilities,
-    HarnessCommandDef, HarnessCommandLine, HarnessCommandOutput, HarnessCommandReport,
-    HarnessCommandSpec, HarnessDefinitionFile, HarnessDescriptor, HarnessDetection, HarnessId,
-    HarnessModelDef, HarnessOverview, HarnessReportSection, HarnessStreamEvent, ImportFlowResponse,
-    ImportProjectSpecRequest, ImportQuarantineReport, InstantiateTemplateRequest,
-    InstantiateTemplateResponse, InvocationBudgets, InvocationPreview, InvocationPreviewRequest,
-    LimitKind, LinkedFolder, LinkedFolderInput, LogStream, LoginState, LoopPolicy, McpServerSpec,
-    MergeCardRequest, MergeOutcome, ModelPrice, NodeExecutionSnapshot, NodeId, NodeKind,
-    NodePosition, NodeRunStatus, OpenGate, OutputCheckContext, OutputCheckResult, OutputContract,
-    OutputEvidence, OutputFinding, OutputKind, OverrideLayer, PauseReason, PlanQuotaWindow,
-    PortDataType, PortDirection, PortId, PortSpec, PredictDisabledEffectsRequest, Project,
-    ProjectAgentOverride, ProjectAgentOverrideRow, ProjectAgentOverrideUpdate,
+    FolderDeliveryResult, FolderLinkStatus, FolderPreflightCategory, FolderPreflightCheck,
+    FolderPreflightReport, FolderPreflightStatus, FsDirectoryEntry, FsShortcut, GateDecision,
+    GateDecisionRecord, GateId, GateKind, GitIdentity, GitInitPreview, GitSnapshot, HandoffMode,
+    HarnessCapabilities, HarnessCommandDef, HarnessCommandLine, HarnessCommandOutput,
+    HarnessCommandReport, HarnessCommandSpec, HarnessDefinitionFile, HarnessDescriptor,
+    HarnessDetection, HarnessId, HarnessModelDef, HarnessOverview, HarnessReportSection,
+    HarnessStreamEvent, ImportFlowResponse, ImportProjectSpecRequest, ImportQuarantineReport,
+    InstantiateTemplateRequest, InstantiateTemplateResponse, InvocationBudgets, InvocationPreview,
+    InvocationPreviewRequest, LimitKind, LinkedFolder, LinkedFolderInput, LogStream, LoginState,
+    LoopPolicy, McpServerSpec, MergeCardRequest, MergeOutcome, ModelPrice, NodeExecutionSnapshot,
+    NodeId, NodeKind, NodePosition, NodeRunStatus, OpenGate, OutputCheckContext, OutputCheckResult,
+    OutputContract, OutputEvidence, OutputFinding, OutputKind, OverrideLayer, PauseReason,
+    PlanQuotaWindow, PortDataType, PortDirection, PortId, PortSpec, PredictDisabledEffectsRequest,
+    Project, ProjectAgentOverride, ProjectAgentOverrideRow, ProjectAgentOverrideUpdate,
     ProjectAgentOverridesResponse, ProjectFlowBinding, ProjectFlowView, ProjectId, ProjectSettings,
     ProjectSettingsFile, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary,
     ProjectSpecVersion, PromptPartOrigin, QuestionId, QuestionTarget, QuotaStatus, RagStrategyInfo,
@@ -376,6 +376,10 @@ pub fn collect_types() -> Types {
         .register::<MergeOutcome>()
         .register::<DeliverRequest>()
         .register::<DeliveryRecord>()
+        .register::<FolderDeliveryResult>()
+        .register::<DeliverResponse>()
+        .register::<crate::DeliveryWaitInfo>()
+        .register::<crate::FolderDeliveryStatus>()
         .register::<TakeBackOutcome>()
         .register::<crate::GitIdentitySource>()
         .register::<crate::GitIdentityReading>()
@@ -385,12 +389,14 @@ pub fn collect_types() -> Types {
         .register::<crate::CleanCodeViolation>()
         .register::<crate::CleanCodeCheck>()
         .register::<crate::TakeBackRequest>()
+        .register::<crate::RequeueTakenBackRequest>()
         .register::<crate::TakeBackBlocked>()
         .register::<crate::TakeBackPreview>()
         .register::<crate::TakenBackMark>()
         .register::<crate::DocumentSyncDirection>()
         .register::<crate::SessionDocumentKind>()
         .register::<crate::SessionDocumentItem>()
+        .register::<crate::ProjectDocumentsSettings>()
         .register::<McpServerSpec>()
         .register::<ScratchFile>()
         .register::<AgentToolName>()
@@ -461,6 +467,9 @@ pub fn collect_types() -> Types {
         .register::<ReviseSessionSpecRequest>()
         .register::<ReviseSessionSpecResponse>()
         .register::<AppSettings>()
+        // STORE-01: storage version header and the versioned settings file
+        .register::<crate::StorageVersionHeader>()
+        .register::<crate::DaemonSettingsFile>()
         // SETTINGS-01: Preferences and the Settings screen
         .register::<crate::UserProfile>()
         .register::<crate::HourCycle>()
@@ -561,6 +570,13 @@ pub fn collect_types() -> Types {
         .register::<BuilderSavePreview>()
         .register::<BuilderSaveRequest>()
         .register::<BuilderSaveResponse>()
+        .register::<crate::disclaimer::DisclaimerTopic>()
+        .register::<crate::disclaimer::DisclaimerSection>()
+        .register::<crate::disclaimer::DisclaimerDefinitionFile>()
+        .register::<crate::disclaimer::DisclaimerAcceptance>()
+        .register::<crate::disclaimer::DisclaimerStatus>()
+        .register::<crate::disclaimer::DisclaimerView>()
+        .register::<crate::disclaimer::AcceptDisclaimerRequest>()
 }
 
 /// Renders the TypeScript contract definitions as a deterministic string.

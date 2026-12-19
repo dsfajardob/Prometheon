@@ -15,14 +15,16 @@ import type {
   CheckDirectoryResponse,
   CommitAuthorMode,
   ConcurrencySettings,
-  CopySessionDocsRequest,
-  CopySessionDocsResponse,
   CreateDirectoryRequest,
   CreateSessionCardRequest,
   CreateSessionRequest,
   CreateSessionTurnInput,
+  DeliverResponse,
+  DeliveryOutcome,
   DeliveryPolicy,
+  DeliveryWaitInfo,
   EmergencyStopReport,
+  FolderDeliveryStatus,
   FsDirectoryEntry,
   FsShortcut,
   GateConflict,
@@ -30,6 +32,7 @@ import type {
   GateDecisionRequest,
   HeldBreakpoint,
   LimitKind,
+  MergeOutcome,
   NodeId,
   OpenGate,
   PauseReason,
@@ -195,7 +198,8 @@ export interface Spec003ApiClient {
     cardId: CardId,
     req: UpdateSessionCardRequest,
   ): Promise<Session>;
-  deleteSessionCard(sessionId: SessionId, cardId: CardId): Promise<Session>;
+  /** `confirmDeleteCommits`: the user agreed to lose the card's commits and uncommitted work. */
+  deleteSessionCard(sessionId: SessionId, cardId: CardId, confirmDeleteCommits?: boolean): Promise<Session>;
   syncTurnCards(
     sessionId: SessionId,
     turnId: TurnId,
@@ -206,7 +210,12 @@ export interface Spec003ApiClient {
     config: SessionTemplateConfigFile,
   ): Promise<SessionTemplateDocument>;
   listAttention(): Promise<AttentionItem[]>;
-  copySessionToProject?: (sessionId: SessionId, req: CopySessionDocsRequest) => Promise<CopySessionDocsResponse>;
+  /** `POST /api/sessions/{id}/deliver`: delivers every folder now (also Try again), one result each. */
+  deliverSession?: (sessionId: SessionId) => Promise<DeliverResponse>;
+  /** `POST /api/sessions/{id}/folders/{folder_id}/bring-target`: merges the target into the session after a conflict. */
+  bringTargetIn?: (sessionId: SessionId, folderId: string) => Promise<MergeOutcome>;
+  /** `GET /api/sessions/{id}/delivery-status`: what the delivery status bar shows, per folder. */
+  getDeliveryStatus?: (sessionId: SessionId) => Promise<FolderDeliveryStatus[]>;
   reviseSessionSpec?: (sessionId: SessionId, req: ReviseSessionSpecRequest) => Promise<ReviseSessionSpecResponse>;
   /** Starts a new attempt of every failed part of the turn (`POST …/turns/{turn_id}/retry`). */
   retrySessionTurn?: (sessionId: SessionId, turnId: TurnId) => Promise<void>;
@@ -779,6 +788,8 @@ function parseSessionCard(value: unknown, field: string): SessionCard {
       `${field}.updated_at_utc_ms`,
     ),
     ...parseStoppedBy(rec['stopped_by'], `${field}.stopped_by`),
+    ...(rec['keep_unfinished_branch'] !== undefined ? { keep_unfinished_branch: parseNullableBoolean(rec['keep_unfinished_branch'], `${field}.keep_unfinished_branch`) } : {}),
+    ...(rec['taken_back_delivery_id'] !== undefined ? { taken_back_delivery_id: expectNullableString(rec['taken_back_delivery_id'], `${field}.taken_back_delivery_id`) } : {}),
   };
 }
 
@@ -839,12 +850,67 @@ function parseSessionFolderBinding(value: unknown, field: string): SessionFolder
   };
 }
 
-function parseCopySessionDocsResponse(value: unknown, field: string = 'CopySessionDocsResponse'): CopySessionDocsResponse {
+function parseDeliveryWaitInfo(value: unknown, field: string): DeliveryWaitInfo {
   const rec = expectRecord(value, field);
+  const wait = rec['wait'];
+  switch (wait) {
+    case 'conflict': return { wait, files: expectStringArray(rec['files'], `${field}.files`) };
+    case 'refused': return { wait, reason: expectString(rec['reason'], `${field}.reason`), files: expectStringArray(rec['files'], `${field}.files`) };
+    case 'due': case 'round_integration': case 'final_turn': case 'you': return { wait };
+    default: throw new Error(`${field}.wait is not a known delivery wait`);
+  }
+}
+
+function parseFolderDeliveryStatus(value: unknown, field: string = 'FolderDeliveryStatus'): FolderDeliveryStatus {
+  const rec = expectRecord(value, field);
+  const waiting = rec['waiting'];
   return {
     folder_id: expectString(rec['folder_id'], `${field}.folder_id`),
-    written_paths: expectStringArray(rec['written_paths'], `${field}.written_paths`),
+    delivered: expectStringArray(rec['delivered'], `${field}.delivered`),
+    undelivered: expectStringArray(rec['undelivered'], `${field}.undelivered`),
+    ...(waiting !== undefined && waiting !== null ? { waiting: parseDeliveryWaitInfo(waiting, `${field}.waiting`) } : {}),
+    unverified_by_integration: expectBoolean(rec['unverified_by_integration'], `${field}.unverified_by_integration`),
   };
+}
+
+function parseDeliveryOutcome(value: unknown, field: string): DeliveryOutcome {
+  const rec = expectRecord(value, field);
+  const outcome = rec['outcome'];
+  switch (outcome) {
+    case 'delivered': return { outcome, previous_head: expectString(rec['previous_head'], `${field}.previous_head`), delivered_head: expectString(rec['delivered_head'], `${field}.delivered_head`) };
+    case 'conflict': return { outcome, files: expectStringArray(rec['files'], `${field}.files`) };
+    case 'refused': return {
+      outcome,
+      reason: expectString(rec['reason'], `${field}.reason`),
+      ...(rec['files'] !== undefined && rec['files'] !== null ? { files: expectStringArray(rec['files'], `${field}.files`) } : {}),
+    };
+    default: throw new Error(`${field}.outcome is not a known delivery outcome`);
+  }
+}
+
+function parseDeliverResponse(value: unknown, field: string = 'DeliverResponse'): DeliverResponse {
+  const rec = expectRecord(value, field);
+  return {
+    results: expectArray(rec['results'], `${field}.results`).map((v, i) => {
+      const r = expectRecord(v, `${field}.results[${String(i)}]`);
+      return {
+        folder_id: expectString(r['folder_id'], `${field}.results.folder_id`),
+        ...(typeof r['delivery_id'] === 'string' ? { delivery_id: r['delivery_id'] } : {}),
+        outcome: parseDeliveryOutcome(r['outcome'], `${field}.results.outcome`),
+      };
+    }),
+  };
+}
+
+function parseMergeOutcome(value: unknown, field: string = 'MergeOutcome'): MergeOutcome {
+  const rec = expectRecord(value, field);
+  const outcome = rec['outcome'];
+  switch (outcome) {
+    case 'merged': return { outcome, commit: expectString(rec['commit'], `${field}.commit`) };
+    case 'conflict': return { outcome, files: expectStringArray(rec['files'], `${field}.files`) };
+    case 'nothing_to_merge': return { outcome };
+    default: throw new Error(`${field}.outcome is not a known merge outcome`);
+  }
 }
 
 function parseReviseSessionSpecResponse(value: unknown, field: string = 'ReviseSessionSpecResponse'): ReviseSessionSpecResponse {
@@ -1000,6 +1066,7 @@ function parsePauseReason(value: unknown, field: string): PauseReason {
     case 'user':
     case 'restart':
     case 'emergency_stop':
+    case 'disclaimer_required':
       return { reason: rec['reason'] };
     case 'quota':
       return { reason: 'quota', status: parseQuotaStatus(rec['status'], `${field}.status`) };
@@ -1064,6 +1131,7 @@ export function parseSession(
     ...(rec['finishing_runs_count'] !== undefined ? { finishing_runs_count: expectNullableNumber(rec['finishing_runs_count'], `${field}.finishing_runs_count`) } : {}),
     ...(rec['finished_by_user_at_utc_ms'] !== undefined ? { finished_by_user_at_utc_ms: expectNullableNumber(rec['finished_by_user_at_utc_ms'], `${field}.finished_by_user_at_utc_ms`) } : {}),
     ...(rec['yolo'] !== undefined ? { yolo: rec['yolo'] === null ? null : parseYoloConfig(rec['yolo'], `${field}.yolo`) } : {}),
+    ...(rec['first_version_at_utc_ms'] !== undefined ? { first_version_at_utc_ms: expectNullableNumber(rec['first_version_at_utc_ms'], `${field}.first_version_at_utc_ms`) } : {}),
     ...(rec['blocked_by'] !== undefined ? { blocked_by: rec['blocked_by'] === null ? null : expectStringArray(rec['blocked_by'], `${field}.blocked_by`) } : {}),
     ...(Array.isArray(rec['breakpoints']) ? { breakpoints: rec['breakpoints'].map((t, i) => parseBreakpointTarget(t, `${field}.breakpoints[${String(i)}]`)) } : {}),
     ...(typeof rec['step_mode'] === 'boolean' ? { step_mode: rec['step_mode'] } : {}),
@@ -1572,9 +1640,9 @@ export function createSpec003ApiClient(
       );
     },
 
-    deleteSessionCard(sessionId: SessionId, cardId: CardId): Promise<Session> {
+    deleteSessionCard(sessionId: SessionId, cardId: CardId, confirmDeleteCommits?: boolean): Promise<Session> {
       return fetchJson(
-        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/cards/${encodeURIComponent(cardId)}`,
+        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/cards/${encodeURIComponent(cardId)}${confirmDeleteCommits === true ? '?confirm_delete_commits=true' : ''}`,
         { method: 'DELETE' },
         (raw) => parseSession(raw, 'Session'),
       );
@@ -1636,11 +1704,23 @@ export function createSpec003ApiClient(
       );
     },
 
-    copySessionToProject(sessionId: SessionId, req: CopySessionDocsRequest): Promise<CopySessionDocsResponse> {
+    deliverSession(sessionId: SessionId): Promise<DeliverResponse> {
+      return fetchJson(`${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/deliver`, { method: 'POST' }, (raw) => parseDeliverResponse(raw));
+    },
+
+    bringTargetIn(sessionId: SessionId, folderId: string): Promise<MergeOutcome> {
       return fetchJson(
-        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/copy-to-project`,
-        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(req) },
-        (raw) => parseCopySessionDocsResponse(raw, 'CopySessionDocsResponse'),
+        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/folders/${encodeURIComponent(folderId)}/bring-target`,
+        { method: 'POST' },
+        (raw) => parseMergeOutcome(raw),
+      );
+    },
+
+    getDeliveryStatus(sessionId: SessionId): Promise<FolderDeliveryStatus[]> {
+      return fetchJson(
+        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/delivery-status`,
+        { method: 'GET' },
+        (raw) => expectArray(raw, 'FolderDeliveryStatus[]').map((v, i) => parseFolderDeliveryStatus(v, `FolderDeliveryStatus[${String(i)}]`)),
       );
     },
 

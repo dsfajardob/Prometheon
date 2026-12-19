@@ -32,17 +32,44 @@ pub enum DaemonError {
     Engine(#[from] EngineError),
     #[error(transparent)]
     Locked(#[from] DirLockError),
+    /// Another process holds the OS lock on this data folder's canonical `state.db`; nothing in
+    /// the folder was opened or changed. The holder fields are `None` when its record could not be
+    /// read or names a process that is no longer alive.
+    #[error("{}", crate::lock::format_state_db_locked(
+        .db_path, *.pid, .executable.as_deref(), *.origin, *.started_at_utc_ms
+    ))]
+    DataDirLocked {
+        db_path: std::path::PathBuf,
+        pid: Option<u32>,
+        executable: Option<String>,
+        origin: Option<crate::lock::LockOrigin>,
+        started_at_utc_ms: Option<i64>,
+    },
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
     #[error("serialization error: {0}")]
     Serialization(#[from] serde_json::Error),
     #[error("internal error: {0}")]
     Internal(String),
+    /// `--host` names an address other than this computer's loopback; nothing was bound.
+    #[error(
+        "refusing to listen on `{0}`: the daemon binds only loopback (127.0.0.1, ::1 or localhost)"
+    )]
+    NonLoopbackBind(String),
     /// A write against a version of a record that another write has replaced since.
     #[error("{message}")]
     Conflict {
         message: String,
         current_version: i64,
+    },
+    /// A store written by a newer Prometheon: it is never written or downgraded by this one.
+    #[error("{0}")]
+    NewerStore(String),
+    /// A store migration failed; `note` names the pre-migration backup and whether it was put back.
+    #[error("store migration failed: {source}; {note}")]
+    MigrationFailed {
+        source: Box<DaemonError>,
+        note: String,
     },
 }
 
@@ -154,14 +181,24 @@ pub fn error_to_http_parts(err: &DaemonError) -> (StatusCode, ApiErrorResponse) 
             StatusCode::CONFLICT,
             api_error("DIRECTORY_LOCKED", lock_err.to_string()),
         ),
+        DaemonError::DataDirLocked { .. } => (
+            StatusCode::CONFLICT,
+            api_error("DATA_DIR_LOCKED", err.to_string()),
+        ),
         DaemonError::Conflict { message, .. } => (
             StatusCode::CONFLICT,
             api_error("CONCURRENCY_CONFLICT", message.clone()),
         ),
+        DaemonError::NewerStore(message) => (
+            StatusCode::CONFLICT,
+            api_error("STORE_NEWER_THAN_APP", message.clone()),
+        ),
         DaemonError::Database(_)
         | DaemonError::Io(_)
         | DaemonError::Serialization(_)
-        | DaemonError::Internal(_) => (
+        | DaemonError::MigrationFailed { .. }
+        | DaemonError::Internal(_)
+        | DaemonError::NonLoopbackBind(_) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             api_error("INTERNAL_ERROR", err.to_string()),
         ),
@@ -277,6 +314,8 @@ impl From<DaemonError> for Spec002ApiError {
             }
             DaemonError::Unprocessable(message) => Self::unprocessable(message, Vec::new()),
             DaemonError::Locked(lock_err) => Self::conflict(lock_err.to_string(), Vec::new()),
+            DaemonError::NewerStore(message) => Self::conflict(message, Vec::new()),
+            DaemonError::DataDirLocked { .. } => Self::conflict(err.to_string(), Vec::new()),
             DaemonError::Conflict {
                 message,
                 current_version,
@@ -293,7 +332,9 @@ impl From<DaemonError> for Spec002ApiError {
             | DaemonError::Engine(_)
             | DaemonError::Io(_)
             | DaemonError::Serialization(_)
-            | DaemonError::Internal(_) => Self::internal(err.to_string()),
+            | DaemonError::MigrationFailed { .. }
+            | DaemonError::Internal(_)
+            | DaemonError::NonLoopbackBind(_) => Self::internal(err.to_string()),
         }
     }
 }

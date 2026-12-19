@@ -27,7 +27,7 @@ import {
   describeSessionStand,
   recomputeSessionStatus,
 } from './sessionRules';
-import { useSessionStore } from './sessionStore';
+import { describeDeliverResponse, useSessionStore } from './sessionStore';
 import {
   makeCard,
   makeExec,
@@ -492,6 +492,20 @@ describe('useSessionStore personalized turns, cards, and attention resolution', 
     expect(useSessionStore.getState().sessions).toEqual([]);
     expect(useSessionStore.getState().errorMessage).not.toBeNull();
     expect(useSessionStore.getState().errorMessage).toBe('Failed to fetch');
+  });
+
+  it('a session refused for the disclaimer leaves no error message', async () => {
+    const refusal = new Spec002ApiError(409, 'Read and accept the local execution disclaimer before agents run.', [
+      { field: 'disclaimer', code: 'DISCLAIMER_REQUIRED', message: 'Read and accept.' },
+    ]);
+    const client = {
+      ...createSpec003ApiClient('http://127.0.0.1:4321'),
+      createSession: vi.fn<() => Promise<Session>>().mockRejectedValue(refusal),
+    };
+    await expect(useSessionStore.getState().createSession({
+      project_id: null, project_name: 'Demo', title: 'T', brief: '', yolo_enabled: false, turns: [],
+    }, client)).rejects.toBe(refusal);
+    expect(useSessionStore.getState().errorMessage).toBeNull();
   });
 
   it('handles None / Optional / Required personalized turns', async () => {
@@ -1023,5 +1037,19 @@ describe('Spec003ApiClient & Spec002ApiClient ui_meta wire parsing', () => {
     const client = createSpec002ApiClient('http://127.0.0.1:4321');
     const fetched = await client.getAgent(starterAgent.id);
     expect(fetched.ui_meta).toEqual(starterAgent.ui_meta);
+  });
+});
+
+describe('describeDeliverResponse (DELIVERY-07)', () => {
+  const refused = {
+    results: [{ folder_id: 'fld_main', outcome: { outcome: 'refused' as const, reason: 'Main Repo was not delivered: no step has worked in it yet.' } }],
+  };
+
+  it('shows every refusal while the status was never read', () => {
+    expect(describeDeliverResponse(refused, null)).toBe('Main Repo was not delivered: no step has worked in it yet.');
+  });
+
+  it('leaves out a refusal for a folder the status does not list', () => {
+    expect(describeDeliverResponse(refused, new Set(['fld_other']))).toBe('No folder of this session can be delivered.');
   });
 });

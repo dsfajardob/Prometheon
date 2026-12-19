@@ -26,8 +26,10 @@ import {
   FlowApiError,
   Spec002ApiError,
   createBlankTurnAwareFlow,
+  createDisclaimerApiClient,
   createFlowApiClient,
   createGitDeliveryApiClient,
+  createTakeBackApiClient,
   createHarnessConfigApiClient,
   createSpec002ApiClient,
   createSpec003ApiClient,
@@ -39,6 +41,7 @@ import {
   turnRoundFlowEngine,
   useAgentRosterStore,
   useCatalogStore,
+  useDisclaimerStore,
   useFlowGraphStore,
   useNavigationStore,
   useProjectStore,
@@ -48,6 +51,7 @@ import {
 import type {
   CatalogApiClient,
   ArtifactsApiClient,
+  DisclaimerApiClient,
   InvocationsApiClient,
   LimitsApiClient,
   FlowApiClient,
@@ -63,6 +67,7 @@ import { LimitHoldsProvider } from '@prometheon/nodes';
 import { ThemeProvider, Toaster, TooltipProvider } from '@prometheon/ui';
 import { LimitHoldStrip } from './components/LimitHoldStrip';
 import { RecoveryBannerStrip } from './RecoveryBannerStrip';
+import { ExecutionDisclaimerDialog } from './trust/ExecutionDisclaimerPanel';
 import { AppSidebar } from './AppSidebar';
 import { DedicatedFlowGraphView, FlowsOverviewPage } from './flows';
 import { resolveApiBaseUrl } from './origin';
@@ -80,6 +85,7 @@ export interface FlowWorkbenchProps {
   readonly versionsClient?: VersionsApiClient | undefined;
   /** Reads who Git commits as (`/api/git/identity`). */
   readonly identityClient?: GitDeliveryApiClient | undefined;
+  readonly disclaimerClient?: DisclaimerApiClient | undefined;
   /** The model catalog client, injected by `main.tsx`. Without one the catalog is never fetched. */
   readonly catalogClient?: CatalogApiClient | null | undefined;
   /** The settings client, injected by `main.tsx`. Without one the local model server is never checked at start. */
@@ -145,6 +151,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     harnessClient,
     versionsClient,
     identityClient,
+    disclaimerClient,
     catalogClient,
     workerClient,
     artifactsClient,
@@ -351,6 +358,22 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
       cancelled = true;
     };
   }, [resolvedHarnessClient]);
+
+  useEffect(() => {
+    const client = disclaimerClient ?? createDisclaimerApiClient(resolvedApiBaseUrl);
+    useDisclaimerStore.getState().setClient(client);
+    return (): void => {
+      if (useDisclaimerStore.getState().client === client) useDisclaimerStore.getState().setClient(null);
+    };
+  }, [disclaimerClient, resolvedApiBaseUrl]);
+
+  useEffect(() => {
+    const takeBack = createTakeBackApiClient(resolvedApiBaseUrl);
+    useSessionStore.getState().setTakeBackClient(takeBack);
+    return (): void => {
+      if (useSessionStore.getState().takeBackClient === takeBack) useSessionStore.getState().setTakeBackClient(null);
+    };
+  }, [resolvedApiBaseUrl]);
 
   useEffect(() => {
     useSessionStore.getState().setClient(resolvedSpec003Client);
@@ -1003,6 +1026,8 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
             : await resolvedApiClient.startRun(targetFlowId);
         attachRunStream(started);
       } catch (err: unknown) {
+        // Refused for the disclaimer: it opens, and the person runs again after accepting.
+        if (useDisclaimerStore.getState().promptIfRequired(err)) return;
         setApiErrors(
           formatApiErrorMessages(
             err,
@@ -1134,12 +1159,14 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
         registry={resolvedRegistry}
         onChangeTab={setActiveSessionTab}
         onBackToHome={closeSession}
+        documentsClient={resolvedIdentityClient}
       />
     ),
     [
       activeSessionTab,
       closeSession,
       knownFlows,
+      resolvedIdentityClient,
       resolvedRegistry,
       rosterAgents,
       setActiveSessionTab,
@@ -1172,6 +1199,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
 
           <div className="prometheon-ambient flex min-w-0 flex-1 flex-col overflow-hidden">
             <RecoveryBannerStrip client={resolvedSpec003Client} />
+            <ExecutionDisclaimerDialog />
             <LimitHoldStrip client={limitsClient} harnesses={rosterHarnesses} agents={rosterAgents} catalog={savedCatalog} />
             {activePage === 'flows' ? (
               flowsSubView === 'directory' ? (

@@ -24,10 +24,10 @@ use flow_contracts::{
     CreateProjectSpecRequest, DEFAULT_CORE_INSTRUCTION, EventStore, FieldValidationError,
     FlowConfigFile, FlowSettings, FlowTemplate, FlowTemplateId, FolderAccessMode,
     FolderPreflightReport, ImportProjectSpecRequest, LinkedFolder, LinkedFolderInput, NewEvent,
-    Project, ProjectFlowBinding, ProjectFlowView, ProjectId, ProjectSettings, ProjectSettingsFile,
-    ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion,
-    RunProjectFlowRequest, SessionEvent, SpecDocument, SpecId, SpecProgressReport, SpecVersionDiff,
-    StartRunResponse, UpdateAgentProfileRequest, UpdateFlowBindingRequest, UpdateProjectRequest,
+    Project, ProjectFlowBinding, ProjectFlowView, ProjectId, ProjectSettings, ProjectSpecDetail,
+    ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion, RunProjectFlowRequest, SessionEvent,
+    SpecDocument, SpecId, SpecProgressReport, SpecVersionDiff, StartRunResponse,
+    UpdateAgentProfileRequest, UpdateFlowBindingRequest, UpdateProjectRequest,
     UpdateProjectSpecRequest, generate_linked_folder_id, generate_spec_version_id, now_utc_ms,
 };
 use flow_engine::{
@@ -46,7 +46,7 @@ use crate::{
         agent_history_dir_for, check_if_match_response, current_revision, etag_header,
         lock_definition_writes, record_version_best_effort,
     },
-    definitions::{agent_runtime_cli_id_errors, atomic_write_file, ensure_no_secret},
+    definitions::{agent_runtime_cli_id_errors, ensure_no_secret},
     error::{DaemonError, Spec002ApiError},
     flow_configs::list_valid_flow_configs,
     folder_probe::{
@@ -58,6 +58,7 @@ use crate::{
     projects_db::{WorkspaceListEntry, WorkspaceProjectRecord},
     routes::AppState,
     run_manager::RunLaunch,
+    stored_files::prepare_project_settings_file,
     workspace_stores::{
         WorkspaceLookup, WorkspaceSearch, WorkspaceStore, WorkspaceUnavailable,
         validate_workspace_dir, workspace_open_error,
@@ -183,25 +184,6 @@ pub(crate) fn build_project_from_parts(
         available: Some(available),
         settings: record.settings,
     }
-}
-
-async fn sync_settings_file_project_settings(
-    settings_path: &Path,
-    settings: &ProjectSettings,
-) -> Result<(), DaemonError> {
-    let mut file = match tokio::fs::read_to_string(settings_path).await {
-        Ok(raw) => serde_json::from_str::<ProjectSettingsFile>(&raw)?,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => ProjectSettingsFile::default(),
-        Err(err) => return Err(DaemonError::Io(err)),
-    };
-    file.schema_version = file.schema_version.or(Some(1));
-    file.delivery_policy = settings.delivery_policy;
-    file.commit_author_mode = settings.commit_author_mode;
-    file.documents_folder.clone_from(&settings.documents_folder);
-    file.env_names.clone_from(&settings.env_names);
-    let pretty = format!("{}\n", serde_json::to_string_pretty(&file)?);
-    atomic_write_file(settings_path, &pretty).await?;
-    Ok(())
 }
 
 pub(crate) async fn open_project_store_for_write(
@@ -567,6 +549,10 @@ async fn update_project(
     };
 
     let existing_store = open_project_store_for_write(&state, &entry.root_path).await?;
+    // The settings file lock is held from before the stored record is read until the file and
+    // the stores are written: a concurrent PATCH can neither read a record this one replaces nor
+    // write an older record over it.
+    let settings_file = existing_store.lock_settings_file().await;
     let existing_record = existing_store
         .db()
         .get_workspace_project()
@@ -711,9 +697,21 @@ async fn update_project(
     }
 
     let store = if project.root_path == entry.root_path {
-        existing_store
+        Arc::clone(&existing_store)
     } else {
         open_project_store_for_write(&state, &project.root_path).await?
+    };
+    // A new root has its own lock. It is only tried, never waited for, so two PATCHes moving
+    // projects between the same folders in opposite directions cannot wait on each other.
+    let new_root_settings_file = if Arc::ptr_eq(&store, &existing_store) {
+        None
+    } else {
+        Some(store.try_lock_settings_file().ok_or_else(|| {
+            Spec002ApiError::conflict(
+                "The new project folder's settings are being changed; try again",
+                Vec::new(),
+            )
+        })?)
     };
     if !folders_replaced {
         refresh_project_folders_live(&mut project).await;
@@ -724,12 +722,6 @@ async fn update_project(
     entry.root_path = project.root_path.clone();
     entry.updated_at_utc_ms = now;
 
-    let Some(updated_entry) = state.db.update_workspace(&entry).await? else {
-        return Err(Spec002ApiError::not_found(format!(
-            "Project '{project_id}' not found"
-        )));
-    };
-
     let record = WorkspaceProjectRecord {
         description: project.description,
         asset_output_subdir: project.asset_output_subdir,
@@ -738,10 +730,46 @@ async fn update_project(
         settings: project.settings,
         updated_at_utc_ms: now,
     };
-    store.db().upsert_workspace_project(&record).await?;
-    if settings_updated && let Some(ref settings) = record.settings {
-        sync_settings_file_project_settings(&store.paths().settings_file, settings).await?;
+    // Everything that can refuse the project settings file (a newer or broken file, a secret)
+    // runs before any store write. The file is written first and put back when a store write
+    // fails, all under the workspace's settings file lock.
+    let settings_write = match (settings_updated, &record.settings) {
+        (true, Some(settings)) => Some(
+            prepare_project_settings_file(&store.paths().settings_file, |file| {
+                file.delivery_policy = settings.delivery_policy;
+                file.commit_author_mode = settings.commit_author_mode;
+                file.documents_folder.clone_from(&settings.documents_folder);
+                file.env_names.clone_from(&settings.env_names);
+                Ok(())
+            })
+            .await?,
+        ),
+        (true | false, _) => None,
+    };
+    if let Some(write) = &settings_write {
+        write.write().await?;
     }
+    let stored: Result<_, Spec002ApiError> = async {
+        let Some(updated_entry) = state.db.update_workspace(&entry).await? else {
+            return Err(Spec002ApiError::not_found(format!(
+                "Project '{project_id}' not found"
+            )));
+        };
+        store.db().upsert_workspace_project(&record).await?;
+        Ok(updated_entry)
+    }
+    .await;
+    let updated_entry = match stored {
+        Ok(updated_entry) => updated_entry,
+        Err(err) => {
+            if let Some(write) = &settings_write {
+                write.restore().await;
+            }
+            return Err(err);
+        }
+    };
+    drop(new_root_settings_file);
+    drop(settings_file);
     if core_instruction_sent && record.core_instruction != previous_core_instruction {
         let active_sessions = store
             .db()

@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CreateSessionRequest, Project, TriggerConfig, TriggerDryRun, TriggerRunRecord } from '@prometheon/contracts';
-import { canEnableTrigger, createSpec003ApiClient, useProjectStore } from '@prometheon/domain';
+import { Spec002ApiError, canEnableTrigger, createSpec003ApiClient, useDisclaimerStore, useProjectStore } from '@prometheon/domain';
 import { TriggersTab } from './TriggersTab';
 import type { TriggersClient } from './TriggersTab';
 
@@ -63,6 +63,19 @@ describe('TriggersTab', () => {
     } finally {
       Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
     }
+  });
+
+  it('a Start now refused for the disclaimer opens its dialog and writes no note', async () => {
+    useDisclaimerStore.setState({ client: null, view: null, loadError: null, promptOpen: false });
+    const { client } = setup([trigger('on', 3, true)]);
+    const refusal = new Spec002ApiError(409, 'Read and accept the local execution disclaimer before agents run.', [
+      { field: 'disclaimer', code: 'DISCLAIMER_REQUIRED', message: 'Read and accept.' },
+    ]);
+    client.runTrigger.mockRejectedValueOnce(refusal);
+    fireEvent.click(await screen.findByTestId('trigger-start-on'));
+    await waitFor(() => { expect(useDisclaimerStore.getState().promptOpen).toBe(true); });
+    expect(screen.queryByTestId('trigger-note-on')).toBeNull();
+    useDisclaimerStore.getState().closePrompt();
   });
 
   it('turns a trigger on only with a daily ceiling and shows its next five starts', async () => {

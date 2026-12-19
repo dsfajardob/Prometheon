@@ -9,7 +9,12 @@ import type {
   CreateSessionCardRequest,
   CreateSessionRequest,
   CreateSessionTurnInput,
+  DeliverResponse,
+  DeliveryId,
+  DeliveryPolicy,
   EmergencyStopReport,
+  FolderDeliveryStatus,
+  MergeOutcome,
   GateDecision,
   HeldBreakpoint,
   OpenGate,
@@ -43,6 +48,9 @@ import { GateConflictError } from './spec003ApiClient';
 import type { SessionControlAction, SessionQueueChange, Spec003ApiClient } from './spec003ApiClient';
 import { Spec002ApiError } from './spec002ApiClient';
 import { isYoloOn, sessionYoloSwitches, withYoloFlips } from './sessionYolo';
+import { isDisclaimerRequired, useDisclaimerStore } from './disclaimerApiClient';
+import { parseBackToBacklogRefusal, parseTakeBackRefusal, refusalText } from './gitDeliveryApiClient';
+import type { RefusalText, TakeBackApiClient } from './gitDeliveryApiClient';
 import type { YoloFlip } from './sessionYolo';
 
 interface SessionStoreData {
@@ -80,6 +88,95 @@ interface SessionStoreData {
   readonly breakpointNotice: string | null;
   /** The held breakpoint a view should open (a Needs you item, or the person's click). */
   readonly focusedBreakpointId: string | null;
+  /** What the delivery status bar of each session it was read for shows. */
+  readonly deliveries: Readonly<Record<SessionId, SessionDelivery>>;
+  /** Takes deliveries back and puts their cards back on the Backlog; null without a daemon. */
+  readonly takeBackClient: TakeBackApiClient | null;
+}
+
+/** The delivery status bar of one session: what the daemon reported, and how the last action went. */
+export interface SessionDelivery {
+  /** One status per writable Git folder; null until read. */
+  readonly folders: readonly FolderDeliveryStatus[] | null;
+  /** Why the last read or delivery action failed, in the daemon's words. */
+  readonly error: string | null;
+  /** What the last Deliver now, Try again or Bring target into session did, in plain words. */
+  readonly notice: string | null;
+  readonly busy: boolean;
+}
+
+const NO_DELIVERY: SessionDelivery = { folders: null, error: null, notice: null, busy: false };
+const NO_DAEMON = 'Delivery needs the Prometheon daemon.';
+
+function patchDelivery(sessionId: SessionId, change: Partial<SessionDelivery>): void {
+  useSessionStore.setState((state) => ({
+    deliveries: { ...state.deliveries, [sessionId]: { ...(state.deliveries[sessionId] ?? NO_DELIVERY), ...change } },
+  }));
+}
+
+/** Runs one delivery action, reads the status again, then keeps the action's line or its refusal. */
+/** What one delivery action said, apart from any status read after it. */
+export interface DeliveryActionResult {
+  readonly text: string | null;
+  readonly error: boolean;
+}
+
+async function runDeliveryAction(
+  sessionId: SessionId,
+  client: Spec003ApiClient | undefined,
+  act: () => Promise<string | null>,
+): Promise<DeliveryActionResult> {
+  patchDelivery(sessionId, { busy: true, notice: null, error: null });
+  let result: Partial<SessionDelivery>;
+  try {
+    result = { notice: await act() };
+  } catch (err: unknown) {
+    result = { error: extractErrorMessage(err) };
+  }
+  if (client?.getDeliveryStatus !== undefined) await useSessionStore.getState().loadDeliveryStatus(sessionId, client);
+  patchDelivery(sessionId, { ...result, busy: false });
+  return result.error != null ? { text: result.error, error: true } : { text: result.notice ?? null, error: false };
+}
+
+/** Per session, the status read in flight and whether another must follow it (events came meanwhile). */
+const deliveryReads = new Map<SessionId, { again: boolean; done: Promise<void> }>();
+
+/** The session events after which the delivery status is read again. */
+const DELIVERY_EVENT_TYPES: ReadonlySet<string> = new Set([
+  'delivery_started', 'delivery_finished', 'delivery_taken_back', 'target_brought_in', 'conflict_fix_card_added',
+  'card_moved', 'card_merged', 'session_finished', 'session_reopened', 'branches_tidied',
+]);
+
+const plural = (n: number, one: string): string => `${String(n)} ${one}${n === 1 ? '' : 's'}`;
+
+/**
+ * One line about a Deliver now: how many folders went in, conflicted or were refused, and why. A
+ * refusal with no delivery for a folder the status bar does not list (read-only, not Git) is left out.
+ */
+export function describeDeliverResponse(resp: DeliverResponse, deliverable: ReadonlySet<string> | null): string {
+  // `null`: the status was never read, so no refusal can be known to be noise and every one is shown.
+  const results = resp.results.filter((r) =>
+    deliverable === null || r.outcome.outcome !== 'refused' || r.delivery_id != null || deliverable.has(r.folder_id));
+  if (results.length === 0) return 'No folder of this session can be delivered.';
+  const outcomes = results.map((r) => r.outcome);
+  const delivered = outcomes.filter((o) => o.outcome === 'delivered').length;
+  const conflicts = outcomes.filter((o) => o.outcome === 'conflict').length;
+  const reasons = outcomes.flatMap((o) => (o.outcome === 'refused' ? [o.reason] : []));
+  return [
+    delivered > 0 ? `Delivered ${plural(delivered, 'folder')}.` : '',
+    conflicts > 0 ? `${plural(conflicts, 'folder')} conflicted with the target.` : '',
+    ...reasons,
+  ].filter((p) => p.length > 0).join(' ');
+}
+
+/** One line about bringing the target into the session; the driver delivers again by itself only after each card. */
+export function describeMergeOutcome(outcome: MergeOutcome, policy: DeliveryPolicy | undefined): string {
+  switch (outcome.outcome) {
+    case 'merged': return policy === 'AfterEachCard' ? 'The target is in the session now; delivering again.' : 'The target is in the session now. Try again to deliver.';
+    case 'conflict': return `The target conflicts on ${plural(outcome.files.length, 'file')}: a card to fix them was added.`;
+    case 'nothing_to_merge': return 'The target had nothing new for the session.';
+    default: return outcome satisfies never;
+  }
 }
 
 /** A node waiting for a place to run; `position` 1 is next. */
@@ -246,6 +343,19 @@ export interface SessionStoreState extends SessionStoreData {
    */
   readonly resolveBreakpoint: (sessionId: SessionId, breakpointId: string, action: BreakpointActionRequest, client?: Spec003ApiClient) => Promise<string | null>;
   readonly focusBreakpoint: (breakpointId: string | null) => void;
+  /** Reads what the delivery status bar shows; a failure is kept as its `error`. */
+  readonly loadDeliveryStatus: (sessionId: SessionId, client?: Spec003ApiClient) => Promise<void>;
+  /** Delivers every folder of the session now (also Try again), then reads the status again. */
+  readonly deliverSession: (sessionId: SessionId, client?: Spec003ApiClient) => Promise<DeliveryActionResult>;
+  /** Brings the folder's target into the session after a conflict, then reads the status again. */
+  readonly bringTargetIn: (sessionId: SessionId, folderId: string, client?: Spec003ApiClient) => Promise<void>;
+  /** Switches the session's delivery timing mid-session, then reads the status again. */
+  readonly setDeliveryTiming: (sessionId: SessionId, policy: DeliveryPolicy, client?: Spec003ApiClient) => Promise<void>;
+  readonly setTakeBackClient: (client: TakeBackApiClient | null) => void;
+  /** Takes one delivery back, then reads the session and its delivery status again; null when it was taken back. */
+  readonly takeBackDelivery: (sessionId: SessionId, deliveryId: DeliveryId) => Promise<RefusalText | null>;
+  /** Puts taken-back cards (every one when `cardIds` is missing) back on the Backlog; null when they went. */
+  readonly sendTakenBackToBacklog: (sessionId: SessionId, cardIds?: readonly CardId[]) => Promise<RefusalText | null>;
   readonly clearError: () => void;
   readonly reset: () => void;
 }
@@ -335,6 +445,8 @@ function createInitialData(): SessionStoreData {
     heldBreakpoints: {},
     breakpointNotice: null,
     focusedBreakpointId: null,
+    deliveries: {},
+    takeBackClient: null,
   };
 }
 
@@ -572,7 +684,8 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
           return created;
         } catch (err: unknown) {
           if (err instanceof Spec002ApiError) {
-            set({ errorMessage: err.detail });
+            // A disclaimer refusal is answered by the disclaimer itself, never by an error line.
+            if (!isDisclaimerRequired(err)) set({ errorMessage: err.detail });
             throw err;
           }
           // Daemon offline: fall back seamlessly to local creation
@@ -612,7 +725,15 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
         ...(req.spec_version !== undefined ? { spec_version: req.spec_version } : {}),
         ...(req.skip_spec_turn !== undefined ? { skip_spec_turn: req.skip_spec_turn } : {}),
         ...(req.skip_optional_steps !== undefined ? { skip_optional_steps: req.skip_optional_steps } : {}),
-        ...(req.folder_bindings !== undefined ? { folder_bindings: req.folder_bindings } : {}),
+        // A target branch chosen at launch wins over the folder's default, as in the daemon.
+        ...(req.folder_bindings !== undefined
+          ? {
+              folder_bindings: req.folder_bindings?.map((b) => {
+                const chosen = req.folder_target_branches?.[b.folder_id];
+                return chosen === undefined ? b : { ...b, target_branch: chosen };
+              }) ?? null,
+            }
+          : {}),
         turns,
         cards: [],
         timeline: [],
@@ -1150,6 +1271,8 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
           set((state) => ({
             sessions: upsertSessionInList(state.sessions, updated),
           }));
+          // No event follows a delete: the status bar is read again so it drops the card.
+          if (get().deliveries[sessionId] !== undefined) void get().loadDeliveryStatus(sessionId, activeClient);
           return updated;
         } catch (err: unknown) {
           if (err instanceof Spec002ApiError) {
@@ -1422,7 +1545,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
           }));
           return true;
         } catch (err: unknown) {
-          set({ errorMessage: extractErrorMessage(err) });
+          if (!useDisclaimerStore.getState().promptIfRequired(err)) set({ errorMessage: extractErrorMessage(err) });
           return false;
         }
       }
@@ -1502,6 +1625,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
           void refresh();
           if (frame.type.startsWith('breakpoint_') || frame.type === 'session_finished') void get().loadHeldBreakpoints(sessionId, client);
           if (ATTENTION_EVENT_TYPES.has(frame.type)) void get().loadGates(client);
+          if (DELIVERY_EVENT_TYPES.has(frame.type) && get().deliveries[sessionId] !== undefined) void get().loadDeliveryStatus(sessionId, client);
         },
       });
       sessionWatches.set(sessionId, { count: 1, stop });
@@ -1602,7 +1726,8 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
           : action === 'resume-triggers' ? c?.resumeTriggers
           : c?.getRecoveryBanner);
       } catch (err: unknown) {
-        return extractErrorMessage(err);
+        // The disclaimer dialog says it all; the strip adds no error line.
+        return useDisclaimerStore.getState().promptIfRequired(err) ? null : extractErrorMessage(err);
       }
       // Resumed sessions changed status: the lists everywhere show them again.
       if (action === 'resume-all') await get().loadSessions();
@@ -1663,9 +1788,112 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       set({ errorMessage: null });
     },
 
+    async loadDeliveryStatus(sessionId: SessionId, client?: Spec003ApiClient): Promise<void> {
+      const activeClient = client ?? get().client ?? undefined;
+      if (activeClient?.getDeliveryStatus === undefined) {
+        patchDelivery(sessionId, { error: NO_DAEMON });
+        return;
+      }
+      // Known from the first ask on, so events during the first read already ask again.
+      if (get().deliveries[sessionId] === undefined) patchDelivery(sessionId, {});
+      // One read at a time: a read asked for meanwhile runs after it, so an older answer never lands last.
+      const running = deliveryReads.get(sessionId);
+      if (running !== undefined) {
+        running.again = true;
+        return running.done;
+      }
+      const getStatus = activeClient.getDeliveryStatus.bind(activeClient);
+      const read = { again: false, done: Promise.resolve() };
+      deliveryReads.set(sessionId, read);
+      read.done = (async (): Promise<void> => {
+        try {
+          do {
+            read.again = false;
+            try {
+              patchDelivery(sessionId, { folders: await getStatus(sessionId), error: null });
+            } catch (err: unknown) {
+              patchDelivery(sessionId, { error: extractErrorMessage(err) });
+            }
+          } while (read.again);
+        } finally {
+          // Only this read's own entry: after a reset a newer read may hold the session.
+          if (deliveryReads.get(sessionId) === read) deliveryReads.delete(sessionId);
+        }
+      })();
+      return read.done;
+    },
+
+    async deliverSession(sessionId: SessionId, client?: Spec003ApiClient): Promise<DeliveryActionResult> {
+      const activeClient = client ?? get().client ?? undefined;
+      return runDeliveryAction(sessionId, activeClient, async () => {
+        if (activeClient?.deliverSession === undefined) throw new Error(NO_DAEMON);
+        const resp = await activeClient.deliverSession(sessionId);
+        const folders = get().deliveries[sessionId]?.folders ?? null;
+        return describeDeliverResponse(resp, folders === null ? null : new Set(folders.map((f) => f.folder_id)));
+      });
+    },
+
+    async bringTargetIn(sessionId: SessionId, folderId: string, client?: Spec003ApiClient): Promise<void> {
+      const activeClient = client ?? get().client ?? undefined;
+      await runDeliveryAction(sessionId, activeClient, async () => {
+        if (activeClient?.bringTargetIn === undefined) throw new Error(NO_DAEMON);
+        const outcome = await activeClient.bringTargetIn(sessionId, folderId);
+        return describeMergeOutcome(outcome, get().sessions.find((s) => s.id === sessionId)?.delivery_policy);
+      });
+    },
+
+    async setDeliveryTiming(sessionId: SessionId, policy: DeliveryPolicy, client?: Spec003ApiClient): Promise<void> {
+      const activeClient = client ?? get().client ?? undefined;
+      // The refusal is shown on the bar only, never also as the session-wide error.
+      await runDeliveryAction(sessionId, activeClient, async () => {
+        const target = get().sessions.find((s) => s.id === sessionId);
+        const saved = activeClient === undefined
+          ? (target === undefined ? undefined : { ...target, delivery_policy: policy })
+          : await activeClient.updateSession(sessionId, { delivery_policy: policy });
+        if (saved !== undefined) set((state) => ({ sessions: upsertSessionInList(state.sessions, saved) }));
+        return null;
+      });
+    },
+
+    setTakeBackClient(takeBackClient: TakeBackApiClient | null): void {
+      set({ takeBackClient });
+    },
+
+    async takeBackDelivery(sessionId: SessionId, deliveryId: DeliveryId): Promise<RefusalText | null> {
+      const takeBack = get().takeBackClient;
+      if (takeBack === null) return { sentence: NO_DAEMON, detail: null };
+      try {
+        await takeBack.takeBack(sessionId, deliveryId);
+      } catch (err: unknown) {
+        return refusalText(err, parseTakeBackRefusal(err));
+      }
+      const client = get().client;
+      if (client !== null) {
+        // The take-back happened: a failed read here only leaves the old board until the next event.
+        await client.getSession(sessionId).then((fresh) => {
+          set((state) => ({ sessions: upsertSessionInList(state.sessions, fresh) }));
+        }).catch(() => undefined);
+        if (client.getDeliveryStatus !== undefined) await get().loadDeliveryStatus(sessionId, client);
+      }
+      return null;
+    },
+
+    async sendTakenBackToBacklog(sessionId: SessionId, cardIds?: readonly CardId[]): Promise<RefusalText | null> {
+      const takeBack = get().takeBackClient;
+      if (takeBack === null) return { sentence: NO_DAEMON, detail: null };
+      try {
+        const saved = await takeBack.requeueTakenBack(sessionId, cardIds);
+        set((state) => ({ sessions: upsertSessionInList(state.sessions, saved) }));
+        return null;
+      } catch (err: unknown) {
+        return refusalText(err, parseBackToBacklogRefusal(err));
+      }
+    },
+
     reset(): void {
       for (const watch of sessionWatches.values()) watch.stop();
       sessionWatches.clear();
+      deliveryReads.clear();
       set(createInitialData());
     },
   }));

@@ -23,7 +23,8 @@ use std::{
 };
 
 use flow_daemon::{
-    DaemonConfig, DaemonError, DirLockError, RunningDaemon, TAURI_APP_ORIGINS, start_daemon,
+    DaemonConfig, DaemonError, DirLockError, LockOrigin, RunningDaemon, TAURI_APP_ORIGINS,
+    start_daemon_as,
 };
 use tauri::{AppHandle, Manager, RunEvent, Runtime, Url, WebviewUrl, WebviewWindowBuilder};
 use tracing_subscriber::{EnvFilter, fmt, layer::SubscriberExt, util::SubscriberInitExt};
@@ -244,9 +245,65 @@ fn format_started_ago(since_unix_secs: u64, now_unix_secs: u64) -> String {
     format!("started {n} {unit}{} ago", if n == 1 { "" } else { "s" })
 }
 
+/// Notice for a startup error that is not a lock conflict (for example a refused state.db path),
+/// so the desktop app never quits without saying why. It has no running-process row.
+#[must_use]
+pub fn startup_failure_message(err: &DaemonError, data_dir: &Path) -> LockRefusalMessage {
+    LockRefusalMessage {
+        title: "Prometheon couldn't start".to_owned(),
+        summary: err.to_string(),
+        holder: String::new(),
+        data_dir: data_dir.display().to_string(),
+        guidance: "Fix the data folder, or choose another one, and open Prometheon again."
+            .to_owned(),
+    }
+}
+
 /// Pure decision mapping a daemon startup error to a lock refusal notice when the data folder is locked.
 #[must_use]
 pub fn lock_refusal_message(err: &DaemonError, now_unix_secs: u64) -> Option<LockRefusalMessage> {
+    if let DaemonError::DataDirLocked {
+        db_path,
+        pid,
+        executable,
+        origin,
+        started_at_utc_ms,
+    } = err
+    {
+        let name = executable.as_deref().and_then(|exe| {
+            Path::new(exe)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+        });
+        let since = started_at_utc_ms
+            .and_then(|ms| u64::try_from(ms / 1000).ok())
+            .filter(|secs| *secs > 0)
+            .map(|secs| format_started_ago(secs, now_unix_secs));
+        let holder = match *pid {
+            None => "Another process (details unavailable)".to_owned(),
+            Some(pid) => {
+                let (label, kind) = match (name, *origin) {
+                    (Some(name), kind) => (name, kind),
+                    (None, Some(origin)) => (format!("Prometheon {origin}"), None),
+                    (None, None) => ("Unknown process".to_owned(), None),
+                };
+                let inside =
+                    kind.map_or_else(|| format!("PID {pid}"), |k| format!("{k}, PID {pid}"));
+                since.map_or_else(
+                    || format!("{label} ({inside})"),
+                    |since| format!("{label} ({inside}), {since}"),
+                )
+            }
+        };
+        return Some(LockRefusalMessage {
+            title: "Prometheon is already running".to_owned(),
+            summary: "Another Prometheon is using this data folder's database, so this window can't open."
+                .to_owned(),
+            holder,
+            data_dir: db_path.parent().unwrap_or(db_path).display().to_string(),
+            guidance: "Switch to the open Prometheon window, or quit it and try again.".to_owned(),
+        });
+    }
     let DaemonError::Locked(DirLockError::AlreadyLocked { dir, holder }) = err else {
         return None;
     };
@@ -295,7 +352,14 @@ fn escape_html(value: &str) -> String {
 pub fn render_lock_refusal_html(notice: &LockRefusalMessage) -> String {
     let title = escape_html(&notice.title);
     let summary = escape_html(&notice.summary);
-    let holder = escape_html(&notice.holder);
+    let holder_row = if notice.holder.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "<div><dt>Running process</dt><dd>{}</dd></div>",
+            escape_html(&notice.holder)
+        )
+    };
     let data_dir = escape_html(&notice.data_dir);
     let guidance = escape_html(&notice.guidance);
     format!(
@@ -322,7 +386,7 @@ button:focus-visible {{ outline: 2px solid var(--ring); outline-offset: 2px; }}
 </style></head><body>
 <div class="header"><span class="dot" aria-hidden="true"></span><h1>{title}</h1></div>
 <p>{summary}</p>
-<dl><div><dt>Running process</dt><dd>{holder}</dd></div><div><dt>Data folder</dt><dd class="path">{data_dir}</dd></div></dl>
+<dl>{holder_row}<div><dt>Data folder</dt><dd class="path">{data_dir}</dd></div></dl>
 <p>{guidance}</p>
 <form class="actions" action="/dismiss" method="get"><button type="submit" autofocus>OK</button></form>
 <script>window.addEventListener("keydown",function(e){{if(e.key==="Escape"||e.key==="Enter"){{e.preventDefault();window.location.assign("/dismiss");}}}});</script>
@@ -415,7 +479,9 @@ pub fn run() {
         })
         .setup(|app| {
         let env_override = std::env::var_os(FLOW_DATA_DIR_ENV).map(PathBuf::from);
-        let app_data_dir = app.path().app_data_dir().map_err(|err| err.to_string());
+        // The same folder as the standalone daemon's default: <OS data home>/<app identifier>.
+        let app_data_dir = flow_daemon::storage_compat::default_data_dir()
+            .ok_or_else(|| "the OS data home is unknown".to_owned());
         let fallback_dir = std::env::temp_dir().join("prometheon-data");
         let data_dir = resolve_data_dir(env_override, app_data_dir, fallback_dir);
 
@@ -433,13 +499,14 @@ pub fn run() {
         let dev_url = cfg!(debug_assertions)
             .then(|| app.config().build.dev_url.as_ref().map(Url::as_str))
             .flatten();
+        let shown_data_dir = data_dir.clone();
         let mut config = build_daemon_config(data_dir, static_dir, dev_url);
         if let Ok(extra) = std::env::var(FLOW_ALLOWED_ORIGINS_ENV) {
             config
                 .allowed_origins
                 .extend(extra.split(',').map(str::to_owned));
         }
-        let daemon = match tauri::async_runtime::block_on(start_daemon(config)) {
+        let daemon = match tauri::async_runtime::block_on(start_daemon_as(config, LockOrigin::Tauri)) {
             Ok(daemon) => daemon,
             Err(err) => {
                 let now_unix_secs = SystemTime::now()
@@ -456,7 +523,13 @@ pub fn run() {
                     }
                     return Ok(());
                 }
-                return Err(Box::new(err));
+                tracing::error!(error = %err, "the embedded daemon could not start");
+                eprintln!("{err} (or set {FLOW_DATA_DIR_ENV})");
+                let notice = startup_failure_message(&err, &shown_data_dir);
+                if show_lock_refusal_window(app, &notice).is_err() {
+                    return Err(Box::new(err));
+                }
+                return Ok(());
             }
         };
         let origin = daemon.origin();
@@ -525,13 +598,14 @@ mod tests {
         time::{SystemTime, UNIX_EPOCH},
     };
 
-    use flow_daemon::{DaemonError, DirLockError, LockOwner, TAURI_APP_ORIGINS};
+    use flow_daemon::{DaemonError, DirLockError, LockOrigin, LockOwner, TAURI_APP_ORIGINS};
     use tauri::WebviewUrl;
 
     use super::{
         DAEMON_ORIGIN_GLOBAL, LockRefusalMessage, build_daemon_config, build_origin_init_script,
         lock_refusal_message, render_lock_refusal_html, resolve_data_dir,
-        resolve_initial_webview_url, resolve_static_dir, static_dir_candidates,
+        resolve_initial_webview_url, resolve_static_dir, startup_failure_message,
+        static_dir_candidates,
     };
 
     static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -745,7 +819,7 @@ mod tests {
     }
 
     #[test]
-    fn lock_refusal_message_classifies_daemon_errors() {
+    fn lock_refusal_message_classifies_daemon_errors() -> Result<(), Box<dyn std::error::Error>> {
         let dir = PathBuf::from("/tmp/prometheon-data");
         let now = 1_700_000_000;
         let owner = |pid, name: &str, since| {
@@ -809,6 +883,52 @@ mod tests {
         ] {
             assert_eq!(lock_refusal_message(&err, now), None);
         }
+
+        let exe = "/Applications/Prometheon.app/Contents/MacOS/prometheon";
+        let hour_ago = Some(i64::try_from((now - 3_600) * 1000)?);
+        for (pid, executable, origin, started_at_utc_ms, expected_holder) in [
+            (
+                Some(42),
+                Some(exe),
+                Some(LockOrigin::Tauri),
+                hour_ago,
+                "prometheon (desktop app, PID 42), started 1 hour ago",
+            ),
+            (
+                Some(42),
+                Some(exe),
+                Some(LockOrigin::Daemon),
+                None,
+                "prometheon (daemon, PID 42)",
+            ),
+            (
+                Some(42),
+                None,
+                Some(LockOrigin::Daemon),
+                hour_ago,
+                "Prometheon daemon (PID 42), started 1 hour ago",
+            ),
+            (Some(42), None, None, None, "Unknown process (PID 42)"),
+            (
+                None,
+                None,
+                None,
+                None,
+                "Another process (details unavailable)",
+            ),
+        ] {
+            let err = DaemonError::DataDirLocked {
+                db_path: dir.join("state.db"),
+                pid,
+                executable: executable.map(str::to_owned),
+                origin,
+                started_at_utc_ms,
+            };
+            let notice = lock_refusal_message(&err, now).ok_or("expected refusal notice")?;
+            assert_eq!(notice.holder, expected_holder);
+            assert_eq!(notice.data_dir, dir.display().to_string());
+        }
+        Ok(())
     }
 
     #[test]
@@ -835,5 +955,17 @@ mod tests {
         assert!(html.contains(r#"action="/dismiss""#));
         assert!(html.contains(r#"e.key==="Escape"||e.key==="Enter""#));
         Ok(())
+    }
+
+    #[test]
+    fn a_startup_failure_that_is_not_a_lock_still_shows_a_notice() {
+        let err = DaemonError::Unprocessable("state.db is a dangling symlink".to_owned());
+        assert_eq!(lock_refusal_message(&err, 1_700_000_000), None);
+        let notice = startup_failure_message(&err, Path::new("/isolated/<data>"));
+        let html = render_lock_refusal_html(&notice);
+        assert!(html.contains("Prometheon couldn&#39;t start"));
+        assert!(html.contains("state.db is a dangling symlink"));
+        assert!(html.contains(r#"<dd class="path">/isolated/&lt;data&gt;</dd>"#));
+        assert!(!html.contains("Running process"));
     }
 }

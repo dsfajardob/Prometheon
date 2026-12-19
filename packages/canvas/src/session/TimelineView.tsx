@@ -6,10 +6,11 @@ import type {
   SessionViewProps,
   TimelineSpanKind,
 } from '@prometheon/contracts';
-import { Zap, ZoomIn, ZoomOut } from 'lucide-react';
+import { Flag, Zap, ZoomIn, ZoomOut } from 'lucide-react';
 import { Badge, Button } from '@prometheon/ui';
 import type { BadgeTone } from '@prometheon/ui';
 import {
+  formatDateTimeStamp,
   formatDurationCompact,
   formatTimelineTick,
 } from './sessionFormatters';
@@ -109,6 +110,11 @@ export function TimelineView(props: SessionViewProps): ReactElement {
       }
     };
 
+    const firstVersionAt = session.first_version_at_utc_ms;
+    if (firstVersionAt !== null && firstVersionAt !== undefined) {
+      min = Math.min(min, firstVersionAt);
+      max = Math.max(max, firstVersionAt);
+    }
     for (const span of session.timeline) {
       min = Math.min(min, span.start_utc_ms);
       max = Math.max(max, span.end_utc_ms);
@@ -136,6 +142,9 @@ export function TimelineView(props: SessionViewProps): ReactElement {
   }, [session]);
 
   const totalRangeMs = Math.max(1, maxMs - minMs);
+  // The milestone sits at the stored first-version date (a backfilled event carries a later stamp).
+  const firstVersionAt = session.first_version_at_utc_ms ?? null;
+  const firstVersionPct = firstVersionAt === null ? 0 : Math.max(0, Math.min(100, ((firstVersionAt - minMs) / totalRangeMs) * 100));
   // The gate wait of a card YOLO approved is where the decision happened: only it carries the mark.
   const autoApprovedCodes = useMemo(
     () => new Set(session.cards.filter((c) => c.auto_approved === true).map((c) => c.code)),
@@ -213,6 +222,23 @@ export function TimelineView(props: SessionViewProps): ReactElement {
               ))}
             </div>
           </div>
+
+          {firstVersionAt !== null ? (
+            <div className="grid grid-cols-12 px-1 pb-1.5 text-[11px]">
+              <div className="col-span-2" />
+              <div className="relative col-span-10 h-4">
+                <span
+                  data-testid="timeline-first-version"
+                  title="The first Done card reached a target branch"
+                  style={firstVersionPct > 60 ? { right: `${(100 - firstVersionPct).toFixed(2)}%` } : { left: `${firstVersionPct.toFixed(2)}%` }}
+                  className="absolute top-0 inline-flex items-center gap-1 whitespace-nowrap font-medium tabular-nums text-status-success"
+                >
+                  <Flag aria-hidden="true" className="size-3" />
+                  First version · {formatDateTimeStamp(firstVersionAt)}
+                </span>
+              </div>
+            </div>
+          ) : null}
 
           {agentNames.length === 0 ? (
             <p className="border-t border-border px-1 py-4 text-[13px] text-muted-foreground">

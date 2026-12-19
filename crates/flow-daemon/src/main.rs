@@ -10,7 +10,8 @@ use std::{path::PathBuf, process::ExitCode};
 use clap::{Parser, Subcommand};
 use flow_contracts::RunTriggerRequest;
 use flow_daemon::{
-    DaemonConfig, emergency_stop::request_stop, start_daemon, triggers_routes::request_trigger_run,
+    DaemonConfig, emergency_stop::request_stop, start_daemon, storage_compat::default_data_dir,
+    triggers_routes::request_trigger_run,
 };
 use tracing_subscriber::{EnvFilter, fmt, layer::SubscriberExt, util::SubscriberInitExt};
 
@@ -24,16 +25,12 @@ struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
 
-    /// Isolated data directory for state.db, CAS blobs, worktrees, and run scratch/logs.
-    #[arg(
-        long,
-        env = "FLOW_DATA_DIR",
-        default_value = ".flow-data",
-        global = true
-    )]
-    data_dir: PathBuf,
+    /// App data folder (definitions, settings, state.db). Defaults to Prometheon in the OS data
+    /// home (Application Support, %APPDATA% or the XDG data home).
+    #[arg(long, env = "FLOW_DATA_DIR", global = true)]
+    data_dir: Option<PathBuf>,
 
-    /// Local bind host address.
+    /// Local bind host address: loopback only (127.0.0.1, ::1 or localhost); any other is refused.
     #[arg(long, default_value = "127.0.0.1")]
     host: String,
 
@@ -84,14 +81,20 @@ async fn main() -> ExitCode {
         .init();
 
     let cli = Cli::parse();
+    let Some(data_dir) = cli.data_dir.or_else(default_data_dir) else {
+        eprintln!(
+            "No data folder: pass --data-dir or set FLOW_DATA_DIR (the OS data home is unknown)."
+        );
+        return ExitCode::FAILURE;
+    };
     let request = match cli.command {
-        Some(Command::Stop) => Some(request_stop(&cli.data_dir).await),
+        Some(Command::Stop) => Some(request_stop(&data_dir).await),
         Some(Command::TriggerRun { id, key, input }) => {
             let req = RunTriggerRequest {
                 idempotency_key: key,
                 input,
             };
-            Some(request_trigger_run(&cli.data_dir, &id, &req).await)
+            Some(request_trigger_run(&data_dir, &id, &req).await)
         }
         None => None,
     };
@@ -108,7 +111,7 @@ async fn main() -> ExitCode {
         };
     }
     let config = DaemonConfig {
-        data_dir: cli.data_dir,
+        data_dir,
         host: cli.host,
         port: cli.port,
         static_dir: cli.static_dir,
@@ -119,7 +122,8 @@ async fn main() -> ExitCode {
     let daemon = match start_daemon(config).await {
         Ok(running) => running,
         Err(err) => {
-            tracing::error!(error = %err, "failed to start flow-daemon");
+            // One line on stderr: for a lock conflict it names the process holding the folder.
+            eprintln!("flow-daemon: {err}");
             return ExitCode::FAILURE;
         }
     };

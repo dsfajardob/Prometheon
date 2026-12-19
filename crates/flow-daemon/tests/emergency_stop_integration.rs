@@ -158,7 +158,8 @@ async fn stop_everything_pauses_three_sessions_and_kills_their_clis() -> TestRes
         git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
-    let d = start_daemon_with_detector(config, Arc::new(FakeHermes(cli))).await?;
+    let d =
+        start_daemon_with_detector(support::accepted(config), Arc::new(FakeHermes(cli))).await?;
     let project = slow_flow(&d, data.path(), ws.path()).await?;
     let mut sids = Vec::new();
     for title in ["a", "b", "c"] {
@@ -318,7 +319,8 @@ async fn sessions_waiting_their_turn_without_git_pause_and_stop_at_once() -> Tes
         git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
-    let d = start_daemon_with_detector(config, Arc::new(FakeHermes(cli))).await?;
+    let d =
+        start_daemon_with_detector(support::accepted(config), Arc::new(FakeHermes(cli))).await?;
     let project = slow_flow(&d, data.path(), ws.path()).await?;
     let pids = || {
         let raw = std::fs::read_to_string(&pids_file).unwrap_or_default();

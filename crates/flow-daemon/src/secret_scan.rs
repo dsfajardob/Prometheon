@@ -390,6 +390,23 @@ mod tests {
     }
 
     #[test]
+    fn unknown_keys_kept_on_an_agent_file_are_still_scanned() -> Result<(), serde_json::Error> {
+        let mut raw: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../definitions/agents/agt_cli_claude.json"
+        ))?;
+        if let Some(object) = raw.as_object_mut() {
+            object.insert(
+                "future_key".into(),
+                serde_json::json!({ "note": "sk-a1a1a1a1a1a1a1a1a1a1" }),
+            );
+        }
+        let agent: flow_contracts::AgentConfigFile = serde_json::from_value(raw)?;
+        let err = ensure_no_secret(&agent);
+        assert!(matches!(err, Err(e) if e.field == "future_key.note"));
+        Ok(())
+    }
+
+    #[test]
     fn broken_secret_patterns_fail_closed() {
         let broken = parse_secret_patterns("{not valid json");
         assert!(broken.is_err());

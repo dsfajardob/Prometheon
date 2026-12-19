@@ -68,7 +68,7 @@ async fn boot_daemon(data_dir: &Path) -> TestResult<(RunningDaemon, Arc<AtomicUs
         git_config_global: support::test_git_config(),
     };
     let daemon = start_daemon_with_detector(
-        config,
+        support::accepted(config),
         Arc::new(FakeDetector {
             calls: Arc::clone(&calls),
         }),

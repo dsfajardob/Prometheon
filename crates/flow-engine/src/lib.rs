@@ -24,6 +24,8 @@ pub mod coordinator;
 pub mod custom_program;
 pub mod default_cli;
 pub mod disabled_effects;
+pub mod disclaimer_rules;
+pub mod documents_sync;
 pub mod executors;
 pub mod expr;
 pub mod fallback;
@@ -46,6 +48,7 @@ pub mod project_rules;
 pub mod prompt_composer;
 pub mod session_engine;
 pub mod spec_rules;
+pub mod storage_compat;
 pub mod template_instantiate;
 pub mod trial_flow;
 pub mod triggers;
@@ -100,6 +103,13 @@ pub use custom_program::{
 };
 pub use default_cli::resolve_default_cli;
 pub use disabled_effects::{bypass_disabled_nodes, predict_disabled_node_effects};
+pub use disclaimer_rules::{
+    disclaimer_status, is_disclaimer_accepted, parse_disclaimer_definition,
+};
+pub use documents_sync::{
+    DocumentFileFacts, DocumentSkipReason, DocumentSyncBlock, DocumentSyncPlan, DocumentWrite,
+    SkippedDocument, document_target_path, plan_document_sync, resolve_documents_folder,
+};
 pub use executors::{
     AgentExecutor, DefaultNodeExecutorRegistry, FlowGateRequest, GateExecutor, GateHook,
     InputExecutor, LeaseTrackingWorktreeDriver, LoopControllerExecutor, NodeKindKey,
@@ -148,13 +158,14 @@ pub use output_checks::{
 pub use overrides::resolve_agent_settings;
 pub use preferences::{MAX_DISPLAY_NAME_CHARS, resolve_preferences, validate_preferences};
 pub use project_rules::{
-    CORE_INSTRUCTION_WARN_CHARS, DEFAULT_INSTRUCTION_HEADINGS, FlowBindingEvaluation,
-    ResolvedFallbacks, SUPPORTED_PROMPT_VARIABLES, bind_flow_config, bind_flow_graph,
-    compose_system_prompt, compose_system_prompt_with_skills, estimate_token_count,
-    evaluate_flow_binding, flow_outputs_code, flow_template_from_config,
-    is_effectively_empty_instruction, is_safe_relative_path, list_rag_strategies,
-    render_agent_main_prompt, resolve_agent_fallbacks, validate_agent_profile_fields,
-    validate_asset_output_subdir, validate_folderless_session, validate_project_settings,
+    CLEAN_REPO_FOOTER, CORE_INSTRUCTION_WARN_CHARS, DEFAULT_INSTRUCTION_HEADINGS,
+    FlowBindingEvaluation, ResolvedFallbacks, SUPPORTED_PROMPT_VARIABLES, bind_flow_config,
+    bind_flow_graph, compose_system_prompt, compose_system_prompt_for_output,
+    compose_system_prompt_with_skills, estimate_token_count, evaluate_flow_binding,
+    flow_outputs_code, flow_template_from_config, is_effectively_empty_instruction,
+    is_safe_relative_path, list_rag_strategies, render_agent_main_prompt, resolve_agent_fallbacks,
+    validate_agent_profile_fields, validate_asset_output_subdir, validate_folderless_session,
+    validate_project_settings,
 };
 pub use prompt_composer::{
     CardHolder, InvocationPromptInput, compose_invocation_prompt, extract_edge_handoff,
@@ -170,6 +181,10 @@ pub use spec_rules::{
     DEFAULT_SPEC_DOC_PATH, SpecRevisionPlan, compute_spec_progress, compute_spec_version_diff,
     is_manual_card_author, is_replaceable_generated_card, map_spec_documents_for_session,
     normalize_spec_doc_path, plan_spec_revision, validate_spec_documents,
+};
+pub use storage_compat::{
+    PRE_MIGRATION_BACKUPS_KEPT, PreMigrationBackup, SchemaCompatibility,
+    evaluate_schema_compatibility, overlay_json_value, select_backups_to_prune,
 };
 pub use template_instantiate::{
     PlannedAgentCreation, PlannedTemplateInstantiation, TemplateInstantiateError,

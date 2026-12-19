@@ -8,6 +8,8 @@
 //! IDENTITY-02 over the daemon's router, with real git and a sandboxed global config: no test
 //! reads the developer's own Git identity.
 
+mod support;
+
 use std::{path::Path, process::Stdio, sync::Arc};
 
 use async_trait::async_trait;
@@ -97,7 +99,7 @@ async fn identity_routes_and_launch_guard() -> TestResult {
         git_config_global: Some(gitconfig.clone()),
         ..DaemonConfig::default()
     };
-    let daemon = start_daemon_with_detector(config, Arc::new(NoClis)).await?;
+    let daemon = start_daemon_with_detector(support::accepted(config), Arc::new(NoClis)).await?;
     let (st, project) = send(
         &daemon,
         Method::POST,
