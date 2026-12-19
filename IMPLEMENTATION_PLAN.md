@@ -3098,8 +3098,8 @@ Legend: `[ ]` not started · `[~]` in progress (branch exists) · `[r]` in revie
 - TREE: [ ]TREE-01 [ ]TREE-02 [ ]TREE-03 [ ]TREE-04 [ ]TREE-05 [ ]TREE-06
 
 **EPC-018**
-- STORE: [x]STORE-01 [x]STORE-02 [ ]STORE-03
-- SECURITY: [ ]SECURITY-01
+- STORE: [x]STORE-01 [x]STORE-02 [x]STORE-03
+- SECURITY: [x]SECURITY-01
 - LOCK: [ ]LOCK-01
 - CONSENT: [x]CONSENT-01 [ ]CONSENT-02 [ ]CONSENT-03
 - ORPHANS: [ ]ORPHANS-01 [ ]ORPHANS-02 [ ]ORPHANS-03
