@@ -5,6 +5,7 @@ import { useSessionStore } from '@prometheon/domain';
 import type { Spec003ApiClient } from '@prometheon/domain';
 import { Button } from '@prometheon/ui';
 import { ChevronDown, GitBranch } from 'lucide-react';
+import { folderHasGit } from '../workspace/TargetBranchPicker';
 
 const plural = (n: number, one: string): string => `${String(n)} ${one}${n === 1 ? '' : 's'}`;
 
@@ -37,11 +38,14 @@ export function DeliveryStatusBar(props: DeliveryStatusBarProps): ReactElement |
   const { session, folders, client } = props;
   const delivery = useSessionStore((s) => s.deliveries[session.id]);
   const [openFolder, setOpenFolder] = useState<string | null>(null);
+  // Only a project with a writable Git folder has anything to deliver: no read for the others.
+  const deliverable = folders.some((f) => f.access === 'ReadWrite' && folderHasGit(f));
 
   useEffect(() => {
+    if (!deliverable) return undefined;
     void useSessionStore.getState().loadDeliveryStatus(session.id, client);
     return useSessionStore.getState().watchSession(session.id);
-  }, [session.id, client]);
+  }, [session.id, client, deliverable]);
 
   const statuses = delivery?.folders ?? [];
   if (delivery === undefined || (statuses.length === 0 && delivery.error === null && delivery.notice === null)) return null;
