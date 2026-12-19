@@ -763,8 +763,8 @@ pub struct FlowTurnDef {
     )]
     #[specta(type = Option<Vec<String>>)]
     pub protected_documents: Option<Vec<String>>,
-    /// Whether this step's agents are refused any change to an earlier step's protected
-    /// documents. `None` means no. Needs `check_by`.
+    /// Whether later steps' agents are refused any change to this step's `protected_documents`
+    /// once its check has passed. `None` means no. Needs `check_by`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forbid_protected_doc_edits: Option<bool>,
 }

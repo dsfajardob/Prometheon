@@ -541,7 +541,8 @@ export function parseAndValidateFlowConfigJson(
   }
 
   errors.push(...validateStepTransitionFields(parsed));
-  errors.push(...validateStepCheckFields(parsed, () => options?.knownAgents ?? loadBuiltInStarterAgents()));
+  // Like the agent ids above: with no agent list, which documents a step declares is not checked here.
+  errors.push(...validateStepCheckFields(parsed, options?.knownAgents ?? null));
 
   for (const conn of config.connections) {
     if (
@@ -725,7 +726,7 @@ function stepDocumentsOfRecord(
  * file (relative to the session's documents folder) that the step's own agents declare.
  * `agents` gives the known agents, read only when a step protects documents.
  */
-export function validateStepCheckFields(raw: unknown, agents: () => readonly AgentProfile[]): string[] {
+export function validateStepCheckFields(raw: unknown, agents: readonly AgentProfile[] | null): string[] {
   const errors: string[] = [];
   const flow = isRecord(raw) ? raw : {};
   const turns = (Array.isArray(flow['turns']) ? flow['turns'] : []).filter(isRecord);
@@ -755,12 +756,12 @@ export function validateStepCheckFields(raw: unknown, agents: () => readonly Age
     if (isSet(docs) && !Array.isArray(docs)) {
       errors.push(`Turn "${id}" protected_documents must be a list of paths.`);
     } else if (Array.isArray(docs)) {
-      const declared = stepDocumentsOfRecord(turn['id'], bindings, agents());
+      const declared = agents === null ? null : stepDocumentsOfRecord(turn['id'], bindings, agents);
       for (const doc of docs) {
         const path = typeof doc === 'string' ? doc.trim() : null;
         if (path === null || !isDocumentOfRecordPath(path)) {
           errors.push(`Turn "${id}" protected_documents path ${JSON.stringify(doc)} must name one file inside the documents folder, not a pattern.`);
-        } else if (!declared.has(path)) {
+        } else if (declared !== null && !declared.has(path)) {
           errors.push(`Turn "${id}" protected_documents path "${path}" is not a document of record this step declares.`);
         }
       }

@@ -1942,8 +1942,8 @@ export type FlowTurnDef = {
 	 */
 	protected_documents?: string[] | null,
 	/**
-	 *  Whether this step's agents are refused any change to an earlier step's protected
-	 *  documents. `None` means no. Needs `check_by`.
+	 *  Whether later steps' agents are refused any change to this step's `protected_documents`
+	 *  once its check has passed. `None` means no. Needs `check_by`.
 	 */
 	forbid_protected_doc_edits?: boolean | null,
 };
