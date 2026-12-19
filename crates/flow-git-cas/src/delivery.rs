@@ -115,30 +115,42 @@ impl GitDeliveryDriver {
     }
 
     /// Whether a delivery that moved a target branch from `previous` to `delivered` brought
-    /// the work of the app branch `card_branch`: its head became an ancestor of `delivered` (a
-    /// `--no-ff` card merge), or a squash of it (its `Prometheon-Card` trailer) is in
-    /// `previous..delivered`. Reads only.
+    /// the work of the app branch `card_branch` (the card `code`): its head became an ancestor
+    /// of `delivered` (a `--no-ff` card merge), a squash of it (its `Prometheon-Card` trailer)
+    /// is in `previous..delivered`, or so is its merge (`Merge <code>:`, two parents). The last
+    /// two are read from the history, so a card whose branch a tidy-up deleted is still found.
+    /// Reads only.
     ///
     /// # Errors
     /// When `card_branch` is not an app branch or Git cannot read the history.
     pub async fn brought_card(
         &self,
         repo: &Path,
-        card_branch: &str,
+        (card_branch, code): (&str, &str),
         previous: &str,
         delivered: &str,
     ) -> ContractResult<bool> {
-        let Some(head) = ref_head(repo, &app_branch_ref(card_branch)?).await? else {
-            return Ok(false);
-        };
-        if is_ancestor(repo, &head, delivered).await? {
+        if let Some(head) = ref_head(repo, &app_branch_ref(card_branch)?).await?
+            && is_ancestor(repo, &head, delivered).await?
+        {
             return Ok(!is_ancestor(repo, &head, previous).await?);
         }
-        let format =
-            format!("--format=%(trailers:key={CARD_TRAILER},valueonly,separator=%x1f)%x1e");
+        let format = format!(
+            "--format=%P%x1d%s%x1d%(trailers:key={CARD_TRAILER},valueonly,separator=%x1f)%x1e"
+        );
         let range = format!("{previous}..{delivered}");
         let log = git(repo, ["log", format.as_str(), range.as_str(), "--"]).await?;
-        Ok((log.split(['\x1e', '\x1f'])).any(|card| card.trim() == card_branch))
+        let merge = format!("Merge {code}:");
+        Ok(log.split('\x1e').any(|commit| {
+            let mut fields = commit.trim().splitn(3, '\x1d');
+            let (parents, subject) = (fields.next().unwrap_or_default(), fields.next());
+            let trailers = fields.next().unwrap_or_default();
+            let squashed = trailers.split('\x1f').any(|c| c.trim() == card_branch);
+            let merged = !code.is_empty()
+                && parents.split_whitespace().nth(1).is_some()
+                && subject.is_some_and(|s| s.starts_with(&merge));
+            squashed || merged
+        }))
     }
 }
 

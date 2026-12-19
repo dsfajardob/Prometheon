@@ -100,6 +100,8 @@ pub(crate) enum Answer {
 
 /// One delivery command a route handed to a session's driver, with where its answer goes.
 struct Ask {
+    /// Which route's command it is, so a route that stops waiting can take it back.
+    id: u64,
     command: SessionCommand,
     reply: oneshot::Sender<Result<Answer, String>>,
 }
@@ -109,6 +111,7 @@ struct Ask {
 struct AskQueue {
     asks: Mutex<Vec<Ask>>,
     wake: tokio::sync::Notify,
+    next_id: std::sync::atomic::AtomicU64,
 }
 
 impl AskQueue {
@@ -118,6 +121,14 @@ impl AskQueue {
 
     fn take(&self) -> Vec<Ask> {
         std::mem::take(&mut *self.lock())
+    }
+
+    /// Takes back the commands `ids` still waiting (no driver took them); returns how many.
+    fn withdraw(&self, ids: &[u64]) -> usize {
+        let mut asks = self.lock();
+        let before = asks.len();
+        asks.retain(|a| !ids.contains(&a.id));
+        before.saturating_sub(asks.len())
     }
 
     /// Answers every waiting command with `why`: no driver will carry them out.
@@ -200,7 +211,7 @@ impl SessionDrivers {
     /// Hands delivery commands to the session's driver and waits for its answers, in order.
     /// The driver carries them out one at a time between its own steps; no route does Git
     /// work or edits the board itself. A driver that stops without answering answers "try
-    /// again"; past [`ASK_TIMEOUT`] the route answers 504 with the same text.
+    /// again"; past [`ASK_TIMEOUT`] the route answers 504 ([`timed_out`]).
     pub(crate) async fn ask(
         &self,
         store: Arc<WorkspaceStore>,
@@ -209,18 +220,18 @@ impl SessionDrivers {
         commands: Vec<SessionCommand>,
     ) -> Result<Vec<Answer>, Spec002ApiError> {
         let queue = self.queue(&sid);
-        let replies: Vec<_> = {
+        let (ids, replies): (Vec<u64>, Vec<_>) = {
             let mut asks = queue.lock();
             (commands.into_iter())
                 .map(|command| {
                     let (reply, answer) = oneshot::channel();
-                    asks.push(Ask { command, reply });
-                    answer
+                    let id = (queue.next_id).fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    asks.push(Ask { id, command, reply });
+                    (id, answer)
                 })
-                .collect()
+                .unzip()
         };
         queue.wake.notify_one();
-        drop(queue);
         let wait = async {
             self.ensure(store, runs, sid).await;
             let mut answers = Vec::with_capacity(replies.len());
@@ -238,11 +249,7 @@ impl SessionDrivers {
         };
         match tokio::time::timeout(ASK_TIMEOUT, wait).await {
             Ok(answers) => Ok(answers?),
-            Err(_) => Err(Spec002ApiError::new(
-                StatusCode::GATEWAY_TIMEOUT,
-                DRIVER_STOPPED,
-                Vec::new(),
-            )),
+            Err(_) => Err(timed_out(&queue, &ids)),
         }
     }
 
@@ -327,8 +334,25 @@ impl SessionDrivers {
 /// How long a route waits for the session's driver to answer; a delivery's own Git work
 /// times out well before.
 const ASK_TIMEOUT: Duration = Duration::from_secs(600);
-/// What a route hears when the driver it asked is gone or never answered.
+/// What a route hears when the driver it asked is gone.
 const DRIVER_STOPPED: &str = "the session driver stopped; try again";
+/// What a route that stopped waiting hears when its commands were still in the queue.
+const TIMED_OUT_QUEUED: &str =
+    "The request timed out before the session driver took it; nothing was done. Try again.";
+/// What a route that stopped waiting hears when the driver had already taken its commands.
+const TIMED_OUT_TAKEN: &str = "The request timed out after the session driver took it. It may still finish; check the session before trying again.";
+
+/// The 504 of a route that stopped waiting: it takes back its commands `ids` still in the
+/// queue (under the queue's lock, so no driver takes them after), and says whether anything
+/// may still be done. The driver also skips a command whose route stopped waiting.
+fn timed_out(queue: &AskQueue, ids: &[u64]) -> Spec002ApiError {
+    let text = if queue.withdraw(ids) == ids.len() {
+        TIMED_OUT_QUEUED
+    } else {
+        TIMED_OUT_TAKEN
+    };
+    Spec002ApiError::new(StatusCode::GATEWAY_TIMEOUT, text, Vec::new())
+}
 /// Why a session in `status` does not bring a target in, if it does not: it was cancelled,
 /// stopped or failed (it has ended), or it waits for a decision or is pausing. Only
 /// `Running`, `Paused`, `BlockedNeedsYou` and `Completed` sessions accept it.
@@ -423,6 +447,9 @@ struct Driver {
     merge_repairs: BTreeMap<UnitSlot, String>,
     /// The delivery commands routes asked of this session.
     asks: Arc<AskQueue>,
+    /// When the session was reopened, if it was after it last finished: a finish the user
+    /// asked for before then no longer holds.
+    reopened_at: Option<i64>,
 }
 
 /// Where a unit's run started in the workspace's repository: the card branch (the session
@@ -1184,6 +1211,7 @@ impl Driver {
         };
         // The one full read of the log in a pass: the settings in force come from it too.
         let (mut settings, mut seen, mut log) = (None, 0, Vec::new());
+        let mut reopened_at = None;
         for stored in db.event_store().replay(&filter, 0, u32::MAX).await? {
             seen = stored.seq;
             if let EventPayload::Session(event) = stored.payload {
@@ -1191,6 +1219,10 @@ impl Driver {
                 | SessionEvent::SettingsChanged { settings: s, .. } = &event
                 {
                     settings = Some(s.clone());
+                } else if let SessionEvent::SessionReopened { .. } = &event {
+                    reopened_at = Some(stored.ts_utc_ms);
+                } else if let SessionEvent::SessionFinished { .. } = &event {
+                    reopened_at = None;
                 }
                 log.push(event);
             }
@@ -1338,7 +1370,13 @@ impl Driver {
             replan: false,
             merge_repairs: BTreeMap::new(),
             asks: Arc::clone(asks),
+            reopened_at,
         };
+        // A finish the user asked for before the session was reopened (the reopening stopped
+        // before it cleared the mark) holds no more.
+        if driver.stale_finish(session.finished_by_user_at_utc_ms) {
+            driver.edit(|s| s.finished_by_user_at_utc_ms = None).await?;
+        }
         for (key, run_id, records) in reawait {
             driver.records.insert(key.clone(), records);
             driver.await_run(key, run_id);
@@ -1733,6 +1771,10 @@ impl Driver {
     /// Carries out what routes asked of this session, in order, and answers each.
     async fn serve(&mut self) {
         for ask in self.asks.take() {
+            // Its route stopped waiting (timed out or went away): nothing is done for it.
+            if ask.reply.is_closed() {
+                continue;
+            }
             let answer = self.carry_out(ask.command).await;
             let _ = ask.reply.send(answer.map_err(|e| e.to_string()));
         }
@@ -1817,19 +1859,24 @@ impl Driver {
             delivered_head,
         } = &outcome
         {
+            // Without its record, the delivery's cards are found again from the card branches
+            // too: a tidy-up waits until the record is kept.
+            let mut recorded = true;
             if previous_head != delivered_head {
                 let heads = (previous_head.as_str(), delivered_head.as_str());
                 let at = now_utc_ms();
                 let kept =
                     self.keep_delivery(&delivery, &folder, &delivery_id, heads, (source, at));
                 if let Err(err) = kept.await {
+                    recorded = false;
                     let target = &folder.target;
                     self.note(format!("Delivery {delivery_id} reached {target}, but its record was not kept: {err}")).await;
                 }
             }
             let project = self.store.db().get_workspace_project().await;
             let project = project.map_err(|e| DaemonError::Internal(e.to_string()))?;
-            if (project.and_then(|p| p.settings)).and_then(|s| s.tidy_up) == Some(true) {
+            let tidy = (project.and_then(|p| p.settings)).and_then(|s| s.tidy_up) == Some(true);
+            if tidy && recorded {
                 let db = self.store.db();
                 if let Err(err) = tidy_folder(db, &delivery, &session, &folder).await {
                     self.note(format!("Tidy-up left the branches: {err}")).await;
@@ -1867,8 +1914,9 @@ impl Driver {
             let Some(branch) = &card.branch_name else {
                 continue;
             };
+            let card_of = (branch.as_str(), card.code.as_str());
             if delivery
-                .brought_card(&folder.repo, branch, previous, delivered)
+                .brought_card(&folder.repo, card_of, previous, delivered)
                 .await?
             {
                 cards.push(card.id.clone());
@@ -2117,10 +2165,12 @@ impl Driver {
         };
         self.event(reopened, None).await?;
         (self.finished, self.ended) = (false, None);
+        self.reopened_at = Some(now_utc_ms());
         let db = self.store.db();
         db.raise_snapshot_max_rounds(&self.sid, max_rounds).await?;
         self.edit(|s| {
             s.status = next.status;
+            s.finished_by_user_at_utc_ms = None;
             s.current_round = round;
             if let Some(snapshot) = s.launch_snapshot.as_mut() {
                 snapshot.max_rounds = Some(max_rounds);
@@ -3240,11 +3290,19 @@ impl Driver {
         Ok(halt.is_none().then_some(guard))
     }
 
-    /// Why the session starts nothing more; an end the user asked for holds from here on.
+    /// Whether the session's finished-by-user mark predates its reopening.
+    fn stale_finish(&self, finished_by_user_at: Option<i64>) -> bool {
+        (finished_by_user_at.zip(self.reopened_at)).is_some_and(|(f, r)| f <= r)
+    }
+
+    /// Why the session starts nothing more; an end the user asked for holds from here on
+    /// (unless the session was reopened after it).
     fn halt(&mut self, session: &Session) -> Option<Halt> {
         let halt = if session.pause_reason.is_some() {
             Halt::Paused
-        } else if finished_by_user(session) {
+        } else if finished_by_user(session)
+            && !self.stale_finish(session.finished_by_user_at_utc_ms)
+        {
             Halt::Finishing
         } else if matches!(
             session.status,
@@ -4534,7 +4592,43 @@ mod slot_tests {
     use flow_contracts::{SessionCommand, SessionId};
     use tokio::sync::oneshot;
 
-    use super::{Ask, DRIVER_STOPPED, SessionDrivers, Slot};
+    use super::{
+        Ask, AskQueue, DRIVER_STOPPED, SessionDrivers, Slot, TIMED_OUT_QUEUED, TIMED_OUT_TAKEN,
+        timed_out,
+    };
+
+    /// A route that stops waiting takes back its commands still queued: the 504 says nothing
+    /// was done. Once the driver took them it says they may still finish.
+    #[test]
+    fn a_timed_out_ask_is_taken_back_unless_the_driver_took_it() {
+        let queue = AskQueue::default();
+        let tidy = || SessionCommand::TidyBranches {
+            folder_id: "fld_1".to_owned(),
+        };
+        let mut answers = Vec::new();
+        for id in [1, 2] {
+            let (reply, answer) = oneshot::channel();
+            queue.lock().push(Ask {
+                id,
+                command: tidy(),
+                reply,
+            });
+            answers.push(answer);
+        }
+        let queued = timed_out(&queue, &[1]);
+        assert_eq!(
+            (queued.0.status, queued.0.detail.as_str()),
+            (504, TIMED_OUT_QUEUED)
+        );
+        let left: Vec<u64> = queue.lock().iter().map(|a| a.id).collect();
+        assert_eq!(left, vec![2]);
+        let taken = queue.take();
+        let late = timed_out(&queue, &[2]);
+        assert_eq!(late.0.detail, TIMED_OUT_TAKEN);
+        // The route stopped waiting: the driver sees its reply closed and does nothing for it.
+        drop(answers);
+        assert!(taken.iter().all(|a| a.reply.is_closed()));
+    }
 
     /// A driver task that ends without answering (it panicked) answers every route still
     /// waiting with "try again", and its idle queue goes.
@@ -4547,7 +4641,11 @@ mod slot_tests {
         let command = SessionCommand::TidyBranches {
             folder_id: "fld_1".to_owned(),
         };
-        queue.lock().push(Ask { command, reply });
+        queue.lock().push(Ask {
+            id: 0,
+            command,
+            reply,
+        });
         drivers.lock().insert(sid.clone(), false);
         let slot = Slot {
             drivers: drivers.clone(),

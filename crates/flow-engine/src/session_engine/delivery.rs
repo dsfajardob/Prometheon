@@ -268,10 +268,11 @@ pub fn bring_target_in(
     Ok((state, step))
 }
 
-/// The reopening a rebuilt session is in: the `SessionReopened` of `log` logged after its last
-/// `SessionFinished`, if any. Its round is the one after the round the log had then; its limit
-/// is never lower than the stored one. Call it once the log's gates are replayed, so the
-/// selection turn is found as [`bring_target_in`] found it.
+/// What the reopenings of `log` leave a rebuilt session with. Its round limit is the highest
+/// of the stored one and every `SessionReopened` (a raise of the stored snapshot that was
+/// missed loses no round). It is still reopened when a `SessionReopened` came after its last
+/// `SessionFinished`: in the round after the one the log had then. Call it once the log's
+/// gates are replayed, so the selection turn is found as [`bring_target_in`] found it.
 #[must_use]
 pub fn restore_reopen(mut state: SessionState, log: &[SessionEvent]) -> SessionState {
     let mut round = 0;
@@ -282,11 +283,11 @@ pub fn restore_reopen(mut state: SessionState, log: &[SessionEvent]) -> SessionS
         } else if let SessionEvent::SessionFinished { .. } = event {
             reopened = None;
         } else if let SessionEvent::SessionReopened { max_rounds, .. } = event {
-            reopened = Some((round.saturating_add(1), *max_rounds));
+            state.max_rounds = state.max_rounds.max(*max_rounds);
+            reopened = Some(round.saturating_add(1));
         }
     }
-    if let Some((round, max_rounds)) = reopened {
-        state.max_rounds = state.max_rounds.max(max_rounds);
+    if let Some(round) = reopened {
         state.reopened = selection_turn(&state).map(|turn_id| Reopened { turn_id, round });
     }
     state
@@ -780,6 +781,62 @@ mod tests {
             },
         ];
         assert_eq!(restore_reopen(base, &log).reopened, None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_second_reopen_keeps_the_round_the_first_one_added() -> Res<()> {
+        let plan = vec![turn(
+            "plan",
+            1,
+            json!({ "output_kind": "Cards", "gate": { "kind": "select_items" } }),
+        )?];
+        // The stored limit is still 1: the first reopen's raise of the snapshot was missed.
+        let base = sess(plan, &[])?;
+        let finished = SessionEvent::SessionFinished {
+            status: SessionStatus::Completed,
+        };
+        let log = [
+            SessionEvent::RoundStarted { round: 1 },
+            finished.clone(),
+            SessionEvent::SessionReopened {
+                session_id: SessionId::new("ses_1"),
+                max_rounds: NonZeroU32::new(2).ok_or("2")?,
+                reason: String::new(),
+            },
+            SessionEvent::RoundStarted { round: 2 },
+            finished,
+        ];
+        let s = restore_reopen(base, &log);
+        assert_eq!((s.max_rounds.get(), s.reopened.clone()), (2, None));
+        // The driver puts the logged round back; the first reopen's gate opened in it.
+        let s = run(
+            s,
+            &[
+                EngineEvent::RoundStarted { round: 2 },
+                opened("g2", "plan", GateKind::SelectItems)?,
+            ],
+        )?;
+        let conflict = MergeOutcome::Conflict {
+            files: vec!["x.rs".to_owned()],
+        };
+        let (s, step) = bring_target_in(
+            s,
+            &conflict,
+            SessionStatus::Completed,
+            CardId::new("crd_fix2"),
+            "FIX-2".to_owned(),
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        let BringTargetStep::FixConflicts {
+            reopen: Some(reopen),
+            ..
+        } = step
+        else {
+            return Err("not reopened".into());
+        };
+        assert_eq!((reopen.max_rounds.get(), reopen.round), (3, 3));
+        assert_eq!(s.max_rounds.get(), 3);
         Ok(())
     }
 

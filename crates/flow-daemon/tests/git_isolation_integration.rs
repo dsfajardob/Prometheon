@@ -1854,3 +1854,116 @@ async fn a_reopened_session_runs_its_fix_card_after_the_selection_also_after_a_r
     d.shutdown().await;
     Ok(())
 }
+
+/// Default timing with tidy-up on: each card is delivered once Done and its branch deleted.
+/// The records are lost (rows deleted); the next time the driver wakes it keeps them again
+/// from the log, and each still lists its card, found in the history without its branch.
+#[tokio::test]
+async fn a_rebuilt_record_lists_cards_whose_branches_were_tidied() -> TestResult {
+    if !isolated_git("a_rebuilt_record_lists_cards_whose_branches_were_tidied")? {
+        return Ok(());
+    }
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = user_repo(&root, true)?;
+    let arms = r#"*"Card K-1:"*) echo one > one.txt ;; *"Card K-2:"*) echo two > two.txt ;;"#;
+    let extra = json!({ "default_timing": true, "settings": { "tidy_up": true } });
+    let (d, s, _, store) = cards_session(&root, &ws, arms, &["build"], extra).await?;
+    let session = completed(&d, &s).await?;
+    for card in &session.cards {
+        let name = card_branch_name(&s.id, &card.code).ok_or("no name")?;
+        assert!(
+            git(&ws, &["rev-parse", "--verify", &name]).is_err(),
+            "{name}"
+        );
+    }
+    let history = format!("/api/sessions/{}/deliveries", s.id);
+    let records =
+        |body: Value| -> TestResult<Vec<DeliveryRecord>> { Ok(serde_json::from_value(body)?) };
+    let cards_of = |list: &[DeliveryRecord]| {
+        let mut all: Vec<_> = (list.iter())
+            .map(|r| {
+                let mut cards = r.cards.clone().unwrap_or_default();
+                cards.sort();
+                (r.delivery_id.clone(), cards)
+            })
+            .collect();
+        all.sort();
+        all
+    };
+    let kept = records(send(&d, Method::GET, &history, None).await?.1)?;
+    let want = cards_of(&kept);
+    assert_eq!(
+        want.iter().map(|(_, c)| c.len()).sum::<usize>(),
+        2,
+        "{kept:?}"
+    );
+    sqlx::query("DELETE FROM deliveries WHERE session_id = ?1")
+        .bind(s.id.as_str())
+        .execute(store.db().pool())
+        .await?;
+    let deliver = format!("/api/sessions/{}/deliver", s.id);
+    let (status, body) = send(&d, Method::POST, &deliver, None).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let again = records(send(&d, Method::GET, &history, None).await?.1)?;
+    assert_eq!(cards_of(&again), want);
+    d.shutdown().await;
+    Ok(())
+}
+
+/// A session the user finished is reopened, and the daemon stops right after logging
+/// `SessionReopened`, before the status and the finish mark change. On rebuild the old finish
+/// no longer holds: the mark is cleared, the added round starts and the selection gate opens.
+#[tokio::test]
+async fn a_reopening_cut_short_still_opens_the_gate_after_a_finish_by_the_user() -> TestResult {
+    if !isolated_git("a_reopening_cut_short_still_opens_the_gate_after_a_finish_by_the_user")? {
+        return Ok(());
+    }
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = user_repo(&root, true)?;
+    let extra = json!({ "select_gate": true });
+    let (d, s, _, store) = cards_session(&root, &ws, "", &["build"], extra).await?;
+    let (gate, version) = open_select_gate(&store, &s, &[]).await?;
+    let (_, body) = send(&d, Method::GET, &format!("/api/sessions/{}", s.id), None).await?;
+    let planned: Session = serde_json::from_value(body)?;
+    let ids: Vec<_> = planned.cards.iter().map(|c| c.id.clone()).collect();
+    let select = format!("/api/sessions/{}/gates/{gate}/select-cards", s.id);
+    let pick = json!({ "expected_version": version, "card_ids": ids });
+    let (status, body) = send(&d, Method::POST, &select, Some(pick)).await?;
+    assert!(status.is_success(), "{body}");
+    completed(&d, &s).await?;
+
+    // What the cut-short reopening left: the user's finish mark and the reopening logged.
+    sqlx::query(
+        "UPDATE sessions SET session_json = \
+         json_set(session_json, '$.finished_by_user_at_utc_ms', ?2) WHERE id = ?1",
+    )
+    .bind(s.id.as_str())
+    .bind(1_i64)
+    .execute(store.db().pool())
+    .await?;
+    let reopened = SessionEvent::SessionReopened {
+        session_id: s.id.clone(),
+        max_rounds: NonZeroU32::new(2).ok_or("2")?,
+        reason: "Round 2 added to fix the conflict brought in from main".to_owned(),
+    };
+    let event = flow_contracts::NewEvent::session(s.id.clone(), None, reopened);
+    store.db().event_store().append(event).await?;
+
+    // Waking the driver rebuilds it.
+    let deliver = format!("/api/sessions/{}/deliver", s.id);
+    let (status, body) = send(&d, Method::POST, &deliver, None).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    open_select_gate(&store, &s, std::slice::from_ref(&gate)).await?;
+    let session = status_is(&d, &s, SessionStatus::NeedsYou).await?;
+    assert_eq!(session.finished_by_user_at_utc_ms, None);
+    let log = session_log(&store, &s).await?;
+    assert!(
+        log.iter()
+            .any(|e| matches!(e, SessionEvent::RoundStarted { round: 2 })),
+        "{log:?}"
+    );
+    d.shutdown().await;
+    Ok(())
+}
