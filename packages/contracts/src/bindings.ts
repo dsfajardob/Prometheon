@@ -359,6 +359,8 @@ export type AgentUiMetadata = {
 	env_names?: string[] | null,
 	sort_index?: number | null,
 	avatar_file?: string | null,
+	/**  The agent file's plugin changes (`AgentConfigFile::plugins`), kept through reads and writes. */
+	plugins?: { [key in PluginId]: PluginOverride } | null,
 };
 
 export type AgentUsageReference = {
@@ -4502,6 +4504,15 @@ export type SetBreakpointsRequest = {
 export type SetPluginEnablementRequest = {
 	scope: PluginEnablementScope,
 	enabled?: boolean | null,
+};
+
+/**
+ *  Replace a plugin's settings at one scope; each value is checked against the manifest's
+ *  settings schema and the secret scan.
+ */
+export type SetPluginSettingsRequest = {
+	scope: PluginEnablementScope,
+	settings: { [key in string]: Value },
 };
 
 /**

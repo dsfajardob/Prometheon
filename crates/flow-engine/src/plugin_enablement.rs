@@ -25,6 +25,9 @@ pub struct InstalledPluginInput<'a> {
     pub compatibility: &'a PluginCompatibility,
     /// Hash of the trust review of the plugin's files as they are now.
     pub review_hash: &'a Blake3Hash,
+    /// The files are the pinned ones (the plugin list shows it Off or On): a plugin whose files
+    /// changed since approval is never effective.
+    pub pin_matches: bool,
 }
 
 /// Every layer that can turn a plugin on or off or change its settings. The agent layer is
@@ -34,7 +37,8 @@ pub struct InstalledPluginInput<'a> {
 pub struct PluginLayerInputs<'a> {
     /// App settings by plugin id (`LibrarySourcesConfigFile::plugin_settings`).
     pub app_settings: &'a BTreeMap<String, Value>,
-    /// The project's settings file, legacy `enabled_plugins` / `plugin_settings` included.
+    /// The project's settings file. Its legacy `plugin_settings` still apply; its legacy
+    /// `enabled_plugins` never turn a plugin on (the plugin must be approved and turned on again).
     pub project: &'a ProjectSettingsFile,
     pub agent: Option<&'a PluginOverrides>,
     pub flow_node: Option<&'a PluginOverrides>,
@@ -54,6 +58,7 @@ fn is_eligible(p: &InstalledPluginInput<'_>) -> bool {
         PluginApproval::Approved { review_hash, .. } if review_hash == p.review_hash
     );
     approved
+        && p.pin_matches
         && matches!(p.compatibility, PluginCompatibility::Compatible)
         && p.record.plugin_id.as_str() == p.manifest.plugin_id
 }
@@ -77,7 +82,6 @@ fn layers_for<'a>(id: &PluginId, app_on: bool, l: &PluginLayerInputs<'a>) -> [La
         settings: of(o),
     };
     let project = pick(l.project.plugins.as_ref());
-    let legacy_on = l.project.enabled_plugins.iter().any(|p| p == id.as_str());
     let mut project_settings = entries(l.project.plugin_settings.get(id.as_str()));
     project_settings.extend(of(project));
     [
@@ -90,9 +94,7 @@ fn layers_for<'a>(id: &PluginId, app_on: bool, l: &PluginLayerInputs<'a>) -> [La
         Layer {
             layer: PluginLayer::Project,
             scope: PluginSettingScope::Project,
-            enabled: project
-                .and_then(|o| o.enabled)
-                .or(legacy_on.then_some(true)),
+            enabled: project.and_then(|o| o.enabled),
             settings: project_settings,
         },
         narrow(PluginLayer::Agent, pick(l.agent)),
@@ -117,6 +119,24 @@ fn is_valid(f: &PluginSettingField, v: &Value) -> bool {
             .as_str()
             .is_some_and(|s| f.options.as_ref().is_some_and(|o| o.iter().any(|x| x == s))),
     }
+}
+
+/// The keys of `settings` a layer of `scope` may not save: unknown, out of the field's scopes, or
+/// not of the field's type or range.
+#[must_use]
+pub fn invalid_plugin_settings(
+    schema: &[PluginSettingField],
+    scope: PluginSettingScope,
+    settings: &BTreeMap<String, Value>,
+) -> Vec<String> {
+    let fits = |k: &String, v: &Value| {
+        schema.iter().any(|f| {
+            &f.key == k && f.scopes.as_ref().is_none_or(|s| s.contains(&scope)) && is_valid(f, v)
+        })
+    };
+    (settings.iter().filter(|(k, v)| !fits(k, v)))
+        .map(|(k, _)| k.clone())
+        .collect()
 }
 
 /// Merges settings key by key; returns the settings, the defaulted or dropped keys (unknown,
@@ -250,6 +270,7 @@ mod tests {
         agent: Value,
         node: Value,
         session: Value,
+        pin: bool,
     }
 
     fn run(c: &Case, schema: Value, kind: PluginRunKind, approved: bool) -> EffectivePlugin {
@@ -268,6 +289,7 @@ mod tests {
             manifest: &m,
             compatibility: &compat,
             review_hash: &hash,
+            pin_matches: c.pin,
         };
         let project = ProjectSettingsFile {
             plugins: overrides(c.project.clone()),
@@ -305,6 +327,7 @@ mod tests {
         agent: Value::Null,
         node: Value::Null,
         session: Value::Null,
+        pin: true,
     };
 
     #[test]
@@ -328,8 +351,8 @@ mod tests {
                     legacy: true,
                     ..OFF
                 },
-                true,
-                Some(Project),
+                false,
+                None,
             ),
             (
                 Case {
@@ -400,6 +423,15 @@ mod tests {
                     app: true,
                     hash: Some("old"),
                     session: on.clone(),
+                    ..OFF
+                },
+                false,
+                None,
+            ),
+            (
+                Case {
+                    app: true,
+                    pin: false,
                     ..OFF
                 },
                 false,

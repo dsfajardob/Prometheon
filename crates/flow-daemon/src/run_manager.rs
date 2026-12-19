@@ -16,20 +16,20 @@ use flow_contracts::{
     FlowTemplateId, FlowValue, HarnessAdapter, HarnessCommandLine, HarnessDescriptor, HarnessId,
     HarnessRegistry, LibraryItemKind, LibrarySourceKind, LibrarySourceRecord, LocalServerProbe,
     LogStream, McpServerSpec, NewEvent, NodeExecutionSnapshot, NodeId, NodeKind, NodeRunStatus,
-    OutputContract, OutputKind, OverrideLayer, PluginRunKind, Project, ProjectFlowBinding,
-    ProjectSettingsFile, PromptPartOrigin, QuotaStatus, RunDetailsResponse, RunEvent, RunEventSink,
-    RunId, RunStatus, StartRunResponse, StoredEvent, TokenUsage, ToolEndpoint, ToolGrantSet,
-    TrialRunView, ValidationDiagnostic, ValidationError, WorkspacePaths, WorktreeDriver,
-    is_safe_relative_path,
+    OutputContract, OutputKind, OverrideLayer, PluginRunKind, PluginState, Project,
+    ProjectFlowBinding, ProjectSettingsFile, PromptPartOrigin, QuotaStatus, RunDetailsResponse,
+    RunEvent, RunEventSink, RunId, RunStatus, SessionId, StartRunResponse, StoredEvent, TokenUsage,
+    ToolEndpoint, ToolGrantSet, TrialRunView, TurnId, ValidationDiagnostic, ValidationError,
+    WorkspacePaths, WorktreeDriver, is_safe_relative_path,
     session_runtime::{
         CutRunReason, ExecutionLane, InvocationKind, PermitBypassReason, SessionGuardLimits,
     },
     traits::ExecutionPermitPool,
 };
 use flow_engine::{
-    CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, LOCAL_MODEL_PREFIX,
-    LibraryInjectionItem, PluginRunContext, ValidationContext, assemble_library_injection,
-    bind_flow_config, bind_flow_graph,
+    CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, InstalledPluginInput,
+    LOCAL_MODEL_PREFIX, LibraryInjectionItem, PluginLayerInputs, PluginOverrides, PluginRunContext,
+    ValidationContext, assemble_library_injection, bind_flow_config, bind_flow_graph,
     branch_gate::QueueWaits,
     compose_system_prompt_with_skills,
     coordinator::{
@@ -37,8 +37,10 @@ use flow_engine::{
     },
     executors::{NodeKindKey, is_visual_only_kind},
     find_agents_blocked_by_local_server,
+    library_inject::RunPlugin,
     library_scan::scan_library_tree,
-    resolve_agent, trial_flow, validate_authored_flow, validate_flow, validate_flow_diagnostics,
+    resolve_agent, resolve_effective_plugins, trial_flow, validate_authored_flow, validate_flow,
+    validate_flow_diagnostics,
 };
 use flow_git_cas::{list_leases_for_run, worktree::probe_git_workspace};
 use flow_harnesses::{
@@ -68,6 +70,7 @@ use crate::{
     library_db::{InstalledPluginExclusions, LibraryConfigStore},
     library_fetch::walk_library_files,
     node_review_gates::NodeReviewHook,
+    plugins_routes,
     projects_db::ProjectsDbError,
     projects_routes::{
         build_project_from_parts, default_workspace_record, refresh_project_folders_live,
@@ -1455,8 +1458,8 @@ impl RunManager {
             talk_lines(&flow, &planned)
         };
         grant_talk_lines(&mut planned, &mut talk);
-        let composed_prompts = if is_trial {
-            BTreeMap::new()
+        let (composed_prompts, plugin_notes) = if is_trial {
+            (BTreeMap::new(), Vec::new())
         } else {
             apply_workspace_library_injection(
                 &mut flow,
@@ -1471,6 +1474,10 @@ impl RunManager {
                     planned: &planned,
                     endpoint: &self.invocation_runner.endpoint,
                     helper: &self.invocation_runner.helper,
+                },
+                PluginRunScope {
+                    session: session.as_ref().map(|c| (&c.session_id, &c.turn_id)),
+                    is_git_workspace,
                 },
             )
             .await
@@ -1518,6 +1525,16 @@ impl RunManager {
             cancel.clone(),
         ));
         sink.set_composed_prompts(composed_prompts.clone()).await;
+        for (node_id, text) in plugin_notes {
+            let event = RunEvent::NodeLogChunk {
+                run_id: run_id.clone(),
+                node_id,
+                stream: LogStream::System,
+                text,
+                timestamp_unix_ms: started_at_ms,
+            };
+            sink.emit(event).await;
+        }
         // A session's step run can be cut by stop now: the nodes it cuts are kept to resume.
         let pause_drain = CancellationToken::new();
         let controls = session.as_ref().map(|ctx| RunControls {
@@ -2122,11 +2139,7 @@ fn extract_mcp_spec(raw: &str, name: &str) -> Option<McpServerSpec> {
     })
 }
 
-fn load_source_items(
-    src: &LibrarySourceRecord,
-    dir: &Path,
-    ps: &ProjectSettingsFile,
-) -> Vec<LibraryInjectionItem> {
+fn load_source_items(src: &LibrarySourceRecord, dir: &Path) -> Vec<LibraryInjectionItem> {
     let Ok((files, _)) = walk_library_files(dir, src.subpath.as_deref()) else {
         return Vec::new();
     };
@@ -2154,14 +2167,6 @@ fn load_source_items(
             match item.kind {
                 LibraryItemKind::Plugin => {
                     if let Some(m) = item.plugin_manifest.as_mut() {
-                        let pid = m.plugin_id.as_str();
-                        if ps
-                            .enabled_plugins
-                            .iter()
-                            .any(|p| p == pid || p == item.id.as_str())
-                        {
-                            item.enabled = true;
-                        }
                         if let Some(mcp) = m.mcp_server.as_mut() {
                             for arg in &mut mcp.args {
                                 let rel = arg
@@ -2393,6 +2398,61 @@ impl NodeToolWiring<'_> {
     }
 }
 
+/// OS baseline variable NAMES a plugin's server inherits (never values): the names
+/// `is_os_baseline_env` lists on feature/EPC-024-PLUGHOST, to be replaced by it once merged.
+const PLUGIN_BASELINE_ENV: [&str; 18] = [
+    "PATH",
+    "HOME",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "USER",
+    "LOGNAME",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "SYSTEMROOT",
+    "SYSTEMDRIVE",
+    "WINDIR",
+    "COMSPEC",
+    "PATHEXT",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+];
+
+/// The agent layer of plugin enablement: the agent file's plugins with the project's change to
+/// that agent on top (enabled replaced, settings merged key by key).
+fn agent_plugin_layer(profile: &AgentProfile, ps: &ProjectSettingsFile) -> Option<PluginOverrides> {
+    let file = profile.ui_meta.as_ref().and_then(|m| m.plugins.clone());
+    let project = (ps.agent_overrides.iter().flatten())
+        .filter(|o| o.agent_id == profile.id)
+        .find_map(|o| o.changes.plugins.as_ref());
+    let Some(project) = project else {
+        return file;
+    };
+    let mut merged = file.unwrap_or_default();
+    for (id, change) in project {
+        let slot = merged.entry(id.clone()).or_default();
+        slot.enabled = change.enabled.or(slot.enabled);
+        if let Some(settings) = &change.settings {
+            let into = slot.settings.get_or_insert_with(BTreeMap::new);
+            into.extend(settings.iter().map(|(k, v)| (k.clone(), v.clone())));
+        }
+    }
+    Some(merged)
+}
+
+/// Who runs a node's plugins: the session and turn ids, and whether nodes work in Git worktrees.
+#[derive(Clone, Copy)]
+struct PluginRunScope<'a> {
+    session: Option<(&'a SessionId, &'a TurnId)>,
+    is_git_workspace: bool,
+}
+
+/// Library and plugin injection for every agent node. Plugins come only from the enablement
+/// resolver: a plugin listed in any state other than Off or On, or that no layer turns on, adds
+/// nothing. Returns the composed prompts and the run's activity notes by node.
 #[allow(clippy::too_many_arguments)]
 async fn apply_workspace_library_injection(
     flow: &mut FlowGraph,
@@ -2404,7 +2464,11 @@ async fn apply_workspace_library_injection(
     project: Option<&Project>,
     harness_registry: &dyn HarnessRegistry,
     tools: NodeToolWiring<'_>,
-) -> BTreeMap<NodeId, ComposedSystemPrompt> {
+    scope: PluginRunScope<'_>,
+) -> (
+    BTreeMap<NodeId, ComposedSystemPrompt>,
+    Vec<(NodeId, String)>,
+) {
     let ps: ProjectSettingsFile = tokio::fs::read_to_string(&workspace.settings_file)
         .await
         .ok()
@@ -2420,23 +2484,76 @@ async fn apply_workspace_library_injection(
                 .collect::<Vec<_>>(),
         )
     };
+    let store = LibraryConfigStore::new(data_dir.unwrap_or_else(|| Path::new("")));
+    let cfg = data_dir
+        .map(|_| store.load().unwrap_or_default())
+        .unwrap_or_default();
+    // The same reads as `GET /api/plugins`, for this workspace.
+    let listed = plugins_routes::installed_entries(&cfg, &workspace.workspace_root);
+    let installed: Vec<InstalledPluginInput<'_>> = (listed.iter())
+        .filter_map(|e| {
+            Some(InstalledPluginInput {
+                record: e.record.as_ref()?,
+                manifest: &e.manifest,
+                compatibility: &e.compatibility,
+                review_hash: &e.review_hash,
+                pin_matches: matches!(e.state, PluginState::Off | PluginState::On),
+            })
+        })
+        .collect();
+    // Every invocation built here is a work invocation (trial runs skip this injection).
+    let kind = match InvocationKind::Work {
+        InvocationKind::Work => PluginRunKind::Work,
+        InvocationKind::Consult => PluginRunKind::Consult,
+    };
+    let mut run_plugins: BTreeMap<NodeId, Vec<RunPlugin>> = BTreeMap::new();
+    for node in &flow.nodes {
+        let NodeKind::Harness {
+            agent_id: Some(aid),
+            ..
+        } = &node.kind
+        else {
+            continue;
+        };
+        let Some(profile) = agents.get(aid).filter(|_| !installed.is_empty()) else {
+            continue;
+        };
+        let agent = agent_plugin_layer(profile, &ps);
+        let layers = PluginLayerInputs {
+            app_settings: &cfg.plugin_settings,
+            project: &ps,
+            agent: agent.as_ref(),
+            flow_node: node_overrides
+                .get(&node.id)
+                .and_then(|o| o.plugins.as_ref()),
+            session: None,
+        };
+        // No imported agent or flow waits for approval in this daemon yet.
+        let effective = resolve_effective_plugins(&installed, &layers, kind, true);
+        let on = (effective.into_iter().zip(&installed))
+            .filter(|(p, _)| p.enabled)
+            .map(|(plugin, i)| RunPlugin {
+                plugin,
+                source_id: i.record.source_id.clone(),
+            });
+        let on: Vec<_> = on.collect();
+        if !on.is_empty() {
+            run_plugins.insert(node.id.clone(), on);
+        }
+    }
     let has_refs = flow.nodes.iter().any(|n| matches!(&n.kind, NodeKind::Harness { agent_id: Some(aid), .. } if agents.get(aid).is_some_and(|p| !res_agent(p, &n.id).tools.library_item_ids.is_empty())));
     let any_granted = flow.nodes.iter().any(|n| tools.granted(&n.id).is_some());
-    if !has_refs && ps.enabled_plugins.is_empty() && project.is_none() && !any_granted {
-        return BTreeMap::new();
+    if !has_refs && run_plugins.is_empty() && project.is_none() && !any_granted {
+        return (BTreeMap::new(), Vec::new());
     }
 
     let mut catalog = Vec::new();
-    if has_refs || !ps.enabled_plugins.is_empty() {
-        let store = LibraryConfigStore::new(data_dir.unwrap_or_else(|| Path::new("")));
-        let cfg = data_dir
-            .map(|_| store.load().unwrap_or_default())
-            .unwrap_or_default();
+    if has_refs || !run_plugins.is_empty() {
         catalog.extend(
             store
                 .discover_builtin_plugin_sources()
                 .into_iter()
-                .flat_map(|(s, d)| load_source_items(&s, &d, &ps)),
+                .flat_map(|(s, d)| load_source_items(&s, &d)),
         );
         for src in &cfg.sources {
             let dir = match src.kind {
@@ -2449,12 +2566,16 @@ async fn apply_workspace_library_injection(
                 LibrarySourceKind::LocalMcp => None,
             };
             if let Some(d) = dir {
-                catalog.extend(load_source_items(src, &d, &ps));
+                catalog.extend(load_source_items(src, &d));
             }
         }
-        // Installed plugins are injected only by the enablement resolver, never by this path.
+        // An installed plugin's package adds only its plugin entry, and only through the
+        // resolver (the assembler matches it to an effective plugin of the same source).
         let installed = InstalledPluginExclusions::of(&cfg);
-        catalog.retain(|e| !installed.excludes(&e.item.source_id, e.item.plugin_manifest.as_ref()));
+        catalog.retain(|e| {
+            e.item.kind == LibraryItemKind::Plugin
+                || !installed.excludes(&e.item.source_id, e.item.plugin_manifest.as_ref())
+        });
         catalog.extend(
             cfg.local_mcp_servers
                 .iter()
@@ -2473,7 +2594,8 @@ async fn apply_workspace_library_injection(
         rp
     });
 
-    let mut composed_prompts_out = BTreeMap::new();
+    let (mut composed_prompts_out, mut notes) = (BTreeMap::new(), Vec::new());
+    let baseline: Vec<String> = PLUGIN_BASELINE_ENV.map(str::to_owned).to_vec();
     for node in &mut flow.nodes {
         let NodeKind::Harness {
             agent_id: Some(aid),
@@ -2492,44 +2614,55 @@ async fn apply_workspace_library_injection(
             continue;
         };
         let resolved = res_agent(profile, &node.id);
+        let plugins = run_plugins.get(&node.id).map_or(&[][..], Vec::as_slice);
+        let effective = |e: &LibraryInjectionItem| {
+            let m = e.item.plugin_manifest.as_ref();
+            m.is_some_and(|m| {
+                (plugins.iter()).any(|p| {
+                    p.plugin.plugin_id.as_str() == m.plugin_id && p.source_id == e.item.source_id
+                })
+            })
+        };
         let attached: Vec<_> = catalog
             .iter()
             .filter(|e| {
-                resolved
-                    .tools
-                    .library_item_ids
-                    .iter()
-                    .any(|id| id == e.item.id.as_str())
-                    || (e.item.kind == LibraryItemKind::Plugin
-                        && e.item.plugin_manifest.as_ref().is_some_and(|m| {
-                            ps.enabled_plugins
-                                .iter()
-                                .any(|p| p == &m.plugin_id || p == e.item.id.as_str())
-                        }))
+                (resolved.tools.library_item_ids.iter()).any(|id| id == e.item.id.as_str())
+                    || (e.item.kind == LibraryItemKind::Plugin && effective(e))
             })
             .cloned()
             .collect();
 
         let caps = harness.harness_capabilities();
-        let asm = assemble_library_injection(
+        let mut asm = assemble_library_injection(
             &resolved.tools,
             &attached,
             &caps,
             workspace,
             run_id,
-            // Until PLUGON-02 passes the resolver's plugins and the OS baseline here, no plugin
-            // is effective: no plugin server, environment or text reaches the run (fail closed).
             &PluginRunContext {
                 node_id: &node.id,
                 agent_id: Some(aid),
-                session_id: None,
-                turn_id: None,
-                // PLUGON-02: pass the invocation's real PluginRunKind.
-                kind: PluginRunKind::Work,
-                plugins: &[],
-                baseline_env_names: &[],
+                session_id: scope.session.map(|(s, _)| s),
+                turn_id: scope.session.map(|(_, t)| t),
+                kind,
+                plugins,
+                baseline_env_names: if plugins.is_empty() { &[] } else { &baseline },
             },
         );
+        notes.extend(asm.withheld_plugin_servers.iter().map(|id| {
+            let note = format!(
+                "Plugin {id}'s server was not started for this step: one plugin server runs per step."
+            );
+            (node.id.clone(), note)
+        }));
+        // A node working in a Git worktree gives its plugin server that worktree as its
+        // workspace root; the plugin's data folder stays the project's one folder.
+        if let Some(root) = asm.env.set.get_mut("PROMETHEON_WORKSPACE_ROOT")
+            && scope.is_git_workspace
+            && let Some(tree) = workspace.run_worktree(run_id, &node.id)
+        {
+            *root = tree.to_string_lossy().into_owned();
+        }
         let skills_and_rules = node_skills_and_rules(&attached, &asm.plugin_skills);
 
         let composed_for_node = match project {
@@ -2631,7 +2764,7 @@ async fn apply_workspace_library_injection(
             };
         }
     }
-    composed_prompts_out
+    (composed_prompts_out, notes)
 }
 
 #[cfg(test)]
