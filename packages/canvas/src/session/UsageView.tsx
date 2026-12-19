@@ -68,7 +68,11 @@ export function UsageView(props: UsageViewProps): ReactElement {
           <StatTile label="Billed" value={formatUsd(usage.billedUsd)} />
           <StatTile
             label="API-equivalent"
-            value={formatUsd(usage.apiEquivalentUsd)}
+            value={
+              usage.apiEquivalentUsd === null
+                ? 'No price'
+                : formatUsd(usage.apiEquivalentUsd)
+            }
             hint="What the same tokens would cost on the API"
           />
         </div>
@@ -180,7 +184,9 @@ export function UsageView(props: UsageViewProps): ReactElement {
                       {formatUsd(row.billedUsd)}
                     </td>
                     <td className="px-3 py-2.5 text-right text-foreground">
-                      {formatUsd(row.apiEquivalentUsd)}
+                      {row.apiEquivalentUsd === null
+                        ? 'No price'
+                        : formatUsd(row.apiEquivalentUsd)}
                     </td>
                   </tr>
                 ))

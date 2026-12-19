@@ -1190,7 +1190,11 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                       </span>
                     </>
                   }
-                  hint={`$${overview.apiEquivalentUsd.toFixed(2)} API-eq`}
+                  hint={
+                    overview.apiEquivalentUsd === null
+                      ? 'No model price for API-eq'
+                      : `$${overview.apiEquivalentUsd.toFixed(2)} API-eq`
+                  }
                 />
               </div>
 

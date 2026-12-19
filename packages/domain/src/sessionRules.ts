@@ -1,6 +1,7 @@
 import type {
   AgentProfile,
   AttentionItem,
+  ModelPrice,
   Session,
   SessionCard,
   SessionId,
@@ -21,7 +22,7 @@ export interface Last30DaysDayBucket {
   readonly sessionsCount: number;
   readonly turnsCompleted: number;
   readonly totalTokens: number;
-  readonly apiEquivalentUsd: number;
+  readonly apiEquivalentUsd: number | null;
 }
 
 export interface RecentActivityEntry {
@@ -43,7 +44,8 @@ export interface Last30DaysOverview {
   readonly totalInputTokens: number;
   readonly totalOutputTokens: number;
   readonly billedUsd: number;
-  readonly apiEquivalentUsd: number;
+  /** `null`: no price is known for a model that used tokens. */
+  readonly apiEquivalentUsd: number | null;
   readonly dailyBuckets: readonly Last30DaysDayBucket[];
   readonly recentActivity: readonly RecentActivityEntry[];
 }
@@ -84,7 +86,8 @@ export interface AgentUsageRow {
   readonly errorsCount: number;
   readonly limitHits: number;
   readonly billedUsd: number;
-  readonly apiEquivalentUsd: number;
+  /** `null`: no price is known for a model that used tokens. */
+  readonly apiEquivalentUsd: number | null;
   readonly incomplete: boolean;
 }
 
@@ -100,7 +103,8 @@ export interface SessionUsageSummary {
   readonly notPassed: number;
   readonly cardsSentBack: number;
   readonly billedUsd: number;
-  readonly apiEquivalentUsd: number;
+  /** `null`: no price is known for a model that used tokens. */
+  readonly apiEquivalentUsd: number | null;
   readonly incompleteAgentNames: readonly string[];
   readonly agents: readonly AgentUsageRow[];
 }
@@ -132,12 +136,61 @@ export interface ReplaySnapshot {
   readonly cardsDoneCount: number;
 }
 
+/**
+ * The `price_per_mtok` of a model in its harness definition file, found by the model label a
+ * run recorded. The shipped files carry no prices: only a user's harness file sets one.
+ */
+export type ModelPriceLookup = (modelLabel: string) => ModelPrice | undefined;
+
+const NO_PRICES: ModelPriceLookup = () => undefined;
+
+/**
+ * What the tokens would cost on the API at `price`, cached input tokens at the cached input
+ * price; `null` when tokens were used and no price is known for the model.
+ */
 export function computeApiEquivalentUsd(
   inputTokens: number,
   outputTokens: number,
-): number {
-  const raw = (inputTokens * 3 + outputTokens * 15) / 1_000_000;
+  cachedTokens: number,
+  price: ModelPrice | undefined,
+): number | null {
+  if (price === undefined) {
+    return inputTokens + outputTokens + cachedTokens > 0 ? null : 0;
+  }
+  const cachedRate = price.cached_input ?? price.input;
+  const raw =
+    (inputTokens * price.input +
+      cachedTokens * cachedRate +
+      outputTokens * price.output) /
+    1_000_000;
   return Math.round(raw * 10_000) / 10_000;
+}
+
+function addUsd(total: number | null, usd: number | null): number | null {
+  return total === null || usd === null ? null : total + usd;
+}
+
+function turnApiEquivalentUsd(
+  turn: SessionTurn,
+  priceOf: ModelPriceLookup,
+): number | null {
+  if (turn.agents.length === 0) {
+    const { input_tokens, output_tokens } = turn.tokens;
+    return computeApiEquivalentUsd(input_tokens, output_tokens, 0, undefined);
+  }
+  return turn.agents.reduce<number | null>(
+    (total, exec) =>
+      addUsd(
+        total,
+        computeApiEquivalentUsd(
+          exec.tokens.input_tokens,
+          exec.tokens.output_tokens,
+          exec.cached_tokens,
+          priceOf(exec.model_label),
+        ),
+      ),
+    0,
+  );
 }
 
 function isHumanSpeaker(speaker: string): boolean {
@@ -413,6 +466,7 @@ function formatDayIso(midnightMs: number): string {
 export function computeLast30DaysOverview(
   sessions: readonly Session[],
   nowUtcMs: number = Date.now(),
+  priceOf: ModelPriceLookup = NO_PRICES,
 ): Last30DaysOverview {
   const todayMidnight = utcMidnightMs(nowUtcMs);
   const windowStart = todayMidnight - 29 * MS_PER_DAY;
@@ -426,6 +480,7 @@ export function computeLast30DaysOverview(
       turnsCompleted: number;
       inputTokens: number;
       outputTokens: number;
+      usd: number | null;
     }
   >();
 
@@ -437,6 +492,7 @@ export function computeLast30DaysOverview(
       turnsCompleted: 0,
       inputTokens: 0,
       outputTokens: 0,
+      usd: 0,
     });
   }
 
@@ -454,6 +510,7 @@ export function computeLast30DaysOverview(
   let cardsTotal = 0;
   let totalInputTokens = 0;
   let totalOutputTokens = 0;
+  let totalUsd: number | null = 0;
 
   const activityEntries: RecentActivityEntry[] = [];
 
@@ -488,6 +545,8 @@ export function computeLast30DaysOverview(
     for (const turn of session.turns) {
       totalInputTokens += turn.tokens.input_tokens;
       totalOutputTokens += turn.tokens.output_tokens;
+      const turnUsd = turnApiEquivalentUsd(turn, priceOf);
+      totalUsd = addUsd(totalUsd, turnUsd);
       if (turn.status === 'Done') {
         turnsCompleted += 1;
       }
@@ -505,6 +564,7 @@ export function computeLast30DaysOverview(
         }
         turnBucket.inputTokens += turn.tokens.input_tokens;
         turnBucket.outputTokens += turn.tokens.output_tokens;
+        turnBucket.usd = addUsd(turnBucket.usd, turnUsd);
       }
 
       for (const act of turn.activity) {
@@ -529,7 +589,7 @@ export function computeLast30DaysOverview(
       sessionsCount: entry?.sessions.size ?? 0,
       turnsCompleted: entry?.turnsCompleted ?? 0,
       totalTokens: input + output,
-      apiEquivalentUsd: computeApiEquivalentUsd(input, output),
+      apiEquivalentUsd: entry?.usd ?? 0,
     };
   });
 
@@ -546,10 +606,7 @@ export function computeLast30DaysOverview(
     totalInputTokens,
     totalOutputTokens,
     billedUsd: 0,
-    apiEquivalentUsd: computeApiEquivalentUsd(
-      totalInputTokens,
-      totalOutputTokens,
-    ),
+    apiEquivalentUsd: totalUsd,
     dailyBuckets,
     recentActivity: activityEntries.slice(0, 20),
   };
@@ -729,10 +786,14 @@ interface AgentAccumulator {
   successfulTurnsCount: number;
   errorsCount: number;
   limitHits: number;
+  apiEquivalentUsd: number | null;
   incomplete: boolean;
 }
 
-export function computeSessionUsage(session: Session): SessionUsageSummary {
+export function computeSessionUsage(
+  session: Session,
+  priceOf: ModelPriceLookup = NO_PRICES,
+): SessionUsageSummary {
   let inputTokens = 0;
   let outputTokens = 0;
   let cachedTokens = 0;
@@ -773,6 +834,7 @@ export function computeSessionUsage(session: Session): SessionUsageSummary {
       successfulTurnsCount: 0,
       errorsCount: 0,
       limitHits: 0,
+      apiEquivalentUsd: 0,
       incomplete: false,
     };
     agentOrder.push(name);
@@ -816,6 +878,15 @@ export function computeSessionUsage(session: Session): SessionUsageSummary {
       acc.inputTokens += exec.tokens.input_tokens;
       acc.outputTokens += exec.tokens.output_tokens;
       acc.cachedTokens += exec.cached_tokens;
+      acc.apiEquivalentUsd = addUsd(
+        acc.apiEquivalentUsd,
+        computeApiEquivalentUsd(
+          exec.tokens.input_tokens,
+          exec.tokens.output_tokens,
+          exec.cached_tokens,
+          priceOf(exec.model_label),
+        ),
+      );
       acc.durationMs += exec.duration_ms;
       acc.turnsCount += 1;
       if (exec.status === 'Done' || exec.status === 'Skipped') {
@@ -935,10 +1006,7 @@ export function computeSessionUsage(session: Session): SessionUsageSummary {
       errorsCount: acc.errorsCount,
       limitHits: acc.limitHits,
       billedUsd: 0,
-      apiEquivalentUsd: computeApiEquivalentUsd(
-        acc.inputTokens,
-        acc.outputTokens,
-      ),
+      apiEquivalentUsd: acc.apiEquivalentUsd,
       incomplete: acc.incomplete,
     };
   });
@@ -955,7 +1023,10 @@ export function computeSessionUsage(session: Session): SessionUsageSummary {
     notPassed,
     cardsSentBack,
     billedUsd: 0,
-    apiEquivalentUsd: computeApiEquivalentUsd(inputTokens, outputTokens),
+    apiEquivalentUsd: session.turns.reduce<number | null>(
+      (total, turn) => addUsd(total, turnApiEquivalentUsd(turn, priceOf)),
+      0,
+    ),
     incompleteAgentNames,
     agents,
   };
