@@ -91,6 +91,7 @@ describe('createDesktopNotifier', () => {
       constructor() { throw new TypeError('Illegal constructor'); }
     }
     class ThrowingAudioContext {
+      static readonly state = 'suspended';
       constructor() { throw new Error('Autoplay blocked'); }
     }
     vi.stubGlobal('Notification', ThrowingNotification);
