@@ -362,11 +362,17 @@ pub fn card_run_graph(graph: &FlowGraph, step_id: &StepId, card: &SessionCard) -
         .filter(|e| off.contains(&e.source_node) || cut.contains(&e.id))
         .cloned()
         .collect();
-    // The conditions on the edges into each passed router, kept for the edges replacing them.
-    let into_passed: Vec<(String, Option<String>, Option<bool>)> = (graph.edges.iter())
-        .filter(|e| passed.contains(&e.target_node) && handoff(e))
-        .map(|e| (format!("{}~", e.id), e.when.clone(), e.is_default))
-        .collect();
+    // The conditions on the edges into each passed router, kept for the exact edges replacing
+    // them (`{in}~{out}`, as [`bypass_disabled_nodes`] names them) over the routes kept.
+    let mut into_passed: BTreeMap<String, (Option<String>, Option<bool>)> = BTreeMap::new();
+    for inn in (graph.edges.iter()).filter(|e| passed.contains(&e.target_node) && handoff(e)) {
+        let outs = (graph.edges.iter())
+            .filter(|o| o.source_node == inn.target_node && handoff(o) && !cut.contains(&o.id));
+        for o in outs {
+            let flags = (inn.when.clone(), inn.is_default);
+            into_passed.insert(format!("{}~{}", inn.id, o.id), flags);
+        }
+    }
     let mut out = reduce_graph(graph, &off);
     out.edges.retain(|e| !cut.contains(&e.id));
     for edge in (out.edges.iter_mut()).filter(|e| passed.contains(&e.source_node)) {
@@ -412,9 +418,9 @@ pub fn card_run_graph(graph: &FlowGraph, step_id: &StepId, card: &SessionCard) -
         });
     }
     let mut run = bypass_disabled_nodes(&out, &passed);
-    for (prefix, when, is_default) in into_passed {
-        for edge in (run.edges.iter_mut()).filter(|e| e.id.starts_with(&prefix)) {
-            (edge.when, edge.is_default) = (when.clone(), is_default);
+    for edge in &mut run.edges {
+        if let Some((when, is_default)) = into_passed.get(&edge.id) {
+            (edge.when, edge.is_default) = (when.clone(), *is_default);
         }
     }
     run
