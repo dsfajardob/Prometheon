@@ -564,6 +564,14 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         (
+            "/api/projects/{id}/folders/{folder_id}/branches",
+            format!(
+                "/api/projects/{}/folders/{}/branches",
+                project.id, project.linked_folders[0].id
+            ),
+            StatusCode::OK,
+        ),
+        (
             "/api/folders/{id}/preflight",
             format!("/api/folders/{}/preflight", project.linked_folders[0].id),
             StatusCode::OK,
@@ -740,6 +748,11 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         (
             "/api/sessions/{id}/breakpoints/held",
             format!("/api/sessions/{}/breakpoints/held", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/deliveries",
+            format!("/api/sessions/{}/deliveries", session.id),
             StatusCode::OK,
         ),
         (

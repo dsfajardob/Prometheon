@@ -25,10 +25,11 @@ use axum::{
 };
 use flow_contracts::{
     AgentProfile, AgentRuntimeConfig, BoardColumn, CardExecutionState, CliProviderDetector,
-    CreateAgentProfileRequest, EdgeKind, FlowConfigFile, FlowEdge, FlowEngineBackend, FlowGraph,
-    FlowId, FlowNode, GitIdentityReading, GitIdentitySource, HarnessDetection, HarnessId,
-    IdentityOverview, InvocationBudgets, LoginState, NodeId, NodeKind, NodePosition,
-    OutputContract, PortId, Project, RunDetailsResponse, RunStatus, Session, SessionCheckpoint,
+    CreateAgentProfileRequest, DeliveryOutcome, DeliveryRecord, EdgeKind, EventFilter,
+    EventPayload, EventStore, FlowConfigFile, FlowEdge, FlowEngineBackend, FlowGraph, FlowId,
+    FlowNode, GitIdentityReading, GitIdentitySource, HarnessDetection, HarnessId, IdentityOverview,
+    InvocationBudgets, LoginState, NodeId, NodeKind, NodePosition, OutputContract, PortId, Project,
+    RunDetailsResponse, RunStatus, Session, SessionCheckpoint, SessionEvent, SessionStatus,
     ToolPermissions, card_branch_name, default_ports_for_kind, ports, session_branch_name,
 };
 use flow_daemon::{
@@ -357,6 +358,7 @@ fn checkout_state(ws: &Path) -> TestResult<Vec<String>> {
 /// binding names), `settings` (the project's, set first), `folders` (more writable folders) and
 /// `no_global_identity` (the daemon's sandbox global config holds no identity; else it holds
 /// [`support::TEST_GIT_CONFIG`]'s).
+/// The session delivers only when asked (`Manual`) unless `extra` names a `delivery_policy`.
 async fn cards_session(
     root: &Path,
     ws: &Path,
@@ -431,7 +433,7 @@ async fn cards_session(
             .1,
     )?;
     let folder = &project.linked_folders.first().ok_or("no folder")?.id;
-    let mut req = json!({"project_id": project.id, "flow_id": "flw_cards", "title": "c", "brief": "Goal", "yolo_enabled": false, "turns": []});
+    let mut req = json!({"project_id": project.id, "flow_id": "flw_cards", "title": "c", "brief": "Goal", "yolo_enabled": false, "turns": [], "delivery_policy": "Manual"});
     for (field, value) in extra.as_object().into_iter().flatten() {
         match field.as_str() {
             "target" => {
@@ -1326,5 +1328,143 @@ async fn deleting_the_session_removes_its_clean_card_worktrees(
         let name = card_branch_name(&s.id, code).ok_or("no name")?;
         git(ws, &["rev-parse", "--verify", &name])?;
     }
+    Ok(())
+}
+
+/// The session once its driver finished it (deliveries after a card's merge come before).
+async fn completed(d: &RunningDaemon, s: &Session) -> TestResult<Session> {
+    let uri = format!("/api/sessions/{}", s.id);
+    for _ in 0..300 {
+        let session: Session = serde_json::from_value(send(d, Method::GET, &uri, None).await?.1)?;
+        if session.status == SessionStatus::Completed {
+            return Ok(session);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    Err("the session did not complete".into())
+}
+
+/// The session's logged events.
+async fn session_log(store: &WorkspaceStore, s: &Session) -> TestResult<Vec<SessionEvent>> {
+    let filter = EventFilter {
+        session_id: Some(s.id.clone()),
+        run_id: None,
+    };
+    let stored = store
+        .db()
+        .event_store()
+        .replay(&filter, 0, u32::MAX)
+        .await?;
+    Ok((stored.into_iter())
+        .filter_map(|e| match e.payload {
+            EventPayload::Session(event) => Some(event),
+            EventPayload::Run(_) => None,
+        })
+        .collect())
+}
+
+/// Default timing (after each card): each Done card is delivered into `main`, where the
+/// user's own edit of `shared.txt` refuses the card that changes it, and the user's work stays.
+/// Once the edit is gone, Try again (`POST /deliver`) delivers it; the history lists both cards
+/// and the target picker lists `main` without the app's branches.
+#[tokio::test]
+async fn done_cards_are_delivered_and_try_again_delivers_what_was_refused() -> TestResult {
+    if !isolated_git("done_cards_are_delivered_and_try_again_delivers_what_was_refused")? {
+        return Ok(());
+    }
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = user_repo(&root, true)?;
+    let arms = r#"*"Card K-1:"*) echo one > one.txt ;; *"Card K-2:"*) echo two > shared.txt ;;"#;
+    let extra = json!({ "delivery_policy": "AfterEachCard" });
+    let (d, s, project, store) = cards_session(&root, &ws, arms, &["build"], extra).await?;
+    let session = completed(&d, &s).await?;
+    let refused = session_log(&store, &s).await?.into_iter().any(|e| {
+        matches!(e, SessionEvent::DeliveryFinished { outcome: DeliveryOutcome::Refused { files: Some(f), .. }, .. } if f == ["shared.txt"])
+    });
+    assert!(refused, "the user's edit refuses the delivery");
+    assert_eq!(git(&ws, &["show", "main:shared.txt"])?, "base");
+    assert_eq!(
+        std::fs::read_to_string(ws.join("shared.txt"))?,
+        "base\nmine\n"
+    );
+
+    git(&ws, &["checkout", "--", "shared.txt"])?;
+    let deliver = format!("/api/sessions/{}/deliver", s.id);
+    let (status, body) = send(&d, Method::POST, &deliver, None).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let folder = &project.linked_folders.first().ok_or("no folder")?.id;
+    assert_eq!(body[folder.as_str()]["outcome"], "delivered", "{body}");
+    assert_eq!(git(&ws, &["show", "main:shared.txt"])?, "two");
+    assert_eq!(git(&ws, &["show", "main:one.txt"])?, "one");
+
+    let uri = format!("/api/sessions/{}/deliveries", s.id);
+    let (status, body) = send(&d, Method::GET, &uri, None).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let records: Vec<DeliveryRecord> = serde_json::from_value(body)?;
+    let mut cards: Vec<_> = (records.iter())
+        .flat_map(|r| r.cards.clone().unwrap_or_default())
+        .collect();
+    cards.sort();
+    let mut want: Vec<_> = session.cards.iter().map(|c| c.id.clone()).collect();
+    want.sort();
+    assert_eq!(cards, want);
+    assert!(records.iter().all(|r| r.folder_id.as_ref() == Some(folder)));
+
+    let uri = format!("/api/projects/{}/folders/{folder}/branches", project.id);
+    let (status, body) = send(&d, Method::GET, &uri, None).await?;
+    assert_eq!((status, body), (StatusCode::OK, json!(["main"])));
+    d.shutdown().await;
+    Ok(())
+}
+
+/// Manual timing: `main` moved on with a change of its own to the file a card changed, so the
+/// delivery conflicts; bringing `main` in conflicts too and adds a Backlog card to fix it.
+#[tokio::test]
+async fn bringing_a_conflicting_target_in_adds_a_fix_card() -> TestResult {
+    if !isolated_git("bringing_a_conflicting_target_in_adds_a_fix_card")? {
+        return Ok(());
+    }
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = user_repo(&root, true)?;
+    let arms = r#"*"Card K-1:"*) echo one > shared.txt ;; *"Card K-2:"*) echo two > two.txt ;;"#;
+    let extra = json!({ "delivery_policy": "Manual" });
+    let (d, s, project, store) = cards_session(&root, &ws, arms, &["build"], extra).await?;
+    completed(&d, &s).await?;
+    std::fs::write(ws.join("shared.txt"), "theirs\n")?;
+    git(&ws, &["commit", "-q", "-am", "theirs"])?;
+    let folder = &project.linked_folders.first().ok_or("no folder")?.id;
+    let (status, body) = send(
+        &d,
+        Method::POST,
+        &format!("/api/sessions/{}/deliver", s.id),
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body[folder.as_str()],
+        json!({"outcome": "conflict", "files": ["shared.txt"]})
+    );
+
+    let uri = format!("/api/sessions/{}/folders/{folder}/bring-target", s.id);
+    let (status, body) = send(&d, Method::POST, &uri, None).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        json!({"outcome": "conflict", "files": ["shared.txt"]})
+    );
+    let (_, body) = send(&d, Method::GET, &format!("/api/sessions/{}", s.id), None).await?;
+    let session: Session = serde_json::from_value(body)?;
+    let fix = (session.cards.iter())
+        .find(|c| c.title == "Fix conflicts with main")
+        .ok_or("no fix card")?;
+    assert_eq!(fix.column, BoardColumn::Backlog);
+    let added = session_log(&store, &s).await?.into_iter().any(|e| {
+        matches!(e, SessionEvent::ConflictFixCardAdded { card_id, files, .. } if card_id == fix.id && files == ["shared.txt"])
+    });
+    assert!(added);
+    d.shutdown().await;
     Ok(())
 }
