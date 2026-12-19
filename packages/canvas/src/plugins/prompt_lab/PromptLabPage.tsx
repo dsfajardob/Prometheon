@@ -174,9 +174,9 @@ export function PromptLabPage(props: PromptLabPageProps): ReactElement {
   });
   const edit = (work: (id: LabExperimentId) => Promise<LabExperiment>): void => attempt(async () => {
     if (id === null) return;
-    const experiment = await work(id);
-    setView((v) => v && { ...v, experiment });
-    loadScores(id);
+    // An edit can drop stored outputs, marks and verdicts on the server: read them all again.
+    await work(id);
+    await refresh(id);
   });
   const confirm = (p: Pending): void => attempt(async () => {
     if (id === null) return;
