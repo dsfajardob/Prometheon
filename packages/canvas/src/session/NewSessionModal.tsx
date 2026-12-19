@@ -776,7 +776,7 @@ function NewSessionModalBody(
     return () => {
       cancelled = true;
     };
-  }, [preflightKey, spec003Client]);
+  }, [preflightKey, spec003Client, launchReqRef]);
 
   // What a launch carries over, as the daemon does: the step pauses (never the cards) of the
   // latest session a person started of this project and flow.

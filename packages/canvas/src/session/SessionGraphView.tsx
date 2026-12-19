@@ -158,6 +158,7 @@ function HeldPauses(props: { readonly session: Session }): ReactElement | null {
   // on mount and whenever a Needs you item asks for a hold. Breakpoint events read it again.
   useEffect(() => {
     void useSessionStore.getState().loadHeldBreakpoints(session.id);
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- also re-reads when a Needs you item focuses a hold
   }, [session.id, focused]);
   if (held.length === 0) return null;
   const { nodes, cards } = pauseRows(session);
