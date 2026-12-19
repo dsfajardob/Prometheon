@@ -17,10 +17,18 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 - **EPC-007** (epic/EPC-007-specification-and-planning): CHECKED, PLAN, OWNER on the epic.
   feature/EPC-007-ESTIMATE: ESTIMATE-01, 02, 05 merged (`UsdMissing` on `CardEstimate`: no price
   vs usage missing). ESTIMATE-04 must label session totals partial (or hide them) whenever
-  `unestimated_card_ids` is not empty: they are then 0 tokens / $0. Next: ESTIMATE-03
-  (persist, live recompute, APIs; reads `estimate_defaults` through the harness descriptor),
-  ESTIMATE-04 (UI; also wire the TS price lookup keyed by harness id + model id into
-  HomeOverviewPage, WorkspacePages, UsageView), then SIZE 1-3, TEAM 1-8; then the epic into `dev`.
+  `unestimated_card_ids` is not empty: they are then 0 tokens / $0.
+- **Rows split (one concern per task; every file they named is over 800 lines):**
+  ESTIMATE-03 (new `session_estimates.rs` + driver hooks), 03B (new `estimate_routes.rs`),
+  04 (new-session dialog + header), 04B (Plan tab + Summary), 04C (price lookup by harness and
+  model). Contract on the feature (8e296556): `card_run_intervals` gains project, flow, agent and
+  `card_done` (history is read from that table alone); `HarnessRegistry::estimate_defaults`
+  (not on `HarnessDescriptor`: 14 literal sites, the UI never reads it); `CardActual` and
+  `SessionEstimateResponse` for `GET /api/sessions/{id}/estimate`;
+  `GET /api/flows/{id}/pre-run-estimate?project_id=` answers `PreRunEstimateResponse`.
+- **In flight (2026-12-19):** ESTIMATE-03, ESTIMATE-04C, SIZE-01 (feature/EPC-007-SIZE is cut
+  from the ESTIMATE feature, which it needs). Then 03B + 04, 04B, SIZE 2-3, TEAM 1-8; then the
+  epic into `dev`. Briefs carry binding notes (`task-open.sh <id> --note`).
 - **EPC-014** merged into `dev` (5c1cc801): LAB, LABSCORE, PROMPTVER; workspace schema 30. COACH
   stays Line A (A7, after INSIDE). **EPC-007 must renumber its schema step to 31** (ESTIMATE-01's
   `epc007_card_run_intervals.sql` also took 30) when it merges `dev` in.
@@ -56,6 +64,6 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 - Tests start daemons that detect only fakes (PROBE-01); never a real CLI.
 
 ## Tracker
-316 of 619 plan rows done (51%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 009, 023, 024.
+316 of 622 plan rows done (51%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 009, 023, 024.
 In progress: 007 (A), 014 (A; COACH later), 018 (STORE, SECURITY, LOCK, CONSENT done).
 Split of the rest: `docs/plan/PARALLEL-PLAN.md` §3.
