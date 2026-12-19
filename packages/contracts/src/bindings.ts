@@ -2929,7 +2929,16 @@ export type LabPreflight = {
 	estimated_tokens: TokenUsage,
 	/**  An estimate; `None` when a model has no catalog price. */
 	estimated_cost_usd?: number | null,
-	/**  The limits this experiment would pass; it does not start while any is listed. */
+	/**
+	 *  How many past runs of the target the estimate rests on; `None` or 0 means a rough
+	 *  estimate from the texts alone.
+	 */
+	estimated_from_past_runs?: number | null,
+	/**
+	 *  The limits this experiment would pass; it does not start while any is listed.
+	 *  `EstimatedCost` listed with `estimated_cost_usd` at `None` means the cost is unknown (a
+	 *  model has no catalog price) while a cost limit is set.
+	 */
 	exceeded_limits: LabLimitKind[],
 	/**  Covers every planned run, the judge runs, the limits and `baseline_revision`. */
 	preflight_hash: Blake3Hash,
