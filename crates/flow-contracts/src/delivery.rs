@@ -422,6 +422,39 @@ pub struct DeliverResponse {
     pub results: Vec<FolderDeliveryResult>,
 }
 
+/// Why `Done` work of a folder has not reached its target branch (the session engine's
+/// delivery wait, on the wire).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "wait", rename_all = "snake_case")]
+pub enum DeliveryWaitInfo {
+    /// The latest delivery conflicted on these files: bring the target in to fix them.
+    Conflict { files: Vec<String> },
+    /// The latest delivery changed nothing, for this reason.
+    Refused { reason: String, files: Vec<String> },
+    /// Due now: the timing calls for it and nothing blocks it.
+    Due,
+    /// Waits for a clean Integration pass of the round.
+    RoundIntegration,
+    /// Waits for the session's last turn.
+    FinalTurn,
+    /// Waits for the user to deliver.
+    You,
+}
+
+/// What the session's delivery status bar shows for one folder.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct FolderDeliveryStatus {
+    /// The linked folder (`LinkedFolder::id`).
+    pub folder_id: String,
+    pub delivered: Vec<CardId>,
+    pub undelivered: Vec<CardId>,
+    /// Why the undelivered cards wait; absent when every card is delivered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<DeliveryWaitInfo>,
+    /// Some delivered work has not been through a clean Integration pass yet.
+    pub unverified_by_integration: bool,
+}
+
 /// Which way a session's documents of record were copied.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]

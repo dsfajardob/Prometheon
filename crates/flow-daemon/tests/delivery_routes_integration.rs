@@ -780,3 +780,40 @@ async fn a_running_card_is_not_deleted() -> TestResult {
     d.shutdown().await;
     Ok(())
 }
+
+/// DELIVERY-07: the delivery status bar's read. Under `Manual` the session's two Done cards
+/// wait for the user; after Deliver now they are delivered and nothing waits. An unknown
+/// session is 404.
+#[cfg(unix)]
+#[tokio::test]
+async fn delivery_status_counts_cards_and_says_why_they_wait() -> TestResult {
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = root.join("ws");
+    repo(&ws)?;
+    let (d, project) = cards_daemon(&root, &ws, "echo one > one.txt").await?;
+    let extra = json!({"flow_id": "flw_cards", "delivery_policy": "Manual"});
+    let done = completed_session(&d, &project, extra).await?;
+    let uri = format!("/api/sessions/{}", done["id"].as_str().ok_or("no id")?);
+    let folder = &project["linked_folders"][0]["id"];
+    let status_uri = format!("{uri}/delivery-status");
+    let (status, before) = send(&d, Method::GET, &status_uri, Value::Null).await?;
+    assert_eq!(status, StatusCode::OK, "{before}");
+    assert_eq!(before[0]["folder_id"], *folder, "{before}");
+    assert_eq!(before[0]["undelivered"].as_array().map(Vec::len), Some(2));
+    assert_eq!(before[0]["delivered"], json!([]));
+    assert_eq!(before[0]["waiting"], json!({"wait": "you"}));
+
+    let (status, body) = send(&d, Method::POST, &format!("{uri}/deliver"), Value::Null).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, after) = send(&d, Method::GET, &status_uri, Value::Null).await?;
+    assert_eq!(after[0]["delivered"].as_array().map(Vec::len), Some(2));
+    assert_eq!(after[0]["undelivered"], json!([]));
+    assert!(after[0].get("waiting").is_none(), "{after}");
+
+    let missing = "/api/sessions/ses_missing/delivery-status";
+    let (status, _) = send(&d, Method::GET, missing, Value::Null).await?;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    d.shutdown().await;
+    Ok(())
+}

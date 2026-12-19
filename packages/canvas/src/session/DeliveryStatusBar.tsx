@@ -1,0 +1,126 @@
+import { useEffect, useState } from 'react';
+import type { ReactElement } from 'react';
+import type { DeliveryWaitInfo, FolderDeliveryStatus, LinkedFolder, Session } from '@prometheon/contracts';
+import { useSessionStore } from '@prometheon/domain';
+import type { Spec003ApiClient } from '@prometheon/domain';
+import { Button } from '@prometheon/ui';
+import { ChevronDown, GitBranch } from 'lucide-react';
+
+const plural = (n: number, one: string): string => `${String(n)} ${one}${n === 1 ? '' : 's'}`;
+
+/** Why the folder's Done cards wait, in plain words. */
+export function describeDeliveryWait(wait: DeliveryWaitInfo): string {
+  switch (wait.wait) {
+    case 'conflict': return `conflicts with the target on ${plural(wait.files.length, 'file')}`;
+    case 'refused': return wait.reason;
+    case 'due': return 'due now';
+    case 'round_integration': return "waits for the round's Integration to pass";
+    case 'final_turn': return 'waits for the final turn';
+    case 'you': return 'waits for you to deliver';
+    default: return wait satisfies never;
+  }
+}
+
+export interface DeliveryStatusBarProps {
+  readonly session: Session;
+  /** The project's linked folders, for their labels. */
+  readonly folders: readonly LinkedFolder[];
+  readonly client?: Spec003ApiClient | undefined;
+}
+
+/**
+ * One calm line per delivered folder of the session: delivered and waiting Done cards with the
+ * reason, opening on click to the files in the way and Try again or Bring target into session.
+ * Read on open and again on the session's delivery events; never polled.
+ */
+export function DeliveryStatusBar(props: DeliveryStatusBarProps): ReactElement | null {
+  const { session, folders, client } = props;
+  const delivery = useSessionStore((s) => s.deliveries[session.id]);
+  const [openFolder, setOpenFolder] = useState<string | null>(null);
+
+  useEffect(() => {
+    void useSessionStore.getState().loadDeliveryStatus(session.id, client);
+    return useSessionStore.getState().watchSession(session.id);
+  }, [session.id, client]);
+
+  const statuses = delivery?.folders ?? [];
+  if (delivery === undefined || (statuses.length === 0 && delivery.error === null && delivery.notice === null)) return null;
+  const busy = delivery.busy;
+  const labelOf = (id: string): string => folders.find((f) => f.id === id)?.label ?? id;
+  const codesOf = (ids: readonly string[]): string =>
+    ids.map((id) => session.cards.find((c) => c.id === id)?.code ?? id).join(', ');
+
+  const line = (status: FolderDeliveryStatus): ReactElement => {
+    const id = status.folder_id;
+    const wait = status.undelivered.length > 0 ? (status.waiting ?? null) : null;
+    const blocked = wait !== null && (wait.wait === 'conflict' || wait.wait === 'refused');
+    const files = wait !== null && blocked ? wait.files : [];
+    const open = openFolder === id;
+    return (
+      <div key={id}>
+        <button
+          type="button"
+          data-testid={`delivery-folder-${id}`}
+          aria-expanded={open}
+          onClick={() => { setOpenFolder(open ? null : id); }}
+          className="flex w-full min-w-0 items-center gap-2 rounded-sm px-1 py-0.5 text-left text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+        >
+          <GitBranch className="size-3.5 shrink-0" aria-hidden="true" />
+          <span className="shrink-0 font-medium text-foreground">{labelOf(id)}</span>
+          <span className="shrink-0 tabular-nums">{`${String(status.delivered.length)} delivered`}</span>
+          {status.undelivered.length > 0 ? (
+            <span className={`min-w-0 truncate ${blocked ? 'text-status-warning' : ''}`}>
+              <span className="tabular-nums">{`· ${String(status.undelivered.length)} waiting`}</span>
+              {wait !== null ? `: ${describeDeliveryWait(wait)}` : ''}
+            </span>
+          ) : null}
+          {status.unverified_by_integration && session.delivery_policy === 'AfterEachCard' ? (
+            <span data-testid={`delivery-integration-warning-${id}`} className="min-w-0 truncate">
+              · Integration has not checked some delivered work yet
+            </span>
+          ) : null}
+          <ChevronDown className={`ml-auto size-3 shrink-0 opacity-70 transition-transform ${open ? 'rotate-180' : ''}`} aria-hidden="true" />
+        </button>
+        {open ? (
+          <div data-testid={`delivery-folder-details-${id}`} className="ml-6 flex flex-col gap-1 py-1 text-muted-foreground">
+            {status.undelivered.length > 0 ? <p>{`Waiting: ${codesOf(status.undelivered)}`}</p> : <p>Every Done card is delivered.</p>}
+            {files.length > 0 ? (
+              <ul className="font-mono text-[11px]">
+                {files.map((f) => <li key={f} className="truncate">{f}</li>)}
+              </ul>
+            ) : null}
+            {blocked ? (
+              <div className="flex items-center gap-1.5">
+                <Button type="button" variant="secondary" size="xs" testId={`delivery-try-again-${id}`} disabled={busy} onClick={() => { void useSessionStore.getState().deliverSession(session.id, client); }}>
+                  Try again
+                </Button>
+                {wait.wait === 'conflict' ? (
+                  <Button type="button" variant="ghost" size="xs" testId={`delivery-bring-target-${id}`} disabled={busy} onClick={() => { void useSessionStore.getState().bringTargetIn(session.id, id, client); }}>
+                    Bring target into session
+                  </Button>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+    );
+  };
+
+  return (
+    <section data-testid="delivery-status-bar" aria-label="Delivery" className="flex shrink-0 flex-col gap-0.5 px-4 pb-1 text-xs">
+      {statuses.map(line)}
+      {delivery.error !== null ? (
+        <p data-testid="delivery-status-error" className="flex items-center gap-2 px-1 text-status-error">
+          <span className="min-w-0 truncate">{delivery.error}</span>
+          <Button type="button" variant="ghost" size="xs" testId="delivery-status-retry" disabled={busy} onClick={() => { void useSessionStore.getState().loadDeliveryStatus(session.id, client); }}>
+            Retry
+          </Button>
+        </p>
+      ) : null}
+      {delivery.notice !== null ? (
+        <p data-testid="delivery-status-notice" className="px-1 text-muted-foreground">{delivery.notice}</p>
+      ) : null}
+    </section>
+  );
+}

@@ -1315,6 +1315,24 @@ export type DeliveryRecord = {
 	taken_back?: TakenBackMark | null,
 };
 
+/**
+ *  Why `Done` work of a folder has not reached its target branch (the session engine's
+ *  delivery wait, on the wire).
+ */
+export type DeliveryWaitInfo = 
+/**  The latest delivery conflicted on these files: bring the target in to fix them. */
+{ wait: "conflict"; files: string[] } | 
+/**  The latest delivery changed nothing, for this reason. */
+{ wait: "refused"; reason: string; files: string[] } | 
+/**  Due now: the timing calls for it and nothing blocks it. */
+{ wait: "due" } | 
+/**  Waits for a clean Integration pass of the round. */
+{ wait: "round_integration" } | 
+/**  Waits for the session's last turn. */
+{ wait: "final_turn" } | 
+/**  Waits for the user to deliver. */
+{ wait: "you" };
+
 export type DensityPreference = "comfortable" | "compact";
 
 export type DiffFileStat = {
@@ -1922,6 +1940,18 @@ export type FolderDeliveryResult = {
 	folder_id: string,
 	delivery_id?: DeliveryId | null,
 	outcome: DeliveryOutcome,
+};
+
+/**  What the session's delivery status bar shows for one folder. */
+export type FolderDeliveryStatus = {
+	/**  The linked folder (`LinkedFolder::id`). */
+	folder_id: string,
+	delivered: CardId[],
+	undelivered: CardId[],
+	/**  Why the undelivered cards wait; absent when every card is delivered. */
+	waiting?: DeliveryWaitInfo | null,
+	/**  Some delivered work has not been through a clean Integration pass yet. */
+	unverified_by_integration: boolean,
 };
 
 /**

@@ -9,7 +9,11 @@ import type {
   CreateSessionCardRequest,
   CreateSessionRequest,
   CreateSessionTurnInput,
+  DeliverResponse,
+  DeliveryPolicy,
   EmergencyStopReport,
+  FolderDeliveryStatus,
+  MergeOutcome,
   GateDecision,
   HeldBreakpoint,
   OpenGate,
@@ -81,6 +85,73 @@ interface SessionStoreData {
   readonly breakpointNotice: string | null;
   /** The held breakpoint a view should open (a Needs you item, or the person's click). */
   readonly focusedBreakpointId: string | null;
+  /** What the delivery status bar of each session it was read for shows. */
+  readonly deliveries: Readonly<Record<SessionId, SessionDelivery>>;
+}
+
+/** The delivery status bar of one session: what the daemon reported, and how the last action went. */
+export interface SessionDelivery {
+  /** One status per writable Git folder; null until read. */
+  readonly folders: readonly FolderDeliveryStatus[] | null;
+  /** Why the last read or delivery action failed, in the daemon's words. */
+  readonly error: string | null;
+  /** What the last Deliver now, Try again or Bring target into session did, in plain words. */
+  readonly notice: string | null;
+  readonly busy: boolean;
+}
+
+const NO_DELIVERY: SessionDelivery = { folders: null, error: null, notice: null, busy: false };
+const NO_DAEMON = 'Delivery needs the Prometheon daemon.';
+
+function patchDelivery(sessionId: SessionId, change: Partial<SessionDelivery>): void {
+  useSessionStore.setState((state) => ({
+    deliveries: { ...state.deliveries, [sessionId]: { ...(state.deliveries[sessionId] ?? NO_DELIVERY), ...change } },
+  }));
+}
+
+/** Runs one delivery action, reads the status again, then keeps the action's line or its refusal. */
+async function runDeliveryAction(sessionId: SessionId, client: Spec003ApiClient | undefined, act: () => Promise<string | null>): Promise<void> {
+  patchDelivery(sessionId, { busy: true, notice: null, error: null });
+  let result: Partial<SessionDelivery>;
+  try {
+    result = { notice: await act() };
+  } catch (err: unknown) {
+    result = { error: extractErrorMessage(err) };
+  }
+  if (client?.getDeliveryStatus !== undefined) await useSessionStore.getState().loadDeliveryStatus(sessionId, client);
+  patchDelivery(sessionId, { ...result, busy: false });
+}
+
+/** The session events after which the delivery status is read again. */
+const DELIVERY_EVENT_TYPES: ReadonlySet<string> = new Set([
+  'delivery_started', 'delivery_finished', 'delivery_taken_back', 'target_brought_in', 'conflict_fix_card_added',
+  'card_moved', 'card_merged', 'session_finished', 'session_reopened', 'branches_tidied',
+]);
+
+const plural = (n: number, one: string): string => `${String(n)} ${one}${n === 1 ? '' : 's'}`;
+
+/** One line about a Deliver now: how many folders went in, conflicted or were refused, and why. */
+export function describeDeliverResponse(resp: DeliverResponse): string {
+  if (resp.results.length === 0) return 'No folder of this session can be delivered.';
+  const outcomes = resp.results.map((r) => r.outcome);
+  const delivered = outcomes.filter((o) => o.outcome === 'delivered').length;
+  const conflicts = outcomes.filter((o) => o.outcome === 'conflict').length;
+  const reasons = outcomes.flatMap((o) => (o.outcome === 'refused' ? [o.reason] : []));
+  return [
+    delivered > 0 ? `Delivered ${plural(delivered, 'folder')}.` : '',
+    conflicts > 0 ? `${plural(conflicts, 'folder')} conflicted with the target.` : '',
+    ...reasons.map((r) => `Not delivered: ${r}`),
+  ].filter((p) => p.length > 0).join(' ');
+}
+
+/** One line about bringing the target into the session. */
+export function describeMergeOutcome(outcome: MergeOutcome): string {
+  switch (outcome.outcome) {
+    case 'merged': return 'The target is in the session now; delivering again.';
+    case 'conflict': return `The target conflicts on ${plural(outcome.files.length, 'file')}: a card to fix them was added.`;
+    case 'nothing_to_merge': return 'The target had nothing new for the session.';
+    default: return outcome satisfies never;
+  }
 }
 
 /** A node waiting for a place to run; `position` 1 is next. */
@@ -247,6 +318,14 @@ export interface SessionStoreState extends SessionStoreData {
    */
   readonly resolveBreakpoint: (sessionId: SessionId, breakpointId: string, action: BreakpointActionRequest, client?: Spec003ApiClient) => Promise<string | null>;
   readonly focusBreakpoint: (breakpointId: string | null) => void;
+  /** Reads what the delivery status bar shows; a failure is kept as its `error`. */
+  readonly loadDeliveryStatus: (sessionId: SessionId, client?: Spec003ApiClient) => Promise<void>;
+  /** Delivers every folder of the session now (also Try again), then reads the status again. */
+  readonly deliverSession: (sessionId: SessionId, client?: Spec003ApiClient) => Promise<void>;
+  /** Brings the folder's target into the session after a conflict, then reads the status again. */
+  readonly bringTargetIn: (sessionId: SessionId, folderId: string, client?: Spec003ApiClient) => Promise<void>;
+  /** Switches the session's delivery timing mid-session, then reads the status again. */
+  readonly setDeliveryTiming: (sessionId: SessionId, policy: DeliveryPolicy, client?: Spec003ApiClient) => Promise<void>;
   readonly clearError: () => void;
   readonly reset: () => void;
 }
@@ -336,6 +415,7 @@ function createInitialData(): SessionStoreData {
     heldBreakpoints: {},
     breakpointNotice: null,
     focusedBreakpointId: null,
+    deliveries: {},
   };
 }
 
@@ -1512,6 +1592,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
           void refresh();
           if (frame.type.startsWith('breakpoint_') || frame.type === 'session_finished') void get().loadHeldBreakpoints(sessionId, client);
           if (ATTENTION_EVENT_TYPES.has(frame.type)) void get().loadGates(client);
+          if (DELIVERY_EVENT_TYPES.has(frame.type) && get().deliveries[sessionId] !== undefined) void get().loadDeliveryStatus(sessionId, client);
         },
       });
       sessionWatches.set(sessionId, { count: 1, stop });
@@ -1672,6 +1753,44 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
 
     clearError(): void {
       set({ errorMessage: null });
+    },
+
+    async loadDeliveryStatus(sessionId: SessionId, client?: Spec003ApiClient): Promise<void> {
+      const activeClient = client ?? get().client ?? undefined;
+      if (activeClient?.getDeliveryStatus === undefined) {
+        patchDelivery(sessionId, { error: NO_DAEMON });
+        return;
+      }
+      try {
+        patchDelivery(sessionId, { folders: await activeClient.getDeliveryStatus(sessionId), error: null });
+      } catch (err: unknown) {
+        patchDelivery(sessionId, { error: extractErrorMessage(err) });
+      }
+    },
+
+    async deliverSession(sessionId: SessionId, client?: Spec003ApiClient): Promise<void> {
+      const activeClient = client ?? get().client ?? undefined;
+      await runDeliveryAction(sessionId, activeClient, async () => {
+        if (activeClient?.deliverSession === undefined) throw new Error(NO_DAEMON);
+        return describeDeliverResponse(await activeClient.deliverSession(sessionId));
+      });
+    },
+
+    async bringTargetIn(sessionId: SessionId, folderId: string, client?: Spec003ApiClient): Promise<void> {
+      const activeClient = client ?? get().client ?? undefined;
+      await runDeliveryAction(sessionId, activeClient, async () => {
+        if (activeClient?.bringTargetIn === undefined) throw new Error(NO_DAEMON);
+        return describeMergeOutcome(await activeClient.bringTargetIn(sessionId, folderId));
+      });
+    },
+
+    async setDeliveryTiming(sessionId: SessionId, policy: DeliveryPolicy, client?: Spec003ApiClient): Promise<void> {
+      const activeClient = client ?? get().client ?? undefined;
+      await runDeliveryAction(sessionId, activeClient, async () => {
+        const saved = await get().updateSession(sessionId, { delivery_policy: policy }, activeClient);
+        if (saved === null) throw new Error(get().errorMessage ?? 'The delivery timing could not be changed.');
+        return null;
+      });
     },
 
     reset(): void {
