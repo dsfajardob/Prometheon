@@ -23,18 +23,23 @@ export function usePluginScopes(
   const anyInstalled = usePluginsStore((s) => s.installed.length > 0);
   const key = projectId === null || !anyInstalled ? null : `${projectId}\u0000${agentId ?? ''}`;
   const [state, setState] = useState<{ readonly key: string; readonly entries: readonly PluginScopeEntry[] } | null>(null);
-  const load = useCallback((): (() => void) => {
-    if (key === null || projectId === null) return () => undefined;
-    let live = true;
+  // Only the latest read may answer: an older reload, or a read for the project or agent shown
+  // before, is dropped when it comes back late.
+  const latest = useRef(0);
+  const load = useCallback((): void => {
+    const request = ++latest.current;
+    if (key === null || projectId === null) return;
     // A refused read (project folder gone) shows no plugin block rather than a broken one.
     client.scopes(projectId, agentId).then(
-      (r) => { if (live) setState({ key, entries: r.plugins }); },
-      () => { if (live) setState({ key, entries: [] }); },
+      (r) => { if (request === latest.current) setState({ key, entries: r.plugins }); },
+      () => { if (request === latest.current) setState({ key, entries: [] }); },
     );
-    return (): void => { live = false; };
   }, [client, key, projectId, agentId]);
-  useEffect(() => load(), [load]);
-  const reload = useCallback((): void => { load(); }, [load]);
+  useEffect(() => {
+    load();
+    return (): void => { latest.current += 1; };
+  }, [load]);
+  const reload = load;
   return { entries: state !== null && state.key === key ? state.entries : null, reload };
 }
 

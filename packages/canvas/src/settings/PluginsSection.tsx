@@ -8,7 +8,7 @@ import { PluginsApiError, createPluginsApiClient, pluginErrorSentence, usePlugin
 import type { PluginsApiClient } from '@prometheon/domain';
 import {
   ActionMenu, AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
-  Button, Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DropdownMenuItem, PluginSettingsForm, pluginSettingDefaults,
+  Button, Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DropdownMenuItem, PluginSettingsForm,
 } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
 import { PluginInstallBody } from './PluginInstallDialog';
@@ -40,10 +40,11 @@ function SettingsBody(props: { readonly entry: PluginListEntry; readonly client:
   const { entry, client, onDone, onError } = props;
   const fields = appFields(entry.manifest.settings_schema);
   const keys = new Set(fields.map((f) => f.key));
-  // Opens from the values saved for the app over the defaults: a save replaces the whole map.
-  const [values, setValues] = useState<Record<string, Value>>(() => ({
-    ...pluginSettingDefaults(fields), ...Object.fromEntries(Object.entries(entry.app_settings ?? {}).filter(([k]) => keys.has(k))),
-  }));
+  // A save replaces the whole map: it sends the values saved for the app plus only the keys
+  // edited here, so an untouched field keeps following its default.
+  const saved = Object.fromEntries(Object.entries(entry.app_settings ?? {}).filter(([k]) => keys.has(k)));
+  const [draft, setDraft] = useState<Record<string, Value>>({});
+  const values = { ...saved, ...draft };
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState<boolean>(false);
   const save = async (): Promise<void> => {
@@ -63,7 +64,7 @@ function SettingsBody(props: { readonly entry: PluginListEntry; readonly client:
   };
   return (
     <>
-      <PluginSettingsForm schema={fields} values={values} errors={errors} onChange={(key, value): void => { setValues((p) => ({ ...p, [key]: value })); }} />
+      <PluginSettingsForm schema={fields} values={values} errors={errors} onChange={(key, value): void => { setDraft((p) => ({ ...p, [key]: value })); }} />
       <DialogFooter><Button variant="primary" size="sm" testId="plugin-settings-save" disabled={saving} onClick={(): void => { void save(); }}>Save</Button></DialogFooter>
     </>
   );

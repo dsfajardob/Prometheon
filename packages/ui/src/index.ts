@@ -260,5 +260,5 @@ export type {
 } from './theme';
 export { useInvocationRecord } from './useInvocationRecord';
 
-export { PluginSettingsForm, pluginSettingDefaults } from './PluginSettingsForm';
+export { PluginSettingsForm } from './PluginSettingsForm';
 export type { PluginSettingsFormProps } from './PluginSettingsForm';

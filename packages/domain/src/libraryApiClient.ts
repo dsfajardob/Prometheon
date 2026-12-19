@@ -2,9 +2,10 @@ import type {
   InstallLibrarySourceRequest, LibraryCliSupport, LibraryItemId, LibraryItemKind,
   LibraryScanPreview, LibraryScannedItem, LibrarySourceId, LibrarySourceKind,
   LibrarySourceRecord, LibrarySupportLevel, LibraryUpdateDiff, LibraryWarningKind,
-  LocalMcpServerConfig, PluginCapabilityKind, PluginInspectorTraceDef, PluginMcpServerDef,
-  PluginSettingField, PluginSettingFieldType, PluginSettingScope, PreviewLibrarySourceRequest, ProjectId,
-  PrometheonPluginManifest, UpdateLibrarySourceRequest, Value,
+  LocalMcpServerConfig, PluginActionDef, PluginCapabilityKind, PluginContextProviderDef, PluginContributions,
+  PluginHostApiRange, PluginInspectorTraceDef, PluginMcpServerDef, PluginPermissions, PluginSessionView,
+  PluginSettingField, PluginSettingFieldType, PluginSettingScope, PluginSlot, PluginSurfaceDef, PluginViewKind,
+  PreviewLibrarySourceRequest, ProjectId, PrometheonPluginManifest, UpdateLibrarySourceRequest, Value,
 } from '@prometheon/contracts';
 import {
   expectArray, expectBoolean, expectNullableString, expectNumber,
@@ -30,12 +31,6 @@ export interface CreateLibraryApiClientOptions {
   readonly fetchImpl?: typeof fetch | undefined;
 }
 
-export interface UpdatePluginSettingsPayload {
-  readonly enabled?: boolean | undefined;
-  readonly settings: Record<string, unknown>;
-  readonly project_id?: ProjectId | undefined;
-}
-
 export interface LibraryApiClient {
   listSources(): Promise<readonly LibrarySourceRecord[]>;
   listLocalMcpServers(): Promise<readonly LocalMcpServerConfig[]>;
@@ -46,7 +41,6 @@ export interface LibraryApiClient {
   deleteSource(sourceId: LibrarySourceId): Promise<void>;
   listItems(projectId?: ProjectId): Promise<readonly LibraryScannedItem[]>;
   getItem(itemId: LibraryItemId, projectId?: ProjectId): Promise<LibraryScannedItem>;
-  updatePluginSettings(pluginId: string, payload: UpdatePluginSettingsPayload): Promise<void>;
 }
 
 const SOURCE_KINDS: readonly LibrarySourceKind[] = ['GitHub', 'LocalFolder', 'LocalMcp', 'BuiltinPlugin'];
@@ -56,6 +50,9 @@ const WARNING_KINDS: readonly LibraryWarningKind[] = ['RunsLocalProcess', 'Conta
 const CAPABILITY_KINDS: readonly PluginCapabilityKind[] = ['mcp_tools', 'skill', 'commands', 'inspector_trace'];
 const FIELD_TYPES: readonly PluginSettingFieldType[] = ['string', 'integer', 'boolean', 'number', 'enum'];
 const SETTING_SCOPES: readonly PluginSettingScope[] = ['app', 'project', 'agent'];
+const SLOTS: readonly PluginSlot[] = ['app_page', 'project_section', 'session_view_section', 'inspector_panel', 'agent_section'];
+const VIEW_KINDS: readonly PluginViewKind[] = ['table', 'key_value', 'cards', 'text', 'diff', 'trace', 'graph'];
+const SESSION_VIEWS: readonly PluginSessionView[] = ['summary', 'turn', 'board', 'plan', 'graph', 'usage', 'assets', 'timeline', 'replay'];
 
 function parseEnum<T extends string>(value: unknown, allowed: readonly T[], field: string): T {
   for (const candidate of allowed) {
@@ -107,6 +104,92 @@ function parseInspectorTrace(value: unknown, field: string): PluginInspectorTrac
   return { label: expectString(r['label'], `${field}.label`), relative_glob: expectString(r['relative_glob'], `${field}.relative_glob`) };
 }
 
+/** `key?: T[]` as the bindings declare it: missing (or null) stays missing, anything else must parse. */
+function optionalList<K extends string, T>(r: Record<string, unknown>, key: K, field: string, parse: (v: unknown, f: string) => T): { [P in K]?: T[] } {
+  const raw = r[key];
+  if (raw === undefined || raw === null) return {};
+  const out: { [P in K]?: T[] } = {};
+  out[key] = expectArray(raw, `${field}.${key}`).map((v, i) => parse(v, `${field}.${key}[${String(i)}]`));
+  return out;
+}
+
+/** `key?: T | null`: missing stays missing, null stays null, anything else must parse. */
+function optionalNullable<K extends string, T>(r: Record<string, unknown>, key: K, field: string, parse: (v: unknown, f: string) => T): { [P in K]?: T | null } {
+  const raw = r[key];
+  if (raw === undefined) return {};
+  const out: { [P in K]?: T | null } = {};
+  out[key] = raw === null ? null : parse(raw, `${field}.${key}`);
+  return out;
+}
+
+const parseStr = (v: unknown, f: string): string => expectString(v, f);
+
+function parseSurface(value: unknown, field: string): PluginSurfaceDef {
+  const r = expectRecord(value, field);
+  return {
+    id: expectString(r['id'], `${field}.id`),
+    title: expectString(r['title'], `${field}.title`),
+    slot: parseEnum(r['slot'], SLOTS, `${field}.slot`),
+    view: parseEnum(r['view'], VIEW_KINDS, `${field}.view`),
+    data_file: expectString(r['data_file'], `${field}.data_file`),
+    ...optionalNullable(r, 'session_view', field, (v, f) => parseEnum(v, SESSION_VIEWS, f)),
+    ...optionalList(r, 'actions', field, parseStr),
+  };
+}
+
+function parseAction(value: unknown, field: string): PluginActionDef {
+  const r = expectRecord(value, field);
+  return {
+    id: expectString(r['id'], `${field}.id`),
+    label: expectString(r['label'], `${field}.label`),
+    tool: expectString(r['tool'], `${field}.tool`),
+    ...optionalNullable(r, 'description', field, parseStr),
+    ...optionalNullable(r, 'timeout_seconds', field, expectNumber),
+    ...optionalList(r, 'arguments', field, parseSettingField),
+  };
+}
+
+function parseContextProvider(value: unknown, field: string): PluginContextProviderDef {
+  const r = expectRecord(value, field);
+  return {
+    id: expectString(r['id'], `${field}.id`),
+    label: expectString(r['label'], `${field}.label`),
+    tool: expectString(r['tool'], `${field}.tool`),
+    ...optionalNullable(r, 'max_tokens', field, expectNumber),
+  };
+}
+
+function parseContributions(value: unknown, field: string): PluginContributions {
+  const r = expectRecord(value, field);
+  return {
+    ...optionalList(r, 'surfaces', field, parseSurface),
+    ...optionalList(r, 'actions', field, parseAction),
+    ...optionalList(r, 'context_providers', field, parseContextProvider),
+    ...optionalList(r, 'data_globs', field, parseStr),
+    ...optionalList(r, 'agents', field, parseStr),
+    ...optionalList(r, 'flows', field, parseStr),
+    ...optionalList(r, 'session_templates', field, parseStr),
+  };
+}
+
+function parsePermissions(value: unknown, field: string): PluginPermissions {
+  const r = expectRecord(value, field);
+  const spendsQuota = r['spends_quota'];
+  return {
+    ...optionalList(r, 'runs', field, parseStr),
+    ...optionalList(r, 'reads_env', field, parseStr),
+    ...optionalList(r, 'writes', field, parseStr),
+    ...optionalList(r, 'network_hosts', field, parseStr),
+    ...optionalList(r, 'uses_grants', field, parseStr),
+    ...(spendsQuota !== undefined && spendsQuota !== null ? { spends_quota: expectBoolean(spendsQuota, `${field}.spends_quota`) } : {}),
+  };
+}
+
+function parseHostApi(value: unknown, field: string): PluginHostApiRange {
+  const r = expectRecord(value, field);
+  return { min: expectNumber(r['min'], `${field}.min`), max: expectNumber(r['max'], `${field}.max`) };
+}
+
 export function parsePluginManifest(value: unknown, field: string): PrometheonPluginManifest {
   const r = expectRecord(value, field);
   const author = expectNullableString(r['author'], `${field}.author`);
@@ -129,6 +212,11 @@ export function parsePluginManifest(value: unknown, field: string): PrometheonPl
     ...(rawMcp !== undefined ? { mcp_server: rawMcp === null ? null : parsePluginMcpServer(rawMcp, `${field}.mcp_server`) } : {}),
     ...(skillFile !== null ? { skill_file: skillFile } : {}),
     ...(rawTrace !== undefined ? { inspector_trace: rawTrace === null ? null : parseInspectorTrace(rawTrace, `${field}.inspector_trace`) } : {}),
+    ...optionalNullable(r, 'host_api', field, parseHostApi),
+    ...optionalNullable(r, 'permissions', field, parsePermissions),
+    ...optionalNullable(r, 'contributes', field, parseContributions),
+    ...optionalNullable(r, 'host_module', field, parseStr),
+    ...optionalNullable(r, 'ui_module', field, parseStr),
   };
 }
 
@@ -339,10 +427,6 @@ export function createLibraryApiClient(options: CreateLibraryApiClientOptions): 
       `${base}/api/library/items/${encodeURIComponent(itemId)}${projectQuerySuffix(projectId)}`,
       { method: 'GET' },
       (raw) => parseScannedItem(raw, 'LibraryScannedItem'),
-    ),
-    updatePluginSettings: (pluginId, payload) => requestVoid(
-      `${base}/api/library/plugins/${encodeURIComponent(pluginId)}/settings`,
-      { method: 'PUT', headers: jsonHeaders, body: JSON.stringify(payload) },
     ),
   };
 }
