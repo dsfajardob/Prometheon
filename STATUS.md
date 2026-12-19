@@ -127,3 +127,4 @@ Antigravity is no longer used (ended 2026-12-16 at 5% weekly). Claude usage cann
 - 2026-12-19: CHECKED-01 merged into feature/EPC-007-CHECKED. Follow-up: triggers_integration queued_launches restart test is timing-dependent (failed twice today, passes alone); make it deterministic.
 - 2026-12-19: PLUGUI-FIX merged; PLUGUI feature reviewed (FIX -> SHIP). Its baseline full gate passed before the fix; the fix was UI-only and fast-gated, and the epic full gate after PLUGDEFS-FIX re-covers it.
 - 2026-12-19: CHECKED-02 merged. CHECKED-03 notes: store the escalation decision with its time (resume_phase takes revise_answered_at_utc_ms); spec_unchecked is per turn per round; lock only what lock_documents returns and put the dropped paths in the escalation and run notes.
+- 2026-12-19: PLUGDEFS-FIX merged; PLUGDEFS (with PLUGSDK) and PLUGUI features merged onto check/epic24 (no conflicts); full epic gate running before the epic moves.
