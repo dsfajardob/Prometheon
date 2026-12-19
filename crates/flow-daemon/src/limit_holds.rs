@@ -29,7 +29,10 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::{DaemonDb, HarnessDetectionCache, WorkspaceLookup, WorkspaceStore, WorkspaceStores};
+use crate::{
+    DaemonDb, HarnessDetectionCache, WorkspaceLookup, WorkspaceStore, WorkspaceStores,
+    emergency_stop::LooseClis,
+};
 
 /// How long one probe may run.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(120);
@@ -53,6 +56,9 @@ pub struct AdapterProbe {
     /// Where the CLI was found. It runs from there, as every run does; a CLI detection did not
     /// find is never started (its hold stays), whatever is on the daemon's `PATH`.
     pub detection: HarnessDetectionCache,
+    /// Where the probe registers its CLI, so the emergency stop ends it; no probe starts while a
+    /// stop is under way.
+    pub loose_clis: Arc<LooseClis>,
 }
 
 #[async_trait]
@@ -67,6 +73,11 @@ impl LimitProbe for AdapterProbe {
         };
         let Some(program) = self.detection.binary(harness_id).await else {
             tracing::debug!(harness = %harness_id, "limit probe skipped: the CLI is not detected");
+            return held;
+        };
+        // Registered before the CLI starts: a stop under way refuses it, and a later stop ends it.
+        let Some(cli) = self.loose_clis.start() else {
+            tracing::debug!(harness = %harness_id, "limit probe refused: an emergency stop is under way");
             return held;
         };
         if tokio::fs::create_dir_all(&dir).await.is_err() {
@@ -114,10 +125,11 @@ impl LimitProbe for AdapterProbe {
         };
         // The log is not read: the adapter writes it to the run folder and ignores a closed channel.
         let (log_tx, _) = mpsc::channel(1);
-        let cancel = CancellationToken::new();
+        let cancel = cli.token();
         let exec = self.adapter.execute(req, log_tx, cancel.clone());
         let outcome = tokio::time::timeout(PROBE_TIMEOUT, exec).await;
         cancel.cancel();
+        drop(cli);
         if let Err(err) = tokio::fs::remove_dir_all(&dir).await {
             tracing::debug!(error = %err, "probe folder not removed");
         }

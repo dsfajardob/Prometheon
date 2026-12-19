@@ -327,10 +327,13 @@ async fn start_daemon_inner(
     let helper_dir = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(PathBuf::from));
+    // Made before the probe, which registers its CLI with the emergency stop.
+    let emergency_stop: Arc<emergency_stop::EmergencyStopCoordinator> = Arc::default();
     let probe = limit_holds::AdapterProbe {
         harnesses: Arc::clone(&harness_registry),
         adapter: Arc::clone(&harness_adapter),
         detection: detection_cache.clone(),
+        loose_clis: emergency_stop.loose_clis(),
     };
     let limit_holds =
         limit_holds::LimitHoldScheduler::new(db.clone(), Arc::clone(&workspaces), Arc::new(probe));
@@ -402,7 +405,7 @@ async fn start_daemon_inner(
         tool_service,
         limit_holds,
         session_drivers,
-        emergency_stop: Arc::default(),
+        emergency_stop,
         concurrency,
         settings_writes: Arc::default(),
         triggers: Arc::default(),
@@ -411,7 +414,7 @@ async fn start_daemon_inner(
         plugin_clone_dir: config.plugin_clone_dir.clone(),
     };
     // An emergency stop's hold on triggers outlives the daemon that made it.
-    state.emergency_stop.restore(&state.db).await;
+    state.emergency_stop.restore(&state).await;
     state.emergency_stop.register(|state| {
         Arc::new(emergency_stop::SessionsStopHook {
             state: state.clone(),

@@ -52,6 +52,11 @@ pub(crate) const KNOWN_KEYS: [&str; 19] = [
 /// [`write_disclaimer_acceptance`] changes it.
 const DISCLAIMER_ACCEPTANCE_KEY: &str = "disclaimer_acceptance";
 
+/// The settings key of the emergency stop's hold on triggers
+/// (`DaemonSettingsFile::triggers_held_since_utc_ms`). Like the acceptance it is no setting:
+/// every write keeps the stored value, and only [`write_triggers_hold`] changes it.
+const TRIGGERS_HELD_KEY: &str = "triggers_held_since_utc_ms";
+
 /// Returns `{data_dir}/settings.json`.
 #[must_use]
 pub fn settings_file_path(data_dir: &Path) -> PathBuf {
@@ -373,6 +378,8 @@ async fn write_settings(
     let typed = serde_json::to_value(DaemonSettingsFile {
         schema_version: Some(SETTINGS_SCHEMA_VERSION),
         app_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
+        // Carried over like the acceptance: only `write_triggers_hold` changes it.
+        triggers_held_since_utc_ms: held_in(stored),
         settings: on_disk,
         extra: UnknownKeys::new(),
     })
@@ -403,6 +410,46 @@ async fn write_settings(
         .concurrency
         .set_settings(settings.concurrency_or_default());
     Ok(Json(settings))
+}
+
+fn held_in(file: &Map<String, Value>) -> Option<i64> {
+    file.get(TRIGGERS_HELD_KEY)?.as_i64()
+}
+
+/// When the emergency stop's hold on triggers began, as the settings file keeps it; `None` when
+/// triggers are not held. Writes nothing.
+///
+/// # Errors
+/// The settings file cannot be read or does not parse.
+pub(crate) async fn read_triggers_hold(data_dir: &Path) -> Result<Option<i64>, Spec002ApiError> {
+    let Some(text) = read_settings_raw(&settings_file_path(data_dir)).await? else {
+        return Ok(None);
+    };
+    let file = serde_json::from_str::<Map<String, Value>>(&text).map_err(|err| {
+        Spec002ApiError::internal(format!("Failed to parse existing settings file: {err}"))
+    })?;
+    Ok(held_in(&file))
+}
+
+/// Keeps the emergency stop's hold on triggers in the settings file (`Some(since)`), or removes
+/// it (`None`), through the one settings writer, every other stored key kept as it is.
+///
+/// # Errors
+/// The settings file cannot be read or written.
+pub(crate) async fn write_triggers_hold(
+    state: &AppState,
+    since_utc_ms: Option<i64>,
+) -> Result<(), Spec002ApiError> {
+    let _writing = state.settings_writes.lock().await;
+    let nothing = Map::new();
+    let (merged, kept, mut stored) = patched_file(state, &nothing, false).await?;
+    match since_utc_ms {
+        Some(since) => stored.insert(TRIGGERS_HELD_KEY.to_owned(), Value::from(since)),
+        None => stored.remove(TRIGGERS_HELD_KEY),
+    };
+    write_settings(state, &merged, kept, Some(&nothing), &stored)
+        .await
+        .map(drop)
 }
 
 fn acceptance_in(file: &Map<String, Value>) -> Option<DisclaimerAcceptance> {

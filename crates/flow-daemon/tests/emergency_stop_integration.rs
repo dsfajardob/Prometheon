@@ -391,3 +391,254 @@ async fn sessions_waiting_their_turn_without_git_pause_and_stop_at_once() -> Tes
     }
     Ok(())
 }
+
+/// Claude Code installed at the fake `.0`.
+struct FakeClaude(std::path::PathBuf);
+
+#[async_trait]
+impl CliProviderDetector for FakeClaude {
+    async fn detect(&self) -> Vec<HarnessDetection> {
+        vec![HarnessDetection {
+            harness_id: HarnessId::new("ClaudeCode"),
+            installed: true,
+            version: Some("1.0.0-fake".to_owned()),
+            resolved_path: Some(self.0.clone()),
+            login: LoginState::SignedIn,
+            checked_versions: None,
+            checked_version_notice: None,
+        }]
+    }
+}
+
+/// `call`, with the answer's status.
+async fn call_status(
+    d: &RunningDaemon,
+    method: Method,
+    uri: &str,
+    body: Value,
+) -> TestResult<(u16, Value)> {
+    let req = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::HOST, d.addr().to_string())
+        .header(header::ORIGIN, d.origin())
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(serde_json::to_vec(&body)?))?;
+    let resp = d.router().oneshot(req).await?;
+    let status = resp.status().as_u16();
+    let bytes = to_bytes(resp.into_body(), 4 << 20).await?;
+    Ok((
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    ))
+}
+
+/// The pids the fake CLIs wrote to `file`, once `want` of them sleep.
+async fn sleeping(file: &std::path::Path, want: usize) -> TestResult<Vec<String>> {
+    for _ in 0..300 {
+        let raw = std::fs::read_to_string(file).unwrap_or_default();
+        let pids: Vec<String> = raw.lines().map(str::to_owned).collect();
+        if pids.len() >= want {
+            return Ok(pids);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    Err(format!("fewer than {want} fake CLIs started").into())
+}
+
+fn alive(pid: &str) -> TestResult<bool> {
+    let status = Command::new("kill")
+        .args(["-0", pid])
+        .stderr(std::process::Stdio::null())
+        .status()?;
+    Ok(status.success())
+}
+
+#[tokio::test]
+async fn stop_everything_ends_the_builder_chat_cli_and_the_limit_probe_cli() -> TestResult {
+    let (data, ws, bin) = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let cli = bin.path().join("claude");
+    let pids_file = bin.path().join("pids");
+    let script = format!(
+        "#!/bin/sh\nsleep 60 & echo $! >> '{}'; wait\necho done\n",
+        pids_file.display()
+    );
+    std::fs::write(&cli, script)?;
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
+    let config = DaemonConfig {
+        data_dir: data.path().to_path_buf(),
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    };
+    let d = Arc::new(
+        start_daemon_with_detector(support::accepted(config), Arc::new(FakeClaude(cli))).await?,
+    );
+    let project = json!({"name": "P", "description": "", "root_path": ws.path()});
+    let project = call(&d, Method::POST, "/api/projects", project).await?;
+    let sonnet =
+        json!({ "harness_id": "ClaudeCode", "model": "claude-sonnet-4-6", "effort": "high" });
+    let (st, body) = call_status(
+        &d,
+        Method::PATCH,
+        "/api/settings",
+        json!({ "default_cli": sonnet }),
+    )
+    .await?;
+    assert_eq!(st, 200, "{body}");
+    let chat = json!({ "title": "C", "project_id": project["id"] });
+    let chat = call(&d, Method::POST, "/api/builder/chats", chat).await?;
+    let msgs = format!(
+        "/api/builder/chats/{}/messages",
+        chat["chat"]["id"].as_str().ok_or("chat id")?
+    );
+    // Claude Code held in the project's workspace, so Try now probes it.
+    let state = d.state().clone();
+    let root = std::fs::canonicalize(ws.path())?;
+    let store = state.workspaces.open(&root).await?;
+    (state.limit_holds)
+        .record_hit(
+            &store,
+            &flow_contracts::AgentId::new("agt_held"),
+            &HarnessId::new("ClaudeCode"),
+            flow_engine::fallback::LimitWhy::Quota,
+            flow_contracts::now_utc_ms(),
+            None,
+        )
+        .await;
+    drop(store);
+
+    let builder = {
+        let (d, msgs) = (Arc::clone(&d), msgs.clone());
+        tokio::spawn(async move {
+            let body = json!({ "content": "Make a flow" });
+            call_status(&d, Method::POST, &msgs, body)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    };
+    sleeping(&pids_file, 1).await?;
+    let probe = {
+        let d = Arc::clone(&d);
+        tokio::spawn(async move {
+            let uri = "/api/limits/ClaudeCode/try-now";
+            call_status(&d, Method::POST, uri, Value::Null)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    };
+    let pids = sleeping(&pids_file, 2).await?;
+
+    let started = Instant::now();
+    let report = call(&d, Method::POST, "/api/emergency-stop", json!({})).await?;
+    let report: EmergencyStopReport = serde_json::from_value(report)?;
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "the stop took too long"
+    );
+    // The Builder chat CLI and the probe CLI are each cut.
+    assert_eq!((report.cut_run_count, report.unfinished_hooks), (2, None));
+    for pid in &pids {
+        assert!(!alive(pid)?, "the fake CLI's child {pid} outlived the stop");
+    }
+    let (status, answer) = builder.await??;
+    assert_eq!(status, 409, "{answer}");
+    let (status, holds) = probe.await??;
+    assert_eq!(status, 200, "{holds}");
+    assert_eq!(
+        holds.as_array().map(Vec::len),
+        Some(1),
+        "the hold stays: {holds}"
+    );
+
+    // Once the stop has answered, a new Builder message may start a CLI again.
+    let builder = {
+        let (d, msgs) = (Arc::clone(&d), msgs.clone());
+        tokio::spawn(async move {
+            let body = json!({ "content": "Again" });
+            call_status(&d, Method::POST, &msgs, body)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    };
+    let pids = sleeping(&pids_file, 3).await?;
+    let report = call(&d, Method::POST, "/api/emergency-stop", json!({})).await?;
+    assert_eq!(report["cut_run_count"], 1, "{report}");
+    assert!(!alive(pids.last().ok_or("pid")?)?);
+    assert_eq!(builder.await??.0, 409);
+    let d = Arc::try_unwrap(d).map_err(|_| "daemon still shared")?;
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_hold_on_triggers_lives_in_the_app_settings_and_survives_a_lost_state_db() -> TestResult
+{
+    let data = TempDir::new()?;
+    let boot = || async {
+        let config = DaemonConfig {
+            data_dir: data.path().to_path_buf(),
+            port: 0,
+            git_config_global: support::test_git_config(),
+            ..DaemonConfig::default()
+        };
+        support::start_daemon_without_clis(support::accepted(config)).await
+    };
+    let settings = || -> TestResult<Value> {
+        let raw = std::fs::read_to_string(data.path().join("settings.json"))?;
+        Ok(serde_json::from_str(&raw)?)
+    };
+    let held = |d: &RunningDaemon| d.state().emergency_stop.triggers_suspended();
+    let d = boot().await?;
+    assert!(!held(&d));
+    call(&d, Method::POST, "/api/emergency-stop", json!({})).await?;
+    assert!(settings()?["triggers_held_since_utc_ms"].is_i64());
+    // A settings write keeps the hold, and cannot name it.
+    let (st, _) = call_status(
+        &d,
+        Method::PATCH,
+        "/api/settings",
+        json!({"stall_warn_minutes": 9}),
+    )
+    .await?;
+    assert_eq!(st, 200);
+    assert!(settings()?["triggers_held_since_utc_ms"].is_i64());
+    let (st, _) = call_status(
+        &d,
+        Method::PATCH,
+        "/api/settings",
+        json!({"triggers_held_since_utc_ms": null}),
+    )
+    .await?;
+    assert_eq!(st, 422);
+    d.shutdown().await;
+
+    // The app's index is rebuildable: losing it does not turn triggers back on.
+    for name in ["state.db", "state.db-wal", "state.db-shm"] {
+        let path = data.path().join(name);
+        if path.exists() {
+            std::fs::remove_file(path)?;
+        }
+    }
+    let d = boot().await?;
+    assert!(held(&d), "the restart turned triggers back on");
+    let banner: RecoveryBannerSummary =
+        serde_json::from_value(call(&d, Method::GET, "/api/recovery/banner", Value::Null).await?)?;
+    assert!(banner.triggers_suspended);
+    call(
+        &d,
+        Method::POST,
+        "/api/emergency-stop/resume-triggers",
+        json!({}),
+    )
+    .await?;
+    assert!(settings()?.get("triggers_held_since_utc_ms").is_none());
+    assert_eq!(settings()?["stall_warn_minutes"], 9);
+    d.shutdown().await;
+
+    // Turned on by the person, they stay on after the next restart.
+    let d = boot().await?;
+    assert!(!held(&d));
+    d.shutdown().await;
+    Ok(())
+}

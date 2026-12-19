@@ -1199,6 +1199,12 @@ export type CutRunRecord = {
 export type DaemonSettingsFile = {
 	schema_version?: number | null,
 	app_version?: string | null,
+	/**
+	 *  When the last emergency stop held triggers back, kept until the person turns them on
+	 *  again, so a restart keeps them held. No settings write names it: only the emergency stop
+	 *  sets it and only turning triggers on again removes it.
+	 */
+	triggers_held_since_utc_ms?: number | null,
 } & AppSettings;
 
 export type DataFieldDef = {
