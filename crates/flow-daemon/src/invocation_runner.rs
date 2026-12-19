@@ -92,8 +92,10 @@ pub struct InvocationRunner {
     pub data_dir: Option<PathBuf>,
     /// Records limit hits and lets held work wait for its CLI; `None`: held work fails at once.
     pub holds: Option<LimitHoldScheduler>,
-    /// The daemon's detected CLIs: a fallback that is not installed or is signed out is never
-    /// chosen. `None`: every registered harness counts as installed, its sign-in unknown.
+    /// The daemon's detected CLIs: every CLI runs from the path detection found for it (one not
+    /// found does not run), and a fallback that is not installed or is signed out is never
+    /// chosen. `None` (tests with scripted adapters only): every registered harness counts as
+    /// installed, its sign-in unknown, and its command line is left as its class built it.
     pub detection: Option<HarnessDetectionCache>,
 }
 
@@ -778,7 +780,15 @@ impl InvocationRunner {
             invocation.stdin_prompt = invocation.stdin_prompt.as_ref().map(|_| prompt.clone());
         }
         let (b, ep) = (&*backend, &self.endpoint);
-        let run = plan_tool_run(b, plan.kind, &invocation, &grants, ep, &self.helper);
+        let mut run = plan_tool_run(b, plan.kind, &invocation, &grants, ep, &self.helper);
+        // The CLI runs from where detection found it, never by its bare name from `PATH`.
+        if let Some(cache) = &self.detection {
+            let Some(program) = cache.binary(provider).await else {
+                let msg = format!("{} is not installed on this computer.", b.display_name());
+                return Err((Class::ProviderNotSupported, msg));
+            };
+            run.command_line.program = program.to_string_lossy().into_owned();
+        }
         let ctx = ToolContext {
             invocation_id: plan.invocation_id.clone(),
             run_id: plan.run_id.clone(),

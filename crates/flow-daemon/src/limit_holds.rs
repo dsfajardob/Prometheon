@@ -29,7 +29,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::{DaemonDb, WorkspaceLookup, WorkspaceStore, WorkspaceStores};
+use crate::{DaemonDb, HarnessDetectionCache, WorkspaceLookup, WorkspaceStore, WorkspaceStores};
 
 /// How long one probe may run.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(120);
@@ -50,6 +50,9 @@ pub trait LimitProbe: Send + Sync {
 pub struct AdapterProbe {
     pub harnesses: Arc<dyn HarnessRegistry>,
     pub adapter: Arc<dyn HarnessAdapter>,
+    /// Where the CLI was found. It runs from there, as every run does; a CLI detection did not
+    /// find is never started (its hold stays), whatever is on the daemon's `PATH`.
+    pub detection: HarnessDetectionCache,
 }
 
 #[async_trait]
@@ -60,6 +63,10 @@ impl LimitProbe for AdapterProbe {
         let run_id = RunId::new(format!("limit_probe_{}", uuid::Uuid::new_v4().simple()));
         let (Some(backend), Some(dir)) = (self.harnesses.get(harness_id), paths.run_dir(&run_id))
         else {
+            return held;
+        };
+        let Some(program) = self.detection.binary(harness_id).await else {
+            tracing::debug!(harness = %harness_id, "limit probe skipped: the CLI is not detected");
             return held;
         };
         if tokio::fs::create_dir_all(&dir).await.is_err() {
@@ -94,7 +101,10 @@ impl LimitProbe for AdapterProbe {
             node_id: NodeId::new(harness_id.as_str()),
             iteration: 1,
             harness_id: Some(harness_id.clone()),
-            command_line: backend.build_invocation(&invocation),
+            command_line: HarnessCommandLine {
+                program: program.to_string_lossy().into_owned(),
+                ..backend.build_invocation(&invocation)
+            },
             output_globs: Vec::new(),
             workdir: dir.clone(),
             scratch_dir: dir.clone(),

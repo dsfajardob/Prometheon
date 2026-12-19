@@ -309,6 +309,14 @@ pub(crate) async fn run_builder_turn(
     edited: bool,
 ) -> Result<TurnOut, Spec002ApiError> {
     let backend = resolve_mcp_backend(st, cli)?;
+    // The CLI runs from where detection found it, never by its bare name from `PATH`.
+    let Some(program) = st.detection_cache.binary(&cli.harness_id).await else {
+        let msg = format!(
+            "{} is not installed on this computer.",
+            backend.display_name()
+        );
+        return Err(Spec002ApiError::unprocessable(msg, Vec::new()));
+    };
     let root = std::env::temp_dir().join(format!(
         "prometheon-builder-{}",
         uuid::Uuid::new_v4().simple()
@@ -388,6 +396,7 @@ pub(crate) async fn run_builder_turn(
         stdin_prompt: None,
         workspace_root: None,
     });
+    cmd.program = program.to_string_lossy().into_owned();
     cmd.env
         .set
         .insert("PROMETHEON_BUILDER_MCP_URL".into(), mcp_url);

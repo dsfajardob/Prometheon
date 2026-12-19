@@ -58,7 +58,8 @@ pub mod validator;
 pub mod version_diff;
 
 pub use agent_binding::{
-    authored_graph, authored_graph_from_json, bind_agent_nodes, resolve_agent,
+    authored_graph, authored_graph_from_json, bind_agent_nodes, detected_binaries, detected_binary,
+    resolve_agent,
 };
 pub use agent_score::{
     AgentRunSample, MIN_RUNS_FOR_STATS, agent_level_scale_tiers, compute_agent_level,

@@ -126,6 +126,24 @@ impl CliProviderDetector for NoDetect {
     }
 }
 
+/// Codex installed at `.0`.
+struct CodexAt(PathBuf);
+
+#[async_trait]
+impl CliProviderDetector for CodexAt {
+    async fn detect(&self) -> Vec<HarnessDetection> {
+        vec![HarnessDetection {
+            harness_id: HarnessId::new("Codex"),
+            installed: true,
+            version: Some("1.0.0-fake".to_owned()),
+            resolved_path: Some(self.0.clone()),
+            login: LoginState::SignedIn,
+            checked_versions: None,
+            checked_version_notice: None,
+        }]
+    }
+}
+
 async fn active(store: &WorkspaceStore) -> TestResult<i64> {
     let sql = "SELECT COUNT(*) FROM limit_events WHERE active = 1";
     Ok(sqlx::query_scalar(sql).fetch_one(store.db().pool()).await?)
@@ -504,13 +522,16 @@ async fn the_probe_runs_read_only_and_typed_fallbacks_are_checked_on_save() -> T
         git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
-    let daemon = start_daemon_with_detector(support::accepted(config), Arc::new(NoDetect)).await?;
+    // Codex detected at a path the scripted adapter never starts.
+    let detector = Arc::new(CodexAt(PathBuf::from("/nonexistent/prometheon-test/codex")));
+    let daemon = start_daemon_with_detector(support::accepted(config), detector).await?;
     let state = daemon.state().clone();
 
     let adapter = Arc::new(Scripted::default());
     let probe = AdapterProbe {
         harnesses: Arc::clone(&state.harness_registry),
         adapter: adapter.clone(),
+        detection: state.detection_cache.clone(),
     };
     let held = probe
         .probe(&HarnessId::new("Codex"), &WorkspacePaths::of(&root))

@@ -420,7 +420,8 @@ impl CliProviderDetector for AltMissing {
             harness_id: HarnessId::new(id),
             installed,
             version: None,
-            resolved_path: None,
+            // Where an installed CLI was found; the scripted adapter starts nothing.
+            resolved_path: installed.then(|| format!("/nonexistent/prometheon-test/{id}").into()),
             login: LoginState::SignedIn,
             checked_versions: None,
             checked_version_notice: None,

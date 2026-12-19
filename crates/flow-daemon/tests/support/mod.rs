@@ -1,10 +1,26 @@
 //! Shared by the daemon's integration tests (`mod support;`): every test daemon boots with a
 //! sandboxed Git identity ([`test_git_config`]) and, where it starts runs or sessions, with the
-//! execution disclaimer accepted ([`accepted`]).
+//! execution disclaimer accepted ([`accepted`]). A test that needs no CLI boots with
+//! [`start_daemon_without_clis`], so detection never looks at, or runs, the CLIs on the real
+//! `PATH`.
 
-use std::{path::PathBuf, sync::OnceLock};
+use std::{path::PathBuf, sync::Arc, sync::OnceLock, time::Duration};
 
-use flow_daemon::DaemonConfig;
+use flow_daemon::{DaemonConfig, DaemonError, RunningDaemon, start_daemon_with_detector};
+use flow_harnesses::HostCliProviderDetector;
+
+/// [`flow_daemon::start_daemon`] with the host detector searching no folder: every CLI is
+/// listed as not installed, none is looked up on the test process's `PATH` or started, and so
+/// nothing the daemon does can reach a real CLI (the test process cannot change its own `PATH`
+/// for the in-process daemon without `unsafe`).
+#[allow(
+    dead_code,
+    reason = "only the tests that would otherwise boot with the host's own detection use it"
+)]
+pub async fn start_daemon_without_clis(config: DaemonConfig) -> Result<RunningDaemon, DaemonError> {
+    let none = HostCliProviderDetector::with_options(Some(Vec::new()), Duration::from_secs(1));
+    start_daemon_with_detector(config, Arc::new(none)).await
+}
 
 /// The fixed commit identity of every test daemon.
 pub const TEST_GIT_CONFIG: &str =
