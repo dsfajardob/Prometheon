@@ -459,6 +459,9 @@ pub fn collect_types() -> Types {
         .register::<ReviseSessionSpecRequest>()
         .register::<ReviseSessionSpecResponse>()
         .register::<AppSettings>()
+        // STORE-01: storage version header and the versioned settings file
+        .register::<crate::StorageVersionHeader>()
+        .register::<crate::DaemonSettingsFile>()
         // SETTINGS-01: Preferences and the Settings screen
         .register::<crate::UserProfile>()
         .register::<crate::HourCycle>()
