@@ -201,6 +201,23 @@ impl LibraryConfigStore {
             (d, d)
         })
     }
+    /// Records an installed plugin with its source in one write; `false` (nothing written) when
+    /// a plugin with the same id is already installed.
+    pub fn record_plugin_install(
+        &self,
+        src: LibrarySourceRecord,
+        rec: InstalledPluginRecord,
+    ) -> Result<bool, DaemonError> {
+        self.mutate(|c| {
+            let list = c.installed_plugins.get_or_insert_with(Vec::new);
+            if list.iter().any(|p| p.plugin_id == rec.plugin_id) {
+                return (false, false);
+            }
+            list.push(rec);
+            upsert_by(&mut c.sources, src, |a, b| a.id == b.id);
+            (true, true)
+        })
+    }
     pub fn set_plugin_settings(
         &self,
         plugin_id: &str,
