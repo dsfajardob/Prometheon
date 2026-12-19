@@ -2334,6 +2334,10 @@ mod tests {
                 "output_tokens",
                 "cache_read_tokens",
                 "usage_missing",
+                "project_id",
+                "flow_id",
+                "agent_id",
+                "card_done",
             ]
         );
         Ok(())
