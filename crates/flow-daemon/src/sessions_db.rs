@@ -1235,12 +1235,16 @@ pub fn check_answer_gate(turn_id: &TurnId) -> GateId {
     GateId::new(format!("chk_{turn_id}"))
 }
 
-/// The turn waits for a person because its step check failed with no retry left.
+/// What a turn says when a person let its output go on without a passing check.
+pub const WENT_ON_UNCHECKED: &str = "Went on without a passing check";
+
+/// The turn waits for a person because its last check failed with no retry left and nobody
+/// let it go on since: a "go on anyway" given in an earlier round does not answer a later one.
 fn check_failed(turn: &SessionTurn) -> Option<&flow_contracts::SpecCheckAttempt> {
-    let last = turn.spec_checks.as_ref().and_then(|c| c.last());
-    last.filter(|c| {
-        !c.passed && turn.status == TurnStatus::WaitingForYou && turn.spec_unchecked != Some(true)
-    })
+    let last = turn.spec_checks.as_ref().and_then(|c| c.last())?;
+    let went_on = (turn.activity.iter())
+        .any(|a| a.text == WENT_ON_UNCHECKED && a.timestamp_utc_ms >= last.checked_at_utc_ms);
+    (!last.passed && turn.status == TurnStatus::WaitingForYou && !went_on).then_some(last)
 }
 
 /// Closes the open gates of `session` that no longer hold it (its turn was deleted or the

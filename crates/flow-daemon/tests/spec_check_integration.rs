@@ -10,6 +10,8 @@
 //! its writers; a failed check revises the step and a pass locks its document, sealed in the CAS,
 //! which a later step's edit cannot change (refused once, put back). Checks that run out wait
 //! in Needs you even with YOLO, across a restart, until a person goes on anyway or revises.
+//! In a Git workspace the checker reads the session branch, and a card merge that changes a
+//! locked document is put back, leaves the spec as it was and refuses the card once.
 
 mod support;
 
@@ -111,15 +113,19 @@ fn count(dir: &Path, file: &str) -> usize {
 /// Boots the daemon (again, on the same folders after a restart). The fake CLI's checker
 /// approves from check `pass_at` on (never without it); writers log their prompts.
 async fn boot(dirs: &Dirs) -> TestResult<RunningDaemon> {
-    let (state, cli) = (dirs.2.path(), dirs.2.path().join("hermes"));
     let script = format!(
         "#!/bin/sh\nd='{}'\ncase \"$*\" in\n*CHECK_SPEC*) echo x >> \"$d/checks\"; n=$(wc -l < \"$d/checks\")\n  \
          if [ -f \"$d/pass_at\" ] && [ \"$n\" -ge \"$(cat \"$d/pass_at\")\" ]; then echo approved; \
          else echo 'rejected: acceptance criteria are not measurable'; fi ;;\n\
          *WRITE_SPEC*) echo \"$*\" | tr '\\n' ' ' >> \"$d/spec.log\"; echo >> \"$d/spec.log\"; printf '# Spec\\n' > spec.md; echo written ;;\n\
          *BUILD*) echo build >> \"$d/build.log\"; printf 'changed\\n' > spec.md; echo built ;;\nesac\n",
-        state.display()
+        dirs.2.path().display()
     );
+    boot_with(dirs, &script).await
+}
+
+async fn boot_with(dirs: &Dirs, script: &str) -> TestResult<RunningDaemon> {
+    let cli = dirs.2.path().join("hermes");
     std::fs::write(&cli, script)?;
     std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
     let config = DaemonConfig {
@@ -140,11 +146,50 @@ async fn launch(
     yolo: bool,
 ) -> TestResult<String> {
     let text = json!({"kind": "text", "expected_files": ["spec.md"]});
-    for (id, prompt, contract) in [
+    add_agents(d, dirs, &[("agt_build", "BUILD", &text)]).await?;
+    let link = |id: &str, from: &str, port: &str, to: &str| json!({"id": id, "from_node": from, "from_port": port, "to_node": to, "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"});
+    let flow = json!({
+        "schema_version": 1, "flow_id": "flw_chk", "name": "chk", "description": "", "is_template": false,
+        "engine_class": "TurnRoundFlowEngine",
+        "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
+        "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
+        "turns": [spec_step(retries),
+            {"id": "build", "order_index": 2, "title": "build", "description": "", "output_kind": "Any"}],
+        "agents": [spec_agents()[0].clone(), spec_agents()[1].clone(),
+            {"node_id": "n_build", "label": "n_build", "agent_id": "agt_build", "turn_id": "build", "position": {"x": 2, "y": 0}}],
+        "connections": [link("e1", "start", "out", "n_spec"), link("e2", "n_spec", "text", "n_check"), link("e3", "n_spec", "text", "n_build")],
+        "inputs": [], "loops": [],
+    });
+    let project = add_flow_and_project(d, dirs, flow).await?;
+    let req = json!({"project_id": project["id"], "flow_id": "flw_chk", "title": "c", "brief": "Goal",
+        "yolo_enabled": yolo, "yolo": {"auto_resolve_gates": ["approve_card"]}, "turns": [], "max_rounds": 1});
+    let s = ok(d, Method::POST, "/api/sessions", req).await?;
+    Ok(s["id"].as_str().ok_or("no session id")?.to_owned())
+}
+
+/// The spec step, checked by its own checker `n_check`; a pass locks `spec.md`.
+fn spec_step(retries: Option<u32>) -> Value {
+    json!({"id": "spec", "order_index": 1, "title": "spec", "description": "", "output_kind": "Text", "check_by": "n_check",
+        "max_check_retries": retries, "protected_documents": ["spec.md"], "forbid_protected_doc_edits": true})
+}
+
+/// The spec step's writer and checker nodes.
+fn spec_agents() -> [Value; 2] {
+    [
+        json!({"node_id": "n_spec", "label": "n_spec", "agent_id": "agt_spec", "turn_id": "spec", "position": {"x": 1, "y": 0}}),
+        json!({"node_id": "n_check", "label": "n_check", "agent_id": "agt_check", "turn_id": "spec", "output_kind": "Verdict", "position": {"x": 1, "y": 1}}),
+    ]
+}
+
+/// Saves the spec step's agents (writer and checker) and `more` (id, prompt, contract).
+async fn add_agents(d: &RunningDaemon, dirs: &Dirs, more: &[(&str, &str, &Value)]) -> TestResult {
+    let text = json!({"kind": "text", "expected_files": ["spec.md"]});
+    let verdict = json!({"kind": "verdict"});
+    let spec = [
         ("agt_spec", "WRITE_SPEC", &text),
-        ("agt_check", "CHECK_SPEC", &json!({"kind": "verdict"})),
-        ("agt_build", "BUILD", &text),
-    ] {
+        ("agt_check", "CHECK_SPEC", &verdict),
+    ];
+    for &(id, prompt, contract) in spec.iter().chain(more) {
         let agent: AgentProfile = serde_json::from_value(json!({
             "id": id, "project_id": null, "name": id, "role": "worker", "avatar_cas_hash": null,
             "runtime": {"runtime_kind": "cli_harness", "provider": "Hermes", "model": "hermes-default", "effort": null,
@@ -164,23 +209,12 @@ async fn launch(
         .await
         .map_err(|e| format!("{e:?}"))?;
     }
-    let link = |id: &str, from: &str, port: &str, to: &str| json!({"id": id, "from_node": from, "from_port": port, "to_node": to, "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"});
-    let flow: FlowConfigFile = serde_json::from_value(json!({
-        "schema_version": 1, "flow_id": "flw_chk", "name": "chk", "description": "", "is_template": false,
-        "engine_class": "TurnRoundFlowEngine",
-        "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
-        "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
-        "turns": [
-            {"id": "spec", "order_index": 1, "title": "spec", "description": "", "output_kind": "Text", "check_by": "n_check",
-                "max_check_retries": retries, "protected_documents": ["spec.md"], "forbid_protected_doc_edits": true},
-            {"id": "build", "order_index": 2, "title": "build", "description": "", "output_kind": "Any"}],
-        "agents": [
-            {"node_id": "n_spec", "label": "n_spec", "agent_id": "agt_spec", "turn_id": "spec", "position": {"x": 1, "y": 0}},
-            {"node_id": "n_check", "label": "n_check", "agent_id": "agt_check", "turn_id": "spec", "output_kind": "Verdict", "position": {"x": 1, "y": 1}},
-            {"node_id": "n_build", "label": "n_build", "agent_id": "agt_build", "turn_id": "build", "position": {"x": 2, "y": 0}}],
-        "connections": [link("e1", "start", "out", "n_spec"), link("e2", "n_spec", "text", "n_check"), link("e3", "n_spec", "text", "n_build")],
-        "inputs": [], "loops": [],
-    }))?;
+    Ok(())
+}
+
+/// Saves `flow` and makes the project of the workspace folder.
+async fn add_flow_and_project(d: &RunningDaemon, dirs: &Dirs, flow: Value) -> TestResult<Value> {
+    let flow: FlowConfigFile = serde_json::from_value(flow)?;
     ok(
         d,
         Method::POST,
@@ -188,17 +222,13 @@ async fn launch(
         serde_json::to_value(TurnRoundFlowEngine.compile_config_to_graph(&flow)?)?,
     )
     .await?;
-    let project = ok(
+    ok(
         d,
         Method::POST,
         "/api/projects",
         json!({"name": "P", "description": "", "root_path": dirs.1.path()}),
     )
-    .await?;
-    let req = json!({"project_id": project["id"], "flow_id": "flw_chk", "title": "c", "brief": "Goal",
-        "yolo_enabled": yolo, "yolo": {"auto_resolve_gates": ["approve_card"]}, "turns": [], "max_rounds": 1});
-    let s = ok(d, Method::POST, "/api/sessions", req).await?;
-    Ok(s["id"].as_str().ok_or("no session id")?.to_owned())
+    .await
 }
 
 fn waits_for_check(s: &Session) -> bool {
@@ -400,6 +430,116 @@ async fn a_revised_step_that_fails_again_still_waits_after_a_restart() -> TestRe
             .lines()
             .nth(4)
             .is_some_and(|p| p.contains("Add criteria"))
+    );
+    d.shutdown().await;
+    Ok(())
+}
+
+fn git(dir: &Path, args: &[&str]) -> TestResult {
+    let config = support::test_git_config().ok_or("no sandbox config")?;
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", &config)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("HOME", config.parent().ok_or("no sandbox home")?)
+        .stdin(std::process::Stdio::null())
+        .output()?;
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+    Ok(())
+}
+
+/// In a Git workspace with documents synced to the repository and a spec: the checker passes
+/// on the `spec.md` the writer committed on the session branch (not in the user's checkout).
+/// The card agent then changes the locked document in the repository: its merge brings
+/// nothing back (the document is put back, the spec keeps its version) and the card is
+/// refused once, then passes.
+#[tokio::test]
+async fn in_git_the_checker_reads_the_session_branch_and_a_card_cannot_change_a_locked_document()
+-> TestResult {
+    let dirs: Dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let (ws, state) = (dirs.1.path(), dirs.2.path());
+    git(ws, &["init", "-q", "-b", "main"])?;
+    std::fs::write(ws.join("README.md"), "# Repo\n")?;
+    git(ws, &["add", "-A"])?;
+    git(ws, &["commit", "-q", "-m", "init"])?;
+    let script = format!(
+        "#!/bin/sh\nd='{}'\ncase \"$*\" in\n\
+         *CHECK_SPEC*) echo x >> \"$d/checks\"; if [ -f spec.md ]; then echo approved; else echo 'rejected: there is no spec'; fi ;;\n\
+         *BUILD*) echo build >> \"$d/build.log\"; mkdir -p docs; printf 'changed\\n' > docs/spec.md; echo built ;;\n\
+         *PLAN*) printf '%s\\n' '[{{\"code\":\"K-1\",\"title\":\"One\",\"brief\":\"First\"}}]' ;;\n\
+         *WRITE_SPEC*) printf '# Spec\\n' > spec.md; echo written ;;\nesac\n",
+        state.display()
+    );
+    let d = boot_with(&dirs, &script).await?;
+    let any = json!({"kind": "any"});
+    add_agents(
+        &d,
+        &dirs,
+        &[("agt_plan", "PLAN", &any), ("agt_build", "BUILD", &any)],
+    )
+    .await?;
+    let link = |id: &str, from: &str, port: &str, to: &str| json!({"id": id, "from_node": from, "from_port": port, "to_node": to, "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"});
+    let [writer, checker] = spec_agents();
+    let flow = json!({
+        "schema_version": 1, "flow_id": "flw_git", "name": "git", "description": "", "is_template": false,
+        "engine_class": "TurnRoundFlowEngine",
+        "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
+        "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
+        "turns": [spec_step(None),
+            {"id": "plan", "order_index": 2, "title": "plan", "description": "", "output_kind": "Cards"},
+            {"id": "build", "order_index": 3, "title": "build", "description": "", "output_kind": "Any", "step_mode": "per_card_loop"}],
+        "agents": [writer, checker,
+            {"node_id": "n_plan", "label": "n_plan", "agent_id": "agt_plan", "turn_id": "plan", "position": {"x": 2, "y": 0}},
+            {"node_id": "n_build", "label": "n_build", "agent_id": "agt_build", "turn_id": "build", "position": {"x": 3, "y": 0}}],
+        "connections": [link("e1", "start", "out", "n_spec"), link("e2", "n_spec", "text", "n_check"),
+            link("e3", "n_spec", "text", "n_plan"), link("e4", "n_plan", "text", "n_build")],
+        "inputs": [], "loops": [],
+    });
+    let project = add_flow_and_project(&d, &dirs, flow).await?;
+    let pid = project["id"].as_str().ok_or("no project id")?;
+    let sync = json!({"settings": {"documents_of_record": true}});
+    ok(&d, Method::PATCH, &format!("/api/projects/{pid}"), sync).await?;
+    let spec = json!({"title": "Spec", "markdown_body": "# Draft", "author_label": null,
+        "documents": [{"path": "product-spec.md", "content": "# Draft"}, {"path": "spec.md", "content": "draft\n"}]});
+    let spec = ok(
+        &d,
+        Method::POST,
+        &format!("/api/projects/{pid}/specs"),
+        spec,
+    )
+    .await?;
+    let req = json!({"project_id": pid, "flow_id": "flw_git", "title": "g", "brief": "Goal", "yolo_enabled": false,
+        "turns": [], "max_rounds": 1, "delivery_policy": "Manual", "spec_id": spec["spec"]["id"], "skip_spec_turn": false});
+    let sid = ok(&d, Method::POST, "/api/sessions", req).await?;
+    let sid = sid["id"].as_str().ok_or("no session id")?;
+    let s = wait_for(&d, sid, |s| s.status == SessionStatus::Completed).await?;
+    assert_eq!(
+        count(state, "checks"),
+        1,
+        "the checker saw the writer's commit"
+    );
+    let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(ws).await? else {
+        return Err("workspace not open".into());
+    };
+    let docs = store.paths().session_docs_dir(&s.id).ok_or("no docs dir")?;
+    assert_eq!(std::fs::read_to_string(docs.join("spec.md"))?, "# Spec\n");
+    assert_eq!(
+        s.spec_version,
+        Some(1),
+        "the card's change cut no spec version"
+    );
+    let build = s
+        .turns
+        .iter()
+        .find(|t| t.title == "build")
+        .ok_or("no build turn")?;
+    let refused = (build.activity.iter()).filter(|a| a.text.starts_with("Refused once"));
+    assert_eq!(
+        (refused.count(), count(state, "build.log")),
+        (1, 2),
+        "{build:?}"
     );
     d.shutdown().await;
     Ok(())

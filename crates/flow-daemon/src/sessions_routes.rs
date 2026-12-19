@@ -85,9 +85,10 @@ use crate::{
     },
     session_storage::SessionStorage,
     sessions_db::{
-        apply_turn_status_transition, attach_open_gates, build_session_turn, check_answer_gate,
-        compute_session_status, derive_attention_items, find_next_active_turn_id, gate_closed_by,
-        keeps_ended_status, make_turn_activity_item, next_card_code,
+        WENT_ON_UNCHECKED, apply_turn_status_transition, attach_open_gates, build_session_turn,
+        check_answer_gate, compute_session_status, derive_attention_items,
+        find_next_active_turn_id, gate_closed_by, keeps_ended_status, make_turn_activity_item,
+        next_card_code,
     },
     settings::read_local_model_server_url,
     settings_routes::probe_local_server,
@@ -2483,7 +2484,7 @@ async fn answer_check(
     let step = step
         .filter(|_| turn.status == TurnStatus::WaitingForYou)
         .ok_or_else(waits)?;
-    let stored = StoredCheck::read(db, sid, turn_id).await?;
+    let stored = StoredCheck::read(db, sid, turn_id, session.current_round).await?;
     let event = match revise {
         Some(comment) => CheckEvent::ReviseStep { comment },
         None => CheckEvent::GoOnAnyway,
@@ -2500,7 +2501,7 @@ async fn answer_check(
         CheckEffect::GoOnUnchecked => (
             GateDecision::Approve,
             Vec::new(),
-            "Went on without a passing check".to_owned(),
+            WENT_ON_UNCHECKED.to_owned(),
         ),
         CheckEffect::Revise { comment } => {
             let mut latest: BTreeMap<Option<CardId>, SessionCheckpoint> = BTreeMap::new();

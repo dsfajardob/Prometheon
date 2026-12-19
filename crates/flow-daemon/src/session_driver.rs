@@ -497,8 +497,6 @@ struct Driver {
     /// The step checkers running out of the graph: the turn, the run (none when it could not
     /// start) and how it ended.
     checking: JoinSet<(TurnId, Option<RunId>, RunResult)>,
-    /// The units whose change to a locked document was refused this round (refused once).
-    refused: BTreeSet<UnitSlot>,
 }
 
 /// Where a unit's run started in the workspace's repository: the card branch (the session
@@ -1430,7 +1428,6 @@ impl Driver {
             reopened_at,
             phases: BTreeMap::new(),
             checking: JoinSet::new(),
-            refused: BTreeSet::new(),
         };
         // A finish the user asked for before the session was reopened (the reopening stopped
         // before it cleared the mark) holds no more.
@@ -1538,7 +1535,7 @@ impl Driver {
                 .await;
         }
         self.pick_up_requeued().await?;
-        (self.phases, self.refused) = (BTreeMap::new(), BTreeSet::new());
+        self.phases = BTreeMap::new();
         self.apply(EngineEvent::RoundStarted { round })?;
         self.edit(|s| {
             s.current_round = round;
@@ -3474,8 +3471,8 @@ impl Driver {
         };
         let delivery = self.runs.delivery_driver();
         let (refused, mut notes, commits) = merge_all_or_none(&delivery, &merges, &patterns).await;
-        self.documents_back(&commits).await;
-        let mut found = Vec::new();
+        let unit: Vec<&str> = done.iter().map(CardId::as_str).collect();
+        let mut found = (self.documents_back(Some(turn_id), &unit.join(", "), &commits)).await;
         for (m, refusal) in refused {
             if let Refusal::Agent(findings) = refusal {
                 let why = Refusal::Agent(findings.clone()).why();
@@ -3508,8 +3505,9 @@ impl Driver {
         };
         let delivery = self.runs.delivery_driver();
         let (refused, notes, commits) = merge_all_or_none(&delivery, &merges, &patterns).await;
-        self.documents_back(&commits).await;
-        let why = (refused.iter())
+        let turn = self.card_turn(card_id, &session);
+        let locked = (self.documents_back(turn.as_ref(), card_id.as_str(), &commits)).await;
+        let mut why = (refused.iter())
             .map(|(m, refusal)| {
                 format!(
                     "{} was not merged into {}: {}",
@@ -3519,8 +3517,10 @@ impl Driver {
                 )
             })
             .collect::<Vec<_>>();
+        // A change to a locked document is its agent's to undo.
+        why.extend(locked.into_iter().map(|f| f.message));
         let agents = (refused.iter()).all(|(_, r)| matches!(r, Refusal::Agent(_)));
-        if let Some(turn_id) = self.card_turn(card_id, &session) {
+        if let Some(turn_id) = turn {
             for text in notes {
                 self.edit_turn(&turn_id, |t, now| {
                     t.activity.push(make_turn_activity_item(text.clone(), now))
@@ -4195,7 +4195,8 @@ impl Driver {
         if let Some(phase) = known.filter(|p| !matches!(p, CheckPhase::NeedsYou { .. })) {
             return Ok(phase.clone());
         }
-        let stored = StoredCheck::read(self.store.db(), &self.sid, turn_id).await?;
+        let stored =
+            StoredCheck::read(self.store.db(), &self.sid, turn_id, self.state.round).await?;
         let phase = stored.phase(step);
         self.phases.insert(turn_id.clone(), phase.clone());
         Ok(phase)
@@ -4366,11 +4367,14 @@ impl Driver {
         if let Some(meta) = slice.graph.ui_meta.as_mut() {
             meta.turns = vec![check_step];
         }
-        let brief = self.session().await.map_err(said)?.brief;
+        let session = self.session().await.map_err(said)?;
+        // It reads what the writers committed: the session branch's head, never the checkout.
+        // Its run moves no branch of the session.
+        let base = self.branch_base(turn_id, &session, None).await?;
         let context = SessionRunContext {
             session_id: self.sid.clone(),
             turn_id: turn_id.clone(),
-            brief,
+            brief: session.brief,
             card: None,
             repair: None,
             feedback: None,
@@ -4383,8 +4387,9 @@ impl Driver {
             workspace_root: Some(self.store.paths().workspace_root.clone()),
             session: Some(context),
         };
-        let started = self.runs.start_run_from(launch, None, None).await;
+        let started = (self.runs).start_run_from(launch, None, base.map(|b| b.base));
         Ok(started
+            .await
             .map_err(|e| DaemonError::from(e).to_string())?
             .run_id)
     }
@@ -4411,7 +4416,7 @@ impl Driver {
                 .nodes
                 .into_iter()
                 .find(|n| n.node_id == checker_node_id)
-                .and_then(|n| n.outputs.into_values().next()),
+                .and_then(|n| verdict_output(n.outputs)),
             Ok(_) => None,
             Err(reason) => {
                 self.say(&turn_id, format!("The checker did not run: {reason}"), None)
@@ -4434,7 +4439,8 @@ impl Driver {
         if !checked || key.attempt == NonZeroU32::MIN {
             return Ok(None);
         }
-        let stored = StoredCheck::read(self.store.db(), &self.sid, &key.turn_id).await?;
+        let stored =
+            StoredCheck::read(self.store.db(), &self.sid, &key.turn_id, self.state.round).await?;
         Ok(stored.revision())
     }
 
@@ -4469,52 +4475,98 @@ impl Driver {
         .await
     }
 
-    /// After a unit's documents came in: each locked document it changed against its step's
-    /// `forbid_protected_doc_edits` is put back from the CAS, and the unit's output is refused
-    /// once (it runs again with why); a later change is only put back.
+    /// After a unit's documents came in: each locked document it changed against its locking
+    /// step's `forbid_protected_doc_edits` is put back from the CAS, and the unit's output is
+    /// refused once this round (it runs again, told why); a later change is only put back.
     async fn guard_protected(&mut self, key: &UnitKey) -> Result<(), String> {
+        let step = self.step(&key.turn_id).map_err(said)?;
+        let storage = SessionStorage::of(self.store.paths(), &self.sid)?;
+        let refused = self.put_back_locked(&step.id, &storage).await?;
+        if refused.is_empty() {
+            return Ok(());
+        }
+        let unit = key.card_id.as_ref().map_or("the step", CardId::as_str);
+        if self
+            .refuse_once(&key.turn_id, unit, &refused)
+            .await
+            .map_err(said)?
+        {
+            let why: Vec<&str> = refused.iter().map(|f| f.message.as_str()).collect();
+            let slot = (key.turn_id.clone(), key.card_id.clone());
+            self.merge_repairs.insert(slot.clone(), why.join(" "));
+            self.next_attempt(slot).await.map_err(said)?;
+        }
+        Ok(())
+    }
+
+    /// Puts back from the CAS each locked document of the session that `step_id` changed
+    /// against its locking step's rule (`refused_protected_edits`); their findings.
+    async fn put_back_locked(
+        &self,
+        step_id: &StepId,
+        storage: &SessionStorage,
+    ) -> Result<Vec<OutputFinding>, String> {
         use flow_contracts::AssetStore as _;
         use tokio::io::AsyncReadExt as _;
         let locked = self.session().await.map_err(said)?.protected_documents;
         let locked = locked.unwrap_or_default();
         if locked.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
-        let step = self.step(&key.turn_id).map_err(said)?;
-        let storage = SessionStorage::of(self.store.paths(), &self.sid)?;
         let hashes = doc_hashes(&storage.read_docs().await?);
         let steps: Vec<FlowTurnDef> = self.state.turns.iter().map(|t| t.step.clone()).collect();
-        let refused = refused_protected_edits(&steps, &locked, &step.id, &hashes);
-        if refused.is_empty() {
-            return Ok(());
-        }
+        let refused = refused_protected_edits(&steps, &locked, step_id, &hashes);
         for path in refused.iter().filter_map(|f| f.path.as_ref()) {
             let snaps = locked.iter().filter(|s| &s.path == path);
             let Some(snap) = snaps.max_by_key(|s| s.locked_at_utc_ms) else {
                 continue;
             };
-            let mut file =
-                (self.store.asset_store().open_read(&snap.content_hash).await).map_err(said)?;
+            let read = self.store.asset_store().open_read(&snap.content_hash).await;
             let mut bytes = Vec::new();
-            file.read_to_end(&mut bytes).await.map_err(said)?;
+            read.map_err(said)?
+                .read_to_end(&mut bytes)
+                .await
+                .map_err(said)?;
             storage.write_doc(path, &bytes).await?;
         }
+        Ok(refused)
+    }
+
+    /// Says on the turn why `unit` changed a locked document; `true` the first time this round,
+    /// as the turn's stored activity shows (so also after a restart): its output is refused
+    /// once.
+    async fn refuse_once(
+        &self,
+        turn_id: &TurnId,
+        unit: &str,
+        refused: &[OutputFinding],
+    ) -> Result<bool, DaemonError> {
+        let marker = format!("Refused once in round {} ({unit}):", self.state.round);
+        let turn = self
+            .session()
+            .await?
+            .turns
+            .into_iter()
+            .find(|t| &t.id == turn_id);
+        let seen = turn.is_some_and(|t| t.activity.iter().any(|a| a.text.starts_with(&marker)));
         let why: Vec<&str> = refused.iter().map(|f| f.message.as_str()).collect();
         let why = why.join(" ");
-        let slot = (key.turn_id.clone(), key.card_id.clone());
-        let first = self.refused.insert(slot.clone());
-        let text = if first {
-            format!("{why} The step's output is refused once: it runs again.")
+        let text = if seen {
+            format!("{why} It was put back.")
         } else {
-            why.clone()
+            format!("{marker} {why} It was put back, and the output runs again.")
         };
-        self.say(&key.turn_id, text, None).await.map_err(said)?;
-        if first {
-            self.merge_repairs.insert(slot.clone(), why);
-            self.next_attempt(slot).await.map_err(said)?;
-        }
-        Ok(())
+        self.say(turn_id, text, None).await?;
+        Ok(!seen)
     }
+}
+
+/// A verdict node's verdict: its structured result when it handed one in, else its text;
+/// never an asset or a workspace.
+fn verdict_output(mut outputs: BTreeMap<flow_contracts::PortId, FlowValue>) -> Option<FlowValue> {
+    let mut port = |id: &str| outputs.remove(&flow_contracts::PortId::from(id));
+    port(flow_contracts::ports::HARNESS_OUT_RESULT)
+        .or_else(|| port(flow_contracts::ports::HARNESS_OUT_TEXT))
 }
 
 /// The content hash of each document, by its path.
@@ -4540,24 +4592,29 @@ impl StoredCheck {
         db: &WorkspaceDb,
         sid: &SessionId,
         turn_id: &TurnId,
+        round: u32,
     ) -> Result<Self, DaemonError> {
         let filter = EventFilter {
             session_id: Some(sid.clone()),
             run_id: None,
         };
-        let (mut attempts, mut since) = (Vec::new(), 0);
+        let (mut attempts, mut since, mut now) = (Vec::new(), 0, 0);
         for stored in db.event_store().replay(&filter, 0, u32::MAX).await? {
             let EventPayload::Session(event) = stored.payload else {
                 continue;
             };
-            if let SessionEvent::RoundStarted { .. } = event {
-                (attempts, since) = (Vec::new(), stored.ts_utc_ms);
+            if let SessionEvent::RoundStarted { round: started } = event {
+                now = started;
+                if started == round {
+                    (attempts, since) = (Vec::new(), stored.ts_utc_ms);
+                }
             } else if let SessionEvent::SpecChecked {
                 turn_id: of,
                 attempt,
                 ..
             } = event
                 && &of == turn_id
+                && now == round
             {
                 attempts.push(attempt);
             }
@@ -4756,23 +4813,39 @@ impl Driver {
         }
     }
 
-    /// After cards merged: the documents they changed come back (into the spec, if any).
-    async fn documents_back(&self, commits: &[(PathBuf, String)]) {
+    /// After cards merged: the documents they changed come back (into the spec, if any). A
+    /// locked document the cards of `turn_id` (`unit` names them) changed is put back from the
+    /// CAS and left out of the spec; its findings are returned the first time this round, to
+    /// refuse the cards once.
+    async fn documents_back(
+        &self,
+        turn_id: Option<&TurnId>,
+        unit: &str,
+        commits: &[(PathBuf, String)],
+    ) -> Vec<OutputFinding> {
         if commits.is_empty() {
-            return;
+            return Vec::new();
         }
+        let mut refused = Vec::new();
         let back = async {
             let Some((sync, storage, session)) = self.document_sync().await? else {
                 return Ok(());
             };
+            let step = turn_id.map(|t| self.step(t)).transpose().map_err(said)?;
             let db = self.store.db();
             let spec = session.spec_id.as_ref().zip(session.project_id.as_ref());
             for (repo, commit) in commits {
-                let Some((event, changed)) = sync.documents_back(&storage, repo, commit).await
+                let Some((event, mut changed)) = sync.documents_back(&storage, repo, commit).await
                 else {
                     continue;
                 };
                 self.synced(None, event).await?;
+                if let Some(step) = &step {
+                    let put_back = self.put_back_locked(&step.id, &storage).await?;
+                    let back = |p: &String| put_back.iter().any(|f| f.path.as_ref() == Some(p));
+                    changed.retain(|(path, _)| !back(path));
+                    refused.extend(put_back);
+                }
                 let Some((spec, pid)) = spec else {
                     continue;
                 };
@@ -4785,7 +4858,19 @@ impl Driver {
             Ok::<_, String>(())
         };
         if let Err(why) = back.await {
-            self.sync_failed(None, &why).await;
+            self.sync_failed(turn_id, &why).await;
+        }
+        let first = match turn_id.filter(|_| !refused.is_empty()) {
+            Some(turn_id) => self.refuse_once(turn_id, unit, &refused).await,
+            None => Ok(false),
+        };
+        match first {
+            Ok(true) => refused,
+            Ok(false) => Vec::new(),
+            Err(err) => {
+                self.sync_failed(turn_id, &err.to_string()).await;
+                Vec::new()
+            }
         }
     }
 }
