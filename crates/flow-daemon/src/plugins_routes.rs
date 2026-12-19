@@ -42,6 +42,9 @@ use crate::{
     flow_configs::list_flow_template_graphs,
     library_db::LibraryConfigStore,
     library_fetch::{fetch_pinned_source, shallow_clone_git},
+    plugin_definitions::{
+        Contributed, check_contributed, ensure_layer_unused, live_ids, read_contributed, reindex,
+    },
     plugin_modules::known_module_ids,
     project_settings_file::edit_project_settings_file,
     projects_db::WorkspaceListEntry,
@@ -96,6 +99,8 @@ struct Package {
     review: PluginTrustReview,
     review_hash: Blake3Hash,
     content_hash: Blake3Hash,
+    /// The definition files it contributes, read when it is fetched (else empty).
+    contributed: Vec<Contributed>,
 }
 
 /// A package that cannot be installed or turned on, shown with what its manifest says where it
@@ -285,7 +290,7 @@ fn list_files(root: &Path) -> Result<Vec<(String, PathBuf)>, (&'static str, Stri
 
 /// Opens a file of the package without following a symlink and without blocking on a FIFO, and
 /// refuses a handle that is not a regular file (the path may have been swapped after the walk).
-fn open_package_file(path: &Path) -> std::io::Result<std::fs::File> {
+pub(crate) fn open_package_file(path: &Path) -> std::io::Result<std::fs::File> {
     #[cfg(unix)]
     let file = {
         use std::os::unix::fs::OpenOptionsExt;
@@ -406,6 +411,7 @@ fn inspect(dir: &Path) -> Inspected {
         manifest,
         compatibility,
         review,
+        contributed: Vec::new(),
     })
 }
 
@@ -414,10 +420,18 @@ pub(crate) fn package_content_hash(dir: &Path) -> Option<Blake3Hash> {
     inspect(dir).ok().map(|p| p.content_hash)
 }
 
+/// [`inspect`] with the contributed definition files read.
 async fn inspect_blocking(dir: PathBuf) -> Res<Inspected> {
-    tokio::task::spawn_blocking(move || inspect(&dir))
-        .await
-        .map_err(|e| DaemonError::Internal(e.to_string()).into())
+    tokio::task::spawn_blocking(move || {
+        let mut p = inspect(&dir)?;
+        p.contributed = read_contributed(&dir, &p.manifest).map_err(|(field, reason)| {
+            let id = p.manifest.plugin_id.clone();
+            unfit(None, &id, &field, "invalid_definition", reason)
+        })?;
+        Ok(p)
+    })
+    .await
+    .map_err(|e| DaemonError::Internal(e.to_string()).into())
 }
 
 struct TempDir(PathBuf);
@@ -590,6 +604,7 @@ fn recorded_entry(record: InstalledPluginRecord) -> PluginListEntry {
         review,
         review_hash,
         content_hash,
+        contributed: Vec::new(),
     };
     entry(package, Some(record), false)
 }
@@ -846,13 +861,16 @@ async fn preview_plugin(
 ) -> Res<Json<PluginPreview>> {
     ensure_no_secret(&source)?;
     match fetch(&source, &st.plugin_clone_dir).await? {
-        Ok((p, pin, _)) => Ok(Json(PluginPreview {
-            manifest: p.manifest,
-            compatibility: p.compatibility,
-            trust_review: p.review,
-            review_hash: p.review_hash,
-            pin: Some(pin),
-        })),
+        Ok((p, pin, _)) => {
+            check_contributed(&st, &p.manifest.plugin_id, &p.contributed)?;
+            Ok(Json(PluginPreview {
+                pin: Some(pin),
+                manifest: p.manifest,
+                compatibility: p.compatibility,
+                trust_review: p.review,
+                review_hash: p.review_hash,
+            }))
+        }
         Err(u) if !is_unreadable(&u.incompatibility) => {
             let review = PluginTrustReview::default();
             Ok(Json(PluginPreview {
@@ -950,6 +968,7 @@ async fn install_plugin(
         Ok(fetched) => fetched,
         Err(u) => return Err(unfit_refusal(*u)),
     };
+    check_contributed(&st, &p.manifest.plugin_id, &p.contributed)?;
     if let PluginCompatibility::Incompatible { reason } = &p.compatibility {
         return Err(incompatible(reason.clone()));
     }
@@ -1125,6 +1144,11 @@ pub(crate) async fn set_plugin_enablement(
     match &req.scope {
         PluginEnablementScope::App => {
             let on = req.enabled == Some(true);
+            if !on {
+                let cfg = LibraryConfigStore::new(&st.data_dir).load()?;
+                let (record, _) = installed_plugin(&cfg, id)?;
+                ensure_layer_unused(st, record.manifest.as_ref()).await?;
+            }
             let found = LibraryConfigStore::new(&st.data_dir).mutate(|c| {
                 let list = c.installed_plugins.iter_mut().flatten();
                 match list.into_iter().find(|p| p.plugin_id.as_str() == id) {
@@ -1140,6 +1164,7 @@ pub(crate) async fn set_plugin_enablement(
                     DaemonError::NotFound(format!("Plugin '{id}' is not installed")).into(),
                 );
             }
+            reindex(st).await?;
             if !on {
                 return Ok(vec![]);
             }
@@ -1588,6 +1613,7 @@ async fn update_plugin(
         let msg = "The new version has another plugin id.";
         return Err(field_err("manifest.plugin_id", "plugin_id_changed", msg));
     }
+    check_contributed(&st, &id, &p.contributed)?;
     let approved = match &record.approval {
         PluginApproval::Approved { review, .. } => review.clone(),
         PluginApproval::Pending => PluginTrustReview::default(),
@@ -1630,6 +1656,7 @@ async fn update_plugin(
         return Ok(Json(entry(p, Some(record), false)).into_response());
     }
     let next = switch(&store, &record, &p, pin)?;
+    reindex(&st).await?;
     let failures = sync_project_copies(&st, &next).await.map_err(spec_err)?;
     let mut e = entry(p, Some(next), false);
     e.copy_failures = (!failures.is_empty()).then_some(failures);
@@ -1671,6 +1698,7 @@ async fn rollback_plugin(
         return Err(incompatible(reason.clone()));
     }
     let next = switch(&store, &record, &p, previous)?;
+    reindex(&st).await?;
     let failures = sync_project_copies(&st, &next).await.map_err(spec_err)?;
     let mut e = entry(p, Some(next), false);
     e.copy_failures = (!failures.is_empty()).then_some(failures);
@@ -1768,6 +1796,7 @@ async fn plugin_users(
     id: &str,
     defined: &[AgentId],
     workspaces: &[WorkspaceListEntry],
+    manifest: Option<&PrometheonPluginManifest>,
 ) -> Res<(Vec<AgentId>, Vec<FlowId>)> {
     let pid = PluginId::new(id);
     let attaches =
@@ -1809,7 +1838,11 @@ async fn plugin_users(
                 || agent_id.as_ref().is_some_and(uses_agent))
     };
     let mut flows = Vec::new();
+    let (_, own_flows) = live_ids(&st.data_dir, manifest);
     for f in st.db.list_flows().await? {
+        if own_flows.contains(&f.id) {
+            continue;
+        }
         if (st.db.get_flow(&f.id).await?).is_some_and(|g| g.nodes.iter().any(uses)) {
             flows.push(f.id);
         }
@@ -1922,12 +1955,14 @@ async fn uninstall_plugin(
         Ok((defined, dirs, mentioned))
     })
     .await?;
-    let (agents, flows) = plugin_users(&st, &id, &defined, &workspaces).await?;
+    let manifest = record.manifest.as_ref();
+    let (agents, flows) = plugin_users(&st, &id, &defined, &workspaces, manifest).await?;
     if !agents.is_empty() || !flows.is_empty() {
         let detail = "Agents or flows still use this plugin. Take it off them first.";
         let refusal = PluginRefusal::InUse { agents, flows };
         return Err(refused(StatusCode::CONFLICT, detail, refusal));
     }
+    ensure_layer_unused(&st, manifest).await.map_err(spec_err)?;
     // The read-only checks are done: from here nothing can take a new hold until the end.
     let inflight = &st.tool_service.plugin_inflight;
     let Some(_removal) = inflight.begin_removal(&record.plugin_id) else {
@@ -1969,6 +2004,7 @@ async fn uninstall_plugin(
     .await?;
     drop(locked);
     store.remove_plugin(&record.plugin_id)?;
+    reindex(&st).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

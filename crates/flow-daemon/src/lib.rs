@@ -52,6 +52,7 @@ pub mod output_probe;
 pub mod overrides_db;
 pub mod overrides_routes;
 pub mod plugin_context;
+pub mod plugin_definitions;
 pub mod plugin_host_routes;
 pub mod plugin_modules;
 pub mod plugins_routes;

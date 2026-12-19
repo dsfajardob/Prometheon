@@ -430,6 +430,7 @@ pub fn agent_profile_from_config_file(
             sort_index: cfg.sort_index,
             avatar_file: None,
             plugins: cfg.plugins.clone(),
+            source_plugin_id: None,
         }),
         created_at_utc_ms: ts_ms,
         updated_at_utc_ms: ts_ms,
@@ -920,6 +921,9 @@ pub async fn seed_preconfigured_agents_from_dir(
         };
         if let Some(prev) = db.get_agent(&profile.id).await.map_err(db_err)? {
             profile = preserve_agent_app_state(&prev, profile, file_brain_write);
+        }
+        if let Some(meta) = profile.ui_meta.as_mut() {
+            meta.source_plugin_id = crate::plugin_definitions::source_plugin_id(&label);
         }
         match db.upsert_indexed_agent(&profile, &hash).await {
             Ok(()) => {}

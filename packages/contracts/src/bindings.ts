@@ -371,6 +371,11 @@ export type AgentUiMetadata = {
 	avatar_file?: string | null,
 	/**  The agent file's plugin changes (`AgentConfigFile::plugins`), kept through reads and writes. */
 	plugins?: { [key in PluginId]: PluginOverride } | null,
+	/**
+	 *  The plugin whose definition file this agent comes from, while that plugin is on; missing
+	 *  for shipped and user agents. Read-only: an edit writes the user's own copy.
+	 */
+	source_plugin_id?: PluginId | null,
 };
 
 export type AgentUsageReference = {

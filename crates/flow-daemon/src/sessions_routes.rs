@@ -3262,7 +3262,7 @@ async fn atomic_write_session_template(path: &Path, contents: &str) -> std::io::
     Ok(())
 }
 
-fn validate_session_template_config(
+pub(crate) fn validate_session_template_config(
     config: &SessionTemplateConfigFile,
 ) -> Result<(), Vec<FieldValidationError>> {
     let mut errors = Vec::new();
@@ -3439,6 +3439,18 @@ async fn list_session_templates(
         );
     }
 
+    let contributed = crate::plugin_definitions::layer(
+        &state.data_dir,
+        crate::plugin_definitions::DefKind::SessionTemplates,
+    );
+    for (label, config, raw_json) in parse_json_defs(contributed, |_name, cfg| {
+        validate_session_template_config(&cfg)
+            .map(|()| cfg)
+            .map_err(|errs: Vec<FieldValidationError>| format!("{errs:?}"))
+    }) {
+        by_id.insert(config.template_id.clone(), (label, config, raw_json));
+    }
+
     let custom_dir = state.data_dir.join(SESSION_TEMPLATES_SUBDIR);
     for (_path, config, raw_json) in scan_json_defs(
         &custom_dir,
@@ -3545,7 +3557,14 @@ async fn export_session_template(
         return Ok(Json(config));
     }
 
-    for (_file_name, raw_json) in load_session_definition_entries() {
+    let contributed = crate::plugin_definitions::layer(
+        &state.data_dir,
+        crate::plugin_definitions::DefKind::SessionTemplates,
+    );
+    for (_file_name, raw_json) in load_session_definition_entries()
+        .into_iter()
+        .chain(contributed)
+    {
         if let Ok(config) = serde_json::from_str::<SessionTemplateConfigFile>(&raw_json)
             && config.template_id == id
         {
