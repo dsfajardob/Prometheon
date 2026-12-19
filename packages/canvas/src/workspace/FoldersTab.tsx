@@ -1,24 +1,25 @@
 import { useMemo, useState } from 'react';
 import type { ChangeEvent, FormEvent, ReactElement } from 'react';
 import type {
-  AgentProfile, BrowseDirectoryResponse, CheckDirectoryResponse, FolderAccessMode, FolderPreflightReport,
-  LinkedFolder, LinkedFolderInput, Project, ProjectId, UpdateProjectRequest,
+  AgentProfile, BrowseDirectoryResponse, CheckDirectoryResponse, DeliveryPolicy, FolderAccessMode, FolderPreflightReport,
+  LinkedFolder, LinkedFolderInput, Project, ProjectId, ProjectSettings, UpdateProjectRequest,
 } from '@prometheon/contracts';
 import type { GitDeliveryApiClient, Spec002ApiClient } from '@prometheon/domain';
 import {
-  ActionMenu, Badge, Button, Command, CommandEmpty, CommandInput, CommandItem, CommandList,
+  ActionMenu, Badge, Button,
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
   DropdownMenuItem, ErrorBanner, FieldErrorText, FolderPickerModal, NativeSelect, PageContainer,
-  Panel, Popover, PopoverContent, PopoverTrigger, SectionHeading,
+  Panel, SectionHeading, SettingRow,
 } from '@prometheon/ui';
 import type { NativeSelectOption } from '@prometheon/ui';
 import {
-  CheckCircle2, ChevronDown, Folder, FolderPlus, GitBranch, HardDrive, Lock, Pencil, Plus, RefreshCw, Save, ShieldCheck, Terminal, Trash2, Unlock, X,
+  CheckCircle2, Folder, FolderPlus, GitBranch, HardDrive, Lock, Pencil, Plus, RefreshCw, Save, ShieldCheck, Terminal, Trash2, Unlock, X,
 } from 'lucide-react';
 import { FolderPreflightPanel } from './FolderPreflightPanel';
 import { FolderCommitsCell, useProjectIdentity } from '../home/CommitIdentityChip';
 import { GitInitConfirmModal } from './GitInitConfirmModal';
 import { ShellFolderWarning } from '../trust/ExecutionDisclaimerPanel';
+import { DeliveryTimingSelect, TargetBranchPicker } from './TargetBranchPicker';
 import {
   buildInputClassName, extractSubmissionError, getFolderAccessMeta, getFolderLinkStatusMeta, getPrimaryFolder,
   linkedFolderToInput, mergeFieldErrors, normalizeIgnoredCopyPath, parseFolderAccessMode, resolveOutputSinkPreview, validateIgnoredCopyPath,
@@ -46,7 +47,7 @@ export interface FoldersTabProps {
     | ((parentPath: string, name: string) => Promise<BrowseDirectoryResponse>)
     | undefined;
   readonly apiClient?: Spec002ApiClient | undefined;
-  /** Reads who Git commits as in each folder; without one nothing is read. */
+  /** Reads who Git commits as in each folder and lists its branches; without one nothing is read. */
   readonly identityClient?: GitDeliveryApiClient | undefined;
   /** The agents that can work in this project; those that can run shell commands are named. */
   readonly agents?: readonly AgentProfile[] | undefined;
@@ -154,7 +155,6 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
   const [dialogSaving, setDialogSaving] = useState<boolean>(false);
   const [ignoredDraft, setIgnoredDraft] = useState<string>('');
   const [ignoredError, setIgnoredError] = useState<string | null>(null);
-  const [branchMenuOpen, setBranchMenuOpen] = useState<boolean>(false);
   const [branchesByFolderId, setBranchesByFolderId] = useState<Readonly<Record<string, readonly string[]>>>({});
   const [loadingBranches, setLoadingBranches] = useState<boolean>(false);
 
@@ -163,6 +163,13 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
   const [preflightByFolderId, setPreflightByFolderId] = useState<Readonly<Record<string, FolderPreflightReport>>>({});
   const [preflightLoadingId, setPreflightLoadingId] = useState<string | null>(null);
   const [preflightError, setPreflightError] = useState<string | null>(null);
+
+  // Delivery settings shown while their save is under way; dropped once the project changes.
+  const [deliveryOverride, setDeliveryOverride] = useState<{ readonly propSettings: Project['settings']; readonly policy: DeliveryPolicy; readonly tidyUp: boolean } | null>(null);
+  const deliveryEdited = deliveryOverride !== null && deliveryOverride.propSettings === project.settings;
+  const deliveryShown = deliveryEdited
+    ? deliveryOverride
+    : { policy: project.settings?.delivery_policy ?? 'AfterEachCard', tidyUp: project.settings?.tidy_up ?? false };
 
   const [localErrorMessage, setLocalErrorMessage] = useState<string | null>(
     null,
@@ -233,6 +240,20 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
       }
       return next;
     });
+  }
+
+  // Timing and tidy-up are project settings: they save on change, the rest of the settings unchanged.
+  async function saveDelivery(change: { readonly policy?: DeliveryPolicy; readonly tidyUp?: boolean }): Promise<void> {
+    const next = { policy: change.policy ?? deliveryShown.policy, tidyUp: change.tidyUp ?? deliveryShown.tidyUp };
+    setDeliveryOverride({ propSettings: project.settings, ...next });
+    const { git_name: _ignoredName, git_email: _ignoredEmail, ...kept } = project.settings ?? {};
+    const settings: ProjectSettings = { ...kept, delivery_policy: next.policy, tidy_up: next.tidyUp };
+    try {
+      await onUpdateFolders({ settings });
+    } catch (err: unknown) {
+      setDeliveryOverride(null);
+      setLocalErrorMessage(extractSubmissionError(err).errorMessage);
+    }
   }
 
   function handleDismissError(): void {
@@ -387,11 +408,11 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
   }
 
   function openFolderDialog(folder?: LinkedFolder): void {
-    handleDismissError(); setIgnoredDraft(''); setIgnoredError(null); setBranchMenuOpen(false);
+    handleDismissError(); setIgnoredDraft(''); setIgnoredError(null);
     setDialogDraft(makeEmptyDraft(folder)); setDialogOpen(true);
-    if (folder !== undefined && apiClient?.listFolderBranches !== undefined) {
+    if (folder !== undefined && identityClient?.listFolderBranches !== undefined) {
       setLoadingBranches(true);
-      void apiClient.listFolderBranches(folder.id).then((b) => setBranchesByFolderId((p) => ({ ...p, [folder.id]: b }))).catch(() => undefined).finally(() => setLoadingBranches(false));
+      void identityClient.listFolderBranches(project.id, folder.id).then((b) => setBranchesByFolderId((p) => ({ ...p, [folder.id]: b }))).catch(() => undefined).finally(() => setLoadingBranches(false));
     }
   }
   function handleAddIgnoredPath(): void {
@@ -440,12 +461,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
     finally { setPreflightLoadingId((cur) => (cur === folderId ? null : cur)); }
   }
 
-  const branchOptions = useMemo<readonly string[]>(() => {
-    const raw = dialogDraft.editingId !== null ? (branchesByFolderId[dialogDraft.editingId] ?? []) : [];
-    const set = new Set<string>(raw);
-    if (dialogDraft.defaultTargetBranch.trim().length > 0) set.add(dialogDraft.defaultTargetBranch.trim());
-    return [...set];
-  }, [branchesByFolderId, dialogDraft.defaultTargetBranch, dialogDraft.editingId]);
+  const editedFolder = displayedFolders.find((f) => f.id === dialogDraft.editingId);
 
   const outputSinkPreview = resolveOutputSinkPreview(
     project.root_path,
@@ -644,6 +660,41 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                 testId="folders-subdir-error"
               />
             </form>
+
+            <div className="border-t border-border" data-testid="folders-delivery">
+              <SettingRow
+                label="When work is delivered"
+                description="When a session's finished work goes into each folder's target branch. A session can change it when it starts."
+                source={project.settings?.delivery_policy != null || deliveryEdited ? 'project' : 'app_default'}
+                inProject
+                testId="folders-delivery-timing"
+              >
+                {(control) => (
+                  <DeliveryTimingSelect {...control} value={deliveryShown.policy} disabled={isBusy} testId="folders-delivery-timing-select" onChange={(policy): void => { void saveDelivery({ policy }); }} />
+                )}
+              </SettingRow>
+              <SettingRow
+                label="Tidy up the app's branches after delivery"
+                description="Deletes card and session branches once Git shows they are merged into the target."
+                source={project.settings?.tidy_up != null || deliveryEdited ? 'project' : 'app_default'}
+                inProject
+                testId="folders-tidy-up"
+              >
+                {(control) => (
+                  <input
+                    {...control}
+                    type="checkbox"
+                    role="switch"
+                    aria-checked={deliveryShown.tidyUp}
+                    checked={deliveryShown.tidyUp}
+                    disabled={isBusy}
+                    data-testid="folders-tidy-up-toggle"
+                    className="size-4 accent-primary"
+                    onChange={(e: ChangeEvent<HTMLInputElement>): void => { void saveDelivery({ tidyUp: e.currentTarget.checked }); }}
+                  />
+                )}
+              </SettingRow>
+            </div>
           </div>
         </Panel>
 
@@ -1012,25 +1063,20 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                   <FieldErrorText message={linkLabelError} testId="dialog-folder-label-error" />
                 </div>
                 <NativeSelect id="dialog-folder-access" label="Access mode" value={dialogDraft.access} onChange={(raw: string): void => { const parsed = parseFolderAccessMode(raw); if (parsed !== null) setDialogDraft((p) => ({ ...p, access: parsed })); }} options={FOLDER_ACCESS_OPTIONS} disabled={dialogSaving || dialogDraft.isPrimary} testId="dialog-folder-access" />
-                <div className="flex flex-col gap-1">
-                  <span className="text-xs font-medium text-foreground">Default target branch</span>
-                  <Popover open={branchMenuOpen} onOpenChange={setBranchMenuOpen}>
-                    <PopoverTrigger variant="secondary" testId="branch-selector-trigger" className="w-full justify-between border border-input bg-field font-mono text-xs">
-                      <span className="truncate">{dialogDraft.defaultTargetBranch || (loadingBranches ? 'Loading branches...' : 'Select branch...')}</span>
-                      <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                    </PopoverTrigger>
-                    <PopoverContent className="w-64 p-0" testId="branch-selector-popover">
-                      <Command>
-                        <CommandInput placeholder="Search branches..." testId="branch-selector-search" />
-                        <CommandList>
-                          <CommandEmpty>No matching branches.</CommandEmpty>
-                          <CommandItem keywords={['none', 'clear', 'default']} testId="branch-option-none" onSelect={(): void => { setDialogDraft((p) => ({ ...p, defaultTargetBranch: '' })); setBranchMenuOpen(false); }}><span className="text-muted-foreground">None (use repo default)</span></CommandItem>
-                          {branchOptions.map((b) => <CommandItem key={b} keywords={[b]} testId={`branch-option-${b}`} onSelect={(): void => { setDialogDraft((p) => ({ ...p, defaultTargetBranch: b })); setBranchMenuOpen(false); }}><span className="font-mono">{b}</span></CommandItem>)}
-                        </CommandList>
-                      </Command>
-                    </PopoverContent>
-                  </Popover>
-                </div>
+                {editedFolder !== undefined ? (
+                  <div className="flex flex-col gap-1">
+                    <span className="text-xs font-medium text-foreground">Default target branch</span>
+                    <TargetBranchPicker
+                      folder={editedFolder}
+                      value={dialogDraft.defaultTargetBranch}
+                      branches={branchesByFolderId[editedFolder.id] ?? []}
+                      loading={loadingBranches}
+                      noneLabel="None (use repo default)"
+                      testIdPrefix="branch-selector"
+                      onChange={(b): void => setDialogDraft((p) => ({ ...p, defaultTargetBranch: b }))}
+                    />
+                  </div>
+                ) : null}
                 <div className="flex flex-col gap-1">
                   <label htmlFor="dialog-folder-check-command" className="text-xs font-medium text-foreground">Check command</label>
                   <input id="dialog-folder-check-command" data-testid="dialog-folder-check-command" type="text" value={dialogDraft.checkCommand} disabled={dialogSaving} onChange={(e: ChangeEvent<HTMLInputElement>): void => { const v = e.currentTarget.value; setDialogDraft((p) => ({ ...p, checkCommand: v })); }} placeholder="e.g., cargo test" className={buildInputClassName(false, 'font-mono text-xs')} />

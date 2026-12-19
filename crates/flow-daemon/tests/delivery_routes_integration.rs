@@ -449,3 +449,64 @@ async fn copy_to_project_is_all_or_nothing_and_asks_before_replacing() -> TestRe
     daemon.shutdown().await;
     Ok(())
 }
+
+/// DELIVERY-06: a target branch chosen at launch is kept when it is one of the folder's local
+/// branches; another branch, an app branch or a folder outside the session answers 422 naming
+/// `folder_target_branches.<folder>`.
+#[tokio::test]
+async fn a_launch_target_branch_must_be_a_local_branch_of_a_session_folder() -> TestResult {
+    let (tmp, data) = (TempDir::new()?, TempDir::new()?);
+    let root = tmp.path().join("shop");
+    repo(&root)?;
+    git(&root, &["branch", "develop"])?;
+    git(&root, &["branch", "prometheon/session-0000aaaa"])?;
+    let config = DaemonConfig {
+        data_dir: data.path().to_path_buf(),
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    };
+    let daemon = start_daemon_with_detector(support::accepted(config), Arc::new(NoClis)).await?;
+    let body = json!({ "name": "Shop", "description": "", "root_path": root });
+    let (_, project) = send(&daemon, Method::POST, "/api/projects", body).await?;
+    let folder = project["linked_folders"][0]["id"]
+        .as_str()
+        .ok_or("no folder")?
+        .to_owned();
+    let launch = |chosen: Value| {
+        json!({ "project_id": project["id"], "title": "S", "brief": "B", "yolo_enabled": false,
+            "turns": [], "folder_bindings": [{ "folder_id": folder, "target_branch": "main" }],
+            "folder_target_branches": chosen })
+    };
+
+    let (status, session) = send(
+        &daemon,
+        Method::POST,
+        "/api/sessions",
+        launch(json!({ &folder: "develop" })),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CREATED, "{session}");
+    assert_eq!(session["folder_bindings"][0]["target_branch"], "develop");
+
+    for (chosen, field) in [
+        (
+            json!({ &folder: "nope" }),
+            format!("folder_target_branches.{folder}"),
+        ),
+        (
+            json!({ &folder: "prometheon/session-0000aaaa" }),
+            format!("folder_target_branches.{folder}"),
+        ),
+        (
+            json!({ "fld_other": "main" }),
+            "folder_target_branches.fld_other".to_owned(),
+        ),
+    ] {
+        let (status, body) = send(&daemon, Method::POST, "/api/sessions", launch(chosen)).await?;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(body["fields"][0]["field"], field.as_str(), "{body}");
+    }
+    daemon.shutdown().await;
+    Ok(())
+}

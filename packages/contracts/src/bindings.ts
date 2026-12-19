@@ -1085,6 +1085,11 @@ export type CreateSessionRequest = {
 	 *  missing means yes. A session a trigger starts never has any.
 	 */
 	carry_over_breakpoints?: boolean | null,
+	/**
+	 *  The target branch chosen at launch, by folder id: one of the session's folders and one
+	 *  of its local branches (never an app branch). It wins over `folder_bindings`.
+	 */
+	folder_target_branches?: { [key in string]: string } | null,
 };
 
 export type CreateSessionTurnInput = {
