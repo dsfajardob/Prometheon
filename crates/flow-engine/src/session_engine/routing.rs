@@ -66,6 +66,32 @@ fn entry_routers<'a>(
         .collect()
 }
 
+/// The output ports of `router` a card with owner `tag` in `folder` takes: each route whose
+/// condition holds, each route with no condition and, when no condition held, the default
+/// routes; a router with no routes passes everything on its one output. A condition that does
+/// not parse never holds.
+fn card_ports(router: &FlowNode, tag: Option<&str>, folder: Option<&str>) -> BTreeSet<PortId> {
+    let NodeKind::Router {
+        route_field,
+        routes,
+    } = &router.kind
+    else {
+        return BTreeSet::new();
+    };
+    if routes.is_empty() {
+        return BTreeSet::from([PortId::from(ports::ROUTER_OUT)]);
+    }
+    let card = FlowValue::Json(json!({ "tag": tag, "folder_id": folder }));
+    let ctx = build_eval_context(&card, None, route_field.as_deref(), 0, Some(&router.id));
+    let Ok(taken) = taken_routes(routes, |_, raw| {
+        Ok::<_, std::convert::Infallible>(parse_condition(raw).is_ok_and(|e| eval_expr(&e, &ctx)))
+    });
+    (routes.iter().zip(taken))
+        .filter(|(_, take)| *take)
+        .map(|(rule, _)| port_for_rule(rule))
+        .collect()
+}
+
 /// The agent nodes of `step_id` a card with owner `tag` (`None`: no tag) in `folder` goes to.
 ///
 /// When entry routers lead into the step, the card takes the routes they would take for it:
@@ -85,28 +111,7 @@ pub fn route_of(
     let routers = entry_routers(graph, &agents);
     let mut reached = BTreeSet::new();
     for (router, into_step) in &routers {
-        let NodeKind::Router {
-            route_field,
-            routes,
-        } = &router.kind
-        else {
-            continue;
-        };
-        let card = FlowValue::Json(json!({ "tag": tag, "folder_id": folder }));
-        let ctx = build_eval_context(&card, None, route_field.as_deref(), 0, Some(&router.id));
-        let Ok(taken) = taken_routes(routes, |_, raw| {
-            Ok::<_, std::convert::Infallible>(
-                parse_condition(raw).is_ok_and(|e| eval_expr(&e, &ctx)),
-            )
-        });
-        let ports: BTreeSet<PortId> = if routes.is_empty() {
-            BTreeSet::from([PortId::from(ports::ROUTER_OUT)])
-        } else {
-            (routes.iter().zip(taken))
-                .filter(|(_, take)| *take)
-                .map(|(rule, _)| port_for_rule(rule))
-                .collect()
-        };
+        let ports = card_ports(router, tag, folder);
         reached.extend(
             (into_step.iter())
                 .filter(|e| ports.contains(&e.source_port))
@@ -319,14 +324,15 @@ pub fn compute_round_team(
 
 /// The graph a per-card run of `step_id` on `card` works from, out of the launch graph:
 /// - the agents of the step off the card's own team ([`compute_round_team`] over this card
-///   alone: its owners and the agents that check them stay) are taken out with their edges, so
-///   they hand nothing on (a checker of several owners gets nothing from another card's owner);
-/// - each of the step's own entry routers whose routes all go to agents of the step is passed
-///   over: the work handed to it goes along its routes into the card's owners only, since
-///   [`route_of`] already chose them;
-/// - any other entry router (a route to a node that is no agent, or a router outside the step)
-///   runs in the step and reads the card (`tag`: its owner tag, `card.folder_id`: its folder)
-///   as its input, so it takes the routes [`route_of`] takes.
+///   alone: its owners and the agents that check them stay) are taken out;
+/// - each entry router of the step is passed over after the routes the card does not take are
+///   cut ([`card_ports`], the same choice [`route_of`] makes): the work handed to the router
+///   goes on, unchanged, only along the routes this card takes (into its owners, and into any
+///   node on those routes that is no agent);
+/// - every hand-off that came from an agent taken out, or along a route the card does not take,
+///   now comes from one input holding `Skip`, so the node it fed is skipped when all it gets is
+///   `Skip` (it never runs with nothing), and a checker of several owners gets `Skip` from
+///   another card's owner.
 ///
 /// Disabled nodes are passed over as [`bypass_disabled_nodes`] does.
 #[must_use]
@@ -337,40 +343,49 @@ pub fn card_run_graph(graph: &FlowGraph, step_id: &StepId, card: &SessionCard) -
     let handoff = |e: &FlowEdge| {
         e.kind == EdgeKind::Forward && e.interaction != Some(EdgeInteraction::Conversation)
     };
-    let (mut passed, mut kept) = (BTreeSet::new(), Vec::new());
+    let (tag, folder) = (card.owner_tag.as_deref(), card.folder_id.as_deref());
+    let mut passed = BTreeSet::new();
+    let mut cut = BTreeSet::new();
     for (router, _) in entry_routers(graph, &agents) {
-        let own = router.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref()) == Some(step_id);
-        let to_agents = (graph.edges.iter())
-            .filter(|e| e.source_node == router.id && handoff(e))
-            .all(|e| agents.contains_key(&e.target_node));
-        if own && to_agents {
-            passed.insert(router.id.clone());
-        } else {
-            kept.push(router.id.clone());
-        }
+        let taken = card_ports(router, tag, folder);
+        cut.extend(
+            (graph.edges.iter())
+                .filter(|e| e.source_node == router.id && handoff(e))
+                .filter(|e| !taken.contains(&e.source_port))
+                .map(|e| e.id.clone()),
+        );
+        passed.insert(router.id.clone());
     }
+    let skipped: Vec<FlowEdge> = (graph.edges.iter())
+        .filter(|e| handoff(e) && !off.contains(&e.target_node))
+        .filter(|e| off.contains(&e.source_node) || cut.contains(&e.id))
+        .cloned()
+        .collect();
     let mut out = reduce_graph(graph, &off);
-    let value = FlowValue::Json(json!({ "tag": card.owner_tag, "folder_id": card.folder_id }));
-    for id in kept {
-        let input = NodeId::from(format!("card__{id}"));
-        for edge in (out.edges.iter_mut()).filter(|e| e.target_node == id && handoff(e)) {
-            edge.source_node = input.clone();
-            edge.source_port = PortId::from(ports::INPUT_OUT);
-            (edge.when, edge.is_default) = (None, None);
-        }
-        if let Some(meta) = (out.nodes.iter_mut())
-            .find(|n| n.id == id)
-            .and_then(|n| n.ui_meta.as_mut())
-        {
-            meta.turn_id = Some(step_id.clone());
+    out.edges.retain(|e| !cut.contains(&e.id));
+    for edge in (out.edges.iter_mut()).filter(|e| passed.contains(&e.source_node)) {
+        // The route was already chosen for this card.
+        (edge.when, edge.is_default) = (None, None);
+    }
+    if !skipped.is_empty() {
+        let skip = NodeId::from(format!("card_skip__{}", step_id.as_str()));
+        for edge in skipped {
+            out.edges.push(FlowEdge {
+                id: format!("{}~skip", edge.id),
+                source_node: skip.clone(),
+                source_port: PortId::from(ports::INPUT_OUT),
+                when: None,
+                is_default: None,
+                ..edge
+            });
         }
         let kind = NodeKind::Input {
-            value: value.clone(),
+            value: FlowValue::Skip,
         };
         let (inputs, outputs) = default_ports_for_kind(&kind);
         out.nodes.push(FlowNode {
-            id: input,
-            label: "Card".to_owned(),
+            id: skip,
+            label: "Not this card".to_owned(),
             position: NodePosition::default(),
             kind,
             inputs,
@@ -880,36 +895,48 @@ mod tests {
             ids.sort_unstable();
             ids
         };
-        // `qa` checks both `web_dev` and `docs`: for a card of either it gets that owner's
-        // work alone, never the router's input on the other owner's port.
+        let skip = "card_skip__build";
+        let skip_kind = |g: &FlowGraph| {
+            (g.nodes.iter())
+                .find(|n| n.id.as_str() == skip)
+                .map(|n| n.kind.clone())
+        };
+        // `qa` checks `web_dev`, `api_dev` and `docs`: for a card of one it gets that owner's
+        // work and `Skip` from each other owner, never the router's input. The router is
+        // passed over: the owner gets the router's own input (`pm`'s work), unchanged.
         let mut both = graph(true);
         both.edges.push(edge("docs", "result", "qa"));
-        // (card, nodes left, into qa, into the card's owner)
+        // (card, nodes left, into qa, the card's owner)
         let cases = [
             (
                 card(Some("web"), "fld_web"),
-                ["pm", "qa", "web_dev", "writer", "editor"],
+                ["pm", "qa", "web_dev", "writer", "editor", skip],
+                ["card_skip__build", "card_skip__build", "web_dev"],
                 "web_dev",
             ),
             (
                 card(Some("ops"), "fld_web"),
-                ["docs", "pm", "qa", "writer", "editor"],
+                ["docs", "pm", "qa", "writer", "editor", skip],
+                ["card_skip__build", "card_skip__build", "docs"],
                 "docs",
             ),
         ];
-        for (card, left, owner) in cases {
+        for (card, left, into_qa, owner) in cases {
             let run = card_run_graph(&both, &build, &card);
             let mut want: Vec<String> = left.iter().map(|id| (*id).to_owned()).collect();
             want.sort_unstable();
             assert_eq!(node_ids(&run), want, "{owner}");
-            assert_eq!(feeds(&run, "qa"), [owner]);
+            assert_eq!(feeds(&run, "qa"), into_qa);
             assert_eq!(feeds(&run, owner), ["pm"]);
+            let value = FlowValue::Skip;
+            assert_eq!(skip_kind(&run), Some(NodeKind::Input { value }));
         }
-        // A route to a node that is no agent (`lint`) keeps the router: it reads the card and
-        // takes its routes, so `lint` gets nothing for a card not routed to it. A router of
-        // another step that leads into the step runs in the step the same way.
+        // A node that is no agent (`lint`) on a route the card does not take, or fed only by an
+        // agent off the card's team, gets `Skip` alone (so it is skipped, never run with
+        // nothing); on a route the card takes it gets the router's input. A router of another
+        // step that leads into the step is passed over the same way.
         let mut lint = graph(true);
-        let code = NodeKind::Code {
+        let code_kind = || NodeKind::Code {
             language: flow_contracts::CodeLanguage::Shell,
             script: "echo lint".to_owned(),
             output_kind: flow_contracts::OutputKind::Text,
@@ -918,7 +945,7 @@ mod tests {
             env_names: Vec::new(),
             reviewed: true,
         };
-        lint.nodes.push(node("lint", "build", code));
+        lint.nodes.push(node("lint", "build", code_kind()));
         lint.edges.push(edge("rt", "r_lint", "lint"));
         if let Some(NodeKind::Router { routes, .. }) = lint
             .nodes
@@ -944,29 +971,21 @@ mod tests {
         {
             meta.turn_id = Some(StepId::from("plan"));
         }
-        for flow in [lint, outside] {
-            let run = card_run_graph(&flow, &build, &card(Some("web"), "fld_web"));
-            let rt = run.nodes.iter().find(|n| n.id.as_str() == "rt");
-            let rt_step = rt.and_then(|n| n.ui_meta.as_ref()?.turn_id.clone());
-            assert_eq!(rt_step, Some(build.clone()));
-            assert_eq!(feeds(&run, "rt"), ["card__rt"]);
-            let value = (run.nodes.iter())
-                .find(|n| n.id.as_str() == "card__rt")
-                .map(|n| n.kind.clone());
-            let want = FlowValue::Json(json!({"tag": "web", "folder_id": "fld_web"}));
-            assert_eq!(value, Some(NodeKind::Input { value: want }));
-            let routes: Vec<_> = (run.edges.iter())
-                .filter(|e| e.source_node.as_str() == "rt")
-                .map(|e| e.target_node.as_str())
-                .collect();
-            let has_lint = run.nodes.iter().any(|n| n.id.as_str() == "lint");
-            let want: &[&str] = if has_lint {
-                &["web_dev", "lint"]
-            } else {
-                &["web_dev"]
-            };
-            assert_eq!(routes, want);
+        for flow in [&lint, &outside] {
+            let run = card_run_graph(flow, &build, &card(Some("web"), "fld_web"));
+            assert!(run.nodes.iter().all(|n| n.id.as_str() != "rt"));
+            assert_eq!(feeds(&run, "web_dev"), ["pm"]);
+            if run.nodes.iter().any(|n| n.id.as_str() == "lint") {
+                assert_eq!(feeds(&run, "lint"), [skip]);
+            }
         }
+        let run = card_run_graph(&lint, &build, &card(Some("lint"), "fld_web"));
+        assert_eq!(feeds(&run, "lint"), ["pm"]);
+        let mut checked = graph(true);
+        checked.nodes.push(node("lint", "build", code_kind()));
+        checked.edges.push(edge("web_dev", "result", "lint"));
+        let run = card_run_graph(&checked, &build, &card(Some("ops"), "fld_web"));
+        assert_eq!(feeds(&run, "lint"), [skip]);
         // A step with no entry router and every agent on the card's team runs as it is.
         let factory = factory(true);
         let run = card_run_graph(&factory, &StepId::from("impl"), &card(None, "fld"));

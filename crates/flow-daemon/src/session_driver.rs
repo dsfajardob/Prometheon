@@ -46,7 +46,9 @@ use flow_engine::{
         gates::cards_under_review,
         lifecycle::{Lifecycle, LifecycleRequest, is_ended, transition},
         restore::{checkpoint_unit, logged_rounds},
-        routing::{card_run_graph, compute_round_team, merge_round_team, resolve_fix_card_owner},
+        routing::{
+            card_run_graph, compute_round_team, merge_round_team, resolve_fix_card_owner, route_of,
+        },
         slice_compiler::{EntryInputs, compile_turn_slice},
         spec_check::{
             CHECK_NOT_RUN, CheckContext, CheckEffect, CheckEvent, CheckPhase, findings_comment,
@@ -3019,7 +3021,18 @@ impl Driver {
                 self.edit(|s| s.round_team = Some(kept.clone())).await?;
             }
             match context.card.as_ref() {
-                Some(card) => writers = card_run_graph(&self.graph, &step.id, card),
+                Some(card) => {
+                    let (tag, folder) = (card.owner_tag.as_deref(), card.folder_id.as_deref());
+                    if route_of(&self.graph, &step.id, tag, folder).is_empty() {
+                        // The flow changed after the card was routed: no agent takes it now.
+                        gone = Some(format!(
+                            "No agent takes card {} in this folder any more",
+                            card.code
+                        ));
+                    } else {
+                        writers = card_run_graph(&self.graph, &step.id, card);
+                    }
+                }
                 None => {
                     gone = Some(
                         "The card was removed from the session before its work started".to_owned(),
