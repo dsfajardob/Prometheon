@@ -16,8 +16,10 @@ use sqlx::{Connection, SqliteConnection, SqlitePool, sqlite::SqliteConnectOption
 
 use crate::{db::now_unix_ms, error::DaemonError};
 
-/// The folder under the OS data home that holds Prometheon's app data.
-pub const DATA_HOME_DIR_NAME: &str = "Prometheon";
+/// The folder under the OS data home that holds Prometheon's app data: the desktop app's
+/// identifier (`identifier` in `crates/flow-tauri/tauri.conf.json`), so the standalone daemon and
+/// the desktop app share one data folder.
+pub const DATA_HOME_DIR_NAME: &str = "dev.prometheon.flow";
 /// Marks a pre-migration backup: `<store>.pre-migration.<created ms>.v<schema>.bak`.
 const BACKUP_MARKER: &str = ".pre-migration.";
 const PRIVATE_DIR_MODE: u32 = 0o700;
@@ -47,9 +49,13 @@ pub fn default_data_dir() -> Option<PathBuf> {
     data_home_for(std::env::consts::OS, |name| std::env::var_os(name))
 }
 
+/// Sets `mode` on `path` itself, never through a symlink: a symlink is left alone.
 #[cfg(unix)]
 fn set_mode(path: &Path, mode: u32) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
+    if std::fs::symlink_metadata(path)?.file_type().is_symlink() {
+        return Ok(());
+    }
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
 }
 
@@ -128,28 +134,36 @@ pub async fn check_store_version(
             path.display()
         ))
     })?;
+    match newer_store_message(path, stored, app_schema_version) {
+        Some(message) => Err(DaemonError::NewerStore(message)),
+        None => Ok(Some(stored)),
+    }
+}
+
+/// The upgrade guidance for the store at `path` stamped `stored`, when that schema is newer than
+/// `app_schema_version`; `None` when this app can read and write it.
+#[must_use]
+pub fn newer_store_message(path: &Path, stored: u32, app_schema_version: u32) -> Option<String> {
     let header = StorageVersionHeader {
         schema_version: stored,
         app_version: None,
         extra: UnknownKeys::new(),
     };
     match evaluate_schema_compatibility(&header, app_schema_version, env!("CARGO_PKG_VERSION")) {
-        newer @ SchemaCompatibility::NewerUnsupported { .. } => {
-            Err(DaemonError::NewerStore(format!(
-                "{}: {newer}. Install a newer Prometheon to change it; this version leaves it as it is.",
-                path.display()
-            )))
-        }
-        SchemaCompatibility::UpToDate { .. } | SchemaCompatibility::NeedsUpgrade { .. } => {
-            Ok(Some(stored))
-        }
+        newer @ SchemaCompatibility::NewerUnsupported { .. } => Some(format!(
+            "{}: {newer}. Install a newer Prometheon to change it; this version leaves it as it is.",
+            path.display()
+        )),
+        SchemaCompatibility::UpToDate { .. } | SchemaCompatibility::NeedsUpgrade { .. } => None,
     }
 }
 
-/// Runs `migrate` on the store at `path`, opened as `pool`. When the stored schema (`stored`, from
+/// Runs `migrate` on the store at `path`, opened as `pool`. The caller holds the store folder's
+/// write lock (the writable opens do). When the stored schema (`stored`, from
 /// [`check_store_version`]) is older than `app_schema_version`, the store is first copied beside
-/// itself as a pre-migration backup (keeping the newest five), and a failed migration puts that
-/// copy back before returning the error. `pool` is closed when the backup is restored.
+/// itself as a pre-migration backup. A failed migration puts that copy back (closing `pool`) and
+/// returns the migration's error with the backup named; a successful one prunes older backups so
+/// the newest five remain, the one just taken always among them.
 pub async fn migrate_with_backup<M>(
     pool: &SqlitePool,
     path: &Path,
@@ -164,22 +178,59 @@ where
         Some(from) if from < app_schema_version => Some(back_up(pool, path, from).await?),
         Some(_) | None => None,
     };
-    let (err, backup) = match (migrate(pool).await, backup) {
-        (Ok(()), _) => return Ok(()),
-        (Err(err), None) => return Err(err),
-        (Err(err), Some(backup)) => (err, backup),
-    };
-    pool.close().await;
+    match (migrate(pool).await, backup) {
+        (Ok(()), Some(backup)) => {
+            if let Err(err) = prune_backups(&backup).await {
+                tracing::warn!(backup = %backup.display(), error = %err, "failed to prune old pre-migration backups");
+            }
+            Ok(())
+        }
+        (Ok(()), None) => Ok(()),
+        (Err(err), None) => Err(err),
+        (Err(err), Some(backup)) => {
+            pool.close().await;
+            let note = match restore(&backup, path).await {
+                Ok(()) => format!("the store was restored from {}", backup.display()),
+                Err(io) => format!(
+                    "restoring the store from {} failed ({io}); restore it by hand",
+                    backup.display()
+                ),
+            };
+            tracing::warn!(store = %path.display(), error = %err, "{note}");
+            Err(DaemonError::MigrationFailed {
+                source: Box::new(err),
+                note,
+            })
+        }
+    }
+}
+
+/// Puts `backup` over the store at `path` atomically: a copy synced to disk in the same folder is
+/// renamed over the store, and only then are the old `-wal`/`-shm` files removed.
+async fn restore(backup: &Path, path: &Path) -> std::io::Result<()> {
+    let tmp = sidecar(path, ".restore.tmp");
+    let copied = async {
+        tokio::fs::copy(backup, &tmp).await?;
+        let file = tokio::fs::OpenOptions::new().write(true).open(&tmp).await?;
+        file.sync_all().await?;
+        drop(file);
+        tokio::fs::rename(&tmp, path).await
+    }
+    .await;
+    if let Err(err) = copied {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(err);
+    }
     for suffix in ["-wal", "-shm"] {
-        match tokio::fs::remove_file(sidecar(path, suffix)).await {
-            Err(io) if io.kind() != ErrorKind::NotFound => return Err(io.into()),
+        let stale = sidecar(path, suffix);
+        match tokio::fs::remove_file(&stale).await {
+            Err(err) if err.kind() != ErrorKind::NotFound => {
+                tracing::warn!(file = %stale.display(), error = %err, "failed to remove a stale SQLite file after restoring a backup");
+            }
             Ok(()) | Err(_) => {}
         }
     }
-    tokio::fs::copy(&backup, path).await?;
-    tracing::warn!(store = %path.display(), backup = %backup.display(), error = %err,
-        "store migration failed; restored the pre-migration backup");
-    Err(err)
+    Ok(())
 }
 
 async fn back_up(pool: &SqlitePool, path: &Path, from: u32) -> Result<PathBuf, DaemonError> {
@@ -193,20 +244,44 @@ async fn back_up(pool: &SqlitePool, path: &Path, from: u32) -> Result<PathBuf, D
         "{name}{BACKUP_MARKER}{}.v{from}.bak",
         now_unix_ms()
     ));
+    let Some(target) = backup.to_str() else {
+        return Err(DaemonError::BadRequest(format!(
+            "the store path {} is not valid UTF-8, so it cannot be backed up before its upgrade; \
+             move the folder to a UTF-8 path",
+            path.display()
+        )));
+    };
     sqlx::query("VACUUM INTO ?1")
-        .bind(backup.to_string_lossy().into_owned())
+        .bind(target.to_owned())
         .execute(pool)
         .await?;
     make_file_private(&backup)?;
-    let prefix = format!("{name}{BACKUP_MARKER}");
+    Ok(backup)
+}
+
+/// Deletes the oldest pre-migration backups beside `kept` (the one just taken) so five remain.
+/// `kept` ranks newest whatever its name says, so it is never deleted.
+async fn prune_backups(kept: &Path) -> std::io::Result<()> {
+    let (Some(dir), Some(kept_name)) = (kept.parent(), kept.file_name().and_then(|n| n.to_str()))
+    else {
+        return Ok(());
+    };
+    let Some((store_name, _)) = kept_name.split_once(BACKUP_MARKER) else {
+        return Ok(());
+    };
+    let prefix = format!("{store_name}{BACKUP_MARKER}");
     let mut found = Vec::new();
     let mut entries = tokio::fs::read_dir(dir).await?;
     while let Some(entry) = entries.next_entry().await? {
         let file_name = entry.file_name().to_string_lossy().into_owned();
-        let created = file_name
-            .strip_prefix(&prefix)
-            .filter(|rest| rest.ends_with(".bak"))
-            .and_then(|rest| rest.split('.').next()?.parse().ok());
+        let created = if file_name == kept_name {
+            Some(u64::MAX)
+        } else {
+            file_name
+                .strip_prefix(&prefix)
+                .filter(|rest| rest.ends_with(".bak"))
+                .and_then(|rest| rest.split('.').next()?.parse().ok())
+        };
         if let Some(created_at_ms) = created {
             found.push(PreMigrationBackup {
                 file_name,
@@ -215,7 +290,9 @@ async fn back_up(pool: &SqlitePool, path: &Path, from: u32) -> Result<PathBuf, D
         }
     }
     for stale in select_backups_to_prune(&found) {
-        tokio::fs::remove_file(dir.join(stale)).await?;
+        if stale != kept_name {
+            tokio::fs::remove_file(dir.join(stale)).await?;
+        }
     }
-    Ok(backup)
+    Ok(())
 }

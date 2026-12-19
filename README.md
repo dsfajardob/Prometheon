@@ -140,7 +140,7 @@ Serve both the `/api/*` HTTP/WebSocket backend and the built SPA directly from `
 ```bash
 # Fixed local port (http://127.0.0.1:3000)
 cargo run -p flow-daemon -- \
-  --data-dir .flow-data \
+  --data-dir /tmp/prometheon-dev \
   --port 3000 \
   --static-dir packages/canvas/dist
 ```
@@ -160,7 +160,7 @@ cargo run -p flow-daemon -- \
 
 | Flag | Environment Variable | Default | Description |
 | --- | --- | --- | --- |
-| `--data-dir <PATH>` | `FLOW_DATA_DIR` | `.flow-data` | Isolated root for `state.db`, `cas/`, worktrees, and run scratch/logs. |
+| `--data-dir <PATH>` | `FLOW_DATA_DIR` | `<OS data home>/dev.prometheon.flow` | App data folder (definitions, settings, `state.db`), the same one the desktop app uses. The OS data home is `~/Library/Application Support` on macOS, `%APPDATA%` on Windows and `$XDG_DATA_HOME` (or `~/.local/share`) on Linux. Folders the app creates there are 0700 and its files 0600 on Unix. |
 | `--host <HOST>` | — | `127.0.0.1` | Local bind host address. |
 | `--port <PORT>` | — | `3000` | Local bind port (`0` selects an OS-assigned ephemeral port). |
 | `--static-dir <PATH>` | — | *(none)* | Optional directory containing built frontend static assets (SPA fallback to `index.html`). |
@@ -173,7 +173,7 @@ Run the daemon API server and the Vite 7 hot-reload dev server (`http://127.0.0.
 
 ```bash
 # Terminal 1: start flow-daemon API/WS server
-cargo run -p flow-daemon -- --data-dir .flow-data --port 3000
+cargo run -p flow-daemon -- --data-dir /tmp/prometheon-dev --port 3000
 
 # Terminal 2: start Vite 7 dev server (proxies /api HTTP + WS to http://127.0.0.1:3000)
 pnpm run dev

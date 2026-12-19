@@ -414,7 +414,9 @@ pub fn run() {
         })
         .setup(|app| {
         let env_override = std::env::var_os(FLOW_DATA_DIR_ENV).map(PathBuf::from);
-        let app_data_dir = app.path().app_data_dir().map_err(|err| err.to_string());
+        // The same folder as the standalone daemon's default: <OS data home>/<app identifier>.
+        let app_data_dir = flow_daemon::storage_compat::default_data_dir()
+            .ok_or_else(|| "the OS data home is unknown".to_owned());
         let fallback_dir = std::env::temp_dir().join("prometheon-data");
         let data_dir = resolve_data_dir(env_override, app_data_dir, fallback_dir);
 

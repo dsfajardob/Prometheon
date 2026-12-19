@@ -260,6 +260,7 @@ fn unavailable_reason_on_open(err: &DaemonError) -> Option<String> {
         | DaemonError::Engine(_)
         | DaemonError::Serialization(_)
         | DaemonError::Conflict { .. }
+        | DaemonError::MigrationFailed { .. }
         | DaemonError::Internal(_) => None,
     }
 }
@@ -592,8 +593,20 @@ impl WorkspaceStores {
             };
             match lookup {
                 WorkspaceLookup::Open(store) => {
-                    if let Some(found) = probe(entry, store).await? {
-                        return Ok(WorkspaceSearch::Found(found));
+                    // A store written by a newer Prometheon is read-only: it is no target for a
+                    // write, and a probe that fails on its schema makes only it unavailable.
+                    let newer = store.db().newer_store().map(|reason| WorkspaceUnavailable {
+                        root_path: store.paths().workspace_root.clone(),
+                        reason: reason.to_owned(),
+                    });
+                    match (newer, for_write) {
+                        (Some(newer), true) => unavailable.push(newer),
+                        (newer, _) => match (probe(entry, store).await, newer) {
+                            (Ok(Some(found)), _) => return Ok(WorkspaceSearch::Found(found)),
+                            (Ok(None), _) => {}
+                            (Err(_), Some(newer)) => unavailable.push(newer),
+                            (Err(err), None) => return Err(err),
+                        },
                     }
                 }
                 WorkspaceLookup::Unavailable(reason) => unavailable.push(reason),
@@ -944,6 +957,44 @@ mod tests {
             WorkspaceUnavailable::outdated(root).reason,
             "this project's records need an upgrade: any change to the project upgrades them"
         );
+    }
+
+    #[tokio::test]
+    async fn search_counts_a_newer_store_as_unavailable_instead_of_failing()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::TempDir::new()?;
+        let db = DaemonDb::connect(&tmp.path().join("data")).await?;
+        let ws_dir = tokio::fs::canonicalize(tmp.path()).await?.join("ws");
+        let paths = WorkspacePaths::of(&ws_dir);
+        std::fs::create_dir_all(&paths.root)?;
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(&paths.store_db)
+            .create_if_missing(true);
+        let pool = sqlx::SqlitePool::connect_with(options).await?;
+        sqlx::raw_sql("CREATE TABLE t (x); PRAGMA user_version = 99;")
+            .execute(&pool)
+            .await?;
+        pool.close().await;
+        db.ensure_workspace_registered(&ws_dir).await?;
+        let stores = WorkspaceStores::new();
+        for for_write in [false, true] {
+            let found = stores
+                .search(&db, for_write, |_, store| async move {
+                    let missing = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM sessions")
+                        .fetch_one(store.db().pool())
+                        .await;
+                    missing
+                        .map(Some)
+                        .map_err(|err| Spec002ApiError::internal(err.to_string()))
+                })
+                .await
+                .map_err(|err| format!("{err:?}"))?;
+            let WorkspaceSearch::Unavailable(items) = found else {
+                return Err(format!("expected unavailable (for_write={for_write})").into());
+            };
+            assert!(items[0].reason.contains("schema 99"), "{:?}", items[0]);
+        }
+        Ok(())
     }
 
     #[tokio::test]

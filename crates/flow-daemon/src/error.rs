@@ -47,6 +47,12 @@ pub enum DaemonError {
     /// A store written by a newer Prometheon: it is never written or downgraded by this one.
     #[error("{0}")]
     NewerStore(String),
+    /// A store migration failed; `note` names the pre-migration backup and whether it was put back.
+    #[error("store migration failed: {source}; {note}")]
+    MigrationFailed {
+        source: Box<DaemonError>,
+        note: String,
+    },
 }
 
 impl From<sqlx::Error> for DaemonError {
@@ -168,6 +174,7 @@ pub fn error_to_http_parts(err: &DaemonError) -> (StatusCode, ApiErrorResponse) 
         DaemonError::Database(_)
         | DaemonError::Io(_)
         | DaemonError::Serialization(_)
+        | DaemonError::MigrationFailed { .. }
         | DaemonError::Internal(_) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             api_error("INTERNAL_ERROR", err.to_string()),
@@ -300,6 +307,7 @@ impl From<DaemonError> for Spec002ApiError {
             | DaemonError::Engine(_)
             | DaemonError::Io(_)
             | DaemonError::Serialization(_)
+            | DaemonError::MigrationFailed { .. }
             | DaemonError::Internal(_) => Self::internal(err.to_string()),
         }
     }

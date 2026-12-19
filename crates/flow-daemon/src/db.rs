@@ -370,6 +370,8 @@ impl DaemonDb {
 pub struct WorkspaceDb {
     pool: SqlitePool,
     event_store: Arc<WorkspaceEventStore>,
+    /// Set on a store written by a newer Prometheon (opened read-only): the upgrade guidance.
+    newer_store: Option<String>,
 }
 
 impl WorkspaceDb {
@@ -401,7 +403,11 @@ impl WorkspaceDb {
         )
         .await?;
         let event_store = Arc::new(WorkspaceEventStore::new(pool.clone()));
-        Ok(Self { pool, event_store })
+        Ok(Self {
+            pool,
+            event_store,
+            newer_store: None,
+        })
     }
 
     /// Opens an existing `<workspace>/.prometheon/store.db` strictly read-only without running
@@ -433,12 +439,31 @@ impl WorkspaceDb {
             pool.close().await;
             return Ok(None);
         }
-        if version > WORKSPACE_SCHEMA_VERSION {
-            tracing::warn!(store = %store_db_path.display(), version,
-                "workspace store is newer than this Prometheon; opened read-only");
+        let newer_store = match (
+            u32::try_from(version),
+            u32::try_from(WORKSPACE_SCHEMA_VERSION),
+        ) {
+            (Ok(stored), Ok(app)) => {
+                storage_compat::newer_store_message(store_db_path, stored, app)
+            }
+            (Err(_), _) | (_, Err(_)) => None,
+        };
+        if let Some(message) = &newer_store {
+            tracing::warn!(store = %store_db_path.display(), "{message}");
         }
         let event_store = Arc::new(WorkspaceEventStore::new(pool.clone()));
-        Ok(Some(Self { pool, event_store }))
+        Ok(Some(Self {
+            pool,
+            event_store,
+            newer_store,
+        }))
+    }
+
+    /// The upgrade guidance when this store was written by a newer Prometheon and is open
+    /// read-only; `None` for a store this version can write.
+    #[must_use]
+    pub fn newer_store(&self) -> Option<&str> {
+        self.newer_store.as_deref()
     }
 
     /// Marks every `Queued` or `Running` run not in `active_run_ids` as `Failed` with `reason`

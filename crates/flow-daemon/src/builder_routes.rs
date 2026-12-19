@@ -782,15 +782,8 @@ async fn save_draft(
         let mut g = flow_engine::authored_graph(f.graph);
         validate_flow_for_write(&g)?;
         let path = flow_config_path(&st.data_dir, &g.id);
-        let stored = match f.config.settings {
-            Some(_) => None,
-            None => tokio::fs::read_to_string(&path).await.ok(),
-        };
-        let cfg = builder_flow_config_for_save(&mut g, f.config.settings, stored.as_deref())?;
-        let body = format!(
-            "{}\n",
-            serde_json::to_string_pretty(&cfg).map_err(DaemonError::from)?
-        );
+        let stored = tokio::fs::read_to_string(&path).await.ok();
+        let (cfg, body) = builder_flow_file_for_save(&mut g, f.config.settings, stored.as_deref())?;
         let hash = flow_index_hash(&body);
         flows.push(SavedFlowWrite {
             graph: g,

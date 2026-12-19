@@ -14,8 +14,12 @@ use std::{
 use flow_daemon::{
     DaemonDb, DaemonError, WorkspaceDb,
     agent_configs::preconfigured_flow_graph_templates,
+    error::error_to_http_parts,
     flow_configs::{flow_config_path, persist_flow_file_first},
-    storage_compat::{check_store_version, data_home_for, migrate_with_backup},
+    storage_compat::{
+        DATA_HOME_DIR_NAME, check_store_version, data_home_for, migrate_with_backup,
+        prepare_private_sqlite_file,
+    },
 };
 use sqlx::{SqlitePool, sqlite::SqliteConnectOptions};
 use tempfile::TempDir;
@@ -92,9 +96,12 @@ async fn data_home_is_the_default_flags_win_and_app_files_are_private() -> TestR
     }
     assert_eq!(
         data_home_for("linux", |n| (n == "XDG_DATA_HOME").then(|| "/x".into())),
-        Some(PathBuf::from("/x/Prometheon"))
+        Some(PathBuf::from("/x").join(DATA_HOME_DIR_NAME))
     );
     assert_eq!(data_home_for("macos", |_| Some("relative".into())), None);
+    let tauri: serde_json::Value =
+        serde_json::from_str(include_str!("../../flow-tauri/tauri.conf.json"))?;
+    assert_eq!(tauri["identifier"].as_str(), Some(DATA_HOME_DIR_NAME));
 
     let data_dir = tmp.path().join("data");
     let db = DaemonDb::connect(&data_dir).await?;
@@ -112,6 +119,17 @@ async fn data_home_is_the_default_flags_win_and_app_files_are_private() -> TestR
         (flow_config_path(&data_dir, &graph.id), 0o600),
     ] {
         assert_eq!(mode(&path)?, expected, "{path:?}");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let target = tmp.path().join("elsewhere");
+        std::fs::write(&target, "")?;
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644))?;
+        std::os::unix::fs::symlink(&target, tmp.path().join("linked.db-wal"))?;
+        prepare_private_sqlite_file(&tmp.path().join("linked.db"))?;
+        assert_eq!(mode(&target)?, 0o644);
+        assert_eq!(mode(&tmp.path().join("linked.db"))?, 0o600);
     }
     Ok(())
 }
@@ -159,12 +177,11 @@ async fn failed_migration_restores_the_backup_and_five_newest_backups_are_kept()
         .await?
         .close()
         .await;
-    for ms in 1..=6 {
-        std::fs::write(
-            tmp.path()
-                .join(format!("store.db.pre-migration.{ms}.v0.bak")),
-            "old",
-        )?;
+    // Backups dated in the future (clock moved back, or copied from elsewhere).
+    let future_ms = u64::MAX / 2;
+    for n in 1..=6 {
+        let name = format!("store.db.pre-migration.{}.v0.bak", future_ms + n);
+        std::fs::write(tmp.path().join(name), "old")?;
     }
 
     let stored = check_store_version(&path, 3).await?;
@@ -175,7 +192,15 @@ async fn failed_migration_restores_the_backup_and_five_newest_backups_are_kept()
         Err(DaemonError::Internal("step 2 failed".into()))
     })
     .await;
-    assert!(matches!(failed, Err(DaemonError::Internal(_))));
+    let Err(DaemonError::MigrationFailed { source, note }) = failed else {
+        return Err(format!("expected a failed migration, got {failed:?}").into());
+    };
+    assert!(matches!(*source, DaemonError::Internal(_)));
+    assert!(
+        note.contains("restored from") && note.contains(".pre-migration."),
+        "{note}"
+    );
+    assert!(!tmp.path().join("store.db.restore.tmp").exists());
 
     let pool = sqlite_file(&path, "").await?;
     let half: Option<i64> = sqlx::query_scalar("SELECT 1 FROM sqlite_master WHERE name = 'half'")
@@ -185,13 +210,9 @@ async fn failed_migration_restores_the_backup_and_five_newest_backups_are_kept()
         .fetch_one(&pool)
         .await?;
     assert_eq!((half, kept, user_version(&pool).await?), (None, 1, 0));
-    let names = backups(tmp.path())?;
-    assert_eq!(names.len(), 5, "{names:?}");
-    assert!(
-        !names
-            .iter()
-            .any(|n| n.contains(".1.v0") || n.contains(".2.v0"))
-    );
+    // A failed migration prunes nothing.
+    let before = backups(tmp.path())?;
+    assert_eq!(before.len(), 7, "{before:?}");
 
     migrate_with_backup(&pool, &path, Some(0), 3, async |pool: &SqlitePool| {
         sqlx::query("PRAGMA user_version = 3").execute(pool).await?;
@@ -199,7 +220,9 @@ async fn failed_migration_restores_the_backup_and_five_newest_backups_are_kept()
     })
     .await?;
     assert_eq!(user_version(&pool).await?, 3);
-    assert_eq!(backups(tmp.path())?.len(), 5);
+    let after = backups(tmp.path())?;
+    let taken: Vec<_> = after.iter().filter(|n| !before.contains(n)).collect();
+    assert_eq!((after.len(), taken.len()), (5, 1), "{after:?}");
     Ok(())
 }
 
@@ -258,5 +281,21 @@ async fn prior_version_fixtures_upgrade_and_user_files_keep_unknown_keys() -> Te
     let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file)?)?;
     assert_eq!(saved.get("future_key"), Some(&future));
     assert_eq!(saved.get("flow_id"), raw.get("flow_id"));
+
+    // A flow file from a newer Prometheon is refused (409) and left byte for byte.
+    let mut newer = saved.clone();
+    newer["schema_version"] = serde_json::json!(2);
+    let newer_text = serde_json::to_string(&newer)?;
+    std::fs::write(&file, &newer_text)?;
+    let refused = persist_flow_file_first(&db, &data_dir, &graph, None).await;
+    let Err(err @ DaemonError::NewerStore(_)) = refused else {
+        return Err(format!("expected a newer-file refusal, got {refused:?}").into());
+    };
+    let (status, body) = error_to_http_parts(&err);
+    assert_eq!(
+        (status.as_u16(), body.code.as_str()),
+        (409, "STORE_NEWER_THAN_APP")
+    );
+    assert_eq!(std::fs::read_to_string(&file)?, newer_text);
     Ok(())
 }
