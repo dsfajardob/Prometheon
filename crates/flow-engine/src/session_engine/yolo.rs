@@ -6,7 +6,7 @@
 use std::{collections::BTreeSet, num::NonZeroU32};
 
 use flow_contracts::{
-    BoardColumn, CardId, GateKind, YoloConfig,
+    CardId, GateKind, YoloConfig,
     session_runtime::{GateDecision, GateId, OpenGate},
 };
 
@@ -14,6 +14,7 @@ use super::{
     decide::{EngineCommand, HoldReason, decide},
     gates::cards_under_review,
     state::{ApplyError, EngineEvent, SessionState, UnitPhase, apply},
+    waves::YoloPick,
 };
 
 /// The rounds a YOLO session runs when its launch left `max_rounds` out.
@@ -48,6 +49,8 @@ pub struct YoloContext {
     pub plan_limit_hold: bool,
     /// Gates the store closed with no decision (their turn or session went away): left alone.
     pub gone: BTreeSet<GateId>,
+    /// What a select-cards gate chooses (`waves::yolo_pick` of the session's cards).
+    pub pick: YoloPick,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -61,6 +64,8 @@ pub struct AutoOutcome {
     pub held: Vec<CardId>,
     /// What to do next.
     pub commands: Vec<EngineCommand>,
+    /// The session blocked because only cards put off for later remain: what to tell the user.
+    pub later_summary: Option<String>,
 }
 
 /// Decides every open gate YOLO may decide, then says what to do next: [`decide`] with the
@@ -69,6 +74,7 @@ pub fn auto_decide(mut state: SessionState, ctx: &YoloContext) -> Result<AutoOut
     let switches = ctx.config.auto_resolve_gates.as_deref().unwrap_or_default();
     let (mut decided, mut auto_approved, mut held) = (Vec::new(), Vec::new(), Vec::new());
     let mut held_gates = BTreeSet::new();
+    let (mut later, mut later_summary) = (Vec::new(), None);
     let open: Vec<OpenGate> = state
         .gates
         .iter()
@@ -98,14 +104,22 @@ pub fn auto_decide(mut state: SessionState, ctx: &YoloContext) -> Result<AutoOut
                     None
                 }
             }
-            (GateKind::SelectItems, true) => Some(GateDecision::Select {
-                item_ids: state
-                    .cards
-                    .iter()
-                    .filter(|c| c.column == BoardColumn::Backlog)
-                    .map(|c| c.id.0.clone())
-                    .collect(),
-            }),
+            (GateKind::SelectItems, true) => match &ctx.pick {
+                YoloPick::Cards(ids) => Some(GateDecision::Select {
+                    item_ids: ids.iter().map(|c| c.0.clone()).collect(),
+                }),
+                // Only cards put off for later remain: the gate waits for the user.
+                YoloPick::OnlyLaterLeft {
+                    later_codes,
+                    summary,
+                } => {
+                    let cards = state.cards.iter().filter(|c| later_codes.contains(&c.code));
+                    later.extend(cards.map(|c| c.id.clone()));
+                    later_summary = Some(summary.clone());
+                    held_gates.insert(gate.gate_id.clone());
+                    None
+                }
+            },
             (
                 GateKind::ApproveOutput
                 | GateKind::ApproveFix
@@ -140,8 +154,10 @@ pub fn auto_decide(mut state: SessionState, ctx: &YoloContext) -> Result<AutoOut
         |c| !matches!(c, EngineCommand::MoveCard { card_id, .. } if held.contains(card_id)),
     );
     let mut commands = safety_stops(commands, ctx);
-    if let Some(blocked_by) = deadlock(&state, &commands, &held, &held_gates) {
-        commands = vec![EngineCommand::BlockSession { blocked_by }];
+    let blocked_on = [held.as_slice(), &later].concat();
+    match deadlock(&state, &commands, &blocked_on, &held_gates) {
+        Some(blocked_by) => commands = vec![EngineCommand::BlockSession { blocked_by }],
+        None => later_summary = None,
     }
     Ok(AutoOutcome {
         state,
@@ -149,6 +165,7 @@ pub fn auto_decide(mut state: SessionState, ctx: &YoloContext) -> Result<AutoOut
         auto_approved,
         held,
         commands,
+        later_summary,
     })
 }
 
@@ -280,49 +297,140 @@ mod tests {
     #[test]
     fn each_switch_decides_through_the_manual_gate_logic_and_qa_holds_cards() -> Res<()> {
         let approve = Some(GateDecision::Approve);
-        let all = Some(GateDecision::Select {
-            item_ids: vec!["crd_C1".into(), "crd_C2".into()],
-        });
-        // (gate, switch on, QA passed, decision, auto-approved, held)
+        let select = |c: &[&str]| {
+            let item_ids = c.iter().map(|c| format!("crd_{c}")).collect();
+            Some(GateDecision::Select { item_ids })
+        };
+        let (pick, none) = (|c: &[&str]| YoloPick::Cards(ids(c)), YoloPick::default());
+        let later = YoloPick::OnlyLaterLeft {
+            later_codes: vec!["C2".into()],
+            summary: "Only C2 is left.".into(),
+        };
+        // (gate, switch on, YOLO's pick, QA passed, decision, auto-approved, held)
         let cases = [
-            (GateKind::SelectItems, true, &[][..], all, &[][..], &[][..]),
-            (GateKind::SelectItems, false, &[], None, &[], &[]),
+            (
+                GateKind::SelectItems,
+                true,
+                pick(&["C1", "C2"]),
+                &[][..],
+                select(&["C1", "C2"]),
+                &[][..],
+                &[][..],
+            ),
+            (
+                GateKind::SelectItems,
+                true,
+                pick(&["C1"]),
+                &[],
+                select(&["C1"]),
+                &[],
+                &[],
+            ),
+            // Only a later card is left: the gate stays open and the session blocks on it. The
+            // pick is given directly here (waves::yolo_pick decides it and is tested there).
+            (GateKind::SelectItems, true, later, &[], None, &[], &[]),
+            (
+                GateKind::SelectItems,
+                false,
+                pick(&["C1"]),
+                &[],
+                None,
+                &[],
+                &[],
+            ),
             (
                 GateKind::ApproveCard,
                 true,
+                none.clone(),
                 &["C1", "C2"],
                 approve.clone(),
                 &["C1", "C2"],
                 &[],
             ),
-            (GateKind::ApproveCard, true, &["C1"], None, &[], &["C2"]),
-            (GateKind::ApproveCard, false, &["C1", "C2"], None, &[], &[]),
-            (GateKind::ApproveFix, true, &[], approve.clone(), &[], &[]),
+            (
+                GateKind::ApproveCard,
+                true,
+                none.clone(),
+                &["C1"],
+                None,
+                &[],
+                &["C2"],
+            ),
+            (
+                GateKind::ApproveCard,
+                false,
+                none.clone(),
+                &["C1", "C2"],
+                None,
+                &[],
+                &[],
+            ),
+            (
+                GateKind::ApproveFix,
+                true,
+                none.clone(),
+                &[],
+                approve.clone(),
+                &[],
+                &[],
+            ),
             (
                 GateKind::PreTurnWaitForMe,
                 true,
+                none.clone(),
                 &[],
                 approve.clone(),
                 &[],
                 &[],
             ),
-            (GateKind::NodeHumanReview, true, &[], approve, &[], &[]),
-            (GateKind::ConfirmDelivery, true, &[], None, &[], &[]),
-            (GateKind::LimitDecision, true, &[], None, &[], &[]),
+            (
+                GateKind::NodeHumanReview,
+                true,
+                none.clone(),
+                &[],
+                approve,
+                &[],
+                &[],
+            ),
+            (
+                GateKind::ConfirmDelivery,
+                true,
+                none.clone(),
+                &[],
+                None,
+                &[],
+                &[],
+            ),
+            (GateKind::LimitDecision, true, none, &[], None, &[], &[]),
         ];
-        for (kind, on, qa, want, approved, held) in cases {
-            let plan = vec![turn("t", 1, json!({ "step_mode": "per_card_loop" }))?];
-            let s = sess(plan, &[card("C1", &[]), card("C2", &[])])?;
+        for (kind, on, pick, qa, want, approved, held) in cases {
+            let cards = [card("C1", &[]), card("C2", &[])];
+            let per_card = json!({ "step_mode": "per_card_loop" });
+            // A select-cards gate follows the output of the step that wrote the cards.
+            let s = if kind == GateKind::SelectItems {
+                let gate = json!({ "gate": { "kind": "select_items" } });
+                let plan = vec![turn("t", 1, gate)?, turn("impl", 2, per_card)?];
+                pass(sess(plan, &cards)?, &key("t", None, 1)?)?
+            } else {
+                sess(vec![turn("t", 1, per_card)?], &cards)?
+            };
             let s = run(s, &[opened("g1", "t", kind)?])?;
+            let only_later = matches!(pick, YoloPick::OnlyLaterLeft { .. }) && on;
             let ctx = YoloContext {
                 config: yolo(&[kind][..usize::from(on)]),
                 qa_passed: ids(qa).into_iter().collect(),
+                pick,
                 ..YoloContext::default()
             };
             let out = auto_decide(s.clone(), &ctx).map_err(|e| format!("{e:?}"))?;
             let got = out.state.gates.first().and_then(|g| g.decision.clone());
             assert_eq!(got, want, "{kind:?} on {on}");
             assert_eq!((out.auto_approved, out.held), (ids(approved), ids(held)));
+            let blocked = EngineCommand::BlockSession {
+                blocked_by: ids(&["C2"]),
+            };
+            assert_eq!(out.later_summary.is_some(), only_later);
+            assert_eq!(out.commands == [blocked], only_later, "{kind:?}");
             // The same decision clicked by the user gives the same state.
             assert_eq!(run(s, &out.decided)?, out.state, "{kind:?}");
         }
