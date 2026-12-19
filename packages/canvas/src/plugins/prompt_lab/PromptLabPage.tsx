@@ -1,0 +1,319 @@
+import { useEffect, useState } from 'react';
+import type { ReactElement } from 'react';
+import type {
+  AgentId, LabCancelResponse, LabCase, LabExperiment, LabExperimentId, LabExperimentSummary, LabExperimentView,
+  LabJudgeRequest, LabMark, LabPreflight, LabRunEvent, LabStartRequest, LabStartResponse, PluginSurfaceProps,
+  PromptTarget, PromptVariant, RunId,
+} from '@prometheon/contracts';
+import {
+  Button, Card, CardContent, CardFooter, CardHeader, CardTitle, ErrorBanner, Input, NativeSelect, PageHeader,
+  SectionHeading, Textarea, ToggleGroup, ToggleGroupItem,
+} from '@prometheon/ui';
+import { ExperimentMatrix, sameRef } from './ExperimentMatrix';
+
+/** One prompt the lab may vary, with its current saved text. */
+export interface PromptLabTarget {
+  readonly key: string;
+  readonly label: string;
+  readonly agentId: AgentId;
+  readonly agentName: string;
+  readonly target: PromptTarget;
+  readonly current: string;
+}
+
+/** What the workbench asks of the daemon; injected through `pluginUiRegistry.ts` (PLUGUI-04). */
+export interface PromptLabClient {
+  readonly listTargets: () => Promise<readonly PromptLabTarget[]>;
+  readonly listExperiments: () => Promise<readonly LabExperimentSummary[]>;
+  readonly createExperiment: (exp: LabExperiment) => Promise<LabExperiment>;
+  readonly getExperiment: (id: LabExperimentId) => Promise<LabExperimentView>;
+  readonly putCase: (id: LabExperimentId, c: LabCase) => Promise<LabExperiment>;
+  readonly deleteCase: (id: LabExperimentId, caseId: string) => Promise<LabExperiment>;
+  readonly putVariant: (id: LabExperimentId, v: PromptVariant) => Promise<LabExperiment>;
+  readonly deleteVariant: (id: LabExperimentId, variantId: string) => Promise<LabExperiment>;
+  readonly preflight: (id: LabExperimentId) => Promise<LabPreflight>;
+  readonly start: (id: LabExperimentId, req: LabStartRequest) => Promise<LabStartResponse>;
+  readonly judgePreflight: (id: LabExperimentId, judgeAgentId: AgentId) => Promise<LabPreflight>;
+  readonly startJudge: (id: LabExperimentId, req: LabJudgeRequest) => Promise<LabStartResponse>;
+  readonly cancel: (id: LabExperimentId) => Promise<LabCancelResponse>;
+  readonly putMark: (id: LabExperimentId, mark: LabMark) => Promise<LabMark>;
+  readonly readOutput: (runId: RunId) => Promise<string>;
+  readonly follow: (id: LabExperimentId, onEvent: (ev: LabRunEvent) => void, onClose: () => void) => () => void;
+}
+
+export interface PromptLabPageProps extends PluginSurfaceProps {
+  readonly client: PromptLabClient;
+}
+
+type DiffLine = { readonly op: ' ' | '-' | '+'; readonly text: string };
+
+/** The lines `b` removes from and adds to `a`, by longest common subsequence. */
+export function lineDiff(a: string, b: string): DiffLine[] {
+  const x = a.split('\n');
+  const y = b.split('\n');
+  const w = y.length + 1;
+  const t = new Array<number>((x.length + 1) * w).fill(0);
+  const at = (i: number, j: number): number => t[i * w + j] ?? 0;
+  for (let i = x.length - 1; i >= 0; i--) {
+    for (let j = y.length - 1; j >= 0; j--) t[i * w + j] = x[i] === y[j] ? at(i + 1, j + 1) + 1 : Math.max(at(i + 1, j), at(i, j + 1));
+  }
+  const out: DiffLine[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < x.length || j < y.length) {
+    if (i < x.length && j < y.length && x[i] === y[j]) { out.push({ op: ' ', text: x[i] ?? '' }); i++; j++; }
+    else if (i < x.length && (j === y.length || at(i + 1, j) >= at(i, j + 1))) { out.push({ op: '-', text: x[i] ?? '' }); i++; }
+    else { out.push({ op: '+', text: y[j] ?? '' }); j++; }
+  }
+  return out;
+}
+
+const message = (e: unknown): string => (e instanceof Error ? e.message : 'The request failed.');
+const newId = (prefix: string): string => `${prefix}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+const sameTarget = (a: PromptTarget, b: PromptTarget): boolean => JSON.stringify(a) === JSON.stringify(b);
+const NEW = '';
+
+export function PromptLabPage(props: PromptLabPageProps): ReactElement {
+  const { client, host } = props;
+  const [loaded, setLoaded] = useState<{
+    readonly host: PluginSurfaceProps['host']; readonly experiments: readonly LabExperimentSummary[]; readonly targets: readonly PromptLabTarget[];
+  } | null>(null);
+  const [view, setView] = useState<LabExperimentView | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [form, setForm] = useState({ name: '', target: '', maxRuns: '12', maxTokens: '400000' });
+  const [draft, setDraft] = useState<PromptVariant>({ variant_id: NEW, label: '', text: '' });
+  const [caseForm, setCaseForm] = useState({ kind: 'written', label: '', value: '' });
+  const [judge, setJudge] = useState('');
+  const [pending, setPending] = useState<{ readonly judge: AgentId | null; readonly preflight: LabPreflight } | null>(null);
+  const [live, setLive] = useState(false);
+  const [progress, setProgress] = useState({ done: 0, total: 0, paused: '' });
+
+  const attempt = (work: () => Promise<void>): void => {
+    setError(null);
+    work().catch((e: unknown) => { setError(message(e)); });
+  };
+  const refresh = async (id: LabExperimentId): Promise<void> => { setView(await client.getExperiment(id)); };
+
+  // A new host means another open project: read its experiments again.
+  useEffect(() => {
+    let on = true;
+    Promise.all([client.listExperiments(), client.listTargets()]).then(
+      ([experiments, targets]) => { if (on) { setLoaded({ host, experiments, targets }); setView(null); } },
+      (e: unknown) => { if (on) setError(message(e)); },
+    );
+    return (): void => { on = false; };
+  }, [client, host]);
+
+  const id = view?.experiment.experiment_id ?? null;
+  const running = live || view?.running === true;
+  useEffect(() => {
+    if (id === null || !running) return undefined;
+    const done = new Set<string>();
+    return client.follow(id, (ev) => {
+      if (ev.kind === 'paused') {
+        setProgress((p) => ({ ...p, paused: `Paused while the CLI is held (${ev.reason.replace('_', ' ')}); it goes on by itself.` }));
+      } else if (ev.kind === 'finished') {
+        setLive(false);
+      } else {
+        if (ev.kind === 'verdict_recorded') {
+          done.add(ev.verdict.judge_run_id);
+          setView((v) => v && { ...v, verdicts: [...v.verdicts.filter((x) => x.judge_run_id !== ev.verdict.judge_run_id), ev.verdict] });
+        } else {
+          const c = ev.cell;
+          if (c.status.kind !== 'queued' && c.status.kind !== 'running') done.add(`${c.cell.case_id}/${JSON.stringify(c.cell.arm)}`);
+          setView((v) => v && { ...v, cells: [...v.cells.filter((x) => !sameRef(x.cell, c.cell)), c] });
+        }
+        setProgress((p) => ({ ...p, done: done.size, paused: '' }));
+      }
+    }, () => {
+      // The daemon closes the feed once the experiment ended: read what it kept.
+      setLive(false);
+      client.getExperiment(id).then(setView, (e: unknown) => { setError(message(e)); });
+    });
+  }, [client, id, running]);
+
+  const experiments = loaded?.host === host ? loaded.experiments : [];
+  const targets = loaded?.host === host ? loaded.targets : [];
+  const exp = view?.experiment ?? null;
+  const current = exp === null ? undefined : targets.find((t) => sameTarget(t.target, exp.target));
+  const judges = targets.filter((t) => t.target.kind === 'agent_system_prompt');
+  const busy = running || pending !== null;
+
+  const create = (): void => attempt(async () => {
+    const target = targets.find((t) => t.key === form.target);
+    if (target === undefined) throw new Error('Pick the prompt to try variants of.');
+    const made = await client.createExperiment({
+      experiment_id: newId('exp'), name: form.name.trim() || target.label, target: target.target, variants: [], cases: [],
+      scoring: { kind: 'checks_only' }, limits: { max_runs: Number(form.maxRuns), max_estimated_tokens: Number(form.maxTokens) },
+      created_at_utc_ms: Date.now(),
+    });
+    const listed = await client.listExperiments();
+    setLoaded((l) => l && { ...l, experiments: listed });
+    await refresh(made.experiment_id);
+  });
+  const edit = (work: (id: LabExperimentId) => Promise<LabExperiment>): void => attempt(async () => {
+    if (id === null) return;
+    const experiment = await work(id);
+    setView((v) => v && { ...v, experiment });
+  });
+  const confirm = (p: { readonly judge: AgentId | null; readonly preflight: LabPreflight }): void => attempt(async () => {
+    if (id === null) return;
+    const hash = p.preflight.preflight_hash;
+    if (p.judge === null) await client.start(id, { confirmed_preflight_hash: hash });
+    else await client.startJudge(id, { judge_agent_id: p.judge, confirmed_preflight_hash: hash });
+    setProgress({ done: 0, total: p.preflight.runs.length + p.preflight.judge_runs, paused: '' });
+    setPending(null);
+    setLive(true);
+  });
+
+  return (
+    <div className="space-y-6" data-testid="prompt-lab">
+      <PageHeader title="Prompt Lab" description="Try drafts of one prompt on a set of cases, beside its current version." />
+      <ErrorBanner messages={error === null ? [] : [error]} onDismiss={(): void => { setError(null); }} testId="lab-error" />
+      <div className="grid grid-cols-[1fr_auto] items-end gap-3">
+        <NativeSelect id="lab-experiment" label="Experiment" value={id ?? NEW} placeholder="Choose an experiment" testId="lab-experiment"
+          options={experiments.map((e) => ({ value: e.experiment_id, label: `${e.name}${e.running ? ' (running)' : ''}` }))}
+          onChange={(v): void => { setPending(null); attempt(() => refresh(v)); }} />
+      </div>
+      <div className="grid grid-cols-[2fr_3fr_1fr_1fr_auto] items-end gap-3">
+        <Input ariaLabel="Experiment name" placeholder="New experiment name" value={form.name} onChange={(e): void => { setForm({ ...form, name: e.target.value }); }} />
+        <NativeSelect id="lab-target" label="Prompt to vary" value={form.target} placeholder="An agent's prompt or a step's task" testId="lab-target"
+          options={targets.map((t) => ({ value: t.key, label: t.label }))} onChange={(v): void => { setForm({ ...form, target: v }); }} />
+        <Input type="number" ariaLabel="Most runs" min={1} value={form.maxRuns} className="tabular-nums" onChange={(e): void => { setForm({ ...form, maxRuns: e.target.value }); }} />
+        <Input type="number" ariaLabel="Most tokens" min={1000} value={form.maxTokens} className="tabular-nums" onChange={(e): void => { setForm({ ...form, maxTokens: e.target.value }); }} />
+        <Button variant="secondary" testId="lab-create" onClick={create}>New experiment</Button>
+      </div>
+
+      {exp !== null ? (
+        <>
+          <section className="space-y-3">
+            <SectionHeading title="Variants" count={exp.variants.length} />
+            <NativeSelect id="lab-variant" label="Variant" value={draft.variant_id} disabled={busy} testId="lab-variant"
+              options={[{ value: NEW, label: 'New variant' }, ...exp.variants.map((v) => ({ value: v.variant_id, label: v.label }))]}
+              onChange={(v): void => { setDraft(exp.variants.find((x) => x.variant_id === v) ?? { variant_id: NEW, label: '', text: current?.current ?? '' }); }} />
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <p className="text-xs text-muted-foreground">Current version</p>
+                <pre className="h-48 overflow-auto whitespace-pre-wrap rounded-md bg-muted/50 p-2 text-xs" data-testid="lab-current">{current?.current ?? 'The current text could not be read.'}</pre>
+              </div>
+              <div className="space-y-1">
+                <Input ariaLabel="Variant label" placeholder="Variant label" value={draft.label} disabled={busy} onChange={(e): void => { setDraft({ ...draft, label: e.target.value }); }} />
+                <Textarea ariaLabel="Variant text" rows={7} value={draft.text} disabled={busy} testId="lab-draft" onChange={(e): void => { setDraft({ ...draft, text: e.target.value }); }} />
+              </div>
+            </div>
+            <pre className="max-h-40 overflow-auto rounded-md bg-muted/50 p-2 text-xs" data-testid="lab-diff">
+              {lineDiff(current?.current ?? '', draft.text).filter((l) => l.op !== ' ').map((l, i) => (
+                <div key={i} className={l.op === '+' ? 'text-status-success' : 'text-status-error'}>{`${l.op} ${l.text}`}</div>
+              ))}
+            </pre>
+            <div className="flex gap-2">
+              <Button variant="secondary" disabled={busy || draft.text.trim() === ''} testId="lab-save-variant" onClick={(): void => {
+                const v = { ...draft, variant_id: draft.variant_id || newId('var'), label: draft.label.trim() || `Variant ${String(exp.variants.length + 1)}` };
+                edit((eid) => client.putVariant(eid, v));
+                setDraft(v);
+              }}>Save variant</Button>
+              {draft.variant_id !== NEW ? <Button variant="ghost" disabled={busy} onClick={(): void => {
+                edit((eid) => client.deleteVariant(eid, draft.variant_id));
+                setDraft({ variant_id: NEW, label: '', text: '' });
+              }}>Remove variant</Button> : null}
+            </div>
+          </section>
+
+          <section className="space-y-3">
+            <SectionHeading title="Cases" count={exp.cases.length} />
+            {exp.cases.map((c) => (
+              <div key={c.case_id} className="flex items-center gap-2 text-sm">
+                <span className="font-medium">{c.label}</span>
+                <span className="truncate text-muted-foreground">{c.input.kind === 'written' ? c.input.text : `Recorded run ${c.input.invocation_id}`}</span>
+                <Button size="xs" variant="ghost" disabled={busy} className="ml-auto" onClick={(): void => { edit((eid) => client.deleteCase(eid, c.case_id)); }}>Remove</Button>
+              </div>
+            ))}
+            <div className="grid grid-cols-[auto_1fr_2fr_auto] items-start gap-2">
+              <ToggleGroup value={caseForm.kind} ariaLabel="Case kind" onValueChange={(k): void => { setCaseForm({ ...caseForm, kind: k }); }}>
+                <ToggleGroupItem value="written">Write</ToggleGroupItem>
+                <ToggleGroupItem value="recorded" testId="lab-case-recorded">Recorded run</ToggleGroupItem>
+              </ToggleGroup>
+              <Input ariaLabel="Case label" placeholder="Case label" value={caseForm.label} disabled={busy} onChange={(e): void => { setCaseForm({ ...caseForm, label: e.target.value }); }} />
+              {caseForm.kind === 'written'
+                ? <Textarea ariaLabel="Case text" rows={2} value={caseForm.value} disabled={busy} onChange={(e): void => { setCaseForm({ ...caseForm, value: e.target.value }); }} />
+                : <Input ariaLabel="Recorded invocation id" placeholder="Invocation id of a past run" value={caseForm.value} disabled={busy} onChange={(e): void => { setCaseForm({ ...caseForm, value: e.target.value }); }} />}
+              <Button variant="secondary" disabled={busy || caseForm.value.trim() === ''} testId="lab-add-case" onClick={(): void => {
+                const value = caseForm.value.trim();
+                const input: LabCase['input'] = caseForm.kind === 'written' ? { kind: 'written', text: value } : { kind: 'recorded_invocation', invocation_id: value };
+                edit((eid) => client.putCase(eid, { case_id: newId('case'), label: caseForm.label.trim() || `Case ${String(exp.cases.length + 1)}`, input }));
+                setCaseForm({ ...caseForm, label: '', value: '' });
+              }}>Add case</Button>
+            </div>
+          </section>
+
+          {pending !== null ? (
+            <Preflight value={pending} limits={exp.limits} onBack={(): void => { setPending(null); }} onConfirm={(): void => { confirm(pending); }} />
+          ) : running ? (
+            <div className="flex items-center gap-3 text-sm" role="status" data-testid="lab-progress">
+              <span className="tabular-nums">{`${String(progress.done)} of ${String(progress.total || exp.cases.length * (exp.variants.length + 1))} runs done`}</span>
+              {progress.paused !== '' ? <span className="text-status-warning">{progress.paused}</span> : null}
+              <Button variant="outline" testId="lab-cancel" onClick={(): void => { attempt(async () => { if (id !== null) await client.cancel(id); }); }}>Cancel</Button>
+            </div>
+          ) : (
+            <div className="flex items-end gap-3">
+              <Button variant="primary" testId="lab-run" onClick={(): void => { attempt(async () => { if (id !== null) setPending({ judge: null, preflight: await client.preflight(id) }); }); }}>Run experiment</Button>
+              <NativeSelect id="lab-judge" label="Judge" value={judge} placeholder="Choose a judge agent" testId="lab-judge-agent"
+                options={judges.map((t) => ({ value: t.agentId, label: t.agentName }))} onChange={setJudge} />
+              <Button variant="secondary" disabled={judge === ''} testId="lab-judge" onClick={(): void => {
+                attempt(async () => { if (id !== null) setPending({ judge, preflight: await client.judgePreflight(id, judge) }); });
+              }}>Ask the judge</Button>
+            </div>
+          )}
+          <ExperimentMatrix view={view ?? { experiment: exp, cells: [], marks: [], verdicts: [], running }} disabled={running} readOutput={client.readOutput}
+            onMark={(cell, mark): void => attempt(async () => {
+              if (id === null) return;
+              const saved = await client.putMark(id, { cell, mark, note: null, marked_at_utc_ms: Date.now() });
+              setView((v) => v && { ...v, marks: [...v.marks.filter((m) => !sameRef(m.cell, cell)), saved] });
+            })} />
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+function Preflight(props: {
+  readonly value: { readonly judge: AgentId | null; readonly preflight: LabPreflight };
+  readonly limits: LabExperiment['limits'];
+  readonly onBack: () => void;
+  readonly onConfirm: () => void;
+}): ReactElement {
+  const { preflight: p, judge } = props.value;
+  const { limits } = props;
+  const total = p.runs.length + p.judge_runs;
+  const past = p.estimated_from_past_runs ?? 0;
+  const cap = [
+    `${String(limits.max_runs)} runs`,
+    limits.max_estimated_tokens == null ? null : `${limits.max_estimated_tokens.toLocaleString()} tokens`,
+    limits.max_estimated_cost_usd == null ? null : `$${limits.max_estimated_cost_usd.toFixed(2)}`,
+    limits.run_timeout_secs == null ? null : `${String(limits.run_timeout_secs)} s per run`,
+  ].filter((x) => x !== null).join(', ');
+  return (
+    <Card testId="lab-preflight">
+      <CardHeader><CardTitle>{judge === null ? 'Before the experiment runs' : 'Before the judge runs'}</CardTitle></CardHeader>
+      <CardContent className="space-y-1.5 text-sm">
+        <p className="tabular-nums" data-testid="lab-preflight-runs">{`${String(total)} runs: ${String(p.runs.length)} prompt runs and ${String(p.judge_runs)} judge runs`}</p>
+        {p.runs_per_plan.map((r) => (
+          <p key={`${r.harness_id}-${r.plan_label ?? ''}`} className="tabular-nums">
+            <span className="font-mono">{r.harness_id}</span> · {r.plan_label ?? 'plan not reported'} · {r.runs} runs
+          </p>
+        ))}
+        <p className="tabular-nums">{`Estimated tokens: ${p.estimated_tokens.input_tokens.toLocaleString()} in, ${p.estimated_tokens.output_tokens.toLocaleString()} out (an estimate${past > 0 ? ` from ${String(past)} past runs` : ' from the texts alone'})`}</p>
+        <p className="tabular-nums">{p.estimated_cost_usd == null ? 'Estimated cost: unknown, a model has no catalog price' : `Estimated cost: $${p.estimated_cost_usd.toFixed(4)} (an estimate)`}</p>
+        <p className="tabular-nums">{`Limits: at most ${cap}`}</p>
+        {p.exceeded_limits.length > 0 ? (
+          <p role="alert" className="text-status-error">{`Over its limits (${p.exceeded_limits.join(', ').replaceAll('_', ' ')}): nothing can start. Remove cases or variants, or make a new experiment with higher limits.`}</p>
+        ) : null}
+        <p className="text-muted-foreground">Lab runs count in usage and limits like any run.</p>
+      </CardContent>
+      <CardFooter className="justify-end gap-2">
+        <Button variant="ghost" onClick={props.onBack}>Back</Button>
+        <Button variant="primary" disabled={p.exceeded_limits.length > 0} testId="lab-confirm" onClick={props.onConfirm}>{`Start ${String(total)} runs`}</Button>
+      </CardFooter>
+    </Card>
+  );
+}
