@@ -8,10 +8,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use flow_contracts::{
     AgentOverride, AgentProfile, AgentRuntimeConfig, AgentUiMetadata, Blake3Hash, HarnessId,
-    JudgeOutcome, LabArm, LabCaseId, LabCaseInput, LabExperiment, LabExperimentId, LabLimitKind,
-    LabPlannedRun, LabPreflight, LabRunRef, LabRunsPerPlan, LabScoring, OverrideLayer,
-    PromptTarget, PromptVariant, TokenUsage,
+    JudgeOutcome, LabArm, LabArmScores, LabCaseId, LabCaseInput, LabCriterionScore, LabExperiment,
+    LabExperimentId, LabLimitKind, LabPlannedRun, LabPreflight, LabRunRef, LabRunsPerPlan,
+    LabScoring, OverrideLayer, PromptTarget, PromptVariant, TokenUsage,
 };
+
+use serde::Deserialize;
 
 use crate::{HarnessCatalogView, collect_secret_pattern_hits, estimate_token_count, resolve_agent};
 
@@ -343,7 +345,7 @@ pub fn compute_lab_preflight(input: &LabPreflightInput<'_>) -> Result<LabPreflig
     }
     let past = average(input.past_runs);
     let output_of = |input_tokens: u64| past.map_or(input_tokens, |p| p.output_tokens);
-    let wrapper_tokens = tokens_of(&judge_prompt_text("", "", ""));
+    let wrapper_tokens = tokens_of(&judge_prompt_text("", &[], "", ""));
     let mut runs = Vec::new();
     let mut per_harness: BTreeMap<&HarnessId, u32> = BTreeMap::new();
     let mut tokens = TokenUsage::default();
@@ -508,12 +510,37 @@ fn arm_key(arm: &LabArm) -> String {
     }
 }
 
-fn judge_prompt_text(task: &str, a: &str, b: &str) -> String {
+/// The one criterion a judge scores when the experiment names no rubric criteria.
+const GENERAL_CRITERION: &str = "quality";
+
+fn judge_prompt_text(task: &str, criteria: &[String], a: &str, b: &str) -> String {
+    let named: Vec<String> = criteria
+        .iter()
+        .map(|c| c.trim())
+        .filter(|c| !c.is_empty())
+        .map(|c| format!("`{c}`"))
+        .collect();
+    let criteria = if named.is_empty() {
+        format!(
+            "Score each output on one criterion, `{GENERAL_CRITERION}`: its overall quality \
+             (correctness, completeness and clarity)."
+        )
+    } else {
+        format!(
+            "Score each output on each of these criteria, by id: {}.",
+            named.join(", ")
+        )
+    };
     format!(
         "You compare two answers to the same task. Who or what wrote either one is not told; \
          judge only what is written.\n\n## Task\n\n{}\n\n## Output A\n\n{}\n\n## Output B\n\n{}\n\n\
-         Compare them on correctness, completeness and clarity. End your reply with exactly one \
-         line: `VERDICT: A`, `VERDICT: B` or `VERDICT: TIE`.\n",
+         ## Your reply\n\n{criteria} A score is a whole number from 1 to 5, out of 5.\n\n\
+         Reply with exactly one JSON object and nothing else: no code fence and no text before \
+         or after it. Its shape:\n\n\
+         {{\"outcome\": \"A\" | \"B\" | \"TIE\", \"scores\": [{{\"output\": \"A\" | \"B\", \
+         \"criterion\": \"<criterion id>\", \"score\": <1 to 5>, \"out_of\": 5, \
+         \"reason\": \"<one sentence>\"}}], \"summary\": \"<a few sentences>\"}}\n\n\
+         Give one entry in `scores` per output and criterion.\n",
         task.trim(),
         a.trim(),
         b.trim(),
@@ -522,12 +549,15 @@ fn judge_prompt_text(task: &str, a: &str, b: &str) -> String {
 
 /// A judge prompt showing two outputs of one case as `A` and `B`, with nothing about the arm,
 /// model, harness, agent or author behind either. The order comes from a hash of the two cells,
-/// so it is the same whichever order the outputs are passed in.
+/// so it is the same whichever order the outputs are passed in. The judge is asked for one JSON
+/// object (outcome, per-output criterion scores and a summary) that [`unblind_judge_verdict`]
+/// reads; it scores the given rubric `criteria`, or general quality when there are none.
 #[must_use]
 pub fn prepare_blind_judge_prompt(
     experiment_id: &LabExperimentId,
     case_id: &LabCaseId,
     task: &str,
+    criteria: &[String],
     first: (&LabArm, &str),
     second: (&LabArm, &str),
 ) -> BlindJudgePrompt {
@@ -545,32 +575,109 @@ pub fn prepare_blind_judge_prompt(
         std::mem::swap(&mut a, &mut b);
     }
     BlindJudgePrompt {
-        prompt: judge_prompt_text(task, a.1, b.1),
+        prompt: judge_prompt_text(task, criteria, a.1, b.1),
         order: [a.0.clone(), b.0.clone()],
     }
 }
 
-/// Maps the judge's last `VERDICT:` line back to the arm behind `A` or `B`, or to a tie.
+/// The judge's reply object as the prompt asks for it.
+#[derive(Deserialize)]
+struct JudgeReplyWire {
+    outcome: String,
+    #[serde(default)]
+    scores: Vec<serde_json::Value>,
+    #[serde(default)]
+    summary: String,
+}
+
+/// One entry of the reply's `scores`; an entry that does not fit is dropped alone.
+#[derive(Deserialize)]
+struct JudgeScoreWire {
+    output: String,
+    criterion: String,
+    score: u32,
+    out_of: u32,
+    #[serde(default)]
+    reason: String,
+}
+
+/// The judge's reply mapped back to the arms.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JudgeReading {
+    pub outcome: JudgeOutcome,
+    /// Per arm, `A`'s arm first; an arm without a valid score is left out. Empty unless the
+    /// outcome is a winner or a tie.
+    pub scores: Vec<LabArmScores>,
+    /// The reply's `summary`, or the whole trimmed reply when it is not the asked-for object.
+    pub summary: String,
+}
+
+/// Reads the judge's reply, which must be exactly one JSON object (whitespace around it is
+/// allowed; a code fence or any prose is no verdict, never guessed), and maps `A` and `B` back to
+/// the arms behind them in `order`. An outcome other than `A`, `B` or `TIE` is no verdict. A score
+/// outside `1..=out_of`, with an empty criterion or for an output other than `A` or `B` is
+/// dropped, the rest kept.
 #[must_use]
-pub fn unblind_judge_verdict(order: &[LabArm; 2], reply: &str) -> JudgeOutcome {
-    let mark = |c: char| matches!(c, '`' | '*' | '.') || c.is_whitespace();
-    let verdict = reply.lines().rev().find_map(|line| {
-        let (head, rest) = line.trim_matches(mark).split_once(':')?;
-        head.trim_matches(mark)
-            .eq_ignore_ascii_case("verdict")
-            .then(|| rest.trim_matches(mark).to_ascii_uppercase())
-    });
-    match verdict.as_deref() {
-        Some("A") => JudgeOutcome::Winner {
+pub fn unblind_judge_verdict(order: &[LabArm; 2], reply: &str) -> JudgeReading {
+    let trimmed = reply.trim();
+    let no_verdict = |reason: &str, summary: String| JudgeReading {
+        outcome: JudgeOutcome::NoVerdict {
+            reason: reason.to_owned(),
+        },
+        scores: Vec::new(),
+        summary,
+    };
+    let Ok(wire) = serde_json::from_str::<JudgeReplyWire>(trimmed) else {
+        return no_verdict(
+            "the judge's reply was not one JSON object with an outcome",
+            trimmed.to_owned(),
+        );
+    };
+    let summary = wire.summary.trim().to_owned();
+    let outcome = match wire.outcome.as_str() {
+        "A" => JudgeOutcome::Winner {
             arm: order[0].clone(),
         },
-        Some("B") => JudgeOutcome::Winner {
+        "B" => JudgeOutcome::Winner {
             arm: order[1].clone(),
         },
-        Some("TIE") => JudgeOutcome::Tie,
-        Some(_) | None => JudgeOutcome::NoVerdict {
-            reason: "the judge gave no VERDICT line of A, B or TIE".to_owned(),
-        },
+        "TIE" => JudgeOutcome::Tie,
+        _ => return no_verdict("the judge's outcome was not A, B or TIE", summary),
+    };
+    let mut per_output: [Vec<LabCriterionScore>; 2] = [Vec::new(), Vec::new()];
+    for entry in wire.scores {
+        let Ok(s) = serde_json::from_value::<JudgeScoreWire>(entry) else {
+            continue;
+        };
+        let slot = match s.output.as_str() {
+            "A" => 0,
+            "B" => 1,
+            _ => continue,
+        };
+        let criterion = s.criterion.trim();
+        if criterion.is_empty() || s.score == 0 || s.score > s.out_of {
+            continue;
+        }
+        per_output[slot].push(LabCriterionScore {
+            criterion: criterion.to_owned(),
+            score: s.score,
+            out_of: s.out_of,
+            reason: s.reason.trim().to_owned(),
+        });
+    }
+    let scores = order
+        .iter()
+        .zip(per_output)
+        .filter(|(_, criteria)| !criteria.is_empty())
+        .map(|(arm, criteria)| LabArmScores {
+            arm: arm.clone(),
+            criteria,
+        })
+        .collect();
+    JudgeReading {
+        outcome,
+        scores,
+        summary,
     }
 }
 
@@ -724,7 +831,7 @@ mod tests {
             past: Vec::new(),
             ..fx()
         };
-        let judge_in = 2 + 3 + tokens_of(&judge_prompt_text("", "", "")) + 1;
+        let judge_in = 2 + 3 + tokens_of(&judge_prompt_text("", &[], "", "")) + 1;
         // (experiment, fixture) -> (input tokens, output tokens, cost, past runs used)
         let rows = [
             (
@@ -995,7 +1102,7 @@ mod tests {
     }
 
     #[test]
-    fn blind_prompt_hides_arms_reproduces_and_unblinds() {
+    fn blind_prompt_hides_arms_reproduces_and_asks_for_json() {
         let (exp, base) = (LabExperimentId::new("lab_1"), LabArm::Baseline);
         let draft = LabArm::Variant {
             variant_id: "var_hidden".into(),
@@ -1004,37 +1111,131 @@ mod tests {
         for i in 0..8 {
             let case = LabCaseId::new(format!("c{i}"));
             let (old, new) = ((&base, "old answer\n"), (&draft, "  new answer"));
-            let p = prepare_blind_judge_prompt(&exp, &case, "Task", old, new);
-            assert_eq!(p, prepare_blind_judge_prompt(&exp, &case, "Task", new, old));
+            let p = prepare_blind_judge_prompt(&exp, &case, "Task", &[], old, new);
+            assert_eq!(
+                p,
+                prepare_blind_judge_prompt(&exp, &case, "Task", &[], new, old)
+            );
             for hidden in ["var_hidden", "baseline", "variant", "lab_1", "c0"] {
                 assert!(!p.prompt.to_lowercase().contains(hidden), "{hidden}");
             }
             assert!(p.prompt.contains("answer\n\n## Output B") && !p.prompt.contains("\n\n  new"));
             baseline_first.push(p.order[0] == base);
-            let rows = [
-                (
-                    "ok\nVERDICT: A",
-                    JudgeOutcome::Winner {
-                        arm: p.order[0].clone(),
-                    },
-                ),
-                (
-                    "**Verdict:** B.",
-                    JudgeOutcome::Winner {
-                        arm: p.order[1].clone(),
-                    },
-                ),
-                ("`verdict: tie`", JudgeOutcome::Tie),
-            ];
-            for (reply, outcome) in rows {
-                assert_eq!(unblind_judge_verdict(&p.order, reply), outcome);
-            }
-            assert!(matches!(
-                unblind_judge_verdict(&p.order, "A is better"),
-                JudgeOutcome::NoVerdict { .. }
-            ));
         }
         assert!(baseline_first.contains(&true) && baseline_first.contains(&false));
+        let (exp, case) = (LabExperimentId::new("lab_1"), LabCaseId::new("c0"));
+        let prompt = |criteria: &[String]| {
+            let p =
+                prepare_blind_judge_prompt(&exp, &case, "T", criteria, (&base, "x"), (&draft, "y"));
+            p.prompt
+        };
+        let general = prompt(&[]);
+        let rubric = prompt(&["accuracy".to_owned(), " tone ".to_owned()]);
+        for text in [&general, &rubric] {
+            assert!(!text.contains("VERDICT"), "{text}");
+            assert!(
+                text.contains("exactly one JSON object and nothing else")
+                    && text.contains(r#"{"outcome": "A" | "B" | "TIE", "scores": [{"output": "A" | "B", "criterion": "<criterion id>", "score": <1 to 5>, "out_of": 5"#)
+                    && text.contains(r#""summary": "#),
+                "{text}"
+            );
+        }
+        assert!(general.contains("one criterion, `quality`: its overall quality"));
+        assert!(
+            rubric.contains("criteria, by id: `accuracy`, `tone`.")
+                && !rubric.contains("`quality`")
+        );
+    }
+
+    #[test]
+    fn judge_reply_is_one_json_object_read_back_to_the_arms() {
+        let base = LabArm::Baseline;
+        let draft = LabArm::Variant {
+            variant_id: "v1".into(),
+        };
+        let score = |criterion: &str, score: u32, reason: &str| LabCriterionScore {
+            criterion: criterion.to_owned(),
+            score,
+            out_of: 5,
+            reason: reason.to_owned(),
+        };
+        let arm_scores = |arm: &LabArm, criteria: Vec<LabCriterionScore>| LabArmScores {
+            arm: arm.clone(),
+            criteria,
+        };
+        let valid = json!({"outcome": "A", "summary": " A is clearer. ", "scores": [
+            {"output": "B", "criterion": "quality", "score": 2, "out_of": 5, "reason": "Vague."},
+            {"output": "A", "criterion": "quality", "score": 4, "out_of": 5, "reason": "Clear."}]})
+        .to_string();
+        let winner = |arm: &LabArm| JudgeOutcome::Winner { arm: arm.clone() };
+        // Blinding: baseline shown as A, then the variant shown as A.
+        for (order, a, b) in [
+            ([base.clone(), draft.clone()], &base, &draft),
+            ([draft.clone(), base.clone()], &draft, &base),
+        ] {
+            let got = unblind_judge_verdict(&order, &valid);
+            let want = JudgeReading {
+                outcome: winner(a),
+                scores: vec![
+                    arm_scores(a, vec![score("quality", 4, "Clear.")]),
+                    arm_scores(b, vec![score("quality", 2, "Vague.")]),
+                ],
+                summary: "A is clearer.".to_owned(),
+            };
+            assert_eq!(got, want);
+            let b_wins = valid.replace(r#""outcome":"A""#, r#""outcome":"B""#);
+            assert_eq!(unblind_judge_verdict(&order, &b_wins).outcome, winner(b));
+        }
+        let order = [base.clone(), draft.clone()];
+        let tie = format!(
+            "\n  {}\n",
+            json!({"outcome": "TIE", "scores": [], "summary": "Same."})
+        );
+        assert_eq!(
+            unblind_judge_verdict(&order, &tie),
+            JudgeReading {
+                outcome: JudgeOutcome::Tie,
+                scores: Vec::new(),
+                summary: "Same.".to_owned(),
+            }
+        );
+        // Bad scores are dropped one by one; the valid one stays.
+        let bad = json!({"outcome": "B", "summary": "s", "scores": [
+            {"output": "A", "criterion": "quality", "score": 0, "out_of": 5, "reason": "r"},
+            {"output": "A", "criterion": "quality", "score": 6, "out_of": 5, "reason": "r"},
+            {"output": "C", "criterion": "quality", "score": 3, "out_of": 5, "reason": "r"},
+            {"output": "A", "criterion": " ", "score": 3, "out_of": 5, "reason": "r"},
+            {"output": "A", "criterion": "quality", "score": -1, "out_of": 5, "reason": "r"},
+            {"output": "A", "criterion": "quality", "score": 3, "reason": "r"},
+            {"output": "B", "criterion": "tone", "score": 5, "out_of": 5, "reason": "Kind."}]})
+        .to_string();
+        let got = unblind_judge_verdict(&order, &bad);
+        assert_eq!(
+            (got.outcome, got.scores),
+            (
+                winner(&draft),
+                vec![arm_scores(&draft, vec![score("tone", 5, "Kind.")])]
+            )
+        );
+        // Not the whole reply, or not a known outcome: no verdict and no scores, never a guess.
+        let rows = [
+            format!("```json\n{valid}\n```"),
+            format!("Here is my answer: {valid}"),
+            format!("{valid}\nThanks."),
+            "ok\nVERDICT: A".to_owned(),
+            "A is better".to_owned(),
+            valid.replace(r#""outcome":"A""#, r#""outcome":"a""#),
+            valid.replace(r#""outcome":"A""#, r#""outcome":"BOTH""#),
+        ];
+        for reply in rows {
+            let got = unblind_judge_verdict(&order, &reply);
+            assert!(
+                matches!(got.outcome, JudgeOutcome::NoVerdict { .. }) && got.scores.is_empty(),
+                "{reply}: {got:?}"
+            );
+        }
+        let fenced = format!("```json\n{valid}\n```");
+        assert_eq!(unblind_judge_verdict(&order, &fenced).summary, fenced);
     }
 
     #[test]

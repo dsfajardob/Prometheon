@@ -87,8 +87,12 @@ fn git(dir: &Path, args: &[&str]) -> TestResult<String> {
     Ok(String::from_utf8(out.stdout)?)
 }
 
+/// The fake judge's whole reply, the one JSON object the judge prompt asks for; the fake sends it
+/// as the text of a `result` event, as `claude --output-format stream-json` does.
+const JUDGE_REPLY: &str = r#"{"outcome": "B", "scores": [{"output": "A", "criterion": "quality", "score": 2, "out_of": 5, "reason": "Vague."}, {"output": "B", "criterion": "quality", "score": 4, "out_of": 5, "reason": "Clear."}], "summary": "B is clearer."}"#;
+
 /// A daemon with a fake `claude` that logs each start and end to `cli.log`, sleeps on `SLOW`
-/// and answers a judge prompt with `VERDICT: B`; a Git workspace it knows; and a saved agent.
+/// and answers a judge prompt with [`JUDGE_REPLY`]; a Git workspace it knows; and a saved agent.
 async fn boot(tmp: &Path) -> TestResult<(RunningDaemon, PathBuf, AgentProfile)> {
     let fx =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/fake-cli-provider.mjs");
@@ -102,11 +106,12 @@ async fn boot(tmp: &Path) -> TestResult<(RunningDaemon, PathBuf, AgentProfile)> 
          echo '{{\"type\":\"quota\",\"status\":\"exhausted\",\"provider\":\"claude\"}}'; \
          echo end >> '{l}'; exit 1; fi;; esac\n\
          case \"$in\" in *SLOW*) sleep 30;; *NAP*) sleep 1;; esac\n\
-         case \"$in\" in *'## Output A'*) echo \"judge $*\" >> '{l}'; echo Fine.; echo 'VERDICT: B';; \
+         case \"$in\" in *'## Output A'*) echo \"judge $*\" >> '{l}'; echo '{judge}';; \
          *) printf '%s' \"$in\" | node '{f}' --provider claude \"$@\";; esac\necho end >> '{l}'\n",
         l = log.display(),
         f = fx.display(),
-        t = tmp.display()
+        t = tmp.display(),
+        judge = json!({"type": "result", "subtype": "success", "result": JUDGE_REPLY}),
     );
     std::fs::write(&bin, script)?;
     #[cfg(unix)]
@@ -324,12 +329,29 @@ async fn cells_run_one_at_a_time_hold_on_a_limit_and_leave_repo_and_agent_alone(
         (lab.marks(&"lab_1".into()).await?, verdicts.len()),
         (vec![mark], 1)
     );
-    assert!(
-        matches!(
-            verdicts[0].outcome,
-            flow_contracts::JudgeOutcome::Winner { .. }
-        ),
-        "{verdicts:?}"
+    // The judge's JSON reply is stored unblinded: A's scores first, then B's, and B won.
+    let v = &verdicts[0];
+    let rows: Vec<_> = (v.scores.iter())
+        .map(|s| {
+            let criteria = s.criteria.iter();
+            let row = |c: &flow_contracts::LabCriterionScore| {
+                (c.criterion.clone(), c.score, c.out_of, c.reason.clone())
+            };
+            (s.arm.clone(), criteria.map(row).collect::<Vec<_>>())
+        })
+        .collect();
+    let [(a_arm, a), (b_arm, b)] = rows.as_slice() else {
+        return Err(format!("{verdicts:?}").into());
+    };
+    let one = |score: u32, reason: &str| vec![("quality".to_owned(), score, 5, reason.to_owned())];
+    assert_eq!((a, b), (&one(2, "Vague."), &one(4, "Clear.")));
+    assert!(a_arm != b_arm && v.compared.contains(a_arm) && v.compared.contains(b_arm));
+    assert_eq!(
+        (&v.outcome, v.summary.as_str()),
+        (
+            &flow_contracts::JudgeOutcome::Winner { arm: b_arm.clone() },
+            "B is clearer."
+        )
     );
     d.shutdown().await;
     Ok(())
