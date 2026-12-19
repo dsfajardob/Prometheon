@@ -115,8 +115,6 @@ describe('Plan view', () => {
     expect(drawer.textContent).toContain('C-2');
     fireEvent.click(screen.getByTestId('plan-implement-selected'));
     await waitFor(() => { expect(client.selectGateCards).toHaveBeenCalledTimes(1); });
-    const sent = client.selectGateCards.mock.calls[0] as unknown[];
-    expect(sent.slice(0, 2)).toEqual([S, 'gt_sel']);
-    expect(sent[2]).toEqual({ expected_version: 3, card_ids: expect.arrayContaining(['crd_C-2', 'crd_C-4', 'crd_C-6', 'crd_C-3']) as unknown });
+    expect(client.selectGateCards).toHaveBeenCalledWith(S, 'gt_sel', { expected_version: 3, card_ids: ['crd_C-4', 'crd_C-6', 'crd_C-3', 'crd_C-2'] });
   });
 });
