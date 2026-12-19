@@ -200,6 +200,11 @@ pub fn is_os_baseline_env(name: &str) -> bool {
         .any(|key| name.eq_ignore_ascii_case(key))
 }
 
+/// The OS baseline variable NAMES (never values) `is_os_baseline_env` accepts.
+pub fn os_baseline_env_names() -> impl Iterator<Item = &'static str> {
+    OS_BASELINE_ENV_CSV.split(',')
+}
+
 /// The OS essentials plus the Python/uv runtime variables a custom program needs.
 fn is_baseline_runtime_env(name: &str) -> bool {
     is_os_baseline_env(name)

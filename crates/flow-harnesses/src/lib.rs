@@ -39,7 +39,7 @@ pub use custom_program_runner::{
     CustomInvocationKind, CustomProgramError, CustomProgramPaths, CustomProgramPrepareReport,
     CustomProgramRawOutcome, CustomProgramRequest, CustomProgramRunner, CustomProgramStdinPayload,
     DEFAULT_PREPARE_TIMEOUT, FACTORY_AGENT_PY, MAX_CUSTOM_PROGRAM_STREAM_BYTES,
-    has_pep723_script_metadata, is_os_baseline_env, prepare_custom_program,
+    has_pep723_script_metadata, is_os_baseline_env, os_baseline_env_names, prepare_custom_program,
 };
 pub use registry::{
     DefaultHarnessRegistry, find_harness_by_binary, harness_commands_to_specs, known_harness_ids,

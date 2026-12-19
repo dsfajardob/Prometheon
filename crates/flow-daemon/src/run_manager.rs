@@ -2404,29 +2404,6 @@ impl NodeToolWiring<'_> {
     }
 }
 
-/// OS baseline variable NAMES a plugin's server inherits (never values): the names
-/// `is_os_baseline_env` lists on feature/EPC-024-PLUGHOST, to be replaced by it once merged.
-const PLUGIN_BASELINE_ENV: [&str; 18] = [
-    "PATH",
-    "HOME",
-    "TMPDIR",
-    "TEMP",
-    "TMP",
-    "USER",
-    "LOGNAME",
-    "LANG",
-    "LC_ALL",
-    "LC_CTYPE",
-    "SYSTEMROOT",
-    "SYSTEMDRIVE",
-    "WINDIR",
-    "COMSPEC",
-    "PATHEXT",
-    "USERPROFILE",
-    "APPDATA",
-    "LOCALAPPDATA",
-];
-
 /// The project's change to every agent (`"__all__"`) and then to this agent: a user layer.
 fn project_agent_plugins(
     profile: &AgentProfile,
@@ -2640,7 +2617,10 @@ async fn apply_workspace_library_injection(
     });
 
     let (mut composed_prompts_out, mut consult_prompts_out) = (BTreeMap::new(), BTreeMap::new());
-    let baseline: Vec<String> = PLUGIN_BASELINE_ENV.map(str::to_owned).to_vec();
+    // The OS baseline variable NAMES a plugin server inherits (never values).
+    let baseline: Vec<String> = flow_harnesses::os_baseline_env_names()
+        .map(str::to_owned)
+        .collect();
     for node in &mut flow.nodes {
         let NodeKind::Harness {
             agent_id: Some(aid),
