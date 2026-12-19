@@ -1978,6 +1978,85 @@ async fn revert_commit(
     )))
 }
 
+/// The message of a take-back commit: the request's, then the trailer naming the delivery.
+fn take_back_message(req: &TakeBackRequest) -> String {
+    format!(
+        "{}\n\n{TAKE_BACK_TRAILER} {}",
+        req.message.trim_end(),
+        req.record.delivery_id.as_str()
+    )
+}
+
+/// The delivery was taken back on the target by `revert_commit`. A session branch without that
+/// revert (a take-back that stopped between the two refs) gets it now, by a compare-and-swap;
+/// `SessionBranchNotReverted` says why it could not. The target is never touched.
+async fn session_after_take_back(
+    req: &TakeBackRequest,
+    revert_commit: String,
+    env: &IdentityEnv,
+) -> ContractResult<TakeBackOutcome> {
+    let record = &req.record;
+    let repo = record.repo.as_path();
+    let (previous, delivered) = (
+        record.previous_head.as_str(),
+        record.delivered_head.as_str(),
+    );
+    let session_ref = app_branch_ref(&req.session_branch)?;
+    let delivery = record.delivery_id.as_str();
+    let not_reverted = |reason: String| {
+        Ok(TakeBackOutcome::SessionBranchNotReverted {
+            revert_commit: revert_commit.clone(),
+            reason,
+        })
+    };
+    let Some(head) = ref_head(repo, &session_ref).await? else {
+        return Ok(TakeBackOutcome::AlreadyTakenBack { revert_commit });
+    };
+    if revert_in(repo, &head, delivered, previous, delivery)
+        .await?
+        .is_some()
+    {
+        return Ok(TakeBackOutcome::AlreadyTakenBack { revert_commit });
+    }
+    let tree = match revert_tree(repo, delivered, &head, previous).await? {
+        Merged::Tree(tree) => tree,
+        Merged::Unchanged => return Ok(TakeBackOutcome::AlreadyTakenBack { revert_commit }),
+        Merged::Conflict(files) => {
+            let branch = &req.session_branch;
+            let files = files.join(", ");
+            return not_reverted(format!("later commits on '{branch}' change {files}"));
+        }
+    };
+    let open = worktree_branches(repo).await?;
+    if let Some(reason) = unwritable(repo, &session_ref, &open).await? {
+        return not_reverted(reason);
+    }
+    let revert = BranchRevert {
+        full_ref: session_ref,
+        head,
+        tree,
+    };
+    let commit = match self::revert_commit(repo, &revert, &take_back_message(req), env).await? {
+        Ok(commit) => commit,
+        Err(reason) => return not_reverted(reason),
+    };
+    let swap = [
+        "update-ref",
+        "--no-deref",
+        &revert.full_ref,
+        &commit,
+        &revert.head,
+    ];
+    let moved = git_ceiled(repo, &swap).await?;
+    if moved.code != Some(0) {
+        return not_reverted(format!(
+            "branch '{}' moved meanwhile: {}",
+            req.session_branch, moved.stderr
+        ));
+    }
+    Ok(TakeBackOutcome::AlreadyTakenBack { revert_commit })
+}
+
 /// Commits both reverts, then moves the target as `deliver` does and the session branch by a
 /// compare-and-swap, or says why nothing changed. The target is never rolled back.
 async fn take_back_now(
@@ -1998,7 +2077,7 @@ async fn take_back_now(
             return Ok(TakeBackOutcome::Conflict { files });
         }
         Some(TakeBackBlocked::AlreadyTakenBack { revert_commit }) => {
-            return Ok(TakeBackOutcome::AlreadyTakenBack { revert_commit });
+            return session_after_take_back(req, revert_commit, env).await;
         }
         None => {}
     }
@@ -2006,11 +2085,7 @@ async fn take_back_now(
         return Ok(refused("there is nothing to take back".to_owned()));
     };
     let repo = req.record.repo.as_path();
-    let message = format!(
-        "{}\n\n{TAKE_BACK_TRAILER} {}",
-        req.message.trim_end(),
-        req.record.delivery_id.as_str()
-    );
+    let message = take_back_message(req);
     let target_commit = match revert_commit(repo, &target, &message, env).await? {
         Ok(commit) => commit,
         Err(reason) => return Ok(refused(reason)),

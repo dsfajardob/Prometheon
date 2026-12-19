@@ -200,7 +200,8 @@ export interface Spec003ApiClient {
     cardId: CardId,
     req: UpdateSessionCardRequest,
   ): Promise<Session>;
-  deleteSessionCard(sessionId: SessionId, cardId: CardId): Promise<Session>;
+  /** `confirmDeleteCommits`: the user agreed to lose the card's commits and uncommitted work. */
+  deleteSessionCard(sessionId: SessionId, cardId: CardId, confirmDeleteCommits?: boolean): Promise<Session>;
   syncTurnCards(
     sessionId: SessionId,
     turnId: TurnId,
@@ -790,6 +791,7 @@ function parseSessionCard(value: unknown, field: string): SessionCard {
       `${field}.updated_at_utc_ms`,
     ),
     ...parseStoppedBy(rec['stopped_by'], `${field}.stopped_by`),
+    ...(rec['keep_unfinished_branch'] !== undefined ? { keep_unfinished_branch: parseNullableBoolean(rec['keep_unfinished_branch'], `${field}.keep_unfinished_branch`) } : {}),
   };
 }
 
@@ -1139,6 +1141,7 @@ export function parseSession(
     ...(rec['finishing_runs_count'] !== undefined ? { finishing_runs_count: expectNullableNumber(rec['finishing_runs_count'], `${field}.finishing_runs_count`) } : {}),
     ...(rec['finished_by_user_at_utc_ms'] !== undefined ? { finished_by_user_at_utc_ms: expectNullableNumber(rec['finished_by_user_at_utc_ms'], `${field}.finished_by_user_at_utc_ms`) } : {}),
     ...(rec['yolo'] !== undefined ? { yolo: rec['yolo'] === null ? null : parseYoloConfig(rec['yolo'], `${field}.yolo`) } : {}),
+    ...(rec['first_version_at_utc_ms'] !== undefined ? { first_version_at_utc_ms: expectNullableNumber(rec['first_version_at_utc_ms'], `${field}.first_version_at_utc_ms`) } : {}),
     ...(rec['blocked_by'] !== undefined ? { blocked_by: rec['blocked_by'] === null ? null : expectStringArray(rec['blocked_by'], `${field}.blocked_by`) } : {}),
     ...(Array.isArray(rec['breakpoints']) ? { breakpoints: rec['breakpoints'].map((t, i) => parseBreakpointTarget(t, `${field}.breakpoints[${String(i)}]`)) } : {}),
     ...(typeof rec['step_mode'] === 'boolean' ? { step_mode: rec['step_mode'] } : {}),
@@ -1647,9 +1650,9 @@ export function createSpec003ApiClient(
       );
     },
 
-    deleteSessionCard(sessionId: SessionId, cardId: CardId): Promise<Session> {
+    deleteSessionCard(sessionId: SessionId, cardId: CardId, confirmDeleteCommits?: boolean): Promise<Session> {
       return fetchJson(
-        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/cards/${encodeURIComponent(cardId)}`,
+        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/cards/${encodeURIComponent(cardId)}${confirmDeleteCommits === true ? '?confirm_delete_commits=true' : ''}`,
         { method: 'DELETE' },
         (raw) => parseSession(raw, 'Session'),
       );

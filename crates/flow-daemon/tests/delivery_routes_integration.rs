@@ -539,19 +539,31 @@ async fn a_launch_target_branch_must_be_a_local_branch_of_a_session_folder() -> 
 /// `two.txt`), the flow `flw_cards` (a Cards step, then a per-card step) and the project.
 #[cfg(unix)]
 async fn cards_daemon(root: &Path, ws: &Path, k1: &str) -> TestResult<(RunningDaemon, Value)> {
+    cards_daemon_with(root, ws, (k1, "echo two > two.txt"), false).await
+}
+
+/// [`cards_daemon`] with K-2 running `k2` and, with `check`, a third step that waits for the
+/// user before it runs.
+#[cfg(unix)]
+async fn cards_daemon_with(
+    root: &Path,
+    ws: &Path,
+    (k1, k2): (&str, &str),
+    check: bool,
+) -> TestResult<(RunningDaemon, Value)> {
     use flow_contracts::FlowEngineBackend as _;
     let cards = r#"[{"code":"K-1","title":"One","brief":"First"},{"code":"K-2","title":"Two","brief":"Second"}]"#;
     let script = format!(
-        "#!/bin/sh\ncase \"$*\" in *\"Card K-1:\"*) {k1} ;; *\"Card K-2:\"*) echo two > two.txt ;; *) printf '%s\\n' '{cards}' ;; esac\n"
+        "#!/bin/sh\ncase \"$*\" in *\"Card K-1:\"*) {k1} ;; *\"Card K-2:\"*) {k2} ;; *) printf '%s\\n' '{cards}' ;; esac\n"
     );
     let (d, project) = writer_daemon_with(root, ws, &script).await?;
     let mut ids = Vec::new();
-    for name in ["plan", "build"] {
+    for name in ["plan", "build", "check"] {
         let agent = add_agent(&d, name, flow_contracts::OutputContract::Any).await?;
         ids.push(agent["id"].clone());
     }
     let link = |from: &str, port: &str, to: &str| json!({"id": to, "from_node": from, "from_port": port, "to_node": to, "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"});
-    let flow: flow_contracts::FlowConfigFile = serde_json::from_value(json!({
+    let mut flow = json!({
         "schema_version": 1, "flow_id": "flw_cards", "name": "cards", "description": "", "is_template": false,
         "engine_class": "TurnRoundFlowEngine",
         "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
@@ -562,7 +574,17 @@ async fn cards_daemon(root: &Path, ws: &Path, k1: &str) -> TestResult<(RunningDa
         "agents": [{"node_id": "plan", "label": "plan", "agent_id": ids[0], "turn_id": "plan", "position": {"x": 1, "y": 0}},
             {"node_id": "build", "label": "build", "agent_id": ids[1], "turn_id": "build", "position": {"x": 2, "y": 0}}],
         "connections": [link("start", "out", "plan"), link("plan", "text", "build")],
-    }))?;
+    });
+    if check {
+        let turn = json!({"id": "check", "order_index": 3, "title": "check", "description": "",
+            "output_kind": "Any", "gate": {"kind": "pre_turn_wait_for_me"}});
+        let node = json!({"node_id": "check", "label": "check", "agent_id": ids[2], "turn_id": "check", "position": {"x": 3, "y": 0}});
+        (flow["turns"].as_array_mut().ok_or("turns")?).push(turn);
+        (flow["agents"].as_array_mut().ok_or("agents")?).push(node);
+        let edge = link("build", "text", "check");
+        (flow["connections"].as_array_mut().ok_or("connections")?).push(edge);
+    }
+    let flow: flow_contracts::FlowConfigFile = serde_json::from_value(flow)?;
     let graph = flow_engine::TurnRoundFlowEngine.compile_config_to_graph(&flow)?;
     let (status, body) = send(&d, Method::POST, "/api/flows", serde_json::to_value(graph)?).await?;
     assert_eq!(status, StatusCode::CREATED, "{body}");
@@ -777,6 +799,340 @@ async fn a_running_card_is_not_deleted() -> TestResult {
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert!(body.to_string().contains("card_running"), "{body}");
     git(&ws, &["rev-parse", "--verify", &k1])?;
+    d.shutdown().await;
+    Ok(())
+}
+
+/// UNDO-02: K-1 and K-2 are delivered one by one. The preview changes nothing; each refusal
+/// answers 409 with its code and changes nothing; a take-back keeps its revert on the record,
+/// reverts `main` and the session branch, marks the card and is logged once; a second one is
+/// refused. A stop between Git's revert and keeping the record is reconciled once at the next
+/// start; cards that are not taken back are refused and one (its old branch deleted), then all,
+/// go back to Backlog.
+#[cfg(unix)]
+#[tokio::test]
+async fn take_back_preview_refusals_record_restart_and_requeue() -> TestResult {
+    use flow_contracts::{EventFilter, EventPayload, EventStore as _, SessionEvent};
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = root.join("ws");
+    repo(&ws)?;
+    let (d, project) = cards_daemon(&root, &ws, "echo one > one.txt").await?;
+    let extra = json!({"flow_id": "flw_cards", "delivery_policy": "AfterEachCard"});
+    let done = completed_session(&d, &project, extra).await?;
+    let sid = SessionId::new(done["id"].as_str().ok_or("no id")?);
+    let uri = format!("/api/sessions/{sid}");
+    let card = |s: &Value, code: &str| {
+        (s["cards"].as_array().into_iter().flatten())
+            .find(|c| c["code"] == code)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let (k1, k2) = (
+        card(&done, "K-1")["id"].clone(),
+        card(&done, "K-2")["id"].clone(),
+    );
+    let (_, records) = send(&d, Method::GET, &format!("{uri}/deliveries"), Value::Null).await?;
+    let of = |id: &Value| {
+        (records.as_array().into_iter().flatten())
+            .find(|r| r["cards"] == json!([id]))
+            .map(|r| r["delivery_id"].as_str().unwrap_or_default().to_owned())
+            .ok_or(format!("no delivery of {id} alone: {records}"))
+    };
+    let (d1, d2) = (of(&k1)?, of(&k2)?);
+    let snapshot = || -> TestResult<String> {
+        let refs = git(&ws, &["for-each-ref", "--format=%(refname) %(objectname)"])?;
+        let status = git(&ws, &["status", "--porcelain", "--ignored"])?;
+        Ok(format!(
+            "{refs}\n{status}\n{}",
+            std::fs::read_to_string(ws.join("one.txt"))?
+        ))
+    };
+    let taken = |n: &str| format!("{uri}/deliveries/{n}/take-back");
+
+    let before = snapshot()?;
+    let (status, preview) = send(
+        &d,
+        Method::POST,
+        &format!("{}/preview", taken(&d1)),
+        Value::Null,
+    )
+    .await?;
+    assert_eq!(
+        (status, &preview["cards"]),
+        (StatusCode::OK, &json!([k1])),
+        "{preview}"
+    );
+    assert!(preview["blocked"].is_null(), "{preview}");
+    let (status, _) = send(
+        &d,
+        Method::POST,
+        &format!("{}/preview", taken("dlv_none")),
+        Value::Null,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(snapshot()?, before);
+
+    // (what is in the way of one.txt, committed or not, the refusal code, how it goes away)
+    for (text, commit, code, undo) in [
+        (
+            "mine\n",
+            false,
+            "changes_in_the_way",
+            &["checkout", "--", "one.txt"][..],
+        ),
+        (
+            "later\n",
+            true,
+            "later_commits_conflict",
+            &["reset", "-q", "--hard", "HEAD~1"],
+        ),
+    ] {
+        std::fs::write(ws.join("one.txt"), text)?;
+        if commit {
+            git(&ws, &["commit", "-qam", "later"])?;
+        }
+        let before = snapshot()?;
+        let (status, body) = send(&d, Method::POST, &taken(&d1), Value::Null).await?;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(body.to_string().contains(code), "{body}");
+        assert_eq!(snapshot()?, before, "{code}");
+        git(&ws, undo)?;
+    }
+    // A refused take-back is answered before anything is logged: no started take-back is left
+    // for every later start to look up in Git again.
+    let flow_daemon::WorkspaceLookup::Open(refused) = d.state().workspaces.lookup(&ws).await?
+    else {
+        return Err("workspace not open".into());
+    };
+    let filter = EventFilter {
+        session_id: Some(sid.clone()),
+        run_id: None,
+    };
+    let events = refused
+        .db()
+        .event_store()
+        .replay(&filter, 0, 10_000)
+        .await?;
+    let started = (events.iter())
+        .filter(|e| {
+            matches!(
+                &e.payload,
+                EventPayload::Session(SessionEvent::DeliveryTakeBackStarted { .. })
+            )
+        })
+        .count();
+    assert_eq!(started, 0, "refusals log no started take-back");
+
+    let (status, record) = send(&d, Method::POST, &taken(&d1), Value::Null).await?;
+    assert_eq!(status, StatusCode::OK, "{record}");
+    let revert = git(&ws, &["rev-parse", "main"])?;
+    assert_eq!(record["taken_back"]["revert_commit"], json!(revert));
+    assert!(
+        record["taken_back"]["taken_back_at_utc_ms"].is_i64(),
+        "{record}"
+    );
+    assert!(!ws.join("one.txt").exists());
+    let branch = flow_contracts::session_branch_name(&sid);
+    assert_eq!(shown(&ws, &format!("{branch}:one.txt"))?, None);
+    let (_, now) = send(&d, Method::GET, &uri, Value::Null).await?;
+    assert_eq!(card(&now, "K-1")["taken_back_delivery_id"], json!(d1));
+    let snap = || -> TestResult<String> {
+        git(&ws, &["for-each-ref", "--format=%(refname) %(objectname)"])
+    };
+    let refs = snap()?;
+    let (status, body) = send(&d, Method::POST, &taken(&d1), Value::Null).await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.to_string().contains("already_taken_back"), "{body}");
+    assert_eq!(snap()?, refs);
+
+    // The daemon stopped after Git's revert, before the record and the event were kept: the
+    // next start finds the revert from `DeliveryTakeBackStarted` and keeps both, once.
+    let flow_daemon::WorkspaceLookup::Open(store) = d.state().workspaces.lookup(&ws).await? else {
+        return Err("workspace not open".into());
+    };
+    let mut lost: flow_contracts::DeliveryRecord = serde_json::from_value(record.clone())?;
+    lost.taken_back = None;
+    store.db().save_delivery(&lost).await?;
+    let gone = "DELETE FROM events WHERE kind = 'session.delivery_taken_back'";
+    sqlx::query(gone).execute(store.db().pool()).await?;
+    d.shutdown().await;
+
+    let config = DaemonConfig {
+        data_dir: root.join("data"),
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    };
+    let d = start_daemon_with_detector(support::accepted(config), Arc::new(NoClis)).await?;
+    let requeue = format!("{uri}/cards/requeue-taken-back");
+    let (status, body) = send(&d, Method::POST, &requeue, json!({"card_ids": [k2]})).await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body.to_string().contains("not_taken_back") && body.to_string().contains("K-2"),
+        "{body}"
+    );
+    let (status, body) = send(&d, Method::POST, &taken(&d2), Value::Null).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let columns = |s: &Value| {
+        ["K-1", "K-2"].map(|c| {
+            (
+                card(s, c)["column"].clone(),
+                card(s, c)["taken_back_delivery_id"].is_string(),
+            )
+        })
+    };
+    let (status, one) = send(&d, Method::POST, &requeue, json!({"card_ids": [k1]})).await?;
+    assert_eq!(status, StatusCode::OK, "{one}");
+    assert_eq!(
+        columns(&one),
+        [(json!("Backlog"), false), (json!("Done"), true)]
+    );
+    // K-1 starts again on a fresh branch: its old one is gone.
+    assert!(card(&one, "K-1")["branch_name"].is_null(), "{one}");
+    let old = flow_contracts::card_branch_name(&sid, "K-1").ok_or("no name")?;
+    assert!(!snap()?.contains(&format!("refs/heads/{old} ")));
+    let (status, all) = send(&d, Method::POST, &requeue, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{all}");
+    assert_eq!(
+        columns(&all),
+        [(json!("Backlog"), false), (json!("Backlog"), false)]
+    );
+    let flow_daemon::WorkspaceLookup::Open(store) = d.state().workspaces.lookup(&ws).await? else {
+        return Err("workspace not open".into());
+    };
+    let filter = EventFilter {
+        session_id: Some(sid.clone()),
+        run_id: None,
+    };
+    let events = store.db().event_store().replay(&filter, 0, 10_000).await?;
+    let logged = (events.iter())
+        .filter(|e| matches!(&e.payload, EventPayload::Session(SessionEvent::DeliveryTakenBack { delivery_id, .. }) if delivery_id.as_str() == d1))
+        .count();
+    assert_eq!(logged, 1, "kept again exactly once");
+    let marked = store.db().list_session_deliveries(&sid).await?;
+    assert!(marked.iter().all(|r| r.taken_back.is_some()), "{marked:?}");
+    let reverts = marked.iter().filter_map(|r| r.taken_back.as_ref());
+    assert!(
+        reverts
+            .map(|m| m.revert_commit.as_str())
+            .any(|c| c == revert)
+    );
+    d.shutdown().await;
+    Ok(())
+}
+
+/// UNDO-02: while K-2 runs, taking K-1's delivery back is refused `session_busy` and changes
+/// nothing. At the gate before `check` it is taken back and K-1 put back; the next round runs
+/// K-1 on a fresh branch from the session's head, so its work is on the session branch again.
+#[cfg(unix)]
+#[tokio::test]
+async fn take_back_waits_for_runs_and_a_requeued_card_reruns_on_a_fresh_branch() -> TestResult {
+    use flow_contracts::{EventFilter, EventPayload, EventStore as _, SessionEvent};
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = root.join("ws");
+    repo(&ws)?;
+    let k2 = "sleep 4; echo two > two.txt";
+    let (d, project) = cards_daemon_with(&root, &ws, ("echo one > one.txt", k2), true).await?;
+    let folder = &project["linked_folders"][0]["id"];
+    let req = json!({"project_id": project["id"], "flow_id": "flw_cards", "title": "s", "brief": "Goal",
+        "yolo_enabled": false, "turns": [], "delivery_policy": "AfterEachCard", "max_rounds": 2,
+        "folder_bindings": [{"folder_id": folder, "target_branch": "main"}]});
+    let (status, session) = send(&d, Method::POST, "/api/sessions", req).await?;
+    assert_eq!(status, StatusCode::CREATED, "{session}");
+    let sid = SessionId::new(session["id"].as_str().ok_or("no id")?);
+    let uri = format!("/api/sessions/{sid}");
+    let branch = flow_contracts::session_branch_name(&sid);
+    let mut d1 = None;
+    for _ in 0..300 {
+        let (_, records) = send(&d, Method::GET, &format!("{uri}/deliveries"), Value::Null).await?;
+        d1 = (records.as_array().into_iter().flatten())
+            .find_map(|r| r["delivery_id"].as_str().map(str::to_owned));
+        if d1.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let d1 = d1.ok_or("K-1 was never delivered")?;
+    let taken = format!("{uri}/deliveries/{d1}/take-back");
+    let snapshot = || -> TestResult<String> {
+        let refs = git(&ws, &["for-each-ref", "--format=%(refname) %(objectname)"])?;
+        Ok(format!(
+            "{refs}\n{}",
+            git(&ws, &["status", "--porcelain", "--ignored"])?
+        ))
+    };
+    let before = snapshot()?;
+    let (status, body) = send(&d, Method::POST, &taken, Value::Null).await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.to_string().contains("session_busy"), "{body}");
+    assert_eq!(snapshot()?, before);
+    let (_, records) = send(&d, Method::GET, &format!("{uri}/deliveries"), Value::Null).await?;
+    assert!(!records.to_string().contains("taken_back"), "{records}");
+    let (_, now) = send(&d, Method::GET, &uri, Value::Null).await?;
+    assert!(!now.to_string().contains("taken_back_delivery_id"), "{now}");
+    let flow_daemon::WorkspaceLookup::Open(store) = d.state().workspaces.lookup(&ws).await? else {
+        return Err("workspace not open".into());
+    };
+    let filter = EventFilter {
+        session_id: Some(sid.clone()),
+        run_id: None,
+    };
+    let taken_back = |e: &flow_contracts::StoredEvent| {
+        matches!(
+            e.payload,
+            EventPayload::Session(SessionEvent::DeliveryTakenBack { .. })
+        )
+    };
+    let events = store.db().event_store().replay(&filter, 0, 10_000).await?;
+    assert!(!events.iter().any(taken_back));
+
+    // At the gate before `check` nothing runs: K-1's delivery is taken back and K-1 put back.
+    let mut gate = None;
+    for _ in 0..300 {
+        let (_, items) = send(&d, Method::GET, "/api/attention", Value::Null).await?;
+        gate = (items.as_array().into_iter().flatten())
+            .find(|i| i["session_id"] == json!(sid) && i["gate"].is_object())
+            .map(|i| i["gate"].clone());
+        if gate.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let gate = gate.ok_or("check never waited")?;
+    let (status, body) = send(&d, Method::POST, &taken, Value::Null).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(shown(&ws, &format!("{branch}:one.txt"))?, None);
+    let (_, now) = send(&d, Method::GET, &uri, Value::Null).await?;
+    let k1 = (now["cards"].as_array().into_iter().flatten())
+        .find(|c| c["code"] == "K-1")
+        .map(|c| c["id"].clone())
+        .ok_or("no K-1")?;
+    let requeue = format!("{uri}/cards/requeue-taken-back");
+    let (status, body) = send(&d, Method::POST, &requeue, json!({"card_ids": [k1]})).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let head = git(&ws, &["rev-parse", &branch])?;
+    let gate_id = gate["gate_id"].as_str().ok_or("no gate id")?;
+    let approve = json!({"expected_version": 1, "decision": {"decision": "approve"}});
+    let decide = format!("{uri}/gates/{gate_id}/decide");
+    let (status, body) = send(&d, Method::POST, &decide, approve).await?;
+    assert!(status.is_success(), "{body}");
+
+    // The next round: K-1's work is merged again from a branch made from the session's head.
+    let k1_branch = flow_contracts::card_branch_name(&sid, "K-1").ok_or("no name")?;
+    let mut back = None;
+    for _ in 0..300 {
+        back = shown(&ws, &format!("{branch}:one.txt"))?;
+        if back.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(back.as_deref(), Some("one"));
+    let parent = git(&ws, &["rev-parse", &format!("{k1_branch}^")])?;
+    git(&ws, &["merge-base", "--is-ancestor", &head, &parent])?;
     d.shutdown().await;
     Ok(())
 }

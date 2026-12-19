@@ -20,8 +20,8 @@ pub struct TakeBackFacts {
     pub unwritable: Option<String>,
     /// Uncommitted files in the checkout that has the target open that the revert changes.
     pub files_in_the_way: Vec<String>,
-    /// Files where the revert conflicts with later commits of the session or target branch,
-    /// and files cards delivered later changed too ([`files_changed_later`]).
+    /// Files where the revert conflicts with later commits of the session or target branch
+    /// (`git merge-tree` against both heads).
     pub conflicts: Vec<String>,
     /// The target branch no longer has any of the delivery's changes.
     pub nothing_to_revert: bool,
