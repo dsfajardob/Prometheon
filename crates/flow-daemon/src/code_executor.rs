@@ -679,7 +679,7 @@ async fn commit_attributed(
     let commit_sha = String::from_utf8_lossy(&git(&top, ["rev-parse", "HEAD"]).await?)
         .trim()
         .to_owned();
-    git(&top, ["update-ref", hidden_ref, &commit_sha]).await?;
+    git(&top, ["update-ref", "--no-deref", hidden_ref, &commit_sha]).await?;
     Ok(GitSnapshot {
         repo_root: ws_root.to_path_buf(),
         commit_sha,

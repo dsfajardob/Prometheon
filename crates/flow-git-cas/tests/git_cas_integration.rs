@@ -1177,7 +1177,9 @@ async fn card_with_commit(
     let dest = WorkspacePaths::of(repo)
         .card_worktree(sid, "fld_1", &CardId::new(code))
         .ok_or("no card worktree path")?;
-    let card = driver.card_worktree(repo, session, &branch, &dest).await?;
+    let card = driver
+        .card_worktree(repo, session, &branch, &dest, false)
+        .await?;
     assert_eq!(
         (card.path.as_path(), card.branch.as_str()),
         (dest.as_path(), branch.as_str())
@@ -1206,10 +1208,16 @@ async fn parallel_card_worktrees_never_overwrite_each_other_or_user_edits() -> T
         (session.name.as_str(), session.head_commit.as_str()),
         (name.as_str(), main_head.as_str())
     );
-    // An existing branch is adopted only when the session's binding names it.
-    assert!(
+    // A start that stopped before binding it picks it up while it holds nothing of its own.
+    assert_eq!(
         driver
             .ensure_session_branch(&repo, &sid, "main", None)
+            .await?,
+        session
+    );
+    assert!(
+        driver
+            .ensure_session_branch(&repo, &sid, "main", Some("prometheon/other"))
             .await
             .is_err()
     );
@@ -1244,7 +1252,7 @@ async fn parallel_card_worktrees_never_overwrite_each_other_or_user_edits() -> T
     let other = card_branch_name(&sid, "C-2").ok_or("no branch")?;
     assert!(
         driver
-            .card_worktree(&repo, &session, &other, &a)
+            .card_worktree(&repo, &session, &other, &a, true)
             .await
             .is_err()
     );
@@ -1428,6 +1436,201 @@ async fn a_merge_refuses_when_the_session_branch_moved_since_it_was_checked() ->
         run_git_test(&repo, &["rev-parse", &session.name]).await?,
         moved
     );
+    Ok(())
+}
+
+/// Every branch of the repository with the commit it points at (symbolic refs as their target).
+async fn all_refs(repo: &Path) -> TestResult<String> {
+    run_git_test(
+        repo,
+        &[
+            "for-each-ref",
+            "--format=%(refname) %(objectname) %(symref)",
+        ],
+    )
+    .await
+}
+
+/// A session branch that is a symbolic ref, to the user's existing branch or to one that does
+/// not exist yet, is never written through: making it and merging into it both refuse, and no
+/// branch moves or appears.
+#[tokio::test]
+async fn a_symbolic_session_branch_is_refused_and_moves_or_creates_nothing() -> TestResult {
+    for (case, target) in [
+        ("existing", "refs/heads/other"),
+        ("dangling", "refs/heads/userfeature"),
+    ] {
+        let tmp = TempDir::new()?;
+        let repo = tmp.path().join("repo");
+        init_temp_git_repo(&repo).await?;
+        run_git_test(&repo, &["branch", "other"]).await?;
+        let driver = GitDeliveryDriver::new(SharedRepoLocks::default());
+        let sid = SessionId::new(format!("ses_sym_{case}"));
+        // A real session branch to make the card from, then swapped for the symbolic ref.
+        let session = driver
+            .ensure_session_branch(&repo, &sid, "main", None)
+            .await?;
+        card_with_commit(&driver, &repo, &session, &sid, "C-1", "s.txt", "s\n").await?;
+        let full = format!("refs/heads/{}", session.name);
+        run_git_test(&repo, &["update-ref", "-d", &full]).await?;
+        run_git_test(&repo, &["symbolic-ref", &full, target]).await?;
+        let before = all_refs(&repo).await?;
+
+        let ensured = driver
+            .ensure_session_branch(&repo, &sid, "main", Some(&session.name))
+            .await;
+        assert!(
+            matches!(ensured, Err(ContractError::InvalidInput(_))),
+            "{case}: {ensured:?}"
+        );
+        let req = MergeCardRequest {
+            repo: repo.clone(),
+            session_branch: session.name.clone(),
+            card_branch: card_branch_name(&sid, "C-1").ok_or("no branch")?,
+            message: "Merge C-1: Sym".to_owned(),
+            author_mode: CommitAuthorMode::KeepAgentName,
+            agent_name: None,
+            expected_session_head: None,
+        };
+        let merged = driver.merge_card(&req).await;
+        assert!(
+            matches!(merged, Err(ContractError::InvalidInput(_))),
+            "{case}: {merged:?}"
+        );
+        assert_eq!(all_refs(&repo).await?, before, "{case}");
+        let created = run_git_test(&repo, &["rev-parse", "--verify", "-q", "userfeature"]).await;
+        assert!(created.is_err(), "{case}: userfeature was created");
+    }
+    Ok(())
+}
+
+/// A session branch an earlier start made but never bound is picked up when it holds no
+/// commit of its own; once it holds one, it is refused, naming what to do, and stays as it is.
+#[tokio::test]
+async fn an_unbound_session_branch_with_commits_of_its_own_is_refused() -> TestResult {
+    let tmp = TempDir::new()?;
+    let repo = tmp.path().join("repo");
+    let main_head = init_temp_git_repo(&repo).await?.commit_sha;
+    let driver = GitDeliveryDriver::new(SharedRepoLocks::default());
+    let sid = SessionId::new("ses_left_start");
+    let name = session_branch_name(&sid);
+    run_git_test(&repo, &["branch", &name, "main"]).await?;
+    let adopted = driver
+        .ensure_session_branch(&repo, &sid, "main", None)
+        .await?;
+    assert_eq!(adopted.head_commit, main_head);
+    let tree = format!("{main_head}^{{tree}}");
+    let foreign = run_git_test(
+        &repo,
+        &["commit-tree", &tree, "-p", &main_head, "-m", "foreign"],
+    )
+    .await?;
+    let full = format!("refs/heads/{name}");
+    run_git_test(&repo, &["update-ref", &full, &foreign, &main_head]).await?;
+    let refused = driver
+        .ensure_session_branch(&repo, &sid, "main", None)
+        .await;
+    assert!(
+        matches!(&refused, Err(ContractError::InvalidInput(m)) if m.contains("was left by an earlier start")),
+        "{refused:?}"
+    );
+    assert_eq!(run_git_test(&repo, &["rev-parse", &name]).await?, foreign);
+    Ok(())
+}
+
+/// A session branch open in any checkout is never merged into, whoever calls the driver.
+#[tokio::test]
+async fn a_checked_out_session_branch_is_refused() -> TestResult {
+    let tmp = TempDir::new()?;
+    let repo = tmp.path().join("repo");
+    init_temp_git_repo(&repo).await?;
+    let driver = GitDeliveryDriver::new(SharedRepoLocks::default());
+    let sid = SessionId::new("ses_busy");
+    let session = driver
+        .ensure_session_branch(&repo, &sid, "main", None)
+        .await?;
+    card_with_commit(&driver, &repo, &session, &sid, "C-1", "b.txt", "b\n").await?;
+    let busy = tmp.path().join("busy");
+    let busy_path = busy.to_str().ok_or("path")?;
+    run_git_test(&repo, &["worktree", "add", "-q", busy_path, &session.name]).await?;
+    let head = run_git_test(&repo, &["rev-parse", &session.name]).await?;
+    let req = MergeCardRequest {
+        repo: repo.clone(),
+        session_branch: session.name.clone(),
+        card_branch: card_branch_name(&sid, "C-1").ok_or("no branch")?,
+        message: "Merge C-1: Busy".to_owned(),
+        author_mode: CommitAuthorMode::UseGitConfig,
+        agent_name: None,
+        expected_session_head: None,
+    };
+    let merged = driver.merge_card(&req).await;
+    assert!(
+        matches!(&merged, Err(ContractError::InvalidInput(m)) if m.contains("checked out")),
+        "{merged:?}"
+    );
+    assert_eq!(
+        run_git_test(&repo, &["rev-parse", &session.name]).await?,
+        head
+    );
+    Ok(())
+}
+
+/// A card branch left behind (by a deleted card of the same code) is never adopted by a new
+/// checkout unless the caller says it is this card's own; a new code gets a fresh branch from
+/// the session head, without the old commits.
+#[tokio::test]
+async fn a_left_card_branch_is_adopted_only_by_its_own_card() -> TestResult {
+    let tmp = TempDir::new()?;
+    let repo = tmp.path().join("repo");
+    init_temp_git_repo(&repo).await?;
+    let driver = GitDeliveryDriver::new(SharedRepoLocks::default());
+    let sid = SessionId::new("ses_left");
+    let session = driver
+        .ensure_session_branch(&repo, &sid, "main", None)
+        .await?;
+    let old = card_with_commit(&driver, &repo, &session, &sid, "C-2", "old.txt", "o\n").await?;
+    let old_branch = card_branch_name(&sid, "C-2").ok_or("no branch")?;
+    let old_head = run_git_test(&repo, &["rev-parse", &old_branch]).await?;
+    // The card is deleted: its checkout goes, its branch stays.
+    let gone = flow_contracts::CardWorktree {
+        path: old,
+        branch: old_branch.clone(),
+    };
+    driver.remove_card_worktree(&repo, &gone).await?;
+    let paths = WorkspacePaths::of(&repo);
+    let dest = |card: &str| paths.card_worktree(&sid, "fld_1", &CardId::new(card));
+    let new_card = dest("crd_new").ok_or("no path")?;
+    let refused = driver
+        .card_worktree(&repo, &session, &old_branch, &new_card, false)
+        .await;
+    assert!(
+        matches!(refused, Err(ContractError::InvalidInput(_))),
+        "{refused:?}"
+    );
+    assert!(!new_card.exists());
+    assert_eq!(
+        run_git_test(&repo, &["rev-parse", &old_branch]).await?,
+        old_head
+    );
+    // Its own card (recorded as the branch's maker) picks it up again.
+    let again = dest("C-2").ok_or("no path")?;
+    let own = driver
+        .card_worktree(&repo, &session, &old_branch, &again, true)
+        .await?;
+    assert_eq!(
+        run_git_test(&own.path, &["rev-parse", "HEAD"]).await?,
+        old_head
+    );
+    // The next code is a fresh branch at the session head.
+    let fresh = card_branch_name(&sid, "C-3").ok_or("no branch")?;
+    let made = driver
+        .card_worktree(&repo, &session, &fresh, &new_card, false)
+        .await?;
+    assert_eq!(
+        run_git_test(&made.path, &["rev-parse", "HEAD"]).await?,
+        session.head_commit
+    );
+    assert!(!made.path.join("old.txt").exists());
     Ok(())
 }
 

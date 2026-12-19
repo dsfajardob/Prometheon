@@ -6,23 +6,22 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, hash_map::Entry},
     num::NonZeroU32,
     path::{Path, PathBuf},
-    process::Stdio,
     sync::{Arc, Mutex, PoisonError},
-    time::Duration,
 };
 
 use flow_contracts::{
-    Actor, AgentId, ArtifactFilter, AssetKind, AttemptEnd, CardExecutionState as Cp, CardId,
-    CardWorktree, CommitAuthorMode, DeliveryDriver, EventFilter, EventPayload, EventStore,
-    FindingSeverity, FlowEngineBackend, FlowGateRole, FlowGraph, FlowSettings, FlowTurnDef,
-    FlowValue, FolderAccessMode, GateKind, HarnessId, MergeCardRequest, MergeOutcome, NewEvent,
-    NodeId, NodeKind, NodeRunStatus, OutputCheckContext, OutputContract, OutputEvidence,
-    OutputFinding, OutputKind, OutputValidationRecord, RunDetailsResponse, RunId, RunResultBranch,
-    RunStatus, Session, SessionAssetRecord, SessionCard, SessionCheckpoint, SessionEvent,
-    SessionId, SessionNodeOverride, SessionStatus, SessionTimelineSpan, SessionTurn, StepGateDef,
-    TimelineSpanKind, TokenUsage, TurnId, TurnOutputRecord, TurnStatus, YoloConfig,
+    APP_BRANCH_PREFIX, Actor, AgentId, ArtifactFilter, AssetKind, AttemptEnd, BoardColumn,
+    CardExecutionState as Cp, CardId, CardWorktree, CommitAuthorMode, DeliveryDriver, EventFilter,
+    EventPayload, EventStore, FindingSeverity, FlowEngineBackend, FlowGateRole, FlowGraph,
+    FlowSettings, FlowTurnDef, FlowValue, FolderAccessMode, GateKind, HarnessId, MergeCardRequest,
+    MergeOutcome, NewEvent, NodeId, NodeKind, NodeRunStatus, OutputCheckContext, OutputContract,
+    OutputEvidence, OutputFinding, OutputKind, OutputValidationRecord, RunDetailsResponse, RunId,
+    RunResultBranch, RunStatus, Session, SessionAssetRecord, SessionCard, SessionCheckpoint,
+    SessionEvent, SessionId, SessionNodeOverride, SessionStatus, SessionTimelineSpan, SessionTurn,
+    StepGateDef, TimelineSpanKind, TokenUsage, TurnId, TurnOutputRecord, TurnStatus, YoloConfig,
     card_branch_name, generate_prefixed_ulid, now_utc_ms, session_branch_name,
     session_runtime::{GateDecision, GateId, OpenGate},
+    session_short_hash,
 };
 use flow_engine::{
     CodeOutputCheck, PathChange, TurnRoundFlowEngine, bypass_disabled_nodes,
@@ -40,8 +39,11 @@ use flow_engine::{
         yolo::{YoloContext, auto_decide, delivery_waits},
     },
 };
-use flow_git_cas::{GitDeliveryDriver, delivery::squashed_card_head};
-use tokio::{process::Command, sync::oneshot, task::JoinSet};
+use flow_git_cas::{
+    GitDeliveryDriver, delivery::squashed_card_head, ensure_card_checkout, git_raw_below,
+    require_git_identity,
+};
+use tokio::{sync::oneshot, task::JoinSet};
 
 use crate::{
     agent_executor::SessionRunContext,
@@ -252,6 +254,14 @@ struct Driver {
     /// The app branch each unit's run started from in the workspace's own repository (`None`
     /// when it started on no branch); a re-awaited run has no record.
     branches: BTreeMap<UnitKey, Option<UnitBranch>>,
+    /// A card of the commands being carried out could not go Done because its merge waits for
+    /// the user: the round, and the session, stay open.
+    merge_held: bool,
+    /// A card was sent back to work: the rest of the commands were decided before, so they
+    /// are decided again.
+    replan: bool,
+    /// Why a card's unit runs again: its work could not be merged (said to its agent once).
+    merge_repairs: BTreeMap<UnitSlot, String>,
 }
 
 /// Where a unit's run started in the workspace's repository: the card branch (the session
@@ -319,8 +329,21 @@ impl Driver {
                 Some(Halt::Ended) => false,
             };
             let mut progressed = false;
-            for command in self.next_commands(halt).await?.into_iter().filter(allowed) {
+            let mut commands: Vec<_> = (self.next_commands(halt).await?.into_iter())
+                .filter(allowed)
+                .collect();
+            // Cards first: one whose merge waits for the user keeps the round and the session
+            // open (a new round would run it again, and the session would end without it).
+            commands.sort_by_key(|c| !matches!(c, EngineCommand::MoveCard { .. }));
+            (self.merge_held, self.replan) = (false, false);
+            for command in commands {
+                if self.merge_held && closes_round(&command) {
+                    continue;
+                }
                 progressed |= self.exec(command).await?;
+                if self.replan {
+                    break;
+                }
             }
             if progressed {
                 continue;
@@ -1131,6 +1154,9 @@ impl Driver {
             gone: BTreeSet::new(),
             held: Arc::clone(held),
             branches: BTreeMap::new(),
+            merge_held: false,
+            replan: false,
+            merge_repairs: BTreeMap::new(),
         };
         for (key, run_id, records) in reawait {
             driver.records.insert(key.clone(), records);
@@ -1236,7 +1262,9 @@ impl Driver {
                     self.clear_qa(&key).await?;
                 }
                 self.event(event, None).await?;
-                self.start_run(key, None).await?;
+                let slot = (key.turn_id.clone(), key.card_id.clone());
+                let repair = self.merge_repairs.remove(&slot);
+                self.start_run(key, repair).await?;
             }
             // The driver checks an output as soon as its run ends (`finish_run`).
             EngineCommand::CheckOutput { .. } => return Ok(false),
@@ -1276,6 +1304,23 @@ impl Driver {
                 else {
                     return Ok(false);
                 };
+                // A card goes Done only with its work in the session branch. A merge only the
+                // user can unblock leaves it in Blocked ("Needs you"), not Done, not rejected
+                // and with no run started; the merge is tried again on the next pass. One its
+                // agent must fix (a conflict, a forbidden file) sends the card back to work.
+                if to == BoardColumn::Done
+                    && let Some((why, agents)) = self.merge_before_done(&card_id).await?
+                {
+                    if agents && self.send_card_back(&card_id, from, &why).await? {
+                        self.replan = true;
+                        return Ok(true);
+                    }
+                    self.merge_held = true;
+                    if from != BoardColumn::Blocked {
+                        self.block_card(&card_id, from, why).await?;
+                    }
+                    return Ok(false);
+                }
                 self.apply(EngineEvent::CardMoved {
                     card_id: card_id.clone(),
                     to,
@@ -1609,29 +1654,46 @@ impl Driver {
                 .ok_or_else(|| {
                     format!("{} has no branch to start the session from", folder.label)
                 })?;
-            // The binding names the branch before it is made, so a later run adopts it.
-            let known = match binding.and_then(|b| b.session_branch.clone()) {
-                Some(known) => known,
-                None => {
-                    let name = session_branch_name(&self.sid);
-                    let db = store.db();
-                    (db.bind_session_branch(&self.sid, &folder.id, &target, &name)
-                        .await)
-                        .map_err(|e| e.to_string())?
-                }
-            };
+            // The binding names the branch only once it was made (or found to be the one it
+            // names): an existing branch of that name the binding does not name is never adopted.
+            let known = binding.and_then(|b| b.session_branch.clone());
             let repo = folder.path.as_path();
-            let ensured = delivery.ensure_session_branch(repo, &self.sid, &target, Some(&known));
+            let ensured =
+                delivery.ensure_session_branch(repo, &self.sid, &target, known.as_deref());
             let session_branch = ensured.await.map_err(fail)?;
+            if known.is_none() {
+                let (db, name) = (store.db(), &session_branch.name);
+                let held = (db
+                    .bind_session_branch(&self.sid, &folder.id, &target, name)
+                    .await)
+                    .map_err(|e| e.to_string())?;
+                if &held != name {
+                    return Err(format!(
+                        "{}: the session works on {held}, not on {name}",
+                        folder.label
+                    ));
+                }
+            }
             let unit = match card {
                 Some(card) => {
                     let paths = store.paths();
                     let (name, dest) = card_branch_name(&self.sid, &card.code)
                         .zip(paths.card_worktree(&self.sid, &folder.id, &card.id))
                         .ok_or_else(|| format!("Card {} has no usable branch name", card.code))?;
-                    let wt = (delivery.card_worktree(repo, &session_branch, &name, &dest))
+                    // Only a branch this card recorded as its own is picked up again: never one
+                    // a deleted card of the same code left behind.
+                    let own = card.branch_name.as_deref() == Some(name.as_str());
+                    let wt = (delivery.card_worktree(repo, &session_branch, &name, &dest, own))
                         .await
                         .map_err(fail)?;
+                    if !own {
+                        self.edit(|s| {
+                            let mine = s.cards.iter_mut().filter(|c| c.id == card.id);
+                            mine.for_each(|c| c.branch_name = Some(name.clone()));
+                        })
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    }
                     let head = format!("refs/heads/{name}^{{commit}}");
                     UnitBranch {
                         repo: repo.to_path_buf(),
@@ -1693,7 +1755,10 @@ impl Driver {
                 let nodes = details.nodes.iter().rev();
                 let last = nodes.filter(|n| in_step(&n.node_id) && !n.outputs.is_empty());
                 let last = last.map(|n| n.node_id.clone()).next();
-                match move_unit_branch(&branch, &details, last.as_ref(), &self.graph).await {
+                let delivery = GitDeliveryDriver::new(self.runs.repo_locks());
+                let moved =
+                    move_unit_branch(&delivery, &branch, &details, last.as_ref(), &self.graph);
+                match moved.await {
                     Ok(note) => {
                         if let Some(text) = note {
                             self.edit_turn(&key.turn_id, |t, now| {
@@ -1767,8 +1832,10 @@ impl Driver {
                 path: None,
             });
         }
-        // A card this passing check finishes goes into the session branch first; a card that
-        // cannot fails the check, so it never reaches Done (a verdict waits for give_verdict).
+        // A card this passing check finishes goes into the session branch first; a card its
+        // agent must fix (forbidden files, conflicts) fails the check, so it never reaches Done
+        // (a verdict waits for give_verdict). One only the user can unblock passes and waits
+        // in Blocked when it would go Done (see `merge_before_done`).
         if ok.is_some() && found.passed() && verdict.is_none() {
             let record = OutputValidationRecord {
                 expected_kind: kind,
@@ -1888,8 +1955,9 @@ impl Driver {
 
     /// Records what a reviewing attempt that passed its check decided on the card (for a
     /// whole-step review, every card it covered). A rejection sends them back, which counts.
-    /// An approval that finishes a card merges it into the session branch first; a card that
-    /// cannot be merged turns the approval into a rejection.
+    /// An approval that finishes a card merges it into the session branch first; a card its
+    /// agent must fix (forbidden files, conflicts) turns the approval into a rejection. One
+    /// only the user can unblock stays approved and waits in Blocked (`merge_before_done`).
     async fn give_verdict(&mut self, key: &UnitKey, approved: bool) -> Result<(), DaemonError> {
         let mut approved = approved;
         if approved {
@@ -1930,8 +1998,9 @@ impl Driver {
 
     /// Merges each card that `after` (engine events about to be applied) finishes into the
     /// session branch of every writable Git folder its branch is in, then removes its worktree;
-    /// returns why a card was not merged, with `turn_id` told the same. A card not merged
-    /// leaves the session branch as it was.
+    /// returns the findings its agent must fix (forbidden files, conflicts), with `turn_id`
+    /// told why. A card not merged leaves the session branch as it was. A refusal only the user
+    /// can resolve returns nothing here: the card passes, and `merge_before_done` holds it.
     async fn merge_done_cards(
         &self,
         turn_id: &TurnId,
@@ -1946,12 +2015,193 @@ impl Driver {
             .filter(|c| next.card_approved(&c.id) && !self.state.card_approved(&c.id))
             .map(|c| c.id.clone())
             .collect();
-        let db = self.store.db();
         if done.is_empty() {
             return Ok(Vec::new());
         }
-        let Some(session) = db.get_session(&self.sid, None).await? else {
+        let Some((merges, patterns, _)) = self.card_merges(&done).await? else {
             return Ok(Vec::new());
+        };
+        let delivery = GitDeliveryDriver::new(self.runs.repo_locks());
+        let (refused, mut notes) = merge_all_or_none(&delivery, &merges, &patterns).await;
+        let mut found = Vec::new();
+        for (m, refusal) in refused {
+            if let Refusal::Agent(findings) = refusal {
+                let why = Refusal::Agent(findings.clone()).why();
+                notes.push(format!(
+                    "{} was not merged into {}: {why}",
+                    m.code, m.session_branch
+                ));
+                found.extend(findings);
+            }
+        }
+        for text in notes {
+            self.edit_turn(turn_id, |t, now| {
+                t.activity.push(make_turn_activity_item(text.clone(), now))
+            })
+            .await?;
+        }
+        Ok(found)
+    }
+
+    /// Merges an approved card into its session branches right before it goes Done (nothing to
+    /// merge when it is in already). `Some((why, agents))` when it cannot be: `agents` when
+    /// every refusal is its agent's to fix (forbidden files, conflicts), else the user's.
+    async fn merge_before_done(
+        &self,
+        card_id: &CardId,
+    ) -> Result<Option<(String, bool)>, DaemonError> {
+        let ids = std::slice::from_ref(card_id);
+        let Some((merges, patterns, session)) = self.card_merges(ids).await? else {
+            return Ok(None);
+        };
+        let delivery = GitDeliveryDriver::new(self.runs.repo_locks());
+        let (refused, notes) = merge_all_or_none(&delivery, &merges, &patterns).await;
+        let why = (refused.iter())
+            .map(|(m, refusal)| {
+                format!(
+                    "{} was not merged into {}: {}",
+                    m.code,
+                    m.session_branch,
+                    refusal.why()
+                )
+            })
+            .collect::<Vec<_>>();
+        let agents = (refused.iter()).all(|(_, r)| matches!(r, Refusal::Agent(_)));
+        if let Some(turn_id) = self.card_turn(card_id, &session) {
+            for text in notes {
+                self.edit_turn(&turn_id, |t, now| {
+                    t.activity.push(make_turn_activity_item(text.clone(), now))
+                })
+                .await?;
+            }
+        }
+        Ok((!why.is_empty()).then(|| (why.join("; "), agents)))
+    }
+
+    /// Sends an approved card whose work its agent must fix back to work, as a rejected
+    /// verdict does: each of its per-card units of this round runs again as its next attempt
+    /// (their turns open again), the first told `why`. A card in Blocked goes back to In
+    /// progress. `false` when it has no such unit.
+    async fn send_card_back(
+        &mut self,
+        card_id: &CardId,
+        from: BoardColumn,
+        why: &str,
+    ) -> Result<bool, DaemonError> {
+        let round = self.state.round;
+        let mut slots: Vec<(u32, UnitSlot)> = (self.state.units.iter())
+            .filter(|((_, c), u)| {
+                c.as_ref() == Some(card_id) && u.round == round && u.phase == UnitPhase::Succeeded
+            })
+            .filter_map(|((t, c), _)| {
+                let turn = self.state.turn(t).filter(|p| p.per_card())?;
+                Some((turn.step.order_index, (t.clone(), c.clone())))
+            })
+            .collect();
+        slots.sort();
+        let Some((_, first)) = slots.first().cloned() else {
+            return Ok(false);
+        };
+        let text = format!("{why}. Its agent is asked to fix that: the card runs again");
+        self.merge_repairs.insert(first.clone(), text.clone());
+        let reopened: BTreeSet<TurnId> = slots.iter().map(|(_, (t, _))| t.clone()).collect();
+        for turn_id in &reopened {
+            self.state.completed.remove(turn_id);
+            let first_turn = turn_id == &first.0;
+            self.edit_turn(turn_id, |t, now| {
+                if t.status == TurnStatus::Done {
+                    apply_turn_status_transition(t, TurnStatus::Pending, now);
+                }
+                if first_turn {
+                    t.activity.push(make_turn_activity_item(text.clone(), now));
+                }
+            })
+            .await?;
+        }
+        for (_, slot) in slots {
+            self.next_attempt(slot).await?;
+        }
+        if from == BoardColumn::Blocked {
+            let to = BoardColumn::InProgress;
+            self.apply(EngineEvent::CardMoved {
+                card_id: card_id.clone(),
+                to,
+            })?;
+            self.edit(|s| {
+                let card = s.cards.iter_mut().filter(|c| &c.id == card_id);
+                card.for_each(|c| c.column = to);
+            })
+            .await?;
+            let event = SessionEvent::CardMoved {
+                card_id: card_id.clone(),
+                from,
+                to,
+                by: Actor::System,
+            };
+            self.event(event, None).await?;
+        }
+        Ok(true)
+    }
+
+    /// Moves a card whose merge waits for the user to Blocked (a "Needs you" item), with a
+    /// note on its turn saying why and what happens next.
+    async fn block_card(
+        &mut self,
+        card_id: &CardId,
+        from: BoardColumn,
+        why: String,
+    ) -> Result<(), DaemonError> {
+        let to = BoardColumn::Blocked;
+        self.apply(EngineEvent::CardMoved {
+            card_id: card_id.clone(),
+            to,
+        })?;
+        let session = self.store.db().get_session(&self.sid, None).await?;
+        let turn_id = session.and_then(|s| self.card_turn(card_id, &s));
+        let text = format!(
+            "{why}. The card waits in Blocked; once that is fixed, the merge is tried again \
+             when the session goes on: then move the card back to In progress"
+        );
+        self.edit(|s| {
+            let now = now_utc_ms();
+            for c in s.cards.iter_mut().filter(|c| &c.id == card_id) {
+                c.column = to;
+                c.updated_at_utc_ms = now;
+            }
+            let turn = s.turns.iter_mut().find(|t| Some(&t.id) == turn_id.as_ref());
+            if let Some(t) = turn {
+                t.activity.push(make_turn_activity_item(text.clone(), now));
+            }
+        })
+        .await?;
+        let event = SessionEvent::CardMoved {
+            card_id: card_id.clone(),
+            from,
+            to,
+            by: Actor::System,
+        };
+        self.event(event, None).await
+    }
+
+    /// The turn of the card's latest work (its notes go there), else the session's first.
+    fn card_turn(&self, card_id: &CardId, session: &Session) -> Option<TurnId> {
+        let units = self.state.units.iter();
+        let latest = units
+            .filter(|((_, c), _)| c.as_ref() == Some(card_id))
+            .max_by_key(|(_, u)| u.seq)
+            .map(|((t, _), _)| t.clone());
+        latest.or_else(|| session.turns.first().map(|t| t.id.clone()))
+    }
+
+    /// The merges of `cards` into the session branch of each writable Git folder they may be
+    /// in, with the clean-code patterns in force and the session; `None` without a session.
+    async fn card_merges(
+        &self,
+        cards: &[CardId],
+    ) -> Result<Option<(Vec<CardMerge>, Vec<String>, Session)>, DaemonError> {
+        let db = self.store.db();
+        let Some(session) = db.get_session(&self.sid, None).await? else {
+            return Ok(None);
         };
         let project = db.get_workspace_project().await;
         let project = project.map_err(|e| DaemonError::Internal(e.to_string()))?;
@@ -1962,7 +2212,7 @@ impl Driver {
             .map_err(|e| DaemonError::Internal(e.0.detail))?;
         let bindings = session.folder_bindings.clone().unwrap_or_default();
         let mut merges = Vec::new();
-        for card in session.cards.iter().filter(|c| done.contains(&c.id)) {
+        for card in session.cards.iter().filter(|c| cards.contains(&c.id)) {
             let Some(card_branch) = card_branch_name(&self.sid, &card.code) else {
                 continue;
             };
@@ -1990,30 +2240,7 @@ impl Driver {
                 });
             }
         }
-        let delivery = GitDeliveryDriver::new(self.runs.repo_locks());
-        let (refused, mut notes) = merge_all_or_none(&delivery, &merges, &patterns).await;
-        let mut found = Vec::new();
-        for (m, findings) in refused {
-            let why = (findings.iter())
-                .map(|f| match &f.path {
-                    Some(path) => format!("{path} ({})", f.message),
-                    None => f.message.clone(),
-                })
-                .collect::<Vec<_>>()
-                .join("; ");
-            notes.push(format!(
-                "{} was not merged into {}: {why}",
-                m.code, m.session_branch
-            ));
-            found.extend(findings);
-        }
-        for text in notes {
-            self.edit_turn(turn_id, |t, now| {
-                t.activity.push(make_turn_activity_item(text.clone(), now))
-            })
-            .await?;
-        }
-        Ok(found)
+        Ok(Some((merges, patterns, session)))
     }
 
     /// Work on cards done again (sent back or retried): their earlier QA result no longer
@@ -2055,6 +2282,9 @@ impl Driver {
         let now = now_utc_ms();
         let folders = load_probed_project_folders(&self.store, project.as_ref(), now).await;
         let folders = folders.map_err(|e| e.0.detail)?;
+        // Codes of deleted cards are never issued again (read once; it only grows).
+        let issued = db.card_code_high(&self.sid).await;
+        let issued = issued.map_err(|e| e.to_string())?;
         let mut refused = None;
         let edited = self
             .try_edit(|s| {
@@ -2062,7 +2292,7 @@ impl Driver {
                     return Ok(false);
                 };
                 let author = "Agent";
-                let put = apply_card_drafts(s, idx, drafts.clone(), author, &folders, now);
+                let put = apply_card_drafts(s, idx, drafts.clone(), author, &folders, now, issued);
                 refused = put.err().map(|e| e.0.detail);
                 Ok(refused.is_none())
             })
@@ -2511,6 +2741,23 @@ async fn edit_session_as(
 }
 
 /// Whether a command only records work already done, which a pausing session still does.
+/// Commands that end the round or the session: held back while a card's merge waits for the
+/// user, since the card would run again in a new round or be left out of a finished session.
+const fn closes_round(command: &EngineCommand) -> bool {
+    match command {
+        EngineCommand::StartRound { .. } | EngineCommand::FinishSession => true,
+        EngineCommand::EndSession { status } => !matches!(status, SessionStatus::Stopped),
+        EngineCommand::StartTurn { .. }
+        | EngineCommand::CheckOutput { .. }
+        | EngineCommand::RepairOutput { .. }
+        | EngineCommand::CompleteTurn { .. }
+        | EngineCommand::MoveCard { .. }
+        | EngineCommand::Hold { .. }
+        | EngineCommand::OpenGate { .. }
+        | EngineCommand::BlockSession { .. } => false,
+    }
+}
+
 const fn settles(command: &EngineCommand) -> bool {
     match command {
         EngineCommand::CheckOutput { .. }
@@ -2617,15 +2864,18 @@ async fn wait_for_run(runs: &RunManager, run_id: &RunId) -> RunResult {
 /// the later one's lines win a conflict; a conflict with a node that has no path to it names its
 /// paths and fails the unit. A branch that moved meanwhile, is symbolic, would not move
 /// forward, or is open in another checkout is left as it is and fails the unit. The card's
-/// worktree then shows the new head; when it cannot, the note returned says so. The user's
-/// checkout is never touched.
+/// worktree then shows the new head, unless it holds uncommitted changes (they are kept); when
+/// it does not, the note returned says so. The user's checkout is never touched. Runs under
+/// the repository's lock, as every ref write of the app does.
 async fn move_unit_branch(
+    delivery: &GitDeliveryDriver,
     unit: &UnitBranch,
     details: &RunDetailsResponse,
     last: Option<&NodeId>,
     graph: &FlowGraph,
 ) -> Result<Option<String>, String> {
     let (repo, name, base) = (&unit.repo, &unit.name, unit.base.as_str());
+    let _repo = (delivery.lock_repo(repo).await).map_err(|e| e.to_string())?;
     let mut snaps: Vec<&RunResultBranch> = details.result_branches.iter().flatten().collect();
     snaps.sort_by_key(|b| Some(&b.node_id) != last);
     let mut parents: Vec<&RunResultBranch> = Vec::new();
@@ -2728,6 +2978,11 @@ async fn move_unit_branch(
             ));
         }
     }
+    // Read before the branch moves (after it, the checkout differs from its new head).
+    let clean = match &own {
+        Some(own) => clean_card_checkout(repo, own, &full).await,
+        None => Err("it is not there".to_owned()),
+    };
     let swap = ["update-ref", "--no-deref", &full, &target, base];
     git_text(repo, &swap).await.map_err(|e| {
         format!("{name} moved while the run worked, so its work ({target}) was not put on it: {e}")
@@ -2735,20 +2990,38 @@ async fn move_unit_branch(
     let Some(wt) = &unit.worktree else {
         return Ok(None);
     };
-    // Only a checkout proven to be this card's own is reset: never the user's.
-    let synced = match &own {
-        Some(own) => match card_checkout(repo, own, &full).await {
-            Ok(()) => (git_out(own, &["reset", "--hard", "--quiet"], Some(own)).await).map(|o| o.0),
-            Err(err) => Err(err),
-        },
-        None => Ok(false),
+    // Only a checkout proven to be this card's own, with nothing uncommitted, is reset: never
+    // the user's files, nor edits someone made in it.
+    let synced = match (&own, &clean) {
+        (Some(own), Ok(true)) => {
+            let reset = git_out(own, &["reset", "--hard", "--quiet"], Some(own)).await;
+            matches!(reset, Ok((true, _, _)))
+        }
+        (Some(_) | None, Ok(_) | Err(_)) => false,
     };
-    Ok((synced != Ok(true)).then(|| {
-        format!(
+    Ok(match (synced, clean) {
+        (true, _) => None,
+        (false, Ok(false)) => Some(format!(
+            "{name} holds the run's work, but its worktree {} has uncommitted changes, so it \
+             was left as it is; commit or discard them there to see the run's work",
+            wt.display()
+        )),
+        (false, Ok(true) | Err(_)) => Some(format!(
             "{name} holds the run's work, but its worktree {} still shows the earlier files",
             wt.display()
-        )
-    }))
+        )),
+    })
+}
+
+/// Whether `wt` is the checkout of `full_ref` in `repo` (see [`card_checkout`]) with nothing
+/// uncommitted, untracked files included; an error when it is not that checkout.
+async fn clean_card_checkout(repo: &Path, wt: &Path, full_ref: &str) -> Result<bool, String> {
+    card_checkout(repo, wt, full_ref).await?;
+    let status = ["status", "--porcelain", "--untracked-files=all"];
+    match git_out(wt, &status, Some(wt)).await? {
+        (true, out, _) => Ok(out.is_empty()),
+        (false, _, err) => Err(err),
+    }
 }
 
 /// Merges `theirs` into `ours` (trees or commits) over `base` without touching any checkout:
@@ -2884,6 +3157,30 @@ fn finding(message: String, path: Option<String>) -> OutputFinding {
     }
 }
 
+/// Why a card was not merged.
+enum Refusal {
+    /// Files the clean-code patterns forbid, or lines that conflict: its agent's to fix.
+    Agent(Vec<OutputFinding>),
+    /// Anything its agent cannot fix (no Git identity, a session branch that is symbolic, open
+    /// in a checkout or moved, a lost compare-and-swap, a Git error): the user's, in their words.
+    User(String),
+}
+
+impl Refusal {
+    fn why(&self) -> String {
+        match self {
+            Self::Agent(findings) => (findings.iter())
+                .map(|f| match &f.path {
+                    Some(path) => format!("{path} ({})", f.message),
+                    None => f.message.clone(),
+                })
+                .collect::<Vec<_>>()
+                .join("; "),
+            Self::User(why) => why.clone(),
+        }
+    }
+}
+
 /// Merges every card of `merges`, in order, into its session branch (`Merge <code>: <title>`
 /// keeping the agent's commits, or `<code>: <title>` squashed, as the repository's own
 /// identity), or none of them. First every card is checked (see [`precheck_card`]); anything
@@ -2895,17 +3192,17 @@ async fn merge_all_or_none<'a>(
     delivery: &GitDeliveryDriver,
     merges: &'a [CardMerge],
     patterns: &[String],
-) -> (Vec<(&'a CardMerge, Vec<OutputFinding>)>, Vec<String>) {
+) -> (Vec<(&'a CardMerge, Refusal)>, Vec<String>) {
     let (mut refused, mut todo) = (Vec::new(), Vec::new());
     let mut probed: HashMap<PathBuf, String> = HashMap::new();
     // Each repository's session head as the checks saw it: every merge must start from there
     // (or from the merge before it), so a branch moved in between merges nothing more.
     let mut heads: HashMap<PathBuf, String> = HashMap::new();
     for m in merges {
-        match precheck_card(m, patterns, &mut probed, &mut heads).await {
+        match precheck_card(delivery, m, patterns, &mut probed, &mut heads).await {
             Ok(true) => todo.push(m),
             Ok(false) => {}
-            Err(findings) => refused.push((m, findings)),
+            Err(refusal) => refused.push((m, refusal)),
         }
     }
     if !refused.is_empty() {
@@ -2936,11 +3233,13 @@ async fn merge_all_or_none<'a>(
             Ok(MergeOutcome::NothingToMerge) => continue,
             Ok(MergeOutcome::Conflict { files }) => {
                 let conflict = format!("conflicts with {}", m.session_branch);
-                (files.into_iter())
-                    .map(|f| finding(conflict.clone(), Some(f)))
-                    .collect()
+                Refusal::Agent(
+                    (files.into_iter())
+                        .map(|f| finding(conflict.clone(), Some(f)))
+                        .collect(),
+                )
             }
-            Err(err) => vec![finding(err.to_string(), None)],
+            Err(err) => Refusal::User(err.to_string()),
         };
         // The cards merged before this one stay merged (a branch only moves forward): say so.
         let notes = (merged.iter())
@@ -2957,24 +3256,30 @@ async fn merge_all_or_none<'a>(
     }
     let mut notes = Vec::new();
     for m in merges {
-        notes.extend(remove_card_worktree(delivery, m).await);
+        let removed = remove_clean_card_worktree(delivery, &m.repo, &m.worktree, &m.card_branch);
+        if let Err(why) = removed.await {
+            let wt = m.worktree.display();
+            notes.push(format!("{} kept its worktree {wt}: {why}", m.code));
+        }
     }
     (Vec::new(), notes)
 }
 
-/// Checks that a card can be merged without merging it: the files its commits add against the
-/// clean-code patterns, a session branch that is not a symbolic ref nor open in any checkout
-/// (the user's included), the repository's identity, and a dry merge onto the session head with
-/// the cards before it in `probed` (each repository's tree so far). `false` when the card's
-/// branch is not in this repository.
+/// Checks, under the repository's lock, that a card can be merged without merging it: the
+/// files its commits add against the clean-code patterns, a session branch that is not a
+/// symbolic ref nor open in any checkout (the user's included), the repository's identity
+/// (author and committer), and a dry merge onto the session head with the cards before it in
+/// `probed` (each repository's tree so far). `false` when the card's branch is not in this
+/// repository. Forbidden files and conflicts are the agent's to fix; the rest is the user's.
 async fn precheck_card(
+    delivery: &GitDeliveryDriver,
     m: &CardMerge,
     patterns: &[String],
     probed: &mut HashMap<PathBuf, String>,
     heads: &mut HashMap<PathBuf, String>,
-) -> Result<bool, Vec<OutputFinding>> {
-    let fail = |message: String| vec![finding(message, None)];
+) -> Result<bool, Refusal> {
     let repo = m.repo.as_path();
+    let _repo = (delivery.lock_repo(repo).await).map_err(|e| Refusal::User(e.to_string()))?;
     let card_ref = format!("refs/heads/{}^{{commit}}", m.card_branch);
     let session_ref = format!("refs/heads/{}", m.session_branch);
     let Ok(card_head) = git_text(repo, &["rev-parse", "--verify", "--quiet", &card_ref]).await
@@ -2985,10 +3290,14 @@ async fn precheck_card(
         .await
         .is_ok()
     {
-        return Err(fail(format!("{} is a symbolic ref", m.session_branch)));
+        return Err(Refusal::User(format!(
+            "{} is a symbolic ref; make it a plain branch (or delete it) in {}",
+            m.session_branch,
+            repo.display()
+        )));
     }
     let listed = git_text(repo, &["worktree", "list", "--porcelain"]).await;
-    let open_at = (listed.map_err(fail)?.split("\n\n"))
+    let open_at = (listed.map_err(Refusal::User)?.split("\n\n"))
         .filter(|b| {
             b.lines()
                 .any(|l| l.strip_prefix("branch ") == Some(session_ref.as_str()))
@@ -2999,27 +3308,30 @@ async fn precheck_card(
                 .map(str::to_owned)
         });
     if let Some(at) = open_at {
-        return Err(fail(format!("{} is checked out at {at}", m.session_branch)));
+        return Err(Refusal::User(format!(
+            "{} is checked out at {at}; close that checkout or switch it to another branch",
+            m.session_branch
+        )));
     }
-    read_merge_identity(repo).await.map_err(fail)?;
+    (require_git_identity(repo).await).map_err(|e| Refusal::User(e.to_string()))?;
     let head = format!("{session_ref}^{{commit}}");
     let session_head = git_text(repo, &["rev-parse", "--verify", &head]).await;
-    let session_head = session_head.map_err(fail)?;
+    let session_head = session_head.map_err(Refusal::User)?;
     // One head per repository for the whole check: a branch that moves meanwhile is refused.
     let seen = heads
         .entry(repo.to_path_buf())
         .or_insert_with(|| session_head.clone());
     if *seen != session_head {
         let moved = format!("{} moved while the cards were checked", m.session_branch);
-        return Err(vec![finding(moved, None)]);
+        return Err(Refusal::User(moved));
     }
     let range = format!("{session_head}..{card_head}");
     let log = ["log", "--reverse", "--name-status", "-M", "-z", "--format="];
     let log = git_text(repo, &[&log[..], &[&range, "--"]].concat()).await;
-    let check = evaluate_added_paths(&path_changes(&log.map_err(fail)?), patterns);
+    let check = evaluate_added_paths(&path_changes(&log.map_err(Refusal::User)?), patterns);
     let rejected = CodeOutputCheck.check_clean_code(&check).findings;
     if !rejected.is_empty() {
-        return Err(rejected);
+        return Err(Refusal::Agent(rejected));
     }
     let is_ancestor = |a: String, b: String| async move {
         git_text(repo, &["merge-base", "--is-ancestor", &a, &b])
@@ -3030,7 +3342,7 @@ async fn precheck_card(
         CommitAuthorMode::KeepAgentName => None,
         CommitAuthorMode::UseGitConfig => {
             let read = squashed_card_head(repo, &session_head, &m.card_branch).await;
-            read.map_err(|e| fail(e.to_string()))?
+            read.map_err(|e| Refusal::User(e.to_string()))?
         }
     };
     let merged = is_ancestor(card_head.clone(), session_head.clone()).await;
@@ -3042,13 +3354,13 @@ async fn precheck_card(
         Some(from) if is_ancestor(from.clone(), card_head.clone()).await => from,
         Some(_) | None => {
             let base = git_text(repo, &["merge-base", &session_head, &card_head]).await;
-            base.map_err(fail)?
+            base.map_err(Refusal::User)?
         }
     };
     let ours = probed.get(repo).cloned().unwrap_or(session_head);
     match merge_trees(repo, &base, &ours, &card_head, false)
         .await
-        .map_err(fail)?
+        .map_err(Refusal::User)?
     {
         Ok(tree) => {
             probed.insert(repo.to_path_buf(), tree);
@@ -3056,60 +3368,36 @@ async fn precheck_card(
         }
         Err(paths) => {
             let conflict = format!("conflicts with {}", m.session_branch);
-            Err((paths.into_iter())
-                .map(|p| finding(conflict.clone(), Some(p)))
-                .collect())
+            Err(Refusal::Agent(
+                (paths.into_iter())
+                    .map(|p| finding(conflict.clone(), Some(p)))
+                    .collect(),
+            ))
         }
     }
 }
 
-/// Removes a merged card's worktree, only when it is proven the card's own checkout with
-/// nothing uncommitted; otherwise a note says why it was kept.
-async fn remove_card_worktree(delivery: &GitDeliveryDriver, m: &CardMerge) -> Option<String> {
-    let wt = tokio::fs::canonicalize(&m.worktree).await.ok()?;
-    let kept = |why: String| {
-        Some(format!(
-            "{} kept its worktree {}: {why}",
-            m.code,
-            wt.display()
-        ))
+/// Removes a card's worktree `wt` of `repo`, only when it is proven the checkout of the card
+/// branch `branch` with nothing uncommitted (untracked files included); its branch stays. An
+/// absent worktree is nothing to remove. `Err` says why it was kept.
+pub(crate) async fn remove_clean_card_worktree(
+    delivery: &GitDeliveryDriver,
+    repo: &Path,
+    wt: &Path,
+    branch: &str,
+) -> Result<(), String> {
+    let Ok(wt) = tokio::fs::canonicalize(wt).await else {
+        return Ok(());
     };
-    let card_ref = format!("refs/heads/{}", m.card_branch);
-    if let Err(why) = card_checkout(&m.repo, &wt, &card_ref).await {
-        return kept(why);
-    }
-    let status = ["status", "--porcelain", "--untracked-files=all"];
-    match git_out(&wt, &status, Some(&wt)).await {
-        Ok((true, out, _)) if out.is_empty() => {}
-        Ok((true, _, _)) => return kept("it has uncommitted changes".to_owned()),
-        Ok((false, _, err)) | Err(err) => return kept(err),
+    let card_ref = format!("refs/heads/{branch}");
+    if !clean_card_checkout(repo, &wt, &card_ref).await? {
+        return Err("it has uncommitted changes".to_owned());
     }
     let checkout = CardWorktree {
         path: wt.clone(),
-        branch: m.card_branch.clone(),
+        branch: branch.to_owned(),
     };
-    match delivery.remove_card_worktree(&m.repo, &checkout).await {
-        Ok(()) => None,
-        Err(err) => kept(err.to_string()),
-    }
-}
-
-/// Fails with Git's own words when the repository has no identity to commit with; never
-/// writes Git config. The one place a merge reads the identity.
-async fn read_merge_identity(repo: &Path) -> Result<(), String> {
-    let args = [
-        "-c",
-        "user.useConfigOnly=true",
-        "var",
-        "GIT_COMMITTER_IDENT",
-    ];
-    (git_text(repo, &args).await).map(drop).map_err(|err| {
-        format!(
-            "{} has no Git identity to commit with ({err}); run git config user.name \
-             \"<your name>\" and git config user.email \"<your email>\" there",
-            repo.display()
-        )
-    })
+    (delivery.remove_card_worktree(repo, &checkout).await).map_err(|e| e.to_string())
 }
 
 /// The changes of `git log --name-status -M -z` output, oldest first as given; a rename is the
@@ -3144,58 +3432,126 @@ fn path_changes(log: &str) -> Vec<PathChange> {
     changes
 }
 
-/// Refuses unless `wt` (canonical) is a checkout of `repo`, at its own top level, with
-/// `full_ref` open.
-async fn card_checkout(repo: &Path, wt: &Path, full_ref: &str) -> Result<(), String> {
-    let common = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
-    let ours = git_text(repo, &common).await?;
-    let (_, theirs, _) = git_out(wt, &common, Some(wt)).await?;
-    let (_, head, _) = git_out(wt, &["symbolic-ref", "HEAD"], Some(wt)).await?;
-    let (_, top, _) = git_out(wt, &["rev-parse", "--show-toplevel"], Some(wt)).await?;
-    let real = |p: String| async move { tokio::fs::canonicalize(p).await.ok() };
-    let ours = real(ours).await;
-    let same_repo = ours.is_some() && ours == real(theirs).await;
-    let own_top = real(top).await.as_deref() == Some(wt);
-    if same_repo && head == full_ref && own_top {
-        return Ok(());
+/// Removes the card worktrees a deleted session leaves: each checkout in
+/// `.prometheon/worktrees/sessions/<session id>/<folder id>/` of a linked Git folder that is
+/// proven the checkout of one of this session's card branches, with nothing uncommitted. Their
+/// branches stay. A worktree with changes (or not proven) is kept, and logged; nothing outside
+/// that session's folder is touched.
+pub(crate) async fn remove_session_card_worktrees(
+    store: &WorkspaceStore,
+    runs: &RunManager,
+    session: &Session,
+) {
+    let folders = load_probed_project_folders(store, session.project_id.as_ref(), 0).await;
+    let folders = folders.unwrap_or_default();
+    let delivery = GitDeliveryDriver::new(runs.repo_locks());
+    let prefix = format!(
+        "{APP_BRANCH_PREFIX}card-{}-",
+        session_short_hash(&session.id)
+    );
+    let paths = store.paths();
+    let probe = CardId::new("probe");
+    let mut session_dir = None;
+    for folder in folders.iter().filter(|f| f.is_git_repo == Some(true)) {
+        let Some(dir) = paths.card_worktree(&session.id, &folder.id, &probe) else {
+            continue;
+        };
+        let Some(dir) = dir.parent().map(Path::to_path_buf) else {
+            continue;
+        };
+        let Some(this_session) = dir.parent().map(Path::to_path_buf) else {
+            continue;
+        };
+        if !tokio::fs::try_exists(&dir).await.unwrap_or(false) {
+            continue;
+        }
+        session_dir = Some(this_session.clone());
+        // No level of the walk may be a link: it could lead to a checkout of the user's.
+        let levels = [
+            paths.worktrees.clone(),
+            paths.worktrees.join("sessions"),
+            this_session,
+            dir.clone(),
+        ];
+        let mut linked = false;
+        for level in &levels {
+            linked |= is_link(level).await;
+        }
+        if linked {
+            tracing::warn!(session = %session.id, "left the card worktrees of a deleted session: a link on their path");
+            continue;
+        }
+        let Ok(real_dir) = tokio::fs::canonicalize(&dir).await else {
+            continue;
+        };
+        let Ok(mut entries) = tokio::fs::read_dir(&dir).await else {
+            continue;
+        };
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            let wt = entry.path();
+            let inside = match tokio::fs::canonicalize(&wt).await {
+                Ok(real) => real.parent() == Some(real_dir.as_path()),
+                Err(_) => false,
+            };
+            if is_link(&wt).await || !inside {
+                tracing::warn!(
+                    session = %session.id,
+                    entry = %wt.display(),
+                    "left a link in the card worktrees of a deleted session"
+                );
+                continue;
+            }
+            let head = git_out(&wt, &["symbolic-ref", "--short", "HEAD"], Some(&wt)).await;
+            let kept = match head {
+                Ok((true, branch, _)) if branch.starts_with(&prefix) => {
+                    remove_clean_card_worktree(&delivery, &folder.path, &wt, &branch).await
+                }
+                Ok(_) | Err(_) => Err("it is not a checkout of one of its card branches".into()),
+            };
+            if let Err(why) = kept {
+                tracing::warn!(
+                    session = %session.id,
+                    worktree = %wt.display(),
+                    why,
+                    "kept a card worktree of a deleted session"
+                );
+            }
+        }
+        // Gone only when empty: a worktree kept stays where it is.
+        let _ = tokio::fs::remove_dir(&dir).await;
     }
-    Err(format!(
-        "{} is not the checkout of {full_ref}",
-        wt.display()
-    ))
+    if let Some(dir) = session_dir {
+        let _ = tokio::fs::remove_dir(&dir).await;
+    }
 }
 
-/// Runs git in `dir` (stdin closed, at most two minutes) and returns whether it succeeded, its
-/// trimmed output and its error text. With `ceiling`, Git never looks above that folder for a
-/// repository, so a checkout that lost its `.git` is never taken for the one around it.
+/// Whether `path` is a symbolic link itself (or cannot be read, so it is treated as one).
+async fn is_link(path: &Path) -> bool {
+    tokio::fs::symlink_metadata(path)
+        .await
+        .map_or(true, |m| m.file_type().is_symlink())
+}
+
+/// Refuses unless `wt` (canonical) is a checkout of `repo`, at its own top level, with
+/// `full_ref` open (flow-git-cas's own check).
+async fn card_checkout(repo: &Path, wt: &Path, full_ref: &str) -> Result<(), String> {
+    let branch = full_ref.strip_prefix("refs/heads/").unwrap_or(full_ref);
+    (ensure_card_checkout(repo, wt, branch).await).map_err(|e| e.to_string())
+}
+
+/// Runs git in `dir` the one way the app's Git work runs it (flow-git-cas's runner: stdin
+/// closed, no prompt, no `GIT_*` variable pointing elsewhere, bounded in time) and returns
+/// whether it succeeded, its trimmed output and its error text. With `ceiling`, Git never
+/// looks above that folder for a repository, so a checkout that lost its `.git` is never taken
+/// for the one around it.
 async fn git_out(
     dir: &Path,
     args: &[&str],
     ceiling: Option<&Path>,
 ) -> Result<(bool, String, String), String> {
-    let mut cmd = Command::new("git");
-    cmd.arg("-C")
-        .arg(dir)
-        .args(args)
-        .stdin(Stdio::null())
-        .kill_on_drop(true);
-    for key in [
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_INDEX_FILE",
-        "GIT_COMMON_DIR",
-    ] {
-        cmd.env_remove(key);
-    }
-    if let Some(parent) = ceiling.and_then(Path::parent) {
-        cmd.env("GIT_CEILING_DIRECTORIES", parent);
-    }
-    let out = tokio::time::timeout(Duration::from_secs(120), cmd.output())
-        .await
-        .map_err(|_| format!("git {} took too long", args.join(" ")))?
-        .map_err(|e| e.to_string())?;
-    let text = |b: &[u8]| String::from_utf8_lossy(b).trim().to_owned();
-    Ok((out.status.success(), text(&out.stdout), text(&out.stderr)))
+    let out = git_raw_below(dir, args, ceiling.and_then(Path::parent)).await;
+    let out = out.map_err(|e| e.to_string())?;
+    Ok((out.code == Some(0), out.stdout, out.stderr))
 }
 
 /// [`git_out`] with no ceiling: its output, or why it failed.
@@ -3238,10 +3594,10 @@ mod run_order_tests {
 mod merge_tests {
     use std::path::Path;
 
-    use flow_contracts::CommitAuthorMode;
+    use flow_contracts::{CommitAuthorMode, FlowGraph, RunDetailsResponse};
     use flow_git_cas::{GitDeliveryDriver, SharedRepoLocks};
 
-    use super::{CardMerge, merge_all_or_none};
+    use super::{CardMerge, Refusal, UnitBranch, merge_all_or_none, move_unit_branch};
 
     type Res = Result<(), Box<dyn std::error::Error>>;
 
@@ -3263,39 +3619,47 @@ mod merge_tests {
             .ok_or_else(|| format!("git {args:?}: {err}").into())
     }
 
+    /// Runs the test `name` again in a child process whose Git sees no global or system config
+    /// and no identity from the environment (the driver's Git inherits the environment);
+    /// `true` inside that child.
+    fn isolated(name: &str) -> Result<bool, Box<dyn std::error::Error>> {
+        if std::env::var_os("PROMETHEON_TEST_ISOLATED_GIT").is_some() {
+            return Ok(true);
+        }
+        let home = tempfile::TempDir::new()?;
+        let mut child = std::process::Command::new(std::env::current_exe()?);
+        child.args([name, "--exact", "--test-threads=1"]);
+        child.env("PROMETHEON_TEST_ISOLATED_GIT", "1");
+        for (key, value) in [
+            ("HOME", home.path().as_os_str()),
+            ("XDG_CONFIG_HOME", home.path().as_os_str()),
+        ] {
+            child.env(key, value);
+        }
+        child
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1");
+        for key in [
+            "GIT_AUTHOR_NAME",
+            "GIT_AUTHOR_EMAIL",
+            "GIT_COMMITTER_NAME",
+            "GIT_COMMITTER_EMAIL",
+            "EMAIL",
+        ] {
+            child.env_remove(key);
+        }
+        let out = child.stdin(std::process::Stdio::null()).output()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && text.contains("1 passed"), "{text}");
+        Ok(false)
+    }
+
     /// Two cards finish together and the second is refused (a forbidden file, or a conflict
-    /// with the first): neither is merged and the session branch does not move. Runs again in a
-    /// child process whose Git sees no global or system config, since the driver's Git
-    /// inherits the environment.
+    /// with the first): neither is merged and the session branch does not move.
     #[tokio::test]
     async fn when_one_card_is_refused_no_card_is_merged() -> Res {
         let name = "session_driver::merge_tests::when_one_card_is_refused_no_card_is_merged";
-        if std::env::var_os("PROMETHEON_TEST_ISOLATED_GIT").is_none() {
-            let home = tempfile::TempDir::new()?;
-            let mut child = std::process::Command::new(std::env::current_exe()?);
-            child.args([name, "--exact", "--test-threads=1"]);
-            child.env("PROMETHEON_TEST_ISOLATED_GIT", "1");
-            for (key, value) in [
-                ("HOME", home.path().as_os_str()),
-                ("XDG_CONFIG_HOME", home.path().as_os_str()),
-            ] {
-                child.env(key, value);
-            }
-            child
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env("GIT_CONFIG_NOSYSTEM", "1");
-            for key in [
-                "GIT_AUTHOR_NAME",
-                "GIT_AUTHOR_EMAIL",
-                "GIT_COMMITTER_NAME",
-                "GIT_COMMITTER_EMAIL",
-                "EMAIL",
-            ] {
-                child.env_remove(key);
-            }
-            let out = child.stdin(std::process::Stdio::null()).output()?;
-            let text = String::from_utf8_lossy(&out.stdout);
-            assert!(out.status.success() && text.contains("1 passed"), "{text}");
+        if !isolated(name)? {
             return Ok(());
         }
         // (file card B adds, its contents, the path its refusal names)
@@ -3339,13 +3703,12 @@ mod merge_tests {
             let patterns = ["*notes*.md".to_owned()];
             let (refused, _) = merge_all_or_none(&driver, &merges, &patterns).await;
             let refused: Vec<_> = (refused.iter())
-                .map(|(m, f)| {
-                    (
-                        m.code.as_str(),
-                        f.iter()
-                            .filter_map(|f| f.path.as_deref())
-                            .collect::<Vec<_>>(),
-                    )
+                .map(|(m, refusal)| {
+                    let paths = match refusal {
+                        Refusal::Agent(f) => f.iter().filter_map(|f| f.path.as_deref()).collect(),
+                        Refusal::User(why) => vec![why.as_str()],
+                    };
+                    (m.code.as_str(), paths)
                 })
                 .collect();
             assert_eq!(refused, [("B", vec![named])], "{file}");
@@ -3354,6 +3717,77 @@ mod merge_tests {
                 session,
                 "{file}"
             );
+        }
+        Ok(())
+    }
+
+    /// The run's work moves a card's branch; its worktree then shows it, unless the worktree
+    /// had uncommitted changes: those stay as they were, and the note names the folder.
+    #[tokio::test]
+    async fn a_card_worktree_with_changes_is_never_reset() -> Res {
+        let name = "session_driver::merge_tests::a_card_worktree_with_changes_is_never_reset";
+        if !isolated(name)? {
+            return Ok(());
+        }
+        for dirty in [true, false] {
+            let tmp = tempfile::TempDir::new()?;
+            let repo = std::fs::canonicalize(tmp.path())?.join("repo");
+            std::fs::create_dir_all(&repo)?;
+            let card = "prometheon/card-t-A";
+            std::fs::write(repo.join("a.txt"), "base\n")?;
+            for args in [
+                &["init", "-q", "-b", "main"][..],
+                &["config", "user.name", "T"],
+                &["config", "user.email", "t@example.invalid"],
+                &["add", "a.txt"],
+                &["commit", "-q", "-m", "base"],
+                &["branch", card],
+                &["switch", "-q", "-c", "snap", card],
+            ] {
+                git(&repo, args)?;
+            }
+            std::fs::write(repo.join("new.txt"), "work\n")?;
+            git(&repo, &["add", "new.txt"])?;
+            git(&repo, &["commit", "-q", "-m", "snapshot"])?;
+            let snap = git(&repo, &["rev-parse", "HEAD"])?;
+            git(&repo, &["switch", "-q", "main"])?;
+            git(&repo, &["branch", "-D", "snap"])?;
+            let base = git(&repo, &["rev-parse", card])?;
+            let wt = repo.parent().ok_or("no parent")?.join("wt");
+            let wt_path = wt.to_str().ok_or("path")?;
+            git(&repo, &["worktree", "add", "-q", wt_path, card])?;
+            if dirty {
+                // An edit of a tracked file, which a reset would throw away.
+                std::fs::write(wt.join("a.txt"), "edit\n")?;
+            }
+            let details: RunDetailsResponse = serde_json::from_value(serde_json::json!({
+                "summary": {"run_id": "r", "flow_id": "f", "status": "Succeeded", "started_at_ms": 0,
+                    "finished_at_ms": null, "total_tokens": {"input_tokens": 0, "output_tokens": 0}},
+                "nodes": [],
+                "result_branches": [{"node_id": "n", "branch": "x", "commit": snap}],
+            }))?;
+            let graph: FlowGraph = serde_json::from_value(serde_json::json!({
+                "id": "g", "name": "g", "description": "", "nodes": [], "edges": []
+            }))?;
+            let unit = UnitBranch {
+                repo: repo.clone(),
+                name: card.to_owned(),
+                base,
+                worktree: Some(wt.clone()),
+            };
+            let driver = GitDeliveryDriver::new(SharedRepoLocks::default());
+            let note = move_unit_branch(&driver, &unit, &details, None, &graph).await?;
+            assert_eq!(git(&repo, &["rev-parse", card])?, snap, "{dirty}");
+            if dirty {
+                let note = note.unwrap_or_default();
+                assert!(note.contains("uncommitted changes"), "{note}");
+                assert!(note.contains(&wt.display().to_string()), "{note}");
+                assert_eq!(std::fs::read_to_string(wt.join("a.txt"))?, "edit\n");
+                assert!(!wt.join("new.txt").exists());
+            } else {
+                assert_eq!(note, None);
+                assert_eq!(std::fs::read_to_string(wt.join("new.txt"))?, "work\n");
+            }
         }
         Ok(())
     }

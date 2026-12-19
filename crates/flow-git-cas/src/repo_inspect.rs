@@ -462,8 +462,9 @@ pub async fn preview_git_init(
     })
 }
 
-/// Fails, naming what is missing, when Git has no configured identity to commit with in `path`.
-/// `user.useConfigOnly` (a flag, never a config write) stops Git from making one up.
+/// Fails, naming what is missing, when Git has no configured identity (author and committer)
+/// to commit with in `path`. `user.useConfigOnly` (a flag, never a config write) stops Git from
+/// making one up. The one check of the identity before the app commits as the user.
 pub async fn require_git_identity(path: &Path) -> ContractResult<()> {
     for var in ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"] {
         if run_git_probe(path, &["-c", "user.useConfigOnly=true", "var", var])
@@ -471,9 +472,9 @@ pub async fn require_git_identity(path: &Path) -> ContractResult<()> {
             .is_none()
         {
             return Err(ContractError::InvalidInput(format!(
-                "missing Git identity: no user.name and user.email to make the initial commit in \
-                 '{}' with; run git config --global user.name \"<your name>\" and git config \
-                 --global user.email \"<your email>\"",
+                "missing Git identity: no user.name and user.email to commit with in '{}'; run \
+                 git config --global user.name \"<your name>\" and git config --global \
+                 user.email \"<your email>\" (or the same without --global in that folder)",
                 path.display()
             )));
         }
