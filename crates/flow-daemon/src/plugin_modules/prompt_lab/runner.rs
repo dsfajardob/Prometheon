@@ -16,7 +16,7 @@ use flow_contracts::{
     JudgeVerdict, LabArm, LabCaseId, LabCaseInput, LabCell, LabCellStatus, LabExperiment,
     LabLimitKind, LabLimits, LabPlannedRun, LabRunEvent, LabRunRef, LabStopReason, PluginId,
     PortId, QuotaStatus, RunId, RunStatus, TokenUsage, TrialRunView, ports,
-    session_runtime::LimitKind,
+    session_runtime::LimitHoldReason,
 };
 use flow_engine::{
     HarnessCatalogView, LabPlanStep, LabPreflightInput, LabRefusal, TRIAL_AGENT_NODE_ID,
@@ -24,7 +24,7 @@ use flow_engine::{
     estimate_cost_usd, prepare_blind_judge_prompt, render_agent_main_prompt, resolve_variant_agent,
     unblind_judge_verdict,
 };
-use tokio::{sync::broadcast, task::JoinHandle};
+use tokio::{sync::broadcast, task::JoinHandle, time::Instant};
 use tokio_util::sync::CancellationToken;
 
 use super::store::LabStore;
@@ -154,7 +154,14 @@ pub fn start(
 enum Ran {
     NotStarted,
     Cancelled,
+    TimedOut,
     Ended(RunId, Option<Box<TrialRunView>>),
+}
+
+enum Waited {
+    Ended(Option<Box<TrialRunView>>),
+    Cancelled,
+    TimedOut,
 }
 
 /// Whether the CLI's quota cut the run (a held CLI starts nothing and reports this too).
@@ -189,10 +196,13 @@ struct Progress {
 }
 
 impl Progress {
-    /// Adds one run's usage; past a token or known cost limit, nothing further starts.
-    fn account(&mut self, limits: &LabLimits, usage: TokenUsage, cost: Option<f64>) {
+    fn account(&mut self, usage: TokenUsage, cost: Option<f64>) {
         self.spent = self.spent.saturating_add(&usage);
         self.cost = self.cost.zip(cost).map(|(a, b)| a + b);
+    }
+
+    /// Past a token or known cost limit, nothing further starts.
+    fn check(&mut self, limits: &LabLimits) {
         let tokens = (limits.max_estimated_tokens).is_some_and(|max| self.spent.total() > max);
         let cost = (limits.max_estimated_cost_usd.zip(self.cost)).is_some_and(|(max, c)| c > max);
         let limit = match (tokens, cost) {
@@ -245,41 +255,65 @@ impl Lab {
         }
     }
 
-    /// Waits for `run` to end and returns its trial; `None` once cancelled (through the usual
-    /// run cancel, which waits at most 2 s).
-    async fn wait(&self, run: &RunId) -> Option<Option<TrialRunView>> {
+    /// Waits for `run` to end, at most the experiment's run timeout. A cancel or a timeout ends
+    /// it through the usual run cancel, which waits at most 2 s.
+    async fn wait(&self, run: &RunId) -> Waited {
         let manager = &self.state.run_manager;
+        let timeout = self.job.experiment.limits.run_timeout_secs;
+        let deadline = timeout.map(|t| Instant::now() + Duration::from_secs(u64::from(t.get())));
         loop {
             tokio::select! {
                 () = self.cancel.cancelled() => {
                     drop(manager.cancel_run(run).await);
-                    return None;
+                    return Waited::Cancelled;
                 }
                 () = tokio::time::sleep(TICK) => {}
             }
             if !manager.runs_outside_sessions().await.contains(run) {
-                return Some(manager.get_trial_run_view(run).await.ok().flatten());
+                return Waited::Ended(
+                    manager
+                        .get_trial_run_view(run)
+                        .await
+                        .ok()
+                        .flatten()
+                        .map(Box::new),
+                );
+            }
+            if deadline.is_some_and(|d| Instant::now() >= d) {
+                drop(manager.cancel_run(run).await);
+                return Waited::TimedOut;
             }
         }
     }
 
-    /// Whether any workspace holds `harness` for a limit.
-    async fn held(&self, harness: Option<&HarnessId>) -> bool {
+    /// Why any workspace holds `harness`, when one does.
+    async fn held(&self, harness: Option<&HarnessId>) -> Option<LimitHoldReason> {
         let holds = self.state.limit_holds.list().await;
-        holds.iter().any(|h| Some(&h.harness_id) == harness)
+        let hold = holds.iter().find(|h| Some(&h.harness_id) == harness);
+        hold.map(|h| h.why)
     }
 
-    /// Runs one lab trial to its end, sending `cell` as Running on each start. A run cut by a
-    /// held CLI pauses the experiment (`Paused`) until the hold clears, then runs again.
+    /// The estimated cost of `usage` on `agent`'s CLI and model.
+    fn cost(&self, agent: &AgentProfile, usage: TokenUsage) -> Option<f64> {
+        cli(agent).and_then(|(h, m)| estimate_cost_usd(&self.job.catalogs, h, m, usage))
+    }
+
+    /// Runs one lab trial to its end, sending `cell` as Running on each start; every run's usage
+    /// counts. A run that fails while its CLI is held pauses the experiment (`Paused`, with the
+    /// hold's reason) until the hold clears, then runs again. A cancel, here or of the run
+    /// itself (Emergency Stop, a direct run cancel), is a user stop.
     async fn attempt(
         &self,
         agent: &AgentProfile,
-        brief: &str,
-        lab: &LabRunRef,
+        (brief, lab): (&str, &LabRunRef),
         mut cell: Option<&mut LabCell>,
+        p: &mut Progress,
     ) -> Ran {
         let harness = cli(agent).map(|(h, _)| h);
         loop {
+            if self.cancel.is_cancelled() {
+                return Ran::Cancelled;
+            }
             let Some(run) = self.launch(agent, brief.to_owned(), lab.clone()).await else {
                 return Ran::NotStarted;
             };
@@ -287,18 +321,34 @@ impl Lab {
                 (cell.status, cell.run_id) = (LabCellStatus::Running, Some(run.clone()));
                 self.record(cell.clone()).await;
             }
-            let Some(view) = self.wait(&run).await else {
-                return Ran::Cancelled;
+            let view = match self.wait(&run).await {
+                Waited::Ended(view) => view,
+                Waited::Cancelled => return Ran::Cancelled,
+                Waited::TimedOut => return Ran::TimedOut,
             };
-            if !(quota_cut(view.as_ref()) && self.held(harness).await) {
-                return Ran::Ended(run, view.map(Box::new));
+            if let Some(v) = &view {
+                let usage = v.run.summary.total_tokens;
+                p.account(usage, self.cost(agent, usage));
             }
+            let status = view.as_ref().map(|v| v.run.summary.status);
+            if status == Some(RunStatus::Cancelled) && !quota_cut(view.as_deref()) {
+                return Ran::Cancelled;
+            }
+            let held = if succeeded(view.as_deref()) {
+                None
+            } else {
+                self.held(harness).await
+            };
+            let Some(reason) = held else {
+                return Ran::Ended(run, view);
+            };
+            let experiment_id = self.job.experiment.experiment_id.clone();
             drop(self.events.send(LabRunEvent::Paused {
-                experiment_id: self.job.experiment.experiment_id.clone(),
-                reason: LimitKind::Quota,
+                experiment_id,
+                reason,
             }));
             let mut cleared = self.state.limit_holds.cleared();
-            while self.held(harness).await {
+            while self.held(harness).await.is_some() {
                 tokio::select! {
                     () = self.cancel.cancelled() => return Ran::Cancelled,
                     _ = cleared.changed() => {}
@@ -327,11 +377,11 @@ impl Lab {
         };
         let brief = trial_brief(agent, &self.job.case_input(&planned.cell.case_id));
         let view = match self
-            .attempt(agent, &brief, &planned.cell, Some(&mut cell))
+            .attempt(agent, (&brief, &planned.cell), Some(&mut cell), p)
             .await
         {
             Ran::Ended(_, view) => view,
-            Ran::NotStarted => None,
+            Ran::NotStarted | Ran::TimedOut => None,
             Ran::Cancelled => {
                 p.stopped = Some(LabStopReason::UserStopped);
                 cell.status = LabCellStatus::Skipped {
@@ -350,8 +400,7 @@ impl Lab {
         if let Some(view) = view {
             let summary = &view.run.summary;
             let usage = summary.total_tokens;
-            let (model, catalogs) = (planned.model.as_deref(), &self.job.catalogs);
-            let cost = estimate_cost_usd(catalogs, &planned.harness_id, model, usage);
+            let cost = self.cost(agent, usage);
             cell.duration_ms =
                 (summary.finished_at_ms).map(|f| f.saturating_sub(summary.started_at_ms));
             (cell.usage, cell.estimated_cost_usd) = (Some(usage), cost);
@@ -360,7 +409,6 @@ impl Lab {
                 let key = (planned.cell.case_id, planned.cell.arm);
                 p.outputs.insert(key, text_of(&view));
             }
-            p.account(&self.job.experiment.limits, usage, cost);
         }
         self.record(cell).await;
     }
@@ -389,9 +437,9 @@ impl Lab {
             case_id: case_id.clone(),
             arm: compared[1].clone(),
         };
-        let (run, view) = match self.attempt(judge, &blind.prompt, &lab, None).await {
+        let (run, view) = match self.attempt(judge, (&blind.prompt, &lab), None, p).await {
             Ran::Ended(run, Some(view)) if succeeded(Some(&view)) => (run, view),
-            Ran::Ended(..) | Ran::NotStarted => {
+            Ran::Ended(..) | Ran::NotStarted | Ran::TimedOut => {
                 p.failed = true;
                 return;
             }
@@ -400,9 +448,6 @@ impl Lab {
                 return;
             }
         };
-        let usage = view.run.summary.total_tokens;
-        let cost = cli(judge).and_then(|(h, m)| estimate_cost_usd(&self.job.catalogs, h, m, usage));
-        p.account(&exp.limits, usage, cost);
         let reply = text_of(&view);
         let verdict = JudgeVerdict {
             experiment_id: exp.experiment_id.clone(),
@@ -437,6 +482,7 @@ impl Lab {
             failed: false,
         };
         for step in steps {
+            p.check(&exp.limits);
             match step {
                 LabPlanStep::Cell(planned) => self.cell(planned, &mut p).await,
                 LabPlanStep::Judge { case_id, compared } => {

@@ -27,10 +27,10 @@ use axum::{
 use flow_contracts::{
     AgentProfile, CliProviderDetector, HarnessDetection, HarnessId, LabCellStatus, LabExperiment,
     LabLimitKind, LabMark, LabMarkKind, LabRunEvent, LabStopReason, LoginState, PluginId,
-    RunStatus, now_utc_ms, session_runtime::LimitKind,
+    RunStatus, now_utc_ms, session_runtime::LimitHoldReason,
 };
 use flow_daemon::{
-    DaemonConfig, RunningDaemon,
+    DaemonConfig, RunningDaemon, WorkspaceStore,
     plugin_modules::prompt_lab::{runner, store::LabStore},
     start_daemon_with_detector,
 };
@@ -96,11 +96,17 @@ async fn boot(tmp: &Path) -> TestResult<(RunningDaemon, PathBuf, AgentProfile)> 
     let log = tmp.join("cli.log");
     let script = format!(
         "#!/bin/sh\necho start >> '{l}'\nin=$(cat)\ncase \"$in\" in *'Fix it fast.'*) echo variant >> '{l}';; esac\n\
+         case \"$in\" in *CUT*) if [ ! -e '{t}/cut' ]; then touch '{t}/cut'; \
+         until [ -e '{t}/go' ]; do sleep 0.1; done; \
+         echo '{{\"type\":\"usage\",\"usage\":{{\"input_tokens\":120,\"output_tokens\":45}}}}'; \
+         echo '{{\"type\":\"quota\",\"status\":\"exhausted\",\"provider\":\"claude\"}}'; \
+         echo end >> '{l}'; exit 1; fi;; esac\n\
          case \"$in\" in *SLOW*) sleep 30;; *NAP*) sleep 1;; esac\n\
          case \"$in\" in *'## Output A'*) echo \"judge $*\" >> '{l}'; echo Fine.; echo 'VERDICT: B';; \
          *) printf '%s' \"$in\" | node '{f}' --provider claude \"$@\";; esac\necho end >> '{l}'\n",
         l = log.display(),
-        f = fx.display()
+        f = fx.display(),
+        t = tmp.display()
     );
     std::fs::write(&bin, script)?;
     #[cfg(unix)]
@@ -248,7 +254,7 @@ async fn cells_run_one_at_a_time_hold_on_a_limit_and_leave_repo_and_agent_alone(
             &store,
             &agent.id,
             &claude,
-            LimitWhy::Quota,
+            LimitWhy::Outage,
             now_utc_ms(),
             None,
         )
@@ -258,11 +264,11 @@ async fn cells_run_one_at_a_time_hold_on_a_limit_and_leave_repo_and_agent_alone(
     loop {
         let ev = tokio::time::timeout(Duration::from_secs(30), rx.recv()).await??;
         if let LabRunEvent::Paused { reason, .. } = ev {
-            assert_eq!(reason, LimitKind::Quota);
+            assert_eq!(reason, LimitHoldReason::Outage);
             break;
         }
     }
-    state.limit_holds.try_now(&claude).await;
+    clear_holds(&store).await?;
     let events = until_finished(&mut rx).await?;
     handle.done.await?;
     let ok = [
@@ -364,57 +370,205 @@ async fn lab_runs_take_a_place_from_the_run_pool() -> TestResult {
     Ok(())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Act {
+    Nothing,
+    CancelBeforeAStep,
+    CancelWhileRunning,
+    CancelTheRun,
+    QuotaCutMidRun,
+}
+
+/// Clears the CLI's holds the way a passing probe does. The daemon's own probe would run the
+/// `claude` found on PATH, so a test never calls Try now.
+async fn clear_holds(store: &WorkspaceStore) -> TestResult {
+    sqlx::query("UPDATE limit_events SET active = 0")
+        .execute(store.db().pool())
+        .await?;
+    Ok(())
+}
+
+fn starts(tmp: &Path) -> usize {
+    let log = std::fs::read_to_string(tmp.join("cli.log")).unwrap_or_default();
+    log.matches("start").count()
+}
+
 #[tokio::test]
-async fn a_cancel_or_a_spent_limit_starts_no_further_cell() -> TestResult {
+async fn a_stop_a_limit_or_a_timeout_starts_no_further_cell() -> TestResult {
     let tmp = TempDir::new()?;
     let (d, ws, agent) = boot(tmp.path()).await?;
-    let checks = || json!({"kind": "checks_only"});
-    let user = LabStopReason::UserStopped;
-    let limit = LabStopReason::Limit {
-        limit: LabLimitKind::EstimatedTokens,
+    let (state, claude) = (d.state().clone(), HarnessId::new("ClaudeCode"));
+    let store = state.workspaces.open(&ws).await?;
+    let (ok, failed) = (LabCellStatus::Succeeded, LabCellStatus::Failed);
+    let (user, limit) = (
+        LabStopReason::UserStopped,
+        LabStopReason::Limit {
+            limit: LabLimitKind::EstimatedTokens,
+        },
+    );
+    let skip = |reason: &LabStopReason| LabCellStatus::Skipped {
+        reason: reason.clone(),
     };
-    // A cancel while the first (slow) cell runs; a token limit the first cell's usage passes.
-    for (inputs, max, stop) in [
-        (["SLOW", "Two"], None, user),
-        (["One", "Two"], Some(100), limit),
-    ] {
-        let job = job(
-            &ws,
-            experiment(&agent, &inputs, json!([]), checks(), max),
+    let cancelled = (RunStatus::Cancelled, Some(user.clone()));
+    // (act, case inputs, token limit, run timeout, cells, end, CLI starts). A cut run's tokens
+    // count (165 + 165 > 250).
+    let rows = [
+        (
+            Act::CancelWhileRunning,
+            ["SLOW", "Two"],
+            None,
+            None,
+            [skip(&user), skip(&user)],
+            cancelled.clone(),
+            1,
+        ),
+        (
+            Act::CancelBeforeAStep,
+            ["One", "Two"],
+            None,
+            None,
+            [skip(&user), skip(&user)],
+            cancelled.clone(),
+            0,
+        ),
+        (
+            Act::CancelTheRun,
+            ["SLOW", "Two"],
+            None,
+            None,
+            [skip(&user), skip(&user)],
+            cancelled,
+            1,
+        ),
+        (
+            Act::Nothing,
+            ["One", "Two"],
+            Some(100),
+            None,
+            [ok.clone(), skip(&limit)],
+            (RunStatus::Cancelled, Some(limit.clone())),
+            1,
+        ),
+        (
+            Act::QuotaCutMidRun,
+            ["CUT", "Two"],
+            Some(250),
+            None,
+            [ok.clone(), skip(&limit)],
+            (RunStatus::Cancelled, Some(limit.clone())),
+            2,
+        ),
+        (
+            Act::Nothing,
+            ["SLOW", "Two"],
+            None,
+            Some(1),
+            [failed, ok],
+            (RunStatus::Failed, None),
+            2,
+        ),
+    ];
+    for (act, inputs, max, timeout, want, (status, stop), started) in rows {
+        let mut exp = experiment(
             &agent,
-        )?;
+            &inputs,
+            json!([]),
+            json!({"kind": "checks_only"}),
+            max,
+        );
+        exp["limits"]["run_timeout_secs"] = json!(timeout);
+        let (trials, before) = (
+            store.db().list_agent_trial_runs(&agent.id).await?.len(),
+            starts(tmp.path()),
+        );
         let (tx, mut rx) = broadcast::channel(64);
-        let handle = runner::start(d.state().clone(), job, tx).map_err(|e| format!("{e:?}"))?;
-        if max.is_none() {
-            let log = tmp.path().join("cli.log");
-            while !std::fs::read_to_string(&log).is_ok_and(|l| l.contains("start")) {
+        let handle = runner::start(state.clone(), job(&ws, exp, &agent)?, tx)
+            .map_err(|e| format!("{e:?}"))?;
+        let mut events = Vec::new();
+        if act == Act::CancelBeforeAStep {
+            handle.cancel.cancel();
+        } else if act != Act::Nothing {
+            while starts(tmp.path()) == before {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
-            handle.cancel.cancel();
+        }
+        match act {
+            Act::CancelWhileRunning => handle.cancel.cancel(),
+            Act::CancelTheRun => {
+                let run = events
+                    .iter()
+                    .chain(std::iter::once(&rx.recv().await?))
+                    .find_map(|e| match e {
+                        LabRunEvent::CellChanged { cell } => cell.run_id.clone(),
+                        LabRunEvent::VerdictRecorded { .. }
+                        | LabRunEvent::Paused { .. }
+                        | LabRunEvent::Finished { .. } => None,
+                    });
+                state.run_manager.cancel_run(&run.ok_or("no run")?).await?;
+            }
+            Act::QuotaCutMidRun => {
+                state
+                    .limit_holds
+                    .record_hit(
+                        &store,
+                        &agent.id,
+                        &claude,
+                        LimitWhy::Quota,
+                        now_utc_ms(),
+                        None,
+                    )
+                    .await;
+                std::fs::write(tmp.path().join("go"), "")?;
+                loop {
+                    let ev = rx.recv().await?;
+                    let paused = matches!(
+                        ev,
+                        LabRunEvent::Paused {
+                            reason: LimitHoldReason::Quota,
+                            ..
+                        }
+                    );
+                    events.push(ev);
+                    if paused {
+                        break;
+                    }
+                }
+                clear_holds(&store).await?;
+            }
+            Act::Nothing | Act::CancelBeforeAStep => {}
         }
         let at = Instant::now();
-        let events = until_finished(&mut rx).await?;
-        assert!(at.elapsed() < Duration::from_secs(5), "{:?}", at.elapsed());
-        let skipped = LabCellStatus::Skipped {
-            reason: stop.clone(),
-        };
-        let first = if max.is_none() {
-            skipped.clone()
-        } else {
-            LabCellStatus::Succeeded
-        };
-        assert_eq!(
-            cells(&events),
-            [("c0".to_owned(), first), ("c1".to_owned(), skipped)]
-        );
+        events.extend(until_finished(&mut rx).await?);
         assert!(
-            matches!(events.last(), Some(LabRunEvent::Finished { status: RunStatus::Cancelled, stopped: Some(s), .. }) if *s == stop)
+            at.elapsed() < Duration::from_secs(5),
+            "{act:?}: {:?}",
+            at.elapsed()
         );
+        let want: Vec<_> = ["c0", "c1"]
+            .map(str::to_owned)
+            .into_iter()
+            .zip(want)
+            .collect();
+        assert_eq!(cells(&events), want, "{act:?}");
+        let end = events.last().and_then(|e| match e {
+            LabRunEvent::Finished {
+                status, stopped, ..
+            } => Some((*status, stopped.clone())),
+            LabRunEvent::CellChanged { .. }
+            | LabRunEvent::VerdictRecorded { .. }
+            | LabRunEvent::Paused { .. } => None,
+        });
+        assert_eq!(end, Some((status, stop)), "{act:?}");
         handle.done.await?;
-        assert!(!d.state().run_manager.has_active_runs().await);
+        assert!(!state.run_manager.has_active_runs().await, "{act:?}");
+        assert_eq!(starts(tmp.path()) - before, started, "{act:?}");
+        if act == Act::CancelBeforeAStep {
+            assert_eq!(
+                store.db().list_agent_trial_runs(&agent.id).await?.len(),
+                trials
+            );
+        }
     }
-    let log = std::fs::read_to_string(tmp.path().join("cli.log"))?;
-    assert_eq!(log.matches("start").count(), 2, "{log}");
     d.shutdown().await;
     Ok(())
 }

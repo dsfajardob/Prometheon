@@ -21,7 +21,7 @@ use specta::Type;
 use crate::{
     AgentId, AssetHandle, Blake3Hash, EffortId, FlowId, HarnessId, NodeId, OutputCheckResult,
     PluginId, PluginOverride, RunId, RunStatus, TokenUsage, impl_branded_id,
-    session_runtime::LimitKind,
+    session_runtime::LimitHoldReason,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
@@ -325,11 +325,11 @@ pub enum LabRunEvent {
     VerdictRecorded {
         verdict: JudgeVerdict,
     },
-    /// A run waits on a CLI limit hold or a quota wait (`reason`); the experiment goes on by
-    /// itself once its CLI is clear. Not an end: it sends no `Finished`.
+    /// A run failed while its CLI is held (`reason` is the hold's); the experiment goes on by
+    /// itself once the hold clears. Not an end: it sends no `Finished`.
     Paused {
         experiment_id: LabExperimentId,
-        reason: LimitKind,
+        reason: LimitHoldReason,
     },
     /// `status` follows `stopped`: `Succeeded` or `Failed` (a run failed) only with `None`,
     /// when every run ran; `Cancelled` with `Some(_)`, whether a limit or the user stopped it.

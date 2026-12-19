@@ -2947,10 +2947,10 @@ export type LabPreflight = {
 /**  Pushed while an experiment runs. */
 export type LabRunEvent = { kind: "cell_changed"; cell: LabCell } | { kind: "verdict_recorded"; verdict: JudgeVerdict } | 
 /**
- *  A run waits on a CLI limit hold or a quota wait (`reason`); the experiment goes on by
- *  itself once its CLI is clear. Not an end: it sends no `Finished`.
+ *  A run failed while its CLI is held (`reason` is the hold's); the experiment goes on by
+ *  itself once the hold clears. Not an end: it sends no `Finished`.
  */
-{ kind: "paused"; experiment_id: LabExperimentId; reason: LimitKind } | 
+{ kind: "paused"; experiment_id: LabExperimentId; reason: LimitHoldReason } | 
 /**
  *  `status` follows `stopped`: `Succeeded` or `Failed` (a run failed) only with `None`,
  *  when every run ran; `Cancelled` with `Some(_)`, whether a limit or the user stopped it.
