@@ -810,14 +810,15 @@ impl Fixture {
 }
 
 #[tokio::test]
-async fn take_back_reverts_the_session_branch_once_for_a_squash_or_a_merge() -> TestResult {
-    if !in_isolated_home("take_back_reverts_the_session_branch_once_for_a_squash_or_a_merge")
+async fn take_back_reverts_target_and_session_once_for_a_squash_or_a_merge() -> TestResult {
+    if !in_isolated_home("take_back_reverts_target_and_session_once_for_a_squash_or_a_merge")
         .await?
     {
         return Ok(());
     }
     use flow_contracts::{TakeBackBlocked, TakeBackOutcome};
-    // `main` fast-forwards to the session's work; `release` moved, so it gets a merge commit.
+    // `main` is open in the user's checkout and fast-forwards to the session's work;
+    // `release` is not open and moved, so it gets a merge commit.
     for target in ["main", "release"] {
         let fx = Fixture::new().await?;
         if target == "release" {
@@ -837,16 +838,25 @@ async fn take_back_reverts_the_session_branch_once_for_a_squash_or_a_merge() -> 
         let TakeBackOutcome::TakenBack { revert_commit } = fx.driver.take_back(&req).await? else {
             return Err(format!("{target}: not taken back").into());
         };
-        // One new commit on top of the session branch, as the repository's identity; the
-        // target and its checkout are untouched until the next delivery.
-        assert_eq!(fx.head(&fx.session).await?, revert_commit);
-        let parent = format!("{revert_commit}^@");
-        assert_eq!(git(&fx.repo, &["rev-parse", &parent]).await?, session_head);
-        let who = git(&fx.repo, &["log", "-1", "--format=%an|%cn", &revert_commit]).await?;
-        assert_eq!(who, "Repo Owner|Repo Owner");
-        let tree = format!("{revert_commit}^{{tree}}");
-        assert_eq!(git(&fx.repo, &["rev-parse", &tree]).await?, base_tree);
-        assert_eq!(fx.head(target).await?, target_head);
+        // One new commit on top of each branch, as the repository's identity, each back at the
+        // tree before the delivery; the open checkout of `main` follows its branch.
+        let session_revert = fx.head(&fx.session).await?;
+        let previous_tree = format!("{}^{{tree}}", req.record.previous_head);
+        let previous_tree = git(&fx.repo, &["rev-parse", &previous_tree]).await?;
+        for (commit, parent, tree) in [
+            (&revert_commit, &target_head, &previous_tree),
+            (&session_revert, &session_head, &base_tree),
+        ] {
+            let shown = git(&fx.repo, &["log", "-1", "--format=%P|%T|%an|%cn", commit]).await?;
+            assert_eq!(
+                shown,
+                format!("{parent}|{tree}|Repo Owner|Repo Owner"),
+                "{target}"
+            );
+        }
+        assert_eq!(fx.head(target).await?, revert_commit);
+        assert!(!fx.repo.join("b.txt").exists());
+        assert_eq!(git(&fx.repo, &["status", "--porcelain"]).await?, "");
 
         let again = fx.driver.take_back(&req).await?;
         let already = TakeBackOutcome::AlreadyTakenBack {
@@ -889,7 +899,7 @@ async fn take_back_refuses_and_moves_nothing() -> TestResult {
                 req.record.repo = fx.repo.join("sub");
             }
         }
-        let session_head = fx.head(&fx.session).await?;
+        let heads = (fx.head("main").await?, fx.head(&fx.session).await?);
         let outcome = fx.driver.take_back(&req).await?;
         match (case, outcome) {
             ("later commit", TakeBackOutcome::Conflict { files }) => assert_eq!(files, ["a.txt"]),
@@ -898,7 +908,8 @@ async fn take_back_refuses_and_moves_nothing() -> TestResult {
             }
             (_, other) => return Err(format!("{case}: {other:?}").into()),
         }
-        assert_eq!(fx.head(&fx.session).await?, session_head, "{case}");
+        let after = (fx.head("main").await?, fx.head(&fx.session).await?);
+        assert_eq!(after, heads, "{case}");
     }
     Ok(())
 }

@@ -1,6 +1,7 @@
 //! Pure rules of taking a delivery back (HC7, zero I/O): what blocks it, from plain facts the
 //! delivery driver (Git) and the daemon (workspace store) gather, and which cards it marks.
-//! A take-back never rewrites history: it is one revert commit on the session branch.
+//! A take-back never rewrites history: it is one revert commit on the target branch, and the
+//! same revert on the session branch.
 
 use flow_contracts::{BoardColumn, CardId, DeliveryRecord, SessionCard, TakeBackBlocked};
 
@@ -13,16 +14,16 @@ pub struct TakeBackFacts {
     pub revert_found: Option<String>,
     /// The target branch exists and still contains the delivered head.
     pub delivered_on_target: bool,
-    /// Why a branch the take-back writes, or the delivery that follows it, cannot be written
-    /// now: the session branch is gone, a symbolic ref or open in a worktree, or the target is
-    /// being rebased or bisected.
+    /// Why the target or the session branch cannot be written now: the session branch is gone
+    /// or open in a worktree, either is a symbolic ref, or the target is being rebased or
+    /// bisected.
     pub unwritable: Option<String>,
     /// Uncommitted files in the checkout that has the target open that the revert changes.
     pub files_in_the_way: Vec<String>,
     /// Files where the revert conflicts with later commits of the session or target branch,
     /// and files cards delivered later changed too ([`files_changed_later`]).
     pub conflicts: Vec<String>,
-    /// The session branch no longer has any of the delivery's changes.
+    /// The target branch no longer has any of the delivery's changes.
     pub nothing_to_revert: bool,
 }
 
@@ -82,7 +83,7 @@ pub fn take_back_blocked(
         });
     }
     if facts.nothing_to_revert {
-        return refused("the session branch no longer has this delivery's changes".into());
+        return refused("the target branch no longer has this delivery's changes".into());
     }
     None
 }
