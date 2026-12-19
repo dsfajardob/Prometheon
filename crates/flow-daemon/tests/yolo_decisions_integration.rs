@@ -14,6 +14,8 @@
 //! starting model work until it clears, and a paused session's review gate waits for the
 //! resume before YOLO decides it.
 
+mod support;
+
 use std::{os::unix::fs::PermissionsExt, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
@@ -137,6 +139,7 @@ async fn boot_with(
     let config = DaemonConfig {
         data_dir: dirs.0.path().to_path_buf(),
         port: 0,
+        git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
     let d = start_daemon_with_detector(config, Arc::new(FakeHermes(cli))).await?;

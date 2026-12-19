@@ -5,6 +5,8 @@
     clippy::wildcard_enum_match_arm
 )]
 
+mod support;
+
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -361,6 +363,7 @@ async fn run_e2e_child() -> TestResult {
         DaemonConfig {
             data_dir: data_dir.clone(),
             port: 0,
+            git_config_global: support::test_git_config(),
             ..DaemonConfig::default()
         },
         Arc::new(AllInstalledDetector),

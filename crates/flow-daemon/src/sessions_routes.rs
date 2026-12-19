@@ -69,6 +69,7 @@ use crate::{
     },
     folder_probe::{atomic_write_spec_documents_to_folder, probe_existing_folder},
     gates_routes::GateRouteError,
+    git_identity_cache::LaunchBlocker,
     overrides_routes::agent_override_option_errors,
     projects_db::WorkspaceListEntry,
     projects_routes::{
@@ -622,6 +623,89 @@ fn resolve_and_validate_session_folders(
     Ok(resolved)
 }
 
+/// Who the session starts as in each writable Git folder in scope; a folder without a Git
+/// identity blocks the start with the `git config` commands to copy (never run by the app).
+async fn check_git_identity(
+    state: &AppState,
+    bindings: &[SessionFolderBinding],
+    folders: &[LinkedFolder],
+) -> Result<Vec<(String, flow_contracts::GitIdentity)>, Spec002ApiError> {
+    let scoped: Vec<&LinkedFolder> = bindings
+        .iter()
+        .filter_map(|b| folders.iter().find(|f| f.id == b.folder_id))
+        .collect();
+    state
+        .git_identity
+        .check_launch(&scoped)
+        .await
+        .map_err(|blocked| {
+            let field = |folder_id: &str| {
+                let idx = bindings.iter().position(|b| b.folder_id == folder_id);
+                format!("folder_bindings.{}.folder_id", idx.unwrap_or_default())
+            };
+            let mut missing = Vec::new();
+            let fields = blocked
+                .into_iter()
+                .map(|blocker| match blocker {
+                    LaunchBlocker::Missing(m) => {
+                        let err = field_err(
+                            field(&m.folder_id),
+                            "missing_git_identity",
+                            format!(
+                                "Git has no name and email to commit with in '{}'. Set them, then \
+                                 start again.",
+                                m.path.display()
+                            ),
+                        );
+                        missing.push(m);
+                        err
+                    }
+                    LaunchBlocker::Unreadable { folder_id, path } => field_err(
+                        field(&folder_id),
+                        "git_identity_unreadable",
+                        format!(
+                            "Git could not be read in '{}' to find who commits there. Check that \
+                             Git is installed and the folder is reachable, then start again.",
+                            path.display()
+                        ),
+                    ),
+                })
+                .collect();
+            let mut err = Spec002ApiError::unprocessable("A folder cannot commit with Git", fields);
+            // The commands to copy travel as data, never inside a message.
+            err.0.missing_git_identity = (!missing.is_empty()).then_some(missing);
+            err
+        })
+}
+
+/// The writable Git folders a code flow could not commit in, as a launch would answer them.
+async fn preflight_missing_identity(
+    state: &AppState,
+    flow_id: &FlowId,
+    launch: &FlowLaunch,
+    folders: &[LinkedFolder],
+) -> Option<Vec<flow_contracts::MissingGitIdentity>> {
+    let graph = resolve_flow_graph_for_lookup(state, flow_id).await?;
+    let agents: BTreeMap<AgentId, AgentProfile> = launch
+        .agents
+        .iter()
+        .map(|a| (a.id.clone(), a.clone()))
+        .collect();
+    if !flow_outputs_code(&graph, &agents, &launch.disabled) {
+        return None;
+    }
+    let scoped: Vec<&LinkedFolder> = folders.iter().collect();
+    let blocked = state.git_identity.check_launch(&scoped).await.err()?;
+    let missing: Vec<_> = blocked
+        .into_iter()
+        .filter_map(|b| match b {
+            LaunchBlocker::Missing(m) => Some(m),
+            LaunchBlocker::Unreadable { .. } => None,
+        })
+        .collect();
+    (!missing.is_empty()).then_some(missing)
+}
+
 fn validate_and_resolve_cards(
     cards: &mut [SessionCard],
     folder_bindings: Option<&[SessionFolderBinding]>,
@@ -1147,12 +1231,12 @@ pub(crate) async fn preflight_session(
         || default_workspace_record(&entry.root_path, now_utc_ms(), project_id).linked_folders,
         |r| r.linked_folders,
     );
-    let existing: Vec<String> = probe_linked_folders(folders)
+    let present: Vec<LinkedFolder> = probe_linked_folders(folders)
         .await
         .into_iter()
         .filter(|f| f.link_status != Some(FolderLinkStatus::NotFound))
-        .map(|f| f.id)
         .collect();
+    let existing: Vec<String> = present.iter().map(|f| f.id.clone()).collect();
     let mut defaults = compute_launch_defaults(
         &prior,
         Some(project_id),
@@ -1172,7 +1256,9 @@ pub(crate) async fn preflight_session(
         user_yolo.as_ref(),
     );
     defaults.yolo = Some(yolo.await);
+    let missing_git_identity = preflight_missing_identity(&state, flow_id, &launch, &present).await;
     Ok(Json(SessionPreflightResponse {
+        missing_git_identity,
         defaults,
         inputs: launch.flow.inputs,
         report: launch.report,
@@ -1378,6 +1464,11 @@ pub(crate) async fn create_session_as(
         &linked_folders,
         flow_returns_code,
     )?;
+    let started_as = if flow_returns_code {
+        check_git_identity(&state, &resolved_bindings, &linked_folders).await?
+    } else {
+        Vec::new()
+    };
 
     let session_id = SessionId::generate();
     let turns: Vec<_> = if let Some(launch) = &launch {
@@ -1569,6 +1660,7 @@ pub(crate) async fn create_session_as(
             return Err(err.into());
         }
     };
+    state.git_identity.record_started(&created.id, started_as);
     if let (Some(l), Some(blobs)) = (&launch, blobs) {
         start_launched_session(&state, &store, &created, &l.flow, &req, &yolo, blobs).await;
     }

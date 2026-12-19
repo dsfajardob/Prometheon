@@ -25,6 +25,7 @@ import {
   computeLast30DaysOverview,
   createBuilderApiClient,
   describeSessionStand,
+  differingFolders,
   findGateForAttention,
   instantiateTemplateWithFallback,
   listBuiltInFlowGraphTemplates,
@@ -38,6 +39,7 @@ import {
 import type {
   AttentionResolutionDecision,
   BuilderApiClient,
+  GitDeliveryApiClient,
   HarnessConfigApiClient,
   InstantiateTemplateResponse,
 } from '@prometheon/domain';
@@ -65,6 +67,7 @@ import {
 import { resolveApiBaseUrl } from '../origin';
 import { FlowTemplateGallery } from '../flows/FlowTemplateGallery';
 import { FolderUnavailableNote } from '../workspace/FolderUnavailableNote';
+import { CommitIdentityChip, ProjectIdentityNote, useIdentityOverviews } from './CommitIdentityChip';
 import {
   buildInputClassName,
   extractSubmissionError,
@@ -115,6 +118,8 @@ export interface HomeOverviewPageProps {
   readonly templates?: readonly FlowGraph[] | undefined;
   readonly harnessClient?: HarnessConfigApiClient | undefined;
   readonly builderClient?: BuilderApiClient | undefined;
+  /** Reads the commit identity; without one nothing is read and no chip shows. */
+  readonly identityClient?: GitDeliveryApiClient | undefined;
   readonly onOpenBuilder?: (() => void) | undefined;
   readonly onUseTemplate?:
     | ((template: FlowGraph) => void | Promise<void>)
@@ -283,10 +288,14 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
     templates,
     harnessClient,
     builderClient,
+    identityClient,
     onOpenBuilder,
     onUseTemplate,
     onTemplateInstantiated,
   } = props;
+
+  const identityProjectIds = useMemo(() => projects.filter((p) => p.available !== false).map((p) => p.id), [projects]);
+  const identity = useIdentityOverviews(identityClient, identityProjectIds);
 
   const [pendingTemplateId, setPendingTemplateId] = useState<FlowId | null>(null);
   const [builderPrompt, setBuilderPrompt] = useState<string>('');
@@ -594,6 +603,12 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
           title="Home"
           actions={
             <>
+              <CommitIdentityChip
+                global={identity.global}
+                anyFolderDiffers={Object.values(identity.byProject).some((o) => differingFolders(o, 1).shown.length > 0)}
+                checking={identity.checking}
+                onCheckAgain={identity.checkAgain}
+              />
               <Button
                 variant="secondary"
                 size="md"
@@ -1387,6 +1402,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                             : 'No sessions yet'}
                       </p>
                     )}
+                    <ProjectIdentityNote projectId={project.id} overview={identity.byProject[project.id]} />
                   </article>
                 );
               })}

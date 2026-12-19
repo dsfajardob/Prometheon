@@ -5,6 +5,8 @@
     clippy::wildcard_enum_match_arm
 )]
 
+mod support;
+
 use std::{
     collections::HashMap,
     num::NonZeroU32,
@@ -122,6 +124,7 @@ async fn start_spec002_daemon(data_dir: &Path, bin_dir: &Path) -> TestResult<Run
             port: 0,
             static_dir: None,
             allowed_origins: Vec::new(),
+            git_config_global: support::test_git_config(),
         },
         detector,
     )

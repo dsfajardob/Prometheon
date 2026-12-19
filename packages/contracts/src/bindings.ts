@@ -368,6 +368,11 @@ export type ApiErrorEnvelope = {
 	status: number,
 	detail: string,
 	fields: FieldValidationError[],
+	/**
+	 *  A refused launch: the writable Git folders without an identity, each with the commands
+	 *  to copy (the `missing_git_identity` fields say which binding).
+	 */
+	missing_git_identity?: MissingGitIdentity[] | null,
 };
 
 export type ApiErrorResponse = {
@@ -1815,6 +1820,26 @@ export type FlowValue = ({ Text: string }) & { Asset?: never; Json?: never; Work
 
 export type FolderAccessMode = "ReadWrite" | "ReadOnly";
 
+/**
+ *  One linked Git folder in `GET /api/git/identity`: who Git commits as there and where that
+ *  came from. Read when asked for, never stored.
+ */
+export type FolderIdentity = {
+	/**  The linked folder (`LinkedFolder::id`). */
+	folder_id: string,
+	path: string,
+	/**  `None`: Git has no identity there (`read`), or it was never read (not `read`). */
+	reading?: GitIdentityReading | null,
+	differs_from_global: boolean,
+	/**  Not read in the last minute, or never: `POST /api/git/identity/read` reads it again. */
+	stale: boolean,
+	/**
+	 *  Read at least once, however long ago: a `None` reading then means Git has no identity
+	 *  there, not that nobody looked.
+	 */
+	read?: boolean,
+};
+
 export type FolderLinkStatus = "Ready" | "NotFound" | "NotWritable" | "NonGit";
 
 export type FolderPreflightCategory = "Layout" | "State" | "Rules" | "Names" | "Place";
@@ -2351,6 +2376,24 @@ export type HeldBreakpointState = {
 /**  `system` follows the operating system's or the browser's locale. */
 export type HourCycle = "system" | "h24" | "h12";
 
+/**
+ *  `GET /api/git/identity` and `POST /api/git/identity/read`: the global identity and, for a
+ *  project, each of its linked Git folders.
+ */
+export type IdentityOverview = {
+	global?: GitIdentityReading | null,
+	/**  As [`FolderIdentity::stale`], for the global reading. */
+	stale: boolean,
+	/**  As [`FolderIdentity::read`], for the global reading. */
+	read?: boolean,
+	folders: FolderIdentity[],
+	/**
+	 *  The commands to copy that set the global identity, quoted for the daemon's platform
+	 *  (placeholders, never values; the app never runs them).
+	 */
+	commands?: string[],
+};
+
 export type ImportCustomAgentRequest = {
 	source_path: string,
 	library_item_id?: LibraryItemId | null,
@@ -2779,8 +2822,8 @@ export type MissingGitIdentity = {
 	folder_id: string,
 	path: string,
 	/**
-	 *  `git config user.name "<your name>"` and `git config user.email "<your email>"`, with
-	 *  placeholders, never values, to run in that folder.
+	 *  `git -C <folder> config user.name '<your name>'` and the same for `user.email`, quoted
+	 *  for the daemon's platform (`flow_engine::identity_commands`); placeholders, never values.
 	 */
 	commands: string[],
 };
@@ -3845,9 +3888,10 @@ cards?: CardId[] | null } |
 /**  The first Done card of this top-level session reached a target branch. Recorded once. */
 { type: "first_version_delivered"; delivery_id: DeliveryId } | 
 /**
- *  Git commits as someone else in this folder than when the session started (noticed in
- *  memory, never stored); the merge went ahead with the identity from `source`. Carries no
- *  name or address: the commit records those.
+ *  Git commits as someone else in this folder than when the session started (compared in
+ *  memory); the merge went ahead with the identity from `source`. Stored in the session's
+ *  event log like any event, with only `folder_id` and `source`: never a name or address
+ *  (the commit records those).
  */
 { type: "git_identity_changed"; folder_id: string; source: GitIdentitySource } | 
 /**
@@ -4005,6 +4049,11 @@ export type SessionPreflightResponse = {
 	report: SessionPreflightReport,
 	defaults: CreateSessionRequest,
 	inputs: FlowInputBindingDef[],
+	/**
+	 *  The writable Git folders without a Git identity: a launch of this code flow answers 422
+	 *  `missing_git_identity` with the same commands to copy.
+	 */
+	missing_git_identity?: MissingGitIdentity[] | null,
 };
 
 export type SessionStatus = "Running" | "NeedsYou" | 

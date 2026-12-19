@@ -1167,6 +1167,7 @@ dependencies = [
  "async-trait",
  "blake3",
  "flow-contracts",
+ "flow-engine",
  "reflink-copy",
  "sqlx",
  "tempfile",

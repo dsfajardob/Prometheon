@@ -5,6 +5,8 @@
     clippy::wildcard_enum_match_arm
 )]
 
+mod support;
+
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -302,6 +304,7 @@ async fn python_and_shell_execution_with_env_isolation_and_daemon_run() -> TestR
         DaemonConfig {
             data_dir,
             port: 0,
+            git_config_global: support::test_git_config(),
             ..DaemonConfig::default()
         },
         Arc::new(EmptyDetector),
@@ -992,6 +995,7 @@ async fn test_run_endpoint_parses_stdout_captures_stderr_and_enforces_timeout() 
         DaemonConfig {
             data_dir: data_dir.clone(),
             port: 0,
+            git_config_global: support::test_git_config(),
             ..DaemonConfig::default()
         },
         Arc::new(EmptyDetector),
@@ -1269,6 +1273,7 @@ async fn review_code_endpoint_unquarantines_imported_flow_and_records_history() 
         DaemonConfig {
             data_dir: data_dir.clone(),
             port: 0,
+            git_config_global: support::test_git_config(),
             ..DaemonConfig::default()
         },
         Arc::new(EmptyDetector),

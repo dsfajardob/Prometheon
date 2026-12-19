@@ -11,7 +11,7 @@ import type {
   SessionViewTab,
 } from '@prometheon/contracts';
 import { describeSessionStand, useNavigationStore, useProjectStore } from '@prometheon/domain';
-import type { Spec003ApiClient } from '@prometheon/domain';
+import type { GitDeliveryApiClient, Spec003ApiClient } from '@prometheon/domain';
 import {
   Badge,
   Button,
@@ -35,6 +35,8 @@ export interface ProjectSessionsTabProps {
   readonly agents?: readonly AgentProfile[] | undefined;
   readonly flows?: readonly FlowGraph[] | undefined;
   readonly spec003Client?: Spec003ApiClient | undefined;
+  /** Shows which identity each folder merges as in the new-session dialog. */
+  readonly identityClient?: GitDeliveryApiClient | undefined;
   readonly onOpenSession?:
     | ((sessionId: SessionId, tab?: SessionViewTab) => void)
     | undefined;
@@ -96,6 +98,7 @@ export function ProjectSessionsTab(
     agents = [],
     flows,
     spec003Client,
+    identityClient,
     onOpenSession,
     onStartSession,
     onSessionCreated,
@@ -238,6 +241,7 @@ export function ProjectSessionsTab(
           agents={agents}
           flows={flows}
           spec003Client={spec003Client}
+          identityClient={identityClient}
           onClose={(): void => {
             setIsNewModalOpen(false);
           }}

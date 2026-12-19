@@ -8,6 +8,8 @@
 //! `GET /api/settings/export`, `POST /api/settings/import` and `GET /api/settings/storage` over a
 //! temporary data folder, through the daemon's own router.
 
+mod support;
+
 use axum::{
     body::{Body, to_bytes},
     http::{Method, Request, StatusCode, header},
@@ -56,6 +58,7 @@ async fn export_import_round_trip_preview_and_refusals() -> TestResult {
     let daemon = start_daemon(DaemonConfig {
         data_dir: data_dir.clone(),
         port: 0,
+        git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     })
     .await?;
@@ -168,6 +171,7 @@ async fn import_names_every_refused_key_and_writes_the_rest() -> TestResult {
     let daemon = start_daemon(DaemonConfig {
         data_dir: data_dir.clone(),
         port: 0,
+        git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     })
     .await?;

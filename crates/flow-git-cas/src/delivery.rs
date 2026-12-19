@@ -108,6 +108,34 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
+    git_run(cwd, args, ceiling, &[]).await
+}
+
+/// [`git_raw`] with environment changes for the git process: `Some` sets a variable, `None`
+/// removes it.
+pub(crate) async fn git_raw_env<I, S>(
+    cwd: &Path,
+    args: I,
+    envs: &[(&str, Option<&OsStr>)],
+) -> ContractResult<GitOut>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    git_run(cwd, args, None, envs).await
+}
+
+/// The one git runner behind [`git_raw_below`] and [`git_raw_env`].
+async fn git_run<I, S>(
+    cwd: &Path,
+    args: I,
+    ceiling: Option<&Path>,
+    envs: &[(&str, Option<&OsStr>)],
+) -> ContractResult<GitOut>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
     let mut cmd = Command::new("git");
     if let Some(ceiling) = ceiling {
         cmd.env("GIT_CEILING_DIRECTORIES", ceiling);
@@ -120,6 +148,12 @@ where
         .env("GIT_TERMINAL_PROMPT", "0");
     for key in ISOLATED_GIT_ENV_KEYS {
         cmd.env_remove(key);
+    }
+    for (key, value) in envs {
+        match value {
+            Some(value) => cmd.env(key, value),
+            None => cmd.env_remove(key),
+        };
     }
     let out = tokio::time::timeout(GIT_TIMEOUT, cmd.output())
         .await
@@ -314,12 +348,12 @@ fn unsupported<T>(what: &str) -> ContractResult<T> {
 
 #[async_trait]
 impl DeliveryDriver for GitDeliveryDriver {
-    async fn identity(&self, _repo: &Path) -> ContractResult<Option<GitIdentityReading>> {
-        unsupported("read the Git identity")
+    async fn identity(&self, repo: &Path) -> ContractResult<Option<GitIdentityReading>> {
+        crate::identity::read_identity(repo).await
     }
 
     async fn global_identity(&self) -> ContractResult<Option<GitIdentityReading>> {
-        unsupported("read the Git identity")
+        crate::identity::read_global_identity().await
     }
 
     async fn ensure_session_branch(

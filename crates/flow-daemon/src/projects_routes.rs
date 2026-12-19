@@ -1021,6 +1021,7 @@ pub(crate) async fn resolve_folder_write(
 }
 
 async fn save_folder_in_store(
+    identity: &crate::git_identity_cache::GitIdentityCache,
     store: &WorkspaceStore,
     existing: &[LinkedFolder],
     folder_id: String,
@@ -1051,6 +1052,10 @@ async fn save_folder_in_store(
         init_folder(&mut folder, None).await?;
     }
     store.db().upsert_linked_folder(&folder).await?;
+    // A linked Git folder is read again: its identity may differ from the global one.
+    if folder.is_git_repo == Some(true) {
+        identity.reread(Some(&folder.path)).await;
+    }
     Ok((status_on_save, Json(folder)).into_response())
 }
 
@@ -1092,6 +1097,7 @@ async fn create_project_folder(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(generate_linked_folder_id);
     save_folder_in_store(
+        &state.git_identity,
         &store,
         &existing,
         fid,
@@ -1108,7 +1114,16 @@ async fn update_folder(
     Json(input): Json<LinkedFolderInput>,
 ) -> Result<Response, Spec002ApiError> {
     let (_, store, existing) = resolve_folder_write(&state, None, Some(&id)).await?;
-    save_folder_in_store(&store, &existing, id, input, None, StatusCode::OK).await
+    save_folder_in_store(
+        &state.git_identity,
+        &store,
+        &existing,
+        id,
+        input,
+        None,
+        StatusCode::OK,
+    )
+    .await
 }
 
 async fn update_project_folder(
@@ -1117,7 +1132,16 @@ async fn update_project_folder(
     Json(input): Json<LinkedFolderInput>,
 ) -> Result<Response, Spec002ApiError> {
     let (_, store, existing) = resolve_folder_write(&state, Some(pid), Some(&fid)).await?;
-    save_folder_in_store(&store, &existing, fid, input, None, StatusCode::OK).await
+    save_folder_in_store(
+        &state.git_identity,
+        &store,
+        &existing,
+        fid,
+        input,
+        None,
+        StatusCode::OK,
+    )
+    .await
 }
 
 async fn delete_folder(
