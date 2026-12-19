@@ -1,0 +1,817 @@
+#![forbid(unsafe_code)]
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::wildcard_enum_match_arm
+)]
+
+//! `/api/plugins/{id}/actions|data|traces` (PLUGHOST-02, D-078): the host runs a plugin's declared
+//! action on an explicit POST through the bounded runner and logs it, and reads the JSON files its
+//! manifest declares. Every route answers only for a plugin effective in the named project, found
+//! by the same resolver path runs use; anything else is 404. A GET reads only inside the plugin's
+//! data folder, follows no symlink, creates nothing and starts no process.
+
+use std::{
+    collections::BTreeMap,
+    io::{Read, Write},
+    path::PathBuf,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use axum::{
+    Json, Router,
+    extract::{Path as AxumPath, Query, State},
+    http::StatusCode,
+    routing::{get, post},
+};
+use flow_contracts::*;
+use flow_engine::{
+    InstalledPluginInput, PluginLayerInputs, collect_secret_pattern_hits, invalid_plugin_settings,
+    resolve_effective_plugins,
+};
+use flow_harnesses::{PluginCallLimits, PluginServerSpec, run_plugin_tool};
+use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
+
+use crate::{
+    error::{DaemonError, Spec002ApiError},
+    library_db::LibraryConfigStore,
+    plugins_routes::installed_entries,
+    projects_routes::open_project_store_for_write,
+    routes::AppState,
+};
+
+/// The largest data or trace file the host reads.
+const MAX_JSON_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_TRACE_FILES: usize = 50;
+const MAX_TRACE_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_WALK_ENTRIES: usize = 10_000;
+const MAX_WALK_DEPTH: usize = 16;
+/// The host-written action log, in the plugin's data folder.
+const ACTION_LOG: &str = "actions.log.jsonl";
+const REDACTED: &str = "[redacted]";
+
+type Res<T> = Result<T, Spec002ApiError>;
+
+/// A plugin effective in one project: what the routes need of it.
+struct Effective {
+    root: PathBuf,
+    /// The data folder's segments below the workspace root (from `WorkspacePaths`).
+    data_rel: Vec<String>,
+    plugin_root: PathBuf,
+    manifest: PrometheonPluginManifest,
+    settings: BTreeMap<String, Value>,
+}
+
+fn refused(
+    status: StatusCode,
+    detail: impl Into<String>,
+    refusal: PluginRefusal,
+) -> Spec002ApiError {
+    let mut err = Spec002ApiError::new(status, detail, vec![]);
+    err.0.plugin_refusal = Some(refusal);
+    err
+}
+
+fn not_on(id: &str) -> Spec002ApiError {
+    let detail = format!("Plugin '{id}' is not on for this project");
+    refused(
+        StatusCode::NOT_FOUND,
+        detail,
+        PluginRefusal::PluginNotEnabled,
+    )
+}
+
+fn path_refused(status: StatusCode, rel: &str) -> Spec002ApiError {
+    let detail = format!("No declared data file '{rel}'");
+    refused(status, detail, PluginRefusal::DataPathRefused)
+}
+
+fn internal(e: impl std::fmt::Display) -> Spec002ApiError {
+    DaemonError::Internal(e.to_string()).into()
+}
+
+/// The plugin as runs resolve it for `project`: the installed list for that workspace (a missing
+/// Git copy counts as changed files), then the app and project layers. 404 unless it is on.
+async fn effective(st: &AppState, id: &str, project: &ProjectId) -> Res<Effective> {
+    let ws = st
+        .db
+        .get_workspace(project)
+        .await?
+        .ok_or_else(|| not_on(id))?;
+    let paths = WorkspacePaths::of(&ws.root_path);
+    let data_dir = paths.plugin_data_dir(id).ok_or_else(|| not_on(id))?;
+    let data_rel = (data_dir
+        .strip_prefix(&ws.root_path)
+        .map_err(internal)?
+        .components())
+    .map(|c| c.as_os_str().to_string_lossy().into_owned())
+    .collect();
+    // An unreadable settings file means no plugin, as in a run (fail closed).
+    let ps: ProjectSettingsFile = match tokio::fs::read_to_string(&paths.settings_file).await {
+        Ok(raw) => serde_json::from_str(&raw).map_err(|_| not_on(id))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => ProjectSettingsFile::default(),
+        Err(_) => return Err(not_on(id)),
+    };
+    let cfg = LibraryConfigStore::new(&st.data_dir).load()?;
+    let (c, r) = (cfg.clone(), ws.root_path.clone());
+    let listed = tokio::task::spawn_blocking(move || installed_entries(&c, &r))
+        .await
+        .map_err(internal)?;
+    let entry = (listed.iter())
+        .find(|e| {
+            e.record
+                .as_ref()
+                .is_some_and(|r| r.plugin_id.as_str() == id)
+        })
+        .ok_or_else(|| not_on(id))?;
+    let record = entry.record.as_ref().ok_or_else(|| not_on(id))?;
+    let input = InstalledPluginInput {
+        record,
+        manifest: &entry.manifest,
+        compatibility: &entry.compatibility,
+        review_hash: &entry.review_hash,
+        pin_matches: matches!(entry.state, PluginState::Off | PluginState::On),
+    };
+    let layers = PluginLayerInputs {
+        app_settings: &cfg.plugin_settings,
+        project: &ps,
+        agent_file: None,
+        agent: None,
+        flow_node: None,
+        session: None,
+    };
+    let resolved = resolve_effective_plugins(&[input], &layers, PluginRunKind::Work, true);
+    let on = resolved
+        .into_iter()
+        .find(|p| p.enabled)
+        .ok_or_else(|| not_on(id))?;
+    let src = (cfg.sources.iter())
+        .find(|s| s.id == record.source_id)
+        .ok_or_else(|| not_on(id))?;
+    let plugin_root = match src.kind {
+        LibrarySourceKind::LocalFolder | LibrarySourceKind::BuiltinPlugin => {
+            PathBuf::from(&src.location)
+        }
+        LibrarySourceKind::GitHub => paths
+            .library_source_dir(&src.id)
+            .ok_or_else(|| not_on(id))?,
+        LibrarySourceKind::LocalMcp => return Err(not_on(id)),
+    };
+    Ok(Effective {
+        root: ws.root_path,
+        data_rel,
+        plugin_root,
+        manifest: entry.manifest.clone(),
+        settings: on.settings,
+    })
+}
+
+/// Pure. The segments of a relative path, or `None` for an empty, absolute, NUL, backslash,
+/// drive, `.` or `..` path.
+fn safe_segments(rel: &str) -> Option<Vec<&str>> {
+    if rel.is_empty() || rel.starts_with('/') || rel.contains(['\0', '\\', ':']) {
+        return None;
+    }
+    let segments: Vec<&str> = rel.split('/').collect();
+    let ok = |s: &&str| !s.is_empty() && *s != "." && *s != "..";
+    segments.iter().all(ok).then_some(segments)
+}
+
+/// Pure. `*` and `?` match inside one segment.
+fn segment_match(p: &[u8], s: &[u8]) -> bool {
+    match (p.split_first(), s.split_first()) {
+        (Some((b'*', rest)), _) => {
+            segment_match(rest, s) || s.split_first().is_some_and(|(_, t)| segment_match(p, t))
+        }
+        (Some((b'?', rest)), Some((_, t))) => segment_match(rest, t),
+        (Some((c, rest)), Some((d, t))) => c == d && segment_match(rest, t),
+        (None, None) => true,
+        (Some(_), None) | (None, Some(_)) => false,
+    }
+}
+
+/// Pure. A path's segments against a glob's; `**` matches any number of segments.
+fn glob_match(pattern: &[&str], path: &[&str]) -> bool {
+    match (pattern.split_first(), path.split_first()) {
+        (Some((&"**", rest)), _) => {
+            glob_match(rest, path)
+                || path
+                    .split_first()
+                    .is_some_and(|(_, t)| glob_match(pattern, t))
+        }
+        (Some((p, rest)), Some((s, t))) => {
+            segment_match(p.as_bytes(), s.as_bytes()) && glob_match(rest, t)
+        }
+        (None, None) => true,
+        (Some(_), None) | (None, Some(_)) => false,
+    }
+}
+
+fn matches_glob(glob: &str, segments: &[&str]) -> bool {
+    glob_match(&glob.split('/').collect::<Vec<_>>(), segments)
+}
+
+/// What a folder entry is, read without following it.
+#[derive(PartialEq)]
+enum Kind {
+    Dir,
+    File,
+    Other,
+}
+
+/// Unix: every folder is opened from a handle on the workspace root, one segment at a time, with
+/// `O_NOFOLLOW|O_DIRECTORY`, and files last with `O_NOFOLLOW|O_NONBLOCK` then `fstat`, so no
+/// symlink is followed and nothing is swapped between a check and an open.
+#[cfg(unix)]
+mod fsx {
+    use std::{fs::File, io, path::Path};
+
+    use rustix::{
+        fd::OwnedFd,
+        fs::{
+            AtFlags, Dir as RawDir, FileType, Mode, OFlags, fchmod, fstat, mkdirat, openat, statat,
+        },
+        io::Errno,
+    };
+
+    use super::{ACTION_LOG, Kind};
+
+    pub type Dir = OwnedFd;
+    const DIR: OFlags = OFlags::RDONLY
+        .union(OFlags::DIRECTORY)
+        .union(OFlags::NOFOLLOW)
+        .union(OFlags::CLOEXEC);
+    const FILE: OFlags = OFlags::NOFOLLOW
+        .union(OFlags::NONBLOCK)
+        .union(OFlags::CLOEXEC);
+
+    pub fn child_dir(dir: &Dir, name: &str) -> io::Result<Dir> {
+        Ok(openat(dir, name, DIR, Mode::empty())?)
+    }
+
+    /// The folder `segments` below `root`; `create` makes each missing one (never through a link).
+    pub fn open_dir(root: &Path, segments: &[&str], create: bool) -> io::Result<Dir> {
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+        let mut dir = rustix::fs::open(root, flags, Mode::empty())?;
+        for name in segments {
+            dir = match openat(&dir, *name, DIR, Mode::empty()) {
+                Err(e) if create && e == Errno::NOENT => {
+                    match mkdirat(&dir, *name, Mode::from_raw_mode(0o755)) {
+                        Err(e) if e != Errno::EXIST => return Err(e.into()),
+                        Ok(()) | Err(_) => child_dir(&dir, name)?,
+                    }
+                }
+                opened => opened?,
+            };
+        }
+        Ok(dir)
+    }
+
+    fn regular(fd: OwnedFd) -> io::Result<(File, rustix::fs::Stat)> {
+        let st = fstat(&fd)?;
+        if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile {
+            return Err(io::Error::other("not a regular file"));
+        }
+        Ok((File::from(fd), st))
+    }
+
+    pub fn open_file(dir: &Dir, name: &str) -> io::Result<File> {
+        Ok(regular(openat(dir, name, FILE | OFlags::RDONLY, Mode::empty())?)?.0)
+    }
+
+    pub fn list_dir(dir: &Dir) -> io::Result<Vec<(String, Kind)>> {
+        let mut out = Vec::new();
+        for entry in RawDir::read_from(dir)? {
+            let entry = entry?;
+            let Some(name) = entry
+                .file_name()
+                .to_str()
+                .ok()
+                .filter(|n| *n != "." && *n != "..")
+            else {
+                continue;
+            };
+            let mut kind = entry.file_type();
+            if kind == FileType::Unknown {
+                let st = statat(dir, entry.file_name(), AtFlags::SYMLINK_NOFOLLOW)?;
+                kind = FileType::from_raw_mode(st.st_mode);
+            }
+            let kind = if kind == FileType::Directory {
+                Kind::Dir
+            } else if kind == FileType::RegularFile {
+                Kind::File
+            } else {
+                Kind::Other
+            };
+            out.push((name.to_owned(), kind));
+        }
+        Ok(out)
+    }
+
+    /// The action log, append-only: a regular file with one link, owned by this user, mode 0600.
+    pub fn open_log(dir: &Dir) -> io::Result<File> {
+        let flags = FILE | OFlags::WRONLY | OFlags::APPEND | OFlags::CREATE;
+        let fd = openat(dir, ACTION_LOG, flags, Mode::from_raw_mode(0o600))?;
+        let (file, st) = regular(fd)?;
+        if st.st_nlink != 1 || st.st_uid != rustix::process::getuid().as_raw() {
+            return Err(io::Error::other("it has another link or another owner"));
+        }
+        fchmod(&file, Mode::from_raw_mode(0o600))?;
+        Ok(file)
+    }
+}
+
+/// Non-Unix: no `openat`, so the earlier checks stay: each component is refused when it is a
+/// symlink, checked right before it is opened (a check-then-open race remains here).
+#[cfg(not(unix))]
+mod fsx {
+    use std::{
+        fs::{File, OpenOptions},
+        io,
+        path::{Path, PathBuf},
+    };
+
+    use super::{ACTION_LOG, Kind};
+
+    pub type Dir = PathBuf;
+
+    fn real(path: &Path, want_dir: bool) -> io::Result<()> {
+        let meta = std::fs::symlink_metadata(path)?;
+        if meta.file_type().is_symlink() || meta.is_dir() != want_dir {
+            return Err(io::Error::other("symlink or wrong kind refused"));
+        }
+        Ok(())
+    }
+
+    pub fn child_dir(dir: &Dir, name: &str) -> io::Result<Dir> {
+        let path = dir.join(name);
+        real(&path, true)?;
+        Ok(path)
+    }
+
+    pub fn open_dir(root: &Path, segments: &[&str], create: bool) -> io::Result<Dir> {
+        let mut path = root.to_path_buf();
+        for name in segments {
+            path.push(name);
+            if create && std::fs::symlink_metadata(&path).is_err() {
+                std::fs::create_dir(&path)?;
+            }
+            real(&path, true)?;
+        }
+        Ok(path)
+    }
+
+    pub fn open_file(dir: &Dir, name: &str) -> io::Result<File> {
+        let path = dir.join(name);
+        real(&path, false)?;
+        File::open(path)
+    }
+
+    pub fn list_dir(dir: &Dir) -> io::Result<Vec<(String, Kind)>> {
+        let mut out = Vec::new();
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let (kind, Some(name)) = (
+                entry.file_type()?,
+                entry.file_name().to_str().map(str::to_owned),
+            ) else {
+                continue;
+            };
+            let kind = match (kind.is_dir(), kind.is_file()) {
+                (true, _) => Kind::Dir,
+                (false, true) => Kind::File,
+                (false, false) => Kind::Other,
+            };
+            out.push((name, kind));
+        }
+        Ok(out)
+    }
+
+    pub fn open_log(dir: &Dir) -> io::Result<File> {
+        let path = dir.join(ACTION_LOG);
+        if std::fs::symlink_metadata(&path).is_ok() {
+            real(&path, false)?;
+        }
+        OpenOptions::new().append(true).create(true).open(path)
+    }
+}
+
+enum ReadErr {
+    Missing,
+    TooLarge,
+}
+
+/// The bytes of `data_rel/<segments>` below `root`, at most 2 MiB, through no symlink.
+fn read_capped(
+    root: &std::path::Path,
+    data_rel: &[String],
+    segments: &[&str],
+) -> Result<Vec<u8>, ReadErr> {
+    let (name, dirs) = segments.split_last().ok_or(ReadErr::Missing)?;
+    let path: Vec<&str> = data_rel
+        .iter()
+        .map(String::as_str)
+        .chain(dirs.iter().copied())
+        .collect();
+    let dir = fsx::open_dir(root, &path, false).map_err(|_| ReadErr::Missing)?;
+    let file = fsx::open_file(&dir, name).map_err(|_| ReadErr::Missing)?;
+    if file.metadata().map_err(|_| ReadErr::Missing)?.len() > MAX_JSON_BYTES {
+        return Err(ReadErr::TooLarge);
+    }
+    let mut bytes = Vec::new();
+    (file.take(MAX_JSON_BYTES + 1).read_to_end(&mut bytes)).map_err(|_| ReadErr::Missing)?;
+    if bytes.len() as u64 > MAX_JSON_BYTES {
+        return Err(ReadErr::TooLarge);
+    }
+    Ok(bytes)
+}
+
+/// `GET /api/plugins/{id}/data/{*path}`: one declared JSON file of the data folder.
+async fn get_data(
+    State(st): State<AppState>,
+    AxumPath((id, rel)): AxumPath<(String, String)>,
+    Query(q): Query<PluginProjectQuery>,
+) -> Res<Json<Value>> {
+    let e = effective(&st, &id, &q.project_id).await?;
+    let Some(segments) = safe_segments(&rel) else {
+        return Err(path_refused(StatusCode::UNPROCESSABLE_ENTITY, &rel));
+    };
+    let globs = (e.manifest.contributes.as_ref()).map_or(&[][..], |c| c.data_globs.as_slice());
+    if !globs.iter().any(|g| matches_glob(g, &segments)) {
+        return Err(path_refused(StatusCode::NOT_FOUND, &rel));
+    }
+    let parts: Vec<String> = segments.into_iter().map(str::to_owned).collect();
+    let read = tokio::task::spawn_blocking(move || {
+        let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
+        read_capped(&e.root, &e.data_rel, &parts)
+    });
+    match read.await.map_err(internal)? {
+        Ok(bytes) => serde_json::from_slice(&bytes).map(Json).map_err(|_| {
+            refused(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                format!("'{rel}' is not JSON"),
+                PluginRefusal::DataPathRefused,
+            )
+        }),
+        Err(ReadErr::Missing) => Err(path_refused(StatusCode::NOT_FOUND, &rel)),
+        Err(ReadErr::TooLarge) => Err(refused(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "The data file is over 2 MiB.",
+            PluginRefusal::DataFileTooLarge,
+        )),
+    }
+}
+
+/// The data folder's files matching `glob`, by path; at most 50 files and 8 MiB read, files over
+/// 2 MiB skipped. `truncated` when a cap stopped the walk or the read, or a file was skipped.
+fn walk_traces(e: &Effective, glob: &str, q: &PluginTraceQuery) -> PluginTraceList {
+    let mut list = PluginTraceList {
+        traces: Vec::new(),
+        truncated: false,
+    };
+    let rel: Vec<&str> = e.data_rel.iter().map(String::as_str).collect();
+    let Ok(base) = fsx::open_dir(&e.root, &rel, false) else {
+        return list;
+    };
+    let (mut stack, mut candidates, mut seen) = (vec![(String::new(), base, 0)], Vec::new(), 0);
+    'walk: while let Some((prefix, dir, depth)) = stack.pop() {
+        for (name, kind) in fsx::list_dir(&dir).unwrap_or_default() {
+            seen += 1;
+            if seen > MAX_WALK_ENTRIES {
+                list.truncated = true;
+                break 'walk;
+            }
+            let path = if prefix.is_empty() {
+                name.clone()
+            } else {
+                format!("{prefix}/{name}")
+            };
+            if kind == Kind::Dir && depth >= MAX_WALK_DEPTH {
+                list.truncated = true;
+            } else if kind == Kind::Dir {
+                if let Ok(child) = fsx::child_dir(&dir, &name) {
+                    stack.push((path, child, depth + 1));
+                }
+            } else if kind == Kind::File && matches_glob(glob, &path.split('/').collect::<Vec<_>>())
+            {
+                candidates.push(path);
+            }
+        }
+    }
+    candidates.sort();
+    let mut total = 0u64;
+    let wants = |content: &Value, key: &str, want: Option<&str>| {
+        want.is_none_or(|w| content.get(key).and_then(Value::as_str) == Some(w))
+    };
+    for path in candidates {
+        if list.traces.len() >= MAX_TRACE_FILES {
+            list.truncated = true;
+            break;
+        }
+        let bytes = match read_capped(&e.root, &e.data_rel, &path.split('/').collect::<Vec<_>>()) {
+            Ok(bytes) => bytes,
+            Err(ReadErr::TooLarge) => {
+                list.truncated = true;
+                continue;
+            }
+            Err(ReadErr::Missing) => continue,
+        };
+        total += bytes.len() as u64;
+        if total > MAX_TRACE_BYTES {
+            list.truncated = true;
+            break;
+        }
+        let Ok(content) = serde_json::from_slice::<Value>(&bytes) else {
+            continue;
+        };
+        if wants(&content, "run_id", q.run_id.as_ref().map(RunId::as_str))
+            && wants(
+                &content,
+                "node_id",
+                q.node_id.as_ref().map(|n| n.0.as_str()),
+            )
+        {
+            list.traces.push(PluginTraceFile { path, content });
+        }
+    }
+    list
+}
+
+/// `GET /api/plugins/{id}/traces`: the files matching the inspector trace glob, by run and node.
+async fn get_traces(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Query(q): Query<PluginTraceQuery>,
+) -> Res<Json<PluginTraceList>> {
+    let e = effective(&st, &id, &q.project_id).await?;
+    let Some(glob) = e
+        .manifest
+        .inspector_trace
+        .as_ref()
+        .map(|t| t.relative_glob.clone())
+    else {
+        return Err(refused(
+            StatusCode::NOT_FOUND,
+            format!("Plugin '{id}' declares no trace"),
+            PluginRefusal::DataPathRefused,
+        ));
+    };
+    let walk = tokio::task::spawn_blocking(move || walk_traces(&e, &glob, &q));
+    Ok(Json(walk.await.map_err(internal)?))
+}
+
+fn is_secret(text: &str) -> bool {
+    !collect_secret_pattern_hits(text).is_empty()
+}
+
+/// A key the secret scan flags once a value is assigned to it (`GITHUB_TOKEN`, `*_KEY`, ...).
+fn is_key_variable(key: &str) -> bool {
+    const PROBE: &str = "Zq9xV2mK7pL4wR8tY6uB";
+    [key.to_owned(), key.to_ascii_uppercase()]
+        .iter()
+        .any(|k| is_secret(&format!("{k}={PROBE}")))
+}
+
+/// Redacts every key-shaped string and key, the whole value under a key-variable name, and a
+/// `key=value` pair the scan flags.
+fn redact(v: &mut Value) {
+    match v {
+        Value::String(s) => {
+            if is_secret(s) {
+                *s = REDACTED.to_owned();
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(redact),
+        Value::Object(map) => {
+            for (key, mut item) in std::mem::take(map) {
+                let key = if is_secret(&key) {
+                    REDACTED.to_owned()
+                } else {
+                    key
+                };
+                let pair = item
+                    .as_str()
+                    .is_some_and(|s| is_secret(&format!("{key}={s}")));
+                if is_key_variable(&key) || pair {
+                    item = Value::String(REDACTED.to_owned());
+                } else {
+                    redact(&mut item);
+                }
+                map.insert(key, item);
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+}
+
+/// Longest failure message kept in the log; the rest is named by its size and hash.
+const LOGGED_MESSAGE_BYTES: usize = 1024;
+
+/// `text` cut to at most `max` bytes on a character boundary.
+fn cut_at_char(text: &str, max: usize) -> &str {
+    let mut end = max.min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+/// The log line of one call: redacted arguments, the outcome kind, and of the output only its
+/// size and hash. A failure message (which can come from the plugin) is kept to its first KiB,
+/// with the full size and hash.
+fn log_line(
+    action_id: String,
+    arguments: Value,
+    at_utc_ms: i64,
+    result: &PluginToolResult,
+) -> Res<String> {
+    let mut result = result.clone();
+    if let PluginToolOutcome::Ok { content, .. } = &mut result.outcome {
+        let output = content.to_string();
+        let hash = blake3::hash(output.as_bytes()).to_hex().to_string();
+        *content = json!({ "output_bytes": output.len(), "output_blake3": hash });
+    }
+    if let PluginToolOutcome::Failed { message } = &mut result.outcome
+        && message.len() > LOGGED_MESSAGE_BYTES
+    {
+        let hash = blake3::hash(message.as_bytes()).to_hex().to_string();
+        let kept = cut_at_char(message, LOGGED_MESSAGE_BYTES);
+        *message = format!("{kept}… [{} bytes, blake3 {hash}]", message.len());
+    }
+    let entry = PluginActionLogEntry {
+        action_id,
+        arguments,
+        at_utc_ms,
+        result,
+    };
+    let mut value = serde_json::to_value(entry).map_err(DaemonError::from)?;
+    redact(&mut value);
+    Ok(format!("{value}\n"))
+}
+
+/// `POST /api/plugins/{id}/actions/{action}`: runs a declared action once, bounded, and logs it
+/// before answering. The log is opened and checked before the plugin starts; the call and the
+/// write run on their own task, so a dropped request still finishes and records it.
+async fn post_action(
+    State(st): State<AppState>,
+    AxumPath((id, action_id)): AxumPath<(String, String)>,
+    Json(req): Json<PluginActionRequest>,
+) -> Res<Json<PluginToolResult>> {
+    let e = effective(&st, &id, &req.project_id).await?;
+    let actions = (e.manifest.contributes.as_ref()).map_or(&[][..], |c| c.actions.as_slice());
+    let (Some(action), Some(server)) = (
+        actions.iter().find(|a| a.id == action_id).cloned(),
+        e.manifest.mcp_server.clone(),
+    ) else {
+        let detail = format!("No action '{action_id}'");
+        return Err(refused(
+            StatusCode::NOT_FOUND,
+            detail,
+            PluginRefusal::UnknownAction,
+        ));
+    };
+    // Arguments have no scope: only key, type and range are checked.
+    let schema: Vec<PluginSettingField> = (action.arguments.iter().cloned())
+        .map(|f| PluginSettingField { scopes: None, ..f })
+        .collect();
+    let bad = invalid_plugin_settings(&schema, PluginSettingScope::Project, &req.arguments);
+    if let Some(first) = bad.first() {
+        let fields: Vec<FieldValidationError> = (bad.iter())
+            .map(|key| FieldValidationError {
+                message: format!(
+                    "'{key}' is not an argument of this action, or not a valid value."
+                ),
+                field: format!("arguments.{key}"),
+                code: "invalid_argument".to_owned(),
+            })
+            .collect();
+        let mut err = Spec002ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Invalid arguments.",
+            fields,
+        );
+        err.0.plugin_refusal = Some(PluginRefusal::InvalidArguments {
+            field: format!("arguments.{first}"),
+        });
+        return Err(err);
+    }
+    let mut arguments = req.arguments;
+    for f in &action.arguments {
+        if let Some(default) = &f.default_value {
+            arguments
+                .entry(f.key.clone())
+                .or_insert_with(|| default.clone());
+        }
+    }
+    // A write: take the project's folder lock, then make and check the data folder and the log.
+    let _store = open_project_store_for_write(&st, &e.root).await?;
+    let (root, rel) = (e.root.clone(), e.data_rel.clone());
+    let log = tokio::task::spawn_blocking(move || {
+        let rel: Vec<&str> = rel.iter().map(String::as_str).collect();
+        fsx::open_log(&fsx::open_dir(&root, &rel, true)?)
+    });
+    let mut log = log.await.map_err(internal)?.map_err(|err| {
+        let detail = format!(
+            "The plugin's action log cannot be opened safely, so the action did not start: {err}"
+        );
+        Spec002ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, detail, vec![])
+    })?;
+    let spec = PluginServerSpec {
+        plugin_id: PluginId::new(id.as_str()),
+        server,
+        plugin_root: e.plugin_root,
+        workspace_root: e.root,
+        settings_json: serde_json::to_string(&e.settings).map_err(DaemonError::from)?,
+        run_id: None,
+        env_names: e.manifest.env_names,
+    };
+    let task = tokio::spawn(async move {
+        let at_utc_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+        let limits =
+            PluginCallLimits::from_seconds(action.timeout_seconds, CancellationToken::new());
+        let args = Value::Object(arguments.into_iter().collect());
+        let result = run_plugin_tool(
+            &spec,
+            &action.tool,
+            args.clone(),
+            PluginCallReason::Action,
+            &limits,
+        )
+        .await;
+        let line = log_line(action.id, args, at_utc_ms, &result)?;
+        let written = tokio::task::spawn_blocking(move || log.write_all(line.as_bytes()));
+        written
+            .await
+            .map_err(internal)?
+            .map_err(DaemonError::from)?;
+        Ok::<_, Spec002ApiError>(result)
+    });
+    Ok(Json(task.await.map_err(internal)??))
+}
+
+/// Sub-router for the plugin host routes.
+pub fn plugin_host_router() -> Router<AppState> {
+    Router::new()
+        .route("/plugins/{id}/actions/{action}", post(post_action))
+        .route("/plugins/{id}/data/{*path}", get(get_data))
+        .route("/plugins/{id}/traces", get(get_traces))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_failure_message_is_cut_in_the_log() -> Result<(), Box<dyn std::error::Error>> {
+        let long = "é".repeat(3000);
+        let result = PluginToolResult {
+            plugin_id: PluginId::new("p"),
+            tool: "t".to_owned(),
+            reason: PluginCallReason::Action,
+            outcome: PluginToolOutcome::Failed {
+                message: long.clone(),
+            },
+            duration_ms: 1,
+        };
+        let line = log_line("a".to_owned(), json!({}), 1, &result).map_err(|e| format!("{e:?}"))?;
+        assert!(
+            line.len() < 2 * LOGGED_MESSAGE_BYTES,
+            "{} bytes",
+            line.len()
+        );
+        let hash = blake3::hash(long.as_bytes()).to_hex().to_string();
+        assert!(line.contains(&format!("[{} bytes, blake3 {hash}]", long.len())));
+        Ok(())
+    }
+
+    #[test]
+    fn globs_paths_and_redaction() {
+        let seg = |s: &'static str| s.split('/').collect::<Vec<_>>();
+        for (glob, path, ok) in [
+            ("*.json", "a.json", true),
+            ("*.json", "d/a.json", false),
+            ("views/*.json", "views/x.json", true),
+            ("**/*.json", "a/b/c.json", true),
+            ("**/*.json", "c.json", true),
+            ("p?.json", "pa.json", true),
+            ("*.json", "a.txt", false),
+        ] {
+            assert_eq!(matches_glob(glob, &seg(path)), ok, "{glob} {path}");
+        }
+        for bad in ["", "/etc/x", "a/../b", "./a", "a//b", "a\\b", "c:x", "a\0b"] {
+            assert_eq!(safe_segments(bad), None, "{bad:?}");
+        }
+        assert_eq!(safe_segments("a/b.json"), Some(vec!["a", "b.json"]));
+        let key = "sk-test0123456789abcdefXYZ";
+        let mut v = json!({ "text": "hi", "github_token": { "deep": ["plain"] },
+            "list": [key, { key: 1 }], "n": 3 });
+        redact(&mut v);
+        assert_eq!(
+            v,
+            json!({ "text": "hi", "github_token": REDACTED, "list": [REDACTED, { REDACTED: 1 }], "n": 3 })
+        );
+    }
+}

@@ -389,6 +389,54 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         .ok_or("missing builder draft id")?
         .to_owned();
 
+    // An effective plugin with a declared data file and a trace, so the plugin GETs read files.
+    let pkg = tmp.path().join("plugin_pkg");
+    tokio::fs::create_dir_all(&pkg).await?;
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/plugins/echo-plugin");
+    let mut manifest: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(
+        fixture.join("prometheon-plugin.json"),
+    )?)?;
+    manifest["capabilities"] = json!(["mcp_tools", "inspector_trace"]);
+    manifest["inspector_trace"] = json!({ "label": "Trace", "relative_glob": "traces/*.json" });
+    manifest["contributes"] = json!({ "data_globs": ["views/*.json"] });
+    std::fs::write(pkg.join("prometheon-plugin.json"), manifest.to_string())?;
+    std::fs::copy(fixture.join("server.mjs"), pkg.join("server.mjs"))?;
+    let source = json!({ "kind": "local_folder", "path": pkg });
+    let (_, shown) = send_raw(
+        &daemon,
+        Method::POST,
+        "/api/plugins/preview",
+        Some(source.clone()),
+    )
+    .await?;
+    let shown: serde_json::Value = serde_json::from_slice(&shown)?;
+    let install = json!({ "source": source, "approved_review_hash": shown["review_hash"], "expected_pin": shown["pin"] });
+    let (install_st, _) =
+        send_raw(&daemon, Method::POST, "/api/plugins/install", Some(install)).await?;
+    assert_eq!(install_st, StatusCode::CREATED);
+    let enable =
+        json!({ "scope": { "kind": "project", "workspace": project.root_path }, "enabled": true });
+    let (enable_st, _) = send_raw(
+        &daemon,
+        Method::PUT,
+        "/api/plugins/echo-plugin/enablement",
+        Some(enable),
+    )
+    .await?;
+    assert_eq!(enable_st, StatusCode::NO_CONTENT);
+    let plugin_data = WorkspacePaths::of(&project.root_path)
+        .plugin_data_dir("echo-plugin")
+        .ok_or("plugin data dir")?;
+    for (file, body) in [
+        ("views/a.json", "{}"),
+        ("traces/t.json", r#"{"run_id":"r"}"#),
+    ] {
+        let path = plugin_data.join(file);
+        tokio::fs::create_dir_all(path.parent().ok_or("parent")?).await?;
+        tokio::fs::write(path, body).await?;
+    }
+
     // Wait for the setup run's background cleanup to finish and close all cached workspace stores
     // before the GET audit, then seed an asset and an expired worktree lease offline so the first
     // GET must open an uncached existing store via `lookup()` and would fail if `lookup()` pruned
@@ -760,6 +808,19 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         ),
         ("/api/limits", "/api/limits".to_owned(), StatusCode::OK),
         ("/api/plugins", "/api/plugins".to_owned(), StatusCode::OK),
+        (
+            "/api/plugins/{id}/data/{*path}",
+            format!(
+                "/api/plugins/echo-plugin/data/views/a.json?project_id={}",
+                project.id
+            ),
+            StatusCode::OK,
+        ),
+        (
+            "/api/plugins/{id}/traces",
+            format!("/api/plugins/echo-plugin/traces?project_id={}", project.id),
+            StatusCode::OK,
+        ),
         (
             "/api/invocations/{id}/tool-calls",
             "/api/invocations/inv_missing/tool-calls".to_owned(),

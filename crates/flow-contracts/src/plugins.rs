@@ -16,8 +16,8 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::{
-    AgentId, Blake3Hash, FlowId, LibrarySourceId, PluginCapabilityKind, PluginSettingField,
-    PrometheonPluginManifest, impl_branded_id,
+    AgentId, Blake3Hash, FlowId, LibrarySourceId, NodeId, PluginCapabilityKind, PluginSettingField,
+    ProjectId, PrometheonPluginManifest, RunId, impl_branded_id,
 };
 
 /// The host's plugin API version. Raised only on a breaking change; a plugin declares the range
@@ -632,6 +632,48 @@ pub enum PluginRefusal {
         field: String,
     },
     DataPathRefused,
+    /// A declared data file is over the 2 MiB the host reads.
+    DataFileTooLarge,
+}
+
+/// `POST /api/plugins/{id}/actions/{action}`: run a declared action once in a project. The
+/// answer is the call's [`PluginToolResult`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct PluginActionRequest {
+    pub project_id: ProjectId,
+    #[serde(default)]
+    pub arguments: BTreeMap<String, serde_json::Value>,
+}
+
+/// The project a plugin read is for (`GET /api/plugins/{id}/data/{path}`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PluginProjectQuery {
+    pub project_id: ProjectId,
+}
+
+/// `GET /api/plugins/{id}/traces`: a project, optionally one run and one node (the trace's
+/// top-level `run_id` and `node_id` keys).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PluginTraceQuery {
+    pub project_id: ProjectId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<RunId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<NodeId>,
+}
+
+/// One trace file, by its path relative to the plugin's data folder.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct PluginTraceFile {
+    pub path: String,
+    pub content: serde_json::Value,
+}
+
+/// The trace files, by path; `truncated` when a cap stopped the read or a file was too large.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct PluginTraceList {
+    pub traces: Vec<PluginTraceFile>,
+    pub truncated: bool,
 }
 
 #[cfg(test)]
