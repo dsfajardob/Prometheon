@@ -876,6 +876,11 @@ export type CommitAuthorMode = "KeepAgentName" | "UseGitConfig";
 export type ComposedPromptBundle = {
 	system_parts: ComposedPromptPart[],
 	main_parts: ComposedPromptPart[],
+	/**
+	 *  What went wrong while the prompts were composed, such as a plugin context provider that
+	 *  failed. Shown with the invocation; never part of a prompt.
+	 */
+	warnings?: string[],
 };
 
 export type ComposedPromptPart = {
@@ -3679,7 +3684,12 @@ export type PrometheonPluginManifest = {
 	ui_module?: string | null,
 };
 
-export type PromptPartOrigin = "AgentSystem" | "ProjectInstruction" | "ProjectFolders" | "SkillsAndRules" | "LibrarySkills" | "PinnedContext" | "MainTemplate" | "HandoffBrief" | "CardContext" | "RuntimeFooter";
+export type PromptPartOrigin = "AgentSystem" | "ProjectInstruction" | "ProjectFolders" | "SkillsAndRules" | "LibrarySkills" | "PinnedContext" | 
+/**
+ *  Text a plugin's context provider returned for this invocation; its part's `source` is
+ *  `<plugin>/<provider>`. Untrusted plugin output: only ever in the main prompt.
+ */
+"PluginContext" | "MainTemplate" | "HandoffBrief" | "CardContext" | "RuntimeFooter";
 
 export type QuestionId = string;
 

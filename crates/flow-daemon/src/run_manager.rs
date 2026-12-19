@@ -71,6 +71,7 @@ use crate::{
     library_fetch::walk_library_files,
     node_review_gates::NodeReviewHook,
     overrides_db::{ALL_AGENTS_SCOPE_KEY, merge_plugin_overrides},
+    plugin_context::{ContextNode, pinned_plugin_context},
     plugins_routes,
     projects_db::ProjectsDbError,
     projects_routes::{
@@ -1569,6 +1570,37 @@ impl RunManager {
                 resume: ctx.resume.clone(),
             })
         });
+        // A session step's work gets the context its agents' plugin providers return for its brief.
+        let pinned = match session.as_ref().filter(|_| !is_trial) {
+            Some(ctx) => {
+                let nodes: Vec<ContextNode<'_>> = (flow.nodes.iter())
+                    .filter_map(|n| {
+                        let NodeKind::Harness {
+                            agent_id: Some(aid),
+                            ..
+                        } = &n.kind
+                        else {
+                            return None;
+                        };
+                        Some(ContextNode {
+                            node_id: &n.id,
+                            agent_id: aid,
+                            agent_file: (agents_btree.get(aid)?.ui_meta.as_ref())
+                                .and_then(|m| m.plugins.as_ref()),
+                            flow_node: (node_overrides.get(&n.id)).and_then(|o| o.plugins.as_ref()),
+                        })
+                    })
+                    .collect();
+                let card_brief = ctx.card.as_ref().map(|c| c.brief.as_str());
+                let query = Some(ctx.brief.as_str())
+                    .filter(|b| !b.trim().is_empty())
+                    .or(card_brief)
+                    .unwrap_or_default();
+                let kind = PluginRunKind::Work;
+                pinned_plugin_context(kind, &nodes, &workspace, data_dir, query).await
+            }
+            None => BTreeMap::new(),
+        };
         let session = match session.zip(project) {
             Some((ctx, project)) => Some(apply_session_context(
                 &mut flow,
@@ -1576,6 +1608,7 @@ impl RunManager {
                 &ctx,
                 project,
                 &talk,
+                &pinned,
             )),
             None => {
                 apply_talk_roster(&mut flow, &mut planned, &talk);
@@ -2413,8 +2446,8 @@ impl NodeToolWiring<'_> {
 }
 
 /// The project's change to every agent (`"__all__"`) and then to this agent: a user layer.
-fn project_agent_plugins(
-    profile: &AgentProfile,
+pub(crate) fn project_agent_plugins(
+    agent_id: &AgentId,
     ps: &ProjectSettingsFile,
 ) -> Option<PluginOverrides> {
     let changes = |id: &str| {
@@ -2422,7 +2455,7 @@ fn project_agent_plugins(
             .find(|o| o.agent_id.as_str() == id)
             .and_then(|o| o.changes.plugins.as_ref())
     };
-    merge_plugin_overrides(changes(ALL_AGENTS_SCOPE_KEY), changes(profile.id.as_str()))
+    merge_plugin_overrides(changes(ALL_AGENTS_SCOPE_KEY), changes(agent_id.as_str()))
 }
 
 /// The plugins effective for one kind of invocation, each with its installed source.
@@ -2546,7 +2579,7 @@ async fn apply_workspace_library_injection(
         let Some(profile) = agents.get(aid).filter(|_| !installed.is_empty()) else {
             continue;
         };
-        let agent = project_agent_plugins(profile, &ps);
+        let agent = project_agent_plugins(&profile.id, &ps);
         let agent_file = profile.ui_meta.as_ref().and_then(|m| m.plugins.as_ref());
         let flow_node = (node_overrides.get(&node.id)).and_then(|o| o.plugins.as_ref());
         let layers = PluginLayerInputs {
