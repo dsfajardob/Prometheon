@@ -8,12 +8,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use flow_contracts::{
     CardId, EdgeInteraction, EdgeKind, FlowEdge, FlowGraph, FlowNode, FlowValue, NodeId, NodeKind,
-    PortId, RoundRosterNode, RoundTeamMember, RoundTeamRole, RoundTeamSummary, RouteTarget,
-    SessionCard, StepId, ports,
+    NodePosition, PortId, RoundRosterNode, RoundTeamMember, RoundTeamRole, RoundTeamSummary,
+    RouteTarget, SessionCard, StepId, default_ports_for_kind, ports,
 };
 use serde_json::{Value, json};
 
 use crate::conditions::parse_condition;
+use crate::disabled_effects::{bypass_disabled_nodes, reduce_graph};
 use crate::executors::router::{port_for_rule, taken_routes};
 use crate::expr::{Expr, ExprRoot, build_eval_context, eval_expr};
 
@@ -316,17 +317,68 @@ pub fn compute_round_team(
     }
 }
 
-/// The nodes a per-card run of `step_id` on `card` leaves out: every agent of the step off the
-/// card's own team ([`compute_round_team`] over this card alone: its owners and the agents that
-/// check them stay) and the step's entry routers, since [`route_of`] already chose where the
-/// card goes, so the work handed to a router reaches the card's owners directly.
+/// The graph a per-card run of `step_id` on `card` works from, out of the launch graph:
+/// - the agents of the step off the card's own team ([`compute_round_team`] over this card
+///   alone: its owners and the agents that check them stay) are taken out with their edges, so
+///   they hand nothing on (a checker of several owners gets nothing from another card's owner);
+/// - each of the step's own entry routers whose routes all go to agents of the step is passed
+///   over: the work handed to it goes along its routes into the card's owners only, since
+///   [`route_of`] already chose them;
+/// - any other entry router (a route to a node that is no agent, or a router outside the step)
+///   runs in the step and reads the card (`tag`: its owner tag, `card.folder_id`: its folder)
+///   as its input, so it takes the routes [`route_of`] takes.
+///
+/// Disabled nodes are passed over as [`bypass_disabled_nodes`] does.
 #[must_use]
-pub fn card_bypass(graph: &FlowGraph, step_id: &StepId, card: &SessionCard) -> BTreeSet<NodeId> {
+pub fn card_run_graph(graph: &FlowGraph, step_id: &StepId, card: &SessionCard) -> FlowGraph {
+    let agents = step_agents(graph, step_id);
     let team = compute_round_team(graph, step_id, 0, std::slice::from_ref(card));
-    let routers = entry_routers(graph, &step_agents(graph, step_id));
-    (team.off_round_node_ids.into_iter())
-        .chain(routers.into_iter().map(|(router, _)| router.id.clone()))
-        .collect()
+    let off: BTreeSet<NodeId> = team.off_round_node_ids.into_iter().collect();
+    let handoff = |e: &FlowEdge| {
+        e.kind == EdgeKind::Forward && e.interaction != Some(EdgeInteraction::Conversation)
+    };
+    let (mut passed, mut kept) = (BTreeSet::new(), Vec::new());
+    for (router, _) in entry_routers(graph, &agents) {
+        let own = router.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref()) == Some(step_id);
+        let to_agents = (graph.edges.iter())
+            .filter(|e| e.source_node == router.id && handoff(e))
+            .all(|e| agents.contains_key(&e.target_node));
+        if own && to_agents {
+            passed.insert(router.id.clone());
+        } else {
+            kept.push(router.id.clone());
+        }
+    }
+    let mut out = reduce_graph(graph, &off);
+    let value = FlowValue::Json(json!({ "tag": card.owner_tag, "folder_id": card.folder_id }));
+    for id in kept {
+        let input = NodeId::from(format!("card__{id}"));
+        for edge in (out.edges.iter_mut()).filter(|e| e.target_node == id && handoff(e)) {
+            edge.source_node = input.clone();
+            edge.source_port = PortId::from(ports::INPUT_OUT);
+            (edge.when, edge.is_default) = (None, None);
+        }
+        if let Some(meta) = (out.nodes.iter_mut())
+            .find(|n| n.id == id)
+            .and_then(|n| n.ui_meta.as_mut())
+        {
+            meta.turn_id = Some(step_id.clone());
+        }
+        let kind = NodeKind::Input {
+            value: value.clone(),
+        };
+        let (inputs, outputs) = default_ports_for_kind(&kind);
+        out.nodes.push(FlowNode {
+            id: input,
+            label: "Card".to_owned(),
+            position: NodePosition::default(),
+            kind,
+            inputs,
+            outputs,
+            ui_meta: None,
+        });
+    }
+    bypass_disabled_nodes(&out, &passed)
 }
 
 /// The team kept for a round once `live` was worked out at a per-card dispatch. `live` counts
@@ -372,7 +424,8 @@ pub fn merge_round_team(
 
 /// The owner of a fix card in `folder`: the first route of the first finding tag that routes,
 /// else of the owner tag most of the round's cards in that folder carry (ties: the first
-/// tag). `None`: no owner was found.
+/// tag), else, with no such card, the first route that takes any tag. `None`: no owner was
+/// found.
 #[must_use]
 pub fn resolve_fix_card_owner(
     graph: &FlowGraph,
@@ -395,8 +448,10 @@ pub fn resolve_fix_card_owner(
     {
         *counts.entry(card.owner_tag.as_deref()).or_default() += 1;
     }
-    let majority = (counts.into_iter()).max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0)))?;
-    first(majority.0)
+    match (counts.into_iter()).max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0))) {
+        Some((tag, _)) => first(tag),
+        None => first(None),
+    }
 }
 
 /// The key under which follow-up cards count as one: same folder, same owner and the same
@@ -771,36 +826,10 @@ mod tests {
         assert_eq!(roles, [("a", verifier), ("b", verifier), ("own", owner)]);
         assert_eq!(team.off_round_node_ids, [NodeId::from("idle")]);
 
-        // (graph, step, card, nodes its per-card run leaves out): its own owners and their
-        // checkers run, never another card's owner; the entry router is passed over.
-        let cases: [(FlowGraph, &str, SessionCard, &[&str]); 4] = [
-            (
-                graph(true),
-                "build",
-                card(Some("web"), "fld_web"),
-                &["api_dev", "docs", "rt"],
-            ),
-            (
-                graph(true),
-                "build",
-                card(Some("ops"), "fld_web"),
-                &["api_dev", "qa", "rt", "web_dev"],
-            ),
-            (
-                graph(true),
-                "build",
-                card(None, "fld_api"),
-                &["api_dev", "qa", "rt", "web_dev"],
-            ),
-            (factory(true), "impl", card(None, "fld"), &[]),
-        ];
-        for (flow, step, card, want) in cases {
-            let got = card_bypass(&flow, &StepId::from(step), &card);
-            let got: Vec<&str> = got.iter().map(NodeId::as_str).collect();
-            assert_eq!(got, want, "{step} {:?}", card.owner_tag);
-        }
-
         let strict = graph(false);
+        // With no card of its folder in the round, a fix card goes to the any-tag route.
+        let fix = resolve_fix_card_owner(&base, &build, Some("fld_db"), &[], &[]);
+        assert_eq!(fix.map(|t| t.node_id), Some(NodeId::from("docs")));
         let round = [
             card(Some("web"), "fld_web"),
             card(Some("web"), "fld_web"),
@@ -831,5 +860,116 @@ mod tests {
             key,
             follow_up_key(Some("fld_web"), &NodeId::from("qa"), "fix the login")
         );
+    }
+
+    /// The sources of the edges into `node` of `g`, sorted.
+    fn feeds<'a>(g: &'a FlowGraph, node: &str) -> Vec<&'a str> {
+        let mut from: Vec<&str> = (g.edges.iter())
+            .filter(|e| e.target_node.as_str() == node)
+            .map(|e| e.source_node.as_str())
+            .collect();
+        from.sort_unstable();
+        from
+    }
+
+    #[test]
+    fn a_card_runs_with_its_own_owners_and_their_checkers_only() {
+        let build = StepId::from("build");
+        let node_ids = |g: &FlowGraph| -> Vec<String> {
+            let mut ids: Vec<String> = g.nodes.iter().map(|n| n.id.to_string()).collect();
+            ids.sort_unstable();
+            ids
+        };
+        // `qa` checks both `web_dev` and `docs`: for a card of either it gets that owner's
+        // work alone, never the router's input on the other owner's port.
+        let mut both = graph(true);
+        both.edges.push(edge("docs", "result", "qa"));
+        // (card, nodes left, into qa, into the card's owner)
+        let cases = [
+            (
+                card(Some("web"), "fld_web"),
+                ["pm", "qa", "web_dev", "writer", "editor"],
+                "web_dev",
+            ),
+            (
+                card(Some("ops"), "fld_web"),
+                ["docs", "pm", "qa", "writer", "editor"],
+                "docs",
+            ),
+        ];
+        for (card, left, owner) in cases {
+            let run = card_run_graph(&both, &build, &card);
+            let mut want: Vec<String> = left.iter().map(|id| (*id).to_owned()).collect();
+            want.sort_unstable();
+            assert_eq!(node_ids(&run), want, "{owner}");
+            assert_eq!(feeds(&run, "qa"), [owner]);
+            assert_eq!(feeds(&run, owner), ["pm"]);
+        }
+        // A route to a node that is no agent (`lint`) keeps the router: it reads the card and
+        // takes its routes, so `lint` gets nothing for a card not routed to it. A router of
+        // another step that leads into the step runs in the step the same way.
+        let mut lint = graph(true);
+        let code = NodeKind::Code {
+            language: flow_contracts::CodeLanguage::Shell,
+            script: "echo lint".to_owned(),
+            output_kind: flow_contracts::OutputKind::Text,
+            writes_code: false,
+            timeout_secs: 5,
+            env_names: Vec::new(),
+            reviewed: true,
+        };
+        lint.nodes.push(node("lint", "build", code));
+        lint.edges.push(edge("rt", "r_lint", "lint"));
+        if let Some(NodeKind::Router { routes, .. }) = lint
+            .nodes
+            .iter_mut()
+            .find(|n| n.id.as_str() == "rt")
+            .map(|n| &mut n.kind)
+        {
+            routes.insert(
+                0,
+                RouterBranchRule {
+                    id: "r_lint".to_owned(),
+                    label: None,
+                    when: Some("tag == 'lint'".to_owned()),
+                    is_default: false,
+                    target_port: None,
+                },
+            );
+        }
+        let mut outside = graph(true);
+        if let Some(meta) = (outside.nodes.iter_mut())
+            .find(|n| n.id.as_str() == "rt")
+            .and_then(|n| n.ui_meta.as_mut())
+        {
+            meta.turn_id = Some(StepId::from("plan"));
+        }
+        for flow in [lint, outside] {
+            let run = card_run_graph(&flow, &build, &card(Some("web"), "fld_web"));
+            let rt = run.nodes.iter().find(|n| n.id.as_str() == "rt");
+            let rt_step = rt.and_then(|n| n.ui_meta.as_ref()?.turn_id.clone());
+            assert_eq!(rt_step, Some(build.clone()));
+            assert_eq!(feeds(&run, "rt"), ["card__rt"]);
+            let value = (run.nodes.iter())
+                .find(|n| n.id.as_str() == "card__rt")
+                .map(|n| n.kind.clone());
+            let want = FlowValue::Json(json!({"tag": "web", "folder_id": "fld_web"}));
+            assert_eq!(value, Some(NodeKind::Input { value: want }));
+            let routes: Vec<_> = (run.edges.iter())
+                .filter(|e| e.source_node.as_str() == "rt")
+                .map(|e| e.target_node.as_str())
+                .collect();
+            let has_lint = run.nodes.iter().any(|n| n.id.as_str() == "lint");
+            let want: &[&str] = if has_lint {
+                &["web_dev", "lint"]
+            } else {
+                &["web_dev"]
+            };
+            assert_eq!(routes, want);
+        }
+        // A step with no entry router and every agent on the card's team runs as it is.
+        let factory = factory(true);
+        let run = card_run_graph(&factory, &StepId::from("impl"), &card(None, "fld"));
+        assert_eq!(run, factory);
     }
 }
