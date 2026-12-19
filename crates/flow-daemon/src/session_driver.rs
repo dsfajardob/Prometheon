@@ -46,7 +46,9 @@ use flow_engine::{
         gates::cards_under_review,
         lifecycle::{Lifecycle, LifecycleRequest, is_ended, transition},
         restore::{checkpoint_unit, logged_rounds},
-        routing::{compute_round_team, merge_round_team},
+        routing::{
+            card_run_graph, compute_round_team, merge_round_team, resolve_fix_card_owner, route_of,
+        },
         slice_compiler::{EntryInputs, compile_turn_slice},
         spec_check::{
             CHECK_NOT_RUN, CheckContext, CheckEffect, CheckEvent, CheckPhase, findings_comment,
@@ -83,7 +85,7 @@ use crate::{
         apply_turn_status_transition, compute_session_status, finished_by_user, keeps_ended_status,
         make_turn_activity_item, next_card_code,
     },
-    sessions_routes::{apply_card_drafts, load_probed_project_folders, owner_routes},
+    sessions_routes::{apply_card_drafts, card_routing, load_probed_project_folders, owner_routes},
     trial_runs::extract_value_and_cards,
     workspace_stores::{ORPHANED_RUN_REASON, WorkspaceStore},
 };
@@ -3004,19 +3006,39 @@ impl Driver {
             }
             None => Ok(None),
         };
-        // A card step's nodes off this round's team, worked out over the cards still open, are
-        // not started. The round team kept merges it into the round's earlier dispatches, so a
-        // card that finished keeps its owner and checkers on it ([`merge_round_team`]).
+        // A card step runs on its card only that card's owners, chosen by its own owner tag,
+        // and the agents that check them; the others hand nothing on ([`card_run_graph`]). The
+        // round team kept, worked out over the cards still open, merges into the round's
+        // earlier dispatches, so a card that finished keeps its owner and checkers on it
+        // ([`merge_round_team`]). A card no longer in the session is not started.
         let mut writers = self.graph.clone();
+        let mut gone = None;
         let per_card = step.step_mode == Some(flow_contracts::StepMode::PerCardLoop);
         if let Some(session) = session.as_ref().filter(|_| per_card) {
             let team = self.round_team(session);
-            let kept = merge_round_team(session.round_team.as_ref(), team.clone());
+            let kept = merge_round_team(session.round_team.as_ref(), team);
             if session.round_team.as_ref() != Some(&kept) {
                 self.edit(|s| s.round_team = Some(kept.clone())).await?;
             }
-            let off: BTreeSet<NodeId> = team.off_round_node_ids.into_iter().collect();
-            writers = bypass_disabled_nodes(&writers, &off);
+            match context.card.as_ref() {
+                Some(card) => {
+                    let (tag, folder) = (card.owner_tag.as_deref(), card.folder_id.as_deref());
+                    if route_of(&self.graph, &step.id, tag, folder).is_empty() {
+                        // The flow changed after the card was routed: no agent takes it now.
+                        gone = Some(format!(
+                            "No agent takes card {} in this folder any more",
+                            card.code
+                        ));
+                    } else {
+                        writers = card_run_graph(&self.graph, &step.id, card);
+                    }
+                }
+                None => {
+                    gone = Some(
+                        "The card was removed from the session before its work started".to_owned(),
+                    );
+                }
+            }
         }
         // A step's own checker is not one of its writers: it runs once they finished.
         let checker = (writers.nodes.iter_mut()).find(|n| step.check_by.as_ref() == Some(&n.id));
@@ -3025,17 +3047,19 @@ impl Driver {
         {
             meta.turn_id = None;
         }
-        let compiled = branch.and_then(|branch| {
-            compile_turn_slice(
-                &writers,
-                &step,
-                &self.overrides,
-                &self.entry,
-                self.state.default_max_parallel_cards,
-            )
-            .map(|slice| (slice, branch))
-            .map_err(|err| format!("The step could not be prepared: {err:?}"))
-        });
+        let compiled = branch
+            .and_then(|branch| gone.map_or(Ok(branch), Err))
+            .and_then(|branch| {
+                compile_turn_slice(
+                    &writers,
+                    &step,
+                    &self.overrides,
+                    &self.entry,
+                    self.state.default_max_parallel_cards,
+                )
+                .map(|slice| (slice, branch))
+                .map_err(|err| format!("The step could not be prepared: {err:?}"))
+            });
         let started = match compiled {
             Ok((mut slice, branch)) => {
                 // The slice is checked as a flow of its own: only its step, earlier ones done.
@@ -5543,13 +5567,35 @@ async fn tidy_folder(
 }
 
 /// Adds a Backlog card that fixes the conflicting `files` on its own branch, and logs its
-/// `CardCreated` and `ConflictFixCardAdded`. Returns its id and code.
+/// `CardCreated` and `ConflictFixCardAdded`. Returns its id and code. In a session whose cards
+/// have owners the card gets one ([`resolve_fix_card_owner`] over the session's cards); when no
+/// agent takes it, it is not added and the user is told.
 async fn add_fix_card(
     db: &WorkspaceDb,
     session: &Session,
     folder: &DeliveryFolder,
     files: &[String],
 ) -> Result<(CardId, String), DaemonError> {
+    let owner_tag = match card_routing(session) {
+        None => None,
+        Some((graph, step)) => {
+            // A card with no folder is in the session's one writable folder, so in this one.
+            let mut cards = session.cards.clone();
+            for card in cards.iter_mut().filter(|c| c.folder_id.is_none()) {
+                card.folder_id = Some(folder.id.clone());
+            }
+            let folder_id = Some(folder.id.as_str());
+            let owner = resolve_fix_card_owner(&graph, &step, folder_id, &[], &cards);
+            let Some(owner) = owner else {
+                return Err(DaemonError::Unprocessable(format!(
+                    "No agent can take a card that fixes the conflicts with {} in this folder, \
+                     so none was added. Resolve them by hand on {}.",
+                    folder.target, folder.session_branch
+                )));
+            };
+            owner.tag
+        }
+    };
     let issued = db.card_code_high(&session.id).await?;
     let card_id = CardId::generate();
     let title = format!("Fix conflicts with {}", folder.target);
@@ -5563,7 +5609,7 @@ async fn add_fix_card(
     edit_session(db, &session.id, ended, |s| {
         code = next_card_code(&s.cards, issued);
         s.cards.push(SessionCard {
-            owner_tag: None,
+            owner_tag: owner_tag.clone(),
             id: card_id.clone(),
             session_id: s.id.clone(),
             code: code.clone(),

@@ -96,10 +96,14 @@ async fn boot(root: &Path) -> TestResult<(RunningDaemon, Value, String)> {
 /// [`boot`] with the cards the Cards agent makes (`MAKE_CARDS`) given as JSON.
 async fn boot_with(root: &Path, cards: &str) -> TestResult<(RunningDaemon, Value, String)> {
     let (ws, cli, log) = (root.join("ws"), root.join("hermes"), root.display());
+    // Each agent also logs one line `<agent> <card>` in runs.log, the card read from the
+    // `card=<code>` its prompt carries.
     let script = format!(
-        "#!/bin/sh\ncase \"$*\" in\n*MAKE_CARDS*) printf '%s\\n' '{cards}' ;;\n\
-         *WEB*) echo web > web.txt; echo built ;;\n*QA*) [ -f web.txt ] && echo seen >> '{log}/qa.log'; echo ok ;;\n\
-         *DOCS*) echo docs > docs.txt; echo ran >> '{log}/docs.log'; echo docs ;;\n\
+        "#!/bin/sh\nc=$(printf '%s\\n' \"$*\" | sed -n 's/.*card=\\(K-[0-9]*\\).*/\\1/p' | head -n 1)\n\
+         case \"$*\" in\n*MAKE_CARDS*) printf '%s\\n' '{cards}' ;;\n\
+         *WEB*) echo \"web_dev $c\" >> '{log}/runs.log'; echo web > web.txt; echo built ;;\n\
+         *QA*) echo \"qa $c\" >> '{log}/runs.log'; [ -f web.txt ] && echo seen >> '{log}/qa.log'; echo ok ;;\n\
+         *DOCS*) echo \"docs $c\" >> '{log}/runs.log'; echo docs > docs.txt; echo ran >> '{log}/docs.log'; echo docs ;;\n\
          *) echo ran >> '{log}/docs.log'; echo docs ;;\nesac\n"
     );
     std::fs::write(&cli, script)?;
@@ -146,7 +150,7 @@ fn link(from: &str, port: &str, to: &str, to_port: &str) -> Value {
     json!({"id": format!("{from}-{to}"), "from_node": from, "from_port": port, "to_node": to, "to_port": to_port, "kind": "Forward", "interaction": "OutputHandoff"})
 }
 
-/// Saves the flow `id` of `turns`, `agents`, `routers` and `connections`.
+/// Saves the flow `id` of `turns`, `agents`, `routers`, `connections` and the `code_nodes`.
 async fn save_flow(
     d: &RunningDaemon,
     id: &str,
@@ -154,12 +158,14 @@ async fn save_flow(
     agents: Vec<Value>,
     routers: Value,
     connections: Value,
+    code_nodes: Value,
 ) -> TestResult {
     let flow: FlowConfigFile = serde_json::from_value(json!({
         "schema_version": 1, "flow_id": id, "name": id, "description": "", "is_template": false, "engine_class": "TurnRoundFlowEngine",
         "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
         "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
         "turns": turns, "routers": routers, "agents": agents, "inputs": [], "loops": [], "connections": connections,
+        "code_nodes": code_nodes,
     }))?;
     let graph = serde_json::to_value(TurnRoundFlowEngine.compile_config_to_graph(&flow)?)?;
     let (status, body) = send(d, Method::POST, "/api/flows", graph).await?;
@@ -210,7 +216,16 @@ async fn ran(root: &Path) -> TestResult<(RunningDaemon, Session, String, Session
         link("rt", "r_docs", "docs", "feedback"),
         link("web_dev", "workspace", "qa", "workspace")
     ]);
-    save_flow(&d, "flw_owner", turns, agents, routers, connections).await?;
+    save_flow(
+        &d,
+        "flw_owner",
+        turns,
+        agents,
+        routers,
+        connections,
+        json!([]),
+    )
+    .await?;
     let req = json!({"project_id": project["id"], "flow_id": "flw_owner", "title": "o", "brief": "Goal", "yolo_enabled": false, "turns": [], "delivery_policy": "Manual"});
     let (status, body) = send(&d, Method::POST, "/api/sessions", req).await?;
     assert_eq!(status, StatusCode::CREATED, "{body}");
@@ -358,14 +373,17 @@ async fn routes_are_read_per_folder_and_unroutable_cards_are_refused() -> TestRe
     Ok(())
 }
 
-/// A round of two waves: K-2 (`web`, to `web_dev`, checked by `qa`) waits for K-1 (`docs`, to
-/// `docs`). When K-2 starts K-1 is Done, yet the round's team keeps K-1 and its owner. The
-/// router's routes also hold for a run with no card in view, so who runs is decided by the
-/// off-round nodes alone; outputs are `any` so no commit is asked of the agents.
-#[tokio::test]
-async fn a_finished_card_keeps_its_owner_and_card_on_the_round_team() -> TestResult {
-    let tmp = tempfile::TempDir::new()?;
-    let root = std::fs::canonicalize(tmp.path())?;
+/// Runs a session over the Git repository `<root>/ws`: a Cards step makes `cards` (no gate)
+/// and a per-card step `build` where router `rt` takes `routes` (`r_web` to `web_dev`, which
+/// hands its worktree to `qa`, and `r_docs` to `docs`; with `lint`, `r_lint` to the code node
+/// `lint`, which logs `lint`). Returns once every card is Done, with the session then and the
+/// sorted `<agent> <card>` lines of the agents that ran.
+async fn run_cards(
+    root: &Path,
+    cards: &str,
+    routes: Value,
+    lint: bool,
+) -> TestResult<(Session, Vec<String>)> {
     let ws = root.join("ws");
     std::fs::create_dir_all(&ws)?;
     for args in [
@@ -375,30 +393,46 @@ async fn a_finished_card_keeps_its_owner_and_card_on_the_round_team() -> TestRes
         let id = ["-c", "user.name=T", "-c", "user.email=t@x.invalid"];
         git(&ws, &[&id[..], args].concat())?;
     }
-    let cards = r#"[{"code":"K-1","title":"One","brief":"x","tags":["docs"]},{"code":"K-2","title":"Two","brief":"y","tags":["web"],"depends_on_codes":["K-1"]}]"#;
-    let (d, project, _) = boot_with(&root, cards).await?;
+    let (d, project, _) = boot_with(root, cards).await?;
     let mut agents = Vec::new();
-    for (node, step, prompt, kind) in [
-        ("n_plan", "plan", "MAKE_CARDS", "any"),
-        ("web_dev", "build", "WEB", "any"),
-        ("qa", "build", "QA", "any"),
-        ("docs", "build", "DOCS", "any"),
+    for (node, step, prompt) in [
+        ("n_plan", "plan", "MAKE_CARDS"),
+        ("web_dev", "build", "WEB card={{card.code}}"),
+        ("qa", "build", "QA card={{card.code}}"),
+        ("docs", "build", "DOCS card={{card.code}}"),
     ] {
-        agents.push(agent(&d, node, step, prompt, kind).await?);
+        agents.push(agent(&d, node, step, prompt, "any").await?);
     }
-    let rule = |id: &str, when: &str| json!({"id": id, "when": when, "is_default": false});
     let turns = json!([{"id": "plan", "order_index": 1, "title": "plan", "description": "", "output_kind": "Cards"},
         {"id": "build", "order_index": 2, "title": "build", "description": "", "step_mode": "per_card_loop"}]);
-    let routers = json!([{"node_id": "rt", "label": "rt", "turn_id": "build", "position": {"x": 2, "y": 0},
-        "routes": [rule("r_web", "tag == 'web' || card.folder_id == null"), rule("r_docs", "tag == 'docs' || card.folder_id == null"), json!({"id": "rest", "is_default": true})]}]);
-    let connections = json!([
+    let routers = json!([{"node_id": "rt", "label": "rt", "turn_id": "build", "position": {"x": 2, "y": 0}, "routes": routes}]);
+    let mut connections = vec![
         link("start", "out", "n_plan", "prompt"),
         link("n_plan", "text", "rt", "in"),
         link("rt", "r_web", "web_dev", "feedback"),
         link("rt", "r_docs", "docs", "feedback"),
-        link("web_dev", "workspace", "qa", "workspace")
-    ]);
-    save_flow(&d, "flw_waves", turns, agents, routers, connections).await?;
+        link("web_dev", "workspace", "qa", "workspace"),
+    ];
+    let mut code_nodes = Vec::new();
+    if lint {
+        let script = format!(
+            "echo lint >> '{}/runs.log'; echo '{{\"ok\":true}}'",
+            root.display()
+        );
+        code_nodes.push(json!({"node_id": "lint", "label": "lint", "language": "Shell", "script": script, "output_kind": "Any", "turn_id": "build", "position": {"x": 3, "y": 0}}));
+        connections.push(link("rt", "r_lint", "lint", "feedback"));
+    }
+    let (connections, code_nodes) = (json!(connections), json!(code_nodes));
+    save_flow(
+        &d,
+        "flw_waves",
+        turns,
+        agents,
+        routers,
+        connections,
+        code_nodes,
+    )
+    .await?;
     let req = json!({"project_id": project["id"], "flow_id": "flw_waves", "title": "w", "brief": "Goal", "yolo_enabled": false, "turns": [], "delivery_policy": "Manual"});
     let (status, body) = send(&d, Method::POST, "/api/sessions", req).await?;
     assert_eq!(status, StatusCode::CREATED, "{body}");
@@ -414,7 +448,10 @@ async fn a_finished_card_keeps_its_owner_and_card_on_the_round_team() -> TestRes
             .await?;
         let failed =
             (cps.iter()).any(|c| c.card_id.is_some() && c.state == CardExecutionState::Failed);
-        assert!(!failed, "{cps:?}");
+        if failed {
+            d.shutdown().await;
+            return Err(format!("a card failed: {cps:?}").into());
+        }
         let uri = format!("/api/sessions/{sid}");
         let s: Session = serde_json::from_value(send(&d, Method::GET, &uri, Value::Null).await?.1)?;
         let all_done = s.cards.len() == 2
@@ -425,7 +462,25 @@ async fn a_finished_card_keeps_its_owner_and_card_on_the_round_team() -> TestRes
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    let s = done.ok_or("K-1 and K-2 never ended")?;
+    d.shutdown().await;
+    let runs = std::fs::read_to_string(root.join("runs.log")).unwrap_or_default();
+    let mut runs: Vec<String> = runs.lines().map(str::to_owned).collect();
+    runs.sort();
+    Ok((done.ok_or("the cards never ended")?, runs))
+}
+
+/// A round of two waves: K-2 (`web`, to `web_dev`, checked by `qa`) waits for K-1 (`docs`, to
+/// `docs`). Each card runs only its own owner and that owner's checkers, chosen by the card's
+/// own tag. When K-2 starts K-1 is Done, yet the round's team keeps K-1 and its owner.
+#[tokio::test]
+async fn each_card_runs_only_its_own_owners_and_a_finished_card_stays_on_the_team() -> TestResult {
+    let tmp = tempfile::TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let cards = r#"[{"code":"K-1","title":"One","brief":"x","tags":["docs"]},{"code":"K-2","title":"Two","brief":"y","tags":["web"],"depends_on_codes":["K-1"]}]"#;
+    let rule = |id: &str, when: &str| json!({"id": id, "when": when, "is_default": false});
+    let routes = json!([rule("r_web", "tag == 'web'"), rule("r_docs", "tag == 'docs'"), {"id": "rest", "is_default": true}]);
+    let (s, runs) = run_cards(&root, cards, routes, false).await?;
+    assert_eq!(runs, ["docs K-1", "qa K-2", "web_dev K-2"]);
     let id = |code: &str| {
         (s.cards.iter())
             .find(|c| c.code == code)
@@ -447,7 +502,25 @@ async fn a_finished_card_keeps_its_owner_and_card_on_the_round_team() -> TestRes
         "{team:?}"
     );
     assert!(team.off_round_node_ids.is_empty(), "{team:?}");
-    d.shutdown().await;
+    Ok(())
+}
+
+/// Two cards in the same wave: the untagged K-1 goes to the any-tag owner (`docs`, the
+/// default route) and K-2 (`web`) to `web_dev`, checked by `qa`; neither card's run starts the
+/// other card's owner, and the code node `lint`, on a route no card takes, never runs.
+#[tokio::test]
+async fn cards_of_one_wave_run_apart_and_an_untagged_card_goes_to_the_any_tag_owner() -> TestResult
+{
+    let tmp = tempfile::TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let cards = r#"[{"code":"K-1","title":"One","brief":"x"},{"code":"K-2","title":"Two","brief":"y","tags":["web"]}]"#;
+    let routes = json!([{"id": "r_lint", "when": "tag == 'lint'", "is_default": false}, {"id": "r_web", "when": "tag == 'web'", "is_default": false}, {"id": "r_docs", "is_default": true}]);
+    let (s, runs) = run_cards(&root, cards, routes, true).await?;
+    assert_eq!(runs, ["docs K-1", "qa K-2", "web_dev K-2"]);
+    let tags: Vec<_> = (s.cards.iter())
+        .map(|c| (c.code.as_str(), c.owner_tag.as_deref()))
+        .collect();
+    assert_eq!(tags, [("K-1", None), ("K-2", Some("web"))]);
     Ok(())
 }
 
@@ -462,7 +535,16 @@ async fn a_session_without_owner_checks_says_so_in_its_routes() -> TestResult {
     let turns = json!([{"id": "solo", "order_index": 1, "title": "solo", "description": ""}]);
     let agents = vec![agent(&d, "n_solo", "solo", "SOLO", "any").await?];
     let connections = json!([link("start", "out", "n_solo", "prompt")]);
-    save_flow(&d, "flw_solo", turns, agents, json!([]), connections).await?;
+    save_flow(
+        &d,
+        "flw_solo",
+        turns,
+        agents,
+        json!([]),
+        connections,
+        json!([]),
+    )
+    .await?;
     let req = json!({"project_id": project["id"], "flow_id": "flw_solo", "title": "s", "brief": "Goal", "yolo_enabled": false, "turns": [], "delivery_policy": "Manual"});
     let (status, body) = send(&d, Method::POST, "/api/sessions", req).await?;
     assert_eq!(status, StatusCode::CREATED, "{body}");
@@ -503,6 +585,7 @@ async fn shell_less_code_work_in_an_unborn_repository_leaves_the_users_index_alo
         agents,
         json!([]),
         json!([link("start", "out", "web_dev", "prompt")]),
+        json!([]),
     )
     .await?;
     let req = json!({"project_id": project["id"]});
