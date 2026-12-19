@@ -263,7 +263,7 @@ describe('SessionWorkspace & 9 Views', () => {
     expect(onBackToHome).toHaveBeenCalledTimes(1);
   });
 
-  it('supports header rename, YOLO toggle, and delivery controls', async () => {
+  it('supports header rename and YOLO toggle', async () => {
     render(<Harness initialSessionId="ses_01JCALC_ROUND3" />);
 
     fireEvent.click(screen.getByTestId('session-yolo-toggle'));
@@ -289,12 +289,6 @@ describe('SessionWorkspace & 9 Views', () => {
       expect(screen.getByTestId('session-title').textContent).toBe(
         'Calculator Plotter v2',
       );
-    });
-
-    fireEvent.click(screen.getByTestId('session-delivery-trigger'));
-    fireEvent.click(screen.getByTestId('session-deliver-now'));
-    await waitFor(() => {
-      expect(screen.getByText(/Delivered, round 3/)).toBeDefined();
     });
   });
 
@@ -723,6 +717,7 @@ describe('SessionWorkspace & 9 Views', () => {
     expect(missingCheck instanceof HTMLInputElement && missingCheck.checked).toBe(false);
 
     fireEvent.change(screen.getByTestId('new-session-title'), { target: { value: 'Folder Scoped Run' } });
+    fireEvent.click(screen.getByTestId('new-session-delivery-toggle'));
     fireEvent.click(screen.getByTestId('new-session-folder-branch-trigger-fld_rw'));
     fireEvent.click(await screen.findByTestId('new-session-folder-branch-option-fld_rw-release/v2'));
 
@@ -1269,5 +1264,143 @@ describe('Session-wide pause banner and header controls', () => {
     render(<Harness initialSessionId="ses_pause" />);
     expect(screen.queryByTestId('session-pause-resume-toggle')).toBeNull();
     expect(screen.queryByTestId('session-controls-trigger')).toBeNull();
+  });
+});
+
+describe('Session delivery status bar', () => {
+  type FetchStub = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+  const json = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+  const session = makeSession({
+    id: 'ses_dlv', project_id: 'prj_01JCALCULADORA', project_name: 'calculadora', delivery_policy: 'Manual',
+    cards: [makeCard({ id: 'crd_a', session_id: 'ses_dlv', code: 'K-1', column: 'Done' })],
+  });
+  const folder = (waiting: unknown, delivered: string[] = []): unknown[] => [{
+    folder_id: 'fld_starter_primary', delivered, undelivered: delivered.length > 0 ? [] : ['crd_a'], waiting, unverified_by_integration: false,
+  }];
+  let onEvent: ((frame: { seq: number; stream: 'session'; type: string }) => void) | null = null;
+  const urlOf = (input: RequestInfo | URL): string => (typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url);
+
+  /** Stubs fetch with `METHOD /suffix` answers (the latest status first); returns the calls. */
+  function stubDaemon(answers: Record<string, () => Response | Promise<Response>>): Mock<FetchStub> {
+    const fetchSpy = vi.fn<FetchStub>((input, init) => {
+      const url = urlOf(input);
+      const key = Object.keys(answers).find((k) => k.startsWith(`${init?.method ?? 'GET'} `) && url.endsWith(k.split(' ')[1] ?? ''));
+      return Promise.resolve(key === undefined ? json(session) : (answers[key] ?? (() => json(null)))());
+    });
+    vi.stubGlobal('fetch', fetchSpy);
+    useSessionStore.getState().setClient({
+      ...createSpec003ApiClient('http://127.0.0.1:4310'),
+      connectSessionEvents: (_sid, handlers) => { onEvent = handlers.onEvent; return () => {}; },
+    });
+    return fetchSpy;
+  }
+  const calls = (spy: Mock<FetchStub>, what: string): number =>
+    spy.mock.calls.filter(([input, init]) => `${init?.method ?? 'GET'} ${urlOf(input)}`.startsWith(what.split(' ')[0] ?? '') && urlOf(input).endsWith(what.split(' ')[1] ?? '')).length;
+
+  beforeEach(() => {
+    useSessionStore.getState().reset();
+    useSessionStore.getState().setSessions([session]);
+    useProjectStore.setState({ projects: [makeStarterProject()] });
+  });
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    useSessionStore.getState().reset();
+    useProjectStore.getState().reset();
+  });
+
+  it('Deliver now posts /deliver and shows the outcome; the timing switch PATCHes delivery_policy live', async () => {
+    let status = folder({ wait: 'you' });
+    const spy = stubDaemon({
+      'GET /delivery-status': () => json(status),
+      'POST /deliver': () => { status = folder(null, ['crd_a']); return json({ results: [{ folder_id: 'fld_starter_primary', delivery_id: 'dlv_1', outcome: { outcome: 'delivered', previous_head: 'a', delivered_head: 'b' } }] }); },
+      'PATCH /sessions/ses_dlv': () => json({ ...session, delivery_policy: 'AfterEachCard' }),
+    });
+    render(<Harness initialSessionId="ses_dlv" />);
+    const line = await screen.findByTestId('delivery-folder-fld_starter_primary');
+    expect(line.textContent).toContain('Main Repo');
+    expect(line.textContent).toContain('0 delivered· 1 waiting: waits for you to deliver');
+
+    fireEvent.click(screen.getByTestId('session-delivery-trigger'));
+    fireEvent.click(screen.getByTestId('session-deliver-now'));
+    expect((await screen.findByTestId('delivery-status-notice')).textContent).toBe('Delivered 1 folder.');
+    expect((await screen.findByTestId('session-delivery-notice')).textContent).toBe('Delivered 1 folder.');
+    await waitFor(() => { expect(screen.getByTestId('delivery-folder-fld_starter_primary').textContent).toContain('1 delivered'); });
+    expect(calls(spy, 'POST /api/sessions/ses_dlv/deliver')).toBe(1);
+
+    fireEvent.change(screen.getByTestId('session-delivery-timing'), { target: { value: 'AfterEachCard' } });
+    await waitFor(() => { expect(calls(spy, 'PATCH /api/sessions/ses_dlv')).toBe(1); });
+    const patch = spy.mock.calls.find(([, init]) => init?.method === 'PATCH');
+    const body = patch?.[1]?.body;
+    expect(JSON.parse(typeof body === 'string' ? body : '{}')).toMatchObject({ delivery_policy: 'AfterEachCard' });
+    await waitFor(() => { expect(calls(spy, 'GET /delivery-status')).toBe(3); });
+  });
+
+  it('a delivery refused for a dirty checkout shows its reason; Try again delivers again and a refusal shows inline', async () => {
+    const reason = "The target's checkout has uncommitted changes";
+    const spy = stubDaemon({
+      'GET /delivery-status': () => json(folder({ wait: 'refused', reason, files: ['src/app.ts'] })),
+      'POST /deliver': () => json({ status: 422, detail: 'The session is busy delivering' }, 422),
+    });
+    render(<Harness initialSessionId="ses_dlv" />);
+    const line = await screen.findByTestId('delivery-folder-fld_starter_primary');
+    expect(line.textContent).toContain(`1 waiting: ${reason}`);
+    expect(screen.queryByTestId('delivery-try-again-fld_starter_primary')).toBeNull();
+    fireEvent.click(line);
+    expect(screen.getByTestId('delivery-folder-details-fld_starter_primary').textContent).toContain('src/app.ts');
+    expect(screen.queryByTestId('delivery-bring-target-fld_starter_primary')).toBeNull();
+    fireEvent.click(screen.getByTestId('delivery-try-again-fld_starter_primary'));
+    expect((await screen.findByTestId('delivery-status-error')).textContent).toContain('The session is busy delivering');
+    expect(calls(spy, 'POST /api/sessions/ses_dlv/deliver')).toBe(1);
+  });
+
+  it('a conflict shows its files and Bring target into session; a delivery event refreshes the bar', async () => {
+    let status = folder({ wait: 'conflict', files: ['src/calc.ts'] });
+    const spy = stubDaemon({
+      'GET /delivery-status': () => json(status),
+      'POST /folders/fld_starter_primary/bring-target': () => json({ outcome: 'conflict', files: ['src/calc.ts'] }),
+    });
+    render(<Harness initialSessionId="ses_dlv" />);
+    fireEvent.click(await screen.findByTestId('delivery-folder-fld_starter_primary'));
+    expect(screen.getByTestId('delivery-folder-details-fld_starter_primary').textContent).toContain('src/calc.ts');
+    fireEvent.click(screen.getByTestId('delivery-bring-target-fld_starter_primary'));
+    expect((await screen.findByTestId('delivery-status-notice')).textContent).toContain('a card to fix them was added');
+    expect(calls(spy, 'POST /api/sessions/ses_dlv/folders/fld_starter_primary/bring-target')).toBe(1);
+
+    status = folder(null, ['crd_a']);
+    onEvent?.({ seq: 9, stream: 'session', type: 'delivery_finished' });
+    await waitFor(() => { expect(screen.getByTestId('delivery-folder-fld_starter_primary').textContent).toContain('1 delivered'); });
+  });
+
+  it('under Manual, a target brought in asks to try again instead of claiming a delivery', async () => {
+    stubDaemon({
+      'GET /delivery-status': () => json(folder({ wait: 'conflict', files: ['src/calc.ts'] })),
+      'POST /folders/fld_starter_primary/bring-target': () => json({ outcome: 'merged', commit: 'c0ffee' }),
+    });
+    render(<Harness initialSessionId="ses_dlv" />);
+    fireEvent.click(await screen.findByTestId('delivery-folder-fld_starter_primary'));
+    fireEvent.click(screen.getByTestId('delivery-bring-target-fld_starter_primary'));
+    expect((await screen.findByTestId('delivery-status-notice')).textContent).toBe('The target is in the session now. Try again to deliver.');
+  });
+
+  it('reads the status one at a time, so an older answer never replaces a newer one', async () => {
+    let status = folder({ wait: 'you' });
+    const pending: (() => void)[] = [];
+    stubDaemon({
+      'GET /delivery-status': () => {
+        const body = status;
+        return new Promise<Response>((resolve) => { pending.push(() => { resolve(json(body)); }); });
+      },
+    });
+    render(<Harness initialSessionId="ses_dlv" />);
+    await waitFor(() => { expect(pending).toHaveLength(1); });
+    status = folder(null, ['crd_a']);
+    onEvent?.({ seq: 1, stream: 'session', type: 'card_merged' });
+    onEvent?.({ seq: 2, stream: 'session', type: 'delivery_finished' });
+    // Every read waiting is answered newest first, until the bar settles.
+    await waitFor(() => {
+      for (const answer of pending.splice(0).reverse()) answer();
+      expect(screen.getByTestId('delivery-folder-fld_starter_primary').textContent).toContain('1 delivered');
+    });
   });
 });

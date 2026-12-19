@@ -378,6 +378,8 @@ pub fn collect_types() -> Types {
         .register::<DeliveryRecord>()
         .register::<FolderDeliveryResult>()
         .register::<DeliverResponse>()
+        .register::<crate::DeliveryWaitInfo>()
+        .register::<crate::FolderDeliveryStatus>()
         .register::<TakeBackOutcome>()
         .register::<crate::GitIdentitySource>()
         .register::<crate::GitIdentityReading>()

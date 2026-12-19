@@ -1,0 +1,132 @@
+import { useState } from 'react';
+import type { ReactElement } from 'react';
+import type { DeliveryPolicy, LinkedFolder } from '@prometheon/contracts';
+import {
+  Button, Command, CommandEmpty, CommandInput, CommandItem, CommandList, FIELD_CLASS, Popover, PopoverContent, PopoverTrigger,
+} from '@prometheon/ui';
+import { ChevronDown } from 'lucide-react';
+
+/** When a session's finished work goes into the target branches, in the words the screens use. */
+export const DELIVERY_TIMING_LABELS: Readonly<Record<DeliveryPolicy, string>> = {
+  AfterEachCard: 'After each card',
+  AfterEachRoundIntegration: 'After each round, once Integration has passed',
+  AfterFinalTurn: 'After final turn',
+  Manual: 'Manual',
+};
+
+const DELIVERY_TIMINGS: readonly DeliveryPolicy[] = ['AfterEachCard', 'AfterEachRoundIntegration', 'AfterFinalTurn', 'Manual'];
+
+export interface DeliveryTimingSelectProps {
+  readonly value: DeliveryPolicy;
+  readonly onChange: (value: DeliveryPolicy) => void;
+  readonly disabled?: boolean | undefined;
+  readonly testId: string;
+  readonly id?: string | undefined;
+  readonly 'aria-labelledby'?: string | undefined;
+  readonly 'aria-describedby'?: string | undefined;
+}
+
+export function DeliveryTimingSelect(props: DeliveryTimingSelectProps): ReactElement {
+  const { value, onChange, disabled = false, testId, ...aria } = props;
+  return (
+    <select
+      {...aria}
+      data-testid={testId}
+      value={value}
+      disabled={disabled}
+      onChange={(e): void => {
+        const raw = e.currentTarget.value;
+        const parsed = DELIVERY_TIMINGS.find((t) => t === raw);
+        if (parsed !== undefined) onChange(parsed);
+      }}
+      className={FIELD_CLASS}
+    >
+      {DELIVERY_TIMINGS.map((t) => <option key={t} value={t}>{DELIVERY_TIMING_LABELS[t]}</option>)}
+    </select>
+  );
+}
+
+/** The text of a failed branch read, for the picker's `error`. */
+export function branchReadError(err: unknown): string {
+  return err instanceof Error && err.message.length > 0 ? err.message : 'the daemon did not answer';
+}
+
+/** A folder Git can deliver into: a repository that is on disk. */
+export function folderHasGit(folder: LinkedFolder): boolean {
+  return folder.is_git_repo !== false && folder.link_status !== 'NonGit' && folder.link_status !== 'NotFound';
+}
+
+export interface TargetBranchPickerProps {
+  readonly folder: LinkedFolder;
+  /** The chosen branch; empty when none is chosen. */
+  readonly value: string;
+  /** The folder's local branches, as the daemon lists them. */
+  readonly branches: readonly string[];
+  readonly onChange: (branch: string) => void;
+  readonly loading?: boolean | undefined;
+  /** Why the branches could not be read; shown with `onRetry` in place of the list. */
+  readonly error?: string | undefined;
+  readonly onRetry?: (() => void) | undefined;
+  /** Offers clearing the choice under this label. */
+  readonly noneLabel?: string | undefined;
+  readonly placeholder?: string | undefined;
+  readonly align?: 'start' | 'end' | undefined;
+  readonly className?: string | undefined;
+  /** Test ids: `<prefix>-trigger<suffix>`, `<prefix>-search<suffix>`, `<prefix>-option<suffix>-<branch>`. */
+  readonly testIdPrefix: string;
+  readonly testIdSuffix?: string | undefined;
+}
+
+/** Searches a linked folder's local branches; a folder that is not a Git repository gets one quiet line instead. */
+export function TargetBranchPicker(props: TargetBranchPickerProps): ReactElement {
+  const { folder, value, branches, onChange, loading = false, error, onRetry, noneLabel, placeholder = 'Select branch...', align = 'start', className, testIdPrefix, testIdSuffix = '' } = props;
+  const [open, setOpen] = useState(false);
+  if (!folderHasGit(folder)) {
+    return (
+      <p data-testid={`${testIdPrefix}-not-git${testIdSuffix}`} className="text-[11px] text-muted-foreground">
+        Not a Git repository, so there is no branch to deliver to.
+      </p>
+    );
+  }
+  if (error !== undefined) {
+    return (
+      <p data-testid={`${testIdPrefix}-error${testIdSuffix}`} className="flex items-center gap-2 text-[11px] text-muted-foreground">
+        <span className="min-w-0 truncate">{`Couldn't read branches: ${error}`}</span>
+        {onRetry !== undefined ? (
+          <Button type="button" variant="ghost" size="xs" testId={`${testIdPrefix}-retry${testIdSuffix}`} onClick={onRetry}>Retry</Button>
+        ) : null}
+      </p>
+    );
+  }
+  const options = [...new Set([...branches, ...(value.length > 0 ? [value] : [])])];
+  const choose = (branch: string): void => {
+    onChange(branch);
+    setOpen(false);
+  };
+  return (
+    <Popover open={open} onOpenChange={setOpen} className={className}>
+      <PopoverTrigger variant="secondary" testId={`${testIdPrefix}-trigger${testIdSuffix}`} className="h-7 w-full min-w-[140px] justify-between border border-input bg-field font-mono text-[11px]">
+        <span className="truncate">{value || (loading ? 'Loading branches...' : placeholder)}</span>
+        <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+      </PopoverTrigger>
+      <PopoverContent align={align} className="w-64 p-0" testId={`${testIdPrefix}-popover${testIdSuffix}`}>
+        <Command>
+          <CommandInput placeholder="Search branches..." testId={`${testIdPrefix}-search${testIdSuffix}`} />
+          <CommandList>
+            <CommandEmpty>No matching branches.</CommandEmpty>
+            {noneLabel !== undefined ? (
+              <CommandItem keywords={['none', 'default']} testId={`${testIdPrefix}-none${testIdSuffix}`} onSelect={(): void => choose('')}>
+                <span className="text-muted-foreground">{noneLabel}</span>
+              </CommandItem>
+            ) : null}
+            {options.map((b) => (
+              <CommandItem key={b} keywords={[b]} testId={`${testIdPrefix}-option${testIdSuffix}-${b}`} onSelect={(): void => choose(b)}>
+                <span className="font-mono">{b}</span>
+              </CommandItem>
+            ))}
+          </CommandList>
+        </Command>
+      </PopoverContent>
+    </Popover>
+  );
+}

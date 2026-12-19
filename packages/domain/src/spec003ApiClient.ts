@@ -21,8 +21,12 @@ import type {
   CreateSessionCardRequest,
   CreateSessionRequest,
   CreateSessionTurnInput,
+  DeliverResponse,
+  DeliveryOutcome,
   DeliveryPolicy,
+  DeliveryWaitInfo,
   EmergencyStopReport,
+  FolderDeliveryStatus,
   FsDirectoryEntry,
   FsShortcut,
   GateConflict,
@@ -30,6 +34,7 @@ import type {
   GateDecisionRequest,
   HeldBreakpoint,
   LimitKind,
+  MergeOutcome,
   NodeId,
   OpenGate,
   PauseReason,
@@ -207,6 +212,12 @@ export interface Spec003ApiClient {
   ): Promise<SessionTemplateDocument>;
   listAttention(): Promise<AttentionItem[]>;
   copySessionToProject?: (sessionId: SessionId, req: CopySessionDocsRequest) => Promise<CopySessionDocsResponse>;
+  /** `POST /api/sessions/{id}/deliver`: delivers every folder now (also Try again), one result each. */
+  deliverSession?: (sessionId: SessionId) => Promise<DeliverResponse>;
+  /** `POST /api/sessions/{id}/folders/{folder_id}/bring-target`: merges the target into the session after a conflict. */
+  bringTargetIn?: (sessionId: SessionId, folderId: string) => Promise<MergeOutcome>;
+  /** `GET /api/sessions/{id}/delivery-status`: what the delivery status bar shows, per folder. */
+  getDeliveryStatus?: (sessionId: SessionId) => Promise<FolderDeliveryStatus[]>;
   reviseSessionSpec?: (sessionId: SessionId, req: ReviseSessionSpecRequest) => Promise<ReviseSessionSpecResponse>;
   /** Starts a new attempt of every failed part of the turn (`POST …/turns/{turn_id}/retry`). */
   retrySessionTurn?: (sessionId: SessionId, turnId: TurnId) => Promise<void>;
@@ -845,6 +856,69 @@ function parseCopySessionDocsResponse(value: unknown, field: string = 'CopySessi
     folder_id: expectString(rec['folder_id'], `${field}.folder_id`),
     written_paths: expectStringArray(rec['written_paths'], `${field}.written_paths`),
   };
+}
+
+function parseDeliveryWaitInfo(value: unknown, field: string): DeliveryWaitInfo {
+  const rec = expectRecord(value, field);
+  const wait = rec['wait'];
+  switch (wait) {
+    case 'conflict': return { wait, files: expectStringArray(rec['files'], `${field}.files`) };
+    case 'refused': return { wait, reason: expectString(rec['reason'], `${field}.reason`), files: expectStringArray(rec['files'], `${field}.files`) };
+    case 'due': case 'round_integration': case 'final_turn': case 'you': return { wait };
+    default: throw new Error(`${field}.wait is not a known delivery wait`);
+  }
+}
+
+function parseFolderDeliveryStatus(value: unknown, field: string = 'FolderDeliveryStatus'): FolderDeliveryStatus {
+  const rec = expectRecord(value, field);
+  const waiting = rec['waiting'];
+  return {
+    folder_id: expectString(rec['folder_id'], `${field}.folder_id`),
+    delivered: expectStringArray(rec['delivered'], `${field}.delivered`),
+    undelivered: expectStringArray(rec['undelivered'], `${field}.undelivered`),
+    ...(waiting !== undefined && waiting !== null ? { waiting: parseDeliveryWaitInfo(waiting, `${field}.waiting`) } : {}),
+    unverified_by_integration: expectBoolean(rec['unverified_by_integration'], `${field}.unverified_by_integration`),
+  };
+}
+
+function parseDeliveryOutcome(value: unknown, field: string): DeliveryOutcome {
+  const rec = expectRecord(value, field);
+  const outcome = rec['outcome'];
+  switch (outcome) {
+    case 'delivered': return { outcome, previous_head: expectString(rec['previous_head'], `${field}.previous_head`), delivered_head: expectString(rec['delivered_head'], `${field}.delivered_head`) };
+    case 'conflict': return { outcome, files: expectStringArray(rec['files'], `${field}.files`) };
+    case 'refused': return {
+      outcome,
+      reason: expectString(rec['reason'], `${field}.reason`),
+      ...(rec['files'] !== undefined && rec['files'] !== null ? { files: expectStringArray(rec['files'], `${field}.files`) } : {}),
+    };
+    default: throw new Error(`${field}.outcome is not a known delivery outcome`);
+  }
+}
+
+function parseDeliverResponse(value: unknown, field: string = 'DeliverResponse'): DeliverResponse {
+  const rec = expectRecord(value, field);
+  return {
+    results: expectArray(rec['results'], `${field}.results`).map((v, i) => {
+      const r = expectRecord(v, `${field}.results[${String(i)}]`);
+      return {
+        folder_id: expectString(r['folder_id'], `${field}.results.folder_id`),
+        ...(typeof r['delivery_id'] === 'string' ? { delivery_id: r['delivery_id'] } : {}),
+        outcome: parseDeliveryOutcome(r['outcome'], `${field}.results.outcome`),
+      };
+    }),
+  };
+}
+
+function parseMergeOutcome(value: unknown, field: string = 'MergeOutcome'): MergeOutcome {
+  const rec = expectRecord(value, field);
+  const outcome = rec['outcome'];
+  switch (outcome) {
+    case 'merged': return { outcome, commit: expectString(rec['commit'], `${field}.commit`) };
+    case 'conflict': return { outcome, files: expectStringArray(rec['files'], `${field}.files`) };
+    case 'nothing_to_merge': return { outcome };
+    default: throw new Error(`${field}.outcome is not a known merge outcome`);
+  }
 }
 
 function parseReviseSessionSpecResponse(value: unknown, field: string = 'ReviseSessionSpecResponse'): ReviseSessionSpecResponse {
@@ -1642,6 +1716,26 @@ export function createSpec003ApiClient(
         `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/copy-to-project`,
         { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(req) },
         (raw) => parseCopySessionDocsResponse(raw, 'CopySessionDocsResponse'),
+      );
+    },
+
+    deliverSession(sessionId: SessionId): Promise<DeliverResponse> {
+      return fetchJson(`${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/deliver`, { method: 'POST' }, (raw) => parseDeliverResponse(raw));
+    },
+
+    bringTargetIn(sessionId: SessionId, folderId: string): Promise<MergeOutcome> {
+      return fetchJson(
+        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/folders/${encodeURIComponent(folderId)}/bring-target`,
+        { method: 'POST' },
+        (raw) => parseMergeOutcome(raw),
+      );
+    },
+
+    getDeliveryStatus(sessionId: SessionId): Promise<FolderDeliveryStatus[]> {
+      return fetchJson(
+        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/delivery-status`,
+        { method: 'GET' },
+        (raw) => expectArray(raw, 'FolderDeliveryStatus[]').map((v, i) => parseFolderDeliveryStatus(v, `FolderDeliveryStatus[${String(i)}]`)),
       );
     },
 

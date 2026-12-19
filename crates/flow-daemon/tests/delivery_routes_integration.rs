@@ -462,6 +462,79 @@ async fn copy_to_project_is_all_or_nothing_and_asks_before_replacing() -> TestRe
     Ok(())
 }
 
+/// DELIVERY-06: a target branch chosen at launch is kept when it is one of the folder's local
+/// branches; another branch, an app branch or a folder outside the session answers 422 naming
+/// `folder_target_branches.<folder>`, and a binding's own unknown branch names
+/// `folder_bindings.<n>.target_branch`.
+#[tokio::test]
+async fn a_launch_target_branch_must_be_a_local_branch_of_a_session_folder() -> TestResult {
+    let (tmp, data) = (TempDir::new()?, TempDir::new()?);
+    let root = tmp.path().join("shop");
+    repo(&root)?;
+    git(&root, &["branch", "develop"])?;
+    git(&root, &["branch", "prometheon/session-0000aaaa"])?;
+    let config = DaemonConfig {
+        data_dir: data.path().to_path_buf(),
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    };
+    let daemon = start_daemon_with_detector(support::accepted(config), Arc::new(NoClis)).await?;
+    let body = json!({ "name": "Shop", "description": "", "root_path": root });
+    let (_, project) = send(&daemon, Method::POST, "/api/projects", body).await?;
+    let folder = project["linked_folders"][0]["id"]
+        .as_str()
+        .ok_or("no folder")?
+        .to_owned();
+    let launch = |chosen: Value| {
+        json!({ "project_id": project["id"], "title": "S", "brief": "B", "yolo_enabled": false,
+            "turns": [], "folder_bindings": [{ "folder_id": folder, "target_branch": "main" }],
+            "folder_target_branches": chosen })
+    };
+
+    let (status, session) = send(
+        &daemon,
+        Method::POST,
+        "/api/sessions",
+        launch(json!({ &folder: "develop" })),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CREATED, "{session}");
+    assert_eq!(session["folder_bindings"][0]["target_branch"], "develop");
+
+    for (chosen, field) in [
+        (
+            json!({ &folder: "nope" }),
+            format!("folder_target_branches.{folder}"),
+        ),
+        (
+            json!({ &folder: "prometheon/session-0000aaaa" }),
+            format!("folder_target_branches.{folder}"),
+        ),
+        (
+            json!({ "fld_other": "main" }),
+            "folder_target_branches.fld_other".to_owned(),
+        ),
+    ] {
+        let (status, body) = send(&daemon, Method::POST, "/api/sessions", launch(chosen)).await?;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(body["fields"][0]["field"], field.as_str(), "{body}");
+    }
+
+    // The folder's own binding is checked the same way (a trigger fire copies it).
+    let mut stale = launch(Value::Null);
+    stale["folder_bindings"][0]["target_branch"] = json!("gone");
+    let (status, body) = send(&daemon, Method::POST, "/api/sessions", stale).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(
+        body["fields"][0]["field"], "folder_bindings.0.target_branch",
+        "{body}"
+    );
+    assert_eq!(body["fields"][0]["code"], "unknown_target_branch", "{body}");
+    daemon.shutdown().await;
+    Ok(())
+}
+
 /// A daemon whose fake Hermes prints cards K-1 and K-2 and then runs `k1` for K-1 (K-2 writes
 /// `two.txt`), the flow `flw_cards` (a Cards step, then a per-card step) and the project.
 #[cfg(unix)]
@@ -1060,6 +1133,43 @@ async fn take_back_waits_for_runs_and_a_requeued_card_reruns_on_a_fresh_branch()
     assert_eq!(back.as_deref(), Some("one"));
     let parent = git(&ws, &["rev-parse", &format!("{k1_branch}^")])?;
     git(&ws, &["merge-base", "--is-ancestor", &head, &parent])?;
+    d.shutdown().await;
+    Ok(())
+}
+
+/// DELIVERY-07: the delivery status bar's read. Under `Manual` the session's two Done cards
+/// wait for the user; after Deliver now they are delivered and nothing waits. An unknown
+/// session is 404.
+#[cfg(unix)]
+#[tokio::test]
+async fn delivery_status_counts_cards_and_says_why_they_wait() -> TestResult {
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = root.join("ws");
+    repo(&ws)?;
+    let (d, project) = cards_daemon(&root, &ws, "echo one > one.txt").await?;
+    let extra = json!({"flow_id": "flw_cards", "delivery_policy": "Manual"});
+    let done = completed_session(&d, &project, extra).await?;
+    let uri = format!("/api/sessions/{}", done["id"].as_str().ok_or("no id")?);
+    let folder = &project["linked_folders"][0]["id"];
+    let status_uri = format!("{uri}/delivery-status");
+    let (status, before) = send(&d, Method::GET, &status_uri, Value::Null).await?;
+    assert_eq!(status, StatusCode::OK, "{before}");
+    assert_eq!(before[0]["folder_id"], *folder, "{before}");
+    assert_eq!(before[0]["undelivered"].as_array().map(Vec::len), Some(2));
+    assert_eq!(before[0]["delivered"], json!([]));
+    assert_eq!(before[0]["waiting"], json!({"wait": "you"}));
+
+    let (status, body) = send(&d, Method::POST, &format!("{uri}/deliver"), Value::Null).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, after) = send(&d, Method::GET, &status_uri, Value::Null).await?;
+    assert_eq!(after[0]["delivered"].as_array().map(Vec::len), Some(2));
+    assert_eq!(after[0]["undelivered"], json!([]));
+    assert!(after[0].get("waiting").is_none(), "{after}");
+
+    let missing = "/api/sessions/ses_missing/delivery-status";
+    let (status, _) = send(&d, Method::GET, missing, Value::Null).await?;
+    assert_eq!(status, StatusCode::NOT_FOUND);
     d.shutdown().await;
     Ok(())
 }

@@ -12,7 +12,10 @@
 //! session's driver ([`crate::session_driver::SessionDrivers::ask`]): no route does Git work or
 //! edits the board.
 
-use std::sync::Arc;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use axum::{
     Json, Router,
@@ -20,10 +23,13 @@ use axum::{
     routing::{get, post},
 };
 use flow_contracts::{
-    APP_BRANCH_PREFIX, DeliverResponse, DeliveryDriver as _, DeliveryId, DeliveryRecord,
-    FieldValidationError, MergeOutcome, ProjectId, SessionCommand, SessionDocumentItem, SessionId,
-    TakeBackPreview, TakeBackRequest, WorkspacePaths, generate_prefixed_ulid,
+    APP_BRANCH_PREFIX, BoardColumn, DeliverResponse, DeliveryDriver as _, DeliveryId,
+    DeliveryRecord, DeliveryWaitInfo, EventFilter, EventPayload, EventStore, FieldValidationError,
+    FolderAccessMode, FolderDeliveryStatus, MergeOutcome, ProjectId, SessionCommand,
+    SessionDocumentItem, SessionEvent, SessionId, SessionStatus, TakeBackPreview, TakeBackRequest,
+    WorkspacePaths, generate_prefixed_ulid,
 };
+use flow_engine::session_engine::delivery::{DeliveryCard, DeliveryView, DeliveryWait};
 
 use crate::{
     error::Spec002ApiError,
@@ -59,6 +65,7 @@ pub fn delivery_router() -> Router<AppState> {
             "/projects/{id}/folders/{folder_id}/branches",
             get(list_branches),
         )
+        .route("/sessions/{id}/delivery-status", get(delivery_status))
 }
 
 /// Hands `commands` to the session's driver and waits for its answers.
@@ -301,4 +308,103 @@ async fn list_documents(
     let (entry, session) = found.into_write_result(format!("Session '{sid}' not found"))?;
     let docs = collect_session_docs(&WorkspacePaths::of(&entry.root_path), &session).await?;
     Ok(Json(docs.into_values().map(|(item, _)| item).collect()))
+}
+
+/// What the delivery status bar shows for each writable Git folder of the session, built from
+/// the store alone by the pure `delivery_status` (read-only: no lock, no Git, no driver).
+async fn delivery_status(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Vec<FolderDeliveryStatus>>, Spec002ApiError> {
+    let sid = SessionId::new(id);
+    let found = (state.workspaces)
+        .search(&state.db, false, |entry, store| {
+            let sid = sid.clone();
+            async move {
+                let db = store.db();
+                let project = Some((&entry.id, entry.name.as_str()));
+                let Some(session) = db.get_session(&sid, project).await? else {
+                    return Ok(None);
+                };
+                let records = db.list_session_deliveries(&sid).await?;
+                // The latest outcome of each folder, from the session's log.
+                let filter = EventFilter {
+                    session_id: Some(sid.clone()),
+                    run_id: None,
+                };
+                let (mut folder_of, mut last) = (BTreeMap::new(), BTreeMap::new());
+                let log = db.event_store().replay(&filter, 0, u32::MAX).await;
+                for stored in log.map_err(crate::error::DaemonError::from)? {
+                    let EventPayload::Session(event) = stored.payload else {
+                        continue;
+                    };
+                    if let SessionEvent::DeliveryStarted {
+                        delivery_id,
+                        folder_id,
+                        ..
+                    } = event
+                    {
+                        folder_of.insert(delivery_id, folder_id);
+                    } else if let SessionEvent::DeliveryFinished {
+                        delivery_id,
+                        outcome,
+                    } = event
+                        && let Some(folder_id) = folder_of.get(&delivery_id)
+                    {
+                        last.insert(folder_id.clone(), outcome);
+                    }
+                }
+                let folders = session_folders(&store, &session).await?;
+                let writable = (folders.into_iter()).filter(|f| {
+                    f.access == FolderAccessMode::ReadWrite && f.is_git_repo == Some(true)
+                });
+                let status = writable.map(|folder| {
+                    let delivered: BTreeSet<_> = (records.iter())
+                        .filter(|r| r.folder_id.as_deref() == Some(folder.id.as_str()))
+                        .filter(|r| r.taken_back.is_none())
+                        .flat_map(|r| r.cards.clone().unwrap_or_default())
+                        .collect();
+                    let cards = (session.cards.iter())
+                        .filter(|c| c.column == BoardColumn::Done)
+                        .filter(|c| c.taken_back_delivery_id.is_none())
+                        .map(|c| DeliveryCard {
+                            delivered: delivered.contains(&c.id),
+                            id: c.id.clone(),
+                            regression: false,
+                            verified: false,
+                        });
+                    let view = DeliveryView {
+                        policy: session.delivery_policy,
+                        cards: cards.collect(),
+                        last_outcome: last.get(&folder.id).cloned(),
+                        has_integration: false,
+                        completed: session.status == SessionStatus::Completed,
+                    };
+                    let s = flow_engine::session_engine::delivery::delivery_status(&view);
+                    FolderDeliveryStatus {
+                        folder_id: folder.id,
+                        delivered: s.delivered,
+                        undelivered: s.undelivered,
+                        waiting: s.waiting.map(|w| match w {
+                            DeliveryWait::Conflict { files } => {
+                                DeliveryWaitInfo::Conflict { files }
+                            }
+                            DeliveryWait::Refused { reason, files } => {
+                                DeliveryWaitInfo::Refused { reason, files }
+                            }
+                            DeliveryWait::Due => DeliveryWaitInfo::Due,
+                            DeliveryWait::RoundIntegration => DeliveryWaitInfo::RoundIntegration,
+                            DeliveryWait::FinalTurn => DeliveryWaitInfo::FinalTurn,
+                            DeliveryWait::You => DeliveryWaitInfo::You,
+                        }),
+                        unverified_by_integration: s.unverified_by_integration,
+                    }
+                });
+                Ok(Some(status.collect::<Vec<_>>()))
+            }
+        })
+        .await?;
+    Ok(Json(
+        found.into_write_result(format!("Session '{sid}' not found"))?,
+    ))
 }
