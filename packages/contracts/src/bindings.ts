@@ -4387,7 +4387,12 @@ files?: string[] } |
 /**  Later commits on the target change the same lines; nothing was changed. */
 { outcome: "conflict"; files: string[] } | 
 /**  The delivery was taken back before, by this commit. */
-{ outcome: "already_taken_back"; revert_commit: string };
+{ outcome: "already_taken_back"; revert_commit: string } | 
+/**
+ *  `revert_commit` reverted the delivery on the target branch, but the session branch
+ *  moved meanwhile and did not get the revert, for `reason`. The target is not rolled back.
+ */
+{ outcome: "session_branch_not_reverted"; revert_commit: string; reason: string };
 
 /**  What taking a delivery back would do, worked out without changing anything. */
 export type TakeBackPreview = {

@@ -276,6 +276,12 @@ pub enum TakeBackOutcome {
     Conflict { files: Vec<String> },
     /// The delivery was taken back before, by this commit.
     AlreadyTakenBack { revert_commit: String },
+    /// `revert_commit` reverted the delivery on the target branch, but the session branch
+    /// moved meanwhile and did not get the revert, for `reason`. The target is not rolled back.
+    SessionBranchNotReverted {
+        revert_commit: String,
+        reason: String,
+    },
 }
 
 /// What taking one delivery back asks of the driver.
